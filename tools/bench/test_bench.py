@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Report comparison diagnostics without guest execution or benchmark timing."""
 
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 import importlib.util
 import io
 import json
@@ -28,14 +28,34 @@ def report():
     }
 
 
+def native_report():
+    result = report()
+    # Authored accounting example: two productive entries retire 75 of
+    # 100 CPU instructions. The same guest can use different execution tiers.
+    result["execution"] = {
+        "engine": "native", "entries": 2, "zero_retirement_entries": 0,
+        "iterations": 10, "side_exits": 1,
+        "native_retired": 75, "reference_retired": 25,
+        "byte_reads": 0, "byte_writes": 0, "word_reads": 3,
+        "halfword_reads": 0, "halfword_writes": 0, "word_writes": 3,
+        "doubleword_writes": 0, "compiled_regions": 1, "compiled_bytes": 64,
+        "compilation_ns": 12000, "changed_code": 0,
+        "fallback": {
+            "unsupported_region": 5, "instruction_view": 1, "data_guard": 0,
+            "observation_boundary": 1, "compile_failure": 0,
+        },
+    }
+    return result
+
+
 class BenchmarkDiagnostics(unittest.TestCase):
-    def run_comparison(self, baseline, candidate):
+    def run_comparison(self, baseline, candidate, options=()):
         completed = [SimpleNamespace(
             returncode=0, stdout=json.dumps(value).encode(), stderr=b"",
         ) for value in (baseline, candidate)]
         stdout = io.StringIO()
         arguments = ["bench.py", "--runs", "1", "--fields", "2", "--format", "json",
-                     "probe.z64", "baseline", "candidate"]
+                     *options, "probe.z64", "baseline", "candidate"]
         with (patch.object(sys, "argv", arguments),
               patch.object(bench, "executable_sha256", side_effect=lambda path: path.name),
               patch.object(bench.subprocess, "run", side_effect=completed) as run,
@@ -99,6 +119,199 @@ class BenchmarkDiagnostics(unittest.TestCase):
         candidate["eeprom_activity"] = {"busy_commands": 2}
         self.assertEqual(self.run_comparison(baseline, candidate),
                          "candidate: eeprom_activity differs between builds")
+
+    def test_native_measurement_drift_is_retained_outside_guest_comparison(self):
+        baseline, candidate = native_report(), native_report()
+        candidate["execution"].update(
+            native_retired=90, reference_retired=10, compilation_ns=17000,
+        )
+        candidate["execution"]["fallback"]["unsupported_region"] = 10
+        result = self.run_comparison(baseline, candidate,
+                                     ("--engine", "native", "--engine", "native"))
+        samples = [build["execution_samples"][0] for build in result["builds"]]
+        self.assertEqual(samples[0]["stats"], baseline["execution"])
+        self.assertEqual(samples[1]["stats"], candidate["execution"])
+        self.assertEqual([sample["cpu_total_retired"] for sample in samples], [100, 100])
+        self.assertEqual(samples[0]["cpu_native_retirement_fraction"], 0.75)
+        self.assertEqual(samples[1]["cpu_native_retirement_fraction"], 0.9)
+        self.assertIsNone(samples[0]["rsp_native_retirement_fraction"])
+        self.assertEqual(result["builds"][0]["requested_engine"], "native")
+
+    def test_total_cpu_retirements_must_match_across_native_builds(self):
+        candidate = native_report()
+        candidate["execution"].update(native_retired=250, reference_retired=50)
+        self.assertEqual(self.run_comparison(
+            native_report(), candidate, ("--engine", "native", "--engine", "native"),
+        ), "candidate: total CPU retirements differ between native samples: baseline 100; current 300")
+
+        # A zero total is an observation, not an unavailable baseline.
+        empty = native_report()
+        empty["execution"].update(zero_retirement_entries=2, native_retired=0, reference_retired=0)
+        self.assertEqual(self.run_comparison(
+            empty, native_report(), ("--engine", "native", "--engine", "native"),
+        ), "candidate: total CPU retirements differ between native samples: baseline 0; current 100")
+
+    def test_missing_reference_evidence_and_zero_native_work_are_explicit(self):
+        for ordinary, fraction in ((100, 0.0), (0, None)):
+            with self.subTest(ordinary=ordinary):
+                candidate = native_report()
+                candidate["execution"].update(
+                    zero_retirement_entries=2, native_retired=0,
+                    reference_retired=ordinary, iterations=0, side_exits=0,
+                )
+                result = self.run_comparison(report(), candidate,
+                                             ("--engine", "reference", "--engine", "native"))
+                reference, native = [b["execution_samples"][0] for b in result["builds"]]
+                self.assertIsNone(reference["stats"])
+                self.assertIsNone(reference["cpu_total_retired"])
+                self.assertIsNone(reference["cpu_native_retirement_fraction"])
+                self.assertEqual(native["cpu_total_retired"], ordinary)
+                self.assertEqual(native["cpu_native_retirement_fraction"], fraction)
+                self.assertEqual(native["stats"]["zero_retirement_entries"], 2)
+                self.assertIsNone(native["rsp_native_retirement_fraction"])
+
+    def test_native_measurements_do_not_hide_guest_or_optional_observations(self):
+        for key in ("state_digest", "memory", "save", "new_guest_field"):
+            with self.subTest(key=key):
+                baseline, candidate = native_report(), native_report()
+                baseline[key], candidate[key] = {"value": 1}, {"value": 2}
+                candidate["execution"]["compilation_ns"] += 1
+                result = self.run_comparison(baseline, candidate,
+                                             ("--engine", "native", "--engine", "native"))
+                self.assertIn(f'"/{key}/value"', result)
+        baseline, candidate = native_report(), native_report()
+        baseline["eeprom_activity"], candidate["eeprom_activity"] = {"busy": 1}, {"busy": 2}
+        self.assertEqual(self.run_comparison(
+            baseline, candidate, ("--engine", "native", "--engine", "native"),
+        ), "candidate: eeprom_activity differs between builds")
+
+    def test_unknown_or_incomplete_execution_schemas_are_not_ignored(self):
+        malformed = []
+        for key in ("entries", "zero_retirement_entries", "fallback"):
+            stats = native_report()["execution"]
+            del stats[key]
+            malformed.append(stats)
+        for key, value in (("new_semantic_field", 1), ("engine", "future"), ("fallback", [])):
+            stats = native_report()["execution"]
+            stats[key] = value
+            malformed.append(stats)
+        stats = native_report()["execution"]
+        stats["fallback"]["unknown"] = 0
+        malformed.append(stats)
+        for stats in [None, [], "native", *malformed]:
+            with self.subTest(stats=stats):
+                candidate = native_report()
+                candidate["execution"] = stats
+                self.assertIn("unsupported execution", self.run_comparison(
+                    native_report(), candidate, ("--engine", "native", "--engine", "native"),
+                ))
+
+    def test_counter_types_ranges_and_productive_entries_are_checked(self):
+        for key, value in (("native_retired", -1), ("entries", True),
+                           ("compilation_ns", 1.5), ("compiled_bytes", 2**64)):
+            with self.subTest(key=key, value=value):
+                candidate = native_report()
+                candidate["execution"][key] = value
+                self.assertIn("expected an unsigned 64-bit integer", self.run_comparison(
+                    native_report(), candidate, ("--engine", "native", "--engine", "native"),
+                ))
+        candidate = native_report()
+        candidate["execution"]["fallback"]["data_guard"] = False
+        self.assertIn("execution.fallback.data_guard", self.run_comparison(
+            native_report(), candidate, ("--engine", "native", "--engine", "native"),
+        ))
+        for changes in ({"zero_retirement_entries": 3}, {"entries": 0},
+                        {"native_retired": 0}, {"native_retired": 1}):
+            with self.subTest(changes=changes):
+                candidate = native_report()
+                candidate["execution"].update(changes)
+                self.assertIn("inconsistent native entry", self.run_comparison(
+                    native_report(), candidate, ("--engine", "native", "--engine", "native"),
+                ))
+
+    def test_selected_engine_must_match_reported_evidence(self):
+        self.assertIn("native engine requested but execution evidence is missing",
+                      self.run_comparison(native_report(), report(),
+                                          ("--engine", "native", "--engine", "native")))
+        self.assertIn("reference engine requested but native execution evidence was reported",
+                      self.run_comparison(report(), native_report()))
+
+    def test_shared_legacy_engine_arguments_remain_supported(self):
+        for options in (("--arg=--engine", "--arg=native"), ("--arg=--engine=native",)):
+            with self.subTest(options=options):
+                result = self.run_comparison(native_report(), native_report(), options)
+                self.assertEqual([b["requested_engine"] for b in result["builds"]],
+                                 ["native", "native"])
+
+    def test_conflicting_or_incomplete_engine_selection_fails_before_launch(self):
+        for options in (("--engine", "native"),
+                        ("--engine", "native", "--engine", "reference", "--arg=--engine=native"),
+                        ("--arg=--engine",), ("--arg=--engine=unknown",),
+                        ("--arg=--engine=native", "--arg=--engine=reference")):
+            with self.subTest(options=options):
+                arguments = ["bench.py", *options, "probe.z64", "base", "candidate"]
+                with (patch.object(sys, "argv", arguments),
+                      patch.object(bench.subprocess, "run") as run,
+                      redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as error):
+                    bench.main()
+                self.assertEqual(error.exception.code, 2)
+                run.assert_not_called()
+
+    def test_per_round_execution_and_wall_samples_follow_rotated_builds(self):
+        values = [native_report() for _ in range(4)]
+        for value, compilation in zip(values, (100, 200, 300, 400)):
+            value["execution"]["compilation_ns"] = compilation
+        completed = [SimpleNamespace(returncode=0, stdout=json.dumps(value).encode(), stderr=b"")
+                     for value in values]
+        stdout = io.StringIO()
+        arguments = ["bench.py", "--runs", "2", "--fields", "2", "--format", "json",
+                     "--engine", "native", "--engine", "native", "probe.z64", "base", "next"]
+        with (patch.object(sys, "argv", arguments),
+              patch.object(bench, "executable_sha256", side_effect=lambda path: path.name),
+              patch.object(bench.subprocess, "run", side_effect=completed) as run,
+              patch.object(bench.time, "perf_counter", side_effect=(1, 2, 10, 12, 20, 23, 30, 34)),
+              redirect_stdout(stdout)):
+            bench.main()
+        result = json.loads(stdout.getvalue())
+        self.assertEqual([Path(call.args[0][0]).name for call in run.call_args_list],
+                         ["base", "next", "next", "base"])
+        self.assertEqual([b["wall_seconds"] for b in result["builds"]], [[1, 4], [2, 3]])
+        self.assertEqual([[s["stats"]["compilation_ns"] for s in b["execution_samples"]]
+                          for b in result["builds"]], [[100, 400], [200, 300]])
+
+    def test_total_cpu_retirement_drift_in_a_later_round_fails_without_summary(self):
+        first, second = native_report(), native_report()
+        second["execution"].update(native_retired=76, reference_retired=25)
+        completed = [SimpleNamespace(returncode=0, stdout=json.dumps(value).encode(), stderr=b"")
+                     for value in (first, second)]
+        stdout = io.StringIO()
+        arguments = ["bench.py", "--runs", "2", "--fields", "2", "--format", "json",
+                     "--engine", "native", "probe.z64", "same"]
+        with (patch.object(sys, "argv", arguments),
+              patch.object(bench, "executable_sha256", return_value="same-hash"),
+              patch.object(bench.subprocess, "run", side_effect=completed) as run,
+              redirect_stdout(stdout), self.assertRaises(SystemExit) as error):
+            bench.main()
+        self.assertEqual(run.call_count, 2)
+        self.assertEqual(stdout.getvalue(), "")
+        self.assertEqual(error.exception.code,
+                         "same: total CPU retirements differ between native samples: baseline 100; current 101")
+
+    def test_same_executable_can_run_reference_and_native(self):
+        completed = [SimpleNamespace(returncode=0, stdout=json.dumps(value).encode(), stderr=b"")
+                     for value in (report(), native_report())]
+        arguments = ["bench.py", "--runs", "1", "--fields", "2", "--format", "json",
+                     "--engine", "reference", "--engine", "native", "probe.z64", "same", "same"]
+        with (patch.object(sys, "argv", arguments),
+              patch.object(bench, "executable_sha256", return_value="same-hash"),
+              patch.object(bench.subprocess, "run", side_effect=completed) as run,
+              redirect_stdout(io.StringIO())):
+            bench.main()
+        ordinary, native = [call.args[0] for call in run.call_args_list]
+        self.assertEqual(ordinary[0], native[0])
+        self.assertNotIn("--engine", ordinary)
+        index = native.index("--engine")
+        self.assertEqual(native[index + 1], "native")
 
     def test_pointer_tokens_and_stable_object_order(self):
         difference = bench.first_difference(

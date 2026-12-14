@@ -27,10 +27,15 @@ microcode across standalone, libretro, Android and headless adapters. The
 [initial scope](#initial-release-scope) and [beta gates](#11-beta-acceptance-criteria)
 define the first product.
 
-Reuse machine observations, program analysis, compilation and native work
-across games and revisions. The [unified execution sequence](#unified-execution-delivery)
-stages these investments on runnable slices. Expanding hardware coverage follows
-the [peripheral inventory](PERIPHERALS.md).
+Establish generalized, increasingly automated whole-game recompilation and
+native execution as a first-class long-term objective. Users supply original
+ROMs; shared machine observations, program understanding and the best qualified
+combination of interpretation, dynamic/static compilation and native work improve
+execution without requiring per-game ports. The [strategy assessment](EXECUTION_STRATEGY.md)
+defines feasibility and distinct capability claims; the
+[unified execution sequence](#unified-execution-delivery) stages investment on
+runnable slices. Whole-game preparation is not a beta gate. Expanding hardware
+coverage follows the [peripheral inventory](PERIPHERALS.md).
 
 ## 2. Product scope
 
@@ -208,7 +213,7 @@ Distinguish three capabilities:
 | Capability | Input and purpose | Roadmap |
 | --- | --- | --- |
 | Persistent compiled-code cache | Reuse compatible translations of previously observed and qualified blocks across launches. | M3-08 / E12, after M3-03 |
-| Preparation of known code | Compile previously observed or reliably identified blocks before they are needed, without requiring complete static discovery. | M3-09 / E14, after safe lifetime and the persistent-reuse evaluation |
+| Preparation of known code | Compile previously observed or reliably identified blocks before they are needed, without requiring complete static discovery. | M3-09 / E14, after relevant safe lifetime; in-memory preparation can proceed independently of persistence |
 | Broader static recompilation | Investigate additional code discovery or larger translated regions without first observing every path execute. | M6-01 / E15; offline analysis can begin early, execution consumes relevant compiler/lifetime behavior, later delivery needs its own qualification |
 
 ROM identity namespaces artifacts; it does not establish execution validity. Validate actual instruction contents visible to the guest, addresses/mappings, relevant CPU mode, code-changing patches, target architecture/features, compiler inputs/version, and Pinch64's execution contract. Cover overlays, CPU/DMA writes, guest cache operations, mapping changes, and direct compiled links according to the guest visibility model. A RAM write must neither leave stale code executable when visibility changes nor prematurely replace instructions the guest still sees through its cache.
@@ -545,7 +550,7 @@ control and evidence mechanisms when their corresponding features ship.
 | M3-06 | Complete PC Vulkan libretro integration and prepare Android resource rebuilding | M3-05 for the relevant host path | One renderer operates through the PC desktop/libretro paths; covered restore/recreation cases retire or detach obsolete host work. Android preparation uses suitable PC-based checks; AVD execution is optional, with native resource-recreation evidence pending separately. PC acceptance requires neither an AVD renderer pass nor phone testing; full Android product qualification remains M4-05. |
 | M3-07 | Measure and remove dispatch, compilation, upload/readback, and synchronization costs; expose D22 host measurements | Baseline profiling: runnable M2/host/renderer slices. Final native/integrated claims: relevant PC-qualified M3-03/M3-06 behavior. | A reproducible end-to-end PC benefit appears without observation mismatches or disproportionate memory/cold-start regressions. Distinguish guest speed, VI, game-produced frames where observable, presented frames, CPU/RSP/GPU work, waits, and cold/recurrent compilation. Compare controlled variants with common optimizations such as idle handling accounted for, then compare the fastest qualified complete path. Prioritize the measured bottleneck. Apply D23's native-resolution baseline, including first-use and bounded-resource costs when affected. Measurements identify overlap, mode, validity, and missing capabilities without adding frame-path waits; paced/sustained PC qualification follows M4/M5. |
 | M3-08 | Evaluate and qualify persistent reuse of compiled CPU blocks | M3-03, E12 | Reuse actually executed blocks across process launches; reject incompatible/incomplete artifacts and changed guest-visible code. Validate mapping/visibility, compiler/target/contract identity, loading/publication/retirement, and restore with caches absent. Compare cold/warm compilation, frame-time, memory, and disk costs against the qualified demand-JIT baseline. Optional late-M3 work: record adopt, narrow, defer, or reject without blocking M3 or beta. Changing cache capacity or artifact version preserves ordinary saves and compatible snapshots; bound storage and safely evict or rebuild disposable artifacts. |
-| M3-09 | Evaluate optional preparation of known CPU code before execution | M3-03 qualified lifetime, M3-08 disposition; E14 | Compare bounded preparation from local observations with ordinary demand execution and any qualified reuse. Test exact-revision metadata only for a gap in local coverage, against the same preparation budget. Preserve ordinary execution for unknown, modified and rejected inputs. Include first-use cost, unused work, compile-related frame-time tails and foreground pressure. Record a disposition without gating M3 or beta. |
+| M3-09 | Evaluate optional preparation of known CPU code before execution | Relevant M3-03 qualified lifetime; E14. Include adopted M3-08 reuse when available, without making its disposition a gate. | Compare bounded preparation from local observations with ordinary demand execution and any qualified reuse. Test exact-revision metadata only for a gap in local coverage, against the same preparation budget. Preserve ordinary execution for unknown, modified and rejected inputs. Include first-use cost, unused work, compile-related frame-time tails and foreground pressure. Record a disposition without gating M3 or beta. |
 
 **Exit:** establish the smallest useful backend combination while retaining the existing production shader pipeline. Supported benchmark workloads demonstrate meaningful performance gains over the reference/IR baseline with actual native/backend execution coverage. Record the runtime GPU capability profile and remaining integration limitations, including D22 eligible controls and E16 live-transition findings. An observation-only policy prototype or startup-only quality selection is sufficient at M3; automatic live control waits for M4 pacing and qualification.
 
@@ -622,7 +627,7 @@ The tracked expansion packages are:
 
 | ID | Work package | Depends on | Acceptance |
 | --- | --- | --- | --- |
-| [M6-01](https://github.com/boburning/pinch64/issues/3) | Develop reusable program understanding, broader discovery and AOT experiments | Diagnostic/offline slices: a real consumer and runnable observations. Execution: relevant compiler/lifetime behavior; available M3-08/09 dispositions; E15. Product claims: applicable host/runtime qualification. | Begin with exact-revision symbols/sections and observed load/target information. Compare deeper discovery or larger regions with qualified demand compilation and any adopted preparation. Evaluate profile guidance, exact/relocation-aware recognition and broader discovery separately. Freeze implementation before a withheld workload; reject near matches, cover overlays/indirect targets/changed code and record manual work and revision/compiler/timing revalidation cost. Unknown coverage retains ordinary execution. Whole-M5 closure and optional-cache adoption are not research gates. |
+| [M6-01](https://github.com/boburning/pinch64/issues/3) | Advance generalized whole-game execution through reusable understanding and compilation experiments | Diagnostic/offline slices: a real consumer and runnable observations. Execution: relevant compiler/lifetime behavior and available preparation/reuse; E15. Product claims: applicable host/runtime qualification. | Start with a useful observed-code consumer; add exact-revision symbols/sections when justified. Compare broader discovery, tiered/profile-guided regions and AOT with qualified demand execution. Apply [capability levels](EXECUTION_STRATEGY.md#capability-levels), separately identifying CPU/RSP coverage, no-runtime-compilation and compiled-only closure. Freeze before a withheld workload; cover indirect targets, overlays, modified code and metadata absence; record manual work and revalidation cost. Ordinary play remains independent of complete discovery, source and per-game ports. Optional-cache adoption and whole-M5 closure are not research gates. |
 | [M6-02](https://github.com/boburning/pinch64/issues/4) | Qualify native specialization, authored services and later native-game reuse | E17: relevant semantics/lifetime and a useful routine. E18: authored timer/queue/yield interaction and compiled callbacks. Later games/products: positive experiment and applicable runtime/host/distribution evidence. | Three separately claimable stages under D30: one equivalent routine; an early authored service experiment including dynamic-code/indirect continuation and a second independently built fixture; then one exact native-game slice and a different-engine/service second game on the same shared revision. Prove ordinary reference/IR continuation with substitutions disabled at every exposed boundary or define a separate runtime contract. Measure work reduction, costs, per-game changes and feedback into shared execution/analysis. Saves, checkpoints, replay, rewind, netplay, achievements and libretro qualify independently for a separate runtime. Optional research adds no beta gate or blanket all-M2/M5 prerequisite. |
 | M6-03 | Qualify standalone deterministic input sync and rollback | Relevant M2 restore, M3 renderer/engine and M4 port behavior | Compare independent delay-only and bounded rollback runs, including confirmed effects, hashes, measured resource cost and reproducible first divergence. Evaluate GGRS and record the supported envelope and fallback. |
 | M6-04 | Deliver standalone LAN and direct multiplayer | Qualified M6-03 behavior and local player assignment | Authenticate two- to four-player sessions with mixed seats, joint pause/reset, bounded disconnect behavior, save protection and accessible room UX. Compare direct connectivity/topologies and qualify the actual transport on the declared hosts. |
@@ -689,10 +694,36 @@ useful acceleration and graphics continuation to a qualified packaged player
 journey. Keep M0–M6 and their work-package IDs. They describe acceptance phases,
 not a requirement to finish every package before starting the next phase.
 
+### Generalized whole-game progression
+
+[D29](DECISIONS.md#d29-delivery-boundaries) establishes the long-term objective.
+The [assessment](EXECUTION_STRATEGY.md) records prior art, alternatives, unresolved
+challenges and rejected approaches; [Testing](TESTING.md#whole-game-execution-qualification)
+owns the evidence. Keep the existing milestones and issues below. Capability
+levels describe verified scope, not a new release calendar or parallel board.
+
+| Outcome | Existing owners and prerequisites | Measurable exit or disposition |
+| --- | --- | --- |
+| Honest mixed-execution evidence, G0/G1 | #10 with #2/#32 and #38/#40; runnable ordinary/native workloads | Compare identical guest work while retaining actual native/ordinary CPU measurements, compilation cost and unavailable RSP metrics explicitly. The existing benchmark tool supplies per-run evidence; independent semantic expectations remain required. |
+| Reusable native regions and continuation | #32/#2/#5; qualified operations, memory observers and exits | Trial a general guarded region against specialized and ordinary paths on a measured bottleneck. Demonstrate precise partial exits, unknown-target fallback and restore without artifacts; retain only worthwhile net benefit or reduced recurring engineering. RSP acceleration is a separate #32 experiment. |
+| Useful program knowledge and preparation, G2 | #3/#7, #454 for diagnostic consumers; relevant #5 lifetime. #6 independently evaluates persistence | One observed-code consumer before a general format. Compare local discovery/preparation, then optional metadata at equal budgets. Verify absent/stale/revision-mismatched hints, reused overlay addresses and changed code. For #6, require actual cross-process reuse and safe rejection; do not equate portable profiles with native artifacts. |
+| Adaptive and broader optimization, G3 | #3 with #2/#10; enough measured reusable work and qualified entry/exit/publication | Compare blocks, traces/regions or function-level optimization for a concrete workload. Freeze implementation before a withheld engine/mechanism; report actual coverage, manual work, total cost and negative results. Trial LLVM only for an evidenced compiler limitation, not because AOT is desired. |
+| Prepared execution without runtime compilation, G4 | #3/#7/#5; validated preparation, generic fallback and the relevant host's loading policy | Run with the compiler disabled, exercise missing/modified targets, state restore and a declared scenario campaign. Report interpreter use and performance separately. Platform signing/installation and CPU/RSP qualification remain explicit prerequisites. |
+| Closed compiled execution and optional local packages, G5 | #3 owns closure research; #4 owns later native delivery, with #41 packaging/provenance and consumed application services | An exact-revision closure argument and admitted dynamic-code assumptions are stronger than traces. Package only the supported capability, identify fallback/runtime and rights boundaries, and show second-game reuse without maintaining independent ports. Defer when benefits do not repay complexity. |
+
+All stages preserve ordinary original-image launch and the existing Windows/Linux
+beta priorities. Native services remain D30/E17/E18 experiments alongside these
+stages; the delivered authored receive-window proof is a starting input, not a
+reason to repeat the same prototype. Qualification must distinguish full-game
+compatibility, observed native coverage, complete discovery and package delivery.
+Deeper static analysis, persisted artifacts, a second compiler, compiled-only
+execution and standalone native exports are not release prerequisites.
+
 ### Unified execution delivery
 
 The December 10, 2026 revision integrates the approved shared execution plan
-under D29/D30. Existing package IDs, claims and implementation status remain
+under D29/D30. The December 13 [whole-game progression](#generalized-whole-game-progression)
+extends that objective without adding beta gates. Existing package IDs, claims and implementation status remain
 authoritative. The following slices can be claimed independently when their
 consumed behavior exists; their order is a dependency guide, not a second board.
 
@@ -701,7 +732,7 @@ consumed behavior exists; their order is a dependency guide, not a second board.
 | Current costs and independent cases | M3-07 #10, M5-01/03 #38/#40, relevant M2-04 behavior | Use a runnable scenario and existing measurements. Separate boot, sustained guest work and presentation; account for common scheduling optimizations and select the measured bottleneck. |
 | Useful mixed native regions and lifetime | M3-01/02/03 #32/#2/#5 | Qualified semantics for the selected region. Demonstrate actual arithmetic/memory/control-flow execution, safe intermediate exits, publication/retirement and fallback. Production dependency/unsafe acceptance remains required. |
 | Minimal program information | M2-07 #454, M6-01 #3, M5-01 #38 | One investigation/compiler consumer, one exact-revision source and one observed record. Prove useful diagnostic context, then expose only validated candidates needed by compilation. Later developer packaging stays M6-22 #422. |
-| Persistent reuse and known-code preparation | M3-08/09 #6/#7, E12/E14 | Relevant code-lifetime qualification. Decide persistence first; in-memory preparation remains possible if persistence is declined. Compare local observation before metadata; count unused work, first-use cost and contention. |
+| Persistent reuse and known-code preparation | M3-08/09 #6/#7, E12/E14 | Relevant code-lifetime qualification. Evaluate persistence and bounded in-memory preparation on their actual dependencies; include adopted reuse in comparisons. Compare local observation before metadata; count unused work, first-use cost and contention. |
 | Broader discovery and cross-game recognition | M6-01 #3, E15 | Offline analysis can begin early; executing larger regions consumes relevant compiler/lifetime behavior. Freeze before a withheld workload, reject near matches, and measure incremental benefit and new manual work. |
 | One equivalent native routine | M6-02 #4, E17 | A useful measured routine and applicable machine contract. Compare ordinary compilation, improved compilation and a native equivalent; qualify guards, faults, observers, time and reference continuation. |
 | Authored native services | M6-02 #4, E18 | Author the guest baseline and independent expected trace now; execute the comparison when compiled callbacks and the selected service interaction are available. Exercise timer, queue, yield/resume, dynamic-code/indirect continuation and a second fixture; decide shared-machine, separate-runtime, narrow or reject. |
@@ -781,9 +812,10 @@ M5-05 verifies the package. M5-04 supplies measured qualification before
 M5-05 publishes release claims. Packaging preparation can proceed in parallel.
 
 For D21, qualify reference semantics and state, demand JIT (M3-02), and code
-lifetime and safe transitions (M3-03). Evaluate persistent reuse (M3-08) before
-optional known-code preparation (M3-09). Its disposition determines the available
-baselines. M3-09 can evaluate in-memory preparation if persistent reuse is declined.
+lifetime and safe transitions (M3-03). Persistent reuse (M3-08) and optional
+known-code preparation (M3-09) consume those relevant contracts. A bounded
+in-memory preparation experiment need not wait for a persistence disposition;
+include adopted reuse in its comparison when available.
 M6-01 analysis and D30's authored experiments use their early entry points above;
 broader execution and native-game products qualify on the behavior they consume.
 CPU and GPU pipeline preparation share measurement concerns and use separate
@@ -855,7 +887,7 @@ Each experiment starts with a written question, comparison workload, correctness
 | E12 | Persistent compiled-block reuse (M3-08) | Qualified in-memory demand JIT from M3-02/M3-03 | Reduced repeated compilation or gameplay stalls justifies versioning, validation, storage, loading, and lifetime costs. Existing Cranelift facilities are evaluated first; cold/warm results include actual native execution and unchanged guest observations. |
 | E13 | paraLLEl-RSP integration fit | Our reference state, scheduling, and observation contracts | Existing execution can preserve required exits, DMA/status interactions, state, invalidation, and debugging with a practical adaptation. Otherwise retain it as a comparator. |
 | E14 | Optional preparation of known code (M3-09) | Qualified demand JIT with any adopted persistent reuse, then preparation from local observations | Compare first usable output and compile-related stalls with equal budgets. Metadata must add useful prepared coverage beyond local history and repay validation, latency, memory and maintenance costs. Missing coverage and foreground pressure preserve ordinary execution. |
-| E15 | Broader static discovery and AOT regions (M6-01) | Qualified demand JIT and available persistent/preparation paths | Additional discovery or optimization materially helps representative workloads without compromising event, state, visibility, or fallback contracts; maintenance and per-content analysis costs are justified. |
+| E15 | Generalized discovery, adaptive regions and AOT (M6-01) | Qualified demand JIT and available preparation/reuse | Separate discovery, optimization and scheduling hypotheses. Demonstrate withheld-workload benefit without compromising event, state, visibility or fallback contracts. Record CPU/RSP scope, new manual work and per-content costs. No-runtime-compilation and compiled-only closure require their own [qualification](TESTING.md#whole-game-execution-qualification). |
 | E16 | Safe adaptive controls and live scale transitions (M3-04/M3-05, M4-08) | Fixed qualified renderer/settings; paced fixed-quality sessions after M4-04 exists | Native/hidden/TMEM state, pending effects, and visual history survive transitions; change and rollback costs are bounded. Comparable paced trials improve sustained output health or usable quality without guest divergence, latency regression, or oscillation. Record supported controls/hosts and live versus startup-only findings; a defer/reject result does not block baseline rendering or require a replacement. |
 | E17 | One shared-machine native specialization (M6-02) | Best qualified ordinary compiled form and an improved compiled form | A bounded native equivalent preserves all claimed intermediate effects, faults, time and continuation. Include guards/state-transfer cost, two independently linked programs, a withheld example and rejected near matches. Retain useful analysis/IR results if substitution is declined. |
 | E18 | Homegrown native-service ownership (M6-02) | Authored guest timer/message/yield service with independent expected behavior and compiled callbacks | Exercise pending operations, callback return, a dynamic-code/indirect boundary and a second fixture. Establish reference/IR continuation with substitutions disabled at every exposed boundary or define a separate runtime contract. Measure work reduction, host cost, determinism, lifecycle and shared implementation. A positive result permits later game/reuse qualification; an isolated stub cannot close it. |
