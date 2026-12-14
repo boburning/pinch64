@@ -291,17 +291,32 @@ QString PlayerModel::diagnosticReport(QQuickWindow *window) const
     }
     const bool stateFailure = stateResult() == LoadFailed || stateResult() == RecoverRenderer
         || stateResult() == RestartFailed;
-    const auto failure = saveConflict() ? QStringLiteral("save_conflict")
+    auto failure = saveConflict() ? QStringLiteral("save_conflict")
         : stateResult() == RestartFailed ? QStringLiteral("restart_game")
         : stateFailure ? QStringLiteral("load_state") : QString::fromLatin1(
         issue < problems.size() ? problems[issue] : "unknown");
+
+    // Recovery completes at Home, independently of in-game save failures.
+    if (recoveryFailed()) {
+        session.insert(QStringLiteral("recovery_target"), recoveringCard()
+            ? QStringLiteral("controller_pak") : QStringLiteral("cartridge"));
+        switch (m_view.recovery) {
+        case InvalidCopy: failure = QStringLiteral("recovery_invalid_copy"); break;
+        case Occupied: failure = QStringLiteral("recovery_occupied"); break;
+        case Storage: failure = QStringLiteral("recovery_storage"); break;
+        case Unconfirmed: failure = QStringLiteral("recovery_unconfirmed"); break;
+        case InUse: failure = QStringLiteral("recovery_in_use"); break;
+        case Changed: failure = QStringLiteral("recovery_changed"); break;
+        default: failure = QStringLiteral("unknown"); break;
+        }
+    }
 
     return QString::fromUtf8(QJsonDocument(QJsonObject{
         {QStringLiteral("schema"), 1},
         {QStringLiteral("scope"), QStringLiteral("pinch64-qt-player")},
         {QStringLiteral("build"), build},
         {QStringLiteral("backend"), backend},
-        {QStringLiteral("outcome"), issue == NoProblem && !stateFailure ? QStringLiteral("observed") : QStringLiteral("error")},
+        {QStringLiteral("outcome"), issue == NoProblem && !stateFailure && !recoveryFailed() ? QStringLiteral("observed") : QStringLiteral("error")},
         {QStringLiteral("failure_category"), failure},
         {QStringLiteral("session"), session},
     }).toJson());

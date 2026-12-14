@@ -890,6 +890,14 @@ and `compilation_ns` measure compilation, which is part of worker time.
 These totals start over on a new session, restart or successful state load.
 Pausing, canceling a restart or refusing a load preserves them.
 
+At Home, a failed **Restore previous card…** or **Import cartridge save…**
+reports `outcome: error` and identifies the medium in `session.recovery_target`
+(`controller_pak` or `cartridge`). The failure category is `recovery_invalid_copy`,
+`recovery_occupied`, `recovery_storage`, `recovery_in_use`, `recovery_changed`
+or `recovery_unconfirmed`. In the last case the restored bytes may already be
+visible. Keep the original copy until you have verified the result. The report
+omits the selected file, destination and game name.
+
 When several saves need attention, the report keeps one primary
 `failure_category`. During a game, `session.save_failures` lists each
 affected file by role (`cartridge`, `cartridge_clock`, `game_card`, `game_card_owner`, or
