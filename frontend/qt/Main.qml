@@ -1361,6 +1361,7 @@ ApplicationWindow {
                 }
                 Basic.Label {
                     Layout.fillWidth: true
+                    id: bufferedEepromNotice
                     objectName: "bufferedEepromNotice"
                     visible: window.player.bufferedEeprom
                     text: qsTr("Buffered EEPROM is on for this session. Writes finish without the usual delay. This uses the same save file. Copy saves before resuming to keep an earlier version.")
@@ -1381,6 +1382,7 @@ ApplicationWindow {
                 PlayerButton {
                     id: resumeButton
                     objectName: "resumeButton"
+                    Accessible.description: window.player.bufferedEeprom ? bufferedEepromNotice.text : ""
                     Layout.fillWidth: true
                     Layout.topMargin: Theme.space
                     visible: player.phase === PlayerModel.Paused
