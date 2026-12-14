@@ -196,7 +196,7 @@ fn native_register_prefix_checks_the_full_loop_word_limit() {
 
         // At 33 words the delay slot alone opens a fifth instruction line.
         if words == 33 {
-            super::finish_backedge_wait(&mut machine, 48);
+            super::finish_backedge_wait(&mut machine, 44);
         }
 
         let edge = DelaySlot {
