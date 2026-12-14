@@ -180,6 +180,7 @@ private slots:
     void keyboardProfile();
     void playPauseAndReturn();
     void compactCardConfirmation();
+    void compactArchiveChoice();
     void declaredExpansionPak();
     void titlePorts();
     void titleCardBinding();
@@ -236,6 +237,87 @@ void Workflow::keyboardProfile()
     QCOMPARE(unknown.bit(Qt::Key_X), 8);
     QVERIFY(file.open(QIODevice::ReadOnly));
     QCOMPARE(file.readAll(), future);
+}
+
+void Workflow::compactArchiveChoice()
+{
+    QTemporaryDir profile;
+    QVERIFY(profile.isValid());
+    PlayerModel player(profile.path(), {});
+    QVERIFY(player.ready());
+    QQmlApplicationEngine engine;
+    engine.setInitialProperties({{QStringLiteral("player"), QVariant::fromValue(&player)}});
+    engine.loadFromModule(QStringLiteral("Pinch64.Player"), QStringLiteral("Main"));
+    QCOMPARE(engine.rootObjects().size(), 1);
+    auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst());
+    QVERIFY(window);
+    auto font = window->property("font").value<QFont>();
+    font.setPointSize(14);
+    QVERIFY(window->setProperty("font", font));
+    window->resize(420, 400);
+    QVERIFY(QTest::qWaitForWindowExposed(window));
+    window->requestActivate();
+    QVERIFY(QTest::qWaitForWindowActive(window));
+
+    // The only distinguishing text is in the middle of each member name.
+    auto *dialog = window->findChild<QObject *>(QStringLiteral("archiveDialog"));
+    auto *games = item(window, "archiveGames");
+    QVERIFY(dialog && games);
+    const QString path = QStringLiteral("Controller Test for Nintendo 64 - Revision %1 - Gameplay Edition with Audio.z64");
+    const QString tall = QString(220, QLatin1Char('W'))
+        + QStringLiteral(" - Revision 4.z64");
+    QVERIFY(games->setProperty("model", QStringList{path.arg(1), path.arg(2), path.arg(3), tall, path.arg(5)}));
+    QVERIFY(QMetaObject::invokeMethod(dialog, "open"));
+    QTRY_VERIFY(games->hasActiveFocus());
+    for (int i = 0; i < 3; ++i) {
+        QTest::keyClick(window, Qt::Key_Down);
+        QTRY_COMPARE(games->property("currentIndex").toInt(), i);
+        auto *row = games->property("currentItem").value<QQuickItem *>();
+        QVERIFY(row);
+        auto *label = row->property("contentItem").value<QQuickItem *>();
+        QVERIFY(label);
+        QVERIFY(label->property("text").toString().contains(path.arg(i + 1)));
+        QTRY_VERIFY(label->property("lineCount").toInt() > 1);
+        QVERIFY(!label->property("truncated").toBool());
+        QTRY_VERIFY(games->boundingRect().contains(label->mapRectToItem(games, label->boundingRect())));
+    }
+
+    // Read an oversized name in both directions before crossing the row boundary.
+    QTest::keyClick(window, Qt::Key_Down);
+    QTRY_COMPARE(games->property("currentIndex").toInt(), 3);
+    auto *row = games->property("currentItem").value<QQuickItem *>();
+    QVERIFY(row);
+    auto *label = row->property("contentItem").value<QQuickItem *>();
+    QVERIFY(label);
+    // Navigation includes the delegate padding, even when the last line just fits.
+    const auto rowRect = [&] { return row->mapRectToItem(games, row->boundingRect()); };
+    const auto nameRect = [&] { return label->mapRectToItem(games, label->boundingRect()); };
+    QTRY_VERIFY(nameRect().top() >= -0.5);
+    QTRY_VERIFY(nameRect().bottom() > games->height());
+    for (int i = 0; i < 20 && rowRect().bottom() > games->height() + 0.5; ++i) {
+        const auto before = nameRect().bottom();
+        QVERIFY(QMetaObject::invokeMethod(dialog, "controllerCommand", Q_ARG(QVariant, int(PlayerModel::NextControl))));
+        QCOMPARE(games->property("currentIndex").toInt(), 3);
+        QTRY_VERIFY(nameRect().bottom() < before);
+    }
+    QVERIFY(nameRect().bottom() <= games->height());
+    QTest::keyClick(window, Qt::Key_Down);
+    QTRY_COMPARE(games->property("currentIndex").toInt(), 4);
+    QTest::keyClick(window, Qt::Key_Up);
+    QTRY_COMPARE(games->property("currentIndex").toInt(), 3);
+    QCOMPARE(games->property("currentItem").value<QQuickItem *>(), row);
+    QTRY_VERIFY(nameRect().bottom() <= games->height());
+    for (int i = 0; i < 20 && rowRect().top() < -0.5; ++i) {
+        const auto before = nameRect().top();
+        QTest::keyClick(window, Qt::Key_Up);
+        QCOMPARE(games->property("currentIndex").toInt(), 3);
+        QTRY_VERIFY(nameRect().top() > before);
+    }
+    QVERIFY(nameRect().top() >= -0.5);
+    QTest::keyClick(window, Qt::Key_Up);
+    QTRY_COMPARE(games->property("currentIndex").toInt(), 2);
+    QTest::keyClick(window, Qt::Key_Escape);
+    QTRY_VERIFY(!dialog->property("visible").toBool());
 }
 
 void Workflow::compactCardConfirmation()
@@ -1079,7 +1161,7 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     QTest::keyClick(window, Qt::Key_Down);
     QTest::keyClick(window, Qt::Key_Down);
     QTRY_COMPARE(games->property("currentIndex").toInt(), 1);
-    press(item(window, "openArchiveGame"));
+    QTest::keyClick(window, Qt::Key_Return);
     QTRY_COMPARE_WITH_TIMEOUT(player.phase(), PlayerModel::Playing, 15000);
     QCOMPARE(player.gameName(), QStringLiteral("fill-input.z64"));
     // Open stays a Home action. A second source cannot interrupt live progress.

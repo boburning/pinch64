@@ -472,6 +472,7 @@ ApplicationWindow {
         palette: window.contentItem.palette
         anchors.centerIn: parent
         width: Math.min(window.width - 2 * window.inset, 580)
+        height: Math.min(implicitHeight, window.height - 2 * window.inset)
         modal: true
         focus: true
         title: window.player.selectingSave ? qsTr("Choose the matching game for the save") : qsTr("Choose a game from the ZIP")
@@ -498,37 +499,62 @@ ApplicationWindow {
             } else if (command === PlayerModel.ActivateControl) {
                 if (archiveList.currentIndex >= 0)
                     player.selectGame(archiveList.currentIndex)
-            } else if (archiveList.count) {
-                if (command === PlayerModel.NextControl) {
-                    archiveList.incrementCurrentIndex()
-                } else if (command === PlayerModel.PreviousControl) {
-                    if (archiveList.currentIndex < 0)
-                        archiveList.currentIndex = archiveList.count - 1
-                    else
-                        archiveList.decrementCurrentIndex()
-                }
-                if (archiveList.currentIndex >= 0)
-                    archiveList.positionViewAtIndex(archiveList.currentIndex, ListView.Contain)
+            } else if (command === PlayerModel.NextControl || command === PlayerModel.PreviousControl) {
+                archiveList.navigate(command === PlayerModel.NextControl)
             }
         }
 
         contentItem: ListView {
             id: archiveList
+            readonly property real rowWidth: width - archiveScroll.width
             objectName: "archiveGames"
-            implicitHeight: Math.min(window.height * 0.45, count * 42)
+            implicitHeight: Math.min(window.height * 0.45, contentHeight)
             clip: true
             model: player.archiveGames
             keyNavigationEnabled: true
             boundsBehavior: Flickable.StopAtBounds
-            ScrollBar.vertical: ScrollBar {}
+            ScrollBar.vertical: ScrollBar { id: archiveScroll }
             Accessible.name: qsTr("Games in the ZIP")
-            Keys.onReturnPressed: if (currentIndex >= 0) player.selectGame(currentIndex)
-            Keys.onEnterPressed: if (currentIndex >= 0) player.selectGame(currentIndex)
+            highlightMoveDuration: 0
+            Keys.onDownPressed: navigate(true)
+            Keys.onUpPressed: navigate(false)
+
+            function navigate(forward: bool) {
+                if (!count)
+                    return
+                // Read a tall selected name to its end before leaving it.
+                // Half a viewport of overlap keeps wrapped lines in context.
+                if (currentItem && currentItem.height > height) {
+                    const top = currentItem.y
+                    const bottom = top + currentItem.height - height
+                    if (forward && contentY < bottom - 0.5) {
+                        contentY = Math.max(top, Math.min(bottom, contentY + height / 2))
+                        return
+                    }
+                    if (!forward && contentY > top + 0.5) {
+                        contentY = Math.min(bottom, Math.max(top, contentY - height / 2))
+                        return
+                    }
+                }
+                if (currentIndex === (forward ? count - 1 : 0))
+                    return
+                if (currentIndex < 0)
+                    currentIndex = forward ? 0 : count - 1
+                else if (forward)
+                    incrementCurrentIndex()
+                else
+                    decrementCurrentIndex()
+                if (currentItem && currentItem.height > height)
+                    positionViewAtIndex(currentIndex, forward ? ListView.Beginning : ListView.End)
+                else
+                    positionViewAtIndex(currentIndex, ListView.Contain)
+            }
+
             delegate: ItemDelegate {
                 id: archiveRow
                 required property int index
                 required property string modelData
-                width: archiveList.width
+                width: archiveList.rowWidth
                 implicitHeight: Math.max(42, implicitContentHeight + topPadding + bottomPadding)
                 text: qsTr("%1. %2").arg(index + 1).arg(modelData)
                 highlighted: ListView.isCurrentItem
@@ -537,12 +563,17 @@ ApplicationWindow {
                 Accessible.selected: highlighted
                 onClicked: archiveList.currentIndex = index
                 onDoubleClicked: player.selectGame(index)
+                // Some platform themes consume Return in the focused delegate
+                // before the list can handle it.
+                Keys.onReturnPressed: event => { if (!event.isAutoRepeat && highlighted) player.selectGame(index) }
+                Keys.onEnterPressed: event => { if (!event.isAutoRepeat && highlighted) player.selectGame(index) }
                 contentItem: Label {
                     text: archiveRow.text
                     color: Theme.text
-                    font.weight: archiveRow.highlighted ? Font.DemiBold : Font.Normal
+                    font.weight: Font.Medium
                     textFormat: Text.PlainText
-                    elide: Text.ElideMiddle
+                    // Revisions can differ only in the middle of the path.
+                    wrapMode: Text.Wrap
                     verticalAlignment: Text.AlignVCenter
                 }
                 background: Rectangle {
