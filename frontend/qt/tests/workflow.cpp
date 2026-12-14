@@ -3183,11 +3183,17 @@ void Workflow::copyAndEndAfterFailedReturn()
 
     // A new boot must increment the recovered guest byte from 2 to 3.
     QTRY_VERIFY(visibleFocus(open));
-    QVERIFY(picker->setProperty("selectedFile", fixture));
-    press(open);
-    QTRY_VERIFY(pickerReady(window, picker));
-    QVERIFY(QMetaObject::invokeMethod(picker, "accept"));
-    reactivateOffscreen();
+    auto *area = item(window, "cartridgeDrop");
+    QVERIFY(area && area->isVisible());
+    const QPointF point = area->mapToScene(area->boundingRect().center()).toPoint();
+    QMimeData game;
+    game.setUrls({fixture});
+    QDragEnterEvent enter(point, Qt::CopyAction, &game, Qt::LeftButton, Qt::NoModifier);
+    QGuiApplication::sendEvent(window, &enter);
+    QVERIFY(enter.isAccepted());
+    QDropEvent drop(point, Qt::CopyAction, &game, Qt::LeftButton, Qt::NoModifier);
+    QGuiApplication::sendEvent(window, &drop);
+    QVERIFY(drop.isAccepted());
     QTRY_COMPARE_WITH_TIMEOUT(player.phase(), PlayerModel::Playing, 15000);
     QCOMPARE(player.installedPaks().first(), PlayerModel::ControllerPak);
     expectedCard[0x7fe0] = 3;
@@ -3196,7 +3202,10 @@ void Workflow::copyAndEndAfterFailedReturn()
     QTRY_COMPARE(player.phase(), PlayerModel::Paused);
     press(item(window, "returnButton"));
     QTRY_COMPARE(player.phase(), PlayerModel::Home);
-    QCOMPARE(readBytes(prior), foreignCard);
+    // The boot write can rotate the history checked above. The exported
+    // generation must remain unchanged independently of history ordering.
+    expectedCard[0x7fe0] = 2;
+    QCOMPARE(readBytes(exported), expectedCard);
 }
 
 void Workflow::createControllerCards()
