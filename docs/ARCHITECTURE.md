@@ -4219,7 +4219,7 @@ clocks. A duration is fixed when its line starts, so timing writes take effect
 on the next line. If cold guest code enables CTRL before setting V_SYNC,
 each line wraps to zero. The inherited H_SYNC gives 2048 clocks per line
 until changed. Writing zero explicitly still selects one clock with active
-output. Scanout fetch scheduling and analog timing remain outside the model.
+output. Actual pixel fetches and analog timing remain outside the model.
 
 `Machine::run_to_field` stops with `EventDue` just after the tick of a field
 start. RDRAM and `Machine::video_registers` then hold what a field-start
@@ -4236,8 +4236,10 @@ modes that cannot reach the active start on both parities, and counters
 without a regular leap line or wrap. It has no effect on guest scheduling.
 
 **VI requests and RDRAM timing.** On the timed cartridge path latch
-RGBA16 source geometry at each line start inside V_VIDEO, with nonzero
-WIDTH and horizontal step. Treat the first group as due on that edge,
+RGBA16 source geometry at each line start inside V_VIDEO with nonzero
+duration, WIDTH and horizontal step. A zero-length leap advances refresh
+but has no read interval. Only the following line can request a page
+on that tick. Treat the first group as due on the line edge,
 even with H_VIDEO closed. The [vertical-window contrast](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/qualification/memory.md#L1085-L1110)
 persists with no horizontal aperture. Place the first source pixel at
 ORIGIN plus twice the pixel offset. Use the integer part of the X offset

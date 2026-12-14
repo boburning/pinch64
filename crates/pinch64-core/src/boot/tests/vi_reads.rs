@@ -91,6 +91,28 @@ fn history(m: &Machine, address: u32) -> Option<RowAccess> {
 const THIRD: u64 = 5269;
 
 #[test]
+fn a_zero_length_leap_has_no_read_interval_but_both_lines_advance_refresh() {
+    // Line one would touch bank one. The 640-byte stride puts line
+    // two in bank two if it is still inside the vertical window.
+    for (leap, end, current, bank, first, second) in [
+        (1, 4, 2, 0x007f_3634, true, false),
+        (0, 4, 4, 0x007e_3634, false, false),
+        (0, 6, 4, 0x007e_3634, false, true),
+    ] {
+        let mut m = video_probe(&[0x1000_ffff, 0], 0x1f_ffc0, 0, 0x0002_0000 | end);
+        m.vi.as_mut().unwrap().write(8, leap);
+        let refresh = PhysicalAddress(0x0470_0010);
+        assert!(m.ri.as_mut().unwrap().write_word(refresh, 0x007e_3634));
+        // 2,048 NTSC VI clocks. A one-clock leap ends at tick 3946.
+        m.run(until(3944));
+        assert_eq!(m.video_registers().unwrap()[4], current);
+        assert_eq!(m.ri.as_ref().unwrap().read_word(refresh), Some(bank));
+        assert_eq!(history(&m, 0x10_0000), first.then_some(RowAccess::Change));
+        assert_eq!(history(&m, 0x20_1000), second.then_some(RowAccess::Change));
+    }
+}
+
+#[test]
 fn a_dma_on_the_group_tick_leaves_history_unknown_until_the_next_read() {
     let mut m = video_probe(&[0x1000_ffff, 0], 0x1f_ffc0, 0x006c_02ec, 0x0002_0008);
     // The single SP beat takes two ticks.
