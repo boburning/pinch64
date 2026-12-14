@@ -1466,6 +1466,79 @@ mod tests {
     }
 
     #[test]
+    fn cached_load_consumers_follow_encoded_fields_and_register_banks() {
+        // Pinned CPURegisterDependency. Stop on the LB itself so the
+        // next instruction's own cost (e.g. DIV) cannot hide the delay.
+        for (load, next, owed) in [
+            (0x8106_1000, 0x8d06_1004, 1), // same destination, LW
+            (0x8106_1000, 0x8d07_1004, 0), // unrelated LW
+            (0x8106_1000, 0x00c0_001a, 1), // DIV a2, zero
+            (0x8106_1000, 0x0000_3012, 0), // MFLO a2 (rd)
+            (0x810a_1000, 0x040a_0000, 1), // TLTI zero, 0 (rt encodes 10)
+            (0x8104_1000, 0x4080_3800, 1), // MTC0 zero, $7 (rs encodes 4)
+            (0x8104_1000, 0x4487_3000, 0), // MTC1 a3, f6
+            (0x8106_1000, 0x4486_0000, 1), // MTC1 a2, f0
+            (0x8106_1000, 0xc506_1004, 0), // LWC1 f6, $1004(t0)
+            (0x8106_1000, 0xe4c0_0000, 1), // SWC1 f0, 0(a2)
+            (0x8106_1000, 0x0cc0_0000, 0), // JAL target bits
+        ] {
+            let mut machine = stall_probe(CACHED_CODE, &[0x3c08_8000, 0x8d00_1000, 0, load, next]);
+            assert_eq!(run_probe(&mut machine, 4).retired, 4);
+            assert_eq!(pending_stall(&machine), owed, "{load:08x} -> {next:08x}");
+        }
+    }
+
+    #[test]
+    fn cached_load_consumers_preserve_a_chain_through_a_pending_store() {
+        let program = [
+            0x3c08_8000, // lui t0, $8000
+            0x3508_1000, // ori t0, t0, $1000
+            0x8d0b_0000, // lw t3, 0(t0)
+            0x8d6b_0004, // lw t3, 4(t3)
+            0xad0b_0008, // sw t3, 8(t0)
+            0x8d0c_0008, // lw t4, 8(t0)
+            0x518b_0002, // beql t4, t3, target
+            0,
+        ];
+        let mut machine = stall_probe(CACHED_CODE, &program);
+        machine.ram[0x1000..0x1008].copy_from_slice(&[0x80, 0, 0x10, 0, 1, 2, 3, 4]);
+        let mut ir = stall_probe(CACHED_CODE, &program);
+        ir.restore(&machine.snapshot());
+        assert_eq!(run_probe(&mut machine, 3).retired, 3);
+        assert_eq!(pending_stall(&machine), 45); // D-cache fill plus one delay
+        let first = machine.cpu.time.ticks();
+        assert_eq!(run_probe(&mut machine, 1).retired, 1);
+        assert_eq!(machine.cpu.time.ticks(), first + 46);
+        assert_eq!(machine.cpu.gpr[11], 0x0102_0304);
+        assert_eq!(pending_stall(&machine), 1);
+        let saved = crate::Snapshot::from_bytes(&machine.snapshot_bytes(), &machine).unwrap();
+        let request = RunRequest {
+            event_at: Some(crate::GuestTime::from_ticks(first + 47)),
+            instruction_budget: 8,
+            stop_at: None,
+        };
+        assert_eq!(machine.run(request).retired, 0);
+        assert_eq!(machine.cpu.pc, VirtualAddress(CACHED_CODE + 16));
+        let report = ir.run_integer_ir(request);
+        assert_eq!(report.ir_retired, 4);
+        assert_eq!(report.run.retired, 4);
+        assert_eq!(machine.state_digest(), ir.state_digest());
+        machine.restore(&saved);
+        assert_eq!(run_probe(&mut machine, 4).retired, 4);
+        assert_eq!(machine.cpu.time.ticks(), first + 52);
+        assert_eq!(machine.cpu.gpr[12], 0x0102_0304);
+        assert_eq!(machine.cpu.pc, VirtualAddress(CACHED_CODE + 36));
+        let report = ir.run_integer_ir(RunRequest {
+            event_at: None,
+            instruction_budget: 4,
+            stop_at: None,
+        });
+        assert_eq!(report.ir_retired, 4);
+        assert_eq!(report.run.retired, 4);
+        assert_eq!(machine.state_digest(), ir.state_digest());
+    }
+
+    #[test]
     fn cached_integer_load_interlock_outlasts_a_miss_across_restore() {
         let program = [
             0x3c08_8000, // lui t0, $8000

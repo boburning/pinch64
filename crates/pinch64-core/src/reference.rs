@@ -1392,7 +1392,7 @@ impl Machine {
     }
 
     /// The instruction after a delay slot is at the branch's resume PC.
-    fn charge_read_interlock(&mut self, gpr: usize) {
+    fn charge_read_interlock(&mut self, source: cpu_stall::GprRead, gpr: usize) {
         if self.cpu_stall.is_none() || gpr == 0 {
             return;
         }
@@ -1402,7 +1402,7 @@ impl Machine {
         );
         if self
             .cached_kernel_instruction(pc)
-            .is_some_and(|word| cpu_stall::integer_alu_matches(word, gpr))
+            .is_some_and(|word| source.interlocks(word, gpr))
         {
             self.charge_stall(cpu_stall::READ_INTERLOCK);
         }
@@ -1458,7 +1458,7 @@ impl Machine {
             }
             .ok_or(unsupported)?;
             self.write_register(gpr, value);
-            self.charge_read_interlock(gpr);
+            self.charge_read_interlock(cpu_stall::GprRead::Cop0, gpr);
         }
         Ok(InstructionFlow::Sequential)
     }
@@ -2021,7 +2021,7 @@ impl Machine {
             DataWidth::Doubleword => u64::from_be_bytes(self.read_data(address, mapped)?),
         };
         if cached {
-            self.charge_read_interlock(output);
+            self.charge_read_interlock(cpu_stall::GprRead::Load, output);
         }
         Ok(value)
     }
@@ -2784,7 +2784,7 @@ impl Machine {
             let cached = mapped.cached;
             self.read_ram_bytes(address, mapped, &mut bytes[lanes])?;
             if cached {
-                self.charge_read_interlock(register);
+                self.charge_read_interlock(cpu_stall::GprRead::Load, register);
             }
             let value = u64::from_be_bytes(bytes);
             self.write_register(
@@ -3156,7 +3156,7 @@ impl Machine {
                 cop0.ll_addr = ll_addr;
                 cop0.ll_bit = true;
                 if cached {
-                    self.charge_read_interlock(register);
+                    self.charge_read_interlock(cpu_stall::GprRead::Load, register);
                 }
                 value
             }

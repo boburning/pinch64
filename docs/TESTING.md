@@ -1001,7 +1001,11 @@ ADDIU at a deadline, with Compare enabled and during SP DMA. A cached
 load in a branch slot can leave a clock pending on either exit. Change the
 fallthrough instruction outside the compiled region and recheck the
 decision. Include a forward exit with a load in its slot and a read-only
-leaf that exits before TEQ after a completed load delay.
+leaf that exits before TEQ after a completed load delay. A warm loop of
+LW, SW of the loaded word, LW, BNE on the reloaded value and a register
+update in the slot takes seven clocks. Exercise a deadline after the
+next load delay and before the branch. On a likely fallthrough, check
+that the load delay has elapsed and only the annul clock remains pending.
 
 For a linear fill, a loop can instead store
 one invariant word or doubleword to uncached KSEG1 RDRAM and advance the
@@ -1084,7 +1088,8 @@ generated stores contribute no byte reads.
 A loop that calls one bounded read-only leaf
 can consume up to four live cached words at invariant addresses, with call and
 return slots accounted for. A signed word divide updates HI and LO and
-occupies 37 clocks in a warm cartridge loop. Check a deadline inside the
+occupies 37 clocks in a warm cartridge loop. Count a delay from an
+immediately preceding load of the divisor separately. Check a deadline inside the
 interlock, including the pending ticks after restore. A branch that skips
 the divide incurs no divide stall. A true equality trap immediately after
 the divide must leave its result and stall intact when exiting before the

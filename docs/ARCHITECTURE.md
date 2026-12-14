@@ -1874,8 +1874,25 @@ The [immediate](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d
 and [arithmetic, logical and shift pairs](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/timing/mod.rs#L9728-L10249)
 exercise the encoded fields. A match on both fields costs one tick in
 total. A load to GPR zero or a match only on rd costs none. This model
-is limited to supported encodings. Uncached data and other consumer
-classes need separate timing evidence.
+is limited to supported encodings. Uncached data needs separate timing
+evidence.
+
+For cached integer loads the immediate consumer can also be a
+[move or HI/LO instruction](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/timing/mod.rs#L9188-L9726),
+[trap or memory operation](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/timing/mod.rs#L10269-L10798),
+or [branch or register jump](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/timing/mod.rs#L10818-L11311).
+Compare both fields for integer operations and COP0 moves, including the
+operation selector in REGIMM or COP0 and the destination of another
+integer load. COP1 compares only its GPR field (rt for a transfer, rs for
+a memory address). A direct jump target does not denote a GPR. The
+extension from JR to JALR, from immediate to register traps and across
+the REGIMM family is inferred. CACHE timing remains separate.
+
+Keep the narrower arithmetic, logic and shift rule after MFC0/DMFC0.
+Applying the load rule to MFC0 Count followed by BEQ moves the
+[Compare polling probe](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cop0/compare.rs#L112-L155)
+out of phase under this clock model. Its 50-Count case needs 16 loop
+iterations. The physical pipeline edge remains unqualified.
 
 Generated loops reserve the longest path before entry. Count only the
 load delays on the path that executes, including any prefix before a
