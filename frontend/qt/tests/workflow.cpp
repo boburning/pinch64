@@ -3299,7 +3299,9 @@ void Workflow::createControllerCards()
     QVERIFY(QTest::qWaitForWindowActive(window));
     QTRY_VERIFY(visibleFocus(importCard));
     QTRY_VERIFY(window->property("setupFeedback").toString().startsWith(QStringLiteral("Restored this game’s card.")));
-    QTRY_VERIFY(resultInView(importCard));
+    QTRY_VERIFY2(resultInView(importCard), qPrintable(QStringLiteral("viewport %1, action top %2, feedback bottom %3")
+        .arg(viewport->height()).arg(importCard->mapToItem(viewport, QPointF()).y())
+        .arg(feedback->mapRectToItem(viewport, feedback->boundingRect()).bottom())));
     for (const auto &path : {active, retained}) {
         QFile file(path);
         QVERIFY(file.open(QIODevice::ReadOnly));

@@ -1210,6 +1210,20 @@ ApplicationWindow {
                                         recoveryPicker.open()
                                     }
                                 }
+                                Basic.Label {
+                                    id: setupMessage
+                                    objectName: "setupMessage"
+                                    width: parent.width
+                                    visible: text.length > 0
+                                    text: window.setupFeedback
+                                    color: Theme.text
+                                    wrapMode: Text.WordWrap
+                                    Accessible.role: Accessible.Paragraph
+                                    onTextChanged: if (setupMessage.text && window.home) {
+                                        Accessible.announce(setupMessage.text, Accessible.Polite)
+                                        Qt.callLater(window.revealScrollItem, homeView, setupMessage)
+                                    }
+                                }
                                 PlayerButton {
                                     id: openPausedButton
                                     objectName: "openPausedButton"
@@ -1217,21 +1231,6 @@ ApplicationWindow {
                                     Accessible.description: qsTr("Copy saves or change Paks before the game starts.")
                                     enabled: window.canOpen
                                     onClicked: gamePicker.choose(true)
-                                }
-                            }
-                            Basic.Label {
-                                id: setupMessage
-                                objectName: "setupMessage"
-                                Layout.fillWidth: true
-                                Layout.topMargin: Theme.space
-                                visible: text.length > 0
-                                text: window.setupFeedback
-                                color: Theme.text
-                                wrapMode: Text.WordWrap
-                                Accessible.role: Accessible.Paragraph
-                                onTextChanged: if (setupMessage.text && window.home) {
-                                    Accessible.announce(setupMessage.text, Accessible.Polite)
-                                    Qt.callLater(window.revealScrollItem, homeView, setupMessage)
                                 }
                             }
                             Label {
