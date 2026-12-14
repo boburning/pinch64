@@ -158,6 +158,13 @@ impl Machine {
                 && stall.pending != 0
             {
                 if !INTEGER_IR && stall.pending >= 2 {
+                    // Use the existing debt check to identify a possible
+                    // block entry, even when a request split the wait.
+                    // Dispatch still pays every clock before probing it.
+                    #[cfg(feature = "native-cpu")]
+                    if NATIVE {
+                        block_start = true;
+                    }
                     match self.skip_stall_ticks(&request, stall.pending) {
                         Ok(false) => {}
                         Ok(true) => continue,
@@ -266,10 +273,7 @@ impl Machine {
                     ir_retired += u64::from(used_ir);
                     #[cfg(feature = "native-cpu")]
                     if NATIVE {
-                        // Count recurring branch targets and successors of
-                        // longer stalls without probing every ordinary PC.
-                        block_start = prior_slot.is_some()
-                            || self.cpu_stall.is_some_and(|stall| stall.pending >= 2);
+                        block_start = prior_slot.is_some();
                     }
                     if !INTEGER_IR {
                         observed_edge = prior_slot.filter(|slot| {

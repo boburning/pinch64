@@ -173,10 +173,10 @@ fn discover(
                 && let Some(slot_op) = IntegerOp::lower(slot, Some(cop0))
                 && let Some((step, producer)) = decode(slot, slot_op)
             {
+                let target =
+                    VirtualAddress((at.0 + 4).wrapping_add_signed(i64::from(displacement) * 4));
                 branch = Some(Branch {
-                    target: VirtualAddress(
-                        (at.0 + 4).wrapping_add_signed(i64::from(displacement) * 4),
-                    ),
+                    target,
                     take_when_true,
                 });
                 clocks += previous.map_or(0, |p| p.internal_wait(word));
@@ -184,6 +184,8 @@ fn discover(
                 steps.extend([
                     Step::Branch {
                         condition: lower_expression(condition),
+                        // No pending interlock may cross a generated backedge.
+                        repeat_when: (target == pc && producer.is_none()).then_some(take_when_true),
                     },
                     step,
                 ]);
@@ -358,6 +360,18 @@ impl Machine {
             *site = Site::default();
             return None;
         }
+        // Only register writes and checked D-cache hits can precede a
+        // repeated branch. They leave the verified I-cache view and all
+        // deadlines intact. Every transfer still checks its live address.
+        let passes = if count != full {
+            0
+        } else if block.code.repeats() {
+            let elapsed = full as u64 + u64::from(block.timing[full - 1].0);
+            let room = (request.instruction_budget - retired) / full as u64;
+            u16::try_from(room.min(ticks / elapsed)).unwrap_or(u16::MAX)
+        } else {
+            1
+        };
         let mut memory = Memory {
             cop0,
             cache: self.dcache.as_mut()?,
@@ -366,14 +380,16 @@ impl Machine {
         };
         let progress = block
             .code
-            .run(&mut self.cpu.gpr, count == full, |tag, address, value| {
+            .run(&mut self.cpu.gpr, passes, |tag, address, value| {
                 memory.access(tag, address, value)
             });
         let completed = progress.retired;
+        let prior = u64::from(progress.prior_passes);
+        let total = prior * full as u64 + completed as u64;
         stats.entries += 1;
         stats.data_guard += u64::from(completed < count);
         stats.side_exits += u64::from(completed < full);
-        if completed == 0 {
+        if total == 0 {
             stats.zero_retirement_entries += 1;
             site.misses += 1;
             if site.misses == MAX_EMPTY_ENTRIES {
@@ -383,7 +399,13 @@ impl Machine {
             return None;
         }
         site.misses = 0;
-        let (internal, producer) = block.timing[completed - 1];
+        // A refusal on the first access of a later pass leaves the
+        // machine at the entry with no producer carried across the slot.
+        let (internal, producer) = if completed == 0 {
+            (0, None)
+        } else {
+            block.timing[completed - 1]
+        };
         let mut completed_slot = None;
         self.cpu.pc = VirtualAddress(pc.0 + completed as u64 * 4);
         if let Some(branch) = &block.branch
@@ -408,18 +430,20 @@ impl Machine {
                 self.cpu.delay_slot = Some(slot);
             }
         }
-        let completed = completed as u64;
-        stats.retired += completed;
+        stats.retired += total;
+        if block.code.repeats() {
+            stats.iterations += prior + u64::from(completed == full);
+        }
         let stalls = if self.cpu_stall.is_some() {
             if let Some(producer) = producer {
                 self.leave_native_interlock(producer);
             }
-            u64::from(internal)
+            prior * u64::from(block.timing[full - 1].0) + u64::from(internal)
         } else {
             0
         };
-        debug_assert!(completed + stalls <= ticks);
-        self.advance_native_time(completed, stalls);
-        Some((completed, completed_slot))
+        debug_assert!(total + stalls <= ticks);
+        self.advance_native_time(total, stalls);
+        Some((total, completed_slot))
     }
 }

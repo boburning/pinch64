@@ -158,6 +158,8 @@ an assumed per-instruction full-state spill would address the wrong problem.
 The [hot block experiment](../crates/pinch64-core/src/reference/native/block.rs)
 extends this approach beyond loop shapes. It counts recurring entry PCs after
 completed branch slots and longer stalls, behind the existing accelerators.
+The stall check can identify an entry even when a request or a restore
+resumes partway through the wait. All outstanding clocks are still due.
 It lowers a bounded resident prefix of integer operations through the shared
 decoder, including accesses whose addresses depend on earlier loads. Each
 transfer consults the machine's live cache and protection state through a
@@ -176,6 +178,15 @@ including exception attribution to the branch. A complete slot offers its
 successor to the same idle, loop and block paths as an ordinary slot. A
 deadline or stop can leave the branch and slot to ordinary execution. Likely
 branches, linking branches and nested control flow remain outside this path.
+
+A direct branch back to the start of a block can stay in generated code
+when its slot leaves no producer to interlock the next pass. The core bounds
+the pass count by retirements and elapsed clocks through the next permitted
+boundary. The same resident instructions and stop checks apply to each pass.
+Every data transfer still consults live state. The return distinguishes
+earlier complete passes from the final prefix, which can be empty if the
+first access of the next pass fails. A full pass counter returns control
+to dispatch, where execution can continue.
 
 General program discovery, persisted program knowledge, persisted native code
 and autonomous preparation are not established by this source. Existing
