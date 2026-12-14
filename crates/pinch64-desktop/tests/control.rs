@@ -1596,6 +1596,12 @@ fn a_checkpoint_restores_guest_output_and_retains_receipts_across_connections() 
     let dir = out_dir("desktop-control-checkpoints");
     let pcm = dir.join("guest.pcm");
     let trace = dir.join("guest.trace");
+    let archives = [&pcm, &trace].map(|path| {
+        let archive = path.with_added_extension("archive");
+        std::fs::write(path, b"previous run").unwrap();
+        std::fs::hard_link(path, &archive).unwrap();
+        archive
+    });
     let desktop = Desktop::launch(
         &dir,
         "audio",
@@ -1747,6 +1753,9 @@ fn a_checkpoint_restores_guest_output_and_retains_receipts_across_connections() 
         assert_eq!(fresh["timeline"], 1);
     }
     desktop.quit(&mut client);
+    for archive in archives {
+        assert_eq!(std::fs::read(archive).unwrap(), b"previous run");
+    }
     let traced = std::fs::read_to_string(trace).unwrap();
     let first_field = traced.lines().next().unwrap();
     assert_eq!(

@@ -939,7 +939,7 @@ fn run_session(options: &Options, startup: &mut Startup) -> Result<(), String> {
     startup.stage = "trace";
     let mut trace = match &options.trace {
         Some(path) => Some(std::io::BufWriter::new(
-            std::fs::File::create(path)
+            host::create_output_stream(path)
                 .map_err(|e| format!("cannot create {}: {e}", path.display()))?,
         )),
         None => None,

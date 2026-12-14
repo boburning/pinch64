@@ -523,6 +523,34 @@ fn publish_state_file(
     Ok(())
 }
 
+/// Open a live diagnostic stream after checking output paths. A new stream
+/// replaces only the requested name, leaving other hard links intact. As with
+/// File::create, readers may see an empty file or a prefix during the run.
+pub fn create_output_stream(path: &Path) -> io::Result<File> {
+    match OpenOptions::new().write(true).create_new(true).open(path) {
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+        opened => return opened,
+    }
+    // Follow a file symlink and require write access even when the parent
+    // directory permits replacement. Never truncate the original inode.
+    let target = fs::canonicalize(path)?;
+    let permissions = OpenOptions::new()
+        .write(true)
+        .open(&target)?
+        .metadata()?
+        .permissions();
+    let (stage, file) = create_staging_file(&target)?;
+    if let Err(error) = file
+        .set_permissions(permissions)
+        .and_then(|()| fs::rename(&stage, &target))
+    {
+        drop(file);
+        let _ = fs::remove_file(stage);
+        return Err(error);
+    }
+    Ok(file)
+}
+
 fn create_staging_file(path: &Path) -> io::Result<(PathBuf, File)> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let mut options = OpenOptions::new();
@@ -727,6 +755,31 @@ mod tests {
         assert_eq!(fs::read(&path).unwrap(), b"first");
         assert_eq!(fs::read(&stage).unwrap(), b"interrupted");
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_live_stream_follows_a_symlink_without_truncating_archived_links() {
+        let dir = std::env::temp_dir().join(format!("pinch64-stream-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let target = dir.join("pcm");
+        let archive = dir.join("previous");
+        let link = dir.join("link");
+        fs::write(&target, b"old").unwrap();
+        fs::hard_link(&target, &archive).unwrap();
+        std::os::unix::fs::symlink("pcm", &link).unwrap();
+        let blocked = target.with_added_extension("partial");
+        fs::create_dir(&blocked).unwrap();
+        assert!(create_output_stream(&link).is_err());
+        assert_eq!(fs::read(&target).unwrap(), b"old");
+        fs::remove_dir(blocked).unwrap();
+
+        let mut stream = create_output_stream(&link).unwrap();
+        stream.write_all(b"new").unwrap();
+        assert!(link.is_symlink());
+        assert_eq!(fs::read(&target).unwrap(), b"new");
+        assert_eq!(fs::read(&archive).unwrap(), b"old");
         fs::remove_dir_all(dir).unwrap();
     }
 
