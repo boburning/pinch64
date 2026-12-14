@@ -538,15 +538,8 @@ impl Machine {
                 progress
             }
             RegionData::Indexed(indexed) => {
-                // The last slot can leave a pending wait. Even if no
-                // full wait fits, one iteration still fits without it.
-                let bound = if timed {
-                    with_stalls(cpu_stall::StoreBuffer::MAX_WAIT).unwrap_or(NonZeroU32::MIN)
-                } else {
-                    limit
-                };
                 let Some(batch) =
-                    indexed.run(self, &region.code, bound, base_retired + access_cost)
+                    indexed.run(self, &region.code, limit, base_retired + access_cost, ticks)
                 else {
                     engine.stats.data_guard += 1;
                     return None;

@@ -163,6 +163,7 @@ impl Indexed {
         code: &CompiledLoop,
         limit: NonZeroU32,
         clocks: u64,
+        mut ticks: u64,
     ) -> Option<Batch> {
         if machine.cop0.as_ref()?.watch_lo & 3 != 0
             || machine.mi_repeat_active()
@@ -180,6 +181,14 @@ impl Indexed {
         let mut pending = 0;
         let mut end = BatchEnd::Complete;
         while progress.iterations < limit.get() {
+            // Reserve a full lap before even a partial lookup exit. Only
+            // the preceding store's actual wait must fit here. The next
+            // slot can leave its own wait outstanding at the boundary.
+            let cost = clocks + u64::from(pending);
+            if cost > ticks {
+                break;
+            }
+            ticks -= cost;
             // KSEG1 writes bypass both caches. Even an alias cannot
             // change a guarded instruction or either cached input.
             let Some(word) = self.lookup(machine) else {
