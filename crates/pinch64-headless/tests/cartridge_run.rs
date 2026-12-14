@@ -209,6 +209,20 @@ fn run_json_with(command: &mut Command, image: &Path, extra: &[&str]) -> (Output
     (output, json)
 }
 
+fn assert_restored_roundtrip(report: &mut Value, after_request: u32) {
+    let roundtrip = report.as_object_mut().unwrap().remove("roundtrip").unwrap();
+    assert_eq!(roundtrip["after_request"], after_request);
+    assert_eq!(roundtrip["status"], "restored");
+    assert!(roundtrip["bytes"].as_u64().is_some_and(|bytes| bytes > 0));
+    let sha256 = roundtrip["sha256"].as_str().unwrap();
+    assert_eq!(sha256.len(), 64);
+    assert!(
+        sha256
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    );
+}
+
 #[cfg(feature = "native-rsp")]
 #[test]
 fn rsp_block_stats_are_opt_in_and_report_generated_execution() {
@@ -1383,13 +1397,16 @@ mod rendered {
         assert_eq!(pixel(63, 80), [0, 31, 0], "no horizontal shift");
         assert_eq!(pixel(256, 80), [0, 31, 0], "no horizontal shift");
 
-        // A second process reports the same digests.
-        let (_, mut again) = run_json(
+        // Restore after the first scanout and compare the remaining fields
+        // against the uninterrupted fill and scanout checks above.
+        let (output, mut again) = run_json(
             &rom,
             &[
                 "--fields",
                 "3",
                 "--render",
+                "--roundtrip-after",
+                "1",
                 "--replay-trace",
                 "--memory",
                 FRAMEBUFFER,
@@ -1397,6 +1414,9 @@ mod rendered {
                 "307200",
             ],
         );
+        assert!(output.status.success(), "{again}");
+        assert!(json.get("roundtrip").is_none());
+        assert_restored_roundtrip(&mut again, 1);
         // Build the desktop's XRGB8888 byte stream directly from the exported PPM.
         let xrgb: Vec<_> = rgb
             .as_chunks::<3>()
@@ -1643,6 +1663,47 @@ fn a_matching_memory_marker_does_not_hide_a_halt() {
     assert_eq!(json["memory_objective"]["status"], "halted");
     assert_eq!(json["memory_objective"]["after_request"], 1);
     assert_eq!(json["halt"]["kind"], "unsupported_address");
+}
+
+#[test]
+fn roundtrip_requires_a_request_after_the_restore_boundary() {
+    let scratch = Scratch::new("roundtrip-boundary");
+    let rom = scratch.file("idle.z64", &image(&IDLE, &[]));
+    let output = pinch64(&[
+        "cartridge",
+        "run",
+        "--fields",
+        "2",
+        "--roundtrip-after",
+        "2",
+        rom.to_str().unwrap(),
+    ]);
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("--roundtrip-after"), "{stderr}");
+
+    // The compatibility IPL3 copies the idle loop to 0x400. The marker is
+    // present after the first request, so there is no next request to resume.
+    for after_request in [1, 2] {
+        let (output, report) = run_json(
+            &rom,
+            &[
+                "--fields",
+                "3",
+                "--roundtrip-after",
+                &after_request.to_string(),
+                "--until-memory",
+                "0x400:1000ffff",
+            ],
+        );
+        assert_eq!(output.status.code(), Some(1), "{report}");
+        assert_eq!(report["memory_objective"]["status"], "matched");
+        assert_eq!(report["fields"].as_array().unwrap().len(), 1);
+        assert_eq!(report["roundtrip"]["after_request"], after_request);
+        assert_eq!(report["roundtrip"]["status"], "not_reached");
+        assert!(report["roundtrip"].get("bytes").is_none());
+        assert!(report["roundtrip"].get("sha256").is_none());
+    }
 }
 
 #[test]
@@ -2196,6 +2257,8 @@ fn an_input_script_drives_controllers_per_field() {
         &range,
         "--input",
         input.to_str().unwrap(),
+        "--input-digest",
+        "--replay-trace",
     ];
     let (output, json) = run_json(&rom, &args);
     assert!(output.status.success(), "{json}");
@@ -2213,6 +2276,17 @@ fn an_input_script_drives_controllers_per_field() {
         sha256_hex(&expected).as_str(),
         "{json}"
     );
+
+    // Only port 1 is connected in the first field. After restore port 3
+    // connects, then port 1's buttons and stick change.
+    let (output, mut restored) = run_json(
+        &rom,
+        &[args.as_slice(), &["--roundtrip-after", "1"]].concat(),
+    );
+    assert!(output.status.success(), "{restored}");
+    assert!(json.get("roundtrip").is_none());
+    assert_restored_roundtrip(&mut restored, 1);
+    assert_eq!(restored, json);
 
     #[cfg(feature = "native-cpu")]
     {

@@ -134,6 +134,10 @@ enum CartridgeAction {
         /// canonical guest state each time, which can slow down long replays.
         #[arg(long)]
         replay_trace: bool,
+        /// Encode and restore the live session after N requests, then
+        /// continue the input script. Requires N < --fields. No state file.
+        #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..), conflicts_with = "sd_card")]
+        roundtrip_after: Option<u32>,
         /// Report the last connected Joybus poll per port in each request.
         #[arg(long)]
         controller_polls: bool,
@@ -382,6 +386,7 @@ fn main() -> ExitCode {
                     render,
                     rdp_draws,
                     replay_trace,
+                    roundtrip_after,
                     controller_polls,
                     cpu_exceptions,
                     ai_activity,
@@ -413,6 +418,7 @@ fn main() -> ExitCode {
                     render,
                     rdp_draws,
                     replay_trace,
+                    roundtrip_after,
                     controller_polls,
                     cpu_exceptions,
                     ai_activity,

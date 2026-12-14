@@ -758,14 +758,43 @@ the trace, including on blank or halted requests. Text mode prefixes each
 row with `Trace `. Hashing state on every request costs time. Leave tracing
 off when measuring throughput.
 
+To exercise the session codec at a specific boundary, add
+`--roundtrip-after N` to a second run with the same starting inputs. For
+example, replay the 30 requests above with a restore after request 12.
+
+```sh
+pinch64 cartridge run --fields 30 --input play.script --render --replay-trace \
+  --roundtrip-after 12 --format json IMAGE.z64 > restored.json
+jq -e '.roundtrip.status == "restored" and .halt == null and (.fields | length) == 30' restored.json
+jq -r '.fields[].replay_trace' replay.json > uninterrupted.trace
+jq -r '.fields[].replay_trace' restored.json | diff -u uninterrupted.trace -
+```
+
+Choose `1 <= N < --fields`. Immediately before request N+1, the runner
+encodes the live checkpoint, decodes it and restores it in the same
+session. Blank requests count. Script indices and accumulated observations
+continue. With `--render` this exercises renderer rebuilding. The bytes
+stay in memory. SD images are excluded because the checkpoint would
+duplicate the entire card.
+
+The optional JSON `roundtrip` object (text line `Roundtrip`) gives
+`after_request` and `status`. A successful restore adds `bytes` and
+`sha256` for the encoded checkpoint. A halt or matched objective before
+request N+1 gives `not_reached`. An unavailable checkpoint, decode or
+restore error gives `failed` and stops before consuming another input.
+Both outcomes fail the command and retain the completed request report.
+Check the command exit status as well as the traces. A successful restore
+alone cannot establish equivalent continuation, fresh-process compatibility
+or durable writes.
+
 Use `--input-digest` to compare the controller states delivered to the
 worker across runs. Text reports `Input SHA-256` and JSON adds
 `input_sha256`. Hash the requests in order, including those that produce
 no field or halt. Each contributes 20 bytes, five per port from 1 to 4.
 An empty port contributes five zero bytes. A connected pad contributes
 `01`, the two button bytes (high first), then X and Y as signed two’s
-complement bytes. There is no header or padding. Zero requests give the
-SHA-256 of the empty string.
+complement bytes. There is no header or padding. Before its first request a paused
+Qt session reports the SHA-256 of the empty string.
 
 Compare fresh runs with matching media, settings, initial state and request
 counts. The [Qt player](../frontend/qt/README.md) can report the same digest
@@ -878,7 +907,8 @@ Check `format` before interpreting a report. Startup stages are
 `output_paths` (destination checks, including an existing
 `--sd-card-out`), `read_image` (also the `--sd-card` image), `read_save`,
 `read_pak` (Pak files or conflicting assignments), `boot`
-(including image or save rejection), `input` (script loading or validation)
+(including image or save rejection), `input` (script loading or validation, or
+a roundtrip boundary outside the request budget)
 and `renderer`. Only a missing `rdp` build feature gives `unsupported`.
 Other startup failures, including Vulkan initialization failures, give
 `error`. Details on stderr can include local paths. A halt during the first
