@@ -378,7 +378,8 @@ Keep 64DD media and their backups separate as well.
 
 The core with `--features rdp` cross-builds for Android with the pinned NDK
 (r30, `30.0.16248370`, from [DEPENDENCIES](../../docs/DEPENDENCIES.md)) and
-API level 26, the Android app's minimum:
+API level 26, the Android app's minimum. On a Linux host, with the
+paraLLEl-RDP submodule initialized:
 
 ```bash
 ndk=/path/to/android-ndk-r30/toolchains/llvm/prebuilt/linux-x86_64/bin
@@ -394,8 +395,11 @@ for arch in aarch64 x86_64; do
 done
 ```
 
+Each build writes `target/<triple>/release/libpinch64_libretro.so`.
 `pinch64-rdp` links the NDK's C++ runtime statically on Android, so the
-library needs only `libc.so`, `libdl.so` and `liblog.so`. volk loads the
+library needs only `libc.so`, `libdl.so` and `liblog.so`. Set
+`CXXSTDLIB=c++_shared` when linking into a module that already uses the shared
+runtime, such as a Qt for Android app. volk loads the
 Vulkan loader at run time. The load segments are 16 KiB aligned, as
 Android 15 devices with 16 KiB pages require. This is a build check only.
 Loading the core in RetroArch for Android, the Android app's own renderer

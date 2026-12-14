@@ -164,9 +164,13 @@ fn main() {
         c.define("VK_USE_PLATFORM_WIN32_KHR", None);
         cxx.define("VK_USE_PLATFORM_WIN32_KHR", None);
     }
-    if target_os == "android" {
-        // Link the NDK's C++ runtime statically, so the Android app and a
-        // libretro core need not ship libc++_shared.so beside the library.
+    // A libretro core exports only C symbols, so on Android it links the
+    // NDK's C++ runtime statically and ships no libc++_shared.so. A module
+    // that already links c++_shared, such as a Qt for Android app, must not
+    // add a second runtime: setting cc's CXXSTDLIB (for example
+    // CXXSTDLIB=c++_shared) keeps cc's choice instead.
+    let static_cxx = target_os == "android" && !cxx_stdlib_overridden();
+    if static_cxx {
         cxx.cpp_link_stdlib(None);
     }
     c.compile("pinch64_volk");
@@ -178,14 +182,32 @@ fn main() {
     match target_os.as_str() {
         "windows" => println!("cargo:rustc-link-lib=winmm"),
         "android" => {
-            println!("cargo:rustc-link-lib=c++_static");
-            println!("cargo:rustc-link-lib=c++abi");
+            if static_cxx {
+                println!("cargo:rustc-link-lib=static:-bundle=c++_static");
+                println!("cargo:rustc-link-lib=static:-bundle=c++abi");
+            }
         }
         _ => {
             println!("cargo:rustc-link-lib=pthread");
             println!("cargo:rustc-link-lib=dl");
         }
     }
+}
+
+/// Whether one of the variables cc reads for the C++ runtime is set.
+fn cxx_stdlib_overridden() -> bool {
+    let target = env::var("TARGET").unwrap_or_default();
+    [
+        format!("CXXSTDLIB_{target}"),
+        format!("CXXSTDLIB_{}", target.replace('-', "_")),
+        "TARGET_CXXSTDLIB".to_owned(),
+        "CXXSTDLIB".to_owned(),
+    ]
+    .iter()
+    .any(|name| {
+        println!("cargo:rerun-if-env-changed={name}");
+        env::var_os(name).is_some()
+    })
 }
 
 fn normalize_source(path: &Path) {
