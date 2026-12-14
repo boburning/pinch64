@@ -1784,7 +1784,7 @@ mod tests {
     fn instruction_index_invalidate_matches_accu64_sweeps() {
         // Accu64 #1524. Keep the four-instruction loop and both Count
         // reads on line zero. Only the last sweep also invalidates
-        // that line and pays for a demand fetch on the next instruction.
+        // that line. ADDIU is already fetched. BNEZ pays the demand miss.
         for (op, first, expected) in [
             (0x0100_5025, 0x4020, [1022, 1023]), // or t2, t0, zero (control)
             (0xbd00_0000, 0x4020, [2300, 2300]), // cache Index Invalidate I, 0(t0)

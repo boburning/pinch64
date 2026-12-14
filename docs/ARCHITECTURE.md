@@ -2245,7 +2245,7 @@ Apply that cost to all supported operand aliases.
 
 [Accu64 ID 39](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/qualification/cpu.md#L440-L477)
 branches from a warm caller into each word of one instruction line,
-with both neighbors resident. The call and return take 3–4 Count warm
+with VI disabled and both neighbors resident. The call and return take 3–4 Count warm
 and 25–26 cold. Paired differences span 21–23 Count across two NTSC
 boots. Use the nominal 22 Count (44 extra CPU clocks) once per demand
 fill. Independently, including the executing line in the 511-index
@@ -2253,6 +2253,10 @@ sweep above costs 2,322 Count, also 22 more than the disjoint sweep.
 Extending this cost to sequential code, other mappings and busy
 devices is an inference. The model omits the longer samples seen
 [during AI transfers](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/qualification/cpu.md#L324-L357).
+A separate [beam-anchored VI test](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/qualification/cpu.md#L376-L435)
+measured cold calls of 28–29 Count with the display window closed
+and 28–53 with visible scanout on both boots. The nominal cost
+does not reproduce that baseline or the visible timing spread.
 
 For a clean load miss, [Accu64 #789](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/qualification/cpu.md#L1083-L1113)
 measured 20–21 Count beyond a hot isolated LW. With unknown row
