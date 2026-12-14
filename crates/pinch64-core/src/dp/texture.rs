@@ -5,7 +5,9 @@
 //! Keep this estimate separate from both host work and DPC_TMEM, which
 //! measures a different interval on hardware.
 
-use super::{Dpc, GuestTime, SYNC_FULL, accesses_rdram, framed_headers, rcp_counter_clock};
+use super::{
+    Dpc, GuestTime, OutputStage, SYNC_FULL, accesses_rdram, framed_headers, rcp_counter_clock,
+};
 
 // Host budget in distinct future edges. Even a full 24-bit address
 // space of alternating 8-byte uploads and SyncFulls fits from empty.
@@ -108,7 +110,12 @@ impl Dpc {
         }
         // A CPU store held for publication still owes its device tick.
         let first = self.next_due().expect("outstanding load");
-        (first > now || (first == now && self.tick_unfinished()))
+        let tail_owed = matches!(
+            self.stage,
+            OutputStage::Pending { tail_owed: true } | OutputStage::Applied
+        );
+        first != 0
+            && (first > now || (first == now && tail_owed))
             && self.syncs.len() <= MAX_PENDING_SYNCS
             && self.syncs.iter().is_sorted_by(|a, b| a < b)
             && self
@@ -183,6 +190,32 @@ mod tests {
     }
 
     #[test]
+    fn only_a_cpu_store_can_still_owe_the_edge_at_the_current_tick() {
+        let mut dpc = Dpc {
+            load_through: 112,
+            syncs: [112].into(),
+            ..Dpc::default()
+        };
+        for stage in [
+            OutputStage::Idle,
+            OutputStage::Deferred,
+            OutputStage::Pending { tail_owed: false },
+        ] {
+            dpc.stage = stage;
+            assert!(dpc.valid_completion(111));
+            assert!(!dpc.valid_completion(112));
+        }
+        for stage in [
+            OutputStage::Pending { tail_owed: true },
+            OutputStage::Applied,
+        ] {
+            dpc.stage = stage;
+            assert!(dpc.valid_completion(112));
+            assert!(!dpc.valid_completion(113));
+        }
+    }
+
+    #[test]
     fn pending_edges_must_fit_and_be_strictly_ordered_inside_the_upload_interval() {
         let mut dpc = Dpc {
             load_through: 200,
@@ -191,7 +224,7 @@ mod tests {
         };
         assert!(dpc.valid_completion(99));
         assert!(!dpc.valid_completion(100));
-        for times in [[200, 100], [100, 100], [100, 199], [100, 201]] {
+        for times in [[0, 200], [200, 100], [100, 100], [100, 199], [100, 201]] {
             dpc.syncs = times.into();
             assert!(!dpc.valid_completion(0));
         }

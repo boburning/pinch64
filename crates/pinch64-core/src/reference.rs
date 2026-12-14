@@ -1352,7 +1352,7 @@ impl Machine {
         }
     }
 
-    /// Any device access that can reprogram SI, AI, VI or PI calls this, so
+    /// Any CPU access that can reprogram DP, SI, AI, VI or PI calls this, so
     /// the next tick recomputes the device deadline.
     fn reschedule_devices(&mut self) {
         self.device_deadline = 0;
@@ -3134,9 +3134,6 @@ impl Machine {
                 crate::dp::Submitter::Cpu,
                 deferral.as_ref(),
             ) {
-                if let Some(due) = dp.next_due() {
-                    self.device_deadline = self.device_deadline.min(due);
-                }
                 return Ok(());
             }
             if dp.take_publish_request() {
