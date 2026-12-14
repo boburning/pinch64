@@ -839,7 +839,7 @@ tests check:
   `hello`, or a request before `hello`;
 - a recording made under control that replays to the same trace;
 - Rumble Pak requests that reach only their own controller's pad, for
-  `--rumble-pak` and for `--port-rumble-pak 2`;
+  `--rumble-pak` and for `--port-rumble-pak` on ports 2–4;
 - the `halted` and `frames` stop reasons, or with `--features rdp` a
   screenshot of the rendered field.
 

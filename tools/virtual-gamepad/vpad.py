@@ -9,7 +9,7 @@ and records every rumble request. Python 3 standard library only.
 
     vpad.py check
     vpad.py verify --desktop BIN --rumble-image IMAGE [--program PROGRAM] [--out DIR]
-    vpad.py ports --desktop BIN --image IMAGE [--out DIR]
+    vpad.py ports --desktop BIN --image IMAGE [--rumble-port N] [--out DIR]
     vpad.py serve
 
 See README.md in this directory.
@@ -430,6 +430,24 @@ def collapse(states):
     return [s for i, s in enumerate(states) if i == 0 or states[i - 1] != s]
 
 
+def stopped_through_sdl(log):
+    """Kernel cleanup stops and erases effects too. Require an accepted
+    zero upload for each played effect before its ID can be recycled."""
+    played = False
+    pending = set()
+    for _, kind, event in log:
+        effect = event["effect"]
+        if kind == "erase":
+            if effect in pending:
+                return False
+        elif kind == "play" and (event["strong"], event["weak"]) != (0, 0):
+            played = True
+            pending.add(effect)
+        elif kind == "upload" and event["accepted"] and (event["strong"], event["weak"]) == (0, 0):
+            pending.discard(effect)
+    return played and not pending
+
+
 def rumble_phase(args, pad, report):
     with pad.lock:
         start = len(pad.log)
@@ -453,25 +471,13 @@ def rumble_phase(args, pad, report):
     full = [d for _, kind, d in log if kind == "upload" and d["accepted"]
             and d["strong"] == 0xFFFF and d["weak"] == 0xFFFF]
     plays = [d for _, kind, d in log if kind == "play" and (d["strong"], d["weak"]) != (0, 0)]
-    # Closing the event node makes the kernel stop and erase every effect,
-    # so the pad going still proves nothing by itself. A stop through SDL is
-    # a zero-magnitude rumble: an upload of zeros after the last non-zero
-    # play and before the first erase. It comes from the desktop's own stop
-    # or from SDL_CloseJoystick, which also stops a pad with a pending rumble
-    # request; the two cannot be told apart from outside the process.
-    erase = next((i for i, (_, kind, _) in enumerate(log) if kind == "erase"), len(log))
-    last_on = max((i for i, (_, kind, d) in enumerate(log[:erase]) if kind == "play"
-                   and (d["strong"], d["weak"]) != (0, 0)), default=None)
-    stopped = last_on is not None and any(
-        kind == "upload" and (d["strong"], d["weak"]) == (0, 0)
-        for _, kind, d in log[last_on + 1:erase])
     checks = phase["checks"]
     checks["controller 1 named"] = named
     checks["clean exit"] = code == 0
     checks["full-strength rumble uploaded"] = bool(full)
     checks["rumble played"] = bool(plays)
     checks["pad vibrated while the guest ran"] = seen_vibrating
-    checks["pad stopped through SDL before its node closed"] = stopped
+    checks["pad stopped through SDL before its node closed"] = stopped_through_sdl(log)
     checks["pad still after exit"] = not pad.vibrating()
     checks["no vibration refusal"] = not any("cannot vibrate" in line for line in desktop.lines)
     checks["motor never ran without the pad"] = not any(
@@ -582,7 +588,10 @@ def ports(args):
     control = _control()
     os.makedirs(args.out, exist_ok=True)
     tag = f"{os.getpid()}"
-    report = {"checks": {}, "pads": {}, "ports": {}}
+    port_number = args.rumble_port
+    motor = port_number - 1
+    pak = ["--rumble-pak"] if motor == 0 else ["--port-rumble-pak", str(port_number)]
+    report = {"checks": {}, "pads": {}, "ports": {}, "rumble_port": port_number}
     checks = report["checks"]
     every, pads, desktop, session = [], [], None, None
     control_file = os.path.join(args.out, f"ports-{tag}.control")
@@ -614,7 +623,7 @@ def ports(args):
         for index in range(4):
             pads.append(new_pad(str(index + 1))[0])
         checks["four pads published as event nodes"] = True
-        desktop = Desktop(args.desktop, ["--scale", "1", "--cartridge", "--rumble-pak",
+        desktop = Desktop(args.desktop, ["--scale", "1", "--cartridge", *pak,
                                          "--control", control_file,
                                          "--record", os.path.join(args.out, "ports.script"),
                                          args.image], args.out, args.window)
@@ -668,56 +677,50 @@ def ports(args):
         checks["every port received its own player's state in every round"] = all(
             r["ports"] == r["expected"] for r in rounds)
 
-        # Rumble Pak in controller 1: the adapter asks port 1's pad, and the
-        # pad plays a non-zero effect.
-        first = pads[order.index(0)]
+        # SDL decides device order. Follow the paths observed at discovery.
+        target = pads[order.index(motor)]
         session.step(30)
-        observe_until(lambda o: (o["ports"][0]["rumble"] or {}).get("on"),
-                      "the adapter asked port 1's pad to vibrate")
-        for _ in deadline_loop("the Rumble Pak vibrates the pad on port 1"):
-            if _nonzero_plays(first):
-                break
-        checks["the Rumble Pak vibrates the pad on port 1"] = True
 
-        # Unplug port 2's pad while A is held; port 2 empties. A new pad
-        # takes the lowest free port, port 2, as a connected neutral pad.
-        second_index = order.index(1)
-        second = pads[second_index]
-        second.set({BTN_A: 1})
-        observe_until(lambda o: "south" in (o["ports"][1]["sdl"] or {}).get("buttons", []),
-                      "port 2 reads the held button")
-        second.close()
-        observe_until(lambda o: o["ports"][1]["path"] is None, "SDL removed the unplugged pad")
+        def target_on(observation):
+            # Keep the last reply even when the wrong controller was asked.
+            report["rumble"] = [p["rumble"] for p in observation["ports"]]
+            return (report["rumble"][motor] or {}).get("on")
+
+        observe_until(target_on, f"the adapter asked port {port_number}'s pad to vibrate")
+        checks["only the selected port requested rumble"] = all(
+            r is not None and r["on"] == (i == motor) and not r["refused"]
+            for i, r in enumerate(report["rumble"]))
+        vibrating = f"the Rumble Pak vibrates the pad on port {port_number}"
+        for _ in deadline_loop(vibrating):
+            if _nonzero_plays(target):
+                break
+        checks[vibrating] = True
+
+        # Keep the vibrating pad connected through exit. Use a non-keyboard
+        # port so the disconnected state is visible to the guest.
+        swap = 2 if motor == 1 else 1
+        index = order.index(swap)
+        removed = pads[index]
+        removed.set({BTN_A: 1})
+        observe_until(lambda o: "south" in (o["ports"][swap]["sdl"] or {}).get("buttons", []),
+                      f"port {swap + 1} reads the held button")
+        removed.close()
+        observe_until(lambda o: o["ports"][swap]["path"] is None, "SDL removed the unplugged pad")
         step = session.step(1)
-        checks["an unplugged port is empty"] = step["fields"][0]["ports"][1] is None
+        checks["an unplugged port is empty"] = step["fields"][0]["ports"][swap] is None
         replacement, node = new_pad("5")
-        pads[second_index] = replacement
-        observe_until(lambda o: o["ports"][1]["path"] == node, "the new pad took port 2")
-        report["ports"][second.name] = None  # unplugged
-        report["ports"][replacement.name] = 2
+        pads[index] = replacement
+        observe_until(lambda o: o["ports"][swap]["path"] == node, f"the new pad took port {swap + 1}")
+        report["ports"][removed.name] = None
+        report["ports"][replacement.name] = swap + 1
         step = session.step(1)
         checks["a new pad is connected and neutral"] = (
-            step["fields"][0]["ports"][1] == {"buttons": "0x0000", "x": 0, "y": 0})
+            step["fields"][0]["ports"][swap] == {"buttons": "0x0000", "x": 0, "y": 0})
         session.call("quit")
         session.close()
         session = None
         code = desktop.process.wait(args.timeout)
         checks["clean exit"] = code == 0
-        with first.lock:
-            log = list(first.log)
-        last_on = max((i for i, (_, kind, d) in enumerate(log) if kind == "play"
-                       and (d["strong"], d["weak"]) != (0, 0)), default=None)
-        checks["port 1's pad was stopped through SDL at exit"] = last_on is not None and any(
-            kind == "upload" and (d["strong"], d["weak"]) == (0, 0)
-            for _, kind, d in log[last_on + 1:])
-        # Over the whole run, every other pad, the unplugged one and its
-        # replacement included, got no force-feedback request.
-        asked = {}
-        for pad in every:
-            if pad is not first:
-                with pad.lock:
-                    asked[pad.name] = list(pad.log)
-        checks["no other pad was asked to vibrate"] = not any(asked.values())
     except BaseException as error:  # the report is written, then an interrupt re-raised
         report["error"] = f"{type(error).__name__}: {error}"
         checks.setdefault("completed", False)
@@ -736,12 +739,25 @@ def ports(args):
                 step_()
             except Exception as error:
                 report.setdefault("cleanup errors", []).append(repr(error))
+                checks["session and device cleanup"] = False
         if desktop is not None:
             report["stderr"] = desktop.lines
         errors = {pad.name: pad.error for pad in every if pad.error}
         if errors:
             report["force-feedback thread errors"] = errors
             checks["force-feedback threads healthy"] = False
+        # A timeout can itself be evidence of a routing error. Include
+        # every pad's events, including cleanup, even on that path.
+        feedback = {}
+        for pad in every:
+            with pad.lock:
+                feedback[pad.name] = list(pad.log)
+        report["force feedback"] = {name: summarize(log) for name, log in feedback.items()}
+    if "error" not in report:
+        checks[f"port {port_number}'s pad was stopped through SDL"] = stopped_through_sdl(
+            feedback[target.name])
+        checks["no other pad was asked to vibrate"] = not any(
+            log for name, log in feedback.items() if name != target.name)
     passed = bool(checks) and all(checks.values())
     report["passed"] = passed
     path = os.path.join(args.out, "ports-report.json")
@@ -796,6 +812,8 @@ def main():
     four.add_argument("--desktop", required=True, help="the pinch64-desktop binary")
     four.add_argument("--image", required=True,
                       help="a cartridge image whose guest runs a Rumble Pak motor")
+    four.add_argument("--rumble-port", type=int, choices=range(1, 5), default=1,
+                      help="controller whose motor the image runs (default: 1)")
     four.add_argument("--out", default="target/virtual-gamepad", help="output directory")
     four.add_argument("--timeout", type=float, default=30, help="seconds to wait for any condition")
     four.add_argument("--window", action="store_true", help="show the window instead of offscreen video")
