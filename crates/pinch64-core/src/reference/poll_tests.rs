@@ -1,25 +1,59 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use super::{
-    DATA, DelaySlot, ExecutionExit, GuestTime, LOOP_PC, Machine, NativeCpu, PhysicalAddress,
-    RunReport, RunRequest, VirtualAddress, budget, cached_address, check_dirty_cache_bytes, copy,
+use crate::{
+    ExecutionExit, GuestTime, Machine, PhysicalAddress, RunReport, RunRequest, VirtualAddress,
 };
 
+const LOOP_PC: VirtualAddress = VirtualAddress(0xffff_ffff_8000_0420);
+const DATA: PhysicalAddress = PhysicalAddress(0x2000);
+const ADDRESS: VirtualAddress = VirtualAddress(0xffff_ffff_8000_2000);
 const CODE: PhysicalAddress = PhysicalAddress(0x420);
 const ORIGINAL: [u8; 8] = [0x87, 0x65, 0x43, 0x21, 0x10, 0x32, 0x54, 0x76];
 const MODIFIED: [u8; 8] = [0x87, 0x65, 0x43, 0x22, 0x10, 0x32, 0x54, 0x76];
 const RESTORE: VirtualAddress = VirtualAddress(LOOP_PC.0 + 32 * 4);
-const BACKEDGE: DelaySlot = DelaySlot {
-    branch_pc: VirtualAddress(LOOP_PC.0 + 30 * 4),
-    resume_pc: LOOP_PC,
-};
 const RETIREMENTS: u64 = 35;
 // The 32 caller words and three callee words issue in order. LW to ADDIU,
 // SW to LHU, and LHU to BNE each add one clock on the warmed path.
 const CLOCKS: u64 = 38;
 
+fn budget(instruction_budget: u64) -> RunRequest {
+    RunRequest {
+        instruction_budget,
+        stop_at: None,
+        event_at: None,
+    }
+}
+
+fn copy(machine: &Machine) -> Machine {
+    let mut other = Machine::new(LOOP_PC);
+    other.restore(&machine.snapshot());
+    other
+}
+
+fn check_dirty(machine: &Machine, expected: &[u8; 8]) {
+    let cache = machine.dcache.as_ref().unwrap();
+    assert_eq!(cache.dirty_hit(ADDRESS, DATA), Some(DATA));
+    assert_eq!(cache.hit(ADDRESS, DATA).unwrap().read::<8>(DATA), *expected);
+}
+
+fn check_run(candidate: &mut Machine, request: RunRequest, expected: RunReport) {
+    #[cfg(feature = "native-cpu")]
+    let mut mixed = copy(candidate);
+    assert_eq!(candidate.run(request), expected);
+    #[cfg(feature = "native-cpu")]
+    {
+        let mut native = crate::reference::native::NativeCpu::default();
+        assert_eq!(mixed.run_native(request, &mut native), expected);
+        assert_eq!(mixed.state_digest(), candidate.state_digest());
+        assert_eq!(mixed.idle_ticks_skipped(), candidate.idle_ticks_skipped());
+        assert_eq!(native.stats().retired, 0);
+        assert_eq!(native.stats().reference_retired, expected.retired);
+    }
+}
+
 fn poll_program() -> [u32; 36] {
     let mut program = [0; 36];
+    program[31] = 0x0120_4825; // or t1, t1, zero (non-NOP slot)
     program[..9].copy_from_slice(&[
         0x8d09_0000, // loop: lw t1, 0(t0)
         0x252a_0001, // addiu t2, t1, 1
@@ -44,19 +78,19 @@ fn warm_poll(program: [u32; 36]) -> Machine {
     machine.cop0.as_mut().unwrap().config |= 1; // Cached KSEG0.
     machine.cpu_stall = Some(Default::default());
     machine.ram[DATA.0 as usize..][..8].copy_from_slice(&ORIGINAL);
-    machine.cpu.gpr[8] = cached_address(DATA.0).0;
+    machine.cpu.gpr[8] = ADDRESS.0;
     machine.cpu.gpr[13] = 0x4322;
     let warm = machine.run_integer_ir(budget(RETIREMENTS)).run;
     assert_eq!(warm.exit, ExecutionExit::BudgetExhausted);
     assert_eq!(warm.retired, RETIREMENTS);
     assert_eq!(machine.cpu.pc, LOOP_PC);
     assert_eq!(machine.cpu_stall.unwrap().pending, 0);
-    check_dirty_cache_bytes(&mut machine, DATA.0, &ORIGINAL);
+    check_dirty(&machine, &ORIGINAL);
     machine
 }
 
 #[test]
-fn native_poll_retires_only_complete_repeats_before_an_observation() {
+fn cached_poll_retires_only_complete_repeats_before_an_observation() {
     let machine = warm_poll(poll_program());
     let start = machine.cpu.time.ticks();
     let at = GuestTime::from_ticks(start + 10 * CLOCKS + 7);
@@ -79,12 +113,11 @@ fn native_poll_retires_only_complete_repeats_before_an_observation() {
     ] {
         let mut candidate = copy(&machine);
         let mut reference = copy(&machine);
-        let mut native = NativeCpu::default();
         let expected = RunReport {
             exit,
             retired: 10 * RETIREMENTS + prefix,
         };
-        assert_eq!(candidate.run_native(request, &mut native), expected);
+        check_run(&mut candidate, request, expected);
         assert_eq!(reference.run_integer_ir(request).run, expected);
         assert_eq!(candidate.state_digest(), reference.state_digest());
         assert_eq!(
@@ -95,17 +128,23 @@ fn native_poll_retires_only_complete_repeats_before_an_observation() {
         assert_eq!(candidate.cpu.gpr[9], 0xffff_ffff_8765_4321);
         assert_eq!(candidate.cpu.gpr[12], 0x4322);
         assert_eq!(candidate.cpu_stall.unwrap().pending, 1);
-        check_dirty_cache_bytes(&mut candidate, DATA.0, &MODIFIED);
+        check_dirty(&candidate, &MODIFIED);
         assert_eq!(candidate.observe_bytes(DATA, 8), Some(ORIGINAL.as_slice()));
         assert!(candidate.idle_ticks_skipped() >= RETIREMENTS);
         assert!(candidate.stall_ticks_skipped() >= CLOCKS - RETIREMENTS);
-        assert_eq!(native.stats().retired, 0);
-        assert_eq!(native.stats().reference_retired, expected.retired);
+        // Single retirement requests never qualify for the skip, and
+        // exercise the scalar interpreter independently of IR lowering.
+        let mut scalar = copy(&machine);
+        for _ in 0..expected.retired {
+            assert_eq!(scalar.run(budget(1)).retired, 1);
+        }
+        assert_eq!(scalar.state_digest(), candidate.state_digest());
+        assert_eq!(scalar.idle_ticks_skipped(), 0);
     }
 }
 
 #[test]
-fn native_poll_delivers_compare_after_the_store_interlock() {
+fn cached_poll_delivers_compare_after_the_store_interlock() {
     let mut candidate = warm_poll(poll_program());
     let start = candidate.cpu.time.ticks();
     // Four retirements, a load interlock and the store interlock.
@@ -121,11 +160,8 @@ fn native_poll_delivers_compare_after_the_store_interlock() {
         exit: ExecutionExit::InterruptDelivered,
         retired: 10 * RETIREMENTS + 4,
     };
-    assert_eq!(
-        candidate.run_native(budget(500), &mut NativeCpu::default()),
-        expected
-    );
-    assert_eq!(reference.run(budget(500)), expected);
+    check_run(&mut candidate, budget(500), expected);
+    assert_eq!(reference.run_integer_ir(budget(500)).run, expected);
     assert_eq!(candidate.cpu.time.ticks(), start + elapsed);
     assert_eq!(
         candidate.cop0.as_ref().unwrap().epc,
@@ -133,53 +169,44 @@ fn native_poll_delivers_compare_after_the_store_interlock() {
     );
     assert_eq!(candidate.state_digest(), reference.state_digest());
     assert!(candidate.idle_ticks_skipped() >= RETIREMENTS);
-    check_dirty_cache_bytes(&mut candidate, DATA.0, &MODIFIED);
+    check_dirty(&candidate, &MODIFIED);
 }
 
 #[test]
-fn native_poll_leaves_a_stop_inside_the_callee_to_reference() {
+fn cached_poll_leaves_a_stop_inside_the_callee_to_reference() {
     let mut candidate = warm_poll(poll_program());
     candidate.device_deadline = candidate.next_device_deadline();
     let mut reference = copy(&candidate);
-    let mut native = NativeCpu::default();
     let start = candidate.cpu.time.ticks();
     let request = RunRequest {
         stop_at: Some(RESTORE),
         ..budget(500)
     };
-    assert_eq!(
-        candidate.try_native_loop(&request, 0, BACKEDGE, &mut native),
-        None
-    );
+    assert_eq!(candidate.skip_idle_loop(&request, 0), 0);
     let expected = RunReport {
         exit: ExecutionExit::ReachedPc,
         retired: 9,
     };
-    assert_eq!(candidate.run_native(request, &mut native), expected);
+    check_run(&mut candidate, request, expected);
     assert_eq!(reference.run_integer_ir(request).run, expected);
     assert_eq!(candidate.state_digest(), reference.state_digest());
     assert_eq!(candidate.cpu.pc, RESTORE);
     assert_eq!(candidate.cpu.time.ticks(), start + 12);
-    check_dirty_cache_bytes(&mut candidate, DATA.0, &MODIFIED);
+    check_dirty(&candidate, &MODIFIED);
     assert_eq!(candidate.idle_ticks_skipped(), 0);
 }
 
 fn check_refusal(machine: &mut Machine, case: &str) {
     machine.device_deadline = machine.next_device_deadline();
-    let mut native = NativeCpu::default();
     let digest = machine.state_digest();
-    assert_eq!(
-        machine.try_native_loop(&budget(500), 0, BACKEDGE, &mut native),
-        None,
-        "{case}"
-    );
-    assert_eq!(native.stats().unsupported_region, 1, "{case}");
+    assert_eq!(machine.cached_poll_cost(&budget(500), 500), None, "{case}");
+    assert_eq!(machine.skip_idle_loop(&budget(500), 0), 0, "{case}");
     assert_eq!(machine.state_digest(), digest, "{case}");
     assert_eq!(machine.idle_ticks_skipped(), 0, "{case}");
 }
 
 #[test]
-fn native_poll_rejects_changes_to_registers_cache_or_observable_accesses() {
+fn cached_poll_rejects_changes_to_registers_cache_or_observable_accesses() {
     for (case, index, word) in [
         ("changing register", 31, 0x25ce_0001),   // addiu t6, t6, 1
         ("changing cache bytes", 9, 0xad0e_0008), // sw t6, 8(t0)
@@ -209,7 +236,7 @@ fn native_poll_rejects_changes_to_registers_cache_or_observable_accesses() {
 
     let mut clean = machine;
     clean.dcache = None;
-    let address = cached_address(DATA.0);
+    let address = ADDRESS;
     let line = clean
         .cached_data_line(address, DATA, crate::Access::Load)
         .unwrap();

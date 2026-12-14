@@ -17,7 +17,7 @@ mod halfword_copy;
 mod halfword_scan;
 #[path = "native_tests/indexed.rs"]
 mod indexed;
-#[path = "native_tests/poll.rs"]
+#[path = "poll_tests.rs"]
 mod poll;
 #[path = "receive_service_tests.rs"]
 mod receive_service_tests;

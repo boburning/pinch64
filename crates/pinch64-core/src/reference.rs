@@ -45,6 +45,10 @@ mod likely_tests;
 pub(crate) mod native;
 #[cfg(test)]
 mod nop_prefix_tests;
+mod poll;
+// With the mixed engine, also run these under the native CI filter.
+#[cfg(all(test, not(feature = "native-cpu")))]
+mod poll_tests;
 #[cfg(feature = "rdp-output-window")]
 mod rdp_window;
 mod rsp_lead;
@@ -469,7 +473,10 @@ impl Machine {
                     // loops beyond the native 24-word region limit.
                     self.idle_hint = match slot.branch_pc.0.wrapping_sub(slot.resume_pc.0) {
                         8 => instruction == 0 || instruction >> 26 == 0x37, // status poll
-                        0 | 12 | 96..=256 => instruction == 0,
+                        0 | 12 => instruction == 0,
+                        // A long poll can end with a register move as well
+                        // as a NOP. SPECIAL leaves no Count or FPR forwarding.
+                        92..=504 => instruction >> 26 == 0,
                         _ => false,
                     };
                     (slot.resume_pc, None)
@@ -758,6 +765,10 @@ impl Machine {
             let iterations = (room / (4 + cost)).min(budget_left / 4);
             stalls = iterations * cost;
             (iterations * 4, false)
+        } else if let Some((retired, waits)) = self.cached_poll_cost(request, available) {
+            let iterations = available / (retired + waits);
+            stalls = waits * iterations;
+            (retired * iterations, false)
         } else {
             (self.cached_nop_prefix(cop0, request, available), true)
         };
