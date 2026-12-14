@@ -1428,6 +1428,96 @@ mod tests {
     }
 
     #[test]
+    fn instruction_index_invalidate_matches_accu64_disjoint_sweeps() {
+        // Accu64 #1524. Keep the four-instruction loop and both Count
+        // reads on line zero. Visit the other 511 indices, one per lap.
+        for (op, expected) in [
+            (0x0100_5025, [1022, 1023]), // or t2, t0, zero (control)
+            (0xbd00_0000, [2300, 2300]), // cache Index Invalidate I, 0(t0)
+        ] {
+            for valid in [false, true] {
+                let mut samples = [0; 2];
+                for (skip, sample) in samples.iter_mut().enumerate() {
+                    let program = [
+                        0,
+                        0,           // warm the line, vary the Count phase
+                        0x400e_4800, // mfc0 t6, Count
+                        op,
+                        0x2529_ffff, // addiu t1, t1, -1
+                        0x1520_fffd, // bnez t1, loop
+                        0x2508_0020, // addiu t0, t0, 32
+                        0x400f_4800, // mfc0 t7, Count
+                    ];
+                    let mut machine = stall_probe(CACHED_CODE, &program);
+                    machine.cpu.pc = VirtualAddress(CACHED_CODE + 4 * skip as u64);
+                    machine.cpu.gpr[8] = CACHED_CODE + 0x4020;
+                    machine.cpu.gpr[9] = 511;
+                    let cache = machine.icache.get_or_insert_with(Box::default);
+                    for offset in (0x4020..0x8000).step_by(32) {
+                        cache.write_indexed_tag(
+                            VirtualAddress(CACHED_CODE + offset),
+                            offset as u32 >> 12,
+                            valid,
+                        );
+                    }
+                    let budget = 4 * 511 + 4 - skip as u64;
+                    assert_eq!(run_probe(&mut machine, budget).retired, budget);
+                    assert_eq!(machine.cpu.gpr[8], CACHED_CODE + 0x8000);
+                    *sample = machine.cpu.gpr[15].wrapping_sub(machine.cpu.gpr[14]) as u32;
+                }
+                samples.sort_unstable();
+                assert_eq!(samples, expected, "op={op:08x}, valid={valid}");
+            }
+        }
+    }
+
+    #[test]
+    fn instruction_index_invalidate_waits_before_refetching_its_own_line() {
+        let program = [
+            0,
+            0xbd00_0000, // cache Index Invalidate I, 0(t0)
+            0x2402_0001, // addiu v0, zero, 1
+            0,
+        ];
+        let mut machine = stall_probe(CACHED_CODE, &program);
+        machine.cpu.gpr[8] = UNCACHED_CODE + 0x4000; // same index, different tag
+        assert_eq!(run_probe(&mut machine, 1).retired, 1);
+        machine.ram[8..12].copy_from_slice(&0x2402_0002u32.to_be_bytes());
+        assert_eq!(run_probe(&mut machine, 1).retired, 1);
+        let start = machine.cpu.time.ticks();
+        let at = crate::GuestTime::from_ticks(start + 2);
+        let request = RunRequest {
+            instruction_budget: 2,
+            event_at: Some(at),
+            stop_at: None,
+        };
+        assert_eq!(
+            machine.run(request),
+            RunReport {
+                exit: ExecutionExit::EventDue { at },
+                retired: 0,
+            }
+        );
+        let cache = machine.icache.as_ref().unwrap();
+        assert_eq!(cache.read_indexed_tag(VirtualAddress(CACHED_CODE)), 0x400);
+        assert_eq!(pending_stall(&machine), 3);
+        let saved = crate::Snapshot::from_bytes(&machine.snapshot_bytes(), &machine).unwrap();
+        assert_eq!(run_probe(&mut machine, 1).retired, 1);
+        assert_eq!(machine.cpu.gpr[2], 2);
+        assert_eq!(machine.cpu.time.ticks(), start + 6);
+        assert_eq!(pending_stall(&machine), 48); // separate demand fill
+        let expected = machine.state_digest();
+        machine.restore(&saved);
+        let resumed = machine.run_integer_ir(RunRequest {
+            instruction_budget: 1,
+            event_at: None,
+            stop_at: None,
+        });
+        assert_eq!(resumed.ir_retired, 1);
+        assert_eq!(machine.state_digest(), expected);
+    }
+
+    #[test]
     fn cached_integer_load_interlocks_match_the_pinned_addiu_pairs() {
         // nemu64-test 9a8b9f7d, CPURegisterDependency. Every producer
         // below has both an immediate consumer and an unrelated control.

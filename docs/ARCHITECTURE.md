@@ -2034,6 +2034,18 @@ retires owes stall ticks for its accesses:
 | Writing back the dirty line that a data-cache fill replaces | 44 |
 | Dirty D-cache hit write-back (CACHE 0x15 or 0x19) | 44 |
 | D-cache Index Load Tag (CACHE 0x05) | 5 |
+| I-cache Index Invalidate (CACHE 0x00) | 5 |
+
+The [Accu64 #1524 console runs](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/qualification/cpu.md#L1319-L1365)
+measured 2,300 Count for a [warm loop](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/cpu.md#L395-L424)
+invalidating the other 511 instruction-cache indices, with valid or
+invalid tags. The four-instruction control took 1,022–1,023 Count.
+At two clocks per Count, the opening read plus 511 laps of nine clocks
+gives 4,600 clocks. This leaves five extra clocks per invalidation.
+Apply that cost to all supported operand aliases. Invalidating the
+executing line also incurs a separate demand fill on refetch. Its
+modeled 24 Count exceeds the observed 21–23 Count increment. The exact
+refill cost and overlap remain open.
 
 A cached kernel loop polling the low two PI or SI status bits can
 advance by whole taken iterations before the next event when the RSP

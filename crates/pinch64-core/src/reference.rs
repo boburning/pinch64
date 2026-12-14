@@ -2169,6 +2169,7 @@ impl Machine {
                 self.icache
                     .get_or_insert_with(Box::default)
                     .write_indexed_tag(address, physical.0 >> 12, false);
+                self.charge_stall(cpu_stall::INSTRUCTION_INDEX_INVALIDATE);
             }
             0x10 => {
                 if let Some(cache) = &mut self.icache {
