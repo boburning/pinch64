@@ -9,6 +9,7 @@ use crate::{
 #[derive(Clone, Copy)]
 pub(super) enum Producer {
     Load(usize),
+    Cop0(usize),
     CachedStore,
 }
 
@@ -18,6 +19,9 @@ impl Producer {
     pub(super) fn internal_wait(self, word: u32) -> u32 {
         match self {
             Self::Load(reg) if cpu_stall::GprRead::Load.interlocks(word, reg) => {
+                cpu_stall::READ_INTERLOCK
+            }
+            Self::Cop0(reg) if cpu_stall::GprRead::Cop0.interlocks(word, reg) => {
                 cpu_stall::READ_INTERLOCK
             }
             Self::CachedStore if cpu_stall::data_transfer(word >> 26).is_some() => {
@@ -95,10 +99,16 @@ impl Machine {
             || self.cpu_stall.is_some_and(|s| s.count_writeback.is_some())
             || self.mi_repeat_active()
             || !self.cached_kseg0(start)
-            || self.cached_kernel_instruction(start)? >> 26 != 0x23
         {
             return None;
         }
+        let head = self.cached_kernel_instruction(start)?;
+        // Start at a cached word load or a direct call.
+        if !matches!(head >> 26, 0x23 | 0x03) {
+            return None;
+        }
+        let initial = self.cop0.as_ref()?;
+        let mut cop0 = *initial;
         let mut gpr = self.cpu.gpr;
         let mut lines = Lines::default();
         let mut pc = start;
@@ -113,19 +123,20 @@ impl Machine {
             if let Some(previous) = producer.take() {
                 stalls += u64::from(previous.internal_wait(word));
             }
-            let op = IntegerOp::lower(word, self.cop0.as_ref())?;
+            let op = IntegerOp::lower(word, Some(&cop0))?;
             if !matches!(
                 op.0,
                 Action::Write { .. }
                     | Action::DirectJump { .. }
                     | Action::RegisterJump { .. }
                     | Action::Branch { .. }
+                    | Action::MoveCop0 { .. }
                     | Action::Load { .. }
                     | Action::Store { .. }
             ) {
                 return None;
             }
-            let next = VirtualAddress(pc.0 + 4);
+            let mut next = VirtualAddress(pc.0 + 4);
             let slot = resume.take();
             match op.execute(&mut gpr, pc) {
                 IntegerEffect::Sequential => {}
@@ -137,15 +148,44 @@ impl Machine {
                 }
                 IntegerEffect::Branch {
                     taken,
-                    likely: false,
+                    likely,
                     link: false,
                     displacement,
                 } if slot.is_none() => {
-                    resume = Some(VirtualAddress(if taken {
-                        next.0.wrapping_add_signed(4 * i64::from(displacement))
+                    if likely && !taken {
+                        // An annul costs a clock on the timed CPU and never retires.
+                        next = VirtualAddress(pc.0 + 8);
+                        stalls += 1;
                     } else {
-                        pc.0 + 8
-                    }));
+                        resume = Some(VirtualAddress(if taken {
+                            next.0.wrapping_add_signed(4 * i64::from(displacement))
+                        } else {
+                            pc.0 + 8
+                        }));
+                    }
+                }
+                IntegerEffect::MoveCop0 { gpr: reg, transfer }
+                    if transfer.register == 12 && !transfer.doubleword =>
+                {
+                    if transfer.write {
+                        let source = gpr[reg];
+                        if !cop0.write_word(12, source, self.cpu.time) {
+                            return None;
+                        }
+                        // The caller checked pending interrupts before the loop.
+                        // Only narrow that gate or restore it, never expose a
+                        // masked source or change translation or decode modes.
+                        if cop0.status != initial.status
+                            && cop0.status != initial.status & !super::Cop0::IE
+                        {
+                            return None;
+                        }
+                        cop0.write_latch = source;
+                        stalls += u64::from(cpu_stall::COP0_WRITE);
+                    } else if reg != 0 {
+                        gpr[reg] = super::sign_extend_word(cop0.status);
+                        producer = Some(Producer::Cop0(reg));
+                    }
                 }
                 IntegerEffect::Load {
                     address,
@@ -188,11 +228,12 @@ impl Machine {
             if pc != start || resume.is_some() {
                 continue;
             }
-            // Leave short loops to the existing paths. Require a
-            // clean instruction boundary. A final load or
-            // store could still owe an interlock to the first instruction.
+            // A store before a call owes no interlock. Require a clean
+            // boundary if the final instruction produces any other result.
             if retired <= 24
-                || producer.is_some()
+                || producer.is_some_and(|p| p.internal_wait(head) != 0)
+                || cop0.status != initial.status
+                || cop0.write_latch != initial.write_latch
                 || gpr != self.cpu.gpr
                 || lines
                     .slots

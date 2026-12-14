@@ -1226,12 +1226,19 @@ store wait and next load PC against ordinary execution.
 The reference and mixed engines share a skip for long cached polls.
 Compare them with integer IR and single-retirement reference requests.
 Check that a warm cached LW loop with a call and overlapping stack writes
-restores the complete register and
-D-cache state, including dirty bits. Compare its retirement count, load and
-store interlocks, guest time and state against ordinary stepping near a
-budget or event. A changing value, a miss or a stop PC must still reach the
-ordinary path. In mixed execution the skip counts toward `reference_retired`. The
-oversized caller remains unsupported by the code generator.
+restores the complete register and D-cache state, including dirty bits.
+Compare its retirement count, load and store interlocks, guest time and state
+against ordinary stepping near a budget or event. A changing value, a miss or
+a stop PC must still reach the ordinary path. In mixed execution the skip
+counts toward `reference_retired`.
+
+For a short caller with a long callee, run the `cached_call_poll` tests.
+Check both outcomes of a likely branch and stop with the annul clock owed.
+A call can mask and restore interrupts if Status and the full COP0 write
+latch return to their entry values. A pending Compare inside the masked
+interval must stop batching and reach the exception after interrupts are
+restored. Refuse even a temporary enable beyond the entry mask, including
+when the call would otherwise restore all state.
 
 For short reference loops with an uncached halfword store at the backedge, run
 `cargo test --locked -p pinch64-core --lib cached_store_loop`. Compare with
