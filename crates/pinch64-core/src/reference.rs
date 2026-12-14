@@ -2177,8 +2177,12 @@ impl Machine {
                 }
             }
             1 => {
-                if let Some(cache) = &mut self.dcache
-                    && cache
+                let mut stall = cpu_stall::DATA_INDEX_WRITE_BACK_INVALIDATE;
+                if let Some(cache) = &mut self.dcache {
+                    if cache.dirty_at_index(address).is_some() {
+                        stall += cpu_stall::DATA_INDEX_DIRTY_SURCHARGE;
+                    }
+                    if cache
                         .index_write_back_invalidate(
                             address,
                             physical,
@@ -2189,9 +2193,11 @@ impl Machine {
                             layout,
                         )
                         .ok_or(unsupported)?
-                {
-                    self.record_unacknowledged();
+                    {
+                        self.record_unacknowledged();
+                    }
                 }
+                self.charge_stall(stall);
             }
             4 | 5 => {
                 let tag_lo = if operation == 4 {

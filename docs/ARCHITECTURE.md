@@ -2036,6 +2036,7 @@ retires owes stall ticks for its accesses:
 | Dirty D-cache hit write-back (CACHE 0x15 or 0x19) | 44 |
 | D-cache Index Load Tag (CACHE 0x05) | 5 |
 | I-cache Index Invalidate (CACHE 0x00) | 5 |
+| D-cache Index Writeback Invalidate (CACHE 0x01) | 6, plus 4 for a valid dirty line |
 
 The [Accu64 #1524 console runs](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/qualification/cpu.md#L1319-L1365)
 measured 2,300 Count for a [warm loop](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/cpu.md#L395-L424)
@@ -2047,6 +2048,20 @@ Apply that cost to all supported operand aliases. Invalidating the
 executing line also incurs a separate demand fill on refetch. Its
 modeled 24 Count exceeds the observed 21–23 Count increment. The exact
 refill cost and overlap remain open.
+
+For Index Writeback Invalidate D, [Accu64 #32](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/qualification/cache-writeback.md#L694-L726)
+measured 2,561–2,562 Count on 512 clean lines. The [timed loop](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/src/dcache_index_program.S#L108-L117)
+has three opening clocks and four instructions per line. At two clocks
+per Count this leaves six stalls per index. Apply the same base to an
+invalid index and supported uncached aliases by inference. The
+[spaced sweep](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/qualification/cache-writeback.md#L644-L675)
+adds 31–33 Count for 16 dirty lines 32 indices apart. Charge four more
+clocks per dirty victim, consistent with the [short controls](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/qualification/cache-writeback.md#L156-L168).
+Use the indexed victim's tag for publication even if the operand tag
+differs. The existing memory effect remains on issue. This models
+uncontended cost only. With all 512 lines dirty it predicts 3,585–3,586
+Count against 5,419–5,458 measured. Burst spacing, write buffer pressure
+and the visibility edge for concurrent DMA remain unqualified.
 
 A cached kernel loop polling the low two PI or SI status bits can
 advance by whole taken iterations before the next event when the RSP
@@ -2099,8 +2114,8 @@ the fill ([`cpu/dcache.cpp`](https://github.com/ares-emulator/ares/blob/99a40a48
 at CEN64's fill magnitude. The same ares
 [CACHE handler](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cpu/interpreter-ipu.cpp#L220-L243)
 calls that timed write-back on dirty hits for both explicit operations.
-A clean hit, miss or invalidate alone adds no write-back stall. Index write-back
-invalidate and create dirty exclusive remain outside this timing refinement.
+A clean hit, miss or invalidate alone adds no dirty write-back stall.
+Create Dirty Exclusive remains untimed.
 Pinned ares agrees in magnitude but differs in detail: 20 for an uncached RCP
 read and none for uncached RDRAM ([`memory/io.hpp`](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/memory/io.hpp#L3-L8)),
 48 for an instruction fill and 40 for a data fill. Both are software models,
