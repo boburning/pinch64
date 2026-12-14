@@ -13,6 +13,7 @@ pub const REPLY: u32 = 0xf00;
 /// The Rumble Pak status and motor frames, after the controller read frame.
 const STATUS_FRAME: u32 = FRAMES + 0x40;
 const MOTOR_FRAME: u32 = FRAMES + 0x80;
+const STOP_FRAME: u32 = FRAMES + 0xc0;
 
 /// One PIF frame: `packets` back to back, each `(bytes, reply length)` with
 /// its reply bytes set to 0xff, then the end marker and the configure bit.
@@ -32,7 +33,8 @@ pub fn frame(packets: &[(&[u8], usize)]) -> Vec<u32> {
 }
 
 /// A guest that starts the VI, optionally draws through the RDP or runs a
-/// Rumble Pak's motor, then reads controllers 1–4 forever.
+/// Rumble Pak's motor, then reads controllers 1–4 forever. A + Start
+/// on that port stops the motor without ending the input loop.
 pub fn probe(fill: bool, rumble: bool) -> Vec<u8> {
     probe_on(fill, rumble, 0)
 }
@@ -51,7 +53,20 @@ pub fn probe_with_prefix(mut code: Vec<u32>, fill: bool, rumble: bool, channel: 
     }
     if rumble {
         code.extend(pif_exchange(STATUS_FRAME, REPLY));
+        assert!(channel < 4);
         code.extend(pif_exchange(MOTOR_FRAME, REPLY));
+        // Each controller packet has three command bytes and four reply
+        // bytes. Read the high button byte uncached after the SI transfer.
+        let poll = code.len();
+        code.extend(pif_exchange(FRAMES, REPLY));
+        code.extend([
+            0x3c08_a000,                                    // lui t0, KSEG1
+            0x9109_0000 | (REPLY + 7 * channel as u32 + 3), // lbu t1, buttons(t0)
+            0x3929_0090, // xori t1, t1, A | Start (an absent pad reads 0xff)
+        ]);
+        let back = poll as i32 - code.len() as i32 - 1;
+        code.extend([0x1520_0000 | (back as u32 & 0xffff), 0]); // bnez t1, poll
+        code.extend(pif_exchange(STOP_FRAME, REPLY));
     }
     let start = code.len();
     code.extend(pif_exchange(FRAMES, REPLY));
@@ -70,6 +85,10 @@ pub fn probe_with_prefix(mut code: Vec<u32>, fill: bool, rumble: bool, channel: 
     let mut motor = [1; 37];
     motor[..5].copy_from_slice(&[35, 1, 3, 0xc0, 0x1b]); // write ones to 0xc000
     code.extend(frame(&[&skips[..], &[(&motor[..], 1)]].concat()));
+    if rumble {
+        motor[5..].fill(0);
+        code.extend(frame(&[&skips[..], &[(&motor[..], 1)]].concat()));
+    }
     code.resize(((REPLY + 0x40 - 0x400) / 4) as usize, 0);
     rom(code)
 }

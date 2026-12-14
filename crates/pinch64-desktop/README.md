@@ -815,6 +815,39 @@ not that anything vibrated. SDL can report a virtual pad's rumble to a
 callback, but the pinned `sdl3` 0.23 bindings do not expose it, and this crate
 forbids unsafe code, so the callback is not used.
 
+Use the four-port example built above to generate a cartridge that
+starts one motor, then stops it through a guest write during play.
+In a POSIX shell with no physical pads attached, select the same port
+for the guest and the adapter. Offscreen video keeps the player focused
+while you use the control terminal.
+
+```sh
+target/release/examples/four-port-probe --rumble-port 3 > target/rumble3.z64
+SDL_VIDEO_DRIVER=offscreen SDL_RENDER_DRIVER=software SDL_AUDIO_DRIVER=dummy \
+target/release/pinch64-desktop --cartridge --port-rumble-pak 3 --control target/rumble-session target/rumble3.z64
+```
+
+In a second terminal at the repository root, run the control client.
+The second field should show only port 3 requesting vibration. N64 A +
+Start (south + Start by default) on port 1 leaves it on. The same chord
+on port 3 stops it by the final field. The guest continues polling all
+four controllers and leaves the motor off until reboot. With no
+`--rumble-port` the example still emits the original no-motor cartridge.
+
+```sh
+python3 -B tools/desktop-control/pinch64_control.py target/rumble-session run - <<'EOF'
+{"op":"attach","pad":"p1","port":1}
+{"op":"attach","pad":"p2","port":2}
+{"op":"attach","pad":"p3","port":3}
+{"op":"step","fields":2}
+{"op":"set","pads":{"p1":{"buttons":["south","start"]}}}
+{"op":"step","fields":2}
+{"op":"set","pads":{"p3":{"buttons":["south","start"]}}}
+{"op":"step","fields":2}
+{"op":"quit"}
+EOF
+```
+
 [`tools/desktop-control/pinch64_control.py`](../../tools/desktop-control/pinch64_control.py)
 is a Python client that needs only the standard library. It has a `Session`
 class, and a `run` command that sends a file of JSON request lines (`-` for

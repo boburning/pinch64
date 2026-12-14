@@ -8,7 +8,27 @@ mod support;
 use std::io::{self, Write as _};
 
 fn main() -> io::Result<()> {
-    io::stdout()
-        .lock()
-        .write_all(&support::probe::probe(false, false))
+    let mut args = std::env::args_os().skip(1);
+    let image = match (args.next(), args.next(), args.next()) {
+        (None, None, None) => support::probe::probe(false, false),
+        (Some(flag), Some(port), None) if flag == "--rumble-port" => {
+            let port = match port.to_str() {
+                Some("1") => 1,
+                Some("2") => 2,
+                Some("3") => 3,
+                Some("4") => 4,
+                _ => return Err(usage()),
+            };
+            support::probe::probe_on(false, true, port - 1)
+        }
+        _ => return Err(usage()),
+    };
+    io::stdout().lock().write_all(&image)
+}
+
+fn usage() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidInput,
+        "usage: four-port-probe [--rumble-port 1|2|3|4]",
+    )
 }
