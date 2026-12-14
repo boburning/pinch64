@@ -5,7 +5,7 @@ use std::{num::NonZeroU32, time::Instant};
 use pinch64_native::{CompiledLoop, ExitSlot, Loop, LoopExit, Operation, SideExit};
 
 use super::{OperatingMode, poll::Producer};
-use crate::integer_ir::{Action, Binary, DataWidth, Expression, IntegerOp, Operand};
+use crate::integer_ir::{Action, Binary, DataWidth, Expression, HiLoOperation, IntegerOp, Operand};
 use crate::{Access, DelaySlot, GuestTime, Machine, RunRequest, VirtualAddress, cpu_stall, dcache};
 
 // Keep the four-word caller plus its read-only leaf at the existing bound.
@@ -110,6 +110,15 @@ impl AccessTiming {
                 }
                 Some(IntegerOp(Action::Store { .. })) if cached_stores => {
                     Some(Producer::CachedStore)
+                }
+                // Only straight-line integer regions lower MULT here.
+                // Conditional table lookups charge their own selected path.
+                Some(IntegerOp(Action::HiLo {
+                    operation: HiLoOperation::MultiplyWord { .. },
+                    ..
+                })) if matches!(data, RegionData::None | RegionData::Line(_)) => {
+                    timing.internal += cpu_stall::MULTIPLY_WORD;
+                    None
                 }
                 _ => None,
             };
@@ -594,8 +603,9 @@ impl Machine {
                     engine.stats.data_guard += 1;
                     return None;
                 };
-                let progress = region.code.run(
+                let progress = region.code.run_with_hi_lo(
                     &mut self.cpu.gpr,
+                    [&mut self.hi_lo.hi, &mut self.hi_lo.lo],
                     line.native_bytes(data.writes != 0),
                     offset,
                     limit,
@@ -656,11 +666,13 @@ impl Machine {
                 }
                 progress
             }
-            RegionData::None => {
-                region
-                    .code
-                    .run(&mut self.cpu.gpr, &mut [0; dcache::LINE_BYTES], 0, limit)
-            }
+            RegionData::None => region.code.run_with_hi_lo(
+                &mut self.cpu.gpr,
+                [&mut self.hi_lo.hi, &mut self.hi_lo.lo],
+                &mut [0; dcache::LINE_BYTES],
+                0,
+                limit,
+            ),
             RegionData::ReadOnly { inputs, divides } => {
                 let cost = if timed {
                     u64::from(cpu_stall::DIVIDE_WORD) * divides.len() as u64
@@ -1205,9 +1217,32 @@ fn decode_loop(
     let mut reads = 0;
     let mut writes = 0;
     let mut arithmetic = false;
+    // Keep every multiply wait internal to a complete iteration. A multiply
+    // in the branch slot would leave unfinished clocks at a budget exit.
+    let straight = !likely && side_exits.is_empty() && fill.is_none() && cache_miss.is_none();
     // The first operation in a paired likely loop is exit-only or a no-op.
-    for op in &operations[usize::from(annul_head_slot)..] {
+    for (index, op) in operations
+        .iter()
+        .enumerate()
+        .skip(usize::from(annul_head_slot))
+    {
         let (base, displacement) = match op.0 {
+            Action::HiLo {
+                operation: HiLoOperation::MultiplyWord { .. },
+                ..
+            } if straight && index + 1 < operations.len() => {
+                arithmetic = true;
+                continue;
+            }
+            Action::HiLo {
+                operation: HiLoOperation::ReadHi | HiLoOperation::ReadLo,
+                destination: output,
+                ..
+            } if straight => {
+                arithmetic |= output != 0;
+                registers_written |= 1 << output;
+                continue;
+            }
             Action::Write { output, .. } => {
                 arithmetic |= output != 0;
                 registers_written |= 1 << output;
@@ -1308,6 +1343,26 @@ fn decode_loop(
                 source: lower_operand(source),
                 offset: (displacement - min_displacement) as u8,
             },
+            Action::HiLo {
+                operation: HiLoOperation::MultiplyWord { signed },
+                left,
+                right,
+                ..
+            } => Operation::MultiplyWord {
+                left: lower_operand(left),
+                right: lower_operand(right),
+                signed,
+            },
+            Action::HiLo {
+                operation: HiLoOperation::ReadHi,
+                destination: output,
+                ..
+            } => Operation::ReadHi { output },
+            Action::HiLo {
+                operation: HiLoOperation::ReadLo,
+                destination: output,
+                ..
+            } => Operation::ReadLo { output },
             _ => unreachable!("validated loop operations"),
         })
         .collect();
