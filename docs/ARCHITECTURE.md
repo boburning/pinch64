@@ -5163,6 +5163,20 @@ restore, overwrite, migration or upgrade. Treat free-space queries as hints
 and check actual write/commit results. On storage conflict, preserve both
 versions for explicit resolution. Reconcile interrupted commits during reopen.
 
+For the declared standalone cartridge/Pak recovery scope, complete recovery
+and storage-conflict decisions through application controls, including a
+platform picker, without manual profile-file moves or renames. Identify the
+game/card and distinguish confirmed live progress, stored contents and the
+selected copy using known source or age information; timestamps and checksums
+do not establish better game progress. The existing persistence owner revalidates
+the selected media, required binding and expected destination generation at
+commit. A changed destination invalidates the earlier choice; revalidate and
+obtain a renewed explicit choice before replacement. An unavailable writer
+requires refusal or retry, never bypassing its ownership. Apply the preservation
+rules above. A safe export/end followed by normal recovery is valid; live media
+replacement and a history browser are not required. Qualify the
+[complete recovery journey](TESTING.md#ordinary-save-recovery-journey).
+
 Periodic or background checkpoints require qualified snapshot continuation
 and a supported lifecycle and storage route. Capture a coherent boundary;
 perform compression, durable publication and bounded rotation off the
