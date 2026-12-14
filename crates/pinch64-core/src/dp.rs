@@ -53,7 +53,8 @@
 //! cases show it only from a transfer's start on, so that value is extrapolated
 //! (as in ares). CLOCK runs at the nominal RCP ratio. The PIPE_BUSY counter
 //! measures the modeled active interval. CMD_BUSY and TMEM_BUSY counters read
-//! zero. Writes to DPC_CURRENT or the counters,
+//! zero. CPU word stores to CLOCK are ignored. Writes to DPC_CURRENT or
+//! other counters, RSP writes to CLOCK,
 //! simultaneous set/clear requests, and an END below CURRENT (incremental) or below
 //! START (new transfer) have no qualified behavior and stop as unsupported
 //! accesses.
@@ -682,6 +683,9 @@ impl Dpc {
         // outcome depends on how far hardware fetched stops.
         let held = freeze && cursor.current < cursor.run_end;
         match register {
+            // CPU stores to the read-only clock retire without changing its
+            // origin or advancing command DMA. CLR_CLOCK lives in STATUS.
+            0x10 if submitter == Submitter::Cpu => return true,
             // A START written while one is pending is ignored. With an END pending
             // behind a held transfer, hardware may already have started that
             // transfer and so latch this START instead.

@@ -689,8 +689,8 @@ fn unqualified_controls_and_out_of_range_transfers_stop_before_effects() {
     outside.store(T1, 0x04, 0x0040_0008);
     assert_unsupported_store(&outside, 0xffff_ffff_a410_0004);
 
-    // The four counters remain read-only.
-    for address in [0x10, 0x14, 0x18, 0x1c] {
+    // Writes to the busy counters remain unqualified.
+    for address in [0x14, 0x18, 0x1c] {
         let mut counter = Program::new();
         counter.store(T1, address, 1);
         assert_unsupported_store(&counter, 0xffff_ffff_a410_0000 + u64::from(address));

@@ -79,6 +79,36 @@ fn dpc_clock_advances_while_frozen_and_clears_at_the_store_boundary() {
 }
 
 #[test]
+fn cpu_clock_stores_retire_without_replacing_or_clearing_the_counter() {
+    // nemu64-test 9a8b9f7d, ClockFoolishlyAttemptToWrite. Use an
+    // explicit nonzero origin and check the nominal 2:3 clock exactly.
+    let mut reference = load(&[
+        0x3c08_a410, // t0 = DPC registers
+        0x3409_0208, // SET_FREEZE | CLR_CLOCK
+        0xad09_000c, // t2, origin = RCP tick 1
+        0x2409_ffff, // t1 = -1
+        0x8d02_0010, // t4, RCP tick 2
+        0xad09_0010, // ignored
+        0x8d03_0010, // t6, RCP tick 4
+        0xad00_0030, // ignored via mirror
+        0x8d04_0010, // t8, RCP tick 5
+        0x8d05_000c, // FREEZE unchanged
+    ]);
+    assert_eq!(reference.run(request(5)).retired, 5);
+    let mut restored = Machine::new(VirtualAddress(0));
+    restored.restore(&reference.snapshot());
+    let report = reference.run(request(5));
+    assert_eq!(report.retired, 5);
+    let cpu = reference.observe_cpu();
+    assert_eq!(&cpu.registers()[2..5], &[1, 3, 4]);
+    assert_eq!(cpu.registers()[5] & 2, 2);
+    let mixed = restored.run_integer_ir(request(5));
+    assert_eq!(mixed.run, report);
+    assert_eq!(mixed.ir_retired, 5);
+    assert_eq!(restored.state_digest(), reference.state_digest());
+}
+
+#[test]
 fn pipe_counter_counts_the_modeled_interval_and_clears_without_ending_it() {
     // N64brew rev. 5765: PIPE_BUSY counts the gross interval through
     // SYNC_FULL, including time between commands with no work in the FIFO.
