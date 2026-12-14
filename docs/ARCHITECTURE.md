@@ -875,6 +875,27 @@ and Table 5-6. A cacheable instruction fetch
 in RDRAM uses the direct-mapped 16 KiB instruction cache. Its 32-byte lines
 are virtually indexed by bits 13:5 and physically tagged by bits 31:12.
 Uncached writes update RAM without changing an already cached line.
+
+On cartridge, a cached KSEG0 instruction can overlap a cold instruction
+fill with a write to the same line in installed, identity-mapped RDRAM.
+Take the whole instruction line before the write publishes RAM. Use the
+scheduled successor, including the target after a branch slot. A posted
+KSEG1 SW also overlaps the line two words ahead in straight-line code
+with a resident NOP or SW in between. For a dirty KSEG0 Hit Write Back D
+or a dirty eviction by KSEG0 SW, only the immediate successor overlaps.
+A hit keeps the existing line. The miss uses the ordinary RDP read
+barrier, row update and fill charge at the writer. A stop after the
+write can see new RAM, old instructions and an outstanding stall.
+
+The [pinned uncached probes](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cache/icache.rs#L475-L633)
+execute the patch to word 8 from word 5 but see the old word from
+6 or 7. [Eight consecutive writes](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cache/icache.rs#L953-L1022)
+leave the last two words stale. The [dirty writeback probes](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cache/icache.rs#L636-L870)
+see the patch from word 6. See NEC §4.6.3 and §4.9. This models the
+observed instruction bytes. The exact fill cycle, interrupt or DMA
+overlap, other intervening operations, translated aliases and an already
+fetched word after invalidation remain unqualified.
+
 Modeled CACHE operations require word alignment and translate the operand
 as a load. A misaligned operand takes AdEL before translation or cache
 effects, using the normal BadVAddr, Context, XContext and EPC/BD rules.
