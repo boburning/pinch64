@@ -16,6 +16,8 @@ const TABLE: u32 = 0x3400;
 const DESTINATION: PhysicalAddress = PhysicalAddress(0x2700);
 const LAP: u64 = 9;
 const CLOCKS: u64 = 11; // A consumer immediately follows each cached load.
+const LOOKUP_WORD: u32 = 0x8c42_0000; // lw v0, 0(v0)
+const LOOKUP_HALFWORD: u32 = 0x9442_0000; // lhu v0, 0(v0)
 const COPY_WORD: u32 = 0x0040_4021; // addu t0, v0, zero
 
 const fn cached(address: u32) -> VirtualAddress {
@@ -37,10 +39,10 @@ fn copy(machine: &Machine) -> Machine {
 }
 
 fn warm_loop(warm_second_lookup: bool) -> Machine {
-    warm_loop_with_value_write(warm_second_lookup, COPY_WORD)
+    warm_loop_with_lookup(warm_second_lookup, LOOKUP_WORD, COPY_WORD)
 }
 
-fn warm_loop_with_value_write(warm_second_lookup: bool, value_write: u32) -> Machine {
+fn warm_loop_with_lookup(warm_second_lookup: bool, lookup: u32, value_write: u32) -> Machine {
     let program: Vec<_> = [
         0x9120_0000, // lbu zero, 0(t1) (cached destination alias)
         if warm_second_lookup {
@@ -51,7 +53,7 @@ fn warm_loop_with_value_write(warm_second_lookup: bool, value_write: u32) -> Mac
         0x9062_0000, // loop: lbu v0, 0(v1)
         0x0002_1080, // sll v0, v0, 2
         0x00c2_1021, // addu v0, a2, v0
-        0x8c42_0000, // lw v0, 0(v0)
+        lookup,
         value_write,
         0x2463_0001, // addiu v1, v1, 1
         0x2484_0002, // addiu a0, a0, 2
@@ -156,6 +158,43 @@ fn cached_store_loop_matches_ir_through_the_final_slot_and_interlock() {
 }
 
 #[test]
+fn cached_store_loop_zero_extends_a_halfword_and_waits_for_its_consumer() {
+    let mut batch = warm_loop_with_lookup(false, LOOKUP_HALFWORD, COPY_WORD);
+    // The last source index selects the lower half of the resident word at TABLE + 8.
+    batch.cpu.gpr[3] = cached(SOURCE + 8).0;
+    batch.cpu.gpr[6] = cached(TABLE + 2).0;
+    let mut reference = copy(&batch);
+    let start = batch.cpu.time.ticks();
+
+    assert_eq!(
+        batch.run_store_loop(&budget(128), 0, EDGE, &mut Cache::default()),
+        Some(LAP)
+    );
+    assert_eq!(reference.run_integer_ir(budget(LAP)).run.retired, LAP);
+    assert_eq!(batch.cpu.pc, END);
+    assert_eq!(batch.cpu.time.ticks(), start + CLOCKS);
+    assert_eq!(batch.cpu.gpr[8], 0xabcd);
+    assert_eq!(batch.observe_bytes(DESTINATION, 2), Some(&[0xab, 0xcd][..]));
+    assert_eq!(batch.state_digest(), reference.state_digest());
+}
+
+#[test]
+fn cached_store_loop_leaves_the_first_lap_untouched_on_an_odd_or_cold_halfword() {
+    // The first lookup is at TABLE + 4 before these base adjustments.
+    for offset in [1, 0x100] {
+        let mut batch = warm_loop_with_lookup(false, LOOKUP_HALFWORD, COPY_WORD);
+        batch.cpu.gpr[6] = cached(TABLE + offset).0;
+        let before = batch.state_digest();
+
+        assert_eq!(
+            batch.run_store_loop(&budget(128), 0, EDGE, &mut Cache::default()),
+            None
+        );
+        assert_eq!(batch.state_digest(), before);
+    }
+}
+
+#[test]
 fn cached_store_loop_leaves_a_lookup_miss_after_a_committed_slot() {
     let mut batch = warm_loop(false);
     let start = batch.cpu.time.ticks();
@@ -206,7 +245,7 @@ fn cached_store_loop_revalidates_its_body_and_load_interlocks() {
         // ADDI produces the same value in IR, but checked arithmetic is ineligible.
         (0x2008_1357, None, CLOCKS - 1, 0x1357, [0x13, 0x57]),
     ] {
-        let mut batch = warm_loop_with_value_write(false, value_write);
+        let mut batch = warm_loop_with_lookup(false, LOOKUP_WORD, value_write);
         let mut reference = copy(&batch);
         let start = batch.cpu.time.ticks();
         assert_eq!(batch.run_store_loop(&request, 0, EDGE, &mut cache), result);

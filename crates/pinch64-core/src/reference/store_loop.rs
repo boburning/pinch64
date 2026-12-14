@@ -12,8 +12,14 @@ const MAX_BODY_WORDS: usize = 22;
 
 enum Operation {
     Write(usize, Expression),
-    ReadByte(usize, Operand),
-    ReadWord(usize, Operand),
+    Read(usize, Operand, Load),
+}
+
+#[derive(Clone, Copy)]
+enum Load {
+    Byte,
+    Halfword,
+    SignedWord,
 }
 
 // KSEG0, kernel mode and cached access were checked at instruction
@@ -24,19 +30,23 @@ fn evaluate(body: &[Operation], machine: &Machine, layout: ri::RdramMap) -> Opti
     for op in body {
         match *op {
             Operation::Write(out, expression) => gpr[out] = expression.evaluate(&gpr),
-            Operation::ReadByte(out, base) | Operation::ReadWord(out, base) => {
+            Operation::Read(out, base, load) => {
                 let address = VirtualAddress(base.evaluate(&gpr));
-                let word = matches!(op, Operation::ReadWord(..));
-                if !address.is_kseg0() || word && !address.0.is_multiple_of(4) {
+                let size = match load {
+                    Load::Byte => 1,
+                    Load::Halfword => 2,
+                    Load::SignedWord => 4,
+                };
+                if !address.is_kseg0() || address.0 & (size - 1) != 0 {
                     return None;
                 }
                 let physical = address.direct_physical(true)?;
-                layout.range(physical, if word { 4 } else { 1 })?;
+                layout.range(physical, size as usize)?;
                 let line = cache.hit(address, physical)?;
-                gpr[out] = if word {
-                    i32::from_be_bytes(line.read(physical)) as i64 as u64
-                } else {
-                    u64::from(line.read::<1>(physical)[0])
+                gpr[out] = match load {
+                    Load::Byte => u64::from(line.read::<1>(physical)[0]),
+                    Load::Halfword => u64::from(u16::from_be_bytes(line.read(physical))),
+                    Load::SignedWord => i32::from_be_bytes(line.read(physical)) as i64 as u64,
                 };
             }
         }
@@ -151,11 +161,13 @@ impl Machine {
                         unsigned,
                     } if output != 0 => {
                         producer = Some(poll::Producer::Load(output));
-                        match (width, unsigned) {
-                            (DataWidth::Byte, true) => Operation::ReadByte(output, base),
-                            (DataWidth::Word, false) => Operation::ReadWord(output, base),
+                        let load = match (width, unsigned) {
+                            (DataWidth::Byte, true) => Load::Byte,
+                            (DataWidth::Halfword, true) => Load::Halfword,
+                            (DataWidth::Word, false) => Load::SignedWord,
                             _ => return None,
-                        }
+                        };
+                        Operation::Read(output, base, load)
                     }
                     _ => return None,
                 });
