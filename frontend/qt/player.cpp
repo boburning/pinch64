@@ -1318,6 +1318,7 @@ void PlayerModel::poll(bool serviceIo)
     if (m_view.movingGamepadSticks != old.movingGamepadSticks)
         emit gamepadActivityChanged();
     if (recoverySourceCleared || m_view.recovery != old.recovery
+        || (m_cardRecovery && m_view.pending != old.pending)
         || m_view.problem != old.problem || m_view.audioUnavailable != old.audioUnavailable
         || std::memcmp(m_view.saveDigest, old.saveDigest, sizeof m_view.saveDigest) != 0
         || m_view.bufferedEeprom != old.bufferedEeprom
