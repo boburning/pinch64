@@ -1287,6 +1287,16 @@ update in the slot takes seven clocks. Exercise a deadline after the
 next load delay and before the branch. On a likely fallthrough, check
 that the load delay has elapsed and only the annul clock remains pending.
 
+For straight-line register or cached word loops, run
+`cargo test --locked -p pinch64-core --features native-cpu --lib native_word_product`
+and repeat the three-engine boot comparison with `product.z64`.
+Check both sign-extended halves of MULT and MULTU, including a signed
+operand swap that changes only HI. Carry LO across a backedge and count
+four extra cartridge clocks per multiply in addition to memory interlocks.
+Stop during a multiply, restore and issue MFLO after its remaining clocks.
+Leave a multiply in a delay slot or an MFLO changing the cached base to
+ordinary execution.
+
 For a linear fill, a loop can instead store
 one invariant word or doubleword to uncached KSEG1 RDRAM and advance the
 pointer by the store width in the branch slot. A four-byte ADDI is safe

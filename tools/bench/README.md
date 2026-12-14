@@ -9,7 +9,7 @@ at 48,681,818 Hz). Other VI configurations can produce different rates.
 
 ## Cartridges
 
-`roms.py OUT_DIR` writes six images. Each is the repository's libdragon
+`roms.py OUT_DIR` writes the images below. Each is the repository's libdragon
 compatibility IPL3 fixture
 ([Unlicense](../../crates/pinch64-core/tests/fixtures/README.md)) followed
 by a small original guest that programs the VI before its main loop, so
@@ -18,6 +18,7 @@ by a small original guest that programs the VI before its main loop, so
 | Image | Guest work | What it measures |
 |---|---|---|
 | `compute.z64` | Loads, stores, ALU work and a taken branch in cached KSEG0 RAM; no device access | CPU execution and per-tick cost, including eligible native loop work |
+| `product.z64` | Mixes both halves of a MULTU product into a cached word in the branch slot | Native HI/LO updates, multiply timing and dependent loads across iterations |
 | `mapped.z64` | The compute loop at KUSEG addresses, for both fetches and data, through one cached TLB entry | TLB translation cost, as in GoldenEye |
 | `tone.z64` | Polls AI_STATUS and queues a 1,024-frame square wave whenever the FIFO has room | Uncached register reads and device scheduling |
 | `idle.z64` | Enables VI and COP0 timer interrupts and idles in `b .`; the handler counts timer interrupts at `0x300000` and VI interrupts at `0x300004` | Interrupt delivery and idle-loop skipping |

@@ -76,10 +76,13 @@ impl Machine {
                 .filter(|p| p.0.is_multiple_of(4) && layout.range(*p, 4).is_some())?;
             bytes.copy_from_slice(&cache.hit_mut(address, physical)?.read::<4>(physical));
         }
-        let mut hi_lo = [self.hi_lo.hi, self.hi_lo.lo];
-        let result = code.run_with_hi_lo(&mut self.cpu.gpr, &mut hi_lo, &mut data, limit);
-        [self.hi_lo.hi, self.hi_lo.lo] = hi_lo;
-        Some(result)
+        Some(code.run_with_hi_lo(
+            &mut self.cpu.gpr,
+            [&mut self.hi_lo.hi, &mut self.hi_lo.lo],
+            &mut data,
+            0,
+            limit,
+        ))
     }
 }
 

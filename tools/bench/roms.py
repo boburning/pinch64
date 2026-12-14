@@ -6,7 +6,8 @@ Each image is the repository's libdragon compatibility IPL3 fixture
 (Unlicense) followed by a small original guest:
 
 - compute.z64: a register and cached-RAM loop that touches no device.
-- mapped.z64: the same loop, fetching and accessing data at KUSEG
+- product.z64: a cached feedback loop using both halves of a word product.
+- mapped.z64: the compute loop, fetching and accessing data at KUSEG
   addresses through one cached TLB entry, as games such as GoldenEye do.
 - tone.z64: keeps the AI fed with a square wave by polling AI_STATUS.
 - idle.z64: enables VI and COP0 timer interrupts and idles in `b .`;
@@ -15,7 +16,7 @@ Each image is the repository's libdragon compatibility IPL3 fixture
   DMEM and vector instructions, so it runs through every CPU stall.
 - rsp-compute.z64: the same RSP work alongside the cached compute loop.
 
-All six program the VI (libdragon vi_ntsc_p, 640-wide 16-bit) before
+All program the VI (libdragon vi_ntsc_p, 640-wide 16-bit) before
 their main loop, so `pinch64 cartridge run --fields N` counts fields.
 
 Usage: roms.py OUT_DIR
@@ -89,6 +90,19 @@ def compute(work_area=(lui(T2, 0x8020),)):
              sw(T6, 4, T2), lw(T7, 4, T2), addu(T7, T7, T3), sw(T7, 0, T2),
              addiu(T3, T3, 1)]
     code += branch_back(code, loop)
+    return code + [0] * 16
+
+
+def product():
+    # Each iteration mixes both halves into the next input. Use the last
+    # word in the line, with a dependent load immediately after the slot.
+    code = program_vi() + [lui(T2, 0x8020), lui(T3, 0x9E37), ori(T3, T3, 0x79B9)]
+    code += store(T2, 12, 0x12345678)
+    loop = len(code)
+    code += [lw(T4, 12, T2), r_type(T4, T3, 0, 0, 0x19),  # multu
+             r_type(0, 0, T5, 0, 0x10), r_type(0, 0, T6, 0, 0x12),  # mfhi, mflo
+             xor(T7, T5, T6), addiu(T7, T7, 17)]
+    code += [beq(0, 0, loop - (len(code) + 1)), sw(T7, 12, T2)]
     return code + [0] * 16
 
 
@@ -190,8 +204,9 @@ def main():
         sys.exit(__doc__)
     out = pathlib.Path(sys.argv[1])
     out.mkdir(parents=True, exist_ok=True)
-    for name, build in [("compute", compute), ("mapped", mapped), ("tone", tone),
-                        ("idle", idle), ("rsp", rsp), ("rsp-compute", rsp_compute)]:
+    for name, build in [("compute", compute), ("product", product), ("mapped", mapped),
+                        ("tone", tone), ("idle", idle), ("rsp", rsp),
+                        ("rsp-compute", rsp_compute)]:
         path = out / f"{name}.z64"
         path.write_bytes(image(build()))
         print(f"wrote {path}")

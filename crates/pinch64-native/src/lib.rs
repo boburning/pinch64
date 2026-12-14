@@ -103,11 +103,19 @@ pub enum Operation {
         source: Operand,
         index: usize,
     },
+    MultiplyWord {
+        left: Operand,
+        right: Operand,
+        signed: bool,
+    },
     DivideSignedWord {
         dividend: Operand,
         divisor: Operand,
     },
     ReadHi {
+        output: usize,
+    },
+    ReadLo {
         output: usize,
     },
 }
@@ -216,15 +224,19 @@ impl CompiledLoop {
                     has_store = true;
                     continue;
                 }
-                Operation::DivideSignedWord { dividend, divisor } => {
-                    validate_operand(dividend)?;
-                    validate_operand(divisor)?;
+                Operation::MultiplyWord { left, right, .. }
+                | Operation::DivideSignedWord {
+                    dividend: left,
+                    divisor: right,
+                } => {
+                    validate_operand(left)?;
+                    validate_operand(right)?;
                     writes[HI] = true;
                     writes[LO] = true;
                     uses_hi_lo = true;
                     continue;
                 }
-                Operation::ReadHi { output } => {
+                Operation::ReadHi { output } | Operation::ReadLo { output } => {
                     uses_hi_lo = true;
                     output
                 }
@@ -490,19 +502,27 @@ impl CompiledLoop {
         self.call(registers, data, 0, limit, Some(source))
     }
 
+    /// Pack the extra state only for code that can read or write HI/LO.
+    /// The generated entry point keeps the same bounded register file ABI.
     pub fn run_with_hi_lo(
         &self,
         registers: &mut [u64; REGISTER_COUNT],
-        hi_lo: &mut [u64; 2],
+        [hi, lo]: [&mut u64; 2],
         data: &mut [u8; LINE_BYTES],
+        offset: u8,
         limit: NonZeroU32,
     ) -> LoopProgress {
+        if !self.uses_hi_lo {
+            return self.run(registers, data, offset, limit);
+        }
         let mut state = [0; STATE_WORDS];
         state[..REGISTER_COUNT].copy_from_slice(registers);
-        state[REGISTER_COUNT..].copy_from_slice(hi_lo);
-        let result = self.call(&mut state, data, 0, limit, None);
+        state[HI] = *hi;
+        state[LO] = *lo;
+        let result = self.call(&mut state, data, offset, limit, None);
         registers.copy_from_slice(&state[..REGISTER_COUNT]);
-        hi_lo.copy_from_slice(&state[REGISTER_COUNT..]);
+        *hi = state[HI];
+        *lo = state[LO];
         result
     }
 
@@ -737,6 +757,33 @@ fn emit_operation(
             builder.ins().store(memory, halfword, address, 0);
             return;
         }
+        Operation::MultiplyWord {
+            left,
+            right,
+            signed,
+        } => {
+            let mut left = emit_operand(builder, registers, left);
+            let mut right = emit_operand(builder, registers, right);
+            if signed {
+                // VR4300 MULT uses full RS but sign-extends RT from bit 34.
+                // IMUL keeps the low 64 bits, including for non-word inputs.
+                right = builder.ins().ishl_imm_u(right, 29);
+                right = builder.ins().sshr_imm_u(right, 29);
+            } else {
+                let a = builder.ins().ireduce(types::I32, left);
+                let b = builder.ins().ireduce(types::I32, right);
+                left = builder.ins().uextend(types::I64, a);
+                right = builder.ins().uextend(types::I64, b);
+            }
+            let product = builder.ins().imul(left, right);
+            // Both halves are sign-extended even for MULTU.
+            let hi = builder.ins().sshr_imm_u(product, 32);
+            let word = builder.ins().ireduce(types::I32, product);
+            let lo = builder.ins().sextend(types::I64, word);
+            builder.def_var(registers[HI], hi);
+            builder.def_var(registers[LO], lo);
+            return;
+        }
         Operation::DivideSignedWord { dividend, divisor } => {
             let dividend = emit_operand(builder, registers, dividend);
             let dividend = builder.ins().ireduce(types::I32, dividend);
@@ -764,6 +811,7 @@ fn emit_operation(
             return;
         }
         Operation::ReadHi { output } => (output, builder.use_var(registers[HI])),
+        Operation::ReadLo { output } => (output, builder.use_var(registers[LO])),
     };
     if output != 0 {
         builder.def_var(registers[output], value);
@@ -1262,8 +1310,9 @@ mod tests {
             assert_eq!(
                 block.run_with_hi_lo(
                     &mut registers,
-                    &mut hi_lo,
+                    hi_lo.each_mut(),
                     &mut [0; LINE_BYTES],
+                    0,
                     NonZeroU32::MIN,
                 ),
                 LoopProgress {
