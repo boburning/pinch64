@@ -65,7 +65,7 @@ benefit and reviewed policy resolution to switch. No release threshold.
 
 Windows 11 Home build 26300, AMD RX 9070 XT, Windows driver
 32.0.32029.2010, three 2560×1440 displays, reported 165 Hz. All timed
-sessions used the primary desktop, reference player configuration
+gameplay used the primary desktop, reference player configuration
 (`player`, native CPU OFF), ordinary guest pacing and the same PCM.
 Qt Quick created a D3D11 QRhi on the Radeon. The only native Slint backend
 in this graph was Winit. The FemtoVG rendering notifier reported WGPU30
@@ -115,7 +115,10 @@ The process showed no corresponding logged pipeline stall. Do not discard
 the outlier or assume a toolkit cause.
 
 Startup favors the smaller Slint Home window here. Qt auto-opens the game,
-Slint waits for Open game. The HWND marker excludes actual game readiness.
+Slint waits for Open game. The HWND marker excludes actual game readiness. Qt initially appeared on the
+right display and Slint on the primary. Both were then moved to the same
+primary client origin (208,151). The startup samples include that placement
+difference.
 The first diagnostic windows took 759 and 1725 ms respectively and both
 logged guest shader compilation during play. No cold cache claim. The Qt
 stage was about 138 MB including runtime and plugins. The Slint executable
@@ -225,3 +228,18 @@ changes were needed.
   handlers (233acedd). Rebuilt and restaged the production player and
   repeated the Windows workflow, 24 passed with no warning or skip. The
   change is outside the paired timings and does not establish speech output.
+
+## Review repair and scope
+
+The first timing series and interaction logs predate the callback repair.
+Review found that the worker received a pointer derived from a Box before
+that Box moved. The prior runs cannot establish safe ownership. At
+`32de1a0b7c6630043344ad31941f4d59dc5d7933` the probe borrows a stable
+Arc allocation through worker join. An interrupted report now names the
+unfinished stage. Use this revision for reproduction. Its staged executable
+SHA-256 was `7bbbd391a6ebabc414c5421691b1117f82175b80c29b1b6735204d88f5ae6057`.
+Locked release native-gpu build and probe Clippy passed (a shared Windows
+dependency still warns about unused mut). Repeated all four native report
+runs with the repaired executable and verified complete fixture saves.
+See the [PR](https://github.com/boburning/pinch64/pull/1000) for the
+post-repair paired check and independent review.
