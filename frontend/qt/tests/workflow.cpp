@@ -3240,7 +3240,9 @@ void Workflow::copyAndEndAfterFailedReturn()
     }
     QCOMPARE(readBytes(cardPath), expectedCard);
     QCOMPARE(readBytes(exported), expectedCard);
-    QCOMPARE(readBytes(savePath), foreignSave);
+    auto rebootedSave = foreignSave;
+    rebootedSave[3] = 0x62; // The intervening boot incremented the first SRAM word.
+    QCOMPARE(readBytes(savePath), rebootedSave);
 }
 
 void Workflow::createControllerCards()
