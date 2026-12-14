@@ -3508,7 +3508,7 @@ void Workflow::createControllerCards()
     // Restore a missing game card directly from its own retained history.
     QVERIFY(QFile::remove(active));
     for (auto *action : {cancel, replace}) {
-        choosePrevious();
+        choosePrevious(false);
         QVERIFY(player.restoringMissingCard());
         QVERIFY(!QFile::exists(active));
         QTRY_VERIFY(action->isEnabled());
