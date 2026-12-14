@@ -69,6 +69,7 @@ class PlayerModel final : public QObject {
     Q_PROPERTY(int reconnectPort READ reconnectPort NOTIFY reconnectPortChanged)
     Q_PROPERTY(quint32 movingGamepadSticks READ movingGamepadSticks NOTIFY gamepadActivityChanged)
     Q_PROPERTY(bool hasState READ hasState NOTIFY statusChanged)
+    Q_PROPERTY(bool recoveryFailed READ recoveryFailed NOTIFY statusChanged)
     Q_PROPERTY(bool selectingSave READ selectingSave NOTIFY statusChanged)
     Q_PROPERTY(QString recoverySourcePath READ recoverySourcePath NOTIFY statusChanged)
     Q_PROPERTY(QString recoveryDestinationPath READ recoveryDestinationPath NOTIFY statusChanged)
@@ -96,7 +97,7 @@ public:
     enum Pending { None, Opening, Pausing, Resuming, Returning, CapturingState, LoadingState, Choosing,
                    ChangingPak, CopyingSaves, Recovering, Restarting, ConfirmingRecovery };
     Q_ENUM(Pending)
-    enum MenuCommand { NoMenuCommand, TogglePause, PreviousControl, NextControl, ActivateControl };
+    enum MenuCommand { NoMenuCommand, TogglePause, PreviousControl, NextControl, ActivateControl, ScrollUp, ScrollDown };
     Q_ENUM(MenuCommand)
     enum ReportSave { ReportSaved, ReportNeedsJson, ReportAlreadyExists, ReportWriteError };
     Q_ENUM(ReportSave)
@@ -161,6 +162,10 @@ public:
     QVariantList cardNotes() const;
     QStringList cardSpace() const;
     QList<int> installedPaks() const;
+    bool recoveryFailed() const
+    {
+        return m_view.recovery != NoRecovery && m_view.recovery != Selecting && m_view.recovery != Imported;
+    }
     bool selectingSave() const { return m_view.recovery == Selecting; }
     QString recoverySourcePath() const { return m_recoverySourcePath; }
     QString recoveryDestinationPath() const;

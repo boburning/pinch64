@@ -214,7 +214,10 @@ ApplicationWindow {
             return
         if (home) {
             closeAfterReturn = false
-            close()
+            // Keep a failed or unconfirmed publication visible, even if
+            // close was requested while the worker held the writer.
+            if (!player.recoveryFailed)
+                close()
         } else if (player.returnFailed || player.saveProgramming) {
             closeAfterReturn = false
         } else {
@@ -562,6 +565,8 @@ ApplicationWindow {
         function controllerCommand(command) {
             if (command === PlayerModel.TogglePause)
                 close()
+            else if (command === PlayerModel.ScrollUp || command === PlayerModel.ScrollDown)
+                recoveryDetails.scrollPage(command === PlayerModel.ScrollUp ? -1 : 1)
             else
                 window.navigateActions(command, [cancelRecoveryButton, replaceRecoveryButton])
         }
@@ -582,6 +587,11 @@ ApplicationWindow {
         }
         contentItem: ScrollView {
             id: recoveryDetails
+            objectName: "recoveryDetails"
+            function scrollPage(direction) {
+                const end = Math.max(0, viewport.contentHeight - viewport.height)
+                viewport.contentY = Math.max(0, Math.min(end, viewport.contentY + direction * viewport.height * 0.75))
+            }
             readonly property Flickable viewport: contentItem as Flickable
             clip: true
             implicitHeight: contentHeight
@@ -632,15 +642,15 @@ ApplicationWindow {
 
         footer: ColumnLayout {
             spacing: Theme.space
-            Keys.onUpPressed: recoveryDetails.ScrollBar.vertical.decrease()
-            Keys.onDownPressed: recoveryDetails.ScrollBar.vertical.increase()
+            Keys.onUpPressed: recoveryDetails.scrollPage(-1)
+            Keys.onDownPressed: recoveryDetails.scrollPage(1)
 
             Label {
                 Layout.fillWidth: true
                 Layout.leftMargin: 2 * Theme.space
                 Layout.rightMargin: 2 * Theme.space
                 visible: player.controllerPauseAvailable
-                text: qsTr("D-pad to choose · Bottom face button to activate · Back to cancel")
+                text: qsTr("Up/down to scroll · Left/right to choose · Back to cancel")
                 color: Theme.secondary
                 wrapMode: Text.WordWrap
             }

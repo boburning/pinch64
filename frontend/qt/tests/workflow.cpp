@@ -3569,8 +3569,12 @@ void Workflow::importRecoverySave()
     QCOMPARE(edited.write(competing), competing.size());
     edited.close();
     QTRY_VERIFY(replace->isEnabled());
+    // Model a close request during the write. Failure must remain visible.
+    QVERIFY(window->setProperty("closeAfterReturn", true));
     press(replace);
     QTRY_COMPARE(player.pending(), PlayerModel::None);
+    QTRY_VERIFY(!window->property("closeAfterReturn").toBool());
+    QVERIFY(window->isVisible());
     QTRY_VERIFY(player.recoveryFeedback().contains(QStringLiteral("changed"), Qt::CaseInsensitive));
     QCOMPARE(readBytes(savePath), competing);
 

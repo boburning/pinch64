@@ -778,6 +778,11 @@ The player retains different displaced bytes in the save’s `.previous`
 folder before replacing the stored file. Recovery copies rotate during
 later saves. A folder or a file of the wrong size blocks this action.
 
+In the confirmation, scroll long paths with Up and Down. On a controller,
+use D-pad Left and Right to choose an action and Back to cancel. If you
+close during an import and the write fails or cannot be confirmed, the
+player stays open to report the problem.
+
 The player checks the game again, including the chosen ZIP entry, and
 checks both saves and the copy receipt if present under the writer locks.
 If a file changed, review the files and select the copy and game again.

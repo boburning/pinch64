@@ -150,6 +150,8 @@ enum MenuCommand {
     Previous,
     Next,
     Activate,
+    ScrollUp,
+    ScrollDown,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -157,18 +159,26 @@ enum ControllerMenu {
     Game,
     Pause,
     Archive,
+    Recovery,
 }
 
 fn menu_command(menu: ControllerMenu, button: Button) -> MenuCommand {
     match (menu, button) {
         (_, Button::Back) => MenuCommand::TogglePause,
+        (ControllerMenu::Recovery, Button::DPadUp) => MenuCommand::ScrollUp,
+        (ControllerMenu::Recovery, Button::DPadDown) => MenuCommand::ScrollDown,
+        (ControllerMenu::Recovery, Button::DPadLeft) => MenuCommand::Previous,
+        (ControllerMenu::Recovery, Button::DPadRight) => MenuCommand::Next,
         (ControllerMenu::Pause | ControllerMenu::Archive, Button::DPadUp | Button::DPadLeft) => {
             MenuCommand::Previous
         }
         (ControllerMenu::Pause | ControllerMenu::Archive, Button::DPadDown | Button::DPadRight) => {
             MenuCommand::Next
         }
-        (ControllerMenu::Pause | ControllerMenu::Archive, Button::South) => MenuCommand::Activate,
+        (
+            ControllerMenu::Pause | ControllerMenu::Archive | ControllerMenu::Recovery,
+            Button::South,
+        ) => MenuCommand::Activate,
         _ => MenuCommand::None,
     }
 }
@@ -1195,9 +1205,8 @@ impl Player {
         let context = match (phase, pending) {
             (Phase::Playing, Pending::None) => Some(ControllerMenu::Game),
             (Phase::Paused | Phase::Interrupted, Pending::None) => Some(ControllerMenu::Pause),
-            (Phase::Home, Pending::Choosing | Pending::ConfirmingRecovery) => {
-                Some(ControllerMenu::Archive)
-            }
+            (Phase::Home, Pending::Choosing) => Some(ControllerMenu::Archive),
+            (Phase::Home, Pending::ConfirmingRecovery) => Some(ControllerMenu::Recovery),
             _ => None,
         };
         // Edges belong to the same focused menu as the previous service poll.
@@ -3250,6 +3259,20 @@ mod tests {
         let input = *player.exchange.input.lock().unwrap();
         assert_eq!(input.keyboard, ControllerState::default());
         assert_eq!(input.gamepads[0], Some(ControllerState::default()));
+    }
+
+    #[test]
+    fn recovery_details_scroll_without_selecting_replace() {
+        for (button, command) in [
+            (Button::DPadUp, MenuCommand::ScrollUp),
+            (Button::DPadDown, MenuCommand::ScrollDown),
+            (Button::DPadLeft, MenuCommand::Previous),
+            (Button::DPadRight, MenuCommand::Next),
+            (Button::South, MenuCommand::Activate),
+            (Button::Back, MenuCommand::TogglePause),
+        ] {
+            assert_eq!(menu_command(ControllerMenu::Recovery, button), command);
+        }
     }
 
     #[test]
