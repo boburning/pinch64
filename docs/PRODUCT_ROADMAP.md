@@ -261,9 +261,10 @@ Use the [existing publication and recovery procedure](../tools/site/README.md#pu
 Keep release claims traceable to their evidence; a site refresh does not qualify
 a game or a package. Website enhancements add no beta prerequisite or new release
 approval authority. Keep publication repair separate from emulator qualification.
-Retain static generation, offline play, existing cost/privacy limits and one
-canonical source for each fact. Add structure or services only for a demonstrated
-need within the project's accepted constraints.
+Keep the compatibility view readable and usable offline. Retain static generation,
+offline play, existing cost/privacy limits and one canonical source for each fact.
+Add structure or services only for a demonstrated need within the project's
+accepted constraints.
 
 ## Automatic player experience
 
