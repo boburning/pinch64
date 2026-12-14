@@ -62,6 +62,7 @@ impl GprRead {
             4 | 5 | 0x14 | 0x15 => true,    // BEQ, BNE and likely forms
             6 | 7 | 0x16 | 0x17 => rt == 0, // BLEZ, BGTZ and likely forms
             0x10 => crate::cop0::Cop0Move::decode(word).is_some(),
+            0x2f => rt == 5, // CACHE Index Load Tag D
             // Integer loads and stores, including merges and LL/SC.
             0x1a | 0x1b | 0x20..=0x2e | 0x30 | 0x34 | 0x37 | 0x38 | 0x3c | 0x3f => true,
             // COP1 compares only the GPR field.
@@ -96,6 +97,9 @@ pub(crate) const DATA_LINE_FILL: u32 = 44;
 /// the victim inside the fill's interlock; ares charges it separately, as
 /// here, at CEN64's fill magnitude.
 pub(crate) const DATA_LINE_WRITE_BACK: u32 = 44;
+/// nemu64-test measures seven clocks for an independent warm LD
+/// followed by Index Load Tag D. One belongs to LD.
+pub(crate) const DATA_INDEX_LOAD_TAG: u32 = 6 - 1;
 
 /// Ticks owed by a retirement or timed exception delivery. No instruction
 /// issues and no interrupt is taken until they elapse. Timers, devices

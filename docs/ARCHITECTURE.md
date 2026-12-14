@@ -1886,7 +1886,18 @@ operation selector in REGIMM or COP0 and the destination of another
 integer load. COP1 compares only its GPR field (rt for a transfer, rs for
 a memory address). A direct jump target does not denote a GPR. The
 extension from JR to JALR, from immediate to register traps and across
-the REGIMM family is inferred. CACHE timing remains separate.
+the REGIMM family is inferred.
+
+For CACHE, only Index Load Tag D participates. The
+[three LD pairs](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/timing/mod.rs#L10799-L10816)
+take seven clocks with an independent warm LD and eight if the load
+destination matches either the base or the operation field. The middle
+case emits LD A1 (register 5) despite its A0 label. Subtracting one clock
+for LD implies six clocks for Index Load Tag D, including issue. The
+[pair layouts](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/timing/mod.rs#L8665-L8756)
+also exercise delay slots. [NEC Table 19-1, note b](https://datasheets.chipdb.org/NEC/Vr-Series/Vr43xx/U10504EJ7V0UMJ1.pdf#page=622)
+calls for an intervening instruction before MFC0 Tag. The precise TagLo
+visibility edge remains unqualified.
 
 Keep the narrower arithmetic, logic and shift rule after MFC0/DMFC0.
 Applying the load rule to MFC0 Count followed by BEQ moves the
@@ -2022,6 +2033,7 @@ retires owes stall ticks for its accesses:
 | Data-cache line fill on a load or store miss | 44 |
 | Writing back the dirty line that a data-cache fill replaces | 44 |
 | Dirty D-cache hit write-back (CACHE 0x15 or 0x19) | 44 |
+| D-cache Index Load Tag (CACHE 0x05) | 5 |
 
 A cached kernel loop polling the low two PI or SI status bits can
 advance by whole taken iterations before the next event when the RSP
@@ -2081,8 +2093,8 @@ devices, DMA and the CPU-clocked RSP advance through them, Random does not,
 and no interrupt is taken until they end. A request can stop between stall
 ticks, and the owed count is guest state. An instruction that faults or
 stops before effects incurs no memory stall. An instruction-cache line
-filled for an instruction that then takes an exception stays filled, uncharged. Other CACHE
-operations add no stall of their own. Each
+filled for an instruction that then takes an exception stays filled, uncharged.
+CACHE operations outside the table add no stall of their own. Each
 access charges once per instruction, whatever its width; a failed SC that
 makes no access charges nothing. Run budgets and reports count
 retirements, not stall ticks. Other profiles keep one tick per retirement.
