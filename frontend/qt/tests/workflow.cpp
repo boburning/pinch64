@@ -531,15 +531,28 @@ void Workflow::requestInputDigest()
             return report.value("session").toObject();
         };
         const auto initial = session();
+        const auto keyboardSamples = [](const QJsonObject &snapshot) {
+            return snapshot.value("input_sampling").toObject().value("keyboard").toObject()
+                .value("samples").toInteger(-1);
+        };
+        QCOMPARE(keyboardSamples(initial), 0);
         QCOMPARE(initial.contains("input_sha256"), enabled);
         if (enabled)
             QCOMPARE(initial.value("input_sha256").toString(),
                 QString::fromLatin1(QCryptographicHash::hash({}, QCryptographicHash::Sha256).toHex()));
         player.resume();
         QTRY_VERIFY_WITH_TIMEOUT(player.guestTicks() > 0, 15000);
+        // Changes reach the worker independently of the empty guest ports.
+        // The four-port digest below must still reflect only absent controllers.
+        player.keys(1, true, true);
+        player.keys(1, true, true);
+        QTRY_COMPARE_WITH_TIMEOUT(keyboardSamples(session()), 1, 15000);
+        player.keys(0, true, true);
+        QTRY_COMPARE_WITH_TIMEOUT(keyboardSamples(session()), 2, 15000);
         player.pause();
         QTRY_COMPARE_WITH_TIMEOUT(player.phase(), PlayerModel::Paused, 15000);
         const auto paused = session();
+        QCOMPARE(keyboardSamples(paused), 2);
         const auto requests = paused.value("worker_pacing").toObject().value("requests").toInteger();
         QVERIFY(requests > 0);
         QCOMPARE(paused.contains("input_sha256"), enabled);
@@ -1636,6 +1649,23 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     QVERIFY(requests >= lateRequests);
     QVERIFY(lateRequests >= pacing.value("rebases").toInteger());
     QVERIFY(pacing.value("work_ns").toInteger() > 0);
+    const auto sampling = session.value("input_sampling").toObject();
+    QCOMPARE(sampling.size(), 2);
+    for (const auto *source : {"keyboard", "gamepads"}) {
+        const auto stats = sampling.value(QLatin1StringView(source)).toObject();
+        QCOMPARE(stats.size(), 6);
+        for (const auto *key : {"samples", "superseded", "last_request", "last_wait_ns",
+                               "max_wait_ns", "total_wait_ns"}) {
+            QVERIFY2(stats.value(QLatin1StringView(key)).toInteger(-1) >= 0, key);
+        }
+        const auto last = stats.value("last_request").toInteger();
+        QVERIFY(last <= requests);
+        QVERIFY(stats.value("samples").toInteger() <= last);
+        QVERIFY(stats.value("last_wait_ns").toInteger() <= stats.value("max_wait_ns").toInteger());
+        QVERIFY(stats.value("max_wait_ns").toInteger() <= stats.value("total_wait_ns").toInteger());
+    }
+    // The remapped key press and release above produced distinct guest images.
+    QVERIFY(sampling.value("keyboard").toObject().value("samples").toInteger() >= 2);
     QFile executable(QCoreApplication::applicationFilePath());
     QVERIFY(executable.open(QIODevice::ReadOnly));
     const auto buildHash = QCryptographicHash::hash(executable.readAll(), QCryptographicHash::Sha256).toHex();
@@ -1664,6 +1694,7 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     QTRY_VERIFY(visibleFocus(item(window, "reportCloseButton")));
     const auto reopenedReport = QJsonDocument::fromJson(preview->property("text").toString().toUtf8()).object();
     QCOMPARE(reopenedReport.value("session").toObject().value("worker_pacing").toObject(), pacing);
+    QCOMPARE(reopenedReport.value("session").toObject().value("input_sampling").toObject(), sampling);
     auto *reportSave = item(window, "reportSaveButton");
     auto *reportPicker = window->findChild<QObject *>(QStringLiteral("reportPicker"));
     QVERIFY(reportSave && reportPicker);
@@ -1713,6 +1744,7 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     const auto homeReport = QJsonDocument::fromJson(player.diagnosticReport(window).toUtf8()).object();
     QVERIFY(!homeReport.value("session").toObject().contains("save_failures"));
     QVERIFY(!homeReport.value("session").toObject().contains("worker_pacing"));
+    QVERIFY(!homeReport.value("session").toObject().contains("input_sampling"));
     const auto homeBackend = homeReport.value("backend");
     QVERIFY(homeBackend.isObject());
     QVERIFY(!homeBackend.toObject().contains("guest_vulkan"));

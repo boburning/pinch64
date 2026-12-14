@@ -940,6 +940,25 @@ session to start over. See [headless comparisons](../../docs/TESTING.md)
 for the matching `--input-digest` format. This fingerprint can identify
 known input sequences. Leave it off for ordinary reports.
 
+During a game, `session.input_sampling` measures the handoff from the Qt
+thread to the worker. It tracks the mapped keyboard state and the set of
+mapped gamepad states (`keyboard` and `gamepads`) separately, before
+combining them and applying stick settings or guest port preferences.
+A pad connecting or disappearing can change that set. Repeating an unchanged
+state adds no sample.
+
+For each source, `samples` counts requests that picked up a change.
+`superseded` counts earlier changes replaced before those pickups. For
+example, pressing and releasing a key between requests can contribute one
+sample and one superseded change even if the guest sees a neutral controller.
+`last_request` uses the one-based `worker_pacing` count, or zero before
+the first sample. `last_wait_ns`, `max_wait_ns` and `total_wait_ns` measure
+time from publication of the latest change to pickup, using a monotonic
+clock. Leaving gameplay discards pending changes. Totals last until the
+session ends. The report contains no input values, device identifiers or
+event timestamps from this measurement. It excludes physical input delay,
+time before publication, guest polling and display latency.
+
 The optional `worker_window` reports the last complete interval in the
 current run. It counts whole requests until `guest_ns` reaches one second
 of guest time, even if no image arrives. Its `work_ns` uses the same step

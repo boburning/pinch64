@@ -72,6 +72,14 @@ struct PinchPacingHealth {
     std::uint64_t requestedWaitNs;
     std::uint64_t elapsedWaitNs;
 };
+struct PinchInputSampling {
+    std::uint64_t samples;
+    std::uint64_t superseded;
+    std::uint64_t lastRequest;
+    std::uint64_t lastWaitNs;
+    std::uint64_t maxWaitNs;
+    std::uint64_t totalWaitNs;
+};
 struct PinchVulkanDevice {
     std::uint32_t apiVersion;
     std::uint32_t vendorId;
@@ -117,6 +125,8 @@ struct PinchView {
     PinchPacingHealth pacingHealth;
     bool inputDigestEnabled;
     std::uint8_t inputDigest[32];
+    PinchInputSampling keyboardSampling;
+    PinchInputSampling gamepadSampling;
     bool nativeCpuEnabled;
     PinchNativeCpu nativeCpu;
     std::uint64_t windowGuestNs;
