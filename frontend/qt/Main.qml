@@ -499,17 +499,8 @@ ApplicationWindow {
             } else if (command === PlayerModel.ActivateControl) {
                 if (archiveList.currentIndex >= 0)
                     player.selectGame(archiveList.currentIndex)
-            } else if (archiveList.count) {
-                if (command === PlayerModel.NextControl) {
-                    archiveList.incrementCurrentIndex()
-                } else if (command === PlayerModel.PreviousControl) {
-                    if (archiveList.currentIndex < 0)
-                        archiveList.currentIndex = archiveList.count - 1
-                    else
-                        archiveList.decrementCurrentIndex()
-                }
-                if (archiveList.currentIndex >= 0)
-                    archiveList.positionViewAtIndex(archiveList.currentIndex, ListView.Contain)
+            } else if (command === PlayerModel.NextControl || command === PlayerModel.PreviousControl) {
+                archiveList.navigate(command === PlayerModel.NextControl)
             }
         }
 
@@ -524,6 +515,41 @@ ApplicationWindow {
             boundsBehavior: Flickable.StopAtBounds
             ScrollBar.vertical: ScrollBar { id: archiveScroll }
             Accessible.name: qsTr("Games in the ZIP")
+            highlightMoveDuration: 0
+            Keys.onDownPressed: navigate(true)
+            Keys.onUpPressed: navigate(false)
+
+            function navigate(forward: bool) {
+                if (!count)
+                    return
+                // Read a tall selected name to its end before leaving it.
+                // Half a viewport of overlap keeps wrapped lines in context.
+                if (currentItem && currentItem.height > height) {
+                    const top = currentItem.y
+                    const bottom = top + currentItem.height - height
+                    if (forward && contentY < bottom - 0.5) {
+                        contentY = Math.min(bottom, contentY + height / 2)
+                        return
+                    }
+                    if (!forward && contentY > top + 0.5) {
+                        contentY = Math.max(top, contentY - height / 2)
+                        return
+                    }
+                }
+                if (currentIndex === (forward ? count - 1 : 0))
+                    return
+                if (currentIndex < 0)
+                    currentIndex = forward ? 0 : count - 1
+                else if (forward)
+                    incrementCurrentIndex()
+                else
+                    decrementCurrentIndex()
+                if (currentItem && currentItem.height > height)
+                    positionViewAtIndex(currentIndex, forward ? ListView.Beginning : ListView.End)
+                else
+                    positionViewAtIndex(currentIndex, ListView.Contain)
+            }
+
             delegate: ItemDelegate {
                 id: archiveRow
                 required property int index
@@ -544,7 +570,7 @@ ApplicationWindow {
                 contentItem: Label {
                     text: archiveRow.text
                     color: Theme.text
-                    font.weight: archiveRow.highlighted ? Font.DemiBold : Font.Normal
+                    font.weight: Font.Medium
                     textFormat: Text.PlainText
                     // Revisions can differ only in the middle of the path.
                     wrapMode: Text.Wrap

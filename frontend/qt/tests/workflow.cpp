@@ -264,7 +264,9 @@ void Workflow::compactArchiveChoice()
     auto *games = item(window, "archiveGames");
     QVERIFY(dialog && games);
     const QString path = QStringLiteral("Controller Test for Nintendo 64 - Revision %1 - Gameplay Edition with Audio.z64");
-    QVERIFY(games->setProperty("model", QStringList{path.arg(1), path.arg(2), path.arg(3)}));
+    const QString tall = QStringLiteral("Long Path For Calibration Test ").repeated(7)
+        + QStringLiteral(" - Revision 4.z64");
+    QVERIFY(games->setProperty("model", QStringList{path.arg(1), path.arg(2), path.arg(3), tall, path.arg(5)}));
     QVERIFY(QMetaObject::invokeMethod(dialog, "open"));
     QTRY_VERIFY(games->hasActiveFocus());
     for (int i = 0; i < 3; ++i) {
@@ -279,6 +281,39 @@ void Workflow::compactArchiveChoice()
         QVERIFY(!label->property("truncated").toBool());
         QTRY_VERIFY(games->boundingRect().contains(label->mapRectToItem(games, label->boundingRect())));
     }
+
+    // Read an oversized name in both directions before crossing the row boundary.
+    QTest::keyClick(window, Qt::Key_Down);
+    QTRY_COMPARE(games->property("currentIndex").toInt(), 3);
+    auto *row = games->property("currentItem").value<QQuickItem *>();
+    QVERIFY(row);
+    auto *label = row->property("contentItem").value<QQuickItem *>();
+    QVERIFY(label);
+    const auto nameRect = [&] { return label->mapRectToItem(games, label->boundingRect()); };
+    QTRY_VERIFY(nameRect().top() >= -0.5);
+    QVERIFY(nameRect().bottom() > games->height());
+    for (int i = 0; i < 20 && nameRect().bottom() > games->height(); ++i) {
+        const auto before = nameRect().bottom();
+        QVERIFY(QMetaObject::invokeMethod(dialog, "controllerCommand", Q_ARG(QVariant, int(PlayerModel::NextControl))));
+        QCOMPARE(games->property("currentIndex").toInt(), 3);
+        QTRY_VERIFY(nameRect().bottom() < before);
+    }
+    QVERIFY(nameRect().bottom() <= games->height());
+    QTest::keyClick(window, Qt::Key_Down);
+    QTRY_COMPARE(games->property("currentIndex").toInt(), 4);
+    QTest::keyClick(window, Qt::Key_Up);
+    QTRY_COMPARE(games->property("currentIndex").toInt(), 3);
+    QCOMPARE(games->property("currentItem").value<QQuickItem *>(), row);
+    QTRY_VERIFY(nameRect().bottom() <= games->height());
+    for (int i = 0; i < 20 && nameRect().top() < -0.5; ++i) {
+        const auto before = nameRect().top();
+        QTest::keyClick(window, Qt::Key_Up);
+        QCOMPARE(games->property("currentIndex").toInt(), 3);
+        QTRY_VERIFY(nameRect().top() > before);
+    }
+    QVERIFY(nameRect().top() >= -0.5);
+    QTest::keyClick(window, Qt::Key_Up);
+    QTRY_COMPARE(games->property("currentIndex").toInt(), 2);
     QTest::keyClick(window, Qt::Key_Escape);
     QTRY_VERIFY(!dialog->property("visible").toBool());
 }

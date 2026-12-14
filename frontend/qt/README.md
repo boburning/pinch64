@@ -42,7 +42,9 @@ file, or passed as a positional path. The picker, drop target and positional
 argument accept raw cartridges and standard single-volume ZIPs using Store or
 Deflate. A ZIP with one game opens immediately. Use the chooser for multiple
 games. Use the arrow keys to highlight a game and Enter to open it. Names
-wrap in the list. Long paths keep their beginning and end. If labels match or a name already
+wrap in the list. When a name is taller than the list, keep pressing Down or Up
+on the keyboard or D-pad to read it before moving to another game. Long paths
+keep their beginning and end. If labels match or a name already
 looks like it ends in a revision hint, the player
 adds the cartridge header version and the first eight SHA-256 digits of the
 uncompressed member in its original byte order. These are display hints.
