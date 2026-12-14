@@ -2269,6 +2269,80 @@ mod rendered {
     }
 
     #[test]
+    fn a_fill_to_low_current_rdram_halts_without_changing_guest_bytes() {
+        const LOW_CURRENT_FB: u32 = 0x0020_2000;
+        const GUARDED_WORDS: [u32; 4] = [0x5a5a_5a5a, 0x1234_5678, 0x1234_5678, 0xa5a5_a5a5];
+        // N64brew RDP Commands rev. 5947. The even byte of each filled
+        // halfword is zero, just as it is when the renderer reads at CCI 8.
+        let list = vec![
+            0x3f10_027f, // SET_COLOR_IMAGE RGBA16, width 640
+            LOW_CURRENT_FB,
+            0x2d00_0000, // SET_SCISSOR (0, 0) to (639.0, 240.0)
+            0x009f_c3c0,
+            0x2f30_0000, // SET_OTHER_MODES, FILL cycle
+            0,
+            0x3700_0000, // SET_FILL_COLOR
+            0x0001_0001,
+            0x3600_c000, // FILL_RECTANGLE (0, 0) to (3, 0)
+            0,
+            0x2900_0000, // SYNC_FULL
+            0,
+        ];
+        let mut guest = Guest::default().video();
+        guest.code.push(0x3c08_a020); // lui t0, uncached chip ID 2 RAM
+        for (index, word) in GUARDED_WORDS.into_iter().enumerate() {
+            guest.code.extend(store(0x1ffc + 4 * index as u32, word));
+        }
+        guest.code.push(0x3c08_a3f0); // lui t0, chip registers
+        guest.code.extend(store(0x080c, 0x46c0_c040)); // chip ID 2 Mode, manual CCI 8
+        guest.code.push(0x3c08_a410); // lui t0, DPC
+        // The same command must still publish to a stable target while
+        // a different chip supplies filtered input to the mirror.
+        let mut stable = list.clone();
+        stable[1] = FB;
+        let mut address = RDP_LIST;
+        for commands in [stable, list] {
+            let end = address + 4 * commands.len() as u32;
+            guest.code.extend(store(0, address));
+            guest.code.extend(store(4, end));
+            guest.data.push((address, commands));
+            address = end;
+        }
+
+        let hardware = LaunchHardware {
+            expansion_pak: true,
+            ..LaunchHardware::default()
+        };
+        let mut session =
+            CartridgeSession::boot_with_hardware(guest.idle().image(), None, hardware).unwrap();
+        let renderer = Renderer::with_expansion_pak().unwrap();
+        eprintln!("paraLLEl-RDP device: {}", renderer.rdp().device());
+        assert!(session.attach_renderer(renderer));
+        let result = (0..4)
+            .map(|_| session.run_field(ControllerState::default()))
+            .find(|field| *field != CartridgeField::NoField);
+        assert_eq!(
+            result,
+            Some(CartridgeField::Halted(Halt::Render(
+                RenderError::AmbiguousRdramWrite
+            )))
+        );
+        assert_eq!(
+            session.machine().observe_word(PhysicalAddress(FB)),
+            Some(0x0001_0001),
+            "the earlier stable fill was published"
+        );
+        let expected = GUARDED_WORDS.map(u32::to_be_bytes).concat();
+        assert_eq!(
+            session
+                .machine()
+                .observe_bytes(PhysicalAddress(LOW_CURRENT_FB - 4), expected.len()),
+            Some(expected.as_slice()),
+            "the framebuffer and both guards retain their raw bytes"
+        );
+    }
+
+    #[test]
     fn restoring_a_renderer_replays_rdp_rgb_dither() {
         const LIST: u32 = RDP_LIST + 0x60;
         const WIDTH: u32 = 640;

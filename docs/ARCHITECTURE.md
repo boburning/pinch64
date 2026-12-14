@@ -4479,6 +4479,13 @@ the scissor. Addresses wrap at the active RDRAM size. The
 [write tracker](../crates/pinch64-host/src/render.rs) owns the exact bounds;
 debug builds compare whole RDRAM and hidden RDRAM to detect escaped writes.
 
+Low chip current can make an RDRAM read differ from the stored byte.
+If such a byte lies inside a possible write span and readback equals the
+filtered input, the host cannot tell whether the renderer skipped the byte
+or wrote that same value. Publishing the whole span could overwrite untouched
+neighbors. Skipping the byte could lose a store. The session halts with
+`AmbiguousRdramWrite` before applying any part of that completion.
+
 The session loads hidden RDRAM alongside RDRAM through `Rdp::set_hidden_rdram`
 or `Rdp::write_hidden_rdram`. It returns only each value's two ninth bits to
 the machine. Upstream's I4 color store writes back the alpha it loaded from
