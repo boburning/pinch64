@@ -1895,6 +1895,26 @@ total. A load to GPR zero or a match only on rd costs none. This model
 is limited to supported encodings. Uncached data needs separate timing
 evidence.
 
+In COP0-enabled CPU profiles, LUI accepts an extra rs. MFHI and MFLO
+accept extra rs and rt fields, and MTHI and MTLO accept extra rt and rd
+fields. The moves still require a zero shift field. The pinned
+[LUI](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/timing/mod.rs#L9170-L9187)
+and [HI/LO pairs](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/timing/mod.rs#L9488-L9583)
+exercise the same rs/rt interlock after a cached load, including an
+extra field. They check timing only. No additional COP0 read delays
+are inferred for these forms.
+
+For results, follow the ordinary operand selection in
+[ares](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cpu/interpreter.cpp#L112-L117).
+Only rd selects the destination of MFHI/MFLO. Only rs supplies the value
+of MTHI/MTLO. LUI sign-extends the shifted immediate as in
+[ares](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cpu/interpreter-ipu.cpp#L547-L549)
+and [Gopher64](https://github.com/gopher64/gopher64/blob/be57a6cc83333660bb93b33a5dd257353e267528/src/device/cpu_instructions.rs#L175-L177).
+This extends the canonical operation in NEC U10504EJ7V0UM00, LUI, p. 457.
+[CEN64](https://github.com/n64dev/cen64/blob/e0641c8452a3ae8edcd2bf4e46794bb4eaafc076/vr4300/functions.c#L155-L173)
+instead adds the rs value. A console readback with a nonzero source
+value is still needed to distinguish these models.
+
 For cached integer loads the immediate consumer can also be a
 [move or HI/LO instruction](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/timing/mod.rs#L9188-L9726),
 [trap or memory operation](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/timing/mod.rs#L10269-L10798),
