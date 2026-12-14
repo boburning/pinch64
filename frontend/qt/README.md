@@ -544,7 +544,7 @@ including after an interrupted creation, or if only previous saves remain.
 Close any other session using the card. Keep a backup of the entire folder
 before restoring a matching pair. If the owner file changes during play,
 restore that original file before retrying or use **Copy saves and end**.
-If only the active card is missing, use **Import card… → All files**
+If only the active card is missing, use **Import card…**
 to select a verified generation in its original `.mpk.previous` folder.
 If the player restores this game’s card, reopen with Auto. A raw card
 from **Copy saves** goes into a free numbered slot. Whenever import
@@ -720,8 +720,9 @@ player and move the entire recovery folder somewhere safe first.
 Before recovery, close both players. Copy any active file and the entire
 `.previous` folder somewhere safe. Keep the original folder and file
 names. For a cartridge, use **Import cartridge save…** as described below.
-For a card, use **Import card…** with **All files**. The player checks
-the SHA-256 against the filename inside the `.mpk.previous` folder.
+For a card, use **Import card…** and select a previous `pinch64-*.raw` file.
+The player checks the SHA-256 against the filename in the `.mpk.previous`
+folder.
 
 For **This game’s card**, keep the matching `.owner` file in place. Choose
 a recovery file in this profile’s `paks/<game SHA-256>.mpk.previous/` folder.

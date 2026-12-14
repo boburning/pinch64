@@ -337,8 +337,8 @@ ApplicationWindow {
     FileDialog {
         id: cardPicker
         objectName: "cardPicker"
-        title: qsTr("Copy a 32 KiB Controller Pak into an unused card")
-        nameFilters: [qsTr("Raw Controller Paks (*.mpk *.MPK)"), qsTr("All files (*)")]
+        title: qsTr("Import a 32 KiB Controller Pak or restore a previous card")
+        nameFilters: [qsTr("Controller Paks and previous cards (*.mpk *.MPK pinch64-*.raw)"), qsTr("All files (*)")]
         onAccepted: window.setupFeedback = window.player.importCard(selectedFile)
         onVisibleChanged: if (!visible) {
             window.focusRestoreTarget = importCardButton
