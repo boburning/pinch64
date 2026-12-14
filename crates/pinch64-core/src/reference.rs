@@ -2256,6 +2256,7 @@ impl Machine {
                 self.icache
                     .get_or_insert_with(Box::default)
                     .fill(address, physical, data);
+                self.charge_stall(cpu_stall::EXPLICIT_INSTRUCTION_FILL);
             }
             0x18 => {
                 if let Some(data) = self

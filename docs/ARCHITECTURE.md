@@ -2030,6 +2030,7 @@ retires owes stall ticks for its accesses:
 | --- | ---: |
 | Base uncached fetch, load or store of any width | 38 |
 | Instruction-cache line fill on a fetch miss | 48 |
+| Explicit instruction-cache Fill (CACHE 0x14) | 44 |
 | Data-cache line fill on a load or store miss | 44 |
 | Writing back the dirty line that a data-cache fill replaces | 44 |
 | Dirty D-cache hit write-back (CACHE 0x15 or 0x19) | 44 |
@@ -2058,6 +2059,15 @@ including when interrupts are masked. Each iteration advances time by 42
 ticks and Random by four retirements. A load spanning a device event
 still samples on issue and owes its remaining stall after the event.
 
+An explicit Fill reads a whole instruction line even for a resident tag.
+In [Accu64 #1528](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/qualification/cpu.md#explicit-i-cache-fill-service),
+the lower timing band rises by 24 Count per additional Fill against
+2 Count per NOP iteration on two cold boots of an NTSC console. The difference
+gives 44 CPU ticks for both repeated and successive lines. This models
+the marginal service cost. The full loop remains about four Count early
+for each measured burst length (1, 2, 4 or 8). The source of this fixed
+difference, refresh tails and timing against pending DMA remain open.
+
 For an uncached PIF RAM load, use 1,999 stall ticks instead of the base
 38, plus any wait for the current SI DMA or a recent direct store. See
 [cartridge SI](#cartridge-si-eeprom-and-controller-pak) for the timing evidence.
@@ -2078,7 +2088,8 @@ delay. The [libdragon timing comparison](https://github.com/boburning/pinch64/is
 supports the nominal domain cost for misaligned reads. Filesystem timing
 remains outside the tested tolerances.
 
-The first three rows are the interlock constants (`cycles_to_stall`) of the
+The base uncached access, instruction fetch miss and data-cache fill
+use the interlock constants (`cycles_to_stall`) of the
 pinned [CEN64 VR4300 model](https://github.com/n64dev/cen64/blob/e0641c8452a3ae8edcd2bf4e46794bb4eaafc076/vr4300/fault.h#L15-L17)
 ([use](https://github.com/n64dev/cen64/blob/e0641c8452a3ae8edcd2bf4e46794bb4eaafc076/vr4300/fault.c#L280-L398)).
 CEN64's pipeline restart may add about one more cycle to each, which is not

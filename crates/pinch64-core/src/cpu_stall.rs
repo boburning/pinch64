@@ -87,6 +87,9 @@ pub(crate) const UNCACHED_ACCESS: u32 = 38;
 /// Settled PIF RAM word load. Accu64's warmed probes take about
 /// 1,000 Count at two CPU ticks per Count, including the issue tick.
 pub(crate) const PIF_RAM_LOAD: u32 = 2_000 - 1;
+/// Accu64 #1528: each additional explicit Fill I costs 22 Count
+/// over the NOP loop. The fixed burst overhead remains unmodeled.
+pub(crate) const EXPLICIT_INSTRUCTION_FILL: u32 = 44;
 /// One instruction-cache line fill on a fetch miss (CEN64
 /// `ICACHE_ACCESS_DELAY`, 50 - 2).
 pub(crate) const INSTRUCTION_LINE_FILL: u32 = 48;
