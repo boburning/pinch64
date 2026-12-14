@@ -171,3 +171,84 @@ fn a_lead_started_inside_an_active_idle_window_is_not_projected_again() {
         }
     }
 }
+
+/// The CPU submits RDP commands from DMEM over XBUS while the RSP rewrites
+/// them; each fetch must see the lockstep DMEM.
+#[test]
+fn cpu_xbus_submissions_fetch_the_lockstep_dmem() {
+    const S3: u32 = 19;
+    const S4: u32 = 20;
+    let itype =
+        |op: u32, rs: u32, rt: u32, imm: u32| op << 26 | rs << 21 | rt << 16 | (imm & 0xffff);
+    for delay in [1, 2, 5, 20, 100] {
+        let program: Vec<u8> = [
+            itype(0x0f, 0, S3, 0xa410),  // lui s3, 0xa410 (DPC)
+            itype(0x0f, 0, S4, 0x8000),  // lui s4, 0x8000
+            itype(0x09, 0, 24, delay),   // loop: addiu t8, zero, delay
+            itype(0x23, S4, 9, 0x100),   // lw t1, 0x100(s4)
+            itype(0x23, S4, 9, 0x2100),  // lw t1, 0x2100(s4): both miss
+            itype(0x09, 24, 24, 0xffff), // addiu t8, t8, -1
+            itype(0x05, 24, 0, 0xfffc),  // bne t8, zero, -4
+            0,
+            itype(0x0d, 0, 8, 2),      // ori t0, zero, 2
+            itype(0x2b, S3, 8, 0x0c),  // DPC_STATUS: set XBUS
+            itype(0x2b, S3, 0, 0),     // DPC_START = 0
+            itype(0x0d, 0, 8, 8),      // ori t0, zero, 8
+            itype(0x2b, S3, 8, 4),     // DPC_END = 8
+            itype(0x0d, 0, 8, 1),      // ori t0, zero, 1
+            itype(0x2b, S3, 8, 0x0c),  // DPC_STATUS: clear XBUS
+            itype(0x04, 0, 0, 0xfff2), // b loop
+            0,
+        ]
+        .into_iter()
+        .flat_map(u32::to_be_bytes)
+        .collect();
+        let mut machine = Machine::load_kernel_test_program(LOAD, ENTRY, &program).unwrap();
+        machine.cop0.as_mut().unwrap().config |= 1; // Cached KSEG0.
+        machine.cpu_stall = Some(Default::default());
+        machine.mi = Some(crate::mi::MipsInterface::default());
+        machine.dp = Some(crate::dp::Dpc::default());
+        let mut rsp = Rsp::default();
+        rsp.enable_cpu_clock();
+        let microcode = [
+            0x2508_0001, // addiu t0, t0, 1
+            0x3c09_2600, // lui t1, 0x2600: a sync-load command
+            0x0109_5025, // or t2, t0, t1
+            0xac0a_0000, // sw t2, 0(zero)
+            0xac08_0004, // sw t0, 4(zero)
+            0x0800_0000, // j 0
+            0,
+        ];
+        for (index, word) in microcode.into_iter().enumerate() {
+            assert!(rsp.write_local_word(PhysicalAddress(0x0400_1000 + 4 * index as u32), word));
+        }
+        assert!(rsp.write_local_word(PhysicalAddress(0x0400_0000), 0x2600_0000));
+        assert!(rsp.write_reg(PhysicalAddress(0x0404_0010), 5));
+        machine.rsp = Some(rsp);
+        machine.cpu.time = GuestTime::from_ticks(1);
+        let start = machine.snapshot();
+        let mut candidate = Machine::new(ENTRY);
+        candidate.restore(&start);
+        let mut control = Machine::new(ENTRY);
+        control.restore(&start);
+        for index in 0..6 {
+            let request = RunRequest {
+                stop_at: None,
+                instruction_budget: 3000,
+                event_at: None,
+            };
+            let expected = control.run_integer_ir(request).run;
+            assert_eq!(
+                candidate.run(request),
+                expected,
+                "delay {delay} request {index}"
+            );
+            assert_eq!(
+                candidate.take_rdp_commands(),
+                control.take_rdp_commands(),
+                "delay {delay} request {index}"
+            );
+            assert_eq!(candidate.state_digest(), control.state_digest());
+        }
+    }
+}

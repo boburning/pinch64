@@ -1004,18 +1004,17 @@ impl Machine {
         };
         self.idle_hint = true;
         self.stall_accrued = 0;
-        // A leading RSP has clocked part of the window already; its ticks
-        // pass one CPU tick at a time below. A lead can also start inside
-        // the window, which `project_idle_rsp_clocks` checks.
-        let project_local = !self.rsp_lead.ahead_of(now)
-            && self
-                .rsp
-                .as_ref()
-                .is_some_and(crate::rsp::Rsp::local_clock_ready);
         let mut elapsed = 0;
         while elapsed < ticks {
             let remaining = ticks - elapsed;
-            if project_local && remaining >= 3 {
+            if self.rsp_lead.ahead_of(self.cpu.time) {
+                // A leading RSP already clocked these ticks: pass them as
+                // projection would. A lead can also start inside the window.
+                elapsed += self.pass_rsp_lead_idle(remaining, elapsed, delay_slot);
+                if elapsed == ticks {
+                    return (elapsed, None);
+                }
+            } else if remaining >= 3 {
                 let (projected, exit) =
                     self.project_idle_rsp_clocks(remaining, elapsed, delay_slot);
                 elapsed += projected;
@@ -1047,6 +1046,20 @@ impl Machine {
             }
         }
         (elapsed, None)
+    }
+
+    /// Pass idle CPU ticks that a leading RSP has already clocked, inside an
+    /// already-admitted idle window, up to `limit`.
+    fn pass_rsp_lead_idle(&mut self, limit: u64, elapsed: u64, delay_slot: DelaySlot) -> u64 {
+        let now = self.cpu.time;
+        let passed = (self.rsp_lead.through() - now.ticks()).min(limit);
+        self.cop0
+            .as_mut()
+            .expect("cached idle requires COP0")
+            .advance_without_timer(now, passed);
+        self.cpu.time = crate::GuestTime::from_ticks(now.ticks() + passed);
+        self.set_idle_branch_phase(delay_slot, elapsed + passed);
+        passed
     }
 
     /// Commit a local RSP prefix inside an already-admitted idle window.

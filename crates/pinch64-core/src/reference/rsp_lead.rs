@@ -100,6 +100,8 @@ impl Machine {
     pub(super) fn start_rsp_lead(&mut self) -> bool {
         let now = self.cpu.time.ticks();
         let lead = &mut self.rsp_lead;
+        // DPC writes catch up before an XBUS fetch reads DMEM, so refusing
+        // under XBUS is a second guard, not a requirement.
         if !lead.allowed
             || now < lead.retry_at
             || self.dp.as_ref().is_some_and(crate::dp::Dpc::xbus)
@@ -115,9 +117,9 @@ impl Machine {
             lead.backoff = 0;
         }
         lead.observed = false;
+        debug_assert!(now != 0, "the first RSP tick follows a CPU tick");
         // The due tick is the first of the lead.
         let origin_time = now - 1;
-        debug_assert!(now != 0, "the first RSP tick follows a CPU tick");
         let window = lead.window.min(lead.limit.saturating_sub(origin_time));
         match &mut lead.origin {
             Some(origin) => (**origin).clone_from(rsp),
@@ -155,6 +157,7 @@ impl Machine {
     pub(super) fn catch_up_rsp_lead(&mut self, polled: bool) {
         let now = self.cpu.time.ticks();
         let lead = &mut self.rsp_lead;
+        // A passed lead needs no replay; clear it either way.
         let Some(through) = lead.through.take() else {
             return;
         };
@@ -165,8 +168,8 @@ impl Machine {
         let span = now - lead.origin_time;
         lead.observed = true;
         // Keep later leads near the distance the CPU allowed this one, so a
-        // polling CPU replays little.
-        lead.window = (2 * span).clamp(MIN_TICKS, MAX_TICKS);
+        // periodically observing CPU replays little.
+        lead.window = (span + MIN_TICKS).clamp(MIN_TICKS, MAX_TICKS);
         if polled && span < POLL_TICKS {
             lead.backoff = (2 * lead.backoff).clamp(BACKOFF_TICKS[0], BACKOFF_TICKS[1]);
             lead.retry_at = now + lead.backoff;
@@ -175,7 +178,7 @@ impl Machine {
         rsp.clone_from(origin);
         // The lead clocked at least the tick after its origin.
         let (ticks, exit) = rsp.run_local_clocks(GuestTime::from_ticks(lead.origin_time), span);
-        debug_assert!(
+        assert!(
             ticks == span && exit.is_none(),
             "a replayed lead stops where the original passed"
         );
