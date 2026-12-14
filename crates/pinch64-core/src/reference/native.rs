@@ -566,7 +566,11 @@ impl Machine {
                     return None;
                 };
                 // Every partial exit precedes the load.
-                engine.stats.halfword_reads += u64::from(progress.iterations);
+                let reads = match scan {
+                    stream::Scan::PreIncrementHalfword(_) => &mut engine.stats.halfword_reads,
+                    stream::Scan::PostIncrementWord(_) => &mut engine.stats.reads,
+                };
+                *reads += u64::from(progress.iterations);
                 progress
             }
             RegionData::CacheWalk {
@@ -927,6 +931,11 @@ fn decode_loop(
         return indexed::Indexed::decode(operations, condition, take_when_true);
     }
     if !likely && let Action::Load { width, .. } = &operations[0].0 {
+        if matches!(width, DataWidth::Word)
+            && let Some(scan) = stream::Scan::word(&operations, condition, take_when_true)
+        {
+            return Some(scan);
+        }
         match width {
             DataWidth::Byte if operations.len() == 7 => {
                 return indexed::Indexed::decode(operations, condition, take_when_true);
