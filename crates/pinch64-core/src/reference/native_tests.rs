@@ -777,6 +777,23 @@ fn check_native_cache_dirty_boundary(operation: u32, published: &[u8; 16], stall
     );
     assert_eq!(machine.state_digest(), reference.state_digest());
 
+    if stall != 0 {
+        let at = GuestTime::from_ticks(start + 21 + 7);
+        let pause = RunRequest {
+            event_at: Some(at),
+            ..budget(1)
+        };
+        let event = RunReport {
+            exit: ExecutionExit::EventDue { at },
+            retired: 0,
+        };
+        assert_eq!(machine.run_native(pause, &mut native), event);
+        assert_eq!(reference.run(pause), event);
+        assert_eq!(machine.cpu_stall.unwrap().pending, 3);
+        assert_eq!(machine.state_digest(), reference.state_digest());
+        machine = copy(&machine);
+    }
+
     let finish = RunRequest {
         stop_at: Some(VirtualAddress(LOOP_PC.0 + 16)),
         ..budget(100)
@@ -799,8 +816,7 @@ fn check_native_cache_dirty_boundary(operation: u32, published: &[u8; 16], stall
 
 #[test]
 fn native_cache_miss_prefix_leaves_dirty_writeback_to_reference() {
-    // The modeled VR4300 dirty D-cache writeback owes 44 ticks after retirement.
-    check_native_cache_dirty_boundary(0xbd15_0000, &CACHE_PROBE_DIRTY, 44);
+    check_native_cache_dirty_boundary(0xbd15_0000, &CACHE_PROBE_DIRTY, 10);
 }
 
 #[test]

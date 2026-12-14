@@ -100,19 +100,22 @@ pub(crate) const INSTRUCTION_INDEX_INVALIDATE: u32 = 9 - 4;
 /// One data-cache line fill on a load or store miss (CEN64
 /// `DCACHE_ACCESS_DELAY`, 46 - 2).
 pub(crate) const DATA_LINE_FILL: u32 = 44;
-/// Dirty victim or explicit D-cache hit write-back. CEN64 writes
-/// the victim inside the fill's interlock; ares charges it separately, as
-/// here, at CEN64's fill magnitude.
+/// Dirty victim or Hit Writeback D without invalidation. CEN64 writes
+/// the victim inside the fill's interlock. Like ares, charge it separately
+/// at CEN64's fill magnitude.
 pub(crate) const DATA_LINE_WRITE_BACK: u32 = 44;
 /// nemu64-test measures seven clocks for an independent warm LD
 /// followed by Index Load Tag D. One belongs to LD.
 pub(crate) const DATA_INDEX_LOAD_TAG: u32 = 6 - 1;
-/// Accu64 #32 brackets 512 clean four-instruction laps with Count
-/// reads and two NOPs. 2,561–2,562 Count implies ten clocks per lap.
-pub(crate) const DATA_INDEX_WRITE_BACK_INVALIDATE: u32 = 10 - 4;
-/// Sixteen dirty indices spaced 32 lines apart add 32 Count in all.
-/// This accounts for issue without modeling a saturated write buffer.
-pub(crate) const DATA_INDEX_DIRTY_SURCHARGE: u32 = 4;
+
+/// Uncontended D-cache Index Writeback Invalidate or a matching Hit
+/// Writeback Invalidate. Accu64 #32 measures ten clocks per clean
+/// four-instruction lap. In #1418–1420 two clean hits add six Count
+/// over NOPs, plus two Count for each dirty line.
+pub(crate) fn data_write_back_invalidate(dirty: bool) -> u32 {
+    let clean = 10 - 4;
+    if dirty { clean + 4 } else { clean }
+}
 
 /// Ticks owed by a retirement or timed exception delivery. No instruction
 /// issues and no interrupt is taken until they elapse. Timers, devices
