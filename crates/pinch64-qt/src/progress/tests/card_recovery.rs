@@ -16,6 +16,15 @@ fn retain(paths: &SavePaths, bytes: &[u8]) -> PathBuf {
     source
 }
 
+fn copy_card(root: &Path, paths: &SavePaths, bytes: &[u8], number: u8) -> PathBuf {
+    let copy = root.join(format!("Pinch64-copy-{number}"));
+    fs::create_dir(&copy).unwrap();
+    let source = copy.join(paths.data.file_name().unwrap());
+    fs::write(&source, bytes).unwrap();
+    receipt::publish(&copy, std::iter::once((source.as_path(), bytes))).unwrap();
+    source
+}
+
 fn prompt(profile: &Path, source: &Path) -> Replacement {
     let Err(RecoveryError::Confirm(choice)) = recover_card(profile, source, None) else {
         panic!("expected a choice for the selected card");
@@ -249,7 +258,7 @@ fn dedicated_restore_requires_two_mountable_cards_and_the_surviving_owner() {
 }
 
 #[test]
-fn numbered_export_requires_a_current_receipt_and_its_occupied_slot() {
+fn numbered_export_replacement_requires_a_current_receipt() {
     let root = scratch("restore-numbered-export");
     let profile = root.0.join("profile");
     let paths = SavePaths::pak(&profile, 2);
@@ -277,8 +286,6 @@ fn numbered_export_requires_a_current_receipt_and_its_occupied_slot() {
     let recover = |choice: Option<&Replacement>| recover_card(&profile, &source, choice);
     fs::write(&source, &selected).unwrap();
     publish(&competing);
-    assert_eq!(recover(None), Err(RecoveryError::Occupied));
-    assert!(!paths.data.exists());
     fs::write(&paths.data, &stored).unwrap();
 
     let choice = prompt(&profile, &source);
@@ -309,6 +316,70 @@ fn numbered_export_requires_a_current_receipt_and_its_occupied_slot() {
     assert_eq!(fs::read(&source).unwrap(), selected);
     assert_eq!(fs::read(previous(&paths, &stored)).unwrap(), stored);
     assert!(!other.data.exists());
+}
+
+#[test]
+fn missing_numbered_export_needs_confirmation_and_keeps_the_slots_history() {
+    let root = scratch("restore-missing-numbered-export");
+    let profile = root.0.join("profile");
+    for i in 1..=4 {
+        assert_eq!(create_card(&profile, u64::from(i)), Ok(i));
+    }
+    let paths = SavePaths::pak(&profile, 2);
+    let stored = fs::read(&paths.data).unwrap();
+    let history = retain(&paths, &stored);
+    let selected = pinch64_host::new_controller_pak(81);
+    let source = copy_card(&root.0, &paths, selected.as_slice(), 1);
+    let recover = |choice: Option<&Replacement>| recover_card(&profile, &source, choice);
+    let occupied = prompt(&profile, &source);
+    fs::remove_file(&paths.data).unwrap();
+    assert_eq!(recover(Some(&occupied)), Err(RecoveryError::Changed));
+
+    let missing = prompt(&profile, &source);
+    let commit = || recover(Some(&missing));
+    assert!(!paths.data.exists());
+    fs::write(&paths.data, selected.as_slice()).unwrap();
+    assert_eq!(commit(), Err(RecoveryError::Changed));
+    assert_eq!(fs::read(&paths.data).unwrap(), selected.as_slice());
+    fs::remove_file(&paths.data).unwrap();
+
+    let lock = paths.open_lock().unwrap();
+    assert_eq!(recover(None), Err(RecoveryError::InUse));
+    assert_eq!(commit(), Err(RecoveryError::InUse));
+    drop(lock);
+    #[cfg(any(target_os = "linux", windows))]
+    {
+        let publication = pinch64_host::lock_save_target(&paths.data).unwrap();
+        assert_eq!(commit(), Err(RecoveryError::InUse));
+        drop(publication);
+    }
+
+    let marker = source.with_file_name("complete.sha256");
+    fs::remove_file(&marker).unwrap();
+    assert_eq!(commit(), Err(RecoveryError::Invalid));
+    let sibling = source.with_file_name("controller-1.mpk");
+    receipt::publish(
+        source.parent().unwrap(),
+        [
+            (source.as_path(), selected.as_slice()),
+            (sibling.as_path(), stored.as_slice()),
+        ]
+        .into_iter(),
+    )
+    .unwrap();
+    assert_eq!(commit(), Err(RecoveryError::Changed));
+    assert!(!paths.data.exists());
+
+    recover(Some(&prompt(&profile, &source))).unwrap();
+    assert_eq!(fs::read(&paths.data).unwrap(), selected.as_slice());
+    assert_eq!(fs::read(&source).unwrap(), selected.as_slice());
+    assert_eq!(fs::read(history).unwrap(), stored);
+    for index in [0, 1, 3] {
+        assert_eq!(
+            fs::read(SavePaths::pak(&profile, index).data).unwrap(),
+            pinch64_host::new_controller_pak(index as u64 + 1).as_slice()
+        );
+    }
 }
 
 #[test]
@@ -354,6 +425,24 @@ fn dedicated_export_restores_only_the_owned_card_with_all_numbered_slots_full() 
     fs::write(&owner, &binding).unwrap();
 
     recover_card(&profile, &source, Some(&choice)).unwrap();
+    assert_eq!(fs::read(&paths.data).unwrap(), selected);
+    fs::remove_file(&paths.data).unwrap();
+    let unrelated = pinch64_host::new_controller_pak(99);
+    let wrong_id = copy_card(&root.0, &paths, unrelated.as_slice(), 2);
+    assert_eq!(
+        recover_card(&profile, &wrong_id, None),
+        Err(RecoveryError::Invalid)
+    );
+    let missing = prompt(&profile, &source);
+    fs::remove_file(&owner).unwrap();
+    assert_eq!(
+        recover_card(&profile, &source, Some(&missing)),
+        Err(RecoveryError::Invalid)
+    );
+    assert!(!paths.data.exists());
+    assert!(!owner.exists());
+    fs::write(&owner, &binding).unwrap();
+    recover_card(&profile, &source, Some(&missing)).unwrap();
     assert_eq!(fs::read(&source).unwrap(), selected);
     assert_eq!(fs::read(&owner).unwrap(), binding);
     assert_eq!(fs::read(previous(&paths, &stored)).unwrap(), stored);

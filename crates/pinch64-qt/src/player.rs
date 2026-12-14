@@ -73,6 +73,7 @@ enum Recovery {
     Unconfirmed,
     InUse,
     Changed,
+    MissingCard,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -2210,6 +2211,11 @@ fn recovery_prompt(
     let Err(crate::progress::RecoveryError::Confirm(replacement)) = result else {
         return recovery_result(digest, result);
     };
+    let recovery = if replacement.missing_card() {
+        Recovery::MissingCard
+    } else {
+        Recovery::Selecting
+    };
     *choice = Some(RecoveryChoice {
         media,
         digest,
@@ -2217,7 +2223,7 @@ fn recovery_prompt(
     });
     Output {
         pending: Pending::ConfirmingRecovery,
-        recovery: Recovery::Selecting,
+        recovery,
         save_digest: digest,
         ..Output::default()
     }

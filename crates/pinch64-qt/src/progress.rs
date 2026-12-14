@@ -73,8 +73,22 @@ pub(crate) struct Replacement {
     source: PathBuf,
     destination: PathBuf,
     selected_sha256: String,
-    stored_sha256: String,
+    stored_sha256: Option<String>,
     receipt: Option<Box<receipt::Verified>>,
+}
+
+impl Replacement {
+    pub(crate) fn missing_card(&self) -> bool {
+        self.stored_sha256.is_none()
+    }
+
+    fn confirm(self, expected: Option<&Self>) -> Result<(), RecoveryError> {
+        match expected {
+            None => Err(RecoveryError::Confirm(self)),
+            Some(choice) if *choice != self => Err(RecoveryError::Changed),
+            Some(_) => Ok(()),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -413,14 +427,10 @@ fn replace_occupied(
         source: fs::canonicalize(source).map_err(|_| RecoveryError::Invalid)?,
         destination: fs::canonicalize(&paths.data).map_err(|_| RecoveryError::Changed)?,
         selected_sha256: pinch64_host::sha256_hex(&bytes),
-        stored_sha256: pinch64_host::sha256_hex(&stored),
+        stored_sha256: Some(pinch64_host::sha256_hex(&stored)),
         receipt: receipt.map(Box::new),
     };
-    match confirmed {
-        None => return Err(RecoveryError::Confirm(choice)),
-        Some(expected) if *expected != choice => return Err(RecoveryError::Changed),
-        Some(_) => {}
-    }
+    choice.confirm(confirmed)?;
     // The selected file may itself be the oldest retained generation.
     SaveHistory::for_mounted_media(&paths.data, &bytes)
         .write(&paths.data, &bytes, Some(&stored))
@@ -458,7 +468,8 @@ pub(crate) fn recover_cartridge(
     }
 }
 
-/// Restore only the occupied card named by the history folder or export.
+/// Restore the card named by the history folder or export. Only a receipt-verified
+/// export can re-create a missing file here. Import handles retained raw copies.
 /// Importing a copy into a free slot is an independent action.
 pub(crate) fn recover_card(
     profile: &Path,
@@ -522,10 +533,16 @@ pub(crate) fn recover_card(
         check_output_paths(&protected, &files).map_err(|_| RecoveryError::Invalid)
     };
     check_paths()?;
-    if !recovery_destination(&paths.data, CONTROLLER_PAK_BYTES, confirmed.is_some())? {
-        return Err(RecoveryError::Occupied);
+    let occupied = recovery_destination(&paths.data, CONTROLLER_PAK_BYTES, false).map_err(
+        |error| match error {
+            RecoveryError::Occupied if confirmed.is_some() => RecoveryError::Changed,
+            other => other,
+        },
+    )?;
+    if confirmed.is_some_and(|choice| choice.missing_card() == occupied) {
+        return Err(RecoveryError::Changed);
     }
-    replace_occupied(paths, source, CONTROLLER_PAK_BYTES, confirmed, |stored| {
+    let select = |stored: Option<&[u8]>| {
         check_paths()?;
         let selected =
             read_file(source, CONTROLLER_PAK_BYTES).map_err(|_| RecoveryError::Invalid)?;
@@ -548,13 +565,49 @@ pub(crate) fn recover_card(
         // The game digest and immutable card ID determine the exact .owner
         // bytes. Neither version may change them or fail automatic mounting.
         if let Some(digest) = digest
-            && (!game_card::can_recover(paths, digest, stored)
+            && (stored.is_some_and(|bytes| !game_card::can_recover(paths, digest, bytes))
                 || !game_card::can_recover(paths, digest, &selected))
         {
             return Err(RecoveryError::Invalid);
         }
         Ok((selected, receipt))
-    })
+    };
+    if occupied {
+        return replace_occupied(paths, source, CONTROLLER_PAK_BYTES, confirmed, |stored| {
+            select(Some(stored))
+        });
+    }
+    if !exported {
+        return Err(RecoveryError::Occupied);
+    }
+
+    // Never choose another slot. Bind absence to the actual profile directory
+    // and use no-clobber publication even after the player confirms.
+    let _lock = paths.open_lock().map_err(recovery_lock_error)?;
+    if recovery_destination(&paths.data, CONTROLLER_PAK_BYTES, false)? {
+        return Err(RecoveryError::Changed);
+    }
+    let (bytes, receipt) = select(None)?;
+    let directory = fs::canonicalize(paths.data.parent().unwrap()).map_err(recovery_lock_error)?;
+    Replacement {
+        source: fs::canonicalize(source).map_err(|_| RecoveryError::Invalid)?,
+        destination: directory.join(name),
+        selected_sha256: pinch64_host::sha256_hex(&bytes),
+        stored_sha256: None,
+        receipt: receipt.map(Box::new),
+    }
+    .confirm(confirmed)?;
+    #[cfg(unix)]
+    sync_media_directory_entry(&paths.data).map_err(|_| RecoveryError::Storage)?;
+    // create_owned_state takes the publication lock itself.
+    match create_owned_state(&paths.data, &bytes) {
+        Err(WriteStateError::BeforeReplacement(error))
+            if error.kind() == io::ErrorKind::AlreadyExists =>
+        {
+            Err(RecoveryError::Changed)
+        }
+        result => result.map_err(recovery_write_error),
+    }
 }
 
 impl Progress {

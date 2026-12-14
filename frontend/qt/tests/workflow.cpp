@@ -3229,6 +3229,33 @@ void Workflow::copyAndEndAfterFailedReturn()
     // generation must remain unchanged independently of history ordering.
     expectedCard[0x7fe0] = 2;
     QCOMPARE(readBytes(exported), expectedCard);
+
+    // Simulate loss of the active card with its history still present.
+    // Reuse the exact export selected above, including after cancellation.
+    QVERIFY(QFile::remove(cardPath));
+    for (bool restoreMissing : {false, true}) {
+        QVERIFY(player.recoverCard(QUrl::fromLocalFile(exported)));
+        QTRY_COMPARE(player.pending(), PlayerModel::ConfirmingRecovery);
+        QTRY_VERIFY(visibleFocus(cancel));
+        QVERIFY(player.restoringMissingCard());
+        QCOMPARE(player.recoveryCardName(), QStringLiteral("Card 1"));
+        const auto *destination = item(window, "recoveryConfirmationDestination");
+        QVERIFY(destination);
+        QTRY_COMPARE(destination->property("text").toString(),
+                     QStringLiteral("Missing Controller Pak\n") + QDir::toNativeSeparators(cardPath));
+        QVERIFY(!QFile::exists(cardPath));
+        if (restoreMissing)
+            QTRY_VERIFY(replace->isEnabled());
+        press(restoreMissing ? replace : cancel);
+        QTRY_COMPARE(player.pending(), PlayerModel::None);
+        if (!restoreMissing)
+            QVERIFY(!QFile::exists(cardPath));
+    }
+    QCOMPARE(readBytes(cardPath), expectedCard);
+    QCOMPARE(readBytes(exported), expectedCard);
+    auto rebootedSave = foreignSave;
+    rebootedSave[3] = 0x62; // The intervening boot incremented the first SRAM word.
+    QCOMPARE(readBytes(savePath), rebootedSave);
 }
 
 void Workflow::createControllerCards()
