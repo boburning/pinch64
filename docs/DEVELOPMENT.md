@@ -683,7 +683,18 @@ workflow into absence. The [CI workflow](../.github/workflows/ci.yml) owns the
 commands, inputs and check selection. `Required` runs on a standard hosted runner
 for PRs, `main` pushes, weekly advisory rechecks, and manual dispatch. It checks
 repository and workflow hygiene, the conformance result parser, formatting, lint,
-build, tests, and dependency policy. Dedicated runs cover opt-in native CPU
+build, tests, and dependency policy. On PRs, the [check selector](../tools/ci/select_checks.py)
+can omit native package setup and Rust lint/build/test execution only when the
+complete tested merge diff adds or edits regular Markdown under `docs/` or the
+root `README.md`, `CONTRIBUTING.md`, or `SECURITY.md`. Whitespace, Python tool
+checks, workflow lint, Rust formatting and dependency/advisory policy still run.
+Unknown inputs, deletions, renames, nonregular files, an unexpected checkout or
+an unavailable diff select the full path. A new build or fixture consumer of an
+allowlisted document must remove that input from the allowlist. All `main`,
+scheduled and manual runs retain the full integration baseline. This selection
+does not change independent review or feature acceptance.
+
+Dedicated runs cover opt-in native CPU
 execution and Vulkan across the renderer and the host, desktop, headless, and
 libretro cartridge paths. It also lints and tests the opt-in Qt Rust
 adapter without the Qt SDK. The [native Qt workflow](../frontend/qt/README.md#build-and-stage)

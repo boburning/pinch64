@@ -24,6 +24,64 @@ import sys
 import time
 
 GUEST_TICKS_PER_SECOND = 93_750_000  # CPU PClock (pinch64-core/src/m1.rs).
+MISSING = object()
+
+
+def first_difference(expected, actual, pointer=""):
+    """Locate a report difference; this order is not guest execution order."""
+    if expected is actual:
+        return None
+    if type(expected) is type(actual):
+        if isinstance(expected, dict):
+            for key in sorted(expected.keys() | actual.keys()):
+                token = key.replace("~", "~0").replace("/", "~1")
+                difference = first_difference(
+                    expected.get(key, MISSING), actual.get(key, MISSING),
+                    f"{pointer}/{token}",
+                )
+                if difference is not None:
+                    return difference
+            return None
+        if isinstance(expected, list):
+            for index in range(max(len(expected), len(actual))):
+                difference = first_difference(
+                    expected[index] if index < len(expected) else MISSING,
+                    actual[index] if index < len(actual) else MISSING,
+                    f"{pointer}/{index}",
+                )
+                if difference is not None:
+                    return difference
+            return None
+        # Match the existing serialized comparison, including 0.0 vs -0.0.
+        if json.dumps(expected, allow_nan=False) == json.dumps(actual, allow_nan=False):
+            return None
+    return pointer, expected, actual
+
+
+def preview(value, limit=160):
+    """Bound diagnostic output without dumping arrays, objects or long text."""
+    if value is MISSING:
+        return "<missing>"
+    if isinstance(value, (dict, list)):
+        kind = "object members" if isinstance(value, dict) else "array entries"
+        return f"<{len(value)} {kind}>"
+    truncated = isinstance(value, str) and len(value) > limit
+    if truncated:
+        value = value[:limit]
+    rendered = json.dumps(value, ensure_ascii=True, allow_nan=False)
+    if len(rendered) > limit:
+        rendered = rendered[:limit]
+        truncated = True
+    return rendered + ("... (truncated)" if truncated else "")
+
+
+def describe_difference(expected, actual):
+    difference = first_difference(expected, actual)
+    if difference is None:
+        return ""
+    pointer, before, after = difference
+    return (f" at JSON pointer {preview(pointer, 256)}: "
+            f"baseline {preview(before)}; current {preview(after)}")
 
 
 def executable_sha256(path):
@@ -157,7 +215,8 @@ def main():
             if reference is None:
                 reference = comparable
             elif comparable != reference:
-                sys.exit(f"{args.builds[index]}: cartridge report differs from {args.builds[0]}")
+                sys.exit(f"{args.builds[index]}: cartridge report differs from {args.builds[0]}"
+                         + describe_difference(json.loads(reference), report))
             samples[index].append(elapsed)
 
     for path, digest in zip(executables, digests):
