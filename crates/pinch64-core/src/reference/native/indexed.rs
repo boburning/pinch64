@@ -8,6 +8,7 @@ use super::*;
 use pinch64_native::LoopProgress;
 
 pub(super) struct Indexed {
+    pub(super) address: Option<Box<CompiledLoop>>,
     source: Source,
     table: usize,
     halfword: Option<(Operand, i16)>,
@@ -140,6 +141,7 @@ impl Indexed {
             take_when_true,
             annul_head_slot: false,
             data: RegionData::Indexed(Self {
+                address: None,
                 source,
                 table,
                 halfword,
@@ -181,6 +183,15 @@ impl Indexed {
             // KSEG1 writes bypass both caches. Even an alias cannot
             // change a guarded instruction or either cached input.
             let Some(word) = self.lookup(machine) else {
+                // The bound reserves a full next iteration, including
+                // the preceding store wait. Stop before the first byte,
+                // even when the miss occurred later in the chain.
+                if let Some(address) = &self.address {
+                    waits += u64::from(pending);
+                    pending = 0;
+                    let step = address.run(&mut machine.cpu.gpr, &mut data, 0, NonZeroU32::MIN);
+                    progress.exit = step.exit;
+                }
                 end = BatchEnd::LookupMiss;
                 break;
             };
@@ -205,7 +216,7 @@ impl Indexed {
                 break;
             }
         }
-        if progress.iterations == 0 {
+        if progress.iterations == 0 && !matches!(progress.exit, LoopExit::SideExit(_)) {
             return None;
         }
         // The final admission delay is still owed at the next boundary.
