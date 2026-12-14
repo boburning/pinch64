@@ -70,6 +70,8 @@ pub struct RunOptions<'a> {
     pub native_cpu: bool,
     #[cfg(feature = "native-cpu")]
     pub require_native_retirement: bool,
+    #[cfg(feature = "native-rsp")]
+    pub rsp_block_stats: bool,
     pub render: bool,
     pub rdp_draws: bool,
     pub replay_trace: bool,
@@ -671,6 +673,20 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         .sd_card
         .map(|_| crate::sd_card::report(session.machine(), options.sd_card_out));
     let cartridge_sha256 = lower_hex(&session.cartridge_sha256());
+    #[cfg(feature = "native-rsp")]
+    let rsp_blocks = options.rsp_block_stats.then(|| {
+        let stats = session.machine().rsp_block_stats();
+        serde_json::json!({
+            "enabled": stats.enabled,
+            "runs": stats.runs,
+            "clocks": stats.clocks,
+            "segment_calls": stats.segment_calls,
+            "interpreted_words": stats.interpreted,
+            "builds": stats.builds,
+            "compiled": stats.compiled,
+            "flushes": stats.flushes,
+        })
+    });
     let state_digest = lower_hex(&session.machine().state_digest());
     // A halted session runs no further, so the machine is where it stopped.
     let cpu = session.machine().observe_cpu();
@@ -770,6 +786,10 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                 );
             }
             println!("State digest {state_digest}");
+            #[cfg(feature = "native-rsp")]
+            if let Some(stats) = rsp_blocks {
+                println!("RSP blocks {stats}");
+            }
             #[cfg(feature = "native-cpu")]
             if let Some(cpu) = &native {
                 println!("Engine native: {:?}", cpu.stats());
@@ -892,6 +912,10 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             #[cfg(feature = "native-cpu")]
             if let Some(cpu) = &native {
                 json["execution"] = crate::result::native_execution(cpu.stats());
+            }
+            #[cfg(feature = "native-rsp")]
+            if let Some(stats) = rsp_blocks {
+                json["rsp_blocks"] = stats;
             }
             if let Some(card) = &sd_card_report {
                 json["sd_card"] = card.json();

@@ -390,11 +390,17 @@ fn entry_pipelines_share_code_compiled_on_first_fit() {
     // Too short a window builds the entry without compiling it.
     assert_eq!(idle.try_block(&mut blocks, 2), None);
     assert_eq!(blocks.stats().compiled, 0);
+    assert_eq!(blocks.stats().segment_calls, 0);
     let idle_clocks = idle.try_block(&mut blocks, 100).expect("fits");
     let waiting_clocks = waiting.try_block(&mut blocks, 100).expect("fits");
     assert_eq!((idle_clocks, waiting_clocks), (3, 5));
     let stats = blocks.stats();
     assert_eq!((stats.builds, stats.compiled, stats.runs), (2, 1, 2));
+    assert!(stats.enabled);
+    assert_eq!(stats.segment_calls, 2);
+    blocks.set_enabled(false);
+    assert!(!blocks.stats().enabled);
+    assert_eq!(blocks.stats().segment_calls, 2);
 }
 
 #[test]
@@ -459,6 +465,23 @@ fn vector_words_inside_a_block_feed_native_segments_and_fill_a_slot() {
     let stats = blocks.stats();
     // LQV, VMUDH, MFC2 and SQV ran inside the one block, from PC 0.
     assert_eq!((stats.runs, stats.interpreted), (1, 4), "{stats:?}");
+    assert_eq!(stats.segment_calls, 2); // ADDIU and BGTZ straddle interpreted words.
+}
+
+#[test]
+fn a_plan_with_only_vector_transfers_makes_no_generated_calls() {
+    let mut rsp = Rsp::default();
+    // LQV then SQV. Both are handled inside a block by the interpreter.
+    for (index, word) in [0xc822_2000, 0xe822_2001, BREAK].into_iter().enumerate() {
+        assert!(rsp.write_local_word(PhysicalAddress(0x0400_1000 + 4 * index as u32), word));
+    }
+    rsp.enable_cpu_clock();
+    assert!(rsp.write_reg(PhysicalAddress(0x0404_0010), 1));
+    let mut blocks = enabled();
+    assert!(rsp.try_block(&mut blocks, 100).is_some());
+    let stats = blocks.stats();
+    assert_eq!((stats.compiled, stats.runs, stats.interpreted), (1, 1, 2));
+    assert_eq!(stats.segment_calls, 0);
 }
 
 #[test]
