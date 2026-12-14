@@ -471,16 +471,33 @@ fn vector_words_inside_a_block_feed_native_segments_and_fill_a_slot() {
 #[test]
 fn a_plan_with_only_vector_transfers_makes_no_generated_calls() {
     let mut rsp = Rsp::default();
-    // LQV then SQV. Both are handled inside a block by the interpreter.
-    for (index, word) in [0xc822_2000, 0xe822_2001, BREAK].into_iter().enumerate() {
+    // LDV v2[12], -8(r1) stops at byte 15. SDV v2[12], 8(r1)
+    // wraps in the register, so its last four bytes come from v2[0..4].
+    let transfer = 3 << 11 | 12 << 7;
+    let load = i_type(0x32, 1, 2, transfer | 0x7f);
+    let store = i_type(0x3a, 1, 2, transfer | 1);
+    for (index, word) in [load, store, BREAK].into_iter().enumerate() {
         assert!(rsp.write_local_word(PhysicalAddress(0x0400_1000 + 4 * index as u32), word));
     }
     rsp.enable_cpu_clock();
     assert!(rsp.write_reg(PhysicalAddress(0x0404_0010), 1));
     let mut blocks = enabled();
-    assert!(rsp.try_block(&mut blocks, 100).is_some());
+    // Reuse the same plan with a different live base and source bytes.
+    for (base, byte) in [(6u32, 0xab), (32, 0xcd)] {
+        let mut machine = rsp.clone();
+        machine.registers[1] = base;
+        machine
+            .memory
+            .write_dmem(base.wrapping_sub(8), &[1, 2, 3, byte, 5, 6, 7, 8]);
+        assert!(machine.try_block(&mut blocks, 100).is_some());
+        assert_eq!(
+            machine.memory.read_dmem::<8>(base + 8),
+            [1, 2, 3, byte, 0, 0, 0, 0]
+        );
+        assert_eq!(machine.pc, 8);
+    }
     let stats = blocks.stats();
-    assert_eq!((stats.compiled, stats.runs, stats.interpreted), (1, 1, 2));
+    assert_eq!((stats.compiled, stats.runs, stats.interpreted), (1, 2, 4));
     assert_eq!(stats.segment_calls, 0);
 }
 
