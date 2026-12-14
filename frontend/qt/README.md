@@ -762,6 +762,22 @@ shorten the wait and host scheduling can extend it. Paused idle time and
 opening a game are excluded. Totals last until the session ends. These
 worker deadlines do not measure display presentation or input latency.
 
+The optional `worker_window` reports the last complete interval in the
+current run. It counts whole requests until `guest_ns` reaches one second
+of guest time, even if no image arrives. Its `work_ns` uses the same step
+cost as the totals above, excluding pacing waits. Three consecutive
+intervals above 110% of their own guest duration set
+`sustained_over_budget`. Five consecutive intervals at or below 100%
+clear it. These conservative observation thresholds distinguish persistent
+pressure from a single slow request. A false flag does not establish
+healthy audio or full speed. The costs can include compilation, I/O and
+host preemption, so this signal cannot identify a CPU or GPU bottleneck.
+
+Pause retains the observation for inspection. Resume, restart, successful
+state load, a halt or a step without guest progress clear it. The report
+omits the window until another full interval completes. This observation
+does not change any quality setting or the guest clock.
+
 During a game, the diagnostic report includes the session’s `audio_producer`
 totals. `batches` counts processed guest audio batches. `unavailable_batches`
 counts those skipped because the output was unavailable or reset during

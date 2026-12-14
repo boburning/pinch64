@@ -237,6 +237,13 @@ QString PlayerModel::diagnosticReport(QQuickWindow *window) const
             {QStringLiteral("requested_wait_ns"), qint64(pacing.requestedWaitNs)},
             {QStringLiteral("elapsed_wait_ns"), qint64(pacing.elapsedWaitNs)},
         });
+        if (m_view.windowGuestNs != 0) {
+            session.insert(QStringLiteral("worker_window"), QJsonObject{
+                {QStringLiteral("guest_ns"), qint64(m_view.windowGuestNs)},
+                {QStringLiteral("work_ns"), qint64(m_view.windowWorkNs)},
+                {QStringLiteral("sustained_over_budget"), m_view.sustainedOverBudget},
+            });
+        }
         session.insert(QStringLiteral("active_paks"), accessories(installedPaks()));
         session.insert(QStringLiteral("expansion_conflict"), expansionConflict());
         session.insert(QStringLiteral("active_memory_mib"), expansionActive() ? 8 : 4);

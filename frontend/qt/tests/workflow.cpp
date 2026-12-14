@@ -2310,8 +2310,18 @@ void Workflow::restartGame()
     QTRY_VERIFY(view && view->hasActiveFocus());
     expectedSave[3] = 0x2a; // The authored guest increments the first SRAM word at boot.
     QTRY_COMPARE_WITH_TIMEOUT(readSave(), expectedSave, 15000);
+    // Allow a complete worker window (one guest second at 93.75 MHz).
+    QTRY_VERIFY_WITH_TIMEOUT(player.guestTicks() >= 100000000, 30000);
     QTest::keyClick(window, Qt::Key_Escape);
     QTRY_COMPARE(player.phase(), PlayerModel::Paused);
+    const auto workerWindow = [&] {
+        const auto report = QJsonDocument::fromJson(player.diagnosticReport(window).toUtf8()).object();
+        return report.value("session").toObject().value("worker_window");
+    };
+    const auto measured = workerWindow().toObject();
+    QVERIFY(measured.value("guest_ns").toInteger() >= 1000000000);
+    QVERIFY(measured.value("work_ns").toInteger() > 0);
+    QVERIFY(measured.value("sustained_over_budget").isBool());
     const auto pausedTicks = player.guestTicks();
     QVERIFY(pausedTicks > 0);
 
@@ -2359,6 +2369,7 @@ void Workflow::restartGame()
     QTRY_VERIFY(visibleFocus(close));
     QCOMPARE(player.phase(), PlayerModel::Paused);
     QCOMPARE(player.pending(), PlayerModel::None);
+    QVERIFY(workerWindow().isUndefined());
     QCOMPARE(player.guestTicks(), qulonglong(0));
     QCOMPARE(readSave(), expectedSave);
     QVERIFY(player.hasState());
