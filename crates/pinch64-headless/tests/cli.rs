@@ -193,7 +193,7 @@ fn cartridge_boot_runs_the_normalized_libdragon_ipl3_to_the_requested_pc() {
 }
 
 #[test]
-fn cartridge_boot_distinguishes_a_requested_stop_from_budget_and_rejects_bad_ipl3() {
+fn cartridge_boot_distinguishes_a_requested_stop_from_budget() {
     let fixture = include_bytes!("../../pinch64-core/tests/fixtures/libdragon-ipl3-compat.z64");
     let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("cartridge-boot-bounds");
     std::fs::create_dir_all(&dir).unwrap();
@@ -224,24 +224,138 @@ fn cartridge_boot_distinguishes_a_requested_stop_from_budget_and_rejects_bad_ipl
         assert_eq!(report["retired"], 0);
         assert_eq!(report["stop_reason"], "budget_exhausted");
     }
+}
+
+#[test]
+fn cartridge_boot_reports_startup_failures_before_any_guest_request() {
+    let fixture = include_bytes!("../../pinch64-core/tests/fixtures/libdragon-ipl3-compat.z64");
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("cartridge-boot-startup");
+    std::fs::create_dir_all(&dir).unwrap();
+    let image = dir.join("valid.z64");
+    std::fs::write(&image, fixture).unwrap();
 
     let mut bad = *fixture;
     bad[0x40] ^= 1;
     let invalid = dir.join("bad-ipl3.z64");
     std::fs::write(&invalid, bad).unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_pinch64"))
-        .args(["cartridge", "boot"])
-        .arg(&invalid)
-        .args(["--instruction-budget", "4000"])
-        .output()
-        .unwrap();
-    assert_eq!(output.status.code(), Some(1));
-    assert!(output.stdout.is_empty());
-    assert!(
-        String::from_utf8_lossy(&output.stderr).contains(
-            "IPL2 checksum matches no accepted CIC; CIC 6102/7101 IPL2 checksum mismatch"
-        )
-    );
+    let truncated = dir.join("truncated.z64");
+    std::fs::write(&truncated, &fixture[..4]).unwrap();
+    let missing = dir.join("missing.z64");
+    let card = dir.join("card.img");
+    std::fs::write(&card, [0xa5; 512]).unwrap();
+    let bad_card = dir.join("bad-card.img");
+    std::fs::write(&bad_card, [0xa5]).unwrap();
+    let new_output = dir.join("new.img");
+    let existing_output = dir.join("existing.img");
+    let existing_bytes = b"preserve this SD export";
+    std::fs::write(&existing_output, existing_bytes).unwrap();
+
+    #[cfg(unix)]
+    let dangling = {
+        let link = dir.join("dangling.img");
+        if link.symlink_metadata().is_err() {
+            std::os::unix::fs::symlink(&new_output, &link).unwrap();
+        }
+        link
+    };
+    for (stage, rom, input, destination, error_path, diagnostic) in [
+        (
+            "read_image",
+            &missing,
+            &card,
+            &new_output,
+            &missing,
+            "cannot read cartridge image",
+        ),
+        (
+            "boot",
+            &truncated,
+            &card,
+            &new_output,
+            &truncated,
+            "incomplete cartridge header or IPL3",
+        ),
+        (
+            "boot",
+            &invalid,
+            &card,
+            &new_output,
+            &invalid,
+            "IPL2 checksum matches no accepted CIC; CIC 6102/7101 IPL2 checksum mismatch",
+        ),
+        (
+            "read_image",
+            &image,
+            &bad_card,
+            &new_output,
+            &bad_card,
+            "not a whole number of 512-byte sectors",
+        ),
+        (
+            "output_paths",
+            &image,
+            &card,
+            &card,
+            &card,
+            "is the input image",
+        ),
+        #[cfg(unix)]
+        (
+            "output_paths",
+            &image,
+            &card,
+            &dangling,
+            &dangling,
+            "already exists",
+        ),
+        (
+            "output_paths",
+            &image,
+            &card,
+            &existing_output,
+            &existing_output,
+            "already exists",
+        ),
+    ] {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_pinch64"));
+        command
+            .args(["cartridge", "boot"])
+            .arg(rom)
+            .args(["--instruction-budget", "4000", "--sd-card"])
+            .arg(input)
+            .arg("--sd-card-out")
+            .arg(destination);
+        let text = command.output().unwrap();
+        let json = command.args(["--format", "json"]).output().unwrap();
+        assert_eq!(text.status.code(), Some(1), "{error_path:?}");
+        assert_eq!(json.status.code(), Some(1), "{error_path:?}");
+        assert!(text.stdout.is_empty(), "{error_path:?}");
+        assert_eq!(json.stderr, text.stderr, "{error_path:?}");
+        let stderr = String::from_utf8_lossy(&json.stderr);
+        assert!(stderr.contains(diagnostic), "{stderr}");
+        assert!(
+            stderr.contains(error_path.to_string_lossy().as_ref()),
+            "{stderr}"
+        );
+        let report: serde_json::Value = serde_json::from_slice(&json.stdout)
+            .unwrap_or_else(|error| panic!("{stage}: {error}\n{stderr}"));
+        assert_eq!(
+            report,
+            serde_json::json!({
+                "format": "pinch64-cartridge-startup",
+                "version": 1,
+                "outcome": "error",
+                "stage": stage,
+                "requests_attempted": 0,
+            }),
+            "{error_path:?}"
+        );
+        assert!(!new_output.exists(), "{error_path:?}");
+        assert_eq!(std::fs::read(&card).unwrap(), [0xa5; 512]);
+        #[cfg(unix)]
+        assert_eq!(std::fs::read_link(&dangling).unwrap(), new_output);
+        assert_eq!(std::fs::read(&existing_output).unwrap(), existing_bytes);
+    }
 }
 
 #[test]
