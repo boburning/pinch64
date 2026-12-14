@@ -180,5 +180,5 @@ not observed. Settings loading is reused but the full settings UI is absent.
 The finite next Winit/FemtoVG-WGPU trial and its fallback caveat are documented
 in the README. A requested graphics backend is insufficient evidence: the
 actual API and adapter must be observed. The complete accepted workflow cohort,
-native packaging and a safe service API still stand between this probe and a
-permanent frontend choice.
+native packaging and a safe service API still stand between this probe and
+production cutover and retirement of Qt.
