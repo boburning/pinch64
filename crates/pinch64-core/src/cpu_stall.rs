@@ -16,8 +16,9 @@ pub(crate) const DIVIDE_DOUBLEWORD: u32 = 69 - 1;
 /// probes, even for read-only Random. Count has its own divider timing.
 pub(crate) const COP0_WRITE: u32 = 2 - 1;
 
-/// One extra clock for an immediate GPR dependency after MFC0/DMFC0
-/// or a cached integer load. NEC 4.6.5 places it beyond a D-cache miss.
+/// One extra clock for an immediate GPR dependency after MFC0/DMFC0,
+/// a cached integer load or an idle SP integer load. NEC 4.6.5 places
+/// it beyond a D-cache miss.
 pub(crate) const READ_INTERLOCK: u32 = 1;
 
 pub(crate) enum GprRead {
