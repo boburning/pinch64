@@ -507,7 +507,15 @@ impl Machine {
                     // Probe self-branches, status and Count waits, short
                     // callers and padded loops. The slot is only a hint.
                     self.idle_hint = match slot.branch_pc.0.wrapping_sub(slot.resume_pc.0) {
-                        8 => instruction == 0 || matches!(instruction >> 26, 0x2b | 0x37),
+                        // A two-word JAL and slot return to this branch.
+                        // Avoid probing ordinary load/update/store loops.
+                        8 if instruction >> 26 == 0x2b => {
+                            self.cpu.gpr[31] == slot.branch_pc.0
+                                && self
+                                    .cached_kernel_instruction(slot.resume_pc)
+                                    .is_some_and(|word| word >> 26 == 0x03)
+                        }
+                        8 => instruction == 0 || instruction >> 26 == 0x37,
                         0 | 12 => instruction == 0,
                         // A long poll can end with a register move as well
                         // as a NOP. SPECIAL leaves no Count or FPR forwarding.
