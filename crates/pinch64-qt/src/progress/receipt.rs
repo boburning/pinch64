@@ -40,7 +40,7 @@ pub(super) fn publish<'a>(
     Ok(())
 }
 
-fn is_digest(value: &str) -> bool {
+pub(super) fn is_digest(value: &str) -> bool {
     value.len() == 64
         && value
             .bytes()

@@ -623,7 +623,9 @@ bytes without changing them or checking the contents of individual saves.
 A temporary state needs the same cards and Pak types on the same ports, with unchanged bytes to load.
 
 On Home, **Game setup → Import card…** copies one raw 32 KiB Controller
-Pak file into the first unused, unlocked card slot. A retained copy from
+Pak file. It first tries to restore a missing card from its own recovery
+folder. Otherwise it uses the first unused, unlocked numbered slot.
+A retained copy from
 a missing numbered card’s own recovery folder gets that card’s slot first
 if it is available, so existing assignments keep working. Use a closed, stable
 source such as a card from a completed recovery copy. The player copies
@@ -715,10 +717,19 @@ player and move the entire recovery folder somewhere safe first.
 Before recovery, close both players. Copy any active file and the entire
 `.previous` folder somewhere safe. Keep the original folder and file
 names. For a cartridge, use **Import cartridge save…** as described below.
-For a card, use **Import card…** with **All files** to copy it into an
-unused slot. The player checks the SHA-256 against the filename inside
-the `.mpk.previous` folder. Restoring a card
-affects every game on it. Keep separate copies for longer history or
+For a card, use **Import card…** with **All files**. The player checks
+the SHA-256 against the filename inside the `.mpk.previous` folder.
+
+For **This game’s card**, keep the matching `.owner` file in place. Choose
+a recovery file in this profile’s `paks/<game SHA-256>.mpk.previous/` folder.
+If the active card is missing, the player can restore the original card
+even when all four numbered slots are full. It checks the game digest,
+card ID and card format under the game card lock. After **Restored this
+game’s card**, reopen with controller 1 set to Auto. If the message names
+a numbered card instead, the dedicated card was unchanged. Follow the
+numbered card instructions above to use that copy.
+
+Restoring a card affects every game on it. Keep separate copies for longer history or
 before starting a game that might format a card.
 
 Save errors and conflicts stay visible during fullscreen play. Pause to
