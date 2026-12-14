@@ -559,7 +559,9 @@ fn create_staging_file(path: &Path) -> io::Result<(PathBuf, File)> {
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
 
     let partial = path.with_added_extension("partial");
-    let collision = match options.open(&partial) {
+    let first_error = match options.open(&partial) {
+        // The destination can fit even when its added suffix does not.
+        Err(e) if e.kind() == io::ErrorKind::InvalidFilename => e,
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists && !partial.is_dir() => e,
         opened => return opened.map(|file| (partial, file)),
     };
@@ -574,7 +576,7 @@ fn create_staging_file(path: &Path) -> io::Result<(PathBuf, File)> {
             opened => return opened.map(|file| (alternative, file)),
         }
     }
-    Err(collision)
+    Err(first_error)
 }
 
 #[cfg(test)]
@@ -755,6 +757,24 @@ mod tests {
         assert_eq!(fs::read(&path).unwrap(), b"first");
         assert_eq!(fs::read(&stage).unwrap(), b"interrupted");
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn staging_can_replace_a_file_whose_name_has_no_room_for_a_suffix() {
+        let dir = std::env::temp_dir().join(format!("pinch64-long-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("x".repeat(248));
+        fs::write(&path, b"old").unwrap();
+        create_output_stream(&path)
+            .unwrap()
+            .write_all(b"new")
+            .unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"new");
+        write_state(&path, b"complete").unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"complete");
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
         fs::remove_dir_all(dir).unwrap();
     }
 
