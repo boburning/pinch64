@@ -513,8 +513,11 @@ the first note whose name begins with `FREEDOOM`, including longer names.
 [Startup code](https://github.com/RetroGamer02/free64doom/blob/v0.23/src/i_main.c#L64-L79) · [Save observations](../../docs/HARDWARE_RESEARCH.md#free64doom-v023)
 
 If a numbered card on controller 1 contains data and fails the startup
-checks for this release, the player pauses before the game runs. This
-also applies to saved defaults. Choose **Copy saves…** for a backup, then
+checks for this release, the player pauses before the game runs. It also
+pauses if a note starts with `FREEDOOM` but has a longer name, an extension
+or a different game code. The player checks all such notes because it
+cannot tell which ones the game will read. Both warnings apply to saved
+defaults. Choose **Copy saves…** for a backup, then
 **Paks… → Remove Pak** to play without that card. To proceed with the
 card still inserted, choose **Review card warning… → Resume and risk
 erasing saves**. Escape and gamepad Back leave the game paused while

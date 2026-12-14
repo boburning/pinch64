@@ -210,16 +210,17 @@ pub enum AutoPak {
     OptionalRumble,
 }
 
+// Free64Doom v0.23, FREEDOOM.z64, single-player Save Game.
+const FREE64DOOM_V023: [u8; 32] = [
+    0x0c, 0x80, 0x36, 0xb2, 0x17, 0x62, 0x28, 0xe8, 0xa9, 0xfd, 0xfc, 0xed, 0x91, 0x87, 0x99, 0xb0,
+    0x73, 0xc7, 0x55, 0xab, 0x5a, 0xa7, 0x6b, 0x93, 0xdd, 0x05, 0x62, 0x45, 0xc1, 0xc3, 0x6f, 0xbe,
+];
+
 // Offline controller accessory recommendations v1. Provenance, rights and
 // reproduction: HARDWARE_RESEARCH.md, "Controller accessory recommendations".
 const AUTO_PAKS_V1: &[([u8; 32], [AutoPak; 4])] = &[
-    // Free64Doom v0.23, FREEDOOM.z64, single-player Save Game.
     (
-        [
-            0x0c, 0x80, 0x36, 0xb2, 0x17, 0x62, 0x28, 0xe8, 0xa9, 0xfd, 0xfc, 0xed, 0x91, 0x87,
-            0x99, 0xb0, 0x73, 0xc7, 0x55, 0xab, 0x5a, 0xa7, 0x6b, 0x93, 0xdd, 0x05, 0x62, 0x45,
-            0xc1, 0xc3, 0x6f, 0xbe,
-        ],
+        FREE64DOOM_V023,
         [
             AutoPak::ControllerSave,
             AutoPak::Empty,
@@ -243,6 +244,23 @@ impl AutoPak {
     /// image SHA-256. Apply it to unassigned Auto slots on present controllers.
     pub fn for_cartridge(sha256: [u8; 32]) -> [Self; 4] {
         Self::lookup(sha256, AUTO_PAKS_V1)
+    }
+
+    /// A note with a distinct name, extension or game code that the game
+    /// can mistake for its own save. Check validated directories only.
+    pub fn has_save_note_collision(sha256: [u8; 32], notes: &[crate::PakNote; 16]) -> bool {
+        // Free64Doom compares only the WAD stem before deleting the first
+        // match. See HARDWARE_RESEARCH.md, Free64Doom v0.23. Check every
+        // potential match without assuming which notes the guest can read.
+        const FREEDOOM: [u8; 8] = [0x1f, 0x2b, 0x1e, 0x1e, 0x1d, 0x28, 0x28, 0x26];
+        sha256 == FREE64DOOM_V023
+            && notes.iter().any(|note| {
+                note.blocks != 0
+                    && note.name.starts_with(&FREEDOOM)
+                    && (note.name[FREEDOOM.len()] != 0
+                        || note.extension[0] != 0
+                        || note.game != *b"\0\0\0A")
+            })
     }
 
     fn lookup(sha256: [u8; 32], catalog: &[([u8; 32], [Self; 4])]) -> [Self; 4] {
@@ -1801,6 +1819,32 @@ mod tests {
             ExpansionPakUse::lookup(&unused, &[unused.sha256()]),
             ExpansionPakUse::Unused
         );
+    }
+
+    #[test]
+    fn save_note_prefix_is_specific_to_the_verified_release() {
+        let mut notes = [crate::PakNote::default(); 16];
+        let collides = |notes| AutoPak::has_save_note_collision(FREE64DOOM_V023, notes);
+        let mut note = crate::PakNote {
+            blocks: 1,
+            game: *b"\0\0\0A",
+            ..Default::default()
+        };
+        note.name[..8].copy_from_slice(&[0x1f, 0x2b, 0x1e, 0x1e, 0x1d, 0x28, 0x28, 0x26]);
+        notes[0] = note;
+        assert!(!collides(&notes)); // Ordinary FREEDOOM save.
+        notes[15] = note;
+        notes[15].name[8] = 0x31; // FREEDOOMX
+        assert!(collides(&notes));
+        assert!(!AutoPak::has_save_note_collision([0; 32], &notes));
+        notes[15].name[7] += 1; // FREEDOONX
+        assert!(!collides(&notes));
+        notes[15] = note;
+        notes[15].extension[0] = 0x31;
+        assert!(collides(&notes));
+        notes[15] = note;
+        notes[15].game = *b"P64E";
+        assert!(collides(&notes));
     }
 
     #[test]
