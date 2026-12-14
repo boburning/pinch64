@@ -281,9 +281,6 @@ pub(super) fn poll(frame: &[u8; PIF_BYTES], layout: &PacketLayout) -> Option<Pol
             return None;
         }
     }
-    if matches!(command, Some(0 | RESET_INFO)) && !matches!(ports, 1 | 4) {
-        return None;
-    }
     Some(PollRequest { ports, command })
 }
 
@@ -299,11 +296,31 @@ pub(super) fn poll_ticks(poll: PollRequest, connected: [bool; PORTS]) -> Option<
         (Some(1), 1, n) => [17_100, 19_500][n],
         (Some(1), 2, 2) => 31_700,
         (Some(1), 3, 3) => 43_800,
+        // No cohort covers two or three addressed ports with an absent pad.
+        // The READ rows above (fresh cohorts minus the preparation estimate)
+        // fit 7,200 Count plus 9,900 per absent and 12,200 per responding
+        // addressed port within 100 Count, so these use that fit.
+        (Some(1), ports @ (2 | 3), n) if n < ports => {
+            let absent = (ports - n) as u64;
+            7_200 + 9_900 * absent + 12_200 * n as u64
+        }
         (Some(1), 4, n) => [46_800, 49_000, 51_400, 53_600, 56_000][n],
         (Some(0), 1, n) => [18_100, 19_000][n],
         (Some(0), 4, n) => [50_400, 51_100, 51_800, 52_700, 53_400][n],
         (Some(RESET_INFO), 1, n) => [17_900, 18_700][n],
         (Some(RESET_INFO), 4, n) => [50_400, 50_900, 51_500, 51_900, 52_500][n],
+        // libultra's osContSetCh can select two or three ports, so
+        // osContStartQuery and osContReset send INFO and reset there. No
+        // cohort covers them; the one- and four-port rows above fit these
+        // within 100 (INFO) and 150 (reset) Count.
+        (Some(0), ports @ (2 | 3), n) => {
+            let absent = (ports - n) as u64;
+            7_400 + 10_750 * absent + 11_500 * n as u64
+        }
+        (Some(RESET_INFO), ports @ (2 | 3), n) => {
+            let absent = (ports - n) as u64;
+            7_200 + 10_800 * absent + 11_350 * n as u64
+        }
         _ => return None,
     };
     Some(count * 2)

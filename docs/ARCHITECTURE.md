@@ -3639,8 +3639,20 @@ On the same timed path, standard controller polls have separate
 preparation and service times. Each packet sends one byte and all
 packets use the same opcode. READ (01) receives four bytes per port.
 INFO (00) and reset/identify (FF) receive three. The list must address
-consecutive ports from P1 with no other active channel. For two or
-three ports only READ with every addressed pad responding is timed.
+consecutive ports from P1 with no other active channel. libultra's
+`osContSetCh` can select two or three ports, where the cohorts cover only
+READ with every addressed pad responding. The other rows, marked *fit*,
+use a base plus a cost per absent and per responding addressed port,
+fitted to the service rows (fresh cohorts minus the preparation estimate
+below). READ uses 7,200 Count base, 9,900 per absent and 12,200 per
+responding port, within 100 Count of every READ row. INFO and reset have
+only one- and four-port rows, so their fits interpolate across port count:
+INFO uses 7,400 base, 10,750 and 11,500 (within 100), and reset uses
+7,200 base, 10,800 and 11,350 (within 150). Fitted to its one- and
+four-port rows alone, READ gives the same coefficients and predicts its
+measured two- and three-port rows within 100 Count. A
+retail game polls READ on two ports with one pad in a loop paced only by
+the read, and the two-tick fallback starved its lower-priority thread.
 A zero-port transaction uses the same schedule when every live channel
 is skipped and the packet begins with an explicit end marker (FE),
 optionally preceded by NOPs (FF) and up to four channel skips (00).
@@ -3653,8 +3665,13 @@ following nominal intervals end at the last reply beat and MI.SI.
 | --- | --- | --- | --- | --- |
 | 1 | 0 | 34,200 | 36,200 | 35,800 |
 | 1 | 1 | 39,000 | 38,000 | 37,400 |
-| 2 | 2 | 63,400 | — | — |
-| 3 | 3 | 87,600 | — | — |
+| 2 | 0 | 54,000 *fit* | 57,800 *fit* | 57,600 *fit* |
+| 2 | 1 | 58,600 *fit* | 59,300 *fit* | 58,700 *fit* |
+| 2 | 2 | 63,400 | 60,800 *fit* | 59,800 *fit* |
+| 3 | 0 | 73,800 *fit* | 79,300 *fit* | 79,200 *fit* |
+| 3 | 1 | 78,400 *fit* | 80,800 *fit* | 80,300 *fit* |
+| 3 | 2 | 83,000 *fit* | 82,300 *fit* | 81,400 *fit* |
+| 3 | 3 | 87,600 | 83,800 *fit* | 82,500 *fit* |
 | 4 | 0 | 93,600 | 100,800 | 100,800 |
 | 4 | 1 | 98,000 | 102,200 | 101,800 |
 | 4 | 2 | 102,800 | 103,600 | 103,000 |
@@ -3662,7 +3679,8 @@ following nominal intervals end at the last reply beat and MI.SI.
 | 4 | 4 | 112,000 | 106,800 | 105,000 |
 
 All entries are CPU ticks. The zero-port service takes 14,600 ticks.
-INFO and reset/identify use nominal fresh times inside the
+The one- and four-port INFO and reset/identify rows use nominal fresh
+times inside the
 [NTSC detection bounds](https://github.com/rcombs/Accu64/blob/1feb217990a6db52aa145f0bcf7647f16bc00af0/docs/si.md#L141-L177).
 The model uses one time per responder count, including where the
 fixture saw an earlier INFO reply on port 2.

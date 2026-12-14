@@ -173,6 +173,34 @@ fn near_immediate_polls_use_the_number_of_addressed_responders() {
 }
 
 #[test]
+fn two_and_three_port_reads_with_absent_pads_use_the_fitted_service() {
+    // No cohort covers these shapes. Every other READ service row fits
+    // 7,200 Count plus 9,900 per absent and 12,200 per responding addressed
+    // port within 100 Count. A two-tick read here starved a retail game's
+    // lower-priority thread. Totals add the 48,398 ticks of the 48,400-tick
+    // preparation left after the two-tick issue gap.
+    let read_at = TIMED_UPLOAD_DONE + 2;
+    for (ports, timing) in [
+        (2, &[102_398, 106_998][..]),
+        (3, &[122_198, 126_798, 131_398][..]),
+    ] {
+        for connected in 0_u8..16 {
+            let responders = (connected & ((1 << ports) - 1)).count_ones() as usize;
+            let Some(&ticks) = timing.get(responders) else {
+                continue;
+            };
+            let mut si = neutral_pads(connected);
+            let (request, reply) = padded_poll(ports, connected);
+            let mut ram = issue_reply(&mut si, &request, 0, read_at, true);
+            complete_poll(&mut si, &mut ram, read_at + ticks, &reply);
+        }
+        // Each stays below the measured all-responding read for its ports.
+        let all_responding = [0, 0, 111_798, 135_998][ports];
+        assert!(timing.iter().all(|&ticks| ticks < all_responding));
+    }
+}
+
+#[test]
 fn identify_and_reset_use_the_number_of_addressed_responders() {
     // Accu64 #535–544 bracket RD64B to MI.SI by the number of responding
     // pads. Fresh nominal targets are measured from upload completion.
@@ -589,13 +617,6 @@ fn polls_outside_the_timed_shapes_keep_the_two_tick_interval() {
         complete_reply(&mut si, &mut ram, read_at + 2, reply);
     }
 
-    for ports in [2, 3] {
-        let mut si = neutral_pads(1);
-        let (request, reply) = padded_poll(ports, 1);
-        let mut ram = issue_reply(&mut si, &request, 0, read_at, true);
-        complete_reply(&mut si, &mut ram, read_at + 2, &reply);
-    }
-
     let request = [1, 4, 1, 0xff, 0xff, 0xff, 0xff, 0xfe];
     let reply = [1, 4, 1, 0, 0, 0, 0, 0xfe];
     let mut cartridge = neutral_pads(1);
@@ -608,15 +629,65 @@ fn polls_outside_the_timed_shapes_keep_the_two_tick_interval() {
 }
 
 #[test]
+fn identify_and_reset_on_two_or_three_ports_use_the_fitted_service() {
+    // libultra's osContSetCh can select two or three ports, which no cohort
+    // covers, so these are model values without hardware brackets. The one-
+    // and four-port rows fit 7,400 Count plus 10,750 per absent and 11,500
+    // per responding port for INFO, and 7,200 plus 10,800 and 11,350 for
+    // reset. Fresh totals add the 24,200-Count preparation, as in the
+    // measured test above.
+    let read_at = TIMED_UPLOAD_DONE + 2;
+    for (command, two_ports, three_ports, one_port, four_ports) in [
+        (
+            0x00,
+            &[53_100, 53_850, 54_600][..],
+            &[63_850, 64_600, 65_350, 66_100][..],
+            [42_300, 43_200],
+            [74_600, 75_300, 76_000, 76_900],
+        ),
+        (
+            0xff,
+            &[53_000, 53_550, 54_100][..],
+            &[63_800, 64_350, 64_900, 65_450][..],
+            [42_100, 42_900],
+            [74_600, 75_100, 75_700, 76_100],
+        ),
+    ] {
+        // Each lies between the measured one- and four-port fresh totals
+        // for the same number of responders.
+        for (n, three) in three_ports.iter().enumerate() {
+            assert!(*three < four_ports[n]);
+            if let Some(two) = two_ports.get(n) {
+                assert!(two < three);
+                if let Some(one) = one_port.get(n) {
+                    assert!(one < two);
+                }
+            }
+        }
+        for (ports, timing) in [(2, two_ports), (3, three_ports)] {
+            for connected in 0_u8..16 {
+                let responders = (connected & ((1 << ports) - 1)).count_ones() as usize;
+                let fresh_count = timing[responders];
+                let mut si = neutral_pads(connected);
+                let commands = [command; 4];
+                let (request, reply) = padded_status(&commands[..ports], connected);
+                let mut ram = issue_reply(&mut si, &request, 0, read_at, true);
+                complete_poll(
+                    &mut si,
+                    &mut ram,
+                    TIMED_UPLOAD_DONE + 2 * fresh_count,
+                    &reply,
+                );
+                assert_eq!(si.last_sample(), None);
+            }
+        }
+    }
+}
+
+#[test]
 fn identify_and_reset_outside_the_timed_shapes_keep_the_two_tick_interval() {
     let read_at = TIMED_UPLOAD_DONE + 2;
-    for commands in [
-        &[0; 2][..],
-        &[0; 3],
-        &[0xff; 2],
-        &[0xff; 3],
-        &[0, 0, 0, 0xff],
-    ] {
+    for commands in [&[0, 0, 0, 0xff][..], &[0xff, 0], &[0, 0xff, 0]] {
         let mut si = neutral_pads(0x5);
         let (request, reply) = padded_status(commands, 0x5);
         let mut ram = issue_reply(&mut si, &request, 0, read_at, true);
