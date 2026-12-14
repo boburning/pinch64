@@ -80,7 +80,7 @@ fn native_hot_block_leaves_a_cold_read_and_the_last_store_wait_to_stepping() {
     let ticks = machine.cpu.time.ticks();
     assert_eq!(
         machine.run_native_block(&budget(7), 0, &mut engine),
-        Some(5)
+        Some((5, None))
     );
     assert_eq!(machine.cpu.time.ticks() - ticks, 6);
     assert_eq!(machine.cpu_stall.unwrap().pending, 1);
@@ -159,7 +159,7 @@ fn native_hot_block_preserves_the_first_miss_and_respects_instruction_visibility
     let mut reference = copy(&machine);
     assert_eq!(
         machine.run_native_block(&budget(30), 0, &mut engine),
-        Some(7)
+        Some((7, None))
     );
     assert_eq!(reference.run(budget(7)).retired, 7);
     assert_eq!(reference.state_digest(), machine.state_digest());
@@ -255,7 +255,7 @@ fn native_hot_block_preserves_signed_unsigned_and_discarded_loads() {
     let before = engine.stats();
     assert_eq!(
         machine.run_native_block(&budget(11), 0, &mut engine),
-        Some(11)
+        Some((11, None))
     );
     // Three consecutive stores each leave the data port busy. The branch
     // still owes a separate clock for its just-loaded operand.
@@ -319,7 +319,10 @@ fn native_hot_block_reserves_internal_waits_before_a_timer_interrupt() {
     later.cop0.as_mut().unwrap().compare = 6;
     later.device_deadlines = later.next_device_deadlines();
     let mut reference = copy(&later);
-    assert_eq!(later.run_native_block(&budget(20), 0, &mut engine), Some(7));
+    assert_eq!(
+        later.run_native_block(&budget(20), 0, &mut engine),
+        Some((7, None))
+    );
     assert_eq!(later.cpu.time.ticks(), now + 10);
     assert_eq!(reference.run(budget(7)).retired, 7);
     assert_eq!(later.state_digest(), reference.state_digest());

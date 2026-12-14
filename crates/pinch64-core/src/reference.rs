@@ -193,6 +193,8 @@ impl Machine {
                 self.flush_cpu_pipeline();
                 break ExecutionExit::InterruptDelivered;
             }
+            #[cfg(feature = "native-cpu")]
+            let try_block = NATIVE && std::mem::take(&mut block_start);
             if !INTEGER_IR && self.idle_hint && self.cpu.delay_slot.is_none() {
                 self.idle_hint = false;
                 // A leading RSP has already clocked a bounded window for
@@ -234,15 +236,18 @@ impl Machine {
                 continue;
             }
             #[cfg(feature = "native-cpu")]
-            if NATIVE
-                && std::mem::take(&mut block_start)
+            if try_block
                 && self.cpu.delay_slot.is_none()
-                && let Some(count) = self.run_native_block(
+                && let Some((count, completed_slot)) = self.run_native_block(
                     &request,
                     retired,
                     native.as_deref_mut().expect("native engine"),
                 )
             {
+                // A completed slot makes its successor an ordinary
+                // entry candidate. Backedges still go to loops first.
+                block_start = completed_slot.is_some();
+                observed_edge = completed_slot.filter(|s| s.resume_pc.0 < s.branch_pc.0);
                 retired += count;
                 continue;
             }
@@ -532,31 +537,7 @@ impl Machine {
         let (pc, delay_slot) = match flow? {
             InstructionFlow::Sequential => match self.cpu.delay_slot {
                 Some(slot) => {
-                    // Probe self-branches, status and Count waits, short
-                    // callers and padded loops. The slot is only a hint.
-                    self.idle_hint = match slot.branch_pc.0.wrapping_sub(slot.resume_pc.0) {
-                        // A two-word JAL and slot return to this branch.
-                        // Avoid probing ordinary load/update/store loops.
-                        8 if instruction >> 26 == 0x2b => {
-                            self.cpu.gpr[31] == slot.branch_pc.0
-                                && self
-                                    .cached_kernel_instruction(slot.resume_pc)
-                                    .is_some_and(|word| word >> 26 == 0x03)
-                        }
-                        8 => instruction == 0 || instruction >> 26 == 0x37,
-                        4 => {
-                            instruction == 0
-                                && self
-                                    .cached_kernel_instruction(slot.resume_pc)
-                                    .is_some_and(|word| word >> 26 == 0x23)
-                        }
-                        0 => instruction == 0 || instruction >> 26 == 0x23,
-                        12 => instruction == 0,
-                        // A long poll can end with a register move as well
-                        // as a NOP. SPECIAL leaves no Count or FPR forwarding.
-                        92..=504 => instruction >> 26 == 0,
-                        _ => false,
-                    };
+                    self.completed_slot_hint(slot, instruction);
                     (slot.resume_pc, None)
                 }
                 None => (next_pc, None),
@@ -2244,6 +2225,34 @@ impl Machine {
             }
         }
         Ok(InstructionFlow::Sequential)
+    }
+
+    fn completed_slot_hint(&mut self, slot: DelaySlot, instruction: u32) {
+        // Probe self-branches, status and Count waits, short
+        // callers and padded loops. The slot is only a hint.
+        self.idle_hint = match slot.branch_pc.0.wrapping_sub(slot.resume_pc.0) {
+            // A two-word JAL and slot return to this branch.
+            // Avoid probing ordinary load/update/store loops.
+            8 if instruction >> 26 == 0x2b => {
+                self.cpu.gpr[31] == slot.branch_pc.0
+                    && self
+                        .cached_kernel_instruction(slot.resume_pc)
+                        .is_some_and(|word| word >> 26 == 0x03)
+            }
+            8 => instruction == 0 || instruction >> 26 == 0x37,
+            4 => {
+                instruction == 0
+                    && self
+                        .cached_kernel_instruction(slot.resume_pc)
+                        .is_some_and(|word| word >> 26 == 0x23)
+            }
+            0 => instruction == 0 || instruction >> 26 == 0x23,
+            12 => instruction == 0,
+            // A long poll can end with a register move as well
+            // as a NOP. SPECIAL leaves no Count or FPR forwarding.
+            92..=504 => instruction >> 26 == 0,
+            _ => false,
+        };
     }
 
     fn conditional_branch_with_link(

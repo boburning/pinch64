@@ -1,0 +1,283 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use super::{LOOP_PC, Machine, NativeCpu, VirtualAddress, boot_payload_at, budget, copy};
+
+fn boot(slot: u32) -> Machine {
+    boot_words(
+        0x0140_5821, // addu t3, t2, zero
+        0x1120_0003, // beq t1, zero, even
+        slot,
+        0x1000_fff7, // odd path branches to dispatch
+    )
+}
+
+fn boot_words(last: u32, branch: u32, slot: u32, fallthrough: u32) -> Machine {
+    let payload = [
+        0x240d_0000, // addiu t5, zero, 0
+        0x3c02_8000, // lui v0, 0x8000
+        0x8c40_2800, // lw zero, 0x2800(v0)
+        0x2408_0000, // addiu t0, zero, 0
+        0x240a_0000, // addiu t2, zero, 0
+        0x240c_0000, // addiu t4, zero, 0
+        0x1000_0001, // dispatch forward to the loop, outside a loop template
+        0,
+        0x2508_0001, // addiu t0, t0, 1
+        0x3109_0001, // andi t1, t0, 1
+        0x254a_0001, // addiu t2, t2, 1
+        last,
+        branch,
+        slot,
+        fallthrough,
+        0x258c_0001, // addiu t4, t4, 1
+        0x1000_fff5, // even: b dispatch
+        0x25ad_0001, // addiu t5, t5, 1
+    ];
+    let mut m = boot_payload_at(&payload, VirtualAddress(LOOP_PC.0 - 32));
+    for i in 0..4 {
+        m.record_test_write(super::PhysicalAddress(0x2800 + i), 0)
+            .unwrap();
+    }
+    assert_eq!(m.run(budget(8)).retired, 8);
+    assert_eq!(m.cpu.pc, LOOP_PC);
+    m
+}
+
+#[test]
+fn native_hot_branch_selects_the_successor_before_the_slot_rewrites_its_input() {
+    let mut machine = boot(0x3929_0001); // xori t1, t1, 1
+    let mut reference = copy(&machine);
+    let mut engine = NativeCpu::default();
+    let request = budget(10 * 8192);
+    let result = machine.run_native(request, &mut engine);
+    assert_eq!(result.retired, 10 * 8192);
+    assert_eq!(result, reference.run_integer_ir(request).run);
+    assert_eq!(machine.cpu.pc, LOOP_PC);
+    assert_eq!(machine.cpu.gpr[8], 8192);
+    assert_eq!(machine.cpu.gpr[9], 1);
+    assert_eq!(&machine.cpu.gpr[12..14], &[4096, 4096]);
+    assert_eq!(machine.state_digest(), reference.state_digest());
+    assert!(engine.stats().retired >= 6, "{:?}", engine.stats());
+}
+
+fn warm(slot: u32) -> (Machine, NativeCpu) {
+    let mut machine = boot(slot);
+    let mut engine = NativeCpu::default();
+    assert_eq!(
+        machine.run_native(budget(10 * 8192), &mut engine).retired,
+        10 * 8192
+    );
+    assert_eq!(machine.cpu.pc, LOOP_PC);
+    assert!(engine.stats().retired >= 6);
+    (machine, engine)
+}
+
+#[test]
+fn native_hot_branch_stops_at_the_observed_prefix_or_the_selected_successor() {
+    let (hot, mut engine) = warm(0x3929_0001);
+    for (input, successor, after_slot) in [(0, 24, 0), (1, 32, 1)] {
+        let branch = super::DelaySlot {
+            branch_pc: super::BRANCH_PC,
+            resume_pc: VirtualAddress(LOOP_PC.0 + successor),
+        };
+        for (request, count, edge) in [
+            (budget(4), 4, None),
+            (budget(5), 4, None),
+            (
+                super::RunRequest {
+                    stop_at: Some(super::SLOT_PC),
+                    ..budget(8)
+                },
+                4,
+                None,
+            ),
+            (
+                super::RunRequest {
+                    stop_at: Some(branch.resume_pc),
+                    ..budget(8)
+                },
+                6,
+                Some(branch),
+            ),
+        ] {
+            let mut machine = entry_copy(&hot);
+            machine.cpu.gpr[8] = input;
+            let mut reference = copy(&machine);
+            let start = machine.cpu.time.ticks();
+            assert_eq!(
+                machine.run_native_block(&request, 0, &mut engine),
+                Some((count, edge))
+            );
+            assert_eq!(machine.cpu.time.ticks() - start, count);
+            assert_eq!(
+                machine.cpu.pc,
+                if count == 6 {
+                    branch.resume_pc
+                } else {
+                    super::BRANCH_PC
+                }
+            );
+            assert_eq!(
+                machine.cpu.gpr[9],
+                if count == 6 {
+                    after_slot
+                } else {
+                    after_slot ^ 1
+                }
+            );
+            assert_eq!(machine.cpu.delay_slot, None);
+            assert_eq!(reference.run(budget(count)).retired, count);
+            assert_eq!(machine.state_digest(), reference.state_digest());
+        }
+    }
+}
+
+#[test]
+fn native_hot_branch_publishes_the_exact_slot_on_a_refused_store() {
+    let (hot, mut engine) = warm(0xac4b_2800); // sw t3, 0x2800(v0)
+    for (input, successor) in [(0, 24), (1, 32)] {
+        for watched in [false, true] {
+            let mut machine = entry_copy(&hot);
+            machine.cpu.gpr[8] = input;
+            if watched {
+                let cop0 = machine.cop0.as_mut().unwrap();
+                cop0.status &= !7;
+                cop0.watch_lo = 0x2801;
+            } else {
+                machine.cpu.gpr[2] += 32; // cold line
+            }
+            let mut reference = copy(&machine);
+            let before = engine.stats();
+            let start = machine.cpu.time.ticks();
+            assert_eq!(
+                machine.run_native_block(&budget(8), 0, &mut engine),
+                Some((5, None))
+            );
+            assert_eq!(machine.cpu.time.ticks() - start, 5);
+            assert_eq!(machine.cpu.pc, super::SLOT_PC);
+            assert_eq!(
+                machine.cpu.delay_slot,
+                Some(super::DelaySlot {
+                    branch_pc: super::BRANCH_PC,
+                    resume_pc: VirtualAddress(LOOP_PC.0 + successor),
+                })
+            );
+            assert_eq!(engine.stats().writes, before.writes);
+            assert_eq!(engine.stats().data_guard, before.data_guard + 1);
+            assert_eq!(reference.run(budget(5)).retired, 5);
+            assert_eq!(machine.state_digest(), reference.state_digest());
+            let mut restored = copy(&machine);
+            let result = machine.run_native(budget(1), &mut engine);
+            assert_eq!(result, restored.run(budget(1)));
+            assert_eq!(result, reference.run(budget(1)));
+            if watched {
+                assert_eq!(result.retired, 0);
+                assert_eq!(
+                    result.exit,
+                    super::ExecutionExit::WatchpointDelivered {
+                        address: VirtualAddress(0xffff_ffff_8000_2800),
+                        access: super::Access::Store,
+                    }
+                );
+                let exception = machine.exception_registers().unwrap();
+                assert_eq!(exception.epc, super::BRANCH_PC);
+                assert_eq!(exception.cause & 0x8000_007c, 0x8000_005c);
+            } else {
+                assert_eq!(result.retired, 1);
+                assert_eq!(machine.cpu.pc, VirtualAddress(LOOP_PC.0 + successor));
+                super::check_dirty_cache_bytes(&mut machine, 0x2820, &8193_u32.to_be_bytes());
+            }
+            assert_eq!(machine.state_digest(), reference.state_digest());
+            assert_eq!(restored.state_digest(), reference.state_digest());
+        }
+    }
+}
+
+// A restored machine normally refreshes deadlines on the way through
+// dispatch. Do the same before probing the block directly.
+fn entry_copy(machine: &Machine) -> Machine {
+    let mut other = copy(machine);
+    other.device_deadlines = other.next_device_deadlines();
+    other
+}
+
+#[test]
+fn native_hot_branch_accounts_for_a_load_into_the_branch_and_out_of_its_slot() {
+    let mut machine = boot_words(
+        0x8c49_2800, // lw t1, 0x2800(v0) reads zero
+        0x1520_0003, // bne t1, zero, even (untaken)
+        0x8c4e_2800, // lw t6, 0x2800(v0)
+        0x11c0_fff7, // beq t6, zero, dispatch
+    );
+    let mut engine = NativeCpu::default();
+    let count = 10 * 8192;
+    assert_eq!(
+        machine.run_native(budget(count), &mut engine).retired,
+        count
+    );
+    assert_eq!(machine.cpu.pc, LOOP_PC);
+    let start = machine.cpu.time.ticks();
+    let resume = VirtualAddress(LOOP_PC.0 + 24);
+    let event = super::RunRequest {
+        event_at: Some(super::GuestTime::from_ticks(start + 6)),
+        ..budget(6)
+    };
+    let mut before = entry_copy(&machine);
+    let mut reference = copy(&machine);
+    assert_eq!(
+        before.run_native_block(&event, 0, &mut engine),
+        Some((4, None))
+    );
+    assert_eq!(before.cpu.time.ticks(), start + 4);
+    assert_eq!(before.cpu_stall.unwrap().pending, 1);
+    assert_eq!(before.run(budget(1)).retired, 1);
+    assert_eq!(before.cpu.time.ticks(), start + 6);
+    assert_eq!(before.cpu.pc, super::SLOT_PC);
+    assert_eq!(reference.run(event).retired, 5);
+    assert_eq!(before.state_digest(), reference.state_digest());
+
+    let slot = super::DelaySlot {
+        branch_pc: super::BRANCH_PC,
+        resume_pc: resume,
+    };
+    let prior = engine.stats();
+    assert_eq!(
+        machine.run_native_block(&budget(6), 0, &mut engine),
+        Some((6, Some(slot)))
+    );
+    assert_eq!(engine.stats().reads - prior.reads, 2);
+    assert_eq!(machine.cpu.time.ticks(), start + 7);
+    assert_eq!(machine.cpu_stall.unwrap().pending, 1);
+    assert_eq!(machine.cpu.pc, resume);
+    assert_eq!(reference.run(budget(1)).retired, 1);
+    assert_eq!(machine.state_digest(), reference.state_digest());
+
+    assert_eq!(
+        machine.run_native(budget(1), &mut engine),
+        reference.run(budget(1))
+    );
+    assert_eq!(machine.cpu.time.ticks(), start + 9);
+    assert_eq!(machine.state_digest(), reference.state_digest());
+}
+
+#[test]
+fn native_hot_branch_revalidates_the_slot_before_sampling_the_condition() {
+    let (mut machine, mut engine) = warm(0x3929_0001);
+    let physical = super::PhysicalAddress(0x420);
+    let cache = machine.icache.as_mut().unwrap();
+    let mut line = *cache.line_bytes(LOOP_PC, physical).unwrap();
+    line[20..24].copy_from_slice(&0x2529_0006_u32.to_be_bytes()); // addiu t1, t1, 6
+    cache.fill(LOOP_PC, physical, line);
+    let mut reference = copy(&machine);
+    let digest = machine.state_digest();
+    let before = engine.stats();
+    assert_eq!(machine.run_native_block(&budget(6), 0, &mut engine), None);
+    assert_eq!(machine.state_digest(), digest);
+    assert_eq!(engine.stats().changed_code, before.changed_code + 1);
+    assert_eq!(
+        machine.run_native(budget(6), &mut engine),
+        reference.run(budget(6))
+    );
+    assert_eq!(machine.cpu.gpr[9], 7);
+    assert_eq!(machine.cpu.pc, VirtualAddress(LOOP_PC.0 + 24));
+    assert_eq!(machine.state_digest(), reference.state_digest());
+}
