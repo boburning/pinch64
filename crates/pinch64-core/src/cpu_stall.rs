@@ -53,9 +53,14 @@ impl GprRead {
             8..=14 | 0x18 | 0x19 => true,
             0x0f => rs == 0, // LUI
             _ if !load => false,
-            1 => matches!(rt, 0..=3 | 8..=12 | 14 | 16..=19), // REGIMM
-            4 | 5 | 0x14 | 0x15 => true,                      // BEQ, BNE and likely forms
-            6 | 7 | 0x16 | 0x17 => rt == 0,                   // BLEZ, BGTZ and likely forms
+            // REGIMM. Of the link branches only BGEZAL accepts RA as rs.
+            1 => match rt {
+                0..=3 | 8..=12 | 14 | 0x11 => true,
+                0x10 | 0x12 | 0x13 => rs != 31,
+                _ => false,
+            },
+            4 | 5 | 0x14 | 0x15 => true,    // BEQ, BNE and likely forms
+            6 | 7 | 0x16 | 0x17 => rt == 0, // BLEZ, BGTZ and likely forms
             0x10 => crate::cop0::Cop0Move::decode(word).is_some(),
             // Integer loads and stores, including merges and LL/SC.
             0x1a | 0x1b | 0x20..=0x2e | 0x30 | 0x34 | 0x37 | 0x38 | 0x3c | 0x3f => true,

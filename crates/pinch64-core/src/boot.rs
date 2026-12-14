@@ -1481,6 +1481,10 @@ mod tests {
             (0x8106_1000, 0xc506_1004, 0), // LWC1 f6, $1004(t0)
             (0x8106_1000, 0xe4c0_0000, 1), // SWC1 f0, 0(a2)
             (0x8106_1000, 0x0cc0_0000, 0), // JAL target bits
+            // Only BGEZAL supports RA as both source and link register.
+            (0x811f_1000, 0x07f1_0000, 1), // BGEZAL ra
+            (0x811f_1000, 0x07f0_0000, 0), // unsupported BLTZAL ra
+            (0x811f_1000, 0x07f3_0000, 0), // unsupported BGEZALL ra
         ] {
             let mut machine = stall_probe(CACHED_CODE, &[0x3c08_8000, 0x8d00_1000, 0, load, next]);
             assert_eq!(run_probe(&mut machine, 4).retired, 4);
