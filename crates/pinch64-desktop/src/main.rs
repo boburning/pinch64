@@ -473,8 +473,7 @@ fn run(options: &Options) -> Result<(), String> {
         let last = at_end || options.frames.is_some_and(|limit| run >= limit);
         if last && let Some(path) = &options.screenshot {
             let shot = canvas.read_pixels(None).map_err(|e| e.to_string())?;
-            shot.save_bmp(path)
-                .map_err(|e| format!("cannot save {}: {e}", path.display()))?;
+            save_screenshot(path, &shot)?;
             screenshot_taken = true;
         }
         canvas.present();
@@ -579,13 +578,50 @@ fn timeline_left(options: &Options, trace: bool, scheduled: bool) -> Option<Stri
     Some(format!("reset or state load: the {names} {verb}"))
 }
 
+fn save_screenshot(path: &Path, shot: &sdl3::surface::SurfaceRef) -> Result<(), String> {
+    encode_bmp(shot)
+        .and_then(|bytes| replace_output(path, &bytes).map_err(|e| e.to_string()))
+        .map_err(|e| format!("cannot save {}: {e}", path.display()))
+}
+
+fn encode_bmp(shot: &sdl3::surface::SurfaceRef) -> Result<Vec<u8>, String> {
+    use std::io::Seek;
+
+    // SDL rewinds to fill the header, then returns to the end. Even
+    // padded rows fit in four bytes per pixel. Allow a file header,
+    // a V5 DIB header and a full 256-entry palette. BMP sizes are u32.
+    let capacity = shot
+        .width()
+        .checked_mul(shot.height())
+        .and_then(|pixels| pixels.checked_mul(4))
+        .and_then(|size| size.checked_add(14 + 124 + 256 * 4))
+        .ok_or("screenshot too large for BMP")? as usize;
+    let mut bytes = Vec::new();
+    bytes
+        .try_reserve_exact(capacity)
+        .map_err(|e| e.to_string())?;
+    bytes.resize(capacity, 0);
+    let length = {
+        let mut stream =
+            sdl3::iostream::IOStream::from_bytes_mut(&mut bytes).map_err(|e| e.to_string())?;
+        shot.save_bmp_rw(&mut stream).map_err(|e| e.to_string())?;
+        stream.stream_position().map_err(|e| e.to_string())? as usize
+    };
+    bytes.truncate(length);
+    Ok(bytes)
+}
+
 fn write_recording(path: &Path, script: &str) -> Result<(), host::WriteStateError> {
+    replace_output(path, script.as_bytes())
+}
+
+fn replace_output(path: &Path, bytes: &[u8]) -> Result<(), host::WriteStateError> {
     // A writable parent alone can permit replacement of a read-only file.
-    // Keep the previous write-access check without truncating the last replay.
+    // Keep the previous write-access check without truncating the old file.
     if path.try_exists()? {
         std::fs::OpenOptions::new().write(true).open(path)?;
     }
-    write_state(path, script.as_bytes())
+    write_state(path, bytes)
 }
 
 fn save_state(session: &Session, options: &Options) -> Result<(), String> {

@@ -20,6 +20,7 @@ fn bmp_pixels(bytes: &[u8]) -> (usize, usize, Vec<(u8, u8, u8)>) {
     let u32_at = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
     let i32_at = |at: usize| i32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
     assert_eq!(&bytes[..2], b"BM");
+    assert_eq!(u32_at(2) as usize, bytes.len());
     let offset = u32_at(10) as usize;
     let width = i32_at(18).unsigned_abs() as usize;
     let height = i32_at(22);
