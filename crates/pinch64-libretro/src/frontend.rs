@@ -88,10 +88,12 @@ const PROTECT_SAVES: &CStr = c"pinch64_protect_saves";
 
 const HOMEBREW_EEPROM: &CStr = c"pinch64_homebrew_eeprom";
 
-/// The core options for controller Paks, console memory and saves, with
+const STICK_DEADZONE: &CStr = c"pinch64_stick_deadzone";
+
+/// The core options for controller Paks, console memory, saves and input, with
 /// their descriptions and values, the first being the default, in the
 /// `RETRO_ENVIRONMENT_SET_VARIABLES` format. Auto is first for every Pak slot.
-const OPTIONS: [(&CStr, &CStr); PORTS + 3] = [
+const OPTIONS: [(&CStr, &CStr); PORTS + 4] = [
     (
         c"pinch64_pak1",
         c"Controller 1 Pak (auto on reset, remove via none); auto|memory|rumble|none",
@@ -120,6 +122,7 @@ const OPTIONS: [(&CStr, &CStr); PORTS + 3] = [
         HOMEBREW_EEPROM,
         c"Homebrew EEPROM writes (reload game); timed|buffered",
     ),
+    (STICK_DEADZONE, c"Left stick dead zone; standard|frontend"),
 ];
 
 /// `retro_load_game_special`'s game type for the Transfer Pak subsystem.
@@ -300,6 +303,60 @@ fn option<T>(key: &CStr, parse: impl FnOnce(&[u8]) -> T) -> Option<T> {
     }
 }
 
+/// Query once per run because a frontend can clear its update flag on read.
+fn options_changed() -> bool {
+    let Some(query) = environment() else {
+        return false;
+    };
+    let mut changed = false;
+    // SAFETY: writable bool per libretro.h. No locks held across callbacks.
+    let supported = unsafe {
+        query(
+            sys::RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE,
+            (&raw mut changed).cast(),
+        )
+    };
+    supported && changed
+}
+
+#[derive(Clone, Copy, Default, Eq, PartialEq)]
+enum StickDeadZone {
+    #[default]
+    Standard,
+    Frontend,
+}
+
+impl StickDeadZone {
+    fn current() -> Self {
+        option(STICK_DEADZONE, |value| match value {
+            b"frontend" => Self::Frontend,
+            _ => Self::Standard,
+        })
+        .unwrap_or_default()
+    }
+
+    fn current_for_loaded_cartridge() -> Option<Self> {
+        let cartridge_loaded = matches!(frontend().content, Some(Content::Cartridge(_)));
+        cartridge_loaded.then(Self::current)
+    }
+
+    fn travel(self) -> host::StickTravel {
+        match self {
+            Self::Standard => host::StickTravel::default(),
+            Self::Frontend => host::StickTravel::new(0, 127).expect("supported stick travel"),
+        }
+    }
+
+    fn report(self) {
+        let message = match self {
+            Self::Standard => c"Pinch64: left stick dead zone standard (12)\n",
+            Self::Frontend => c"Pinch64: left stick dead zone frontend (0)\n",
+        };
+        let log = callbacks().log;
+        log_line(log, sys::retro_log_level::RETRO_LOG_INFO, message);
+    }
+}
+
 /// What a controller's Pak slot holds, as its core option chooses, or for
 /// controller 1 under the Transfer Pak subsystem, its Transfer Pak.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -394,21 +451,10 @@ impl PakRequest {
         .flatten()
     }
 
-    fn updates() -> Option<[Option<PakChoice>; PORTS]> {
-        let query = environment()?;
-        let mut changed = false;
-        // SAFETY: writable bool per libretro.h. No locks held across callbacks.
-        let supported = unsafe {
-            query(
-                sys::RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE,
-                (&raw mut changed).cast(),
-            )
-        };
-        (supported && changed).then(|| {
-            std::array::from_fn(|port| match Self::requested(port) {
-                Some(Self::Manual(choice)) => Some(choice),
-                Some(Self::Auto | Self::LegacyMemory) | None => None,
-            })
+    fn live_choices() -> [Option<PakChoice>; PORTS] {
+        std::array::from_fn(|port| match Self::requested(port) {
+            Some(Self::Manual(choice)) => Some(choice),
+            Some(Self::Auto | Self::LegacyMemory) | None => None,
         })
     }
 }
@@ -631,6 +677,7 @@ pub(crate) struct Cartridge {
     /// Effective slots, independent of requested options during a swap.
     pak: [PakChoice; PORTS],
     pending_paks: [Option<PakChoice>; PORTS],
+    stick_deadzone: StickDeadZone,
     motors: [Motor; PORTS],
     /// Converts guest PCM to [`CARTRIDGE_SAMPLE_RATE`] (see [`Self::audio`]).
     resampler: host::Resampler,
@@ -726,6 +773,7 @@ impl Cartridge {
             busy_at_restore: (0, 0),
             pak,
             pending_paks: [None; PORTS],
+            stick_deadzone: StickDeadZone::Standard,
             removed_after_restore: None,
             motors: [Motor::Off; PORTS],
             resampler: host::Resampler::new(CARTRIDGE_SAMPLE_RATE.0),
@@ -745,6 +793,10 @@ impl Cartridge {
                 header.len() + machine.len() + STATE_MARGIN
             });
         cartridge
+    }
+
+    fn update_stick_deadzone(&mut self, choice: StickDeadZone) -> Option<StickDeadZone> {
+        (std::mem::replace(&mut self.stick_deadzone, choice) != choice).then_some(choice)
     }
 
     /// Write the session's state, zero-padded, into a buffer of at least
@@ -1722,7 +1774,9 @@ pub unsafe extern "C" fn retro_reset() {
     // Option reads and motor stops can replace the environment. Copy
     // it out of its lock afresh for each query and the later warning.
     let requests = std::array::from_fn(PakRequest::current);
+    let stick_deadzone = StickDeadZone::current_for_loaded_cartridge();
     let mut resolved = None;
+    let mut stick_report = None;
     let (rumble, interrupted) = {
         let mut state = frontend();
         // A halt already warned about losing the pending operation.
@@ -1735,6 +1789,8 @@ pub unsafe extern "C" fn retro_reset() {
                 [None; PORTS]
             }
             Some(Content::Cartridge(cartridge)) => {
+                stick_report =
+                    stick_deadzone.and_then(|choice| cartridge.update_stick_deadzone(choice));
                 // A console reset keeps the cartridge's committed save.
                 // Autosave may read frontend memory here. Any restored
                 // progress still awaiting publication must wait for retro_run.
@@ -1755,6 +1811,9 @@ pub unsafe extern "C" fn retro_reset() {
     set_rumbles(set_rumble, rumble);
     if let Some((choices, auto_cards)) = resolved {
         PakRequest::report(requests, choices, auto_cards);
+    }
+    if let Some(choice) = stick_report {
+        choice.report();
     }
     if interrupted && let Some(environment) = environment() {
         notify_warning(
@@ -1789,12 +1848,17 @@ fn requested_outputs(environment: sys::retro_environment_t) -> sys::retro_av_ena
 pub unsafe extern "C" fn retro_run() {
     pacing::observe();
     let outputs = requested_outputs(environment());
-    let updated_paks = PakRequest::updates();
+    let changed = options_changed();
+    let updated_paks = changed.then(PakRequest::live_choices);
+    let updated_deadzone = changed
+        .then(StickDeadZone::current_for_loaded_cartridge)
+        .flatten();
     #[cfg(feature = "rdp")]
     let mut renderer_refused = false;
     let mut pak_notice = None;
     let mut eeprom_notice = false;
     let mut pak_report = None;
+    let mut stick_report = None;
     let ports = read_pads().map(|pad| pad.map(retro::controller));
     // These interfaces are acquired at load and have no per-run setters.
     let Callbacks {
@@ -1809,6 +1873,12 @@ pub unsafe extern "C" fn retro_run() {
     let (audio, audio_gap, halted, fresh, rumble, notice) = {
         let mut guard = frontend();
         let state = &mut *guard;
+        // Keep option changes even while the renderer is between contexts.
+        if let Some(Content::Cartridge(cartridge)) = state.content.as_mut()
+            && let Some(choice) = updated_deadzone
+        {
+            stick_report = cartridge.update_stick_deadzone(choice);
+        }
         // A halted guest keeps presenting its last frame until reset (or, for
         // a program, a state load) resumes it.
         let mut rumble = [None; PORTS];
@@ -1859,8 +1929,9 @@ pub unsafe extern "C" fn retro_run() {
                 }
                 // RetroPad already combines the frontend's input devices.
                 // Direct-load diagnostic programs retain raw signed bytes.
+                let travel = cartridge.stick_deadzone.travel();
                 let ports =
-                    ports.map(|port| port.map(|pad| host::gameplay_input(pad, Default::default())));
+                    ports.map(|port| port.map(|pad| travel.gameplay(pad, Default::default())));
                 let outcome = cartridge.session.run_field_with_ports(ports);
                 let started = matches!(outcome, CartridgeField::Field);
                 // Give halts, state refusals and Pak warnings priority.
@@ -1943,6 +2014,9 @@ pub unsafe extern "C" fn retro_run() {
         ))
     {
         log_line(log, sys::retro_log_level::RETRO_LOG_INFO, &line);
+    }
+    if let Some(choice) = stick_report {
+        choice.report();
     }
     if let Some(message) = pak_notice
         && let Some(environment) = environment()
@@ -2848,6 +2922,7 @@ fn load(program: &[u8], path: Option<&CStr>, game_boy: Option<&[u8]>) -> bool {
                 let protect_saves = option(PROTECT_SAVES, |v| v == b"enabled").unwrap_or(false);
                 let mut cartridge =
                     Box::new(Cartridge::new(session, choice, game_boy, protect_saves));
+                cartridge.stick_deadzone = StickDeadZone::current();
                 cartridge.select_auto_cards(requests, choice);
                 // With the frontend's Vulkan context, the renderer arrives
                 // at its context reset.
@@ -2869,7 +2944,7 @@ fn load(program: &[u8], path: Option<&CStr>, game_boy: Option<&[u8]>) -> bool {
         Ok(content) => {
             // Direct-load programs pass guest PCM unresampled, announcing its
             // rate once audio arrives; cartridges use one fixed rate.
-            let (pal, rate, extended_sram, save_board_report) = match &content {
+            let (pal, rate, extended_sram, save_board_report, stick_deadzone) = match &content {
                 Content::Cartridge(cart) => {
                     let machine = cart.session.machine();
                     let report = logger
@@ -2880,9 +2955,10 @@ fn load(program: &[u8], path: Option<&CStr>, game_boy: Option<&[u8]>) -> bool {
                         Some(CARTRIDGE_SAMPLE_RATE),
                         cart.save_memory.has_extended_sram(),
                         report,
+                        Some(cart.stick_deadzone),
                     )
                 }
-                Content::Program(_) => (false, None, false, None),
+                Content::Program(_) => (false, None, false, None, None),
             };
             let mut state = frontend();
             ANNOUNCED_FPS.store(0, Ordering::Relaxed);
@@ -2906,6 +2982,9 @@ fn load(program: &[u8], path: Option<&CStr>, game_boy: Option<&[u8]>) -> bool {
             }
             if let Some(report) = save_board_report {
                 log_line(logger, sys::retro_log_level::RETRO_LOG_INFO, &report);
+            }
+            if let Some(choice) = stick_deadzone {
+                choice.report();
             }
             // Both the launch logs and the warning can replace or clear
             // the environment. Never call a retired frontend callback.
