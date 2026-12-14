@@ -69,6 +69,8 @@ pub struct RunOptions<'a> {
     pub fields: u32,
     #[cfg(feature = "native-cpu")]
     pub native_cpu: bool,
+    #[cfg(feature = "native-cpu")]
+    pub require_native_retirement: bool,
     pub render: bool,
     pub rdp_draws: bool,
     pub replay_trace: bool,
@@ -624,6 +626,16 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         })
         .collect();
     let mut problems = Vec::new();
+    #[cfg(feature = "native-cpu")]
+    if options.require_native_retirement {
+        let stats = native.as_ref().expect("native engine required").stats();
+        if stats.retired == 0 || stats.entries <= stats.zero_retirement_entries {
+            problems.push(format!(
+                "--require-native-retirement: expected generated work, got {} native retirements in {} entries ({} with zero retirements)",
+                stats.retired, stats.entries, stats.zero_retirement_entries
+            ));
+        }
+    }
     let memory_objective =
         options
             .until_memory
