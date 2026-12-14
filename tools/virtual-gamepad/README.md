@@ -58,8 +58,8 @@ default). The checks:
 - SDL uploads a `FF_RUMBLE` effect with both magnitudes at `0xffff`, plays it,
   and the pad vibrates while the guest runs;
 - the pad is stopped through SDL before its event node closes: SDL uploads
-  zero magnitudes after the last non-zero play and before the effect is
-  erased. This rules out a pad left to the kernel, which stops and erases
+  an accepted zero-magnitude update for each played effect after its last
+  non-zero play and before that effect is erased. This rules out a pad left to the kernel, which stops and erases
   every effect when a process closes the node, as after a crash or a kill. It
   does not separate the desktop's own stop from SDL's close, which also stops
   a pad with a pending rumble request;
@@ -135,6 +135,20 @@ python3 -I tools/virtual-gamepad/vpad.py ports \
     --image target/tmp/desktop-cartridge-rumble/rumble.z64
 ```
 
+The image above starts the motor on controller 1. To check another
+port, generate the matching probes and select the same port for the guest
+and the adapter. Keep separate reports for each run.
+
+```bash
+cargo test --locked -p pinch64-desktop --test control secondary_rumble_requests_reach_only_the_addressed_virtual_pad
+for port in 2 3 4; do
+    python3 -I tools/virtual-gamepad/vpad.py ports \
+        --desktop target/release/pinch64-desktop --rumble-port "$port" \
+        --image "target/tmp/desktop-control-port-rumble/rumble$port.z64" \
+        --out "target/virtual-gamepad/port-$port" || exit 1
+done
+```
+
 It refuses to run while another device with the pad's identity is connected,
 because the desktop would open that one too. For the same reason, run one
 `ports` at a time on a host. Each pad gets a name with the tool's process id.
@@ -148,18 +162,19 @@ The checks:
   before the tool steps one field. Then each N64 port must receive the state
   that the [desktop gamepad table](../../crates/pinch64-desktop/README.md#gamepads)
   gives, so every player's state passes through every port;
-- with a Rumble Pak in controller 1, the session reports port 1's motor on and
-  the pad on port 1 plays a non-zero effect. After the desktop exits, no other
-  pad, including the unplugged one and its replacement, has had any
-  force-feedback request;
-- unplugging port 2's pad while its A button is held empties port 2, and a new
-  pad takes port 2 as a connected, neutral controller;
-- the run exits cleanly, and SDL stops port 1's pad (a zero-magnitude upload
-  after its last play) before the node closes. As in `verify`, SDL's own
-  rumble expiry also uploads zeros, so this cannot tell the two apart.
+- only the selected controller reports an active motor, SDL accepts the
+  request and the corresponding pad plays a non-zero effect. No other pad,
+  including the unplugged one and its replacement, gets a feedback request.
+- unplugging port 2's pad with A held empties that port, and its replacement
+  is connected and neutral. When testing port 2 rumble, port 3 is unplugged
+  instead so the selected motor stays connected through exit.
+- the run exits cleanly. Each played effect receives an accepted zero update
+  after its last non-zero play and before erasure. SDL expiry can also
+  send zeros, so this cannot distinguish expiry from an explicit stop.
 
 `ports-report.json` in `--out` holds the checks, each pad's node and port,
-every round's received and expected states, the desktop's stderr and any
+every round's received and expected states, the selected rumble port, the
+adapter requests, each pad's feedback log, the desktop's stderr and any
 error. The tool writes it whatever stops the run, a single Ctrl+C included, and
 closes every pad it created. On the owner's PC (WSL 2,
 kernel 6.18.58.1, Ubuntu 24.04) every check passed in two runs at 6675803.
@@ -175,9 +190,8 @@ xpad-style pad, on the host where it runs. It does not show that a particular
 physical pad or a Windows or macOS input stack works. On Windows the
 equivalent would be a virtual XInput pad through the ViGEmBus driver, for
 example with the `vgamepad` package. That needs an administrator driver
-install and is not part of this tool. `ports` exercises ports 2–4 and shows
-that rumble reaches only port 1's pad; Paks are port 1 only, so rumble on ports
-2–4 is not exercised. Neither command drives another frontend such as
+install and is not part of this tool. Each `ports` run exercises one
+Rumble Pak with four pads. Neither command drives another frontend such as
 RetroArch yet.
 
 The per-field `ports` in a step reply are the adapter's controller states as
