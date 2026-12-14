@@ -547,10 +547,7 @@ impl Output {
                 }
                 // Only numbered cards are shared across games.
                 if (1..=gamepad::PORTS).contains(&usize::from(self.cards[port]))
-                    && pinch64_host::AutoPak::has_save_note_collision(
-                        self.save_digest,
-                        &pak_directory(card).1,
-                    )
+                    && pinch64_host::AutoPak::has_save_note_collision(self.save_digest, card)
                 {
                     return CardRisk::Note(port as u32 + 1);
                 }

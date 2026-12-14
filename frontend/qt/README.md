@@ -515,8 +515,8 @@ the first note whose name begins with `FREEDOOM`, including longer names.
 If a numbered card on controller 1 contains data and fails the startup
 checks for this release, the player pauses before the game runs. It also
 pauses if a note starts with `FREEDOOM` but has a longer name, an extension
-or a different game code. The player checks all such notes because it
-cannot tell which ones the game will read. Both warnings apply to saved
+or a different game or company code. The player checks all such notes
+because it cannot tell which ones the game will read. Both warnings apply to saved
 defaults. Choose **Copy saves…** for a backup, then
 **Paks… → Remove Pak** to play without that card. To proceed with the
 card still inserted, choose **Review card warning… → Resume and risk

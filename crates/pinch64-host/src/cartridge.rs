@@ -246,21 +246,25 @@ impl AutoPak {
         Self::lookup(sha256, AUTO_PAKS_V1)
     }
 
-    /// A note with a distinct name, extension or game code that the game
-    /// can mistake for its own save. Check validated directories only.
-    pub fn has_save_note_collision(sha256: [u8; 32], notes: &[crate::PakNote; 16]) -> bool {
+    /// Check for a different note the game could mistake for its own save.
+    /// Call after validating the card with [crate::can_auto_mount_controller_pak].
+    pub fn has_save_note_collision(sha256: [u8; 32], card: &[u8; CONTROLLER_PAK_BYTES]) -> bool {
         // Free64Doom compares only the WAD stem before deleting the first
         // match. See HARDWARE_RESEARCH.md, Free64Doom v0.23. Check every
         // potential match without assuming which notes the guest can read.
         const FREEDOOM: [u8; 8] = [0x1f, 0x2b, 0x1e, 0x1e, 0x1d, 0x28, 0x28, 0x26];
         sha256 == FREE64DOOM_V023
-            && notes.iter().any(|note| {
-                note.blocks != 0
-                    && note.name.starts_with(&FREEDOOM)
-                    && (note.name[FREEDOOM.len()] != 0
-                        || note.extension[0] != 0
-                        || note.game != *b"\0\0\0A")
-            })
+            && crate::pak_space::directory_entries(card)
+                .iter()
+                .any(|entry| {
+                    let name = &entry[0x10..];
+                    let extension = entry[0x0c];
+                    // The ordinary save uses game code 00000041 and company E5.
+                    name.starts_with(&FREEDOOM)
+                        && (name[FREEDOOM.len()] != 0
+                            || extension != 0
+                            || &entry[..6] != b"\0\0\0AE5")
+                })
     }
 
     fn lookup(sha256: [u8; 32], catalog: &[([u8; 32], [Self; 4])]) -> [Self; 4] {
@@ -1823,28 +1827,33 @@ mod tests {
 
     #[test]
     fn save_note_prefix_is_specific_to_the_verified_release() {
-        let mut notes = [crate::PakNote::default(); 16];
-        let collides = |notes| AutoPak::has_save_note_collision(FREE64DOOM_V023, notes);
-        let mut note = crate::PakNote {
-            blocks: 1,
-            game: *b"\0\0\0A",
-            ..Default::default()
+        let mut card = crate::new_controller_pak(42);
+        let collides = |card: &[u8; CONTROLLER_PAK_BYTES]| {
+            assert!(crate::can_auto_mount_controller_pak(card));
+            AutoPak::has_save_note_collision(FREE64DOOM_V023, card)
         };
-        note.name[..8].copy_from_slice(&[0x1f, 0x2b, 0x1e, 0x1e, 0x1d, 0x28, 0x28, 0x26]);
-        notes[0] = note;
-        assert!(!collides(&notes)); // Ordinary FREEDOOM save.
-        notes[15] = note;
-        notes[15].name[8] = 0x31; // FREEDOOMX
-        assert!(collides(&notes));
-        assert!(!AutoPak::has_save_note_collision([0; 32], &notes));
-        notes[15].name[7] += 1; // FREEDOONX
-        assert!(!collides(&notes));
-        notes[15] = note;
-        notes[15].extension[0] = 0x31;
-        assert!(collides(&notes));
-        notes[15] = note;
-        notes[15].game = *b"P64E";
-        assert!(collides(&notes));
+        assert!(!collides(&card));
+        for table in [0x100, 0x200] {
+            card[table + 0x81] = 1;
+            card[table + 1] = card[table + 1].wrapping_sub(2);
+        }
+        // One block, last directory slot, ordinary FREEDOOM metadata.
+        card[0x4e0..0x4ea].copy_from_slice(b"\0\0\0AE5\0@\x02\x03");
+        card[0x4f0..0x4f8].copy_from_slice(&[0x1f, 0x2b, 0x1e, 0x1e, 0x1d, 0x28, 0x28, 0x26]);
+        assert!(!collides(&card));
+        card[0x4f8] = 0x31; // FREEDOOMX
+        assert!(collides(&card));
+        assert!(!AutoPak::has_save_note_collision([0; 32], &card));
+        card[0x4f7] += 1; // FREEDOONX
+        assert!(!collides(&card));
+        card[0x4f7] -= 1;
+        card[0x4f8] = 0;
+        for index in [0x4ec, 0x4e0, 0x4e4] {
+            // Extension, game and company.
+            card[index] ^= 1;
+            assert!(collides(&card));
+            card[index] ^= 1;
+        }
     }
 
     #[test]
