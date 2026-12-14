@@ -454,6 +454,25 @@
             "https://github.com/boburning/pinch64/issues/39#issuecomment-7680745913"
           ],
           "compared_with": "strikers-restart-timed"
+        },
+        {
+          "id": "strikers-castle-match",
+          "origin": "project",
+          "build": "ef70fbee2fb621a510fac647b3b135fe4ce03fb5",
+          "host": "Linux x86-64 release, Xeon 8573C, llvmpipe Vulkan with one LP thread",
+          "adapter": "SDL offscreen, dummy audio, no pacing, scale 1, rdp",
+          "cpu": "reference",
+          "rdram_mib": 4,
+          "setup": "Cold boot with fresh 512-byte EEPROM and timed writes. One SDL virtual pad on port 1, no Paks.",
+          "scenario": "Quick Match as Frozen Thunder against Flaming Wheels. Accept Random for Cobblestone Castle, drive and steer, pause and resume, then leave input neutral through regulation.",
+          "level": "Gameplay demonstrated",
+          "outcome": "passed",
+          "result": "Repeated goals and restarts led to a 5–2 goal at 0:00 and Match Stats at request 12344. All 12342 fields after two initial no-field requests completed without a halt. The guest produced 9883877 stereo frames with no incomplete batches. EEPROM reported 10 accepted writes and 54 busy replies at startup.",
+          "limits": "Build predates #1025 and #1030. One match with mostly neutral input. Dummy audio, no listening or real-time check. No physical GPU, controller, Windows or title-wide qualification.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7696296058"
+          ],
+          "compared_with": "strikers-quick-match"
         }
       ]
     },
