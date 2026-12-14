@@ -928,6 +928,53 @@ risk, such as a changed instruction, deadline inside the region or incompatible
 artifact. Record the execution-contract version; retire affected assumptions and
 derived artifacts when the timing or visibility model changes.
 
+### Whole-game execution qualification
+
+Use the [G0–G5 capability definitions](EXECUTION_STRATEGY.md#capability-levels)
+and [validation corpus](EXECUTION_STRATEGY.md#validation-corpus) for D29's
+long-term objective. Qualify each strategy and meaningful combination at its
+actual machine, host and workload boundary. These add no beta gate or automatic
+recurring matrix. Record exact original/effective content, core/contract version,
+compiler/flags, executable digest, host and relevant renderer/settings. A source
+build, native entry or high coverage percentage is not whole-game acceptance.
+
+| Dimension | Required evidence for a claim that depends on it |
+| --- | --- |
+| CPU coverage | Successfully retired guest work attributed to generated and ordinary execution, with the measurement interval and denominator. Zero-retirement native entries add no coverage. Current `reference_retired` includes optimized ordinary work, not just interpreter calls. |
+| RSP coverage | Separate retired/issued-work definition, scalar/vector scope, IMEM identities and actual accelerated work. CPU statistics establish none of these. Unavailable measurements remain unavailable, never an inferred zero or CPU-derived percentage. |
+| Fallback and helpers | Preserve admission/refusal reasons and frequency; measure attributed cost separately when making a bottleneck claim. Current native refusal counters do not partition ordinary retirements or measure fallback time. Identify helper work when the implementation can attribute it. |
+| Guest and hardware effects | Exact applicable state, memory, audio/video, save, exception and event observations, including meaningful intermediate boundaries. Use independent hardware/specification/authored expectations; common semantic lowering alone can reproduce the same defect in every engine. |
+| Determinism and transitions | Repeat declared scenarios and switch at supported stops/events, delay-slot/exception boundaries and compatible restores. Restore with generated artifacts and substitutions disabled. Reject stale worker results and direct links; do not imply cross-build state compatibility beyond D31. |
+| Compilation and startup | Separate analysis, demand compilation, optional preparation, loading/validation and waiting. Measure time to usable output and first-use stalls. Name process-cold, knowledge-cache and native-artifact-cache state; a new process alone does not prove all caches cold. |
+| Sustained performance and fast-forward | Compare equivalent guest work and nominal guest-time progress with paced/unpaced mode explicit. Record steady throughput and available headroom separately from VI/game/presented frame rates. Short headless runs do not establish complete-game speed. |
+| Player costs | Frame-time tails, audio continuity, latency and foreground contention under the applicable M4/M5 budgets. Measure CPU, peak/steady memory, artifact size and storage bounds; report power/energy only with an available identified measurement method. |
+| Portability | Scope actual native execution, ABI/code publication, denied executable memory and cache synchronization by OS/architecture. A cross-build does not qualify the host. No-JIT claims must exercise the compiler-disabled path and applicable platform loading rules. |
+| Generality | Freeze a shared implementation before a withheld engine/mechanism, test variants and changed code, and record additional manual work. A related-engine pair is useful transfer evidence but does not establish library-wide automation. |
+
+For comparative execution, the [benchmark runner](../tools/bench/README.md#compare-cpu-execution-strategies)
+preserves exact guest observations while retaining validated per-run engine
+measurements separately. Its CPU native fraction is
+`native_retired / (native_retired + reference_retired)` when available and nonzero
+in the denominator. An absent report or zero denominator is unavailable. Keep
+raw counters paired with wall samples; compile timing/counter differences cannot
+substitute for or erase a guest mismatch. Unknown execution schemas must be
+reviewed before being excluded from comparison. The current cartridge report
+does not provide independent total-CPU-retirement or RSP attribution, and the
+benchmark does not fabricate them.
+
+G4 requires runtime compilation actually disabled, with the missing-code policy
+exercised. It may retain interpretation. G5 additionally needs an explicit
+reachable-code/transform/indirect-flow closure argument for admitted content and
+enforced assumptions; finite traces, a completed campaign or 100% observed native
+coverage are insufficient. Native routine/service substitution has separate D30
+effects and continuation acceptance even when all CPU instructions are compiled.
+
+Declare the useful improvement and acceptable costs before adopting an optional
+technique. Compare the best qualified ordinary implementation, include failed
+controls and regressions, and retain an adopt/narrow/defer/reject result. Do not
+set an arbitrary universal native-coverage target or silently raise existing
+player budgets to make a proposed backend pass.
+
 ### Bounded generated native comparison
 
 M3-02/#2 and M5-01/#38 evaluate one already-supported native-region family using

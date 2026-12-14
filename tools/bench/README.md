@@ -1,7 +1,8 @@
 # Throughput benchmarks
 
 Reproducible headless measurements of guest execution speed for the
-reference session ([M3-07 #10](https://github.com/boburning/pinch64/issues/10)).
+ordinary and opt-in native CPU sessions
+([M3-07 #10](https://github.com/boburning/pinch64/issues/10)).
 The guest clock runs at 93.75 MHz. The benchmark cartridges generate about
 59.83 NTSC VI fields per guest second (3,094 VI clocks per line and 263 lines
 at 48,681,818 Hz). Other VI configurations can produce different rates.
@@ -16,7 +17,7 @@ by a small original guest that programs the VI before its main loop, so
 
 | Image | Guest work | What it measures |
 |---|---|---|
-| `compute.z64` | Loads, stores, ALU work and a taken branch in cached KSEG0 RAM; no device access | Interpreter fetch, decode, execute and per-tick cost |
+| `compute.z64` | Loads, stores, ALU work and a taken branch in cached KSEG0 RAM; no device access | CPU execution and per-tick cost, including eligible native loop work |
 | `mapped.z64` | The compute loop at KUSEG addresses, for both fetches and data, through one cached TLB entry | TLB translation cost, as in GoldenEye |
 | `tone.z64` | Polls AI_STATUS and queues a 1,024-frame square wave whenever the FIFO has room | Uncached register reads and device scheduling |
 | `idle.z64` | Enables VI and COP0 timer interrupts and idles in `b .`; the handler counts timer interrupts at `0x300000` and VI interrupts at `0x300004` | Interrupt delivery and idle-loop skipping |
@@ -87,7 +88,11 @@ python3 -I tools/bench/bench.py --fields 15 --runs 4 --timeout 30 --format json 
 
 The version 1 `pinch64-throughput-benchmark` result includes the common guest
 progress and each build's executable SHA-256, wall-clock seconds in round
-order, best time, and rates from that best time. Both modes interpret build
+order, best time, and rates from that best time. It also records the requested
+engine and `execution_samples` in the same round order as `wall_seconds`.
+Every execution sample retains the reported native counters, the observed
+CPU native retirement fraction and explicitly unavailable RSP coverage.
+Both modes interpret build
 arguments as file paths, including bare filenames in the current directory.
 They hash the executable files outside the measured interval and require the
 same hashes after the last sample. Use the staged copies for the entire run
@@ -102,13 +107,14 @@ values remain distinct from `null`. This locates an observation already in the
 reports, not the first incorrect guest instruction or earliest guest-time
 difference. Truncated values and paths are marked explicitly.
 
-This command compares builds of the same reference workload. Builds must emit
-equivalent version 2 JSON cartridge reports with positive guest-time progress.
-For reference/native comparisons, use the
-[native CPU diagnostic](../../docs/TESTING.md#opt-in-cranelift-cpu-diagnostic).
-Native reports include engine counters and compilation timings, which this
-benchmark's equivalence check compares literally. The comparison excludes the executable version and host
-OS/architecture fields. Older version 2 builds can omit `save.busy` or `eeprom_activity`. The
+Builds must emit equivalent version 2 JSON cartridge reports with positive
+guest-time progress. The comparison excludes executable version, host
+OS/architecture, and validated native execution measurements. Native counters
+and compilation timings can differ while guest observations match; they remain
+available separately in every JSON execution sample. Unknown or incomplete
+execution schemas fail instead of silently excluding new fields. All other
+guest fields remain in the exact comparison, including unfamiliar fields.
+Older version 2 builds can omit `save.busy` or `eeprom_activity`. The
 benchmark warns on mixed availability, requires consistent presence for
 each build and compares each observation across all builds that supply it.
 An explicit `null` EEPROM observation means no EEPROM and counts as present.
@@ -119,6 +125,54 @@ found the marker and then halted. The benchmark reports that halt separately.
 Pass additional `cartridge run` options in the `--arg=` form, for example
 `--arg=--memory --arg=0x300000:8` on the idle image. The idle image finishes
 120 fields in well under a second, so give it `--fields 3000` or more.
+
+### Compare CPU execution strategies
+
+Build with `--features native-cpu` using the same isolated build and staging
+procedure above. A single staged native-enabled executable can run both
+strategies. Repeat `--engine` once for each executable argument, in the same
+order. The reference arm omits the headless engine option, so it can also use
+an ordinary build; the native arm passes `--engine native`.
+
+```sh
+python3 -I tools/bench/bench.py --fields 15 --runs 4 --timeout 30 --format json \
+  --engine reference --engine native "$comparison/compute.z64" \
+  "$comparison/candidate/pinch64" "$comparison/candidate/pinch64" \
+  > "$comparison/compute-engines.json"
+```
+
+Without `--engine`, each arm requests ordinary reference execution. Existing
+shared `--arg=--engine --arg=native` and `--arg=--engine=native` forms remain
+available for native-to-native build comparisons. Do not combine shared engine
+arguments with per-build selection. A native selection must produce the current
+native execution report; a reference selection must not report native execution.
+
+In each JSON execution sample, `stats` preserves the complete supported
+`execution` object from the headless report. It is `null` for reference reports,
+whose CPU retirement attribution is unavailable. The
+`cpu_native_retirement_fraction` is `native_retired` divided by
+`native_retired + reference_retired`, or `null` when that denominator is zero.
+A native run with ordinary retirements but no generated retirements reports zero,
+even if it compiled regions or entered generated code. Counts must be unsigned
+integers, zero-retirement entries cannot exceed all entries, and productive
+entries must agree with positive native retirements. See the
+[native CPU diagnostic](../../docs/TESTING.md#opt-in-cranelift-cpu-diagnostic)
+for the attribution boundary and directed execution evidence.
+
+`reference_retired` counts ordinary CPU work, including qualified idle
+advancement; it is not exclusively interpreted fallback. The raw `fallback`
+counters count native admission refusals, not an exhaustive allocation of
+ordinary instructions or their time cost. `compilation_ns` is elapsed time spent
+in native compilation, not CPU utilization. Each invocation starts a fresh
+process, so these samples do not establish persistent warm-cache behavior.
+
+`rsp_native_retirement_fraction` remains `null`: this report does not measure
+RSP retirement coverage. CPU native attribution measures only the workload that
+ran. It does not establish complete program discovery, all game modes, or
+correct whole-game operation. Matching shared-machine observations still needs
+the [independent expectations](../../docs/TESTING.md#evidence-and-independent-expectations)
+appropriate to the changed behavior. Text output summarizes each native sample;
+JSON retains every raw counter and its matching wall-time sample.
 
 Shared and virtual hosts are noisy. Run the same executable twice under
 different build labels to estimate the spread before interpreting a difference.

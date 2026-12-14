@@ -27,7 +27,7 @@ result; they are not an obligation to ship every candidate.
 | D08 | Current Vulkan tooling and an explicit runtime capability profile | Approved | Establish the current PC profile from the selected renderer and actual desktop/libretro integration; qualify additional host profiles separately. |
 | D09 | Retain paraLLEl-RDP's existing shader pipeline initially | Approved starting choice | A shader-language migration or replacement renderer requires a demonstrated need. Slang is a conditional experiment, not initial delivery work. |
 | D10 | Cranelift as the first CPU native backend | Approved starting choice | Measure integrated correctness, reconstruction, execution/compilation cost, memory and host behavior. Compare another backend only to resolve a concrete limitation or question. |
-| D11 | MLIR to LLVM, using ORC/JITLink if adopted | Conditional experiment | If a concrete limitation triggers the experiment, compare selected RSP workloads or representative CPU regions. Do not make it a universal runtime dependency first. |
+| D11 | Complementary optimizing backend; LLVM and MLIR remain conditional | Conditional experiment | For a measured compiler limitation, compare representative CPU regions or selected RSP workloads under the same guest effects and continuation. LLVM AOT/ORC is a candidate; MLIR needs its own representation or transformation benefit. Neither is a prerequisite to AOT or a universal runtime dependency. |
 | D12 | Copy-and-patch compilation | Conditional experiment | Investigate if compilation latency or compiler footprint is a demonstrated problem. |
 | D13 | Qt Quick/QML product frontend with shared Rust services and native presentation | Approved direction; first desktop slice implemented with [scoped evidence](TESTING.md#frontend-integration-qualification) | Qualify the first integrated slice before broad UI work. Retain useful SDL/native services and diagnostics; shared Android QML is preferred subject to its own evidence. [Frontend plan](FRONTEND.md) |
 | D14 | Thin libretro adapter using the same core | Approved | Exercise lifecycle, execution, serialization, input, audio/video and graphics negotiation early. |
@@ -45,7 +45,7 @@ result; they are not an obligation to ship every candidate.
 | D26 | Player-owned progress, effective content identity and staged product integration | Approved architecture and roadmap | Keep direct open, one save owner and one deterministic machine. Qualify host trust boundaries and integrations in the existing stages. [Product roadmap](PRODUCT_ROADMAP.md) |
 | D27 | Evidence-based automatic player decisions | Approved product principle and staged roadmap | Keep normal play approachable and offline. Derive and explain effective settings from the applicable owner, capability, user intent and qualified evidence. Protect progress through failure and expose meaningful override and recovery. Reuse D22 and D24–D26, preserve beta scope, and qualify claims at the affected adapter. [Automation contract](ARCHITECTURE.md#automatic-player-decisions) |
 | D28 | Common enhancements through qualified presentation and opt-in game changes | Approved staged roadmap; implementation unqualified | Reuse existing resolution, pacing, input and progress owners. M6-20 owns visual enhancements; M6-25 owns scoped game changes and cheats, using M6-19 when content is patched. Preserve native defaults, frontend ownership and beta gates. [Scope and acceptance](ENHANCEMENTS.md) |
-| D29 | Pinch64-owned shared execution and program understanding | Approved direction; staged implementation | Build N64-specific machine semantics, analysis, compilation policy and native behavior around common owners. External research supplies evidence and scoped inputs. Demonstrate diagnostic, compiler and runtime reuse across workloads, including feedback in both directions and withheld-case benefit. [Delivery boundaries](#d29-delivery-boundaries) |
+| D29 | Generalized whole-game recompilation, native execution and program understanding | Approved long-term objective; staged implementation | Original ROMs should benefit from increasingly automatic analysis and the best qualified combination of execution strategies, without requiring per-game ports or metadata. Build on shared machine semantics, compilation and knowledge; demonstrate reuse and withheld-case benefit. Complete compiled-only conversion remains unproved and is not a beta gate. [Delivery boundaries](#d29-delivery-boundaries) |
 | D30 | Qualified native specialization and early native-service feasibility | Approved experiments and staged direction; no runtime adoption claimed | M6-02 separates one equivalent routine, an early authored timer/queue/yield/callback experiment and later native-game delivery. Shared-machine classification requires ordinary guest continuation at every exposed boundary with substitutions disabled; otherwise define and qualify a separate runtime contract. [Delivery boundaries](#d30-delivery-boundaries) |
 | D31 | Persistent machine snapshots in the core, bound to one core build | Approved; first use libretro cartridge states ([#13](https://github.com/boburning/pinch64/issues/13)) | The core owns snapshot contents, so it owns their bytes: Serde derives on the snapshot types and Postcard (`alloc` only) encode every field, so new state is persisted without hand-written codecs. The layout follows the Rust types, so a fingerprint of the core sources and features rejects states from any other build instead of claiming cross-version compatibility; this is the stated exception to the explicit-encoding rule in [Architecture](ARCHITECTURE.md). Cartridge, PIF and Game Boy ROMs are named by digest, not copied. Decoding checks parts and sizes against the restoring machine and trusts values inside them to come from this build's encoder. Revisit with a versioned schema when states must survive core updates or come from untrusted peers. |
 
@@ -105,7 +105,7 @@ test matrix or implicit physical-device qualification.
 | Common contracts | M0-02 | Define exits, state and unfinished operations for the implemented diagnostic subset. |
 | Demand JIT and safe lifetime | M3-02/M3-03 | Actual native execution, correct observations, visibility and transitions on the qualified PC backend; AArch64 native qualification proceeds separately when available. |
 | Persistent reuse | M3-08 / E12 | Optional late-M3 evaluation after safe lifetime; validate artifacts and measure cold/warm benefit. |
-| Preparation of known code | M3-09 / E14 | Optional after safe lifetime and the M3-08 disposition. Measure local observed code first. Qualify the incremental value of exact-revision hints before adoption. |
+| Preparation of known code | M3-09 / E14 | Optional after relevant safe lifetime. In-memory preparation does not wait for a persistent-cache decision; include adopted reuse in the comparison when available. Measure local observed code first, then the incremental value of exact-revision hints. |
 | Broader static discovery | M6-01 / E15 | Start useful diagnostic/offline analysis on runnable slices; execution experiments consume the relevant compiler and code-lifetime behavior. Qualify later product claims on their actual host/runtime. |
 | Native specialization, services and exports | M6-02 / E17–E18 | D30 separates early authored feasibility from later game, runtime and distribution qualification. Whole-M5 completion and optional cache adoption are not research prerequisites. |
 
@@ -269,7 +269,11 @@ qualified slices ship without waiting for every optional enhancement.
 ## D29 delivery boundaries
 
 The December 10, 2026 owner approval makes shared homegrown execution technology
-an explicit product objective. Retain the existing Rust machine, separate CPU/RSP
+an explicit product objective. The December 13 whole-game initiative expands it
+to increasingly automated analysis, recompilation and native execution of original
+ROMs, without requiring dedicated per-game ports, symbols or source. Static,
+dynamic and hybrid compilation, interpretation and native services are techniques
+to evaluate, not exclusive product identities. Retain the existing Rust machine, separate CPU/RSP
 semantics, Cranelift starting choice, paraLLEl-RDP renderer and frontend contracts.
 Pinch64 owns N64-specific execution, analysis, validity and scheduling decisions;
 established compiler, rendering and host libraries remain useful dependencies.
@@ -281,6 +285,15 @@ guest instruction view and give behavioral substitutions their own D30 evidence.
 Start with small local records and existing diagnostic/import boundaries. Add a
 durable format or shared analysis service only for a demonstrated consumer;
 neither a general decompiler nor a metadata server is an initial requirement.
+
+The [execution strategy assessment](EXECUTION_STRATEGY.md) distinguishes practical
+mixed execution, reusable preparation, runtime-compilation-free execution and
+closed compiled execution. Its capability levels require scoped evidence;
+observed native coverage is not complete discovery. Optional local native packages
+remain a later D30 product with explicit runtime and distribution requirements.
+Cranelift remains the first backend and already supports AOT; another compiler
+must demonstrate a useful net benefit. Qualified strategy selection inside one
+machine contract is distinct from D22's prohibited automatic runtime replacement.
 
 Demand JIT, preparation and broader translated regions share semantic lowering
 and code lifetime. Measure mixed-region execution and orchestration costs before

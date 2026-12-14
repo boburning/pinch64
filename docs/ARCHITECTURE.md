@@ -4300,12 +4300,36 @@ links and retirement. Invalidation must prevent entry through stale links, and
 restore must retire or reject obsolete work before it can affect restored state.
 Timing-contract changes can invalidate generated code even when its bytes match.
 
-D21 stages qualified demand compilation and safe lifetime first, the optional
-persistent-cache experiment next, and known-code preparation after that experiment's
-disposition. Preparation may remain in memory if persistence is declined. M6-01
+D21 stages qualified demand compilation and safe lifetime first. The optional
+persistent-cache and known-code preparation experiments consume their relevant
+identity, publication and continuation contracts. In-memory preparation does not
+depend on adopting or deciding persistence; use adopted reuse in comparisons
+when available. M6-01
 owns broader discovery; useful diagnostic analysis can begin earlier. D30's bounded
 native experiments consume their relevant contracts without waiting for all M3,
 M5, cache adoption or beta delivery. Their product qualification remains separate.
+
+### Execution strategy selection
+
+D29's [whole-game objective](EXECUTION_STRATEGY.md) permits interpretation,
+cached/IR execution, demand compilation and prepared or optimized regions to
+cooperate within this same machine contract. The execution owner selects only
+qualified implementations using current code/context, host capability, diagnostic
+requirements and measured costs. Compilation scheduling and program knowledge
+remain outside canonical guest state; their availability cannot redefine guest
+effects or timing. CPU and RSP have separate qualification and coverage.
+
+Unknown targets and incomplete function or overlay knowledge retain ordinary
+dispatch. Guest call/return structure need not match a host stack; every exposed
+boundary must have a valid guest continuation. Hot profiles can prioritize or
+guard an optimization but cannot establish closed control flow or authorize a
+service replacement. Bound optional workers and reject stale results before
+publication. Safe preparation does not require persistent storage.
+
+Selection among equivalent implementations is distinct from switching into a
+runtime that cannot reconstruct ordinary guest continuation. D22 cannot select
+that runtime under performance pressure. Native services still obey D30, and
+persisted snapshots retain D31's current core-build compatibility boundary.
 
 ### Research inputs and prepared code
 

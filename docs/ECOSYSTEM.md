@@ -9,6 +9,12 @@ owns provenance. The [implementation plan](IMPLEMENTATION_PLAN.md#7-milestone-ro
 and GitHub own delivery. The demonstrations below are scoped to their cited
 inputs. Pinch64 performance and compatibility hypotheses remain open until measured.
 
+The December 13 [whole-game execution assessment](EXECUTION_STRATEGY.md)
+extends this research across interpretation, DBT, AOT, preparation, tiering and
+native services. It distinguishes demonstrated mechanisms from arbitrary-ROM
+automation and maps them to existing owners and qualification levels. Earlier
+dated measurements and rejected experiments below retain their original scope.
+
 The implementation goal is homegrown N64 execution technology whose emulation,
 analysis, dynamic/static compilation and qualified native services improve one
 another. Ecosystem projects supply research, comparisons and eligible inputs.
@@ -435,11 +441,12 @@ the selected compiler unless a measured limitation warrants another experiment.
    scheduling earned the benefit. Ahead-of-time emission alone predicts no
    steady-state speedup.
 
-This production sequence consumes the persistent-cache experiment's disposition,
-including a decision to keep preparation in memory. Diagnostic analysis can
-start earlier, as can the bounded native-service experiment once its actual
-callback and service contracts exist. Cache adoption and whole-milestone closure
-are unnecessary for those research results.
+These experiments consume their relevant lifetime and publication contracts.
+In-memory preparation can proceed without waiting for a persistent-cache
+disposition; include adopted reuse in later comparisons. Diagnostic analysis and
+bounded native-service experiments can start once their own consumer/callback
+contracts exist. Cache adoption and whole-milestone closure are unnecessary for
+those research results.
 
 Background work reads immutable data and never mutates the guest. Bound CPU,
 RAM, storage and contention. Keep native code under the owning host lifecycle,
