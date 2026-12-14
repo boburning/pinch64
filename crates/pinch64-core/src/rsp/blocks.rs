@@ -548,26 +548,22 @@ impl Rsp {
         if block.clocks > available {
             return None;
         }
-        let plan = match &block.plan {
-            Some(plan) => Rc::clone(plan),
+        // The cache owns the plan throughout execution. Borrow it on a
+        // hit, and only acquire a shared owner when populating an entry.
+        let (block, plan) = match &block.plan {
+            Some(plan) => (block, plan),
             None => {
                 let words = entry.words[..block.covered].to_vec();
-                let plan = blocks.plan(index, self.pc, &words);
+                let Some(plan) = blocks.plan(index, self.pc, &words) else {
+                    // Leave an uncompilable block to the interpreter.
+                    blocks.entries[index][position].block = None;
+                    return None;
+                };
                 let block = blocks.entries[index][position].block.as_mut()?;
-                match plan {
-                    Some(plan) => {
-                        block.plan = Some(Rc::clone(&plan));
-                        plan
-                    }
-                    None => {
-                        // Leave an uncompilable block to the interpreter.
-                        blocks.entries[index][position].block = None;
-                        return None;
-                    }
-                }
+                block.plan = Some(plan);
+                (&*block, block.plan.as_ref()?)
             }
         };
-        let block = blocks.entries[index][position].block.as_ref()?;
         let mut outcome = Outcome::default();
         for step in &plan.steps {
             match step {
