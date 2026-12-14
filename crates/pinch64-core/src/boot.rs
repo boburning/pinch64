@@ -403,6 +403,8 @@ mod tests {
     use super::*;
     use crate::{Access, ControllerState, ExecutionExit, RunReport, RunRequest};
 
+    mod store_buffer;
+
     const BOOT_JOYBUS_EXCHANGE: [u32; 21] = [
         0x3c08_a480, // lui t0, $a480, SI
         0x3c09_bfc0, // lui t1, $bfc0, PIF
@@ -2339,7 +2341,7 @@ mod tests {
     }
 
     #[test]
-    fn each_uncached_data_access_charges_once_at_any_width() {
+    fn uncached_fetch_and_loads_stall_while_a_buffered_sb_and_failed_sc_do_not() {
         let program = [
             0x3c08_a000, // lui t0, $a000
             0xdd09_0100, // ld t1, $100(t0)
@@ -2349,7 +2351,7 @@ mod tests {
         ];
         let mut machine = stall_probe(UNCACHED_CODE, &program);
         let fetch = 38;
-        for (index, stall) in [fetch, fetch + 38, fetch + 38, fetch + 38, fetch]
+        for (index, stall) in [fetch, fetch + 38, fetch + 38, fetch, fetch]
             .into_iter()
             .enumerate()
         {

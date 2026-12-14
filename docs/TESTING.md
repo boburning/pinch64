@@ -1013,7 +1013,9 @@ pointer by the store width in the branch slot. A four-byte ADDI is safe
 only under the same destination guard, including on the final iteration.
 An unrolled word fill can also store the same value at consecutive
 four-byte offsets starting at zero, then advance the pointer by the full
-span before the branch with an inert slot. Charge each store separately.
+span before the branch with an inert slot. Admit each store at its
+own issue clock, including the wait for any preceding store. Check a
+sequence that fits the four slots and a burst that exceeds them.
 A halfword fill can advance the pointer by two with ADDIU before a
 likely backedge and store an invariant halfword at the new address in the
 slot. A fallthrough retires the increment and branch but annuls the store.
@@ -1023,7 +1025,8 @@ Generated code computes the register effects and iteration count. The native run
 hidden bits, within one page. Headless counts these stores in `native_retired`
 and reports them by width in `halfword_writes`, `word_writes` and `doubleword_writes`.
 Stall ticks advance guest time without adding retirements. Check a
-boundary inside a store stall against ordinary execution.
+boundary inside a store stall against ordinary execution. Restore with
+the store already visible and confirm that a later write survives.
 
 For a D-cache Hit Invalidate or Hit Writeback Invalidate loop with a
 four-byte ADDIU pointer step, ordinary backedge and NOP slot, check
@@ -1053,9 +1056,11 @@ guard computes the row, product and selected address from live inputs.
 Generated code commits the register results, common updates, store value
 and branch decision. Count one halfword write on either path. Check that
 a needed miss, fault or intervening deadline leaves the entire iteration
-to ordinary execution. For a KSEG1 destination add 38 cartridge clocks
-on either path. Verify the halfword and hidden bits in RDRAM and check
-that a dirty cached alias retains its original bytes. Revalidate the inputs
+to ordinary execution. For a KSEG1 destination, time the store at its
+position on the selected path. Verify the free-slot case and several
+skipped rows with a full buffer. Verify the halfword and hidden bits in
+RDRAM and check that a dirty cached alias retains its original bytes.
+Revalidate the inputs
 and destination on every backedge. Check one generated entry per committed
 iteration and leave the first miss at the loop head.
 

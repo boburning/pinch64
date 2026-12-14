@@ -81,7 +81,7 @@ pub(crate) const EARLY_EXCEPTION: u32 = 5 - 1;
 /// The opening Count read and call less the harness adjustment contribute one.
 pub(crate) const INTEGER_FAULT: u32 = 6 - 1;
 
-/// Base interlock for any uncached access (CEN64 `MEMORY_WORD_DELAY`).
+/// Base uncached interlock outside buffered stores (CEN64 `MEMORY_WORD_DELAY`).
 /// An idle ROM data read can take longer under the live PI domain timing.
 pub(crate) const UNCACHED_ACCESS: u32 = 38;
 /// Settled PIF RAM word load. Accu64's warmed probes take about
@@ -115,6 +115,91 @@ pub(crate) const DATA_INDEX_LOAD_TAG: u32 = 6 - 1;
 pub(crate) fn data_write_back_invalidate(dirty: bool) -> u32 {
     let clean = 10 - 4;
     if dirty { clean + 4 } else { clean }
+}
+
+/// CPU timing for uncached RDRAM stores. The bytes already live in RAM.
+/// Four FIFO service deadlines, oldest first, in half CPU clocks from
+/// `at`. Age them on use so idle skips and stalls need no ticking hook.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct StoreBuffer {
+    at: u64,
+    ends: [u8; 4],
+}
+
+impl StoreBuffer {
+    // Accu64 #1514 and #930 imply a first vacancy at ~6 clocks and
+    // another every 16.5 clocks under sustained SW. A 62.5 MHz bus
+    // cycle spans three half clocks. SD needs one more data cycle.
+    const WORD: u8 = 11 * 3;
+    const DOUBLE: u8 = 12 * 3;
+    // A slot can be reused before service finishes. Four bus cycles
+    // to the first SW vacancy leaves seven cycles of service in flight.
+    const OVERLAP: u8 = 7 * 3;
+
+    /// At most one complete service interval before the next slot.
+    pub(crate) const MAX_WAIT: u64 = (Self::DOUBLE / 2) as u64;
+
+    pub(crate) fn remaining(self, now: u64) -> [u8; 4] {
+        let elapsed = (now - self.at).saturating_mul(2).min(u64::from(u8::MAX)) as u8;
+        self.ends.map(|end| end.saturating_sub(elapsed))
+    }
+
+    pub(crate) fn restore(at: u64, ends: [u8; 4]) -> Self {
+        // An empty queue has no time origin. In particular the untimed
+        // M1 codec can later rewind the CPU without any store state.
+        if ends == [0; 4] {
+            Self::default()
+        } else {
+            Self { at, ends }
+        }
+    }
+
+    pub(crate) fn valid(ends: [u8; 4], stall: Option<CpuStall>) -> bool {
+        let Some(stall) = stall else {
+            return ends == [0; 4];
+        };
+        // A just-retired store may still owe up to two admissions.
+        // After those stalls, the head can be at most one transfer
+        // beyond the point where the last slot became available.
+        let waits = u64::from(stall.pending).min(2 * Self::MAX_WAIT);
+        ends[0] <= Self::OVERLAP + Self::DOUBLE + (2 * waits) as u8
+            && ends.windows(2).all(|pair| {
+                if pair[0] == 0 {
+                    pair[1] <= Self::DOUBLE
+                } else {
+                    matches!(
+                        pair[1].checked_sub(pair[0]),
+                        Some(Self::WORD | Self::DOUBLE)
+                    )
+                }
+            })
+    }
+
+    fn wait(end: u8) -> u32 {
+        u32::from(end.saturating_sub(Self::OVERLAP).div_ceil(2))
+    }
+
+    pub(crate) fn read_wait(self, now: u64) -> u32 {
+        Self::wait(self.remaining(now)[3])
+    }
+
+    /// Return the interlock owed after this successful store. An uncached
+    /// five- to seven-byte merge uses two requests (NEC §12.6.3).
+    pub(crate) fn post(&mut self, now: u64, bytes: usize) -> u32 {
+        self.ends = self.remaining(now);
+        self.at = now;
+        if (5..8).contains(&bytes) {
+            self.push(Self::WORD);
+        }
+        self.push(if bytes == 8 { Self::DOUBLE } else { Self::WORD })
+    }
+
+    fn push(&mut self, service: u8) -> u32 {
+        let wait = Self::wait(self.ends[0]);
+        let [_, b, c, d] = self.ends;
+        self.ends = [b, c, d, d + service];
+        wait
+    }
 }
 
 /// Ticks owed by a retirement or timed exception delivery. No instruction

@@ -2046,7 +2046,8 @@ retires owes stall ticks for its accesses:
 
 | Access | Stall ticks |
 | --- | ---: |
-| Base uncached fetch, load or store of any width | 38 |
+| Base uncached fetch, load or unbuffered store | 38 |
+| Uncached store to installed RDRAM | Wait for a free slot |
 | Instruction-cache line fill on a fetch miss | 48 |
 | Explicit instruction-cache Fill (CACHE 0x14) | 44 |
 | Data-cache line fill on a load or store miss | 44 |
@@ -2094,9 +2095,46 @@ do not measure misses, dense bursts or Hit Writeback without invalidation.
 
 The comparison isolates the CACHE cost. Using the earlier operand for
 OR and the retained Count for SUBU distinguishes the four and three
-Count NOP controls. Two subsequent uncached stores and
-SYNC added only one or two Count on the console. The model still charges
-both uncached accesses in full. Store overlap remains open.
+Count NOP controls. Two subsequent uncached stores and SYNC add
+only one or two Count, as on the console.
+
+The [VR4300 write buffer](https://hack64.net/docs/VR43XX.pdf#page=120)
+has four entries. A successful uncached store to installed RDRAM with
+MI Repeat and Upper off reserves a slot. An available slot adds no
+stall, including for the [one through four consecutive stores](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/timing/mod.rs#L8617-L8669).
+An uncached data load from that RAM waits for all prior slots to clear
+in addition to its base cost, including on a distinct address. SYNC
+does not drain them. See NEC §§4.9, 12.6.3 and pp. 254, 524.
+
+Use the following nominal service model for idle RDRAM. Each request
+starts at issue or at the end of the previous service, whichever comes
+later. It occupies 11 system clocks for one through four bytes and
+12 for eight. [SysAD transfers](https://hack64.net/docs/VR43XX.pdf#page=309)
+use two data beats for eight bytes and split five through seven bytes
+into two single requests. Assume each request needs its own slot.
+A slot becomes available seven system clocks before service ends.
+Retain half-CPU-clock precision across stores and round any resulting
+wait up to a CPU clock. Include a split store's second request in the
+same instruction's stall.
+
+These rates are inferred. [Accu64 #1514](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/qualification/rdp-commands.md#L1357-L1389)
+measured 2, 3, 5 and 40–42 CPU clocks for 1, 2, 4 and 7 SW with idle
+DPC. A [64-SW window](https://github.com/rcombs/Accu64/blob/51ef547bb4690086b2d76da20f7345dcf0bcf949/src/memory_programs.S#L136-L202)
+with refresh enabled reached [492 Count](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/landing-reference.txt#L52-L57).
+With first vacancy F and spacing S, the two longer windows take
+`2 + F + 2S` and `5 + F + 59S` CPU clocks. F = 6 and S = 16.5 give
+41 and 984.5. The same service for SB and SH is an assumption. With
+one more bus cycle per SD, eight additional warmed doublewords cost
+72 Count, inside the [quiet #858 range](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/qualification/memory.md#L2548-L2593).
+The 301- and 309-doubleword windows still finish early.
+
+Keep byte and hidden-bit publication at the store's issue tick. Only
+timing debt persists. Loads still sample at issue. The four deadlines
+age through stalls, events and skipped ticks. Preserve them across
+interrupts and snapshots. This leaves actual DMA visibility, overlap
+with cache writebacks and fetches, refresh and contention unqualified.
+For example, active DPC stretched the seven-store observation to 55–88
+clocks. Other uncached destinations retain their former timing.
 
 A cached kernel loop polling the low two PI or SI status bits can
 advance by whole taken iterations before the next event when the RSP
@@ -2168,9 +2206,8 @@ and no interrupt is taken until they end. A request can stop between stall
 ticks, and the owed count is guest state. An instruction that faults or
 stops before effects incurs no memory stall. An instruction-cache line
 filled for an instruction that then takes an exception stays filled, uncharged.
-CACHE operations outside the table add no stall of their own. Each
-access charges once per instruction, whatever its width; a failed SC that
-makes no access charges nothing. Run budgets and reports count
+CACHE operations outside the table add no stall of their own. A failed
+SC that makes no access charges nothing. Run budgets and reports count
 retirements, not stall ticks. Other profiles keep one tick per retirement.
 
 The reference engine may clock a CPU-clocked RSP ahead of the CPU. While
@@ -3112,6 +3149,10 @@ The CPU stall model then appends `CPST`, a zero, the owed stall ticks
 (BE u32), and the prior COP1 result register (one byte, 0–31 or 255 for none).
 Only a pending Count writeback appends `CTWB`, a zero, and the destination
 register (one byte, 1–31).
+When any uncached RDRAM store service remains, append `STBF`, a zero
+and four one-byte remaining durations in half CPU clocks, oldest first.
+An expired entry contributes zero. Snapshots use the same four relative
+durations, including all zeros for an empty buffer.
 
 ### Cartridge SI, EEPROM and Controller Pak
 

@@ -74,6 +74,27 @@ fn run_to_field(machine: &mut Machine) {
 }
 
 #[test]
+fn an_earlier_m1_restore_can_be_checkpointed_after_a_general_restore() {
+    let (mut machine, _) = program();
+    let reset = machine.m1_snapshot_bytes().unwrap();
+    let initial = machine.snapshot_bytes();
+    let request = RunRequest {
+        event_at: None,
+        stop_at: None,
+        instruction_budget: 1,
+    };
+    assert_eq!(machine.run(request).retired, 1);
+    let later = machine.snapshot();
+    machine.restore(&later);
+    machine.restore_m1_bytes(&reset).unwrap();
+    assert!(machine.snapshot_bytes() == initial);
+    assert_eq!(machine.run(request).retired, 1);
+    let resumed = machine.state_digest();
+    machine.restore(&later);
+    assert_eq!(machine.state_digest(), resumed);
+}
+
+#[test]
 fn oversize_snapshots_are_classified_by_their_tag_and_change_nothing() {
     let (mut machine, _) = program();
     let before = machine.m1_snapshot_bytes().unwrap();

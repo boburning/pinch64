@@ -18,6 +18,7 @@ pub(super) struct Fill {
     source: Operand,
     width: Width,
     pub(super) stores: u32,
+    first_store: u64,
 }
 
 impl Fill {
@@ -57,6 +58,7 @@ impl Fill {
             source,
             width: Width::Halfword,
             stores: 1,
+            first_store: 2, // increment, then branch
         })
     }
 
@@ -113,6 +115,7 @@ impl Fill {
                 source,
                 width: Width::Word,
                 stores: count,
+                first_store: 0,
             });
         }
         let (base, step) = match slot.0 {
@@ -177,7 +180,40 @@ impl Fill {
             source,
             width,
             stores: 1,
+            first_store: index as u64,
         })
+    }
+
+    // Each fill has a single store or one contiguous run of stores.
+    // Its other instructions have no interlocks. Preserve the terminal
+    // wait when the request stops exactly on a taken slot.
+    pub(super) fn post_stores(
+        &self,
+        machine: &mut Machine,
+        iterations: u32,
+        length: u64,
+        backedge: bool,
+    ) -> u64 {
+        let Some(stall) = &mut machine.cpu_stall else {
+            return 0;
+        };
+        let start = machine.cpu.time.ticks();
+        let mut elapsed = 0;
+        let mut last = 0;
+        for i in 0..u64::from(iterations) {
+            let first = start + i * length + self.first_store;
+            for j in 0..u64::from(self.stores) {
+                last = machine
+                    .store_buffer
+                    .post(first + j + elapsed, self.width as usize);
+                elapsed += u64::from(last);
+            }
+        }
+        if self.store_in_slot() && backedge {
+            stall.pending = last;
+            elapsed -= u64::from(last);
+        }
+        elapsed
     }
 
     pub(super) fn count_writes(&self, stats: &mut super::NativeCpuStats, iterations: u32) {

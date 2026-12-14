@@ -355,9 +355,9 @@ impl Machine {
         let mut stalls = 0;
         let progress = match &region.data {
             RegionData::Fill(fill) => {
-                // Reserve the whole interlock even for a taken slot store.
+                // Reserve the longest wait even for a taken slot store.
                 let cost = if timed {
-                    u64::from(cpu_stall::UNCACHED_ACCESS) * u64::from(fill.stores)
+                    cpu_stall::StoreBuffer::MAX_WAIT * u64::from(fill.stores)
                 } else {
                     0
                 };
@@ -379,17 +379,12 @@ impl Machine {
                     fill.commit(self, start, progress.iterations);
                 }
                 fill.count_writes(&mut engine.stats, progress.iterations);
-                stalls = cost * u64::from(progress.iterations);
-                // A taken slot ends on the store retirement. A budget stop
-                // there must still expose the pending interlock. Fallthrough
-                // annuls the slot and has already paid every earlier stall.
-                if fill.store_in_slot()
-                    && matches!(progress.exit, LoopExit::BackEdge)
-                    && let Some(stall) = self.cpu_stall.as_mut()
-                {
-                    stall.pending = cpu_stall::UNCACHED_ACCESS;
-                    stalls -= cost;
-                }
+                stalls = fill.post_stores(
+                    self,
+                    progress.iterations,
+                    base_retired,
+                    matches!(progress.exit, LoopExit::BackEdge),
+                );
                 progress
             }
             RegionData::Conditional(lookup) => {
@@ -399,12 +394,35 @@ impl Machine {
                     0
                 };
                 // Reserve the longer path even if the lookup may be skipped.
-                let store = lookup.store_stall(self);
+                let buffered = lookup.buffered(self);
+                let store = if buffered {
+                    cpu_stall::StoreBuffer::MAX_WAIT
+                } else {
+                    0
+                };
                 let Some(bound) = with_stalls(cost + store) else {
                     engine.stats.observation_boundary += 1;
                     return None;
                 };
-                let Some((mut progress, loaded)) = lookup.run(self, &region.code) else {
+                let mut tick = now.ticks();
+                let mut run_row = |machine: &mut Machine| {
+                    let (progress, loaded) = lookup.run(machine, &region.code)?;
+                    if buffered {
+                        // Both loads and the multiply precede SH. The path
+                        // skipping the table only pays for LH feeding SUBU.
+                        tick += if loaded {
+                            base_retired + load_cost + cost
+                        } else {
+                            base_retired - conditional::SKIPPED
+                                + u64::from(cpu_stall::READ_INTERLOCK)
+                        };
+                        let wait = machine.store_buffer.post(tick - lookup.store_tail, 2);
+                        stalls += u64::from(wait);
+                        tick += u64::from(wait);
+                    }
+                    Some((progress, loaded))
+                };
+                let Some((mut progress, loaded)) = run_row(self) else {
                     engine.stats.data_guard += 1;
                     return None;
                 };
@@ -414,9 +432,9 @@ impl Machine {
                 let mut loads = u64::from(loaded);
                 while progress.exit == LoopExit::BackEdge
                     && progress.iterations < bound.get()
-                    && lookup.store_stall(self) == store
+                    && lookup.buffered(self) == buffered
                 {
-                    let Some((next, loaded)) = lookup.run(self, &region.code) else {
+                    let Some((next, loaded)) = run_row(self) else {
                         engine.stats.data_guard += 1;
                         break;
                     };
@@ -425,7 +443,7 @@ impl Machine {
                     loads += u64::from(loaded);
                 }
                 let calls = u64::from(progress.iterations);
-                stalls = store * calls + cost * loads;
+                stalls += cost * loads;
                 skipped = conditional::SKIPPED * (calls - loads);
                 if timed {
                     // LH feeds SUBU on every row. Only the other load

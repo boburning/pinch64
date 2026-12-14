@@ -2593,6 +2593,9 @@ impl Machine {
                 return Err(ExecutionExit::UnsupportedAddress { address, access });
             }
             self.publish_before_access(&range, Access::Load)?;
+            if access == Access::Load {
+                self.charge_stall(self.store_buffer.read_wait(self.cpu.time.ticks()));
+            }
             let mut bytes = [0; 4];
             layout.copy_read(&self.ram, range, &mut bytes);
             return Ok(u32::from_be_bytes(bytes));
@@ -2745,6 +2748,7 @@ impl Machine {
     ) -> Result<(), ExecutionExit> {
         self.catch_up_rsp_lead_before(physical, true);
         let access = Access::Store;
+        self.charge_stall(cpu_stall::UNCACHED_ACCESS);
         if self.rdp_output_deferred() {
             self.publish_before_register_write(physical, value)?;
         }
@@ -3106,6 +3110,7 @@ impl Machine {
         let layout = self.rdram_map();
         if let Some(range) = layout.range(physical, bytes.len()) {
             self.publish_before_access(&range, Access::Load)?;
+            self.charge_stall(self.store_buffer.read_wait(self.cpu.time.ticks()));
             layout.copy_read(&self.ram, range, bytes);
         } else if layout.unanswered(physical, bytes.len()) {
             bytes.fill(0);
@@ -3162,6 +3167,7 @@ impl Machine {
         if mapped.cached || !self.mi_repeat_active() || self.mi_upper_active() {
             return self.write_ram_bytes(address, mapped, &value.to_be_bytes()[8 - WIDTH..]);
         }
+        self.charge_stall(cpu_stall::UNCACHED_ACCESS);
         self.publish_before_any()?;
         let physical = mapped.physical;
         let pattern = if WIDTH == 8 {
@@ -3210,7 +3216,12 @@ impl Machine {
                 self.publish_before_access(&range, Access::Store)?;
                 self.ram[range.clone()].copy_from_slice(bytes);
                 crate::hidden_rdram::transfer(self.hidden_rdram.as_mut(), &self.ram, range);
+                if self.cpu_stall.is_some() {
+                    self.stall_accrued +=
+                        self.store_buffer.post(self.cpu.time.ticks(), bytes.len());
+                }
             } else if layout.unanswered(physical, bytes.len()) {
+                self.charge_stall(cpu_stall::UNCACHED_ACCESS);
                 self.record_unacknowledged();
             } else {
                 return Err(ExecutionExit::UnsupportedAddress { address, access });
@@ -3323,7 +3334,7 @@ impl Machine {
             self.check_data_watch(address, mapped.physical, access)?;
         }
         let mapped = self.memory_lane(address, mapped, width, access)?;
-        if accesses && !mapped.cached {
+        if access == Access::Load && !mapped.cached {
             self.charge_stall(cpu_stall::UNCACHED_ACCESS);
         }
         Ok(mapped)
@@ -3480,7 +3491,8 @@ impl Machine {
         let mapped = self.transfer_address(address, width, access)?;
         self.check_data_watch(address, mapped.physical, access)?;
         let mapped = self.memory_lane(address, mapped, width, access)?;
-        if !mapped.cached {
+        // Successful stores select their timing at the destination.
+        if access == Access::Load && !mapped.cached {
             self.charge_stall(cpu_stall::UNCACHED_ACCESS);
         }
         Ok(mapped)
