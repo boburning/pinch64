@@ -877,6 +877,21 @@ shown on the text field line). `submitted_buffers` counts accepted AI_LEN
 writes, including empty entries. `submitted_frames` counts their stereo
 frames. Writes ignored by a full FIFO contribute neither.
 
+At submission, the four `sp_*` counters compare the latest SP DMA write
+to each backing word with the word at AI_LEN. For example,
+`sp_nonzero_to_silent` counts nonzero SP output that is already zero at
+submission. Only writes since the last accepted submission of that word
+or the start of observation count. A restore forgets old markers. Draining
+a report keeps them. The sum can be less than `submitted_frames` when
+there is no matching write. Tracking uses one optional bit value per
+backing word (up to 2 MiB for 8 MiB of RDRAM), without retaining PCM.
+
+This is an address overlap. Boot clearing can supply an old zero, other
+writers can intervene, and equal activity need not mean identical samples.
+Look for repeated overlap in the active interval before investigating an
+RSP mixer. The counters cannot identify a task or prove which writer
+supplied the final data.
+
 Each frame sampled by AI increments one counter. `silent_to_silent`,
 `silent_to_nonzero`, `nonzero_to_silent` and `nonzero_to_nonzero` compare
 backing RDRAM at submission with the device read at playback. Silent means

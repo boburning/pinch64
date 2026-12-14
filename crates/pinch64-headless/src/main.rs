@@ -130,7 +130,7 @@ enum CartridgeAction {
         /// Count synchronous guest CPU exceptions and show the first per request.
         #[arg(long)]
         cpu_exceptions: bool,
-        /// Compare stereo frame activity at AI buffer submission and playback per request.
+        /// Compare SP writes, AI buffer submission and playback activity per request.
         #[arg(long)]
         ai_activity: bool,
         /// After the last request, report the SHA-256 of this guest physical

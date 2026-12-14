@@ -644,7 +644,12 @@ impl Machine {
                     .map_or(crate::ri::RdramMap::Linear(self.ram.len()), |ri| {
                         ri.memory_map(self.ram.len(), self.cpu.time)
                     });
-                rsp.advance_dma(&mut self.ram, self.hidden_rdram.as_mut(), layout);
+                rsp.advance_dma(
+                    &mut self.ram,
+                    self.hidden_rdram.as_mut(),
+                    layout,
+                    self.ai_observer.as_deref_mut(),
+                );
                 if let Some(ri) = &mut self.ri {
                     ri.forget_read_rows();
                 }
@@ -703,7 +708,12 @@ impl Machine {
         }
         if let Some(rsp) = self.rsp.as_mut().filter(|rsp| rsp.dma_active()) {
             dma = true;
-            rsp.advance_dma(&mut self.ram, self.hidden_rdram.as_mut(), layout());
+            rsp.advance_dma(
+                &mut self.ram,
+                self.hidden_rdram.as_mut(),
+                layout(),
+                self.ai_observer.as_deref_mut(),
+            );
         }
         if let Some(ri) = &mut self.ri {
             if lines != 0 {
