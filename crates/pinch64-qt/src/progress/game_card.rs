@@ -106,15 +106,6 @@ pub(super) fn open(
     };
     match (file.committed.as_deref(), bound) {
         (None, false) => {
-            // A previous generation is evidence of an existing save even
-            // when both live files are gone. A lock alone can be left by
-            // a failed first open before anything was published.
-            if !matches!(
-                fs::symlink_metadata(file.path.with_added_extension("previous")),
-                Err(e) if e.kind() == io::ErrorKind::NotFound
-            ) {
-                return Err(unavailable);
-            }
             let bytes = new_controller_pak(serial.ok_or(unavailable)?);
             #[cfg(unix)]
             super::sync_media_directory_entry(&file.path).map_err(|_| unavailable)?;

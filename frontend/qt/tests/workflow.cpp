@@ -3395,6 +3395,14 @@ void Workflow::importRecoverySave()
     QCOMPARE(readBytes(source.fileName()), original);
     const auto kept = recovery.filePath(QStringLiteral("kept.sav"));
     QVERIFY(QFile::rename(savePath, kept));
+    player.openPaused(fixture);
+    QTRY_COMPARE(player.pending(), PlayerModel::None);
+    QCOMPARE(player.phase(), PlayerModel::Home);
+    QVERIFY(player.problem().contains(QStringLiteral("Import cartridge save")));
+    const auto missing = QJsonDocument::fromJson(player.diagnosticReport(nullptr).toUtf8()).object();
+    QCOMPARE(missing.value("failure_category").toString(), QStringLiteral("missing_save_with_history"));
+    QVERIFY(!QFile::exists(savePath));
+    QCOMPARE(readBytes(source.fileName()), original);
     selectRecoveryGame(fixture);
     QTRY_VERIFY(player.recoveryFeedback().startsWith(QStringLiteral("Cartridge save imported")));
     QCOMPARE(readBytes(savePath), original);

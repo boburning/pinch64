@@ -305,8 +305,8 @@ Open stops before mounting cards if the selected image has an existing
 save but no detected cartridge save hardware, or if its save has the wrong
 length. The message identifies the file, including for a game inside a ZIP.
 Close other sessions and keep the original file. Try the build that wrote it
-with a copy of the profile. To start fresh, move the file somewhere safe
-outside the profile first. If the game has detected save hardware, you can
+with a copy of the profile. To start fresh, move the file and any matching
+`.sav.previous` folder somewhere safe outside the profile first. If the game has detected save hardware, you can
 also import a matching backup into the empty location before opening it.
 The raw format cannot distinguish different boards with the same capacity.
 
@@ -549,8 +549,8 @@ It does not change controller assignments. A new one-bank card has 123 free
 blocks, 16 free notes and a random 64-bit serial stored in its ID copies.
 Keep the original card for replay. Creating another gives it a new identity.
 
-Selecting a missing card directly still gives the game a blank card it can
-initialize itself. Each numbered card uses `paks/controller-N.mpk` (N = 1–4) under the
+Selecting a missing card directly gives the game a blank card to initialize
+only if there is no matching `.mpk.previous` folder. Each numbered card uses `paks/controller-N.mpk` (N = 1–4) under the
 profile. The player requires regular files for cartridge saves, cards and
 their locks, so a link cannot redirect a write to other progress. The progress
 panel shows when the card is attached.
@@ -685,9 +685,15 @@ and four recovery copies for each cartridge save or Controller Pak.
 After an interrupted save or failed cleanup, you may see extra copies.
 Only complete files matching their digest are recovery candidates. A copy
 identical to the active file may come from an interrupted replacement.
-The player always opens the active file.
+The player only loads the active file. If a cartridge save or numbered
+card is missing but its `.previous` folder remains, the player refuses
+to start with blank media or insert that card. New cards and unrelated
+card imports skip that slot. Importing a retained card directly from
+that slot’s own folder can reuse it if no earlier slot is free.
+Check the card number after import. To start fresh instead, close the
+player and move the entire recovery folder somewhere safe first.
 
-Before recovery, close both players. Copy the active file and the entire
+Before recovery, close both players. Copy any active file and the entire
 `.previous` folder somewhere safe. Keep the original folder and file
 names. For a cartridge, use **Import cartridge save…** as described below.
 For a card, use **Import card…** with **All files** to copy it into an

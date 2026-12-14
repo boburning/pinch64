@@ -48,7 +48,8 @@ enum Problem : std::uint32_t {
     NoProblem, ReadGame, Boot, Renderer, GameStopped, ReadSave, WriteSave, GameInUse, Worker,
     ReadControllerPak, ControllerPakInUse, ReadArchive, UnsupportedArchive, ArchiveLimit,
     ArchiveNoGame, ArchiveChanged, OptionalExpansionRenderer, UnmatchedSave, SaveSize,
-    MissingCard, CardConflict, UnreadableCardBinding, BufferedEepromUnavailable, GameCardUnavailable
+    MissingCard, CardConflict, UnreadableCardBinding, BufferedEepromUnavailable, GameCardUnavailable,
+    MissingSaveWithHistory, MissingCardWithHistory
 };
 
 PinchText borrowed(const QByteArray &text)
@@ -114,9 +115,10 @@ QString PlayerModel::diagnosticReport(QQuickWindow *window) const
         "read_save", "write_save", "game_in_use", "worker", "read_controller_pak", "controller_pak_in_use",
         "read_archive", "unsupported_archive", "content_limit", "archive_no_game", "archive_changed", "renderer",
         "unmatched_save", "save_size", "missing_card", "card_conflict", "unreadable_card_binding",
-        "buffered_eeprom_unavailable", "game_card_unavailable"
+        "buffered_eeprom_unavailable", "game_card_unavailable",
+        "missing_save_with_history", "missing_card_with_history"
     };
-    static_assert(problems.size() == GameCardUnavailable + 1);
+    static_assert(problems.size() == MissingCardWithHistory + 1);
 
     QFile executable(QCoreApplication::applicationFilePath());
     QCryptographicHash hash(QCryptographicHash::Sha256);
@@ -485,12 +487,16 @@ QString PlayerModel::sessionProblem() const
         return tr("A save exists, but Pinch64 detected no cartridge save hardware. Keep the file and try the version that saved it.\n%1")
             .arg(QDir::toNativeSeparators(savePath()));
     case SaveSize:
-        return tr("This cartridge save has the wrong size. Expected %1 bytes for %2. Move the file to a safe place before importing a matching backup or starting fresh.\n%3")
+        return tr("This cartridge save has the wrong size. Expected %1 bytes for %2. Move the file to a safe place before importing a matching backup. To start fresh, also move its .sav.previous folder if present.\n%3")
             .arg(m_view.saveBytes).arg(saveBoard(), QDir::toNativeSeparators(savePath()));
     case ReadSave: return tr("Pinch64 couldn’t read this game’s save or open its save folder. Check the folder before trying again.");
     case WriteSave: return clockConflict(); // Detailed storage or conflict guidance in problem().
     case GameInUse: return tr("This game is open in another Pinch64 window. End that session before opening it here.");
     case Worker: return tr("The player session is unavailable. Restart Pinch64 to try again.");
+    case MissingSaveWithHistory:
+        return tr("This game’s save is missing. Back up its .sav.previous folder in saves, then use Game setup → Import cartridge save… to restore a copy.");
+    case MissingCardWithHistory:
+        return tr("A numbered card is missing. Back up its .mpk.previous folder in paks, then use Game setup → Import card… to restore a copy or choose No accessory.");
     case MissingCard:
         return tr("This game’s saved card is missing. Restore the original card or choose No accessory in Game setup, then change the game’s choice in Pause → Controllers.");
     case BufferedEepromUnavailable:
