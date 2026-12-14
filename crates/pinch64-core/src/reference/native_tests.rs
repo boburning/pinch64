@@ -95,6 +95,25 @@ fn budget(instruction_budget: u64) -> RunRequest {
     }
 }
 
+/// Direct calls to try_native_loop start after the runner would pay the
+/// backedge slot's wait. Stop on that boundary without issuing the load.
+fn finish_store_wait(machine: &mut Machine, clocks: u32) {
+    assert_eq!(machine.cpu_stall.unwrap().pending, clocks);
+    let at = GuestTime::from_ticks(machine.cpu.time.ticks() + u64::from(clocks));
+    let event = RunRequest {
+        event_at: Some(at),
+        ..budget(1)
+    };
+    assert_eq!(
+        machine.run(event),
+        RunReport {
+            exit: ExecutionExit::EventDue { at },
+            retired: 0
+        }
+    );
+    assert_eq!(machine.cpu_stall.unwrap().pending, 0);
+}
+
 fn copy(machine: &Machine) -> Machine {
     let mut other = Machine::new(VirtualAddress(0));
     other.restore(&machine.snapshot());
@@ -2250,6 +2269,89 @@ fn replace_loop_line(machine: &mut Machine, words: [u32; 8]) {
 }
 
 #[test]
+fn native_slot_store_uses_the_actual_data_successor_on_both_exits() {
+    let warm = boot_loop();
+    let edge = DelaySlot {
+        branch_pc: VirtualAddress(LOOP_PC.0 + 8),
+        resume_pc: LOOP_PC,
+    };
+    let mut native = NativeCpu::default();
+    let load = 0x8d00_0004; // lw zero, 4(t0)
+    for (fallthrough, retired, clocks, pending) in [
+        (0, 8, 9, 1),             // one paid stall and a pending one
+        (0, 12, 14, 0),           // the untaken branch selects a NOP
+        (load, 12, 14, 1),        // fallthrough also needs the data cache
+        (0x8da0_0004, 12, 14, 0), // t5 points to an uncached alias
+    ] {
+        let mut machine = copy(&warm);
+        machine.device_deadline = machine.next_device_deadline();
+        machine.cpu.gpr[9] = 3;
+        machine.cpu.gpr[13] = 0xffff_ffff_a000_2000;
+        replace_loop_line(
+            &mut machine,
+            [
+                0x8d0b_0000, // lw t3, 0(t0)
+                0x2529_ffff, // addiu t1, t1, -1
+                0x1520_fffd, // bne t1, zero, loop
+                0xad0b_0004, // sw t3, 4(t0)
+                fallthrough,
+                0,
+                0,
+                0,
+            ],
+        );
+        let mut reference = copy(&machine);
+        let start = machine.cpu.time.ticks();
+        let request = budget(retired);
+        assert_eq!(
+            machine.try_native_loop(&request, 0, edge, &mut native),
+            Some(retired)
+        );
+        assert_eq!(reference.run(request).retired, retired);
+        assert_eq!(machine.cpu.time.ticks(), start + clocks);
+        assert_eq!(machine.cpu_stall.unwrap().pending, pending);
+        assert_eq!(machine.state_digest(), reference.state_digest());
+    }
+    assert_eq!(native.stats().compiled_regions, 1);
+}
+
+#[test]
+fn native_adjacent_store_delays_limit_the_batch_before_an_event() {
+    let mut machine = boot_loop();
+    replace_loop_line(
+        &mut machine,
+        [
+            0xad0b_0000, // sw t3, 0(t0)
+            0xad0b_0004, // sw t3, 4(t0)
+            0x8d0c_0004, // lw t4, 4(t0)
+            0x2529_ffff, // addiu t1, t1, -1
+            0x1520_fffb, // bne t1, zero, loop
+            0,
+            0,
+            0,
+        ],
+    );
+    let mut reference = copy(&machine);
+    let mut native = NativeCpu::default();
+    // Two complete eight-clock iterations, then the first store retires.
+    let at = GuestTime::from_ticks(machine.cpu.time.ticks() + 17);
+    let request = RunRequest {
+        event_at: Some(at),
+        ..budget(60)
+    };
+    let expected = RunReport {
+        exit: ExecutionExit::EventDue { at },
+        retired: 13,
+    };
+    assert_eq!(reference.run(request), expected);
+    assert_eq!(machine.run_native(request, &mut native), expected);
+    assert!(native.stats().writes >= 2);
+    assert_eq!(machine.cpu_stall.unwrap().pending, 1);
+    assert_eq!(machine.cpu.gpr[12], 0x7fff_fffb);
+    assert_eq!(machine.state_digest(), reference.state_digest());
+}
+
+#[test]
 fn native_slot_load_tracks_the_live_successor_on_both_exits() {
     let warm = boot_loop();
     let edge = DelaySlot {
@@ -2347,9 +2449,9 @@ fn native_cached_load_consumers_budget_both_store_and_branch_delays() {
     let mut native = NativeCpu::default();
     let start = machine.cpu.time.ticks();
     let mut reference = copy(&machine);
-    // Seven clocks per lap. Twelve available clocks can cover only
-    // one lap, then the two loads and store with their delays.
-    let at = GuestTime::from_ticks(start + 12);
+    // Five issues, two load interlocks and a store port wait per lap.
+    // Six more clocks pay for the two loads and store with their delays.
+    let at = GuestTime::from_ticks(start + 8 + 6);
     let request = RunRequest {
         event_at: Some(at),
         ..budget(30)
@@ -2358,7 +2460,7 @@ fn native_cached_load_consumers_budget_both_store_and_branch_delays() {
         machine.try_native_loop(&request, 0, edge, &mut native),
         Some(5)
     );
-    assert_eq!(machine.cpu.time.ticks(), start + 7);
+    assert_eq!(machine.cpu.time.ticks(), start + 8);
     assert_eq!(native.stats().reads, 2);
     assert_eq!(native.stats().writes, 1);
     assert_eq!(machine.run_native(request, &mut native).retired, 3);

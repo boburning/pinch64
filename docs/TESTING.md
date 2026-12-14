@@ -355,6 +355,13 @@ from bytes and refusal before retirement. The isolated Load Miss
 cases in nemu64-test separately exercise 8 KiB conflicts with VI on
 and off. The nominal model does not qualify refresh-induced tails.
 
+For the data cache busy interlock run
+`cargo test --locked -p pinch64-core --features native-cpu --lib -- store_busy native_slot_store native_adjacent_store native_halfword_copy native_indexed_stream`.
+Keep one NOP between operations in the spaced control and the same
+instruction count in the adjacent arm. Check successful and failed
+conditional stores, the branch target, a stop between allocation
+and the next access, and the last generated iteration at both exits.
+
 M3-02 can start a bounded real-native experiment on qualified semantics while
 these checks advance. Host pacing in M4-04 consumes the declared guest-time
 contract; faster host execution or a chosen presentation rate cannot qualify

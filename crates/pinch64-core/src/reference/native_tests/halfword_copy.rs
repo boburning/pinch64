@@ -112,8 +112,9 @@ fn native_halfword_copy_observes_forward_overlap_across_a_cache_line() {
     check_dirty_cache_bytes(&mut machine, OVERLAP, &[0x80, 0xf1, 0x80, 0xf1]);
     assert_eq!(machine.state_digest(), reference.state_digest());
 
-    // Five further iterations complete. The eighth branch leaves SH pending.
-    let at = GuestTime::from_ticks(machine.observe_cpu().time.ticks() + 41);
+    // Five further iterations complete. Each of the six LHs follows SH.
+    // The eighth branch leaves its SH pending.
+    let at = GuestTime::from_ticks(machine.observe_cpu().time.ticks() + 41 + 6);
     let event = RunRequest {
         event_at: Some(at),
         ..budget(100)
@@ -193,6 +194,7 @@ fn native_halfword_copy_rejects_a_different_source_stride() {
 fn native_halfword_copy_guards_a_misaligned_store_in_the_fallthrough_slot() {
     let mut machine = boot_halfword_copy(DESTINATION, 2);
     assert_eq!(machine.run(budget(7)).retired, 7);
+    super::finish_store_wait(&mut machine, 1);
     machine.cpu.gpr[2] = 3;
     machine.cpu.gpr[4] += 1;
     machine.cop0.as_mut().unwrap().status &= !7;
@@ -233,6 +235,7 @@ fn native_halfword_copy_stops_at_the_first_line_end() {
     for (destination, iterations) in [(OVERLAP, 1), (DESTINATION - 2, 2)] {
         let mut machine = boot_halfword_copy(destination, 2);
         assert_eq!(machine.run(budget(7)).retired, 7);
+        super::finish_store_wait(&mut machine, 1);
         let mut reference = copy(&machine);
         let mut native = NativeCpu::default();
         let edge = DelaySlot {
