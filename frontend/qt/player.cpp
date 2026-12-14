@@ -560,6 +560,21 @@ bool PlayerModel::recoverSave(const QUrl &game, const QUrl &source)
     return !path.isEmpty() && requestGame(game, path, false);
 }
 
+bool PlayerModel::recoverCard(const QUrl &source)
+{
+    if (!m_player || !source.isLocalFile() || !source.host().isEmpty())
+        return false;
+    const auto path = source.toLocalFile();
+    if (path.isEmpty() || !pinch_player_recover_card(m_player.get(), borrowed(m_profile.toUtf8()),
+                                                   borrowed(path.toUtf8())))
+        return false;
+    m_cardRecovery = true;
+    m_recoverySourcePath = QDir::toNativeSeparators(path);
+    request(true);
+    emit statusChanged();
+    return true;
+}
+
 bool PlayerModel::requestGame(const QUrl &file, const QByteArray &source, bool startPaused, bool buffered)
 {
     if (!m_player || !file.isLocalFile())
@@ -571,20 +586,76 @@ bool PlayerModel::requestGame(const QUrl &file, const QByteArray &source, bool s
                            startPaused, buffered, cardSerial))
         return false;
     m_gameName = file.fileName();
+    m_cardRecovery = false;
     m_recoverySourcePath = QDir::toNativeSeparators(QString::fromUtf8(source));
     emit openRequested();
-    emit statusChanged();
     request(true);
+    emit statusChanged();
     return true;
+}
+
+QUrl PlayerModel::profileCardFolder() const
+{
+    return QUrl::fromLocalFile(QDir(m_profile).absoluteFilePath(QStringLiteral("paks")));
+}
+
+QString PlayerModel::cardRecoveryFileName() const
+{
+    // Rust validates the source and the card binding before asking for confirmation.
+    const auto folderName = QFileInfo(m_recoverySourcePath).dir().dirName();
+    const auto suffix = QStringLiteral(".mpk.previous");
+    return folderName.endsWith(suffix) ? folderName.chopped(suffix.size()) + QStringLiteral(".mpk")
+                                       : QString{};
+}
+
+QString PlayerModel::recoveryCardName() const
+{
+    const auto fileName = cardRecoveryFileName();
+    if (fileName.isEmpty())
+        return {};
+    const auto stem = QFileInfo(fileName).completeBaseName();
+    const auto numbered = QStringLiteral("controller-");
+    return stem.startsWith(numbered) ? tr("Card %1").arg(stem.sliced(numbered.size())) : tr("Game card");
 }
 
 QString PlayerModel::recoveryDestinationPath() const
 {
+    if (m_cardRecovery) {
+        const auto fileName = cardRecoveryFileName();
+        if (fileName.isEmpty())
+            return {};
+        return QDir::toNativeSeparators(QDir(profileCardFolder().toLocalFile()).filePath(fileName));
+    }
     return QDir::toNativeSeparators(savePath());
+}
+
+QString PlayerModel::cardRecoveryFeedback() const
+{
+    switch (m_view.recovery) {
+    case Imported:
+        return tr("Previous Controller Pak restored. Reopen a game that uses this card to continue.");
+    case InvalidCopy:
+        return tr("Choose an unchanged .raw copy inside its original .mpk.previous folder in this profile. "
+                  "A game card also needs its original game binding.");
+    case Occupied:
+        return tr("This card’s active file is missing or invalid. If the card is missing, use Import card… to restore a previous copy.");
+    case InUse:
+        return tr("This card is in use. End other sessions that use it and try again.");
+    case Changed:
+        return tr("The card, its binding or the selected copy changed after selection. "
+                  "Choose Restore previous card… again to review the replacement.");
+    case Storage:
+        return tr("Couldn’t restore the Controller Pak. Check profile space and permissions.");
+    case Unconfirmed:
+        return tr("Pinch64 couldn’t confirm that the restored card was stored. Keep your copy and check the profile before playing.");
+    default: return {};
+    }
 }
 
 QString PlayerModel::recoveryFeedback() const
 {
+    if (m_cardRecovery)
+        return cardRecoveryFeedback();
     switch (m_view.recovery) {
     case Imported: return tr("Cartridge save imported. Open the game to continue. Controller Paks are imported separately.");
     case InvalidCopy: return tr("Choose the matching game and an unchanged save. Keep the .sav with complete.sha256 or the older complete file or the .raw in its original .sav.previous folder.");

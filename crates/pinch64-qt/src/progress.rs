@@ -65,9 +65,9 @@ pub(crate) enum ImportError {
     Unconfirmed(u8),
 }
 
-/// Bind the decision to both files and the exact completion evidence. The
-/// destination name includes the normalized image digest. No lock is held
-/// while the player decides.
+/// Bind the decision to both files and any completion evidence. The
+/// destination names the numbered slot or includes the normalized image
+/// digest. No lock is held while the player decides.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct Replacement {
     source: PathBuf,
@@ -366,6 +366,67 @@ fn recovery_lock_error(error: io::Error) -> RecoveryError {
     }
 }
 
+fn recovery_destination(
+    path: &Path,
+    capacity: usize,
+    confirming: bool,
+) -> Result<bool, RecoveryError> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_file() && meta.len() == capacity as u64 => Ok(true),
+        Ok(_) if confirming => Err(RecoveryError::Changed),
+        Ok(_) => Err(RecoveryError::Occupied),
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(RecoveryError::Storage),
+        Err(_) if confirming => Err(RecoveryError::Changed),
+        Err(_) => Ok(false),
+    }
+}
+
+fn recovery_write_error(error: WriteStateError) -> RecoveryError {
+    match error {
+        WriteStateError::DirectorySync(_) => RecoveryError::Unconfirmed,
+        WriteStateError::BeforeReplacement(error) => recovery_lock_error(error),
+    }
+}
+
+/// Read both generations under the same locks as SaveFile::sync, including
+/// exclusion of local SDL desktop writers. Never create a missing destination.
+fn replace_occupied(
+    paths: &SavePaths,
+    source: &Path,
+    capacity: usize,
+    confirmed: Option<&Replacement>,
+    select: impl FnOnce(&[u8]) -> Result<(Vec<u8>, Option<receipt::Verified>), RecoveryError>,
+) -> Result<(), RecoveryError> {
+    let _lock = paths.open_lock().map_err(recovery_lock_error)?;
+    #[cfg(any(target_os = "linux", windows))]
+    let _publication = pinch64_host::lock_save_target(&paths.data).map_err(recovery_lock_error)?;
+    recovery_destination(&paths.data, capacity, true)?;
+    let stored = read_file(&paths.data, capacity).map_err(|error| match error.kind() {
+        io::ErrorKind::NotFound | io::ErrorKind::InvalidData => RecoveryError::Changed,
+        _ => RecoveryError::Storage,
+    })?;
+    if stored.len() != capacity {
+        return Err(RecoveryError::Changed);
+    }
+    let (bytes, receipt) = select(&stored)?;
+    let choice = Replacement {
+        source: fs::canonicalize(source).map_err(|_| RecoveryError::Invalid)?,
+        destination: fs::canonicalize(&paths.data).map_err(|_| RecoveryError::Changed)?,
+        selected_sha256: pinch64_host::sha256_hex(&bytes),
+        stored_sha256: pinch64_host::sha256_hex(&stored),
+        receipt: receipt.map(Box::new),
+    };
+    match confirmed {
+        None => return Err(RecoveryError::Confirm(choice)),
+        Some(expected) if *expected != choice => return Err(RecoveryError::Changed),
+        Some(_) => {}
+    }
+    // The selected file may itself be the oldest retained generation.
+    SaveHistory::for_mounted_media(&paths.data, &bytes)
+        .write(&paths.data, &bytes, Some(&stored))
+        .map_err(recovery_write_error)
+}
+
 /// Recover the selected game's cartridge save from a completed copy or retained generation.
 pub(crate) fn recover_cartridge(
     profile: &Path,
@@ -376,70 +437,103 @@ pub(crate) fn recover_cartridge(
 ) -> Result<(), RecoveryError> {
     let capacity = image.save_capacity().ok_or(RecoveryError::Invalid)?;
     let paths = SavePaths::cartridge(profile, image);
-    let occupied = match fs::symlink_metadata(&paths.data) {
-        Ok(meta) if meta.is_file() && meta.len() == capacity as u64 => true,
-        Ok(_) if confirmed.is_some() => return Err(RecoveryError::Changed),
-        Ok(_) => return Err(RecoveryError::Occupied),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            if confirmed.is_some() {
-                return Err(RecoveryError::Changed);
-            }
-            false
-        }
-        Err(_) => return Err(RecoveryError::Storage),
-    };
+    let occupied = recovery_destination(&paths.data, capacity, confirmed.is_some())?;
     let read = || read_recovery(profile, game, image, &paths, source, capacity);
     let (bytes, _) = read()?;
+    if occupied {
+        return replace_occupied(&paths, source, capacity, confirmed, |_| read());
+    }
+
     let _lock = paths.open_lock().map_err(recovery_lock_error)?;
-    let result = if occupied {
-        // Match SaveFile::sync's exclusion of other local writers, including
-        // the SDL desktop. Never fall through to creation on a stale choice.
-        #[cfg(any(target_os = "linux", windows))]
-        let _publication =
-            pinch64_host::lock_save_target(&paths.data).map_err(recovery_lock_error)?;
-        let (bytes, receipt) = read()?;
-        let stored = read_file(&paths.data, capacity).map_err(|error| match error.kind() {
-            io::ErrorKind::NotFound | io::ErrorKind::InvalidData => RecoveryError::Changed,
-            _ => RecoveryError::Storage,
-        })?;
-        if stored.len() != capacity {
-            return Err(RecoveryError::Changed);
-        }
-        let choice = Replacement {
-            source: fs::canonicalize(source).map_err(|_| RecoveryError::Invalid)?,
-            destination: fs::canonicalize(&paths.data).map_err(|_| RecoveryError::Changed)?,
-            selected_sha256: pinch64_host::sha256_hex(&bytes),
-            stored_sha256: pinch64_host::sha256_hex(&stored),
-            receipt: receipt.map(Box::new),
-        };
-        match confirmed {
-            None => return Err(RecoveryError::Confirm(choice)),
-            Some(expected) if *expected != choice => return Err(RecoveryError::Changed),
-            Some(_) => {}
-        }
-        // The selected file may itself be the oldest retained generation.
-        SaveHistory::for_mounted_media(&paths.data, &bytes).write(
-            &paths.data,
-            &bytes,
-            Some(&stored),
-        )
-    } else {
-        #[cfg(unix)]
-        sync_media_directory_entry(&paths.data).map_err(|_| RecoveryError::Storage)?;
-        create_owned_state(&paths.data, &bytes)
-    };
-    match result {
-        Ok(()) => Ok(()),
-        Err(WriteStateError::DirectorySync(_)) => Err(RecoveryError::Unconfirmed),
+    #[cfg(unix)]
+    sync_media_directory_entry(&paths.data).map_err(|_| RecoveryError::Storage)?;
+    match create_owned_state(&paths.data, &bytes) {
         Err(WriteStateError::BeforeReplacement(error))
-            if !occupied
-                && error.kind() == io::ErrorKind::AlreadyExists
+            if error.kind() == io::ErrorKind::AlreadyExists
                 && fs::symlink_metadata(&paths.data).is_ok() =>
         {
             Err(RecoveryError::Occupied)
         }
-        Err(WriteStateError::BeforeReplacement(error)) => Err(recovery_lock_error(error)),
+        result => result.map_err(recovery_write_error),
     }
+}
+
+/// Restore only the occupied card that owns this retained generation.
+/// Importing a copy into a free slot is an independent action.
+pub(crate) fn recover_card(
+    profile: &Path,
+    source: &Path,
+    confirmed: Option<&Replacement>,
+) -> Result<(), RecoveryError> {
+    let folder = source.parent().ok_or(RecoveryError::Invalid)?;
+    let numbered: [_; PORTS] = std::array::from_fn(|card| SavePaths::pak(profile, card));
+    let dedicated = game_card::retained(profile, source);
+    let (paths, digest) = if let Some((paths, digest)) = &dedicated {
+        (paths, Some(*digest))
+    } else {
+        let paths = numbered
+            .iter()
+            .find(|paths| {
+                paths.data.with_added_extension("previous").file_name() == folder.file_name()
+            })
+            .ok_or(RecoveryError::Invalid)?;
+        (paths, None)
+    };
+
+    let history = paths.data.with_added_extension("previous");
+    let owner = paths.data.with_extension("owner");
+    let mut protected = Vec::new();
+    for card in numbered.iter().filter(|card| card.data != paths.data) {
+        protected.push(("other card", card.data.as_path()));
+        protected.push(("other card lock", card.lock.as_path()));
+    }
+    let mut files = vec![
+        ("selected generation", source),
+        ("card", paths.data.as_path()),
+        ("card lock", paths.lock.as_path()),
+    ];
+    if digest.is_some() {
+        files.push(("game card binding", &owner));
+    }
+    let check_paths = || {
+        // The picker identifies the card by the folder name. Require that
+        // exact name as well as positive identity with our history directory.
+        if !source.is_absolute()
+            || folder.file_name() != history.file_name()
+            || !fs::symlink_metadata(&history).is_ok_and(|m| m.is_dir())
+            || !fs::symlink_metadata(folder).is_ok_and(|m| m.is_dir())
+            || fs::canonicalize(folder).map_err(|_| RecoveryError::Invalid)?
+                != fs::canonicalize(&history).map_err(|_| RecoveryError::Invalid)?
+            || !fs::symlink_metadata(source)
+                .is_ok_and(|m| m.is_file() && m.len() == CONTROLLER_PAK_BYTES as u64)
+        {
+            return Err(RecoveryError::Invalid);
+        }
+        check_output_paths(&protected, &files).map_err(|_| RecoveryError::Invalid)
+    };
+    check_paths()?;
+    if !recovery_destination(&paths.data, CONTROLLER_PAK_BYTES, confirmed.is_some())? {
+        return Err(RecoveryError::Occupied);
+    }
+    replace_occupied(paths, source, CONTROLLER_PAK_BYTES, confirmed, |stored| {
+        check_paths()?;
+        let selected =
+            read_file(source, CONTROLLER_PAK_BYTES).map_err(|_| RecoveryError::Invalid)?;
+        if selected.len() != CONTROLLER_PAK_BYTES
+            || source != source.with_file_name(pinch64_host::previous_save_name(&selected))
+        {
+            return Err(RecoveryError::Invalid);
+        }
+        // The game digest and immutable card ID determine the exact .owner
+        // bytes. Neither version may change them or fail automatic mounting.
+        if let Some(digest) = digest
+            && (!game_card::can_recover(paths, digest, stored)
+                || !game_card::can_recover(paths, digest, &selected))
+        {
+            return Err(RecoveryError::Invalid);
+        }
+        Ok((selected, None))
+    })
 }
 
 impl Progress {
@@ -1254,6 +1348,7 @@ fn read_file(path: &Path, limit: usize) -> io::Result<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
+    mod card_recovery;
     mod conflicts;
     mod game_card;
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]

@@ -720,9 +720,22 @@ player and move the entire recovery folder somewhere safe first.
 Before recovery, end sessions using the same progress. For longer retention,
 back up the active file and its entire `.previous` folder. Keep the original
 folder and file names. For a cartridge, use **Import cartridge save…** as described below.
-For a card, use **Import card…** and select a previous `pinch64-*.raw` file.
-The player checks the SHA-256 against the filename in the `.mpk.previous`
-folder.
+For a missing card or a separate copy, use **Import card…**. To replace
+an existing card, choose **Game setup → Restore previous card…** instead.
+In this profile’s `paks` folder, open the card’s `.mpk.previous` folder
+and select a `pinch64-*.raw` file. For example, use
+`controller-2.mpk.previous` for card 2. The player checks the folder,
+file size and SHA-256 in the filename.
+
+Review the card and both paths. **Cancel** leaves the card untouched.
+**Restore whole card** replaces every game’s data on the card. A numbered
+card is restored byte for byte, even if the selected copy is damaged.
+For a dedicated game card, both versions must match the existing owner
+and pass the automatic mount checks. The player retains the selected copy
+and the displaced bytes in the same history folder. Later saves rotate
+that history. Controller assignments stay in place, even with all four
+slots full. If a writer is busy or either file changed, end other sessions
+and select the copy again.
 
 For **This game’s card**, keep the matching `.owner` file in place. Choose
 a recovery file in this profile’s `paks/<game SHA-256>.mpk.previous/` folder.
