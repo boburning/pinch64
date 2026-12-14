@@ -308,18 +308,24 @@ struct SnapshotHeader {
 /// trailer.
 const SNAPSHOT_TAG: &[u8; 30] = b"pinch64/cartridge-snapshot/v4\0";
 
-// Bind the continuation to the same checkpoint without hashing RDRAM
-// twice. The core validates the trailer against its own body on decode.
-/// Whether field requests clock RSP leads on a second host thread: when the
-/// host has more than one hardware thread, unless `PINCH64_RSP_WORKER=0`.
+/// Whether field requests clock RSP leads on a second host thread
+/// ([`Machine::set_rsp_worker`]): when the host has at least
+/// [`RSP_WORKER_THREADS`] hardware threads, unless `PINCH64_RSP_WORKER=0`.
+/// The worker keeps a core busy while the RSP runs, so smaller hosts, which
+/// also run renderer, audio and UI threads, keep leads on the CPU's thread.
 fn rsp_worker() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ENABLED.get_or_init(|| {
         std::env::var_os("PINCH64_RSP_WORKER").is_none_or(|value| value != "0")
-            && std::thread::available_parallelism().is_ok_and(|threads| threads.get() > 1)
+            && std::thread::available_parallelism()
+                .is_ok_and(|threads| threads.get() >= RSP_WORKER_THREADS)
     })
 }
 
+const RSP_WORKER_THREADS: usize = 4;
+
+// Bind the continuation to the same checkpoint without hashing RDRAM
+// twice. The core validates the trailer against its own body on decode.
 fn header_digest(header: &[u8], machine: &[u8]) -> Option<[u8; 32]> {
     let trailer = machine.last_chunk::<4>()?;
     Some(

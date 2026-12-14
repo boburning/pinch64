@@ -818,7 +818,12 @@ impl Machine {
             // The RSP already clocked these ticks.
             ticks = ticks.min(self.rsp_lead.through() - now.ticks());
         } else if local_rsp {
-            debug_assert!(!self.rsp_lead_ahead_of(now));
+            debug_assert!(
+                !self.rsp_lead.posted()
+                    && !self
+                        .rsp_lead
+                        .covers(crate::GuestTime::from_ticks(now.ticks() + 1))
+            );
             let rsp = self.rsp.as_mut().expect("checked a local RSP");
             (ticks, exit) = rsp.run_local_clocks(now, ticks);
             if ticks == 0 {

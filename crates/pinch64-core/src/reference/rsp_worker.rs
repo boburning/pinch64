@@ -23,9 +23,15 @@ use std::{
 
 use crate::{GuestTime, rsp::Rsp};
 
+/// CPU ticks the worker clocks before it publishes progress for the first
+/// time, doubling up to `CHUNK_TICKS`, so the CPU soon has ticks to pass.
+const FIRST_CHUNK_TICKS: u64 = 16;
 /// CPU ticks the worker clocks before it publishes progress again.
 const CHUNK_TICKS: u64 = 128;
-/// How long an idle worker spins for the next lead before it parks.
+/// How long an idle worker spins for the next lead before it parks. A
+/// longest lead takes the CPU about this long on a fast host; waking a
+/// parked worker costs more than the overlap, so the worker stays awake
+/// (and busy) while the RSP runs.
 const SPIN_TIME: Duration = Duration::from_micros(200);
 
 /// Spins before a waiting CPU thread starts yielding its time slice, in
@@ -69,7 +75,7 @@ pub(super) struct Finished {
 
 pub(super) struct RspWorker {
     shared: Arc<Shared>,
-    thread: JoinHandle<()>,
+    thread: Option<JoinHandle<()>>,
     posted: bool,
 }
 
@@ -83,7 +89,7 @@ impl RspWorker {
             .ok()?;
         Some(Self {
             shared,
-            thread,
+            thread: Some(thread),
             posted: false,
         })
     }
@@ -109,9 +115,13 @@ impl RspWorker {
         shared.stop.store(window, Ordering::Relaxed);
         shared.state.store(POSTED, Ordering::SeqCst);
         if shared.parked.load(Ordering::SeqCst) {
-            self.thread.thread().unpark();
+            self.handle().thread().unpark();
         }
         self.posted = true;
+    }
+
+    fn handle(&self) -> &JoinHandle<()> {
+        self.thread.as_ref().expect("a running worker")
     }
 
     /// CPU ticks the posted lead has clocked so far.
@@ -136,7 +146,7 @@ impl RspWorker {
         if *spins < WAIT_SPINS {
             std::hint::spin_loop();
         } else {
-            assert!(!self.thread.is_finished(), "the RSP worker stopped");
+            assert!(!self.handle().is_finished(), "the RSP worker stopped");
             std::thread::yield_now();
         }
     }
@@ -163,15 +173,21 @@ impl RspWorker {
 }
 
 impl Drop for RspWorker {
+    /// Stop a posted lead after its current chunk, then end and join the
+    /// thread. A worker panic was already raised on the CPU's thread.
     fn drop(&mut self) {
+        let Some(thread) = self.thread.take() else {
+            return;
+        };
         if self.posted {
             self.stop_at(0);
-            while !self.done() && !self.thread.is_finished() {
-                std::hint::spin_loop();
+            while !self.done() && !thread.is_finished() {
+                std::thread::yield_now();
             }
         }
         self.shared.state.store(QUIT, Ordering::SeqCst);
-        self.thread.thread().unpark();
+        thread.thread().unpark();
+        let _ = thread.join();
     }
 }
 
@@ -202,13 +218,15 @@ fn run(shared: &Shared) {
         let origin = job.origin;
         let mut ticks = job.ticks;
         let mut fault = false;
+        let mut chunk = FIRST_CHUNK_TICKS;
         let result = catch_unwind(AssertUnwindSafe(|| {
             loop {
                 let stop = shared.stop.load(Ordering::Acquire);
                 if ticks >= stop {
                     break;
                 }
-                let limit = (stop - ticks).min(CHUNK_TICKS);
+                let limit = (stop - ticks).min(chunk);
+                chunk = (2 * chunk).min(CHUNK_TICKS);
                 let (clocked, exit) =
                     rsp.run_local_clocks(GuestTime::from_ticks(origin + ticks), limit);
                 if exit.is_some() {

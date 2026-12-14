@@ -16,8 +16,13 @@
 //! clocking one tick at a time. Paths that pass several CPU ticks at once
 //! (stall skips, active idle windows) must not clock ticks a lead covers.
 //!
-//! The lead's length and back-off are host scheduling state. They change how
-//! much work is replayed, never a guest result.
+//! A longer lead can run on a worker thread ([`super::rsp_worker`]). The
+//! machine's RSP then stays the lead's origin, and before an observation the
+//! CPU stops the worker at its own tick; only a worker that had already
+//! passed that tick needs the replay.
+//!
+//! The lead's length, back-off and thread are host scheduling state. They
+//! change how much work is replayed and where, never a guest result.
 
 use super::rsp_worker::{Finished, RspWorker};
 use crate::{GuestTime, PhysicalAddress, machine::Machine, rsp::Rsp};
@@ -27,6 +32,9 @@ const MAX_TICKS: u64 = 1536;
 /// The longest lead on the worker, where the CPU usually replays nothing
 /// and the per-lead copy of the RSP is the cost to amortize.
 const WORKER_MAX_TICKS: u64 = 6144;
+/// A shorter lead, or one expected to end sooner, stays on the CPU's
+/// thread: the copy and handoff would cost more than the overlap saves.
+const WORKER_MIN_TICKS: u64 = 256;
 /// The shortest lead after the CPU observed a previous one.
 const MIN_TICKS: u64 = 24;
 /// A lead shorter than this waits as long again before the next attempt,
@@ -64,6 +72,11 @@ pub(crate) struct RspLead {
     /// `origin` is empty, the machine's RSP is still the origin and
     /// `through` is the worker's last published progress.
     worker: Option<Box<RspWorker>>,
+    /// The length of the last lead that ended at a non-local issue, or
+    /// `u64::MAX` when the last lead ran to its end or was observed.
+    run_length: u64,
+    #[cfg(test)]
+    pub(super) posts: u64,
 }
 
 impl RspLead {
@@ -73,6 +86,7 @@ impl RspLead {
         self.limit = event_at.map_or(u64::MAX, GuestTime::ticks);
         if self.window == 0 {
             self.window = self.max_ticks();
+            self.run_length = u64::MAX;
         }
         self.retry_at = 0;
     }
@@ -173,6 +187,13 @@ impl Machine {
         } = lead.worker.as_mut().expect("a posted lead").finish();
         let origin_time = lead.origin_time;
         lead.through = Some(origin_time + ticks);
+        // An early end at a non-local issue predicts the next one, like the
+        // CPU-thread path; a stop for an observation is undone below.
+        let short = !fault && origin_time + ticks < lead.end;
+        lead.run_length = if short { ticks } else { u64::MAX };
+        if short && ticks < SHORT_TICKS {
+            lead.retry_at = origin_time + 1 + ticks + SHORT_TICKS;
+        }
         let rsp = self.rsp.as_mut().expect("a leading RSP");
         if fault {
             // Clock the ticks before the fault again here; the ordinary
@@ -194,8 +215,6 @@ impl Machine {
         self.rsp_lead.origin.is_some() || self.rsp_lead.posted()
     }
 }
-
-impl RspLead {}
 
 impl Machine {
     /// Clock the RSP tick due at the current time and up to the lead's
@@ -235,11 +254,14 @@ impl Machine {
             Some(origin) => (**origin).clone_from(rsp),
             None => lead.origin = Some(Box::new(rsp.clone())),
         }
-        if lead.use_worker && lead.worker.is_none() {
+        let to_worker = lead.use_worker
+            && window >= WORKER_MIN_TICKS
+            && lead.run_length >= WORKER_MIN_TICKS / 2;
+        if to_worker && lead.worker.is_none() {
             lead.worker = RspWorker::spawn().map(Box::new);
             lead.use_worker = lead.worker.is_some();
         }
-        if let Some(worker) = lead.worker.as_mut() {
+        if let Some(worker) = lead.worker.as_mut().filter(|_| to_worker) {
             // Clock the due tick here, so a fault in it stays on the
             // ordinary path, then let the worker continue from it.
             let mut copy = lead.origin.take().expect("saved above");
@@ -250,6 +272,10 @@ impl Machine {
                 return false;
             }
             worker.post(copy, origin_time, ticks, window);
+            #[cfg(test)]
+            {
+                lead.posts += 1;
+            }
             lead.end = origin_time + window;
             lead.origin_time = origin_time;
             lead.through = Some(origin_time + ticks);
@@ -265,6 +291,7 @@ impl Machine {
         if ticks < SHORT_TICKS {
             lead.retry_at = now + ticks + SHORT_TICKS;
         }
+        lead.run_length = if ticks < window { ticks } else { u64::MAX };
         lead.origin_time = origin_time;
         lead.through = Some(origin_time + ticks);
         true
@@ -290,12 +317,17 @@ impl Machine {
         // A worker stopped at the CPU's time needs no replay, but it was
         // still cut short, which adapts later leads like a replay does.
         let mut cut = false;
-        if self.rsp_lead.posted() {
+        let posted = self.rsp_lead.posted();
+        if posted {
             let lead = &self.rsp_lead;
             let worker = lead.worker.as_ref().expect("a posted lead");
             worker.stop_at(now.saturating_sub(lead.origin_time));
             self.collect_rsp_lead();
-            cut = self.rsp_lead.end > now && self.rsp_lead.through >= Some(now);
+            let lead = &mut self.rsp_lead;
+            cut = lead.end > now && lead.through >= Some(now);
+            if cut {
+                lead.run_length = u64::MAX;
+            }
         }
         let lead = &mut self.rsp_lead;
         // A passed lead needs no replay; clear it either way.
@@ -308,8 +340,16 @@ impl Machine {
         let span = now - lead.origin_time;
         lead.observed = true;
         // Keep later leads near the distance the CPU allowed this one, so a
-        // periodically observing CPU replays little.
-        lead.window = (span + MIN_TICKS).clamp(MIN_TICKS, lead.max_ticks());
+        // periodically observing CPU replays little. The worker usually
+        // runs ahead of the CPU, so its leads end a little short of that
+        // distance, where the next observation stops a new lead instead of
+        // replaying this one.
+        let distance = if posted {
+            span.saturating_sub(MIN_TICKS)
+        } else {
+            span + MIN_TICKS
+        };
+        lead.window = distance.clamp(MIN_TICKS, lead.max_ticks());
         if polled && span < POLL_TICKS {
             lead.backoff = (2 * lead.backoff).clamp(BACKOFF_TICKS[0], BACKOFF_TICKS[1]);
             lead.retry_at = now + lead.backoff;

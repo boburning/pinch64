@@ -2168,14 +2168,16 @@ therefore matches clocking one tick at a time; the lead's length is host
 scheduling state. Integer IR and native requests keep lockstep, and the
 integer IR engine is the oracle for this equivalence.
 
-As host policy (`Machine::set_rsp_worker`, on in host sessions with more
-than one hardware thread unless `PINCH64_RSP_WORKER=0`), a copy of the RSP
-clocks each lead, of up to 6,144 CPU ticks, on a second host thread while
-the CPU runs (D17). The CPU waits only at a due tick the worker has not
-clocked yet, and before an observation it ends the lead at its own tick, so
-the worker's result replaces the machine's RSP exactly as a lead clocked on
-the CPU's thread would. A faulting tick returns to the ordinary path.
-Thread timing changes host time only, never a guest result.
+As host policy (`Machine::set_rsp_worker`, on in host sessions with four
+or more hardware threads unless `PINCH64_RSP_WORKER=0`), a copy of the RSP
+clocks each longer lead on a second host thread while the CPU runs (D17).
+The CPU waits only when it must pass a tick the worker has not clocked yet
+(a due tick, a stall skip or an idle window). Before an observation it ends
+the lead at its own tick, so the worker's result replaces the machine's RSP
+exactly as a lead clocked on the CPU's thread would, and a faulting tick
+returns to the ordinary path. Short or soon-observed leads stay on the CPU's
+thread. Thread timing changes host time only, never a guest result. The
+worker keeps a second core busy while the RSP runs.
 
 Under the CPU clock, scalar-unit interlocks use RSP ticks without issuing:
 

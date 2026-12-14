@@ -653,6 +653,11 @@ round trips that made RDP output visible to the guest (one RDRAM sync,
 readback and wait each). Compare it with `PINCH64_RDP_DEFER=0` to see how
 many submissions deferred publication batched.
 
+`PINCH64_RSP_WORKER=0` keeps RSP leads on the CPU's thread in host sessions
+([Architecture](ARCHITECTURE.md)), for a same-binary A/B of the worker on a
+host with four or more hardware threads. Reports must match byte for byte;
+compare wall time, and CPU time when the host is shared.
+
 Look back over preceding requests for a draw to the displayed buffer.
 VI_ORIGIN can point inside an image, and the guest can display an earlier
 image while drawing the next. Clipped commands still count. CPU writes,

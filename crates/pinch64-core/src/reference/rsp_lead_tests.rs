@@ -92,6 +92,11 @@ fn compare_with(observed: u32, delay: u16, worker: bool) {
         );
     }
     assert!(candidate.rsp_lead_has_led(), "the RSP led the CPU");
+    // A CPU that observes every few ticks keeps leads short and on its own
+    // thread.
+    let posted = candidate.rsp_lead.posts > 0;
+    assert!(worker || !posted, "no worker leads unless enabled");
+    assert!(posted || !worker || delay < 40, "worker leads ran");
     assert!(!candidate.rsp_lead_ahead_of(GuestTime::from_ticks(0)));
 }
 
@@ -282,7 +287,7 @@ fn an_unsupported_rsp_instruction_inside_a_lead_stops_at_the_lockstep_tick() {
     for count in [0, 1, 2, 5, 40, 300, 1000, 3000] {
         let mut microcode = vec![0x2508_0001; count]; // addiu t0, t0, 1
         microcode.push(UNSUPPORTED);
-        let mut start = machine(0x4_0010, 3);
+        let mut start = machine(0x4_0010, 700);
         let rsp = start.rsp.as_mut().unwrap();
         for (index, word) in microcode.into_iter().enumerate() {
             assert!(rsp.write_local_word(PhysicalAddress(0x0400_1000 + 4 * index as u32), word));
