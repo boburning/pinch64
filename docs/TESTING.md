@@ -1212,6 +1212,9 @@ For short reference loops ending in an uncached halfword store, run
 single-instruction integer IR execution, including the cached load interlocks,
 the last store's outstanding wait and a dirty cached alias of the destination.
 A missed lookup leaves the entire new iteration to ordinary stepping.
+Reuse a decoded body only within one request. At the same PC, change
+a load consumer and verify both the result and its interlock change.
+An unsupported replacement must leave the guest untouched.
 Check a stop before the store and preserve the branch's pending slot.
 These loops write RDRAM, so they must honor the next device deadline even
 when a read-only idle loop can pass it.
