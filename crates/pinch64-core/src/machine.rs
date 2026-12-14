@@ -174,6 +174,9 @@ pub struct Machine {
     pub(crate) rdp_deferral: bool,
     /// Whether the running request may defer RDP output.
     pub(crate) rdp_defer_active: bool,
+    /// Host scheduling, not guest state: an RSP clocked ahead of the CPU
+    /// inside a reference request. No lead is active between requests.
+    pub(crate) rsp_lead: crate::reference::RspLead,
 }
 
 /// A summary: the CPU boundary and which profile parts are present, without
@@ -240,6 +243,7 @@ impl Machine {
             stall_ticks_skipped: 0,
             rdp_deferral: false,
             rdp_defer_active: false,
+            rsp_lead: Default::default(),
         }
     }
 

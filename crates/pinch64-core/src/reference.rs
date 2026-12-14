@@ -46,10 +46,14 @@ pub(crate) mod native;
 mod nop_prefix_tests;
 #[cfg(feature = "rdp-output-window")]
 mod rdp_window;
+mod rsp_lead;
+#[cfg(test)]
+mod rsp_lead_tests;
 #[cfg(test)]
 mod status_poll_tests;
 #[cfg(feature = "rdp-output-window")]
 pub use rdp_window::RdpDrawProgress;
+pub(crate) use rsp_lead::RspLead;
 
 enum InstructionFlow {
     Sequential,
@@ -106,6 +110,9 @@ impl Machine {
         self.reschedule_devices();
         self.idle_hint = false;
         self.rdp_defer_active = self.rdp_deferral;
+        // Integer IR stays a lockstep oracle; native code reads SP memory
+        // through its own paths.
+        self.rsp_lead.open(!INTEGER_IR && !NATIVE, request.event_at);
         if !self.rdp_defer_active {
             // A request with deferral disabled publishes prior output first.
             self.publish_rdp_output();
@@ -273,6 +280,8 @@ impl Machine {
                 break exit;
             }
         };
+        self.catch_up_rsp_lead(false);
+        self.rsp_lead.close();
         // Other entry points do not check deferred output.
         self.rdp_defer_active = false;
         IntegerIrReport {
@@ -521,13 +530,20 @@ impl Machine {
     /// can submit RDP commands, which the next loop iteration holds for.
     fn advance_rsp_clock(&mut self) -> Result<bool, ExecutionExit> {
         let time = self.cpu.time;
+        if self.rsp_lead.covers(time) {
+            return Ok(false);
+        }
         if self
             .rsp
             .as_ref()
             .is_some_and(|rsp| rsp.cpu_clock_tick_due(time))
-            && let Some((rsp, mut dpc)) = self.rsp_with_dpc()
         {
-            if let Err(exit) = rsp.cpu_clock_tick(&mut dpc) {
+            if self.start_rsp_lead() {
+                return Ok(true);
+            }
+            if let Some((rsp, mut dpc)) = self.rsp_with_dpc()
+                && let Err(exit) = rsp.cpu_clock_tick(&mut dpc)
+            {
                 return Err(self.rsp_exit(exit));
             }
             return Ok(true);
@@ -769,7 +785,9 @@ impl Machine {
             return Ok(false);
         }
         let local_rsp = self.rsp_or_dma_active();
+        let leading = self.rsp_lead.ahead_of(self.cpu.time);
         if local_rsp
+            && !leading
             && !self
                 .rsp
                 .as_ref()
@@ -795,7 +813,11 @@ impl Machine {
             return Ok(false);
         }
         let mut exit = None;
-        if local_rsp {
+        if leading {
+            // The RSP already clocked these ticks.
+            ticks = ticks.min(self.rsp_lead.through() - now.ticks());
+        } else if local_rsp {
+            debug_assert!(!self.rsp_lead.ahead_of(now));
             let rsp = self.rsp.as_mut().expect("checked a local RSP");
             (ticks, exit) = rsp.run_local_clocks(now, ticks);
             if ticks == 0 {
@@ -1023,14 +1045,17 @@ impl Machine {
         };
         self.idle_hint = true;
         self.stall_accrued = 0;
-        let project_local = self
-            .rsp
-            .as_ref()
-            .is_some_and(crate::rsp::Rsp::local_clock_ready);
         let mut elapsed = 0;
         while elapsed < ticks {
             let remaining = ticks - elapsed;
-            if project_local && remaining >= 3 {
+            if self.rsp_lead.ahead_of(self.cpu.time) {
+                // A leading RSP already clocked these ticks: pass them as
+                // projection would. A lead can also start inside the window.
+                elapsed += self.pass_rsp_lead_idle(remaining, elapsed, delay_slot);
+                if elapsed == ticks {
+                    return (elapsed, None);
+                }
+            } else if remaining >= 3 {
                 let (projected, exit) =
                     self.project_idle_rsp_clocks(remaining, elapsed, delay_slot);
                 elapsed += projected;
@@ -1064,6 +1089,20 @@ impl Machine {
         (elapsed, None)
     }
 
+    /// Pass idle CPU ticks that a leading RSP has already clocked, inside an
+    /// already-admitted idle window, up to `limit`.
+    fn pass_rsp_lead_idle(&mut self, limit: u64, elapsed: u64, delay_slot: DelaySlot) -> u64 {
+        let now = self.cpu.time;
+        let passed = (self.rsp_lead.through() - now.ticks()).min(limit);
+        self.cop0
+            .as_mut()
+            .expect("cached idle requires COP0")
+            .advance_without_timer(now, passed);
+        self.cpu.time = crate::GuestTime::from_ticks(now.ticks() + passed);
+        self.set_idle_branch_phase(delay_slot, elapsed + passed);
+        passed
+    }
+
     /// Commit a local RSP prefix inside an already-admitted idle window.
     /// The caller bounded the window before every device, timer and request
     /// deadline; until the first external RSP operation, nobody can observe
@@ -1074,6 +1113,10 @@ impl Machine {
         elapsed: u64,
         delay_slot: DelaySlot,
     ) -> (u64, Option<ExecutionExit>) {
+        // A lead that started inside this window already clocked its ticks.
+        if self.rsp_lead.ahead_of(self.cpu.time) {
+            return (0, None);
+        }
         let Some(rsp) = self.rsp.as_mut().filter(|rsp| rsp.local_clock_ready()) else {
             return (0, None);
         };
@@ -2506,6 +2549,7 @@ impl Machine {
         physical: PhysicalAddress,
         access: Access,
     ) -> Result<u32, ExecutionExit> {
+        self.catch_up_rsp_lead_before(physical, false);
         let layout = self.rdram_map();
         if let Some(range) = layout.range(physical, 4) {
             if self.mi_repeat_active() || self.mi_upper_active() {
@@ -2662,6 +2706,7 @@ impl Machine {
         physical: PhysicalAddress,
         value: u32,
     ) -> Result<(), ExecutionExit> {
+        self.catch_up_rsp_lead_before(physical, true);
         let access = Access::Store;
         if self.rdp_output_deferred() {
             self.publish_before_register_write(physical, value)?;

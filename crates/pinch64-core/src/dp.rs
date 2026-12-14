@@ -575,6 +575,11 @@ pub(crate) enum Submitter {
 }
 
 impl Dpc {
+    /// Whether the command fetch reads DMEM.
+    pub(crate) fn xbus(&self) -> bool {
+        self.xbus
+    }
+
     pub(crate) fn restoration_record(&self) -> Option<RdpStateRecord<'_>> {
         if self.output_pending() || self.output_deferred() {
             return None;

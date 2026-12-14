@@ -2156,6 +2156,18 @@ access charges once per instruction, whatever its width; a failed SC that
 makes no access charges nothing. Run budgets and reports count
 retirements, not stall ticks. Other profiles keep one tick per retirement.
 
+The reference engine may clock a CPU-clocked RSP ahead of the CPU. While
+the RSP's next issue is local (no SP DMA, not halted or stepping, neither
+COP0 nor BREAK, and no XBUS command fetch), a request clocks up to 1,536
+CPU ticks of its work at once, never past the request's event. Those ticks
+change only SP local memory and RSP state. Before the CPU accesses SP
+memory, SP registers or SP_PC, or writes a DPC register, and at the end of
+every request, the RSP returns to its state at the lead's start and replays
+to the CPU's tick. Every observation, and the state between requests,
+therefore matches clocking one tick at a time; the lead's length is host
+scheduling state. Integer IR and native requests keep lockstep, and the
+integer IR engine is the oracle for this equivalence.
+
 Under the CPU clock, scalar-unit interlocks use RSP ticks without issuing:
 
 - A result from a scalar load, MFC0, MFC2 or CFC2 delays an instruction
