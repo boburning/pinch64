@@ -201,7 +201,7 @@ fn native_indexed_stream_falls_back_before_a_table_cache_miss() {
         machine.observe_cpu().register(2),
         Some(0xffff_ffff_8000_8123)
     );
-    assert_eq!(machine.cpu_stall.unwrap().pending, 44); // LW D-cache line fill
+    assert_eq!(machine.cpu_stall.unwrap().pending, 41); // clean LW D-cache line fill
     assert_eq!(machine.state_digest(), reference.state_digest());
 }
 

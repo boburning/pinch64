@@ -226,7 +226,7 @@ fn native_lookup_chain_declines_a_cold_middle_byte() {
     assert_eq!(machine.run_native(budget(7), &mut native), load);
     assert_eq!(reference.run(budget(7)), load);
     assert_eq!(machine.observe_cpu().register(2), Some(0xf1));
-    assert_eq!(machine.cpu_stall.unwrap().pending, 44);
+    assert_eq!(machine.cpu_stall.unwrap().pending, 41); // clean byte-load fill
     assert_eq!(machine.state_digest(), reference.state_digest());
 }
 

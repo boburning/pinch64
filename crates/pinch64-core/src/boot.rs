@@ -1888,15 +1888,15 @@ mod tests {
         let mut ir = stall_probe(CACHED_CODE, &program);
         ir.restore(&machine.snapshot());
         assert_eq!(run_probe(&mut machine, 3).retired, 3);
-        assert_eq!(pending_stall(&machine), 45); // D-cache fill plus one delay
+        assert_eq!(pending_stall(&machine), 42); // 41 for a clean fill plus one delay
         let first = machine.cpu.time.ticks();
         assert_eq!(run_probe(&mut machine, 1).retired, 1);
-        assert_eq!(machine.cpu.time.ticks(), first + 46);
+        assert_eq!(machine.cpu.time.ticks(), first + 43);
         assert_eq!(machine.cpu.gpr[11], 0x0102_0304);
         assert_eq!(pending_stall(&machine), 1);
         let saved = crate::Snapshot::from_bytes(&machine.snapshot_bytes(), &machine).unwrap();
         let request = RunRequest {
-            event_at: Some(crate::GuestTime::from_ticks(first + 47)),
+            event_at: Some(crate::GuestTime::from_ticks(first + 44)),
             instruction_budget: 8,
             stop_at: None,
         };
@@ -1908,7 +1908,7 @@ mod tests {
         assert_eq!(machine.state_digest(), ir.state_digest());
         machine.restore(&saved);
         assert_eq!(run_probe(&mut machine, 4).retired, 4);
-        assert_eq!(machine.cpu.time.ticks(), first + 52);
+        assert_eq!(machine.cpu.time.ticks(), first + 49);
         assert_eq!(machine.cpu.gpr[12], 0x0102_0304);
         assert_eq!(machine.cpu.pc, VirtualAddress(CACHED_CODE + 36));
         let report = ir.run_integer_ir(RunRequest {
@@ -1935,8 +1935,8 @@ mod tests {
         assert_eq!(run_probe(&mut machine, 3).retired, 3);
         assert_eq!(machine.cpu.pc, VirtualAddress(CACHED_CODE + 16));
         // NEC 4.6.5: the load delay lasts one tick past the D-cache miss.
-        assert_eq!(pending_stall(&machine), 45);
-        let at = crate::GuestTime::from_ticks(machine.cpu.time.ticks() + 44);
+        assert_eq!(pending_stall(&machine), 42);
+        let at = crate::GuestTime::from_ticks(machine.cpu.time.ticks() + 41);
         let request = RunRequest {
             instruction_budget: 1,
             event_at: Some(at),
@@ -1966,9 +1966,146 @@ mod tests {
     }
 
     #[test]
+    fn an_isolated_lw_miss_matches_the_cold_minus_hot_console_window() {
+        // nemu64-test LoadMissVIDisabled replaces the same D-cache index
+        // from 8 KiB away before loading to zero. Keep both samples and
+        // the warmup inside one I-cache line. The trailing NOP pays the
+        // entire load stall without consuming the result.
+        let mut machine = stall_probe(
+            CACHED_CODE,
+            &[
+                0x8d00_2000, // lw zero, 8192(t0)
+                0,
+                0x8d00_0000, // lw zero, 0(t0), clean miss
+                0,
+                0x8d00_0000, // same address, now hot
+                0,
+            ],
+        );
+        machine.cpu.gpr[8] = 0xffff_ffff_8010_0000;
+        let mut sample = || {
+            let start = machine.cpu.time.ticks();
+            assert_eq!(run_probe(&mut machine, 2).retired, 2);
+            machine.cpu.time.ticks() - start
+        };
+        sample();
+        let cold = sample();
+        let hot = sample();
+        assert_eq!(hot, 2);
+        // Accu64 #789, independent cold and hot observations in Count.
+        assert!((40..=42).contains(&(cold - hot)), "cold {cold}, hot {hot}");
+        // nemu64-test: 41 +/- 1 clocks including issue, excluding NOP.
+        assert!((40..=42).contains(&(cold - 1)), "cold {cold}");
+    }
+
+    #[test]
+    fn clean_read_delay_samples_the_vi_window_at_issue() {
+        // A hot countdown loop puts three independent misses just before,
+        // inside and just after a one-line picture. Shorten the leap so
+        // both VI transitions land inside outstanding misses.
+        let program = [
+            0x2409_0510, // li t1, 1296
+            0x2529_ffff, // addiu t1, t1, -1
+            0x1520_fffe, // bnez t1, -2
+            0,
+            0x8d00_0000, // lw zero, 0(t0)
+            0x8d00_0010, // lw zero, 16(t0)
+            0x8d00_0020, // lw zero, 32(t0)
+        ];
+        let mut machine = stall_probe(CACHED_CODE, &program);
+        machine.cpu.gpr[8] = 0xffff_ffff_8010_0000;
+        let vi = machine.vi.as_mut().unwrap();
+        vi.write(0, 2);
+        vi.write(2, 320);
+        vi.write(6, 525);
+        vi.write(7, 3093);
+        vi.write(8, 30);
+        vi.write(9, 0x006c_02ec);
+        vi.write(10, 0x0002_0004);
+
+        assert_eq!(run_probe(&mut machine, 3890).retired, 3890);
+        assert_eq!(machine.vi.as_ref().unwrap().read(4), 0);
+        assert_eq!(pending_stall(&machine), 41);
+        assert_eq!(run_probe(&mut machine, 1).retired, 1);
+        assert_eq!(machine.vi.as_ref().unwrap().read(4), 2);
+        // nemu64-test measures a one-clock median difference.
+        assert_eq!(pending_stall(&machine), 42);
+        let start = machine.cpu.time.ticks();
+        let at = crate::GuestTime::from_ticks((2078u64 * 93_750_000).div_ceil(48_681_818));
+        let request = RunRequest {
+            instruction_budget: 1,
+            event_at: Some(at),
+            stop_at: None,
+        };
+        assert_eq!(machine.run(request).exit, ExecutionExit::EventDue { at });
+        assert_eq!(machine.vi.as_ref().unwrap().read(4), 4);
+        let saved = crate::Snapshot::from_bytes(&machine.snapshot_bytes(), &machine).unwrap();
+        let finish = |machine: &mut Machine| {
+            assert_eq!(run_probe(machine, 1).retired, 1);
+            assert_eq!(machine.cpu.time.ticks(), start + 43);
+            assert_eq!(pending_stall(machine), 41);
+            machine.state_digest()
+        };
+        let expected = finish(&mut machine);
+        machine.restore(&saved);
+        assert_eq!(finish(&mut machine), expected);
+    }
+
+    #[test]
+    fn only_clean_load_fills_in_an_open_picture_window_take_the_extra_clock() {
+        const OPEN: u32 = 0x006c_02ec;
+        for (control, width, horizontal, load) in [
+            (3, 320, OPEN, 42),
+            (3, 320, 0, 41),
+            (2, 320, 0x02ec_006c, 41),
+            (2, 0, OPEN, 41),
+            (1, 320, OPEN, 41),
+            (0, 320, OPEN, 41),
+        ] {
+            let mut machine = stall_probe(
+                CACHED_CODE,
+                &[
+                    0,           // warm the instruction line
+                    0x8d00_0000, // lw zero, 0(t0)
+                    0x8d00_0004, // same-line hit
+                    0xad00_0010, // store miss
+                    0x8d00_2010, // dirty replacement
+                ],
+            );
+            machine.cpu.gpr[8] = 0xffff_ffff_8010_0000;
+            let vi = machine.vi.as_mut().unwrap();
+            vi.write(0, control);
+            vi.write(2, width);
+            vi.write(6, 525);
+            vi.write(9, horizontal);
+            vi.write(10, 0x0000_01e0);
+            assert_eq!(run_probe(&mut machine, 1).retired, 1);
+            for delay in [load, 0, 44, 88] {
+                assert_eq!(run_probe(&mut machine, 1).retired, 1);
+                assert_eq!(pending_stall(&machine), delay);
+            }
+        }
+    }
+
+    #[test]
+    fn register_and_unanswered_fills_keep_the_fallback_delay() {
+        // Outside the regular RDRAM load measurements. A second LW to
+        // the same line can hit even if no RDRAM chip answered the fill.
+        for base in [0xffff_ffff_83f0_0000, 0xffff_ffff_8040_0000] {
+            let mut machine = stall_probe(CACHED_CODE, &[0, 0x8d09_0000, 0x8d0a_0000]);
+            machine.cpu.gpr[8] = base;
+            assert_eq!(run_probe(&mut machine, 2).retired, 2, "{base:#x}");
+            assert_eq!(pending_stall(&machine), 44);
+            assert_eq!(run_probe(&mut machine, 1).retired, 1);
+            assert_eq!(machine.cpu.gpr[9], machine.cpu.gpr[10]);
+            assert_eq!(pending_stall(&machine), 0);
+        }
+    }
+
+    #[test]
     fn data_cache_misses_stall_for_the_fill_and_a_dirty_victim() {
-        // Pinned CEN64: a data-cache fill holds the pipeline 44 cycles. The
-        // three lines share one index of the 8 KiB direct-mapped cache.
+        // The three lines share one index. A dirty conflict keeps the
+        // fallback fill and writeback instead of the clean load timing.
         let program = [
             0x3c08_8000, // lui t0, $8000
             0x8d09_1000, // lw t1, $1000(t0): fill
@@ -1979,7 +2116,7 @@ mod tests {
         let mut machine = stall_probe(UNCACHED_CODE, &program);
         let start = machine.cpu.time.ticks();
         let fetch = 38;
-        let owed = [fetch, fetch + 44, fetch, fetch + 44 + 44, fetch + 44];
+        let owed = [fetch, fetch + 41, fetch, fetch + 44 + 44, fetch + 41];
         let mut elapsed = 0;
         for (index, stall) in owed.into_iter().enumerate() {
             assert_eq!(run_probe(&mut machine, 1).retired, 1);
@@ -2177,7 +2314,7 @@ mod tests {
         assert_eq!(run_probe(&mut machine, 1).retired, 1);
         assert_eq!(machine.cpu.time.ticks(), start + 18);
         assert_eq!(machine.cpu.gpr[10], 0x3333_3333);
-        assert_eq!(pending_stall(&machine), 44); // refill
+        assert_eq!(pending_stall(&machine), 41); // clean LW refill
         let expected = machine.state_digest();
         machine.restore(&saved);
         let resumed = machine.run_integer_ir(RunRequest {
@@ -2281,10 +2418,10 @@ mod tests {
         let dirty = 0x2345_6789u32;
         let replacement = 0x3456_789au32;
         // Each operation starts on a clean line and runs again on a dirty line.
-        for (operation, clean, refill, write_back, published, loaded) in [
-            (0xbd15_1000, 6, 44, 10, dirty, replacement), // Hit Writeback Invalidate D
-            (0xbd19_1000, 0, 0, 44, dirty, dirty),        // Hit Writeback D
-            (0xbd11_1000, 0, 44, 0, original, replacement), // Hit Invalidate D
+        for (operation, clean, store_fill, write_back, load_fill, published, loaded) in [
+            (0xbd15_1000, 6, 44, 10, 41, dirty, replacement), // Hit Writeback Invalidate D
+            (0xbd19_1000, 0, 0, 44, 0, dirty, dirty),         // Hit Writeback D
+            (0xbd11_1000, 0, 44, 0, 41, original, replacement), // Hit Invalidate D
         ] {
             let program = [
                 0x8d09_1000,        // lw t1, $1000(t0): fill the line clean
@@ -2306,7 +2443,7 @@ mod tests {
             assert_eq!(run_probe(&mut machine, 1).retired, 1);
             assert_eq!(
                 pending_stall(&machine),
-                refill,
+                store_fill,
                 "store after {operation:#x}"
             );
             assert_eq!(run_probe(&mut machine, 1).retired, 1);
@@ -2354,7 +2491,7 @@ mod tests {
             assert_eq!(run_probe(&mut machine, 1).retired, 1);
             assert_eq!(
                 pending_stall(&machine),
-                refill,
+                load_fill,
                 "reload after {operation:#x}"
             );
             assert_eq!(machine.cpu.register(2), Some(u64::from(loaded)));

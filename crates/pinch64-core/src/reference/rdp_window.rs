@@ -295,6 +295,6 @@ impl Machine {
             && self
                 .dcache
                 .as_ref()
-                .is_some_and(|cache| cache.miss_stall(address, physical) == 0)
+                .is_some_and(|cache| cache.hit(address, physical).is_some())
     }
 }
