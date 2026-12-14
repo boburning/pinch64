@@ -111,6 +111,19 @@ extern "C" fn pinch_player_select_game(player: &mut Player, row: usize) -> bool 
 }
 
 #[unsafe(no_mangle)]
+unsafe extern "C" fn pinch_player_recover_card(
+    player: &mut Player,
+    profile: Text,
+    source: Text,
+) -> bool {
+    let (Some(profile), Some(source)) = (unsafe { profile.path() }, unsafe { source.path() })
+    else {
+        return false;
+    };
+    player.request(Action::RecoverCard { profile, source })
+}
+
+#[unsafe(no_mangle)]
 extern "C" fn pinch_player_confirm_recovery(player: &mut Player) -> bool {
     player.request(Action::ConfirmRecovery)
 }

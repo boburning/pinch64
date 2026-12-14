@@ -28,7 +28,8 @@ ApplicationWindow {
 
     readonly property bool home: player.phase === PlayerModel.Home
     readonly property bool busy: player.pending !== PlayerModel.None
-    readonly property bool pickingFile: gamePicker.visible || cardPicker.visible || recoveryPicker.visible || recoveryGamePicker.visible
+    readonly property bool pickingFile: gamePicker.visible || cardPicker.visible || restoreCardPicker.visible
+        || recoveryPicker.visible || recoveryGamePicker.visible
     readonly property bool canOpen: home && !busy && !pickingFile && !reportDialog.visible
     readonly property bool paused: player.phase === PlayerModel.Paused || player.phase === PlayerModel.Interrupted
     readonly property bool pauseCovered: saveCopyPicker.visible || reportDialog.visible || controllerDialog.visible
@@ -364,6 +365,26 @@ ApplicationWindow {
     }
 
     FileDialog {
+        id: restoreCardPicker
+        objectName: "restoreCardPicker"
+        title: qsTr("Choose a previous Controller Pak from this profile")
+        currentFolder: window.player.profileCardFolder
+        nameFilters: [qsTr("Previous Controller Paks (pinch64-*.raw)")]
+        acceptLabel: qsTr("Review restore")
+        onAccepted: {
+            if (!window.player.recoverCard(selectedFile)) {
+                window.setupFeedback = qsTr("Choose a local previous card from this profile.")
+                window.focusRestoreTarget = restoreCardButton
+            }
+            window.requestFocusRestore()
+        }
+        onRejected: {
+            window.focusRestoreTarget = restoreCardButton
+            window.requestFocusRestore()
+        }
+    }
+
+    FileDialog {
         id: recoveryPicker
         objectName: "recoveryPicker"
         title: qsTr("Choose a copied .sav or a previous .raw cartridge save")
@@ -539,12 +560,13 @@ ApplicationWindow {
     Basic.Dialog {
         id: recoveryConfirmDialog
         objectName: "recoveryConfirmDialog"
+        readonly property bool restoringCard: window.player.recoveringCard
         parent: Overlay.overlay
         palette: window.contentItem.palette
         anchors.centerIn: parent
         width: Math.min(580, window.width - 4 * Theme.space)
         height: Math.min(implicitHeight, window.height - 4 * Theme.space)
-        title: qsTr("Replace cartridge save?")
+        title: restoringCard ? qsTr("Restore previous card?") : qsTr("Replace cartridge save?")
         modal: true
         focus: true
         closePolicy: Popup.CloseOnEscape
@@ -555,9 +577,9 @@ ApplicationWindow {
         }
         onClosed: {
             recoveryConfirmationGuard.stop()
-            if (player.pending === PlayerModel.ConfirmingRecovery) {
-                window.focusRestoreTarget = importSaveButton
-                player.cancelOpen()
+            if (window.player.pending === PlayerModel.ConfirmingRecovery) {
+                window.focusRestoreTarget = restoringCard ? restoreCardButton : importSaveButton
+                window.player.cancelOpen()
             }
             window.requestFocusRestore()
         }
@@ -571,7 +593,7 @@ ApplicationWindow {
                 window.navigateActions(command, [cancelRecoveryButton, replaceRecoveryButton])
         }
 
-        // Block a double-click or queued activation from the game selection.
+        // Block a double-click or queued activation from the selection.
         ConfirmationTimer {
             id: recoveryConfirmationGuard
             interval: Application.styleHints.mouseDoubleClickInterval
@@ -604,35 +626,42 @@ ApplicationWindow {
                 x: Theme.space / 2
                 width: recoveryDetails.contentWidth - 2 * Theme.space
                 spacing: Theme.space
-                Label {
+                Basic.Label {
                     id: recoveryConfirmationWarning
                     objectName: "recoveryConfirmationWarning"
                     Layout.fillWidth: true
-                    text: qsTr("If the saves differ, Pinch64 will keep the stored save as a previous copy. Your selected copy stays in place.")
+                    text: recoveryConfirmDialog.restoringCard
+                        ? qsTr("This restores the entire Controller Pak, including saves for every game on it. If the copies differ, Pinch64 will keep the stored card as a previous copy. Your selected copy stays in place.")
+                        : qsTr("If the saves differ, Pinch64 will keep the stored save as a previous copy. Your selected copy stays in place.")
                     color: Theme.text
                     wrapMode: Text.Wrap
                     Accessible.role: Accessible.Paragraph
                 }
-                Label {
-                    objectName: "recoveryConfirmationGame"
+                Basic.Label {
+                    objectName: recoveryConfirmDialog.restoringCard ? "recoveryConfirmationCard" : "recoveryConfirmationGame"
                     Layout.fillWidth: true
-                    text: qsTr("Game\n%1").arg(player.gameName)
+                    text: recoveryConfirmDialog.restoringCard ? window.player.recoveryCardName
+                        : qsTr("Game\n%1").arg(window.player.gameName)
                     textFormat: Text.PlainText
                     color: Theme.text
                     wrapMode: Text.Wrap
                 }
-                Label {
+                Basic.Label {
                     objectName: "recoveryConfirmationSource"
                     Layout.fillWidth: true
-                    text: qsTr("Selected save copy\n%1").arg(player.recoverySourcePath)
+                    text: recoveryConfirmDialog.restoringCard
+                        ? qsTr("Selected card copy\n%1").arg(window.player.recoverySourcePath)
+                        : qsTr("Selected save copy\n%1").arg(window.player.recoverySourcePath)
                     textFormat: Text.PlainText
                     color: Theme.text
                     wrapMode: Text.Wrap
                 }
-                Label {
+                Basic.Label {
                     objectName: "recoveryConfirmationDestination"
                     Layout.fillWidth: true
-                    text: qsTr("Stored cartridge save\n%1").arg(player.recoveryDestinationPath)
+                    text: recoveryConfirmDialog.restoringCard
+                        ? qsTr("Stored Controller Pak\n%1").arg(window.player.recoveryDestinationPath)
+                        : qsTr("Stored cartridge save\n%1").arg(window.player.recoveryDestinationPath)
                     textFormat: Text.PlainText
                     color: Theme.text
                     wrapMode: Text.Wrap
@@ -645,11 +674,11 @@ ApplicationWindow {
             Keys.onUpPressed: recoveryDetails.scrollPage(-1)
             Keys.onDownPressed: recoveryDetails.scrollPage(1)
 
-            Label {
+            Basic.Label {
                 Layout.fillWidth: true
                 Layout.leftMargin: 2 * Theme.space
                 Layout.rightMargin: 2 * Theme.space
-                visible: player.controllerPauseAvailable
+                visible: window.player.controllerPauseAvailable
                 text: qsTr("Up/down to scroll · Left/right to choose · Back to cancel")
                 color: Theme.secondary
                 wrapMode: Text.WordWrap
@@ -678,14 +707,14 @@ ApplicationWindow {
                     Layout.fillWidth: true
                     Layout.minimumWidth: 0
                     wrapMode: Text.Wrap
-                    enabled: recoveryConfirmDialog.opened && player.pending === PlayerModel.ConfirmingRecovery
+                    enabled: recoveryConfirmDialog.opened && window.player.pending === PlayerModel.ConfirmingRecovery
                         && !recoveryConfirmationGuard.active
-                    text: qsTr("Replace cartridge save")
+                    text: recoveryConfirmDialog.restoringCard ? qsTr("Restore whole card") : qsTr("Replace cartridge save")
                     Accessible.description: recoveryConfirmationWarning.text
                     Keys.onReturnPressed: event => { if (!event.isAutoRepeat) click() }
                     Keys.onEnterPressed: event => { if (!event.isAutoRepeat) click() }
                     Keys.onSpacePressed: event => { event.accepted = event.isAutoRepeat }
-                    onClicked: if (enabled) player.confirmRecovery()
+                    onClicked: if (enabled) window.player.confirmRecovery()
                 }
             }
         }
@@ -1125,11 +1154,11 @@ ApplicationWindow {
                 window.revealScrollItem(homeView, openError)
             // Card feedback can wrap after the Flow is laid out or after
             // the file picker returns focus. Keep the action in view too.
-            if (window.home && (focused === createCardButton || focused === importCardButton)
+            if (window.home && (focused === createCardButton || focused === importCardButton || focused === restoreCardButton)
                     && setupMessage.visible)
                 window.revealScrollItem(homeView, setupMessage)
             if (window.home && [openButton, gameSetupButton, expansionPak, disconnectPause, slot1.mode, slot1.control, slot2.mode, slot2.control,
-                                slot3.mode, slot3.control, slot4.mode, slot4.control, saveSetupButton, resetSetupButton, clearControllerOverridesButton, importCardButton, createCardButton, importSaveButton, openPausedButton, openBufferedButton, homeDiagnosticButton].includes(focused))
+                                slot3.mode, slot3.control, slot4.mode, slot4.control, saveSetupButton, resetSetupButton, clearControllerOverridesButton, importCardButton, createCardButton, importSaveButton, restoreCardButton, openPausedButton, openBufferedButton, homeDiagnosticButton].includes(focused))
                 window.revealScrollItem(homeView, focused)
         }
 
@@ -1200,7 +1229,8 @@ ApplicationWindow {
                                 id: openButton
                                 objectName: "openGameButton"
                                 primary: true
-                                text: window.player.pending === PlayerModel.Recovering ? qsTr("Importing save…")
+                                text: window.player.pending === PlayerModel.Recovering
+                                    ? (window.player.recoveringCard ? qsTr("Restoring card…") : qsTr("Importing save…"))
                                     : window.player.pending === PlayerModel.Opening ? (window.player.selectingSave ? qsTr("Checking game…") : qsTr("Opening game…"))
                                     : qsTr("Open game")
                                 enabled: window.canOpen
@@ -1380,6 +1410,17 @@ ApplicationWindow {
                                     onClicked: {
                                         window.setupFeedback = ""
                                         recoveryPicker.open()
+                                    }
+                                }
+                                PlayerButton {
+                                    id: restoreCardButton
+                                    objectName: "restoreCardButton"
+                                    text: qsTr("Restore previous card…")
+                                    Accessible.description: qsTr("Choose a .raw copy from the card’s .mpk.previous folder. Restoring it replaces every save on that card.")
+                                    enabled: window.canOpen
+                                    onClicked: {
+                                        window.setupFeedback = ""
+                                        restoreCardPicker.open()
                                     }
                                 }
                                 Basic.Label {

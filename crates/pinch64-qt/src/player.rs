@@ -358,6 +358,10 @@ fn motor(session: &CartridgeSession, port: usize) -> Option<bool> {
 pub(crate) enum Action {
     Open(OpenGame),
     Select(usize),
+    RecoverCard {
+        profile: PathBuf,
+        source: PathBuf,
+    },
     ConfirmRecovery,
     CancelChoice,
     Pause,
@@ -1053,7 +1057,8 @@ impl Player {
                 self.exchange.cancel_open.store(false, Ordering::Relaxed);
                 Pending::Opening
             }
-            (Action::ConfirmRecovery, Phase::Home, Pending::ConfirmingRecovery) => {
+            (Action::RecoverCard { .. }, Phase::Home, Pending::None)
+            | (Action::ConfirmRecovery, Phase::Home, Pending::ConfirmingRecovery) => {
                 Pending::Recovering
             }
             (
@@ -1124,8 +1129,13 @@ impl Player {
             } else {
                 Recovery::None
             };
+        } else if matches!(action, Action::RecoverCard { .. }) {
+            output.recovery = Recovery::Selecting;
         }
-        let prepare_input = matches!(&action, Action::Open(_) | Action::Select(_));
+        let prepare_input = matches!(
+            &action,
+            Action::Open(_) | Action::Select(_) | Action::RecoverCard { .. }
+        );
         let importing = output.recovery == Recovery::Selecting;
         let entering_game = !importing
             && matches!(
@@ -2125,18 +2135,34 @@ fn pause_for_paks(output: &mut Output, remaining: &mut u8, idle: bool) -> bool {
 }
 
 // Never keep a writer or an open game file while waiting for a choice.
-// Reopen the same member and bind confirmation to its canonical game.
+enum RecoveryMedia {
+    Cartridge {
+        request: OpenGame,
+        row: Option<usize>,
+    },
+    Card {
+        profile: PathBuf,
+        source: PathBuf,
+    },
+}
+
 struct RecoveryChoice {
-    request: OpenGame,
-    row: Option<usize>,
+    media: RecoveryMedia,
     digest: [u8; 32],
     replacement: crate::progress::Replacement,
 }
 
 impl RecoveryChoice {
     fn commit(self, cancel: &AtomicBool) -> Result<(), crate::progress::RecoveryError> {
-        use crate::progress::{RecoveryError, recover_cartridge};
-        let image = match (content::open(&self.request.game, cancel), self.row) {
+        use crate::progress::{RecoveryError, recover_card, recover_cartridge};
+        let (request, row) = match self.media {
+            RecoveryMedia::Card { profile, source } => {
+                return recover_card(&profile, &source, Some(&self.replacement));
+            }
+            RecoveryMedia::Cartridge { request, row } => (request, row),
+        };
+        // Reopen the same member and bind confirmation to its canonical game.
+        let image = match (content::open(&request.game, cancel), row) {
             (Ok(Content::Ready(image)), None) => image,
             (Ok(Content::Choose(archive)), Some(row)) => archive
                 .select(row, cancel)
@@ -2147,12 +2173,34 @@ impl RecoveryChoice {
             return Err(RecoveryError::Changed);
         }
         recover_cartridge(
-            &self.request.profile,
-            &self.request.game,
+            &request.profile,
+            &request.game,
             &image,
-            self.request.recovery.as_deref().expect("selected save"),
+            request.recovery.as_deref().expect("selected save"),
             Some(&self.replacement),
         )
+    }
+}
+
+fn recovery_prompt(
+    choice: &mut Option<RecoveryChoice>,
+    media: RecoveryMedia,
+    digest: [u8; 32],
+    result: Result<(), crate::progress::RecoveryError>,
+) -> Output {
+    let Err(crate::progress::RecoveryError::Confirm(replacement)) = result else {
+        return recovery_result(digest, result);
+    };
+    *choice = Some(RecoveryChoice {
+        media,
+        digest,
+        replacement,
+    });
+    Output {
+        pending: Pending::ConfirmingRecovery,
+        recovery: Recovery::Selecting,
+        save_digest: digest,
+        ..Output::default()
     }
 }
 
@@ -2225,6 +2273,16 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
         };
         pak_wait = 0;
         match action {
+            Action::RecoverCard { profile, source } => {
+                let result = crate::progress::recover_card(&profile, &source, None);
+                let output = recovery_prompt(
+                    &mut recovery_choice,
+                    RecoveryMedia::Card { profile, source },
+                    [0; 32],
+                    result,
+                );
+                *exchange.output.lock().unwrap() = output;
+            }
             Action::ConfirmRecovery => {
                 let selected = recovery_choice.take().expect("a replacement is pending");
                 let digest = selected.digest;
@@ -2286,26 +2344,22 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
                         }
                         output.pending = Pending::Recovering;
                     }
-                    use crate::progress::{RecoveryError, recover_cartridge};
-                    let digest = image.sha256();
-                    let result =
-                        recover_cartridge(&request.profile, &request.game, &image, source, None);
-                    let output = if let Err(RecoveryError::Confirm(replacement)) = result {
-                        recovery_choice = Some(RecoveryChoice {
+                    let result = crate::progress::recover_cartridge(
+                        &request.profile,
+                        &request.game,
+                        &image,
+                        source,
+                        None,
+                    );
+                    let output = recovery_prompt(
+                        &mut recovery_choice,
+                        RecoveryMedia::Cartridge {
                             request,
                             row: member,
-                            digest,
-                            replacement,
-                        });
-                        Output {
-                            pending: Pending::ConfirmingRecovery,
-                            recovery: Recovery::Selecting,
-                            save_digest: digest,
-                            ..Output::default()
-                        }
-                    } else {
-                        recovery_result(digest, result)
-                    };
+                        },
+                        image.sha256(),
+                        result,
+                    );
                     *exchange.output.lock().unwrap() = output;
                     continue;
                 }

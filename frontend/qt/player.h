@@ -71,6 +71,9 @@ class PlayerModel final : public QObject {
     Q_PROPERTY(bool hasState READ hasState NOTIFY statusChanged)
     Q_PROPERTY(bool recoveryFailed READ recoveryFailed NOTIFY statusChanged)
     Q_PROPERTY(bool selectingSave READ selectingSave NOTIFY statusChanged)
+    Q_PROPERTY(bool recoveringCard READ recoveringCard NOTIFY statusChanged)
+    Q_PROPERTY(QUrl profileCardFolder READ profileCardFolder CONSTANT)
+    Q_PROPERTY(QString recoveryCardName READ recoveryCardName NOTIFY statusChanged)
     Q_PROPERTY(QString recoverySourcePath READ recoverySourcePath NOTIFY statusChanged)
     Q_PROPERTY(QString recoveryDestinationPath READ recoveryDestinationPath NOTIFY statusChanged)
     Q_PROPERTY(QString recoveryFeedback READ recoveryFeedback NOTIFY statusChanged)
@@ -167,6 +170,9 @@ public:
         return m_view.recovery != NoRecovery && m_view.recovery != Selecting && m_view.recovery != Imported;
     }
     bool selectingSave() const { return m_view.recovery == Selecting; }
+    bool recoveringCard() const { return m_cardRecovery; }
+    QUrl profileCardFolder() const;
+    QString recoveryCardName() const;
     QString recoverySourcePath() const { return m_recoverySourcePath; }
     QString recoveryDestinationPath() const;
     QString recoveryFeedback() const;
@@ -198,6 +204,7 @@ public:
     Q_INVOKABLE void openBuffered(const QUrl &file);
     Q_INVOKABLE void openPaused(const QUrl &file);
     Q_INVOKABLE bool recoverSave(const QUrl &game, const QUrl &source);
+    Q_INVOKABLE bool recoverCard(const QUrl &source);
     Q_INVOKABLE void selectGame(int row);
     Q_INVOKABLE void confirmRecovery();
     Q_INVOKABLE void cancelOpen();
@@ -231,6 +238,8 @@ signals:
 
 private:
     QString savePath() const;
+    QString cardRecoveryFileName() const;
+    QString cardRecoveryFeedback() const;
     QString clockPath() const;
     QString gameCardPath(const QString &extension) const;
     bool clockOnly() const;
@@ -257,6 +266,7 @@ private:
     QString m_brand;
     QString m_gameName;
     QString m_recoverySourcePath;
+    bool m_cardRecovery = false;
     QStringList m_archiveGames;
     QTimer m_poll;
     QImage m_frame;

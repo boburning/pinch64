@@ -3307,6 +3307,63 @@ void Workflow::createControllerCards()
         QVERIFY(file.open(QIODevice::ReadOnly));
         QCOMPARE(file.readAll(), created[0]);
     }
+
+    // With all slots occupied, a retained generation can be returned to
+    // the bound game card without changing any controller assignments.
+    auto current = created[0];
+    current[0x700] = 0x42;
+    QFile occupied(active);
+    QVERIFY(occupied.open(QIODevice::WriteOnly));
+    QCOMPARE(occupied.write(current), current.size());
+    occupied.close();
+    auto *restore = item(window, "restoreCardButton");
+    auto *restorePicker = window->findChild<QObject *>(QStringLiteral("restoreCardPicker"));
+    auto *confirm = window->findChild<QObject *>(QStringLiteral("recoveryConfirmDialog"));
+    auto *cancel = item(window, "cancelRecoveryButton");
+    auto *replace = item(window, "replaceRecoveryButton");
+    QVERIFY(restore && restorePicker && confirm && cancel && replace);
+    const auto choosePrevious = [&] {
+        QVERIFY(restorePicker->setProperty("selectedFile", QUrl::fromLocalFile(retained)));
+        press(restore);
+        QTRY_VERIFY(pickerReady(window, restorePicker));
+        QVERIFY(QMetaObject::invokeMethod(restorePicker, "accept"));
+        QTRY_VERIFY(!restorePicker->property("visible").toBool());
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+        QTRY_COMPARE(player.pending(), PlayerModel::ConfirmingRecovery);
+        QTRY_VERIFY(confirm->property("opened").toBool() && visibleFocus(cancel));
+        const auto *destination = item(window, "recoveryConfirmationDestination");
+        const auto *source = item(window, "recoveryConfirmationSource");
+        QVERIFY(destination && source);
+        QVERIFY(destination->property("text").toString().contains(QDir::toNativeSeparators(active)));
+        QVERIFY(source->property("text").toString().contains(QDir::toNativeSeparators(retained)));
+        for (auto *button : {cancel, replace})
+            QTRY_VERIFY(window->contentItem()->boundingRect().contains(button->mapRectToScene(button->boundingRect())));
+    };
+    choosePrevious();
+    QTest::keyClick(window, Qt::Key_Escape);
+    QTRY_COMPARE(player.pending(), PlayerModel::None);
+    QTRY_VERIFY(visibleFocus(restore));
+    QVERIFY(occupied.open(QIODevice::ReadOnly));
+    QCOMPARE(occupied.readAll(), current);
+    occupied.close();
+
+    choosePrevious();
+    QTRY_VERIFY(replace->isEnabled());
+    press(replace);
+    QTRY_COMPARE(player.pending(), PlayerModel::None);
+    QTRY_VERIFY(player.recoveryFeedback().startsWith(QStringLiteral("Previous Controller Pak restored.")));
+    const auto previousHash = QCryptographicHash::hash(current, QCryptographicHash::Sha256).toHex();
+    QFile previous(history.filePath(QStringLiteral("pinch64-%1.raw").arg(QString::fromLatin1(previousHash))));
+    QVERIFY(previous.open(QIODevice::ReadOnly));
+    QCOMPARE(previous.readAll(), current);
+    QVERIFY(owner.open(QIODevice::ReadOnly));
+    QCOMPARE(owner.readAll(), binding);
+    for (const auto &path : {active, retained}) {
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QCOMPARE(file.readAll(), created[0]);
+    }
     QCOMPARE(readCard(1), created[0]);
     QCOMPARE(readCard(2), existingSecond);
     QCOMPARE(readCard(3), created[1]);
