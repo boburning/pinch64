@@ -16,6 +16,7 @@ const TABLE: u32 = 0x3400;
 const DESTINATION: PhysicalAddress = PhysicalAddress(0x2700);
 const LAP: u64 = 9;
 const CLOCKS: u64 = 11; // A consumer immediately follows each cached load.
+const COPY_WORD: u32 = 0x0040_4021; // addu t0, v0, zero
 
 const fn cached(address: u32) -> VirtualAddress {
     VirtualAddress(0xffff_ffff_8000_0000 | address as u64)
@@ -36,6 +37,10 @@ fn copy(machine: &Machine) -> Machine {
 }
 
 fn warm_loop(warm_second_lookup: bool) -> Machine {
+    warm_loop_with_value_write(warm_second_lookup, COPY_WORD)
+}
+
+fn warm_loop_with_value_write(warm_second_lookup: bool, value_write: u32) -> Machine {
     let program: Vec<_> = [
         0x9120_0000, // lbu zero, 0(t1) (cached destination alias)
         if warm_second_lookup {
@@ -47,7 +52,7 @@ fn warm_loop(warm_second_lookup: bool) -> Machine {
         0x0002_1080, // sll v0, v0, 2
         0x00c2_1021, // addu v0, a2, v0
         0x8c42_0000, // lw v0, 0(v0)
-        0x0040_4021, // addu t0, v0, zero
+        value_write,
         0x2463_0001, // addiu v1, v1, 1
         0x2484_0002, // addiu a0, a0, 2
         0x1465_fff8, // bne v1, a1, loop
@@ -111,7 +116,7 @@ fn cached_store_loop_matches_ir_through_the_final_slot_and_interlock() {
         retired: request.instruction_budget,
     };
     assert_eq!(
-        batch.run_store_loop(&request, 0, EDGE),
+        batch.run_store_loop(&request, 0, EDGE, &mut Cache::default()),
         Some(expected.retired)
     );
     assert_eq!(candidate.run(request), expected);
@@ -155,7 +160,10 @@ fn cached_store_loop_leaves_a_lookup_miss_after_a_committed_slot() {
     let mut batch = warm_loop(false);
     let start = batch.cpu.time.ticks();
     let mut reference = copy(&batch);
-    assert_eq!(batch.run_store_loop(&budget(128), 0, EDGE), Some(LAP));
+    assert_eq!(
+        batch.run_store_loop(&budget(128), 0, EDGE, &mut Cache::default()),
+        Some(LAP)
+    );
     assert_eq!(reference.run_integer_ir(budget(LAP)).run.retired, LAP);
     assert_eq!(batch.state_digest(), reference.state_digest());
     assert_eq!(batch.cpu.pc, LOOP);
@@ -178,6 +186,47 @@ fn cached_store_loop_leaves_a_lookup_miss_after_a_committed_slot() {
 }
 
 #[test]
+fn cached_store_loop_revalidates_its_body_and_load_interlocks() {
+    let request = budget(128);
+    let mut cache = Cache::default();
+    // Keep the second lookup cold so each successful batch commits exactly one lap.
+    assert_eq!(
+        warm_loop(false).run_store_loop(&request, 0, EDGE, &mut cache),
+        Some(LAP)
+    );
+    let first_body = cache.body.as_ptr();
+    let one_lap = RunReport {
+        exit: ExecutionExit::BudgetExhausted,
+        retired: LAP,
+    };
+    for (value_write, result, clocks, value, bytes) in [
+        (COPY_WORD, Some(LAP), CLOCKS, 0x1234_5678, [0x56, 0x78]),
+        // ADDIU writes a constant without consuming the preceding LW.
+        (0x2408_1357, Some(LAP), CLOCKS - 1, 0x1357, [0x13, 0x57]),
+        // ADDI produces the same value in IR, but checked arithmetic is ineligible.
+        (0x2008_1357, None, CLOCKS - 1, 0x1357, [0x13, 0x57]),
+    ] {
+        let mut batch = warm_loop_with_value_write(false, value_write);
+        let mut reference = copy(&batch);
+        let start = batch.cpu.time.ticks();
+        assert_eq!(batch.run_store_loop(&request, 0, EDGE, &mut cache), result);
+        if value_write == COPY_WORD {
+            assert_eq!(cache.body.as_ptr(), first_body);
+        }
+        if result.is_none() {
+            assert_eq!(batch.state_digest(), reference.state_digest());
+            assert_eq!(batch.run(budget(LAP)), one_lap);
+        }
+        assert_eq!(reference.run_integer_ir(budget(LAP)).run, one_lap);
+        assert_eq!(batch.cpu.pc, LOOP);
+        assert_eq!(batch.cpu.time.ticks(), start + clocks);
+        assert_eq!(batch.cpu.gpr[8], value);
+        assert_eq!(batch.observe_bytes(DESTINATION, 2), Some(&bytes[..]));
+        assert_eq!(batch.state_digest(), reference.state_digest());
+    }
+}
+
+#[test]
 fn cached_store_loop_respects_an_event_before_the_delay_slot() {
     let mut batch = warm_loop(true);
     let at = GuestTime::from_ticks(batch.cpu.time.ticks() + 7 * CLOCKS - 1);
@@ -187,7 +236,10 @@ fn cached_store_loop_respects_an_event_before_the_delay_slot() {
         event_at: Some(at),
         ..budget(128)
     };
-    assert_eq!(batch.run_store_loop(&request, 0, EDGE), Some(6 * LAP));
+    assert_eq!(
+        batch.run_store_loop(&request, 0, EDGE, &mut Cache::default()),
+        Some(6 * LAP)
+    );
     let expected = RunReport {
         exit: ExecutionExit::EventDue { at },
         retired: 7 * LAP - 1,
@@ -233,7 +285,10 @@ fn cached_store_loop_stops_before_a_device_tick_even_without_an_interrupt() {
     assert_eq!(machine.device_deadline, read);
     assert!(machine.idle_device_deadline() > read);
     let mut reference = copy(&machine);
-    assert_eq!(machine.run_store_loop(&budget(128), 0, EDGE), Some(6 * LAP));
+    assert_eq!(
+        machine.run_store_loop(&budget(128), 0, EDGE, &mut Cache::default()),
+        Some(6 * LAP)
+    );
     assert_eq!(
         reference.run_integer_ir(budget(6 * LAP)).run.retired,
         6 * LAP

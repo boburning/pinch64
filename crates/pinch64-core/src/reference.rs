@@ -117,6 +117,7 @@ impl Machine {
         #[cfg(feature = "native-cpu")] mut native: Option<&mut native::NativeCpu>,
     ) -> IntegerIrReport {
         let mut observed_edge = None;
+        let mut store_loop_cache = store_loop::Cache::default();
         let mut retired = 0;
         let mut ir_retired = 0;
         // The host may have changed devices between requests, and a restore
@@ -258,7 +259,8 @@ impl Machine {
             }
             if !NATIVE
                 && let Some(edge) = observed_edge.take()
-                && let Some(count) = self.run_store_loop(&request, retired, edge)
+                && let Some(count) =
+                    self.run_store_loop(&request, retired, edge, &mut store_loop_cache)
             {
                 retired += count;
                 continue;
@@ -487,7 +489,7 @@ impl Machine {
             InstructionFlow::Sequential => match self.cpu.delay_slot {
                 Some(slot) => {
                     // Probe self-branches, status and Count waits, and padded
-                    // loops beyond the native 24-word region limit.
+                    // loops of 25 through 128 instructions.
                     self.idle_hint = match slot.branch_pc.0.wrapping_sub(slot.resume_pc.0) {
                         8 => instruction == 0 || instruction >> 26 == 0x37, // status poll
                         0 | 12 => instruction == 0,
@@ -1655,6 +1657,35 @@ impl Machine {
         {
             self.charge_stall(cpu_stall::READ_INTERLOCK);
         }
+    }
+
+    /// Copy resident instructions without fetching or changing cache state.
+    /// A failed read leaves any earlier lines in the destination unused.
+    fn cached_kernel_words(
+        &self,
+        mut address: VirtualAddress,
+        mut remaining: &mut [u32],
+    ) -> Option<()> {
+        let cop0 = self.cop0.as_ref()?;
+        if cop0.address_mode().0 != OperatingMode::Kernel || !address.0.is_multiple_of(4) {
+            return None;
+        }
+        let cache = self.icache.as_ref()?;
+        // A 32-byte I-cache line cannot cross a translation boundary.
+        // Recheck each live virtual index and physical tag on every entry.
+        while !remaining.is_empty() {
+            let physical = Self::cached_kernel_physical(cop0, address, Access::Fetch)?;
+            let line = cache.line_bytes(address, physical)?;
+            let offset = address.0 as usize % crate::icache::LINE_BYTES;
+            let (instructions, _) = line[offset..].as_chunks::<4>();
+            let (part, rest) = remaining.split_at_mut(remaining.len().min(instructions.len()));
+            for (word, bytes) in part.iter_mut().zip(instructions) {
+                *word = u32::from_be_bytes(*bytes);
+            }
+            address.0 = address.0.checked_add(part.len() as u64 * 4)?;
+            remaining = rest;
+        }
+        Some(())
     }
 
     /// Never fetch, fill a line or touch the bus during timing inspection.

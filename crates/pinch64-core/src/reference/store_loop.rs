@@ -8,6 +8,8 @@
 use super::*;
 use crate::integer_ir::{Action, Expression, Operand};
 
+const MAX_BODY_WORDS: usize = 22;
+
 enum Operation {
     Write(usize, Expression),
     ReadByte(usize, Operand),
@@ -42,19 +44,29 @@ fn evaluate(body: &[Operation], machine: &Machine, layout: ri::RdramMap) -> Opti
     Some(gpr)
 }
 
+// One decoded body per run request. The branch word participates in
+// the last load interlock. The store slot is decoded live on every entry.
+#[derive(Default)]
+pub(super) struct Cache {
+    words: Vec<u32>,
+    body: Vec<Operation>,
+    waits: u64,
+}
+
 impl Machine {
     pub(super) fn run_store_loop(
         &mut self,
         request: &RunRequest,
         retired: u64,
         edge: DelaySlot,
+        cache: &mut Cache,
     ) -> Option<u64> {
         let start = self.cpu.pc;
         // Four to 22 body instructions, plus the branch and its slot.
         let bytes = edge.branch_pc.0.checked_sub(start.0)?;
         if start != edge.resume_pc
             || self.cpu.delay_slot.is_some()
-            || !(16..=88).contains(&bytes)
+            || !(16..=MAX_BODY_WORDS as u64 * 4).contains(&bytes)
             || !start.is_kseg0()
             || request.stop_at.is_some()
         {
@@ -99,7 +111,10 @@ impl Machine {
         else {
             return None;
         };
-        let branch = self.cached_kernel_instruction(edge.branch_pc)?;
+        let mut live = [0; MAX_BODY_WORDS + 1];
+        let words = &mut live[..=bytes as usize / 4];
+        self.cached_kernel_words(start, words)?;
+        let (&branch, instructions) = words.split_last()?;
         let Action::Branch {
             condition,
             take_when_true,
@@ -113,46 +128,55 @@ impl Machine {
         if i64::from(offset) * 4 + bytes as i64 + 4 != 0 {
             return None;
         }
-        // Each hit has the same successor instruction on every lap.
-        let mut body = Vec::with_capacity(bytes as usize / 4);
-        let mut producer = None::<poll::Producer>;
-        let mut waits = 0;
-        for i in 0..bytes / 4 {
-            let word = self.cached_kernel_instruction(VirtualAddress(start.0 + i * 4))?;
-            if let Some(p) = producer.take() {
-                waits += u64::from(p.internal_wait(word));
-            }
-            body.push(match IntegerOp::lower(word, Some(cop0))?.0 {
-                Action::Write { output, expression } if output != 0 => {
-                    Operation::Write(output, expression)
+        // Kernel KSEG0 fixes the lowering mode. The cache holds no live
+        // operands, addresses or data. Each iteration checks those anew.
+        if cache.words != words {
+            // Each hit has the same successor instruction on every lap.
+            let mut body = Vec::with_capacity(instructions.len());
+            let mut producer = None::<poll::Producer>;
+            let mut waits = 0;
+            for &word in instructions {
+                if let Some(p) = producer.take() {
+                    waits += u64::from(p.internal_wait(word));
                 }
-                Action::Load {
-                    output,
-                    base,
-                    displacement: 0,
-                    width,
-                    unsigned,
-                } if output != 0 => {
-                    producer = Some(poll::Producer::Load(output));
-                    match (width, unsigned) {
-                        (DataWidth::Byte, true) => Operation::ReadByte(output, base),
-                        (DataWidth::Word, false) => Operation::ReadWord(output, base),
-                        _ => return None,
+                body.push(match IntegerOp::lower(word, Some(cop0))?.0 {
+                    Action::Write { output, expression } if output != 0 => {
+                        Operation::Write(output, expression)
                     }
-                }
-                _ => return None,
-            });
+                    Action::Load {
+                        output,
+                        base,
+                        displacement: 0,
+                        width,
+                        unsigned,
+                    } if output != 0 => {
+                        producer = Some(poll::Producer::Load(output));
+                        match (width, unsigned) {
+                            (DataWidth::Byte, true) => Operation::ReadByte(output, base),
+                            (DataWidth::Word, false) => Operation::ReadWord(output, base),
+                            _ => return None,
+                        }
+                    }
+                    _ => return None,
+                });
+            }
+            if let Some(p) = producer {
+                waits += u64::from(p.internal_wait(branch));
+            }
+
+            cache.words.clear();
+            cache.words.extend_from_slice(words);
+            cache.body = body;
+            cache.waits = waits;
         }
-        if let Some(p) = producer {
-            waits += u64::from(p.internal_wait(branch));
-        }
+        let waits = cache.waits;
         let length = bytes / 4 + 2;
         let layout = self.rdram_map();
         let mut count = 0;
         let mut elapsed = 0;
         let mut pending = 0;
         while budget - count >= length && room - elapsed >= u64::from(pending) + length + waits {
-            let Some(gpr) = evaluate(&body, self, layout) else {
+            let Some(gpr) = evaluate(&cache.body, self, layout) else {
                 break;
             };
             let addr = VirtualAddress(
