@@ -124,6 +124,25 @@
           ]
         },
         {
+          "id": "jam-64beats-four-left",
+          "origin": "project",
+          "build": "07b7d4c7ee612352fa36032df6052fad5a77c4de",
+          "host": "Linux x86-64, Rust 1.100.1 release, Xeon 8573C, Mesa 25.0.7 llvmpipe Vulkan 1.4.305",
+          "adapter": "Headless rdp, unpaced, captured PCM",
+          "cpu": "reference",
+          "rdram_mib": 4,
+          "setup": "Fresh timed EEPROM, four scripted controllers, no Paks.",
+          "scenario": "Join four players in For fun! Score the opening 64Beats note with two ports and move one input to a different player.",
+          "level": "Gameplay demonstrated",
+          "outcome": "passed",
+          "result": "The note pointed left. The earlier C-Down input scored zero. C-Left at request 1884 through 1887 scored 63 each on ports 1 and 3. Moving the second input to port 2 moved the score with it. Other lanes stayed at zero. Mixed native matched all three reference runs through request 1896.",
+          "limits": "Directions can vary. Two EEPROM writes met a busy device. No cold restart, physical controller, listening or speed check.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7684276882"
+          ],
+          "compared_with": "jam-64beats-four-players"
+        },
+        {
           "id": "jam-64beats-retroarch",
           "origin": "project",
           "build": "e62d1bd08389b2dfdb9272768d672b8e5c574858",
@@ -1108,6 +1127,25 @@
           "evidence": [
             "https://github.com/boburning/pinch64/issues/35#issuecomment-7679254369"
           ]
+        },
+        {
+          "id": "free64doom-qt-auto-return",
+          "origin": "project",
+          "build": "7a7d3f58d752f6043f8c1a74f36259472b0955b3",
+          "host": "Linux x86-64, Rust 1.100.1 release, Xeon 8573C, Mesa 25.0.7 llvmpipe Vulkan 1.4.305",
+          "adapter": "Qt 6.12.1 player, XCB, software Quick, SDL dummy audio",
+          "cpu": "reference",
+          "rdram_mib": 8,
+          "setup": "Fresh profile, keyboard on controller 1, no gamepads. Auto selected 8 MiB and a dedicated Controller Pak on port 1.",
+          "scenario": "Launch the raw game, move in the first level and save. End the session, close the player and load from the same profile through a ZIP containing a renamed v64.",
+          "level": "Gameplay demonstrated",
+          "outcome": "passed",
+          "result": "The game confirmed the save and the cold load over the same scene. The 32 KiB card and owner file stayed byte-identical through reload. No numbered card was created.",
+          "limits": "An earlier input sequence missed Save Game. No later levels, listening test, real-time playback or physical controller check.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7684767182"
+          ],
+          "compared_with": "free64doom-qt-card"
         },
         {
           "id": "free64doom-retroarch-auto",
