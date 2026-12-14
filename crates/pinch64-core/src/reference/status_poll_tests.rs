@@ -148,6 +148,30 @@ fn pi_poll_slot_interlocks_with_both_fields_of_the_next_load() {
 }
 
 #[test]
+fn long_branch_into_pi_poll_preserves_the_slot_load_interlock() {
+    let mut candidate = pi_poll_with_slot(0xdfa3_0038, PI_BASE); // ld v1, 56(sp)
+    let branch = VirtualAddress(LOOP.0 + 92);
+    candidate.ram[0x1060..0x1064].copy_from_slice(&0x1000_ffe8u32.to_be_bytes()); // b poll
+    candidate.ram[0x1064..0x1068].copy_from_slice(&0x0120_4825u32.to_be_bytes()); // or t1,t1,zero
+    candidate.cpu.pc = branch;
+    candidate.cpu.gpr[2] = 1;
+    candidate.fetch_instruction(branch).unwrap(); // Warm the incoming edge.
+    let mut control = Machine::new(ENTRY);
+    control.restore(&candidate.snapshot());
+    let start = candidate.cpu.time.ticks();
+    check_run(
+        &mut candidate,
+        &mut control,
+        request(7),
+        ExecutionExit::BudgetExhausted,
+        7,
+    );
+    // Incoming branch and slot, one 43-clock lap, then the next LW.
+    assert_eq!(candidate.cpu.time.ticks(), start + 46);
+    assert_eq!(candidate.cpu_stall.unwrap().pending, 38);
+}
+
+#[test]
 fn pi_status_poll_preserves_stalls_and_resamples_after_dma_completion() {
     let mut candidate = pi_poll();
     let mut control = Machine::new(ENTRY);
