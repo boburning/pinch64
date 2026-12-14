@@ -1414,20 +1414,6 @@ mod tests {
     }
 
     #[test]
-    fn a_cached_fetch_stalls_only_for_its_line_fill() {
-        // Pinned CEN64: an instruction-cache fill holds the pipeline 48
-        // cycles, and a hit costs nothing extra. Nine words span two lines.
-        let mut machine = stall_probe(CACHED_CODE, &[0; 9]);
-        let start = machine.cpu.time.ticks();
-        assert_eq!(run_probe(&mut machine, 8).retired, 8);
-        assert_eq!(machine.cpu.time.ticks(), start + 8 + 48);
-        assert_eq!(pending_stall(&machine), 0);
-        assert_eq!(run_probe(&mut machine, 1).retired, 1);
-        assert_eq!(machine.cpu.time.ticks(), start + 9 + 48);
-        assert_eq!(pending_stall(&machine), 48);
-    }
-
-    #[test]
     fn explicit_fill_publishes_once_before_a_resumable_stall() {
         // Jump to the newly filled line after the service window.
         let mut machine = stall_probe(CACHED_CODE, &[0, 0xbd14_0000, 0x0120_0008, 0]);
@@ -1507,6 +1493,20 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_cached_fetch_stalls_only_for_its_line_fill() {
+        // Pinned CEN64: an instruction-cache fill holds the pipeline 48
+        // cycles, and a hit costs nothing extra. Nine words span two lines.
+        let mut machine = stall_probe(CACHED_CODE, &[0; 9]);
+        let start = machine.cpu.time.ticks();
+        assert_eq!(run_probe(&mut machine, 8).retired, 8);
+        assert_eq!(machine.cpu.time.ticks(), start + 8 + 48);
+        assert_eq!(pending_stall(&machine), 0);
+        assert_eq!(run_probe(&mut machine, 1).retired, 1);
+        assert_eq!(machine.cpu.time.ticks(), start + 9 + 48);
+        assert_eq!(pending_stall(&machine), 48);
     }
 
     #[test]
