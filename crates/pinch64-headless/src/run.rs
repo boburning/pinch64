@@ -446,8 +446,12 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     let initial_save = session.save().map(sha256_hex);
     let device = if options.render {
         Some(
-            attach_renderer(&mut session, options.hardware.expansion_pak)
-                .inspect_err(|_| options.format.startup_failure(StartupStage::Renderer))?,
+            attach_renderer(
+                &mut session,
+                options.hardware.expansion_pak,
+                options.rdp_draws,
+            )
+            .inspect_err(|_| options.format.startup_failure(StartupStage::Renderer))?,
         )
     } else {
         None
@@ -481,11 +485,11 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             if failed {
                 break;
             }
-        }
-        // A restore replaces the renderer and its diagnostic counters.
-        #[cfg(feature = "rdp")]
-        if options.rdp_draws && (index == 0 || options.roundtrip_after == Some(index)) {
-            session.enable_rdp_draws();
+            // A restore replaces the renderer and its diagnostic counters.
+            #[cfg(feature = "rdp")]
+            if options.rdp_draws {
+                session.enable_rdp_draws();
+            }
         }
         let poll_start = options
             .controller_polls
@@ -1050,13 +1054,20 @@ fn describe_halt(halt: &Halt) -> (String, Option<String>) {
 }
 
 #[cfg(feature = "rdp")]
-fn attach_renderer(session: &mut CartridgeSession, expansion_pak: bool) -> Result<String, String> {
-    let renderer = if expansion_pak {
+fn attach_renderer(
+    session: &mut CartridgeSession,
+    expansion_pak: bool,
+    count_draws: bool,
+) -> Result<String, String> {
+    let mut renderer = if expansion_pak {
         pinch64_host::Renderer::with_expansion_pak()
     } else {
         pinch64_host::Renderer::new()
     }
     .map_err(|error| format!("--render: no usable Vulkan device: {error}"))?;
+    if count_draws {
+        renderer.enable_draw_counts();
+    }
     let device = renderer.rdp().device().to_string();
     if !session.attach_renderer(renderer) {
         return Err(String::from("--render: the renderer could not be attached"));
@@ -1065,7 +1076,7 @@ fn attach_renderer(session: &mut CartridgeSession, expansion_pak: bool) -> Resul
 }
 
 #[cfg(not(feature = "rdp"))]
-fn attach_renderer(_: &mut CartridgeSession, _: bool) -> Result<String, String> {
+fn attach_renderer(_: &mut CartridgeSession, _: bool, _: bool) -> Result<String, String> {
     Err(String::from(
         "--render: this build has no renderer; rebuild pinch64-headless with --features rdp",
     ))
