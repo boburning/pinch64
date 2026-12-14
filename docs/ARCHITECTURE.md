@@ -2792,7 +2792,7 @@ fetched earlier. FLUSH reads back as status bit 2. What it does is
 unqualified, so it may be set or kept only while the DPC is idle (no START
 latched, no transfer or command unfinished, PIPE_BUSY clear), and a START or
 END write while it is set stops. The guest stops before effects on a write
-to DPC_CURRENT or a counter, a simultaneous set and clear, an END below
+to DPC_CURRENT or a busy counter, a simultaneous set and clear, an END below
 CURRENT for an incremental transfer or below START for a new one, a
 transfer reaching outside the available memory, and byte, halfword,
 doubleword or unaligned accesses to the DPC window.
@@ -2806,8 +2806,13 @@ set, up to SYNC_FULL. Its clear at status bit 7 zeros the accumulated count
 while keeping the active interval. DPC_CMD_BUSY and DPC_TMEM_BUSY read zero
 in the zero-time command model. Their status clears leave the values at zero.
 The RSP reads these same counters through COP0 registers 13–15 at the
-shared guest time. Direct counter writes remain unsupported. Counter state
-survives restore and depends only on guest time. Physical RDP execution
+shared guest time. CPU word stores to DPC_CLOCK retire without changing
+the clock origin or starting a transfer. The pinned
+[read-only clock probe](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/rsp_timing/mod.rs#L90-L118)
+writes an earlier value and accepts a 24-bit clock delta from 0 to 100.
+It uses the CPU bus. RSP COP0 writes to CLOCK remain unsupported.
+Counter state survives restore and depends only on guest time.
+Physical RDP execution
 latency and counter accuracy during unqualified fetch progress remain
 outside this model. See [RDP interface rev. 5765](https://n64brew.dev/wiki/Reality_Display_Processor/Interface?oldid=5765).
 

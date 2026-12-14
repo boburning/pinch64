@@ -239,6 +239,7 @@ fn rsp_activity_counters_sample_the_shared_pipeline_interval() {
 fn unsupported_rsp_dpc_moves_stop_before_effects() {
     let cases = [
         // The counters are read-only. Clear them through STATUS.
+        vec![mtc0(3, 12)],
         vec![mtc0(3, 13)],
         vec![mtc0(3, 14)],
         vec![mtc0(3, 15)],
