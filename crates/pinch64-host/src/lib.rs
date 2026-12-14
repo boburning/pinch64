@@ -43,7 +43,9 @@ pub use cartridge::{
 pub use draws::{DrawTarget, RdpDraws};
 pub use input::{StickTravel, gameplay_input};
 pub use pacing::{PaceDecision, Pacer, WorkBudget, pace_for};
-pub use pak_space::{PakNote, PakSpace, new_controller_pak, pak_directory};
+pub use pak_space::{
+    PakNote, PakSpace, can_auto_mount_controller_pak, new_controller_pak, pak_directory,
+};
 pub use pinch64_core::{
     CONTROLLER_PAK_BYTES, GameBoyCartridge, GameBoyCartridgeError, GameBoyClock, GameBoyMapper,
 };

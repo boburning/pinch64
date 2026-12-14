@@ -1021,7 +1021,7 @@ ApplicationWindow {
                             Label {
                                 Layout.fillWidth: true
                                 visible: window.player.requestedPaks.some(pak => pak !== PlayerModel.NoPak)
-                                text: qsTr("Auto uses a verified Rumble Pak or leaves the slot empty. Controller Pak uses the matching card. To move cards, choose Open paused, then Paks. Vibration needs a compatible gamepad.")
+                                text: qsTr("Auto uses a verified accessory for the game or leaves the slot empty. Some games have their own save card. Choosing Controller Pak uses the matching numbered card. To move cards, choose Open paused, then Paks. Vibration needs a compatible gamepad.")
                                 color: Theme.secondary
                                 wrapMode: Text.WordWrap
                             }
@@ -1192,8 +1192,14 @@ ApplicationWindow {
         const pak = player.installedPaks[index]
         if (pak === PlayerModel.ControllerPak)
             return qsTr("Controller %1 has a blank card. Use a dedicated card. If saving fails, see Paks to swap in a formatted card.").arg(port)
+        if (index === 0 && player.gameCardAvailable)
+            return pak === PlayerModel.RumblePak
+                ? qsTr("Follow the swap steps in Paks, then choose Insert this game’s card.")
+                : qsTr("In Paks, choose Insert this game’s card.")
         if (pak === PlayerModel.RumblePak)
             return qsTr("Follow the swap steps in Paks to use a dedicated card on controller %1.").arg(port)
+        if (player.autoPaks[index] === PlayerModel.ControllerPak)
+            return qsTr("Set the Pak on controller %1 to Auto in Game setup and reopen to use this game’s card. To use earlier saves on a numbered card, insert that card in Paks.").arg(port)
         return qsTr("In Paks, create or choose a dedicated card and insert it on controller %1.").arg(port)
     }
 
@@ -1320,7 +1326,9 @@ ApplicationWindow {
                         .arg(player.expansionActive ? qsTr("Expansion Pak · 8 MB") : qsTr("Standard memory · 4 MB"))
                         .arg(window.player.cartridgeSave ? qsTr("Cartridge save · %1").arg(window.player.saveBoard) : window.player.saveBoard))
                         + player.installedPaks.map((pak, index) => pak === PlayerModel.ControllerPak
-                            ? qsTr(" · Card %1 on controller %2").arg(window.player.cards[index]).arg(index + 1)
+                            ? (window.player.cards[index] === PlayerModel.GameCard
+                                ? qsTr(" · This game’s card on controller %1").arg(index + 1)
+                                : qsTr(" · Card %1 on controller %2").arg(window.player.cards[index]).arg(index + 1))
                             : pak === PlayerModel.RumblePak ? qsTr(" · Rumble Pak on controller %1").arg(index + 1) : "").join("")
                         + (window.memoryWarning ? "\n" + window.memoryWarning : "")
                         + (window.cardSetup ? "\n" + window.cardSetup : "")

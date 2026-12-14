@@ -492,23 +492,37 @@ window. Accessories stay with their ports when pads change. A connection
 set to Auto reserves a selected Controller Pak even without a gamepad.
 Empty remembers the choice without opening the card. A Rumble Pak vibrates the assigned gamepad when the game starts
 its motor and the gamepad supports vibration. Pause, focus loss and End
-session stop vibration. The virtual Controller Pak is shared across games within the
-profile and has one writer at a time.
+session stop vibration. Each numbered card is shared across games
+within the profile and has one writer at a time.
 
-Free64Doom v0.23 saves to a Controller Pak on controller 1. Auto leaves the
-slot empty. Use a card dedicated to this game. At startup, the game can
-format cards it considers invalid, including cards that already contain
-data. Saving can also replace the first note whose name begins with
-`FREEDOOM`, including longer names.
+**Free64Doom v0.23** saves on controller 1. With that controller available
+and its accessory on **Auto**, open the verified game and use Save Game.
+The player creates a formatted card for this game on first use and opens
+the same card on later launches. Pause shows **This game’s card**. It
+uses none of the four numbered slots. After removal, use **Paks → Insert
+this game’s card** on controller 1 to reconnect the original card without
+losing your temporary state. A saved manual assignment still takes
+precedence over the profile default.
+
+**Already saved on a numbered card?** Auto does not search or migrate
+those saves. Choose **Open paused… → Paks…**, remove the current Pak
+from controller 1 and insert your dedicated numbered card before resuming.
+Avoid using a card shared with other games. At startup the game can format
+a card it considers invalid, even if it contains data. Saving can replace
+the first note whose name begins with `FREEDOOM`, including longer names.
 [Startup code](https://github.com/RetroGamer02/free64doom/blob/v0.23/src/i_main.c#L64-L79) · [Save observations](../../docs/HARDWARE_RESEARCH.md#free64doom-v023)
 
-On Home, use **Game setup → Create card** for a new formatted card. If
-controller 1 is Empty, set it to Connected in Game setup. Choose
-**Open paused…**, then **Paks…**. Remove any Pak from controller 1 and insert
-the dedicated card before resuming. If you insert a blank card after startup
-and saving fails, follow the swap steps in Paks to use a dedicated formatted
-card. The status line points out a missing card during play. Pause shows
-setup steps for a missing or blank card.
+Keep the profile’s `paks/<game SHA-256>.mpk` together with its matching
+`.owner` file. The name uses the normalized game image. The owner file
+records the game and the card ID. Auto stops if it cannot verify the pair,
+including after an interrupted creation, or if only previous saves remain.
+Close any other session using the card. Keep a backup of the entire folder
+before restoring a matching pair. If the owner file changes during play,
+restore that original file before retrying or use **Copy saves and end**.
+To recover a raw card from **Copy saves**
+or a previous generation, import it into a free numbered slot. Choose
+**No accessory** in Game setup and open paused to insert the recovered
+card. Check the contents before letting the game write to it.
 
 For a game that expects an initialized card, choose **Game setup → Create card**
 and select Controller Pak on the matching port before opening the game.
@@ -523,7 +537,7 @@ blocks, 16 free notes and a random 64-bit serial stored in its ID copies.
 Keep the original card for replay. Creating another gives it a new identity.
 
 Selecting a missing card directly still gives the game a blank card it can
-initialize itself. Each card uses `paks/controller-N.mpk` (N = 1–4) under the
+initialize itself. Each numbered card uses `paks/controller-N.mpk` (N = 1–4) under the
 profile. The player requires regular files for cartridge saves, cards and
 their locks, so a link cannot redirect a write to other progress. The progress
 panel shows when the card is attached.
@@ -744,7 +758,8 @@ waiting for renderer recovery. It never exports device or driver name strings.
 
 When several saves need attention, the report keeps one primary
 `failure_category`. During a game, `session.save_failures` lists each
-affected file by role (`cartridge` or `card_1` through `card_4` by profile
+affected file by role (`cartridge`, `cartridge_clock`, `game_card`, `game_card_owner`, or
+`card_1` through `card_4` by profile
 card number). A `conflict` means the file changed externally. A
 `storage_full` or `write_failed` result means replacement failed, while
 `replacement_unconfirmed` means the file was replaced but storage did not

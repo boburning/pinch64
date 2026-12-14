@@ -70,6 +70,16 @@ pub fn new_controller_pak(serial: u64) -> crate::ControllerPak {
     card
 }
 
+/// Check the card format before automatically mounting it. The adapter still
+/// needs to verify the card's storage binding. See docs/HARDWARE_RESEARCH.md
+/// for Free64Doom's startup format behavior.
+pub fn can_auto_mount_controller_pak(card: &[u8; CONTROLLER_PAK_BYTES]) -> bool {
+    // libdragon verifies the ID inverse in widened arithmetic. Some standard
+    // IDs pass the wrapping check but would be reformatted by Free64Doom.
+    let checksum = u16::from_be_bytes([card[0x3c], card[0x3d]]);
+    checksum <= 0xfff2 && matches!(pak_directory(card).0, PakSpace::Formatted { .. })
+}
+
 /// Inspect the standard one-bank Controller Pak layout without mounting or
 /// repairing it. The notes are in physical slot order. Every slot is empty
 /// when the image is blank or the allocation cannot be validated.

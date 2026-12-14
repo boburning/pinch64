@@ -888,15 +888,7 @@ impl Cartridge {
                     loaded.as_ref()
                 }
             };
-            // libdragon verifies the ID inverse in widened arithmetic.
-            // Some standard IDs pass the wrapping check but would be
-            // reformatted by this guest (see HARDWARE_RESEARCH.md).
-            let checksum = u16::from_be_bytes([bytes[0x3c], bytes[0x3d]]);
-            *choice = if checksum <= 0xfff2
-                && matches!(
-                    host::pak_directory(bytes).0,
-                    host::PakSpace::Formatted { .. }
-                ) {
+            *choice = if host::can_auto_mount_controller_pak(bytes) {
                 PakChoice::Memory
             } else {
                 self.refused_card = true;

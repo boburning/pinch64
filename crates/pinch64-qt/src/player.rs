@@ -134,6 +134,7 @@ pub(crate) enum Problem {
     CardConflict,
     UnreadableCardBinding,
     BufferedEepromUnavailable,
+    GameCardUnavailable,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -236,6 +237,7 @@ pub(crate) struct View {
     game_ports: [u32; gamepad::PORTS],
     game_paks: [u32; gamepad::PORTS],
     missing_save_card: u32,
+    game_card_available: u32,
     auto_paks: [u32; gamepad::PORTS],
     session_ports: u32,
     session_paks: u32,
@@ -270,6 +272,8 @@ pub(crate) enum PakChoice {
     NoPak,
     Controller,
     Rumble,
+    /// Dedicated game binding. The installed guest device is a Controller Pak.
+    GameCard,
 }
 
 /// Home and title preferences are resolved before opening any card file.
@@ -306,9 +310,8 @@ pub(crate) enum GameChoice {
 impl PakChoice {
     fn automatic(recommendation: pinch64_host::AutoPak) -> Self {
         match recommendation {
-            // Profile cards are shared across titles. Only an explicit
-            // selection authorizes mounting one for a recommended save.
-            pinch64_host::AutoPak::Empty | pinch64_host::AutoPak::ControllerSave => Self::NoPak,
+            pinch64_host::AutoPak::Empty => Self::NoPak,
+            pinch64_host::AutoPak::ControllerSave => Self::GameCard,
             pinch64_host::AutoPak::OptionalRumble => Self::Rumble,
         }
     }
@@ -355,6 +358,7 @@ pub(crate) enum Action {
 }
 
 pub(crate) struct OpenGame {
+    card_serial: u64,
     start_paused: bool,
     eeprom_mode: EepromMode,
     recovery: Option<PathBuf>,
@@ -487,6 +491,7 @@ struct Output {
     save_board: Option<SaveBoard>,
     active_presence: [Presence; gamepad::PORTS],
     game_ports: Option<GamePorts>,
+    game_card_available: bool,
     cards: [u8; gamepad::PORTS],
     space: [Option<PakSpace>; gamepad::PORTS],
     notes: [[PakNote; 16]; gamepad::PORTS],
@@ -756,11 +761,13 @@ impl Player {
         recovery: Option<PathBuf>,
         start_paused: bool,
         buffered: bool,
+        card_serial: u64,
     ) -> bool {
         if buffered && (recovery.is_some() || !start_paused) {
             return false;
         }
         self.request(Action::Open(OpenGame {
+            card_serial,
             start_paused,
             eeprom_mode: if buffered {
                 EepromMode::Buffered
@@ -1210,8 +1217,12 @@ impl Player {
                             .map(|mode| mode.map_or(3, |mode| mode as u32))
                     }),
                     next_card_conflict: next_card_conflict.unwrap_or_default(),
+                    game_card_available: u32::from(output.game_card_available),
                     missing_save_card: output.missing_save_card(recommendations),
-                    auto_paks: automatic.map(|choice| choice as u32),
+                    auto_paks: automatic.map(|choice| match choice {
+                        PakChoice::GameCard => PakChoice::Controller as u32,
+                        _ => choice as u32,
+                    }),
                     game_paks: output.game_ports.map_or([5; gamepad::PORTS], |ports| {
                         ports.paks.map(|pak| pak.map_or(3, u32::from))
                     }),
@@ -1745,7 +1756,8 @@ impl Active {
         // Never expose the profile card to guest writes by fallback alone.
         if game_ports.is_none()
             && paks.iter().enumerate().any(|(port, pak)| {
-                *pak == PakChoice::Controller && request.session_paks & (1 << port) == 0
+                matches!(pak, PakChoice::Controller | PakChoice::GameCard)
+                    && request.session_paks & (1 << port) == 0
             })
         {
             return Err(Problem::UnreadableCardBinding);
@@ -1757,6 +1769,7 @@ impl Active {
             hardware,
             paks,
             assigned,
+            request.card_serial,
         )?;
         let renderer = if session.hardware().expansion_pak {
             Renderer::with_expansion_pak()
@@ -2131,6 +2144,7 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
                         output.save_digest = session.session.cartridge_sha256();
                         output.save_board = board;
                         output.installed_paks = PakChoice::installed(&session.session);
+                        output.game_card_available = session.progress.game_card_available();
                         output.cards = session.progress.cards();
                         exchange.audio.begin_session();
                         // Publish the mounted media before the worker can run a field.
@@ -2243,6 +2257,14 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
                 // Keep the mounted image, progress locks and protected temporary
                 // slot. The worker is paused and no guest input runs until Resume.
                 let active = active.as_mut().expect("restart requires a paused game");
+                if !active.progress.can_restart(&active.session) {
+                    let mut output = exchange.output.lock().unwrap();
+                    output.vulkan = VulkanDevice::attached(&active.session);
+                    output.problem = Problem::GameCardUnavailable;
+                    output.state_result = StateResult::RestartFailed;
+                    output.pending = Pending::None;
+                    continue;
+                }
                 active.session.reset();
                 active.mixer.clear(&exchange.audio);
                 let mut output = exchange.output.lock().unwrap();
@@ -2355,7 +2377,15 @@ mod tests {
             pinch64_host::AutoPak::ControllerSave
         );
         let recommendations = pinch64_host::AutoPak::for_cartridge(sha256);
-        assert!(recommendations.map(PakChoice::automatic) == [PakChoice::NoPak; gamepad::PORTS]);
+        assert!(
+            recommendations.map(PakChoice::automatic)
+                == [
+                    PakChoice::GameCard,
+                    PakChoice::NoPak,
+                    PakChoice::NoPak,
+                    PakChoice::NoPak
+                ]
+        );
         let mut output = Output::default();
         assert_eq!(output.missing_save_card(recommendations), 0);
         output.phase = Phase::Playing;

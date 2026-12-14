@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 
 use crate::player::{PakChoice, PakResult, Problem};
 
+mod game_card;
 mod receipt;
 
 /// A clock file's control and block 1, which only the guest changes. Its
@@ -30,6 +31,7 @@ fn unix_now() -> u64 {
 /// mounted Controller Pak.
 pub(crate) struct Progress {
     image_path: PathBuf,
+    game_card: Option<game_card::Binding>,
     profile: PathBuf,
     cartridge: Option<SaveFile>,
     /// For a cartridge with a Joybus clock, its file in the ares layout
@@ -75,7 +77,7 @@ pub(crate) enum RecoveryError {
 #[derive(Debug, Default)]
 pub(crate) struct SyncFailure {
     // All masks use bit 0 for the cartridge, bits 1–4 for profile cards and
-    // bit 5 (`CLOCK_SLOT`) for a cartridge clock's file.
+    // bit 5 for the clock, 6 for the game’s card and 7 for its binding.
     pub(crate) conflicts: u32,
     pub(crate) status: WriteStatus,
     write: Option<WriteStateError>,
@@ -98,6 +100,10 @@ enum FileFailure {
 /// The failure masks' bit for a cartridge clock's file. A clock failure is
 /// shown but does not block the session (see [`SyncFailure::blocks`]).
 const CLOCK_SLOT: usize = 5;
+const GAME_CARD_SLOT: usize = 6;
+const OWNER_SLOT: usize = 7;
+/// Outside the four shared slots. The Qt card number is the index plus one.
+const GAME_CARD_INDEX: usize = PORTS;
 
 impl SyncFailure {
     /// Whether cartridge or Controller Pak progress is unsaved, so ending or
@@ -335,6 +341,7 @@ impl Progress {
         hardware: LaunchHardware,
         paks: [PakChoice; PORTS],
         assigned: [Option<usize>; PORTS],
+        card_serial: u64,
     ) -> Result<(CartridgeSession, Self), Problem> {
         let capacity = image.save_capacity();
         let paths = SavePaths::cartridge(profile, &image);
@@ -366,6 +373,12 @@ impl Progress {
             if *choice == PakChoice::Controller {
                 let card = assigned[port].unwrap_or(port);
                 pak_paths[port] = Some(SavePaths::pak(profile, card));
+            } else if *choice == PakChoice::GameCard {
+                // The current verified save recommendation is on port one.
+                if port != 0 {
+                    return Err(Problem::GameCardUnavailable);
+                }
+                pak_paths[port] = Some(SavePaths::game_card(profile, &image));
             }
         }
         Self::check_paths(
@@ -379,8 +392,16 @@ impl Progress {
                 .validate()
                 .map_err(|error| open_problem(error, Problem::ReadSave, Problem::GameInUse))?;
         }
-        for paths in pak_paths.iter().flatten() {
-            paths.validate().map_err(controller_pak_open_problem)?;
+        for (choice, paths) in paks.iter().zip(&pak_paths) {
+            if let Some(paths) = paths {
+                paths.validate().map_err(|error| {
+                    if *choice == PakChoice::GameCard {
+                        Problem::GameCardUnavailable
+                    } else {
+                        controller_pak_open_problem(error)
+                    }
+                })?;
+            }
         }
 
         let mut cartridge = save_paths
@@ -420,19 +441,32 @@ impl Progress {
                 fits
             });
         let mut controller_paks: [_; PORTS] = Default::default();
+        let mut game_card = None;
         let mut accessories: [_; PORTS] = Default::default();
         for (port, (pak, paths)) in paks.into_iter().zip(pak_paths).enumerate() {
             if let Some(paths) = paths {
-                let file = SaveFile::open_card(paths).map_err(controller_pak_open_problem)?;
+                let (index, file) = if pak == PakChoice::GameCard {
+                    let (file, identity) = game_card::open(
+                        paths,
+                        profile,
+                        &image_path,
+                        image.sha256(),
+                        Some(card_serial),
+                    )?;
+                    game_card = Some(identity);
+                    (GAME_CARD_INDEX, file)
+                } else {
+                    (
+                        assigned[port].unwrap_or(port),
+                        SaveFile::open_card(paths).map_err(controller_pak_open_problem)?,
+                    )
+                };
                 let bytes = match file.committed.clone() {
                     Some(bytes) => bytes.try_into().map_err(|_| Problem::ReadControllerPak)?,
                     None if assigned[port].is_some() => return Err(Problem::MissingCard),
                     None => Box::new([0; CONTROLLER_PAK_BYTES]),
                 };
-                controller_paks[port] = Some(MountedCard {
-                    index: assigned[port].unwrap_or(port),
-                    file,
-                });
+                controller_paks[port] = Some(MountedCard { index, file });
                 accessories[port] = Some(Accessory::ControllerPak(bytes));
             } else if pak == PakChoice::Rumble {
                 accessories[port] = Some(Accessory::RumblePak);
@@ -484,6 +518,7 @@ impl Progress {
             session,
             Self {
                 image_path,
+                game_card,
                 profile: profile.to_owned(),
                 cartridge,
                 clock,
@@ -500,7 +535,24 @@ impl Progress {
             .is_ok_and(|meta| meta.is_file() && meta.len() == CONTROLLER_PAK_BYTES as u64)
     }
 
-    /// The profile card number on each port, or zero if no card is mounted.
+    pub(crate) fn game_card_available(&self) -> bool {
+        self.game_card.is_some()
+    }
+
+    pub(crate) fn can_restart(&self, session: &CartridgeSession) -> bool {
+        self.controller_paks
+            .iter()
+            .enumerate()
+            .all(|(port, mounted)| {
+                !mounted
+                    .as_ref()
+                    .is_some_and(|card| card.index == GAME_CARD_INDEX)
+                    || card_bytes(session, port)
+                        .is_some_and(pinch64_host::can_auto_mount_controller_pak)
+            })
+    }
+
+    /// Numbered card, dedicated game card (5), or empty (0).
     pub(crate) fn cards(&self) -> [u8; PORTS] {
         self.controller_paks.each_ref().map(|mounted| {
             mounted
@@ -549,7 +601,10 @@ impl Progress {
         let mut incoming = None;
         let change = match choice {
             PakChoice::NoPak => {
-                if let Some(MountedCard { file, .. }) = current {
+                if let Some(MountedCard { file, index }) = current {
+                    if *index == GAME_CARD_INDEX && !self.game_card.as_mut().unwrap().check() {
+                        return PakResult::SavePending;
+                    }
                     let bytes = controller_pak(session, port);
                     if file.retry_sync || bytes.is_none() || bytes != file.committed.as_deref() {
                         return PakResult::SavePending;
@@ -564,6 +619,30 @@ impl Progress {
                 PakChange::Remove
             }
             PakChoice::Rumble => PakChange::InsertRumble,
+            PakChoice::GameCard => {
+                let Some(identity) = &self.game_card else {
+                    return PakResult::Unavailable;
+                };
+                if port != 0 || current.is_some() {
+                    return PakResult::Unavailable;
+                }
+                let Ok(file) = identity.reopen(&self.profile, &self.image_path) else {
+                    return PakResult::Unreadable;
+                };
+                let mounted = incoming.insert(MountedCard {
+                    index: GAME_CARD_INDEX,
+                    file,
+                });
+                PakChange::InsertController(
+                    mounted
+                        .file
+                        .committed
+                        .as_deref()
+                        .unwrap()
+                        .try_into()
+                        .unwrap(),
+                )
+            }
             PakChoice::Controller => {
                 if current.is_some()
                     || card >= PORTS
@@ -761,8 +840,30 @@ impl Progress {
         }
         for (port, mounted) in self.controller_paks.iter_mut().enumerate() {
             if let Some(MountedCard { index, file }) = mounted {
-                save(*index + 1, file, controller_pak(session, port));
+                let bytes = controller_pak(session, port);
+                let slot = if *index == GAME_CARD_INDEX {
+                    let identity = self.game_card.as_mut().unwrap();
+                    if (closing
+                        || identity.conflict
+                        || file.retry_sync
+                        || bytes != file.committed.as_deref())
+                        && !identity.check()
+                    {
+                        continue;
+                    }
+                    GAME_CARD_SLOT
+                } else {
+                    *index + 1
+                };
+                save(slot, file, bytes);
             }
+        }
+        if self
+            .game_card
+            .as_ref()
+            .is_some_and(|identity| identity.conflict)
+        {
+            failure.record(OWNER_SLOT, FileFailure::Conflict);
         }
         failure.conflicts |= self.clock_failure.conflicts;
         failure.status.full |= self.clock_failure.status.full;
@@ -1011,6 +1112,7 @@ fn read_file(path: &Path, limit: usize) -> io::Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     mod conflicts;
+    mod game_card;
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     mod interruption;
     #[cfg(unix)]
@@ -1043,6 +1145,7 @@ mod tests {
             hardware,
             paks,
             [None; PORTS],
+            42,
         )
     }
 

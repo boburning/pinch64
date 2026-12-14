@@ -302,6 +302,30 @@ fn rejects_bad_or_disagreeing_allocation_tables() {
 }
 
 #[test]
+fn auto_mount_requires_a_formatted_card_with_a_nonwrapping_inverse() {
+    assert!(!can_auto_mount_controller_pak(&[0; CONTROLLER_PAK_BYTES]));
+
+    let mut card = empty_formatted();
+    // The device and bank/version words contribute 0x0200 to the sum.
+    for (serial_word, stored_checksums, can_mount) in [
+        ([0xfd, 0xf2], [0xff, 0xf2, 0, 0], true),
+        ([0xfd, 0xf3], [0xff, 0xf3, 0xff, 0xff], false),
+    ] {
+        for offset in ID_OFFSETS {
+            card[offset..offset + 2].copy_from_slice(&serial_word);
+            card[offset + 28..offset + 32].copy_from_slice(&stored_checksums);
+        }
+        assert!(matches!(pak_space(&card), PakSpace::Formatted { .. }));
+        assert_eq!(can_auto_mount_controller_pak(&card), can_mount);
+    }
+
+    let mut card = empty_formatted();
+    card[0x101] ^= 1;
+    card.copy_within(0x100..0x200, 0x200);
+    assert!(!can_auto_mount_controller_pak(&card));
+}
+
+#[test]
 fn newly_created_cards_have_redundant_ids_and_all_pages_free() {
     // Include 0xfef2 + 0x0101 = 0xfff3, where widened inverse
     // subtraction by a guest would otherwise reject a wrapping checksum.
