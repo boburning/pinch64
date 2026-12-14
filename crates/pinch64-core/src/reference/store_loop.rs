@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Execute short integer loops with a final uncached halfword store.
+//! Execute short integer loops with an uncached halfword store at the backedge.
 //! Decode only resident instructions after observing a taken backedge.
 //! An iteration can read cache hits but must not change either cache.
 //! Keep its registers private until the final store is known to succeed.
@@ -54,8 +54,8 @@ fn evaluate(body: &[Operation], machine: &Machine, layout: ri::RdramMap) -> Opti
     Some(gpr)
 }
 
-// One decoded body per run request. The branch word participates in
-// the last load interlock. The store slot is decoded live on every entry.
+// One decoded body per run request. Include the immediate successor
+// of the body (SH or branch) for the final load interlock.
 #[derive(Default)]
 pub(super) struct Cache {
     words: Vec<u32>,
@@ -72,11 +72,11 @@ impl Machine {
         cache: &mut Cache,
     ) -> Option<u64> {
         let start = self.cpu.pc;
-        // Four to 22 body instructions, plus the branch and its slot.
+        // Up to 22 operations, an optional pre-branch SH, branch and slot.
         let bytes = edge.branch_pc.0.checked_sub(start.0)?;
         if start != edge.resume_pc
             || self.cpu.delay_slot.is_some()
-            || !(16..=MAX_BODY_WORDS as u64 * 4).contains(&bytes)
+            || !(16..=(MAX_BODY_WORDS as u64 + 1) * 4).contains(&bytes)
             || !start.is_kseg0()
             || request.stop_at.is_some()
         {
@@ -86,10 +86,19 @@ impl Machine {
         if !slot.is_kseg0() {
             return None;
         }
-        let store = self.cached_kernel_instruction(slot)?;
-        if store >> 26 != 0x29 {
-            return None;
-        }
+        let slot_word = self.cached_kernel_instruction(slot)?;
+        // Screen other backedges before reading the entire loop.
+        let before_branch = match slot_word >> 26 {
+            0x29 if bytes <= MAX_BODY_WORDS as u64 * 4 => false,
+            0x09 if bytes >= 20 => {
+                let last = VirtualAddress(edge.branch_pc.0 - 4);
+                if self.cached_kernel_instruction(last)? >> 26 != 0x29 {
+                    return None;
+                }
+                true
+            }
+            _ => return None,
+        };
         let now = self.cpu.time;
         let cop0 = self.cop0.as_ref()?;
         // The store touches RAM. Even VI reads that cannot interrupt
@@ -112,6 +121,23 @@ impl Machine {
         {
             return None;
         }
+        let mut live = [0; MAX_BODY_WORDS + 2];
+        let words = &mut live[..=bytes as usize / 4];
+        self.cached_kernel_words(start, words)?;
+        let (&branch, instructions) = words.split_last()?;
+        let (instructions, store, update) = if before_branch {
+            let (&store, body) = instructions.split_last()?;
+            let Action::Write { output, expression } = IntegerOp::lower(slot_word, Some(cop0))?.0
+            else {
+                return None;
+            };
+            if output == 0 {
+                return None;
+            }
+            (body, store, Some((output, expression)))
+        } else {
+            (instructions, slot_word, None)
+        };
         let Action::Store {
             source,
             base,
@@ -121,10 +147,6 @@ impl Machine {
         else {
             return None;
         };
-        let mut live = [0; MAX_BODY_WORDS + 1];
-        let words = &mut live[..=bytes as usize / 4];
-        self.cached_kernel_words(start, words)?;
-        let (&branch, instructions) = words.split_last()?;
         let Action::Branch {
             condition,
             take_when_true,
@@ -140,7 +162,8 @@ impl Machine {
         }
         // Kernel KSEG0 fixes the lowering mode. The cache holds no live
         // operands, addresses or data. Each iteration checks those anew.
-        if cache.words != words {
+        let key = &words[..=instructions.len()];
+        if cache.words != key {
             // Each hit has the same successor instruction on every lap.
             let mut body = Vec::with_capacity(instructions.len());
             let mut producer = None::<poll::Producer>;
@@ -173,11 +196,11 @@ impl Machine {
                 });
             }
             if let Some(p) = producer {
-                waits += u64::from(p.internal_wait(branch));
+                waits += u64::from(p.internal_wait(key[instructions.len()]));
             }
 
             cache.words.clear();
-            cache.words.extend_from_slice(words);
+            cache.words.extend_from_slice(key);
             cache.body = body;
             cache.waits = waits;
         }
@@ -188,7 +211,7 @@ impl Machine {
         let mut elapsed = 0;
         let mut pending = 0;
         while budget - count >= length && room - elapsed >= u64::from(pending) + length + waits {
-            let Some(gpr) = evaluate(&cache.body, self, layout) else {
+            let Some(mut gpr) = evaluate(&cache.body, self, layout) else {
                 break;
             };
             let addr = VirtualAddress(
@@ -205,14 +228,30 @@ impl Machine {
                 break;
             };
             let taken = (condition.evaluate(&gpr) != 0) == take_when_true;
+            let next = elapsed + length + waits + u64::from(pending);
+            if update.is_some() {
+                // SH issues two ticks earlier. Its admission debt must fit
+                // before the branch. Sample both operands before the slot.
+                let mut buffer = self.store_buffer;
+                let wait = buffer.post(now.ticks() + next - 3, 2);
+                if u64::from(wait) > room - next {
+                    break;
+                }
+                self.store_buffer = buffer;
+                elapsed = next + u64::from(wait);
+            } else {
+                pending = self.store_buffer.post(now.ticks() + next - 1, 2);
+                elapsed = next;
+            }
             // KSEG1 bypasses cached aliases, even dirty ones. Publish
             // hidden bits and row changes just as an ordinary SH does.
             self.ram[range.clone()].copy_from_slice(&(source.evaluate(&gpr) as u16).to_be_bytes());
             self.finish_uncached_store(range);
+            if let Some((out, expression)) = &update {
+                gpr[*out] = expression.evaluate(&gpr);
+            }
             self.cpu.gpr = gpr;
             count += length;
-            elapsed += length + waits + u64::from(pending);
-            pending = self.store_buffer.post(now.ticks() + elapsed - 1, 2);
             if !taken {
                 self.cpu.pc = VirtualAddress(slot.0 + 4);
                 break;
@@ -227,8 +266,7 @@ impl Machine {
             .advance_without_timer(now, count);
         self.cpu.time = crate::GuestTime::from_ticks(now.ticks() + elapsed);
         self.stall_ticks_skipped += elapsed - count;
-        // Only earlier admissions have been paid. Leave the last
-        // store's debt for the normal boundary and stall checks.
+        // Only a delay-slot store can leave outstanding admission debt.
         let stall = self.cpu_stall.as_mut().unwrap();
         stall.pending = pending;
         stall.cop1_result = None;
