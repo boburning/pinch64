@@ -18,6 +18,8 @@ pub(super) struct Lookup {
     column: usize,
     table: usize,
     destination: usize,
+    /// Retirements from SH through the end of either path, inclusive.
+    pub(super) store_tail: u64,
 }
 
 impl Lookup {
@@ -160,7 +162,8 @@ impl Lookup {
         ];
         let mut destination = None;
         let mut changed = written.to_vec();
-        for op in ops {
+        let common = ops.len();
+        for (index, op) in ops.enumerate() {
             operations.push(match op {
                 Write { output, expression } => {
                     changed.push(output);
@@ -175,7 +178,8 @@ impl Lookup {
                     displacement: 0,
                     width: DataWidth::Halfword,
                 } if destination.is_none() && !changed.contains(&dst) => {
-                    destination = Some(dst);
+                    // The backedge is separate from ops, which includes its slot.
+                    destination = Some((dst, (common - index + 1) as u64));
                     Operation::StoreWord {
                         source: lower_operand(source),
                         offset: 12,
@@ -189,6 +193,7 @@ impl Lookup {
         if matches!(operations.last(), Some(Operation::StoreWord { .. })) {
             return None;
         }
+        let (destination, store_tail) = destination?;
         Some(DecodedLoop {
             operations,
             condition,
@@ -201,19 +206,16 @@ impl Lookup {
                 stride,
                 column,
                 table,
-                destination: destination?,
+                destination,
+                store_tail,
             }),
             side_exits: Vec::new(),
         })
     }
 
-    pub(super) fn store_stall(&self, machine: &Machine) -> u64 {
+    pub(super) fn buffered(&self, machine: &Machine) -> bool {
         let dst = VirtualAddress(machine.cpu.gpr[self.destination]);
-        if machine.cpu_stall.is_some() && dst.kseg1_physical().is_some() {
-            u64::from(crate::cpu_stall::UNCACHED_ACCESS)
-        } else {
-            0
-        }
+        machine.cpu_stall.is_some() && dst.kseg1_physical().is_some()
     }
 
     pub(super) fn run(

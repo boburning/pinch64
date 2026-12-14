@@ -117,7 +117,6 @@ const STREAM_BASE: u64 = 0xffff_ffff_a000_2ff0;
 const STREAM_VALUE: u64 = 0x89ab_cdef_0000_4567;
 const STREAM_STORE: VirtualAddress = VirtualAddress(LOOP_PC.0 + 8);
 const STREAM_FINISH: VirtualAddress = VirtualAddress(LOOP_PC.0 + 20);
-const STREAM_ITERATION_TICKS: u64 = 43; // five retirements and 38 uncached access stalls
 
 fn boot_linear_store() -> Machine {
     let mut machine = boot_payload(&[
@@ -188,8 +187,16 @@ fn native_store_runs_charge_each_word_and_leave_partial_iterations_to_reference(
     assert_eq!(machine.run(budget(18)).retired, 18);
     let mut reference = copy(&machine);
     let mut native = NativeCpu::default();
-    // Interrupt the eighth store's interlock in the fourth iteration.
-    let at = machine.cpu.time.ticks() + 1 + 2 * (19 + 16 * 38) + 7 * 39 + 1 + 7;
+    // Locate the eighth store in lap four with the single-step engine.
+    // A saturated word burst spaces retirements 16 or 17 clocks apart.
+    let mut witness = copy(&machine);
+    let through_store = 1 + 2 * 19 + 8;
+    assert_eq!(
+        witness.run_integer_ir(budget(through_store)).run.retired,
+        through_store
+    );
+    assert!((15..=16).contains(&witness.cpu_stall.unwrap().pending));
+    let at = witness.cpu.time.ticks() + 7;
     let request = RunRequest {
         event_at: Some(GuestTime::from_ticks(at)),
         ..budget(200)
@@ -198,7 +205,8 @@ fn native_store_runs_charge_each_word_and_leave_partial_iterations_to_reference(
         machine.run_native(request, &mut native),
         reference.run(request)
     );
-    assert_eq!(machine.cpu_stall.unwrap().pending, 31);
+    assert!((8..=9).contains(&machine.cpu_stall.unwrap().pending));
+    assert_eq!(machine.cpu.pc, VirtualAddress(LOOP_PC.0 + 32));
     assert_eq!(machine.state_digest(), reference.state_digest());
     assert_eq!(native.stats().writes, 16, "{:?}", native.stats());
     let finish = RunRequest {
@@ -246,8 +254,10 @@ fn native_word_fill_matches_uncached_stalls_and_page_crossing() {
         assert_eq!(machine.run(budget(3)).retired, 3);
         let mut reference = copy(&machine);
         let mut native = NativeCpu::default();
-        // Cross into the next page, then interrupt the sixth store's stall.
-        let at = GuestTime::from_ticks(machine.cpu.time.ticks() + 4 * 41 + 1 + 7);
+        // The first SW paid a cold fetch and has drained. The sixth
+        // warm SW issues at clock 15. It needs the second vacancy at
+        // 22.5, so six ticks into its wait there are two left.
+        let at = GuestTime::from_ticks(machine.cpu.time.ticks() + 5 * 3 + 1 + 6);
         let request = RunRequest {
             event_at: Some(at),
             ..budget(100)
@@ -256,7 +266,8 @@ fn native_word_fill_matches_uncached_stalls_and_page_crossing() {
             machine.run_native(request, &mut native),
             reference.run(request)
         );
-        assert_eq!(machine.cpu_stall.unwrap().pending, 31);
+        assert_eq!(machine.cpu_stall.unwrap().pending, 2);
+        assert_eq!(machine.cpu.pc, VirtualAddress(LOOP_PC.0 + 4));
         assert_eq!(machine.state_digest(), reference.state_digest());
         let finish = RunRequest {
             stop_at: Some(VirtualAddress(LOOP_PC.0 + 12)),
@@ -317,7 +328,7 @@ fn check_halfword_fill(machine: &Machine, bytes: [u8; 12], expected_hidden: [u8;
 }
 
 #[test]
-fn native_halfword_fill_preserves_the_slot_stall_and_annuls_the_final_store() {
+fn native_halfword_fill_uses_free_slots_and_annuls_the_final_store() {
     const WRITTEN_PAGES: std::ops::Range<u32> = 0x2000..0x4000;
     let mut machine = boot_halfword_fill();
     let mut reference = copy(&machine);
@@ -346,8 +357,8 @@ fn native_halfword_fill_preserves_the_slot_stall_and_annuls_the_final_store() {
     assert_eq!(cpu.pc, LOOP_PC);
     assert_eq!(cpu.delay_slot, None);
     assert_eq!(cpu.register(2), Some(0xffff_ffff_a000_3002));
-    assert_eq!(cpu.time.ticks(), start + 48 + 9 + 2 * 38); // cold I-cache line and two paid stalls
-    assert_eq!(machine.cpu_stall.unwrap().pending, 38);
+    assert_eq!(cpu.time.ticks(), start + 48 + 9); // cold I-cache line
+    assert_eq!(machine.cpu_stall.unwrap().pending, 0);
     check_halfword_fill(
         &machine,
         [
@@ -370,7 +381,7 @@ fn native_halfword_fill_preserves_the_slot_stall_and_annuls_the_final_store() {
     let cpu = machine.observe_cpu();
     assert_eq!(cpu.register(2), Some(0xffff_ffff_a000_3006));
     assert_eq!(cpu.delay_slot, None);
-    assert_eq!(cpu.time.ticks(), start + 48 + 14 + 4 * 38);
+    assert_eq!(cpu.time.ticks(), start + 48 + 14);
     assert_eq!(machine.cpu_stall.unwrap().pending, 1); // annulled store
     assert_eq!(native.stats().halfword_writes, 2);
     assert_eq!(native.stats().retired, 8);
@@ -382,6 +393,30 @@ fn native_halfword_fill_preserves_the_slot_stall_and_annuls_the_final_store() {
         [2, 3, 3, 3, 3, 2],
     );
     assert_eq!(machine.state_digest(), reference.state_digest());
+}
+
+#[test]
+fn native_halfword_fill_retains_a_wait_in_the_last_taken_slot() {
+    let mut machine = boot_halfword_fill();
+    machine.cpu.gpr[3] = machine.cpu.gpr[2] + 16;
+    let mut reference = copy(&machine);
+    let mut native = NativeCpu::default();
+    // Seven taken SH slots. Slot six has waited until clock 23 relative
+    // to the first SH. Slot seven issues at 26 and must wait until 39.
+    assert_eq!(
+        machine.run_native(budget(21), &mut native),
+        reference.run(budget(21))
+    );
+    assert_eq!(native.stats().halfword_writes, 6);
+    assert_eq!(machine.cpu_stall.unwrap().pending, 13);
+    assert_eq!(machine.state_digest(), reference.state_digest());
+    let mut restored = copy(&machine);
+    assert_eq!(
+        restored.run_integer_ir(budget(2)).run,
+        machine.run_native(budget(2), &mut native)
+    );
+    assert_eq!(machine.cpu_stall.unwrap().pending, 1);
+    assert_eq!(machine.state_digest(), restored.state_digest());
 }
 
 #[test]
@@ -501,7 +536,9 @@ fn native_linear_store_publishes_bytes_hidden_bits_and_written_pages() {
     assert_eq!(reference.run(finish), expected);
     assert!(native.stats().doubleword_writes > stats.doubleword_writes);
     let cpu = machine.observe_cpu();
-    assert_eq!(cpu.time.ticks(), now + 11 * STREAM_ITERATION_TICKS);
+    // SD #12 takes the eighth vacancy, 7.5 + 7 * 18 clocks after
+    // SD #1. Both endpoints include the store, branch and slot.
+    assert_eq!(cpu.time.ticks(), now + 134);
     assert_eq!(cpu.register(2), Some(12));
     assert_eq!(cpu.register(3), Some(STREAM_BASE + 12 * 8));
     assert_eq!(cpu.delay_slot, None);
@@ -515,27 +552,28 @@ fn native_linear_store_stops_during_an_uncached_store_stall() {
     let mut reference = copy(&machine);
     let mut ir = copy(&machine);
     let mut native = NativeCpu::default();
-    // Two complete iterations, then SD retires and seven of its stall ticks pass.
-    let at = GuestTime::from_ticks(machine.cpu.time.ticks() + 2 * STREAM_ITERATION_TICKS + 3 + 7);
+    // Relative to SD #1, SD #6 waits for clock 26. SD #7 issues at
+    // 31 and waits until 44. Stop after seven of its thirteen ticks.
+    let at = GuestTime::from_ticks(machine.cpu.time.ticks() + (31 - 3) + 1 + 7);
     let request = RunRequest {
         event_at: Some(at),
         ..budget(200)
     };
     let expected = RunReport {
         exit: ExecutionExit::EventDue { at },
-        retired: 13,
+        retired: 28,
     };
     assert_eq!(machine.run_native(request, &mut native), expected);
     assert_eq!(reference.run(request), expected);
     assert_eq!(ir.run_integer_ir(request).run, expected);
-    assert_eq!(native.stats().doubleword_writes, 1, "{:?}", native.stats());
+    assert!(native.stats().doubleword_writes > 0, "{:?}", native.stats());
     let cpu = machine.observe_cpu();
     assert_eq!(cpu.time, at);
     assert_eq!(cpu.pc, VirtualAddress(STREAM_STORE.0 + 4));
-    assert_eq!(cpu.register(2), Some(4));
-    assert_eq!(cpu.register(3), Some(STREAM_BASE + 3 * 8));
-    assert_eq!(machine.cpu_stall.unwrap().pending, 31);
-    check_linear_stores(&machine, 4);
+    assert_eq!(cpu.register(2), Some(7));
+    assert_eq!(cpu.register(3), Some(STREAM_BASE + 6 * 8));
+    assert_eq!(machine.cpu_stall.unwrap().pending, 6);
+    check_linear_stores(&machine, 7);
     assert_eq!(machine.state_digest(), reference.state_digest());
     assert_eq!(machine.state_digest(), ir.state_digest());
 
@@ -546,7 +584,7 @@ fn native_linear_store_stops_during_an_uncached_store_stall() {
     };
     let expected = RunReport {
         exit: ExecutionExit::ReachedPc,
-        retired: 42, // branch and slot, then eight complete iterations
+        retired: 27, // branch and slot, then five complete iterations
     };
     assert_eq!(machine.run_native(finish, &mut native), expected);
     assert_eq!(restored.run(finish), expected);

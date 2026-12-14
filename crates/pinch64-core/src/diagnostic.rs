@@ -131,6 +131,7 @@ struct SnapshotState<Ram> {
     hidden_rdram: Option<Ram>,
     ri: Option<RdramInterface>,
     cpu_stall: Option<crate::cpu_stall::CpuStall>,
+    store_buffer: [u8; 4],
 }
 
 impl<Ram: crate::snapshot::bytes::Bytes> SnapshotState<Ram> {
@@ -209,6 +210,9 @@ impl SnapshotState<Box<[u8]>> {
     /// `machine`, which the rest of the core assumes of restored state. The
     /// caches, created at their first use, may differ.
     fn shaped_like(&self, machine: &Machine) -> bool {
+        if !crate::cpu_stall::StoreBuffer::valid(self.store_buffer, self.cpu_stall) {
+            return false;
+        }
         if let Some(stall) = self.cpu_stall
             && (stall.cop1_result.is_some_and(|fd| fd >= 32)
                 || stall
@@ -864,6 +868,7 @@ impl Machine {
                 .map(|hidden| Ram::from(hidden.values())),
             ri: self.ri,
             cpu_stall: self.cpu_stall,
+            store_buffer: self.store_buffer.remaining(self.cpu.time.ticks()),
         }
     }
 
@@ -920,6 +925,8 @@ impl Machine {
         self.dp.clone_from(&snapshot.dp);
         self.ri = snapshot.ri;
         self.cpu_stall = snapshot.cpu_stall;
+        self.store_buffer =
+            crate::cpu_stall::StoreBuffer::restore(self.cpu.time.ticks(), snapshot.store_buffer);
     }
 
     /// SHA-256 of the declared diagnostic canonical encoding in the architecture guide.
@@ -1059,6 +1066,11 @@ impl Machine {
             if let Some(register) = stall.count_writeback {
                 hash.update(b"CTWB\0");
                 hash.update([register]);
+            }
+            let stores = self.store_buffer.remaining(self.cpu.time.ticks());
+            if stores != [0; 4] {
+                hash.update(b"STBF\0");
+                hash.update(stores);
             }
         }
         if let Some(rom) = &self.pif_rom {
