@@ -3511,6 +3511,14 @@ void Workflow::createControllerCards()
         QVERIFY(action->height() >= action->property("implicitContentHeight").toReal());
     }
     const auto choosePrevious = [&](bool keyboard, bool missing = false) {
+        QString firstDescription;
+        QObject scope;
+        connect(cancel, &QQuickItem::activeFocusChanged, &scope, [&](bool focused) {
+            if (focused && firstDescription.isNull()) {
+                const auto *action = QAccessible::queryAccessibleInterface(cancel);
+                firstDescription = action ? action->text(QAccessible::Description) : QStringLiteral("");
+            }
+        });
         QVERIFY(restorePicker->setProperty("selectedFile", QUrl::fromLocalFile(retained)));
         if (keyboard)
             QTest::keyClick(window, Qt::Key_Return);
@@ -3531,6 +3539,9 @@ void Workflow::createControllerCards()
         QTRY_COMPARE(card->property("text").toString(), QStringLiteral("Game card for Free64Doom v0.23"));
         QVERIFY(destination->property("text").toString().contains(QDir::toNativeSeparators(active)));
         QVERIFY(source->property("text").toString().contains(QDir::toNativeSeparators(retained)));
+        const auto *action = QAccessible::queryAccessibleInterface(cancel);
+        QVERIFY(action);
+        QCOMPARE(firstDescription, action->text(QAccessible::Description));
         verifyRecoveryDescriptions(window, cancel, replace, QStringLiteral("Game card for Free64Doom v0.23"),
                                    missing ? QStringLiteral("This card is missing.")
                                            : QStringLiteral("This restores the entire Controller Pak"));
@@ -3686,9 +3697,18 @@ void Workflow::importRecoverySave()
     qputenv("SDL_AUDIO_DRIVER", "disk");
     qputenv("SDL_AUDIO_DISK_OUTPUT_FILE", QFile::encodeName(profile.filePath(QStringLiteral("playback.raw"))));
 
-    const auto fixture = QUrl::fromLocalFile(QString::fromLocal8Bit(qgetenv("PINCH64_QT_FIXTURE")));
+    // Give the picker its own game library. With a large build tree the
+    // XCB dialog can still be listing subdirectories when the test accepts.
+    QTemporaryDir games;
+    QVERIFY(games.isValid());
+    const QFileInfo raw(QString::fromLocal8Bit(qgetenv("PINCH64_QT_FIXTURE")));
+    const QFileInfo zip(QString::fromLocal8Bit(qgetenv("PINCH64_QT_ZIP_FIXTURE")));
+    const auto fixture = QUrl::fromLocalFile(games.filePath(raw.fileName()));
     const auto alternate = fixture.resolved(QUrl(QStringLiteral("alternate.z64")));
-    const auto archive = QUrl::fromLocalFile(QString::fromLocal8Bit(qgetenv("PINCH64_QT_ZIP_FIXTURE")));
+    const auto archive = QUrl::fromLocalFile(games.filePath(zip.fileName()));
+    QVERIFY(QFile::copy(raw.filePath(), fixture.toLocalFile()));
+    QVERIFY(QFile::copy(raw.dir().filePath(alternate.fileName()), alternate.toLocalFile()));
+    QVERIFY(QFile::copy(zip.filePath(), archive.toLocalFile()));
     const auto readBytes = [](const QString &path) {
         QFile file(path);
         return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray{};

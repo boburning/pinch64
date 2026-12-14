@@ -300,7 +300,7 @@ ApplicationWindow {
                 if (window.closeAfterReturn)
                     Qt.callLater(player.cancelOpen)
                 else
-                    recoveryConfirmDialog.open()
+                    Qt.callLater(recoveryConfirmDialog.openIfPending)
             } else if (recoveryConfirmDialog.visible)
                 recoveryConfirmDialog.close()
             if (!window.busy) {
@@ -598,6 +598,12 @@ ApplicationWindow {
         modal: true
         focus: true
         closePolicy: Popup.CloseOnEscape
+        // The worker poll notifies pending before the resolved card name
+        // and warning. Let those bindings settle before Cancel gains focus.
+        function openIfPending() {
+            if (window.player.pending === PlayerModel.ConfirmingRecovery && !window.closeAfterReturn)
+                open()
+        }
         onAboutToShow: recoveryConfirmationGuard.start()
         onOpened: {
             recoveryDetails.viewport.contentY = 0
