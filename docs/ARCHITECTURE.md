@@ -2162,7 +2162,8 @@ only one or two Count, as on the console.
 For an uncached LW to installed RDRAM, the
 [pinned VI-off probe](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/timing/cache.rs#L339-L381)
 expects a median of 32 clocks including issue, with no consumer.
-[Accu64 #918](https://github.com/rcombs/Accu64/blob/2db2f5c93b2175c46218c68480bb044a0002dbca/src/memory_programs.S#L136-L165)
+The [historical run before refresh suppression](https://github.com/rcombs/Accu64/blob/2db2f5c93b2175c46218c68480bb044a0002dbca/docs/memory.md#L76-L84)
+of [Accu64 #918](https://github.com/rcombs/Accu64/blob/2db2f5c93b2175c46218c68480bb044a0002dbca/src/memory_programs.S#L136-L165)
 measured [1,058–1,101 Count](https://github.com/rcombs/Accu64/blob/2db2f5c93b2175c46218c68480bb044a0002dbca/docs/landing-reference.txt#L40-L45)
 for 64 dependent LW. With five other clocks the minimum is consistent
 with 33 per load. Use the existing one-clock resident consumer interlock
