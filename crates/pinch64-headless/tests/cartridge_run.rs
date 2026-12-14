@@ -468,6 +468,86 @@ fn audio_image() -> Vec<u8> {
     image(&[code, video(), IDLE.to_vec()].concat(), &pcm_frames())
 }
 
+#[cfg(feature = "native-cpu")]
+#[test]
+fn requiring_native_retirement_fails_a_fallback_only_run() {
+    let scratch = Scratch::new("native-retirement-fallback");
+    let rom = scratch.file("audio.z64", &audio_image());
+    let args = ["--fields", "3", "--engine", "native"];
+    let (ordinary, mut baseline) = run_json(&rom, &args);
+    assert!(ordinary.status.success(), "{baseline}");
+    assert_eq!(baseline["execution"]["native_retired"], 0);
+    assert_eq!(baseline["fields"][0]["outcome"], "field");
+    assert_eq!(baseline["audio"]["frames"], 64);
+
+    let (required, mut report) = run_json(
+        &rom,
+        &[args.as_slice(), &["--require-native-retirement"]].concat(),
+    );
+    assert_eq!(required.status.code(), Some(1), "{report}");
+    let stderr = String::from_utf8_lossy(&required.stderr);
+    assert!(stderr.contains("--require-native-retirement"), "{stderr}");
+    let execution = report.as_object_mut().unwrap().remove("execution").unwrap();
+    assert_eq!(execution["engine"], "native");
+    assert_eq!(execution["native_retired"], 0);
+    assert!(execution["reference_retired"].as_u64().unwrap() > 0);
+    // Compilation timing may vary across processes.
+    baseline.as_object_mut().unwrap().remove("execution");
+    assert_eq!(report, baseline);
+}
+
+#[cfg(feature = "native-cpu")]
+#[test]
+fn requiring_native_retirement_preserves_memory_objectives() {
+    let scratch = Scratch::new("native-retirement-objective");
+    let rom = scratch.file("green.z64", &green_image());
+    // The fill loop stores green (07c1) at the first framebuffer pixel.
+    for (marker, exit, status) in [("07c1", 0, "matched"), ("f801", 1, "budget_exhausted")] {
+        let objective = format!("0x100000:{marker}");
+        let (output, report) = run_json(
+            &rom,
+            &[
+                "--fields",
+                "2",
+                "--engine",
+                "native",
+                "--require-native-retirement",
+                "--until-memory",
+                &objective,
+            ],
+        );
+        assert_eq!(output.status.code(), Some(exit), "{report}");
+        assert!(report["execution"]["native_retired"].as_u64().unwrap() > 0);
+        assert_eq!(report["memory_objective"]["actual"], "07c1");
+        assert_eq!(report["memory_objective"]["status"], status);
+    }
+}
+
+#[cfg(feature = "native-cpu")]
+#[test]
+fn requiring_native_retirement_rejects_reference_execution() {
+    let scratch = Scratch::new("native-retirement-reference");
+    let rom = scratch.file("idle.z64", &image(&IDLE, &[]));
+    for engine in [&[][..], &["--engine", "reference"][..]] {
+        let mut args = vec![
+            "cartridge",
+            "run",
+            "--format",
+            "json",
+            "--fields",
+            "1",
+            "--require-native-retirement",
+        ];
+        args.extend_from_slice(engine);
+        args.push(rom.to_str().unwrap());
+        let output = pinch64(&args);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{stderr}");
+        assert!(output.stdout.is_empty());
+        assert!(stderr.contains("--require-native-retirement"), "{stderr}");
+    }
+}
+
 #[test]
 fn guest_audio_is_reported_per_field_and_for_the_run() {
     let scratch = Scratch::new("audio");

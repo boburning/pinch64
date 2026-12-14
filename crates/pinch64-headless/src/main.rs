@@ -99,7 +99,7 @@ enum CartridgeAction {
     /// renderer, the SHA-256 of the field's scanout as RGB8. Exits 0 when every
     /// request ran without halting (with --until-output: when the text
     /// appeared; with --until-memory: when the bytes matched without a halt),
-    /// every --memory range was observable and all requested
+    /// every requested execution and memory check passed and all requested
     /// --scanout, --save-out and --pak-out files were written; otherwise 1. Reports the save board's
     /// kind and the digests of its committed bytes at boot and at the end.
     Run {
@@ -113,6 +113,11 @@ enum CartridgeAction {
         #[cfg(feature = "native-cpu")]
         #[arg(long, value_enum, default_value_t = FieldEngine::Reference)]
         engine: FieldEngine,
+        /// Require generated code to retire guest instructions during this run.
+        /// Requires --engine native. Ordinary fallback remains enabled.
+        #[cfg(feature = "native-cpu")]
+        #[arg(long)]
+        require_native_retirement: bool,
         /// Render RDP work and scan out each field with paraLLEl-RDP on the
         /// first usable Vulkan device (requires the `rdp` build feature).
         #[arg(long)]
@@ -312,11 +317,24 @@ fn main() -> ExitCode {
                         sd_card_out,
                     },
                 ),
+                #[cfg(feature = "native-cpu")]
+                CartridgeAction::Run {
+                    engine: FieldEngine::Reference,
+                    require_native_retirement: true,
+                    ..
+                } => Cli::command()
+                    .error(
+                        clap::error::ErrorKind::ArgumentConflict,
+                        "--require-native-retirement requires --engine native",
+                    )
+                    .exit(),
                 CartridgeAction::Run {
                     image,
                     fields,
                     #[cfg(feature = "native-cpu")]
                     engine,
+                    #[cfg(feature = "native-cpu")]
+                    require_native_retirement,
                     render,
                     rdp_draws,
                     replay_trace,
@@ -343,6 +361,8 @@ fn main() -> ExitCode {
                     fields,
                     #[cfg(feature = "native-cpu")]
                     native_cpu: matches!(engine, FieldEngine::Native),
+                    #[cfg(feature = "native-cpu")]
+                    require_native_retirement,
                     render,
                     rdp_draws,
                     replay_trace,

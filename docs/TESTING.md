@@ -805,6 +805,7 @@ does not establish that the game issued every intended write.
 The report is printed once the field requests have run. Exit status 1 means
 a halt without `--until-output`, a missing requested output marker,
 an unmatched or unobservable `--until-memory` objective,
+an unmet `--require-native-retirement` check,
 a range that is not observable guest memory (its `sha256` is `null`),
 no completed field when `--vi-memory` was requested,
 a `--scanout` file that was not written, because no field was scanned out
@@ -1396,6 +1397,14 @@ field, memory, audio and machine reports and check the native attribution.
 Each adapter owns the selected engine across field requests, and snapshots
 contain guest state. The SDL diagnostic defaults to reference execution.
 Libretro uses the reference engine.
+
+For a headless qualification run, use `cartridge run --engine native
+--require-native-retirement` with the usual image and field count. This adds
+a completion check across the run. At least one generated entry must retire
+guest work, including a prefix before a side exit. Compilation and immediate
+exits alone fail with status 1 and keep the report. Other requirements still
+apply. A pass permits ordinary fallback and establishes no minimum coverage
+fraction or speed. Omit the flag to measure fallback-only workloads.
 
 To exercise real renderer output and generated CPU work in the same session,
 initialize the pinned renderer and run the directed headless fixture on a
