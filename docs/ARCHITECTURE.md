@@ -2076,7 +2076,8 @@ delay. The [libdragon timing comparison](https://github.com/boburning/pinch64/is
 supports the nominal domain cost for misaligned reads. Filesystem timing
 remains outside the tested tolerances.
 
-The first three rows are the interlock constants (`cycles_to_stall`) of the
+The base uncached access, instruction fetch miss and data-cache fill
+use the interlock constants (`cycles_to_stall`) of the
 pinned [CEN64 VR4300 model](https://github.com/n64dev/cen64/blob/e0641c8452a3ae8edcd2bf4e46794bb4eaafc076/vr4300/fault.h#L15-L17)
 ([use](https://github.com/n64dev/cen64/blob/e0641c8452a3ae8edcd2bf4e46794bb4eaafc076/vr4300/fault.c#L280-L398)).
 CEN64's pipeline restart may add about one more cycle to each, which is not
