@@ -46,6 +46,11 @@ struct Block {
 }
 
 impl Cache {
+    #[cfg(test)]
+    pub(super) fn exhaust_compilation_budget(&mut self) {
+        self.attempts = MAX_BLOCKS;
+    }
+
     fn site(&mut self, pc: VirtualAddress) -> Option<(&mut Site, &mut usize)> {
         if self.sites.is_empty() {
             self.sites.resize_with(SLOTS, Site::default);
@@ -257,18 +262,22 @@ impl Machine {
         let pc = self.cpu.pc;
         let (site, attempts) = engine.blocks.site(pc)?;
         let stats = &mut engine.stats;
-        let ticks = self.native_tick_limit(request)?;
-        if !pc.is_kseg0()
-            || !pc.0.is_multiple_of(4)
-            || self.cpu_stall.is_some_and(|s| s.invalidated_fetch)
-            || self.mi_repeat_active()
-            || self.mi_upper_active()
-            || self.devices.is_some()
-        {
+        let Some(ticks) = self.native_tick_limit(request) else {
+            stats.observation_boundary += 1;
+            return None;
+        };
+        if self.mi_repeat_active() || self.mi_upper_active() || self.devices.is_some() {
+            stats.observation_boundary += 1;
             return None;
         }
         let cop0 = self.cop0.as_ref()?;
-        if cop0.address_mode().0 != OperatingMode::Kernel || !cop0.cached_kseg0() {
+        if !pc.is_kseg0()
+            || !pc.0.is_multiple_of(4)
+            || self.cpu_stall.is_some_and(|s| s.invalidated_fetch)
+            || cop0.address_mode().0 != OperatingMode::Kernel
+            || !cop0.cached_kseg0()
+        {
+            stats.instruction_view += 1;
             return None;
         }
         if site.block.is_none() {

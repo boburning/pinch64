@@ -334,8 +334,10 @@ fn native_hot_block_refuses_active_dma_even_when_interrupts_are_masked() {
     assert!(rsp.write_reg(PhysicalAddress(0x0404_0004), 0x3000));
     assert!(rsp.write_reg(PhysicalAddress(0x0404_0008), 0xff));
     assert!(rsp.dma_active());
+    let refusals = engine.stats().observation_boundary;
     let digest = machine.state_digest();
     assert_eq!(machine.run_native_block(&budget(20), 0, &mut engine), None);
+    assert_eq!(engine.stats().observation_boundary, refusals + 1);
     assert_eq!(machine.state_digest(), digest);
     let mut reference = copy(&machine);
     let before = engine.stats().entries;
@@ -345,4 +347,63 @@ fn native_hot_block_refuses_active_dma_even_when_interrupts_are_masked() {
     );
     assert_eq!(machine.state_digest(), reference.state_digest());
     assert_eq!(engine.stats().entries, before);
+}
+
+#[test]
+fn native_hot_block_after_a_divide_can_run_with_no_room_for_new_code() {
+    // The branch returns to DIVU, which the loop compiler and straight-line
+    // decoder both decline. Only the 36 clocks following DIVU identify the
+    // six register writes as a recurring entry point.
+    let payload = [
+        0x2404_002b, // addiu a0, zero, 43
+        0x2405_0005, // addiu a1, zero, 5
+        0x2408_0000, // addiu t0, zero, 0
+        0,
+        0,
+        0,
+        0,
+        0,
+        0x0085_001b, // divu a0, a1
+        0x2508_0001, // addiu t0, t0, 1
+        0x2509_0002, // addiu t1, t0, 2
+        0x252a_0003, // addiu t2, t1, 3
+        0x254b_0004, // addiu t3, t2, 4
+        0x256c_0005, // addiu t4, t3, 5
+        0x258d_0006, // addiu t5, t4, 6
+        0x1000_fff8, // b loop
+        0,
+    ];
+    let mut machine = boot_payload_at(&payload, VirtualAddress(LOOP_PC.0 - 32));
+    assert_eq!(machine.run(budget(8)).retired, 8);
+    let mut reference = copy(&machine);
+    let mut cold = copy(&machine);
+    let mut engine = NativeCpu::default();
+    let mut full = NativeCpu::default();
+    full.blocks.exhaust_compilation_budget();
+
+    let request = budget(9 * 8192);
+    let expected = reference.run(request);
+    assert_eq!(machine.run_native(request, &mut engine), expected);
+    assert_eq!(cold.run_native(request, &mut full), expected);
+    assert_eq!(expected.retired, 9 * 8192);
+    assert_eq!([machine.hi_lo.hi, machine.hi_lo.lo], [3, 8]);
+    assert_eq!(machine.cpu.gpr[8], 8192);
+    assert_eq!(machine.cpu.gpr[13], 8192 + 20);
+    assert_eq!(machine.state_digest(), reference.state_digest());
+    assert_eq!(cold.state_digest(), reference.state_digest());
+    assert_eq!(full.stats().retired, 0);
+    assert_eq!(full.stats().reference_retired, expected.retired);
+
+    let before = engine.stats();
+    assert!(before.retired >= 6, "{before:?}");
+    engine.blocks.exhaust_compilation_budget();
+    let now = machine.cpu.time.ticks();
+    let request = budget(9 * 16);
+    assert_eq!(
+        machine.run_native(request, &mut engine),
+        reference.run(request)
+    );
+    assert!(engine.stats().retired > before.retired);
+    assert_eq!(machine.cpu.time.ticks() - now, 16 * (9 + 36));
+    assert_eq!(machine.state_digest(), reference.state_digest());
 }

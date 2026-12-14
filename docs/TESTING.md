@@ -1214,7 +1214,11 @@ clocks and outstanding interlock with stepping. The refused transfer is still
 due. After a successful store, the next cached load must see the new value.
 Exercise signed and unsigned widths, reads into register zero, watchpoints,
 changed and missing instructions, exception delivery, DMA and exact deadline
-edges. The [backend tests](../crates/pinch64-native/src/block.rs) also refuse
+edges. A branch back to DIVU isolates discovery after its 36 wait clocks.
+Exhaust the block budget before and after training that site. Check ordinary
+execution in the cold case and continued generated retirement in the warm
+case. Active DMA on a prepared entry must count an observation refusal.
+The [backend tests](../crates/pinch64-native/src/block.rs) also refuse
 each transfer in turn and check which registers and handler calls are visible.
 
 When a whole loop cannot compile, the native engine can still execute
