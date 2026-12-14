@@ -530,6 +530,7 @@ impl Output {
             self.phase = Phase::Paused;
             self.problem = Problem::None;
         } else if halted {
+            self.work_budget = WorkBudget::default();
             self.phase = Phase::Interrupted;
             self.problem = Problem::GameStopped;
         }
@@ -3055,6 +3056,34 @@ mod tests {
             assert!(!player.request(Action::Restart));
             assert!(player.exchange.output.lock().unwrap().pending == pending);
         }
+    }
+
+    #[test]
+    fn renderer_halt_clears_worker_pressure_without_retiring_the_frame() {
+        let mut output = Output {
+            phase: Phase::Paused,
+            frame: Some(Frame {
+                width: 1,
+                height: 1,
+                pixels: vec![[0; 4]],
+            }),
+            ..Output::default()
+        };
+        for _ in 0..3 {
+            output
+                .work_budget
+                .observe(Duration::from_secs(1), Duration::from_secs(2));
+        }
+        output.finish_state_action(StateResult::Captured, false);
+        assert!(output.work_budget.over_budget());
+        output.finish_state_action(StateResult::RecoverRenderer, true);
+        assert!(output.phase == Phase::Interrupted);
+        assert!(output.work_budget.last_window().is_none());
+        assert!(!output.work_budget.over_budget());
+        output.finish_state_action(StateResult::Recovered, false);
+        assert!(output.phase == Phase::Paused);
+        assert!(output.work_budget.last_window().is_none());
+        assert!(output.frame.is_some());
     }
 
     #[test]
