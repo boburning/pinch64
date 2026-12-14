@@ -1498,7 +1498,10 @@ For a forward copy with a store through the advanced destination, check
 the matching stride and displacement for each of SB, SH and SW. Use
 cached KSEG0 lines, unsigned byte or signed halfword/word loads and
 register updates in issue order. Recheck both line hits after a generated
-backedge. Compare the dirty bytes and full register results for distinct
+backedge. A single reservation can cover several generated calls. Check
+that each call stops at the first line end, the next call sees prior
+stores, and a later miss preserves the completed prefix and any owed
+slot wait. Compare the dirty bytes and full register results for distinct
 and overlapping lines, including a transform that consumes a prior store.
 A slot store can leave an interlock on either branch outcome. Exercise
 a cold line, misalignment and a watchpoint before the generated entry.

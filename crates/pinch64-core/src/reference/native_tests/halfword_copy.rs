@@ -229,10 +229,10 @@ fn native_halfword_copy_guards_a_misaligned_store_in_the_fallthrough_slot() {
 }
 
 #[test]
-fn native_halfword_copy_stops_at_the_first_line_end() {
+fn native_halfword_copy_renews_at_the_first_line_end() {
     // After one stepped iteration the source has two halfwords left.
     // Give the destination one or three, with seven iterations left.
-    for (destination, iterations) in [(OVERLAP, 1), (DESTINATION - 2, 2)] {
+    for (destination, room) in [(OVERLAP, 1), (DESTINATION - 2, 2)] {
         let mut machine = boot_halfword_copy(destination, 2);
         assert_eq!(machine.run(budget(7)).retired, 7);
         super::finish_backedge_wait(&mut machine, 1);
@@ -242,11 +242,14 @@ fn native_halfword_copy_stops_at_the_first_line_end() {
             branch_pc: BRANCH,
             resume_pc: LOOP_PC,
         };
+        // Cross that first boundary by one iteration, requiring a fresh call.
+        let iterations = room + 1;
         let retired = 7 * iterations;
         assert_eq!(
-            machine.try_native_loop(&budget(100), 0, edge, &mut native),
+            machine.try_native_loop(&budget(retired), 0, edge, &mut native),
             Some(retired)
         );
+        assert_eq!(native.stats().entries, 2);
         assert_eq!(native.stats().halfword_reads, iterations);
         assert_eq!(native.stats().halfword_writes, iterations);
         assert_eq!(reference.run(budget(retired)).retired, retired);

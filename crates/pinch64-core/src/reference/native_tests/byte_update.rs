@@ -75,9 +75,9 @@ fn native_indexed_byte_update_reads_dirty_bytes_and_stops_at_the_line_end() {
     let mut reference = copy(&machine);
     let mut native = NativeCpu::default();
 
-    // Offsets 14 and 15 fit before the boundary. The next line already hits.
+    // Leave one instruction too few to enter the next warm line.
     assert_eq!(
-        machine.try_native_loop(&budget(100), 0, BACKEDGE, &mut native),
+        machine.try_native_loop(&budget(17), 0, BACKEDGE, &mut native),
         Some(12)
     );
     assert_eq!(reference.run(budget(12)).retired, 12);
