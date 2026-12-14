@@ -1307,7 +1307,7 @@ ApplicationWindow {
                             id: homeDiagnosticButton
                             objectName: "homeDiagnosticButton"
                             text: qsTr("Diagnostics…")
-                            visible: openError.visible
+                            visible: openError.visible || (recoveryNotice.visible && player.recoveryFailed)
                             enabled: window.canOpen
                             onClicked: reportDialog.preview(homeDiagnosticButton)
                         }

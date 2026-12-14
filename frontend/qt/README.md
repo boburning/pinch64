@@ -869,7 +869,7 @@ names to the players.
 An external edit during the check and replacement can still race the writer.
 Keep cloud sync and external save editors idle during play.
 
-In Pause or after an open failure, **Diagnostics…** previews a
+In Pause or after an open or recovery failure on Home, **Diagnostics…** previews a
 report before you choose a new `.json` file. The JSON includes the executable
 hash, Qt and renderer information, and the current session or failure
 category. It omits game names, private paths, and game and save bytes.
@@ -890,6 +890,14 @@ instruction (`zero_retirement_entries`). `compiled_regions`, `compiled_bytes`
 and `compilation_ns` measure compilation, which is part of worker time.
 These totals start over on a new session, restart or successful state load.
 Pausing, canceling a restart or refusing a load preserves them.
+
+At Home, a failed **Restore previous card…** or **Import cartridge save…**
+reports `outcome: error` and identifies the medium in `session.recovery_target`
+(`controller_pak` or `cartridge`). The failure category is `recovery_invalid_copy`,
+`recovery_occupied`, `recovery_storage`, `recovery_in_use`, `recovery_changed`
+or `recovery_unconfirmed`. In the last case the restored bytes may already be
+visible. Keep the original copy until you have verified the result. The report
+omits the selected file, destination and game name.
 
 When several saves need attention, the report keeps one primary
 `failure_category`. During a game, `session.save_failures` lists each

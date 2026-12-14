@@ -3230,6 +3230,36 @@ void Workflow::copyAndEndAfterFailedReturn()
     expectedCard[0x7fe0] = 2;
     QCOMPARE(readBytes(exported), expectedCard);
 
+    // A cartridge save cannot be restored as a Pak. Check the actual
+    // exported file, including the absence of profile and save names.
+    QVERIFY(player.recoverCard(QUrl::fromLocalFile(savePath)));
+    QTRY_VERIFY(player.recoveryFailed());
+    const auto reportPath = profile.filePath(QStringLiteral("recovery.json"));
+    auto *diagnostics = item(window, "homeDiagnosticButton");
+    auto *reportPicker = window->findChild<QObject *>(QStringLiteral("reportPicker"));
+    QVERIFY(diagnostics && reportPicker);
+    QTRY_VERIFY(diagnostics->isVisible() && diagnostics->isEnabled());
+    press(diagnostics);
+    auto *preview = item(window, "reportPreview");
+    QTRY_VERIFY(preview && preview->hasActiveFocus());
+    const auto previewBytes = preview->property("text").toString().toUtf8();
+    QVERIFY(reportPicker->setProperty("selectedFile", QUrl::fromLocalFile(reportPath)));
+    press(item(window, "reportSaveButton"));
+    QTRY_VERIFY(pickerReady(window, reportPicker));
+    QVERIFY(QMetaObject::invokeMethod(reportPicker, "accept"));
+    reactivateOffscreen();
+    QTRY_VERIFY(QFile::exists(reportPath));
+    const auto reportBytes = readBytes(reportPath);
+    QCOMPARE(reportBytes, previewBytes);
+    press(item(window, "reportCloseButton"));
+    QTRY_VERIFY(visibleFocus(diagnostics));
+    const auto reportObject = QJsonDocument::fromJson(reportBytes).object();
+    QCOMPARE(reportObject.value("outcome").toString(), QStringLiteral("error"));
+    QCOMPARE(reportObject.value("failure_category").toString(), QStringLiteral("recovery_invalid_copy"));
+    QCOMPARE(reportObject.value("session").toObject().value("recovery_target").toString(), QStringLiteral("controller_pak"));
+    QVERIFY(!reportBytes.contains(QFileInfo(savePath).fileName().toUtf8()));
+    QVERIFY(!reportBytes.contains(QFileInfo(profile.path()).fileName().toUtf8()));
+
     // Simulate loss of the active card with its history still present.
     // Reuse the exact export selected above, including after cancellation.
     QVERIFY(QFile::remove(cardPath));
@@ -3238,6 +3268,7 @@ void Workflow::copyAndEndAfterFailedReturn()
         QTRY_COMPARE(player.pending(), PlayerModel::ConfirmingRecovery);
         QTRY_VERIFY(visibleFocus(cancel));
         QVERIFY(player.restoringMissingCard());
+        QVERIFY(!diagnostics->isVisible());
         QCOMPARE(player.recoveryCardName(), QStringLiteral("Card 1"));
         const auto *destination = item(window, "recoveryConfirmationDestination");
         QVERIFY(destination);
@@ -3253,6 +3284,11 @@ void Workflow::copyAndEndAfterFailedReturn()
     }
     QCOMPARE(readBytes(cardPath), expectedCard);
     QCOMPARE(readBytes(exported), expectedCard);
+    QVERIFY(!diagnostics->isVisible());
+    const auto restored = QJsonDocument::fromJson(player.diagnosticReport(window).toUtf8()).object();
+    QCOMPARE(restored.value("outcome").toString(), QStringLiteral("observed"));
+    QCOMPARE(restored.value("failure_category").toString(), QStringLiteral("none"));
+    QVERIFY(!restored.value("session").toObject().contains("recovery_target"));
     auto rebootedSave = foreignSave;
     rebootedSave[3] = 0x62; // The intervening boot incremented the first SRAM word.
     QCOMPARE(readBytes(savePath), rebootedSave);
@@ -3731,6 +3767,10 @@ void Workflow::importRecoverySave()
         QTRY_VERIFY(player.recoveryFeedback().contains(QStringLiteral("in use"), Qt::CaseInsensitive));
         QCOMPARE(player.phase(), PlayerModel::Home);
         QTRY_VERIFY(notice->isVisible());
+        const auto busy = QJsonDocument::fromJson(player.diagnosticReport(window).toUtf8()).object();
+        QCOMPARE(busy.value("outcome").toString(), QStringLiteral("error"));
+        QCOMPARE(busy.value("failure_category").toString(), QStringLiteral("recovery_in_use"));
+        QCOMPARE(busy.value("session").toObject().value("recovery_target").toString(), QStringLiteral("cartridge"));
         const auto feedback = notice->property("text").toString();
         QCOMPARE(feedback, player.recoveryFeedback());
         QVERIFY(!feedback.contains(QStringLiteral("move"), Qt::CaseInsensitive));
@@ -3820,6 +3860,8 @@ void Workflow::importRecoverySave()
     QTRY_VERIFY(!window->property("closeAfterReturn").toBool());
     QVERIFY(window->isVisible());
     QTRY_VERIFY(player.recoveryFeedback().contains(QStringLiteral("changed"), Qt::CaseInsensitive));
+    const auto changedReport = QJsonDocument::fromJson(player.diagnosticReport(window).toUtf8()).object();
+    QCOMPARE(changedReport.value("failure_category").toString(), QStringLiteral("recovery_changed"));
     QCOMPARE(readBytes(savePath), competing);
 
     // Acquire the writer only after the user has chosen both files.
