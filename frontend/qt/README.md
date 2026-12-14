@@ -840,7 +840,8 @@ The player retains different displaced bytes in the save’s `.previous`
 folder before replacing the stored file. Recovery copies rotate during
 later saves. A folder or a file of the wrong size blocks this action.
 
-In the confirmation, scroll long paths with Up and Down. On a controller,
+In the confirmation, check the game or card at the top. Use Up and Down
+to review the warning and both paths before replacing progress. On a controller,
 use D-pad Left and Right to choose an action and Back to cancel. If you
 close during an import and the write fails or cannot be confirmed, the
 player stays open to report the problem.

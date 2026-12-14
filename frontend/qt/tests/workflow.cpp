@@ -3553,6 +3553,11 @@ void Workflow::createControllerCards()
     auto *to = item(window, "recoveryConfirmationDestination");
     QVERIFY(details && to);
     QTRY_VERIFY(details->height() > 0);
+    auto *target = item(window, "recoveryConfirmationCard");
+    auto *cancelLabel = cancel->property("contentItem").value<QQuickItem *>();
+    QVERIFY(target && cancelLabel);
+    QTRY_VERIFY(details->boundingRect().contains(target->mapRectToItem(details, target->boundingRect())));
+    QTRY_COMPARE(cancelLabel->property("lineCount").toInt(), 1);
     const auto endOfPath = [&] { return to->mapRectToItem(details, to->boundingRect()).bottom(); };
     QTRY_VERIFY(endOfPath() > details->height());
     for (int step = 0; step < 80 && endOfPath() > details->height(); ++step)

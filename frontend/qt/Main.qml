@@ -653,6 +653,7 @@ ApplicationWindow {
             implicitHeight: contentHeight
             contentWidth: availableWidth
             contentHeight: recoveryDetailsContent.implicitHeight
+            ScrollBar.vertical.policy: contentHeight > availableHeight ? Basic.ScrollBar.AlwaysOn : Basic.ScrollBar.AsNeeded
             ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
 
             ColumnLayout {
@@ -660,6 +661,16 @@ ApplicationWindow {
                 x: Theme.space / 2
                 width: recoveryDetails.contentWidth - 2 * Theme.space
                 spacing: Theme.space
+                Basic.Label {
+                    id: recoveryTarget
+                    objectName: recoveryConfirmDialog.restoringCard ? "recoveryConfirmationCard" : "recoveryConfirmationGame"
+                    Layout.fillWidth: true
+                    text: recoveryConfirmDialog.restoringCard ? window.player.recoveryCardName
+                        : qsTr("Game\n%1").arg(window.player.gameName)
+                    textFormat: Text.PlainText
+                    color: Theme.text
+                    wrapMode: Text.Wrap
+                }
                 Basic.Label {
                     id: recoveryConfirmationWarning
                     objectName: "recoveryConfirmationWarning"
@@ -672,16 +683,6 @@ ApplicationWindow {
                     color: Theme.text
                     wrapMode: Text.Wrap
                     Accessible.role: Accessible.Paragraph
-                }
-                Basic.Label {
-                    id: recoveryTarget
-                    objectName: recoveryConfirmDialog.restoringCard ? "recoveryConfirmationCard" : "recoveryConfirmationGame"
-                    Layout.fillWidth: true
-                    text: recoveryConfirmDialog.restoringCard ? window.player.recoveryCardName
-                        : qsTr("Game\n%1").arg(window.player.gameName)
-                    textFormat: Text.PlainText
-                    color: Theme.text
-                    wrapMode: Text.Wrap
                 }
                 Basic.Label {
                     objectName: "recoveryConfirmationSource"
@@ -732,7 +733,7 @@ ApplicationWindow {
                     id: cancelRecoveryButton
                     objectName: "cancelRecoveryButton"
                     Layout.fillWidth: true
-                    Layout.minimumWidth: 0
+                    Layout.minimumWidth: Math.min(implicitWidth, recoveryConfirmDialog.availableWidth * 0.4)
                     wrapMode: Text.Wrap
                     primary: true
                     text: qsTr("Cancel")
