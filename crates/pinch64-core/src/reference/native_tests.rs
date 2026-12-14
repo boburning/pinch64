@@ -2769,6 +2769,7 @@ fn native_loops_survive_unsupported_cache_collisions_and_revalidate_code() {
     const THIRD: VirtualAddress = VirtualAddress(LOOP_PC.0 + 64);
     const FOURTH: VirtualAddress = VirtualAddress(LOOP_PC.0 + 96);
     const FIFTH: VirtualAddress = VirtualAddress(LOOP_PC.0 + 16);
+    const SIXTH: VirtualAddress = VirtualAddress(LOOP_PC.0 + 48);
     let mut payload = [0; 83];
     payload[8..11].copy_from_slice(&[
         0x256b_0003, // addiu t3, t3, 3
@@ -2783,7 +2784,7 @@ fn native_loops_survive_unsupported_cache_collisions_and_revalidate_code() {
     payload.copy_within(8..11, 16);
     payload.copy_within(40..43, 48);
     payload.copy_within(40..43, 80);
-    for index in [12, 24, 32] {
+    for index in [12, 20, 24, 32] {
         payload.copy_within(8..11, index);
         payload.copy_within(40..43, index + 32);
     }
@@ -2805,11 +2806,13 @@ fn native_loops_survive_unsupported_cache_collisions_and_revalidate_code() {
         (VirtualAddress(FOURTH.0 + 128), None, 25, 4),
         (FIFTH, None, 15, 5),
         (VirtualAddress(FIFTH.0 + 128), None, 25, 5),
-        (SECOND, None, 15, 5),
-        (THIRD_COLLISION, None, 25, 5),
-        (LOOP_PC, None, 15, 5),
-        (COLLIDING_PC, None, 25, 5),
-        (LOOP_PC, Some(11), 55, 6),
+        (SIXTH, None, 15, 6),
+        (VirtualAddress(SIXTH.0 + 128), None, 25, 6),
+        (SECOND, None, 15, 6),
+        (THIRD_COLLISION, None, 25, 6),
+        (LOOP_PC, None, 15, 6),
+        (COLLIDING_PC, None, 25, 6),
+        (LOOP_PC, Some(11), 55, 7),
     ] {
         for state in [&mut machine, &mut reference] {
             if let Some(immediate) = replacement {
@@ -2841,7 +2844,7 @@ fn native_loops_survive_unsupported_cache_collisions_and_revalidate_code() {
         check_prefix(&machine, finish, u64::MAX, word);
         assert_eq!(machine.state_digest(), reference.state_digest());
         let stats = native.stats();
-        let compiled = [LOOP_PC, SECOND, THIRD, FOURTH, FIFTH].contains(&pc);
+        let compiled = [LOOP_PC, SECOND, THIRD, FOURTH, FIFTH, SIXTH].contains(&pc);
         assert_eq!(stats.entries > before.entries, compiled, "{stats:?}");
         assert_eq!(stats.retired > before.retired, compiled, "{stats:?}");
         assert_eq!(
