@@ -311,6 +311,7 @@ impl Machine {
         if let Some(stall) = self.cpu_stall.as_mut() {
             stall.cop1_result = None;
             stall.count_writeback = None;
+            stall.invalidated_fetch = false;
         }
     }
 
@@ -324,7 +325,19 @@ impl Machine {
             .checked_next()
             .ok_or(ExecutionExit::RetirementExhausted)?;
         let pc = self.cpu.pc;
-        let fetch = self.fetch_instruction(pc)?;
+        let prefetched = self.cpu_stall.is_some_and(|stall| stall.invalidated_fetch);
+        let fetch = if prefetched {
+            Fetch {
+                word: self
+                    .icache
+                    .as_ref()
+                    .and_then(|cache| cache.invalidated_word(pc))
+                    .expect("pending word retained by Index Invalidate I"),
+                ..Fetch::default()
+            }
+        } else {
+            self.fetch_instruction(pc)?
+        };
         let instruction = fetch.word;
         let count_writeback = self.cpu_stall.and_then(|stall| stall.count_writeback);
         let next_pc = VirtualAddress(pc.0.wrapping_add(4));
@@ -540,6 +553,10 @@ impl Machine {
                 let value = &mut self.cpu.gpr[usize::from(register)];
                 *value = sign_extend_word((*value as u32).wrapping_add(1));
                 stall.count_writeback = None;
+            }
+            // Refused operations and publication retries keep the word.
+            if prefetched {
+                stall.invalidated_fetch = false;
             }
             stall.retire(instruction, self.stall_accrued);
         }
@@ -2414,6 +2431,15 @@ impl Machine {
         }
         match operation {
             0 => {
+                let pc = self.cpu.pc;
+                if self.cpu.delay_slot.is_none()
+                    && self.cached_kseg0(pc)
+                    && InstructionCache::same_index(pc, address)
+                    && !(pc.0 + 4).is_multiple_of(LINE_BYTES as u64)
+                    && let Some(stall) = &mut self.cpu_stall
+                {
+                    stall.invalidated_fetch = true;
+                }
                 self.icache
                     .get_or_insert_with(Box::default)
                     .write_indexed_tag(address, physical.0 >> 12, false);
