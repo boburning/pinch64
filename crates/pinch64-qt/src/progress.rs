@@ -458,7 +458,7 @@ pub(crate) fn recover_cartridge(
     }
 }
 
-/// Restore only the occupied card that owns this retained generation.
+/// Restore only the occupied card named by the history folder or export.
 /// Importing a copy into a free slot is an independent action.
 pub(crate) fn recover_card(
     profile: &Path,
@@ -467,15 +467,25 @@ pub(crate) fn recover_card(
 ) -> Result<(), RecoveryError> {
     let folder = source.parent().ok_or(RecoveryError::Invalid)?;
     let numbered: [_; PORTS] = std::array::from_fn(|card| SavePaths::pak(profile, card));
-    let dedicated = game_card::retained(profile, source);
+    let folder_name = folder
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or(RecoveryError::Invalid)?;
+    let exported = folder_name.starts_with("Pinch64-copy-");
+    let name = if exported {
+        source.file_name().and_then(|n| n.to_str())
+    } else {
+        folder_name.strip_suffix(".previous")
+    }
+    .ok_or(RecoveryError::Invalid)?;
+    let stem = name.strip_suffix(".mpk").ok_or(RecoveryError::Invalid)?;
+    let dedicated = game_card::named(profile, stem);
     let (paths, digest) = if let Some((paths, digest)) = &dedicated {
         (paths, Some(*digest))
     } else {
         let paths = numbered
             .iter()
-            .find(|paths| {
-                paths.data.with_added_extension("previous").file_name() == folder.file_name()
-            })
+            .find(|paths| paths.data.file_name().and_then(|n| n.to_str()) == Some(name))
             .ok_or(RecoveryError::Invalid)?;
         (paths, None)
     };
@@ -496,14 +506,14 @@ pub(crate) fn recover_card(
         files.push(("game card binding", &owner));
     }
     let check_paths = || {
-        // The picker identifies the card by the folder name. Require that
-        // exact name as well as positive identity with our history directory.
+        // History belongs to this profile. Exports can be on a different
+        // drive and need a receipt binding the selected name and contents.
         if !source.is_absolute()
-            || folder.file_name() != history.file_name()
-            || !fs::symlink_metadata(&history).is_ok_and(|m| m.is_dir())
             || !fs::symlink_metadata(folder).is_ok_and(|m| m.is_dir())
-            || fs::canonicalize(folder).map_err(|_| RecoveryError::Invalid)?
-                != fs::canonicalize(&history).map_err(|_| RecoveryError::Invalid)?
+            || (!exported
+                && (!fs::symlink_metadata(&history).is_ok_and(|m| m.is_dir())
+                    || fs::canonicalize(folder).map_err(|_| RecoveryError::Invalid)?
+                        != fs::canonicalize(&history).map_err(|_| RecoveryError::Invalid)?))
             || !fs::symlink_metadata(source)
                 .is_ok_and(|m| m.is_file() && m.len() == CONTROLLER_PAK_BYTES as u64)
         {
@@ -519,11 +529,22 @@ pub(crate) fn recover_card(
         check_paths()?;
         let selected =
             read_file(source, CONTROLLER_PAK_BYTES).map_err(|_| RecoveryError::Invalid)?;
-        if selected.len() != CONTROLLER_PAK_BYTES
-            || source != source.with_file_name(pinch64_host::previous_save_name(&selected))
-        {
+        if selected.len() != CONTROLLER_PAK_BYTES {
             return Err(RecoveryError::Invalid);
         }
+        let receipt = if exported {
+            let verified =
+                receipt::verify_replacement(source, &selected).ok_or(RecoveryError::Invalid)?;
+            let mut with_receipt = files.clone();
+            with_receipt.push(("completion receipt", verified.path.as_path()));
+            check_output_paths(&protected, &with_receipt).map_err(|_| RecoveryError::Invalid)?;
+            Some(verified)
+        } else {
+            if source != source.with_file_name(pinch64_host::previous_save_name(&selected)) {
+                return Err(RecoveryError::Invalid);
+            }
+            None
+        };
         // The game digest and immutable card ID determine the exact .owner
         // bytes. Neither version may change them or fail automatic mounting.
         if let Some(digest) = digest
@@ -532,7 +553,7 @@ pub(crate) fn recover_card(
         {
             return Err(RecoveryError::Invalid);
         }
-        Ok((selected, None))
+        Ok((selected, receipt))
     })
 }
 

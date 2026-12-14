@@ -34,6 +34,10 @@ pub(super) fn retained(profile: &Path, source: &Path) -> Option<(SavePaths, [u8;
         .file_name()?
         .to_str()?
         .strip_suffix(".mpk.previous")?;
+    named(profile, stem)
+}
+
+pub(super) fn named(profile: &Path, stem: &str) -> Option<(SavePaths, [u8; 32])> {
     if !super::receipt::is_digest(stem) {
         return None;
     }
