@@ -19,7 +19,6 @@ use pinch64_core::{AiActivity, ControllerState, IsViewerOutput, PhysicalAddress}
 use pinch64_host::script::{Script, Start};
 use pinch64_host::{CartridgeField, CartridgeSession, Halt, LaunchHardware, sha256_hex};
 use sha2::{Digest, Sha256};
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -676,7 +675,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         match &last {
             Some(image) => match write_ppm(path, image) {
                 Ok(()) => scanout_written = true,
-                Err(error) => problems.push(error),
+                Err(error) => problems.push(format!("--scanout {}: {error}", path.display())),
             },
             None => problems.push(format!(
                 "--scanout: no field was scanned out, so {} was not written",
@@ -1134,10 +1133,13 @@ fn write_save(path: &Path, bytes: &[u8]) -> Result<(), String> {
 }
 
 /// Binary PPM (P6): a header, then exactly the bytes `rgb_sha256` covers.
-fn write_ppm(path: &Path, scanout: &Scanout) -> Result<(), String> {
-    let error = |error: std::io::Error| format!("--scanout {}: {error}", path.display());
-    let mut file = std::fs::File::create(path).map_err(error)?;
-    write!(file, "P6\n{} {}\n255\n", scanout.width, scanout.height).map_err(error)?;
-    file.write_all(&scanout.rgb).map_err(error)?;
-    file.sync_all().map_err(error)
+fn write_ppm(path: &Path, scanout: &Scanout) -> Result<(), pinch64_host::WriteStateError> {
+    // A writable directory alone can permit replacing a read-only file.
+    // Keep the original access check without truncating the previous frame.
+    if path.try_exists()? {
+        std::fs::OpenOptions::new().write(true).open(path)?;
+    }
+    let mut ppm = format!("P6\n{} {}\n255\n", scanout.width, scanout.height).into_bytes();
+    ppm.extend_from_slice(&scanout.rgb);
+    pinch64_host::write_state(path, &ppm)
 }

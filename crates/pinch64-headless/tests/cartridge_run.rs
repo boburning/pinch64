@@ -1090,7 +1090,10 @@ mod rendered {
     fn rendered_fields_report_memory_and_scanout_digests() {
         let scratch = Scratch::new("render");
         let rom = scratch.file("rect.z64", &rectangle_image());
-        let picture = scratch.0.join("field.ppm");
+        // Replacing a capture must not alter an archived hard link.
+        let picture = scratch.file("field.ppm", b"P6\n1 1\n255\nabc");
+        let archived = scratch.0.join("archived.ppm");
+        std::fs::hard_link(&picture, &archived).unwrap();
         let picture_arg = picture.to_str().unwrap().to_owned();
         let (output, json) = run_json(
             &rom,
@@ -1110,6 +1113,7 @@ mod rendered {
         eprintln!("renderer: {}", json["renderer"]);
         assert!(json["renderer"].is_string());
         assert_eq!(json["halt"], Value::Null);
+        assert!(std::fs::read(archived).unwrap() == b"P6\n1 1\n255\nabc");
         assert_eq!(json["scanout_written"], true);
         // The renderer's RDRAM effects are guest memory.
         let expected_digest = sha256_hex(&expected_framebuffer(true));
