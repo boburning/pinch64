@@ -278,3 +278,64 @@ fn direct_integer_faults_keep_the_handler_on_the_next_tick() {
         assert_eq!(machine.cpu.register(8), Some(START / 2));
     }
 }
+
+#[test]
+fn cartridge_exception_return_redirects_before_the_target_can_issue() {
+    // Warm BREAK round trip, with the same instruction costs as the
+    // nemu64-test fast vector. No call or return harness overhead here.
+    let mut machine = cartridge(&[0x0000_000d, READ_COUNT]);
+    warm_line(
+        &mut machine,
+        GENERAL,
+        &[
+            0x401b_4800, // mfc0 k1, Count
+            0x1060_0006, // beq v1, zero, unused (not taken)
+            0x401a_7000, // mfc0 k0, EPC
+            0x235a_0004, // addi k0, k0, 4
+            0x409a_7000, // mtc0 k0, EPC
+            0,
+            0,
+            Cop0::ERET,
+        ],
+    );
+    check_delivery(
+        &mut machine,
+        ExecutionExit::SoftwareExceptionDelivered {
+            exception: SoftwareException::Breakpoint,
+        },
+        9,
+        GENERAL,
+        ENTRY,
+        false,
+    );
+    let at = GuestTime::from_ticks(START + 14);
+    assert_eq!(
+        machine.run(RunRequest {
+            instruction_budget: 9,
+            ..request(Some(at))
+        }),
+        RunReport {
+            exit: ExecutionExit::EventDue { at },
+            retired: 8
+        }
+    );
+    assert_eq!(machine.cpu.register(27), Some((START + 4) / 2));
+    assert_eq!(machine.cpu.pc, VirtualAddress(ENTRY.0 + 4));
+    assert_eq!(machine.cpu.delay_slot, None);
+    assert_eq!(machine.cop0.as_ref().unwrap().status, 0x2400_0000);
+    assert_eq!(machine.cpu_stall.unwrap().pending, 1);
+    let checkpoint = Snapshot::from_bytes(&machine.snapshot_bytes(), &machine).unwrap();
+    let finish = |machine: &mut Machine, run| {
+        run_to(machine, run, START + 15, 0);
+        assert_eq!(machine.cpu.register(8), Some(0));
+        run_to(machine, run, START + 16, 1);
+        assert_eq!(machine.cpu.register(8), Some((START + 15) / 2));
+        machine.state_digest()
+    };
+    let uninterrupted = finish(&mut machine, Machine::run);
+    machine.restore_owned(checkpoint);
+    assert_eq!(
+        finish(&mut machine, |m, r| m.run_integer_ir(r).run),
+        uninterrupted
+    );
+}
