@@ -85,7 +85,7 @@ varied considerably (7–53%). OS caches were warm, profiles fresh.
 
 | Endpoint | Qt | Slint |
 | --- | ---: | ---: |
-| Pulse changes in 10 s | 149 each | 150, 149, 149 |
+| Pulse changes in 10 s | 149, 150, 149 | 150, 149, 149 |
 | Median change interval, ms | 66.67–66.68 | 66.66–66.69 |
 | p95 change interval, ms | 72.52–72.75 | 67.21–72.05 |
 | Worst interval, ms | 78.73 | 73.42 |

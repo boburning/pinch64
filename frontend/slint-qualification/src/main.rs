@@ -100,7 +100,8 @@ struct Wake {
     queued: Arc<AtomicBool>,
 }
 extern "C" fn notify(context: *mut c_void) {
-    // The engine owns this box until destroy has joined its only caller.
+    // SAFETY: Engine holds the Arc through destroy, which joins the worker.
+    // Only shared access is permitted. Queued work owns its own clones.
     let wake = unsafe { &*(context.cast::<Wake>()) };
     if wake.queued.swap(true, Ordering::AcqRel) {
         return;
@@ -155,7 +156,7 @@ enum CloseIntent {
 
 struct Engine {
     player: *mut c_void,
-    _wake: Box<Wake>,
+    _wake: Arc<Wake>,
     profile: String,
     keys: u32,
     bindings: [u8; 18],
@@ -173,11 +174,11 @@ struct Engine {
 }
 impl Engine {
     fn new(ui: &QualificationWindow, profile: String) -> Result<Self, String> {
-        let mut wake = Box::new(Wake {
+        let wake = Arc::new(Wake {
             ui: ui.as_weak(),
             queued: Arc::new(AtomicBool::new(false)),
         });
-        let player = unsafe { pinch_player_create((&mut *wake as *mut Wake).cast(), notify) };
+        let player = unsafe { pinch_player_create(Arc::as_ptr(&wake).cast_mut().cast(), notify) };
         if player.is_null() {
             return Err("Production session worker creation failed".into());
         }
@@ -932,7 +933,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         j.done = true;
     }
     if let Some(report) = report {
-        let j = journey.borrow();
+        let mut j = journey.borrow_mut();
+        if !j.passed() && j.result.is_ok() {
+            j.result = Err(format!(
+                "window closed before journey completed at stage {}",
+                j.stage
+            ));
+        }
         let summary = serde_json::json!({"format":1,"probe":"Pinch64 Slint CPU-frame qualification","slint":"1.19.1","headless":headless,"conflict_probe":conflict,"close_opening_probe":close_opening,"result":if j.passed() {"passed"} else {"failed"},"error":j.result.as_ref().err(),"events":j.events,"keyboard_boundary_check":j.keyboard_check,"close_opening_check":j.close_opening_check,"blocked_close_check":j.blocked_close_check,"ui_backend":if headless {"testing/software"} else {"native; requested renderer must be observed separately"},"scope":"actual production Rust worker and paraLLEl-RDP; synthetic UI/semantic input; no physical display or audio endpoint claim"});
         std::fs::write(report, serde_json::to_vec_pretty(&summary)?)?;
         if !j.passed() {
