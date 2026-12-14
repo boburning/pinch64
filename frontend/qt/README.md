@@ -518,9 +518,9 @@ also applies to saved defaults. Choose **Copy saves…** for a backup, then
 **Paks… → Remove Pak** to play without that card. To proceed with the
 card still inserted, choose **Review card warning… → Resume and risk
 erasing saves**. Escape and gamepad Back leave the game paused while
-the warning applies. The checks run before the first guest tick, including
-after restart. They cannot verify individual saves or protect cards
-inserted later during play.
+the warning applies. The player checks the card at startup, after restart
+and when you insert it during a pause. It cannot verify individual saves
+or prevent changes once you choose to resume.
 
 Keep the profile’s `paks/<game SHA-256>.mpk` together with its matching
 `.owner` file. The name uses the normalized game image. The owner file

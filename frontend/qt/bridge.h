@@ -122,7 +122,7 @@ struct PinchView {
     std::uint32_t gamePaks[4];
     std::uint32_t missingSaveCard; // One-based controller number, or zero.
     std::uint32_t gameCardAvailable; // Whether this session can reinsert its own card.
-    std::uint32_t cardFormatRisk; // One-based controller at risk on startup, or zero.
+    std::uint32_t cardFormatRisk; // One-based controller with a pending format warning, or zero.
     std::uint32_t autoPaks[4]; // Controller Pak uses the game's own card.
     std::uint32_t sessionPorts;
     std::uint32_t sessionPaks;
