@@ -168,14 +168,19 @@ impl Machine {
         engine: &mut NativeCpu,
     ) -> Option<(u64, Option<DelaySlot>)> {
         debug_assert!(self.cpu_stall.is_none_or(|stall| stall.pending == 0));
-        // Generated accesses cannot replay a leading RSP or advance
-        // active RSP clocks and DMA during aggregate retirement.
+        // A local RSP lead has already clocked the ticks through its
+        // endpoint without DMA or external effects. Generated regions
+        // never access SP memory or registers, or write DPC registers.
+        let now = self.cpu.time;
+        let leading = self.rsp_lead.ahead_of(now);
         // Generated accesses bypass ordinary RDP footprint checks. Let
         // ordinary execution continue until the host publishes the output.
         // A Count read in the backedge slot can also owe its head a
         // forwarded operand before the retained register advances.
-        if self.rsp_lead.ahead_of(self.cpu.time)
-            || self.rsp_or_dma_active()
+        if self
+            .rsp
+            .as_ref()
+            .is_some_and(|rsp| rsp.dma_active() || (!leading && !rsp.cpu_clock_idle()))
             || self.rdp_output_deferred()
             || self
                 .cpu_stall
@@ -195,12 +200,18 @@ impl Machine {
             engine.stats.instruction_view += 1;
             return None;
         }
-        let now = self.cpu.time;
         let deadline = device_limit.min(cop0.next_timer_tick(now));
         let deadline = request
             .event_at
             .map_or(deadline, |at| deadline.min(at.ticks()));
         let ticks = deadline.saturating_sub(now.ticks().saturating_add(1));
+        // Bound elapsed clocks, including interlocks, before checking
+        // the retirement budget. Leave the next RSP issue to step().
+        let ticks = if leading {
+            ticks.min(self.rsp_lead.through() - now.ticks())
+        } else {
+            ticks
+        };
         let available = ticks.min(request.instruction_budget - retired);
         if available < caller_len
             || self.devices.is_some()
@@ -753,6 +764,7 @@ impl Machine {
             .as_mut()
             .expect("kernel profile")
             .advance_without_timer(now, count);
+        debug_assert!(count + stalls <= ticks);
         self.cpu.time = GuestTime::from_ticks(now.ticks() + count + stalls);
         self.finish_idle_video();
         // The preceding slot can produce an FPR. Generated regions

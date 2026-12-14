@@ -13,8 +13,9 @@ Each image is the repository's libdragon compatibility IPL3 fixture
   the handler counts both kinds at 0x300000 (timer) and 0x300004 (VI).
 - rsp.z64: the tone guest with the RSP running an endless loop of scalar,
   DMEM and vector instructions, so it runs through every CPU stall.
+- rsp-compute.z64: the same RSP work alongside the cached compute loop.
 
-All five program the VI (libdragon vi_ntsc_p, 640-wide 16-bit) before
+All six program the VI (libdragon vi_ntsc_p, 640-wide 16-bit) before
 their main loop, so `pinch64 cartridge run --fields N` counts fields.
 
 Usage: roms.py OUT_DIR
@@ -135,13 +136,21 @@ RSP_LOOP = [
 ]
 
 
-def rsp():
+def start_rsp():
     code = [lui(T0, 0xA400)]  # SP DMEM; IMEM is at 0x1000
     for i, word in enumerate(RSP_LOOP):
         code += store(T0, 0x1000 + 4 * i, word)
     code += [lui(T0, 0xA408), sw(0, 0, T0)]  # SP_PC = 0
     code += [lui(T0, 0xA404)] + store(T0, 0x10, 0x5)  # SP_STATUS: clear halt and broke
-    return tone(prefix=code)
+    return code
+
+
+def rsp():
+    return tone(prefix=start_rsp())
+
+
+def rsp_compute():
+    return start_rsp() + compute()
 
 
 def idle():
@@ -182,7 +191,7 @@ def main():
     out = pathlib.Path(sys.argv[1])
     out.mkdir(parents=True, exist_ok=True)
     for name, build in [("compute", compute), ("mapped", mapped), ("tone", tone),
-                        ("idle", idle), ("rsp", rsp)]:
+                        ("idle", idle), ("rsp", rsp), ("rsp-compute", rsp_compute)]:
         path = out / f"{name}.z64"
         path.write_bytes(image(build()))
         print(f"wrote {path}")

@@ -3342,6 +3342,50 @@ fn native_fallback_observes_the_lockstep_rsp_at_sp_and_xbus_accesses() {
 }
 
 #[test]
+fn native_loop_stops_for_rsp_break_in_a_cpu_delay_slot() {
+    let mut machine = boot_loop();
+    let start = machine.cpu.time.ticks().next_multiple_of(3);
+    machine.cpu.time = GuestTime::from_ticks(start);
+    machine.cop0.as_mut().unwrap().status = 0x0401; // IE and IM2
+    let mi = machine.mi.as_mut().unwrap();
+    assert!(mi.write_word(PhysicalAddress(0x0430_000c), 2)); // unmask SP
+    let rsp = machine.rsp.as_mut().unwrap();
+    for index in 0..17 {
+        assert!(rsp.write_local_word(PhysicalAddress(0x0400_1000 + 4 * index), 0));
+    }
+    assert!(rsp.write_local_word(PhysicalAddress(0x0400_1044), 0x0d)); // BREAK
+    assert!(rsp.write_reg(PhysicalAddress(0x0408_0000), 0));
+    assert!(rsp.write_reg(PhysicalAddress(0x0404_0010), 0x10d)); // interrupt on BREAK
+
+    // From phase zero the 18th RSP tick falls on CPU clock 27.
+    // Three full iterations and the fourth through BNE take 23
+    // retirements and four LW interlocks. Its slot has not run.
+    let mut ir = copy(&machine);
+    let mut engine = NativeCpu::default();
+    let expected = RunReport {
+        exit: ExecutionExit::InterruptDelivered,
+        retired: 23,
+    };
+    assert_eq!(ir.run_integer_ir(budget(100)).run, expected);
+    assert_eq!(machine.run_native(budget(100), &mut engine), expected);
+    assert_eq!(machine.cpu.time.ticks(), start + 27);
+    check_prefix(
+        &machine,
+        VirtualAddress(0xffff_ffff_8000_0180),
+        38,
+        0x8000_0007,
+    );
+    let cop0 = machine.cop0.as_ref().unwrap();
+    assert_eq!(cop0.epc, BRANCH_PC);
+    assert_eq!(
+        cop0.cause(machine.rcp_interrupt_requested()) & 0x8000_047c,
+        0x8000_0400
+    );
+    assert_eq!(machine.state_digest(), ir.state_digest());
+    assert!(engine.stats().retired > 0);
+}
+
+#[test]
 fn native_loop_preserves_cpu_clocked_rsp_progress_until_break() {
     const SAMPLE: PhysicalAddress = PhysicalAddress(0x0400_0850);
     const SP_PC: PhysicalAddress = PhysicalAddress(0x0408_0000);
@@ -3362,8 +3406,7 @@ fn native_loop_preserves_cpu_clocked_rsp_progress_until_break() {
     assert!(rsp.write_reg(PhysicalAddress(0x0404_0010), 0x008d)); // clear halt/broke, mask IRQ
     assert!(!rsp.cpu_clock_idle());
 
-    // A single request can lead during fallback and enter generated
-    // code once the RSP has reached BREAK.
+    // A single request can run generated code on both sides of BREAK.
     let mut uninterrupted = copy(&machine);
     let mut lockstep = copy(&machine);
     let mut engine = NativeCpu::default();
@@ -3391,10 +3434,11 @@ fn native_loop_preserves_cpu_clocked_rsp_progress_until_break() {
         let rsp = machine.rsp.as_ref().unwrap();
         assert!(!rsp.cpu_clock_idle());
         assert_eq!(rsp.read_local_word(SAMPLE), Some(expected_sample));
-        assert_eq!(native.stats().entries, 0);
+        assert!(native.stats().retired > 0);
         assert_eq!(machine.state_digest(), reference.state_digest());
     }
 
+    let before_break = native.stats().retired;
     let request = budget(24);
     assert_eq!(
         machine.run_native(request, &mut native),
@@ -3403,7 +3447,7 @@ fn native_loop_preserves_cpu_clocked_rsp_progress_until_break() {
     let rsp = machine.rsp.as_mut().unwrap();
     assert!(rsp.cpu_clock_idle());
     assert_eq!(rsp.read_reg(SP_PC), Some(19 * 4));
-    assert!(native.stats().entries > 0);
+    assert!(native.stats().retired > before_break);
     assert_eq!(machine.state_digest(), reference.state_digest());
 }
 

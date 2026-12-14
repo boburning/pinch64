@@ -2548,10 +2548,12 @@ memory, SP registers or SP_PC, or writes a DPC register, and at the end of
 every request, the RSP returns to its state at the lead's start and replays
 to the CPU's tick. Every observation, and the state between requests,
 therefore matches clocking one tick at a time; the lead's length is host
-scheduling state. Generated code can enter only after the CPU has caught
-up and the RSP clock and SP DMA are idle. The same request can enter
-generated code after an RSP BREAK. Integer IR stays in lockstep as the
-oracle for this equivalence.
+scheduling state. While the RSP is running, generated CPU regions can
+consume only ticks the RSP has already clocked locally. The limit includes
+stalls. These regions cannot touch SP memory or registers or write DPC
+registers. Active SP DMA still prevents entry. Ordinary stepping handles
+the next external RSP issue, including BREAK and any resulting interrupt.
+Integer IR stays in lockstep as the oracle for this equivalence.
 
 Under the CPU clock, scalar-unit interlocks use RSP ticks without issuing:
 
