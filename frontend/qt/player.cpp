@@ -620,7 +620,7 @@ QString PlayerModel::importCard(const QUrl &source)
     const auto path = source.toLocalFile().toUtf8();
     switch (pinch_import_card(borrowed(m_profile.toUtf8()), borrowed(path), &number)) {
     case PinchCardImport::Imported:
-        return tr("Copied to card %1. Choose Controller Pak on port %1. For another port, choose Open paused, then Paks.").arg(int(number));
+        return tr("Copied to card %1. If this card is already assigned, reopen the game. To assign it, choose Open paused, then Paks.").arg(int(number));
     case PinchCardImport::Cartridge:
         return tr("This looks like a cartridge save. Choose Import cartridge save… for a recovery copy, or select a Controller Pak file.");
     case PinchCardImport::Invalid:

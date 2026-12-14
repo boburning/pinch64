@@ -623,7 +623,10 @@ refuses files named `<game SHA-256>.sav` and files in a
 `<game SHA-256>.sav.previous` folder as cards. Use **Import cartridge save…**
 for a cartridge recovery copy. Keep original names and folders so the
 player can identify the media and check recovery copies.
-Select it from Pause or choose Controller Pak on its matching port.
+If the restored card is already assigned, reopen the game without changing
+ports. Assigning the same card to a second connected controller will block
+the game from opening. To assign a card, choose **Open paused…**, then
+**Paks**.
 Import needs hard link support in the profile directory. On Unix the
 player also checks directory synchronization after publishing the card.
 

@@ -645,7 +645,29 @@ void Workflow::titleCardBinding()
         report = QJsonDocument::fromJson(player.diagnosticReport(nullptr).toUtf8()).object();
         QCOMPARE(report.value("failure_category").toString(), QStringLiteral("missing_card"));
         QVERIFY(!QFile::exists(cardPath));
-        QVERIFY(QFile::rename(movedCard, cardPath));
+        // Recover card 2 on port 1. Following a prompt to set up port 2
+        // would recreate the duplicate assignment checked above.
+        const QDir history(cardPath + QStringLiteral(".previous"));
+        QVERIFY(QDir().mkpath(history.path()));
+        const auto digest = QCryptographicHash::hash(original, QCryptographicHash::Sha256).toHex();
+        const auto retained = history.filePath(QStringLiteral("pinch64-%1.raw").arg(QString::fromLatin1(digest)));
+        QVERIFY(QFile::rename(movedCard, retained));
+        player.openPaused(fixture);
+        QTRY_COMPARE(player.pending(), PlayerModel::None);
+        QCOMPARE(player.phase(), PlayerModel::Home);
+        report = QJsonDocument::fromJson(player.diagnosticReport(nullptr).toUtf8()).object();
+        QCOMPARE(report.value("failure_category").toString(), QStringLiteral("missing_card_with_history"));
+
+        const auto imported = player.importCard(QUrl::fromLocalFile(retained));
+        QVERIFY2(imported.startsWith(QStringLiteral("Copied to card 2.")), qPrintable(imported));
+        QVERIFY(imported.contains(QStringLiteral("reopen the game")));
+        QVERIFY(!imported.contains(QStringLiteral("port 2")));
+        for (const auto &path : {cardPath, retained}) {
+            QFile copy(path);
+            QVERIFY(copy.open(QIODevice::ReadOnly));
+            QCOMPARE(copy.readAll(), original);
+        }
+        QVERIFY(!QFile::exists(paks.filePath(QStringLiteral("controller-1.mpk"))));
 
         player.openPaused(fixture);
         QTRY_COMPARE_WITH_TIMEOUT(player.phase(), PlayerModel::Paused, 15000);
