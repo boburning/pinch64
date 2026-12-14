@@ -757,6 +757,7 @@ impl Rsp {
 
     /// LWC2 or SWC2 data effects only. A timed block already owns the
     /// instruction's PC advance and any delay-slot transition.
+    #[inline(always)]
     fn transfer_vector_memory(&mut self, word: u32) -> bool {
         let opcode = word >> 26;
         let left = self.registers[((word >> 21) & 31) as usize];
