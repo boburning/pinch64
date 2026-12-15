@@ -388,6 +388,28 @@ class Survey(unittest.TestCase):
         (record,), out, _ = self.run_survey(self.easy, out="retried.json")
         self.assertEqual(record["observations"][0]["outcome"], "passed")
 
+    def test_complete_report_with_failed_host_exit_is_not_cached(self):
+        child = self.child
+
+        def failed_exit(*args, **kwargs):
+            result = child(*args, **kwargs)
+            result.returncode = 1
+            return result
+
+        self.child = failed_exit
+        (record,), out, _ = self.run_survey(self.easy)
+        (seen,) = record["observations"]
+        self.assertEqual((seen["outcome"], seen["level"], record["save_board"]),
+                         ("harness error", None, None))
+        self.assertIn("exit status 1", seen["result"])
+        self.assertIn("1 harness error", out)
+        self.assertEqual(len(self.calls), 2)
+        self.assertEqual(list(self.cache.iterdir()), [])
+
+        self.child = child
+        (record,), _, _ = self.run_survey(self.easy, out="retry.json")
+        self.assertEqual(record["observations"][0]["outcome"], "passed")
+
     def test_boot_refusal_is_a_settled_failure(self):
         self.change = lambda command, result: {
             "format": "pinch64-cartridge-startup", "version": 1, "outcome": "error",

@@ -209,6 +209,10 @@ def attempt(args, rom, work, route):
             return "failed", "The image was refused at boot before any request.", None
         if report.get("format") != "pinch64-cartridge-run" or report.get("renderer") != args.renderer:
             raise ValueError("unexpected report or renderer")
+        # The headless CLI can print a complete report before reporting a failed
+        # observation on stderr. Only a reported guest halt has an expected nonzero exit.
+        if result.returncode != int(report.get("halt") is not None):
+            raise ValueError("unexpected exit status for report")
         passed, detail = classify(report, args.fields)
     except (ValueError, TypeError, KeyError, AttributeError, IndexError):
         return "harness error", f"No usable report (exit status {result.returncode}).", None
