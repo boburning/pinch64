@@ -48,6 +48,7 @@ fn main() {
         "native/texture-load-tile-state.patch",
         "native/host-import.patch",
         "native/vi-staging-allocation.patch",
+        "native/repeat-scanout.patch",
         "native/vi-deinterlace.patch",
         "native/llvmpipe-shader.patch",
         "native/upload-only.patch",

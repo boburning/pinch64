@@ -874,7 +874,7 @@ extern "C" int p64_rdp_set_vi_register(p64_rdp *rdp, unsigned reg, uint32_t valu
 	}
 }
 
-extern "C" int p64_rdp_rotate_frame_context(p64_rdp *rdp)
+static int rotate_without_readback(p64_rdp *rdp, bool repeat)
 {
 	if (!rdp || rdp->host_access)
 		return P64_RDP_INVALID_ARGUMENT;
@@ -883,6 +883,14 @@ extern "C" int p64_rdp_rotate_frame_context(p64_rdp *rdp)
 		if (rdp->processor->mirror_read_failed())
 			return P64_RDP_INTERNAL_ERROR;
 		rdp->processor->invalidate_host_block_retirement();
+		if (repeat)
+		{
+			// Preparing a scanout can submit mirror uploads even if the
+			// previous pixels can be returned directly.
+			rdp->processor_work_pending = true;
+			if (!rdp->processor->repeat_scanout())
+				return P64_RDP_INTERNAL_ERROR;
+		}
 		return rdp->rotate_frame_context() ? P64_RDP_OK : P64_RDP_INTERNAL_ERROR;
 	}
 	catch (const std::bad_alloc &)
@@ -895,6 +903,16 @@ extern "C" int p64_rdp_rotate_frame_context(p64_rdp *rdp)
 		rdp->processor->invalidate_host_block_retirement();
 		return P64_RDP_INTERNAL_ERROR;
 	}
+}
+
+extern "C" int p64_rdp_rotate_frame_context(p64_rdp *rdp)
+{
+	return rotate_without_readback(rdp, false);
+}
+
+extern "C" int p64_rdp_repeat_scanout(p64_rdp *rdp)
+{
+	return rotate_without_readback(rdp, true);
 }
 
 extern "C" int p64_rdp_scanout(p64_rdp *rdp, uint8_t *out_rgba, size_t capacity, unsigned *width, unsigned *height)

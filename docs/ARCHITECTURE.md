@@ -4662,6 +4662,22 @@ the machine. It compares only the pages the machine reports as written since
 the previous update (`Machine::take_rdram_writes_for_rdp`, described with
 hidden RDRAM above), so comparing costs about as much as the pages the guest
 wrote.
+
+On synchronous readback the host can repeat the preceding progressive
+scanout. It compares all VI registers except the aligned framebuffer
+origin. Before overwriting the old mirror it compares the exact bytes at
+the two origins, including interpolation neighbors, against the new mirror.
+The [source bound](../crates/pinch64-host/src/render/readback.rs) limits
+the comparison to 1 MiB. It excludes wrapping or clipped starts, coverage
+AA, divot, dither filtering, serration and frame-dependent gamma noise.
+An RDP submission, blank, failed scanout or renderer rebuild breaks the
+chain. Each repeat still prepares the frame, records any requested dump
+and waits for a mirror upload to finish before its staging pages can be
+overwritten. It advances the VI counter, rotates the native frame context
+and returns a new owned copy of the pixels in the synchronous staging buffer.
+Frontend Vulkan images always use ordinary scanout. No reuse state enters
+the session snapshot.
+
 After drawing, the host reads potentially written spans of the bound color and
 depth images, including the corresponding hidden RDRAM. Rectangle readback
 includes both edge rows after clipping to the scissor, including the lower
