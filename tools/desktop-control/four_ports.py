@@ -240,14 +240,17 @@ def launch(args, report, directory, desktop, cartridge, save):
                         # Allow ordinary pad release and endpoint cleanup even on
                         # a failed comparison, a missing capability or cancel.
                         reply = session.call("quit")
-                        check_files(reply["files"], save)
-                        if save is not None:
-                            progress = report["progress"]
-                            progress["busy_at_quit"] = reply["cartridge_save_busy"]
-                            require(progress["busy_at_quit"] is False, "save busy at quit")
-                        report["quit_completed"] = True
                         require(child.wait() == 0, "desktop exit failed")
                         require(not endpoint.exists(), "control endpoint left behind")
+                        check_files(reply["files"], save)
+                        # Older peers can acknowledge quit but lack both
+                        # save digests and the busy flag. Keep the original
+                        # unsupported outcome when that check stopped play.
+                        if save is not None and session.hello.get("save_digests") is True:
+                            progress = report["progress"]
+                            progress["busy_at_quit"] = reply.get("cartridge_save_busy")
+                            require(progress["busy_at_quit"] is False, "save busy or unconfirmed at quit")
+                        report["quit_completed"] = True
             require(report["quit_completed"], "quit did not complete")
         finally:
             timer.cancel()
