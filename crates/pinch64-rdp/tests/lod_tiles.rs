@@ -62,15 +62,16 @@
 //! The first passes TEXEL0 or TEXEL1, or puts ONE times a fraction on every
 //! RGB channel, which the 16-bit framebuffer keeps as its top five bits.
 //! In 1-cycle mode the case's selection goes in both combiner cycles. Point
-//! sampling, no perspective. Not covered: 1-cycle LOD at a span's end or
-//! with TEXEL1 (`render_spans_1cycle_complete`), the detail and sharpen
-//! blends themselves, perspective, and LOD from coordinates far enough apart
-//! to clamp. 1-cycle LOD led by Y derivatives is a known paraLLEl-RDP
-//! difference (#1214), kept in an ignored test.
+//! sampling, no perspective. 1-cycle LOD follows angrylion's next-pixel rules
+//! through Pinch64's `one-cycle-lod.patch` (#1214), span ends included. Not
+//! covered: 1-cycle LOD with TEXEL1 (`render_spans_1cycle_complete`), the
+//! detail and sharpen blends themselves, perspective, and LOD from
+//! coordinates far enough apart to clamp.
 
 mod common;
 
 use common::*;
+use pinch64_rdp::Rdp;
 
 const FB: u32 = 0x0010_0000;
 const FB_WIDTH: u32 = 64;
@@ -199,18 +200,51 @@ fn combine(show: Show, one_cycle: bool) -> [u32; 2] {
 /// W and a zero fourth channel, S and T as 10.5 texels in signed 15.16, all
 /// zero at the top vertex. The major edge is vertical, so DxDe equals DxDy.
 fn texture_triangle(case: &Case, x0: i32, y0: i32) -> Vec<u32> {
+    texture_shape(case, x0, y0, None)
+}
+
+/// A rectangle of `LEG` lines from column 0 of its cell to a right edge a
+/// quarter pixel into column `last`, as in `two_cycle_texture.rs`, so that
+/// column is covered and ends or starts the span.
+#[derive(Clone, Copy)]
+struct Rect {
+    /// Major edge H on the left, spans walking right (angrylion's flip), or
+    /// on the right, walking left.
+    left_major: bool,
+    last: i32,
+}
+
+/// `texture_triangle`, or the rectangle `rect`. Its edges are vertical; the
+/// major edge, where the coefficients apply, is H.
+fn texture_shape(case: &Case, x0: i32, y0: i32, rect: Option<Rect>) -> Vec<u32> {
     let y = |v: i32| (v << 2) as u32 & 0x3fff;
     let x = |v: i32| (v << 16) as u32;
     let bottom = y0 + LEG;
+    let (left_major, xl, xh, xm, dxmdy) = match rect {
+        Some(Rect { left_major, last }) => {
+            let left = x(x0);
+            let right = x(x0 + last) | 0x4000;
+            if left_major {
+                (true, right, left, right, 0)
+            } else {
+                (false, left, right, left, 0)
+            }
+        }
+        None => (true, x(x0 + LEG), x(x0), x(x0), 1 << 16),
+    };
     let mut words = vec![
-        0x0a << 24 | 1 << 23 | case.max_level << 19 | case.prim_tile << 16 | y(bottom),
+        0x0a << 24
+            | u32::from(left_major) << 23
+            | case.max_level << 19
+            | case.prim_tile << 16
+            | y(bottom),
         y(bottom) << 16 | y(y0),
-        x(x0 + LEG),
+        xl,
         0,
-        x(x0),
+        xh,
         0,
-        x(x0),
-        1 << 16,
+        xm,
+        dxmdy,
     ];
     let fixed = |texels: f64| (texels * 32.0 * 65536.0) as i32 as u32;
     let value = [0; 4];
@@ -238,12 +272,14 @@ fn texture_triangle(case: &Case, x0: i32, y0: i32) -> Vec<u32> {
     words
 }
 
-/// Draws each case in its own cell of a 4-wide grid and checks the pixels
-/// inside and around every triangle.
-fn check(cases: &[Case]) {
-    assert!(cases.len() <= 20, "{} cases do not fit", cases.len());
-    let origin = |i: usize| (2 + 15 * (i as i32 % 4), 2 + 15 * (i as i32 / 4));
+/// The upper-left corner of case `i`'s cell in a 4-wide grid.
+fn origin(i: usize) -> (i32, i32) {
+    (2 + 15 * (i as i32 % 4), 2 + 15 * (i as i32 / 4))
+}
 
+/// Draws each case with `shape` in its own cell of a 4-wide grid.
+fn draw(cases: &[Case], shape: impl Fn(&Case, i32, i32) -> Vec<u32>) -> Rdp {
+    assert!(cases.len() <= 20, "{} cases do not fit", cases.len());
     let mut rdp = renderer();
     // Eight solid textures stacked into one 4-wide image, 4 rows each.
     let bytes: Vec<u8> = (0..8)
@@ -292,19 +328,29 @@ fn check(cases: &[Case]) {
         commands.push(combine(case.show, case.one_cycle).to_vec());
         commands.push(vec![prim | case.min_level << 8 | case.prim_lod_frac, 0]);
         let (x0, y0) = origin(i);
-        commands.push(texture_triangle(case, x0, y0));
+        commands.push(shape(case, x0, y0));
     }
     commands.push(sync_full().to_vec());
     let commands: Vec<&[u32]> = commands.iter().map(Vec::as_slice).collect();
     submit_words(&mut rdp, &commands);
+    rdp
+}
 
+/// The framebuffer color of `expected`, without the coverage bit.
+fn color(expected: Expect) -> u16 {
+    match expected {
+        Expect::Tile(tile) => tile_color(tile) & !1,
+        Expect::Fraction(value) => rgb5(value >> 3, value >> 3, value >> 3),
+    }
+}
+
+/// Draws each case as a triangle and checks the pixels inside and around it.
+fn check(cases: &[Case]) {
+    let mut rdp = draw(cases, texture_triangle);
     let mut mismatches = Vec::new();
     for (i, case) in cases.iter().enumerate() {
         let (x0, y0) = origin(i);
-        let expected = match case.expected {
-            Expect::Tile(tile) => tile_color(tile) & !1,
-            Expect::Fraction(value) => rgb5(value >> 3, value >> 3, value >> 3),
-        };
+        let expected = color(case.expected);
         let mut inside = 0;
         // Pixels at least one pixel clear of every edge: left of the
         // diagonal x - x0 = y - y0 by more than two pixels.
@@ -572,9 +618,9 @@ fn one_cycle_lod_selects_tiles_like_two_cycle_where_x_leads() {
 /// These combiners read TEXEL0 or the LOD fraction but not TEXEL1
 /// (`textureuselevel0` 1, rdp.c lines 536–541), which selects
 /// `render_spans_1cycle_notexel1` (rasterizer.c lines 2520–2524) and so
-/// `tclod_1cycle_current_simple` (tcoord.c lines 688–762) for every pixel. paraLLEl-RDP uses its 2-cycle LOD in both modes and fails these.
+/// `tclod_1cycle_current_simple` (tcoord.c lines 688–762) for every pixel.
+/// Upstream paraLLEl-RDP uses its 2-cycle LOD in both modes and fails these.
 #[test]
-#[ignore = "paraLLEl-RDP takes 1-cycle LOD from Y derivatives too (#1214)"]
 fn one_cycle_lod_ignores_y_away_from_span_ends() {
     check(&[
         one(
@@ -603,4 +649,135 @@ fn one_cycle_lod_ignores_y_away_from_span_ends() {
             )
         },
     ]);
+}
+
+/// Draws `case` as each of `rects` and checks every covered pixel against
+/// `tile(rect, row, column)`, and the column right of the rectangle.
+fn check_rects(case: Case, rects: &[Rect], tile: impl Fn(Rect, i32, i32) -> u32) {
+    let cases = vec![case; rects.len()];
+    let mut rdp = draw(&cases, |case, x0, y0| {
+        let i = (0..rects.len()).find(|&i| origin(i) == (x0, y0)).unwrap();
+        texture_shape(case, x0, y0, Some(rects[i]))
+    });
+    let mut mismatches = Vec::new();
+    for (i, &rect) in rects.iter().enumerate() {
+        let (x0, y0) = origin(i);
+        let side = if rect.left_major { "left" } else { "right" };
+        for row in 0..LEG {
+            for column in 0..=rect.last {
+                let expected = color(Expect::Tile(tile(rect, row, column)));
+                let (x, y) = ((x0 + column) as u32, (y0 + row) as u32);
+                let actual = pixel16(&mut rdp, FB, FB_WIDTH, x, y) & !1;
+                if actual != expected {
+                    mismatches.push(format!(
+                        "{side} major, last column {} ({column}, {row}): {actual:#06x}, \
+                         expected {expected:#06x}",
+                        rect.last
+                    ));
+                }
+            }
+            let (x, y) = ((x0 + rect.last + 1) as u32, (y0 + row) as u32);
+            let actual = pixel16(&mut rdp, FB, FB_WIDTH, x, y);
+            if actual != BACKGROUND {
+                mismatches.push(format!(
+                    "{side} major, last column {} outside ({x}, {y}): {actual:#06x}",
+                    rect.last
+                ));
+            }
+        }
+    }
+    assert!(
+        mismatches.is_empty(),
+        "{} mismatches:\n{}",
+        mismatches.len(),
+        mismatches[..mismatches.len().min(24)].join("\n")
+    );
+}
+
+/// Near a span's end angrylion's 1-cycle LOD stops looking two pixels ahead
+/// (tcoord.c lines 700–740, the same rules as `tclod_1cycle_next` for drawn
+/// pixels). Only when a next line exists, the second-to-last pixel of a long
+/// span (`lodlength` over 7) and the last pixel of a 7-long span compare the
+/// next pixel with the previous one, two steps apart, so the LOD doubles.
+///
+/// Spans walk from the major edge (angrylion `rx`) to the other (`lx`), so a
+/// left-major span ends at its right column and a right-major span at
+/// column 0. `lodlength` is the last column: 11, 8, 7 or 6. S changes by 3
+/// texels per pixel along X only, which is LOD tile 1; two steps apart it is
+/// 6, tile 2. A negative difference reads one less (`tclod_4x17_to_15`),
+/// which 3 tolerates and 2 would not. Upstream paraLLEl-RDP's 2-cycle LOD
+/// gives tile 1 everywhere.
+#[test]
+fn one_cycle_lod_steps_back_near_a_span_end() {
+    let case = one(
+        "span end",
+        [3.0, 0.0],
+        [0.0, 0.0],
+        Show::Texel0,
+        Expect::Tile(1),
+    );
+    let rects: Vec<Rect> = [true, false]
+        .into_iter()
+        .flat_map(|left_major| [11, 8, 7, 6].map(|last| Rect { left_major, last }))
+        .collect();
+    check_rects(case, &rects, |rect, row, column| {
+        let length = rect.last;
+        // The pixel's place along the span's walk.
+        let j = if rect.left_major {
+            column
+        } else {
+            length - column
+        };
+        let doubled = match length {
+            8.. => j == length - 1,
+            7 => j == length,
+            _ => false,
+        };
+        if row < LEG - 1 && doubled { 2 } else { 1 }
+    });
+}
+
+/// At a long span's last pixel, when a next line exists, angrylion's 1-cycle
+/// LOD compares the next line's first pixel with the one after it. Without
+/// perspective this still differs from looking ahead: coordinates truncate to
+/// whole 1/32 texels (`>> 16`), so a difference depends on where the sum
+/// falls. S changes by 63.5/32 texels per pixel and 0.5/32 per line, so
+/// lines alternate between differences of 63 (tile 0) and 64 (tile 1). The
+/// expectation models `tclod_1cycle_current_simple` for a left-major span
+/// whose coefficients start at 0 on column 0.
+#[test]
+fn one_cycle_lod_takes_a_long_span_end_from_the_next_line() {
+    let case = one(
+        "next line",
+        [63.5 / 32.0, 0.0],
+        [0.5 / 32.0, 0.0],
+        Show::Texel0,
+        Expect::Tile(0),
+    );
+    let rect = Rect {
+        left_major: true,
+        last: 11,
+    };
+    // S in 1/32 texels with 16 fraction bits, at a line and column.
+    let ds = (63.5 * 65536.0) as i32;
+    let ds_line = (0.5 * 65536.0) as i32;
+    let s = |row: i32, column: i32| row * ds_line + column * ds;
+    check_rects(case, &[rect], |rect, row, column| {
+        let length = rect.last;
+        let next_line = row < LEG - 1;
+        let (next, far) = if next_line && column == length {
+            (s(row + 1, 0), s(row + 1, 1))
+        } else if next_line && column == length - 1 {
+            (s(row, column + 1), s(row, column - 1))
+        } else {
+            (s(row, column + 1), s(row, column + 2))
+        };
+        let difference = (far >> 16) - (next >> 16);
+        let lod = if difference < 0 {
+            -difference - 1
+        } else {
+            difference
+        };
+        if lod < 32 { 0 } else { (lod >> 5).ilog2() }
+    });
 }
