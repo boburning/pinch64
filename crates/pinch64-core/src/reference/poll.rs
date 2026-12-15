@@ -113,6 +113,8 @@ pub(super) enum Producer {
     CachedStore,
     #[cfg(feature = "native-cpu")]
     WordProduct,
+    #[cfg(feature = "native-cpu")]
+    Cop0Write,
 }
 
 impl Producer {
@@ -122,6 +124,8 @@ impl Producer {
         match self {
             #[cfg(feature = "native-cpu")]
             Self::WordProduct => cpu_stall::MULTIPLY_WORD,
+            #[cfg(feature = "native-cpu")]
+            Self::Cop0Write => cpu_stall::COP0_WRITE,
             Self::Load(reg) if cpu_stall::GprRead::Load.interlocks(word, reg) => {
                 cpu_stall::READ_INTERLOCK
             }

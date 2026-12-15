@@ -12,9 +12,9 @@ use pinch64_native::{
     block::{BlockLimit, BlockProgress},
 };
 
-// Integer transfers use their six-bit opcode as a tag. Later tags
-// refer to the COP1 operations in this block, never to host addresses.
-const FIRST: u32 = 64;
+// Tags after the integer transfers and the Status write refer to
+// COP1 operations in this block, never to host addresses.
+const FIRST: u32 = super::WRITE_STATUS + 1;
 
 #[derive(Default)]
 pub(super) struct Operations {
@@ -23,7 +23,7 @@ pub(super) struct Operations {
 }
 
 pub(super) fn is_call(step: Step) -> bool {
-    matches!(step, Step::Effect { .. }) || matches!(step, Step::Load { tag, .. } if tag >= FIRST)
+    matches!(step, Step::Effect { tag, .. } | Step::Load { tag, .. } if tag >= FIRST)
 }
 
 pub(super) enum Call {
@@ -115,8 +115,13 @@ impl Block {
         limit: BlockLimit,
         pass_ticks: u64,
     ) -> Option<(BlockProgress, Timing)> {
-        let cop0 = machine.cop0.as_ref()?;
+        // No device or timer deadline, external RSP effect or MMIO access
+        // can change the interrupt lines within the admitted ticks. Sample
+        // even when an initially clear IE masks an asserted line.
+        let rcp_interrupt = self.writes_status && machine.cached_rcp_interrupt_requested();
+        let cop0 = machine.cop0.as_mut()?;
         let mut memory = Memory {
+            rcp_interrupt,
             cop0,
             time: machine.cpu.time,
             pass_ticks,
@@ -134,7 +139,7 @@ impl Block {
             return Some((progress, Timing::default()));
         }
 
-        let full = cop0.full_fpr_width();
+        let full = memory.cop0.full_fpr_width();
         let cop1 = &mut machine.cop1;
         let mut stall = machine.cpu_stall.unwrap_or_default();
         let mut elapsed = 0;

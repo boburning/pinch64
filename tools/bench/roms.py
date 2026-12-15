@@ -15,6 +15,7 @@ Each image is the repository's libdragon compatibility IPL3 fixture
 - palette.z64: expands cached byte indices through a word palette into uncached halfwords.
 - posted.z64: emits seven uncached words per record through a four-entry store buffer.
 - clock.z64: measures consecutive Count samples and masks the live Status word.
+- enable.z64: counts enabled iterations before and after toggling Status.IE.
 - deadline.z64: records the age of a cached timestamp while polling an idle SP.
 - filter.z64: sums and counts interior values in rows of sixteen.
 - checked.z64: accumulates signed bytes with overflow-checking arithmetic.
@@ -251,6 +252,21 @@ def clock():
              r_type(T0, T2, T3, 0, 0x23),  # SUBU: current Count minus previous
              addiu(T4, T4, -1), bne(T4, 0, -7), addu(T2, T0, 0)]
     code += [sw(T3, 0, T7), sw(T1, 4, T7)]
+    code += branch_back(code, outer)
+    return code + [0] * 16
+
+
+def enable():
+    # Mask all sources and toggle IE an odd number of times. Accumulate
+    # the actual Status reads on each side of the write independently.
+    code = program_vi() + [lui(T7, 0xA030)]
+    code += [NOP] * ((-len(code) - 4) % 8)
+    outer = len(code)
+    code += [mtc0(0, 12), addiu(T3, 0, 0), addiu(T5, 0, 0), addiu(T4, 0, 16383)]
+    code += [mfc0(T0, 12), i_type(0x0E, T0, T1, 1),  # XORI
+             mtc0(T1, 12), mfc0(T2, 12), addu(T3, T3, T2),
+             addiu(T4, T4, -1), bne(T4, 0, -7), addu(T5, T5, T0)]
+    code += [sw(T5, 0, T7), sw(T3, 4, T7)]
     code += branch_back(code, outer)
     return code + [0] * 16
 
@@ -659,6 +675,7 @@ def main():
     for name, build in [("compute", compute), ("product", product),
                         ("weighted", weighted), ("palette", palette), ("posted", posted),
                         ("clock", clock), ("deadline", deadline),
+                        ("enable", enable),
                         ("streams", streams),
                         ("compare", compare), ("bc1", lambda: compare(branch=True)),
                         ("filter", filtered_sum), ("checked", checked),
