@@ -394,13 +394,41 @@ impl BinaryOperation {
         }
     }
 
-    // Compute only normal single results with an exact
-    // intermediate. The caller still owns FCSR, exceptions and timing.
+    // Compute normal single results with an exact intermediate and
+    // handle zero operands by bits. The caller owns FCSR and timing.
     fn nearest_single(self, left: u32, right: u32) -> Option<StatusAnd<u64>> {
         let a = (left >> 23) & 0xff;
         let b = (right >> 23) & 0xff;
-        if !(1..=254).contains(&a) || !(1..=254).contains(&b) {
+        if a == 255 || b == 255 {
             return None;
+        }
+        // Preserve the sign of exact zero without consulting the host
+        // rounding mode. Both operands must still be normal or zero.
+        if a == 0 || b == 0 {
+            const SIGN: u32 = 1 << 31;
+            if (a == 0 && left & !SIGN != 0) || (b == 0 && right & !SIGN != 0) {
+                return None;
+            }
+            let bits = match self {
+                Self::Multiply => (left ^ right) & SIGN,
+                Self::Add | Self::Subtract => {
+                    let right = if matches!(self, Self::Subtract) {
+                        right ^ SIGN
+                    } else {
+                        right
+                    };
+                    if a != 0 {
+                        left
+                    } else if b != 0 {
+                        right
+                    } else {
+                        // Opposite signs cancel to +0 under nearest-even.
+                        left & right
+                    }
+                }
+                Self::Divide => return None,
+            };
+            return Some(Status::OK.and(u64::from(bits)));
         }
         let x = f64::from(f32::from_bits(left));
         let y = f64::from(f32::from_bits(right));
@@ -904,6 +932,9 @@ impl Cop1 {
     }
 
     /// Execute an arithmetic operation with guest rounding and exceptions.
+    /// Keep the binary computation out of the common callback for
+    /// moves, unary operations and comparisons.
+    #[inline(never)]
     fn binary_operation<const GENERATED: bool>(
         &mut self,
         op: &Cop1Binary,
@@ -1049,6 +1080,27 @@ mod tests {
     }
 
     #[test]
+    fn nearest_single_keeps_the_sign_of_zero() {
+        const NEG_ZERO: u32 = 0x8000_0000;
+        const HALF: u32 = 0x3f00_0000;
+        for (op, left, right, bits) in [
+            (Add, NEG_ZERO, NEG_ZERO, NEG_ZERO),
+            (Add, 0, NEG_ZERO, 0),
+            (Subtract, NEG_ZERO, 0, NEG_ZERO),
+            (Subtract, NEG_ZERO, NEG_ZERO, 0),
+            (Subtract, 0, HALF, 0xbf00_0000),
+            (Subtract, HALF, NEG_ZERO, HALF),
+            (Multiply, NEG_ZERO, HALF, NEG_ZERO),
+            (Multiply, 0xbf00_0000, NEG_ZERO, 0),
+        ] {
+            assert_eq!(
+                op.nearest_single(left, right),
+                Some(Status::OK.and(u64::from(bits)))
+            );
+        }
+    }
+
+    #[test]
     fn nearest_single_leaves_special_values_and_range_checks_to_apfloat() {
         for (op, a, b) in [
             (Add, 0x3f80_0000, 0x3100_0000), // exponent gap 29
@@ -1056,7 +1108,10 @@ mod tests {
             (Multiply, 0x0080_0000, 0x3f00_0000),
             (Multiply, 0x7f7f_ffff, 0x4000_0000),
             (Multiply, 0x0000_0001, 0x4000_0000),
-            (Add, 0x8000_0000, 0x3f80_0000),
+            (Add, 0x8000_0000, 0x0000_0001),
+            (Multiply, 0x7f80_0000, 0),
+            (Multiply, 0, 0x7fc0_0000),
+            (Divide, 0, 0x3f80_0000),
             (Add, 0x3f80_0000, 0x7f80_0000),
             (Add, 0x7fc0_0001, 0x3f80_0000),
             (Divide, 0x3f80_0000, 0x4000_0000),

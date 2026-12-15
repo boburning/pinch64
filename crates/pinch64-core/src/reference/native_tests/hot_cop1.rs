@@ -223,6 +223,33 @@ fn native_hot_cop1_rounds_a_halfway_product_and_retries_enabled_inexact() {
 }
 
 #[test]
+fn native_hot_cop1_forwards_negative_zero_and_subtracts_it_from_itself() {
+    let (mut machine, mut engine) = warm();
+    // The paired fs reads the low word of f2. Load 2.5 into f4 as usual.
+    machine.cop0.as_mut().unwrap().status &= !FR;
+    machine.cop1.write_word(2, true, 0x8000_0000);
+    assert!(!machine.cop1.write_fcsr(0x0080_1014));
+    let mut reference = copy(&machine);
+    let start = machine.cpu.time.ticks();
+    let before = engine.stats().retired;
+    assert_eq!(
+        machine.run_native_block(&budget(8), 0, &mut engine),
+        Some((8, None))
+    );
+    assert_eq!(engine.stats().retired - before, 8);
+    // A zero makes both the product and its doubled sum short.
+    // Charge one dependency and the cached store-to-load interlock.
+    assert_eq!(machine.cpu.time.ticks(), start + 12);
+    assert_eq!(machine.cpu_stall.unwrap().pending, 1);
+    assert_eq!(machine.cop1.read_doubleword(6, true), 0x8000_0000);
+    assert_eq!(machine.cop1.read_word(10, true), 0x8000_0000);
+    assert_eq!(machine.cop1.read_doubleword(12, true), 0);
+    assert_eq!(machine.cop1.fcsr(), 0x0080_0014);
+    assert_eq!(reference.run(budget(8)).retired, 8);
+    assert_eq!(machine.state_digest(), reference.state_digest());
+}
+
+#[test]
 fn native_hot_cop1_rechecks_usability_and_reserves_the_elapsed_clocks() {
     for disabled in [false, true] {
         let (mut machine, mut engine) = warm();
