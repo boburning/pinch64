@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Compiles straight-line RSP scalar segments, one entry each, on a
-//! borrowed register file and DMEM bank. The caller decodes guest words, owns timing and control flow,
-//! and checks that the block's words are still in IMEM. The generated code
-//! runs to completion with no callbacks, guest pointers or persistent entry
-//! points.
+//! Compiles a straight-line RSP block into one function on a
+//! borrowed register file and the DMEM bank of a [`Host`]. The caller decodes
+//! guest words, owns timing and control flow, and checks that the block's
+//! words are still in IMEM. Words the generated code does not implement are
+//! [`Operation::Call`]s to the host, in program order. The code runs to
+//! completion with no guest pointers or persistent entry points.
 
 use cranelift_codegen::Context;
 use cranelift_codegen::ir::{
@@ -105,15 +106,49 @@ pub enum Operation {
         width: Width,
     },
     /// Record a branch decision from the current register values.
-    /// The segment's result holds its last decision.
+    /// The block's result holds its last decision.
     Decide {
         condition: Condition,
         left: u8,
         right: u8,
     },
     /// Record the current value of a register as a jump target.
-    /// The segment's result holds its last target.
+    /// The block's result holds its last target.
     Target { register: u8 },
+    /// Call [`Host::call`] with `index` and the value of `input`, then
+    /// write its result to `output`. Register zero reads zero and discards.
+    Call { index: u32, input: u8, output: u8 },
+}
+
+/// The state a compiled block borrows beyond the scalar registers.
+pub trait Host {
+    /// The DMEM bank that loads and stores address.
+    fn dmem(&mut self) -> &mut [u8; DMEM_BYTES];
+    /// Run call `index` with its input register's value and return the
+    /// value for its output register. It is called from generated code, so a
+    /// panic here aborts the process.
+    fn call(&mut self, index: u32, operand: u32) -> u32;
+}
+
+/// What generated code reads after each call: the current DMEM bank.
+#[repr(C)]
+struct Frame<H> {
+    dmem: *mut u8,
+    host: *mut H,
+}
+
+/// Called from generated code with the block's frame.
+extern "C" fn call_host<H: Host>(frame: *mut Frame<H>, index: u32, operand: u32) -> u32 {
+    // SAFETY: `CompiledBlock::run` passes a frame that lives for the whole
+    // call and holds the only pointer to its host. Generated code holds no
+    // reference to the host itself, and it reloads the DMEM pointer from
+    // the frame after every call, so the pointer derived here replaces any
+    // earlier one before it is used.
+    let frame = unsafe { &mut *frame };
+    let host = unsafe { &mut *frame.host };
+    let result = host.call(index, operand);
+    frame.dmem = host.dmem().as_mut_ptr();
+    result
 }
 
 /// A block's recorded decision and target.
@@ -123,49 +158,38 @@ pub struct Outcome {
     pub target: u32,
 }
 
-type Entry = unsafe extern "C" fn(*mut u32, *mut u8) -> u64;
+type Entry = unsafe extern "C" fn(*mut u32, *mut u8, *const u8) -> u64;
 
-/// Straight-line segments compiled together. Each segment is one entry.
+/// One straight-line block compiled as one function.
 pub struct CompiledBlock {
     _allocation: Allocation,
-    entries: Vec<Entry>,
+    entry: Entry,
     code_bytes: usize,
 }
 
 impl CompiledBlock {
-    pub fn compile(segments: &[&[Operation]]) -> Result<Self, String> {
+    pub fn compile(operations: &[Operation]) -> Result<Self, String> {
         let mut allocation = host_module()?;
         let module = allocation.0.as_mut().expect("new module");
         let mut context = module.make_context();
         let mut frontend = FunctionBuilderContext::new();
-        let mut ids = Vec::with_capacity(segments.len());
-        let mut code_bytes = 0;
-        for operations in segments {
-            let id = define(module, &mut context, &mut frontend, operations)?;
-            code_bytes += context
-                .compiled_code()
-                .expect("defined function")
-                .code_buffer()
-                .len();
-            module.clear_context(&mut context);
-            ids.push(id);
-        }
+        let id = define(module, &mut context, &mut frontend, operations)?;
+        let code_bytes = context
+            .compiled_code()
+            .expect("defined function")
+            .code_buffer()
+            .len();
+        module.clear_context(&mut context);
         module
             .finalize_definitions()
             .map_err(|error| error.to_string())?;
-        let entries = ids
-            .into_iter()
-            .map(|id| {
-                let address = module.get_finalized_function(id);
-                // SAFETY: This finalized function has exactly the Entry
-                // signature using the native platform ABI. Allocation owns it
-                // for all calls.
-                unsafe { std::mem::transmute::<*const u8, Entry>(address) }
-            })
-            .collect();
+        let address = module.get_finalized_function(id);
+        // SAFETY: This finalized function has exactly the Entry signature
+        // using the native platform ABI. Allocation owns it for all calls.
+        let entry = unsafe { std::mem::transmute::<*const u8, Entry>(address) };
         Ok(Self {
             _allocation: allocation,
-            entries,
+            entry,
             code_bytes,
         })
     }
@@ -174,19 +198,28 @@ impl CompiledBlock {
         self.code_bytes
     }
 
-    /// Run one segment. Panics if `segment` is out of range.
-    pub fn run(
-        &self,
-        segment: usize,
-        registers: &mut [u32; REGISTERS],
-        dmem: &mut [u8; DMEM_BYTES],
-    ) -> Outcome {
-        let entry = self.entries[segment];
-        // SAFETY: The register file and DMEM bank are disjoint and live
+    /// Run the block.
+    pub fn run<H: Host>(&self, registers: &mut [u32; REGISTERS], host: &mut H) -> Outcome {
+        let entry = self.entry;
+        let host: *mut H = host;
+        let mut frame = Frame {
+            // SAFETY: `host` comes from a live exclusive reference.
+            dmem: unsafe { &mut *host }.dmem().as_mut_ptr(),
+            host,
+        };
+        let call: extern "C" fn(*mut Frame<H>, u32, u32) -> u32 = call_host::<H>;
+        // SAFETY: The register file and the host are disjoint and live
         // throughout the call. Register indices were validated at compile
         // time and every DMEM access masks its address within the bank.
-        // The code is straight-line and cannot retain pointers or call out.
-        let result = unsafe { entry(registers.as_mut_ptr(), dmem.as_mut_ptr()) };
+        // The code is straight-line, reaches the host only through
+        // `call_host` with this frame, and retains no pointer.
+        let result = unsafe {
+            entry(
+                registers.as_mut_ptr(),
+                (&raw mut frame).cast(),
+                call as *const u8,
+            )
+        };
         Outcome {
             taken: result & 1 != 0,
             target: (result >> 32) as u32,
@@ -194,7 +227,7 @@ impl CompiledBlock {
     }
 }
 
-/// Declare and define one segment's function in `module`, leaving its
+/// Declare and define the block's function in `module`, leaving its
 /// compiled code in `context`.
 fn define(
     module: &mut JITModule,
@@ -243,6 +276,10 @@ fn define(
                 read(register)?;
                 continue;
             }
+            Operation::Call { input, output, .. } => {
+                read(input)?;
+                output
+            }
         };
         *writes
             .get_mut(usize::from(output))
@@ -254,7 +291,7 @@ fn define(
     let mut signature = module.make_signature();
     signature
         .params
-        .extend([pointer_type, pointer_type].map(AbiParam::new));
+        .extend([pointer_type, pointer_type, pointer_type].map(AbiParam::new));
     signature.returns.push(AbiParam::new(types::I64));
     let id = module
         .declare_anonymous_function(&signature)
@@ -264,10 +301,23 @@ fn define(
     let entry_block = builder.create_block();
     builder.append_block_params_for_function_params(entry_block);
     builder.switch_to_block(entry_block);
-    let [registers, dmem]: [Value; 2] = builder
+    let [registers, frame, call]: [Value; 3] = builder
         .block_params(entry_block)
         .try_into()
         .expect("signature");
+    let dmem = builder.declare_var(pointer_type);
+    let pointer = builder
+        .ins()
+        .load(pointer_type, MemFlagsData::trusted(), frame, 0);
+    builder.def_var(dmem, pointer);
+    let mut call_signature = module.make_signature();
+    call_signature.params.extend([
+        AbiParam::new(pointer_type),
+        AbiParam::new(types::I32),
+        AbiParam::new(types::I32),
+    ]);
+    call_signature.returns.push(AbiParam::new(types::I32));
+    let call_signature = builder.import_signature(call_signature);
     let variables: [Variable; REGISTERS] = std::array::from_fn(|index| {
         let variable = builder.declare_var(types::I32);
         let value = if reads[index] || writes[index] {
@@ -292,6 +342,7 @@ fn define(
         builder,
         variables,
         dmem,
+        pointer_type,
     };
     for &operation in operations {
         match operation {
@@ -306,6 +357,28 @@ fn define(
             Operation::Target { register } => {
                 let value = emitter.register(register);
                 emitter.builder.def_var(jump, value);
+            }
+            Operation::Call {
+                index,
+                input,
+                output,
+            } => {
+                let operand = emitter.register(input);
+                let index = emitter.builder.ins().iconst(types::I32, i64::from(index));
+                let inst = emitter.builder.ins().call_indirect(
+                    call_signature,
+                    call,
+                    &[frame, index, operand],
+                );
+                let result = emitter.builder.inst_results(inst)[0];
+                emitter.write(output, result);
+                // The host may have moved the bank's pointer.
+                let pointer =
+                    emitter
+                        .builder
+                        .ins()
+                        .load(pointer_type, MemFlagsData::trusted(), frame, 0);
+                emitter.builder.def_var(dmem, pointer);
             }
             _ => emitter.operation(operation),
         }
@@ -340,7 +413,8 @@ fn define(
 struct Emitter<'a> {
     builder: FunctionBuilder<'a>,
     variables: [Variable; REGISTERS],
-    dmem: Value,
+    dmem: Variable,
+    pointer_type: types::Type,
 }
 
 impl Emitter<'_> {
@@ -437,8 +511,8 @@ impl Emitter<'_> {
                 };
                 self.store(address, value, width);
             }
-            Operation::Decide { .. } | Operation::Target { .. } => {
-                unreachable!("recorded by the block")
+            Operation::Decide { .. } | Operation::Target { .. } | Operation::Call { .. } => {
+                unreachable!("emitted by the block")
             }
         }
     }
@@ -481,7 +555,7 @@ impl Emitter<'_> {
         let base = self.register(base);
         let address = self.builder.ins().iadd_imm_s(base, i64::from(offset));
         let address = self.builder.ins().band_imm_u(address, DMEM_MASK);
-        let pointer_type = self.builder.func.dfg.value_type(self.dmem);
+        let pointer_type = self.pointer_type;
         if pointer_type == types::I32 {
             address
         } else {
@@ -507,7 +581,7 @@ impl Emitter<'_> {
     fn load(&mut self, address: Value, width: Width) -> Value {
         let memory = MemFlagsData::new();
         if width == Width::Byte {
-            let byte_address = self.builder.ins().iadd(self.dmem, address);
+            let byte_address = self.dmem_address(address);
             return self.builder.ins().load(types::I8, memory, byte_address, 0);
         }
         let integer = width.integer();
@@ -515,7 +589,7 @@ impl Emitter<'_> {
         let result = self.builder.append_block_param(join, integer);
 
         self.builder.switch_to_block(fast);
-        let pointer = self.builder.ins().iadd(self.dmem, address);
+        let pointer = self.dmem_address(address);
         let value = self.builder.ins().load(integer, memory, pointer, 0);
         let value = big_endian(&mut self.builder, value);
         self.builder.ins().jump(join, &[value.into()]);
@@ -539,14 +613,14 @@ impl Emitter<'_> {
     fn store(&mut self, address: Value, value: Value, width: Width) {
         let memory = MemFlagsData::new();
         if width == Width::Byte {
-            let pointer = self.builder.ins().iadd(self.dmem, address);
+            let pointer = self.dmem_address(address);
             self.builder.ins().store(memory, value, pointer, 0);
             return;
         }
         let (fast, wrap, join) = self.split(address, width);
 
         self.builder.switch_to_block(fast);
-        let pointer = self.builder.ins().iadd(self.dmem, address);
+        let pointer = self.dmem_address(address);
         let swapped = big_endian(&mut self.builder, value);
         self.builder.ins().store(memory, swapped, pointer, 0);
         self.builder.ins().jump(join, &[]);
@@ -564,10 +638,15 @@ impl Emitter<'_> {
         self.builder.switch_to_block(join);
     }
 
+    fn dmem_address(&mut self, offset: Value) -> Value {
+        let dmem = self.builder.use_var(self.dmem);
+        self.builder.ins().iadd(dmem, offset)
+    }
+
     fn byte_pointer(&mut self, address: Value, index: i64) -> Value {
         let address = self.builder.ins().iadd_imm_s(address, index);
         let address = self.builder.ins().band_imm_u(address, DMEM_MASK);
-        self.builder.ins().iadd(self.dmem, address)
+        self.dmem_address(address)
     }
 }
 
@@ -583,28 +662,58 @@ fn big_endian(builder: &mut FunctionBuilder<'_>, value: Value) -> Value {
 mod tests {
     use super::*;
 
+    /// DMEM and a log of calls; each call returns its operand plus one and
+    /// moves the bank, as a host may.
+    struct Bank {
+        dmem: Box<[u8; DMEM_BYTES]>,
+        calls: Vec<(u32, u32)>,
+    }
+
+    impl Bank {
+        fn new() -> Self {
+            Self {
+                dmem: Box::new([0; DMEM_BYTES]),
+                calls: Vec::new(),
+            }
+        }
+    }
+
+    impl Host for Bank {
+        fn dmem(&mut self) -> &mut [u8; DMEM_BYTES] {
+            &mut self.dmem
+        }
+
+        fn call(&mut self, index: u32, operand: u32) -> u32 {
+            self.calls.push((index, operand));
+            self.dmem[0] = index as u8;
+            self.dmem = self.dmem.clone();
+            operand + 1
+        }
+    }
+
     #[test]
-    fn segments_share_a_module_and_run_independently() {
+    fn blocks_compile_separately_and_run_repeatedly() {
         let add = |output, value| Operation::Alu {
             output,
             alu: Alu::Add,
             left: Operand::Register(output),
             right: Operand::Immediate(value),
         };
-        let block = CompiledBlock::compile(&[&[add(1, 5)], &[], &[add(1, 7), add(2, 1)]])
-            .expect("RSP block must compile on the test host");
+        let first = CompiledBlock::compile(&[add(1, 5)]).expect("RSP block must compile");
+        let second =
+            CompiledBlock::compile(&[add(1, 7), add(2, 1)]).expect("RSP block must compile");
         let mut registers = [0; 32];
-        let mut dmem = [0; 4096];
-        block.run(2, &mut registers, &mut dmem);
-        block.run(0, &mut registers, &mut dmem);
-        assert_eq!(block.run(1, &mut registers, &mut dmem), Outcome::default());
-        assert_eq!(registers[1..3], [12, 1]);
+        let mut bank = Bank::new();
+        second.run(&mut registers, &mut bank);
+        first.run(&mut registers, &mut bank);
+        assert_eq!(second.run(&mut registers, &mut bank), Outcome::default());
+        assert_eq!(registers[1..3], [19, 2]);
         assert!(CompiledBlock::compile(&[]).is_ok());
     }
 
     #[test]
     fn wrapped_accesses_stay_inside_dmem_in_big_endian_order() {
-        let block = CompiledBlock::compile(&[&[
+        let block = CompiledBlock::compile(&[
             Operation::Load {
                 output: 2,
                 base: 1,
@@ -631,14 +740,15 @@ mod tests {
                 right: 0,
             },
             Operation::Target { register: 2 },
-        ]])
+        ])
         .expect("RSP block must compile on the test host");
         let mut registers = [0; 32];
         registers[1] = 0x8000_07ff; // 0x7ff + 0x7ff = 0xffe
-        let mut dmem = [0; 4096];
-        dmem[0xffe..].copy_from_slice(&[0x81, 0x02]);
-        dmem[..2].copy_from_slice(&[0x03, 0x04]);
-        let outcome = block.run(0, &mut registers, &mut dmem);
+        let mut bank = Bank::new();
+        bank.dmem[0xffe..].copy_from_slice(&[0x81, 0x02]);
+        bank.dmem[..2].copy_from_slice(&[0x03, 0x04]);
+        let outcome = block.run(&mut registers, &mut bank);
+        let dmem = &bank.dmem;
         assert_eq!(registers[2], 0x8102_0304);
         assert_eq!(registers[3], 0xffff_8102);
         assert_eq!(
@@ -651,5 +761,55 @@ mod tests {
         // The store at -2 wraps to 0xffe and writes the same bytes back.
         assert_eq!(dmem[0xffe..], [0x81, 0x02]);
         assert_eq!(dmem[..2], [0x03, 0x04]);
+    }
+
+    #[test]
+    fn calls_run_in_order_between_generated_operations() {
+        let block = CompiledBlock::compile(&[
+            Operation::Alu {
+                output: 1,
+                alu: Alu::Add,
+                left: Operand::Register(1),
+                right: Operand::Immediate(10),
+            },
+            Operation::Call {
+                index: 7,
+                input: 1,
+                output: 2,
+            },
+            // Reads the bank the call left, at its new address.
+            Operation::Load {
+                output: 3,
+                base: 0,
+                offset: 0,
+                width: Width::Byte,
+                signed: false,
+            },
+            Operation::Call {
+                index: 9,
+                input: 2,
+                output: 0,
+            },
+            Operation::Store {
+                source: 2,
+                base: 0,
+                offset: 4,
+                width: Width::Word,
+            },
+            Operation::Decide {
+                condition: Condition::NotEqual,
+                left: 2,
+                right: 0,
+            },
+        ])
+        .expect("RSP block must compile on the test host");
+        let mut registers = [0; 32];
+        registers[1] = 5;
+        let mut bank = Bank::new();
+        let outcome = block.run(&mut registers, &mut bank);
+        assert_eq!(bank.calls, [(7, 15), (9, 16)]);
+        assert_eq!(registers[1..4], [15, 16, 7]);
+        assert_eq!(bank.dmem[..8], [9, 0, 0, 0, 0, 0, 0, 16]);
+        assert!(outcome.taken);
     }
 }

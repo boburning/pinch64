@@ -1839,8 +1839,9 @@ Check that the guest reports agree after removing the optional top-level
 `rsp_blocks` object. Text mode prints the same object after `RSP blocks`.
 
 - `enabled` reports the runtime switch. Require positive `segment_calls`
-  to establish that generated RSP scalar code ran. A block can call
-  several segments or consist entirely of interpreted operations.
+  to establish that generated RSP scalar code ran. A block run makes at
+  most one such call. A block of only vector words still runs them from
+  generated code but counts no scalar call.
 - `runs` and `clocks` count block executions and the RSP clocks covered,
   including pipeline waits. `interpreted_words` counts words handled by
   the vector unit or interpreter **inside** those runs.
