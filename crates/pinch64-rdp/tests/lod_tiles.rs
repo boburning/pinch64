@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Texture LOD in 2-cycle mode: which tiles a Texture Triangle (0x0A)
+//! Texture LOD in 2-cycle and 1-cycle mode: which tiles a Texture Triangle (0x0A)
 //! samples as its level of detail changes, and the LOD fraction the combiner
 //! reads, executed by paraLLEl-RDP on a real Vulkan device.
 //!
@@ -62,10 +62,11 @@
 //! The first passes TEXEL0 or TEXEL1, or puts ONE times a fraction on every
 //! RGB channel, which the 16-bit framebuffer keeps as its top five bits.
 //! In 1-cycle mode the case's selection goes in both combiner cycles. Point
-//! sampling, no perspective. Not covered: 1-cycle LOD at a span's end, the
-//! detail and sharpen blends themselves, perspective, and LOD from
-//! coordinates far enough apart to clamp. 1-cycle LOD led by Y derivatives
-//! is a known paraLLEl-RDP difference (#1214), kept in an ignored test.
+//! sampling, no perspective. Not covered: 1-cycle LOD at a span's end or
+//! with TEXEL1 (`render_spans_1cycle_complete`), the detail and sharpen
+//! blends themselves, perspective, and LOD from coordinates far enough apart
+//! to clamp. 1-cycle LOD led by Y derivatives is a known paraLLEl-RDP
+//! difference (#1214), kept in an ignored test.
 
 mod common;
 
@@ -279,7 +280,7 @@ fn check(cases: &[Case]) {
         commands.push(set_tile_size(tile, 0, 0, px(SIDE - 1), px(SIDE - 1)).to_vec());
     }
     for (i, case) in cases.iter().enumerate() {
-        // 2-cycle (bit 52), RGB texture filtering in both cycles (bits 43
+        // 2-cycle (bit 52) unless the case is 1-cycle, RGB texture filtering in both cycles (bits 43
         // and 42), the case's LOD, sharpen and detail bits, point sampling,
         // no perspective; the blender passes the combined color.
         let mut modes = one_cycle(blender(0, 0, 0, 3));
@@ -520,7 +521,7 @@ const QUARTER: [f64; 2] = [0.25, 0.25];
 
 #[test]
 fn one_cycle_lod_selects_tiles_like_two_cycle_where_x_leads() {
-    let tile = |name, k: f64, tile| one(name, [k, k], [k, k], Show::Texel0, Expect::Tile(tile));
+    let tile = |name, k: f64, level| one(name, [k, k], [k, k], Show::Texel0, Expect::Tile(level));
     check(&[
         tile("four texels per pixel", 4.0, 2),
         tile("two texels per pixel", 2.0, 1),
@@ -567,9 +568,11 @@ fn one_cycle_lod_selects_tiles_like_two_cycle_where_x_leads() {
 }
 
 /// Away from a span's end, angrylion's 1-cycle LOD compares the next pixel
-/// with the one after it on the same line (`tclod_1cycle_current` and
-/// `tclod_1cycle_next`, tcoord.c lines 605–830), so Y derivatives do not
-/// count. paraLLEl-RDP uses its 2-cycle LOD in both modes and fails these.
+/// with the one after it on the same line, so Y derivatives do not count.
+/// These combiners read TEXEL0 or the LOD fraction but not TEXEL1
+/// (`textureuselevel0` 1, rdp.c lines 536–541), which selects
+/// `render_spans_1cycle_notexel1` (rasterizer.c lines 2520–2524) and so
+/// `tclod_1cycle_current_simple` (tcoord.c lines 688–762) for every pixel. paraLLEl-RDP uses its 2-cycle LOD in both modes and fails these.
 #[test]
 #[ignore = "paraLLEl-RDP takes 1-cycle LOD from Y derivatives too (#1214)"]
 fn one_cycle_lod_ignores_y_away_from_span_ends() {
