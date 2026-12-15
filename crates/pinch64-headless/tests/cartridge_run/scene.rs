@@ -3,7 +3,9 @@
 //! An authored scene that combines depth, texture, blending and coverage, run
 //! through `pinch64 cartridge run --render`: the guest CPU submits one RDP
 //! list over DPC, waits for the DP interrupt, reads pixels and Z values back
-//! from RDRAM, and starts the VI. The test checks the guest's readback and
+//! from RDRAM, and starts the VI. The wait shows that SYNC_FULL raises the
+//! interrupt for the guest; it does not order the reads, because the machine
+//! publishes the renderer's RDRAM effects within the DPC_END store. The test checks the guest's readback and
 //! the scanout. Together they show that the rendering path ran end to end
 //! (renderer, machine RDRAM, CPU loads and VI), not only that it was
 //! configured.
@@ -23,12 +25,13 @@
 //!   sit 8 pixels inside each texel, away from any rounding at the texel
 //!   edges. RGBA16 channels pass through unchanged.
 //! - Blending (`blend_depth.rs`): a forced blend of the fog color over memory
-//!   at fog alpha 0x80 lies within the bracket of the manual's
+//!   at fog alpha 0x40 lies within the bracket of the manual's
 //!   `(p * a + m * b) / (a + b)` and the 5-bit weights.
 //! - Coverage (`coverage.rs`, from angrylion-rdp-plus `fbwrite_16` and
 //!   `finalize_spanalpha`): a fully covered pixel stores coverage 7 under
 //!   clamp, with or without blending, so pixel bit 0 is set. The CPU's
-//!   background leaves bit 0 clear.
+//!   background leaves bit 0 clear. For a blended pixel the guest keeps only
+//!   bit 0, since its color is bracketed.
 //! - VI: the `vi_ntsc_p` placement in `rendered_fields_report_memory_and_scanout_digests`.
 //!   Framebuffer line `y` appears on scanout line `y + 1` at column `x`. That
 //!   is paraLLEl-RDP's reference VI behavior, not hardware evidence.
@@ -46,7 +49,7 @@ const LIST: u32 = 0x1000;
 /// The 4x4 RGBA16 texture, in the payload.
 const TEXTURE: u32 = 0x1800;
 const SCENE_END: u32 = 0x1820;
-/// The Z buffer, 640 x 240 halfwords after the framebuffer.
+/// The Z buffer, 640 x 240 halfwords, above the framebuffer.
 const ZB: u32 = 0x0018_0000;
 /// Where the guest stores what it reads back.
 const RESULTS: u32 = 0x0030_0000;
@@ -61,7 +64,8 @@ const BLUE: u32 = 0x0000_f8ff;
 const YELLOW: u32 = 0xf8f8_00ff;
 /// Fog color 8-bit channels and alpha for the blend.
 const FOG: [u32; 3] = [30 * 8 + 4, 2 * 8 + 4, 4];
-const FOG_ALPHA: u32 = 0x80;
+/// Unequal weights, so swapping P and M would show.
+const FOG_ALPHA: u32 = 0x40;
 
 /// Rectangles as (left, top, right, bottom), right and bottom exclusive.
 const NEAR: (u32, u32, u32, u32) = (64, 32, 192, 96);
@@ -213,8 +217,17 @@ fn scene_list() -> Vec<u32> {
     words
 }
 
-/// The halfwords the guest reads back, in order: (address, expected).
-fn readback() -> Vec<(u32, u16)> {
+/// A halfword the guest reads back: its address, the bits it keeps and their
+/// expected value.
+#[derive(Clone, Copy, Debug)]
+struct Probe {
+    address: u32,
+    mask: u16,
+    expected: u16,
+}
+
+/// The halfwords the guest reads back, in order.
+fn readback() -> Vec<Probe> {
     let fb = |x: u32, y: u32| FB + 2 * (y * WIDTH + x);
     let zb = |x: u32, y: u32| ZB + 2 * (y * WIDTH + x);
     let blue = rgb5(0, 0, 31) | 1;
@@ -240,6 +253,21 @@ fn readback() -> Vec<(u32, u16)> {
             probes.push((fb(x, y), texel(s, t)));
         }
     }
+    let mut probes: Vec<Probe> = probes
+        .into_iter()
+        .map(|(address, expected)| Probe {
+            address,
+            mask: 0xffff,
+            expected,
+        })
+        .collect();
+    // A blended pixel's coverage bit: clamp with blending stores 7 as well.
+    let (left, top, right, bottom) = BLENDED;
+    probes.push(Probe {
+        address: fb((left + right) / 2, (top + bottom) / 2),
+        mask: 1,
+        expected: 1,
+    });
     probes
 }
 
@@ -283,10 +311,13 @@ fn scene_code() -> Vec<u32> {
     ]);
     // Read back each probed halfword through KSEG1 and store it in order.
     code.extend(load_immediate(13, 0xa000_0000 | RESULTS));
-    for (index, (address, _)) in readback().into_iter().enumerate() {
-        let uncached = 0xa000_0000 | address;
+    for (index, probe) in readback().into_iter().enumerate() {
+        let uncached = 0xa000_0000 | probe.address;
         code.push(0x3c0e_0000 | uncached.wrapping_add(0x8000) >> 16); // lui t6, hi
         code.push(0x95ca_0000 | uncached & 0xffff); // lhu t2, lo(t6)
+        if probe.mask != 0xffff {
+            code.push(0x314a_0000 | u32::from(probe.mask)); // andi t2, t2, mask
+        }
         code.push(0xa5aa_0000 | (2 * index as u32)); // sh t2, 2i(t5)
     }
     code.extend(video());
@@ -337,23 +368,42 @@ fn an_authored_scene_reaches_guest_readback_and_scanout() {
     assert!(json["renderer"].is_string());
     assert_eq!(json["halt"], Value::Null);
 
-    // The renderer drew into both images in the first field request.
+    // The renderer drew into both images in the first field request: the Z
+    // clear, then two depth rectangles, the texture rectangle and the blend.
     let fields = json["fields"].as_array().unwrap();
     assert_eq!(fields.len(), 3);
-    let draws = &fields[0]["rdp_draws"];
-    let target = |physical: &str| {
-        draws["targets"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|target| target["physical"] == physical)
-            .unwrap_or_else(|| panic!("no target {physical}: {draws}"))
-            .clone()
+    let target = |physical: &str, fills: u32, textures: u32| {
+        serde_json::json!({
+            "physical": physical,
+            "width": WIDTH,
+            "bytes_per_pixel": 2,
+            "triangles": 0,
+            "texture_rectangles": textures,
+            "fill_rectangles": fills,
+        })
     };
-    assert_eq!(target("0x00180000")["fill_rectangles"], 1);
-    let color = target("0x00100000");
-    assert_eq!(color["fill_rectangles"], 3, "{draws}");
-    assert_eq!(color["texture_rectangles"], 1, "{draws}");
+    for (index, field) in fields.iter().enumerate() {
+        assert_eq!(field["outcome"], "field");
+        let (targets, publications) = if index == 0 {
+            (
+                serde_json::json!([target("0x00180000", 1, 0), target("0x00100000", 3, 1)]),
+                1,
+            )
+        } else {
+            (serde_json::json!([]), 0)
+        };
+        assert_eq!(
+            field["rdp_draws"],
+            serde_json::json!({
+                "targets": targets,
+                "unassigned": 0,
+                "omitted": 0,
+                "publications": publications,
+            }),
+            "field {}",
+            index + 1
+        );
+    }
 
     // The scanout, one line lower than the framebuffer.
     let bytes = std::fs::read(&picture).unwrap();
@@ -364,8 +414,8 @@ fn an_authored_scene_reaches_guest_readback_and_scanout() {
         [rgb[at] >> 3, rgb[at + 1] >> 3, rgb[at + 2] >> 3]
     };
     let mut mismatches = Vec::new();
-    for &(address, value) in &probes {
-        let offset = address - FB;
+    for probe in probes.iter().filter(|probe| probe.mask == 0xffff) {
+        let (offset, value) = (probe.address - FB, probe.expected);
         if offset >= 2 * WIDTH * HEIGHT {
             continue;
         }
@@ -410,9 +460,13 @@ fn an_authored_scene_reaches_guest_readback_and_scanout() {
     // coverage bits the scanout does not show.
     let expected: Vec<u8> = probes
         .iter()
-        .flat_map(|&(_, value)| value.to_be_bytes())
+        .flat_map(|probe| probe.expected.to_be_bytes())
         .collect();
-    assert_eq!(json["memory"][0]["sha256"], sha256_hex(&expected), "{json}");
+    assert_eq!(
+        json["memory"][0]["sha256"],
+        sha256_hex(&expected),
+        "guest readback differs from {probes:#x?}"
+    );
 
     // A restore after the first field request replays the same fields and memory.
     let (output, mut again) = run_json(
@@ -432,4 +486,5 @@ fn an_authored_scene_reaches_guest_readback_and_scanout() {
     assert_restored_roundtrip(&mut again, 1);
     assert_eq!(again["fields"], json["fields"]);
     assert_eq!(again["memory"], json["memory"]);
+    assert_eq!(again["state_digest"], json["state_digest"]);
 }
