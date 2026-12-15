@@ -44,10 +44,16 @@ struct Site {
 }
 
 #[derive(Clone, Copy)]
+enum Target {
+    Direct(VirtualAddress),
+    LinkRegister,
+}
+
+#[derive(Clone, Copy)]
 struct Branch {
     // Number of words retired when the branch still owes its slot.
     slot: usize,
-    target: VirtualAddress,
+    target: Target,
     take_when_true: bool,
 }
 
@@ -215,13 +221,21 @@ fn discover(
                 link: false,
                 displacement,
             } => Some((
-                VirtualAddress((at.0 + 4).wrapping_add_signed(i64::from(displacement) * 4)),
+                Target::Direct(VirtualAddress(
+                    (at.0 + 4).wrapping_add_signed(i64::from(displacement) * 4),
+                )),
                 take_when_true,
                 Some((condition, displacement)),
             )),
-            Action::DirectJump { index, link: true } => {
-                Some((crate::integer_ir::direct_jump_target(at, index), true, None))
-            }
+            Action::DirectJump { index, link: true } => Some((
+                Target::Direct(crate::integer_ir::direct_jump_target(at, index)),
+                true,
+                None,
+            )),
+            Action::RegisterJump {
+                source: Operand::Register(31),
+                link: None,
+            } => Some((Target::LinkRegister, true, None)),
             _ => None,
         };
         if let Some((target, take_when_true, decision)) = control {
@@ -230,6 +244,12 @@ fn discover(
             if i + 2 <= MAX_WORDS
                 && let Some(slot) = machine.cached_kernel_instruction(VirtualAddress(at.0 + 4))
                 && let Some(slot_op) = IntegerOp::lower(slot, Some(cop0))
+                // The live link after the slot must still be the one JR sampled.
+                && (!matches!(target, Target::LinkRegister) || match slot_op.0 {
+                    Action::Write { output, .. } | Action::Load { output, .. } => output != 31,
+                    Action::Store { .. } => true,
+                    _ => false,
+                })
                 && let Some((step, producer)) = decode(slot, slot_op, i + 1, &mut cop1)
             {
                 let branch = Some(Branch {
@@ -252,12 +272,16 @@ fn discover(
                     },
                 ]);
                 let Some((condition, displacement)) = decision else {
-                    steps.extend([
-                        Step::Call {
+                    let transfer = match target {
+                        Target::Direct(_) => Step::Call {
                             link: at.0.wrapping_add(8),
                         },
-                        step,
-                    ]);
+                        Target::LinkRegister => Step::Branch {
+                            condition: lower_expression(Expression::Value(Operand::Constant(1))),
+                            repeat_when: None,
+                        },
+                    };
+                    steps.extend([transfer, step]);
                     break;
                 };
                 let condition = lower_expression(condition);
@@ -275,8 +299,10 @@ fn discover(
                     continue;
                 }
                 // No pending interlock may cross a generated backedge.
-                let repeat_when = (target == pc && producer.is_none() && !floating::is_call(step))
-                    .then_some(take_when_true);
+                let repeat_when = (matches!(target, Target::Direct(dest) if dest == pc)
+                    && producer.is_none()
+                    && !floating::is_call(step))
+                .then_some(take_when_true);
                 steps.extend([
                     Step::Branch {
                         condition,
@@ -501,7 +527,10 @@ impl Machine {
             let slot = DelaySlot {
                 branch_pc: VirtualAddress(end - 8),
                 resume_pc: if progress.condition == branch.take_when_true {
-                    branch.target
+                    match branch.target {
+                        Target::Direct(dest) => dest,
+                        Target::LinkRegister => VirtualAddress(self.cpu.gpr[31]),
+                    }
                 } else {
                     VirtualAddress(end)
                 },

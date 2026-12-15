@@ -205,8 +205,14 @@ A direct JAL can also end the block. Generated code writes PC+8 to register
 31 before the slot, which can read or replace that link. The core uses the
 same target calculation as the interpreter, with high bits from the slot PC.
 A refused slot retains the link and the pending call target. A prefix ending
-before the call leaves the link untouched. Register jumps, likely branches,
-conditional links and nested control flow remain outside this path.
+before the call leaves the link untouched.
+
+A terminal JR through register 31 uses the live value produced by the
+prefix. Only admit a slot proved to preserve register 31, so the value
+at exit is also the target sampled before the slot. A refused slot owes
+that same target. No call pairing or target alignment is assumed.
+Other register jumps, likely branches, conditional links and nested
+control flow remain outside this path.
 
 A short prefix with a forward conditional can continue along the resident
 fallthrough path. Generated code tests the saved predicate after the slot

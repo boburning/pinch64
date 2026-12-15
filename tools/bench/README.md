@@ -18,6 +18,7 @@ by a small original guest that programs the VI before its main loop, so
 | Image | Guest work | What it measures |
 |---|---|---|
 | `calls.z64` | Calls a leaf 1,048,576 times and copies the link in the slot | Terminal JAL and link forwarding |
+| `leaves.z64` | Adds four dependent operations before each return in `calls` | Terminal JR through the live link |
 | `compute.z64` | Loads, stores, ALU work and a taken branch in cached KSEG0 RAM; no device access | CPU execution and per-tick cost, including eligible native loop work |
 | `product.z64` | Mixes both halves of a MULTU product into a cached word in the branch slot | Native HI/LO updates, multiply timing and dependent loads across iterations |
 | `filter.z64` | Counts and sums the interior values in 1,024 rows of sixteen consecutive integers | Two forward branches, their slots and the loop backedge |
@@ -137,15 +138,19 @@ Pass additional `cartridge run` options in the `--arg=` form, for example
 `--arg=--memory --arg=0x300000:8` on the idle image. The idle image finishes
 120 fields in well under a second, so give it `--fields 3000` or more.
 
-For `calls`, check the iteration count and the low word of the link
+For `calls` and `leaves`, check the iteration count and the low word of the link
 at the uncached result marker. The call at 0x800004b4 returns to
-0x800004bc. Use 24 fields without the marker stop for timing. Check
-generated retirements as the callee returns through ordinary execution.
+0x800004bc. Use 24 fields without the marker stop for timing. Compare
+generated retirements between the two workloads. The empty callee in
+`calls` returns through ordinary execution. The longer body in `leaves`
+allows the generated block to include the return and its slot.
 
 ```sh
-for engine in reference native; do
-  pinch64 cartridge run --fields 24 --engine "$engine" --format json \
-    --until-memory 0x300000:00100000800004bc calls.z64
+for rom in calls leaves; do
+  for engine in reference native; do
+    pinch64 cartridge run --fields 24 --engine "$engine" --format json \
+      --until-memory 0x300000:00100000800004bc "$rom.z64"
+  done
 done
 ```
 
