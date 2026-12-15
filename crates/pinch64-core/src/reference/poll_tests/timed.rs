@@ -304,3 +304,36 @@ fn timed_poll_requires_idle_unwatched_side_effect_free_sp_reads() {
         assert!(m.cached_poll_cost(&budget(500), 500).is_none());
     }
 }
+
+#[test]
+fn active_poll_caller_checks_count_expiry_and_commits_only_the_last_stamp() {
+    let mut p = program();
+    p[2] = 0x8d6c_0010; // lw t4, SP_STATUS(t3)
+    p[3] = 0;
+    p[16..18].fill(0);
+    let mut m = warm(p);
+    assert!(m.rsp.as_mut().unwrap().write_reg(Rsp::SP_STATUS, 5));
+    // Two status reads and one Count interlock. The deadline is reached
+    // on the first sample of lap nine, after Count wraps.
+    let period = WORDS + 2 * 38 + 1;
+    let due = 8 * period + 5 + 2 * 38;
+    m.cpu.gpr[17] = u64::from(COUNT.wrapping_add(((due - 2) / 2) as u32));
+    let now = m.cpu.time.ticks();
+    let request = RunRequest {
+        event_at: Some(GuestTime::from_ticks(now + 8 * period + 10 + 2 * 38 + 1)),
+        ..budget(2000)
+    };
+    let mut stepped = copy(&m);
+    let expected = stepped.run_integer_ir(request).run;
+    assert_eq!(expected.retired, 8 * WORDS + 10);
+    check_run(&mut m, request, expected);
+    assert_eq!(m.idle_ticks_skipped(), 7 * WORDS);
+    assert_eq!(m.cpu.pc, VirtualAddress(LOOP_PC.0 + 14 * 4));
+    assert_eq!(m.cpu.gpr[9], 0);
+    let sample = 7 * period + 13 + 2 * 38 + 1;
+    let value = COUNT.wrapping_add(((sample - 2) / 2) as u32);
+    let mut bytes = ORIGINAL;
+    bytes[..4].copy_from_slice(&value.to_be_bytes());
+    check_dirty(&m, &bytes);
+    assert_eq!(m.state_digest(), stepped.state_digest());
+}

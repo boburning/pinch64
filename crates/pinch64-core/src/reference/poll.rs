@@ -46,9 +46,11 @@ impl Probes {
         let pc = machine.cpu.pc;
         let skipped = machine.skip_idle_loop(request, retired);
         // A near device boundary often leaves no room to try at all.
-        // Avoid penalizing a caller for an imminent VI line.
+        // A short remaining lead can also decline before seeing the body.
         if skipped == 0
             && nearby_link(machine)
+            && (!machine.rsp_lead.ahead_of(machine.cpu.time)
+                || machine.rsp_lead.through() - machine.cpu.time.ticks() > MIN_ROOM)
             && machine
                 .device_deadlines
                 .idle
@@ -141,7 +143,8 @@ impl Producer {
 }
 
 impl Machine {
-    // Entered through the idle path with an idle RSP and no DMA.
+    // Either the RSP is idle or local work has already been clocked.
+    // Neither path allows SP DMA or an external RSP issue.
     // A call can take us outside the caller, so decline any stop PC.
     pub(super) fn cached_poll_cost(
         &self,
@@ -149,10 +152,14 @@ impl Machine {
         mut available: u64,
     ) -> Option<Poll> {
         let start = self.cpu.pc;
+        let now = self.cpu.time;
+        let leading = self.rsp_lead.covers(now);
+        if leading {
+            available = available.min(self.rsp_lead.through() - now.ticks());
+        }
         if available < MIN_ROOM
             || request.stop_at.is_some()
             || self.rdp_output_deferred()
-            || self.rsp_lead.covers(self.cpu.time)
             || self.cpu_stall.is_some_and(|s| s != Default::default())
             || self.mi_repeat_active()
             || !self.cached_kseg0(start)
@@ -180,6 +187,7 @@ impl Machine {
         let mut producer: Option<Producer> = None;
         let mut sample: Option<Sample> = None;
         let mut stalls = 0u64;
+        let mut saw_status = false;
         for retired in 1..=MAX_ISSUES {
             if !pc.is_kseg0() {
                 return None;
@@ -287,19 +295,26 @@ impl Machine {
                             || !matches!(width, DataWidth::Word)
                             || p.0 & 3 != 0
                             || self.mi_upper_active()
-                            || self.rsp_or_dma_active()
+                            || !leading && self.rsp_or_dma_active()
                             || cop0.watch_matches(p, Access::Load)
                         {
                             return None;
                         }
                         let rsp = self.rsp.as_ref()?;
-                        let value = if let Some(word) = rsp.read_local_word(p) {
+                        let value = if !leading && let Some(word) = rsp.read_local_word(p) {
                             stalls += u64::from(cpu_stall::SP_LOCAL_LOAD);
                             producer = Some(Producer::Load(output));
                             word
                         } else {
+                            // Only SP_STATUS stays constant without replay
+                            // throughout the local clocks in an RSP lead.
+                            let register = Rsp::register_address(p)?;
+                            if leading && register != Rsp::SP_STATUS {
+                                return None;
+                            }
+                            saw_status |= register == Rsp::SP_STATUS;
                             stalls += u64::from(cpu_stall::UNCACHED_ACCESS);
-                            rsp.status_or_pc(Rsp::register_address(p)?)?
+                            rsp.status_or_pc(register)?
                         };
                         gpr[output] = super::sign_extend_word(value);
                     } else {
@@ -323,7 +338,10 @@ impl Machine {
             }
             // A store before a call owes no interlock. Require a clean
             // boundary if the final instruction produces any other result.
-            if retired <= 24
+            // A register wait can pay for checking even a short loop.
+            // Do not extend other idle projections to an active RSP.
+            if leading && !saw_status
+                || !leading && retired <= 24
                 || sample.is_some()
                 || producer.is_some_and(|p| p.internal_wait(head) != 0)
                 || cop0.status != initial.status
@@ -335,7 +353,9 @@ impl Machine {
             }
             let stalls = if self.cpu_stall.is_some() { stalls } else { 0 };
             let iterations = available / (retired + stalls);
-            return (iterations != 0).then_some(Poll {
+            // The caller requires at least four retirements. Check before
+            // repeat() can commit a final Count sample to the data cache.
+            return (iterations * retired >= 4).then_some(Poll {
                 iterations,
                 retired,
                 stalls,

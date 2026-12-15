@@ -54,6 +54,7 @@ by a small original guest that programs the VI before its main loop, so
 | `rsp-compute.z64` | The same RSP loop alongside the cached CPU compute loop | Generated CPU execution while the RSP runs local instructions |
 | `rsp-products.z64` | Four 16.16 products per lane and a counted restart | Generated integer vector work and accumulator writeback |
 | `rsp-status.z64` | Polls SP_STATUS until BREAK, reads the DMEM count and restarts the RSP | CPU status polls while the RSP runs a local task |
+| `rsp-call.z64`, `rsp-call-live.z64` | Call a helper to read SP_STATUS, then test HALT in the caller | Status waits through calls and a control with work in the branch slot |
 | `rsp-flag.z64` | The same RSP loop while the CPU waits on a cached flag set by the VI handler | Branch, delay-slot load and interlock timing across interrupts |
 
 They need no ROM, BIOS or network, so any contributor or CI job can
@@ -490,6 +491,24 @@ the task. Check both words before comparing throughput.
 ```sh
 pinch64 cartridge run --fields 4 --until-memory 0x300000:0000040000000003 \
   --format json rsp-status.z64
+```
+
+The two `rsp-call` workloads run 4,096 increments per task. Each poll
+issues nine instructions including JAL, JR and their slots. The fourth
+instruction reads SP_STATUS and costs another 38 clocks. The caller
+copies the count, the final status and a running call counter to
+`0x300000`. Check the first two words and compare all twelve bytes across
+builds and engines. The counter stays zero in `rsp-call`. In
+`rsp-call-live` the branch slot increments it on every call, including
+the one that sees HALT. Dropping even a taken slot changes this result.
+
+```sh
+for image in rsp-call rsp-call-live; do
+  for engine in reference native; do
+    pinch64 cartridge run --fields 4 --engine "$engine" --memory 0x300000:12 \
+      --until-memory 0x300000:0000100000000003 --format json "$image.z64"
+  done
+done
 ```
 
 For `rsp-flag`, compare the digest of three big-endian words with

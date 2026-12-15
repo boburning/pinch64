@@ -45,6 +45,8 @@ Each image is the repository's libdragon compatibility IPL3 fixture
 - rsp-compute.z64: the same RSP work alongside the cached compute loop.
 - rsp-products.z64: four 16.16 products per lane with integer and fractional output.
 - rsp-status.z64: polls SP_STATUS for BREAK and restarts a counted RSP task.
+- rsp-call.z64: waits for BREAK through a function returning SP_STATUS.
+- rsp-call-live.z64: also counts every call in the loop branch slot.
 - rsp-flag.z64: the same RSP work while the CPU waits for a cached flag
   set by each VI interrupt. Counts observed wakes at 0x300008.
 
@@ -633,6 +635,21 @@ def rsp_status():
     return repeat_rsp(program_vi() + load_rsp(task), [lw(T7, 0, T0), sw(T7, 0, T4), sw(T1, 4, T4)])
 
 
+def rsp_call(*, live=False):
+    # The task publishes 4,096 in DMEM before BREAK.
+    task = [addiu(T0, 0, 4096), addiu(T1, 0, 0), addiu(T1, T1, 1),
+            addiu(T0, T0, -1), bne(T0, 0, -3), sw(T1, 0, 0), 0x0000000D]
+    code = program_vi() + load_rsp(task)
+    code += [addiu(T7, 0, 0), beq(0, 0, 4), NOP]  # skip the helper
+    call = 0x0C000000 | (0x100 + len(code))
+    code += [lw(T1, 0x10, 5), jr(31), NOP]
+    # Test HALT after returning. Only the live variant changes a register
+    # on each trip around the backedge.
+    poll = [addiu(4, 0, 1), call, addu(5, T3, 0), and_(T6, T1, 4),
+            beq(T6, 0, -5), addu(T7, T7, 4) if live else NOP]
+    return repeat_rsp(code, [lw(T6, 0, T0), sw(T6, 0, T4), sw(T1, 4, T4), sw(T7, 8, T4)], poll)
+
+
 def rsp_products():
     # V1/V2 and V3/V4 hold the low/high halves of two sets of 16.16 numbers.
     task = [0xC8002000 | v << 16 | (v + 3) for v in range(1, 5)]  # LQV from DMEM 64..127
@@ -672,14 +689,13 @@ def rsp_products():
     return repeat_rsp(code, output)
 
 
-def repeat_rsp(code, output):
+def repeat_rsp(code, output, poll=None):
+    if poll is None:
+        poll = [lw(T1, 0x10, T3), andi(T6, T1, 1), beq(T6, 0, -3), NOP]
     code += [lui(T2, 0xA408), lui(T3, 0xA404), lui(T4, 0xA030), ori(T5, 0, 5)]
     loop = len(code)
-    code += [
-        sw(0, 0, T2), sw(T5, 0x10, T3),  # reset PC, clear HALT and BROKE
-        lw(T1, 0x10, T3), andi(T6, T1, 1), beq(T6, 0, -3), NOP,
-    ]
-    code += output
+    code += [sw(0, 0, T2), sw(T5, 0x10, T3)]  # reset PC, clear HALT and BROKE
+    code += poll + output
     return code + branch_back(code, loop) + [0] * 16
 
 
@@ -757,6 +773,7 @@ def main():
                         ("rsp", rsp), ("rsp-compute", rsp_compute),
                         ("rsp-products", rsp_products),
                         ("rsp-status", rsp_status), ("rsp-flag", rsp_flag),
+                        ("rsp-call", rsp_call), ("rsp-call-live", lambda: rsp_call(live=True)),
                         ("calls", calls), ("two-calls", two_calls),
                         ("leaves", leaves), ("likely", likely)]:
         path = out / f"{name}.z64"
