@@ -188,7 +188,7 @@ fn wide_scanout_refreshes_every_page_even_when_the_range_wraps() {
 }
 
 #[test]
-fn deinterlaced_rows_round_halves_up_on_every_driver() {
+fn deinterlaced_rows_round_halves_up() {
     // RGBA8888 rows with arbitrary codes, so neighboring rows have odd sums.
     // A linear sampler leaves that tie to the driver; the deinterlace pass
     // must write the mean rounded up wherever it runs. llvmpipe rounded ties

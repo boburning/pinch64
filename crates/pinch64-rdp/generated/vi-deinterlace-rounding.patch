@@ -1,25 +1,25 @@
 SPDX-License-Identifier: MIT
 
 Pinch64 change to paraLLEl-RDP 1cecd042b261 (#30): the deinterlace pass filters
-the two field rows with integer weights and rounds halves up, so every Vulkan
-driver writes the same codes.
+the two field rows with integer weights and rounds halves up, so drivers that
+round or truncate UNORM writes store the same codes.
 
 diff --git a/parallel-rdp/shaders/vi_deinterlace.frag b/parallel-rdp/shaders/vi_deinterlace.frag
-index f190b1fe..bcd16df6 100644
+index f190b1fe..9c346d1e 100644
 --- a/parallel-rdp/shaders/vi_deinterlace.frag
 +++ b/parallel-rdp/shaders/vi_deinterlace.frag
 @@ -25,7 +25,25 @@ layout(location = 0) in vec2 vUV;
  layout(set = 0, binding = 0) uniform sampler2D uSampler;
  layout(location = 0) out vec4 FragColor;
  
-+// Pinch64: filter the two field rows with integer weights so every driver
-+// produces the same codes. A linear sampler leaves both the filter precision
-+// and the tie in the UNORM8 conversion to the implementation, and the
-+// interpolated rows of a native-resolution field land exactly on that tie.
-+// Weights have 8 fractional bits and halves round up. The quarter code keeps
-+// the stored value the same whether a driver rounds or truncates. The output
-+// width equals the source width in VideoInterface::upscale_deinterlace, so
-+// columns are fetched without filtering.
++// Pinch64: filter the two field rows with integer weights so drivers that
++// round or truncate produce the same codes. A linear sampler leaves both the
++// filter precision and the tie in the UNORM8 conversion to the implementation,
++// and the interpolated rows of a native-resolution field land exactly on that
++// tie. Weights have 8 fractional bits and halves round up. The quarter code
++// keeps the stored value the same whether a driver rounds or truncates. The
++// output width equals the source width in VideoInterface::upscale_deinterlace,
++// so columns are fetched without filtering.
  void main()
  {
 -    FragColor = textureLod(uSampler, vUV, 0.0);
