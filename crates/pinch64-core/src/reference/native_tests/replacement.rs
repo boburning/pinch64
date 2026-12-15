@@ -142,21 +142,26 @@ fn discarded_charges_do_not_cross_a_restart() {
 #[test]
 fn alternating_aliases_cannot_hide_a_cold_resident() {
     let (mut hot, mut engine) = warm();
-    // Install a second copy of the position-independent loop, at a
-    // different index. Let both blocks retire work before competing.
-    let mut cold = copy(&hot);
-    cold.ram.copy_within(0x420..0x460, 0x1420);
-    cold.cpu.pc = VirtualAddress(LOOP_PC.0 + 0x1000);
-    let mut reference = copy(&cold);
-    let request = budget(9 * 8192);
-    let before = engine.stats();
-    assert_eq!(
-        cold.run_native(request, &mut engine),
-        reference.run_integer_ir(request).run
-    );
-    assert_eq!(cold.state_digest(), reference.state_digest());
-    assert_eq!(engine.stats().compiled_regions, before.compiled_regions + 1);
-    assert!(engine.stats().retired > before.retired);
+    // Retire work in two more copies of the position-independent loop.
+    // The untouched one comes before the cold competitor in scan order.
+    let mut install = |offset: usize| {
+        let mut resident = copy(&hot);
+        resident.ram.copy_within(0x420..0x460, 0x420 + offset);
+        resident.cpu.pc = VirtualAddress(LOOP_PC.0 + offset as u64);
+        let mut reference = copy(&resident);
+        let request = budget(9 * 8192);
+        let before = engine.stats();
+        assert_eq!(
+            resident.run_native(request, &mut engine),
+            reference.run_integer_ir(request).run
+        );
+        assert_eq!(resident.state_digest(), reference.state_digest());
+        assert_eq!(engine.stats().compiled_regions, before.compiled_regions + 1);
+        assert!(engine.stats().retired > before.retired);
+        (resident, reference)
+    };
+    let (mut cold, reference) = install(0x1000);
+    let (mut untouched, mut control) = install(0x800);
 
     let mut other = copy(&hot);
     let mut stepped = copy(&hot);
@@ -173,5 +178,6 @@ fn alternating_aliases_cannot_hide_a_cold_resident() {
     }
     miss(&mut cold, &mut engine, 1);
     assert_eq!(cold.state_digest(), reference.state_digest());
-    assert_eq!(engine.blocks.exhaust_compilation_budget(), 1);
+    execute(&mut untouched, &mut engine, &mut control);
+    assert_eq!(engine.blocks.exhaust_compilation_budget(), 2);
 }
