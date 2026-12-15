@@ -45,7 +45,7 @@ impl Readback {
             if tag == Some("ROW") {
                 rows.push((y, x0, values.collect()));
             } else {
-                assert_eq!(y, 60);
+                assert_eq!(y, 40);
                 z = Some((x0, values.collect()));
             }
         }
@@ -86,16 +86,19 @@ fn coverage(pixel: u32) -> u32 {
 }
 
 fn check_depth(readback: &Readback, mismatches: &mut Vec<String>) {
+    // Row 40 stays clear of the quads' diagonal seams. At x = 80 the two
+    // planes tie, so either color may win there.
     for x in 19..=140 {
-        let expected = match x {
-            20..=80 => RED,
-            81..=139 => GREEN,
-            _ => BACKGROUND,
+        let pixel = readback.pixel(x, 40);
+        let allowed: &[u32] = match x {
+            20..=79 => &[RED],
+            80 => &[RED, GREEN],
+            81..=139 => &[GREEN],
+            _ => &[BACKGROUND],
         };
-        let pixel = readback.pixel(x, 60);
-        if pixel != expected {
+        if !allowed.contains(&pixel) {
             mismatches.push(format!(
-                "depth ({x}, 60): {pixel:#010x}, expected {expected:#010x}"
+                "depth ({x}, 40): {pixel:#010x}, expected one of {allowed:#010x?}"
             ));
         }
     }
@@ -111,7 +114,10 @@ fn check_depth(readback: &Readback, mismatches: &mut Vec<String>) {
         let along = (x - 20) as f64 / 120.0;
         let nearest = (0.1 + 0.8 * along).min(0.9 - 0.8 * along) * f64::from(0x7fff);
         let difference = decoded_z(readback.z(x)) - nearest;
-        if !(-8.5..=0.5).contains(&difference) {
+        // Decoding floors by up to one float step (8 at exponent 0),
+        // libdragon truncates each vertex Z to an integer (up to 1), and the
+        // RDP's fixed-point setup and stepping can add about 1 either way.
+        if !(-10.0..=1.0).contains(&difference) {
             mismatches.push(format!(
                 "Z at {x}: {:#06x} decodes {difference:+.2} from {nearest:.2}",
                 readback.z(x)
@@ -172,7 +178,10 @@ fn check_filter(readback: &Readback, mismatches: &mut Vec<String>) {
             let pixel = readback.pixel(x, y);
             let value = channel(pixel, 24);
             let solid = [16, 8].iter().all(|&shift| channel(pixel, shift) == value);
-            if (f64::from(value) - 33.0 * s).abs() > 1.5 || !solid || coverage(pixel) != 7 {
+            // The 5-bit S fraction floors by up to 33/32, the filter rounds
+            // by up to 1/2, and the setup and edge walk can be one fraction
+            // step (33/32) off either way.
+            if (f64::from(value) - 33.0 * s).abs() > 2.6 || !solid || coverage(pixel) != 7 {
                 mismatches.push(format!(
                     "filter ({x}, {y}): {pixel:#010x}, expected {:.2}",
                     33.0 * s
@@ -209,32 +218,32 @@ fn a_pinned_libdragon_scene_matches_independent_expectations() {
     assert_eq!(json["halt"], Value::Null);
     assert_eq!(json["is_viewer"]["dropped"], 0);
 
-    // One field request submits the whole scene: the color clear and the
-    // seven triangles into the RGBA32 image, and the Z clear.
-    let drawing: Vec<_> = json["fields"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|field| field["rdp_draws"]["targets"] != serde_json::json!([]))
-        .collect();
-    assert_eq!(drawing.len(), 1, "{json}");
-    // The allocator places both images, so only their shapes are compared.
-    let mut targets = drawing[0]["rdp_draws"]["targets"].clone();
-    for target in targets.as_array_mut().unwrap() {
-        target.as_object_mut().unwrap().remove("physical").unwrap();
+    // The scene submits the color clear and the seven triangles into the
+    // RGBA32 image, and the Z clear. Field requests may split the work, so
+    // the counts are summed per image shape; the allocator places both
+    // images, so their addresses are not compared.
+    let mut totals = std::collections::BTreeMap::new();
+    for field in json["fields"].as_array().unwrap() {
+        for target in field["rdp_draws"]["targets"].as_array().unwrap() {
+            let key = (
+                target["width"].as_u64().unwrap(),
+                target["bytes_per_pixel"].as_u64().unwrap(),
+            );
+            let total: &mut [u64; 3] = totals.entry(key).or_default();
+            for (sum, name) in
+                total
+                    .iter_mut()
+                    .zip(["fill_rectangles", "triangles", "texture_rectangles"])
+            {
+                *sum += target[name].as_u64().unwrap();
+            }
+        }
     }
-    let target = |bytes: u32, fills: u32, triangles: u32| {
-        serde_json::json!({
-            "width": WIDTH,
-            "bytes_per_pixel": bytes,
-            "triangles": triangles,
-            "texture_rectangles": 0,
-            "fill_rectangles": fills,
-        })
-    };
+    let width = WIDTH as u64;
     assert_eq!(
-        targets,
-        serde_json::json!([target(4, 1, 7), target(2, 1, 0)])
+        totals,
+        [((width, 2), [1, 0, 0]), ((width, 4), [1, 7, 0])].into(),
+        "{json}"
     );
 
     let readback = Readback::parse(json["is_viewer"]["output"].as_str().unwrap());

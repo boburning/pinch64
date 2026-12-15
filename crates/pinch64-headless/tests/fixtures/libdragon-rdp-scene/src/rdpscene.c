@@ -75,18 +75,18 @@ int main(void)
     const uint32_t *px = (const uint32_t *)UncachedAddr(fb->buffer);
     const uint16_t *zp = (const uint16_t *)UncachedAddr(zbuf.buffer);
     // Rows printed whole over the drawn x ranges.
-    static const int rows[] = {60, 19, 20, 21, 149, 150};
+    static const int rows[] = {40, 19, 20, 21, 149, 150};
     for (int i = 0; i < 6; i++) {
         int y = rows[i];
-        int x0 = y == 60 || y >= 149 ? 16 : 176, x1 = y == 60 || y >= 149 ? 144 : 304;
+        int x0 = y == 40 || y >= 149 ? 16 : 176, x1 = y == 40 || y >= 149 ? 144 : 304;
         debugf("ROW %d %d", y, x0);
         for (int x = x0; x < x1; x++)
             debugf(" %08lx", (unsigned long)px[y * W + x]);
         debugf("\n");
     }
-    debugf("ZROW 60 16");
+    debugf("ZROW 40 16");
     for (int x = 16; x < 144; x++)
-        debugf(" %04x", zp[60 * W + x]);
+        debugf(" %04x", zp[40 * W + x]);
     debugf("\n");
 
     // Show the frame and let the VI scan it out before the end marker, so a
