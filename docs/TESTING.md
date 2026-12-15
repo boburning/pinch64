@@ -1732,7 +1732,13 @@ input, precise exception handling, PCM, and renderer completion. Compare the
 field, memory, audio and machine reports and check the native attribution.
 Each adapter owns the selected engine across field requests, and snapshots
 contain guest state. The SDL diagnostic defaults to reference execution.
-Libretro uses the reference engine.
+Libretro defaults to reference execution. Its [native CPU build](../crates/pinch64-libretro/README.md#try-native-cpu-execution)
+selects the same native field runner for cartridges. Check for the first
+positive retirement report in the frontend log. Compare frames, PCM,
+input and save memory against the reference build. For state comparisons,
+build the reference adapter with `--features rdp,pinch64-host/native-cpu`
+to match the core fingerprint while leaving the adapter's `native-cpu`
+feature off. Restore in both directions and check the next fields.
 
 For a headless qualification run, use `cartridge run --engine native
 --require-native-retirement` with the usual image and field count. This adds

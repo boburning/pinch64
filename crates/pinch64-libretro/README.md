@@ -41,6 +41,33 @@ The file advertises cartridge extensions only. Load diagnostic `.bin`
 files explicitly. Cartridge save memory is supported independently of save
 states.
 
+### Try native CPU execution
+
+Cartridges use the reference CPU by default. To try the native CPU, build
+in a separate target directory and use an isolated frontend profile with
+copies of your saves.
+
+```sh
+cargo build --release --locked -p pinch64-libretro --features rdp,native-cpu --target-dir target/libretro-native
+```
+
+Install the core from `target/libretro-native/release` using the names
+above. This selects the native CPU for cartridges at build time. It needs
+a host that permits executable memory. Direct-load programs still use the
+reference CPU. Video and RSP selection are independent.
+
+With frontend info logging enabled, look for `native CPU selected` at load
+and `first native CPU progress` after generated code actually retires
+instructions. The latter reports the generated and reference counts up
+to that point on the current timeline, once per load. Reference fallback
+is expected. Compilation can introduce pauses.
+
+Reset can reuse guarded blocks from the same game. Loading a state starts
+with an empty code cache. A rejected state leaves that cache intact.
+States contain no generated code and require the same core sources and
+features. Switching builds can invalidate states. Keep the original core
+and its states together. Ordinary save files keep their [layout](#save-file-layout).
+
 ### Keep ZIP games and their saves together
 
 **Back up the save directory with RetroArch closed before changing how you

@@ -684,6 +684,11 @@ fn check_auto_state_card(
 pub(crate) struct Cartridge {
     cadence: Cadence,
     session: CartridgeSession,
+    #[cfg(feature = "native-cpu")]
+    cpu: pinch64_core::NativeCpu,
+    /// Once per load, even when the frontend repeatedly rewinds the guest.
+    #[cfg(feature = "native-cpu")]
+    reported_native: bool,
     /// Host counters survive state restore. Ignore activity from the
     /// previous timeline, including any hidden fields the frontend undid.
     busy_at_restore: (u64, u64),
@@ -747,8 +752,12 @@ const STATE_MARGIN: usize = 1 << 20;
 // own threads from any thread. On the frontend's device, the renderer, the
 // session and `vulkan.rs`'s negotiated context share an `Rc<FrontendContext>`
 // whose count is changed only on the libretro thread (the module contract),
-// and the queue lock's handle is the frontend's, valid on any thread. The rest
-// of a `Cartridge` is `Send` (`FrontendMemory` states why).
+// and the queue lock's handle is the frontend's, valid on any thread.
+// With native-cpu, each raw code pointer in a CPU block points into its
+// own movable JIT module's live allocation. Calls are synchronous under
+// FRONTEND and retain no caller pointers. Moving the owner leaves the code
+// in place, and it can be freed on any thread after the last call returns.
+// The rest of a `Cartridge` is `Send` (`FrontendMemory` states why).
 unsafe impl Send for Cartridge {}
 
 // Each player gets a distinct serial. Fixed defaults keep fresh boots
@@ -797,6 +806,10 @@ impl Cartridge {
         let mut cartridge = Self {
             cadence: Cadence::default(),
             session,
+            #[cfg(feature = "native-cpu")]
+            cpu: Default::default(),
+            #[cfg(feature = "native-cpu")]
+            reported_native: false,
             #[cfg(feature = "rdp")]
             initial_renderer: None,
             #[cfg(feature = "rdp")]
@@ -914,6 +927,12 @@ impl Cartridge {
         self.session
             .restore_owned(state)
             .map_err(StateRefusal::other)?;
+        // Generated code belongs to the superseded timeline. Refusals
+        // above leave the running engine intact.
+        #[cfg(feature = "native-cpu")]
+        {
+            self.cpu = Default::default();
+        }
         self.busy_at_restore = self.busy_accesses();
         // Only a completed restore supersedes later pre-run memory writes.
         self.started = true;
@@ -1069,6 +1088,8 @@ impl Cartridge {
             return;
         }
         self.validate_auto_cards(&mut choices);
+        #[cfg(feature = "native-cpu")]
+        self.cpu.restart();
         if let Some(removed) = &mut self.removed_after_restore {
             for (port, choice) in choices.iter().enumerate() {
                 if self.pak[port] == PakChoice::Memory && *choice != PakChoice::Memory {
@@ -1895,6 +1916,8 @@ pub unsafe extern "C" fn retro_run() {
     let mut renderer_refused = false;
     let mut pak_notice = None;
     let mut eeprom_notice = false;
+    #[cfg(feature = "native-cpu")]
+    let mut native_report = None;
     let mut pak_report = None;
     let mut stick_report = None;
     let ports = read_pads().map(|pad| pad.map(retro::controller));
@@ -1970,7 +1993,22 @@ pub unsafe extern "C" fn retro_run() {
                 let travel = cartridge.stick_deadzone.travel();
                 let ports =
                     ports.map(|port| port.map(|pad| travel.gameplay(pad, Default::default())));
+                #[cfg(not(feature = "native-cpu"))]
                 let outcome = cartridge.session.run_field_with_ports(ports);
+                #[cfg(feature = "native-cpu")]
+                let outcome = {
+                    let result = cartridge
+                        .session
+                        .run_native_field_with_ports(ports, &mut cartridge.cpu);
+                    if log.is_some() && !cartridge.reported_native {
+                        let stats = cartridge.cpu.stats();
+                        if stats.retired != 0 {
+                            cartridge.reported_native = true;
+                            native_report = Some((stats.retired, stats.reference_retired));
+                        }
+                    }
+                    result
+                };
                 let started = matches!(outcome, CartridgeField::Field);
                 // Give halts, state refusals and Pak warnings priority.
                 if started
@@ -2039,6 +2077,12 @@ pub unsafe extern "C" fn retro_run() {
     };
 
     set_rumbles(set_rumble, rumble);
+    #[cfg(feature = "native-cpu")]
+    if let Some((generated, reference)) = native_report {
+        info_text(&format!(
+            "Pinch64: first native CPU progress, instructions retired so far: {generated} generated, {reference} reference\n"
+        ));
+    }
     #[cfg(feature = "rdp")]
     if renderer_refused {
         warn(
@@ -2461,10 +2505,8 @@ impl Frontend {
 const SIZE_REFUSED: &CStr =
     c"Pinch64: the frontend refused a larger maximum frame size; larger frames are not presented\n";
 
-/// Log `message` as a warning, copying the log callback out first so no lock
-/// is held while the frontend runs it.
-/// Log `message` at info level, as [`warn_text`] does.
-#[cfg(feature = "rdp")]
+/// Log at info level with both locks released, as in [`warn_text`].
+#[cfg(any(feature = "rdp", feature = "native-cpu"))]
 pub(crate) fn info_text(message: &str) {
     let log = callbacks().log;
     if let Ok(message) = std::ffi::CString::new(message) {
@@ -2472,6 +2514,7 @@ pub(crate) fn info_text(message: &str) {
     }
 }
 
+/// Copy the log callback out before invoking it with a warning.
 pub(crate) fn warn_text(message: &str) {
     let log = callbacks().log;
     if let Ok(message) = std::ffi::CString::new(message) {
@@ -3016,6 +3059,8 @@ fn load(program: &[u8], path: Option<&CStr>, game_boy: Option<&[u8]>) -> bool {
             REPORTED_SIZE_REFUSAL.store(false, Ordering::Relaxed);
             drop(state);
             if let Some((requests, choices)) = resolved_paks {
+                #[cfg(feature = "native-cpu")]
+                info_text("Pinch64: native CPU selected with reference fallback\n");
                 PakRequest::report(requests, choices, [false; PORTS]);
             }
             if let Some(report) = save_board_report {
@@ -3217,6 +3262,9 @@ pub unsafe extern "C" fn retro_get_memory_size(id: c_uint) -> usize {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(feature = "native-cpu")]
+    mod native_cpu;
+
     use super::*;
     use std::sync::atomic::AtomicUsize;
     use std::sync::mpsc;
