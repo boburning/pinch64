@@ -304,6 +304,7 @@ ApplicationWindow {
             } else if (recoveryConfirmDialog.visible)
                 recoveryConfirmDialog.close()
             if (!window.busy) {
+                gamePicker.opener = null
                 window.requestFocusRestore()
                 Qt.callLater(window.completeClose)
             }
@@ -443,23 +444,35 @@ ApplicationWindow {
     FileDialog {
         id: gamePicker
         objectName: "gamePicker"
-        property bool startPaused: false
-        property bool buffered: false
-        function choose(paused, useBuffer = false) {
-            buffered = useBuffer
-            startPaused = paused
+        // The invoking button also identifies the requested mode. Keep it
+        // through ZIP selection, but never reuse it for a drop or startup open.
+        property Item opener: null
+        function choose(button) {
+            opener = button
             open()
         }
-        title: buffered ? qsTr("Open homebrew with buffered EEPROM")
-            : startPaused ? qsTr("Open a game paused") : qsTr("Open an N64 game")
+        function cancelRequest() {
+            if (opener)
+                window.focusRestoreTarget = opener
+            window.player.cancelOpen()
+        }
+        title: opener === openBufferedButton ? qsTr("Open homebrew with buffered EEPROM")
+            : opener === openPausedButton ? qsTr("Open a game paused") : qsTr("Open an N64 game")
         nameFilters: [qsTr("N64 games (*.z64 *.v64 *.n64 *.zip *.Z64 *.V64 *.N64 *.ZIP)"), qsTr("All files (*)")]
         onAccepted: {
-            if (buffered)
+            if (opener === openBufferedButton)
                 window.player.openBuffered(selectedFile)
-            else if (startPaused)
+            else if (opener === openPausedButton)
                 window.player.openPaused(selectedFile)
-            else
+            else if (opener === openButton)
                 window.player.openGame(selectedFile)
+            if (!window.busy)
+                opener = null
+            window.requestFocusRestore()
+        }
+        onRejected: {
+            window.focusRestoreTarget = opener
+            opener = null
             window.requestFocusRestore()
         }
         onVisibleChanged: if (!visible) window.requestFocusRestore()
@@ -484,7 +497,7 @@ ApplicationWindow {
         onRejected: {
             if (window.player.selectingSave)
                 window.focusRestoreTarget = importSaveButton
-            player.cancelOpen()
+            gamePicker.cancelRequest()
         }
         onClosed: {
             if (player.pending === PlayerModel.Choosing)
@@ -1143,7 +1156,7 @@ ApplicationWindow {
     Shortcut {
         sequences: [StandardKey.Open]
         enabled: window.canOpen
-        onActivated: gamePicker.choose(false)
+        onActivated: gamePicker.choose(openButton)
     }
     Shortcut {
         sequence: "Escape"
@@ -1151,7 +1164,7 @@ ApplicationWindow {
         enabled: (player.phase === PlayerModel.Playing && !window.busy) || player.pending === PlayerModel.Opening
         onActivated: {
             if (player.pending === PlayerModel.Opening)
-                player.cancelOpen()
+                gamePicker.cancelRequest()
             else
                 player.pause()
         }
@@ -1331,7 +1344,7 @@ ApplicationWindow {
                                     : window.player.pending === PlayerModel.Opening ? (window.player.selectingSave ? qsTr("Checking game…") : qsTr("Opening game…"))
                                     : qsTr("Open game")
                                 enabled: window.canOpen
-                                onClicked: gamePicker.choose(false)
+                                onClicked: gamePicker.choose(openButton)
                             }
                             HomeButton {
                                 id: gameSetupButton
@@ -1343,7 +1356,7 @@ ApplicationWindow {
                             HomeButton {
                                 visible: player.pending === PlayerModel.Opening
                                 text: qsTr("Cancel")
-                                onClicked: player.cancelOpen()
+                                onClicked: gamePicker.cancelRequest()
                             }
                         }
                         Label {
@@ -1545,7 +1558,7 @@ ApplicationWindow {
                                     text: qsTr("Open paused…")
                                     Accessible.description: qsTr("Copy saves or change Paks before the game starts.")
                                     enabled: window.canOpen
-                                    onClicked: gamePicker.choose(true)
+                                    onClicked: gamePicker.choose(openPausedButton)
                                 }
                             }
                             Label {
@@ -1561,7 +1574,7 @@ ApplicationWindow {
                                 text: qsTr("Open buffered…")
                                 Accessible.description: qsTr("For homebrew that needs consecutive EEPROM writes. Starts paused for this session only.")
                                 enabled: window.canOpen
-                                onClicked: gamePicker.choose(true, true)
+                                onClicked: gamePicker.choose(openBufferedButton)
                             }
                         }
                         Basic.Label {
