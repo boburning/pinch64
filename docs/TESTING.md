@@ -1870,6 +1870,36 @@ The fixture checks the rendered framebuffer and a separately calculated CPU
 memory result. It requires actual generated retirements and matching field
 reports.
 
+### Compiled code replacement cases
+
+Use authored programs with independently specified results. Compare ordinary
+and accelerated execution at the affected boundaries, including timing,
+pending work and final state. Require positive generated work on the intended
+path. A correct fallback can verify an exit but cannot qualify a compiled hit.
+
+- **RSP.** Warm a resident microcode block. Use SP DMA to replace only its
+  prefix with scalar code that branches into the untouched suffix. Place
+  the delay slot at the boundary. Include an overlapping cached block, a
+  second replacement and a restore between generations. Check the old prefix
+  cannot execute after replacement, the suffix still works, and the slot,
+  DMA effects and pipeline waits occur exactly once.
+- **CPU.** Warm a path with an unrelated invalidation, change backing RAM,
+  then execute guest index and hit cache operations both normally and in a
+  branch delay slot. Target the current line and the successor separately.
+  Verify stale cache visibility before invalidation, correct refetch and
+  precise next PC. Compare observation on/off. Exercise active links and
+  pending compilation when supported, including a late stale result.
+
+### Routine recognition controls
+
+For E17/E18, pair a known match with a changed body after a matching prefix,
+identical bytes with a different mapped callee or data dependency, a relocated
+copy, overlay reuse and a modified revision. Require the dependencies actually
+assumed by the substitution. Check a valid relocation still works where
+claimed. Ambiguity, stale context or an unmodeled device effect must preserve
+ordinary execution before any replacement effect. Exercise direct and indirect
+entries. A correct identification still needs the equivalence checks below.
+
 ### Native specialization and services
 
 For M6-02/E17, compare the best ordinary compiled form, an improved compiled form
