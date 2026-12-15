@@ -754,7 +754,7 @@ commit when pinned). The submodule checkout stays at the export's pinned tree.
   images found the selector live in 8 of 108. The patch reuses the next-pixel
   coordinate paraLLEl-RDP computes in 1-cycle mode, without its next-line rule
   at a span's end, and samples the current pixel's LOD tile where angrylion
-  uses the next pixel's. The added sample grows the ubershader and rasterizer
+  uses the next pixel's, or at a span's end the next span's. The added sample grows the ubershader and rasterizer
   modules by about 30%; their compile and run time on unaffected draws is not
   measured. Remove both halves if upstream adopts the behavior. The
   [generated bank record](../crates/pinch64-rdp/generated/README.md) gives

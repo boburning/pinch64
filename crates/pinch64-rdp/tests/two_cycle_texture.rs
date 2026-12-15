@@ -173,11 +173,13 @@ fn two_cycle_inputs_sample_the_rectangle_tile_and_the_next() {
 #[test]
 fn second_cycle_texel1_steps_along_the_line_at_a_span_end() {
     // At a span's end angrylion-rdp-plus keeps stepping along the same line
-    // in two-cycle mode, so with S clamped to the 8-texel tile every pixel of
-    // a 12-pixel rectangle, the last column included, shows the texel one
-    // column on, clamped to the last column. This rectangle did not reach
-    // paraLLEl-RDP's one-cycle next-line rule even before that rule was
-    // limited to one-cycle mode, so it guards the stepping, not that limit.
+    // in two-cycle mode; only the LOD tile comes from the next span. A
+    // rectangle whose right edge ends a quarter pixel into column 11 makes
+    // that column a covered span end, 12 pixels long, with a next line
+    // below. S wraps every 8 texels (mask 3), so every pixel, the last
+    // column included, shows the texel one column on, wrapped. Reading the
+    // same pixel's texel, or the next line's first texel as paraLLEl-RDP
+    // does in one-cycle mode, gives a different texel there.
     const WIDTH: u32 = 12;
     const Y: u32 = 4;
     let mut rdp = renderer();
@@ -186,8 +188,8 @@ fn second_cycle_texel1_steps_along_the_line_at_a_span_end() {
         .collect();
     rdp.rdram().unwrap().write(TEX as usize, &bytes).unwrap();
     let line = SIZE * 2 / 8;
-    let mut clamped = set_tile(FORMAT_RGBA, SIZE_16, line, 0, TILE);
-    clamped[1] |= 1 << 9; // clamp S
+    let mut wrapped = set_tile(FORMAT_RGBA, SIZE_16, line, 0, TILE);
+    wrapped[1] |= 3 << 4; // mask S: wrap every 8 texels
     let mut modes = one_cycle(blender(0, 0, 0, 3));
     modes[0] |= 1 << 20 | 3 << 10;
     let commands: Vec<Vec<u32>> = vec![
@@ -197,14 +199,14 @@ fn second_cycle_texel1_steps_along_the_line_at_a_span_end() {
         set_tile(FORMAT_RGBA, SIZE_16, line, 0, 7).to_vec(),
         load_tile(7, 0, 0, px(SIZE - 1), px(SIZE - 1)).to_vec(),
         sync_load().to_vec(),
-        clamped.to_vec(),
+        wrapped.to_vec(),
         set_tile_size(TILE, 0, 0, px(SIZE - 1), px(SIZE - 1)).to_vec(),
         sync_pipe().to_vec(),
         modes.to_vec(),
         combine_d2(0, 2).to_vec(),
         texture_rectangle(
             TILE,
-            (px(X), px(Y), px(X + WIDTH), px(Y + SIZE)),
+            (px(X), px(Y), px(X + WIDTH - 1) + 1, px(Y + SIZE)),
             (0, 0, 1 << 10, 1 << 10),
         )
         .to_vec(),
@@ -214,10 +216,11 @@ fn second_cycle_texel1_steps_along_the_line_at_a_span_end() {
     submit_words(&mut rdp, &commands);
 
     let mut mismatches = Vec::new();
-    for t in 0..SIZE {
+    // The last row has no next line, so every rule steps along it.
+    for t in 0..SIZE - 1 {
         for s in 0..WIDTH {
             let actual = pixel16(&mut rdp, FB, FB_WIDTH, X + s, Y + t) & !1;
-            let expected = texel(0, (s + 1).min(SIZE - 1), t) & !1;
+            let expected = texel(0, (s + 1) % SIZE, t) & !1;
             if actual != expected {
                 mismatches.push(format!(
                     "s {s} t {t}: {actual:#06x}, expected {expected:#06x}"

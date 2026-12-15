@@ -11,7 +11,7 @@ The renderer half is native/cycle1-texel1.patch.
  
  	// A very awkward mechanism where we peek into the next pixel, or in some cases, the next scanline's first pixel.
 +	// In 2-cycle mode the second cycle's TEXEL1 is the next pixel's TEXEL0. angrylion keeps stepping along the
-+	// current line at a span's end and samples with the next pixel's LOD tile; this keeps the current tile.
++	// current line at a span's end and samples with the next pixel's (or next span's) LOD tile; this keeps the current one.
 +	i16x4 next_texel0 = i16x4(0);
  	if (uses_pipelined_texel1)
  	{
