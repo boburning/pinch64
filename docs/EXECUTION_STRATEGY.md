@@ -213,15 +213,17 @@ changed instruction keep their charges to bound repeated attempts. No
 other block holds a link to the released code. Compilation counters include
 code that has since left the cache.
 
-On a cold restart of the same cartridge, the experimental Qt worker
-keeps only resident blocks that retired work on the previous timeline.
+On reset or a successful state load in the same cartridge session, the
+experimental Qt and libretro native CPU paths keep only resident blocks
+that retired work on the previous timeline.
 Each keeps its PC and owned code and costs one slot. It must retire work
 again to earn a second chance or survive another restart. Warmup counts,
 failed attempts, loop plans and execution counters start over. The ordinary
 entry and transfer checks still apply, including validation of the current
-instruction words. The cache holds no borrowed guest memory. It stays out
-of snapshots and off disk. Loading a state or opening a new session starts
-with an empty engine.
+instruction words. Restored instruction-cache contents can differ from
+backing RAM even at the same PC. A rejected state leaves the engine alone.
+The cache holds no borrowed guest memory. It stays out of snapshots and
+off disk. Opening a new session starts with an empty engine.
 
 The [headless CPU interval](TESTING.md#measure-a-native-cpu-interval) can
 stop compilation on one engine. This decision lasts through restart.

@@ -39,16 +39,18 @@ fn main() {
     assert_eq!(PCM % 8, 0);
     assert_eq!((4 * PCM_FRAMES) % 8, 0);
     assert_ne!((PCM + 4 * PCM_FRAMES) % 0x2000, 0);
-    // Retire generated code before the first save write in native CPU builds.
-    // The first countdown exercises the ordinary loop compiler. The
-    // second has a forward skip, giving the block cache a productive
-    // entry to reuse after Restart. The slot decrements on both paths.
-    // count_sram overwrites t0 and t1 before using them.
+    // Exercise both compilers before the first save write. The ordinary
+    // loop compiler handles the first countdown. The second has a forward
+    // skip, giving the block cache a productive entry to reuse on Restart.
+    // Its slot decrements on both paths. The two uses of the second loop
+    // overwrite t0 and t1 before reading them again.
     let mut code = vec![
         0x2408_0200, // addiu t0, zero, 512
         0x2508_ffff, // loop: addiu t0, t0, -1
         0x1500_fffe, // bnez t0, loop
         0,
+    ];
+    let branch_loop = [
         0x2408_2000, // addiu t0, zero, 8192
         0x3109_000f, // row: andi t1, t0, 15
         0x1120_0002, // beqz t1, next
@@ -57,6 +59,7 @@ fn main() {
         0x1500_fffb, // next: bnez t0, row
         0,
     ];
+    code.extend(branch_loop);
     code.extend(count_sram(0xc00));
     let increment_pak = count_pak(0, PAK_FRAMES, PAK_REPLY);
     code.extend_from_slice(&increment_pak);
@@ -90,10 +93,13 @@ fn main() {
     code.push(0x0000_8025); // or s0, zero, zero. The initial fill was already submitted.
     code.push(0x0000_8825); // or s1, zero, zero. No previous B press.
     code.push(0x0000_9025); // or s2, zero, zero. No previous Z press.
+    // Run a second copy each field so a temporary state captured after
+    // boot can revisit compiled code before the next button response.
+    let read = code.len();
+    code.extend(branch_loop);
     // Poll at VI line 32 each field, leaving SI idle at the presentation
     // boundary where the paused workflow needs to change Controller Paks.
     // Even the poll alone takes longer than one scanline.
-    let read = code.len();
     code.extend([
         0x3c08_a440, // lui t0, VI
         0x8d09_0010, // lw t1, VI_CURRENT(t0)
