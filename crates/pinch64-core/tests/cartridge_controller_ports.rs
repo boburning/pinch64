@@ -217,6 +217,12 @@ fn each_port_polls_its_own_input_and_restores_with_it() {
     );
     let mut replay = Machine::new(VirtualAddress(0));
     replay.restore(&machine.snapshot());
+    // The observer belongs to the caller, not to the saved machine.
+    assert!(replay.cartridge_polls(0).is_none());
+    assert_eq!(
+        replay.last_cartridge_poll(0),
+        machine.last_cartridge_poll(0)
+    );
     // Beginning the next window with RD64B in flight must not count its
     // completion again, even after restore. Leave the original window open.
     replay.begin_cartridge_polls();

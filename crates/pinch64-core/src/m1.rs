@@ -266,7 +266,7 @@ impl Machine {
 
     /// Connected polls of controller `port` (0–3) since the last call to
     /// [`Self::begin_cartridge_polls`]. Returns None outside a window or
-    /// when the port had no polls. Start a new window after restoring state.
+    /// when the port had no polls. Restoring a snapshot ends the window.
     pub fn cartridge_polls(&self, port: usize) -> Option<ControllerPolls<'_>> {
         self.cartridge_si.as_ref()?.polls(port)
     }

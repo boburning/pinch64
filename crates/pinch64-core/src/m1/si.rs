@@ -1193,6 +1193,16 @@ impl Si {
         Some(cartridge.last_polls.get(port)?.as_ref()?.observed())
     }
 
+    /// Keep the historical reply, but never transfer the caller's active
+    /// observation to a new machine through an in-memory checkpoint.
+    pub(crate) fn snapshot(&self) -> Self {
+        let mut state = self.clone();
+        if let Joybus::Cartridge(cartridge) = &mut state.joybus {
+            cartridge.poll_window = None;
+        }
+        state
+    }
+
     pub(super) fn begin_poll_window(&mut self) {
         if let Joybus::Cartridge(cartridge) = &mut self.joybus {
             cartridge
