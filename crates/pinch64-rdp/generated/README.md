@@ -9,7 +9,7 @@ It was produced by Granite's `slangmosh` at
 [`cycle1-texel1.patch`](cycle1-texel1.patch) and the
 [`SPIRV-Tools optimizer fix`](spirv-tools-storage-only-constants.patch) applied
 (`parallel-rdp/shaders/slangmosh.json`, `--strip -O --namespace RDP`). Its
-SHA-256 is `6ad5d6648438cf7510f8c2a9fec5519435bc68222abedfdbe3bb23333ba49d7b`.
+SHA-256 is `fd7ea75271733ddf6d0148ef1ff5f24aaf307ac4d773a29610733bbf2b157bcf`.
 It was generated with CMake 3.28.3 and GCC 13.3.0, after the same build
 reproduced the previous bank (`d9cc020c…`, without `cycle1-texel1.patch`)
 byte for byte.

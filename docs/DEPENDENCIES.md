@@ -743,14 +743,20 @@ commit when pinned). The submodule checkout stays at the export's pinned tree.
   exceeding the tile budget and losing framebuffer pixels. It also applies
   Pinch64's MIT [second-cycle TEXEL1 patch](../crates/pinch64-rdp/generated/cycle1-texel1.patch),
   whose renderer half is [`native/cycle1-texel1.patch`](../crates/pinch64-rdp/native/cycle1-texel1.patch)
-  ([#840](https://github.com/boburning/pinch64/issues/840)). Upstream
-  deliberately reads the same pixel's TEXEL0 for TEXEL1 in the second cycle of
-  2-cycle mode; angrylion-rdp-plus, the upstream reference, reads the next
-  pixel's TEXEL0, and the same next-pixel sample paraLLEl-RDP already takes in
-  1-cycle mode. A survey of owned retail images found this selector live in 8
-  of 108 images. The next sample keeps the current pixel's LOD tile, where
-  angrylion uses the next pixel's. Remove both halves if upstream adopts the
-  behavior. The
+  ([#840](https://github.com/boburning/pinch64/issues/840)). In the second
+  cycle of 2-cycle mode, upstream deliberately reads the same pixel's TEXEL0
+  for TEXEL1. ata4's angrylion-rdp-plus `9c8b9ed` reads the next pixel's
+  TEXEL0, stepping along the same line even at a span's end. The
+  angrylion-rdp-plus fork that paraLLEl-RDP pins for its own conformance
+  tests reads the same pixel's, from an ad-hoc testing change
+  (Themaister/angrylion-rdp-plus `31cb215`). Neither has hardware
+  confirmation. Pinch64 follows ata4's version. A survey of owned retail
+  images found the selector live in 8 of 108. The patch reuses the next-pixel
+  coordinate paraLLEl-RDP computes in 1-cycle mode, without its next-line rule
+  at a span's end, and samples the current pixel's LOD tile where angrylion
+  uses the next pixel's. The added sample grows the ubershader and rasterizer
+  modules by about 30%; their compile and run time on unaffected draws is not
+  measured. Remove both halves if upstream adopts the behavior. The
   [generated bank record](../crates/pinch64-rdp/generated/README.md) gives
   the current hash. `build.rs` stages the export's `parallel-rdp/` files in
   `OUT_DIR` with the committed bank, because upstream includes it relative

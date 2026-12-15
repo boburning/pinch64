@@ -28,12 +28,16 @@
 //! 2-cycle, and the blender passes the combined color through both cycles
 //! (`blender(0, 0, 0, 3)`). Point sampling, no LOD and RGB texture filtering
 //! (bits 43 and 42). In the second cycle input 2 reads the next pixel's
-//! TEXEL0: angrylion-rdp-plus `rasterizer.c` samples `nexttexel_color` for
-//! the next pixel before `combiner_2cycle_cycle1` runs (lines 1074–1104) and
-//! promotes it to TEXEL0 only afterwards (lines 1130–1131); `combiner.c`
-//! maps second-cycle TEXEL1 to `nexttexel_color`. The last pixel of each row,
-//! whose next texel comes from the next span, LOD, detail and sharpen tile
-//! selection, and filtering are not covered.
+//! TEXEL0: angrylion-rdp-plus `rasterizer.c` steps the coordinate on and
+//! samples `nexttexel_color` (lines 1062–1092) before
+//! `combiner_2cycle_cycle1` runs (line 1096), and promotes it to TEXEL0 only
+//! afterwards (lines 1130–1131); `combiner.c` maps second-cycle TEXEL1 to
+//! `nexttexel_color` (line 355). At a span's end the coordinate still steps
+//! along the same line; only the LOD tile comes from the next span
+//! (`tclod_2cycle_next`). Paraphrased from ata4's angrylion-rdp-plus; the
+//! fork pinned by paraLLEl-RDP reads the same pixel's TEXEL0 instead
+//! (Themaister/angrylion-rdp-plus 31cb215, an ad-hoc testing change). LOD,
+//! detail and sharpen tile selection, and filtering are not covered.
 
 mod common;
 
@@ -135,7 +139,7 @@ fn two_cycle_inputs_sample_the_rectangle_tile_and_the_next() {
     let mut mismatches = Vec::new();
     for (i, &(name, _, _, which, ds)) in cases.iter().enumerate() {
         for t in 0..SIZE {
-            // A row's last pixel would show a texel from the next span.
+            // The last pixel's next texel is outside this unclamped tile.
             for s in 0..SIZE - ds {
                 let actual = pixel16(&mut rdp, FB, FB_WIDTH, X + s, y(i) + t) & !1;
                 let expected = texel(which, s + ds, t) & !1;
@@ -164,4 +168,62 @@ fn two_cycle_inputs_sample_the_rectangle_tile_and_the_next() {
         mismatches.len(),
         mismatches[..mismatches.len().min(24)].join("\n")
     );
+}
+
+#[test]
+fn second_cycle_texel1_steps_along_the_line_at_a_span_end() {
+    // At a span's end angrylion-rdp-plus keeps stepping along the same line
+    // in two-cycle mode, so with S clamped to the 8-texel tile every pixel of
+    // a 12-pixel rectangle, the last column included, shows the texel one
+    // column on, clamped to the last column. This rectangle did not reach
+    // paraLLEl-RDP's one-cycle next-line rule even before that rule was
+    // limited to one-cycle mode, so it guards the stepping, not that limit.
+    const WIDTH: u32 = 12;
+    const Y: u32 = 4;
+    let mut rdp = renderer();
+    let bytes: Vec<u8> = (0..SIZE)
+        .flat_map(|t| (0..SIZE).flat_map(move |s| texel(0, s, t).to_be_bytes()))
+        .collect();
+    rdp.rdram().unwrap().write(TEX as usize, &bytes).unwrap();
+    let line = SIZE * 2 / 8;
+    let mut clamped = set_tile(FORMAT_RGBA, SIZE_16, line, 0, TILE);
+    clamped[1] |= 1 << 9; // clamp S
+    let mut modes = one_cycle(blender(0, 0, 0, 3));
+    modes[0] |= 1 << 20 | 3 << 10;
+    let commands: Vec<Vec<u32>> = vec![
+        set_color_image(FORMAT_RGBA, SIZE_16, FB_WIDTH, FB).to_vec(),
+        set_scissor(0, 0, px(FB_WIDTH), px(FB_ROWS)).to_vec(),
+        set_texture_image(FORMAT_RGBA, SIZE_16, SIZE, TEX).to_vec(),
+        set_tile(FORMAT_RGBA, SIZE_16, line, 0, 7).to_vec(),
+        load_tile(7, 0, 0, px(SIZE - 1), px(SIZE - 1)).to_vec(),
+        sync_load().to_vec(),
+        clamped.to_vec(),
+        set_tile_size(TILE, 0, 0, px(SIZE - 1), px(SIZE - 1)).to_vec(),
+        sync_pipe().to_vec(),
+        modes.to_vec(),
+        combine_d2(0, 2).to_vec(),
+        texture_rectangle(
+            TILE,
+            (px(X), px(Y), px(X + WIDTH), px(Y + SIZE)),
+            (0, 0, 1 << 10, 1 << 10),
+        )
+        .to_vec(),
+        sync_full().to_vec(),
+    ];
+    let commands: Vec<&[u32]> = commands.iter().map(Vec::as_slice).collect();
+    submit_words(&mut rdp, &commands);
+
+    let mut mismatches = Vec::new();
+    for t in 0..SIZE {
+        for s in 0..WIDTH {
+            let actual = pixel16(&mut rdp, FB, FB_WIDTH, X + s, Y + t) & !1;
+            let expected = texel(0, (s + 1).min(SIZE - 1), t) & !1;
+            if actual != expected {
+                mismatches.push(format!(
+                    "s {s} t {t}: {actual:#06x}, expected {expected:#06x}"
+                ));
+            }
+        }
+    }
+    assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
 }
