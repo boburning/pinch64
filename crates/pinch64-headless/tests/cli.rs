@@ -60,9 +60,59 @@ fn cartridge_inspection_normalizes_dump_order_and_identifies_revision() {
         assert!(text.contains("Header entry 0x80000400\n"));
         assert!(text.contains("Game code 4e5a5445\n"));
         assert!(text.contains("Version 7\n"));
+        assert!(text.contains("Television NTSC (default)\n"));
+        assert!(text.contains("Cartridge save board unresolved\n"));
+        assert!(text.contains("Joybus clock none selected\n"));
+        assert!(text.contains("Player default Expansion Pak auto, unspecified, 8 MiB RDRAM\n"));
         assert!(text.contains("IPL2 checksum (CIC 6102/7101) 1636fed6ff8c (mismatch)\n"));
         assert!(text.contains("CIC unrecognized\n"));
         assert!(text.contains("332a055b0ae49ffe12afc09f5f70e4410ca679ca173a7906ed900c9669585cb1"));
+    }
+
+    // Inspection works before authentication, even on this invalid IPL3.
+    // A board inferred from a retail ID does not identify an exact revision.
+    for (header, television, board, clock, memory) in [
+        (
+            b"NMQP\0",
+            "PAL (header destination)",
+            "FlashRAM, 131072 bytes (header hint), Matsushita fallback",
+            "none selected",
+            "unspecified, 8 MiB",
+        ),
+        (
+            b"NAFJ\0",
+            "NTSC (default)",
+            "FlashRAM, 131072 bytes (header hint), MX29L1100",
+            "selected by header",
+            "unspecified, 8 MiB",
+        ),
+        (
+            b"NEDP\x1f",
+            "NTSC (region-free ED declaration)",
+            "EEPROM, 512 bytes (homebrew declaration), timed writes",
+            "selected by header",
+            "declared required, 8 MiB",
+        ),
+        (
+            b"NEDP\x54",
+            "PAL (header destination)",
+            "FlashRAM, 131072 bytes (homebrew declaration), Matsushita fallback",
+            "none selected",
+            "declared unused, 4 MiB",
+        ),
+    ] {
+        let mut other = image.clone();
+        other[0x3b..0x40].copy_from_slice(header);
+        let result = inspect("other.z64", &other);
+        assert!(result.status.success());
+        let text = String::from_utf8(result.stdout).unwrap();
+        assert!(text.contains("CIC unrecognized\n"));
+        assert!(text.contains(&format!("Television {television}\n")));
+        assert!(text.contains(&format!("Cartridge save board {board}\n")));
+        assert!(text.contains(&format!("Joybus clock {clock}\n")));
+        assert!(text.contains(&format!(
+            "Player default Expansion Pak auto, {memory} RDRAM\n"
+        )));
     }
 
     image[0x3f] = 8;

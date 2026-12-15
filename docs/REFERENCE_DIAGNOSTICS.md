@@ -130,6 +130,15 @@ match, as listed in the
 [IPL3 handoff](ARCHITECTURE.md#cartridge-ipl3-handoff), or `unrecognized`.
 Full PIF/CIC handshaking and normal boot require separate qualification.
 
+The remaining lines show the [normal boot choices](ARCHITECTURE.md#supported-cartridge-boot-variants)
+even for an unrecognized CIC. Check the television rule, cartridge save
+board and Joybus clock. FlashRAM reports its effective model. A Matsushita
+fallback means the model is unspecified. A retail header hint survives a
+payload edit even though the SHA-256 changes. EEPROM uses Timed writes by
+default. `Player default` shows Qt and libretro Auto with no overrides.
+Headless `boot` and `run` still start with 4 MiB unless given
+`--expansion-pak`. Inspection opens no saves and reads no player settings.
+
 For a positive check, run the command above on a local copy of
 [`boot/bin/ipl3_compat.z64`](https://github.com/DragonMinded/libdragon/blob/e356bf3f56f7afbf7e5246329562f145965cfdfc/boot/bin/ipl3_compat.z64).
 Its SHA-256 is

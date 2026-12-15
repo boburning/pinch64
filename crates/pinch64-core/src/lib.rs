@@ -45,8 +45,8 @@ mod vi;
 
 pub use boot::{CartridgeCic, Ipl3BootError};
 pub use cartridge::{
-    CARTRIDGE_ROM_MAX_BYTES, CARTRIDGE_ROM_MIN_BYTES, CartridgeHeader, CartridgeImage,
-    CartridgeImageError, EepromMode, SaveBoard, SaveDevice, SaveSource,
+    BootTelevision, CARTRIDGE_ROM_MAX_BYTES, CARTRIDGE_ROM_MIN_BYTES, CartridgeHeader,
+    CartridgeImage, CartridgeImageError, EepromMode, SaveBoard, SaveDevice, SaveSource,
 };
 pub use diagnostic::{EepromActivity, Snapshot, TestLoadError, TestWrite, TestWriteError};
 #[cfg(feature = "rdp-output-window")]
@@ -58,6 +58,7 @@ pub use dp::{
 pub use execution::{
     Access, ExecutionExit, IntegerIrReport, RunReport, RunRequest, SoftwareException, TlbFault,
 };
+pub use flash::Model as FlashModel;
 pub use is_viewer::{IsViewerAttachError, IsViewerOutput};
 pub use m1::{
     Accessory, AudioBatch, CONTROLLER_PAK_BYTES, CartridgeClock, ControllerPolls, ControllerState,

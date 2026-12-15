@@ -37,7 +37,7 @@ pub use audio::{OUTPUT_RATE, QueueSteering, Resampler};
 pub use cartridge::{
     Accessory, AutoPak, CARTRIDGE_FIELD_BUDGET, CartridgeField, CartridgeLoadError,
     CartridgeSession, CartridgeSnapshot, ControllerPak, ExpansionPakUse, GUEST_TICKS_PER_SECOND,
-    Halt, LaunchHardware, RestoreError,
+    Halt, LaunchHardware, LaunchPlan, RestoreError,
 };
 #[cfg(feature = "rdp")]
 pub use draws::{DrawTarget, RdpDraws};

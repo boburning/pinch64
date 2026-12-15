@@ -13,9 +13,8 @@ use pinch64_core::{
 pub(crate) use pinch64_host::PortPresence as Presence;
 use pinch64_host::content::{self, ArchiveChoices, Content};
 use pinch64_host::{
-    CartridgeField, CartridgeSession, CartridgeSnapshot, ExpansionPakUse, LaunchHardware,
-    PaceDecision, Pacer, PakNote, PakSpace, RdpError, Renderer, WorkBudget, pace_for,
-    pak_directory,
+    CartridgeField, CartridgeSession, CartridgeSnapshot, LaunchHardware, LaunchPlan, PaceDecision,
+    Pacer, PakNote, PakSpace, RdpError, Renderer, WorkBudget, pace_for, pak_directory,
 };
 use pinch64_sdl::game_ports::GamePorts;
 use pinch64_sdl::setup::Setup;
@@ -1420,7 +1419,7 @@ impl Player {
                         None => 0,
                         Some(SaveDevice::Eeprom) => 1,
                         Some(SaveDevice::Sram) => 2,
-                        Some(SaveDevice::FlashRam) => 3,
+                        Some(SaveDevice::FlashRam(_)) => 3,
                     },
                     save_bytes: output.save_board.map_or(0, |b| b.bytes),
                     save_header_hint: output
@@ -1970,18 +1969,13 @@ impl Active {
     fn open(
         image: CartridgeImage,
         request: &OpenGame,
-    ) -> Result<(Self, Option<GamePorts>, ExpansionPakUse), Problem> {
-        // Resolve the selected, normalized image before opening progress.
-        // Restart and restore retain the concrete machine.
-        if request.eeprom_mode == EepromMode::Buffered && !image.supports_buffered_eeprom() {
+        plan: LaunchPlan,
+    ) -> Result<(Self, Option<GamePorts>), Problem> {
+        let hardware = plan.hardware;
+        // An explicit per-game request must not silently fall back to Timed.
+        if hardware.eeprom_mode != request.eeprom_mode {
             return Err(Problem::BufferedEepromUnavailable);
         }
-        let usage = ExpansionPakUse::for_image(&image);
-        let hardware = LaunchHardware {
-            expansion_pak: usage.resolve(request.expansion),
-            eeprom_mode: request.eeprom_mode,
-            ..LaunchHardware::default()
-        };
         let game_ports = GamePorts::load(&request.profile, image.sha256()).ok();
         let LaunchPorts {
             presence,
@@ -2019,7 +2013,7 @@ impl Active {
         } else {
             Renderer::new()
         };
-        let failure = if hardware.expansion_pak && !usage.required() {
+        let failure = if hardware.expansion_pak && !plan.expansion_use.required() {
             Problem::OptionalExpansionRenderer
         } else {
             Problem::Renderer
@@ -2051,7 +2045,6 @@ impl Active {
                 mixer: Mixer::default(),
             },
             game_ports,
-            usage,
         ))
     }
 
@@ -2532,8 +2525,16 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
                         return Err(Problem::None);
                     }
                     digest = image.sha256();
-                    board = image.save_board();
-                    Active::open(image, &request).map(|opened| (opened, request.start_paused))
+                    // Resolve the normalized image before opening progress.
+                    // Keep the board available even if loading needs recovery.
+                    let plan = LaunchHardware::for_play(
+                        &image,
+                        request.expansion,
+                        request.eeprom_mode == EepromMode::Buffered,
+                    );
+                    board = plan.save_board;
+                    Active::open(image, &request, plan)
+                        .map(|opened| (opened, plan.expansion_use, request.start_paused))
                 });
                 let mut output = exchange.output.lock().unwrap();
                 *output = Output::default();
@@ -2541,7 +2542,7 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
                     continue;
                 }
                 match result {
-                    Ok(((mut session, game_ports, usage), start_paused)) => {
+                    Ok(((mut session, game_ports), usage, start_paused)) => {
                         if std::env::var_os("PINCH64_INPUT_DIGEST").is_some_and(|v| v == "1") {
                             output.input_digest = Some(pinch64_host::InputDigest::default());
                         }

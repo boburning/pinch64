@@ -28,8 +28,9 @@ const MX_PROGRAM_TICKS: u64 = 328_125;
 const MX_ERASE_TICKS: u64 = 7_968_750;
 const MX_ID: [u8; 8] = [0x11, 0x11, 0x80, 1, 0, 0xc2, 0, 0x1e];
 
+/// The FlashRAM model emulated at boot, including its silicon ID and addressing.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
-pub(crate) enum Model {
+pub enum Model {
     Matsushita,
     Mx29l1100,
 }

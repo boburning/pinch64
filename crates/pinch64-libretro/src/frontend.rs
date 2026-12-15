@@ -43,10 +43,7 @@ use core::mem::MaybeUninit;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use pinch64_core::{
-    AudioBatch, CartridgeClock, CartridgeImage, EepromMode, SaveDevice, SaveSource, VideoError,
-    VideoFrame,
-};
+use pinch64_core::{AudioBatch, CartridgeClock, CartridgeImage, VideoError, VideoFrame};
 
 use crate::retro::{self, RetroPad};
 use crate::save::{self, FrontendMemory, SaveMemory};
@@ -2504,7 +2501,6 @@ const SIZE_REFUSED: &CStr =
     c"Pinch64: the frontend refused a larger maximum frame size; larger frames are not presented\n";
 
 /// Log at info level with both locks released, as in [`warn_text`].
-#[cfg(any(feature = "rdp", feature = "native-cpu"))]
 pub(crate) fn info_text(message: &str) {
     let log = callbacks().log;
     if let Ok(message) = std::ffi::CString::new(message) {
@@ -2836,58 +2832,11 @@ pub unsafe extern "C" fn retro_load_game(game: *const sys::retro_game_info) -> b
     load(program, path, None)
 }
 
-/// Resolve before boot and defer any conflict notice until the frontend
-/// can query the loaded content from the message callback.
-fn launch_hardware(
-    image: &CartridgeImage,
-    requested: Option<bool>,
-    buffer_homebrew_eeprom: bool,
-) -> (LaunchHardware, bool) {
-    let (hardware, usage) = LaunchHardware::for_play(image, requested, buffer_homebrew_eeprom);
-    let selection = match requested {
-        None => "auto",
-        Some(true) => "enabled",
-        Some(false) => "disabled",
-    };
-    let mib = if hardware.expansion_pak { 8 } else { 4 };
-    let source = if usage == host::ExpansionPakUse::VerifiedRequired {
-        "exact revision"
-    } else {
-        "declaration"
-    };
-    if let Ok(line) = std::ffi::CString::new(format!(
-        "Pinch64: Expansion Pak {selection}, {source} {usage:?}, booting with {mib} MiB RDRAM\n"
-    )) {
-        let logger = callbacks().log;
-        log_line(logger, sys::retro_log_level::RETRO_LOG_INFO, &line);
-    }
-    let conflict = usage.required() && !hardware.expansion_pak;
-    (hardware, conflict)
-}
-
-fn save_board_line(image: &CartridgeImage, mode: EepromMode) -> std::ffi::CString {
-    let Some(board) = image.save_board() else {
-        return c"Pinch64: cartridge save board unresolved\n".to_owned();
-    };
-    let device = match board.device {
-        SaveDevice::Eeprom => "EEPROM",
-        SaveDevice::Sram => "SRAM",
-        SaveDevice::FlashRam => "FlashRAM",
-    };
-    let source = match board.source {
-        SaveSource::Homebrew => "homebrew declaration",
-        SaveSource::HeaderHint => "header hint",
-    };
-    let writes = match (board.device, mode) {
-        (SaveDevice::Eeprom, EepromMode::Timed) => ", timed writes",
-        (SaveDevice::Eeprom, EepromMode::Buffered) => ", buffered writes",
-        _ => "",
-    };
-    std::ffi::CString::new(format!(
-        "Pinch64: cartridge save board {device}, {} bytes ({source}){writes}\n",
-        board.bytes
-    ))
-    .expect("save board report uses only fixed labels and the byte count")
+fn save_board_line(plan: host::LaunchPlan) -> String {
+    format!(
+        "Pinch64: cartridge save board {}\n",
+        plan.save_board_description()
+    )
 }
 
 /// Load `program`, a cartridge image or a direct-load program, with
@@ -2961,6 +2910,7 @@ fn load(program: &[u8], path: Option<&CStr>, game_boy: Option<&[u8]>) -> bool {
     callbacks().rumble = rumble.set_rumble_state.filter(|_| offered);
     let mut resolved_paks = None;
     let missing_expansion;
+    let mut save_board_report = None;
     let content = if cartridge {
         let requests = std::array::from_fn(PakRequest::current);
         let requested = option(EXPANSION_PAK, |value| match value {
@@ -2994,9 +2944,19 @@ fn load(program: &[u8], path: Option<&CStr>, game_boy: Option<&[u8]>) -> bool {
                 .map(|game_boy| Accessory::TransferPak(Some(game_boy.mount()))),
         };
         let buffer_homebrew_eeprom = option(HOMEBREW_EEPROM, |v| v == b"buffered").unwrap_or(false);
-        let (hardware, conflict) = launch_hardware(&image, requested, buffer_homebrew_eeprom);
-        missing_expansion = conflict;
-        CartridgeSession::boot_image(image, None, hardware, accessory)
+        let plan = LaunchHardware::for_play(&image, requested, buffer_homebrew_eeprom);
+        // Defer the board report and conflict notice until the frontend
+        // can query the loaded content from the callback.
+        missing_expansion = plan.expansion_use.required() && !plan.hardware.expansion_pak;
+        if logger.is_some() {
+            info_text(&format!(
+                "Pinch64: {}, television {}\n",
+                plan.memory_description(),
+                plan.television_description()
+            ));
+            save_board_report = Some(save_board_line(plan));
+        }
+        CartridgeSession::boot_image(image, None, plan.hardware, accessory)
             .map(|session| {
                 let protect_saves = option(PROTECT_SAVES, |v| v == b"enabled").unwrap_or(false);
                 let mut cartridge =
@@ -3023,21 +2983,14 @@ fn load(program: &[u8], path: Option<&CStr>, game_boy: Option<&[u8]>) -> bool {
         Ok(content) => {
             // Direct-load programs pass guest PCM unresampled, announcing its
             // rate once audio arrives; cartridges use one fixed rate.
-            let (pal, rate, extended_sram, save_board_report, stick_deadzone) = match &content {
-                Content::Cartridge(cart) => {
-                    let machine = cart.session.machine();
-                    let report = logger
-                        .and_then(|_| machine.cartridge_image())
-                        .map(|image| save_board_line(image, cart.session.hardware().eeprom_mode));
-                    (
-                        machine.uses_pal_video_clock(),
-                        Some(CARTRIDGE_SAMPLE_RATE),
-                        cart.save_memory.has_extended_sram(),
-                        report,
-                        Some(cart.stick_deadzone),
-                    )
-                }
-                Content::Program(_) => (false, None, false, None, None),
+            let (pal, rate, extended_sram, stick_deadzone) = match &content {
+                Content::Cartridge(cart) => (
+                    cart.session.machine().uses_pal_video_clock(),
+                    Some(CARTRIDGE_SAMPLE_RATE),
+                    cart.save_memory.has_extended_sram(),
+                    Some(cart.stick_deadzone),
+                ),
+                Content::Program(_) => (false, None, false, None),
             };
             let mut state = frontend();
             ANNOUNCED_FPS.store(0, Ordering::Relaxed);
@@ -3062,7 +3015,7 @@ fn load(program: &[u8], path: Option<&CStr>, game_boy: Option<&[u8]>) -> bool {
                 PakRequest::report(requests, choices, [false; PORTS]);
             }
             if let Some(report) = save_board_report {
-                log_line(logger, sys::retro_log_level::RETRO_LOG_INFO, &report);
+                info_text(&report);
             }
             if let Some(choice) = stick_deadzone {
                 choice.report();
@@ -3544,28 +3497,36 @@ mod tests {
         for (header, expected) in [
             (
                 *b"NEDE\x50",
-                c"Pinch64: cartridge save board FlashRAM, 131072 bytes (homebrew declaration)\n",
+                "Pinch64: cartridge save board FlashRAM, 131072 bytes (homebrew declaration), Matsushita fallback\n",
+            ),
+            (
+                *b"NMQE\0",
+                "Pinch64: cartridge save board FlashRAM, 131072 bytes (header hint), Matsushita fallback\n",
+            ),
+            (
+                *b"NZSJ\0",
+                "Pinch64: cartridge save board FlashRAM, 131072 bytes (header hint), MX29L1100\n",
             ),
             (
                 *b"NEDE\x60",
-                c"Pinch64: cartridge save board SRAM, 131072 bytes (homebrew declaration)\n",
+                "Pinch64: cartridge save board SRAM, 131072 bytes (homebrew declaration)\n",
             ),
             (
                 *b"NSME\x00",
-                c"Pinch64: cartridge save board EEPROM, 512 bytes (header hint), timed writes\n",
+                "Pinch64: cartridge save board EEPROM, 512 bytes (header hint), timed writes\n",
             ),
             (
                 *b"NEDE\x20",
-                c"Pinch64: cartridge save board EEPROM, 2048 bytes (homebrew declaration), buffered writes\n",
+                "Pinch64: cartridge save board EEPROM, 2048 bytes (homebrew declaration), buffered writes\n",
             ),
-            (*b"NQQE\x00", c"Pinch64: cartridge save board unresolved\n"),
+            (*b"NQQE\x00", "Pinch64: cartridge save board unresolved\n"),
         ] {
             let mut bytes = vec![0; pinch64_core::CARTRIDGE_ROM_MIN_BYTES];
             bytes[..4].copy_from_slice(&CartridgeImage::Z64_SIGNATURE);
             bytes[0x3b..0x40].copy_from_slice(&header);
             let image = CartridgeImage::from_bytes(bytes).unwrap();
-            let (hardware, _) = LaunchHardware::for_play(&image, None, true);
-            assert_eq!(save_board_line(&image, hardware.eeprom_mode).as_c_str(), expected);
+            let plan = LaunchHardware::for_play(&image, None, true);
+            assert_eq!(save_board_line(plan), expected);
         }
     }
 

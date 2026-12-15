@@ -261,13 +261,7 @@ impl Machine {
         accessory: Option<Accessory>,
         eeprom_mode: EepromMode,
     ) -> Result<Self, Ipl3BootError> {
-        let header = cartridge.header();
-        let region_free = header.game_code[1..3] == *b"ED" && header.version & 2 != 0;
-        let pal_destination = matches!(
-            header.game_code[3],
-            b'D' | b'F' | b'H' | b'I' | b'L' | b'P' | b'S' | b'U' | b'W' | b'X' | b'Y' | b'Z'
-        );
-        let television_type = u64::from(region_free || !pal_destination);
+        let television_type = u64::from(!cartridge.boot_television().is_pal());
         let cic = CartridgeCic::identify(&cartridge).ok_or(Ipl3BootError::ChecksumMismatch {
             actual: cartridge.ipl2_checksum(CIC_6102_7101_SEED),
         })?;

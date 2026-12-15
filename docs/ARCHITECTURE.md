@@ -1348,8 +1348,10 @@ guests boot through normal boot on the redistributable libdragon IPL3s and
 read committed saves after a cold restart: SRAM on the compatibility IPL3
 (`check_sram_cold_restart`, all three sizes), EEPROM and both FlashRAM IDs
 on the production IPL3 (`check_eeprom_cold_restart`,
-`check_flashram_cold_restart`). The MX29L1100 case uses a retail table
-header, so one retail-table board is covered too.
+`check_flashram_cold_restart`). The guest reads the silicon ID, polls the
+chip and reads the page at its model-specific address. This covers ED
+FlashRAM, the retail table's unknown-model fallback (NMQ), and MX29L1100
+(NZS). The headers are test inputs, not verified retail revisions.
 
 On the owner's 416 private images (Windows, `ac1193d`, 4 MiB, no input,
 900 rendered fields, aggregates only), 413 passed CIC identification:
@@ -1383,21 +1385,27 @@ All of these work before a machine starts.
 
 - `pinch64-core`: `CartridgeImage::check_layout` and `from_bytes`
   (format and identity), `CartridgeCic::identify` (CIC family),
-  `CartridgeImage::save_board` (device, capacity, and whether the ED
-  header or the retail table chose it),
+  `CartridgeImage::boot_television` (PAL destination, region-free ED or
+  NTSC default), `CartridgeImage::save_board` (device, capacity, FlashRAM
+  model where applicable, and ED declaration or retail header hint),
   `CartridgeImage::supports_buffered_eeprom` and
-  `CartridgeImage::has_joybus_clock`.
-- `pinch64-host`: `ExpansionPakUse::for_image` and `AutoPak::for_cartridge`
-  (Expansion Pak evidence and per-port controller accessory recommendations), and `LaunchHardware::for_play`, which resolves
-  memory and EEPROM mode for `CartridgeSession::boot_with_hardware` and
-  related entries.
+  `CartridgeImage::has_joybus_clock`. These use the normal boot rules.
+  The [pinned table](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/mia/medium/nintendo-64.cpp#L292-L749)
+  names MX29L1100 for eight IDs and leaves twelve models unknown.
+  Matsushita is a fallback for those twelve and ED-declared FlashRAM.
+- `pinch64-host`: Qt and libretro call `LaunchHardware::for_play` before
+  opening progress. The `LaunchPlan` keeps the memory request, evidence
+  (`ExpansionPakUse`) and effective hardware separate, and reports the
+  television profile, save board and Joybus clock. Only the effective
+  `LaunchHardware` goes to the session with that image. The core still
+  derives and applies its own image settings. `AutoPak::for_cartridge`
+  supplies per-port accessory recommendations separately.
 
-A known CIC does not guarantee a boot: `Ipl3BootError` can still refuse a
-save size or mode, and a session reports `CartridgeLoadError`. No API
-reports the television type or the FlashRAM model (`save_board` gives
-`SaveDevice::FlashRam` only) before boot. The rule above reads
-`CartridgeImage::header`. Exposing these, rather than copying the rules, is
-M4-01 work.
+The [read-only inspector](REFERENCE_DIAGNOSTICS.md#cartridge-image-inspection)
+shows the plan with player defaults. A known CIC does not guarantee a boot.
+`Ipl3BootError` can still refuse a save size or mode, and a session reports
+`CartridgeLoadError`. Neither a board hint nor an exact memory requirement
+authorizes opening any save file.
 
 ### Direct cartridge execution test
 
