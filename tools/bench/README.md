@@ -34,6 +34,7 @@ by a small original guest that programs the VI before its main loop, so
 | `compare.z64` | Count 8,192 comparisons against 4,096 | Read the condition bit after a dependent single-precision comparison |
 | `bc1.z64` | Count the same true conditions in the slot of BC1TL | Branch decisions after a live FCSR change and slot annulment |
 | `dot.z64` | Accumulates alternating single-precision products through a cached word | COP1 transfers, adjacent results and operand-dependent latency |
+| `ties.z64`, `ties-zero.z64` | Sum the excess of a halfway product over 1.5 | Nearest-even and toward-zero rounding, CFC1, exact subtraction and addition |
 | `scale.z64` | Sums integers after scaling by 1.5 and truncating | GPR and COP1 moves, conversions, dependent arithmetic |
 | `folded.z64` | Sums successive integers and commits each one in a BEQ slot | Constant predicate, load interlock, cached slot store |
 | `phases.z64` | Changes from many short-lived counting loops to a single repeated sum | Warmup, replacement, compilation cost and late native coverage |
@@ -361,12 +362,29 @@ For `dot`, each pair contributes `1.5 × 2.5 + 2 × 2.5 = 8.75`. The
 sums are multiples of a quarter within binary32 precision. Verify both
 words, then omit the early stop for timing. In the native run look for
 generated iterations, word reads, writes and retirements. The compiled
-loop invokes the core's software arithmetic for each product and sum.
+loop calls the core for each product and sum.
 
 ```sh
 for engine in reference native; do
   pinch64 cartridge run --fields 4 --engine "$engine" --format json \
     --until-memory 0x300000:478c000040a00000 dot.z64
+done
+```
+
+For `ties`, one unit in the last place at 1.5 is 2⁻²³. The exact
+product `(1 + 2⁻²³) × 1.5` is 1½ units above 1.5. Nearest-even
+rounds that excess to two units. Toward zero rounds it to one in
+`ties-zero`. Subtracting 1.5 and summing 16,384 times gives 2⁻⁸ and
+2⁻⁹ respectively. Check the sum, last product and FCSR sampled just
+after multiplication. Both set the Inexact cause and flag. The low
+bit identifies the toward-zero control.
+
+```sh
+for engine in reference native; do
+  pinch64 cartridge run --fields 4 --engine "$engine" --format json \
+    --until-memory 0x300000:3b8000003fc0000200001004 ties.z64
+  pinch64 cartridge run --fields 4 --engine "$engine" --format json \
+    --until-memory 0x300000:3b0000003fc0000100001005 ties-zero.z64
 done
 ```
 

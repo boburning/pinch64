@@ -1402,6 +1402,15 @@ operation leaves both FCSR and destination unchanged until ordinary delivery.
 Check the restored exception PC, BD and handler wait. Bound a mixed-latency
 backedge by an event and verify both engines on the [dot workload](../tools/bench/README.md).
 
+For generated single-precision arithmetic, check both halfway directions,
+an exponent carry and an enabled Inexact exception after a cached load.
+Double a negative zero product, store and reload it, then subtract it
+from itself. Require positive zero and the short operand latencies.
+The [ties workloads](../tools/bench/README.md) sample FCSR immediately
+after each halfway product and sum the excess of the rounded product over
+1.5. Compare nearest-even and toward-zero on the same inputs. Keep the
+ordinary APFloat path as a separate check of the numerical result.
+
 The [COP1 doubleword cases](../crates/pinch64-core/src/reference/native_tests/hot_cop1_memory.rs)
 alternate full and paired register views after compilation. Check the
 untouched register, raw bits, FCSR and dirty cache against backing memory.

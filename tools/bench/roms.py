@@ -22,6 +22,7 @@ Each image is the repository's libdragon compatibility IPL3 fixture
 - compare.z64: counts exact single-precision comparisons through FCSR.
 - bc1.z64: counts the same comparisons through live BC1TL slots.
 - dot.z64: accumulates pairs of single-precision products through the data cache.
+- ties.z64 and ties-zero.z64: accumulate a rounding tie under two FCSR modes.
 - scale.z64: moves integers through scaled floating-point conversions.
 - folded.z64: sums a recurrence stored in an unconditional branch slot.
 - phases.z64: fills four bins from many sites, then repeatedly sums them.
@@ -396,6 +397,24 @@ def dot():
     return code + [0] * 16
 
 
+def ties(toward_zero=False):
+    # (1 + 2^-23) * 1.5 lands exactly halfway between adjacent singles.
+    # Record the multiply's FCSR before accumulating its excess over 1.5.
+    code = program_vi() + [lui(T1, 0x2400), mtc0(T1, 12),  # CU1 and FR
+                           addiu(T1, 0, int(toward_zero)), 0x44C9F800,  # ctc1 t1, FCSR
+                           lui(T1, 0x3F80), ori(T1, T1, 1), 0x44891000,  # mtc1 t1, f2
+                           lui(T1, 0x3FC0), 0x44892000,  # mtc1 t1, f4
+                           lui(T7, 0xA030)]
+    outer = len(code)
+    code += [addiu(T0, 0, 16384), 0x44803000]  # mtc1 zero, f6
+    code += [0x46041202, 0x4449F800,  # mul.s f8, f2, f4 / cfc1 t1, FCSR
+             0x46044281, 0x460A3180,  # sub.s f10, f8, f4 / add.s f6, f6, f10
+             addiu(T0, T0, -1), bne(T0, 0, -6), NOP]
+    code += [i_type(0x39, T7, 6, 0), i_type(0x39, T7, 8, 4), sw(T1, 8, T7)]
+    code += branch_back(code, outer)
+    return code + [0] * 16
+
+
 def scale():
     # Sum floor(1.5 * i), i = 1..8192. Both the inputs and products
     # are exact binary32 values. The odd products end in one half.
@@ -645,6 +664,7 @@ def main():
                         ("filter", filtered_sum), ("checked", checked),
                         ("odds", odd_sum), ("odds-sparse", lambda: odd_sum(sparse=True)),
                         ("dot", dot), ("scale", scale),
+                        ("ties", ties), ("ties-zero", lambda: ties(toward_zero=True)),
                         ("folded", folded), ("phases", phases), ("ring", ring),
                         ("ring-unrolled", lambda: ring(unrolled=True)),
                         ("ring-next", lambda: ring(slot_load=True)),
