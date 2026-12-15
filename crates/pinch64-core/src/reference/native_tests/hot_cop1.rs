@@ -178,6 +178,51 @@ fn native_hot_cop1_retries_an_exception_with_the_old_fcsr_and_destination() {
 }
 
 #[test]
+fn native_hot_cop1_rounds_a_halfway_product_and_retries_enabled_inexact() {
+    let (hot, mut engine) = warm();
+    // In paired mode f3 as fs reads f2's low word. The other input is
+    // 2.5, so the product is 2.5 plus exactly 2.5 single ULPs.
+    for (mode, expected) in [(0, 0x4020_0002), (2, 0x4020_0003), (0x80, 0)] {
+        let mut machine = copy(&hot);
+        machine.device_deadlines = machine.next_device_deadlines();
+        machine.cop0.as_mut().unwrap().status &= !FR;
+        machine.cop1.write_word(2, true, 0x3f80_0002);
+        machine.cop1.write_doubleword(6, true, u64::MAX);
+        let original = 0x0080_0010 | mode; // condition and sticky Overflow
+        assert!(!machine.cop1.write_fcsr(original));
+        let mut reference = copy(&machine);
+        let start = machine.cpu.time.ticks();
+        let before = engine.stats();
+        let count = if mode == 0x80 { 2 } else { 8 };
+        assert_eq!(
+            machine.run_native_block(&budget(8), 0, &mut engine),
+            Some((count, None))
+        );
+        assert_eq!(engine.stats().retired - before.retired, count);
+        assert_eq!(reference.run(budget(count)).retired, count);
+        assert_eq!(machine.state_digest(), reference.state_digest());
+        if mode == 0x80 {
+            assert_eq!(machine.cpu.time.ticks(), start + 2);
+            assert_eq!(machine.cop1.fcsr(), original);
+            assert_eq!(machine.cop1.read_doubleword(6, true), u64::MAX);
+            let report = machine.run_native(budget(1), &mut engine);
+            assert_eq!(report.exit, ExecutionExit::FloatingPointExceptionDelivered);
+            assert_eq!(report.retired, 0);
+            assert_eq!(machine.cop1.fcsr(), original | 0x1000);
+            assert_eq!(machine.cop1.read_doubleword(6, true), u64::MAX);
+            assert_eq!(report, reference.run(budget(1)));
+            assert_eq!(machine.state_digest(), reference.state_digest());
+        } else {
+            // The later exact add and subtract clear Cause but leave Inexact sticky.
+            assert_eq!(machine.cpu.time.ticks(), start + 16);
+            assert_eq!(machine.cop1.read_doubleword(6, true), expected);
+            assert_eq!(machine.cop1.read_doubleword(12, true), expected);
+            assert_eq!(machine.cop1.fcsr(), original | 4);
+        }
+    }
+}
+
+#[test]
 fn native_hot_cop1_rechecks_usability_and_reserves_the_elapsed_clocks() {
     for disabled in [false, true] {
         let (mut machine, mut engine) = warm();

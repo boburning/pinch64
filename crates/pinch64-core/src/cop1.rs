@@ -51,7 +51,7 @@ impl Cop1Arithmetic {
     pub(crate) fn try_retire(&self, cop1: &mut Cop1, full: bool) -> Option<u32> {
         let old = cop1.fcsr;
         let result = match self {
-            Self::Binary(op) => op.execute(cop1, full),
+            Self::Binary(op) => cop1.binary_operation::<true>(op, full),
             Self::Unary(op) => op.execute(cop1, full),
             Self::Compare(op) => op.execute(cop1, full)?,
         };
@@ -88,14 +88,7 @@ impl Cop1Binary {
     }
 
     pub(crate) fn execute(&self, cop1: &mut Cop1, full: bool) -> Computation {
-        cop1.binary_operation(
-            self.destination,
-            self.left,
-            self.right,
-            full,
-            self.single,
-            self.operation,
-        )
+        cop1.binary_operation::<false>(self, full)
     }
 }
 
@@ -399,6 +392,48 @@ impl BinaryOperation {
             BinaryOperation::Divide if single => 29,
             BinaryOperation::Divide => 58,
         }
+    }
+
+    // Compute only normal single results with an exact
+    // intermediate. The caller still owns FCSR, exceptions and timing.
+    fn nearest_single(self, left: u32, right: u32) -> Option<StatusAnd<u64>> {
+        let a = (left >> 23) & 0xff;
+        let b = (right >> 23) & 0xff;
+        if !(1..=254).contains(&a) || !(1..=254).contains(&b) {
+            return None;
+        }
+        let x = f64::from(f32::from_bits(left));
+        let y = f64::from(f32::from_bits(right));
+
+        // A product needs at most 48 bits. Align two 24-bit significands
+        // by at most 28 places and even a carry fits in 53. Binary64's
+        // normal exponent range covers every nonzero intermediate here.
+        let exact = match self {
+            Self::Multiply => x * y,
+            Self::Add if a.abs_diff(b) <= 28 => x + y,
+            Self::Subtract if a.abs_diff(b) <= 28 => x - y,
+            _ => return None,
+        };
+        let magnitude = exact.abs();
+        if !(f64::from(f32::MIN_POSITIVE)..=f64::from(f32::MAX)).contains(&magnitude) {
+            return None;
+        }
+
+        // Rebase the exponent and round the 52 fraction bits to 23.
+        // Rounding up can carry directly into the exponent.
+        const DISCARDED: u32 = 52 - 23;
+        const HALF: u64 = 1 << (DISCARDED - 1);
+        let packed = magnitude.to_bits() - ((1023 - 127) << 52);
+        let high = packed >> DISCARDED;
+        let low = packed & ((1 << DISCARDED) - 1);
+        let up = low > HALF || (low == HALF && high & 1 != 0);
+        let sign = (exact.to_bits() >> 32) & (1 << 31);
+        let status = if low == 0 {
+            Status::OK
+        } else {
+            Status::INEXACT
+        };
+        Some(status.and(sign | (high + u64::from(up))))
     }
 
     fn round<F: Float>(self, left: F, right: F, mode: Round) -> StatusAnd<F> {
@@ -869,15 +904,18 @@ impl Cop1 {
     }
 
     /// Execute an arithmetic operation with guest rounding and exceptions.
-    fn binary_operation(
+    fn binary_operation<const GENERATED: bool>(
         &mut self,
-        destination: usize,
-        fs: usize,
-        ft: usize,
+        op: &Cop1Binary,
         full: bool,
-        single: bool,
-        operation: BinaryOperation,
     ) -> Computation {
+        let Cop1Binary {
+            destination,
+            left: fs,
+            right: ft,
+            single,
+            operation,
+        } = *op;
         let format = FloatFormat::for_width(single);
         let left = format.bits(self.read_doubleword(fs, full));
         let right = format.bits(self.read_doubleword(ft, true));
@@ -889,6 +927,12 @@ impl Cop1 {
         let round = self.rounding_mode();
         let result = if format.is_nan(left) || format.is_nan(right) {
             Status::INVALID_OP.and(format.default_nan())
+        } else if GENERATED
+            && single
+            && round == Round::NearestTiesToEven
+            && let Some(result) = operation.nearest_single(left as u32, right as u32)
+        {
+            result
         } else if single {
             format
                 .rounded_binary::<Single, IeeeFloat<ExtendedSingle>>(left, right, round, operation)
@@ -977,5 +1021,47 @@ impl Cop1 {
 
     pub(crate) fn registers(&self) -> &[u64; 32] {
         &self.registers
+    }
+}
+
+#[cfg(all(test, feature = "native-cpu"))]
+mod tests {
+    use super::BinaryOperation::*;
+    use rustc_apfloat::Status;
+
+    #[test]
+    fn nearest_single_rounds_halfway_to_even_and_keeps_the_inexact_flag() {
+        // At 1, half a single ULP is 2^-24. Test even and odd retained
+        // bits, the carry to 2, and a product exactly between two singles.
+        for (op, a, b, bits) in [
+            (Add, 0x3f80_0000, 0x3380_0000, 0x3f80_0000),
+            (Add, 0x3f80_0001, 0x3380_0000, 0x3f80_0002),
+            (Add, 0x3fff_ffff, 0x3380_0000, 0x4000_0000),
+            (Multiply, 0xbf80_0001, 0x3fc0_0000, 0xbfc0_0002),
+            (Subtract, 0x3f80_0000, 0x3180_0000, 0x3f80_0000),
+        ] {
+            assert_eq!(op.nearest_single(a, b), Some(Status::INEXACT.and(bits)));
+        }
+        assert_eq!(
+            Subtract.nearest_single(0x3fc0_0002, 0x3fc0_0000),
+            Some(Status::OK.and(0x3480_0000)) // two ULPs at 1.5
+        );
+    }
+
+    #[test]
+    fn nearest_single_leaves_special_values_and_range_checks_to_apfloat() {
+        for (op, a, b) in [
+            (Add, 0x3f80_0000, 0x3100_0000), // exponent gap 29
+            (Subtract, 0x3f80_0000, 0x3f80_0000),
+            (Multiply, 0x0080_0000, 0x3f00_0000),
+            (Multiply, 0x7f7f_ffff, 0x4000_0000),
+            (Multiply, 0x0000_0001, 0x4000_0000),
+            (Add, 0x8000_0000, 0x3f80_0000),
+            (Add, 0x3f80_0000, 0x7f80_0000),
+            (Add, 0x7fc0_0001, 0x3f80_0000),
+            (Divide, 0x3f80_0000, 0x4000_0000),
+        ] {
+            assert_eq!(op.nearest_single(a, b), None);
+        }
     }
 }
