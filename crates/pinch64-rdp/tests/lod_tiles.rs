@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Texture LOD tile selection in 2-cycle mode: which tile a Texture Triangle
-//! (0x0A) samples as its level of detail changes, executed by paraLLEl-RDP on
-//! a real Vulkan device.
+//! Texture LOD in 2-cycle mode: which tiles a Texture Triangle (0x0A)
+//! samples as its level of detail changes, and the LOD fraction the combiner
+//! reads, executed by paraLLEl-RDP on a real Vulkan device.
 //!
 //! Eight 4x4 RGBA 16-bit textures, each one solid color, sit in TMEM behind
 //! tiles 0 to 7, so the color a pixel shows names the tile it sampled. Each
@@ -38,12 +38,29 @@
 //!   `prim_tile + l_tile` otherwise. Through TEXEL0 the distant flag looks
 //!   the same as clamping the step at max_level; it differs only in TEXEL1's
 //!   tile and the LOD fraction.
+//! - The same `tclod_2cycle` picks TEXEL1's tile (lines 441–466): the next
+//!   tile, except the same one when distant or when magnified without
+//!   sharpen. Detail mode moves both tiles one later, except TEXEL0 when
+//!   magnified, and TEXEL1 stays one past TEXEL0 unless distant or
+//!   magnified.
+//! - The LOD fraction is `lf` in `lodfrac_lodtile_signals`. Below one texel
+//!   per pixel it is 0, or with detail or sharpen the LOD (or min_level,
+//!   when the LOD is below it, Set Primitive Color bits 44:40, combiner.c
+//!   line 506) times 8, with sharpen adding bit 8, which the combiner's
+//!   9-bit signed multiply (combiner.c lines 117–130) makes negative. At or
+//!   above one texel it is the 8-bit fraction `(lod << 3) >> l_tile`. When
+//!   distant without detail or sharpen it is 0xff, and a max_level of 0 makes
+//!   every pixel distant. `rdp.c` line 568 computes it whenever the combiner
+//!   reads it (`lodfracused`), even with LOD disabled. PRIM_LOD_FRAC is Set
+//!   Primitive Color bits 39:32 (combiner.c line 507). Inputs 13 and 14 of
+//!   RGB multiplier C select them (libdragon `rdpq_macros.h` lines 113–114).
 //!
-//! The first cycle passes TEXEL0 and the second the combined color, as in
-//! `two_cycle_texture.rs`. Point sampling, no perspective. Not covered: the
-//! LOD fraction, min_level, detail and sharpen modes, 1-cycle LOD, TEXEL1's
-//! tile with LOD, perspective, and LOD from coordinates far enough apart to
-//! clamp.
+//! The second cycle passes the combined color, as in `two_cycle_texture.rs`.
+//! The first passes TEXEL0 or TEXEL1, or puts ONE times a fraction on every
+//! RGB channel, which the 16-bit framebuffer keeps as its top five bits.
+//! Point sampling, no perspective. Not covered: 1-cycle LOD, the detail and
+//! sharpen blends themselves, perspective, and LOD from coordinates far
+//! enough apart to clamp.
 
 mod common;
 
@@ -51,13 +68,18 @@ use common::*;
 
 const FB: u32 = 0x0010_0000;
 const FB_WIDTH: u32 = 64;
-const FB_ROWS: u32 = 48;
+const FB_ROWS: u32 = 80;
 const TEX: u32 = 0x0012_0000;
 /// Texels per side of each texture.
 const SIDE: u32 = 4;
 /// Triangle legs, in pixels.
 const LEG: i32 = 12;
 const BACKGROUND: u16 = rgb5(1, 2, 3) | 1;
+
+/// Set Other Modes high-word bits: LOD (48), sharpen (49) and detail (50).
+const LOD: u32 = 1 << 16;
+const SHARPEN: u32 = 1 << 17;
+const DETAIL: u32 = 1 << 18;
 
 /// The solid opaque color of the texture behind `tile`. Opaque matters: the
 /// first cycle always blends (see `two_cycle_texture.rs`).
@@ -69,6 +91,27 @@ fn tile_color(tile: u32) -> u16 {
     ) | 1
 }
 
+/// What the first combiner cycle shows.
+#[derive(Clone, Copy)]
+enum Show {
+    Texel0,
+    Texel1,
+    /// ONE times the LOD fraction.
+    LodFraction,
+    /// ONE times PRIM_LOD_FRAC.
+    PrimLodFraction,
+}
+
+/// The color a triangle shows.
+#[derive(Clone, Copy)]
+enum Expect {
+    /// The solid color of this tile's texture.
+    Tile(u32),
+    /// An 8-bit fraction on every channel.
+    Fraction(u16),
+}
+
+#[derive(Clone, Copy)]
 struct Case {
     name: &'static str,
     /// Change of S and T, in texels, per pixel in X.
@@ -77,30 +120,47 @@ struct Case {
     per_y: [f64; 2],
     prim_tile: u32,
     max_level: u32,
-    lod: bool,
-    /// The tile whose color the triangle shows.
-    expected: u32,
+    /// LOD, SHARPEN and DETAIL bits.
+    modes: u32,
+    /// Set Primitive Color min_level (bits 44:40) and PRIM_LOD_FRAC (39:32).
+    min_level: u32,
+    prim_lod_frac: u32,
+    show: Show,
+    expected: Expect,
 }
 
 /// A case whose S and T both change by `k` texels per pixel and per
 /// scanline, so its LOD is `k`.
-const fn iso(
-    name: &'static str,
-    k: f64,
-    prim_tile: u32,
-    max_level: u32,
-    lod: bool,
-    expected: u32,
-) -> Case {
+const fn iso(name: &'static str, k: f64, show: Show, expected: Expect) -> Case {
     Case {
         name,
         per_x: [k, k],
         per_y: [k, k],
-        prim_tile,
-        max_level,
-        lod,
+        prim_tile: 0,
+        max_level: 5,
+        modes: LOD,
+        min_level: 0,
+        prim_lod_frac: 0,
+        show,
         expected,
     }
+}
+
+/// Set Combine Mode for `show` in the first cycle, with alpha ONE, and the
+/// combined color and alpha in the second. Field layout as in
+/// `common::combine_d`; RGB A input 6 is ONE, B 8 and C 31 zero, C 13 the
+/// LOD fraction and 14 PRIM_LOD_FRAC; alpha 6 is ONE and 7 zero.
+fn combine(show: Show) -> [u32; 2] {
+    let (a, c, d) = match show {
+        Show::Texel0 => (8, 31, 1),
+        Show::Texel1 => (8, 31, 2),
+        Show::LodFraction => (6, 13, 7),
+        Show::PrimLodFraction => (6, 14, 7),
+    };
+    let [op, _] = combine_d(0);
+    let high = op & 0xff00_0000 | a << 20 | c << 15 | 7 << 12 | 7 << 9 | 15 << 5 | 31;
+    let low = 8 << 28 | 15 << 24 | 7 << 21 | 7 << 18 | d << 15 | 7 << 12 | 6 << 9 | 7 << 3;
+    [high, low]
 }
 
 /// Texture Triangle (0x0A) with its upper-left corner at (`x0`, `y0`): the
@@ -149,46 +209,10 @@ fn texture_triangle(case: &Case, x0: i32, y0: i32) -> Vec<u32> {
     words
 }
 
-#[test]
-fn lod_selects_prim_tile_plus_log2_texels_per_pixel() {
-    let cases = [
-        iso("one texel per pixel", 1.0, 0, 5, true, 0),
-        iso("two texels per pixel", 2.0, 0, 5, true, 1),
-        iso("three texels per pixel", 3.0, 0, 5, true, 1),
-        iso("four texels per pixel", 4.0, 0, 5, true, 2),
-        iso("magnified", 0.5, 0, 5, true, 0),
-        iso("clamped to max_level", 8.0, 0, 2, true, 2),
-        // max_level 3 is below prim_tile + l_tile = 5, so this tells clamping
-        // the step apart from clamping the tile index.
-        iso("from prim_tile 3", 4.0, 3, 3, true, 5),
-        iso("LOD disabled", 4.0, 3, 5, false, 3),
-        // One large derivative and the others a quarter texel, so the LOD
-        // (and the tile) comes from that derivative alone.
-        Case {
-            name: "S along X",
-            per_x: [4.0, 0.25],
-            per_y: [0.25, 0.25],
-            ..iso("", 0.0, 0, 5, true, 2)
-        },
-        Case {
-            name: "T along X",
-            per_x: [0.25, 4.0],
-            per_y: [0.25, 0.25],
-            ..iso("", 0.0, 0, 5, true, 2)
-        },
-        Case {
-            name: "S along Y",
-            per_x: [0.25, 0.25],
-            per_y: [4.0, 0.25],
-            ..iso("", 0.0, 0, 5, true, 2)
-        },
-        Case {
-            name: "T along Y",
-            per_x: [0.25, 0.25],
-            per_y: [0.25, 4.0],
-            ..iso("", 0.0, 0, 5, true, 2)
-        },
-    ];
+/// Draws each case in its own cell of a 4-wide grid and checks the pixels
+/// inside and around every triangle.
+fn check(cases: &[Case]) {
+    assert!(cases.len() <= 20, "{} cases do not fit", cases.len());
     let origin = |i: usize| (2 + 15 * (i as i32 % 4), 2 + 15 * (i as i32 / 4));
 
     let mut rdp = renderer();
@@ -226,15 +250,17 @@ fn lod_selects_prim_tile_plus_log2_texels_per_pixel() {
         commands.push(set.to_vec());
         commands.push(set_tile_size(tile, 0, 0, px(SIDE - 1), px(SIDE - 1)).to_vec());
     }
-    commands.push(combine_d2(1, 0).to_vec());
     for (i, case) in cases.iter().enumerate() {
         // 2-cycle (bit 52), RGB texture filtering in both cycles (bits 43
-        // and 42), LOD (bit 48) where the case enables it, point sampling,
+        // and 42), the case's LOD, sharpen and detail bits, point sampling,
         // no perspective; the blender passes the combined color.
         let mut modes = one_cycle(blender(0, 0, 0, 3));
-        modes[0] |= 1 << 20 | 3 << 10 | u32::from(case.lod) << 16;
+        modes[0] |= 1 << 20 | 3 << 10 | case.modes;
+        let [prim, _] = set_primitive_color(0);
         commands.push(sync_pipe().to_vec());
         commands.push(modes.to_vec());
+        commands.push(combine(case.show).to_vec());
+        commands.push(vec![prim | case.min_level << 8 | case.prim_lod_frac, 0]);
         let (x0, y0) = origin(i);
         commands.push(texture_triangle(case, x0, y0));
     }
@@ -245,7 +271,10 @@ fn lod_selects_prim_tile_plus_log2_texels_per_pixel() {
     let mut mismatches = Vec::new();
     for (i, case) in cases.iter().enumerate() {
         let (x0, y0) = origin(i);
-        let expected = tile_color(case.expected) & !1;
+        let expected = match case.expected {
+            Expect::Tile(tile) => tile_color(tile) & !1,
+            Expect::Fraction(value) => rgb5(value >> 3, value >> 3, value >> 3),
+        };
         let mut inside = 0;
         // Pixels at least one pixel clear of every edge: left of the
         // diagonal x - x0 = y - y0 by more than two pixels.
@@ -256,8 +285,8 @@ fn lod_selects_prim_tile_plus_log2_texels_per_pixel() {
                 inside += 1;
                 if actual != expected {
                     mismatches.push(format!(
-                        "{} ({x}, {y}): {actual:#06x}, expected tile {} {expected:#06x}",
-                        case.name, case.expected
+                        "{} ({x}, {y}): {actual:#06x}, expected {expected:#06x}",
+                        case.name
                     ));
                 }
             }
@@ -284,4 +313,157 @@ fn lod_selects_prim_tile_plus_log2_texels_per_pixel() {
         mismatches.len(),
         mismatches[..mismatches.len().min(24)].join("\n")
     );
+}
+
+/// A TEXEL0 case: LOD `k`, prim_tile, max_level and LOD enable.
+const fn texel0(
+    name: &'static str,
+    k: f64,
+    prim_tile: u32,
+    max_level: u32,
+    lod: bool,
+    tile: u32,
+) -> Case {
+    Case {
+        prim_tile,
+        max_level,
+        modes: if lod { LOD } else { 0 },
+        ..iso(name, k, Show::Texel0, Expect::Tile(tile))
+    }
+}
+
+#[test]
+fn lod_selects_prim_tile_plus_log2_texels_per_pixel() {
+    let along = |name, per_x, per_y| Case {
+        per_x,
+        per_y,
+        ..texel0(name, 0.0, 0, 5, true, 2)
+    };
+    check(&[
+        texel0("one texel per pixel", 1.0, 0, 5, true, 0),
+        texel0("two texels per pixel", 2.0, 0, 5, true, 1),
+        texel0("three texels per pixel", 3.0, 0, 5, true, 1),
+        texel0("four texels per pixel", 4.0, 0, 5, true, 2),
+        texel0("magnified", 0.5, 0, 5, true, 0),
+        texel0("clamped to max_level", 8.0, 0, 2, true, 2),
+        // max_level 3 is below prim_tile + l_tile = 5, so this tells clamping
+        // the step apart from clamping the tile index.
+        texel0("from prim_tile 3", 4.0, 3, 3, true, 5),
+        texel0("LOD disabled", 4.0, 3, 5, false, 3),
+        // One large derivative and the others a quarter texel, so the LOD
+        // (and the tile) comes from that derivative alone.
+        along("S along X", [4.0, 0.25], [0.25, 0.25]),
+        along("T along X", [0.25, 4.0], [0.25, 0.25]),
+        along("S along Y", [0.25, 0.25], [4.0, 0.25]),
+        along("T along Y", [0.25, 0.25], [0.25, 4.0]),
+    ]);
+}
+
+#[test]
+fn texel1_takes_the_next_tile_unless_distant_or_magnified() {
+    let tile1 = |name, k, tile| iso(name, k, Show::Texel1, Expect::Tile(tile));
+    check(&[
+        tile1("one texel per pixel", 1.0, 1),
+        tile1("four texels per pixel", 4.0, 3),
+        tile1("magnified", 0.5, 0),
+        Case {
+            modes: LOD | SHARPEN,
+            ..tile1("magnified, sharpen", 0.5, 1)
+        },
+        Case {
+            max_level: 2,
+            ..tile1("distant", 8.0, 2)
+        },
+        Case {
+            prim_tile: 3,
+            max_level: 3,
+            ..tile1("from prim_tile 3", 4.0, 6)
+        },
+    ]);
+}
+
+#[test]
+fn detail_moves_both_lod_tiles_one_later() {
+    let detail = |name, k, show, tile| Case {
+        modes: LOD | DETAIL,
+        ..iso(name, k, show, Expect::Tile(tile))
+    };
+    check(&[
+        detail("TEXEL0, four texels per pixel", 4.0, Show::Texel0, 3),
+        detail("TEXEL1, four texels per pixel", 4.0, Show::Texel1, 4),
+        detail("TEXEL0, magnified", 0.5, Show::Texel0, 0),
+        detail("TEXEL1, magnified", 0.5, Show::Texel1, 1),
+        Case {
+            max_level: 2,
+            ..detail("TEXEL0, distant", 8.0, Show::Texel0, 3)
+        },
+        Case {
+            max_level: 2,
+            ..detail("TEXEL1, distant", 8.0, Show::Texel1, 3)
+        },
+    ]);
+}
+
+#[test]
+fn lod_fraction_is_the_fraction_of_the_level() {
+    let lf = |name, k, value| iso(name, k, Show::LodFraction, Expect::Fraction(value));
+    check(&[
+        lf("one texel per pixel", 1.0, 0),
+        lf("1.5 texels per pixel", 1.5, 128),
+        lf("2.5 texels per pixel", 2.5, 64),
+        lf("three texels per pixel", 3.0, 128),
+        lf("3.5 texels per pixel", 3.5, 192),
+        lf("six texels per pixel", 6.0, 128),
+        lf("magnified", 0.5, 0),
+        Case {
+            modes: LOD | DETAIL,
+            ..lf("magnified, detail", 0.5, 128)
+        },
+        // Sharpen sets bit 8, so the 9-bit multiplier is negative and the
+        // result clamps to zero.
+        Case {
+            modes: LOD | SHARPEN,
+            ..lf("magnified, sharpen", 0.5, 0)
+        },
+        Case {
+            max_level: 2,
+            ..lf("distant", 8.0, 0xff)
+        },
+        Case {
+            max_level: 2,
+            modes: LOD | DETAIL,
+            ..lf("distant, detail", 8.0, 0)
+        },
+        Case {
+            max_level: 0,
+            ..lf("max_level 0", 1.5, 0xff)
+        },
+        Case {
+            max_level: 0,
+            ..lf("max_level 0, magnified", 0.5, 0xff)
+        },
+        Case {
+            min_level: 24,
+            modes: LOD | DETAIL,
+            ..lf("below min_level, detail", 0.25, 192)
+        },
+        Case {
+            min_level: 24,
+            ..lf("below min_level", 0.25, 0)
+        },
+        Case {
+            min_level: 24,
+            modes: LOD | DETAIL,
+            ..lf("above min_level, detail", 0.875, 224)
+        },
+        Case {
+            modes: 0,
+            ..lf("LOD disabled", 1.5, 128)
+        },
+        Case {
+            prim_lod_frac: 0x58,
+            show: Show::PrimLodFraction,
+            ..lf("PRIM_LOD_FRAC", 1.5, 0x58)
+        },
+    ]);
 }
