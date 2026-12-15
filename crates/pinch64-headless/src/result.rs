@@ -937,6 +937,7 @@ pub(crate) fn native_execution(stats: pinch64_core::NativeCpuStats) -> serde_jso
         "halfword_reads": stats.halfword_reads,
         "halfword_writes": stats.halfword_writes,
         "word_writes": stats.writes,
+        "doubleword_reads": stats.doubleword_reads,
         "doubleword_writes": stats.doubleword_writes,
         "compiled_regions": stats.compiled_regions,
         "compiled_bytes": stats.compiled_bytes,
@@ -973,13 +974,14 @@ mod tests {
 
     #[cfg(feature = "native-cpu")]
     #[test]
-    fn native_store_counts_keep_access_widths_separate() {
+    fn native_transfer_counts_keep_access_widths_separate() {
         let report = native_execution(pinch64_core::NativeCpuStats {
             byte_reads: 5,
             byte_writes: 5,
             halfword_reads: 9,
             halfword_writes: 11,
             writes: 3,
+            doubleword_reads: 13,
             doubleword_writes: 7,
             ..Default::default()
         });
@@ -988,6 +990,7 @@ mod tests {
         assert_eq!(report["halfword_reads"], 9);
         assert_eq!(report["halfword_writes"], 11);
         assert_eq!(report["word_writes"], 3);
+        assert_eq!(report["doubleword_reads"], 13);
         assert_eq!(report["doubleword_writes"], 7);
     }
 

@@ -5,7 +5,7 @@
 mod floating;
 
 use super::{
-    Action, Binary, DataWidth, DelaySlot, Expression, HiLoOperation, IntegerOp, Machine, NativeCpu,
+    Action, Binary, DelaySlot, Expression, HiLoOperation, IntegerOp, Machine, NativeCpu,
     NativeCpuStats, Operand, OperatingMode, Producer, RunRequest, VirtualAddress, cpu_stall,
     lower_expression, lower_operand,
 };
@@ -188,9 +188,8 @@ fn decode(
             output,
             base,
             displacement,
-            width,
             ..
-        } if !matches!(width, DataWidth::Doubleword) => (
+        } => (
             Step::Load {
                 output,
                 address: address(base, displacement),
@@ -202,8 +201,8 @@ fn decode(
             source,
             base,
             displacement,
-            width,
-        } if !matches!(width, DataWidth::Doubleword) => (
+            ..
+        } => (
             Step::Store {
                 source: lower_operand(source),
                 address: address(base, displacement),
@@ -416,7 +415,9 @@ impl Memory<'_> {
             0x29 => self.checked(0x29, raw, value),
             0x2b => self.checked(0x2b, raw, value),
             0x31 => self.checked(0x31, raw, value),
+            0x37 => self.checked(0x37, raw, value),
             0x39 => self.checked(0x39, raw, value),
+            0x3f => self.checked(0x3f, raw, value),
             _ => None,
         }
     }
@@ -462,7 +463,11 @@ impl Memory<'_> {
                     u64::from(word)
                 }
             }
-            0x28 | 0x29 | 0x2b | 0x39 => {
+            0x37 => {
+                stats.doubleword_reads += 1;
+                u64::from_be_bytes(line.read(physical))
+            }
+            0x28 | 0x29 | 0x2b | 0x39 | 0x3f => {
                 let width = match opcode {
                     0x28 => {
                         stats.byte_writes += 1;
@@ -471,6 +476,10 @@ impl Memory<'_> {
                     0x29 => {
                         stats.halfword_writes += 1;
                         2
+                    }
+                    0x3f => {
+                        stats.doubleword_writes += 1;
+                        8
                     }
                     _ => {
                         stats.writes += 1;

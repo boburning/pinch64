@@ -1287,6 +1287,12 @@ case. Active DMA on a prepared entry must count an observation refusal.
 The [backend tests](../crates/pinch64-native/src/block.rs) also refuse
 each transfer in turn and check which registers and handler calls are visible.
 
+The [doubleword tests](../crates/pinch64-core/src/reference/native_tests/hot_doubleword.rs)
+load a high-bit value and all ones, then check dirty cache bytes, unchanged
+backing memory and load and store interlocks. Refuse an SD in a taken slot,
+restore before retry and check both a cold fill and a misaligned store fault.
+Use the ring64 workload to distinguish generated LD and SD from word traffic.
+
 The [word-product block tests](../crates/pinch64-core/src/reference/native_tests/hot_product.rs)
 follow a chain whose next address comes from LO. Check both halves after
 a watched load on a later iteration, signed inputs wider than one word

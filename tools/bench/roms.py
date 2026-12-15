@@ -16,6 +16,7 @@ Each image is the repository's libdragon compatibility IPL3 fixture
 - scale.z64: moves integers through scaled floating-point conversions.
 - ring.z64: follows a ring of cached nodes, updating their visit counts.
 - ring8.z64 and ring16.z64: use halfword offsets and narrow visit counts.
+- ring64.z64: follows word offsets and stores doubleword visit counts.
 - streams.z64: fills bytes, transforms words and copies bytes across warm lines.
 - mapped.z64: the compute loop, fetching and accessing data at KUSEG
   addresses through one cached TLB entry, as games such as GoldenEye do.
@@ -251,9 +252,11 @@ def ring(width=4):
     # visits every node since 17 is relatively prime to 64.
     code = program_vi() + [lui(T0, 0x8020), lui(T7, 0xA030)]
     outer = len(code)
+    # The count occupies the second word or the second doubleword.
+    clear = i_type(0x3F, T2, 0, 8) if width == 8 else sw(0, 4, T2)
     code += [addu(T2, T0, 0), addiu(T3, 0, 64), addiu(T4, 0, 0)]
     code += [addiu(T4, T4, 17 * 16), andi(T4, T4, 1023),
-             sw(T4, 0, T2), sw(0, 4, T2),
+             sw(T4, 0, T2), clear,
              addiu(T3, T3, -1), bne(T3, 0, -6), addiu(T2, T2, 16)]
 
     code += [addu(T2, T0, 0), addiu(T3, 0, 16384), addiu(T6, 0, 0)]
@@ -261,9 +264,10 @@ def ring(width=4):
     # adding it to the total, so a write must be visible on the next hit.
     # Offsets fit in 16 bits. Narrow accesses use the low bytes of
     # each big-endian word, leaving the initial node layout unchanged.
-    next_offset = lw(T4, 0, T2) if width == 4 else i_type(0x25, T2, T4, 2)
-    load, store_count = {1: (0x24, 0x28), 2: (0x25, 0x29), 4: (0x23, 0x2B)}[width]
-    count_offset = 8 - width
+    next_offset = lw(T4, 0, T2) if width >= 4 else i_type(0x25, T2, T4, 2)
+    load, store_count = {1: (0x24, 0x28), 2: (0x25, 0x29), 4: (0x23, 0x2B),
+                         8: (0x37, 0x3F)}[width]
+    count_offset = 8 if width == 8 else 8 - width
     code += [next_offset, addu(T2, T0, T4), i_type(load, T2, T1, count_offset), addiu(T1, T1, 1),
              i_type(store_count, T2, T1, count_offset), i_type(load, T2, T5, count_offset),
              addu(T6, T6, T5), addiu(T3, T3, -1),
@@ -391,6 +395,7 @@ def main():
                         ("weighted", weighted), ("streams", streams),
                         ("filter", filtered_sum), ("dot", dot), ("scale", scale), ("ring", ring),
                         ("ring8", lambda: ring(1)), ("ring16", lambda: ring(2)),
+                        ("ring64", lambda: ring(8)),
                         ("mapped", mapped), ("tone", tone), ("idle", idle),
                         ("rsp", rsp), ("rsp-compute", rsp_compute), ("rsp-flag", rsp_flag),
                         ("calls", calls), ("leaves", leaves), ("likely", likely)]:
