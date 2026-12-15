@@ -1334,28 +1334,29 @@ never count as retail boot compatibility.
 | Area | Supported | Not supported or not qualified |
 |---|---|---|
 | Image | z64, v64 and n64 byte orders with the standard PI timing word, 4 KiB to 252 MiB. Identity is the SHA-256 of the normalized image. | Other first words, shorter or larger images and partial swap units are refused (`CartridgeImageError`). |
-| Boot chip | CIC 6101, 6102/7101, 6103/7103, 6105/7105 (with the PIF challenge) and 6106/7106, identified by IPL2 checksum. | 7102 is accepted on its published checksum only, with no real image tested. Live serial CIC exchanges and the boot watchdog are not modeled. 5167, 64DD and Aleck64 seeds are not cartridge boots; the iQue Player is a different console. |
+| Boot chip | CIC 6101, 6102/7101, 6103/7103, 6105/7105 (with the PIF challenge) and 6106/7106, identified by IPL2 checksum. | 7102 is accepted on its published checksum only, with no real image tested. Live serial CIC exchanges and the boot watchdog are not modeled. 5167 (64DD conversion cartridges), 64DD and Aleck64 seeds are not supported; the iQue Player is a different console. |
 | Boot code | Retail IPL3s of those families, and libdragon's production and compatibility IPL3s (both signed for 6102/7101). | Other IPL3s boot only if they reproduce a supported checksum; otherwise `Ipl3BootError::ChecksumMismatch`. |
 | Region | NTSC, or PAL by the header destination code, as listed in the [handoff](#cartridge-ipl3-handoff). An ED header can declare region-free, which boots NTSC. | MPAL (Brazil) consoles. |
-| Memory | 4 MiB, or 8 MiB with the Expansion Pak, chosen at cold boot. Auto installs the Pak unless an ED header declares it unused. | Changing memory without a cold boot. |
+| Memory | 4 MiB, or 8 MiB with the Expansion Pak, chosen at cold boot (`Machine::install_expansion_pak`). Qt and libretro Auto install the Pak unless an ED header declares it unused; the core entries, `CartridgeSession::boot` and headless default to 4 MiB. | Changing memory without a cold boot. |
 | Save board, ED header | 4 and 16 Kibit EEPROM, 32 KiB SRAM, banked 96 KiB SRAM, linear 128 KiB SRAM (SummerCart64 wiring), Matsushita FlashRAM, Joybus clock (bit 0 of `0x3F`). | Exact flashcart write and commit timing. |
-| Save board, retail | EEPROM, 32 and 96 KiB SRAM and FlashRAM (Matsushita, or MX29L1100 for eight game IDs) from a table keyed by header game ID, region and revision; the clock for game ID `NAF`. | The table is a header inference, not identity-scoped: hacks that keep a retail ID inherit its board. FlashRAM of unknown model assumes Matsushita. Unlisted IDs get no save device. |
+| Save board, retail | EEPROM, 32 and 96 KiB SRAM and FlashRAM (Matsushita, or MX29L1100 for eight game IDs) from a table taken from ares and keyed by header game ID, and by region and revision for a few IDs; the clock for game ID `NAF`. | The table is a header inference, not identity-scoped: hacks that keep a retail ID inherit its board. FlashRAM of unknown model assumes Matsushita. Unlisted IDs get no save device. |
 | EEPROM mode | Timed by default: an accepted block programs for the [documented upper bound](#cartridge-si-eeprom-and-controller-pak) while the chip answers busy. Buffered only by explicit choice for ED-declared EEPROM. | Measured retail and flashcart commit times. |
-| Board timing | Modeled PI, SRAM and FlashRAM timing. | 32 KiB SRAM aliasing follows ares, with no board probed. ROM reads past the image end are unprobed ([#384](https://github.com/boburning/pinch64/issues/384)). FlashRAM times are upper bounds. Development boards (IS-Viewer 64, SummerCart64) are separate host choices. |
+| Board timing | Modeled PI, SRAM and FlashRAM timing. | 32 KiB SRAM aliasing follows ares, with no board probed. ROM reads past the image end are unprobed ([#384](https://github.com/boburning/pinch64/issues/384)). FlashRAM times are approximate published figures (upper bounds for Matsushita), not measurements. Development boards (IS-Viewer 64, SummerCart64) are separate host choices. |
 
 **Evidence.** In `crates/pinch64-core/tests/cartridge_ipl3.rs`, authored
 guests boot through normal boot on the redistributable libdragon IPL3s and
 read committed saves after a cold restart: SRAM on the compatibility IPL3
 (`check_sram_cold_restart`, all three sizes), EEPROM and both FlashRAM IDs
 on the production IPL3 (`check_eeprom_cold_restart`,
-`check_flashram_cold_restart`).
+`check_flashram_cold_restart`). The MX29L1100 case uses a retail table
+header, so one retail-table board is covered too.
 
 On the owner's 416 private images (Windows, `ac1193d`, 4 MiB, no input,
 900 rendered fields, aggregates only), 413 passed CIC identification:
 6102/7101 366, 6103/7103 23, 6105/7105 19, 6106/7106 3, 6101 2. The 3
 refused images are translation patches with modified IPL3s. No retail
 image stopped the emulator within 900 fields; this is not a rendering
-claim. The 29 halted hacks and homebrew all ran with the Expansion Pak
+claim. The 29 halted hacks and homebrew all ran 890 to 894 fields without halting with the Expansion Pak
 ([#39](https://github.com/boburning/pinch64/issues/39#issuecomment-7679303408)).
 
 In the library save sweep (`fc7cc89`, WSL2, 600 fields,
@@ -1383,17 +1384,19 @@ All of these work before a machine starts.
 - `pinch64-core`: `CartridgeImage::check_layout` and `from_bytes`
   (format and identity), `CartridgeCic::identify` (CIC family),
   `CartridgeImage::save_board` (device, capacity, and whether the ED
-  header or the retail table chose it), `CartridgeImage::supports_buffered_eeprom`
-  and `CartridgeImage::has_joybus_clock`.
+  header or the retail table chose it),
+  `CartridgeImage::supports_buffered_eeprom` and
+  `CartridgeImage::has_joybus_clock`.
 - `pinch64-host`: `ExpansionPakUse::for_image` and `AutoPak::for_cartridge`
-  (memory and Pak evidence), and `LaunchHardware::for_play`, which resolves
+  (Expansion Pak evidence and per-port controller accessory recommendations), and `LaunchHardware::for_play`, which resolves
   memory and EEPROM mode for `CartridgeSession::boot_with_hardware` and
   related entries.
 
 A known CIC does not guarantee a boot: `Ipl3BootError` can still refuse a
 save size or mode, and a session reports `CartridgeLoadError`. No API
-reports the television type before boot. The rule above reads
-`CartridgeImage::header`. Exposing it, rather than copying the rule, is
+reports the television type or the FlashRAM model (`save_board` gives
+`SaveDevice::FlashRam` only) before boot. The rule above reads
+`CartridgeImage::header`. Exposing these, rather than copying the rules, is
 M4-01 work.
 
 ### Direct cartridge execution test
