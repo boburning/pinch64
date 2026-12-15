@@ -138,3 +138,40 @@ fn discarded_charges_do_not_cross_a_restart() {
     assert_eq!(engine.blocks.exhaust_compilation_budget(), full);
     assert_eq!(engine.stats().compilation_attempts, 0);
 }
+
+#[test]
+fn alternating_aliases_cannot_hide_a_cold_resident() {
+    let (mut hot, mut engine) = warm();
+    // Install a second copy of the position-independent loop, at a
+    // different index. Let both blocks retire work before competing.
+    let mut cold = copy(&hot);
+    cold.ram.copy_within(0x420..0x460, 0x1420);
+    cold.cpu.pc = VirtualAddress(LOOP_PC.0 + 0x1000);
+    let mut reference = copy(&cold);
+    let request = budget(9 * 8192);
+    let before = engine.stats();
+    assert_eq!(
+        cold.run_native(request, &mut engine),
+        reference.run_integer_ir(request).run
+    );
+    assert_eq!(cold.state_digest(), reference.state_digest());
+    assert_eq!(engine.stats().compiled_regions, before.compiled_regions + 1);
+    assert!(engine.stats().retired > before.retired);
+
+    let mut other = copy(&hot);
+    let mut stepped = copy(&hot);
+    for _ in 0..2 {
+        // The final denial in every cycle is at the hot block. Inspecting
+        // only that index would prevent the other one from cooling.
+        for _ in 0..CYCLE / 2 {
+            other.cpu.pc = VirtualAddress(cold.cpu.pc.0 ^ 0x8004);
+            miss(&mut other, &mut engine, 1);
+            other.cpu.pc = ALIAS;
+            miss(&mut other, &mut engine, 1);
+        }
+        execute(&mut hot, &mut engine, &mut stepped);
+    }
+    miss(&mut cold, &mut engine, 1);
+    assert_eq!(cold.state_digest(), reference.state_digest());
+    assert_eq!(engine.blocks.exhaust_compilation_budget(), 1);
+}

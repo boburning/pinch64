@@ -57,6 +57,9 @@ struct Site {
     misses: u8,
     pause: u8,
     recently_used: bool,
+    // With spare capacity, only inspect indices where a resident
+    // actually prevented another PC from warming.
+    contended: bool,
     // The eviction sweep clears recently_used. Keep restart eligibility
     // separate so a sweep cannot erase useful work on this timeline.
     productive: bool,
@@ -161,42 +164,37 @@ impl Cache {
 
     #[cold]
     fn reclaim_one(&mut self, index: usize) {
-        // Returning a charge can leave space but no way to admit a
-        // competing PC. In that case only the occupant can make room.
-        if self.charges < MAX_BLOCKS {
-            self.evict_cold(index);
-            return;
-        }
+        let full = self.charges == MAX_BLOCKS;
         // Spend a discarded block's charge before evicting a resident.
-        if self.invalidated != 0 {
+        if full && self.invalidated != 0 {
             // If a different PC also blocks this index, count this
             // inspection as its chance. Further hits renew it.
-            self.sites[index].recently_used = false;
+            let site = &mut self.sites[index];
+            site.contended = false;
+            site.recently_used = false;
             self.invalidated -= 1;
             self.charges -= 1;
             return;
         }
-        // One lap at most. A block that actually retired work gets
-        // another chance. Zero-progress entries do not pin code.
+        // One lap at most. Inspect competing indices in turn, since
+        // the final denial can always belong to the same hot resident.
         for _ in 0..SLOTS {
-            let next = self.hand;
+            let site = &mut self.sites[self.hand];
             self.hand = (self.hand + 1) % SLOTS;
-            if self.evict_cold(next) {
-                break;
+            if site.block.is_none() || (!full && !site.contended) {
+                continue;
             }
+            site.contended = false;
+            // Only work that retired earns another chance.
+            if std::mem::take(&mut site.recently_used) {
+                continue;
+            }
+            // Between calls with exclusive access to the engine. No
+            // generated code or other site retains a link to this block.
+            *site = Site::default();
+            self.charges -= 1;
+            break;
         }
-    }
-
-    fn evict_cold(&mut self, index: usize) -> bool {
-        let site = &mut self.sites[index];
-        if site.block.is_none() || std::mem::take(&mut site.recently_used) {
-            return false;
-        }
-        // Between calls with exclusive access to the engine. No
-        // generated code or other site retains a link to this block.
-        *site = Site::default();
-        self.charges -= 1;
-        true
     }
 
     fn index(pc: VirtualAddress) -> usize {
@@ -241,7 +239,11 @@ impl Cache {
         if compilation_stopped {
             return None;
         }
-        if self.charges == MAX_BLOCKS || self.sites[index].block.is_some() {
+        let full = self.charges == MAX_BLOCKS;
+        if full || self.sites[index].block.is_some() {
+            if !full {
+                self.sites[index].contended = true;
+            }
             // One shared counter for both limits. Return at most one
             // slot per cycle, even when several working sets compete.
             self.denied = self.denied.wrapping_add(1);

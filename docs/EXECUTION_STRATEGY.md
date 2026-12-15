@@ -287,8 +287,10 @@ warmup rate even after filling the cache.
 Misses denied by capacity or by a resident at the same table index
 share one counter. Every 65,536 denials can return at most one slot.
 At capacity, return a discarded block's charge first. If none remain,
-inspect at most one lap for a cold resident. With spare capacity only
-the competing resident can make room, so inspect just that index.
+inspect at most one lap for a cold resident. With spare capacity, scan
+only for residents that have blocked a competing PC since their last
+inspection. This covers alternating collisions that always end a counter
+cycle at the same index.
 A block that retired work since its last inspection gets another turn.
 Checking a competing resident when returning a discarded charge counts
 as an inspection. All these misses still fall back to stepping. No other
