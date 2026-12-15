@@ -287,21 +287,22 @@ fn si_status_poll_observes_upload_completion_in_a_load_stall() {
     let mut control = Machine::new(ENTRY);
     control.restore(&candidate.snapshot());
 
-    // 44 cold fetch ticks, four NOPs and 144 polls of 42 ticks put the next LW
-    // one tick before the 4065 RCP-clock transfer completes.
+    // 44 cold fetch ticks, four NOPs and 224 polls of 26 or 27 ticks issue
+    // the next LW at tick 6094. The 4065 RCP-clock transfer completes in
+    // its service, and the LW after it sees the result.
     let at = GuestTime::from_ticks(6098);
     check_run(
         &mut candidate,
         &mut control,
         RunRequest {
             event_at: Some(at),
-            ..request(600)
+            ..request(1000)
         },
         ExecutionExit::EventDue { at },
-        581,
+        901,
     );
     assert_eq!(candidate.cpu.gpr[2], 1);
-    assert_eq!(candidate.cpu_stall.unwrap().pending, 37);
+    assert_eq!(candidate.cpu_stall.unwrap().pending, 20);
     assert_eq!(
         candidate.cartridge_si.as_ref().unwrap().read(0x18),
         Some(0x1000)
@@ -317,7 +318,7 @@ fn si_status_poll_observes_upload_completion_in_a_load_stall() {
         ExecutionExit::ReachedPc,
         7,
     );
-    assert_eq!(candidate.cpu.time.ticks(), 6180);
+    assert_eq!(candidate.cpu.time.ticks(), 6148);
     assert_eq!(candidate.cpu.gpr[2], 0);
 }
 
@@ -523,11 +524,11 @@ fn full_ai_poll_resamples_after_the_last_stereo_frame() {
 #[test]
 fn status_load_stalls_consume_the_local_rsp_lead() {
     // PI includes a cached load in its slot. SI has four NOPs and
-    // 44 cold fetch clocks. Each taken PI or SI poll costs 4 + 38 clocks
-    // and each VI poll 4 + 22 + 1 at this phase.
+    // 44 cold fetch clocks. Each taken PI poll costs 4 + 38 clocks and
+    // each SI or VI poll 4 + 21 or 22 + 1, by phase.
     for (mut candidate, prefix, period, retired, pending) in [
         (pi_poll(), 0, 42, 17, 30),
-        (si_poll(), 48, 42, 21, 30),
+        (si_poll(), 48, 26, 21, 17),
         (vi_poll(1, 0), 0, 27, 17, 15),
     ] {
         start_local_rsp(&mut candidate, &RSP_COUNTER);

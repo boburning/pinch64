@@ -2,10 +2,12 @@
 
 use super::*;
 use crate::GuestTime;
+use crate::m1::Si;
 
 const MI: u64 = UNCACHED_CODE + 0x0430_0000;
 const VI: u64 = UNCACHED_CODE + 0x0440_0000;
 const AI: u64 = UNCACHED_CODE + 0x0450_0000;
+const SI: u64 = UNCACHED_CODE + 0x0480_0000;
 
 /// The Accu64 #1400 body at each of the six CPU/Count phases: MFC0,
 /// two producer slots, MFC0, two NOPs, an ADDU of both slots and a final
@@ -136,27 +138,36 @@ fn vi_reads_match_the_console_read_minus_alu_contrasts() {
 #[test]
 fn ai_reads_match_the_console_read_minus_alu_contrast() {
     // Accu64 #1401 stamps after the producer: one AI_LEN or AI_STATUS
-    // read adds 10–11 Count, apart from rare longer reads, both with the
-    // interface idle and while a DMA buffer plays. The model has no AI
-    // DMA contention, and the console showed none.
+    // read adds 10–11 Count, apart from rare longer reads, both idle and
+    // in its enabled-active arm. Here the cost does not depend on AI busy
+    // or enabled state. No AI sample or RDRAM fetch falls in the probe,
+    // and #1401 did not target reads coincident with one.
     fn playing(m: &mut Machine) {
         let tick = m.cpu.time.ticks();
         let layout = m.rdram_map();
         let ai = m.cartridge_ai.as_mut().expect("cartridge AI");
-        for (register, value) in [(0x10, 511), (0x14, 15), (8, 1), (4, 0x4000)] {
+        // A buffer away from the probe code, at the 0x5F0 DAC rate.
+        for (register, value) in [
+            (0x10, 0x5f0),
+            (0x14, 15),
+            (8, 1),
+            (0, 0x10_0000),
+            (4, 0x4000),
+        ] {
             assert!(ai.write(register, value, tick, layout));
         }
         // DMA busy and enabled, with the buffer far longer than the probe.
+        // Queuing it also raises MI.AI, which the reads do not touch.
         assert_eq!(ai.read(0x0c).unwrap() & 0x4200_0000, 0x4200_0000);
     }
     fn idle(_: &mut Machine) {}
-    for (setup, active) in [(idle as fn(&mut Machine), false), (playing, true)] {
+    for (setup, arm) in [(idle as fn(&mut Machine), "idle"), (playing, "playing")] {
         for offset in [0x04, 0x0c] {
             for (phase, c) in contrasts(setup, AI, offset).into_iter().enumerate() {
                 for read in [c.first, c.second] {
                     assert!(
                         (10..=11).contains(&read[0]),
-                        "{offset:x} active {active} at phase {phase}: {read:?}"
+                        "{offset:x} {arm} at phase {phase}: {read:?}"
                     );
                 }
             }
@@ -215,4 +226,38 @@ fn a_vi_read_service_resumes_across_an_event_and_restore() {
     request.instruction_budget = 1;
     assert_eq!(m.run_integer_ir(request).ir_retired, 1);
     assert_eq!(m.state_digest(), expected);
+}
+
+#[test]
+fn si_status_reads_match_the_console_bracket() {
+    // Accu64 #559 v1 brackets each warm SI_STATUS read as MFC0, LW, a
+    // dependent OR and MFC0, and takes 12–15 Count over the whole sweep.
+    // The interface is idle here; the console's posted-write arm differed
+    // by −1 to +2 Count. SI_DRAM_ADDR and the mirror share the port by
+    // inference.
+    for offset in [0x18, 0x00, 0x38] {
+        for skip in 0..6 {
+            let mut program = [0; 17];
+            program[6] = 0xbe74_0020; // Fill I, 32(s3)
+            program[7] = 0xbe74_0040; // Fill I, 64(s3)
+            program[13] = 0x4015_4800; // mfc0 s5, Count
+            program[14] = 0x8cac_0000 | offset; // lw t4, offset(a1)
+            program[15] = 0x0180_6025; // or t4, t4, zero
+            program[16] = 0x400d_4800; // mfc0 t5, Count
+            let mut m = stall_probe(CACHED_CODE + 4 * skip, &program);
+            m.cpu.gpr[19] = CACHED_CODE;
+            m.cpu.gpr[5] = SI;
+            assert!(m.cartridge_si.is_some());
+            assert_eq!(run_probe(&mut m, 14 - skip).retired, 14 - skip);
+            assert_eq!(run_probe(&mut m, 4).retired, 4);
+            let count = (m.cpu.gpr[13] as u32).wrapping_sub(m.cpu.gpr[21] as u32);
+            assert!(
+                (12..=15).contains(&count),
+                "{offset:x} at phase {skip}: {count}"
+            );
+            let register = Si::register(PhysicalAddress(0x0480_0000 | offset)).unwrap();
+            let expected = m.cartridge_si.as_ref().unwrap().read(register).unwrap();
+            assert_eq!(m.cpu.gpr[12], u64::from(expected));
+        }
+    }
 }

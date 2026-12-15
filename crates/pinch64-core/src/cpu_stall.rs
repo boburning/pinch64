@@ -157,6 +157,10 @@ pub(crate) enum RcpRegisterPort {
     /// AI_STATUS read adds 10–12 Count over an ALU instruction (median
     /// bands; single samples reach 13).
     VideoOrAudio,
+    /// Accu64 #559 v1. An SI_STATUS read with a dependent OR takes
+    /// 12–15 Count between MFC0 stamps, idle or behind a posted PIF
+    /// write, the same bracket in which DPC_CURRENT takes 13–14.
+    Serial,
     /// Accu64 #1400. One MI_VERSION read adds 5–6 Count and two add
     /// 11–12. With the DPC edge rounding no whole number of RCP clocks
     /// fits both at every phase. A fixed 11 CPU clocks does, and is the
@@ -168,7 +172,7 @@ impl RcpRegisterPort {
     /// Extra CPU clocks beyond issue, without the load interlock.
     pub(crate) fn word_read(self, now: u64) -> u32 {
         match self {
-            Self::Dpc | Self::VideoOrAudio => rcp_service_ticks(now, 14),
+            Self::Dpc | Self::VideoOrAudio | Self::Serial => rcp_service_ticks(now, 14),
             Self::Mips => 11,
         }
     }

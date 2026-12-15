@@ -2274,7 +2274,7 @@ retires owes stall ticks for its accesses:
 | Uncached fetch from idle SP DMEM or IMEM | 29 |
 | Uncached load from idle SP DMEM or IMEM | 27, plus one for immediate integer use |
 | Uncached DPC word read | 21–22, plus one for immediate integer use |
-| Uncached VI or AI word read | 21–22, plus one for immediate integer use |
+| Uncached VI, AI or SI word read | 21–22, plus one for immediate integer use |
 | Uncached MI word read | 11, plus one for immediate integer use |
 | Uncached LW, LWU or LWC1 from installed RDRAM without pending store service | 39 on a known row change, 31 otherwise, plus any integer load interlock |
 | Uncached store to installed RDRAM | Wait for a free slot |
@@ -2335,9 +2335,13 @@ a median 10–12 Count, up to 13 in single samples, and two added 21–22. One M
 added 11–12. Moving the ADDU next to the reads added 0–1, and 0–2 in
 one VI_WIDTH cell. [Accu64 #1401](https://github.com/rcombs/Accu64/blob/187ab6bcfa9510d634246ff8f3a8b407c425f6f1/docs/qualification/ai.md#L298-L329)
 stamped Count after the producer. One AI_LEN or AI_STATUS read added
-10–11 Count, idle or active, with one 13-Count sample.
+10–11 Count, with one 13-Count sample.
+[Accu64 #559 v1](https://github.com/rcombs/Accu64/blob/165a09e81f4a26b0ef8cfff1f70ca0d927dbdf70/docs/qualification/si.md#L437-L471)
+bracketed warm SI_STATUS reads between MFC0 stamps with a dependent
+OR, the DPC capture's shape. They took 12–15 Count across the sweep,
+and −1 to +2 Count more behind a posted PIF write than idle.
 
-VI and AI reads use the DPC service of 14 RCP clocks with the same edge
+VI, AI and SI reads use the DPC service of 14 RCP clocks with the same edge
 rounding. No whole number of RCP clocks with that rounding fits both
 MI bands at every phase. Seven gives two reads 10 Count at one phase,
 and eight gives one read 7. MI reads take a fixed 11 CPU clocks, the
@@ -2346,17 +2350,18 @@ nor 12 reproduces the observed two-read 12. Each read adds the load
 interlock for an immediate consumer. `boot::tests::rcp_reads` checks
 the slot, pair and adjacent contrasts on that schedule at all six CPU
 and Count phases. The fixed VI_CURRENT and AI_STATUS poll skips
-charge each iteration the phase-dependent cost that stepping would.
+charge each iteration the phase-dependent cost that stepping would,
+and so does the SI_STATUS poll skip.
 
-Extending the result to the other VI and AI registers, mirrors, the
-other MI registers, LWU and LWC1 is an inference. LL, LWL and LWR keep
-the base cost.
-AI reads cost the same while a buffer plays, as #1401 found with an
-active DMA, and the tests check that arm. Visible scanout and SP DMA
-contention and the individual longer reads in both captures remain
-unmodeled. PI and SI reads keep the base cost. No console capture
-isolates their read service, so the RCP service is not extended to
-them by analogy.
+Extending the result to the other VI and AI registers, SI_DRAM_ADDR,
+mirrors, the other MI registers, LWU and LWC1 is an inference. LL, LWL
+and LWR keep the base cost. AI reads cost the same while a buffer
+plays, as #1401 found in its enabled-active arm. Reads coincident with
+an AI RDRAM fetch were not targeted. Visible scanout and SP DMA
+contention, the SI posted-write difference and the individual longer
+reads in the captures remain unmodeled. PI register reads keep the
+base cost. No console capture isolates their read service, so the RCP
+service is not extended to them by analogy.
 
 The [Accu64 #1524 console runs](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/qualification/cpu.md#L1319-L1365)
 measured 2,300 Count for a [warm loop](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/cpu.md#L395-L424)
