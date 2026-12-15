@@ -1259,7 +1259,7 @@ impl Machine {
             }
             _ => false,
         }
-        .then_some((4, None))
+        .then_some((4, physical.and_then(|p| self.rcp_register_word(p, 4))))
     }
 
     /// Retire the two idle CPU instructions without fetching or decoding them.
@@ -4049,7 +4049,7 @@ impl Machine {
     }
 
     /// The measured warm service for a successful word read of a DPC, MI,
-    /// VI or AI register, including mirrors.
+    /// VI, AI or SI register, including mirrors.
     fn rcp_register_word(
         &self,
         physical: PhysicalAddress,
@@ -4074,6 +4074,12 @@ impl Machine {
                 .is_some_and(|ai| Ai::register(physical).and_then(|r| ai.read(r)).is_some())
         {
             Some(RcpRegisterPort::VideoOrAudio)
+        } else if self
+            .cartridge_si
+            .as_ref()
+            .is_some_and(|si| Si::register(physical).and_then(|r| si.read(r)).is_some())
+        {
+            Some(RcpRegisterPort::Serial)
         } else {
             None
         }
