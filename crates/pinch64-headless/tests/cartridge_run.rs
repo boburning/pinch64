@@ -759,6 +759,142 @@ fn audio_image() -> Vec<u8> {
 
 #[cfg(feature = "native-cpu")]
 #[test]
+fn stopping_cpu_compilation_keeps_guarded_code_across_a_roundtrip() {
+    let scratch = Scratch::new("stop-cpu-compilation");
+    let mut code = video();
+    code.extend([
+        0x2409_ffff, // t1 = -1
+        0x2529_ffff, // loop: addiu t1, t1, -1
+        0x1520_fffe, // bne t1, zero, loop
+        0x254a_0001, // addiu t2, t2, 1
+    ]);
+    let rom = scratch.file("loop.z64", &image(&code, &[]));
+    let args = ["--fields", "4", "--roundtrip-after", "2"];
+    let (ordinary, baseline) = run_json(&rom, &args);
+    assert!(ordinary.status.success(), "{baseline}");
+    for after in [0, 2] {
+        let mut retired = None;
+        for policy in ["demand", "stop"] {
+            let mut options = args.to_vec();
+            let cutoff = format!("{policy}:{after}");
+            options.extend(["--engine", "native", "--cpu-interval", &cutoff]);
+            if after != 0 {
+                options.push("--require-native-retirement");
+            }
+            let (output, mut report) = run_json(&rom, &options);
+            assert!(output.status.success(), "{report}");
+            let execution = report.as_object_mut().unwrap().remove("execution").unwrap();
+            let span = &execution["interval"];
+            assert_eq!(span["status"], "measured");
+            assert_eq!(span["policy"], policy);
+            assert_eq!(span["after_request"], after);
+            let generated = span["native_retired"].as_u64().unwrap();
+            let total = generated + span["reference_retired"].as_u64().unwrap();
+            assert_eq!(*retired.get_or_insert(total), total);
+            if policy == "stop" {
+                for counter in [
+                    "compilation_attempts",
+                    "compiled_bytes",
+                    "compiled_regions",
+                    "compilation_ns",
+                ] {
+                    assert_eq!(span[counter], 0, "{span}");
+                }
+            }
+            if after == 0 {
+                for counter in [
+                    "entries",
+                    "native_retired",
+                    "reference_retired",
+                    "compiled_bytes",
+                    "compiled_regions",
+                    "compilation_ns",
+                ] {
+                    assert_eq!(span[counter], execution[counter]);
+                }
+                if policy == "stop" {
+                    assert_eq!(execution["entries"], 0);
+                    assert_eq!(generated, 0);
+                } else {
+                    assert!(span["compilation_attempts"].as_u64().unwrap() > 0);
+                    assert!(generated > 0);
+                }
+            } else {
+                assert!(generated > 0 && generated < execution["native_retired"].as_u64().unwrap());
+            }
+            assert_eq!(report, baseline);
+        }
+    }
+}
+
+#[cfg(feature = "native-cpu")]
+#[test]
+fn stopping_cpu_compilation_requires_a_continuation_and_excludes_warmup_credit() {
+    let scratch = Scratch::new("stop-cpu-warmup");
+    let rom = scratch.file("green.z64", &green_image());
+    let args = [
+        "--fields",
+        "4",
+        "--engine",
+        "native",
+        "--cpu-interval",
+        "stop:2",
+    ];
+    // The green fill retires generated code before settling into the idle loop.
+    let (required, report) = run_json(
+        &rom,
+        &[args.as_slice(), &["--require-native-retirement"]].concat(),
+    );
+    assert_eq!(required.status.code(), Some(1), "{report}");
+    assert!(String::from_utf8_lossy(&required.stderr).contains("--require-native-retirement"));
+    assert!(report["execution"]["native_retired"].as_u64().unwrap() > 0);
+    let stop = &report["execution"]["interval"];
+    assert_eq!(stop["status"], "measured");
+    assert_eq!(stop["native_retired"], 0);
+
+    let (early, report) = run_json(
+        &rom,
+        &[args.as_slice(), &["--until-memory", "0x100000:07c1"]].concat(),
+    );
+    assert_eq!(early.status.code(), Some(1), "{report}");
+    assert_eq!(report["memory_objective"]["status"], "matched");
+    assert_eq!(
+        report["execution"]["interval"],
+        serde_json::json!({"after_request": 2, "policy": "stop", "status": "not_reached"})
+    );
+}
+
+#[cfg(feature = "native-cpu")]
+#[test]
+fn stopping_cpu_compilation_rejects_reference_or_no_remaining_request() {
+    let scratch = Scratch::new("stop-cpu-invalid");
+    let rom = scratch.file("idle.z64", &image(&IDLE, &[]));
+    for (engine, after, exit) in [
+        ("reference", "stop:0", 2),
+        ("native", "demand:2", 1),
+        ("native", "stop:2", 1),
+        ("native", "other:0", 2),
+        ("native", "stop:+1", 2),
+        ("native", "demand:4294967296", 2),
+    ] {
+        let output = pinch64(&[
+            "cartridge",
+            "run",
+            "--fields",
+            "2",
+            "--engine",
+            engine,
+            "--cpu-interval",
+            after,
+            rom.to_str().unwrap(),
+        ]);
+        assert_eq!(output.status.code(), Some(exit));
+        assert!(String::from_utf8_lossy(&output.stderr).contains("--cpu-interval"));
+    }
+}
+
+#[cfg(feature = "native-cpu")]
+#[test]
 fn requiring_native_retirement_fails_a_fallback_only_run() {
     let scratch = Scratch::new("native-retirement-fallback");
     let rom = scratch.file("audio.z64", &audio_image());
@@ -2300,12 +2436,42 @@ fn controller_poll_reports_contain_only_the_current_requests_replies() {
     assert_eq!(first[3], Value::Null);
     let field_ticks = fields[0]["ticks"].as_u64().unwrap();
     for port in [&first[0], &first[2]] {
+        assert_eq!(port["count"], 1);
+        assert!(port.get("first").is_none());
         let ticks = port["guest_ticks"].as_u64().unwrap();
         assert!((1..=field_ticks).contains(&ticks), "{port}");
     }
     // The second request changes the scripted input without issuing a poll.
     assert_eq!(second, serde_json::json!([null, null, null, null]));
 
+    let (output, baseline) = run_json(&rom, &args);
+    assert!(output.status.success(), "{baseline}");
+    assert_eq!(observed, baseline);
+}
+
+#[test]
+fn repeated_polls_report_the_count_and_both_ends_of_the_request() {
+    let scratch = Scratch::new("repeated-polls");
+    // Exactly three WR64B/RD64B pairs before VI starts. No more SI activity.
+    let code = [poll_four_ports().repeat(3), video(), IDLE.to_vec()].concat();
+    let rom = scratch.file("poll-three.z64", &image(&code, &poll_frame()));
+    let args = ["--fields", "2", "--roundtrip-after", "1"];
+    let (output, mut observed) =
+        run_json(&rom, &[args.as_slice(), &["--controller-polls"]].concat());
+    assert!(output.status.success(), "{observed}");
+    let fields = observed["fields"].as_array_mut().unwrap();
+    let replies = fields[0].as_object_mut().unwrap().remove("polls").unwrap();
+    let pad = &replies[0];
+    assert_eq!(pad["count"], 3);
+    assert_eq!(pad["first"]["bytes"], serde_json::json!([0, 0, 0, 0]));
+    assert_eq!(pad["bytes"], serde_json::json!([0, 0, 0, 0]));
+    let first = pad["first"]["guest_ticks"].as_u64().unwrap();
+    let last = pad["guest_ticks"].as_u64().unwrap();
+    assert!(first < last && last <= fields[0]["ticks"].as_u64().unwrap());
+    let after = fields[1].as_object_mut().unwrap().remove("polls").unwrap();
+    assert_eq!(after, serde_json::json!([null, null, null, null]));
+
+    // Compare the entire report, including the encoded snapshot digest.
     let (output, baseline) = run_json(&rom, &args);
     assert!(output.status.success(), "{baseline}");
     assert_eq!(observed, baseline);
@@ -2334,6 +2500,7 @@ fn an_input_script_drives_controllers_per_field() {
         input.to_str().unwrap(),
         "--input-digest",
         "--replay-trace",
+        "--controller-polls",
     ];
     let (output, json) = run_json(&rom, &args);
     assert!(output.status.success(), "{json}");

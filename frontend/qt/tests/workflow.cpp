@@ -1624,10 +1624,14 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     QVERIFY(session.value("save_blocked").toBool());
     const auto audio = session.value("audio_producer").toObject();
     QVERIFY(audio.value("batches").toInteger() > 0);
-    QVERIFY(audio.value("peak_queued_frames").toInteger() > 0);
-    QVERIFY(audio.value("peak_queued_frames").toInteger() <= 12000);
+    const auto peakQueued = audio.value("peak_queued_frames").toInteger();
+    QVERIFY(peakQueued > 0);
+    QVERIFY(peakQueued <= 12000);
     QVERIFY(audio.value("unavailable_batches").toInteger(-1) >= 0);
     QVERIFY(audio.value("dry_restarts").toInteger(-1) >= 0);
+    QVERIFY(audio.value("startup_silence_frames").toInteger() > 0);
+    const auto recovery = audio.value("recovery_silence_frames").toInteger(-1);
+    QVERIFY(recovery >= 0);
     QVERIFY(audio.value("dropped_frames").toInteger(-1) >= 0);
     const auto pulls = session.value("audio_callback").toObject();
     QCOMPARE(pulls.size(), 8);
@@ -1636,6 +1640,7 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     QCOMPARE(pulls.value("failed_write_frames").toInteger(-1), 0);
     const auto shortPulls = pulls.value("short_pulls").toInteger(-1);
     QVERIFY(shortPulls >= 0);
+    QVERIFY(recovery <= shortPulls * peakQueued);
     QVERIFY(pulls.value("missing_frames").toInteger(-1) >= shortPulls);
     QVERIFY(pulls.value("low_after_pull").toInteger(-1) >= shortPulls);
     QVERIFY(pulls.value("requests").toInteger(-1) >= pulls.value("low_after_pull").toInteger());
@@ -1997,6 +2002,21 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     QTest::keyClick(window, Qt::Key_Escape);
     QTRY_COMPARE(player.phase(), PlayerModel::Paused);
     const auto pakProtectedTicks = player.guestTicks();
+    const auto currentCpu = [&] {
+        const auto report = QJsonDocument::fromJson(player.diagnosticReport(window).toUtf8()).object();
+        return report.value("session").toObject().value("native_cpu");
+    };
+    const auto resumedCpu = currentCpu();
+#ifdef PINCH64_QT_NATIVE_CPU
+    // An immediate replay can reuse the loop without compiling anything new.
+    const auto resumed = resumedCpu.toObject();
+    const auto blocks = resumed.value("reused_blocks").toInteger();
+    const auto retired = resumed.value("reused_retired").toInteger();
+    QVERIFY(blocks > 0);
+    QVERIFY(retired >= blocks && retired <= resumed.value("native_retired").toInteger());
+#else
+    QVERIFY(resumedCpu.isUndefined());
+#endif
     press(progressButton);
     QTRY_VERIFY(visibleFocus(closeProgress));
     // A new action can arrive in the same poll as the failed load, before
@@ -2021,6 +2041,7 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     QCOMPARE(window->activeFocusItem(), captureState);
     QVERIFY(visibleFocus(captureState));
     QCOMPARE(player.guestTicks(), pakProtectedTicks);
+    QCOMPARE(currentCpu(), resumedCpu);
     QCOMPARE(readPak(), expectedPak);
     QCOMPARE(player.pending(), PlayerModel::None);
 
@@ -2066,6 +2087,12 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     QTest::keyClick(window, Qt::Key_Escape);
     QTRY_COMPARE(player.phase(), PlayerModel::Paused);
     const auto protectedTicks = player.guestTicks();
+#ifdef PINCH64_QT_NATIVE_CPU
+    // No guest instruction ran between the refused Pak load and loading
+    // the replacement state. A reset on refusal would lose the live block.
+    const auto beforeRefusal = currentCpu().toObject().value("reused_retired").toInteger();
+    QVERIFY(beforeRefusal > 0);
+#endif
     press(progressButton);
     QTRY_VERIFY(visibleFocus(closeProgress));
     press(loadState);
@@ -2073,6 +2100,17 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     QCOMPARE(player.guestTicks(), protectedTicks);
     QCOMPARE(durablePrefix(), QByteArray::fromHex("00000002"));
     press(closeProgress);
+#ifdef PINCH64_QT_NATIVE_CPU
+    // A paused report alone would still show the previous step's counters.
+    press(resume);
+    QTRY_COMPARE(player.phase(), PlayerModel::Playing);
+    QTRY_VERIFY(view->hasActiveFocus());
+    QTRY_VERIFY(player.guestTicks() > protectedTicks);
+    QTest::keyClick(window, Qt::Key_Escape);
+    QTRY_COMPARE(player.phase(), PlayerModel::Paused);
+    QVERIFY(currentCpu().toObject().value("reused_retired").toInteger() > beforeRefusal);
+    QCOMPARE(durablePrefix(), QByteArray::fromHex("00000002"));
+#endif
     press(returnButton);
     QTRY_COMPARE(player.phase(), PlayerModel::Home);
     QVERIFY(save.open(QIODevice::ReadOnly));

@@ -48,6 +48,7 @@ fn main() {
         "native/texture-load-tile-state.patch",
         "native/host-import.patch",
         "native/vi-staging-allocation.patch",
+        "native/repeat-scanout.patch",
         "native/vi-deinterlace.patch",
         "native/llvmpipe-shader.patch",
         "native/upload-only.patch",
@@ -57,6 +58,7 @@ fn main() {
         "native/frontend-workers.patch",
         "native/command-ring-wait.patch",
         "native/cycle1-texel1.patch",
+        "native/mirror-read-pages.patch",
     ];
     let granite_patches = [
         "native/host-texture-allocation.patch",

@@ -60,7 +60,7 @@ pub use execution::{
 };
 pub use is_viewer::{IsViewerAttachError, IsViewerOutput};
 pub use m1::{
-    Accessory, AudioBatch, CONTROLLER_PAK_BYTES, CartridgeClock, ControllerState,
+    Accessory, AudioBatch, CONTROLLER_PAK_BYTES, CartridgeClock, ControllerPolls, ControllerState,
     GUEST_TICKS_PER_SECOND, GameBoyCartridge, GameBoyCartridgeError, GameBoyClock, GameBoyMapper,
     PakChange, PakChangeError, SnapshotError, VideoError, VideoFrame,
 };

@@ -301,18 +301,26 @@ impl Rsp {
         }
     }
 
-    pub(crate) fn read_reg(&mut self, physical: PhysicalAddress) -> Option<u32> {
-        let address = Self::register_address(physical)?;
+    /// Side-effect-free control words at a decoded SP register address.
+    pub(crate) fn status_or_pc(&self, address: PhysicalAddress) -> Option<u32> {
         match address {
             Self::SP_STATUS => Some(u32::from(self.status())),
-            Self::SP_SEMAPHORE => Some(self.read_semaphore()),
             // Running reads complete with unspecified data. Use the modeled
             // PC as a deterministic sample without disturbing execution.
             Self::SP_PC => Some(u32::from(self.pc)),
-            _ => self
-                .dma
-                .read(address.0.wrapping_sub(Self::SP_REGISTER_BASE)),
+            _ => None,
         }
+    }
+
+    pub(crate) fn read_reg(&mut self, physical: PhysicalAddress) -> Option<u32> {
+        let address = Self::register_address(physical)?;
+        if address == Self::SP_SEMAPHORE {
+            return Some(self.read_semaphore());
+        }
+        self.status_or_pc(address).or_else(|| {
+            self.dma
+                .read(address.0.wrapping_sub(Self::SP_REGISTER_BASE))
+        })
     }
 
     pub(crate) fn write_reg(&mut self, physical: PhysicalAddress, value: u32) -> bool {
@@ -724,19 +732,11 @@ impl Rsp {
                     return Err(unsupported);
                 }
             }
-            0x12 if word & 0x7f == 0 => {
-                let vector = ((word >> 11) & 31) as usize;
-                let byte = ((word >> 7) & 15) as usize;
-                match rs {
-                    0 => self.write_register(rt, self.vector.read_scalar(vector, byte)),
-                    4 => self.vector.write_scalar(vector, byte, right),
-                    2 => {
-                        self.write_register(rt, self.vector.read_control(vector));
-                    }
-                    6 => self.vector.write_control(vector, right),
-                    _ => return Err(unsupported),
-                }
-            }
+            0x12 if word & 0x7f == 0 => match move_vector(&mut self.vector, word, right) {
+                Some(Some(value)) => self.write_register(rt, value),
+                Some(None) => {}
+                None => return Err(unsupported),
+            },
             0x20 => self.write_register(
                 rt,
                 i8::from_be_bytes(self.memory.read_dmem(address)) as i32 as u32,
@@ -775,76 +775,11 @@ impl Rsp {
         Ok(broke)
     }
 
-    /// LWC2 or SWC2 data effects only. A timed block already owns the
-    /// instruction's PC advance and any delay-slot transition.
+    /// LWC2 or SWC2 data effects only, with the live base register.
     #[inline(always)]
     fn transfer_vector_memory(&mut self, word: u32) -> bool {
-        let opcode = word >> 26;
-        let left = self.registers[((word >> 21) & 31) as usize];
-        let rt = ((word >> 16) & 31) as usize;
-        let subtype = (word >> 11) & 31;
-        let offset = ((word << 25) as i32) >> 25; // signed seven-bit displacement
-        let width = match subtype {
-            0..=3 => 1usize << subtype,
-            4 | 5 | 8..=11 => 16,
-            6 | 7 => 8,
-            _ => return false,
-        };
-        let address = left.wrapping_add_signed(offset * width as i32);
-        let element = ((word >> 7) & 15) as usize;
-        match (opcode, subtype) {
-            (0x32, 0..=3) => {
-                self.vector
-                    .load_bytes(&self.memory, rt, element, address, width);
-            }
-            (0x3a, 0..=3) => {
-                self.vector
-                    .store_bytes(&mut self.memory, rt, element, address, width);
-            }
-            (0x32, 4 | 5) => {
-                self.vector
-                    .load_quad(&self.memory, rt, element, address, subtype == 5);
-            }
-            (0x3a, 4 | 5) => {
-                self.vector
-                    .store_quad(&mut self.memory, rt, element, address, subtype == 5);
-            }
-            (0x32, 6..=8) => {
-                self.vector
-                    .load_packed(&self.memory, rt, element, address, subtype);
-            }
-            (0x3a, 6 | 7) => {
-                self.vector
-                    .store_packed(&mut self.memory, rt, element, address, subtype == 7);
-            }
-            (0x3a, 8) => {
-                self.vector
-                    .store_half_vector(&mut self.memory, rt, element, address);
-            }
-            (0x32, 9) => {
-                self.vector
-                    .load_fractional(&self.memory, rt, element, address);
-            }
-            (0x3a, 9) => {
-                self.vector
-                    .store_fractional(&mut self.memory, rt, element, address);
-            }
-            (0x32, 10) => {} // The LWV encoding retires without a transfer.
-            (0x3a, 10) => {
-                self.vector
-                    .store_whole(&mut self.memory, rt, element, address);
-            }
-            (0x32, 11) => {
-                self.vector
-                    .load_transposed(&self.memory, rt, element, address);
-            }
-            (0x3a, 11) => {
-                self.vector
-                    .store_transposed(&mut self.memory, rt, element, address);
-            }
-            _ => return false,
-        }
-        true
+        let base = self.registers[((word >> 21) & 31) as usize];
+        transfer_vector(&mut self.vector, &mut self.memory, base, word)
     }
 
     fn scalar_alu(word: u32, left: u32, right: u32) -> Option<u32> {
@@ -922,4 +857,88 @@ fn advance_clocks(next: &mut u64, step: &mut u64, clocks: u64) {
         *next += *step;
         *step = 3 - *step;
     }
+}
+
+/// LWC2 or SWC2 data effects with base register value `left`.
+#[inline(always)]
+fn transfer_vector(
+    vector: &mut VectorUnit,
+    memory: &mut SpLocalMemory,
+    left: u32,
+    word: u32,
+) -> bool {
+    let opcode = word >> 26;
+    let rt = ((word >> 16) & 31) as usize;
+    let subtype = (word >> 11) & 31;
+    let offset = ((word << 25) as i32) >> 25; // signed seven-bit displacement
+    let width = match subtype {
+        0..=3 => 1usize << subtype,
+        4 | 5 | 8..=11 => 16,
+        6 | 7 => 8,
+        _ => return false,
+    };
+    let address = left.wrapping_add_signed(offset * width as i32);
+    let element = ((word >> 7) & 15) as usize;
+    match (opcode, subtype) {
+        (0x32, 0..=3) => {
+            vector.load_bytes(memory, rt, element, address, width);
+        }
+        (0x3a, 0..=3) => {
+            vector.store_bytes(memory, rt, element, address, width);
+        }
+        (0x32, 4 | 5) => {
+            vector.load_quad(memory, rt, element, address, subtype == 5);
+        }
+        (0x3a, 4 | 5) => {
+            vector.store_quad(memory, rt, element, address, subtype == 5);
+        }
+        (0x32, 6..=8) => {
+            vector.load_packed(memory, rt, element, address, subtype);
+        }
+        (0x3a, 6 | 7) => {
+            vector.store_packed(memory, rt, element, address, subtype == 7);
+        }
+        (0x3a, 8) => {
+            vector.store_half_vector(memory, rt, element, address);
+        }
+        (0x32, 9) => {
+            vector.load_fractional(memory, rt, element, address);
+        }
+        (0x3a, 9) => {
+            vector.store_fractional(memory, rt, element, address);
+        }
+        (0x32, 10) => {} // The LWV encoding retires without a transfer.
+        (0x3a, 10) => {
+            vector.store_whole(memory, rt, element, address);
+        }
+        (0x32, 11) => {
+            vector.load_transposed(memory, rt, element, address);
+        }
+        (0x3a, 11) => {
+            vector.store_transposed(memory, rt, element, address);
+        }
+        _ => return false,
+    }
+    true
+}
+
+/// MFC2, CFC2, MTC2 or CTC2 with RT holding `right`: `Some` of the value
+/// for RT, if the move writes one, or `None` for another COP2 move.
+#[inline(always)]
+fn move_vector(vector: &mut VectorUnit, word: u32, right: u32) -> Option<Option<u32>> {
+    let register = ((word >> 11) & 31) as usize;
+    let byte = ((word >> 7) & 15) as usize;
+    Some(match (word >> 21) & 31 {
+        0 => Some(vector.read_scalar(register, byte)),
+        2 => Some(vector.read_control(register)),
+        4 => {
+            vector.write_scalar(register, byte, right);
+            None
+        }
+        6 => {
+            vector.write_control(register, right);
+            None
+        }
+        _ => return None,
+    })
 }

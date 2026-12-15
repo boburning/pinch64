@@ -48,6 +48,20 @@ def native_report():
     return result
 
 
+def interval_report(policy="stop"):
+    result = native_report()
+    # First entry retires 35 words before the boundary and the second
+    # retires 40 after. Ten ordinary words follow the boundary.
+    result["execution"]["interval"] = {
+        "policy": policy, "after_request": 1, "status": "measured",
+        "elapsed_ns": 25000, "entries": 1, "zero_retirement_entries": 0,
+        "native_retired": 40, "reference_retired": 10,
+        "compilation_attempts": 0, "compiled_regions": 0,
+        "compiled_bytes": 0, "compilation_ns": 0,
+    }
+    return result
+
+
 def rsp_report(enabled=True):
     result = report()
     # Two generated words, one helper, an exit-only jump and a BREAK.
@@ -166,6 +180,100 @@ class BenchmarkDiagnostics(unittest.TestCase):
         self.assertEqual(self.run_comparison(
             empty, native_report(), ("--engine", "native", "--engine", "native"),
         ), "candidate: total CPU retirements differ between native samples: baseline 0; current 100")
+
+    def test_cpu_interval_compares_matching_work_without_crediting_preparation(self):
+        demand = interval_report("demand")
+        demand["execution"].update(compiled_regions=2, compiled_bytes=130, compilation_ns=17000,
+                                   native_retired=80, reference_retired=20)
+        demand["execution"]["interval"].update(
+            compilation_attempts=2, compiled_regions=1, compiled_bytes=66, compilation_ns=5000,
+            native_retired=45, reference_retired=5,
+        )
+        options = ("--arg=--engine=native", "--cpu-interval", "demand:1", "--cpu-interval", "stop:1")
+        result = self.run_comparison(demand, interval_report(), options)
+        first, second = [b["execution_samples"][0] for b in result["builds"]]
+        self.assertEqual(first["cpu_interval_total_retired"], 50)
+        self.assertEqual(first["cpu_interval_native_retirement_fraction"], 0.9)
+        self.assertEqual(second["cpu_interval_native_retirement_fraction"], 0.8)
+        self.assertEqual(second["stats"]["interval"]["compilation_attempts"], 0)
+        changed = interval_report()
+        changed["execution"]["interval"]["reference_retired"] -= 1
+        self.assertIn("interval retirement totals differ",
+                      self.run_comparison(demand, changed, options))
+        changed = interval_report()
+        changed["fields"][1]["audio"]["sha256"] = "changed"
+        self.assertIn("/fields/1/audio", self.run_comparison(demand, changed, options))
+
+    def test_cpu_interval_rejects_inconsistent_evidence_even_with_matching_totals(self):
+        options = ("--engine", "reference", "--engine", "native",
+                   "--cpu-interval", "none", "--cpu-interval", "stop:1")
+        for changes in ({"status": "not_reached"}, {"after_request": True},
+                        {"after_request": 2}, {"policy": "demand"}, {"unknown": 0},
+                        {"native_retired": 75}, {"reference_retired": 26},
+                        {"entries": 0}, {"entries": 2}, {"elapsed_ns": -1},
+                        {"zero_retirement_entries": 1}, {"compiled_bytes": 1},
+                        {"compiled_regions": 1}, {"compilation_attempts": 1},
+                        {"compilation_ns": 1}, {"compilation_attempts": False}):
+            with self.subTest(changes=changes):
+                candidate = interval_report()
+                candidate["execution"]["interval"].update(changes)
+                self.assertIsInstance(self.run_comparison(report(), candidate, options), str)
+        for tick in (49, 151):
+            candidate = interval_report()
+            candidate["fields"][0]["ticks"] = tick
+            self.assertIn("interval clocks", self.run_comparison(report(), candidate, options))
+        self.assertIn("unsupported execution", self.run_comparison(report(), native_report(), options))
+        self.assertIn("unsupported execution", self.run_comparison(report(), interval_report(), options[:4]))
+
+    def test_cold_cpu_interval_must_cover_every_counter_and_has_no_prepared_code(self):
+        options = ("--engine", "reference", "--engine", "native",
+                   "--cpu-interval", "none", "--cpu-interval", "stop:0")
+        candidate = interval_report()
+        stats = candidate["execution"]
+        span = stats["interval"]
+        span["after_request"] = 0
+        self.assertIn("whole-run", self.run_comparison(report(), candidate, options))
+        stats.update(compiled_regions=0, compiled_bytes=0, compilation_ns=0)
+        span.update({k: stats[k] for k in bench.INTERVAL_DELTAS})
+        self.assertIn("compilation evidence", self.run_comparison(report(), candidate, options))
+        for sample in (stats, span):
+            sample.update(entries=0, native_retired=0, reference_retired=0)
+        for key in bench.NATIVE_COUNTERS:
+            stats[key] = 0
+        for key in bench.NATIVE_REFUSALS:
+            stats["fallback"][key] = 0
+        result = self.run_comparison(report(), candidate, options)
+        sample = result["builds"][1]["execution_samples"][0]
+        self.assertIsNone(sample["cpu_interval_native_retirement_fraction"])
+        for counters, key in [(stats, "iterations"), (stats, "word_reads"),
+                              (stats["fallback"], "compile_failure")]:
+            counters[key] = 1
+            self.assertIn("cold compilation", self.run_comparison(report(), candidate, options))
+            counters[key] = 0
+
+    def test_native_requirement_checks_the_selected_interval_even_on_successful_exit(self):
+        options = ("--arg=--engine=native", "--arg=--require-native-retirement")
+        candidate = interval_report()
+        stats = candidate["execution"]
+        stats.update(entries=1, native_retired=35, reference_retired=65)
+        stats["interval"].update(entries=0, native_retired=0, reference_retired=50)
+        interval = ("--cpu-interval", "demand:1", "--cpu-interval", "stop:1")
+        self.assertIn("--require-native-retirement", self.run_comparison(
+            interval_report("demand"), candidate, options + interval,
+        ))
+        del stats["interval"]
+        stats.update(entries=0, native_retired=0, reference_retired=100)
+        self.assertIn("--require-native-retirement", self.run_comparison(
+            native_report(), candidate, options,
+        ))
+
+    def test_cpu_interval_rejects_impossible_elapsed_time_and_compiler_calls(self):
+        options = ("--arg=--engine=native", "--cpu-interval", "none", "--cpu-interval", "demand:1")
+        for key, value, message in (("elapsed_ns", 2**64 - 1, "process sample"),
+                                    ("compilation_attempts", 301, "compilation evidence")):
+            candidate = interval_report("demand")
+            candidate["execution"]["interval"][key] = value
+            self.assertIn(message, self.run_comparison(native_report(), candidate, options))
 
     def test_rsp_issue_totals_are_independent_of_host_work_and_cpu_engine(self):
         ordinary, compiled = rsp_report(False), rsp_report()
@@ -373,6 +481,12 @@ class BenchmarkDiagnostics(unittest.TestCase):
 
     def test_conflicting_or_incomplete_engine_selection_fails_before_launch(self):
         for options in (("--engine", "native"),
+                        ("--arg=--require-native-retirement",),
+                        ("--cpu-interval", "none"),
+                        ("--cpu-interval", "none", "--cpu-interval", "stop:0"),
+                        ("--arg=--cpu-interval=demand:0",),
+                        ("--arg=--engine=native", "--cpu-interval", "stop:+1", "--cpu-interval", "none"),
+                        ("--arg=--engine=native", "--cpu-interval", "demand:120", "--cpu-interval", "none"),
                         ("--rsp-blocks", "on"),
                         ("--rsp-blocks", "on", "--rsp-blocks", "off",
                          "--arg=--require-rsp-segment"),

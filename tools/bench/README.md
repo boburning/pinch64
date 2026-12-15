@@ -18,13 +18,16 @@ by a small original guest that programs the VI before its main loop, so
 | Image | Guest work | What it measures |
 |---|---|---|
 | `calls.z64` | Calls a leaf 1,048,576 times and copies the link in the slot | Generated call loop and link forwarding |
+| `two-calls.z64` | Calls an earlier leaf twice per iteration with different arguments | Short callers sharing a callee across native blocks |
 | `likely.z64` | Counts every other delay slot of a BEQL | Annulled slot and discarded clock |
 | `leaves.z64` | Adds four dependent operations before each return in `calls` | Register work inside a generated call loop |
 | `compute.z64` | Loads, stores, ALU work and a taken branch in cached KSEG0 RAM; no device access | CPU execution and per-tick cost, including eligible native loop work |
 | `product.z64` | Mixes both halves of a MULTU product into a cached word in the branch slot | Native HI/LO updates, multiply timing and dependent loads across iterations |
 | `weighted.z64` | Multiplies packed node values by 16 to recover the next address and weight | MULTU, dependent MFLO and MFHI, both sums, cached pointer chasing |
 | `palette.z64` | Expands 1,024 indices through a four-word palette | Resident byte and word lookups, uncached halfword output in a branch slot |
+| `posted.z64` | Writes 8,192 seven-word records to uncached RAM | Consecutive SW, store-buffer admission and continued execution after a generated exit |
 | `clock.z64` | Subtracts consecutive Count samples and masks Status | Live COP0 reads, immediate ALU interlocks and repeated passes |
+| `deadline.z64` | Polls idle SP registers and memory until a Count deadline | Whole iterations, interlocks and a changing cached timestamp |
 | `filter.z64` | Counts and sums the interior values in 1,024 rows of sixteen consecutive integers | Two forward branches, their slots and the loop backedge |
 | `checked.z64` | Accumulates a running sum of signed bytes into a 64-bit total | LB to ADDI interlock, signed ADD and DADD, DADDI in a loop slot |
 | `odds.z64`, `odds-sparse.z64` | Sum odd numbers while keeping fifteen of sixteen inputs or the complementary one | Identical prefix length, opposite branch frequencies and a shared backedge |
@@ -171,6 +174,21 @@ for rom in calls leaves; do
 done
 ```
 
+In `two-calls`, iteration `i` passes `i` and `i − 1` to the same leaf.
+The arguments sum to the first `n` odd numbers, or `n²`, for
+`n = 1,048,583`. Each trip also adds the links 0x800004d8 and 0x800004e4.
+Check the low words of the trip count, visit count, argument sum, link
+sum and final link. For timing use 24 fields without the stop. Compare
+generated and ordinary instructions as well as time. The two calls can
+execute in separate blocks without compiling the whole loop.
+
+```sh
+for engine in reference native; do
+  pinch64 cartridge run --fields 24 --engine "$engine" --format json \
+    --until-memory 0x300000:001000070020000e00e000319bc04424800004e4 two-calls.z64
+done
+```
+
 For `likely`, both successors are PC+8. Of 1,048,576 decisions, the
 524,288 even countdown values execute the increment in the slot. Check
 `--until-memory 0x300000:0010000000080000` with each engine. Use 16 fields
@@ -200,6 +218,20 @@ for engine in reference native; do
 done
 ```
 
+For `posted`, each record at 0x200000 + 28 × index ends with the
+running XOR and sum. XOR of 1 through 8,192 is 0x2000. Applied to
+0x02030405 this gives 0x02032405. Their sum is 8,192 × 8,193 / 2,
+or 0x02001000. Check the final eight bytes of the last record. For
+timing, omit the stop and compare 24 requests. The stores themselves
+remain ordinary work on both engines.
+
+```sh
+for engine in reference native; do
+  pinch64 cartridge run --fields 4 --engine "$engine" --format json \
+    --until-memory 0x237ff8:0203240502001000 posted.z64
+done
+```
+
 For `clock`, eight instructions including the branch slot and two
 interlocks take ten clocks. Count advances once per two clocks, so the
 last two samples differ by five even across wrap. Status has IM0 set
@@ -210,6 +242,23 @@ timing. Check generated retirement and repeated passes separately.
 for engine in reference native; do
   pinch64 cartridge run --fields 4 --engine "$engine" --format json \
     --until-memory 0x300000:0000000500000100 clock.z64
+done
+```
+
+For `deadline`, count from the timestamp MFC0 through the instruction
+before the expiry sample. Seven issues in the helper, two on return and
+twelve in the next lap incur five interlocks (two local loads, one
+cached store, one cached load and one Count read). Add two 38-clock
+register waits and two 27-clock local waits. The total is 156 clocks,
+or 78 Count increments on either phase. The adjacent result is
+`((3 + HALT) ^ PC ^ DMEM ^ IMEM) << 2`,
+with inputs 1, 4, 0x56 and 0x4b. Check the pair on both engines, then
+omit the stop for timing. Skipped issues count as reference work.
+
+```sh
+for engine in reference native; do
+  pinch64 cartridge run --fields 4 --engine "$engine" --format json \
+    --until-memory 0x300000:0000004e00000074 deadline.z64
 done
 ```
 
@@ -458,6 +507,44 @@ and raw retail output out of shared evidence, as the
 and [compatibility evidence](../../docs/TESTING.md#compatibility-evidence-levels)
 describe; publish only cleared aggregates such as fields/s.
 
+### Measure CPU compilation and reuse
+
+Use the [CPU interval](../../docs/TESTING.md#measure-a-native-cpu-interval)
+to compare continued demand compilation with guarded reuse and ordinary
+execution. Repeat `--cpu-interval` once per build, in build order. Use
+`none` to omit measurement on an arm, including any reference arm.
+This example compares the same executable from two points on either
+side of the workload change in `phases`.
+
+```sh
+exe="$comparison/candidate/pinch64"
+for n in 12 16; do
+  python3 -I tools/bench/bench.py --fields 26 --runs 4 --timeout 30 --format json \
+    --engine native --engine native --cpu-interval "demand:$n" --cpu-interval "stop:$n" \
+    "$comparison/phases.z64" "$exe" "$exe" > "$comparison/phases-$n.json"
+done
+```
+
+Check the `0x300000:002100007bbae000` guest marker separately. An early marker can
+end a run before its interval. Check the number of compiler calls, generated
+and ordinary retirements and elapsed time in each sample's `stats.interval`.
+Look for work missed by the stopped engine when a new loop appears, then
+repeat after the loop has had time to compile. Try `stop:0` to check a cold
+start and `--arg=--roundtrip-after=16` to check a restore.
+
+The comparator checks the requested policy, boundary, counters and guest
+clock limits for both parts of the run. It allows up to three compiler
+calls per interval tick for the loop, its optional prefix and a block.
+Interval wall time must fit in the process sample with a millisecond for
+clock resolution. With `--arg=--require-native-retirement`, every arm
+must use the native engine and retire generated work in its selected
+interval or, for `none`, across the run. Samples with the same boundary
+must agree on `cpu_interval_total_retired`. The corresponding
+`cpu_interval_native_retirement_fraction` is the generated share, or
+`null` for no retirements. Keep preparation cost and full-process wall
+time alongside the interval samples. Compiling less can slow a run when
+ordinary execution costs more than the saved work.
+
 ### Compare RSP execution
 
 Stage a headless build with `--features native-rsp`. Repeat `--rsp-blocks`
@@ -522,6 +609,101 @@ inside the block and wait for its child processes to finish there. After
 acquiring the lease, check that the host is idle before collecting timings.
 This check also covers programs outside the lease and any surviving child
 after a launcher failure.
+
+## Reproduce player and regression results
+
+### Compare paced Qt sessions
+
+Use [Qt diagnostics](../../frontend/qt/README.md) with
+`PINCH64_INPUT_DIGEST=1` and a fresh process per observation. Keep the
+cartridge revision, starting progress, route, host, device, cache and RSP
+settings fixed. Compare uninterrupted runs at the same request boundary.
+Capture while running from a local test driver or export from Diagnostics
+after pausing at the boundary. Pause clears the queue. The tool uses
+session totals and the most recent complete worker window.
+
+```sh
+python3 -I tools/bench/player.py control.json candidate.json repeat-control.json
+```
+
+Each sample retains its build hash and counters in capture order. Signed
+differences use the first sample as the baseline. Check repeat variation,
+late work, callback deficits, inserted silence, drops and available native
+CPU work separately. The comparator rejects different input digests,
+request counts, guest audio batch totals, window durations or reported
+backend and configuration mismatches. It needs active audio demand.
+Check actual controller reads, guest output and audible continuity separately.
+Qt omits cartridge identity and original save bytes. Keep input fingerprints
+and local reports private. A lower shortage count alone cannot establish
+smoother playback.
+
+### Carry ordinary progress through a fresh process
+
+For the [first-star route](https://github.com/boburning/pinch64/issues/31#issuecomment-7732824199),
+use a private, canonical Super Mario 64 NTSC-U revision 0 image and two
+[headless scripts](../../docs/TESTING.md#headless-cartridge-field-runs).
+Earn the star on a blank file and choose Save & Continue. In the second
+script load File A and perform a known action in a course. Specify the
+complete save SHA-256 after each objective from independently inspected
+progress, including unchanged slots. If the save stays unchanged, also
+supply `--render --resume-rgb HEX` for the expected final resumed scanout
+on the tested renderer. Choose a frame that distinguishes a missed action.
+Use `--expansion-pak` for the 8 MiB route.
+
+The following public example needs only Rust and Python. The authored guest
+increments the erased SRAM word to zero, then to one after restart. The
+other 32,764 bytes stay erased. It polls A on the first boot and B on return.
+Run from the repository root.
+
+```sh
+work=$(mktemp -d)
+cargo build --locked -p pinch64-headless
+rustc --edition 2024 crates/pinch64-desktop/examples/four-port-probe.rs -o "$work/probe"
+"$work/probe" --count-sram > "$work/counter.z64"
+printf '0 0x8000 0 0\n1 0x0000 0 0\nend 3\n' > "$work/earn"
+printf '0 0x4000 0 0\n1 0x0000 0 0\nend 3\n' > "$work/resume"
+python3 -I tools/bench/cold_return.py target/debug/pinch64 "$work/counter.z64" \
+  --timeout 60 --poll 1 40000000 \
+  --earn "$work/earn" 3 8aad8d140170d87a9ec2b748f22aa5b2428a2151579094da3f4693dc97863921 \
+  --resume "$work/resume" 3 5c74a86aa53ac33571c2d95e0beaddf1ac8c7a808c1b219abd08148039015ecd
+```
+
+`--poll` names a one-based request in the second process. Its last port-one
+reply must match the four non-neutral Joybus bytes supplied in hex. Changing
+the expectation to `80000000` must fail. The save check requires completed
+writes and verifies the file mounted on reboot and preserved on disk.
+The temporary files are removed on exit. A poll proves the controller was
+read. Use a missed-action control to establish an input-dependent objective.
+This checks the headless cartridge session. Installed Qt and real RetroArch
+still need separate play, exit and resume observations.
+
+### Resume a headless comparison
+
+Use two stable executable copies and a trusted, private local directory
+on a filesystem with hard links. Run again with the same arguments after
+an interruption. Adding or reordering images preserves earlier matches.
+
+```sh
+python3 -I tools/bench/sweep.py --cache "$comparison/matches" --fields 120 --timeout 60 \
+  "$comparison/base/pinch64" "$comparison/candidate/pinch64" \
+  "$comparison/idle.z64" "$comparison/tone.z64"
+```
+
+Each fresh case compares both v2 reports through `bench.py`, including
+input digests, port observations, audio, state and save evidence. Use
+`--input SCRIPT` for a shared route. For compiled paths, supply one
+`--engine` or `--rsp-blocks` choice per build. Enabled paths require
+generated work. For rendering, pass `--renderer "$device"` with the exact
+`renderer` string from a fresh `cartridge run --render --format json`
+preflight on this host. Both builds must name it and produce scanout.
+
+Only matches get a checkpoint. Failures exit nonzero and retry on the next
+run. The key covers the executable files, image, script, checker sources,
+options, host identity and renderer settings. Keep inputs fixed throughout.
+Use a fresh directory after an external runtime or driver change, for
+independent verification, or if a checkpoint is damaged. Skips do not
+launch the programs or recheck the actual device. No wall times are reused.
+Keep stderr private because a failing child can report paths or inputs.
 
 ## Fixed-work RDPQ comparison
 
@@ -773,3 +955,24 @@ gprofng display text -limit 15 -functions /tmp/bench/compute.er
 gprofng display text -source '<pinch64_core::machine::Machine>::run' \
   /tmp/bench/compute.er > /tmp/bench/compute-source.txt
 ```
+
+On Linux, macOS and Windows,
+[samply](https://github.com/mstange/samply) records a sampled profile of
+every thread without system packages. Pinch64 writes no perf map or
+jitdump, so samples in generated code show as unnamed addresses. It is a
+developer tool, not a dependency of any crate. Cargo development
+dependencies cannot install binaries, so each contributor installs the
+pinned version into their own Cargo bin directory:
+
+```sh
+cargo install --locked samply@0.13.1
+samply record --save-only -o /tmp/bench/compute.json.gz -- \
+  target/release/pinch64 cartridge run --fields 60 /tmp/bench/compute.z64
+samply load /tmp/bench/compute.json.gz
+```
+
+On Windows samply records through ETW, which may ask for administrator
+rights. On Linux a non-root user needs `kernel.perf_event_paranoid` of 1 or lower,
+for example `echo 1 | sudo tee /proc/sys/kernel/perf_event_paranoid` until the
+next boot. Keep profiles of retail cartridges on the machine that ran them.
+They hold guest code addresses and timings for that title.

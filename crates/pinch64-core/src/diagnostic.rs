@@ -883,7 +883,7 @@ impl Machine {
             pif_rom: self.pif_rom.clone(),
             rsp: self.rsp.clone(),
             pi: self.pi,
-            cartridge_si: self.cartridge_si.clone(),
+            cartridge_si: self.cartridge_si.as_ref().map(Si::snapshot),
             cartridge_ai: self.cartridge_ai.clone(),
             vi: self.vi.clone(),
             mi: self.mi,

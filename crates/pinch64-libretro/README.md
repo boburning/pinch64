@@ -65,8 +65,10 @@ instructions. The latter reports the generated and reference counts up
 to that point on the current timeline, once per load. Reference fallback
 is expected. Compilation can introduce pauses.
 
-Reset can reuse guarded blocks from the same game. Loading a state starts
-with an empty code cache. A rejected state leaves that cache intact.
+Reset and successful state loads can reuse guarded CPU blocks within the
+same loaded game. Only blocks that retired instructions on the previous
+timeline can survive. Unloading the game drops the cache. A rejected
+state leaves it intact.
 States contain no generated code and require the same core sources and
 features. Switching builds can invalidate states. Keep the original core
 and its states together. Ordinary save files keep their [layout](#save-file-layout).

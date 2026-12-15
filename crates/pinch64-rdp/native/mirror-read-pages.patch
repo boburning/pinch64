@@ -1,0 +1,24 @@
+--- a/rdp_renderer.cpp
++++ b/rdp_renderer.cpp
+@@ -2525,13 +2525,14 @@
+ 	if (byte_count == 0)
+ 		return;
+ 
+-	uint32_t start_page = base_addr / ImplementationConstants::IncoherentPageSize;
+-	uint32_t end_page = (base_addr + byte_count - 1) / ImplementationConstants::IncoherentPageSize + 1;
+-	start_page &= incoherent.num_pages - 1;
+-	end_page &= incoherent.num_pages - 1;
+-
+-	uint32_t page = start_page;
+-	while (page != end_page)
++	// Count touched pages before wrapping. A full lap would otherwise
++	// have the same masked endpoints as an empty range.
++	constexpr unsigned page_size = ImplementationConstants::IncoherentPageSize;
++	uint64_t last = uint64_t(base_addr % page_size) + byte_count - 1;
++	unsigned count = std::min(incoherent.num_pages, unsigned(last / page_size) + 1);
++
++	uint32_t page = (base_addr / page_size) & (incoherent.num_pages - 1);
++	for (unsigned i = 0; i < count; i++)
+ 	{
+ 		bool pending_writes = (incoherent.page_to_pending_readback[page / 32] & (1u << (page & 31))) != 0 ||
+ 		                      incoherent.pending_writes_for_page[page].load(std::memory_order_relaxed) != 0;

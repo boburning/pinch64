@@ -1,0 +1,124 @@
+--- a/rdp_device.hpp
++++ b/rdp_device.hpp
+@@ -186,6 +186,7 @@
+ 	void set_vi_register(VIRegister reg, uint32_t value);
+ 
+ 	Vulkan::ImageHandle scanout(const ScanoutOptions &opts = {});
++	bool repeat_scanout();
+ 	void scanout_sync(std::vector<RGBA> &colors, unsigned &width, unsigned &height, const ScanoutOptions &opts = {});
+ 	// A blank scanout succeeds. Returns false if readback staging allocation fails.
+ 	bool scanout_async_buffer(VIScanoutBuffer &buffer, const ScanoutOptions &opts = {});
+@@ -256,6 +257,8 @@
+ 	void init_renderer();
+ 	void enqueue_command_inner(unsigned num_words, const uint32_t *words);
+ 
++	void flush_dump_memory();
++	void prepare_scanout(Vulkan::Fence *upload);
+ 	Vulkan::ImageHandle scanout(const ScanoutOptions &opts, VkImageLayout target_layout);
+ 
+ #define OP(x) void op_##x(const uint32_t *words)
+--- a/rdp_device.cpp
++++ b/rdp_device.cpp
+@@ -877,9 +877,7 @@
+ {
+ 	if (dump_writer && !dump_in_command_list)
+ 	{
+-		wait_for_timeline(signal_timeline());
+-		dump_writer->flush_dram(begin_read_rdram(), rdram_size);
+-		dump_writer->flush_hidden_dram(begin_read_hidden_rdram(), hidden_rdram->get_create_info().size);
++		flush_dump_memory();
+ 		dump_in_command_list = true;
+ 	}
+ 
+@@ -1084,16 +1082,23 @@
+ 	}
+ }
+ 
+-Vulkan::ImageHandle CommandProcessor::scanout(const ScanoutOptions &opts, VkImageLayout target_layout)
++void CommandProcessor::flush_dump_memory()
++{
++	wait_for_timeline(signal_timeline());
++	// The timeline worker has published completed writes to host RDRAM.
++	// A device mirror may be unmappable or contain only a subset of pages.
++	dump_writer->flush_dram(is_host_coherent ? begin_read_rdram() : host_rdram, rdram_size);
++	dump_writer->flush_hidden_dram(begin_read_hidden_rdram(), hidden_rdram->get_create_info().size);
++}
++
++void CommandProcessor::prepare_scanout(Vulkan::Fence *upload)
+ {
+ 	Vulkan::QueryPoolHandle start_ts, end_ts;
+ 	drain_command_ring();
+ 
+ 	if (dump_writer)
+ 	{
+-		wait_for_timeline(signal_timeline());
+-		dump_writer->flush_dram(begin_read_rdram(), rdram_size);
+-		dump_writer->flush_hidden_dram(begin_read_hidden_rdram(), hidden_rdram->get_create_info().size);
++		flush_dump_memory();
+ 		dump_writer->end_frame();
+ 	}
+ 
+@@ -1105,11 +1110,34 @@
+ 		{
+ 			unsigned offset, length;
+ 			vi.scanout_memory_range(offset, length);
+-			renderer.resolve_coherency_external(offset, length);
++			renderer.resolve_coherency_external(offset, length, upload);
+ 		}
+ 	}
+ 	renderer.unlock_command_processing();
+-
++}
++
++bool CommandProcessor::repeat_scanout()
++{
++	if (vi.previous_frame_blank)
++		return false;
++
++	// Identical progressive pixels with the default options. Keep the
++	// previous image and layout, including for the next ordinary field.
++	Vulkan::Fence upload;
++	prepare_scanout(&upload);
++	// The ordinary readback waits for the GPU. Here we must retire the
++	// upload itself before another field can overwrite its staging pages.
++	if (!is_host_coherent && (!upload || !upload->wait_timeout(UINT64_MAX)))
++		return false;
++
++	vi.clear_per_scanline_state();
++	vi.last_valid_frame_count = vi.frame_count++;
++	return true;
++}
++
++Vulkan::ImageHandle CommandProcessor::scanout(const ScanoutOptions &opts, VkImageLayout target_layout)
++{
++	prepare_scanout(nullptr);
+ 	auto scanout = vi.scanout(target_layout, opts, renderer.get_scaling_factor());
+ 	return scanout;
+ }
+--- a/rdp_renderer.hpp
++++ b/rdp_renderer.hpp
+@@ -155,7 +155,7 @@
+ 
+ 	int resolve_shader_define(const char *name, const char *define) const;
+ 
+-	void resolve_coherency_external(unsigned offset, unsigned length);
++	void resolve_coherency_external(unsigned offset, unsigned length, Vulkan::Fence *upload);
+ 	void submit_update_upscaled_domain_external(Vulkan::CommandBuffer &cmd,
+ 	                                            unsigned addr, unsigned pixels, unsigned pixel_size_log2);
+ 	unsigned get_scaling_factor() const;
+--- a/rdp_renderer.cpp
++++ b/rdp_renderer.cpp
+@@ -2687,11 +2687,11 @@
+ 	cmd.end_region();
+ }
+ 
+-void Renderer::resolve_coherency_external(unsigned offset, unsigned length)
++void Renderer::resolve_coherency_external(unsigned offset, unsigned length, Vulkan::Fence *upload)
+ {
+ 	mark_pages_for_gpu_read(offset, length);
+ 	ensure_command_buffer();
+ 	resolve_coherency_host_to_gpu(*stream.cmd);
+-	device->submit(stream.cmd);
++	device->submit(stream.cmd, upload);
+ 	stream.cmd.reset();
+ }

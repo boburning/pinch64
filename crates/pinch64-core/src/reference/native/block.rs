@@ -65,8 +65,16 @@ struct Branch {
     // Number of words retired when the branch still owes its slot.
     slot: usize,
     target: Target,
-    take_when_true: bool,
+    // Jumps have no predicate. In particular, a call inside a block
+    // must ignore any flag left over from an earlier guard.
+    take_when: Option<bool>,
     likely: bool,
+}
+
+impl Branch {
+    fn taken(self, condition: bool) -> bool {
+        self.take_when.is_none_or(|value| value == condition)
+    }
 }
 
 // Indexed by retired count, including an empty prefix after a backedge.
@@ -76,7 +84,7 @@ struct Branch {
 struct Exit {
     // Byte offset of the sequential PC after the last retired word,
     // before applying a possible branch decision. Zero on an empty pass.
-    next: u32,
+    next: i32,
     clocks: u32,
     // Reserve the worst case at entry. Charge the actual waits at exit.
     max_ticks: u32,
@@ -86,8 +94,8 @@ struct Exit {
     branch: Option<Branch>,
 }
 
-// A forward branch can join a second span after its common slot.
-// The spans are adjacent in generated code and disjoint in guest memory.
+// One branch or direct call can join a second span after its slot.
+// The callee can precede the caller in guest memory.
 #[derive(Clone, Copy)]
 struct TakenPath {
     prefix: usize,
@@ -106,6 +114,10 @@ struct Block {
 }
 
 impl Cache {
+    pub(super) fn has_charges(&self) -> bool {
+        self.charges != 0
+    }
+
     pub(super) fn for_restart(mut self) -> Self {
         let mut charges = 0;
         for site in &mut self.sites {
@@ -168,8 +180,11 @@ impl Cache {
         })
     }
 
-    fn site(&mut self, pc: VirtualAddress) -> Option<usize> {
+    fn site(&mut self, pc: VirtualAddress, compilation_stopped: bool) -> Option<usize> {
         if self.sites.is_empty() {
+            if compilation_stopped {
+                return None;
+            }
             self.sites.resize_with(SLOTS, Site::default);
         }
         let index = Self::index(pc);
@@ -180,6 +195,9 @@ impl Cache {
                 return None;
             }
             return Some(index);
+        }
+        if compilation_stopped {
+            return None;
         }
         if self.charges == MAX_BLOCKS {
             // Limit churn to one eviction per full counter cycle,
@@ -405,8 +423,9 @@ fn discover(
             Some(path) => VirtualAddress(path.target.0 + (i - path.prefix) as u64 * 4),
             None => VirtualAddress(pc.0 + i as u64 * 4),
         };
-        // At most one forward i16 displacement and MAX_WORDS instructions.
-        let offset = (at.0 - pc.0) as u32;
+        // Both spans start in KSEG0, so even a backward call and the
+        // sequential PC after its last word fit a signed byte offset.
+        let offset = at.0 as i32 - pc.0 as i32;
         let Some(word) = machine.cached_kernel_instruction(at) else {
             break;
         };
@@ -475,7 +494,7 @@ fn discover(
                     slot: i + 1,
                     likely: decision.is_some_and(|(_, _, likely)| likely),
                     target,
-                    take_when_true,
+                    take_when: decision.map(|_| take_when_true),
                 });
                 clocks += previous.map_or(0, |p| p.internal_wait(word));
                 let needs_cop1 = cop1.required() || matches!(decision, Some((Predicate::Cop1, ..)));
@@ -510,6 +529,20 @@ fn discover(
                         },
                     };
                     steps.extend([transfer, step]);
+                    // A short caller alone would not earn a block. Try
+                    // the fixed callee in the same instruction view.
+                    if words.len() < MIN_WORDS
+                        && taken.is_none()
+                        && let Target::Direct(dest) = target
+                        && dest.is_kseg0()
+                    {
+                        taken = Some(TakenPath {
+                            prefix: words.len(),
+                            target: dest,
+                        });
+                        previous = producer;
+                        continue;
+                    }
                     break;
                 };
                 let Predicate::Integer(condition) = condition else {
@@ -596,6 +629,17 @@ fn discover(
         });
         previous = producer;
     }
+    let taken = taken.filter(|p| p.prefix < words.len());
+    if let Some(path) = taken
+        && let Step::Call { link } = steps[path.prefix - 2]
+    {
+        // The call's exits already name the target. Inside the block
+        // only the link write remains, visible even to a refused slot.
+        steps[path.prefix - 2] = Step::Write {
+            output: 31,
+            expression: lower_expression(Expression::Value(Operand::Constant(link))),
+        };
+    }
     // A warm successor can be absent or unsupported in the current
     // instruction view. Without a successor the guard ends the block.
     if let [.., step, _] = steps.as_mut_slice()
@@ -628,6 +672,7 @@ fn discover(
         return None;
     }
     cache.charges += 1;
+    stats.compilation_attempts += 1;
     let started = Instant::now();
     let code = CompiledBlock::compile(&steps);
     stats.compilation_ns += started.elapsed().as_nanos();
@@ -642,7 +687,7 @@ fn discover(
         .producer
         .map_or(0, |p| p.internal_wait(words[0]));
     Some(Box::new(Block {
-        taken: taken.filter(|p| p.prefix < words.len()),
+        taken,
         cop1,
         backedge_wait,
         words: words.into(),
@@ -665,45 +710,22 @@ impl Memory<'_> {
     // Called synchronously by generated code. Until all checks pass,
     // leave data, cache state and transfer counters untouched. In
     // particular, a miss must take the ordinary fill and visibility path.
-    fn access(&mut self, opcode: u32, raw: u64, value: u64) -> Option<u64> {
-        // Select the width once. Constant opcodes let the shared
-        // access checks and the transfer specialize together.
-        match opcode {
-            0x10 => {
-                let value = self.cop0.read_word(raw as u32, self.time, false)?;
-                // Only the first instruction can read Count. Advance
-                // the local sample for a possible next full pass.
-                if raw == 9 {
-                    // A final slot's wait can extend past the last guest
-                    // clock. Only the unused next sample can saturate.
-                    self.time =
-                        GuestTime::from_ticks(self.time.ticks().saturating_add(self.pass_ticks));
-                }
-                Some(super::super::sign_extend_word(value))
-            }
-            0x20 => self.checked(0x20, raw, value),
-            0x21 => self.checked(0x21, raw, value),
-            0x22 => self.checked(0x22, raw, value),
-            0x23 => self.checked(0x23, raw, value),
-            0x24 => self.checked(0x24, raw, value),
-            0x25 => self.checked(0x25, raw, value),
-            0x26 => self.checked(0x26, raw, value),
-            0x27 => self.checked(0x27, raw, value),
-            0x28 => self.checked(0x28, raw, value),
-            0x29 => self.checked(0x29, raw, value),
-            0x2b => self.checked(0x2b, raw, value),
-            0x31 => self.checked(0x31, raw, value),
-            0x35 => self.checked(0x35, raw, value),
-            0x37 => self.checked(0x37, raw, value),
-            0x39 => self.checked(0x39, raw, value),
-            0x3d => self.checked(0x3d, raw, value),
-            0x3f => self.checked(0x3f, raw, value),
-            _ => None,
-        }
-    }
-
+    // Inline into the fixed-tag callback so the data guard and transfer
+    // below use the same constant opcode.
     #[inline(always)]
-    fn checked(&mut self, opcode: u32, raw: u64, value: u64) -> Option<u64> {
+    fn access(&mut self, opcode: u32, raw: u64, value: u64) -> Option<u64> {
+        if opcode == 0x10 {
+            let value = self.cop0.read_word(raw as u32, self.time, false)?;
+            // Only the first instruction can read Count. Advance
+            // the local sample for a possible next full pass.
+            if raw == 9 {
+                // A final slot's wait can extend past the last guest
+                // clock. Only the unused next sample can saturate.
+                self.time =
+                    GuestTime::from_ticks(self.time.ticks().saturating_add(self.pass_ticks));
+            }
+            return Some(super::super::sign_extend_word(value));
+        }
         let address = VirtualAddress(raw);
         let (access, alignment) = cpu_stall::data_transfer(opcode)?;
         if !address.is_kseg0() || !raw.is_multiple_of(alignment) {
@@ -794,12 +816,15 @@ impl Block {
     // Count only words on the selected path. A stop in the skipped
     // interval is reached only after leaving the generated path.
     fn words_before(&self, pc: VirtualAddress, stop: VirtualAddress) -> u64 {
-        let distance = (stop.0 - pc.0) / 4;
-        match self.taken {
-            Some(p) if stop.0 >= p.target.0 => p.prefix as u64 + (stop.0 - p.target.0) / 4,
-            Some(p) if distance >= p.prefix as u64 => u64::MAX,
-            _ => distance,
+        let distance = |start: VirtualAddress| stop.0.checked_sub(start.0).map(|n| n / 4);
+        let first = distance(pc);
+        // In overlapping spans, the first visit wins.
+        if let Some(path) = self.taken
+            && first.is_none_or(|n| n >= path.prefix as u64)
+        {
+            return distance(path.target).map_or(u64::MAX, |n| path.prefix as u64 + n);
         }
+        first.unwrap_or(u64::MAX)
     }
 
     fn read_words(&self, machine: &Machine, pc: VirtualAddress, live: &mut [u32]) -> Option<()> {
@@ -844,7 +869,7 @@ impl Machine {
         engine: &mut NativeCpu,
     ) -> Option<(u64, Option<DelaySlot>)> {
         let pc = self.cpu.pc;
-        let index = engine.blocks.site(pc)?;
+        let index = engine.blocks.site(pc, engine.compilation_stopped)?;
         let stats = &mut engine.stats;
         let Some(ticks) = self.native_tick_limit(request) else {
             stats.observation_boundary += 1;
@@ -875,8 +900,8 @@ impl Machine {
         let full = block.words.len();
         let room = request.instruction_budget - retired;
         let available = match request.stop_at {
-            Some(stop) if stop.0 >= pc.0 => room.min(block.words_before(pc, stop)),
-            _ => room,
+            Some(stop) => room.min(block.words_before(pc, stop)),
+            None => room,
         };
         let duration = u64::from(block.exits[full].max_ticks);
         let (count, limit, pass_ticks) =
@@ -940,7 +965,7 @@ impl Machine {
         // A short exit at a decision can be the annul itself. Only
         // the taken path attempted the slot and could refuse it.
         let redirected = exit.branch.is_some_and(|b| {
-            let taken = progress.condition == b.take_when_true;
+            let taken = b.taken(progress.condition);
             if completed == b.slot {
                 b.likely && !taken
             } else {
@@ -970,12 +995,12 @@ impl Machine {
         site.recently_used = true;
         site.misses = 0;
         let mut completed_slot = None;
-        self.cpu.pc = VirtualAddress(pc.0 + u64::from(exit.next));
+        self.cpu.pc = VirtualAddress(pc.0.wrapping_add_signed(i64::from(exit.next)));
         if let Some(branch) = exit.branch {
             let end = self.cpu.pc.0 + if completed == branch.slot { 4 } else { 0 };
             let slot = DelaySlot {
                 branch_pc: VirtualAddress(end - 8),
-                resume_pc: if progress.condition == branch.take_when_true {
+                resume_pc: if branch.taken(progress.condition) {
                     match branch.target {
                         Target::Direct(dest) => dest,
                         Target::LinkRegister => VirtualAddress(self.cpu.gpr[31]),
@@ -1046,14 +1071,14 @@ mod tests {
         assert_eq!(Cache::index(pc), Cache::index(alias));
         for _ in 0..HOT / 2 {
             assert!(!cache.warm(pc));
-            assert!(cache.site(pc).is_none());
+            assert!(cache.site(pc, false).is_none());
         }
         for _ in HOT / 2..HOT - 1 {
             assert!(cache.warm(pc));
             assert!(!cache.warm(alias));
-            assert!(cache.site(pc).is_none());
+            assert!(cache.site(pc, false).is_none());
         }
-        assert!(cache.site(pc).is_some());
+        assert!(cache.site(pc, false).is_some());
         // No block was published. The counter now spaces out retries.
         assert!(!cache.warm(pc));
     }
@@ -1069,20 +1094,20 @@ mod tests {
         'traffic: for _ in 0..HOT {
             for _ in 0..2 {
                 visits += 1;
-                if cache.site(hot).is_some() {
+                if cache.site(hot, false).is_some() {
                     accepted = true;
                     break 'traffic;
                 }
             }
-            assert!(cache.site(alias).is_none());
+            assert!(cache.site(alias, false).is_none());
         }
         assert!(accepted && visits >= HOT);
 
         // Discovery failed. A new dominant PC can still replace it and
         // must earn a full warm-up of its own.
         for _ in 1..HOT {
-            assert!(cache.site(alias).is_none());
+            assert!(cache.site(alias, false).is_none());
         }
-        assert!(cache.site(alias).is_some());
+        assert!(cache.site(alias, false).is_some());
     }
 }

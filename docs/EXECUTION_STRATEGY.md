@@ -93,6 +93,41 @@ a separate engine. CPU and RSP semantic operations remain distinct.
 | Decompilation-assisted analysis | Improve symbols, control-flow hypotheses, relocation and diagnostics | Optional, revision-scoped evidence. Do not require source recovery or port build systems during normal play. |
 | Copy-and-patch, alternate IR/backend, bounded proof | Resolve demonstrated compiler latency, footprint or transformation uncertainty | Keep D11/D12/D15 experiments conditional; reject a permanent second stack without net benefit. |
 
+### Compiler scheduling and promotion
+
+E19 separates **when to compile** from **how much to optimize**. The
+[Tetris 64 intervals](https://github.com/boburning/pinch64/issues/2#issuecomment-7735245778)
+with compilation stopped retained 3.87% generated CPU coverage versus 64.03%
+on demand at requests 601–628, but 74.24% versus 75.27% at 917–949.
+Coverage alone cannot attribute an audio gap to compilation.
+
+First correlate compile spans, ordinary fallback and first use with missed
+presentation deadlines and audio gaps. Use the authored phase change and a
+paced player route. Stop if neither compilation stalls nor frequently reused
+expensive blocks justify the work. For a demonstrated cost, compare only
+applicable variants against synchronous demand under equal resource limits:
+
+- Queue initial compilation and run ordinary code while waiting.
+- Compile a cheap first version synchronously and promote hot blocks in the
+  background. Compare promotion of current blocks and a synchronous control
+  at the same optimization settings to isolate scheduling from code quality.
+- If E14 observations exist, compare preparation separately. Require neither
+  persistent artifacts nor a general tier manager.
+
+Bound queued inputs, outstanding work, code bytes and worker CPU. Deduplicate
+requests. Force queue saturation, worker failure, cancellation, reset, restore
+and a mapping or visible-code change between capture and publication. Use
+immutable inputs and revalidate at publication and entry. Reject obsolete
+results, keep active code alive and continue safely without a worker.
+Compare guest observations across forced completion orders.
+
+Record first usable output, median/p95/p99 and worst frame intervals, sustained
+guest speed, audio underruns, CPU and peak memory. Count requests, queue waits,
+duplicate, stale and never-used work, compilation time and actual retirements
+per tier. Repeat cold and warm on a held-out scene and a constrained host
+before generalizing. Keep the simpler baseline unless gains survive fallback
+and contention within predeclared player budgets. Qualify Steam Deck separately.
+
 ### Compiler choice
 
 [Cranelift](https://cranelift.dev/) supports both JIT and AOT; its
@@ -226,15 +261,26 @@ changed instruction keep their charges to bound repeated attempts. No
 other block holds a link to the released code. Compilation counters include
 code that has since left the cache.
 
-On a cold restart of the same cartridge, the experimental Qt worker
-keeps only resident blocks that retired work on the previous timeline.
+On reset or a successful state load in the same cartridge session, the
+experimental Qt and libretro native CPU paths keep only resident blocks
+that retired work on the previous timeline.
 Each keeps its PC and owned code and costs one slot. It must retire work
 again to earn a second chance or survive another restart. Warmup counts,
 failed attempts, loop plans and execution counters start over. The ordinary
 entry and transfer checks still apply, including validation of the current
-instruction words. The cache holds no borrowed guest memory. It stays out
-of snapshots and off disk. Loading a state or opening a new session starts
-with an empty engine.
+instruction words. Restored instruction-cache contents can differ from
+backing RAM even at the same PC. A rejected state leaves the engine alone.
+The cache holds no borrowed guest memory. It stays out of snapshots and
+off disk. Opening a new session starts with an empty engine.
+
+The [headless CPU interval](TESTING.md#measure-a-native-cpu-interval) can
+stop compilation on one engine. This decision lasts through restart.
+Existing regions and blocks use their normal entry checks. Misses neither
+compile nor compete for block slots. Changes to visible instructions still
+invalidate stale entries. A cold engine without generated code can go directly
+to ordinary execution. This experiment isolates continued use of local
+CPU code, including the cost of fallback when the workload changes.
+It imports no artifact and leaves the RSP policy independent.
 
 Blocks can also retire MULT, MULTU, MFHI and MFLO. The loop and block
 emitters share word-product arithmetic. Block calls borrow the live HI and
@@ -415,6 +461,64 @@ worker consumes immutable inputs and revalidates before publication. Profiles
 cannot authorize missing effects. Failed preparation, cancellation, memory
 pressure or a new target must preserve an available ordinary path. Deep analysis
 and expensive preparation stay opt-in until measured budgets justify automation.
+
+### Preparation across scene changes
+
+The [compiler-stop experiment](https://github.com/boburning/pinch64/issues/3#issuecomment-7734702598)
+lost all 17,492,296 generated retirements in the suffix after request 12
+on the authored phases case. After request 16, both runs executed the same
+13,694,042 generated instructions in the shorter suffix.
+Use this diagnostic to locate transitions. Keep demand compilation available
+in all play comparisons.
+
+1. Use the existing phase change as a control. Train on one route and withhold
+   a later scene or indirect target. Compare fresh demand compilation with
+   bounded preparation from prior local observations on fresh engines. Report
+   retained same-process code separately. Identify misses that cost time,
+   separating new code from guard refusals, evictions and unsupported work.
+2. Only for a costly discovery gap, try identifying executable spans after
+   DMA, decompression or relocation. Repeat from independent clean starts.
+   Record source, loaded generation, mapping, entry and visible instruction
+   identity. Keep conflicting, rejected and unknown candidates visible.
+   Agreement establishes repeatability only. Prioritize observed costly edges
+   over speculative functions. Compare added hints at the same preparation
+   budget and count useful, unused, missed and incorrect predictions.
+3. Revalidate through normal entry guards. Exercise two images at one address,
+   stale I-cache versus RAM, a modified revision, a withheld indirect target,
+   a branch crossing a page with its delay slot and restore without hints.
+   Reject invalid candidates before execution. Compare precise continuation,
+   ordered device effects, scanout, audio and save outcomes with ordinary runs.
+4. Freeze before trying a different engine family. Include training and
+   validation time, first useful output, transition tail latency, audio gaps,
+   actual generated work, fallback, peak memory and manual intervention.
+   Retain preparation only for repeatable net benefit within declared budgets
+   and unchanged guest results. A failed experiment can still identify a
+   useful diagnostic. Defer a shared format until another consumer needs it.
+
+### Learning from misses
+
+For E15, select one recurring expensive fallback from the scene-change trial.
+Use a bounded local trace from the last relevant writer to the first visible
+fetch. Distinguish ROM offset, PI DMA, CPU copy or generated code, transformed
+output, relocation, physical mapping and instruction-cache state where known.
+Record unknown links explicitly. A write alone cannot prove fetch visibility.
+Keep traces private and out of snapshots, with collection disabled during
+ordinary play. Retain the diagnostic only if it explains a miss or saves
+investigation time.
+
+For a new indirect target or overlay, resume ordinarily and record the
+observed edge. Replay from a clean start, validate the current loaded instance
+and try the observation as a hint on another run. Compare fresh demand, local
+history and the added inference at equal budgets. Withhold another destination
+and change the image at the same address. A stale hint must lose to the live
+machine. Never infer complete control flow from successful replay.
+
+Score candidate precision and recall against independently known entries in
+the same revision and address space. Keep the answer key out of discovery.
+Report unknowns separately when the key is incomplete. Also report executed
+work covered, prepared work actually used, cost of bad predictions, manual
+input and benefit on the frozen second workload. A higher symbol count alone
+cannot justify a new preparation path.
 
 ## Technical challenges and research exits
 

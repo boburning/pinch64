@@ -228,6 +228,19 @@ impl VectorUnit {
             self.registers[register][first / 2] = u16::from_be_bytes(memory.read_dmem(address));
             return;
         }
+        if width == 8 && first.is_multiple_of(8) {
+            // Either half replaces four whole lanes without reading the other half.
+            let bytes = memory.read_dmem::<8>(address);
+            let halves = self.registers[register].as_chunks_mut::<4>().0;
+            for (lane, &pair) in halves[first / 8].iter_mut().zip(bytes.as_chunks::<2>().0) {
+                *lane = u16::from_be_bytes(pair);
+            }
+            return;
+        }
+        if first == 0 && width == 16 {
+            self.registers[register] = bytes_lanes(&memory.read_dmem(address));
+            return;
+        }
         let count = width.min(16 - first);
         let mut vector = self.register_bytes(register);
         for (index, byte) in vector[first..first + count].iter_mut().enumerate() {
@@ -250,8 +263,15 @@ impl VectorUnit {
             memory.write_dmem(address, &lane.to_be_bytes());
             return;
         }
-        let vector = self.register_bytes(register);
-        let bytes: [u8; 16] = std::array::from_fn(|index| vector[(first + index) & 15]);
+        if width == 8 && first.is_multiple_of(8) {
+            let half = self.registers[register].as_chunks::<4>().0[(first & 15) / 8];
+            memory.write_dmem(address, half.map(u16::to_be_bytes).as_flattened());
+            return;
+        }
+        // The source wraps every 16 bytes, even when a right store starts
+        // past the last lane. Keep byte zero at the most significant end.
+        let vector = u128::from_be_bytes(self.register_bytes(register));
+        let bytes = vector.rotate_left(first as u32 * 8).to_be_bytes();
         memory.write_dmem(address, &bytes[..width]);
     }
 
@@ -456,7 +476,32 @@ impl VectorUnit {
     }
 
     pub(crate) fn execute(&mut self, word: u32) -> bool {
-        let function = word & 63;
+        self.execute_function(word & 63, word)
+    }
+
+    /// The function's own code for vector compute words: `execute`
+    /// without the decode of the function field.
+    #[cfg(feature = "native-rsp")]
+    pub(crate) fn function(word: u32) -> fn(&mut Self, u32) -> bool {
+        macro_rules! table {
+            ($($function:literal)*) => {
+                [$(Self::execute_function_of::<$function> as fn(&mut Self, u32) -> bool),*]
+            };
+        }
+        let table = table!(
+            0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31
+            32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63
+        );
+        table[(word & 63) as usize]
+    }
+
+    #[cfg(feature = "native-rsp")]
+    fn execute_function_of<const FUNCTION: u32>(&mut self, word: u32) -> bool {
+        self.execute_function(FUNCTION, word)
+    }
+
+    #[inline(always)]
+    fn execute_function(&mut self, function: u32, word: u32) -> bool {
         let element = ((word >> 21) & 15) as usize;
         let vd = ((word >> 6) & 31) as usize;
         let vs = ((word >> 11) & 31) as usize;

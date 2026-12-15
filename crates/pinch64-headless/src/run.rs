@@ -8,6 +8,10 @@
 //! adapter uses, so a digest here describes the canonical machine, not a
 //! separate headless model.
 
+#[cfg(feature = "native-cpu")]
+mod cpu_interval;
+#[cfg(feature = "native-cpu")]
+pub use cpu_interval::{CpuInterval, parse_cpu_interval};
 mod paks;
 pub use paks::PakOptions;
 mod objective;
@@ -72,6 +76,8 @@ pub struct RunOptions<'a> {
     pub native_cpu: bool,
     #[cfg(feature = "native-cpu")]
     pub require_native_retirement: bool,
+    #[cfg(feature = "native-cpu")]
+    pub cpu_interval: Option<CpuInterval>,
     #[cfg(feature = "native-rsp")]
     pub rsp_block_stats: bool,
     #[cfg(feature = "native-rsp")]
@@ -108,8 +114,26 @@ pub struct RunOptions<'a> {
 
 #[derive(serde::Serialize)]
 struct Poll {
+    count: u64,
+    #[serde(flatten)]
+    last: PollReply,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    first: Option<PollReply>,
+}
+
+#[derive(serde::Serialize)]
+struct PollReply {
     guest_ticks: u64,
     bytes: Box<[u8]>,
+}
+
+impl PollReply {
+    fn new((time, bytes): (pinch64_core::GuestTime, &[u8])) -> Self {
+        Self {
+            guest_ticks: time.ticks(),
+            bytes: bytes.into(),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -329,6 +353,14 @@ fn roundtrip(session: &mut CartridgeSession) -> Result<(usize, String), String> 
 }
 
 pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
+    #[cfg(feature = "native-cpu")]
+    if options
+        .cpu_interval
+        .is_some_and(|i| i.after_request >= options.fields)
+    {
+        options.format.startup_failure(StartupStage::Input);
+        return Err("--cpu-interval request count must be less than --fields".into());
+    }
     if options.roundtrip_after.is_some_and(|n| n >= options.fields) {
         options.format.startup_failure(StartupStage::Input);
         return Err("--roundtrip-after must be less than --fields".into());
@@ -475,6 +507,8 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     }
     #[cfg(feature = "native-cpu")]
     let mut native = options.native_cpu.then(pinch64_core::NativeCpu::default);
+    #[cfg(feature = "native-cpu")]
+    let mut interval_start = None;
     let mut fields = Vec::new();
     let mut halt = None;
     // Each field keeps only its digest; the latest image is kept for --scanout.
@@ -504,9 +538,13 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                 session.enable_rdp_draws();
             }
         }
-        let poll_start = options
-            .controller_polls
-            .then(|| session.machine().observe_cpu().time.ticks());
+        #[cfg(feature = "native-cpu")]
+        if let Some(interval) = options.cpu_interval.filter(|i| i.after_request == index) {
+            interval_start = Some(interval.begin(native.as_mut().expect("native engine required")));
+        }
+        if options.controller_polls {
+            session.begin_controller_polls();
+        }
         let ports = script.as_ref().map_or_else(
             || [Some(ControllerState::default()), None, None, None],
             |script| script.ports_at(u64::from(index)),
@@ -580,14 +618,13 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                 ("halted", None)
             }
         };
-        // Poll history survives disconnects. Include only RD64B issues
-        // from this request, as in desktop control's per-field report.
-        let polls = poll_start.map(|start| {
+        let polls = options.controller_polls.then(|| {
             Box::new(std::array::from_fn(|port| {
-                let (time, bytes) = session.machine().last_cartridge_poll(port)?;
-                (time.ticks() >= start).then(|| Poll {
-                    guest_ticks: time.ticks(),
-                    bytes: bytes.into(),
+                let polls = session.machine().cartridge_polls(port)?;
+                Some(Poll {
+                    count: polls.count,
+                    last: PollReply::new(polls.last),
+                    first: (polls.count > 1).then(|| PollReply::new(polls.first)),
                 })
             }))
         });
@@ -627,6 +664,15 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         }
     }
 
+    let mut problems = Vec::new();
+    #[cfg(feature = "native-cpu")]
+    let interval_report = options.cpu_interval.map(|interval| {
+        interval.report(
+            interval_start,
+            native.as_ref().expect("native engine required").stats(),
+            &mut problems,
+        )
+    });
     // `None` marks a range that is not observable guest memory, such as one
     // outside RDRAM. The report still lists it, and the command fails.
     let memory: Vec<(MemoryRange, Option<String>)> = options
@@ -640,7 +686,6 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         })
         .collect();
     let input_sha256 = input_digest.map(|digest| lower_hex(&digest.finish()));
-    let mut problems = Vec::new();
     let checkpoint_report = options.roundtrip_after.map(|after_request| {
         let mut report = serde_json::json!({"after_request": after_request});
         match checkpoint {
@@ -665,10 +710,17 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     #[cfg(feature = "native-cpu")]
     if options.require_native_retirement {
         let stats = native.as_ref().expect("native engine required").stats();
-        if stats.retired == 0 || stats.entries <= stats.zero_retirement_entries {
+        let before = match (options.cpu_interval, interval_start) {
+            (_, Some((start, _))) => start,
+            (Some(_), None) => stats, // No work after an unreached boundary.
+            (None, None) => Default::default(),
+        };
+        let retired = stats.retired - before.retired;
+        let entries = stats.entries - before.entries;
+        let empty = stats.zero_retirement_entries - before.zero_retirement_entries;
+        if retired == 0 || entries <= empty {
             problems.push(format!(
-                "--require-native-retirement: expected generated work, got {} native retirements in {} entries ({} with zero retirements)",
-                stats.retired, stats.entries, stats.zero_retirement_entries
+                "--require-native-retirement: expected generated work, got {retired} native retirements in {entries} entries ({empty} with zero retirements)"
             ));
         }
     }
@@ -894,6 +946,9 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             #[cfg(feature = "native-cpu")]
             if let Some(cpu) = &native {
                 println!("Engine native: {:?}", cpu.stats());
+                if let Some(interval) = interval_report {
+                    println!("CPU interval {interval}");
+                }
             }
             for (port, pak) in (1..).zip(&paks) {
                 match pak {
@@ -1019,6 +1074,9 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             #[cfg(feature = "native-cpu")]
             if let Some(cpu) = &native {
                 json["execution"] = crate::result::native_execution(cpu.stats());
+                if let Some(interval) = interval_report {
+                    json["execution"]["interval"] = interval;
+                }
             }
             #[cfg(feature = "native-rsp")]
             if let Some(stats) = rsp_blocks {

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use super::{
-    LOOP_PC, Machine, NativeCpu, PhysicalAddress, VirtualAddress, boot_payload_at, budget,
-    check_dirty_cache_bytes, copy,
+    DelaySlot, LOOP_PC, Machine, NativeCpu, PhysicalAddress, VirtualAddress, boot_payload_at,
+    budget, check_dirty_cache_bytes, copy,
 };
 
 const BASE: u32 = 0x2680;
@@ -70,6 +70,92 @@ fn warm() -> (Machine, NativeCpu) {
 }
 
 #[test]
+fn stopped_compiler_skips_cold_dispatch_and_preserves_blocks_under_pressure() {
+    let mut cold = NativeCpu::default();
+    cold.stop_compiling();
+    assert!(cold.fallback_only());
+    let mut machine = boot();
+    let mut ordinary = copy(&machine);
+    let request = budget(9 * 8192);
+    assert_eq!(
+        machine.run_native(request, &mut cold),
+        ordinary.run(request)
+    );
+    assert_eq!(machine.state_digest(), ordinary.state_digest());
+    assert_eq!(cold.stats().reference_retired, 9 * 8192);
+    assert_eq!(cold.stats().compilation_attempts, 0);
+    assert_eq!(cold.stats().entries, 0);
+
+    let (mut machine, mut prepared) = warm();
+    prepared.stop_compiling();
+    prepared.restart();
+    assert!(!prepared.fallback_only());
+    assert_eq!(prepared.blocks.exhaust_compilation_budget(), 1);
+    let mut pressure = copy(&machine);
+    pressure.cpu.pc = VirtualAddress(LOOP_PC.0 + 0x1000);
+    // An ordinary full cache would reclaim the block after this many misses.
+    for _ in 0..=u16::MAX {
+        assert_eq!(
+            pressure.run_native_block(&budget(9), 0, &mut prepared),
+            None
+        );
+    }
+    assert_eq!(
+        machine.run_native_block(&budget(9), 0, &mut prepared),
+        Some((
+            9,
+            Some(DelaySlot {
+                branch_pc: VirtualAddress(LOOP_PC.0 + 7 * 4),
+                resume_pc: LOOP_PC,
+            })
+        ))
+    );
+    assert_eq!(machine.observe_cpu().delay_slot, None);
+    assert_eq!(machine.cpu.pc, LOOP_PC);
+    assert_eq!(prepared.stats().reused_retired, 9);
+    assert_eq!(prepared.stats().compilation_attempts, 0);
+}
+
+#[test]
+fn stopped_compiler_reuses_a_guarded_block_across_restart_but_never_replaces_it() {
+    let (_, mut engine) = warm();
+    assert!(engine.stats().compilation_attempts > 0);
+    engine.stop_compiling();
+    engine.restart();
+    let request = budget(9 * 8192);
+    let mut machine = boot();
+    let mut reference = copy(&machine);
+    assert_eq!(
+        machine.run_native(request, &mut engine),
+        reference.run_integer_ir(request).run
+    );
+    assert_eq!(machine.state_digest(), reference.state_digest());
+    let reused = engine.stats();
+    assert!(reused.reused_retired > 0);
+    assert_eq!(reused.reused_retired, reused.retired);
+    assert_eq!(reused.compilation_attempts, 0);
+    check_dirty_cache_bytes(&mut machine, BASE + 4, &[0x80, 0, 0, 4]);
+
+    // Exceed normal warmup again with +5 instead of +1 at the same PC.
+    // The new sum selects BASE+8 and must never execute in the old block.
+    let mut changed = boot();
+    changed.ram[0x424..0x428].copy_from_slice(&0x2508_0005_u32.to_be_bytes());
+    let mut reference = copy(&changed);
+    assert_eq!(
+        changed.run_native(request, &mut engine),
+        reference.run_integer_ir(request).run
+    );
+    let end = engine.stats();
+    assert_eq!(end.changed_code, reused.changed_code + 1);
+    assert_eq!(end.entries, reused.entries);
+    assert_eq!(end.reference_retired - reused.reference_retired, 9 * 8192);
+    assert_eq!(end.compilation_attempts, 0);
+    assert_eq!(end.compiled_bytes, 0);
+    check_dirty_cache_bytes(&mut changed, BASE + 8, &[0x80, 0, 0, 8]);
+    assert_eq!(changed.state_digest(), reference.state_digest());
+}
+
+#[test]
 fn native_restart_reuses_a_productive_block_with_fresh_memory_and_counters() {
     let (_, mut engine) = warm();
     engine.restart();
@@ -130,6 +216,33 @@ fn native_restart_checks_the_new_instruction_view_before_reusing_code() {
     assert_eq!(engine.stats().reused_retired, 0);
     assert_eq!(machine.cpu.gpr[8], 0xffff_ffff_8000_0008);
     assert_eq!(machine.state_digest(), reference.state_digest());
+}
+
+#[test]
+fn native_restart_respects_restored_cached_code_and_an_owed_delay_slot() {
+    let (mut machine, mut engine) = warm();
+    let mut earlier = boot();
+    // Fetch ADDIU +5, then put +1 back in RDRAM without invalidating
+    // the instruction line. Only the checkpoint's I-cache has +5.
+    earlier.ram[0x424..0x428].copy_from_slice(&0x2508_0005_u32.to_be_bytes());
+    assert_eq!(earlier.run(budget(8)).retired, 8);
+    assert_eq!(earlier.cpu.pc, VirtualAddress(LOOP_PC.0 + 32));
+    earlier.ram[0x424..0x428].copy_from_slice(&0x2508_0001_u32.to_be_bytes());
+    let state = crate::Snapshot::from_bytes(&earlier.snapshot_bytes(), &machine).unwrap();
+    machine.restore_owned(state);
+    engine.restart();
+
+    // Complete the slot and three more iterations. The cached sum is
+    // 0x80000003 + 5, so the indexed store must target BASE + 8.
+    let request = budget(1 + 3 * 9);
+    let run = machine.run_native(request, &mut engine);
+    assert_eq!(run.retired, 28);
+    assert_eq!(run, earlier.run(request));
+    assert_eq!(machine.state_digest(), earlier.state_digest());
+    assert_eq!(machine.cpu.gpr[8], 0xffff_ffff_8000_0008);
+    check_dirty_cache_bytes(&mut machine, BASE + 8, &[0x80, 0, 0, 8]);
+    assert_eq!(engine.stats().changed_code, 1);
+    assert_eq!(engine.stats().reused_retired, 0);
 }
 
 #[test]

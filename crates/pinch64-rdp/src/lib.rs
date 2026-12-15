@@ -503,6 +503,7 @@ pub struct Rdp {
     undelivered: bool,
     // Allocated only for synchronous scanout. Each result owns its visible pixels.
     scanout_bytes: Vec<u8>,
+    scanout_size: Option<(u32, u32)>,
 }
 
 // Matches p64_rdp_host_upload_mode in the native shim.
@@ -654,6 +655,7 @@ impl Rdp {
             },
             undelivered: false,
             scanout_bytes: Vec::new(),
+            scanout_size: None,
         })
     }
 
@@ -689,6 +691,7 @@ impl Rdp {
         })?;
         self.device = info.into();
         self.undelivered = false;
+        self.scanout_size = None;
         Ok(self)
     }
 
@@ -899,10 +902,21 @@ impl Rdp {
         check(unsafe { ffi::p64_rdp_rotate_frame_context(self.raw.as_ptr()) })
     }
 
+    /// Repeat the last visible synchronous scanout under the default options.
+    /// The caller must have synchronized memory, sent the registers, ruled
+    /// out intervening draws and proved identical progressive pixels.
+    pub fn repeat_scanout(&mut self) -> Result<Scanout, RdpError> {
+        let (width, height) = self.scanout_size.take().ok_or(RdpError::InvalidArgument)?;
+        // SAFETY: `raw` is live and the mutable borrow excludes a host mapping.
+        check(unsafe { ffi::p64_rdp_repeat_scanout(self.raw.as_ptr()) })?;
+        Ok(self.copy_scanout(width, height))
+    }
+
     /// Scans out RDRAM with upstream's default options (all VI filters honored, no
     /// crop, upscale deinterlacing). Upstream drains submitted commands first and orders
     /// the scanout after their rendering on the GPU; the call returns the finished image.
     pub fn scanout(&mut self) -> Result<Scanout, RdpError> {
+        self.scanout_size = None;
         let bytes = &mut self.scanout_bytes;
         bytes.resize(SCANOUT_CAPACITY, 0);
         let (mut width, mut height) = (0, 0);
@@ -916,13 +930,18 @@ impl Rdp {
                 &mut height,
             )
         })?;
+        Ok(self.copy_scanout(width, height))
+    }
+
+    fn copy_scanout(&mut self, width: u32, height: u32) -> Scanout {
         let pixels = width as usize * height as usize;
-        let rgba = bytes[..pixels * 4].as_chunks::<4>().0.to_vec();
-        Ok(Scanout {
+        let rgba = self.scanout_bytes[..pixels * 4].as_chunks::<4>().0.to_vec();
+        self.scanout_size = (pixels != 0).then_some((width, height));
+        Scanout {
             width,
             height,
             rgba,
-        })
+        }
     }
 }
 
@@ -931,6 +950,7 @@ impl Rdp {
     /// instead of host memory, and submits the work to the queue. `None` when
     /// VI shows nothing. The image replaces an undelivered previous one.
     pub fn scanout_image(&mut self) -> Result<Option<ScanoutImage>, RdpError> {
+        self.scanout_size = None;
         let mut image = ffi::Image::default();
         self.undelivered = false;
         // SAFETY: `raw` is live and the mutable borrow excludes a host mapping.

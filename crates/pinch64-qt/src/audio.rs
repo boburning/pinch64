@@ -133,6 +133,8 @@ pub(crate) struct QueueHealth {
 pub(crate) struct AudioHealth {
     batches: u64,
     dry_restarts: u64,
+    startup_silence_frames: u64,
+    recovery_silence_frames: u64,
     dropped_frames: u64,
     peak_frames: u64,
     unavailable_batches: u64,
@@ -201,6 +203,7 @@ impl Mixer {
             if !self.started {
                 self.output.resize(plan.silence as usize, [0, 0]);
             }
+            let startup_silence = self.output.len();
             self.resampler.process(batch, plan.ratio, &mut self.output);
             let mut queue = buffer.queue.lock().unwrap();
             if queue.reset || !buffer.available() {
@@ -215,6 +218,7 @@ impl Mixer {
             if std::mem::take(&mut queue.short_since_delivery) {
                 debug_assert!(queue.frames.is_empty());
                 queue.frames.resize(Sound::TARGET_QUEUE as usize, [0, 0]);
+                self.health.recovery_silence_frames += u64::from(Sound::TARGET_QUEUE);
             }
             let frames = &mut queue.frames;
             // The device may have taken more frames during conversion.
@@ -222,6 +226,7 @@ impl Mixer {
             frames.extend(self.output.iter().take(room).copied());
             self.health.batches += 1;
             self.health.dry_restarts += u64::from(plan.underrun);
+            self.health.startup_silence_frames += startup_silence.min(room) as u64;
             self.health.dropped_frames += self.output.len().saturating_sub(room) as u64;
             self.health.peak_frames = self.health.peak_frames.max(frames.len() as u64);
             queue.active = true;

@@ -539,9 +539,25 @@ commit when pinned). The submodule checkout stays at the export's pinned tree.
   no way to carry the RDP primitive index, VI frame index and previous blank
   flag across a rebuild. The patch exposes those values through the command
   processor after draining the ring and then taking the command-processing lock.
-  It changes no shader or
-  command semantics. Reassess it on each renderer pin update and remove it
-  when the selected upstream export can restore equivalent continuation.
+  It changes no shader or command semantics. Reassess it on each renderer
+  pin update and remove it when the selected upstream export can restore
+  equivalent continuation.
+- **Repeated synchronous scanout.** The
+  [scanout patch](../crates/pinch64-rdp/native/repeat-scanout.patch)
+  shares native frame preparation, including dump records and mirror
+  uploads, with the ordinary path. Command and frame dumps read the
+  synchronized host bytes when the device holds a partial mirror. For
+  identical progressive output the processor waits for any mirror
+  upload to retire, advances the VI counters and keeps its preceding
+  image. Check that the upload fence covers all reads of shared staging
+  pages before they are reused.
+  Recheck the [host guard](../crates/pinch64-host/src/render/readback.rs)
+  against `VideoInterface::decode_vi_registers`, the VRAM extraction,
+  fetch and scale shaders, and the default scanout options. The host
+  relies on forced full coverage with AA disabled, no previous-image
+  blending or invalid-input persistence, and one VI counter increment
+  per visible field. Remove this patch when the export can itself
+  repeat a field without another draw and readback.
 - **Queued render-pass boundary.** The build applies
   [`queued-render-pass.patch`](../crates/pinch64-rdp/native/queued-render-pass.patch)
   to the staged export. It adds a host-only FIFO operation that ends the
@@ -682,6 +698,16 @@ commit when pinned). The submodule checkout stays at the export's pinned tree.
   passes the failure through its existing allocation error. Blank scanout
   still returns an empty successful frame. Remove the patch when the
   selected export reports the same staging failure safely.
+- **Mirrored RDRAM read range.** The pinned renderer wraps the start and
+  end page numbers before walking a GPU read. This can skip a full lap
+  of RDRAM, leaving a wide VI scanout with stale pixels (#1217). The
+  [page patch](../crates/pinch64-rdp/native/mirror-read-pages.patch)
+  counts touched pages including the first byte's page offset, caps the
+  count at one full allocation and wraps each page index. Pending writes
+  still select the masked copy path. Recheck the
+  [wide VI fixture](../crates/pinch64-rdp/tests/vi_scanout.rs) in both
+  memory modes on pin updates. Remove the patch when upstream covers
+  full and longer GPU reads.
 - **Host readback invalidation.** The pinned Granite allocator ignores the
   result of `vkInvalidateMappedMemoryRanges`. The
   [checked readback patch](../crates/pinch64-rdp/native/checked-readback.patch)
@@ -940,8 +966,9 @@ standalone subset Pinch64 compiles.
   records RDRAM and hidden-RDRAM updates, RDP commands, VI register writes, frame
   ends and full syncs. Setting `PARALLEL_RDP_DUMP_PATH` makes the compiled
   `CommandProcessor` write such a dump. This is the starting point for
-  Pinch64 capture/replay fixtures; no dump has been produced from a Pinch64
-  workload yet, and game-derived dumps would be private.
+  Pinch64 capture/replay fixtures. The repeated-readback test compares
+  dumps from an authored three-field sequence. Game-derived dumps remain
+  private.
 - Upstream agreement with angrylion-rdp-plus is comparator evidence, not
   hardware evidence. Its README lists intentional deviations from that
   reference.

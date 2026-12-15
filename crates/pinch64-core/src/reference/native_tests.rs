@@ -59,6 +59,8 @@ mod poll;
 mod receive_service_tests;
 #[path = "native_tests/register_prefix.rs"]
 mod register_prefix;
+#[path = "native_tests/short_call.rs"]
+mod short_call;
 #[path = "native_tests/word_product.rs"]
 mod word_product;
 #[path = "native_tests/word_scan.rs"]
@@ -3017,6 +3019,71 @@ fn native_loop_preserves_the_load_interlock_at_an_event_deadline() {
 }
 
 #[test]
+fn stopped_compiler_respects_a_pending_slot_and_a_restored_instruction_change() {
+    let mut machine = boot_loop();
+    let start = machine.snapshot();
+    let mut engine = NativeCpu::default();
+    assert_eq!(machine.run_native(budget(42), &mut engine).retired, 42);
+    let warm = engine.stats();
+    assert!(warm.compilation_attempts > 0 && warm.retired > 0);
+    engine.stop_compiling();
+    machine.restore(&start);
+    let mut reference = copy(&machine);
+    let at = GuestTime::from_ticks(machine.observe_cpu().time.ticks() + 62);
+    let request = RunRequest {
+        event_at: Some(at),
+        ..budget(200)
+    };
+    let event = RunReport {
+        exit: ExecutionExit::EventDue { at },
+        retired: 53, // eight seven-clock iterations, then five words and the LW wait
+    };
+    assert_eq!(machine.run_native(request, &mut engine), event);
+    assert_eq!(reference.run(request), event);
+    check_prefix(&machine, SLOT_PC, 28, 0x8000_0016);
+    assert_eq!(machine.observe_cpu().delay_slot.unwrap().resume_pc, LOOP_PC);
+    assert_eq!(machine.state_digest(), reference.state_digest());
+    let pending = engine.stats();
+    assert!(pending.retired > warm.retired);
+    let finish = RunRequest {
+        stop_at: Some(FINISH_PC),
+        ..budget(200)
+    };
+    let mut restored = copy(&machine);
+    assert_eq!(
+        restored.run_native(finish, &mut engine),
+        reference.run(finish)
+    );
+    check_finish(&restored, 0x8000_0040);
+    assert_eq!(restored.state_digest(), reference.state_digest());
+    let reused = engine.stats();
+    assert!(reused.retired > pending.retired);
+
+    machine.restore(&start);
+    machine
+        .record_test_write(PhysicalAddress(0x427), 11)
+        .unwrap();
+    machine
+        .icache
+        .as_mut()
+        .unwrap()
+        .hit_invalidate(LOOP_PC, PhysicalAddress(0x420));
+    let mut reference = copy(&machine);
+    assert_eq!(
+        machine.run_native(finish, &mut engine),
+        reference.run(finish)
+    );
+    // One update of +3 before the snapshot, then 23 updates of +11.
+    check_finish(&machine, 0x8000_00f8);
+    assert_eq!(machine.state_digest(), reference.state_digest());
+    let end = engine.stats();
+    assert!(end.changed_code > reused.changed_code);
+    assert_eq!(end.retired, reused.retired);
+    assert_eq!(end.compilation_attempts, warm.compilation_attempts);
+    assert_eq!(end.compiled_bytes, warm.compiled_bytes);
+}
+
+#[test]
 fn native_loop_stops_before_a_delay_slot_and_restores_without_generated_code() {
     let mut machine = boot_loop();
     let mut reference = copy(&machine);
@@ -4240,6 +4307,88 @@ fn deferred_draw_allows_resident_updates_but_stops_before_backing_access() {
         assert_eq!(machine.cpu.gpr[16], if warm { 6 } else { 16 });
         assert_eq!(machine.state_digest(), reference.state_digest());
     }
+}
+
+#[test]
+fn posted_store_follows_the_live_chip_selection() {
+    let mut guest = boot_payload_at(
+        &[
+            0,
+            0,           // warm the instruction line and pay its wait
+            0xad09_0000, // sw t1, 0(t0) to the new address
+            0xad49_0004, // sw t1, 4(t2) to the old one
+        ],
+        VirtualAddress(LOOP_PC.0 - 32),
+    );
+    assert_eq!(guest.run(budget(2)).retired, 2);
+    assert_eq!(guest.cpu_stall.unwrap().pending, 0);
+    relocate_first_chip(&mut guest);
+    guest.cpu.gpr[8] = STREAM_BASE + 0x40_0000;
+    guest.cpu.gpr[9] = STREAM_VALUE;
+    guest.cpu.gpr[10] = STREAM_BASE;
+    assert!(guest.rdram_map().unanswered(STREAM_DATA, 4));
+    let mut control = copy(&guest);
+    let run = guest.run_resident::<true>(&budget(2), 0).unwrap();
+    assert_eq!(run.retired, 1);
+    assert_eq!(&guest.ram[0x2ff0..0x2ff4], &[0, 0, 0x45, 0x67]);
+    assert_eq!(control.run_integer_ir(budget(1)).run.retired, 1);
+    assert_eq!(guest.state_digest(), control.state_digest());
+}
+
+#[test]
+fn posted_store_waits_for_deferred_color_output_in_native_fallback() {
+    use crate::RdpWrite;
+
+    let make = || {
+        let mut m = deferred_draw(&[
+            0xad0a_0000, // sw t2, DPC_START(t0)
+            0xad0b_0004, // sw t3, DPC_END(t0)
+            0,
+            0xa5ac_0002, // sh t4, 2(t5) in the color page
+        ]);
+        m.cpu_stall = Some(Default::default());
+        m.cpu.gpr[12] = 0x1234;
+        m.cpu.gpr[13] = 0xffff_ffff_a010_0000;
+        m
+    };
+    let color = PhysicalAddress(0x10_0000);
+    let mut guest = make();
+    let mut control = make();
+    let mut native = NativeCpu::default();
+    assert_eq!(
+        guest.run_native(budget(2), &mut native),
+        control.run_integer_ir(budget(2)).run
+    );
+    assert!(guest.rdp_output_deferred());
+    // Keep the NOP and SH together. Starting a fresh request on SH
+    // would force an ordinary tick to establish device deadlines.
+    let stop = RunReport {
+        exit: ExecutionExit::RdpOutputPending,
+        retired: 1,
+    };
+    assert_eq!(guest.run_native(budget(2), &mut native), stop);
+    assert_eq!(control.run_integer_ir(budget(2)).run, stop);
+    assert_eq!(guest.observe_word(color), Some(0));
+    assert!(guest.store_buffer.idle(guest.cpu.time.ticks()));
+    assert_eq!(guest.state_digest(), control.state_digest());
+    for machine in [&mut guest, &mut control] {
+        machine
+            .complete_rdp(&[RdpWrite {
+                address: color.0,
+                bytes: &[0x56, 0x78, 0x9a, 0xbc],
+            }])
+            .unwrap();
+    }
+    assert_eq!(
+        guest.run_native(budget(1), &mut native),
+        control.run_integer_ir(budget(1)).run
+    );
+    assert_eq!(guest.observe_word(color), Some(0x5678_1234));
+    assert_eq!(
+        guest.store_buffer.remaining(guest.cpu.time.ticks()),
+        [0, 0, 0, 31]
+    );
+    assert_eq!(guest.state_digest(), control.state_digest());
 }
 
 #[test]

@@ -678,10 +678,12 @@ cargo run --locked -p pinch64-headless --features rdp -- cartridge run \
 
 For each request it reports `field`, `no_field` (a blank VI reached the
 session's field budget) or `halted`, and the machine's guest time in ticks.
-With `--render`, paraLLEl-RDP renders guest RDP work and scans out each field
-on the first usable Vulkan device. The report then names that device and
-gives each field's scanout size and the SHA-256 of its row-major RGB8 pixels
-(`rgb_sha256`). `--scanout` writes the last scanned-out field as a binary PPM
+With `--render`, paraLLEl-RDP renders guest RDP work on the first usable
+Vulkan device. The host can reuse identical progressive pixels for
+[synchronous readback](../crates/pinch64-host/src/render/readback.rs).
+The report names the device and gives each field's scanout size and the
+SHA-256 of its row-major RGB8 pixels (`rgb_sha256`). `--scanout` writes
+the last scanned-out field as a binary PPM
 whose pixel bytes are exactly those digest bytes. Use a writable directory
 and a writable destination if it exists. A failed write before replacement
 keeps the previous capture. Replacement follows an existing symlink and
@@ -811,12 +813,18 @@ sequence only. Check guest polls and outputs separately.
 Use `--controller-polls` with `--input` or the default controller to see
 which requests sampled a connected pad. Each request, including `no_field`
 and `halted`, then has `polls` in port order 1–4. Each entry is `null` if
-there was no connected poll in that request. Otherwise it gives the latest
-poll's `guest_ticks` (RD64B issue time) and `bytes` (decimal reply bytes
-received by the PIF, excluding any timeout suffix). Earlier polls within
-the same request are omitted. A reply alone does not establish that the
-game read it from memory or acted on it. The flag leaves guest execution
-unchanged and the fields are absent by default.
+there was no connected poll in that request. Otherwise `count` gives the
+number of connected button reads on that port. The latest read supplies
+`guest_ticks` (RD64B issue time) and `bytes` (decimal reply bytes received
+by the PIF, excluding any timeout suffix). When `count` exceeds one,
+`first` gives the earliest read's `guest_ticks` and `bytes`. Intervening
+reads contribute only to the count. Older reports without `count` leave
+the number of reads unknown.
+
+A transfer completing after a request boundary counts only in the request
+that issued it. A reply alone does not establish that the game read it from
+memory or acted on it. The flag leaves guest execution unchanged and the
+fields are absent by default.
 
 If fields continue but gameplay stops, use `--cpu-exceptions` to check
 whether control reached a guest handler. Each request then includes
@@ -874,6 +882,16 @@ image while drawing the next. Clipped commands still count. CPU writes,
 pixel coverage, completion and actual memory changes cannot be inferred
 from command counts alone.
 
+To test repeated synchronous scanout, run
+`cargo test --locked -p pinch64-host --features rdp --lib render::readback -- --nocapture`
+on a Vulkan device and repeat with `PARALLEL_RDP_ALLOW_EXTERNAL_HOST=0`.
+Check the [executing memory mode](DEVELOPMENT.md#parallel-rdp-fixtures).
+The tests exercise guest CPU writes and RDP submissions, change a single
+interpolation neighbor, switch modes and compare a later noisy field
+and a native dump with fresh scanout. When measuring cost, pair a stable
+source with a changing one and an RDP submission workload. Check
+each field's RGB digest, guest ticks and PCM, including after restore.
+
 Each field request also drains the guest audio the AI read from RDRAM during
 it, before any host resampling. A request with captured audio reports its
 frame count, the AI clock (`clock_hz`) and `clocks_per_sample` (DACRATE + 1)
@@ -901,6 +919,7 @@ The report is printed once the field requests have run. Exit status 1 means
 a halt without `--until-output`, a missing requested output marker,
 an unmatched or unobservable `--until-memory` objective,
 an unmet `--require-native-retirement` or `--require-rsp-segment` check,
+an unreached `--cpu-interval` or CPU compilation during a stopped interval,
 a range that is not observable guest memory (its `sha256` is `null`),
 no completed field when `--vi-memory` was requested,
 an unconfirmed `--scanout` export because there was no scanout or a write
@@ -1220,7 +1239,8 @@ reference CPU runs. It aggregates across IMEM contents. A claim about
 particular microcode still needs its identity and a matching interval.
 
 G4 requires runtime compilation actually disabled, with the missing-code policy
-exercised. It may retain interpretation. G5 additionally needs an explicit
+exercised. It may retain interpretation. A [stopped CPU interval](#measure-a-native-cpu-interval)
+tests this condition for one engine and part of one session. G5 additionally needs an explicit
 reachable-code/transform/indirect-flow closure argument for admitted content and
 enforced assumptions; finite traces, a completed campaign or 100% observed native
 coverage are insufficient. Native routine/service substitution has separate D30
@@ -1441,6 +1461,15 @@ the pair by budget, PC and event. On a refused slot, verify the link and
 pending target before retrying a cold or watched store. Check exception PC
 and BD against the call.
 
+The [short call tests](../crates/pinch64-core/src/reference/native_tests/short_call.rs)
+join a short caller and a resident callee in one guarded block. Check a
+stop below the caller, a slot load consumed at the target, and the link
+across an earlier untaken branch. Refuse the slot and then the first
+callee instruction separately. Restore without generated code and check
+that an overflow at the target has a clear BD bit. Change each span
+independently, then check first-visit stops on a recursive call. Compare
+the [two-call workload](../tools/bench/README.md) with the single-call loops.
+
 Standalone return blocks require at least four words, including JR and
 its slot. The branch slot tests vary register 31 in the prefix of one cached JR
 block, including an unaligned target and a refused store. Verify the
@@ -1492,8 +1521,8 @@ Compare them with integer IR and single-retirement reference requests.
 Check that a warm cached LW loop with a call and overlapping stack writes
 restores the complete register and D-cache state, including dirty bits.
 Compare its retirement count, load and store interlocks, guest time and state
-against ordinary stepping near a budget or event. A changing value, a miss or
-a stop PC must still reach the ordinary path. In mixed execution the skip
+against ordinary stepping near a budget or event. An unmodeled change, a miss
+or a stop PC must still reach the ordinary path. In mixed execution the skip
 counts toward `reference_retired`.
 
 For a short caller with a long callee, run the `cached_call_poll` tests.
@@ -1503,6 +1532,20 @@ latch return to their entry values. A pending Compare inside the masked
 interval must stop batching and reach the exception after interrupts are
 restored. Refuse even a temporary enable beyond the entry mask, including
 when the call would otherwise restore all state.
+
+Run the `timed_poll` tests with and without `native-cpu`. Count the
+idle SP register and local reads separately. Check the last dirty
+timestamp through Count wrap on alternating clock phases and confirm
+the backing RAM is untouched. Compare a deadline just before, at and
+after a whole iteration with single-instruction requests. Stop during
+an SP_STATUS wait, restore and reach expiry. Require refusal for an
+overlapping load on either side of the timestamp, a watched SP word,
+a semaphore read, a running RSP or active SP DMA. The
+[`deadline` workload](../tools/bench/README.md) checks the age of the
+last timestamp and the value computed from all four SP observations.
+Include a changing arithmetic loop with an ADDIU head and a returning
+helper as a timing control. Reexamining its callee on every lap can
+cost as much as executing it.
 
 For short reference loops with a store at the backedge, run
 `cargo test --locked -p pinch64-core --lib cached_store_loop`. Compare with
@@ -1758,6 +1801,35 @@ exits alone fail with status 1 and keep the report. Other requirements still
 apply. A pass permits ordinary fallback and establishes no minimum coverage
 fraction or speed. Omit the flag to measure fallback-only workloads.
 
+#### Measure a native CPU interval
+
+With `--engine native`, run the same workload with `--cpu-interval demand:N`
+and `--cpu-interval stop:N`. Use a decimal count of completed requests,
+including blank requests, from zero through one less than `--fields`.
+Both runs use demand compilation up to that boundary. The second then
+disables CPU compilation for the rest of the run. Use `stop:0` for ordinary
+execution from boot with the native engine's retirement accounting.
+The guard checks on existing code still apply. Unseen or changed code
+can always use ordinary execution. Neither option changes RSP compilation.
+
+The optional `execution.interval` gives `policy`, `after_request`, and
+`status`. When `measured`, its entry, zero-retirement entry, retirement,
+compiled region, byte and compilation time counters cover only the
+remaining requests. Outer counters still cover the whole run.
+`compilation_attempts` counts CPU compiler calls including failed ones.
+Cached refusals can recur without another compiler call. `elapsed_ns` is
+wall time from just before the next request through the last request's
+diagnostics, including any later roundtrip. A restore at the starting
+boundary precedes measurement. Final exports and report formatting follow it.
+
+An early marker can prevent the next request. In that case the interval
+has status `not_reached`, no measurements and exit status 1. A compiler
+call in a stopped interval also fails the run. With an interval,
+`--require-native-retirement` checks only work during the interval.
+See the [paired comparison](../tools/bench/README.md#measure-cpu-compilation-and-reuse)
+for changes in code coverage and time. This same-process experiment does
+not exercise loading prepared code or operating-system restrictions on JITs.
+
 #### RSP issue attribution
 
 For RSP execution, build headless with `native-rsp` and pass
@@ -1768,8 +1840,9 @@ Check that the guest reports agree after removing the optional top-level
 `rsp_blocks` object. Text mode prints the same object after `RSP blocks`.
 
 - `enabled` reports the runtime switch. Require positive `segment_calls`
-  to establish that generated RSP scalar code ran. A block can call
-  several segments or consist entirely of interpreted operations.
+  to establish that generated RSP scalar code ran. A block run makes at
+  most one such call. A block of only vector words still runs them from
+  generated code but counts no scalar call.
 - `runs` and `clocks` count block executions and the RSP clocks covered,
   including pipeline waits. `interpreted_words` counts words handled by
   the vector unit or interpreter **inside** those runs.
@@ -1825,6 +1898,36 @@ cargo test --locked -p pinch64-headless --features rdp,native-cpu \
 The fixture checks the rendered framebuffer and a separately calculated CPU
 memory result. It requires actual generated retirements and matching field
 reports.
+
+### Compiled code replacement cases
+
+Use authored programs with independently specified results. Compare ordinary
+and accelerated execution at the affected boundaries, including timing,
+pending work and final state. Require positive generated work on the intended
+path. A correct fallback can verify an exit but cannot qualify a compiled hit.
+
+- **RSP.** Warm a resident microcode block. Use SP DMA to replace only its
+  prefix with scalar code that branches into the untouched suffix. Place
+  the delay slot at the boundary. Include an overlapping cached block, a
+  second replacement and a restore between generations. Check the old prefix
+  cannot execute after replacement, the suffix still works, and the slot,
+  DMA effects and pipeline waits occur exactly once.
+- **CPU.** Warm a path with an unrelated invalidation, change backing RAM,
+  then execute guest index and hit cache operations both normally and in a
+  branch delay slot. Target the current line and the successor separately.
+  Verify stale cache visibility before invalidation, correct refetch and
+  precise next PC. Compare observation on/off. Exercise active links and
+  pending compilation when supported, including a late stale result.
+
+### Routine recognition controls
+
+For E17/E18, pair a known match with a changed body after a matching prefix,
+identical bytes with a different mapped callee or data dependency, a relocated
+copy, overlay reuse and a modified revision. Require the dependencies actually
+assumed by the substitution. Check a valid relocation still works where
+claimed. Ambiguity, stale context or an unmodeled device effect must preserve
+ordinary execution before any replacement effect. Exercise direct and indirect
+entries. A correct identification still needs the equivalence checks below.
 
 ### Native specialization and services
 
@@ -2102,6 +2205,37 @@ emulator; it is not a Pinch64 checkpoint. Keep long/private runs outside ordinar
 PR CI. A researched title list guides candidate discovery, without requiring a
 whole-list or save-medium qualification matrix before other work can proceed.
 
+### Paired input and timing diagnostics
+
+For the [fn64 follow-through](IMPLEMENTATION_PLAN.md#fn64-follow-through),
+use existing session observations and isolated copies of the same initial
+progress. Start with a known objective such as the Tetris 64 row clear.
+Replay with one decisive press withheld. Check identical output up to the
+first differing guest read, then the expected board change within a declared
+window. Repeat later in a longer route if the symptom is lost control.
+Distinguish an unsampled press, earlier divergence, an insensitive scene and
+a timeout. A moving menu can respond too. Only the named objective earns
+[gameplay evidence](#compatibility-evidence-levels).
+
+For a timing suspect, count events in complete windows of modeled guest ticks
+independent of the device being checked. For example, derive expected VI
+cadence from the programmed mode and video clock. Split at mode changes and
+account for phase and interlace. Compare fresh controller reads against the
+same scripted workload, allowing zero or multiple polls per field. Treat that
+comparison as a clue unless independently specified. Record source, units,
+tolerance, missing observations and partial windows. Test a lost event even
+when both engines agree. Check instrumentation on/off for unchanged guest
+results and measure host cost. Keep counters opt-in, bounded and out of saves.
+
+Group local reports by subsystem, operation and first divergent effect.
+Preserve the preceding successful boundary, build, effective configuration,
+actual backend, fallback reason and scenario. Separate unsupported behavior,
+expected hardware behavior, harness failures and missing evidence. Confirm
+a suspected shared cause with a reduced case, then rerun affected and
+unaffected controls. Count distinct revisions separately from retries and
+byte-order aliases. Keep private traces local and publish cleared results
+through the existing inventory using the rules below.
+
 ### Track compatibility changes
 
 Match content, scenario, intended backend and equivalent host/configuration.
@@ -2305,6 +2439,15 @@ clock of an RSP lead, an invalidated instruction, and a fault in a branch
 slot. Check that the run actually covered the prefix and stopped before
 an unavailable access. The fixed-seed mixed test repeats short requests
 near both ends of the guest clock range.
+
+For a resident KSEG1 store, check all four widths, hidden bits, the
+distinct cached alias and the exact remaining store-buffer service
+after the fifth store. Cut inside the wait and resume from the
+checkpoint. A slot storing over the taken target must leave old bytes
+in the instruction cache. A [deferred draw](../crates/pinch64-core/src/reference/native_tests.rs)
+must publish before an overlapping store retries. Compare with stepped
+integer IR. Use the [posted and palette workloads](../tools/bench/README.md)
+for consecutive stores and a single store in a branch slot.
 
 For compiler and native experiments, measure three useful comparisons: controlled
 variants that account for common optimizations, the fastest qualified complete

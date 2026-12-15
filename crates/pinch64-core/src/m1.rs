@@ -8,12 +8,12 @@ mod vi;
 pub(crate) use ai::Ai;
 pub use ai::AudioBatch;
 pub use codec::SnapshotError;
-pub use si::ControllerState;
 pub(crate) use si::Si;
 pub use si::{
     Accessory, CONTROLLER_PAK_BYTES, CartridgeClock, GUEST_TICKS_PER_SECOND, GameBoyCartridge,
     GameBoyCartridgeError, GameBoyClock, GameBoyMapper, PakChange, PakChangeError,
 };
+pub use si::{ControllerPolls, ControllerState};
 pub use vi::{VideoError, VideoFrame};
 
 use crate::{GuestTime, Machine, RunReport, RunRequest, ri::RdramMap};
@@ -254,6 +254,21 @@ impl Machine {
             .map(|devices| &devices.si)
             .or(self.cartridge_si.as_ref())?
             .last_sample()
+    }
+
+    /// Start a fresh window for [`Self::cartridge_polls`]. This does not
+    /// clear the historical reply returned by [`Self::last_cartridge_poll`].
+    pub fn begin_cartridge_polls(&mut self) {
+        if let Some(si) = &mut self.cartridge_si {
+            si.begin_poll_window();
+        }
+    }
+
+    /// Connected polls of controller `port` (0–3) since the last call to
+    /// [`Self::begin_cartridge_polls`]. Returns None outside a window or
+    /// when the port had no polls. Restoring a snapshot ends the window.
+    pub fn cartridge_polls(&self, port: usize) -> Option<ControllerPolls<'_>> {
+        self.cartridge_si.as_ref()?.polls(port)
     }
 
     /// Latest connected Joybus poll on cartridge controller `port` (0–3).

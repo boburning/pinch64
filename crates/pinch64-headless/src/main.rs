@@ -35,7 +35,7 @@ enum Command {
     /// Raw cartridge images.
     Cartridge {
         #[command(subcommand)]
-        action: CartridgeAction,
+        action: Box<CartridgeAction>,
     },
 }
 
@@ -115,10 +115,18 @@ enum CartridgeAction {
         #[arg(long, value_enum, default_value_t = FieldEngine::Reference)]
         engine: FieldEngine,
         /// Require generated code to retire guest instructions during this run.
+        /// With --cpu-interval, require work after that boundary.
         /// Requires --engine native. Ordinary fallback remains enabled.
         #[cfg(feature = "native-cpu")]
         #[arg(long)]
         require_native_retirement: bool,
+        /// Measure native CPU work after N requests. Use demand:N to keep
+        /// compiling or stop:N to allow only guarded reuse and fallback.
+        /// stop:0 prevents CPU compilation from boot. Requires --engine native
+        /// and N < --fields. RSP compilation is independent.
+        #[cfg(feature = "native-cpu")]
+        #[arg(long, value_name = "POLICY:N", value_parser = run::parse_cpu_interval)]
+        cpu_interval: Option<run::CpuInterval>,
         /// Report RSP host block work and successful CPU-clocked RSP issues.
         #[cfg(feature = "native-rsp")]
         #[arg(long)]
@@ -143,7 +151,7 @@ enum CartridgeAction {
         /// continue the input script. Requires N < --fields. No state file.
         #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..))]
         roundtrip_after: Option<u32>,
-        /// Report the last connected Joybus poll per port in each request.
+        /// Report connected Joybus poll counts and first and last replies by port per request.
         #[arg(long)]
         controller_polls: bool,
         /// Count synchronous guest CPU exceptions and show the first per request.
@@ -337,7 +345,7 @@ fn main() -> ExitCode {
             run_cases(manifests, format, budgets, skip)
         }
         Some(Command::Cartridge { action }) => {
-            let result = match action {
+            let result = match *action {
                 CartridgeAction::Inspect { image } => {
                     inspect_cartridge(&image).map(|()| ExitCode::SUCCESS)
                 }
@@ -371,6 +379,17 @@ fn main() -> ExitCode {
                 #[cfg(feature = "native-cpu")]
                 CartridgeAction::Run {
                     engine: FieldEngine::Reference,
+                    cpu_interval: Some(_),
+                    ..
+                } => Cli::command()
+                    .error(
+                        clap::error::ErrorKind::ArgumentConflict,
+                        "--cpu-interval requires --engine native",
+                    )
+                    .exit(),
+                #[cfg(feature = "native-cpu")]
+                CartridgeAction::Run {
+                    engine: FieldEngine::Reference,
                     require_native_retirement: true,
                     ..
                 } => Cli::command()
@@ -386,6 +405,8 @@ fn main() -> ExitCode {
                     engine,
                     #[cfg(feature = "native-cpu")]
                     require_native_retirement,
+                    #[cfg(feature = "native-cpu")]
+                    cpu_interval,
                     #[cfg(feature = "native-rsp")]
                     rsp_block_stats,
                     #[cfg(feature = "native-rsp")]
@@ -420,6 +441,8 @@ fn main() -> ExitCode {
                     native_cpu: matches!(engine, FieldEngine::Native),
                     #[cfg(feature = "native-cpu")]
                     require_native_retirement,
+                    #[cfg(feature = "native-cpu")]
+                    cpu_interval,
                     #[cfg(feature = "native-rsp")]
                     rsp_block_stats,
                     #[cfg(feature = "native-rsp")]
