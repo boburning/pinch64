@@ -31,18 +31,21 @@
 //!   309–392) gives tile step 0 below one texel per pixel (magnification)
 //!   and `log2table[lod >> 5]` at or above it, and marks the pixel distant
 //!   once that step reaches max_level (or when max_level is 0, or the LOD
-//!   saturates). With this combiner, which never reads TEXEL1, angrylion
-//!   takes `tclod_2cycle_notexel1` (lines 558–603), which, like
+//!   saturates). A combiner that reads TEXEL0 or the LOD fraction but
+//!   neither TEXEL1 nor, in its second cycle, TEXEL0 (`textureuselevel1` 2,
+//!   `rdp.c` lines 545–548), such as the TEXEL0 and LOD fraction cases
+//!   here, takes `tclod_2cycle_notexel1` (lines 558–603), which, like
 //!   `tclod_2cycle` (lines 394–469) without detail or sharpen, samples
 //!   TEXEL0 from `prim_tile + max_level` when distant and
 //!   `prim_tile + l_tile` otherwise. Through TEXEL0 the distant flag looks
 //!   the same as clamping the step at max_level; it differs only in TEXEL1's
 //!   tile and the LOD fraction.
-//! - The same `tclod_2cycle` picks TEXEL1's tile (lines 441–466): the next
-//!   tile, except the same one when distant or when magnified without
-//!   sharpen. Detail mode moves both tiles one later, except TEXEL0 when
-//!   magnified, and TEXEL1 stays one past TEXEL0 unless distant or
-//!   magnified.
+//! - A combiner reading TEXEL1 in its first cycle takes `tclod_2cycle`
+//!   (through `render_spans_2cycle_notexelnext`), which picks TEXEL1's tile
+//!   (lines 441–466): the next tile, except the same one when distant or
+//!   when magnified without sharpen. Detail mode moves both tiles one later,
+//!   except TEXEL0 when magnified, and TEXEL1 stays one past TEXEL0 unless
+//!   distant above one texel per pixel.
 //! - The LOD fraction is `lf` in `lodfrac_lodtile_signals`. Below one texel
 //!   per pixel it is 0, or with detail or sharpen the LOD (or min_level,
 //!   when the LOD is below it, Set Primitive Color bits 44:40, combiner.c
@@ -98,6 +101,9 @@ enum Show {
     Texel1,
     /// ONE times the LOD fraction.
     LodFraction,
+    /// ONE times the LOD fraction, plus ONE: a negative (sharpen) fraction
+    /// reads back below 0xff instead of clamping to zero.
+    LodFractionPlusOne,
     /// ONE times PRIM_LOD_FRAC.
     PrimLodFraction,
 }
@@ -155,8 +161,10 @@ fn combine(show: Show) -> [u32; 2] {
         Show::Texel0 => (8, 31, 1),
         Show::Texel1 => (8, 31, 2),
         Show::LodFraction => (6, 13, 7),
+        Show::LodFractionPlusOne => (6, 13, 6),
         Show::PrimLodFraction => (6, 14, 7),
     };
+    // Only the opcode byte of `combine_d`'s first word.
     let [op, _] = combine_d(0);
     let high = op & 0xff00_0000 | a << 20 | c << 15 | 7 << 12 | 7 << 9 | 15 << 5 | 31;
     let low = 8 << 28 | 15 << 24 | 7 << 21 | 7 << 18 | d << 15 | 7 << 12 | 6 << 9 | 7 << 3;
@@ -405,7 +413,7 @@ fn detail_moves_both_lod_tiles_one_later() {
 }
 
 #[test]
-fn lod_fraction_is_the_fraction_of_the_level() {
+fn lod_fractions_follow_level_min_level_and_modes() {
     let lf = |name, k, value| iso(name, k, Show::LodFraction, Expect::Fraction(value));
     check(&[
         lf("one texel per pixel", 1.0, 0),
@@ -419,20 +427,29 @@ fn lod_fraction_is_the_fraction_of_the_level() {
             modes: LOD | DETAIL,
             ..lf("magnified, detail", 0.5, 128)
         },
-        // Sharpen sets bit 8, so the 9-bit multiplier is negative and the
-        // result clamps to zero.
+        // Sharpen sets bit 8, so the 9-bit multiplier is 128 - 256 and ONE
+        // (0x100) plus it gives 128. Without bit 8, ONE plus 128 is 0x180,
+        // which the 9-bit combiner reads as negative, so it clamps to 0; a
+        // fraction of 0 would leave ONE, 0xff.
         Case {
             modes: LOD | SHARPEN,
-            ..lf("magnified, sharpen", 0.5, 0)
+            show: Show::LodFractionPlusOne,
+            ..lf("magnified, sharpen", 0.5, 128)
         },
         Case {
             max_level: 2,
             ..lf("distant", 8.0, 0xff)
         },
+        // Three texels per pixel reach l_tile 1 = max_level, so distant,
+        // and the fraction is nonzero.
         Case {
-            max_level: 2,
+            max_level: 1,
+            ..lf("distant at max_level", 3.0, 0xff)
+        },
+        Case {
+            max_level: 1,
             modes: LOD | DETAIL,
-            ..lf("distant, detail", 8.0, 0)
+            ..lf("distant at max_level, detail", 3.0, 128)
         },
         Case {
             max_level: 0,
