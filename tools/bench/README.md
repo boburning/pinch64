@@ -484,7 +484,12 @@ repeat after the loop has had time to compile. Try `stop:0` to check a cold
 start and `--arg=--roundtrip-after=16` to check a restore.
 
 The comparator checks the requested policy, boundary, counters and guest
-clock limits for both parts of the run. Samples with the same boundary
+clock limits for both parts of the run. It allows up to three compiler
+calls per interval tick for the loop, its optional prefix and a block.
+Interval wall time must fit in the process sample with a millisecond for
+clock resolution. With `--arg=--require-native-retirement`, every arm
+must use the native engine and retire generated work in its selected
+interval or, for `none`, across the run. Samples with the same boundary
 must agree on `cpu_interval_total_retired`. The corresponding
 `cpu_interval_native_retirement_fraction` is the generated share, or
 `null` for no retirements. Keep preparation cost and full-process wall

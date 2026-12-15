@@ -161,12 +161,14 @@ def check_interval(stats, requested, records):
     check_entries(interval)
     check_entries(before)
     start = records[after - 1]["ticks"] if after else 0
+    ticks = records[-1]["ticks"] - start
     total = interval["native_retired"] + interval["reference_retired"]
-    if (total > records[-1]["ticks"] - start
-            or before["native_retired"] + before["reference_retired"] > start):
+    if total > ticks or before["native_retired"] + before["reference_retired"] > start:
         raise ValueError("CPU retirements exceed the available interval clocks")
+    # Each opportunity follows a completed slot or a paid wait. The loop
+    # path can also compile an address prefix, then dispatch can try a block.
     attempts = interval["compilation_attempts"]
-    if (interval["compiled_regions"] > attempts
+    if (attempts > 3 * ticks or interval["compiled_regions"] > attempts
             or (not attempts and interval["compilation_ns"])
             or interval["compilation_ns"] > interval["elapsed_ns"]
             or any(bool(part["compiled_bytes"]) != bool(part["compiled_regions"])
@@ -175,6 +177,11 @@ def check_interval(stats, requested, records):
             or (interval["entries"] and not stats["compiled_regions"])
             or (before["entries"] and not before["compiled_regions"])):
         raise ValueError("inconsistent CPU interval compilation evidence")
+    # A stopped cold engine bypasses native dispatch altogether.
+    if policy == "stop" and after == 0 and (
+            any(stats[k] for k in NATIVE_COUNTERS - {"reference_retired"})
+            or any(stats["fallback"].values())):
+        raise ValueError("unexpected native CPU work with cold compilation disabled")
     return total
 
 
@@ -387,6 +394,9 @@ def main():
         parser.error("--timeout must be a finite positive number of seconds")
     engines, engine_arguments = selected_engines(parser, args)
     intervals = selected_intervals(parser, args, engines, engine_arguments)
+    require_native = "--require-native-retirement" in args.arg
+    if require_native and "reference" in engines:
+        parser.error("--require-native-retirement requires --engine native for every BUILD")
     require_segment = "--require-rsp-segment" in args.arg
     if args.rsp_blocks:
         if len(args.rsp_blocks) != len(args.builds):
@@ -439,11 +449,19 @@ def main():
                 if reference is None or interval is not None:
                     fields, requests, ticks, halted = observed_progress(report, args.fields)
                 execution = execution_evidence(report, engines[index], interval)
+                measured = execution["stats"]
                 if interval is not None:
+                    measured = measured["interval"]
+                    # The child times a subset of the parent process sample.
+                    # Allow one millisecond for differences in clock resolution.
+                    if measured["elapsed_ns"] > math.ceil(elapsed * 1e9) + 1_000_000:
+                        raise ValueError("CPU interval elapsed time exceeds the process sample")
                     after = interval[1]
                     count_retired = execution["cpu_interval_total_retired"]
                     if interval_totals.setdefault(after, count_retired) != count_retired:
                         raise ValueError(f"CPU interval retirement totals differ after request {after}")
+                if require_native and not measured["native_retired"]:
+                    raise ValueError("--require-native-retirement reported no generated work")
                 total = execution["cpu_total_retired"]
                 if total is not None:
                     if native_retirement_total is not None and total != native_retirement_total:

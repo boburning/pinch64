@@ -35,7 +35,7 @@ enum Command {
     /// Raw cartridge images.
     Cartridge {
         #[command(subcommand)]
-        action: CartridgeAction,
+        action: Box<CartridgeAction>,
     },
 }
 
@@ -345,7 +345,7 @@ fn main() -> ExitCode {
             run_cases(manifests, format, budgets, skip)
         }
         Some(Command::Cartridge { action }) => {
-            let result = match action {
+            let result = match *action {
                 CartridgeAction::Inspect { image } => {
                     inspect_cartridge(&image).map(|()| ExitCode::SUCCESS)
                 }
