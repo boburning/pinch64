@@ -2084,10 +2084,12 @@ unsupported.
 Use [M5-02](https://github.com/boburning/pinch64/issues/39) for evidence and the
 shipped compatibility inventory. Record build and toolchain, image revision and
 region, effective guest options and accessories, host/driver/frontend, intended
-scenario and evidence link. Preserve exact identity in the local record for
-private game assets. Publish cleared metadata and aggregate observations,
-without distributing ROMs, firmware, save files or proprietary captures. Use
-the inventory to explain compatibility. Unknown images retain generic launch.
+scenario and evidence link. For a privately held game image, publish the header
+title, revision, region, canonical big-endian SHA-256 and the observed outcome.
+Keep the image, firmware, save files, local file names and proprietary captures
+private. [Survey a collection](../tools/bench/README.md#survey-a-private-collection)
+for unattended records, which establish Boots at most. Use the inventory to
+explain compatibility. Unknown images retain generic launch.
 
 The [compatibility inventory](compatibility.json) groups project observations
 by content revision. Version 1 uses stable observation IDs. `compared_with`
