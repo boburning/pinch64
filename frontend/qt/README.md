@@ -1017,6 +1017,15 @@ or device reset starts a new interval. Session totals survive these breaks
 and clear on End session. These observations cover the player queue before
 SDL conversion. They cannot establish audible gaps or device latency.
 
+The producer counts the silence it adds to the queue in 48 kHz stereo
+frames. `startup_silence_frames` covers the first delivery of each interval.
+If playable frames remain after a guest audio gap, only the top-up counts.
+`recovery_silence_frames` covers the reserve restored after a short pull.
+Several short pulls before one delivery trigger one refill. An interval
+break cancels a pending refill. Neither counter includes quiet guest PCM
+or the callback deficit in `missing_frames`. Queued silence can be cleared
+before playback.
+
 In `audio_callback`, `queued_frames` is the number of 48 kHz stereo frames
 still in the player queue when the report is requested. Queue depth and
 SDL pull totals come from one observation, even when the worker has not

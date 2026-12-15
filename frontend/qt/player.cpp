@@ -230,6 +230,8 @@ QString PlayerModel::diagnosticReport(QQuickWindow *window) const
         session.insert(QStringLiteral("audio_producer"), QJsonObject{
             {QStringLiteral("batches"), qint64(audio.batches)},
             {QStringLiteral("dry_restarts"), qint64(audio.dryRestarts)},
+            {QStringLiteral("startup_silence_frames"), qint64(audio.startupSilenceFrames)},
+            {QStringLiteral("recovery_silence_frames"), qint64(audio.recoverySilenceFrames)},
             {QStringLiteral("dropped_frames"), qint64(audio.droppedFrames)},
             {QStringLiteral("peak_queued_frames"), qint64(audio.peakFrames)},
             {QStringLiteral("unavailable_batches"), qint64(audio.unavailableBatches)},

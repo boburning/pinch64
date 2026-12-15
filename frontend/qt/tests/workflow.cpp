@@ -1624,10 +1624,14 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     QVERIFY(session.value("save_blocked").toBool());
     const auto audio = session.value("audio_producer").toObject();
     QVERIFY(audio.value("batches").toInteger() > 0);
-    QVERIFY(audio.value("peak_queued_frames").toInteger() > 0);
-    QVERIFY(audio.value("peak_queued_frames").toInteger() <= 12000);
+    const auto peakQueued = audio.value("peak_queued_frames").toInteger();
+    QVERIFY(peakQueued > 0);
+    QVERIFY(peakQueued <= 12000);
     QVERIFY(audio.value("unavailable_batches").toInteger(-1) >= 0);
     QVERIFY(audio.value("dry_restarts").toInteger(-1) >= 0);
+    QVERIFY(audio.value("startup_silence_frames").toInteger() > 0);
+    const auto recovery = audio.value("recovery_silence_frames").toInteger(-1);
+    QVERIFY(recovery >= 0);
     QVERIFY(audio.value("dropped_frames").toInteger(-1) >= 0);
     const auto pulls = session.value("audio_callback").toObject();
     QCOMPARE(pulls.size(), 8);
@@ -1636,6 +1640,7 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     QCOMPARE(pulls.value("failed_write_frames").toInteger(-1), 0);
     const auto shortPulls = pulls.value("short_pulls").toInteger(-1);
     QVERIFY(shortPulls >= 0);
+    QVERIFY(recovery <= shortPulls * peakQueued);
     QVERIFY(pulls.value("missing_frames").toInteger(-1) >= shortPulls);
     QVERIFY(pulls.value("low_after_pull").toInteger(-1) >= shortPulls);
     QVERIFY(pulls.value("requests").toInteger(-1) >= pulls.value("low_after_pull").toInteger());
