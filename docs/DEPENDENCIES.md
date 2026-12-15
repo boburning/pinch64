@@ -534,9 +534,15 @@ commit when pinned). The submodule checkout stays at the export's pinned tree.
   no way to carry the RDP primitive index, VI frame index and previous blank
   flag across a rebuild. The patch exposes those values through the command
   processor after draining the ring and then taking the command-processing lock.
-  It changes no shader or
-  command semantics. Reassess it on each renderer pin update and remove it
-  when the selected upstream export can restore equivalent continuation.
+  It changes no shader or command semantics. Reassess it on each renderer
+  pin update and remove it when the selected upstream export can restore
+  equivalent continuation. Also recheck
+  [repeated readback](../crates/pinch64-host/src/render/readback.rs)
+  against `VideoInterface::decode_vi_registers`, the VRAM extraction,
+  fetch and scale shaders, and the default scanout options. The host
+  relies on forced full coverage with AA disabled, no previous-image
+  blending or invalid-input persistence, and one VI counter increment
+  per visible field.
 - **Queued render-pass boundary.** The build applies
   [`queued-render-pass.patch`](../crates/pinch64-rdp/native/queued-render-pass.patch)
   to the staged export. It adds a host-only FIFO operation that ends the

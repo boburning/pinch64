@@ -31,6 +31,8 @@ use pinch64_rdp::{
     Scanout, ScanoutImage, ViRegister,
 };
 
+mod readback;
+
 // Long fields can require thousands of separate GPU readbacks (#773).
 // Reuse the two native contexts well before the reported allocation limit,
 // without splitting a capture or making ordinary fields rotate per submission.
@@ -115,6 +117,7 @@ pub struct Renderer {
     targets: WriteTargets,
     draws: Option<Box<crate::RdpDraws>>,
     frame: Option<Scanout>,
+    readback: readback::Readback,
     /// Where this renderer runs, so a replacement can run there too. On a
     /// frontend's device each field start is scanned out to an image there
     /// ([`Self::deliver_image`]) instead of `frame`.
@@ -177,6 +180,7 @@ impl Renderer {
             targets: WriteTargets::default(),
             draws: None,
             frame: None,
+            readback: readback::Readback::default(),
             device,
             image: None,
             delivered: false,
@@ -509,6 +513,7 @@ impl Renderer {
     }
 
     fn enqueue_capture(&mut self, capture: &RdpCapture) -> Result<Vec<Range<usize>>, RenderError> {
+        self.readback.submitted();
         // From here until the mirrors take the readback, they may not match.
         self.synced = false;
         let flushes = self.boundary_flushes(capture);
@@ -714,6 +719,8 @@ impl Renderer {
 
     /// Scan out the field that just started.
     pub(crate) fn scan_out(&mut self, machine: &mut Machine) -> Result<(), RenderError> {
+        // Drop any earlier candidate if synchronization or publication fails.
+        let mut readback = std::mem::take(&mut self.readback);
         self.sync(machine)?;
         let registers = machine
             .video_registers()
@@ -726,7 +733,12 @@ impl Renderer {
         if self.device.is_frontend() {
             self.image = self.rdp.scanout_image().map_err(RenderError::Renderer)?;
         } else {
-            self.frame = Some(self.rdp.scanout().map_err(RenderError::Renderer)?);
+            self.frame = Some(
+                readback
+                    .scan(&mut self.rdp, registers, &self.rdram)
+                    .map_err(RenderError::Renderer)?,
+            );
+            self.readback = readback;
         }
         self.publications_in_context = 0;
         Ok(())

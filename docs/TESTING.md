@@ -678,8 +678,10 @@ cargo run --locked -p pinch64-headless --features rdp -- cartridge run \
 
 For each request it reports `field`, `no_field` (a blank VI reached the
 session's field budget) or `halted`, and the machine's guest time in ticks.
-With `--render`, paraLLEl-RDP renders guest RDP work and scans out each field
-on the first usable Vulkan device. The report then names that device and
+With `--render`, paraLLEl-RDP renders guest RDP work on the first usable
+Vulkan device. The host can reuse identical progressive pixels for
+[synchronous readback](../crates/pinch64-host/src/render/readback.rs).
+The report names the device and
 gives each field's scanout size and the SHA-256 of its row-major RGB8 pixels
 (`rgb_sha256`). `--scanout` writes the last scanned-out field as a binary PPM
 whose pixel bytes are exactly those digest bytes. Use a writable directory
@@ -873,6 +875,15 @@ VI_ORIGIN can point inside an image, and the guest can display an earlier
 image while drawing the next. Clipped commands still count. CPU writes,
 pixel coverage, completion and actual memory changes cannot be inferred
 from command counts alone.
+
+To test repeated synchronous scanout, run
+`cargo test --locked -p pinch64-host --features rdp --lib render::readback -- --nocapture`
+on a Vulkan device and repeat with `PARALLEL_RDP_ALLOW_EXTERNAL_HOST=0`.
+Check the [executing memory mode](DEVELOPMENT.md#parallel-rdp-fixtures).
+The tests change a single interpolation neighbor, switch modes and
+compare a later noisy field with fresh scanout. When measuring cost, pair
+a stable source with a changing one and an RDP submission workload. Check
+each field's RGB digest, guest ticks and PCM, including after restore.
 
 Each field request also drains the guest audio the AI read from RDRAM during
 it, before any host resampling. A request with captured audio reports its
