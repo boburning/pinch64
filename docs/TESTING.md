@@ -1932,7 +1932,10 @@ records these candidates and their limits. No expanded title matrix is required.
 
 Use an ordinary cartridge save or Controller Pak when it shortens access to a
 named compatibility, performance or regression investigation. Choose the next
-scene by the active engineering question and available matching media. Retain
+scene by the active engineering question and available matching media. Use the
+[recommended A–D tiers and numbered order](SAVE_FIXTURES.md#recommended-development-order)
+to choose between similarly useful, ready cases; move a later case forward when
+the affected behavior warrants it. Retain
 fresh-start routes when they exercise the event under investigation; an advanced
 save can skip that event. This work starts on runnable M2 slices under
 [M5-01/#38](https://github.com/boburning/pinch64/issues/38) and
