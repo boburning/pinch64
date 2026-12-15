@@ -61,6 +61,8 @@ mod poll;
 mod receive_service_tests;
 #[path = "native_tests/register_prefix.rs"]
 mod register_prefix;
+#[path = "native_tests/replacement.rs"]
+mod replacement;
 #[path = "native_tests/short_call.rs"]
 mod short_call;
 #[path = "native_tests/word_product.rs"]

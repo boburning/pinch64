@@ -39,6 +39,7 @@ by a small original guest that programs the VI before its main loop, so
 | `ties.z64`, `ties-zero.z64` | Sum the excess of a halfway product over 1.5 | Nearest-even and toward-zero rounding, CFC1, exact subtraction and addition |
 | `scale.z64` | Sums integers after scaling by 1.5 and truncating | GPR and COP1 moves, conversions, dependent arithmetic |
 | `folded.z64` | Sums successive integers and commits each one in a BEQ slot | Constant predicate, load interlock, cached slot store |
+| `replacement.z64`, `replacement-alias.z64` | Alternate two instructions at a hot PC, then run a stable loop | I-cache visibility, compilation capacity and index collisions |
 | `phases.z64` | Changes from many short-lived counting loops to a single repeated sum | Warmup, replacement, compilation cost and late native coverage |
 | `ring.z64` | Follows 64 cached node offsets, increments each visited count and reloads it into a running sum | Generated transfers with load-dependent addresses, store visibility and interlocks |
 | `ring-unrolled.z64` | Visit four successive nodes in a 31-word loop | Generated execution through the fourth visit and backedge |
@@ -307,6 +308,23 @@ as well as the two results before timing without the stop.
 for engine in reference native; do
   pinch64 cartridge run --fields 4 --engine "$engine" --format json \
     --until-memory 0x300000:0000200002001000 folded.z64
+done
+```
+
+For `replacement`, each phase adds one or two in a branch slot on 8,192
+visits. An uncached store switches the instruction in RAM. One more
+visit must still see the old slot before a hit invalidate. That increment
+plus the new immediate must equal three. A final visit after the last
+invalidation adds one. The first four words record the sum
+(`phases / 2 × 3 × 8193 + 1`), accumulated error bits, phase count and
+last instruction in RAM. The two cases run 258 and 256 phases.
+
+```sh
+for engine in reference native; do
+  pinch64 cartridge run --fields 24 --engine "$engine" --format json \
+    --until-memory 0x300000:00306184000000000000010226b50001 replacement.z64
+  pinch64 cartridge run --fields 24 --engine "$engine" --format json \
+    --until-memory 0x300000:00300181000000000000010026b50001 replacement-alias.z64
 done
 ```
 
@@ -623,6 +641,30 @@ must agree on `cpu_interval_total_retired`. The corresponding
 `null` for no retirements. Keep preparation cost and full-process wall
 time alongside the interval samples. Compiling less can slow a run when
 ordinary execution costs more than the saved work.
+
+### Recover capacity after instruction changes
+
+Check the two `replacement` markers above first. Then measure requests
+23 through 43, including the end of a Count wait and the new loop.
+The loop increments a register by four per visit and publishes the
+running total every 16,384 visits at `0x300010`. Its low PC bits are
+`0x9044` in `replacement` or `0x9004` in `replacement-alias`. The latter
+shares the folded block index of the original PC at `0x1000`.
+
+```sh
+for image in replacement replacement-alias; do
+  python3 -I tools/bench/bench.py --fields 43 --runs 4 --timeout 30 --format json \
+    --engine native --engine native --cpu-interval demand:22 --cpu-interval stop:22 \
+    --arg=--memory=0x300000:20 "$comparison/$image.z64" "$exe" "$exe" \
+    > "$comparison/$image.json"
+done
+```
+
+Compare the interval's compiler calls, useful native retirements and
+elapsed time. Check total retirements, guest clocks and the memory digest.
+The stopped engine cannot compile the new loop. Repeat with two demand
+arms across revisions and with `--arg=--roundtrip-after=22`. Keep the
+cost of the initial replacements separate from steady execution.
 
 ### RSP product check
 
