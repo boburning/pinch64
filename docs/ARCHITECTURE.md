@@ -2505,6 +2505,12 @@ SP_PC, DMEM and IMEM. The register waits and the shorter local waits
 retain their different load interlocks. Exclude side effects such as
 the semaphore read.
 
+A short caller may start with an immediate argument and return from a
+JAL directly to the loop branch. The link suggests when to inspect the
+body. If a caller fails the check, the same request may defer a retry
+at that PC. Ordinary execution continues. Each successful skip needs a
+fresh proof.
+
 On the timed CPU, a Count sample can bound this proof. For
 `SUBU r, deadline, r` followed by `BLEZ r`, the signed word difference
 at entry must be positive. End the window at its first possible zero,

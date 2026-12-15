@@ -81,6 +81,56 @@ fn check_stamp(m: &Machine, iteration: u64) {
 }
 
 #[test]
+fn timed_poll_short_caller_requires_a_link_back_to_the_branch() {
+    let mut m = warm(program());
+    let slot = crate::DelaySlot {
+        branch_pc: VirtualAddress(LOOP_PC.0 + 11 * 4),
+        resume_pc: LOOP_PC,
+    };
+    m.idle_hint = false;
+    m.completed_slot_hint(slot, program()[12]);
+    assert!(m.idle_hint);
+    // The same ADDIU head and SPECIAL slot also occur on arithmetic
+    // loops. Avoid probing the entire body on every such backedge.
+    m.cpu.gpr[31] = LOOP_PC.0 - 4;
+    m.completed_slot_hint(slot, program()[12]);
+    assert!(!m.idle_hint);
+}
+
+#[test]
+fn timed_poll_retries_a_changing_caller_without_remembering_a_skip() {
+    use crate::reference::poll::Probes;
+
+    let mut m = warm(program());
+    m.device_deadlines = m.next_device_deadlines();
+    let req = budget(10_000);
+    let mut probes = Probes::default();
+    // The callee overwrites s6. A different entry value defeats the proof.
+    m.cpu.gpr[22] ^= 1;
+    let changing = m.state_digest();
+    assert_eq!(probes.try_skip(&mut m, &req, 0), 0);
+    assert_eq!(m.state_digest(), changing);
+    m.cpu.gpr[22] ^= 1;
+    assert!(m.cached_poll_cost(&req, 500).is_some());
+    assert_eq!(probes.try_skip(&mut m, &req, 1), 0);
+    let mut fresh = copy(&m);
+    fresh.device_deadlines = fresh.next_device_deadlines();
+    assert!(Probes::default().try_skip(&mut fresh, &req, 1) > 0);
+    assert!(probes.try_skip(&mut m, &req, 2048) > 0);
+    // Even immediately after success the next probe must recheck the watch.
+    m.cop0.as_mut().unwrap().watch_lo = DATA.0 | 1;
+    assert_eq!(probes.try_skip(&mut m, &req, 4096), 0);
+
+    let mut m = warm(program());
+    let mut probes = Probes::default();
+    m.device_deadlines = m.next_device_deadlines();
+    m.device_deadlines.idle = m.cpu.time.ticks() + 100;
+    assert_eq!(probes.try_skip(&mut m, &req, 0), 0);
+    m.device_deadlines = m.next_device_deadlines();
+    assert!(probes.try_skip(&mut m, &req, 1) > 0);
+}
+
+#[test]
 fn timed_poll_keeps_only_the_final_count_in_the_dirty_line() {
     let before = warm(program());
     for n in [2, 3, 9, 32] {

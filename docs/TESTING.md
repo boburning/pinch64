@@ -1516,6 +1516,9 @@ overlapping load on either side of the timestamp, a watched SP word,
 a semaphore read, a running RSP or active SP DMA. The
 [`deadline` workload](../tools/bench/README.md) checks the age of the
 last timestamp and the value computed from all four SP observations.
+Include a changing arithmetic loop with an ADDIU head and a returning
+helper as a timing control. Reexamining its callee on every lap can
+cost as much as executing it.
 
 For short reference loops with a store at the backedge, run
 `cargo test --locked -p pinch64-core --lib cached_store_loop`. Compare with

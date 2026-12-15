@@ -11,6 +11,55 @@ use crate::{
     rsp::Rsp,
 };
 
+const MIN_ROOM: u64 = 256;
+const MAX_ISSUES: u64 = 128;
+
+fn nearby_link(machine: &Machine) -> bool {
+    (12..=504).contains(&machine.cpu.gpr[31].wrapping_sub(machine.cpu.pc.0))
+}
+
+// A caller can do real work every lap. A miss only defers another
+// inspection at this PC and only within this execution request.
+#[derive(Default)]
+pub(super) struct Probes {
+    missed_call: Option<(VirtualAddress, u64)>,
+}
+
+impl Probes {
+    pub(super) fn try_skip(
+        &mut self,
+        machine: &mut Machine,
+        request: &RunRequest,
+        retired: u64,
+    ) -> u64 {
+        let pc = machine.cpu.pc;
+        if self
+            .missed_call
+            .is_some_and(|(site, retry)| site == pc && retired < retry)
+        {
+            return 0;
+        }
+        let skipped = machine.skip_idle_loop(request, retired);
+        // A near device boundary often leaves no room to try at all.
+        // Avoid penalizing a caller for an imminent VI line.
+        if skipped == 0
+            && nearby_link(machine)
+            && machine
+                .device_deadlines
+                .idle
+                .saturating_sub(machine.cpu.time.ticks())
+                > MIN_ROOM
+            && machine
+                .cached_kernel_instruction(pc)
+                .is_some_and(immediate_argument)
+        {
+            // Leave room for at least 16 complete poll bodies.
+            self.missed_call = Some((pc, retired.saturating_add(16 * MAX_ISSUES)));
+        }
+        skipped
+    }
+}
+
 pub(super) fn immediate_argument(word: u32) -> bool {
     word & 0xffe0_0000 == 0x2400_0000 // ADDIU rt, zero, imm
 }
@@ -93,7 +142,7 @@ impl Machine {
         mut available: u64,
     ) -> Option<Poll> {
         let start = self.cpu.pc;
-        if available < 256
+        if available < MIN_ROOM
             || request.stop_at.is_some()
             || self.rdp_output_deferred()
             || self.rsp_lead.covers(self.cpu.time)
@@ -104,8 +153,16 @@ impl Machine {
             return None;
         }
         let head = self.cached_kernel_instruction(start)?;
-        if !matches!(head >> 26, 0x23 | 0x03) && !immediate_argument(head) {
-            return None;
+        if !matches!(head >> 26, 0x23 | 0x03) {
+            // Only look through an immediate argument on evidence of
+            // a JAL in the loop. The link is a hint, never a proof.
+            let link = self.cpu.gpr[31];
+            if !immediate_argument(head)
+                || !nearby_link(self)
+                || self.cached_kernel_instruction(VirtualAddress(link - 8))? >> 26 != 0x03
+            {
+                return None;
+            }
         }
         let initial = self.cop0.as_ref()?;
         let mut cop0 = *initial;
@@ -116,7 +173,7 @@ impl Machine {
         let mut producer: Option<Producer> = None;
         let mut sample: Option<Sample> = None;
         let mut stalls = 0u64;
-        for retired in 1..=128u64 {
+        for retired in 1..=MAX_ISSUES {
             if !pc.is_kseg0() {
                 return None;
             }

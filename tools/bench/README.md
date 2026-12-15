@@ -230,11 +230,12 @@ done
 ```
 
 For `deadline`, count from the timestamp MFC0 through the instruction
-before the expiry sample. Ten issues in the last complete lap and twelve
-in the next include four interlocks (two local loads, one cached load
-and one Count read). Add two 38-clock register waits and two 27-clock
-local waits. The total is 156 clocks, or 78 Count increments on either
-phase. The adjacent result is `((3 + HALT) ^ PC ^ DMEM ^ IMEM) << 2`,
+before the expiry sample. Seven issues in the helper, two on return and
+twelve in the next lap incur five interlocks (two local loads, one
+cached store, one cached load and one Count read). Add two 38-clock
+register waits and two 27-clock local waits. The total is 156 clocks,
+or 78 Count increments on either phase. The adjacent result is
+`((3 + HALT) ^ PC ^ DMEM ^ IMEM) << 2`,
 with inputs 1, 4, 0x56 and 0x4b. Check the pair on both engines, then
 omit the stop for timing. Skipped issues count as reference work.
 

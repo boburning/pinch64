@@ -250,16 +250,19 @@ def deadline():
              lw(pc, 0, T6), lw(word, 0, T4), xor(mix, word, pc),
              lw(word, 0x1000, T4), xor(mix, mix, word),
              mfc0(T3, 9), r_type(T1, T3, T3, 0, 0x23),  # SUBU
-             i_type(6, T3, 0, 15), addiu(T3, 0, 0),  # BLEZ to expiry
-             addu(T0, T0, status), xor(T0, T0, mix), sll(T0, T0, 2), sw(T0, 4, T2),
-             mfc0(stamp, 9), lw(result, 4, T2), sw(stamp, 0, T2),
-             xor(T0, T0, result), addiu(stamp, 0, 0), lw(result, 4, T2),
-             addu(T0, T0, result), andi(T0, T0, 255), bne(T0, 0, -25), NOP]
-    assert len(code) == loop + 26
+             i_type(6, T3, 0, 5), addiu(T3, 0, 0)]  # BLEZ to expiry
+    helper = len(code) + 11
+    code += [0x0C000000 | (0x100 + helper), NOP, beq(T0, 0, -15), NOP]
+    assert len(code) == loop + 16
     # The last sample is 156 CPU clocks old at this MFC0.
     code += [mfc0(T3, 9), lw(stamp, 0, T2), r_type(T3, stamp, T3, 0, 0x23),
              sw(T3, 0, T7), sw(result, 4, T7)]
     code += branch_back(code, outer)
+    # The result word must read the same on both sides of the timestamp SW.
+    assert len(code) == helper
+    code += [addu(T0, T0, status), xor(T0, T0, mix), sll(T0, T0, 2), sw(T0, 4, T2),
+             mfc0(stamp, 9), lw(result, 4, T2), sw(stamp, 0, T2),
+             lw(T0, 4, T2), xor(T0, T0, result), jr(31), addiu(stamp, 0, 0)]
     return code + [0] * 16
 
 

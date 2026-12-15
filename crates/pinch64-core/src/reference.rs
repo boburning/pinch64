@@ -127,6 +127,7 @@ impl Machine {
         #[cfg(feature = "native-cpu")]
         let mut block_start = false;
         let mut store_loop_cache = store_loop::Cache::default();
+        let mut idle_probes = poll::Probes::default();
         let mut retired = 0;
         let mut ir_retired = 0;
         // The host may have changed devices between requests, and a restore
@@ -226,7 +227,7 @@ impl Machine {
                         continue;
                     }
                 } else {
-                    let skipped = self.skip_idle_loop(&request, retired);
+                    let skipped = idle_probes.try_skip(self, &request, retired);
                     if skipped != 0 {
                         retired += skipped;
                         // A NOP prefix may end at a stop or inside the loop.
@@ -2260,10 +2261,11 @@ impl Machine {
             }
             0 => instruction == 0 || instruction >> 26 == 0x23,
             12 => instruction == 0,
-            // A short caller can start by forming an immediate argument
-            // and spend most of a poll in the callee.
+            // Look for a short caller returning straight to its branch.
+            // An immediate argument alone also matches hot arithmetic loops.
             16..=88 => {
                 instruction >> 26 == 0
+                    && self.cpu.gpr[31] == slot.branch_pc.0
                     && self
                         .cached_kernel_instruction(slot.resume_pc)
                         .is_some_and(poll::immediate_argument)
