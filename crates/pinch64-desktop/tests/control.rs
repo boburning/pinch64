@@ -148,19 +148,24 @@ impl Desktop {
         let mut command = Self::command(dir, name);
         command.arg("--control").arg(&control).args(extra).arg(&rom);
         let mut desktop = Self::spawn(dir, name, &mut command, pipe_stderr);
+        desktop.info = Self::wait_for_control(&mut desktop);
+        desktop
+    }
+
+    /// The control file's contents once `desktop` has written it.
+    fn wait_for_control(desktop: &mut Self) -> Value {
         let started = Instant::now();
-        desktop.info = loop {
+        loop {
             let text = std::fs::read_to_string(&desktop.control).unwrap_or_default();
             if let Ok(info) = serde_json::from_str::<Value>(&text) {
-                break info;
+                return info;
             }
             if let Some(status) = desktop.child.try_wait().unwrap() {
                 panic!("exited {status}: {}", desktop.log());
             }
             assert!(started.elapsed() < TIMEOUT, "no control file");
             std::thread::sleep(Duration::from_millis(20));
-        };
-        desktop
+        }
     }
 
     fn command(dir: &Path, name: &str) -> Command {
@@ -1101,6 +1106,108 @@ fn sessions_are_isolated() {
     assert!(stderr.contains("already exists"), "{stderr}");
     one.quit(&mut first);
     two.quit(&mut second);
+}
+
+/// The desktop's side of a supervised process timeout (docs/AGENT_TESTING.md,
+/// "Session control and observations"): one of two sessions stops
+/// responding. The test acts as the supervisor. Its host deadline expires
+/// without a reply, the stopped session's endpoint names its process, and
+/// killing that process ends its connection, keeps its log and leaves its
+/// endpoint until removed, after which the path is usable again. The peer
+/// keeps working throughout. SDL virtual pads live inside each process, so
+/// none outlive it.
+#[cfg(unix)]
+#[test]
+fn a_frozen_session_times_out_without_disturbing_its_peer() {
+    let dir = out_dir("desktop-control-frozen");
+    let image = probe(false, false);
+    let mut frozen = Desktop::launch(&dir, "frozen", &image, &[]);
+    let peer = Desktop::launch(&dir, "peer", &image, &[]);
+    // The endpoint names its process, so a supervisor can tell its own
+    // session from another one at the same path.
+    assert_eq!(frozen.info["pid"], json!(frozen.child.id()));
+    let (mut stuck, frozen_hello) = frozen.client();
+    let (mut other, _) = peer.client();
+    stuck.attach("p1", 1);
+    other.attach("p1", 1);
+    stuck.step(1);
+    other.step(1);
+    let neutral = [read(0, 0, 0), None, None, None];
+
+    let status = Command::new("kill")
+        .args(["-STOP", &frozen.child.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(status.success());
+    // The request is sent but not answered within the host deadline. The
+    // reader and writer share one socket and so one read timeout.
+    stuck
+        .writer
+        .set_read_timeout(Some(Duration::from_millis(500)))
+        .unwrap();
+    stuck.next += 1;
+    let request = json!({ "op": "step", "fields": 1, "id": stuck.next });
+    writeln!(stuck.writer, "{request}").unwrap();
+    let error = stuck.reader.read_line(&mut String::new()).unwrap_err();
+    assert!(
+        matches!(
+            error.kind(),
+            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+        ),
+        "{error}"
+    );
+
+    // The peer's guest and pads are unaffected while its sibling is stopped.
+    other.step(1);
+    assert_eq!(other.guest_ports(), neutral);
+
+    // Kill and reap only the owned, stopped process. Its connection ends,
+    // its log survives, and its endpoint outlives it and blocks the path.
+    frozen.child.kill().unwrap();
+    assert!(!frozen.child.wait().unwrap().success());
+    stuck.writer.set_read_timeout(Some(TIMEOUT)).unwrap();
+    match stuck.reader.read_line(&mut String::new()) {
+        Ok(0) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::ConnectionReset => {}
+        other => panic!("{other:?}"),
+    }
+    // The killed session's own endpoint address marks its log.
+    let evidence = frozen.log();
+    assert!(
+        evidence.contains(frozen.info["address"].as_str().unwrap()),
+        "{evidence}"
+    );
+    assert!(
+        frozen.control.exists(),
+        "a killed session cannot remove its endpoint"
+    );
+    let stale: Value =
+        serde_json::from_str(&std::fs::read_to_string(&frozen.control).unwrap()).unwrap();
+    assert_eq!(stale["pid"], frozen.info["pid"]);
+    other.step(1);
+    assert_eq!(other.guest_ports(), neutral);
+
+    // Once the supervisor removes the stale endpoint, a new session can use
+    // the path. Its own log leaves the killed session's intact.
+    std::fs::remove_file(&frozen.control).unwrap();
+    let rom = dir.join("frozen.z64");
+    let mut command = Desktop::command(&dir, "restarted");
+    command
+        .arg("--control")
+        .arg(&frozen.control)
+        .arg("--no-pacing")
+        .arg(&rom);
+    let mut restarted = Desktop::spawn(&dir, "restarted", &mut command, false);
+    restarted.control = frozen.control.clone();
+    restarted.info = Desktop::wait_for_control(&mut restarted);
+    let (mut client, hello) = restarted.client();
+    assert_ne!(hello["session"], frozen_hello["session"]);
+    restarted.quit(&mut client);
+    assert_eq!(frozen.log(), evidence);
+
+    other.step(1);
+    assert_eq!(other.guest_ports(), neutral);
+    peer.quit(&mut other);
 }
 
 #[test]
