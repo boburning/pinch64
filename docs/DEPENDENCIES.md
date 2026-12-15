@@ -540,8 +540,12 @@ commit when pinned). The submodule checkout stays at the export's pinned tree.
 - **Repeated synchronous scanout.** The
   [scanout patch](../crates/pinch64-rdp/native/repeat-scanout.patch)
   shares native frame preparation, including dump records and mirror
-  uploads, with the ordinary path. For identical progressive output the
-  processor advances the VI counters and keeps its preceding image.
+  uploads, with the ordinary path. Command and frame dumps read the
+  synchronized host bytes when the device holds a partial mirror. For
+  identical progressive output the processor waits for any mirror
+  upload to retire, advances the VI counters and keeps its preceding
+  image. Check that the upload fence covers all reads of shared staging
+  pages before they are reused.
   Recheck the [host guard](../crates/pinch64-host/src/render/readback.rs)
   against `VideoInterface::decode_vi_registers`, the VRAM extraction,
   fetch and scale shaders, and the default scanout options. The host
@@ -958,7 +962,7 @@ standalone subset Pinch64 compiles.
   ends and full syncs. Setting `PARALLEL_RDP_DUMP_PATH` makes the compiled
   `CommandProcessor` write such a dump. This is the starting point for
   Pinch64 capture/replay fixtures. The repeated-readback test compares
-  dumps from an authored two-field sequence. Game-derived dumps remain
+  dumps from an authored three-field sequence. Game-derived dumps remain
   private.
 - Upstream agreement with angrylion-rdp-plus is comparator evidence, not
   hardware evidence. Its README lists intentional deviations from that

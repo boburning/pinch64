@@ -4671,10 +4671,10 @@ The [source bound](../crates/pinch64-host/src/render/readback.rs) limits
 the comparison to 1 MiB. It excludes wrapping or clipped starts, coverage
 AA, divot, dither filtering, serration and frame-dependent gamma noise.
 An RDP submission, blank, failed scanout or renderer rebuild breaks the
-chain. Each repeat still prepares the frame (including mirror uploads and
-optional dump recording), advances the VI counter and rotates the native
-frame context.
-It returns a new owned copy of the pixels in the synchronous staging buffer.
+chain. Each repeat still prepares the frame, records any requested dump
+and waits for a mirror upload to finish before its staging pages can be
+overwritten. It advances the VI counter, rotates the native frame context
+and returns a new owned copy of the pixels in the synchronous staging buffer.
 Frontend Vulkan images always use ordinary scanout. No reuse state enters
 the session snapshot.
 

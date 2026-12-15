@@ -889,7 +889,7 @@ static int rotate_without_readback(p64_rdp *rdp, bool repeat)
 			// previous pixels can be returned directly.
 			rdp->processor_work_pending = true;
 			if (!rdp->processor->repeat_scanout())
-				return P64_RDP_INVALID_ARGUMENT;
+				return P64_RDP_INTERNAL_ERROR;
 		}
 		return rdp->rotate_frame_context() ? P64_RDP_OK : P64_RDP_INTERNAL_ERROR;
 	}

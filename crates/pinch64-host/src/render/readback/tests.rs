@@ -328,18 +328,29 @@ fn repeated_scanout_preserves_the_native_dump() {
     const CHILD: &str = "PINCH64_TEST_REPEAT_DUMP";
     const DUMP: &str = "fields.rdp";
     if env::var_os(CHILD).is_some() {
+        assert_eq!(env::var("PARALLEL_RDP_DUMP_PATH").as_deref(), Ok(DUMP));
+        const FIRST: u32 = 0x1234_5678;
+        const FINAL: u32 = 0xcdef_9876;
         let record = |reuse: bool| {
             let mut rdp = Rdp::new(RDRAM_BASE_BYTES).unwrap();
             let mut memory = vec![0; RDRAM_BASE_BYTES];
             let mut readback = Readback::default();
             let regs = registers();
+            // Neither write is in the displayed region. The command-list
+            // flush and the final scanout must still record them.
+            let write = |rdp: &mut Rdp, bytes: &mut [u8], word: u32| {
+                bytes[OTHER..OTHER + 4].copy_from_slice(&word.to_be_bytes());
+                let mut map = rdp.rdram().unwrap();
+                map.write(OTHER, &word.to_be_bytes()).unwrap();
+                map.finish().unwrap();
+            };
+            write(&mut rdp, &mut memory, FIRST);
+            readback.submitted();
+            rdp.command(&[0x3700_0000, 0xf801_f801]).unwrap();
             field(&mut rdp, &mut readback, regs, &memory);
-            // A dump also records changes outside the picture.
+            field(&mut rdp, &mut readback, regs, &memory);
             let before = memory.clone();
-            memory[OTHER] = 1;
-            let mut map = rdp.rdram().unwrap();
-            map.write(OTHER, &[1]).unwrap();
-            map.finish().unwrap();
+            write(&mut rdp, &mut memory, FINAL);
             if !reuse {
                 readback = Readback::default();
             }
@@ -350,6 +361,13 @@ fn repeated_scanout_preserves_the_native_dump() {
         };
         let full = record(false);
         assert!(full.starts_with(b"RDPDUMP2"));
+        // Pinned writer stores 4 KiB updates in native word order.
+        let update = |word| [1u32, OTHER as u32, 4096, word].map(u32::to_ne_bytes);
+        assert!(full[16..].starts_with(update(FIRST).as_flattened()));
+        // DRAM flush, hidden flush, end frame and EOF follow the last page.
+        let tail = &full[full.len() - (12 + 4096 + 16)..];
+        assert!(tail.starts_with(update(FINAL).as_flattened()));
+        assert!(tail.ends_with([7u32, 9, 4, 6].map(u32::to_ne_bytes).as_flattened()));
         assert!(record(true) == full);
         return;
     }
