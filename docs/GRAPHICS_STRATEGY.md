@@ -138,6 +138,33 @@ For unrecoverable errors, stop producing guest effects, preserve owned
 progress, and explain retry/recovery without requiring per-game technical
 settings. Avoid repeated device retries within gameplay deadlines.
 
+### First higher resolution trial
+
+Under [#8](https://github.com/boburning/pinch64/issues/8) and
+[#9](https://github.com/boburning/pinch64/issues/9), compare a fixed 2× launch
+with 1× using the same game filters. This tests one candidate scale. It sets
+no floor or ceiling. The [native presentation comparison](TESTING.md#image-clarity-comparisons)
+can run independently.
+
+- Exercise CPU writes and cases where only [hidden memory](ARCHITECTURE.md#cartridge-host-session)
+  changes. The shim currently refreshes only the native hidden buffer. Keep
+  scaled data coherent. Verify native readbacks, pending work, framebuffer
+  feedback and visible continuation after restore in each claimed imported
+  or mirrored memory mode.
+- Start with ordinary scanout. The [repeat check](../crates/pinch64-host/src/render/readback.rs)
+  assumes native sampling. Revalidate it before reuse. Account for loss of
+  [native-only texture upload paths](../crates/pinch64-rdp/native/host-texture-block.patch)
+  when comparing cost.
+- Size transfers for actual output dimensions, field handling and pixel format.
+  The [synchronous readback limit](../crates/pinch64-rdp/src/lib.rs) of 4 MiB
+  covers unscaled output. Bound allocation and handle unsupported sizes by
+  returning to a known working configuration. Measure GPU readback, Qt copy
+  and upload, memory peaks and slow frames through the [player](#frontend-entry-points)
+  with [#10](https://github.com/boburning/pinch64/issues/10).
+
+Keep 1× available. A passing fixed trial leaves live transitions and rollback
+to [E16](IMPLEMENTATION_PLAN.md#state-preserving-renderer-transitions).
+
 ### Frontend entry points
 
 - **Qt.** Keep the bounded, owned frame exchange and one GUI/event owner.
