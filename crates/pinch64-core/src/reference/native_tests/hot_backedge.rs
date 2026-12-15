@@ -254,6 +254,27 @@ fn native_hot_backedge_leaves_a_store_slot_interlock_for_the_next_pass() {
 }
 
 #[test]
+fn native_hot_backedge_reserves_the_wait_before_a_second_pass() {
+    let (mut machine, mut engine) = warm_with_slot(0xad49_0004);
+    super::finish_backedge_wait(&mut machine, 1);
+    let mut control = copy(&machine);
+    let start = machine.cpu.time.ticks();
+    // Only 28 clocks are available. Two 14-clock passes would fit
+    // without the store-to-load wait between them.
+    let request = super::RunRequest {
+        event_at: Some(super::GuestTime::from_ticks(start + 29)),
+        ..budget(80)
+    };
+    let (count, slot) = machine.run_native_block(&request, 0, &mut engine).unwrap();
+    assert_eq!(count, 10);
+    assert_eq!(slot.unwrap().resume_pc, LOOP_PC);
+    assert_eq!(machine.cpu.time.ticks(), start + 14);
+    assert_eq!(machine.cpu_stall.unwrap().pending, 1);
+    assert_eq!(control.run_integer_ir(budget(10)).run.retired, 10);
+    assert_eq!(machine.state_digest(), control.state_digest());
+}
+
+#[test]
 fn native_hot_backedge_crosses_only_the_store_waits_it_can_pay() {
     let (mut machine, mut engine) = warm_with_slot(0xad49_0004);
     super::finish_backedge_wait(&mut machine, 1);
