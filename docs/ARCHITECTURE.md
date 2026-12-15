@@ -2569,12 +2569,17 @@ the semaphore test and set, and MTC0 to the two DMA address registers and
 the semaphore. Length writes start DMA and status writes can halt or
 signal, so both require a full tick, as do all DPC moves and BREAK.
 
-Before the CPU accesses SP
-memory, SP registers or SP_PC, or writes a DPC register, and at the end of
-every request, the RSP returns to its state at the lead's start and replays
-to the CPU's tick. Every observation, and the state between requests,
-therefore matches clocking one tick at a time; the lead's length is host
-scheduling state. While the RSP is running, generated CPU regions can
+A CPU read of SP_STATUS, including through a mirror, sees the same bits
+throughout a lead. No local issue can change HALT, BROKE, DMA state,
+SSTEP, InterruptOnBreak or the signals. Reading those bits has no side
+effects, so the CPU pays the usual register access cost without replay.
+Before any other CPU access to SP memory or registers (including a write
+to SP_STATUS or a read of SP_PC), a DPC write or the end of a request,
+a leading RSP returns to its saved state and replays to the CPU's tick.
+Every observation and the state between requests therefore match clocking
+one tick at a time. The lead's length is host scheduling state.
+
+While the RSP is running, generated CPU regions can
 consume only ticks the RSP has already clocked locally. The limit includes
 stalls. These regions cannot touch SP memory or registers or write DPC
 registers. Active SP DMA still prevents entry. Ordinary stepping handles

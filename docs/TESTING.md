@@ -2248,9 +2248,13 @@ load, Compare, a failed RSP tick, a pending draw and resumption from each
 phase. The `rsp-flag` [benchmark guest](../tools/bench/README.md) also
 checks wakeups while the RSP runs.
 The [RSP lead tests](../crates/pinch64-core/src/reference/rsp_lead_tests.rs)
-compare repeated semaphore access against lockstep execution. Check that
-a CPU read can still claim the semaphore before a projected test and set,
-and that a CPU DMA start sees only addresses programmed by that tick.
+compare repeated register access against lockstep execution. Poll SP_STATUS
+and its mirrors across a signal write, DMA start and BREAK. Verify that
+reads keep the local lead, a CPU halt can cancel a projected store, and
+the [rsp-status guest](../tools/bench/README.md) sees the final DMEM count
+and the two BREAK flags. Check that a CPU read can still claim the
+semaphore before a projected test and set. A CPU DMA start must see
+only addresses programmed by that tick.
 Keep DMA starts, status writes, DPC traffic, malformed moves and BREAK
 outside the local prefix.
 For PI and SI busy polls, compare against stepped integer IR across

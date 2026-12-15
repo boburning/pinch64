@@ -44,6 +44,7 @@ by a small original guest that programs the VI before its main loop, so
 | `idle.z64` | Enables VI and COP0 timer interrupts and idles in `b .`; the handler counts timer interrupts at `0x300000` and VI interrupts at `0x300004` | Interrupt delivery and idle-loop skipping |
 | `rsp.z64` | The tone guest while the RSP runs an endless loop of scalar, DMEM and vector instructions | An RSP that stays local through CPU memory stalls, the best case for clocking it in bulk |
 | `rsp-compute.z64` | The same RSP loop alongside the cached CPU compute loop | Generated CPU execution while the RSP runs local instructions |
+| `rsp-status.z64` | Polls SP_STATUS until BREAK, reads the DMEM count and restarts the RSP | CPU status polls while the RSP runs a local task |
 | `rsp-flag.z64` | The same RSP loop while the CPU waits on a cached flag set by the VI handler | Branch, delay-slot load and interlock timing across interrupts |
 
 They need no ROM, BIOS or network, so any contributor or CI job can
@@ -362,6 +363,16 @@ for engine in reference native; do
   pinch64 cartridge run --fields 4 --engine "$engine" --format json \
     --until-memory 0x300000:001fe00000000000 ring8.z64
 done
+```
+
+For `rsp-status`, the RSP increments the DMEM count once for each of
+1,024 iterations before BREAK sets HALT and BROKE. The CPU copies the
+count and the status word that ended the wait to RDRAM before restarting
+the task. Check both words before comparing throughput.
+
+```sh
+pinch64 cartridge run --fields 4 --until-memory 0x300000:0000040000000003 \
+  --format json rsp-status.z64
 ```
 
 For `rsp-flag`, compare the digest of three big-endian words with
