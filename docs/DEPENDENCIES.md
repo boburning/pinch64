@@ -491,6 +491,13 @@ execution.
   no ROM. It holds an original runner, a narrow MIT patch to the pinned
   nemu64-test source and the per-test results the ROM printed. The README
   records the patch's reason, owner and removal condition.
+- [`libdragon-rdp-scene`](../crates/pinch64-headless/tests/fixtures/libdragon-rdp-scene/README.md)
+  commits a 160 KiB homebrew ROM built from original GPL-3.0-or-later source
+  with libdragon `e356bf3` (Unlicense) and its toolchain package (GCC 16.2.0,
+  newlib 4.4.0.20231231). It links newlib `libc`/`libm` objects, so newlib's
+  `COPYING.NEWLIB` is kept beside it unchanged. The README lists the linked
+  components, the exact build and the expectations. Tests use the
+  checked-in ROM, so the MIPS toolchain is needed only to rebuild it.
 - The repository contains no proprietary ROMs, Nintendo IPL/BIOS, SDK,
   or game-derived content.
 
