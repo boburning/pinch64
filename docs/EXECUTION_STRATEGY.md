@@ -180,13 +180,15 @@ cold site or exhausted compilation budget can leave the work to stepping.
 Every reuse checks the current instruction view and observation boundaries.
 
 [COP1 effects](../crates/pinch64-core/src/reference/native/block/floating.rs)
-include LWC1, SWC1 and binary ADD, SUB, MUL and DIV in single and double
-precision. Discovery retains the decoded operations. Entry checks usability
-and takes the current register mode. The generated code owns sequencing,
-address calculations and exits. The synchronous handler uses the core's
-floating-point arithmetic and live FCSR, so native retirement here includes
-software arithmetic calls. A trap leaves the destination unchanged and
-restores the previous FCSR before ordinary delivery. The core reserves the
+include LWC1, SWC1, the word, doubleword and control register moves,
+binary ADD, SUB, MUL and DIV, and the decoded unary moves, sign operations,
+square roots and conversions. Entry checks usability and takes the current
+register mode. Generated code sequences the operations, calculates addresses,
+routes GPR inputs and results and chooses exits. Transfers between registers
+use no data cache. Arithmetic calls the core's software implementation with
+the live FCSR. A trap leaves the destination unchanged and restores the
+previous FCSR before ordinary delivery. This includes a faulting CTC1,
+whose exception attribution can depend on a subsequent move. The core reserves the
 longest allowed waits, charges the actual operand-dependent clocks and
 preserves a final result's remaining wait and register dependency.
 

@@ -3,7 +3,10 @@
 //! Synchronous effects of the guest's already decoded COP1 operations.
 
 use super::{Block, Machine, Memory, NativeCpuStats, Step};
-use crate::{cop1::Cop1Binary, cpu_stall::CpuStall};
+use crate::{
+    cop1::{Cop1Arithmetic, Cop1Transfer, Cop1TransferKind},
+    cpu_stall::CpuStall,
+};
 use pinch64_native::{Expression, Operand, block::BlockProgress};
 
 // Integer transfers use their six-bit opcode as a tag. Later tags
@@ -16,13 +19,18 @@ pub(super) struct Operations {
     pub(super) max_wait: u32,
 }
 
+pub(super) fn is_call(step: Step) -> bool {
+    matches!(step, Step::Effect { .. }) || matches!(step, Step::Load { tag, .. } if tag >= FIRST)
+}
+
 pub(super) enum Call {
     Load(usize),
     Store(usize),
-    Binary {
+    Transfer(Cop1Transfer),
+    Arithmetic {
         index: usize,
         word: u32,
-        operation: Cop1Binary,
+        operation: Cop1Arithmetic,
     },
 }
 
@@ -31,18 +39,49 @@ impl Operations {
         !self.calls.is_empty()
     }
 
-    pub(super) fn push(&mut self, call: Call, argument: Expression) -> Step {
+    fn tag(&mut self, call: Call) -> u32 {
         let tag = FIRST + self.calls.len() as u32;
         self.calls.push(call);
-        Step::Effect { argument, tag }
+        tag
     }
 
-    pub(super) fn binary(&mut self, index: usize, word: u32, operation: Cop1Binary) -> Step {
+    pub(super) fn push(&mut self, call: Call, argument: Expression) -> Step {
+        Step::Effect {
+            argument,
+            tag: self.tag(call),
+        }
+    }
+
+    pub(super) fn transfer(&mut self, transfer: Cop1Transfer) -> Step {
+        // A move from COP1 publishes a GPR through the same synchronous
+        // return as a load. Neither direction accesses the data cache.
+        let reg = transfer.gpr;
+        match transfer.kind {
+            Cop1TransferKind::ReadWord
+            | Cop1TransferKind::ReadDoubleword
+            | Cop1TransferKind::ReadControl => Step::Load {
+                output: reg,
+                address: Expression::Value(Operand::Immediate(0)),
+                tag: self.tag(Call::Transfer(transfer)),
+            },
+            _ => self.push(
+                Call::Transfer(transfer),
+                Expression::Value(Operand::Register(reg)),
+            ),
+        }
+    }
+
+    pub(super) fn arithmetic(
+        &mut self,
+        index: usize,
+        word: u32,
+        operation: Cop1Arithmetic,
+    ) -> Step {
         // Reserve the longest execution minus the issue clock, plus
         // one possible interlock. Charge actual waits only at exit.
         self.max_wait += operation.max_clocks();
         self.push(
-            Call::Binary {
+            Call::Arithmetic {
                 index,
                 word,
                 operation,
@@ -92,6 +131,7 @@ impl Block {
                 return memory.access(tag, address, value);
             };
             match self.cop1.calls.get(index as usize)? {
+                Call::Transfer(transfer) => return transfer.try_retire(cop1, full, address),
                 Call::Load(ft) => {
                     let word = memory.access(0x31, address, 0)?;
                     cop1.write_word(*ft, full, word as u32);
@@ -100,7 +140,7 @@ impl Block {
                     let word = cop1.read_word(*ft, full);
                     memory.access(0x39, address, u64::from(word))?;
                 }
-                Call::Binary {
+                Call::Arithmetic {
                     index,
                     word,
                     operation,

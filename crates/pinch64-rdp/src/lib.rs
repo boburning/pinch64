@@ -501,6 +501,8 @@ pub struct Rdp {
     frontend: Option<Rc<FrontendContext>>,
     // A scanout image awaits `deliver_image`.
     undelivered: bool,
+    // Allocated only for synchronous scanout. Each result owns its visible pixels.
+    scanout_bytes: Vec<u8>,
 }
 
 // Matches p64_rdp_host_upload_mode in the native shim.
@@ -651,6 +653,7 @@ impl Rdp {
                 RdpDevice::Frontend { context, .. } => Some(Rc::clone(context)),
             },
             undelivered: false,
+            scanout_bytes: Vec::new(),
         })
     }
 
@@ -900,7 +903,8 @@ impl Rdp {
     /// crop, upscale deinterlacing). Upstream drains submitted commands first and orders
     /// the scanout after their rendering on the GPU; the call returns the finished image.
     pub fn scanout(&mut self) -> Result<Scanout, RdpError> {
-        let mut bytes = vec![0u8; SCANOUT_CAPACITY];
+        let bytes = &mut self.scanout_bytes;
+        bytes.resize(SCANOUT_CAPACITY, 0);
         let (mut width, mut height) = (0, 0);
         // SAFETY: `raw` is live and `bytes` is writable for its whole length.
         check(unsafe {

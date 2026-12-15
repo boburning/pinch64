@@ -1297,6 +1297,15 @@ operation leaves both FCSR and destination unchanged until ordinary delivery.
 Check the restored exception PC, BD and handler wait. Bound a mixed-latency
 backedge by an event and verify both engines on the [dot workload](../tools/bench/README.md).
 
+The [register and conversion tests](../crates/pinch64-core/src/reference/native_tests/hot_moves.rs)
+check odd word pairing, doubleword transfers, control masking, sign extension
+and a discarded GPR result. Retry a trapping control write in and out of a
+slot and verify Cause.CE, BD and EPC. Mix zero and nonzero conversions in
+a generated loop, then enable Inexact at a value between adjacent single
+precision numbers. Split a double square root with an event, restore during
+its wait and compare the dependent narrowing, sign and move results against
+the uninterrupted run. Check the integer sum of the scale workload separately.
+
 The [branch slot tests](../crates/pinch64-core/src/reference/native_tests/branch_slot.rs)
 enter a conditional through a forward branch, so a loop template cannot
 satisfy the execution check. Verify both successors before and after a slot

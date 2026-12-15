@@ -29,6 +29,8 @@ mod hot_backedge;
 mod hot_block;
 #[path = "native_tests/hot_cop1.rs"]
 mod hot_cop1;
+#[path = "native_tests/hot_moves.rs"]
+mod hot_moves;
 #[path = "native_tests/indexed.rs"]
 mod indexed;
 #[path = "poll_tests.rs"]

@@ -21,6 +21,7 @@ by a small original guest that programs the VI before its main loop, so
 | `product.z64` | Mixes both halves of a MULTU product into a cached word in the branch slot | Native HI/LO updates, multiply timing and dependent loads across iterations |
 | `filter.z64` | Counts and sums the interior values in 1,024 rows of sixteen consecutive integers | Two forward branches, their slots and the loop backedge |
 | `dot.z64` | Accumulates alternating single-precision products through a cached word | COP1 transfers, adjacent results and operand-dependent latency |
+| `scale.z64` | Sums integers after scaling by 1.5 and truncating | GPR and COP1 moves, conversions, dependent arithmetic |
 | `ring.z64` | Follows 64 cached node offsets, increments each visited count and reloads it into a running sum | Generated transfers with load-dependent addresses, store visibility and interlocks |
 | `streams.z64` | Fills 256 cached bytes in descending order, flips the low 16 bits of each word and copies the result back one byte at a time | Native cursor increments, interlocks and revalidation across live cache lines |
 | `mapped.z64` | The compute loop at KUSEG addresses, for both fetches and data, through one cached TLB entry | TLB translation cost, as in GoldenEye |
@@ -171,6 +172,19 @@ loop invokes the core's software arithmetic for each product and sum.
 for engine in reference native; do
   pinch64 cartridge run --fields 4 --engine "$engine" --format json \
     --until-memory 0x300000:478c000040a00000 dot.z64
+done
+```
+
+For `scale`, each pair of positive inputs `2k − 1` and `2k` produces
+`3k − 2` and `3k` after multiplying by 1.5 and truncating. All products
+are exact in binary32. Summing `6k − 2` for `k = 1..4096` gives 50,335,744.
+The last integer is 12,288. Require generated retirement and iterations
+in the native run before comparing throughput without the stop.
+
+```sh
+for engine in reference native; do
+  pinch64 cartridge run --fields 4 --engine "$engine" --format json \
+    --until-memory 0x300000:0300100000003000 scale.z64
 done
 ```
 
