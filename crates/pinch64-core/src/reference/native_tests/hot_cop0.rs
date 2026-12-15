@@ -189,7 +189,7 @@ fn status_in_a_taken_slot_interlocks_with_the_resume_instruction() {
     let mut reference = copy(&machine);
     assert_eq!(
         machine
-            .run_native_block(&budget(21), 0, &mut engine)
+            .run_native_block(&budget(7), 0, &mut engine)
             .unwrap()
             .0,
         7
@@ -199,4 +199,59 @@ fn status_in_a_taken_slot_interlocks_with_the_resume_instruction() {
     assert_eq!(machine.cpu_stall.unwrap().pending, 1);
     assert_eq!(reference.run_integer_ir(budget(7)).run.retired, 7);
     assert_eq!(machine.state_digest(), reference.state_digest());
+
+    finish_backedge_wait(&mut machine, 1);
+    finish_backedge_wait(&mut reference, 1);
+    machine.cop0.as_mut().unwrap().status = 0x8000_0001;
+    reference.cop0.as_mut().unwrap().status = 0x8000_0001;
+    let before = engine.stats();
+    let start = machine.cpu.time.ticks();
+    let (count, slot) = machine
+        .run_native_block(&budget(21), 0, &mut engine)
+        .unwrap();
+    assert_eq!(count, 14);
+    assert_eq!(slot.unwrap().resume_pc, VirtualAddress(LOOP_PC.0 + 28));
+    assert_eq!(engine.stats().entries - before.entries, 1);
+    assert_eq!(machine.cpu.time.ticks(), start + 15);
+    assert_eq!(machine.cpu.gpr[9], 0xffff_ffff_8000_0001);
+    assert_eq!(machine.cpu.gpr[10], 1);
+    assert_eq!(machine.cpu_stall.unwrap().pending, 0);
+    assert_eq!(reference.run_integer_ir(budget(14)).run.retired, 14);
+    assert_eq!(machine.state_digest(), reference.state_digest());
+}
+
+#[test]
+fn repeated_count_samples_include_the_prior_multiply_slot_wait() {
+    let mut words = LOOP;
+    words[6] = 0x0108_0019; // multu t0, t0
+    let (mut warm, mut engine) = warm(words);
+    finish_backedge_wait(&mut warm, 4);
+    for now in [warm.cpu.time.ticks(), u64::MAX - 36] {
+        let mut machine = copy(&warm);
+        // Isolate the clock limit from the cartridge's next VI line.
+        machine.vi = None;
+        machine.cpu.time = GuestTime::from_ticks(now);
+        machine.device_deadlines = machine.next_device_deadlines();
+        let cop0 = machine.cop0.as_mut().unwrap();
+        cop0.count_origin = now;
+        cop0.count_offset = 100;
+        cop0.compare = 500;
+        let mut control = copy(&machine);
+        let before = engine.stats();
+        // Seven issues, two read interlocks and a four-clock multiply.
+        // Count samples 100, 106 and 113 at offsets 0, 13 and 26.
+        let (count, slot) = machine
+            .run_native_block(&budget(21), 0, &mut engine)
+            .unwrap();
+        assert_eq!(count, 21);
+        assert_eq!(slot.unwrap().resume_pc, VirtualAddress(LOOP_PC.0 + 28));
+        assert_eq!(machine.cpu.gpr[8], 113);
+        assert_eq!(machine.hi_lo.lo, 113 * 113);
+        assert_eq!(machine.cpu.time.ticks(), now + 35);
+        assert_eq!(machine.cpu_stall.unwrap().pending, 4);
+        assert_eq!(engine.stats().entries - before.entries, 1);
+        assert_eq!(engine.stats().iterations - before.iterations, 3);
+        assert_eq!(control.run_integer_ir(budget(count)).run.retired, count);
+        assert_eq!(machine.state_digest(), control.state_digest());
+    }
 }
