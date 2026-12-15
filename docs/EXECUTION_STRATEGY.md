@@ -369,13 +369,20 @@ links and nested control flow remain outside this path.
 
 A forward integer branch with a common slot can extend the block along
 one successor. A successor is warm when its exact PC has a block or is at
-least halfway through warmup. Looking it up counts no visit and ignores
-the retry interval after failed discovery. Other edges can also warm it.
+least halfway through warmup. Looking it up counts no visit. After reaching
+the threshold without a block, that PC awaits retry. Other edges can also
+reach it, so the retry counter cannot rank the two paths.
 
 Prefer a reachable warm fallthrough. Follow a taken target if the decoder
 proves the branch taken or only the target is warm and the outcome is
-unknown. A prefix shorter than six words can otherwise continue along a
-reachable cold fallthrough.
+unknown. A prefix shorter than six words can usually continue along a
+reachable cold fallthrough. When only the target awaits retry and the
+fallthrough is cold, check for a short tail that could not earn a block
+by itself. Follow it if the two parts together meet the six-word floor.
+The tail must consist of an ordinary non-link integer branch back to the
+entry, a register write in its slot and optional register writes before
+it. Those writes must be free of overflow checks and memory access.
+
 Once the prefix has six words including the pair, only join a taken target
 that starts with an ordinary non-link integer branch back to the block
 entry. An unavailable or unsupported first successor word leaves the
