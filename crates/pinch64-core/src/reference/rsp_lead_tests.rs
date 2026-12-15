@@ -22,6 +22,10 @@ const MICROCODE: [u32; 8] = [
 /// iterations of a cached loop with stalling loads, and writes what it
 /// read to DMEM 8.
 fn machine(observed: u32, delay: u16) -> Machine {
+    with_program(observed, delay, &MICROCODE)
+}
+
+fn with_program(observed: u32, delay: u16, words: &[u32]) -> Machine {
     let program: Vec<u8> = [
         0x3c08_a400,                       // lui t0, 0xa400
         0x3c0c_a400 | (observed >> 16),    // lui t4, observed page
@@ -44,12 +48,16 @@ fn machine(observed: u32, delay: u16) -> Machine {
     .into_iter()
     .flat_map(u32::to_be_bytes)
     .collect();
-    let mut machine = Machine::load_kernel_test_program(LOAD, ENTRY, &program).unwrap();
+    scheduled(&program, words)
+}
+
+fn scheduled(program: &[u8], words: &[u32]) -> Machine {
+    let mut machine = Machine::load_kernel_test_program(LOAD, ENTRY, program).unwrap();
     machine.cop0.as_mut().unwrap().config |= 1; // Cached KSEG0.
     machine.cpu_stall = Some(Default::default());
     let mut rsp = Rsp::default();
     rsp.enable_cpu_clock();
-    for (index, word) in MICROCODE.into_iter().enumerate() {
+    for (index, word) in words.iter().copied().enumerate() {
         assert!(rsp.write_local_word(PhysicalAddress(0x0400_1000 + 4 * index as u32), word));
     }
     // Clear halt and broke.
@@ -73,9 +81,13 @@ fn lead_retry_can_extend_past_the_last_guest_tick() {
 pub(super) fn compare(
     observed: u32,
     delay: u16,
-    mut run: impl FnMut(&mut Machine, RunRequest) -> RunReport,
+    run: impl FnMut(&mut Machine, RunRequest) -> RunReport,
 ) {
-    let start = machine(observed, delay).snapshot();
+    compare_from(&machine(observed, delay), run);
+}
+
+fn compare_from(guest: &Machine, mut run: impl FnMut(&mut Machine, RunRequest) -> RunReport) {
+    let start = guest.snapshot();
     let mut candidate = Machine::new(ENTRY);
     candidate.restore(&start);
     let mut control = Machine::new(ENTRY);
@@ -127,6 +139,179 @@ fn cpu_reads_of_sp_status_and_pc_see_the_lockstep_rsp() {
         for delay in [1, 200] {
             compare(observed, delay, Machine::run);
         }
+    }
+}
+
+#[test]
+fn status_polls_keep_local_ticks_and_see_each_external_issue_on_time() {
+    // Set SIG0 at tick 5 or start a DMA. BREAK follows at tick 6.
+    for (boundary, bits) in [
+        (0x4088_2000, 0x80), // mtc0 t0, SP_STATUS
+        (0x4080_1000, 0x04), // mtc0 zero, SP_RD_LEN
+    ] {
+        let mut guest = with_program(
+            0x4_0010,
+            1,
+            &[
+                0x3408_0400, // ori t0, zero, 0x400
+                0xac08_0000, // sw t0, 0(zero)
+                boundary,
+                0x0000_000d, // break
+            ],
+        );
+        // Begin with InterruptOnBreak and SIG7 set.
+        assert!(
+            guest
+                .rsp
+                .as_mut()
+                .unwrap()
+                .write_reg(Rsp::SP_STATUS, 0x0100_0100)
+        );
+        guest.rsp_lead.open(true, None);
+        for tick in 2..=6 {
+            guest.cpu.time = GuestTime::from_ticks(tick);
+            guest.advance_rsp_clock().unwrap();
+            let expected =
+                0x4040 | if tick >= 5 { bits } else { 0 } | if tick == 6 { 3 } else { 0 };
+            for address in [Rsp::SP_STATUS, PhysicalAddress(0x0407_fff0)] {
+                assert_eq!(
+                    guest.read_uncached_word(
+                        VirtualAddress(0xffff_ffff_a000_0000 | u64::from(address.0)),
+                        address,
+                        Access::Load
+                    ),
+                    Ok(expected),
+                    "tick {tick}"
+                );
+                if tick < 4 {
+                    assert_eq!(guest.rsp_lead.through(), 4);
+                }
+            }
+            assert_eq!(guest.rsp.as_ref().unwrap().interrupt_pending(), tick == 6);
+        }
+        guest.catch_up_rsp_lead(false);
+        guest.rsp_lead.close();
+    }
+}
+
+#[test]
+fn a_poll_samples_before_break_on_the_same_tick() {
+    let program: Vec<u8> = [
+        0x8d09_0010u32, // lw t1, SP_STATUS(t0)
+        0x312a_0001,    // andi t2, t1, HALT
+        0x1140_fffd,    // beq t2, zero, poll
+        0,
+    ]
+    .into_iter()
+    .flat_map(u32::to_be_bytes)
+    .collect();
+    let mut task = [0; 57];
+    task[0] = 0x3408_0400; // ori t0, zero, SET_SIG0
+    task[55] = 0x4088_2000; // mtc0 t0, SP_STATUS at tick 84
+    task[56] = 0x0000_000d; // BREAK at tick 86
+    let mut guest = scheduled(&program, &task);
+    guest.cpu.time = GuestTime::from_ticks(1);
+    guest.cpu.gpr[8] = 0xffff_ffff_a404_0000;
+    guest.fetch_instruction(ENTRY).unwrap();
+    let mut control = Machine::new(ENTRY);
+    control.restore(&guest.snapshot());
+
+    // Four retirements and 38 stall clocks per lap. The first three
+    // samples retire at ticks 2, 44 (inside a lead) and 86. The third
+    // sees SIG0 alone. HALT and BROKE reach the fourth at tick 128.
+    for (budget, tick, sample) in [(9, 86, 0x80), (4, 128, 0x83)] {
+        let request = RunRequest {
+            instruction_budget: budget,
+            stop_at: None,
+            event_at: None,
+        };
+        let result = guest.run(request);
+        assert_eq!(result, control.run_integer_ir(request).run);
+        assert_eq!(result.retired, budget);
+        assert_eq!(guest.cpu.time.ticks(), tick);
+        assert_eq!(guest.cpu.gpr[9], sample);
+        assert_eq!(guest.cpu_stall.unwrap().pending, 38);
+        assert_eq!(guest.state_digest(), control.state_digest());
+    }
+    assert!(guest.rsp_lead.has_led());
+}
+
+#[test]
+fn a_cpu_status_write_after_a_poll_can_still_halt_before_a_projected_store() {
+    let mut guest = machine(0x4_0010, 1);
+    #[cfg(feature = "native-rsp")]
+    guest.enable_rsp_issue_stats();
+    guest.cpu.time = GuestTime::from_ticks(2);
+    guest.rsp_lead.open(true, None);
+    assert!(guest.start_rsp_lead());
+    let address = VirtualAddress(0xffff_ffff_a404_0010);
+    assert_eq!(
+        guest.read_uncached_word(address, Rsp::SP_STATUS, Access::Load),
+        Ok(0)
+    );
+    assert!(guest.rsp_lead.ahead_of(guest.cpu.time));
+    guest
+        .write_uncached_word(address, Rsp::SP_STATUS, 2)
+        .unwrap();
+    guest.rsp_lead.close();
+    #[cfg(feature = "native-rsp")]
+    {
+        // The lead ran whole blocks. Only the initial ADDIU survived.
+        assert!(guest.rsp_block_stats().segment_calls > 0);
+        assert_eq!(
+            guest.rsp_issue_stats(),
+            Some(crate::RspIssueStats {
+                outside: 1,
+                ..Default::default()
+            })
+        );
+    }
+    let rsp = guest.rsp.as_mut().unwrap();
+    assert_eq!(rsp.read_reg(Rsp::SP_STATUS), Some(1));
+    assert_eq!(rsp.read_reg(PhysicalAddress(0x0408_0000)), Some(4));
+    assert_eq!(rsp.read_local_word(PhysicalAddress(0x0400_0000)), Some(0));
+}
+
+#[cfg(feature = "native-rsp")]
+#[test]
+fn rsp_issue_counts_survive_restore_and_exclude_failed_leads_and_retries() {
+    const BAD: u32 = 0xfc00_0000;
+    let mut guest = with_program(0, 1, &[0, 0, 0, BAD]);
+    let start = guest.snapshot();
+    let bytes = guest.snapshot_bytes();
+    assert_eq!(guest.rsp_issue_stats(), None);
+    guest.enable_rsp_issue_stats();
+    assert_eq!(guest.snapshot_bytes(), bytes);
+    guest.cpu.time = GuestTime::from_ticks(2);
+    guest.rsp_lead.open(true, None);
+    assert!(!guest.start_rsp_lead());
+    guest.rsp_lead.close();
+    assert!(guest.rsp_block_stats().segment_calls > 0);
+    assert_eq!(guest.rsp_issue_stats(), Some(Default::default()));
+
+    guest.set_native_rsp(false);
+    guest.restore(&start);
+    for completed in [3, 6] {
+        // Three NOPs succeed. The fourth word fails, including on retry.
+        for _ in 0..2 {
+            assert_eq!(
+                guest.run(requests()[0]).exit,
+                ExecutionExit::RspUnsupportedInstruction { pc: 12, word: BAD }
+            );
+            guest.enable_rsp_issue_stats();
+            assert_eq!(
+                guest.rsp_issue_stats(),
+                Some(crate::RspIssueStats {
+                    outside: completed,
+                    ..Default::default()
+                })
+            );
+        }
+        guest.restore(&start);
+        assert_eq!(guest.rsp_issue_stats().unwrap().outside, completed);
+        guest.restore_owned(crate::Snapshot::from_bytes(&bytes, &guest).unwrap());
+        assert_eq!(guest.rsp_issue_stats().unwrap().outside, completed);
+        assert_eq!(guest.snapshot_bytes(), bytes);
     }
 }
 
@@ -270,4 +455,126 @@ pub(super) fn compare_xbus(mut run: impl FnMut(&mut Machine, RunRequest) -> RunR
             assert_eq!(candidate.state_digest(), control.state_digest());
         }
     }
+}
+
+#[test]
+fn a_cpu_semaphore_read_precedes_later_local_test_and_set_operations() {
+    let mut guest = with_program(
+        0x4_001c,
+        3,
+        &[
+            0x4008_2000, // mfc0 t0, SP_STATUS
+            0x4009_3800, // mfc0 t1, SP_SEMAPHORE
+            0x400a_3800, // mfc0 t2, SP_SEMAPHORE
+            0x4080_3800, // mtc0 zero, SP_SEMAPHORE
+            0x400b_3800, // mfc0 t3, SP_SEMAPHORE
+            0xac09_0000, // sw t1, 0(zero)
+            0xac0a_0004, // sw t2, 4(zero)
+            0xac0b_0008, // sw t3, 8(zero)
+            0x0000_000d, // break
+        ],
+    );
+    let semaphore = PhysicalAddress(0x0404_001c);
+    let pc = PhysicalAddress(0x0408_0000);
+    guest.cpu.time = GuestTime::from_ticks(2);
+    guest.rsp_lead.open(true, None);
+    assert!(guest.start_rsp_lead());
+    let rsp = guest.rsp.as_mut().unwrap();
+    assert_eq!(rsp.read_reg(pc), Some(32));
+    for (i, value) in [0, 1, 0].into_iter().enumerate() {
+        assert_eq!(
+            rsp.read_local_word(PhysicalAddress(0x0400_0000 + 4 * i as u32)),
+            Some(value)
+        );
+    }
+
+    // At tick two only the status read is due. The CPU can still claim
+    // the semaphore first. The later stores have not happened.
+    assert_eq!(
+        guest.read_uncached_word(
+            VirtualAddress(0xffff_ffff_a404_001c),
+            semaphore,
+            Access::Load
+        ),
+        Ok(0)
+    );
+    guest.rsp_lead.close();
+    let rsp = guest.rsp.as_mut().unwrap();
+    assert_eq!(rsp.read_reg(pc), Some(4));
+    assert_eq!(rsp.read_local_word(PhysicalAddress(0x0400_0004)), Some(0));
+    let report = guest.run(RunRequest {
+        stop_at: None,
+        instruction_budget: 2,
+        event_at: None,
+    });
+    assert_eq!(report.retired, 2);
+    assert_eq!(
+        guest
+            .rsp
+            .as_ref()
+            .unwrap()
+            .read_local_word(PhysicalAddress(0x0400_0000)),
+        Some(1)
+    );
+}
+
+#[test]
+fn local_address_setup_stops_before_dma_status_dpc_or_malformed_moves() {
+    let length = PhysicalAddress(0x0404_0008);
+    for boundary in [
+        0x4080_1000, // mtc0 zero, SP_RD_LEN
+        0x4080_1800, // mtc0 zero, SP_WR_LEN
+        0x4080_2000, // mtc0 zero, SP_STATUS
+        0x4008_4000, // mfc0 t0, DPC_START
+        0x4088_4000, // mtc0 t0, DPC_START
+        0x4008_3001, // noncanonical mfc0
+    ] {
+        let mut guest = with_program(
+            0x4_001c,
+            3,
+            &[
+                0x3408_0120, // ori t0, zero, 0x120
+                0x4088_0000, // mtc0 t0, SP_MEM_ADDR
+                0x4088_0800, // mtc0 t0, SP_DRAM_ADDR
+                boundary,
+            ],
+        );
+        guest.cpu.time = GuestTime::from_ticks(2);
+        guest.rsp_lead.open(true, None);
+        assert!(guest.start_rsp_lead());
+        let rsp = guest.rsp.as_mut().unwrap();
+        assert!(!rsp.dma_active());
+        assert_eq!(rsp.read_reg(PhysicalAddress(0x0408_0000)), Some(12));
+        assert_eq!(rsp.requested_dma_span(length, 0).unwrap().0, 0x120);
+
+        // A CPU length write arriving before either address setup uses
+        // the previous addresses for both SP memory and RDRAM.
+        guest
+            .write_uncached_word(VirtualAddress(0xffff_ffff_a404_0008), length, 0)
+            .unwrap();
+        guest.rsp_lead.close();
+        let rsp = guest.rsp.as_mut().unwrap();
+        assert_eq!(rsp.dma_spans()[0].unwrap().0, 0);
+        assert_eq!(rsp.read_reg(PhysicalAddress(0x0404_0000)), Some(0));
+        assert!(rsp.dma_active());
+        assert!(!rsp.next_issue_local());
+    }
+}
+
+#[test]
+fn repeated_cpu_and_rsp_semaphore_accesses_agree_with_lockstep() {
+    let scheduled = with_program(
+        0x4_001c,
+        3,
+        &[
+            0x4008_3800, // mfc0 t0, SP_SEMAPHORE
+            0x4009_3000, // mfc0 t1, SP_DMA_BUSY
+            0x0148_5021, // addu t2, t2, t0
+            0xac0a_0000, // sw t2, 0(zero)
+            0x400b_2800, // mfc0 t3, SP_DMA_FULL
+            0x0800_0000, // j 0
+            0x4080_3800, // mtc0 zero, SP_SEMAPHORE
+        ],
+    );
+    compare_from(&scheduled, Machine::run);
 }

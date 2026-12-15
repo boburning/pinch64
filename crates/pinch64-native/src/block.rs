@@ -1,26 +1,94 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Integer prefixes with an optional final conditional branch and slot.
+//! Guarded prefixes with conditional side exits and an optional backedge.
 
 use super::{
-    AbiParam, Allocation, Expression, FunctionBuilder, FunctionBuilderContext, InstBuilder, IntCC,
-    MemFlagsData, Module, Operand, REGISTER_COUNT, Value, emit_expression, emit_operand,
-    finish_code, host_module, register_variables, types, validate_expression, validate_operand,
+    AbiParam, Allocation, Expression, FunctionBuilder, FunctionBuilderContext, HI, InstBuilder,
+    IntCC, LO, MemFlagsData, Module, Operand, REGISTER_COUNT, Value, emit_expression, emit_operand,
+    emit_word_product, finish_code, host_module, register_variables, types, validate_expression,
+    validate_operand,
 };
 use cranelift_codegen::ir::{StackSlotData, StackSlotKind};
 
 #[derive(Clone, Copy)]
+pub enum CheckedArithmetic {
+    WordAdd,
+    WordSubtract,
+    DoublewordAdd,
+    DoublewordSubtract,
+}
+
+#[derive(Clone, Copy)]
 pub enum Step {
+    /// Sample before the slot, then exit on the selected outcome.
+    /// Otherwise continue into the following steps.
+    Guard {
+        condition: Expression,
+        exit_when: bool,
+        /// Allow a prefix ending before the branch or after its slot.
+        allow_prefix: bool,
+    },
+    /// Exit after the decision if the slot is annulled.
+    Likely {
+        condition: Expression,
+        take_when: bool,
+    },
+    /// Sample a synchronous handler before the final slot. A nonzero
+    /// value is true. For a likely branch, execute the slot only when
+    /// the predicate equals the supplied polarity.
+    Test {
+        tag: u32,
+        likely: Option<bool>,
+    },
+    /// Publish the link register before the final slot and report a taken exit.
+    Call {
+        link: u64,
+    },
     /// Sample before executing the single remaining step. The core owns
-    /// the polarity and the two successor PCs.
-    Branch { condition: Expression },
+    /// two successor PCs. On a direct self-edge it can authorize
+    /// another pass for one of the predicate values.
+    Branch {
+        condition: Expression,
+        repeat_when: Option<bool>,
+    },
+    MultiplyWord {
+        left: Operand,
+        right: Operand,
+        signed: bool,
+    },
+    ReadHi {
+        output: usize,
+    },
+    ReadLo {
+        output: usize,
+    },
     Write {
         output: usize,
         expression: Expression,
     },
+    /// Exit before the step on signed overflow, even for output zero.
+    Checked {
+        output: usize,
+        operation: CheckedArithmetic,
+        left: Operand,
+        right: Operand,
+    },
     Load {
         output: usize,
         address: Expression,
+        tag: u32,
+    },
+    /// Like Load, but pass the current destination value to the handler.
+    /// A refused operation leaves the destination unchanged.
+    MergeLoad {
+        output: usize,
+        address: Expression,
+        tag: u32,
+    },
+    /// A synchronous core operation with no GPR output. The handler
+    /// receives its argument in the same position as a transfer address.
+    Effect {
+        argument: Expression,
         tag: u32,
     },
     Store {
@@ -31,22 +99,47 @@ pub enum Step {
 }
 
 type Transfer<F> = extern "C" fn(&mut F, u32, u64, &mut u64) -> u32;
-type Entry<F> = unsafe extern "C" fn(*mut u64, &mut F, Transfer<F>, u32) -> u32;
+type Entry<F> = unsafe extern "C" fn(*mut u64, &mut F, Transfer<F>, u32, *mut u64, *mut u64) -> u32;
+
+#[derive(Clone, Copy)]
+pub enum BlockLimit {
+    /// Zero omits the terminal decision and slot.
+    Passes(u16),
+    /// Run one prefix ending before a guard or after its slot.
+    GuardBoundary(usize),
+}
+
+// Reuse the scalar pass limit. No complete-pass count can request a cut.
+const GUARD_BOUNDARY: u32 = 1 << 16;
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct BlockProgress {
+    /// Complete passes before the final (possibly empty) prefix.
+    pub prior_passes: u16,
+    /// Retired steps in the final pass only.
     pub retired: usize,
-    /// The predicate sampled by a retired branch, even if its slot
-    /// refused a transfer. False when the branch did not execute.
+    /// Predicate sampled by the most recently retired branch, even
+    /// when its slot refused a transfer. A call reports true. False before
+    /// the first branch or call.
     pub condition: bool,
 }
 
 // The low bits count at most 32 retirements. Keep the sampled predicate
 // in the same scalar return value through a possible slot side exit.
-const CONDITION: u32 = 1 << 16;
+// The upper half counts earlier passes. A refused first transfer
+// after several complete passes is distinct from a full final pass.
+const CONDITION: u32 = 1 << 15;
 
-fn progress(builder: &mut FunctionBuilder, retired: usize, flag: Option<Value>) -> Value {
-    let count = builder.ins().iconst(types::I32, retired as i64);
+fn progress(
+    builder: &mut FunctionBuilder,
+    prior: Option<Value>,
+    retired: usize,
+    flag: Option<Value>,
+) -> Value {
+    let count = match prior {
+        Some(high) => builder.ins().bor_imm_u(high, retired as i64),
+        None => builder.ins().iconst(types::I32, retired as i64),
+    };
     match flag {
         Some(bit) => builder.ins().bor(count, bit),
         None => count,
@@ -70,6 +163,8 @@ pub struct CompiledBlock {
     _allocation: Allocation,
     entry: *const u8,
     code_bytes: usize,
+    repeats: bool,
+    guard_boundaries: u32,
 }
 
 impl CompiledBlock {
@@ -77,15 +172,79 @@ impl CompiledBlock {
         if steps.is_empty() || steps.len() > 32 {
             return Err("invalid block length".to_owned());
         }
+        let mut repeat = None;
+        let mut guard_boundaries = 0;
+        let mut uses_hi_lo = false;
         for (index, &step) in steps.iter().enumerate() {
             match step {
-                Step::Branch { condition } => {
+                Step::Guard {
+                    condition,
+                    allow_prefix,
+                    ..
+                } => {
+                    if index + 2 >= steps.len()
+                        || matches!(
+                            steps[index + 1],
+                            Step::Guard { .. }
+                                | Step::Branch { .. }
+                                | Step::Likely { .. }
+                                | Step::Test { .. }
+                                | Step::Call { .. }
+                        )
+                    {
+                        return Err("a guard needs a non-branch slot and a successor".to_owned());
+                    }
+                    if allow_prefix {
+                        guard_boundaries |= (1 << index) | (1 << (index + 2));
+                    }
+                    validate_expression(condition)?;
+                }
+                Step::Likely { condition, .. } => {
+                    if index + 2 != steps.len() {
+                        return Err("a likely branch needs exactly one slot".to_owned());
+                    }
+                    validate_expression(condition)?;
+                }
+                Step::Call { .. } | Step::Test { .. } => {
+                    if index + 2 != steps.len() {
+                        return Err("a terminal transfer needs exactly one slot".to_owned());
+                    }
+                }
+                Step::Branch {
+                    condition,
+                    repeat_when,
+                } => {
+                    repeat = repeat_when;
                     if index + 2 != steps.len() {
                         return Err("a terminal branch needs exactly one slot".to_owned());
                     }
                     validate_expression(condition)?;
                 }
+                Step::MultiplyWord { left, right, .. } => {
+                    validate_operand(left)?;
+                    validate_operand(right)?;
+                    uses_hi_lo = true;
+                }
+                Step::ReadHi { output } | Step::ReadLo { output } => {
+                    validate_operand(Operand::Register(output))?;
+                    uses_hi_lo = true;
+                }
+                Step::Checked {
+                    output,
+                    left,
+                    right,
+                    ..
+                } => {
+                    validate_operand(Operand::Register(output))?;
+                    validate_operand(left)?;
+                    validate_operand(right)?;
+                }
                 Step::Write { output, expression }
+                | Step::MergeLoad {
+                    output,
+                    address: expression,
+                    ..
+                }
                 | Step::Load {
                     output,
                     address: expression,
@@ -94,6 +253,7 @@ impl CompiledBlock {
                     validate_operand(Operand::Register(output))?;
                     validate_expression(expression)?;
                 }
+                Step::Effect { argument, .. } => validate_expression(argument)?,
                 Step::Store {
                     source, address, ..
                 } => {
@@ -110,7 +270,7 @@ impl CompiledBlock {
         let mut signature = module.make_signature();
         signature
             .params
-            .extend([ptr, ptr, ptr, types::I32].map(AbiParam::new));
+            .extend([ptr, ptr, ptr, types::I32, ptr, ptr].map(AbiParam::new));
         signature.returns.push(AbiParam::new(types::I32));
         let id = module
             .declare_anonymous_function(&signature)
@@ -133,35 +293,183 @@ impl CompiledBlock {
         let retired = builder.append_block_param(exit, types::I32);
         builder.append_block_params_for_function_params(entry);
         builder.switch_to_block(entry);
-        let [registers, memory, handler, include_branch] =
+        let [registers, memory, handler, pass_limit, hi, lo] =
             builder.block_params(entry).try_into().expect("signature");
         let variables = register_variables(&mut builder, registers, false);
+        if uses_hi_lo {
+            // Separate live locations keep GPR writes in place across short exits.
+            for (index, address) in [(HI, hi), (LO, lo)] {
+                let value = builder
+                    .ins()
+                    .load(types::I64, MemFlagsData::trusted(), address, 0);
+                builder.def_var(variables[index], value);
+            }
+        }
+        // The guest GPR variables are live across the backedge. Keep
+        // the counter separate from the predicate sampled before the slot.
+        let header = repeat.map(|when| {
+            let block = builder.create_block();
+            let pass = builder.append_block_param(block, types::I32);
+            let zero = builder.ins().iconst(types::I32, 0);
+            builder.ins().jump(block, &[zero.into()]);
+            builder.switch_to_block(block);
+            (block, pass, when)
+        });
+        let prior = header.map(|(_, pass, _)| builder.ins().ishl_imm_u(pass, 16));
         let mut flag = None;
 
         for (index, &step) in steps.iter().enumerate() {
-            let (output, value) = match step {
-                Step::Branch { condition } => {
-                    let prefix = progress(&mut builder, index, None);
-                    let take = builder.create_block();
+            // A refused slot has already exited with the pending
+            // predicate. Only a completed slot can take the side exit.
+            let mut leave = None;
+            if index >= 2
+                && let Step::Guard { exit_when, .. } = steps[index - 2]
+            {
+                let test = if exit_when {
+                    IntCC::NotEqual
+                } else {
+                    IntCC::Equal
+                };
+                leave = Some(
                     builder
                         .ins()
-                        .brif(include_branch, take, &[], exit, &[prefix.into()]);
-                    builder.switch_to_block(take);
+                        .icmp_imm_u(test, flag.expect("guard predicate"), 0),
+                );
+            }
+            if guard_boundaries & (1 << index) != 0 {
+                let stop = builder.ins().icmp_imm_u(
+                    IntCC::Equal,
+                    pass_limit,
+                    i64::from(GUARD_BOUNDARY) + index as i64,
+                );
+                leave = Some(leave.map_or(stop, |taken| builder.ins().bor(taken, stop)));
+            }
+            if let Some(leave) = leave {
+                let done = progress(&mut builder, prior, index, flag);
+                let next = builder.create_block();
+                builder.ins().brif(leave, exit, &[done.into()], next, &[]);
+                builder.switch_to_block(next);
+            }
+            if matches!(
+                step,
+                Step::Branch { .. } | Step::Likely { .. } | Step::Call { .. } | Step::Test { .. }
+            ) {
+                let prefix = progress(&mut builder, prior, index, flag);
+                let take = builder.create_block();
+                builder
+                    .ins()
+                    .brif(pass_limit, take, &[], exit, &[prefix.into()]);
+                builder.switch_to_block(take);
+            }
+            let sample = |builder: &mut FunctionBuilder, value, likely: Option<bool>| {
+                let yes = builder.ins().icmp_imm_u(IntCC::NotEqual, value, 0);
+                let bit = builder.ins().iconst(types::I32, i64::from(CONDITION));
+                let zero = builder.ins().iconst(types::I32, 0);
+                let flag = builder.ins().select(yes, bit, zero);
+                if let Some(take_when) = likely {
+                    let done = progress(builder, prior, index + 1, Some(flag));
+                    let next = builder.create_block();
+                    if take_when {
+                        builder.ins().brif(yes, next, &[], exit, &[done.into()]);
+                    } else {
+                        builder.ins().brif(yes, exit, &[done.into()], next, &[]);
+                    }
+                    builder.switch_to_block(next);
+                }
+                flag
+            };
+            let (output, value) = match step {
+                Step::Call { link } => {
+                    flag = Some(builder.ins().iconst(types::I32, i64::from(CONDITION)));
+                    (31, builder.ins().iconst(types::I64, link as i64))
+                }
+                Step::Branch { condition, .. }
+                | Step::Likely { condition, .. }
+                | Step::Guard { condition, .. } => {
                     let value = emit_expression(&mut builder, &variables, condition);
-                    let yes = builder.ins().icmp_imm_u(IntCC::NotEqual, value, 0);
-                    let bit = builder.ins().iconst(types::I32, i64::from(CONDITION));
-                    let zero = builder.ins().iconst(types::I32, 0);
-                    flag = Some(builder.ins().select(yes, bit, zero));
+                    let likely = match step {
+                        Step::Likely { take_when, .. } => Some(take_when),
+                        _ => None,
+                    };
+                    flag = Some(sample(&mut builder, value, likely));
                     continue;
                 }
+                Step::MultiplyWord {
+                    left,
+                    right,
+                    signed,
+                } => {
+                    let pair = emit_word_product(&mut builder, &variables, left, right, signed);
+                    // A later guard can return before either MFHI or MFLO.
+                    for ((index, address), value) in [(HI, hi), (LO, lo)].into_iter().zip(pair) {
+                        builder.def_var(variables[index], value);
+                        builder
+                            .ins()
+                            .store(MemFlagsData::trusted(), value, address, 0);
+                    }
+                    continue;
+                }
+                Step::ReadHi { output } => (output, builder.use_var(variables[HI])),
+                Step::ReadLo { output } => (output, builder.use_var(variables[LO])),
                 Step::Write { output, expression } => (
                     output,
                     emit_expression(&mut builder, &variables, expression),
                 ),
-                Step::Load { address, tag, .. } | Step::Store { address, tag, .. } => {
-                    let address = emit_expression(&mut builder, &variables, address);
+                Step::Checked {
+                    output,
+                    operation,
+                    left,
+                    right,
+                } => {
+                    use CheckedArithmetic::*;
+                    let word = matches!(operation, WordAdd | WordSubtract);
+                    // The upper halves have no bearing on word overflow.
+                    let [left, right] = [left, right].map(|operand| {
+                        let value = emit_operand(&mut builder, &variables, operand);
+                        if word {
+                            builder.ins().ireduce(types::I32, value)
+                        } else {
+                            value
+                        }
+                    });
+                    let (value, overflow) = match operation {
+                        WordAdd | DoublewordAdd => builder.ins().sadd_overflow(left, right),
+                        WordSubtract | DoublewordSubtract => {
+                            builder.ins().ssub_overflow(left, right)
+                        }
+                    };
+                    let completed = progress(&mut builder, prior, index, flag);
+                    let next = builder.create_block();
+                    builder
+                        .ins()
+                        .brif(overflow, exit, &[completed.into()], next, &[]);
+                    builder.switch_to_block(next);
+                    let value = if word {
+                        builder.ins().sextend(types::I64, value)
+                    } else {
+                        value
+                    };
+                    (output, value)
+                }
+                Step::Load { tag, .. }
+                | Step::MergeLoad { tag, .. }
+                | Step::Store { tag, .. }
+                | Step::Effect { tag, .. }
+                | Step::Test { tag, .. } => {
+                    let address = match step {
+                        Step::Load { address, .. }
+                        | Step::MergeLoad { address, .. }
+                        | Step::Store { address, .. } => {
+                            emit_expression(&mut builder, &variables, address)
+                        }
+                        Step::Effect { argument, .. } => {
+                            emit_expression(&mut builder, &variables, argument)
+                        }
+                        _ => builder.ins().iconst(types::I64, 0),
+                    };
                     let tag = builder.ins().iconst(types::I32, i64::from(tag));
                     let operand = match step {
+                        Step::MergeLoad { output, .. } => builder.use_var(variables[output]),
                         Step::Store { source, .. } => {
                             emit_operand(&mut builder, &variables, source)
                         }
@@ -175,11 +483,16 @@ impl CompiledBlock {
                         &[memory, tag, address, scratch],
                     );
                     let ok = builder.inst_results(call)[0];
-                    let completed = progress(&mut builder, index, flag);
+                    let completed = progress(&mut builder, prior, index, flag);
                     let next = builder.create_block();
                     builder.ins().brif(ok, next, &[], exit, &[completed.into()]);
                     builder.switch_to_block(next);
-                    let Step::Load { output, .. } = step else {
+                    if let Step::Test { likely, .. } = step {
+                        let value = builder.ins().stack_load(ptr, types::I64, slot, 0);
+                        flag = Some(sample(&mut builder, value, likely));
+                        continue;
+                    }
+                    let (Step::Load { output, .. } | Step::MergeLoad { output, .. }) = step else {
                         continue;
                     };
                     (output, builder.ins().stack_load(ptr, types::I64, slot, 0))
@@ -195,8 +508,23 @@ impl CompiledBlock {
                 );
             }
         }
-        let completed = progress(&mut builder, steps.len(), flag);
-        builder.ins().jump(exit, &[completed.into()]);
+        let completed = progress(&mut builder, prior, steps.len(), flag);
+        if let Some((block, pass, when)) = header {
+            let next = builder.ins().iadd_imm_u(pass, 1);
+            let room = builder
+                .ins()
+                .icmp(IntCC::UnsignedLessThan, next, pass_limit);
+            let test = if when { IntCC::NotEqual } else { IntCC::Equal };
+            let back = builder
+                .ins()
+                .icmp_imm_u(test, flag.expect("terminal condition"), 0);
+            let again = builder.ins().band(room, back);
+            builder
+                .ins()
+                .brif(again, block, &[next.into()], exit, &[completed.into()]);
+        } else {
+            builder.ins().jump(exit, &[completed.into()]);
+        }
         builder.switch_to_block(exit);
         builder.ins().return_(&[retired]);
         builder.seal_all_blocks();
@@ -206,6 +534,8 @@ impl CompiledBlock {
             _allocation: allocation,
             entry,
             code_bytes,
+            repeats: repeat.is_some(),
+            guard_boundaries,
         })
     }
 
@@ -213,35 +543,70 @@ impl CompiledBlock {
         self.code_bytes
     }
 
-    /// Return the completed prefix, excluding a refused transfer. When
-    /// `include_branch` is false stop before an optional terminal branch.
+    /// Whether the last branch can return directly to the first step.
+    pub fn repeats(&self) -> bool {
+        self.repeats
+    }
+
+    /// Prefix lengths supported by this block, longest first. The caller
+    /// decides which can fit before the next observation.
+    pub fn guard_boundaries(&self) -> impl Iterator<Item = usize> {
+        let mut bits = self.guard_boundaries;
+        std::iter::from_fn(move || {
+            let n = bits.checked_ilog2()?;
+            bits &= !(1 << n);
+            Some(n as usize)
+        })
+    }
+
+    /// Return earlier passes and the completed prefix, excluding a refused
+    /// transfer. A guard boundary must be in this block. Refuse an
+    /// invalid cut before entering generated code.
     /// The handler must return None before any effect if it cannot perform the
     /// access. It runs through the platform C ABI and must not unwind.
     pub fn run<F>(
         &self,
         registers: &mut [u64; REGISTER_COUNT],
-        include_branch: bool,
+        [hi, lo]: [&mut u64; 2],
+        limit: BlockLimit,
         mut memory: F,
     ) -> BlockProgress
     where
         F: FnMut(u32, u64, u64) -> Option<u64>,
     {
+        let control = match limit {
+            BlockLimit::Passes(passes) => u32::from(passes),
+            BlockLimit::GuardBoundary(n) => {
+                if n >= 32 || self.guard_boundaries & (1 << n) == 0 {
+                    return BlockProgress {
+                        prior_passes: 0,
+                        retired: 0,
+                        condition: false,
+                    };
+                }
+                GUARD_BOUNDARY + n as u32
+            }
+        };
         // SAFETY: The module uses the platform ABI for both Entry and Transfer.
-        // It stays alive for the call. Only validated GPR offsets address the
-        // borrowed array. Generated code forwards the untouched, disjoint
+        // It stays alive for the call. GPR offsets are validated. HI and LO
+        // are separate exclusive u64 borrows, each accessed at offset zero.
+        // Generated code forwards the untouched, disjoint
         // context to transfer::<F> with an initialized, aligned stack scalar.
-        // Neither borrow escapes and no guest value supplies a host pointer.
+        // No borrow escapes and no guest value supplies a host pointer.
         let result = unsafe {
             let entry = std::mem::transmute::<*const u8, Entry<F>>(self.entry);
             entry(
                 registers.as_mut_ptr(),
                 &mut memory,
                 transfer::<F>,
-                u32::from(include_branch),
+                control,
+                hi,
+                lo,
             )
         };
         BlockProgress {
-            retired: (result & !CONDITION) as usize,
+            prior_passes: (result >> 16) as u16,
+            retired: (result & (CONDITION - 1)) as usize,
             condition: result & CONDITION != 0,
         }
     }
@@ -254,9 +619,147 @@ mod tests {
     use Operand::{Immediate, Register};
 
     #[test]
+    fn a_cut_after_a_slot_preserves_its_decision_and_skips_the_next_guard() {
+        let guard = Step::Guard {
+            condition: Expression::Value(Register(1)),
+            exit_when: false,
+            allow_prefix: true,
+        };
+        let clear = Step::Write {
+            output: 1,
+            expression: Expression::Value(Immediate(0)),
+        };
+        let code = CompiledBlock::compile(&[guard, clear, guard, clear, clear]).unwrap();
+        assert_eq!(code.guard_boundaries().collect::<Vec<_>>(), [4, 2, 0]);
+        for (cut, retired, condition) in [
+            (0, 0, false),
+            (2, 2, true),
+            (4, 4, false),
+            // Refuse cuts inside a pair or outside the block.
+            (1, 0, false),
+            (3, 0, false),
+            (5, 0, false),
+            (usize::MAX, 0, false),
+        ] {
+            let mut registers = [0; REGISTER_COUNT];
+            registers[1] = 1;
+            let done = code.run(
+                &mut registers,
+                [&mut 0, &mut 0],
+                BlockLimit::GuardBoundary(cut),
+                |_, _, _| unreachable!(),
+            );
+            assert_eq!(
+                done,
+                BlockProgress {
+                    prior_passes: 0,
+                    retired,
+                    condition
+                }
+            );
+            assert_eq!(registers[1], u64::from(retired == 0));
+        }
+    }
+
+    #[test]
+    fn handler_predicate_controls_the_slot_without_borrowing_a_register() {
+        let test = Step::Test {
+            tag: 5,
+            likely: Some(false),
+        };
+        let slot = Step::Load {
+            output: 1,
+            address: Expression::Value(Register(1)),
+            tag: 6,
+        };
+        let guard = Step::Guard {
+            condition: Expression::Value(Register(2)),
+            exit_when: true,
+            allow_prefix: false,
+        };
+        for steps in [&[test][..], &[test, slot, slot], &[guard, test, slot]] {
+            assert!(CompiledBlock::compile(steps).is_err());
+        }
+        let code = CompiledBlock::compile(&[test, slot]).unwrap();
+        for (limit, predicate, reply, retired, calls, condition) in [
+            (0, Some(0), Some(3), 0, 0, false),
+            (1, None, Some(3), 0, 1, false),
+            (1, Some(1 << 62), Some(3), 1, 1, true),
+            (1, Some(0), None, 1, 2, false),
+            (1, Some(0), Some(3), 2, 2, false),
+        ] {
+            let mut registers = [0; REGISTER_COUNT];
+            registers[1] = 7;
+            let mut trace = Vec::new();
+            let result = code.run(
+                &mut registers,
+                [&mut 0, &mut 0],
+                BlockLimit::Passes(limit),
+                |tag, address, value| {
+                    trace.push((tag, address, value));
+                    if tag == 5 { predicate } else { reply }
+                },
+            );
+            assert_eq!(trace, [(5, 0, 0), (6, 7, 0)][..calls]);
+            assert_eq!(result.retired, retired);
+            assert_eq!(result.condition, condition);
+            assert_eq!(registers[1], if retired == 2 { 3 } else { 7 });
+        }
+    }
+
+    #[test]
+    fn a_direct_call_replaces_the_guard_decision_and_forwards_its_link() {
+        let link = 0xffff_ffff_8000_0120;
+        let call = Step::Call { link };
+        let guard = Step::Guard {
+            condition: Expression::Value(Register(1)),
+            exit_when: true,
+            allow_prefix: false,
+        };
+        let slot = Step::Load {
+            output: 31,
+            address: Expression::Value(Register(31)),
+            tag: 1,
+        };
+        for steps in [&[call][..], &[call, slot, slot], &[guard, call, slot]] {
+            assert!(CompiledBlock::compile(steps).is_err());
+        }
+        let nop = Step::Write {
+            output: 0,
+            expression: Expression::Value(Immediate(0)),
+        };
+        let code = CompiledBlock::compile(&[guard, nop, call, slot]).unwrap();
+        for (taken, limit, reply, retired, expected) in [
+            (true, 1, None, 2, 7),
+            (false, 0, None, 2, 7),
+            (false, 1, None, 3, link),
+            (false, 1, Some(9), 4, 9),
+        ] {
+            let mut registers = [0; REGISTER_COUNT];
+            registers[1] = u64::from(taken);
+            registers[31] = 7;
+            let mut address = None;
+            let done = code.run(
+                &mut registers,
+                [&mut 0, &mut 0],
+                BlockLimit::Passes(limit),
+                |_, value, _| {
+                    address = Some(value);
+                    reply
+                },
+            );
+            assert_eq!(done.retired, retired);
+            assert_eq!(done.condition, taken || retired > 2);
+            assert_eq!(address, (retired > 2).then_some(link));
+            assert_eq!(registers[31], expected);
+        }
+    }
+
+    #[test]
     fn sample_the_full_predicate_before_the_slot_and_keep_it_across_refusal() {
         let branch = Step::Branch {
             condition: Expression::Value(Register(3)),
+            repeat_when: None,
         };
         let slot = Step::Load {
             output: 3,
@@ -274,21 +777,112 @@ mod tests {
                 registers[2] = 42;
                 registers[3] = predicate;
                 let mut calls = Vec::new();
-                let done = code.run(&mut registers, active, |tag, address, _| {
-                    calls.push((tag, address));
-                    reply
-                });
+                let done = code.run(
+                    &mut registers,
+                    [&mut 0, &mut 0],
+                    BlockLimit::Passes(u16::from(active)),
+                    |tag, address, _| {
+                        calls.push((tag, address));
+                        reply
+                    },
+                );
                 let expected = if active { &[(9, 42)][..] } else { &[] };
                 assert_eq!(calls, expected);
                 assert_eq!(
                     done,
                     BlockProgress {
+                        prior_passes: 0,
                         retired,
                         condition: active && predicate != 0
                     }
                 );
                 assert_eq!(registers[3], reply.unwrap_or(predicate));
             }
+        }
+    }
+
+    #[test]
+    fn repeat_uses_the_pre_slot_predicate_and_stops_at_the_pass_limit() {
+        let code = CompiledBlock::compile(&[
+            Step::Write {
+                output: 1,
+                expression: Expression::Binary(Binary::DoublewordAdd, Register(1), Immediate(1)),
+            },
+            Step::Branch {
+                condition: Expression::Value(Register(2)),
+                repeat_when: Some(true),
+            },
+            Step::Write {
+                output: 2,
+                expression: Expression::Value(Register(3)),
+            },
+        ])
+        .unwrap();
+        // Clearing the predicate in the first slot still allows pass two.
+        // With the predicate held high the pass count must never wrap.
+        for (limit, slot, count, prefix, condition) in [
+            (0, 0, 1, 1, false),
+            (1, 0, 1, 3, true),
+            (10, 0, 2, 3, false),
+            (u16::MAX, 1, 65535, 3, true),
+        ] {
+            let mut registers = [0; REGISTER_COUNT];
+            registers[2] = 1;
+            registers[3] = slot;
+            let done = code.run(
+                &mut registers,
+                [&mut 0, &mut 0],
+                BlockLimit::Passes(limit),
+                |_, _, _| None,
+            );
+            assert_eq!(registers[1], count);
+            assert_eq!(registers[2], if limit == 0 { 1 } else { slot });
+            assert_eq!(u64::from(done.prior_passes), count - 1);
+            assert_eq!(done.retired, prefix);
+            assert_eq!(done.condition, condition);
+        }
+    }
+
+    #[test]
+    fn overflow_between_stores_keeps_only_the_first_store_and_the_original_operand() {
+        use CheckedArithmetic::*;
+        let store = |tag| Step::Store {
+            source: Register(1),
+            address: Expression::Value(Immediate(0)),
+            tag,
+        };
+        for (operation, left) in [
+            (WordAdd, 0x5555_5555_7fff_ffff),
+            (WordSubtract, 0x8000_0000),
+            (DoublewordAdd, i64::MAX as u64),
+            (DoublewordSubtract, i64::MIN as u64),
+        ] {
+            let code = CompiledBlock::compile(&[
+                store(1),
+                Step::Checked {
+                    output: 1,
+                    operation,
+                    left: Register(1),
+                    right: Immediate(1),
+                },
+                store(2),
+            ])
+            .unwrap();
+            let mut registers = [0; REGISTER_COUNT];
+            registers[1] = left;
+            let mut stores = Vec::new();
+            let done = code.run(
+                &mut registers,
+                [&mut 0, &mut 0],
+                BlockLimit::Passes(1),
+                |tag, _, value| {
+                    stores.push((tag, value));
+                    Some(0)
+                },
+            );
+            assert_eq!(done.retired, 1);
+            assert_eq!(stores, [(1, left)]);
+            assert_eq!(registers[1], left);
         }
     }
 
@@ -327,10 +921,15 @@ mod tests {
         for stop in [1, 2, 3, 4] {
             let mut registers = [0; REGISTER_COUNT];
             let mut calls = Vec::new();
-            let done = code.run(&mut registers, true, |tag, address, value| {
-                calls.push((tag, address, value));
-                (tag < stop).then_some(0x7fff_ffff)
-            });
+            let done = code.run(
+                &mut registers,
+                [&mut 0, &mut 0],
+                BlockLimit::Passes(1),
+                |tag, address, value| {
+                    calls.push((tag, address, value));
+                    (tag < stop).then_some(0x7fff_ffff)
+                },
+            );
             let stored = 0xffff_ffff_8000_0000;
             let expected = [(1, u64::MAX, 0), (2, 0x7fff_ffff, stored), (3, 0, 0)];
             assert_eq!(calls, expected[..(stop as usize).min(3)]);
@@ -350,13 +949,77 @@ mod tests {
     }
 
     #[test]
+    fn a_guard_needs_a_valid_predicate_one_plain_slot_and_a_successor() {
+        let guard = |r| Step::Guard {
+            condition: Expression::Value(Register(r)),
+            exit_when: true,
+            allow_prefix: false,
+        };
+        let branch = Step::Branch {
+            condition: Expression::Value(Register(2)),
+            repeat_when: None,
+        };
+        let copy = Step::Write {
+            output: 1,
+            expression: Expression::Value(Register(2)),
+        };
+        let likely = Step::Likely {
+            condition: Expression::Value(Register(1)),
+            take_when: false,
+        };
+        for steps in [
+            &[likely][..],
+            &[likely, copy, copy],
+            &[guard(1), likely, copy],
+            &[guard(1)],
+            &[guard(1), copy],
+            &[guard(1), guard(2), copy, copy],
+            &[guard(1), branch, copy],
+            &[guard(REGISTER_COUNT), copy, copy],
+        ] {
+            assert!(CompiledBlock::compile(steps).is_err());
+        }
+    }
+
+    #[test]
     fn validate_all_register_references_before_emitting_a_block() {
         let invalid = REGISTER_COUNT;
         let address = Expression::Value(Immediate(1));
+        let checked = |output, left, right| Step::Checked {
+            output,
+            operation: CheckedArithmetic::WordAdd,
+            left: Register(left),
+            right: Register(right),
+        };
         for step in [
+            checked(invalid, 1, 2),
+            checked(1, invalid, 2),
+            checked(1, 2, invalid),
+            Step::MultiplyWord {
+                left: Register(invalid),
+                right: Immediate(1),
+                signed: true,
+            },
+            Step::MultiplyWord {
+                left: Immediate(1),
+                right: Register(invalid),
+                signed: false,
+            },
+            Step::ReadHi { output: invalid },
+            Step::ReadLo { output: invalid },
             Step::Write {
                 output: invalid,
                 expression: address,
+            },
+            Step::MergeLoad {
+                output: invalid,
+                address,
+                tag: 0,
+            },
+            Step::MergeLoad {
+                output: 1,
+                address: Expression::Value(Register(invalid)),
+                tag: 0,
             },
             Step::Load {
                 output: invalid,
@@ -366,6 +1029,10 @@ mod tests {
             Step::Load {
                 output: 1,
                 address: Expression::Value(Register(invalid)),
+                tag: 0,
+            },
+            Step::Effect {
+                argument: Expression::Value(Register(invalid)),
                 tag: 0,
             },
             Step::Store {

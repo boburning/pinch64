@@ -17,7 +17,9 @@ use crate::result::{hex32, hex64, lower_hex, stop_reason};
 use crate::{Format, StartupStage};
 use pinch64_core::{AiActivity, ControllerState, PhysicalAddress};
 use pinch64_host::script::{Script, Start};
-use pinch64_host::{CartridgeField, CartridgeSession, Halt, LaunchHardware, sha256_hex};
+use pinch64_host::{
+    CartridgeField, CartridgeSession, Halt, InputDigest, LaunchHardware, sha256_hex,
+};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -70,9 +72,14 @@ pub struct RunOptions<'a> {
     pub native_cpu: bool,
     #[cfg(feature = "native-cpu")]
     pub require_native_retirement: bool,
+    #[cfg(feature = "native-rsp")]
+    pub rsp_block_stats: bool,
+    #[cfg(feature = "native-rsp")]
+    pub require_rsp_segment: bool,
     pub render: bool,
     pub rdp_draws: bool,
     pub replay_trace: bool,
+    pub roundtrip_after: Option<u32>,
     pub controller_polls: bool,
     pub cpu_exceptions: bool,
     pub ai_activity: bool,
@@ -90,6 +97,8 @@ pub struct RunOptions<'a> {
     pub until_output: Option<&'a str>,
     /// A per-field controller script for ports 1–4, in the desktop's format.
     pub input: Option<&'a Path>,
+    /// Report the controller states supplied to the requests that run.
+    pub input_digest: bool,
     /// A raw SD card image for an attached SummerCart64 board.
     pub sd_card: Option<&'a Path>,
     /// A new file for the SD card image with the guest's writes applied.
@@ -305,7 +314,25 @@ fn replay_trace(
     )
 }
 
+/// Exercise the production codec without accepting external state bytes.
+/// Previous request outputs have already been drained by the caller.
+fn roundtrip(session: &mut CartridgeSession) -> Result<(usize, String), String> {
+    let snapshot = session.snapshot().ok_or("checkpoint unavailable")?;
+    let bytes = snapshot.to_bytes();
+    drop(snapshot);
+    let decoded = pinch64_host::CartridgeSnapshot::from_bytes(&bytes, session)
+        .map_err(|error| format!("decode failed: {error}"))?;
+    session
+        .restore_owned(decoded)
+        .map_err(|error| format!("restore failed: {error}"))?;
+    Ok((bytes.len(), sha256_hex(&bytes)))
+}
+
 pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
+    if options.roundtrip_after.is_some_and(|n| n >= options.fields) {
+        options.format.startup_failure(StartupStage::Input);
+        return Err("--roundtrip-after must be less than --fields".into());
+    }
     let inputs: Vec<_> = [
         options.save.map(|p| ("--save", p)),
         Some(("cartridge image", options.image)),
@@ -440,6 +467,12 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     if options.ai_activity {
         session.enable_ai_activity();
     }
+    #[cfg(feature = "native-rsp")]
+    let track_rsp = options.rsp_block_stats || options.require_rsp_segment;
+    #[cfg(feature = "native-rsp")]
+    if track_rsp {
+        session.enable_rsp_issue_stats();
+    }
     #[cfg(feature = "native-cpu")]
     let mut native = options.native_cpu.then(pinch64_core::NativeCpu::default);
     let mut fields = Vec::new();
@@ -449,11 +482,28 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     let mut output = crate::viewer::Transcript::default();
     let mut found_output = false;
     let mut memory_sample = None;
+    let mut input_digest = options.input_digest.then(InputDigest::default);
     // Every captured frame of the run, in order, for the whole-run digest.
     let mut pcm = Sha256::new();
     let mut audio_frames = 0usize;
     let mut audio_incomplete = false;
+    let mut checkpoint = None;
     for index in 0..options.fields {
+        // Only restore if the run actually continues past this boundary.
+        // Do not consume input or count a request on a restore failure.
+        if options.roundtrip_after == Some(index) {
+            let result = roundtrip(&mut session);
+            let failed = result.is_err();
+            checkpoint = Some(result);
+            if failed {
+                break;
+            }
+            // A restore replaces the renderer and its diagnostic counters.
+            #[cfg(feature = "rdp")]
+            if options.rdp_draws {
+                session.enable_rdp_draws();
+            }
+        }
         let poll_start = options
             .controller_polls
             .then(|| session.machine().observe_cpu().time.ticks());
@@ -461,6 +511,9 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             || [Some(ControllerState::default()), None, None, None],
             |script| script.ports_at(u64::from(index)),
         );
+        if let Some(digest) = &mut input_digest {
+            digest.record(&ports);
+        }
         let mut exceptions = Exceptions::default();
         let mut record = |registers| {
             exceptions.count += 1;
@@ -586,7 +639,29 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             (range, bytes.map(sha256_hex))
         })
         .collect();
+    let input_sha256 = input_digest.map(|digest| lower_hex(&digest.finish()));
     let mut problems = Vec::new();
+    let checkpoint_report = options.roundtrip_after.map(|after_request| {
+        let mut report = serde_json::json!({"after_request": after_request});
+        match checkpoint {
+            Some(Ok((bytes, sha256))) => {
+                report["status"] = "restored".into();
+                report["bytes"] = bytes.into();
+                report["sha256"] = sha256.into();
+            }
+            Some(Err(error)) => {
+                report["status"] = "failed".into();
+                problems.push(format!("--roundtrip-after {after_request}: {error}"));
+            }
+            None => {
+                report["status"] = "not_reached".into();
+                problems.push(format!(
+                    "--roundtrip-after {after_request}: run stopped before continuation"
+                ));
+            }
+        }
+        report
+    });
     #[cfg(feature = "native-cpu")]
     if options.require_native_retirement {
         let stats = native.as_ref().expect("native engine required").stats();
@@ -602,10 +677,11 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             .until_memory
             .zip(memory_sample.as_ref())
             .map(|(objective, sample)| {
-                if sample.status() != "matched" {
-                    problems.push(format!("--until-memory: {}", sample.status()));
+                let status = sample.status(options.fields);
+                if status != "matched" {
+                    problems.push(format!("--until-memory: {status}"));
                 }
-                objective.json(sample)
+                objective.json(sample, options.fields)
             });
     if options.vi_memory.is_some() {
         let mut probes = fields
@@ -672,18 +748,40 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         }
     }
 
-    let sd_card_report = if options.sd_card.is_some() {
-        match crate::sd_card::report(session.machine(), options.sd_card_out) {
-            Ok(report) => Some(report),
-            Err(error) => {
-                problems.push(error);
-                None
-            }
-        }
-    } else {
-        None
-    };
+    let sd_card_report = options
+        .sd_card
+        .map(|_| crate::sd_card::report(session.machine(), options.sd_card_out));
     let cartridge_sha256 = lower_hex(&session.cartridge_sha256());
+    #[cfg(feature = "native-rsp")]
+    let rsp_blocks = track_rsp.then(|| {
+        let stats = session.machine().rsp_block_stats();
+        let issued = session
+            .machine()
+            .rsp_issue_stats()
+            .expect("RSP issue tracking enabled before the first request");
+        if options.require_rsp_segment && stats.segment_calls == 0 {
+            problems.push(format!(
+                "--require-rsp-segment: expected generated RSP scalar work, got 0 segment calls in {} block runs (enabled: {})",
+                stats.runs, stats.enabled
+            ));
+        }
+        serde_json::json!({
+            "enabled": stats.enabled,
+            "runs": stats.runs,
+            "clocks": stats.clocks,
+            "segment_calls": stats.segment_calls,
+            "interpreted_words": stats.interpreted,
+            "builds": stats.builds,
+            "compiled": stats.compiled,
+            "flushes": stats.flushes,
+            "issued": {
+                "generated": issued.generated,
+                "helpers": issued.helpers,
+                "jumps": issued.jumps,
+                "outside": issued.outside,
+            },
+        })
+    });
     let state_digest = lower_hex(&session.machine().state_digest());
     // A halted session runs no further, so the machine is where it stopped.
     let cpu = session.machine().observe_cpu();
@@ -696,6 +794,12 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     match options.format {
         Format::Text => {
             println!("Cartridge SHA-256 {cartridge_sha256}");
+            if let Some(sha256) = input_sha256 {
+                println!("Input SHA-256 {sha256}");
+            }
+            if let Some(report) = checkpoint_report {
+                println!("Roundtrip {report}");
+            }
             match &device {
                 Some(device) => println!("Renderer paraLLEl-RDP: {device}"),
                 None => println!("Renderer none"),
@@ -783,6 +887,10 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                 );
             }
             println!("State digest {state_digest}");
+            #[cfg(feature = "native-rsp")]
+            if let Some(stats) = rsp_blocks {
+                println!("RSP blocks {stats}");
+            }
             #[cfg(feature = "native-cpu")]
             if let Some(cpu) = &native {
                 println!("Engine native: {:?}", cpu.stats());
@@ -837,8 +945,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                 println!("Expansion Pak installed");
             }
             if let Some(card) = &sd_card_report {
-                println!("SD card written sectors {}", card.written_sectors);
-                println!("SD card SHA-256 {}", card.sha256);
+                card.print();
             }
             if options.hardware.is_viewer {
                 println!("IS-Viewer bytes {}", output.bytes.len());
@@ -897,6 +1004,12 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                 "state_digest": state_digest,
                 "expansion_pak": options.hardware.expansion_pak,
             });
+            if let Some(report) = checkpoint_report {
+                json["roundtrip"] = report;
+            }
+            if let Some(sha256) = input_sha256 {
+                json["input_sha256"] = sha256.into();
+            }
             if paks.iter().any(Option::is_some) {
                 json["paks"] = serde_json::json!(paks);
             }
@@ -907,11 +1020,12 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             if let Some(cpu) = &native {
                 json["execution"] = crate::result::native_execution(cpu.stats());
             }
+            #[cfg(feature = "native-rsp")]
+            if let Some(stats) = rsp_blocks {
+                json["rsp_blocks"] = stats;
+            }
             if let Some(card) = &sd_card_report {
-                json["sd_card"] = serde_json::json!({
-                    "written_sectors": card.written_sectors,
-                    "sha256": card.sha256,
-                });
+                json["sd_card"] = card.json();
             }
             if options.hardware.eeprom_mode == pinch64_core::EepromMode::Buffered {
                 json["buffered_eeprom"] = true.into();
@@ -928,6 +1042,9 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             }
             println!("{json}");
         }
+    }
+    if let Some(error) = sd_card_report.and_then(crate::sd_card::Report::export_error) {
+        problems.push(error);
     }
     if let Some(text) = options.until_output
         && !found_output

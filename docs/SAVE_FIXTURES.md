@@ -1,0 +1,150 @@
+# Save fixture source reference
+
+Research snapshot: December 14, 2026. This page preserves the researched
+32-title working list and public-save leads for repository runners. Select a
+scene for an active engineering question using the [save-seeded procedure](TESTING.md#save-seeded-scenes).
+The tiers and numbered rows give the recommended development order below;
+they do not define a release cohort or a required dependency chain.
+
+No game or emulator was executed for this source inspection. A **candidate** has
+inspectable source bytes; it is not a verified ROM pairing, recognized save or
+Pinch64 gameplay result. Progress descriptions are source claims unless explicitly
+qualified. Runtime evidence belongs in [compatibility.json](compatibility.json).
+Private ROM bindings, working saves and game-derived captures stay outside Git.
+
+## Recommended development order
+
+Use **A → B → C → D**, then the numbered order within a tier, when choosing
+between similarly useful, ready investigations. Preserve the existing investment
+in the first four games, then use the other four A cases to broaden the starting
+coverage as their relevant mechanisms become runnable.
+
+| Tier | Positions | Development purpose |
+| --- | --- | --- |
+| **A — The first eight retail games** | 1–8 | Preserve Mario 64, Mario Kart 64, OoT and Tetris 64 routes; add Paper Mario, Yoshi's Story, Doom 64 and Star Fox 64 for further storage, audio and input coverage. |
+| **B — Broaden the core** | 9–16 | Expand the useful gameplay and subsystem mix beyond the initial anchors. |
+| **C — Targeted compatibility stress** | 17–24 | Investigate more demanding graphics, RSP and cross-subsystem cases when they expose a distinct risk. |
+| **D — Breadth and generalization** | 25–32 | Rotate in additional engine, regional and gameplay patterns to assess shared fixes and transfer. |
+
+An active defect, a missing behavior or a shorter useful reproduction can move a
+later case forward. A relevant C or D case can run while A or B work continues.
+Missing media or unsupported behavior blocks only that scenario; continue other
+ready work. Preserve existing qualified routes and use the affected public
+diagnostics alongside retail investigations. Completing a tier, acquiring every
+save or proving every listed game is not a prerequisite for the next useful
+change. Priority describes what to investigate, not current compatibility.
+
+## Title and source mapping
+
+Links identify the inspected source revision where available. Listing and issue
+links are leads whose artifacts may change or be unavailable. Preserve exact
+source/prepared identities when selecting one; recheck its relevant constraints.
+
+| Tier / order | Game / source | Seed | Disposition and selection constraint |
+| --- | --- | --- | --- |
+| A / 1 | [Super Mario 64](https://github.com/JagDogger2525/RetroPie-Game-Saves/blob/0570677a392178a07b3e8baf02951ab8c4eb3e3e/opt/retropie/configs/n64/mupen64plus/save/Super%20Mario%2064%20%28U%29%20%5B%21%5D.eep) — RetroPie 120-star EEPROM | EEPROM | Candidate; runtime untested. Completion changes event flags. |
+| A / 2 | [Mario Kart 64](https://github.com/heyjonanderson/N64GameSaves/blob/5356501d464ca33016aede05386f153e6bc7cc9c/saves/summercart64/Mario%20Kart%2064%20%28USA%29.sav) — N64GameSaves completed EEPROM | EEPROM | Candidate; runtime untested. No ghost data is included: Mario Kart ghosts use a separate Controller Pak. |
+| A / 3 | [The Legend of Zelda: Ocarina of Time](https://github.com/JagDogger2525/RetroPie-Game-Saves/blob/0570677a392178a07b3e8baf02951ab8c4eb3e3e/opt/retropie/configs/n64/mupen64plus/save/Legend%20of%20Zelda%2C%20The%20-%20Ocarina%20of%20Time%20%28U%29%20%28V1.0%29%20%5B%21%5D.sra) — RetroPie USA v1.0 SRAM | SRAM | Candidate; runtime untested. Source is 32-bit-word-reversed. |
+| A / 4 | Tetris 64 — Fresh boot is the useful fixture | No supplied save | Fresh route; no useful seed found. Preserve the existing ROM, configuration and recorded route. |
+| A / 5 | [Paper Mario](https://github.com/JagDogger2525/RetroPie-Game-Saves/blob/0570677a392178a07b3e8baf02951ab8c4eb3e3e/Paper%20Mario%20%28N64%29/Chapters%201-4/Paper%20Mario%20%28U%29%20%5B%21%5D.fla) — RetroPie chapter 1–4 and 5–8 FlashRAM packs | FlashRAM | [File four in the chapters 1–4 pack](https://github.com/boburning/pinch64/issues/39#issuecomment-7722364150) loaded, saved a partner change and resumed after a cold restart on the US revision 0 cartridge. Chapters 5–8 remain untested. Apply the conversion below only to the listed source hashes. |
+| A / 6 | [Yoshi's Story](https://github.com/heyjonanderson/N64GameSaves/blob/5356501d464ca33016aede05386f153e6bc7cc9c/saves/summercart64/Yoshi%27s%20Story%20%28USA%29%20%28En%2CJa%29.sav) — N64GameSaves unlock EEPROM | EEPROM | [The unmodified 2 KiB file](https://github.com/boburning/pinch64/issues/38#issuecomment-7723027153) populated the Trial Mode grid on US revision 0. [Magma Castle](https://github.com/boburning/pinch64/issues/39#issuecomment-7723055876) loaded and Yoshi collected a banana. The game-created control showed empty slots. |
+| A / 7 | [Doom 64](https://github.com/heyjonanderson/N64GameSaves/blob/5356501d464ca33016aede05386f153e6bc7cc9c/saves/controller-pak/Doom%2064%20%28USA%29%20%28Rev%201%29.mpk) — N64GameSaves level-save Controller Pak | Controller Pak | The 32 KiB Pak is [labeled for US revision 1](https://github.com/boburning/pinch64/issues/38#issuecomment-7724012080). On the **revision 0** cartridge, [Level 02 opened at The Terraformer](https://github.com/boburning/pinch64/issues/39#issuecomment-7724202626). Export preserved the full card. The revision 1 cartridge remains untested. |
+| A / 8 | [Star Fox 64](https://github.com/heyjonanderson/N64GameSaves/blob/5356501d464ca33016aede05386f153e6bc7cc9c/saves/summercart64/Star%20Fox%2064%20%28USA%29%20%28Rev%201%29.sav) — N64GameSaves medals/expert EEPROM | EEPROM | [The unmodified 512-byte file](https://github.com/boburning/pinch64/issues/38#issuecomment-7723781756) enabled Expert on US revision 1. [The Corneria flight](https://github.com/boburning/pinch64/issues/39#issuecomment-7723793190) started from the mission opening. Earning the medals remains untested. |
+| B / 9 | [F-Zero X](https://github.com/heyjonanderson/N64GameSaves/blob/5356501d464ca33016aede05386f153e6bc7cc9c/saves/summercart64/F-Zero%20X%20%28USA%29.sav) — N64GameSaves unlocked SRAM | SRAM | Candidate; runtime untested. Downloaded native-order output is 32 KiB; no new game-specific integrity or gameplay proof. |
+| B / 10 | [Super Smash Bros.](https://github.com/heyjonanderson/N64GameSaves/blob/5356501d464ca33016aede05386f153e6bc7cc9c/saves/summercart64/Super%20Smash%20Bros.%20%28USA%29.sav) — N64GameSaves roster/stage SRAM | SRAM | Candidate; runtime untested. 32 KiB archive-normalized SRAM; a public listing's small advertised download size is not the size of raw SRAM. |
+| B / 11 | [GoldenEye 007](https://github.com/heyjonanderson/N64GameSaves/blob/5356501d464ca33016aede05386f153e6bc7cc9c/saves/summercart64/GoldenEye%20007%20%28USA%29.sav) — N64GameSaves mission-unlock EEPROM | EEPROM | Candidate; runtime untested. Unlocked cheats are not evidence that cheats are enabled. |
+| B / 12 | [Banjo-Kazooie](https://github.com/JagDogger2525/RetroPie-Game-Saves/blob/0570677a392178a07b3e8baf02951ab8c4eb3e3e/opt/retropie/configs/n64/mupen64plus/save/Banjo-Kazooie%20%28U%29%20%28V1.0%29%20%5B%21%5D.eep) — RetroPie USA v1.0 EEPROM | EEPROM | Candidate; runtime untested. A completion save changes tutorial and collection events. |
+| B / 13 | [The Legend of Zelda: Majora's Mask](https://github.com/grayhex/5GenSaves/blob/00f279e05e10a06c2f67a58aab3e45baa58fd9ac/NTSC-U/8e94f2dd/cartridge-save/community-nzse-bc8dc8ef00b8/summercart64.zip) — 5Gen full-size FlashRAM candidate | FlashRAM | Candidate; progress unknown. Exact 128 KiB and manifest hash match do not show that the Lens or a desired day/time is available. |
+| B / 14 | [Perfect Dark](https://github.com/grayhex/5GenSaves/blob/00f279e05e10a06c2f67a58aab3e45baa58fd9ac/NTSC-U/bc576a02/cartridge-save/community-npde-03c13371ac88/summercart64.zip) — 5Gen full-size EEPROM and Controller Pak candidates | EEPROM; optional Controller Pak | Candidate; progress unknown. Use 8 MiB for the intended full game modes. |
+| B / 15 | [Donkey Kong 64](https://gamefaqs.gamespot.com/n64/191702-donkey-kong-64/saves) — Vigor2025 Crystal Caves partial save | Advertised N64 save; actual container uninspected | Listing only. The site's displayed 2 KB is not a measured payload size. |
+| B / 16 | [Pokémon Snap](https://gamefaqs.gamespot.com/n64/198311-pokemon-snap/saves) — Existing VC-derived save and unresolved native leads | VC-derived FlashRAM candidate held; foreign state inaccessible | Existing source held / new lead unresolved. Catalog conversion takes 131,072 bytes from a 147,456-byte VC object. |
+| C / 17 | [Mario Tennis](https://github.com/JagDogger2525/RetroPie-Game-Saves/blob/0570677a392178a07b3e8baf02951ab8c4eb3e3e/opt/retropie/configs/n64/mupen64plus/save/Mario%20Tennis%20%28U%29%20%5B%21%5D.eep) — RetroPie unlock EEPROM | EEPROM | Candidate; runtime untested. Select the EEPROM file for ordinary progress; do not substitute a foreign emulator state. |
+| C / 18 | [Conker's Bad Fur Day](https://github.com/JagDogger2525/RetroPie-Game-Saves/blob/0570677a392178a07b3e8baf02951ab8c4eb3e3e/opt/retropie/configs/n64/mupen64plus/save/Conker%27s%20Bad%20Fur%20Day%20%28U%29%20%5B%21%5D.eep) — RetroPie completed EEPROM | EEPROM | Candidate; runtime untested. Preferred file is full-size 2 KiB. |
+| C / 19 | [Banjo-Tooie](https://github.com/JagDogger2525/RetroPie-Game-Saves/blob/0570677a392178a07b3e8baf02951ab8c4eb3e3e/opt/retropie/configs/n64/mupen64plus/save/Banjo-Tooie%20%28U%29%20%5B%21%5D.eep) — RetroPie progression EEPROM; 5Gen alternate | EEPROM | Candidate; runtime untested. The separate MattKimura/N64GameSaves 100% source explicitly enables cheats and special abilities. |
+| C / 20 | [Resident Evil 2](https://github.com/heyjonanderson/N64GameSaves/blob/5356501d464ca33016aede05386f153e6bc7cc9c/saves/summercart64/Resident%20Evil%202%20%28USA%29%20%28Rev%201%29.sav) — N64GameSaves SRAM plus GLideN64 scene pack | SRAM; Project64/Mupen64Plus states as comparators | Candidate; byte order/revision review. Catalog source revision is unknown and its swap32 direction was inferred upstream. |
+| C / 21 | [Star Wars: Rogue Squadron](https://github.com/MikeSemicolonD/RogueSquadron64Recomp/blob/main/README.md) — Fresh Mos Eisley route; synthetic editor fallback | No existing public save artifact established | Fresh route; no useful seed found. A save editor is not an existing natural-progress save. |
+| C / 22 | [Indiana Jones and the Infernal Machine](https://github.com/mupen64plus/mupen64plus-core/issues/331) — Public Mupen64Plus first-level and Meroe/shop states | Mupen64Plus .st0 / .st9 states | Foreign state only. No ordinary cartridge/Pak save was found in these archives. |
+| C / 23 | [World Driver Championship](https://github.com/grayhex/5GenSaves/blob/00f279e05e10a06c2f67a58aab3e45baa58fd9ac/NTSC-U/1ef07919/controller-pak/community-nwoe-60bdf8413324/summercart64.zip) — 5Gen NWOE Controller Pak | Controller Pak | Candidate; progress unknown. 32 KiB payload and source metadata report an 11-page NWOE note with four valid ID copies. |
+| C / 24 | [Body Harvest](https://github.com/ares-emulator/ares/issues/2366) — Fresh Greece route | No save artifact found | Fresh route; no useful seed found. Use the early Greece route for a concrete normal-boot investigation. |
+| D / 25 | [Wave Race 64](https://github.com/heyjonanderson/N64GameSaves/blob/5356501d464ca33016aede05386f153e6bc7cc9c/saves/summercart64/Wave%20Race%2064%20-%20Kawasaki%20Jet%20Ski%20%28USA%29%20%28Rev%201%29.sav) — N64GameSaves course-unlock EEPROM | EEPROM | Candidate; runtime untested. Confirm the advertised course/mode unlocks in the selected slot. |
+| D / 26 | [Diddy Kong Racing](https://github.com/heyjonanderson/N64GameSaves/blob/5356501d464ca33016aede05386f153e6bc7cc9c/saves/summercart64/Diddy%20Kong%20Racing%20%28USA%29%20%28En%2CFr%29%20%28Rev%201%29.sav) — N64GameSaves Adventure 1/2 unlock EEPROM | EEPROM | Candidate; runtime untested. Use the N64 submission, not DS .duc entries on mixed-platform pages. |
+| D / 27 | [Rayman 2: The Great Escape](https://github.com/heyjonanderson/N64GameSaves/blob/5356501d464ca33016aede05386f153e6bc7cc9c/saves/controller-pak/Rayman%202%20-%20The%20Great%20Escape%20%28USA%29%20%28En%2CFr%2CDe%2CEs%2CIt%29.mpk) — N64GameSaves completed Controller Pak | Controller Pak | Candidate; runtime untested. The expected 32 KiB PFS structure is not proof of each progression field or availability of the intended level from its menu. |
+| D / 28 | [Mischief Makers](https://github.com/heyjonanderson/N64GameSaves/blob/5356501d464ca33016aede05386f153e6bc7cc9c/saves/summercart64/Mischief%20Makers%20%28USA%29%20%28Rev%201%29.sav) — N64GameSaves USA v1.1 completion EEPROM | EEPROM | Candidate; runtime untested. Match the explicit v1.1 revision. |
+| D / 29 | [Turok 2: Seeds of Evil](https://github.com/heyjonanderson/N64GameSaves/blob/5356501d464ca33016aede05386f153e6bc7cc9c/saves/controller-pak/Turok%202%20-%20Seeds%20of%20Evil%20%28USA%29%20%28Rev%201%29.mpk) — N64GameSaves endgame Controller Pak | Controller Pak | Candidate; runtime untested. This is not a Port of Adia starting save. |
+| D / 30 | [Sin and Punishment: Hoshi no Keishousha](https://github.com/heyjonanderson/N64GameSaves/blob/5356501d464ca33016aede05386f153e6bc7cc9c/saves/summercart64/Tsumi%20to%20Batsu%20-%20Hoshi%20no%20Keishousha%20%28Japan%29%20%5BT-En%20by%20Zoinkity%20v1.0%5D.sav) — Japanese-cart unlock EEPROM extracted by N64GameSaves | EEPROM | Candidate; runtime untested. The archive associates this save with a Zoinkity-translated ROM, but its notes trace the source to the unpatched Japanese cart. |
+| D / 31 | [International Superstar Soccer 2000](https://github.com/heyjonanderson/N64GameSaves/blob/5356501d464ca33016aede05386f153e6bc7cc9c/saves/controller-pak/International%20Superstar%20Soccer%202000%20%28USA%29%20%28En%2CEs%29%20%28Rev%201%29.mpk) — PAL all-star-team Pak; USA-relabeled output held | Controller Pak | USA output held; original PAL is separate. The downloaded USA-named Pak was relabeled from a PAL save. |
+| D / 32 | [Wonder Project J2: Koruro no Mori no Josette](https://github.com/ares-emulator/ares/issues/1659#issuecomment-2395440098) — ares Japan shop-menu state | ares .bs1 state | Foreign state only. No ordinary Controller Pak save was present. |
+
+## Preparation findings
+
+The pinned [RetroPie source](https://github.com/JagDogger2525/RetroPie-Game-Saves/tree/0570677a392178a07b3e8baf02951ab8c4eb3e3e),
+[N64GameSaves outputs](https://github.com/heyjonanderson/N64GameSaves/tree/5356501d464ca33016aede05386f153e6bc7cc9c)
+and [5Gen archives](https://github.com/grayhex/5GenSaves/tree/00f279e05e10a06c2f67a58aab3e45baa58fd9ac)
+are different representations. Do not infer byte order from the extension alone.
+The inspected N64GameSaves `summercart64`/Pak outputs need no additional blanket
+word reversal; RE2 retains its unresolved qualification above. Raw RetroPie
+EEPROM candidates are used unchanged. Record actual hashes for an active fixture.
+
+### Known word-order conversions
+
+For exactly these source hashes, reverse the bytes within each consecutive
+four-byte word once. Each output has the same length as its input. A file already
+matching the prepared hash is used unchanged. These identities verify a byte
+transformation, not in-game validity.
+
+| Source | Bytes | Source SHA-256 | Prepared SHA-256 |
+| --- | ---: | --- | --- |
+| [OoT USA v1.0](https://github.com/JagDogger2525/RetroPie-Game-Saves/blob/0570677a392178a07b3e8baf02951ab8c4eb3e3e/opt/retropie/configs/n64/mupen64plus/save/Legend%20of%20Zelda%2C%20The%20-%20Ocarina%20of%20Time%20%28U%29%20%28V1.0%29%20%5B%21%5D.sra) | 32768 | `1d9babaa0d43b310630105b2ff078e2850165cc6e1f121746d80602b3c671b37` | `a51f6372dd1ac7588f506ef61136f977f4f93b73aee545fe8beb184575116dd3` |
+| [Paper Mario chapters 1–4](https://github.com/JagDogger2525/RetroPie-Game-Saves/blob/0570677a392178a07b3e8baf02951ab8c4eb3e3e/Paper%20Mario%20%28N64%29/Chapters%201-4/Paper%20Mario%20%28U%29%20%5B%21%5D.fla) | 131072 | `8a25c7b72256941fbc5187ef2fd9d41698aa9f68a1cd0886d51a361ff5e6e74b` | `c323c8cc350fe3a3378b9b2e985a44053c768f43c50d05bd7996a657218f68c0` |
+| [Paper Mario chapters 5–8](https://github.com/JagDogger2525/RetroPie-Game-Saves/blob/0570677a392178a07b3e8baf02951ab8c4eb3e3e/Paper%20Mario%20%28N64%29/Chapters%205-8/Paper%20Mario%20%28U%29%20%5B%21%5D.fla) | 131072 | `efc4183c6267755c4346aad846639a1498ebf2d462742b21c63d92e64db5fbde` | `9219afc5f57b9afb8c4671f0d260b0f423787bd2303f9750f9062fff77f03570` |
+
+The Paper Mario packs expose chapter progression around Toad Town/Star Haven,
+not eight boss-door checkpoints. Most later slots have modified coin totals.
+Select and observe the slot before defining a route or a correctness claim.
+
+### Named archive members
+
+Extract the exact member from each linked 5Gen archive. The payload is already
+normalized; do not reverse it again. The archives describe progress as
+undocumented/untested. Full-size bytes and a matching hash do not establish a
+useful resume point.
+
+| Archive | Member | Archive SHA-256 | Payload bytes / SHA-256 |
+| --- | --- | --- | --- |
+| [Banjo-Tooie alternate](https://github.com/grayhex/5GenSaves/blob/00f279e05e10a06c2f67a58aab3e45baa58fd9ac/NTSC-U/4f9832d9/cartridge-save/community-nb7e-2770907742f4/summercart64.zip) | `saves/Banjo-Tooie (USA).sav` | `c68bdea9364e62fc528d38a33d7f3318eac31f5a9f60bc47cfd12af2d313544e` | 2048 / `2770907742f461048c4ddfd4c30f91c3c883a911a7ddd2ac1f97c416bda1bc00` |
+| [Majora's Mask](https://github.com/grayhex/5GenSaves/blob/00f279e05e10a06c2f67a58aab3e45baa58fd9ac/NTSC-U/8e94f2dd/cartridge-save/community-nzse-bc8dc8ef00b8/summercart64.zip) | `saves/Legend of Zelda, The - Majora's Mask (USA).sav` | `88edcb565b36318992b0430fa3d5b7584e2bc2d05486cbee8abad4d76c33f71e` | 131072 / `bc8dc8ef00b8160e9219d063d1d6a4472da28e321eca85c208a7966927fd8de5` |
+| [Perfect Dark EEPROM](https://github.com/grayhex/5GenSaves/blob/00f279e05e10a06c2f67a58aab3e45baa58fd9ac/NTSC-U/bc576a02/cartridge-save/community-npde-03c13371ac88/summercart64.zip) | `saves/Perfect Dark (USA) (Rev 1).sav` | `698725b30a0a1eeab90ab191bfa40485b85873b10e2eb893cada3fdbeb88b906` | 2048 / `03c13371ac88d99681b664b49ddec53f07cc7a4805bf3192144026e48316f94a` |
+| [Perfect Dark Pak](https://github.com/grayhex/5GenSaves/blob/00f279e05e10a06c2f67a58aab3e45baa58fd9ac/NTSC-U/bc576a02/controller-pak/community-npde-fddf500e66b8/summercart64.zip) | `cpak_saves/community-npde-fddf500e66b8.mpk` | `4e80b80db2bbf2319b82aebc5b39f28fd65837743f6abf5f913a795e2b55abd0` | 32768 / `fddf500e66b8abe5630665c7fe4df62a552f14781537d789e025914dfc2ac802` |
+| [World Driver Championship](https://github.com/grayhex/5GenSaves/blob/00f279e05e10a06c2f67a58aab3e45baa58fd9ac/NTSC-U/1ef07919/controller-pak/community-nwoe-60bdf8413324/summercart64.zip) | `cpak_saves/community-nwoe-60bdf8413324.mpk` | `5c18d250d74c8035a3cda394accf0182d0487bd51a6de8524ec9bdfb581bfc1d` | 32768 / `60bdf8413324a28855ea02e6a32d0bc667834018b304ef95a9b99af7c91f1220` |
+
+### Held inputs and foreign states
+
+Keep these holds visible when choosing alternatives:
+
+- The [RetroPie Perfect Dark file](https://github.com/JagDogger2525/RetroPie-Game-Saves/blob/0570677a392178a07b3e8baf02951ab8c4eb3e3e/opt/retropie/configs/n64/mupen64plus/save/Perfect%20Dark%20%28U%29%20%28V1.0%29%20%5B%21%5D.eep)
+  is a 2,000-byte source plus 48 zero bytes. Its SHA-256 is
+  `f5dc21d97b26155bd67019e36054453a5ebd91015447b55416abb0181bdbeb94`;
+  the expected 2,048-byte length does not remove that hold.
+- The ISS 2000 USA-named Pak has SHA-256
+  `109df213ab3de36eaf765da4dd283a53d48a81f1813bc8c416dd63a65dbf238e`.
+  Static comparison found a PAL note relabeled for USA with allocated payload
+  unchanged. The [original PAL listing](https://gamefaqs.gamespot.com/n64/562991-international-superstar-soccer-2000/saves/33816)
+  is a separate candidate; the relabeled output is not USA qualification.
+- Older padded DK64/Conker sources and the trimmed Pokémon Snap VC object retain
+  unresolved semantics. Do not substitute expected-size output for an explicitly
+  selected alternative or qualified local save.
+- Mischief Makers' selected source targets USA v1.1. Sin and Punishment's save
+  traces to the unpatched Japanese cart despite its translated catalog filename.
+  Neither a renamed file nor the catalog's ROM identity establishes the pairing.
+
+Foreign-state leads include the [Indiana Jones Meroe/shop transition](https://github.com/gonetz/GLideN64/issues/2473#issuecomment-809526685),
+[Wonder Project J2 shop](https://github.com/ares-emulator/ares/issues/1659#issuecomment-2395440098)
+and [RE2 graphics scenes](https://github.com/gonetz/GLideN64/issues/2152).
+They can help inspect a named scene in the matching source emulator. Bind its version, configuration and
+ROM; recover an ordinary save and record a Pinch64 route when useful. Neither the
+state format nor a historical bug-state position establishes a clean Pinch64
+starting point. Keep ordinary imports, source-state examination and same-build
+Pinch64 checkpoint continuation as separate evidence.
+
+This reference supplies candidate inputs only. It adds no downloader, conversion
+API, runtime status database or requirement to qualify all listed titles.

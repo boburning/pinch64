@@ -283,6 +283,104 @@ def run_rom(args, skips):
     return command[1:], report
 
 
+def instruction_location(elf, headers, pc, word):
+    """Map one direct-mapped CPU fetch in the pinned, uncompressed ELF."""
+    header = headers["ElfHeader"]
+    if header["Machine"]["Name"] != "EM_MIPS" or header["Type"] != "Executable (0x2)":
+        return None
+
+    # Only the pinned linker's identity-mapped KSEG0 loads. Include zero
+    # fill in the ambiguity check, never as a source of instruction bytes.
+    loads = []
+    for entry in headers["ProgramHeaders"]:
+        segment = entry["ProgramHeader"]
+        if segment["Type"]["Name"] != "PT_LOAD":
+            continue
+        base, size = segment["VirtualAddress"], segment["MemSize"]
+        if (any(type(segment[k]) is not int for k in
+                ("VirtualAddress", "PhysicalAddress", "MemSize", "FileSize", "Offset"))
+                or base != segment["PhysicalAddress"]
+                or not 0xFFFFFFFF80000000 <= base <= base + size <= 0xFFFFFFFF80800000
+                or not 0 <= segment["FileSize"] <= size
+                or not 0 <= segment["Offset"] <= len(elf) - segment["FileSize"]):
+            return None
+        if base < pc + 4 and pc < base + size:
+            loads.append(segment)
+    load, = loads
+    base = load["VirtualAddress"]
+    offset = load["Offset"] + pc - base
+    if (load["Flags"]["Value"] != 5  # PF_R | PF_X
+            or not base <= pc <= base + load["FileSize"] - 4
+            or elf[offset:offset + 4] != word):
+        return None
+
+    # An enclosing symbol alone can describe a different mapping or alias.
+    functions = (item["Symbol"] for item in headers["Symbols"])
+    fn, = (s for s in functions if s["Type"]["Name"] == "Function"
+           and s["Value"] < pc + 4 and pc < s["Value"] + s["Size"])
+    section, = (s["Section"] for s in headers["Sections"]
+                if s["Section"]["Index"] == fn["Section"]["Value"])
+    start, end = fn["Value"], fn["Value"] + fn["Size"]
+    name = fn["Name"]["Name"]
+    section_end = section["Address"] + section["Size"]
+    if (not isinstance(name, str) or not name or "\ufffd" in name
+            or type(start) is not int or type(end) is not int or start % 4
+            or any(type(section[k]) is not int for k in ("Address", "Size", "Offset"))
+            or section["Type"]["Name"] != "SHT_PROGBITS"
+            or section["Flags"]["Value"] != 6  # SHF_ALLOC | SHF_EXECINSTR
+            or section["Offset"] + pc - section["Address"] != offset
+            or not base <= section["Address"] <= start <= pc <= end - 4
+            or not end <= section_end <= base + load["FileSize"]):
+        return None
+    return name, pc - start, offset
+
+
+def stop_location(report, rom, reader):
+    """Optional, descriptive only. Never use this to choose a test or a skip."""
+    halt = report["halt"]
+    if not halt or halt["kind"] != "unsupported_instruction":
+        return None
+    match = re.fullmatch(r"word 0x([0-9A-Fa-f]{8})", halt["detail"] or "")
+    pc = int(halt["pc"], 16)
+    if not match or pc % 4:
+        return None
+    try:
+        image = rom.read_bytes()
+        if (image[:4] != bytes.fromhex("80371240")
+                or hashlib.sha256(image).hexdigest() != report.get("cartridge_sha256")):
+            return None
+        # libdragon IPL3 takes the first aligned ELF. Read it from this
+        # round's verified image, never a separately linked or later file.
+        offset = next(i for i in range(0x1000, len(image), 0x100)
+                      if image[i:i + 4] == b"\x7fELF")
+        elf = memoryview(image)[offset:]
+        if elf[:6] != b"\x7fELF\x02\x02":  # ELF64, big-endian
+            return None
+        with tempfile.TemporaryFile() as source:
+            source.write(elf)
+            source.seek(0)
+            result = run_command(
+                [reader, "--headers", "--symbols", "--demangle", "--elf-output-style=JSON", "-"],
+                phase="reading the embedded ELF", timeout=15, stdin=source,
+            )
+        if result.returncode or result.stderr:
+            return None
+        headers, = json.loads(result.stdout)
+        entry = int.from_bytes(image[8:12], "big")
+        if (not 0x80000000 <= entry < 0x80800000
+                or headers["ElfHeader"]["Entry"] != (0xFFFFFFFF00000000 | entry)):
+            return None
+        location = instruction_location(elf, headers, pc, bytes.fromhex(match[1]))
+        if location:
+            name, displacement, file_offset = location
+            return name, displacement, offset + file_offset
+    except (OSError, SystemExit, StopIteration, KeyError, TypeError, ValueError, RecursionError):
+        # run_command reports missing tools and host deadlines with SystemExit.
+        # A missing or ambiguous diagnostic cannot change a committed result.
+        return None
+    return None
+
+
 def describe(report, fields):
     halt = report["halt"]
     if halt is None:
@@ -389,6 +487,8 @@ def main():
     parser.add_argument("--no-render", dest="render", action="store_false")
     parser.add_argument("--engine", choices=("reference", "native"), default="reference",
                         help="native requires a native-cpu build; report actual coverage separately")
+    parser.add_argument("--explain-stops", metavar="LLVM_READOBJ",
+                        help="print optional static CPU stop candidates from each embedded ELF")
     parser.add_argument("--pinch64-source", metavar="COMMIT",
                         help="caller-supplied source commit of the staged executable; not inferred")
     parser.add_argument(
@@ -439,6 +539,15 @@ def main():
         print(f"blocked {started[-1][1]}: {reason}", flush=True)
         skips[started[-1][1]] = reason
         save_skips(skips_path, identity, skips)
+        if args.explain_stops:
+            location = stop_location(report, Path(args.nemu_dir) / ROM, args.explain_stops)
+            if location:
+                symbol, displacement, offset = location
+                print(f"static candidate {json.dumps(symbol)} +{displacement:#x} "
+                      f"at ROM offset {offset:#x} (SHA-256 {report['cartridge_sha256']})",
+                      flush=True)
+            else:
+                print("no verified static location for this stop", flush=True)
 
     tests = results(output, skips)
     summary = re.search(r"^Finished in .*$", output, re.M)[0]

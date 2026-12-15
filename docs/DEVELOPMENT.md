@@ -696,8 +696,9 @@ does not change independent review or feature acceptance.
 
 Dedicated runs cover opt-in native CPU
 execution and Vulkan across the renderer and the host, desktop, headless, and
-libretro cartridge paths. It also lints and tests the opt-in Qt Rust
-adapter without the Qt SDK. The [native Qt workflow](../frontend/qt/README.md#build-and-stage)
+libretro cartridge paths. The libretro CPU check exercises native progress,
+reset and restore without a renderer. CI also lints and tests the opt-in Qt
+Rust adapter without the Qt SDK. The [native Qt workflow](../frontend/qt/README.md#build-and-stage)
 uses CMake and the Qt SDK. The separate, optional
 [Qt player workflow](../.github/workflows/qt-player.yml) builds the player with
 CMake and runs its offscreen workflow test when the player or the crates it links

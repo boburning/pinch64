@@ -302,6 +302,10 @@ Observe conditions with bounded deadlines under the reliability policy above.
 | The requested backend ran | Record executed work, actual backend/device, fallback and missing capabilities. Separate cold/warm, traced/untraced and paced/unpaced results; account for concurrent load in performance claims. |
 | A failure is reproducible | A second isolated session follows the report's command with declared public inputs and reproduces a deliberate mismatch, with explicit outcome, expected/actual values and bounded evidence. |
 
+Use the [public SDL cold-return scenario](../crates/pinch64-desktop/README.md#reproduce-a-save-across-cold-launches)
+to check ordinary guest progress through shutdown and relaunch. Reproduce
+its deliberate second-boot counter mismatch in a separate isolated run.
+
 When qualifying a writable progress path, test refusal before touching source
 or live data. Cover direct and aliased diagnostic destinations, exclusive
 staging-file ownership, competing owners, and applicable failure points
@@ -483,13 +487,18 @@ cargo run --locked --release -p pinch64-headless -- cartridge boot ROM.z64 \
 
 `--sd-card FILE` attaches a SummerCart64 board with that raw disk image in
 its SD slot. The file is only read. The report gives the number of sectors
-the guest wrote and the SHA-256 of the image with them applied (`sd_card`
-in JSON). `--sd-card-out NEW` writes that image to a file that must not
-exist yet. Boot refuses an existing destination before running, including
-a dangling symbolic link or the input itself.
-The output is written whatever ends the run, including an unsupported stop
-that can leave the guest's filesystem half updated; a failed write removes
-the partial file.
+whose final bytes differ from the mounted image and the SHA-256 of the
+resulting image (`sd_card` in JSON). `--sd-card-out NEW` writes that image
+to a file that must not exist yet. Boot refuses an existing destination
+before running, including a dangling symbolic link or the input itself.
+Both `cartridge boot` and `cartridge run` attempt the export even after
+an unsupported stop that can leave the guest's filesystem half updated.
+When you request an export, check `sd_card.written` for its outcome.
+If creation, writing or syncing fails after execution, the command exits
+with status 1, reports the local error on stderr and tries to remove any
+partial file it created. The guest report still includes the sector count
+and digest of the resulting in-memory image. Without `--sd-card-out`,
+the report omits `written`.
 The board is covered by the `cartridge_sc64` core tests and the headless
 `cli` test. A libdragon program using `debug_init_sdfs("sd:/", -1)` can
 read and write files on a FAT image this way, alone or after
@@ -708,7 +717,8 @@ or replace evidence that the selected marker represents meaningful progress.
 The optional `memory_objective` JSON member reports the `physical` address,
 `expected` and `actual` lowercase hex bytes (`actual: null` if unobservable), `matched`,
 `after_request` (counted from 1) and `ticks`. Its `status` is `matched`,
-`budget_exhausted`, `halted` or `unobservable`. Only `matched` can succeed,
+`budget_exhausted`, `halted`, `unobservable` or `interrupted`. A failed checkpoint
+with budget left retains the last sample as `interrupted`. Only `matched` can succeed,
 subject to the existing output checks. A halt fails even if the bytes also
 match. The `--fields` value is the maximum request budget; the report still
 contains the actual requests performed. The command refuses simultaneous
@@ -752,6 +762,51 @@ respectively. Check the regular outcome and audio completeness alongside
 the trace, including on blank or halted requests. Text mode prefixes each
 row with `Trace `. Hashing state on every request costs time. Leave tracing
 off when measuring throughput.
+
+To exercise the session codec at a specific boundary, add
+`--roundtrip-after N` to a second run with the same starting inputs. For
+example, replay the 30 requests above with a restore after request 12.
+
+```sh
+pinch64 cartridge run --fields 30 --input play.script --render --replay-trace \
+  --roundtrip-after 12 --format json IMAGE.z64 > restored.json
+jq -e '.roundtrip.status == "restored" and .halt == null and (.fields | length) == 30' restored.json
+jq -r '.fields[].replay_trace' replay.json > uninterrupted.trace
+jq -r '.fields[].replay_trace' restored.json | diff -u uninterrupted.trace -
+```
+
+Choose `1 <= N < --fields`. Immediately before request N+1, the runner
+encodes the live checkpoint, decodes it and restores it in the same
+session. Blank requests count. Script indices and accumulated observations
+continue. With `--render` this exercises renderer rebuilding. The bytes
+stay in memory. An attached SD card keeps the same base image. Its
+changed sectors are part of the checkpoint. Large overlays increase
+memory use. Draw counts resume on the rebuilt renderer. AI submissions
+still pending at restore become unpaired as described below.
+
+The optional JSON `roundtrip` object (text line `Roundtrip`) gives
+`after_request` and `status`. A successful restore adds `bytes` and
+`sha256` for the encoded checkpoint. A halt or matched objective before
+request N+1 gives `not_reached`. An unavailable checkpoint, decode or
+restore error gives `failed` and stops before consuming another input.
+Both outcomes fail the command and retain the completed request report.
+Check the command exit status as well as the traces. A successful restore
+alone cannot establish equivalent continuation, fresh-process compatibility
+or durable writes.
+
+Use `--input-digest` to compare the controller states delivered to the
+worker across runs. Text reports `Input SHA-256` and JSON adds
+`input_sha256`. Hash the requests in order, including those that produce
+no field or halt. Each contributes 20 bytes, five per port from 1 to 4.
+An empty port contributes five zero bytes. A connected pad contributes
+`01`, the two button bytes (high first), then X and Y as signed two’s
+complement bytes. There is no header or padding. Before its first request a paused
+Qt session reports the SHA-256 of the empty string.
+
+Compare fresh runs with matching media, settings, initial state and request
+counts. The [Qt player](../frontend/qt/README.md) can report the same digest
+with `PINCH64_INPUT_DIGEST=1`. A match establishes the sampled input
+sequence only. Check guest polls and outputs separately.
 
 Use `--controller-polls` with `--input` or the default controller to see
 which requests sampled a connected pad. Each request, including `no_field`
@@ -805,6 +860,14 @@ round trips that made RDP output visible to the guest (one RDRAM sync,
 readback and wait each). Compare it with `PINCH64_RDP_DEFER=0` to see how
 many submissions deferred publication batched.
 
+For depth dependencies, submit draws with Z comparison and update off
+while DMA crosses the bound depth image. Keep the color result and all
+guest observations under immediate and deferred publication. Exercise
+both DMA directions. Re-enable each Z control separately and check that
+a later mode change cannot erase the earlier draw's dependency. Compare
+readback with imported and mirrored RDRAM, including hidden bits and
+texture feedback. Publication counts can differ across these runs.
+
 Look back over preceding requests for a draw to the displayed buffer.
 VI_ORIGIN can point inside an image, and the guest can display an earlier
 image while drawing the next. Clipped commands still count. CPU writes,
@@ -837,12 +900,13 @@ does not establish that the game issued every intended write.
 The report is printed once the field requests have run. Exit status 1 means
 a halt without `--until-output`, a missing requested output marker,
 an unmatched or unobservable `--until-memory` objective,
-an unmet `--require-native-retirement` check,
+an unmet `--require-native-retirement` or `--require-rsp-segment` check,
 a range that is not observable guest memory (its `sha256` is `null`),
 no completed field when `--vi-memory` was requested,
 an unconfirmed `--scanout` export because there was no scanout or a write
 or sync failed (`scanout_written` is `false`), a requested `--pak-out`
-with `written` set to `false`, or a `--save-out` file that
+with `written` set to `false`, an SD export with `sd_card.written` set to
+`false`, or a `--save-out` file that
 was not written, because the image has no save board or the write failed
 (`save_written` is `false`); the reason is also written to stderr.
 
@@ -858,7 +922,8 @@ Check `format` before interpreting a report. Startup stages are
 `output_paths` (destination checks, including an existing
 `--sd-card-out`), `read_image` (also the `--sd-card` image), `read_save`,
 `read_pak` (Pak files or conflicting assignments), `boot`
-(including image or save rejection), `input` (script loading or validation)
+(including image or save rejection), `input` (script loading or validation, or
+a roundtrip boundary outside the request budget)
 and `renderer`. Only a missing `rdp` build feature gives `unsupported`.
 Other startup failures, including Vulkan initialization failures, give
 `error`. Details on stderr can include local paths. A halt during the first
@@ -898,7 +963,8 @@ the board's committed bytes at boot and after the last request), `eeprom_activit
 (`null` without EEPROM, otherwise `{writes_accepted, writes_busy, reads_busy}`),
 `save_written`, `paks` when accessories are mounted, `is_viewer` with
 `--is-viewer` and `sd_card` (`written_sectors`, `sha256` of the image with
-them applied) with `--sd-card`. Opt-in native runs include the
+them applied, and `written` when export was requested) with `--sd-card`.
+Opt-in native runs include the
 [`execution` counters](#opt-in-cranelift-cpu-diagnostic). Consumers ignore
 unknown fields. Removing or changing one needs a new version. Version 2 replaced version 1's per-field and halt
 `retired` with `ticks` when memory stalls separated guest time from
@@ -1147,9 +1213,11 @@ raw counters paired with wall samples. Native/ordinary attribution may differ,
 but their total must agree across all available native samples for the same
 guest work. Compile timing or admission-counter differences cannot substitute
 for or erase a guest mismatch. Unknown execution schemas must be
-reviewed before being excluded from comparison. The current cartridge report
-does not provide independent total-CPU-retirement or RSP attribution, and the
-benchmark does not fabricate them.
+reviewed before being excluded from comparison. The reference CPU still
+has no independent retirement total. The [RSP comparison](../tools/bench/README.md#compare-rsp-execution)
+checks successful issue totals across all measured samples, including
+reference CPU runs. It aggregates across IMEM contents. A claim about
+particular microcode still needs its identity and a matching interval.
 
 G4 requires runtime compilation actually disabled, with the missing-code policy
 exercised. It may retain interpretation. G5 additionally needs an explicit
@@ -1225,11 +1293,102 @@ due. After a successful store, the next cached load must see the new value.
 Exercise signed and unsigned widths, reads into register zero, watchpoints,
 changed and missing instructions, exception delivery, DMA and exact deadline
 edges. A branch back to DIVU isolates discovery after its 36 wait clocks.
+Split that wait with an event, restore and check that the generated successor
+runs only after paying the remaining 19 clocks.
 Exhaust the block budget before and after training that site. Check ordinary
 execution in the cold case and continued generated retirement in the warm
 case. Active DMA on a prepared entry must count an observation refusal.
+
+Exercise instruction checks with equal cache copies that later diverge
+and with a serialized round trip. Check fills, tag changes, invalidation
+and rollback. A modified slot on the next line can leave a shorter prefix
+valid. The next full entry must still reject the old block. Switch KSEG0
+to uncached before retrying a declined loop, then replace its checked
+addition with an ordinary word addition and require generated retirement.
+After compiling a call, request a stop inside the callee while the caller
+remains resident. Compare the exact stop and state with stepping.
+
+The [COP0 tests](../crates/pinch64-core/src/reference/native_tests/hot_cop0.rs)
+check live MFC0 Status values, including a slot whose successor interlocks.
+Count can start a block. Check its phase, sign and wrap on repeated passes,
+stopping before Compare. Leave a surviving interlocked destination to
+ordinary execution and restore it between issue and writeback. The
+[`clock` workload](../tools/bench/README.md) publishes the expected
+Count interval and Status mask.
+
+Test a working-set change after the budget fills. A productive block must
+survive a second-chance scan. A guard that retires nothing must not pin it.
+After replacement require generated work in the new loop and compare the
+whole state with stepping. Check that occasional colliding PCs neither erase
+a dominant warmup nor inherit its visits. Use the
+[`phases` workload](../tools/bench/README.md) for a late coverage and
+compilation cost comparison without a simulated budget limit.
+
 The [backend tests](../crates/pinch64-native/src/block.rs) also refuse
 each transfer in turn and check which registers and handler calls are visible.
+
+The [checked arithmetic tests](../crates/pinch64-core/src/reference/native_tests/hot_checked.rs)
+exercise word and doubleword limits, including noncanonical upper halves
+and discarded results. Check the exact prefix before overflow, any pending
+load, and the branch decision after multiple passes. Restore and retry the
+fault in ordinary execution. Check Cause, EPC and unchanged registers.
+An annulled slot must never raise the exception. The
+[`checked` workload](../tools/bench/README.md) has a hand-derived 64-bit
+result for the nonfaulting path.
+
+The [doubleword tests](../crates/pinch64-core/src/reference/native_tests/hot_doubleword.rs)
+load a high-bit value and all ones, then check dirty cache bytes, unchanged
+backing memory and load and store interlocks. Refuse an SD in a taken slot,
+restore before retry and check both a cold fill and a misaligned store fault.
+Use the ring64 workload to distinguish generated LD and SD from word traffic.
+
+The [word merge tests](../crates/pinch64-core/src/reference/native_tests/hot_merge.rs)
+check all LWL and LWR byte offsets against dirty cached bytes. Verify the
+upper register bits and a forwarded pair with an immediate consumer.
+A cold or watched slot must leave the load pending for precise retry,
+including after restore.
+
+The [word-product block tests](../crates/pinch64-core/src/reference/native_tests/hot_product.rs)
+follow a chain whose next address comes from LO. Check both halves after
+a watched load on a later iteration, signed inputs wider than one word
+and a write to register zero. A multiply in the slot or before a refused
+transfer must leave the exact four wait clocks pending. Resume from a
+snapshot through ordinary execution. The [direct call tests](../crates/pinch64-core/src/reference/native_tests/direct_call.rs)
+also square the newly written link in the slot. Check the independently
+derived weight and address totals in the [weighted workload](../tools/bench/README.md).
+
+The [COP1 block tests](../crates/pinch64-core/src/reference/native_tests/hot_cop1.rs)
+change CU1, FR and rounding mode after compilation. Check the raw paired
+register halves, dirty word, Inexact cause and flag, and a dependent ADD
+that reads the same result twice but stalls only once. Compare elapsed and
+outstanding clocks separately. Observe a watched store after arithmetic,
+an unimplemented input and an enabled divide-by-zero in a slot. The failed
+operation leaves both FCSR and destination unchanged until ordinary delivery.
+Check the restored exception PC, BD and handler wait. Bound a mixed-latency
+backedge by an event and verify both engines on the [dot workload](../tools/bench/README.md).
+
+The [COP1 doubleword cases](../crates/pinch64-core/src/reference/native_tests/hot_cop1_memory.rs)
+alternate full and paired register views after compilation. Check the
+untouched register, raw bits, FCSR and dirty cache against backing memory.
+A cold or watched LDC1 after SDC1 must preserve the old register. Only the
+cold read owes a data port clock. Restore before retrying a misaligned
+SDC1 in a slot and check the branch EPC and BD. Compare the [ring-cop1 workload](../tools/bench/README.md)
+with its independently derived visit count and sum.
+
+The [register and conversion tests](../crates/pinch64-core/src/reference/native_tests/hot_moves.rs)
+check odd word pairing, doubleword transfers, control masking, sign extension
+and a discarded GPR result. Retry a trapping control write in and out of a
+slot and verify Cause.CE, BD and EPC. Mix zero and nonzero conversions in
+a generated loop, then enable Inexact at a value between adjacent single
+precision numbers. Split a double square root with an event, restore during
+its wait and compare the dependent narrowing, sign and move results against
+the uninterrupted run. Check the integer sum of the scale workload separately.
+
+The [comparison tests](../crates/pinch64-core/src/reference/native_tests/hot_compare.rs)
+exercise the live FR mode, including a refused odd double, a dependent
+comparison ending a prefix and Invalid in a taken slot. Check the old
+FCSR before retry and the cause, condition, exception PC and handler wait
+after retry. The compare workload reads the condition back through CFC1.
 
 The [branch slot tests](../crates/pinch64-core/src/reference/native_tests/branch_slot.rs)
 enter a conditional through a forward branch, so a loop template cannot
@@ -1239,6 +1398,70 @@ the branch retired, its chosen successor pending and the transfer unperformed.
 Restore that state and check continuation or the exact Watch exception, EPC
 and BD. Charge the load interlock into the branch once and retain the slot's
 load interlock for its actual successor. Stop both at and inside the pair.
+For BEQL and BNEL, compare a taken cold store with an annulled one.
+Only the taken case may attempt the transfer or keep a pending slot.
+On annul, expect PC+8 and one pending clock with no data guard.
+When the decoder folds a comparison of a register with itself, keep the
+wait for a load into that register. Check both polarities and the annul
+clock. Refuse a cold transfer in an unconditional backedge slot and retry
+it at the slot PC. With a register-only slot, bound a repeating constant
+backedge by the remaining budget. The [folded workload](../tools/bench/README.md)
+stores each new term of a recurrence in a BEQ slot.
+The [likely workload](../tools/bench/README.md) counts the slots that
+execute as the predicate alternates.
+
+The [COP1 branch tests](../crates/pinch64-core/src/reference/native_tests/hot_bc1.rs)
+change the condition in the prefix and again in the slot. Check both
+polarities, CU1 refusal, annulment before a cold load and a taken load
+that must still use the sampled target after restore. In the bc1 workload
+only the final 4,096 comparisons should execute the increment.
+
+The [fallthrough tests](../crates/pinch64-core/src/reference/native_tests/fallthrough.rs)
+exercise two short forward decisions and a direct backedge in one block.
+Check each taken exit and a later pass that leaves through the second exit.
+Watch the store in its slot and then the load immediately after it in
+separate runs. Only the first trap sets BD and uses the branch EPC. Restore
+both boundaries and compare the pending interlock, time and guest state with
+ordinary execution. Change just the suffix in I-cache and check that the
+old block cannot run. The [filter workload](../tools/bench/README.md) checks
+the count and sum on paths that alternate between exits and complete passes.
+
+Reverse the branch frequency with the [odds workloads](../tools/bench/README.md).
+On the sparse path, stop at the first skipped word. Expect fifteen passes
+of eight words and six more retirements before the stop. Change a skipped
+word, then change only the slot at the target. A shortened prefix can still
+run up to the target, but the next full pass must detect the change.
+For a short unconditional skip, check overflow at both slots and the first
+two target instructions. A slot load feeding the target makes the six-word
+pass take seven clocks. Check events at and just after the final slot.
+
+The [direct call tests](../crates/pinch64-core/src/reference/native_tests/direct_call.rs)
+check JAL with a slot that reads or overwrites the new link. Stop before
+the pair by budget, PC and event. On a refused slot, verify the link and
+pending target before retrying a cold or watched store. Check exception PC
+and BD against the call.
+
+Standalone return blocks require at least four words, including JR and
+its slot. The branch slot tests vary register 31 in the prefix of one cached JR
+block, including an unaligned target and a refused store. Verify the
+pending target before retry and leave slots that replace the link to
+ordinary execution. The [short return test](../crates/pinch64-core/src/reference/native_tests/hot_cop1.rs)
+checks a cached SWC1, LWC1, JR and ADDIU in five clocks. A cold reload
+must preserve the store and its one-clock interlock before retry.
+
+The [backedge tests](../crates/pinch64-core/src/reference/native_tests/hot_backedge.rs)
+use two linked nodes. Check five passes in one generated entry, including the
+final untaken branch. Verify the accumulated sum, dirty counters, internal
+waits and earlier passes on a watched store or a cold first load. A refusal
+after progress is a side exit. Only calls with no retirements count as empty.
+Bound the passes by an event and an instruction budget separately. For a
+store in the slot, count only waits crossed before the event. Verify the
+last wait after restore and at an untaken branch. If the next load refuses,
+distinguish a cold cached line from an uncached, unaligned or watched
+address. Check the Count samples with a multiply in the slot, including
+near the last guest clock. Use [ring-next](../tools/bench/README.md) for
+a load in the slot and an immediate consumer at the head. Exercise both
+branch polarities and the maximum pass count in the backend and core tests.
 
 When a whole loop cannot compile, the native engine can still execute
 eight or more consecutive integer register writes before a load. Check
@@ -1480,16 +1703,27 @@ For a forward copy with a store through the advanced destination, check
 the matching stride and displacement for each of SB, SH and SW. Use
 cached KSEG0 lines, unsigned byte or signed halfword/word loads and
 register updates in issue order. Recheck both line hits after a generated
-backedge. Compare the dirty bytes and full register results for distinct
+backedge. A single reservation can cover several generated calls. Check
+that each call stops at the first line end, the next call sees prior
+stores, and a later miss preserves the completed prefix and any owed
+slot wait. Compare the dirty bytes and full register results for distinct
 and overlapping lines, including a transform that consumes a prior store.
 A slot store can leave an interlock on either branch outcome. Exercise
 a cold line, misalignment and a watchpoint before the generated entry.
 The [streams benchmark](../tools/bench/README.md#compare-builds) combines
 a byte fill, word transform and byte copy across many lines.
 
-A loop that calls one bounded read-only leaf
-can consume up to four live cached words at invariant addresses, with call and
-return slots accounted for. A signed word divide updates HI and LO and
+For a loop with a bounded read-only leaf, compare the old link seen
+by the caller with PC+8 seen by the call slot. Check the return slot
+before the loop decision and the closing slot on both outcomes. Exercise
+a bare return and a register body with the [`calls` and `leaves` benchmarks](../tools/bench/README.md).
+Both publish the loop count and the link seen by the slot.
+Check the combined 32-word limit, stops in either range, changed code,
+and refusal if the return address can change. For up to four live cached
+inputs, reject even a pre-call change to a load base. Count the caller
+through the call slot on early exits from the leaf.
+
+A signed word divide updates HI and LO and
 occupies 37 clocks in a warm cartridge loop. Count a delay from an
 immediately preceding load of the divisor separately. Check a deadline inside the
 interlock, including the pending ticks after restore. A branch that skips
@@ -1508,7 +1742,13 @@ input, precise exception handling, PCM, and renderer completion. Compare the
 field, memory, audio and machine reports and check the native attribution.
 Each adapter owns the selected engine across field requests, and snapshots
 contain guest state. The SDL diagnostic defaults to reference execution.
-Libretro uses the reference engine.
+Libretro defaults to reference execution. Its [native CPU build](../crates/pinch64-libretro/README.md#try-native-cpu-execution)
+selects the same native field runner for cartridges. Check for the first
+positive retirement report in the frontend log. Compare frames, PCM,
+input and save memory against the reference build. For state comparisons,
+build the reference adapter with `--features rdp,pinch64-host/native-cpu`
+to match the core fingerprint while leaving the adapter's `native-cpu`
+feature off. Restore in both directions and check the next fields.
 
 For a headless qualification run, use `cartridge run --engine native
 --require-native-retirement` with the usual image and field count. This adds
@@ -1517,6 +1757,59 @@ guest work, including a prefix before a side exit. Compilation and immediate
 exits alone fail with status 1 and keep the report. Other requirements still
 apply. A pass permits ordinary fallback and establishes no minimum coverage
 fraction or speed. Omit the flag to measure fallback-only workloads.
+
+#### RSP issue attribution
+
+For RSP execution, build headless with `native-rsp` and pass
+`--rsp-block-stats` to `cartridge run`. Compare separate processes with
+`PINCH64_NATIVE_RSP=0` and `1` on the [rsp cartridge](../tools/bench/README.md).
+Check that the guest reports agree after removing the optional top-level
+`rsp_blocks` object. Text mode prints the same object after `RSP blocks`.
+
+- `enabled` reports the runtime switch. Require positive `segment_calls`
+  to establish that generated RSP scalar code ran. A block can call
+  several segments or consist entirely of interpreted operations.
+- `runs` and `clocks` count block executions and the RSP clocks covered,
+  including pipeline waits. `interpreted_words` counts words handled by
+  the vector unit or interpreter **inside** those runs.
+- `builds` counts timing entries including refusals, `compiled` counts
+  compiled plans shared across pipeline variants, and `flushes` counts
+  cache size resets.
+
+Use `--require-rsp-segment` to enforce this check in unattended runs.
+It includes the RSP block report and exits with status 1 if no generated
+scalar segment ran, even when a plan was compiled and executed entirely
+by the interpreter. The option leaves the runtime switch unchanged.
+A successful call anywhere in the run satisfies this RSP requirement.
+Use the separate CPU requirement when both engines must execute generated
+code. Other completion checks still apply.
+
+Those host counters include local run-ahead. Even discarded work can
+satisfy the segment requirement. The separate `rsp_blocks.issued` object
+counts each successful CPU-clocked RSP instruction once, from the first
+request through the last. This includes BREAK. A pipeline wait, an idle
+clock after a taken branch and a failed issue each contribute zero. A
+retry counts when it succeeds. Discarding a lead restores the counts
+before replay. Guest snapshots omit the observer and a restore preserves
+the running totals. Manual RSP stepping lies outside this interval.
+
+| Counter | Successful instructions |
+| --- | --- |
+| `generated` | Words lowered into a generated segment. JALR contributes one for its target and link together. |
+| `helpers` | Vector compute, vector transfers and COP2 moves handled inside blocks. |
+| `jumps` | Direct J resolved by the block exit alone. Its slot counts separately. |
+| `outside` | All other issues, including ordinary local vector batches and external moves. |
+
+With RSP blocks disabled every word is outside. Check the headless
+scalar fixture's 260 issues (two initial words, 64 trips of four, store
+and BREAK) and vector fixture's 33 (16 transfer pairs and BREAK). The
+[lead tests](../crates/pinch64-core/src/reference/rsp_lead_tests.rs)
+discard completed blocks after one CPU-visible instruction and check
+repeated faults and restores. Enable `native-rsp,rdp-output-window` together
+to exercise refusal and retry across draw publication. Omit instrumentation
+for ordinary timing comparisons and measure its cost on the workload.
+
+#### Rendered native CPU execution
 
 To exercise real renderer output and generated CPU work in the same session,
 initialize the pinned renderer and run the directed headless fixture on a
@@ -1756,6 +2049,58 @@ mechanism missing from the current cohort. Banjo-Tooie can add an unfinished
 AI DMA restore boundary. [Ecosystem evidence](ECOSYSTEM.md#primary-source-comparison)
 records these candidates and their limits. No expanded title matrix is required.
 
+### Save-seeded scenes
+
+Use an ordinary cartridge save or Controller Pak when it shortens access to a
+named compatibility, performance or regression investigation. Choose the next
+scene by the active engineering question and available matching media. Use the
+[recommended A–D tiers and numbered order](SAVE_FIXTURES.md#recommended-development-order)
+to choose between similarly useful, ready cases; move a later case forward when
+the affected behavior warrants it. Retain
+fresh-start routes when they exercise the event under investigation; an advanced
+save can skip that event. This work starts on runnable M2 slices under
+[M5-01/#38](https://github.com/boburning/pinch64/issues/38) and
+[M5-02/#39](https://github.com/boburning/pinch64/issues/39).
+The [source reference](SAVE_FIXTURES.md) retains the researched title mapping,
+pinned candidates, preparation identities and holds.
+
+For an active scene:
+
+1. Retain the pinned source, original and prepared hashes, exact archive member
+   and any conversion recipe. Keep the source's region, revision and progress
+   claims separate from observed behavior. Preserve holds and unknown progress;
+   matching capacity alone does not validate a save.
+2. Bind the prepared bytes to the exact local ROM and effective configuration,
+   including memory, accessories and controller topology. Preserve originals
+   and use isolated writable copies. The investigating agent owns preparation
+   and navigation through the existing production interfaces.
+3. Use the [cartridge runner](#headless-cartridge-field-runs), existing
+   [input scripts](../crates/pinch64-desktop/README.md#automation) or
+   [session control](../crates/pinch64-desktop/README.md#agent-control) to record
+   a bounded route and meaningful expected observation. Reuse
+   [benchmark comparisons](../tools/bench/README.md) for matched performance
+   questions. Report missing prerequisites and preserve the first useful failure
+   reproduction under its existing behavior owner.
+4. Append actual scoped observations to the [compatibility inventory](compatibility.json).
+   Distinguish save recognition, scene completion, newly persisted progress and
+   performance. Source availability, prepared bytes and loading an advanced slot
+   do not establish a playthrough to that progress. Keep private media and
+   captures out of shared evidence under the existing publication rules.
+
+A persistence claim uses the [normal-writer and cold-return procedure](#agent-control-and-reproduction-qualification).
+A rendering or performance scene need not independently qualify that workflow.
+Reuse existing persistence tests and player evidence. The
+[SDL cold-return scenario](../crates/pinch64-desktop/README.md#reproduce-a-save-across-cold-launches)
+provides a public example with a deliberate progress mismatch.
+
+Add a preparation helper or control extension when repeated setup, identity
+mistakes or a missing action obstructs an active consumer. A general catalog,
+preparer, new case schema or foreign-state importer is not a prerequisite.
+Investigate a foreign state for a named useful scene in its compatible source
+emulator; it is not a Pinch64 checkpoint. Keep long/private runs outside ordinary
+PR CI. A researched title list guides candidate discovery, without requiring a
+whole-list or save-medium qualification matrix before other work can proceed.
+
 ### Track compatibility changes
 
 Match content, scenario, intended backend and equivalent host/configuration.
@@ -1949,6 +2294,17 @@ Distinguish intended guest speed, VI cadence, available game-frame observations,
 and presentation rate. Naturally slower games must not be forced to produce a
 different guest frame rate to satisfy a host target.
 
+For [resident CPU runs](../crates/pinch64-core/src/reference/resident/tests.rs),
+check the bytes left dirty by each width, paired and full COP1 registers,
+skipped waits and clocks still owed at a cut. Change ASID, address mode,
+physical page, cacheability and permissions after a mapped load. Check
+that a refused store leaves the line and exception delivery to ordinary
+stepping. Compare against stepped integer IR at a timer match, the last
+clock of an RSP lead, an invalidated instruction, and a fault in a branch
+slot. Check that the run actually covered the prefix and stopped before
+an unavailable access. The fixed-seed mixed test repeats short requests
+near both ends of the guest clock range.
+
 For compiler and native experiments, measure three useful comparisons: controlled
 variants that account for common optimizations, the fastest qualified complete
 baseline, and the resulting player workload. In particular, account for the
@@ -1966,6 +2322,16 @@ with stepped execution. Check a changed flag, the annulled slot, a watched
 load, Compare, a failed RSP tick, a pending draw and resumption from each
 phase. The `rsp-flag` [benchmark guest](../tools/bench/README.md) also
 checks wakeups while the RSP runs.
+The [RSP lead tests](../crates/pinch64-core/src/reference/rsp_lead_tests.rs)
+compare repeated register access against lockstep execution. Poll SP_STATUS
+and its mirrors across a signal write, DMA start and BREAK. Verify that
+reads keep the local lead, a CPU halt can cancel a projected store, and
+the [rsp-status guest](../tools/bench/README.md) sees the final DMEM count
+and the two BREAK flags. Check that a CPU read can still claim the
+semaphore before a projected test and set. A CPU DMA start must see
+only addresses programmed by that tick.
+Keep DMA starts, status writes, DPC traffic, malformed moves and BREAK
+outside the local prefix.
 For PI and SI busy polls, compare against stepped integer IR across
 DMA completion in an uncached load stall. Check the sampled register,
 remaining stall, interrupt EPC and the first subsequent status read.
@@ -1979,6 +2345,9 @@ The shortcut can also advance a prefix of cached KSEG0 NOPs at a loop head. Chec
 the exact PC at stops inside the prefix and keep the next device access
 and branch in ordinary execution. The native engine can use these
 shortcuts during reference fallback. Count these retirements as reference work.
+With a cached flag wait at the head of an outer loop, end RSP execution
+between the wait branch and its load. Both a cold and a previously checked
+outer loop must resume the slot and preserve the final load interlock.
 A focused direct-stepping case or diagnostic control can isolate the mechanism
 when needed; it does not introduce a normal player-facing backend or fidelity mode.
 

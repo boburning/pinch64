@@ -3,7 +3,7 @@
 //! Clocking a local RSP ahead of the CPU.
 //!
 //! When the RSP's due tick is local (no SP DMA, not halted or stepped, its
-//! next issue neither COP0 nor BREAK, and no XBUS command fetch from DMEM),
+//! next issue local to SP, and no XBUS command fetch from DMEM),
 //! reference execution (including native fallback) clocks local ticks with
 //! [`Rsp::run_local_clocks`], then lets the CPU catch up. Until the first
 //! external RSP operation, those ticks change only SP local memory and RSP
@@ -11,9 +11,10 @@
 //!
 //! The CPU can observe or change that state only through SP memory, the SP
 //! registers, DPC register writes (an XBUS fetch reads DMEM), or the end of
-//! the request. Before each, the RSP returns to its state at the lead's start
-//! and replays exactly to the CPU's time, so every observation matches
-//! clocking one tick at a time. Paths that pass several CPU ticks at once
+//! the request. SP_STATUS reads see constant bits throughout a lead.
+//! Before other observations, the RSP returns to the start of the lead
+//! and replays exactly to the CPU's time. This matches clocking one
+//! tick at a time. Paths that pass several CPU ticks at once
 //! (stall skips, active idle windows) must not clock ticks a lead covers.
 //!
 //! The lead's length and back-off are host scheduling state. They change how
@@ -26,7 +27,7 @@ const MAX_TICKS: u64 = 1536;
 /// The shortest lead after the CPU observed a previous one.
 const MIN_TICKS: u64 = 24;
 /// A lead shorter than this waits as long again before the next attempt,
-/// so frequent COP0 issues do not copy the RSP for a few ticks each.
+/// so frequent external issues do not copy the RSP for a few ticks each.
 const SHORT_TICKS: u64 = 16;
 /// A CPU observation this soon after a lead started backs leads off, from
 /// the first to the last of these ticks, doubling while the CPU keeps
@@ -125,6 +126,7 @@ impl Machine {
             Some(origin) => (**origin).clone_from(rsp),
             None => lead.origin = Some(Box::new(rsp.clone())),
         }
+        self.rsp_blocks.save_lead_issues();
         let (ticks, exit) = rsp.run_local_clocks(
             GuestTime::from_ticks(origin_time),
             window,
@@ -133,6 +135,7 @@ impl Machine {
         if exit.is_some() || ticks == 0 {
             // Leave a local fault and its retry to the ordinary tick.
             rsp.clone_from(lead.origin.as_ref().expect("saved above"));
+            self.rsp_blocks.discard_lead_issues();
             lead.retry_at = now.saturating_add(SHORT_TICKS);
             return false;
         }
@@ -151,6 +154,12 @@ impl Machine {
     pub(super) fn catch_up_rsp_lead_before(&mut self, physical: PhysicalAddress, write: bool) {
         let end = if write { 0x0420_0000 } else { 0x0410_0000 };
         if (0x0400_0000..end).contains(&physical.0) && self.rsp_lead.through.is_some() {
+            // No local tick changes SP_STATUS. A lead excludes single-step
+            // and active DMA, and ends before BREAK, a status write or a
+            // DMA start. The read itself has no side effects.
+            if !write && Rsp::register_address(physical) == Some(Rsp::SP_STATUS) {
+                return;
+            }
             self.catch_up_rsp_lead(true);
         }
     }
@@ -180,6 +189,7 @@ impl Machine {
         }
         let rsp = self.rsp.as_mut().expect("a leading RSP");
         rsp.clone_from(origin);
+        self.rsp_blocks.discard_lead_issues();
         // The lead clocked at least the tick after its origin.
         let (ticks, exit) = rsp.run_local_clocks(
             GuestTime::from_ticks(lead.origin_time),

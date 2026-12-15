@@ -481,7 +481,11 @@ ApplicationWindow {
             archiveList.currentIndex = -1
             archiveList.forceActiveFocus()
         }
-        onRejected: player.cancelOpen()
+        onRejected: {
+            if (window.player.selectingSave)
+                window.focusRestoreTarget = importSaveButton
+            player.cancelOpen()
+        }
         onClosed: {
             if (player.pending === PlayerModel.Choosing)
                 player.cancelOpen()
@@ -519,6 +523,15 @@ ApplicationWindow {
             Keys.onDownPressed: navigate(true)
             Keys.onUpPressed: navigate(false)
 
+            function selectRow(row: int) {
+                const first = currentIndex < 0 && row === 0
+                currentIndex = row
+                // Qt can focus the first delegate before it is selected.
+                // In that case a screen reader receives no new focus event.
+                if (first && currentItem)
+                    Accessible.announce(qsTr("Selected %1").arg(currentItem.Accessible.name), Accessible.Polite)
+            }
+
             function navigate(forward: bool) {
                 if (!count)
                     return
@@ -539,7 +552,7 @@ ApplicationWindow {
                 if (currentIndex === (forward ? count - 1 : 0))
                     return
                 if (currentIndex < 0)
-                    currentIndex = forward ? 0 : count - 1
+                    selectRow(forward ? 0 : count - 1)
                 else if (forward)
                     incrementCurrentIndex()
                 else
@@ -558,16 +571,20 @@ ApplicationWindow {
                 implicitHeight: Math.max(42, implicitContentHeight + topPadding + bottomPadding)
                 text: qsTr("%1. %2").arg(index + 1).arg(modelData)
                 highlighted: ListView.isCurrentItem
-                Accessible.name: text
+                // Only visible delegates may exist. Use the whole model for position.
+                Accessible.name: qsTr("%1 of %2. %3").arg(index + 1).arg(archiveRow.ListView.view.count).arg(modelData)
                 Accessible.selectable: true
                 Accessible.selected: highlighted
-                onClicked: archiveList.currentIndex = index
+                onClicked: archiveList.selectRow(index)
                 onDoubleClicked: player.selectGame(index)
                 // Some platform themes consume Return in the focused delegate
                 // before the list can handle it.
                 Keys.onReturnPressed: event => { if (!event.isAutoRepeat && highlighted) player.selectGame(index) }
                 Keys.onEnterPressed: event => { if (!event.isAutoRepeat && highlighted) player.selectGame(index) }
                 contentItem: Label {
+                    // The delegate already names the choice. Exposing this label
+                    // also makes screen readers read unrelated rows as dialog text.
+                    Accessible.ignored: true
                     text: archiveRow.text
                     color: Theme.text
                     font.weight: Font.Medium
@@ -708,6 +725,10 @@ ApplicationWindow {
                     Layout.fillWidth: true
                     text: window.player.restoringMissingCard
                         ? qsTr("This card is missing. Pinch64 will restore the whole card at the path below. Your selected copy and previous versions stay in place.")
+                        : window.player.restoringIncomplete && !recoveryConfirmDialog.restoringCard
+                        ? qsTr("The stored cartridge save is incomplete. Pinch64 will keep its remaining bytes in the save’s history folder before restoring your selected copy. Your selected copy stays in place.")
+                        : window.player.restoringIncomplete
+                        ? qsTr("The stored card is incomplete. Pinch64 will keep its remaining bytes in the card’s history folder before restoring the whole card for all games. Your selected copy stays in place.")
                         : recoveryConfirmDialog.restoringCard
                         ? qsTr("This restores the entire Controller Pak, including saves for every game on it. If the copies differ, Pinch64 will keep the stored card as a previous copy. Your selected copy stays in place.")
                         : qsTr("If the saves differ, Pinch64 will keep the stored save as a previous copy. Your selected copy stays in place.")
@@ -730,6 +751,10 @@ ApplicationWindow {
                     Layout.fillWidth: true
                     text: window.player.restoringMissingCard
                         ? qsTr("Missing Controller Pak\n%1").arg(window.player.recoveryDestinationPath)
+                        : window.player.restoringIncomplete && !recoveryConfirmDialog.restoringCard
+                        ? qsTr("Incomplete cartridge save\n%1").arg(window.player.recoveryDestinationPath)
+                        : window.player.restoringIncomplete
+                        ? qsTr("Incomplete Controller Pak\n%1").arg(window.player.recoveryDestinationPath)
                         : recoveryConfirmDialog.restoringCard
                         ? qsTr("Stored Controller Pak\n%1").arg(window.player.recoveryDestinationPath)
                         : qsTr("Stored cartridge save\n%1").arg(window.player.recoveryDestinationPath)

@@ -189,6 +189,16 @@ diagnostics and toolkit facilities. Qualify the packaged path separately; basic
 agent operation does not depend on optional movie/debugger products or a toolkit
 change.
 
+**Useful gameplay reproductions.** Use prepared ordinary saves/Paks and recorded
+routes to reach scenes that answer active engineering questions. This
+[save-seeded work](TESTING.md#save-seeded-scenes) begins with runnable M2 workloads
+under M5-01/M5-02, using existing production interfaces. Preserve source and
+runtime evidence separately. Expand preparation or control helpers when they
+remove a concrete obstacle. Follow the [recommended A–D development order](SAVE_FIXTURES.md#recommended-development-order)
+when choosing between similarly useful, ready cases; an active defect or a
+distinct behavior can move a later game forward. Tier completion adds no beta
+gate or catalog prerequisite.
+
 **Initial beta.** Use the existing M4/M5 owners for direct open, understandable
 recovery, controller and keyboard basics, dependable native presentation and
 audio, safe ordinary saves, frontend-owned libretro delivery, a scoped
@@ -210,9 +220,10 @@ local content discovery, its small artwork pilot and verified patches (the
 independent initial M6-19 slices), and
 accessible controller/keyboard recovery (M6-23). Promote launch contracts and
 one measured integration (M6-24) when built packages and user demand justify it.
-Use the existing M5-02 data to publish a readable, offline-capable view before
-adding community submission infrastructure. Order adoption by evidence and
-available maintenance ownership, without bundling these into a new release gate.
+The generated view of M5-02 evidence is delivered; follow the
+[public-site sequence](#public-presence-and-release-delivery) for release
+presentation and later community intake. Order adoption by evidence and available
+maintenance ownership, without bundling these into a new release gate.
 
 **Subsequent enhancements.** Stage richer presentation (M6-20), scoped game
 enhancements and cheats (M6-25), RetroAchievements (M6-26), deterministic
@@ -229,7 +240,7 @@ host and distribution evidence for their actual use.
 | D. AV | D07–D09, D22 and M3/M4 cover correctness, clocks, runtime limits and performance. Adopt predictable presentation and device recovery within existing scope. Stage richer output in M6-20. | Start from a measured native/filtered baseline with correct display geometry. Consider capture stage, aspect options, platform presentation and display simulation independently. Native memory effects, stable cadence, latency and first-use cost control acceptance. |
 | E. Deterministic tools | M1/M2 diagnostics, M4-07 restore experiment and multiplayer share engine state. Adopt a versioned, opt-in input movie and verifier in M6-21 after shared checkpoints qualify. | Portable-within-scope start identity, all guest input events, first divergence, isolated effects and explicit build/compatibility scope. Add frame advance and overlays before editor, scripting or hardware replay. Treat community acceptance separately. |
 | F. Developer experience | M2/M5 already have headless tests, IS-Viewer, a source-assisted investigation loop and independently authored cases. Adopt a supported homebrew recipe and investigate an existing debugger frontend in M6-22. | Start with one redistributable libdragon fixture and a deterministic headless failure/reproduction. Qualify symbol provenance/overlays and actual CPU debugging semantics before offering a debugger integration. RSP/RDP tooling follows proven demand. |
-| G. Compatibility | M5-02 already defines roles, exact scope and evidence levels. Adopt machine-readable output and a static view under that owner. | Keep scenario/build/backend history and published limitations. Export minimal fields deliberately. A later moderated intake can nominate new cases; user reports carry their own provenance and do not raise evidence levels. |
+| G. Compatibility | M5-02 owns the machine-readable inventory and evidence levels. [#1106](https://github.com/boburning/pinch64/pull/1106) delivered its generated public view. | Keep scenario/build/backend history and published limitations. Tie release summaries to their qualified observations and export minimal fields deliberately. A later moderated intake can nominate new cases; user reports carry their own provenance and do not raise evidence levels. |
 | H. Trust | D02/D21, bounded diagnostic cases, dependency policy and private reporting are in place. Extend them through existing owners. | Set bounds before allocation and filesystem authority at open/commit. Verify failed inputs preserve active state and the last durable commit. Use focused format/property tests and optional local fuzzing when input surfaces warrant it. |
 | I. Distribution | M5-05 owns packaging and recovery. Adopt a small canonical release channel and verifiable build identity there. | Qualify a portable Windows package, one Linux package and separate libretro artifact only within the release's tested envelope. Verify updates and rollback/recovery with existing saves. Add channels after support and maintenance evidence, and keep Android qualification independent. |
 | J. Integration | M4-09 owns standalone, M4-06 libretro, M5-05 shipped artifact behavior. Adopt a thin documented launch contract, then one M6-24 external pilot. | Validate argument passing, storage ownership, exit/focus return, paths and actionable failures. Publish a small versioned capability result only when a real consumer needs it. |
@@ -241,6 +252,30 @@ high long-term format/fixture costs. Content browsing is moderate if metadata
 and artwork stay bounded. Rendering modes, portable rollback, interactive debug,
 mobile/store packaging, and full accessibility cross-host qualification cost
 more because their support matrices and regressions remain after initial delivery.
+
+## Public presence and release delivery
+
+The [generated public site](https://boburning.github.io/pinch64/) presents the
+project, recorded compatibility evidence and available application packages.
+[#1101](https://github.com/boburning/pinch64/issues/1101) records its delivery and
+presentation verification. Extend it when product delivery or user needs supply
+the following triggers; Issues and Project #3 continue to own live work.
+
+| Trigger | Public-site outcome | Existing owner |
+| --- | --- | --- |
+| Now | Maintain the delivered introduction, evidence browser, download discovery and links to canonical guides. Preserve the no-download state when no published package qualifies. | M5-02 [#39](https://github.com/boburning/pinch64/issues/39) owns evidence; the [site guide](../tools/site/README.md) owns publication. |
+| First published preview | Present the actual packages and channel with the release's requirements, setup, limitations and recovery guidance. Verify the publication handoff after packages and labels are ready. | M5-05 [#41](https://github.com/boburning/pinch64/issues/41), using M4-09 [#370](https://github.com/boburning/pinch64/issues/370)'s qualified journey and repeating it from the delivered package. |
+| Release qualification provides useful coverage | Present a concise summary tied to that release's tested builds, revisions, scenarios, hosts and limitations. Preserve historical and contradictory observations underneath it. | M5-02 #39, consuming applicable M4/M5 evidence; M5-04 [#15](https://github.com/boburning/pinch64/issues/15) owns performance and host qualification. |
+| Recurring support problems or contributor demand | Improve canonical guidance from observed needs. Consider moderated community intake only with demand and maintenance ownership. | M5-05 #41 owns release/support handoff; M5-02 #39 owns evidence provenance. |
+
+Use the [existing publication and recovery procedure](../tools/site/README.md#publication-and-recovery).
+Keep release claims traceable to their evidence; a site refresh does not qualify
+a game or a package. Website enhancements add no beta prerequisite or new release
+approval authority. Keep publication repair separate from emulator qualification.
+Keep the compatibility view readable and usable offline. Retain static generation,
+offline play, existing cost/privacy limits and one canonical source for each fact.
+Add structure or services only for a demonstrated need within the project's
+accepted constraints.
 
 ## Automatic player experience
 

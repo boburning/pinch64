@@ -8,7 +8,7 @@ use super::{OperatingMode, poll::Producer};
 use crate::integer_ir::{Action, Binary, DataWidth, Expression, HiLoOperation, IntegerOp, Operand};
 use crate::{Access, DelaySlot, GuestTime, Machine, RunRequest, VirtualAddress, cpu_stall, dcache};
 
-// Keep the four-word caller plus its read-only leaf at the existing bound.
+// Both the caller and its separate leaf must fit in one bounded plan.
 const MAX_LEAF_WORDS: usize = 20;
 const MAX_INSTRUCTIONS: usize = 32;
 const REGION_SLOTS: usize = 32;
@@ -40,6 +40,10 @@ pub struct NativeCpuStats {
     pub iterations: u64,
     pub side_exits: u64,
     pub retired: u64,
+    /// Distinct blocks from before the last restart that have since retired work.
+    pub reused_blocks: u64,
+    /// Subset of `retired` executed by those blocks on this timeline.
+    pub reused_retired: u64,
     pub reference_retired: u64,
     pub byte_reads: u64,
     pub byte_writes: u64,
@@ -47,6 +51,7 @@ pub struct NativeCpuStats {
     pub halfword_writes: u64,
     pub reads: u64,
     pub writes: u64,
+    pub doubleword_reads: u64,
     pub doubleword_writes: u64,
     pub compiled_regions: u64,
     pub compiled_bytes: u64,
@@ -64,12 +69,23 @@ impl NativeCpu {
         self.stats
     }
 
+    /// Start a new timeline after a cold reset of the same cartridge. Only
+    /// productive resident blocks survive, subject to the usual live guards.
+    /// Loop plans, warmup counts and execution statistics start fresh.
+    pub fn restart(&mut self) {
+        *self = Self {
+            blocks: std::mem::take(&mut self.blocks).for_restart(),
+            ..Self::default()
+        };
+    }
+
     pub(super) fn record_reference(&mut self, retired: u64) {
         self.stats.reference_retired += retired;
     }
 }
 
 struct CachedRegion {
+    checked: Option<crate::icache::InstructionView>,
     start: VirtualAddress,
     end: VirtualAddress,
     words: Box<[u32]>,
@@ -211,6 +227,7 @@ impl Machine {
     fn leave_native_interlock(&mut self, producer: Producer) {
         let wait = match producer {
             Producer::CachedStore => self.store_interlock(self.cpu.pc),
+            Producer::WordProduct => cpu_stall::MULTIPLY_WORD,
             Producer::Load(_) | Producer::Cop0(_) => self
                 .cached_kernel_instruction(self.cpu.pc)
                 .map_or(0, |word| producer.internal_wait(word)),
@@ -230,8 +247,8 @@ impl Machine {
             .advance_without_timer(now, count);
         self.cpu.time = GuestTime::from_ticks(now.ticks() + count + stalls);
         self.finish_idle_video();
-        // The preceding slot can produce an FPR. Generated regions
-        // contain no COP1 instructions, so a retirement breaks adjacency.
+        // Any retirement supersedes the previous FPR producer. A hot
+        // block ending with a computation publishes its new producer next.
         if count != 0
             && let Some(stall) = self.cpu_stall.as_mut()
         {
@@ -240,27 +257,20 @@ impl Machine {
         self.stall_accrued = 0;
     }
 
-    pub(super) fn run_native_region(
+    fn prepare_native_region(
         &mut self,
         request: &RunRequest,
-        retired: u64,
-        edge: DelaySlot,
+        available: u64,
+        start: VirtualAddress,
+        end: VirtualAddress,
         engine: &mut NativeCpu,
-    ) -> Option<(u64, Option<DelaySlot>)> {
-        let now = self.cpu.time;
-        let Some(ticks) = self.native_tick_limit(request) else {
-            engine.stats.observation_boundary += 1;
-            return None;
-        };
-        let start = edge.resume_pc;
-        let end = VirtualAddress(edge.branch_pc.0.checked_add(8)?);
+    ) -> Option<usize> {
         let caller_len = end.0.checked_sub(start.0)? / 4;
         let cop0 = self.cop0.as_ref()?;
         if !start.0.is_multiple_of(4) || cop0.address_mode().0 != OperatingMode::Kernel {
             engine.stats.instruction_view += 1;
             return None;
         }
-        let available = ticks.min(request.instruction_budget - retired);
         if available < caller_len
             || self.devices.is_some()
             || request
@@ -287,6 +297,20 @@ impl Machine {
         };
         let cache_slot = ((start.0 >> 2) as usize) % REGION_SLOTS;
         let region_slot = &mut engine.regions[cache_slot];
+        let same_loop = |cached: &CachedRegion| cached.start == start && cached.end == end;
+        // Only a direct KSEG0 caller with no separate leaf can reuse
+        // the previous word check. A leaf has its own stop checks and
+        // a mapped caller can change translation without a cache write.
+        if let Some(cached) = region_slot.as_ref()
+            && same_loop(cached)
+            && cop0.cached_kseg0()
+            && self
+                .icache
+                .as_ref()
+                .is_some_and(|cache| cache.matches_view(cached.checked))
+        {
+            return Some(cache_slot);
+        }
         let mut words = [0; MAX_INSTRUCTIONS];
         let (caller_words, leaf_words) = words.split_at_mut(caller_len as usize);
         if self.cached_kernel_words(start, caller_words).is_none() {
@@ -294,19 +318,17 @@ impl Machine {
             return None;
         }
         let mut leaf = None;
-        if let [call, _, _, _] = *caller_words
-            && call >> 26 == 3
-        {
+        if !wide && let Some(entry) = leaf::target(caller_words, start, cop0) {
             let fetch = |address| {
                 Self::cached_kernel_physical(cop0, address, Access::Fetch)
                     .and_then(|physical| self.icache.as_ref()?.read(address, physical))
             };
-            let entry = crate::integer_ir::direct_jump_target(start, call & 0x03ff_ffff);
+            let capacity = leaf_words.len().min(MAX_LEAF_WORDS);
             match leaf::read_words(
                 entry,
                 start.0..end.0,
                 request.stop_at,
-                &mut leaf_words[..MAX_LEAF_WORDS],
+                &mut leaf_words[..capacity],
                 fetch,
             ) {
                 Ok(count) => leaf = Some((entry, count)),
@@ -330,7 +352,6 @@ impl Machine {
             return None;
         }
         let words = &words[..elapsed as usize];
-        let same_loop = |cached: &CachedRegion| cached.start == start && cached.end == end;
         if !region_slot.as_ref().is_some_and(same_loop)
             && let Some(hit) = engine
                 .displaced
@@ -365,7 +386,12 @@ impl Machine {
                 })
             };
             let mut plan = decoded.map_or(Plan::Unsupported, |region| {
-                region.compile(&mut engine.stats, words, cop0)
+                region.compile(
+                    &mut engine.stats,
+                    words,
+                    cop0,
+                    leaf.map(|_| caller_len as usize),
+                )
             });
             // A split-coordinate lookup already has a full hit path. On
             // a miss the same live words can still form the first address.
@@ -373,7 +399,7 @@ impl Machine {
                 && let RegionData::Indexed(indexed) = &mut region.data
                 && let Some(prefix) =
                     lookup_prefix(words, start, cop0, PrefixStart::Registers { minimum: 6 })
-                && let Plan::Ready(prefix) = prefix.compile(&mut engine.stats, words, cop0)
+                && let Plan::Ready(prefix) = prefix.compile(&mut engine.stats, words, cop0, None)
             {
                 debug_assert!(region.side_exits.is_empty());
                 region.side_exits = prefix.side_exits;
@@ -397,13 +423,44 @@ impl Machine {
                 engine.displaced[0] = Some(old);
             }
             *region_slot = Some(CachedRegion {
+                checked: None,
                 start,
                 end,
                 words: words.into(),
                 plan,
             });
         }
-        let region = match &region_slot.as_ref().expect("examined region").plan {
+        if leaf.is_none()
+            && elapsed != 0
+            && start.is_kseg0()
+            && VirtualAddress(start.0 + 4 * (elapsed - 1)).is_kseg0()
+        {
+            region_slot.as_mut()?.checked = self.icache.as_mut()?.view();
+        }
+        Some(cache_slot)
+    }
+
+    pub(super) fn run_native_region(
+        &mut self,
+        request: &RunRequest,
+        retired: u64,
+        edge: DelaySlot,
+        engine: &mut NativeCpu,
+    ) -> Option<(u64, Option<DelaySlot>)> {
+        let now = self.cpu.time;
+        let Some(ticks) = self.native_tick_limit(request) else {
+            engine.stats.observation_boundary += 1;
+            return None;
+        };
+        let start = edge.resume_pc;
+        let end = VirtualAddress(edge.branch_pc.0.checked_add(8)?);
+        let available = ticks.min(request.instruction_budget - retired);
+        let index = self.prepare_native_region(request, available, start, end, engine)?;
+        let cached = engine.regions[index].as_ref().expect("examined region");
+        let words = &cached.words;
+        let elapsed = words.len() as u64;
+        let cop0 = self.cop0.as_ref()?;
+        let region = match &cached.plan {
             Plan::Ready(region) => region,
             Plan::Unsupported => {
                 engine.stats.unsupported_region += 1;
@@ -602,10 +659,21 @@ impl Machine {
                 batch.progress
             }
             RegionData::Stream(stream) => {
-                let Some(progress) = stream.run(self, &region.code, limit) else {
+                let Some(mut progress) = stream.run(self, &region.code, limit) else {
                     engine.stats.data_guard += 1;
                     return None;
                 };
+                // The bound already covers interlocks and every observation
+                // deadline. Cached stores cannot change the resident I-cache
+                // view. Recheck both live data cursors on each generated call.
+                while progress.exit == LoopExit::BackEdge
+                    && let Some(left) = NonZeroU32::new(limit.get() - progress.iterations)
+                    && let Some(next) = stream.run(self, &region.code, left)
+                {
+                    engine.stats.entries += 1;
+                    progress.iterations += next.iterations;
+                    progress.exit = next.exit;
+                }
                 stream.record(&mut engine.stats, u64::from(progress.iterations));
                 progress
             }
@@ -631,8 +699,7 @@ impl Machine {
                         && !self.mi_upper_active()
                         && self
                             .rdram_map()
-                            .range(*physical, usize::from(data.span))
-                            .is_some()
+                            .contains_cached_address(*physical, usize::from(data.span))
                 });
                 let Some(line) = physical.and_then(|p| self.dcache.as_mut()?.hit_mut(address, p))
                 else {
@@ -757,9 +824,8 @@ impl Machine {
         let mut observed_edge = None;
         self.cpu.pc = match progress.exit {
             LoopExit::BackEdge => {
-                // A stream stops at either line end. Offer the actual
-                // backedge again after any slot wait, so the next pair
-                // of lines can run if all live guards still pass.
+                // Retry a stream after the slot wait. Its reservation may
+                // have ended, or the next line may require ordinary access.
                 if matches!(region.data, RegionData::Stream(_)) {
                     observed_edge = Some(edge);
                 }
@@ -871,14 +937,21 @@ struct DecodedLoop {
 }
 
 impl DecodedLoop {
-    fn compile(self, stats: &mut NativeCpuStats, words: &[u32], cop0: &super::Cop0) -> Plan {
+    fn compile(
+        self,
+        stats: &mut NativeCpuStats,
+        words: &[u32],
+        cop0: &super::Cop0,
+        leaf_start: Option<usize>,
+    ) -> Plan {
         let (delay_slot, body) = self.operations.split_last().expect("loop has a slot");
         let (side_exits, prefixes): (Vec<_>, Vec<_>) = self.side_exits.into_iter().unzip();
-        // The four-word caller has no loads. Its call and slot retire
-        // before the leaf. A paired likely head counts as one retirement
-        // on the continuing path and never executes a memory slot there.
-        let (path, before) = if matches!(self.data, RegionData::ReadOnly { .. }) {
-            (&words[4..], 2)
+        // The caller has no loads. All but the closing branch pair
+        // retire before the leaf, stored after the caller in the plan.
+        // A paired likely head counts as one retirement on the continuing
+        // path and never executes a memory slot there.
+        let (path, before) = if let Some(caller_len) = leaf_start {
+            (&words[caller_len..], caller_len - 2)
         } else if self.annul_head_slot {
             (&words[2..], 1)
         } else {

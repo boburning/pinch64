@@ -250,7 +250,9 @@ impl Stream {
             }
             let physical = Machine::cached_kernel_physical(cop0, address, access)?;
             let left = dcache::LINE_BYTES - (physical.0 as usize % dcache::LINE_BYTES);
-            layout.range(physical, left)?;
+            if !layout.contains_cached_address(physical, left) {
+                return None;
+            }
             Some((address, physical, left / self.access.stride()))
         };
         let (dst, write, room) = span(self.destination, Access::Store)?;
@@ -424,7 +426,9 @@ impl Scan {
         }
         let physical = Machine::cached_kernel_physical(cop0, address, Access::Load)?;
         let room = dcache::LINE_BYTES - physical.0 as usize % dcache::LINE_BYTES;
-        machine.rdram_range(physical, room)?;
+        if !machine.rdram_map().contains_cached_address(physical, room) {
+            return None;
+        }
         let limit = limit.min(NonZeroU32::new((room / stride as usize) as u32)?);
         let line = machine.dcache.as_mut()?.hit_mut(address, physical)?;
         Some(code.run(&mut machine.cpu.gpr, line.native_bytes(false), 0, limit))

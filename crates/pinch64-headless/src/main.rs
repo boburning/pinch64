@@ -119,6 +119,15 @@ enum CartridgeAction {
         #[cfg(feature = "native-cpu")]
         #[arg(long)]
         require_native_retirement: bool,
+        /// Report RSP host block work and successful CPU-clocked RSP issues.
+        #[cfg(feature = "native-rsp")]
+        #[arg(long)]
+        rsp_block_stats: bool,
+        /// Require at least one generated RSP scalar segment call.
+        /// Includes --rsp-block-stats without enabling the runtime switch.
+        #[cfg(feature = "native-rsp")]
+        #[arg(long)]
+        require_rsp_segment: bool,
         /// Render RDP work and scan out each field with paraLLEl-RDP on the
         /// first usable Vulkan device (requires the `rdp` build feature).
         #[arg(long)]
@@ -130,6 +139,10 @@ enum CartridgeAction {
         /// canonical guest state each time, which can slow down long replays.
         #[arg(long)]
         replay_trace: bool,
+        /// Encode and restore the live session after N requests, then
+        /// continue the input script. Requires N < --fields. No state file.
+        #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..))]
+        roundtrip_after: Option<u32>,
         /// Report the last connected Joybus poll per port in each request.
         #[arg(long)]
         controller_polls: bool,
@@ -203,6 +216,9 @@ enum CartridgeAction {
         /// at 2000-01-01 unless the boot names one.
         #[arg(long, value_name = "SCRIPT")]
         input: Option<PathBuf>,
+        /// Report the SHA-256 of the controller states supplied to each request.
+        #[arg(long)]
+        input_digest: bool,
         /// Output encoding.
         #[arg(long, value_enum, default_value_t = Format::Text)]
         format: Format,
@@ -370,9 +386,14 @@ fn main() -> ExitCode {
                     engine,
                     #[cfg(feature = "native-cpu")]
                     require_native_retirement,
+                    #[cfg(feature = "native-rsp")]
+                    rsp_block_stats,
+                    #[cfg(feature = "native-rsp")]
+                    require_rsp_segment,
                     render,
                     rdp_draws,
                     replay_trace,
+                    roundtrip_after,
                     controller_polls,
                     cpu_exceptions,
                     ai_activity,
@@ -388,6 +409,7 @@ fn main() -> ExitCode {
                     is_viewer,
                     until_output,
                     input,
+                    input_digest,
                     sd_card,
                     sd_card_out,
                     format,
@@ -398,9 +420,14 @@ fn main() -> ExitCode {
                     native_cpu: matches!(engine, FieldEngine::Native),
                     #[cfg(feature = "native-cpu")]
                     require_native_retirement,
+                    #[cfg(feature = "native-rsp")]
+                    rsp_block_stats,
+                    #[cfg(feature = "native-rsp")]
+                    require_rsp_segment,
                     render,
                     rdp_draws,
                     replay_trace,
+                    roundtrip_after,
                     controller_polls,
                     cpu_exceptions,
                     ai_activity,
@@ -422,6 +449,7 @@ fn main() -> ExitCode {
                     },
                     until_output: until_output.as_deref(),
                     input: input.as_deref(),
+                    input_digest,
                     sd_card: sd_card.as_deref(),
                     sd_card_out: sd_card_out.as_deref(),
                     format,
@@ -602,11 +630,9 @@ fn boot_cartridge(
             break;
         }
     }
-    let sd_card_report = if sd_card.is_some() {
-        Some(sd_card::report(&machine, sd_card_out.as_deref())?)
-    } else {
-        None
-    };
+    let sd_card_report = sd_card
+        .as_ref()
+        .map(|_| sd_card::report(&machine, sd_card_out.as_deref()));
     let stop_at = limits.stop_at;
     let pc = result::hex64(machine.observe_cpu().pc.0);
     let state_digest = result::lower_hex(&machine.state_digest());
@@ -631,8 +657,7 @@ fn boot_cartridge(
                 println!("Engine native: {:?}", cpu.stats());
             }
             if let Some(card) = &sd_card_report {
-                println!("SD card written sectors {}", card.written_sectors);
-                println!("SD card SHA-256 {}", card.sha256);
+                card.print();
             }
             if is_viewer {
                 println!("IS-Viewer bytes {}", output.bytes.len());
@@ -665,10 +690,7 @@ fn boot_cartridge(
                 json["execution"] = result::native_execution(cpu.stats());
             }
             if let Some(card) = &sd_card_report {
-                json["sd_card"] = serde_json::json!({
-                    "written_sectors": card.written_sectors,
-                    "sha256": card.sha256,
-                });
+                json["sd_card"] = card.json();
             }
             if is_viewer {
                 json["is_viewer"] = serde_json::json!({
@@ -682,6 +704,9 @@ fn boot_cartridge(
             }
             println!("{json}");
         }
+    }
+    if let Some(error) = sd_card_report.and_then(sd_card::Report::export_error) {
+        return Err(error);
     }
     let completed = match report.exit {
         _ if limits.until_output.is_some() => found_output,

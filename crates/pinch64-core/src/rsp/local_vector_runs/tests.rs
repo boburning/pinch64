@@ -10,7 +10,7 @@ const VMADH: u32 = 0x4a02_18cf; // vmadh v3, v3, v2 (destination aliases source)
 const VSAW_MID: u32 = 0x4b20_011d; // vsaw v4, ACC_MID
 const VSAW_HIGH: u32 = 0x4b00_015d; // vsaw v5, ACC_HI
 const VSAW_LOW: u32 = 0x4b40_019d; // vsaw v6, ACC_LO
-const MTC0: u32 = 0x4080_3800; // mtc0 r0, SP_SEMAPHORE
+const CLEAR_SEMAPHORE: u32 = 0x4080_3800; // mtc0 r0, SP_SEMAPHORE
 const BREAK: u32 = 0x0000_000d;
 const UNKNOWN: u32 = 0xfc00_0000;
 
@@ -70,14 +70,14 @@ fn compare(
 
 #[test]
 fn local_vector_run_admits_three_live_words() {
-    let mut candidate = load(&[VMUDH, VMADH, VSAW_MID, MTC0]);
+    let mut candidate = load(&[VMUDH, VMADH, VSAW_MID, CLEAR_SEMAPHORE]);
     operands(&mut candidate);
     let mut raw = candidate.clone();
     let mut next = 2;
     let mut step = 1;
     assert_eq!(
         candidate.try_local_vector_run(VMUDH, &mut next, &mut step, 5),
-        None
+        (3, None)
     );
     assert_eq!((next, step, candidate.pc), (6, 2, 12));
     assert_eq!(lanes(&candidate, 4), [42, 0xffff_ff88]);
@@ -91,14 +91,14 @@ fn local_vector_run_admits_three_live_words() {
     );
     assert_eq!(digest(&raw), digest(&candidate));
 
-    let mut short = load(&[VMUDH, VMADH, MTC0]);
+    let mut short = load(&[VMUDH, VMADH, CLEAR_SEMAPHORE]);
     operands(&mut short);
     let before = digest(&short);
     let mut next = 2;
     let mut step = 1;
     assert_eq!(
         short.try_local_vector_run(VMUDH, &mut next, &mut step, 5),
-        Some(VMUDH)
+        (0, Some(VMUDH))
     );
     assert_eq!((next, step), (2, 1));
     assert_eq!(digest(&short), before);
@@ -106,7 +106,8 @@ fn local_vector_run_admits_three_live_words() {
 
 #[test]
 fn local_vector_run_preserves_all_clock_phases_and_accumulator_cuts() {
-    let mut template = load(&[VMUDH, VMADH, VSAW_MID, VSAW_HIGH, VSAW_LOW, MTC0]);
+    // A status write still requires a full tick after the vector slice.
+    let mut template = load(&[VMUDH, VMADH, VSAW_MID, VSAW_HIGH, VSAW_LOW, 0x4080_2000]);
     operands(&mut template);
     for (start, due, cop0) in [
         (30, [2, 3, 5, 6, 8], 9),
@@ -151,6 +152,46 @@ fn local_vector_run_preserves_all_clock_phases_and_accumulator_cuts() {
 }
 
 #[test]
+fn local_vector_run_can_clear_the_semaphore_before_break() {
+    let mut template = load(&[
+        VMUDH,
+        VMADH,
+        VSAW_MID,
+        VSAW_HIGH,
+        VSAW_LOW,
+        CLEAR_SEMAPHORE,
+        BREAK,
+    ]);
+    operands(&mut template);
+    template.semaphore = true;
+    let mut stepped = template.clone();
+    for _ in 0..5 {
+        stepped.cpu_clock_tick(&mut NoLocalDpc).unwrap();
+    }
+    let before = digest(&stepped);
+    stepped.cpu_clock_tick(&mut NoLocalDpc).unwrap();
+    // The sixth issue clears the semaphore. Leave the seventh to the
+    // real clock even when the remaining budget includes BREAK.
+    for (start, clear, stop) in [(30, 9, 11), (31, 8, 10), (32, 9, 10)] {
+        let mut candidate = template.clone();
+        let mut blocks = Default::default();
+        assert_eq!(
+            candidate.run_local_clocks(GuestTime::from_ticks(start), clear - 1, &mut blocks),
+            (clear - 1, None)
+        );
+        assert!(candidate.semaphore);
+        assert_eq!(digest(&candidate), before);
+        assert_eq!(
+            candidate.run_local_clocks(GuestTime::from_ticks(start + clear - 1), 3, &mut blocks),
+            (stop - clear, None)
+        );
+        assert_eq!(candidate.pc, 24);
+        assert!(!candidate.semaphore);
+        assert_eq!(digest(&candidate), digest(&stepped));
+    }
+}
+
+#[test]
 fn local_vector_run_leaves_branch_slot_idle_clock_and_break_on_the_raw_path() {
     let mut candidate = load(&[
         0x1000_0002, // beq r0, r0, 12
@@ -180,7 +221,7 @@ fn local_vector_run_leaves_branch_slot_idle_clock_and_break_on_the_raw_path() {
     assert!(!candidate.halted);
     assert!(!candidate.broke);
     for rsp in [&mut raw, &mut candidate] {
-        assert_eq!(rsp.cpu_clock_tick(&mut NoLocalDpc), Ok(()));
+        assert_eq!(rsp.cpu_clock_tick(&mut NoLocalDpc), Ok(true));
         assert!(rsp.halted);
         assert!(rsp.broke);
     }
@@ -224,7 +265,7 @@ fn local_vector_run_observes_imem_replacement_and_an_owed_retry() {
         assert_eq!(rsp.pc, 16);
         assert!(rsp.cpu_clock_tick_pending());
         assert!(rsp.write_local_word(PhysicalAddress(0x0402_1010), VSAW_MID));
-        assert_eq!(rsp.cpu_clock_tick(&mut NoLocalDpc), Ok(()));
+        assert_eq!(rsp.cpu_clock_tick(&mut NoLocalDpc), Ok(true));
         assert_eq!(rsp.pc, 20);
         assert!(!rsp.cpu_clock_tick_pending());
         assert_eq!(lanes(rsp, 4), [42, 0xffff_ff88]);
@@ -258,9 +299,9 @@ fn replacing_a_refused_load_leaves_no_late_result() {
     );
     assert!(rsp.cpu_clock_tick_pending());
     assert!(rsp.write_local_word(PhysicalAddress(0x0400_1000), 0)); // NOP.
-    assert_eq!(rsp.cpu_clock_tick(&mut NoLocalDpc), Ok(()));
+    assert_eq!(rsp.cpu_clock_tick(&mut NoLocalDpc), Ok(true));
     assert_eq!(rsp.pc, 4);
-    assert_eq!(rsp.cpu_clock_tick(&mut NoLocalDpc), Ok(()));
+    assert_eq!(rsp.cpu_clock_tick(&mut NoLocalDpc), Ok(true));
     assert_eq!(rsp.pc, 8);
     assert_eq!(rsp.registers[2], 26);
 }

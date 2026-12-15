@@ -263,6 +263,64 @@ fn sp_dma_over_deferred_output_waits_for_it() {
     );
 }
 
+/// Set Other Modes (N64brew RDP Commands rev. 5947) controls the Z image
+/// at each draw. A later mode change cannot discard a pending dependency.
+#[test]
+fn disabled_depth_can_change_until_a_draw_uses_it() {
+    const Z: u32 = 7;
+    const DISABLED: [u32; 2] = [0xef00_00f0, 0x000f_0044];
+    for mode in [0x10, 0x20] {
+        // compare only, update only
+        let mut p = Program::new();
+        p.lui(Z, 0xa020);
+        p.submit(&IMAGES);
+        p.submit(&[DISABLED]);
+        p.submit(&[FILL_RECTANGLE]);
+        p.store(Z, 0, 42);
+        let (_, old) = p.lw(Z, 0);
+        p.submit(&[[0x2f00_00f0, mode], FILL_RECTANGLE, DISABLED]);
+        let hazard = p.store(Z, 0, 73);
+        // Disabled Z now aliases color. The color read must still wait.
+        p.submit(&[[0x3e00_0000, COLOR_IMAGE], FILL_RECTANGLE]);
+        let (_, new) = p.lw(Z, 0);
+        let (read, color) = p.lw(COLOR, 12);
+
+        let mut deferred = p.machine(true);
+        assert_eq!(
+            run(&mut deferred, &p, &mut FakeRenderer::default()),
+            [hazard, read],
+            "mode {mode:#x}"
+        );
+        assert_eq!([old, new, color].map(|r| reg(&deferred, r)), [42, 73, 3]);
+        let mut immediate = p.machine(false);
+        run(&mut immediate, &p, &mut FakeRenderer::default());
+        assert_eq!(deferred.state_digest(), immediate.state_digest());
+    }
+}
+
+#[test]
+fn disabled_depth_may_overlap_dma_in_either_direction() {
+    for dma in [0x08, 0x0c] {
+        // SP_RD_LEN, SP_WR_LEN
+        let mut p = Program::new();
+        p.submit(&IMAGES);
+        p.store(SP, 0x00, 0);
+        p.store(SP, 0x04, 0x20_0000); // Z plane
+        p.store(SP, dma, 0xff8); // keep 4 KiB in flight over DPC_END
+        p.submit(&[[0x2f30_0000, 0], FILL_RECTANGLE]);
+        // Separate immediate publication at DPC_END from the first hazard.
+        p.lw(T0, 0x3000);
+        let (read, color) = p.lw(COLOR, 4);
+
+        let mut deferred = p.machine(true);
+        assert_eq!(run(&mut deferred, &p, &mut FakeRenderer::default()), [read]);
+        assert_eq!(reg(&deferred, color), 1);
+        let mut immediate = p.machine(false);
+        run(&mut immediate, &p, &mut FakeRenderer::default());
+        assert_eq!(deferred.state_digest(), immediate.state_digest());
+    }
+}
+
 /// A draw submitted while SP DMA still reads its color image cannot wait:
 /// the transfer would observe it first.
 #[test]

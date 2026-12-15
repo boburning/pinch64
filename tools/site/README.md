@@ -6,6 +6,20 @@ published application downloads and recorded compatibility evidence. The
 automatic documentation-site publication. Software release acceptance and
 publication keep their existing requirements.
 
+## Delivery ownership
+
+The [product roadmap](../../docs/PRODUCT_ROADMAP.md#public-presence-and-release-delivery)
+owns the sequence and triggers for future site work. M5-02
+[#39](https://github.com/boburning/pinch64/issues/39) owns compatibility evidence
+and release-scope traceability. M5-05
+[#41](https://github.com/boburning/pinch64/issues/41) owns the public release
+handoff: check package/channel presentation, release guidance and refresh using
+the procedure below. M4-09 [#370](https://github.com/boburning/pinch64/issues/370)
+owns the standalone journey that the guidance describes. Keep site defects and
+remaining presentation checks bounded under their own acceptance; #1101 records
+the initial delivery. Publishing failures need repair, independently of emulator
+qualification. Website enhancements add no beta prerequisite.
+
 ## Sources and evidence
 
 - `site/index.html` owns the short introduction and navigation. Its layout

@@ -184,6 +184,26 @@ fn check_lookup_refusal(machine: &mut Machine, reference: &Machine) -> NativeCpu
 }
 
 #[test]
+fn relocated_chip_allows_a_dirty_hit_but_no_direct_store_to_the_old_address() {
+    let mut machine = boot_conditional_lookup();
+    super::relocate_first_chip(&mut machine);
+    assert!(
+        machine
+            .rdram_map()
+            .unanswered(PhysicalAddress(DESTINATION + 2), 2)
+    );
+    let cached = machine.cpu.gpr[11];
+    machine.cpu.gpr[11] |= 0x2000_0000; // KSEG1 bypasses the dirty line.
+    let before = copy(&machine);
+    check_lookup_refusal(&mut machine, &before);
+
+    machine.cpu.gpr[11] = cached;
+    check_generated_iteration(&mut machine, 17, 22, 2);
+    check_dirty_cache_bytes(&mut machine, DESTINATION, &[0x21, 0x43, 0x91, 0xef]);
+    assert_eq!(&machine.ram[DESTINATION as usize..][..4], &[0x55; 4]);
+}
+
+#[test]
 fn native_conditional_lookup_falls_back_for_a_needed_cache_fill() {
     let mut machine = boot_conditional_lookup();
     machine.cpu.gpr[14] = cached_address(TABLE + 0x2000).0;

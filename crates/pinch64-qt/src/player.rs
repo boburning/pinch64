@@ -28,7 +28,7 @@ use sdl3::keyboard::Scancode;
 use sdl3::{EventPump, Sdl};
 
 use crate::FrameReady;
-use crate::audio::{AudioBuffer, AudioHealth, DeviceOutput, Mixer};
+use crate::audio::{AudioBuffer, AudioHealth, DeviceOutput, Mixer, QueueHealth};
 use crate::progress::{Progress, SyncFailure, WriteStatus, card_bytes};
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -74,6 +74,7 @@ enum Recovery {
     InUse,
     Changed,
     MissingCard,
+    Incomplete,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -236,6 +237,10 @@ pub(crate) struct View {
     audio_unavailable: bool,
     audio_health: AudioHealth,
     pacing_health: PacingHealth,
+    input_digest_enabled: bool,
+    input_digest: [u8; 32],
+    keyboard_sampling: InputSampling,
+    gamepad_sampling: InputSampling,
     native_cpu_enabled: bool,
     native_cpu: NativeActivity,
     window_guest_ns: u64,
@@ -477,6 +482,8 @@ struct NativeActivity {
     compiled_regions: u64,
     compiled_bytes: u64,
     compilation_ns: u64,
+    reused_blocks: u64,
+    reused_retired: u64,
 }
 
 #[derive(Default, Clone, Copy)]
@@ -527,6 +534,9 @@ impl CardRisk {
 struct Output {
     audio_health: AudioHealth,
     pacing_health: PacingHealth,
+    input_digest: Option<pinch64_host::InputDigest>,
+    keyboard_sampling: InputSampling,
+    gamepad_sampling: InputSampling,
     native_cpu: NativeActivity,
     work_budget: WorkBudget,
     vulkan: VulkanDevice,
@@ -661,14 +671,77 @@ struct Exchange {
     cancel_open: AtomicBool,
 }
 
+/// Only the latest mapped state can reach a worker request. Keep the
+/// publication time with that state under the existing input mutex.
+#[derive(Clone, Copy, Default)]
+struct InputChange {
+    latest: Option<Instant>,
+    superseded: u64,
+}
+
+impl InputChange {
+    fn publish(&mut self, now: Instant) {
+        if self.latest.replace(now).is_some() {
+            self.superseded += 1;
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+#[repr(C)]
+struct InputSampling {
+    samples: u64,
+    superseded: u64,
+    last_request: u64,
+    last_wait_ns: u64,
+    max_wait_ns: u64,
+    total_wait_ns: u64,
+}
+
+impl InputSampling {
+    fn observe(&mut self, change: InputChange, pickup: Instant, request: u64) {
+        let Some(latest) = change.latest else { return };
+        let wait = pickup.duration_since(latest).as_nanos() as u64;
+        self.samples += 1;
+        self.superseded += change.superseded;
+        self.last_request = request;
+        self.last_wait_ns = wait;
+        self.max_wait_ns = self.max_wait_ns.max(wait);
+        self.total_wait_ns += wait;
+    }
+}
+
 #[derive(Clone, Copy, Default)]
 struct InputSample {
     sticks: StickSettings,
     keyboard: ControllerState,
     gamepads: Ports,
+    keyboard_change: InputChange,
+    gamepad_change: InputChange,
 }
 
 impl InputSample {
+    fn clear_changes(&mut self) {
+        self.keyboard_change = InputChange::default();
+        self.gamepad_change = InputChange::default();
+    }
+
+    fn set_gamepads(&mut self, ports: Ports, active: bool) {
+        if !active {
+            self.clear_changes();
+        } else if ports != self.gamepads {
+            self.gamepad_change.publish(Instant::now());
+        }
+        self.gamepads = ports;
+    }
+
+    fn pickup(&mut self) -> (Self, Option<Instant>) {
+        let changed = self.keyboard_change.latest.is_some() || self.gamepad_change.latest.is_some();
+        let snapshot = *self;
+        self.clear_changes();
+        (snapshot, changed.then(Instant::now))
+    }
+
     fn gameplay(self, presence: [Presence; gamepad::PORTS]) -> Ports {
         std::array::from_fn(|port| {
             let pad = self.gamepads[port];
@@ -984,7 +1057,13 @@ impl Player {
         pad.connected().then(|| pad.name().unwrap_or_default())
     }
 
-    pub(crate) fn swap_gamepads(&mut self, first: usize, second: usize, revision: u32) -> bool {
+    pub(crate) fn swap_gamepads(
+        &mut self,
+        first: usize,
+        second: usize,
+        revision: u32,
+        replace: bool,
+    ) -> bool {
         let output = self.exchange.output.lock().unwrap();
         if output.phase != Phase::Paused || output.pending != Pending::None {
             return false;
@@ -1000,7 +1079,12 @@ impl Player {
         // whole list before acting on the revision shown in the dialog.
         io.pump_events(None, true);
         self.sampled_menu = None;
-        if io.gamepad_revision != revision || io.missing & (1 << second) != 0 {
+        // Ordinary moves must never consume a reservation. A replacement
+        // must still target the missing seat shown when it was chosen.
+        if io.gamepad_revision != revision
+            || (io.missing & (1 << second) != 0) != replace
+            || (replace && !self.window_focused)
+        {
             return false;
         }
         let Some(pads) = io.gamepads.as_mut() else {
@@ -1011,7 +1095,16 @@ impl Player {
         if destination == Presence::Empty && pads.pad(second).is_none() {
             return false;
         }
-        if first == 0 || second == 0 {
+        if replace {
+            if first >= gamepad::PORTS || pads.pad(second).is_some() {
+                return false;
+            }
+            mask_menu_buttons(
+                &mut io.menu_buttons_held[first],
+                true,
+                &mut pads.states()[first],
+            );
+        } else if first == 0 || second == 0 {
             // Reserve buttons against the old ownership before moving its
             // mask. A press can arrive between the last poll and this swap.
             mask_menu_buttons(&mut io.menu_buttons_held[0], true, &mut pads.states()[0]);
@@ -1021,6 +1114,13 @@ impl Player {
         }
         io.gamepad_revision = io.gamepad_revision.wrapping_add(1);
         io.menu_buttons_held.swap(first, second);
+        if replace {
+            io.missing &= !(1 << second);
+            io.reconnect_port = None;
+            if io.missing == 0 {
+                io.assign_unclaimed();
+            }
+        }
         true
     }
 
@@ -1206,10 +1306,13 @@ impl Player {
         };
         {
             let mut input = self.exchange.input.lock().unwrap();
-            input.keyboard = keyboard;
             if !active {
+                input.clear_changes();
                 release_controls(&mut input.gamepads);
+            } else if keyboard != input.keyboard {
+                input.keyboard_change.publish(Instant::now());
             }
+            input.keyboard = keyboard;
         }
         if !active && let Some(io) = &mut self.sdl {
             io.update_rumble(None);
@@ -1235,6 +1338,10 @@ impl Player {
             self.reserve_menu_buttons = false;
         }
         (settled.filter(|_| ready), reserve_buttons)
+    }
+
+    pub(crate) fn audio_queue(&self) -> QueueHealth {
+        self.exchange.audio.snapshot()
     }
 
     pub(crate) fn poll(&mut self, service_io: bool, receive: impl FnOnce(&View)) {
@@ -1290,6 +1397,10 @@ impl Player {
                     audio_unavailable: false,
                     audio_health: output.audio_health,
                     pacing_health: output.pacing_health,
+                    input_digest_enabled: output.input_digest.is_some(),
+                    input_digest: output.input_digest.clone().map_or([0; 32], |d| d.finish()),
+                    keyboard_sampling: output.keyboard_sampling,
+                    gamepad_sampling: output.gamepad_sampling,
                     native_cpu_enabled: cfg!(feature = "native-cpu"),
                     native_cpu: output.native_cpu,
                     window_guest_ns: guest.as_nanos() as u64,
@@ -1430,7 +1541,11 @@ impl Player {
             } else if let Some(io) = &self.sdl {
                 io.map_gamepad(&mut ports, &self.pad_bindings);
             }
-            self.exchange.input.lock().unwrap().gamepads = ports;
+            self.exchange
+                .input
+                .lock()
+                .unwrap()
+                .set_gamepads(ports, active);
 
             // Only a new loss can pause. Resume with the keyboard must
             // work while the pad is still missing. A missing second pad
@@ -1940,12 +2055,10 @@ impl Active {
         ))
     }
 
-    // Generated code and its counters belong to a single machine timeline.
-    fn start_timeline(&mut self, exchange: &Exchange) {
+    fn restart(&mut self, exchange: &Exchange) {
+        self.session.reset();
         #[cfg(feature = "native-cpu")]
-        {
-            self.native = pinch64_core::NativeCpu::default();
-        }
+        self.native.restart();
         self.mixer.clear(&exchange.audio);
     }
 
@@ -2048,7 +2161,7 @@ impl Active {
     fn step(&mut self, exchange: &Exchange, frame_ready: &FrameReady) -> Instant {
         let start = Instant::now();
         self.mixer.health.low_at_step_start += u64::from(exchange.audio.low_reserve());
-        let input = *exchange.input.lock().unwrap();
+        let (input, pickup) = exchange.input.lock().unwrap().pickup();
         let ports = input.gameplay(self.presence);
         let before = self.session.machine().observe_cpu().time.ticks();
         #[cfg(feature = "native-cpu")]
@@ -2081,6 +2194,9 @@ impl Active {
         };
         let mut output = exchange.output.lock().unwrap();
         output.guest_ticks = ticks;
+        if let Some(digest) = &mut output.input_digest {
+            digest.record(&ports);
+        }
         #[cfg(feature = "native-cpu")]
         {
             let stats = self.native.stats();
@@ -2092,6 +2208,8 @@ impl Active {
                 compiled_regions: stats.compiled_regions,
                 compiled_bytes: stats.compiled_bytes,
                 compilation_ns: stats.compilation_ns as u64,
+                reused_blocks: stats.reused_blocks,
+                reused_retired: stats.reused_retired,
             };
         }
         output.eeprom_activity = self.session.machine().eeprom_activity().unwrap_or_default();
@@ -2122,6 +2240,15 @@ impl Active {
         let decision = self.pacer.advance_at(period, end);
         let work = end.duration_since(start);
         output.pacing_health.step(decision, work);
+        if let Some(pickup) = pickup {
+            let request = output.pacing_health.requests;
+            output
+                .keyboard_sampling
+                .observe(input.keyboard_change, pickup, request);
+            output
+                .gamepad_sampling
+                .observe(input.gamepad_change, pickup, request);
+        }
         if ticks == before || halted {
             output.work_budget = WorkBudget::default();
         } else {
@@ -2217,6 +2344,8 @@ fn recovery_prompt(
     };
     let recovery = if replacement.missing_card() {
         Recovery::MissingCard
+    } else if replacement.incomplete() {
+        Recovery::Incomplete
     } else {
         Recovery::Selecting
     };
@@ -2409,6 +2538,9 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
                 }
                 match result {
                     Ok(((mut session, game_ports, usage), start_paused)) => {
+                        if std::env::var_os("PINCH64_INPUT_DIGEST").is_some_and(|v| v == "1") {
+                            output.input_digest = Some(pinch64_host::InputDigest::default());
+                        }
                         output.vulkan = VulkanDevice::attached(&session.session);
                         output.active_presence = session.presence;
                         output.game_ports = game_ports;
@@ -2546,8 +2678,7 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
                     output.pending = Pending::None;
                     continue;
                 }
-                active.session.reset();
-                active.start_timeline(exchange);
+                active.restart(exchange);
                 let mut output = exchange.output.lock().unwrap();
                 output.vulkan = VulkanDevice::attached(&active.session);
                 output.retire_frame(&active.session);
@@ -2572,7 +2703,11 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
                         _ => active.load_state(),
                     };
                     if result == StateResult::Loaded {
-                        active.start_timeline(exchange);
+                        #[cfg(feature = "native-cpu")]
+                        {
+                            active.native = pinch64_core::NativeCpu::default();
+                        }
+                        active.mixer.clear(&exchange.audio);
                     }
                     let mut output = exchange.output.lock().unwrap();
                     output.vulkan = VulkanDevice::attached(&active.session);
@@ -2841,12 +2976,12 @@ mod tests {
             ..neutral
         };
         let sample = InputSample {
-            sticks: StickSettings::default(),
             keyboard: ControllerState {
                 buttons: 0x8000,
                 ..neutral
             },
             gamepads: [Some(held), None, Some(neutral), Some(held)],
+            ..InputSample::default()
         };
         let combined = ControllerState {
             buttons: 0xc000,
@@ -2959,12 +3094,12 @@ mod tests {
         player.set_keys(0, false, true);
         player.poll(true, |_| {});
         let revision = player.sdl.as_ref().unwrap().gamepad_revision;
-        assert!(!player.swap_gamepads(0, 2, revision));
-        assert!(!player.swap_gamepads(0, 4, revision));
+        assert!(!player.swap_gamepads(0, 2, revision, false));
+        assert!(!player.swap_gamepads(0, 4, revision, false));
         buttons.set_virtual_button(0, true).unwrap();
         player.poll(true, |_| {});
-        assert!(player.swap_gamepads(0, 1, revision));
-        assert!(!player.swap_gamepads(1, 0, revision));
+        assert!(player.swap_gamepads(0, 1, revision, false));
+        assert!(!player.swap_gamepads(1, 0, revision, false));
         assert!(player.gamepad_name(0).is_none());
         assert!(player.gamepad_name(1).is_some());
         player.exchange.output.lock().unwrap().phase = Phase::Playing;
@@ -2983,20 +3118,49 @@ mod tests {
             [Some(0x4000), Some(0x8000), None, Some(0)]
         );
         let next = player.sdl.as_ref().unwrap().gamepad_revision;
-        assert!(!player.swap_gamepads(1, 0, next));
+        assert!(!player.swap_gamepads(1, 0, next, false));
         player.exchange.output.lock().unwrap().phase = Phase::Paused;
-        assert!(player.swap_gamepads(1, 0, next));
+        assert!(player.swap_gamepads(1, 0, next, false));
         let other = attach();
         player.poll(true, |_| {});
         let both = player.sdl.as_ref().unwrap().gamepad_revision;
-        assert!(player.swap_gamepads(0, 1, both));
+        assert!(player.swap_gamepads(0, 1, both, false));
         drop(other);
         player.poll(true, |view| {
             assert_eq!(view.missing_gamepads, 1);
         });
         let missing = player.sdl.as_ref().unwrap().gamepad_revision;
-        assert!(!player.swap_gamepads(1, 0, missing));
-        assert!(player.swap_gamepads(1, 3, missing));
+        assert!(!player.swap_gamepads(1, 0, missing, false));
+        assert!(player.swap_gamepads(1, 3, missing, false));
+        let moved = player.sdl.as_ref().unwrap().gamepad_revision;
+        assert!(!player.swap_gamepads(3, 0, missing, true));
+        assert!(!player.swap_gamepads(3, 1, moved, true));
+        player.set_keys(0, false, false);
+        assert!(!player.swap_gamepads(3, 0, moved, true));
+        player.set_keys(0, false, true);
+        assert!(player.reconnect_gamepad(Some(0), moved));
+        assert!(player.swap_gamepads(3, 0, moved, true));
+        let io = player.sdl.as_ref().unwrap();
+        assert_eq!(io.missing, 0);
+        assert_eq!(io.reconnect_port, None);
+        assert!(player.gamepad_name(3).is_none());
+        player.exchange.output.lock().unwrap().phase = Phase::Playing;
+        player.set_keys(0, true, true);
+        let read = |player: &mut Player| {
+            player.poll(true, |_| {});
+            player
+                .exchange
+                .input
+                .lock()
+                .unwrap()
+                .gameplay(presence)
+                .map(|pad| pad.map(|p| p.buttons))
+        };
+        assert_eq!(read(&mut player), [Some(0), None, None, Some(0)]);
+        buttons.set_virtual_button(0, false).unwrap();
+        read(&mut player);
+        buttons.set_virtual_button(0, true).unwrap();
+        assert_eq!(read(&mut player), [Some(0x8000), None, None, Some(0)]);
         drop(buttons);
         drop(pad);
         player.exchange.output.lock().unwrap().phase = Phase::Home;
@@ -3313,6 +3477,79 @@ mod tests {
             io.pump(None, false, None, true).0[1].unwrap().buttons,
             0x8000
         );
+    }
+
+    #[test]
+    fn input_sampling_times_only_the_latest_change_per_request() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let mut timing = InputSampling::default();
+        let mut change = InputChange::default();
+        change.publish(at(1));
+        change.publish(at(4));
+        change.publish(at(6));
+        timing.observe(change, at(13), 9);
+        timing.observe(InputChange::default(), at(16), 10);
+        assert_eq!(timing.samples, 1);
+        assert_eq!(timing.superseded, 2);
+        assert_eq!(timing.last_request, 9);
+        assert_eq!(timing.last_wait_ns, 7_000_000);
+
+        let mut next = InputChange::default();
+        next.publish(at(28));
+        timing.observe(next, at(30), 13);
+        assert_eq!(timing.samples, 2);
+        assert_eq!(timing.superseded, 2);
+        assert_eq!(timing.last_request, 13);
+        assert_eq!(timing.last_wait_ns, 2_000_000);
+        assert_eq!(timing.max_wait_ns, 7_000_000);
+        assert_eq!(timing.total_wait_ns, 9_000_000);
+    }
+
+    #[test]
+    fn keyboard_and_gamepads_are_picked_up_once_and_independently() {
+        extern "C" fn unused(_: *mut std::ffi::c_void) {}
+        let mut player = Player::new(FrameReady {
+            context: std::ptr::null_mut(),
+            notify: unused,
+        })
+        .unwrap();
+        let neutral = [None, Some(ControllerState::default()), None, None];
+        let mut held = neutral;
+        held[1].as_mut().unwrap().buttons = 0x8000;
+        let exchange = Arc::clone(&player.exchange);
+        let publish = |ports, active| exchange.input.lock().unwrap().set_gamepads(ports, active);
+        let pickup = || exchange.input.lock().unwrap().pickup();
+
+        publish(neutral, false);
+        publish(neutral, true);
+        assert!(pickup().1.is_none());
+        publish(held, true);
+        publish(held, true);
+        player.set_keys(1, true, true);
+        player.set_keys(1, true, true);
+        player.set_keys(0, true, true);
+        let (first, time) = pickup();
+        assert!(time.is_some());
+        assert_eq!(first.gamepads, held);
+        assert_eq!(first.keyboard, ControllerState::default());
+        assert!(first.keyboard_change.latest.is_some());
+        assert_eq!(first.keyboard_change.superseded, 1);
+        assert!(first.gamepad_change.latest.is_some());
+        assert_eq!(first.gamepad_change.superseded, 0);
+        assert!(pickup().1.is_none());
+
+        publish(neutral, true);
+        publish([None; 4], true);
+        let (second, time) = pickup();
+        assert!(time.is_some());
+        assert_eq!(second.gamepad_change.superseded, 1);
+        assert!(second.keyboard_change.latest.is_none());
+
+        publish(held, true);
+        player.set_keys(1, true, true);
+        player.set_keys(0, false, false);
+        assert!(pickup().1.is_none());
     }
 
     #[test]

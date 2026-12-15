@@ -186,10 +186,20 @@ fn pinch64(arguments: &[&str]) -> Output {
 }
 
 fn run_json(image: &Path, extra: &[&str]) -> (Output, Value) {
-    let mut arguments = vec!["cartridge", "run", "--format", "json"];
-    arguments.extend(extra);
-    arguments.push(image.to_str().unwrap());
-    let output = pinch64(&arguments);
+    run_json_with(
+        &mut Command::new(env!("CARGO_BIN_EXE_pinch64")),
+        image,
+        extra,
+    )
+}
+
+fn run_json_with(command: &mut Command, image: &Path, extra: &[&str]) -> (Output, Value) {
+    let output = command
+        .args(["cartridge", "run", "--format", "json"])
+        .args(extra)
+        .arg(image)
+        .output()
+        .unwrap();
     let json = serde_json::from_slice(&output.stdout).unwrap_or_else(|error| {
         panic!(
             "no JSON ({error}); stderr: {}",
@@ -197,6 +207,193 @@ fn run_json(image: &Path, extra: &[&str]) -> (Output, Value) {
         )
     });
     (output, json)
+}
+
+fn assert_restored_roundtrip(report: &mut Value, after_request: u32) {
+    let roundtrip = report.as_object_mut().unwrap().remove("roundtrip").unwrap();
+    assert_eq!(roundtrip["after_request"], after_request);
+    assert_eq!(roundtrip["status"], "restored");
+    assert!(roundtrip["bytes"].as_u64().is_some_and(|bytes| bytes > 0));
+    let sha256 = roundtrip["sha256"].as_str().unwrap();
+    assert_eq!(sha256.len(), 64);
+    assert!(
+        sha256
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    );
+}
+
+#[cfg(feature = "native-rsp")]
+fn rsp_result_image(microcode: &[u32], initial_dmem: &[(u32, u32)]) -> Vec<u8> {
+    let mut code = vec![0x3c08_a400]; // t0 = uncached SP memory
+    for &(offset, word) in initial_dmem {
+        code.extend(store(offset, word));
+    }
+    for (index, &word) in microcode.iter().enumerate() {
+        code.extend(store(0x1000 + 4 * index as u32, word));
+    }
+    code.extend([
+        0x3c08_a408, // t0 = SP_PC
+        0xad00_0000, // start at IMEM offset 0
+        0x3c08_a404, // t0 = SP registers
+        0x2409_0005, // t1 = CLR_HALT | CLR_BROKE
+        0xad09_0010, // release the RSP
+        0x8d09_0010, // wait: lw t1, SP_STATUS(t0)
+        0x3129_0001, // andi t1, t1, HALT
+        0x1120_fffd, // beq t1, zero, wait
+        0,
+        0x3c08_a400, // t0 = uncached SP memory
+        0x8d09_0020, // read the RSP's result from DMEM
+        0x3c08_a000, // t0 = uncached RDRAM
+        0xad09_2000, // publish the result at physical 0x2000
+    ]);
+    code.extend(video());
+    code.extend(IDLE);
+    image(&code, &[])
+}
+
+#[cfg(feature = "native-rsp")]
+fn run_rsp_result(rom: &Path, native_rsp: &str, extra: &[&str]) -> (Output, Value) {
+    let mut args = vec!["--fields", "1", "--memory", "0x2000:4"];
+    args.extend_from_slice(extra);
+    run_json_with(
+        Command::new(env!("CARGO_BIN_EXE_pinch64")).env("PINCH64_NATIVE_RSP", native_rsp),
+        rom,
+        &args,
+    )
+}
+
+#[cfg(feature = "native-rsp")]
+#[test]
+fn rsp_block_stats_are_opt_in_and_report_generated_execution() {
+    // Keep the scalar loop running through several uncached CPU polls so it
+    // has local clock windows in which to execute generated code.
+    let microcode = [
+        0x2401_0000, // addiu r1, zero, 0
+        0x2402_0040, // addiu r2, zero, 64
+        0x2421_0003, // loop: addiu r1, r1, 3
+        0x2442_ffff, // addiu r2, r2, -1
+        0x1440_fffd, // bne r2, zero, loop
+        0,           // nop
+        0xac01_0020, // sw r1, 0x20(zero)
+        0x0000_000d, // break
+    ];
+
+    let scratch = Scratch::new("rsp-block-stats");
+    let rom = scratch.file("rsp-scalar.z64", &rsp_result_image(&microcode, &[]));
+
+    let (output, baseline) = run_rsp_result(&rom, "1", &[]);
+    assert!(output.status.success(), "{baseline}");
+    assert!(baseline.get("rsp_blocks").is_none());
+    assert_eq!(baseline["fields"][0]["outcome"], "field");
+    assert_eq!(
+        baseline["memory"][0]["sha256"],
+        sha256_hex(&(64 * 3_u32).to_be_bytes())
+    );
+
+    let (output, mut disabled) = run_rsp_result(&rom, "0", &["--rsp-block-stats"]);
+    assert!(output.status.success(), "{disabled}");
+    let (output, required) = run_rsp_result(&rom, "0", &["--require-rsp-segment"]);
+    assert_eq!(output.status.code(), Some(1), "{required}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("--require-rsp-segment"), "{stderr}");
+    assert_eq!(required, disabled);
+    let stats = disabled
+        .as_object_mut()
+        .unwrap()
+        .remove("rsp_blocks")
+        .unwrap();
+    assert_eq!(
+        stats,
+        serde_json::json!({
+            "enabled": false,
+            "runs": 0,
+            "clocks": 0,
+            "compiled": 0,
+            "segment_calls": 0,
+            "interpreted_words": 0,
+            "builds": 0,
+            "flushes": 0,
+            // Two initial words, 64 trips of four words, store and BREAK.
+            "issued": {"generated": 0, "helpers": 0, "jumps": 0, "outside": 260},
+        })
+    );
+    assert_eq!(disabled, baseline);
+
+    let (output, mut enabled) = run_rsp_result(&rom, "1", &["--rsp-block-stats"]);
+    assert!(output.status.success(), "{enabled}");
+    let (output, required) = run_rsp_result(&rom, "1", &["--require-rsp-segment"]);
+    assert!(output.status.success(), "{required}");
+    assert_eq!(required, enabled);
+    let stats = enabled
+        .as_object_mut()
+        .unwrap()
+        .remove("rsp_blocks")
+        .unwrap();
+    assert_eq!(stats["enabled"], true);
+    for counter in ["runs", "clocks", "compiled", "segment_calls", "builds"] {
+        assert!(
+            stats[counter].as_u64().is_some_and(|value| value > 0),
+            "{stats}"
+        );
+    }
+    assert_eq!(stats["interpreted_words"], 0);
+    assert_eq!(stats["flushes"], 0);
+    let issued = &stats["issued"];
+    let generated = issued["generated"].as_u64().unwrap();
+    assert!(generated > 0, "{stats}");
+    assert_eq!(issued["helpers"], 0);
+    assert_eq!(issued["jumps"], 0);
+    assert_eq!(generated + issued["outside"].as_u64().unwrap(), 260);
+    assert_eq!(enabled, baseline);
+}
+
+#[cfg(feature = "native-rsp")]
+#[test]
+fn rsp_segment_requirement_rejects_vector_only_block_runs() {
+    // Repeat the transfers so the RSP reaches a local clock window. Each LDV
+    // loads four bytes at element 12, and each SDV writes those bytes to 0x20.
+    let mut microcode = [
+        0xc802_1e03, // ldv v2[12], 0x18(zero)
+        0xe802_1e04, // sdv v2[12], 0x20(zero)
+    ]
+    .repeat(16);
+    microcode.push(0x0000_000d); // break
+    let marker = 0x1234_5678_u32;
+    let scratch = Scratch::new("rsp-segment-vector-only");
+    let rom = scratch.file(
+        "rsp-vector.z64",
+        &rsp_result_image(&microcode, &[(0x18, marker)]),
+    );
+
+    let (output, report) = run_rsp_result(&rom, "1", &["--rsp-block-stats"]);
+    assert!(output.status.success(), "{report}");
+    assert_eq!(report["fields"][0]["outcome"], "field");
+    assert_eq!(
+        report["memory"][0]["sha256"],
+        sha256_hex(&marker.to_be_bytes())
+    );
+    let stats = &report["rsp_blocks"];
+    assert_eq!(stats["enabled"], true);
+    for counter in ["compiled", "runs", "interpreted_words"] {
+        assert!(
+            stats[counter].as_u64().is_some_and(|value| value > 0),
+            "{stats}"
+        );
+    }
+    assert_eq!(stats["segment_calls"], 0);
+    let issued = &stats["issued"];
+    assert_eq!(issued["generated"], 0);
+    assert_eq!(issued["jumps"], 0);
+    let helpers = issued["helpers"].as_u64().unwrap();
+    assert!(helpers > 0, "{stats}");
+    assert_eq!(helpers + issued["outside"].as_u64().unwrap(), 33);
+
+    let (output, required) = run_rsp_result(&rom, "1", &["--require-rsp-segment"]);
+    assert_eq!(output.status.code(), Some(1), "{required}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("--require-rsp-segment"), "{stderr}");
+    assert_eq!(required, report);
 }
 
 const FRAMEBUFFER: &str = "0x100000:307200";
@@ -214,6 +411,7 @@ fn cpu_drawn_fields_report_the_declared_framebuffer() {
     assert_eq!(json["renderer"], Value::Null);
     assert_eq!(json["halt"], Value::Null);
     assert!(json.get("paks").is_none());
+    assert!(json.get("input_sha256").is_none());
     assert_eq!(
         json["cartridge_sha256"],
         sha256_hex(&green_image()).as_str()
@@ -378,10 +576,26 @@ fn rdp_work_without_a_renderer_halts_and_fails() {
 
     let (output, mut observed) = run_json(
         &rom,
-        &["--fields", "3", "--vi-memory", "4", "--replay-trace"],
+        &[
+            "--fields",
+            "3",
+            "--vi-memory",
+            "4",
+            "--replay-trace",
+            "--input-digest",
+        ],
     );
     assert_eq!(output.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&output.stderr).contains("no VI field started"));
+    let input = observed
+        .as_object_mut()
+        .unwrap()
+        .remove("input_sha256")
+        .unwrap();
+    // Only the halted request used input: controller 1 was neutral, 2–4 empty.
+    let mut ports = [0; 20];
+    ports[0] = 1;
+    assert_eq!(input, sha256_hex(&ports).as_str());
     let trace = observed["fields"][0]
         .as_object_mut()
         .unwrap()
@@ -427,18 +641,93 @@ fn a_blank_vi_reports_no_field_in_text() {
         format!("Memory 0x00000400+0x8 {}", sha256_hex(&idle))
     );
     assert!(lines[6].starts_with("State digest "));
+    assert!(!lines.iter().any(|line| line.starts_with("Input SHA-256 ")));
 
     let (output, json) = run_json(
         &rom,
-        &["--fields", "1", "--vi-memory", "4", "--replay-trace"],
+        &[
+            "--fields",
+            "1",
+            "--vi-memory",
+            "4",
+            "--replay-trace",
+            "--input-digest",
+        ],
     );
     assert_eq!(output.status.code(), Some(1));
     assert_eq!(json["fields"][0]["outcome"], "no_field");
     assert!(json["fields"][0].get("vi_memory").is_none());
+    let mut ports = [0; 20];
+    ports[0] = 1;
+    assert_eq!(json["input_sha256"], sha256_hex(&ports).as_str());
     assert_eq!(
         json["fields"][0]["replay_trace"],
         format!("0 {} - -", json["state_digest"].as_str().unwrap())
     );
+}
+
+#[test]
+fn input_digest_covers_scripted_requests_in_order_until_an_early_stop() {
+    let scratch = Scratch::new("input-digest");
+    // This guest programs the VI and never polls the controllers.
+    let code = [video(), IDLE.to_vec()].concat();
+    let rom = scratch.file("vi.z64", &image(&code, &[]));
+    let input = scratch.file(
+        "input.script",
+        b"0 none\n0 port 2 0x1234 -2 9\n0 port 4 0x0000 0 0\n\
+          1 0x0000 0 0\n1 port 2 none\n1 port 3 0xabcd 127 -128\nend 2\n",
+    );
+    let args = [
+        "--fields",
+        "2",
+        "--input",
+        input.to_str().unwrap(),
+        "--input-digest",
+    ];
+    let first = [
+        0, 0, 0, 0, 0, // port 1 is empty
+        1, 0x12, 0x34, 0xfe, 9, // port 2 is active
+        0, 0, 0, 0, 0, // port 3 is empty
+        1, 0, 0, 0, 0, // port 4 is neutral
+    ];
+    let second = [
+        1, 0, 0, 0, 0, // port 1 is neutral
+        0, 0, 0, 0, 0, // port 2 disconnected
+        1, 0xab, 0xcd, 127, 0x80, // port 3 is active
+        1, 0, 0, 0, 0, // port 4 stays neutral
+    ];
+    let (output, full) = run_json(&rom, &args);
+    assert!(output.status.success(), "{full}");
+    let fields = full["fields"].as_array().unwrap();
+    assert_eq!(fields.len(), 2);
+    assert!(fields.iter().all(|field| field["outcome"] == "field"));
+    let expected = sha256_hex(&[first, second].concat());
+    assert_eq!(full["input_sha256"], expected.as_str());
+
+    // The IPL3 copies the VI setup's first instruction to 0x400 before
+    // the first request ends.
+    let (output, early) = run_json(
+        &rom,
+        &[args.as_slice(), &["--until-memory", "0x400:3c08a440"]].concat(),
+    );
+    assert!(output.status.success(), "{early}");
+    assert_eq!(early["requested_fields"], 2);
+    assert_eq!(early["fields"].as_array().unwrap().len(), 1);
+    assert_eq!(early["fields"][0]["outcome"], "field");
+    assert_eq!(early["input_sha256"], sha256_hex(&first).as_str());
+
+    let output = pinch64(
+        &[
+            ["cartridge", "run"].as_slice(),
+            args.as_slice(),
+            &[rom.to_str().unwrap()],
+        ]
+        .concat(),
+    );
+    assert!(output.status.success());
+    let text = String::from_utf8(output.stdout).unwrap();
+    let expected_line = format!("Input SHA-256 {expected}");
+    assert!(text.lines().any(|line| line == expected_line), "{text}");
 }
 
 /// 64 stereo frames: left counts up from 0, right is its negation scaled.
@@ -1101,6 +1390,7 @@ mod rendered {
                 "--fields",
                 "3",
                 "--render",
+                "--rdp-draws",
                 "--memory",
                 FRAMEBUFFER,
                 "--vi-memory",
@@ -1181,13 +1471,17 @@ mod rendered {
         assert_eq!(pixel(63, 80), [0, 31, 0], "no horizontal shift");
         assert_eq!(pixel(256, 80), [0, 31, 0], "no horizontal shift");
 
-        // A second process reports the same digests.
-        let (_, mut again) = run_json(
+        // Restore after the first scanout and compare the remaining fields
+        // against the uninterrupted fill and scanout checks above.
+        let (output, mut again) = run_json(
             &rom,
             &[
                 "--fields",
                 "3",
                 "--render",
+                "--rdp-draws",
+                "--roundtrip-after",
+                "1",
                 "--replay-trace",
                 "--memory",
                 FRAMEBUFFER,
@@ -1195,6 +1489,9 @@ mod rendered {
                 "307200",
             ],
         );
+        assert!(output.status.success(), "{again}");
+        assert!(json.get("roundtrip").is_none());
+        assert_restored_roundtrip(&mut again, 1);
         // Build the desktop's XRGB8888 byte stream directly from the exported PPM.
         let xrgb: Vec<_> = rgb
             .as_chunks::<3>()
@@ -1441,6 +1738,47 @@ fn a_matching_memory_marker_does_not_hide_a_halt() {
     assert_eq!(json["memory_objective"]["status"], "halted");
     assert_eq!(json["memory_objective"]["after_request"], 1);
     assert_eq!(json["halt"]["kind"], "unsupported_address");
+}
+
+#[test]
+fn roundtrip_requires_a_request_after_the_restore_boundary() {
+    let scratch = Scratch::new("roundtrip-boundary");
+    let rom = scratch.file("idle.z64", &image(&IDLE, &[]));
+    let output = pinch64(&[
+        "cartridge",
+        "run",
+        "--fields",
+        "2",
+        "--roundtrip-after",
+        "2",
+        rom.to_str().unwrap(),
+    ]);
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("--roundtrip-after"), "{stderr}");
+
+    // The compatibility IPL3 copies the idle loop to 0x400. The marker is
+    // present after the first request, so there is no next request to resume.
+    for after_request in [1, 2] {
+        let (output, report) = run_json(
+            &rom,
+            &[
+                "--fields",
+                "3",
+                "--roundtrip-after",
+                &after_request.to_string(),
+                "--until-memory",
+                "0x400:1000ffff",
+            ],
+        );
+        assert_eq!(output.status.code(), Some(1), "{report}");
+        assert_eq!(report["memory_objective"]["status"], "matched");
+        assert_eq!(report["fields"].as_array().unwrap().len(), 1);
+        assert_eq!(report["roundtrip"]["after_request"], after_request);
+        assert_eq!(report["roundtrip"]["status"], "not_reached");
+        assert!(report["roundtrip"].get("bytes").is_none());
+        assert!(report["roundtrip"].get("sha256").is_none());
+    }
 }
 
 #[test]
@@ -1994,6 +2332,8 @@ fn an_input_script_drives_controllers_per_field() {
         &range,
         "--input",
         input.to_str().unwrap(),
+        "--input-digest",
+        "--replay-trace",
     ];
     let (output, json) = run_json(&rom, &args);
     assert!(output.status.success(), "{json}");
@@ -2011,6 +2351,17 @@ fn an_input_script_drives_controllers_per_field() {
         sha256_hex(&expected).as_str(),
         "{json}"
     );
+
+    // Only port 1 is connected in the first field. After restore port 3
+    // connects, then port 1's buttons and stick change.
+    let (output, mut restored) = run_json(
+        &rom,
+        &[args.as_slice(), &["--roundtrip-after", "1"]].concat(),
+    );
+    assert!(output.status.success(), "{restored}");
+    assert!(json.get("roundtrip").is_none());
+    assert_restored_roundtrip(&mut restored, 1);
+    assert_eq!(restored, json);
 
     #[cfg(feature = "native-cpu")]
     {

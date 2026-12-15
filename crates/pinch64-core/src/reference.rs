@@ -3,8 +3,8 @@
 use crate::cartridge::ParallelSave;
 use crate::cop0::{Cop0, Cop0Move, OperatingMode};
 use crate::cop1::{
-    Computation, Cop1, Cop1Binary, Cop1Condition, Cop1MemoryOp, Cop1Transfer, Cop1TransferKind,
-    Cop1Unary,
+    Computation, Cop1Binary, Cop1Condition, Cop1MemoryOp, Cop1Transfer, Cop1TransferKind,
+    Cop1Unary, TransferResult,
 };
 use crate::cpu_stall;
 use crate::dcache::{self, DataLine};
@@ -52,6 +52,7 @@ mod poll;
 mod poll_tests;
 #[cfg(feature = "rdp-output-window")]
 mod rdp_window;
+mod resident;
 mod rsp_lead;
 #[cfg(test)]
 mod rsp_lead_tests;
@@ -158,6 +159,13 @@ impl Machine {
                 && stall.pending != 0
             {
                 if !INTEGER_IR && stall.pending >= 2 {
+                    // Use the existing debt check to identify a possible
+                    // block entry, even when a request split the wait.
+                    // Dispatch still pays every clock before probing it.
+                    #[cfg(feature = "native-cpu")]
+                    if NATIVE {
+                        block_start = true;
+                    }
                     match self.skip_stall_ticks(&request, stall.pending) {
                         Ok(false) => {}
                         Ok(true) => continue,
@@ -208,6 +216,9 @@ impl Machine {
                         break exit;
                     }
                     if count != 0 {
+                        // RSP work can end between an idle branch and its
+                        // slot. An earlier backedge no longer names entry.
+                        observed_edge = None;
                         continue;
                     }
                 } else {
@@ -259,6 +270,21 @@ impl Machine {
                 retired += count;
                 continue;
             }
+            // Integer IR keeps the single-step path. Give an observed
+            // backedge and the native engine first choice of the work.
+            if !INTEGER_IR && let Some(run) = self.run_resident::<NATIVE>(&request, retired) {
+                retired += run.retired;
+                let completed = match run.completed_slot {
+                    Ok(slot) => slot,
+                    Err(exit) => break exit,
+                };
+                #[cfg(feature = "native-cpu")]
+                if NATIVE {
+                    block_start = completed.is_some();
+                }
+                observed_edge = completed.filter(|slot| slot.resume_pc.0 < slot.branch_pc.0);
+                continue;
+            }
             let prior_slot = self.cpu.delay_slot;
             match self.step::<INTEGER_IR, false>() {
                 Ok(used_ir) => {
@@ -266,10 +292,7 @@ impl Machine {
                     ir_retired += u64::from(used_ir);
                     #[cfg(feature = "native-cpu")]
                     if NATIVE {
-                        // Count recurring branch targets and successors of
-                        // longer stalls without probing every ordinary PC.
-                        block_start = prior_slot.is_some()
-                            || self.cpu_stall.is_some_and(|stall| stall.pending >= 2);
+                        block_start = prior_slot.is_some();
                     }
                     if !INTEGER_IR {
                         observed_edge = prior_slot.filter(|slot| {
@@ -333,10 +356,7 @@ impl Machine {
             {
                 return Err(exit);
             }
-            let (rsp, mut dpc) = self.rsp_with_dpc().expect("pending RSP tick");
-            if let Err(exit) = rsp.cpu_clock_tick(&mut dpc) {
-                return Err(self.rsp_exit(exit));
-            }
+            self.issue_rsp_tick()?;
         }
         Ok(())
     }
@@ -391,7 +411,6 @@ impl Machine {
         };
         let instruction = fetch.word;
         let count_writeback = self.cpu_stall.and_then(|stall| stall.count_writeback);
-        let next_pc = VirtualAddress(pc.0.wrapping_add(4));
         let mut used_ir = false;
         let flow = if INTEGER_IR && let Some(op) = IntegerOp::lower(instruction, self.cop0.as_ref())
         {
@@ -534,7 +553,27 @@ impl Machine {
                 self.ri.as_mut().expect("RI at fetch").restore_read_row(row);
             }
         }
-        let (pc, delay_slot) = match flow? {
+        self.finish_instruction(instruction, flow?, count_writeback, prefetched)?;
+        self.cpu.time = time;
+        if DRAW_PENDING || !self.rdp_output_pending() {
+            self.advance_tick(time, true);
+        }
+        Ok(used_ir)
+    }
+
+    /// Apply flow or deliver the exception before charging a retirement.
+    /// Single steps and resident runs carry the same slot, delayed Count
+    /// writeback, COP1 producer and outstanding stall across a cut.
+    #[inline(always)]
+    fn finish_instruction(
+        &mut self,
+        instruction: u32,
+        flow: InstructionFlow,
+        count_writeback: Option<u8>,
+        prefetched: bool,
+    ) -> Result<(), ExecutionExit> {
+        let next_pc = VirtualAddress(self.cpu.pc.0.wrapping_add(4));
+        let (pc, delay_slot) = match flow {
             InstructionFlow::Sequential => match self.cpu.delay_slot {
                 Some(slot) => {
                     self.completed_slot_hint(slot, instruction);
@@ -587,7 +626,6 @@ impl Machine {
         };
         self.cpu.pc = pc;
         self.cpu.delay_slot = delay_slot;
-        self.cpu.time = time;
         if let Some(stall) = self.cpu_stall.as_mut() {
             if let Some(register) = count_writeback {
                 // The ALU has read the earlier operand. Only schedule this
@@ -602,10 +640,7 @@ impl Machine {
             }
             stall.retire(instruction, self.stall_accrued);
         }
-        if DRAW_PENDING || !self.rdp_output_pending() {
-            self.advance_tick(time, true);
-        }
-        Ok(used_ir)
+        Ok(())
     }
 
     /// A stall tick issues no instruction or interrupt and still clocks the
@@ -643,14 +678,20 @@ impl Machine {
             if self.start_rsp_lead() {
                 return Ok(true);
             }
-            if let Some((rsp, mut dpc)) = self.rsp_with_dpc()
-                && let Err(exit) = rsp.cpu_clock_tick(&mut dpc)
-            {
-                return Err(self.rsp_exit(exit));
-            }
+            self.issue_rsp_tick()?;
             return Ok(true);
         }
         Ok(false)
+    }
+
+    /// An ordinary RSP tick or its retry after a refusal.
+    fn issue_rsp_tick(&mut self) -> Result<(), ExecutionExit> {
+        let (rsp, mut dpc) = self.rsp_with_dpc().expect("active or pending RSP tick");
+        let issued = rsp
+            .cpu_clock_tick(&mut dpc)
+            .map_err(|exit| self.rsp_exit(exit))?;
+        self.rsp_blocks.record_outside(u64::from(issued));
+        Ok(())
     }
 
     /// Advances timers, devices and DMA to `time` after the instruction there,
@@ -963,10 +1004,11 @@ impl Machine {
     /// time and a local RSP: no device is due before the deadline, Count
     /// does not reach Compare, the request's event is not passed and the RSP
     /// moves no DMA. A running RSP clocks its local instructions through the
-    /// window, as `project_idle_rsp_clocks` does for idle loops; COP0 and
-    /// BREAK stop it before their tick. Returns whether any ticks passed, or
-    /// the exit of a local RSP fault, which keeps that RSP tick owed. The loop
-    /// steps the limiting tick itself and may skip again after it.
+    /// window, as `project_idle_rsp_clocks` does for idle loops. Nonlocal
+    /// COP0 moves and BREAK stop it before their tick. Returns whether any
+    /// ticks passed, or the exit of a local RSP fault, which keeps that RSP
+    /// tick owed. The loop steps the limiting tick itself and may skip again
+    /// after it.
     fn skip_stall_ticks(
         &mut self,
         request: &RunRequest,
@@ -1922,50 +1964,27 @@ impl Machine {
             return Self::reserved_instruction(instruction);
         }
         let full = cop0.full_fpr_width();
-        let register = transfer.register;
         let gpr = transfer.gpr;
-        match transfer.kind {
-            Cop1TransferKind::ReadWord => {
-                self.write_register(gpr, sign_extend_word(self.cop1.read_word(register, full)));
-            }
-            Cop1TransferKind::ReadDoubleword => {
-                self.write_register(gpr, self.cop1.read_doubleword(register, full));
-            }
-            Cop1TransferKind::ReadControl => {
-                let value = if register == 0 {
-                    Cop1::IMPLEMENTATION
+        match transfer.execute(&mut self.cop1, full, self.cpu.gpr[gpr]) {
+            TransferResult::Read(value) => self.write_register(gpr, value),
+            TransferResult::Written => {}
+            TransferResult::Exception => {
+                // The pinned CTC1 cycle probes observe the following move's
+                // coprocessor in Cause.CE. Inspect only a resident word,
+                // without issuing the move or triggering a second fault.
+                let ce = if self.cpu_stall.is_some() && self.cpu.delay_slot.is_none() {
+                    match self
+                        .cached_kernel_instruction(self.successor_pc())
+                        .map(|word| word & 0xffe0_07ff)
+                    {
+                        Some(0x4400_0000) => 1,                       // MFC1
+                        Some(0x4800_0000) if cop0.cop2_usable() => 2, // MFC2
+                        _ => 0,
+                    }
                 } else {
-                    self.cop1.fcsr()
+                    0
                 };
-                self.write_register(gpr, sign_extend_word(value));
-            }
-            Cop1TransferKind::WriteWord => {
-                self.cop1
-                    .write_word(register, full, self.cpu.gpr[gpr] as u32);
-            }
-            Cop1TransferKind::WriteDoubleword => {
-                self.cop1
-                    .write_doubleword(register, full, self.cpu.gpr[gpr]);
-            }
-            Cop1TransferKind::WriteControl => {
-                if register == 31 && self.cop1.write_fcsr(self.cpu.gpr[gpr] as u32) {
-                    // The pinned CTC1 cycle probes observe the following move's
-                    // coprocessor in Cause.CE. Inspect only a resident word,
-                    // without issuing the move or triggering a second fault.
-                    let ce = if self.cpu_stall.is_some() && self.cpu.delay_slot.is_none() {
-                        match self
-                            .cached_kernel_instruction(self.successor_pc())
-                            .map(|word| word & 0xffe0_07ff)
-                        {
-                            Some(0x4400_0000) => 1,                       // MFC1
-                            Some(0x4800_0000) if cop0.cop2_usable() => 2, // MFC2
-                            _ => 0,
-                        }
-                    } else {
-                        0
-                    };
-                    return Self::floating_point_exception(ce);
-                }
+                return Self::floating_point_exception(ce);
             }
         }
         InstructionFlow::Sequential
@@ -1987,26 +2006,14 @@ impl Machine {
                 i64::from(displacement),
                 unsupported,
             ),
-            Cop1Condition::Compare {
-                fs,
-                ft,
-                single,
-                predicate,
-            } => {
+            Cop1Condition::Compare(op) => {
                 let full = self
                     .cop0
                     .as_ref()
                     .expect("COP1 operations require COP0")
                     .full_fpr_width();
-                // The FR-clear odd double-compare operand behavior is
-                // undefined in the manual and has no pinned hardware case.
-                if !single && !full && (fs | ft) & 1 != 0 {
-                    return Err(unsupported);
-                }
-                if self.cop1.compare(fs, ft, full, single, predicate) {
-                    return Ok(self.computation_exception(1));
-                }
-                Ok(InstructionFlow::Sequential)
+                let result = op.execute(&mut self.cop1, full).ok_or(unsupported)?;
+                Ok(self.finish_computation(result))
             }
         }
     }
@@ -3268,6 +3275,15 @@ impl Machine {
         if access == Access::Store && self.mi_repeat_active() {
             return Err(ExecutionExit::UnsupportedAddress { address, access });
         }
+        let (physical, lanes) = Self::merge_lanes(physical, width, left);
+        Ok((TranslatedAddress { physical, cached }, lanes))
+    }
+
+    fn merge_lanes(
+        physical: PhysicalAddress,
+        width: usize,
+        left: bool,
+    ) -> (PhysicalAddress, Range<usize>) {
         let offset = physical.0 as usize & (width - 1);
         let (start, length, register_start) = if left {
             (physical, width - offset, 8 - width)
@@ -3278,13 +3294,7 @@ impl Machine {
                 7 - offset,
             )
         };
-        Ok((
-            TranslatedAddress {
-                physical: start,
-                cached,
-            },
-            register_start..register_start + length,
-        ))
+        (start, register_start..register_start + length)
     }
 
     /// PI changes only on a read that this answers. Those changes do not feed

@@ -75,12 +75,17 @@ pub(crate) struct Replacement {
     destination: PathBuf,
     selected_sha256: String,
     stored_sha256: Option<String>,
+    incomplete: bool,
     receipt: Option<Box<receipt::Verified>>,
 }
 
 impl Replacement {
     pub(crate) fn missing_card(&self) -> bool {
         self.stored_sha256.is_none()
+    }
+
+    pub(crate) fn incomplete(&self) -> bool {
+        self.incomplete
     }
 
     fn confirm(self, expected: Option<&Self>) -> Result<(), RecoveryError> {
@@ -383,16 +388,20 @@ fn recovery_lock_error(error: io::Error) -> RecoveryError {
 
 fn recovery_destination(
     path: &Path,
-    capacity: usize,
+    sizes: std::ops::RangeInclusive<usize>,
     confirming: bool,
-) -> Result<bool, RecoveryError> {
+) -> Result<Option<usize>, RecoveryError> {
     match fs::symlink_metadata(path) {
-        Ok(meta) if meta.is_file() && meta.len() == capacity as u64 => Ok(true),
+        Ok(meta)
+            if meta.is_file() && usize::try_from(meta.len()).is_ok_and(|n| sizes.contains(&n)) =>
+        {
+            Ok(Some(meta.len() as usize))
+        }
         Ok(_) if confirming => Err(RecoveryError::Changed),
         Ok(_) => Err(RecoveryError::Occupied),
         Err(error) if error.kind() != io::ErrorKind::NotFound => Err(RecoveryError::Storage),
         Err(_) if confirming => Err(RecoveryError::Changed),
-        Err(_) => Ok(false),
+        Err(_) => Ok(None),
     }
 }
 
@@ -415,7 +424,7 @@ fn replace_occupied(
     let _lock = paths.open_lock().map_err(recovery_lock_error)?;
     #[cfg(any(target_os = "linux", windows))]
     let _publication = pinch64_host::lock_save_target(&paths.data).map_err(recovery_lock_error)?;
-    recovery_destination(&paths.data, capacity, true)?;
+    recovery_destination(&paths.data, capacity..=capacity, true)?;
     let stored = read_file(&paths.data, capacity).map_err(|error| match error.kind() {
         io::ErrorKind::NotFound | io::ErrorKind::InvalidData => RecoveryError::Changed,
         _ => RecoveryError::Storage,
@@ -429,6 +438,7 @@ fn replace_occupied(
         destination: fs::canonicalize(&paths.data).map_err(|_| RecoveryError::Changed)?,
         selected_sha256: pinch64_host::sha256_hex(&bytes),
         stored_sha256: Some(pinch64_host::sha256_hex(&stored)),
+        incomplete: stored.len() < bytes.len(),
         receipt: receipt.map(Box::new),
     };
     choice.confirm(confirmed)?;
@@ -448,11 +458,26 @@ pub(crate) fn recover_cartridge(
 ) -> Result<(), RecoveryError> {
     let capacity = image.save_capacity().ok_or(RecoveryError::Invalid)?;
     let paths = SavePaths::cartridge(profile, image);
-    let occupied = recovery_destination(&paths.data, capacity, confirmed.is_some())?;
-    let read = || read_recovery(profile, game, image, &paths, source, capacity);
+    let stored_size = recovery_destination(&paths.data, 0..=capacity, confirmed.is_some())?;
+    let read = || {
+        let (bytes, receipt) = read_recovery(profile, game, image, &paths, source, capacity)?;
+        // A legacy export marker cannot identify the selected bytes.
+        // Keep refusing it for an incomplete destination, including if
+        // it replaced a digest receipt while confirmation was open.
+        if stored_size.is_some_and(|size| size < capacity)
+            && receipt.as_ref().is_some_and(|r| !r.binds_content())
+        {
+            return Err(if confirmed.is_some() {
+                RecoveryError::Changed
+            } else {
+                RecoveryError::Occupied
+            });
+        }
+        Ok((bytes, receipt))
+    };
     let (bytes, _) = read()?;
-    if occupied {
-        return replace_occupied(&paths, source, capacity, confirmed, |_| read());
+    if let Some(size) = stored_size {
+        return replace_occupied(&paths, source, size, confirmed, |_| read());
     }
 
     let _lock = paths.open_lock().map_err(recovery_lock_error)?;
@@ -534,13 +559,19 @@ pub(crate) fn recover_card(
         check_output_paths(&protected, &files).map_err(|_| RecoveryError::Invalid)
     };
     check_paths()?;
-    let occupied = recovery_destination(&paths.data, CONTROLLER_PAK_BYTES, false).map_err(
-        |error| match error {
+    // Only numbered cards may displace an incomplete file. A dedicated
+    // card must still prove its identity from a complete image.
+    let minimum = if digest.is_none() {
+        0
+    } else {
+        CONTROLLER_PAK_BYTES
+    };
+    let stored_size = recovery_destination(&paths.data, minimum..=CONTROLLER_PAK_BYTES, false)
+        .map_err(|error| match error {
             RecoveryError::Occupied if confirmed.is_some() => RecoveryError::Changed,
             other => other,
-        },
-    )?;
-    if confirmed.is_some_and(|choice| choice.missing_card() == occupied) {
+        })?;
+    if confirmed.is_some_and(|choice| choice.missing_card() == stored_size.is_some()) {
         return Err(RecoveryError::Changed);
     }
     let select = |stored: Option<&[u8]>| {
@@ -573,8 +604,8 @@ pub(crate) fn recover_card(
         }
         Ok((selected, receipt))
     };
-    if occupied {
-        return replace_occupied(paths, source, CONTROLLER_PAK_BYTES, confirmed, |stored| {
+    if let Some(size) = stored_size {
+        return replace_occupied(paths, source, size, confirmed, |stored| {
             select(Some(stored))
         });
     }
@@ -582,7 +613,7 @@ pub(crate) fn recover_card(
     // Never choose another slot. Bind absence to the actual profile directory
     // and use no-clobber publication even after the player confirms.
     let _lock = paths.open_lock().map_err(recovery_lock_error)?;
-    if recovery_destination(&paths.data, CONTROLLER_PAK_BYTES, false)? {
+    if recovery_destination(&paths.data, minimum..=CONTROLLER_PAK_BYTES, false)?.is_some() {
         return Err(RecoveryError::Changed);
     }
     let (bytes, receipt) = select(None)?;
@@ -592,6 +623,7 @@ pub(crate) fn recover_card(
         destination: directory.join(name),
         selected_sha256: pinch64_host::sha256_hex(&bytes),
         stored_sha256: None,
+        incomplete: false,
         receipt: receipt.map(Box::new),
     }
     .confirm(confirmed)?;

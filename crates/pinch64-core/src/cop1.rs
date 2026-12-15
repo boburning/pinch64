@@ -29,6 +29,42 @@ pub(crate) struct Cop1Binary {
     operation: BinaryOperation,
 }
 
+#[cfg(feature = "native-cpu")]
+pub(crate) enum Cop1Arithmetic {
+    Binary(Cop1Binary),
+    Unary(Cop1Unary),
+    Compare(Cop1Compare),
+}
+
+#[cfg(feature = "native-cpu")]
+impl Cop1Arithmetic {
+    pub(crate) fn max_clocks(&self) -> u32 {
+        match self {
+            Self::Binary(op) => op.operation.long_clocks(op.single),
+            Self::Unary(op) => op.operation.long_clocks(),
+            Self::Compare(_) => 1,
+        }
+    }
+
+    /// Arithmetic only commits the destination on success. Restore causes
+    /// and flags before retrying a trap through ordinary exception delivery.
+    pub(crate) fn try_retire(&self, cop1: &mut Cop1, full: bool) -> Option<u32> {
+        let old = cop1.fcsr;
+        let result = match self {
+            Self::Binary(op) => op.execute(cop1, full),
+            Self::Unary(op) => op.execute(cop1, full),
+            Self::Compare(op) => op.execute(cop1, full)?,
+        };
+        match result {
+            Computation::Complete { clocks } => Some(clocks),
+            Computation::Exception { .. } => {
+                cop1.fcsr = old;
+                None
+            }
+        }
+    }
+}
+
 impl Cop1Binary {
     pub(crate) fn decode(instruction: u32) -> Option<Self> {
         let single = match instruction & 0xffe0_003c {
@@ -51,7 +87,7 @@ impl Cop1Binary {
         })
     }
 
-    pub(crate) fn execute(self, cop1: &mut Cop1, full: bool) -> Computation {
+    pub(crate) fn execute(&self, cop1: &mut Cop1, full: bool) -> Computation {
         cop1.binary_operation(
             self.destination,
             self.left,
@@ -90,6 +126,27 @@ enum UnaryOperation {
         source_single: bool,
         destination_single: bool,
     },
+}
+
+const FIXED_CLOCKS: u32 = 5;
+
+fn root_clocks(single: bool) -> u32 {
+    if single { 29 } else { 58 }
+}
+
+impl UnaryOperation {
+    fn long_clocks(&self) -> u32 {
+        match *self {
+            Self::SquareRoot { single } => root_clocks(single),
+            Self::ToFixed { .. } | Self::FromFixed { .. } => FIXED_CLOCKS,
+            // Only narrowing D to S takes a second clock.
+            Self::ConvertPrecision {
+                source_single: false,
+                destination_single: true,
+            } => 2,
+            Self::Move | Self::Sign { .. } | Self::ConvertPrecision { .. } => 1,
+        }
+    }
 }
 
 impl Cop1Unary {
@@ -132,21 +189,20 @@ impl Cop1Unary {
         })
     }
 
-    pub(crate) fn execute(self, cop1: &mut Cop1, full: bool) -> Computation {
+    pub(crate) fn execute(&self, cop1: &mut Cop1, full: bool) -> Computation {
         let destination = self.destination;
         let source = self.source;
-        let (exception, clocks) = match self.operation {
+        let exception = match self.operation {
             UnaryOperation::Move => {
                 cop1.move_register(destination, source, full);
-                (false, 1)
+                false
             }
             UnaryOperation::SquareRoot { single } => {
                 return cop1.square_root(destination, source, full, single);
             }
-            UnaryOperation::Sign { single, negate } => (
-                cop1.sign_operation(destination, source, full, single, negate),
-                1,
-            ),
+            UnaryOperation::Sign { single, negate } => {
+                cop1.sign_operation(destination, source, full, single, negate)
+            }
             UnaryOperation::ToFixed { single, function } => {
                 return cop1.convert_to_fixed(destination, source, full, single, function);
             }
@@ -156,22 +212,11 @@ impl Cop1Unary {
             UnaryOperation::ConvertPrecision {
                 source_single,
                 destination_single,
-            } => (
-                cop1.convert_precision(
-                    destination,
-                    source,
-                    full,
-                    source_single,
-                    destination_single,
-                ),
-                // Only narrowing D to S takes a second clock.
-                if !source_single && destination_single {
-                    2
-                } else {
-                    1
-                },
-            ),
+            } => {
+                cop1.convert_precision(destination, source, full, source_single, destination_single)
+            }
         };
+        let clocks = self.operation.long_clocks();
         if exception {
             Computation::Exception { clocks }
         } else {
@@ -186,12 +231,30 @@ pub(crate) enum Cop1Condition {
         likely: bool,
         displacement: i16,
     },
-    Compare {
-        fs: usize,
-        ft: usize,
-        single: bool,
-        predicate: u32,
-    },
+    Compare(Cop1Compare),
+}
+
+pub(crate) struct Cop1Compare {
+    fs: usize,
+    ft: usize,
+    single: bool,
+    predicate: u32,
+}
+
+impl Cop1Compare {
+    pub(crate) fn execute(&self, cop1: &mut Cop1, full: bool) -> Option<Computation> {
+        // The FR-clear odd double-compare operand behavior is
+        // undefined in the manual and has no pinned hardware case.
+        if !self.single && !full && (self.fs | self.ft) & 1 != 0 {
+            return None;
+        }
+        let exception = cop1.compare(self.fs, self.ft, full, self.single, self.predicate);
+        Some(if exception {
+            Computation::Exception { clocks: 1 }
+        } else {
+            Computation::Complete { clocks: 1 }
+        })
+    }
 }
 
 impl Cop1Condition {
@@ -208,12 +271,12 @@ impl Cop1Condition {
             0x4620_0030 => false,
             _ => return None,
         };
-        Some(Self::Compare {
+        Some(Self::Compare(Cop1Compare {
             fs: ((word >> 11) & 31) as usize,
             ft: ((word >> 16) & 31) as usize,
             single,
             predicate: word & 15,
-        })
+        }))
     }
 }
 
@@ -248,10 +311,58 @@ pub(crate) enum Cop1TransferKind {
 pub(crate) struct Cop1Transfer {
     pub(crate) kind: Cop1TransferKind,
     pub(crate) gpr: usize,
-    pub(crate) register: usize,
+    register: usize,
+}
+
+pub(crate) enum TransferResult {
+    Read(u64),
+    Written,
+    Exception,
 }
 
 impl Cop1Transfer {
+    /// Move the selected register bits in the current FR mode. A trapping
+    /// control write still commits FCSR on the ordinary exception path.
+    pub(crate) fn execute(&self, cop1: &mut Cop1, full: bool, value: u64) -> TransferResult {
+        let index = self.register;
+        let word = |bits: u32| TransferResult::Read(bits as i32 as u64);
+        match self.kind {
+            Cop1TransferKind::ReadWord => return word(cop1.read_word(index, full)),
+            Cop1TransferKind::ReadDoubleword => {
+                return TransferResult::Read(cop1.read_doubleword(index, full));
+            }
+            Cop1TransferKind::ReadControl => {
+                return word(if index == 0 {
+                    Cop1::IMPLEMENTATION
+                } else {
+                    cop1.fcsr()
+                });
+            }
+            Cop1TransferKind::WriteWord => cop1.write_word(index, full, value as u32),
+            Cop1TransferKind::WriteDoubleword => cop1.write_doubleword(index, full, value),
+            Cop1TransferKind::WriteControl => {
+                if index == 31 && cop1.write_fcsr(value as u32) {
+                    return TransferResult::Exception;
+                }
+            }
+        }
+        TransferResult::Written
+    }
+
+    /// Only CTC1 can fault, and its sole change on failure is FCSR.
+    #[cfg(feature = "native-cpu")]
+    pub(crate) fn try_retire(&self, cop1: &mut Cop1, full: bool, value: u64) -> Option<u64> {
+        let old = cop1.fcsr;
+        match self.execute(cop1, full, value) {
+            TransferResult::Read(value) => Some(value),
+            TransferResult::Written => Some(0),
+            TransferResult::Exception => {
+                cop1.fcsr = old;
+                None
+            }
+        }
+    }
+
     pub(crate) fn decode(instruction: u32) -> Option<Self> {
         let register = ((instruction >> 11) & 31) as usize;
         let kind = match instruction & 0xffe0_07ff {
@@ -280,6 +391,16 @@ enum BinaryOperation {
 }
 
 impl BinaryOperation {
+    fn long_clocks(self, single: bool) -> u32 {
+        match self {
+            BinaryOperation::Add | BinaryOperation::Subtract => 3,
+            BinaryOperation::Multiply if single => 5,
+            BinaryOperation::Multiply => 8,
+            BinaryOperation::Divide if single => 29,
+            BinaryOperation::Divide => 58,
+        }
+    }
+
     fn round<F: Float>(self, left: F, right: F, mode: Round) -> StatusAnd<F> {
         match self {
             Self::Add => left.add_r(right, mode),
@@ -478,14 +599,7 @@ impl Cop1 {
 
     /// Compare the named operands and report an enabled Invalid exception.
     #[must_use = "true means an enabled FPE was raised and the instruction must not retire"]
-    pub(crate) fn compare(
-        &mut self,
-        fs: usize,
-        ft: usize,
-        full: bool,
-        single: bool,
-        predicate: u32,
-    ) -> bool {
+    fn compare(&mut self, fs: usize, ft: usize, full: bool, single: bool, predicate: u32) -> bool {
         let fs = self.read_doubleword(fs, full);
         // In FR-clear single compares, only fs selects the even alias.
         let ft = self.read_doubleword(ft, full || single);
@@ -595,7 +709,7 @@ impl Cop1 {
             (
                 result,
                 u32::from(remainder != 0) * Self::INEXACT,
-                if single { 29 } else { 58 },
+                root_clocks(single),
             )
         };
         if self.signal_flags(flags) {
@@ -642,7 +756,7 @@ impl Cop1 {
             // conversion until the magnitude reaches 2^32.
             let early = long || format.is_subnormal(bits) || magnitude >= limit + format.min_normal;
             return Computation::Exception {
-                clocks: if early { 2 } else { 5 },
+                clocks: if early { 2 } else { FIXED_CLOCKS },
             };
         }
         let width = if long { 64 } else { 32 };
@@ -654,10 +768,14 @@ impl Cop1 {
         // Rounding can still put an in-range word source outside the result range.
         if result.status.contains(Status::INVALID_OP) {
             self.fcsr |= Self::UNIMPLEMENTED_CAUSE;
-            return Computation::Exception { clocks: 5 };
+            return Computation::Exception {
+                clocks: FIXED_CLOCKS,
+            };
         }
         if result.status.contains(Status::INEXACT) && self.signal_flags(Self::INEXACT) {
-            return Computation::Exception { clocks: 5 };
+            return Computation::Exception {
+                clocks: FIXED_CLOCKS,
+            };
         }
         // A word result replaces the entire raw destination and clears its high word.
         self.registers[destination] = if long {
@@ -665,7 +783,9 @@ impl Cop1 {
         } else {
             u64::from(result.value as u32)
         };
-        Computation::Complete { clocks: 5 }
+        Computation::Complete {
+            clocks: FIXED_CLOCKS,
+        }
     }
 
     /// Convert a signed word or long to single or double precision.
@@ -697,11 +817,13 @@ impl Cop1 {
             Double::from_i128_r(i128::from(value), round).map(|float| float.to_bits())
         };
         if result.status.contains(Status::INEXACT) && self.signal_flags(Self::INEXACT) {
-            return Computation::Exception { clocks: 5 };
+            return Computation::Exception {
+                clocks: FIXED_CLOCKS,
+            };
         }
         self.registers[destination] = result.value as u64;
         Computation::Complete {
-            clocks: if value == 0 { 2 } else { 5 },
+            clocks: if value == 0 { 2 } else { FIXED_CLOCKS },
         }
     }
 
@@ -787,13 +909,7 @@ impl Cop1 {
         let clocks = if short(left) || short(right) {
             2
         } else {
-            match operation {
-                BinaryOperation::Add | BinaryOperation::Subtract => 3,
-                BinaryOperation::Multiply if single => 5,
-                BinaryOperation::Multiply => 8,
-                BinaryOperation::Divide if single => 29,
-                BinaryOperation::Divide => 58,
-            }
+            operation.long_clocks(single)
         };
         if self.write_computation_result(destination, &format, round, result) {
             Computation::Exception { clocks }

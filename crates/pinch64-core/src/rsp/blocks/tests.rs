@@ -3,7 +3,7 @@
 //! Compiled blocks against the interpreter on generated microcode: the full
 //! hashed RSP state and each window's result must match.
 
-use super::{Blocks, MAX_ENTRIES, interpreted};
+use super::{Blocks, MAX_ENTRIES, RspIssueStats, interpreted};
 use crate::rsp::{NoLocalDpc, Rsp};
 use crate::{GuestTime, PhysicalAddress};
 use sha2::{Digest, Sha256};
@@ -210,7 +210,21 @@ fn compare(seed: u64, blocks: &mut Blocks) {
     let mut raw = program(&mut random);
     let mut candidate = raw.clone();
     let mut now = random.below(3) + 30;
+    let mut saved = raw.clone();
+    let mut single = Blocks::interpreter();
+    single.enable_issue_stats();
+    let total = |s: RspIssueStats| s.generated + s.helpers + s.jumps + s.outside;
+    let start = total(blocks.issue_stats().unwrap());
     for window in 0..40 {
+        match random.below(12) {
+            // Restore an earlier state, as a lead does, with its own IMEM.
+            0 => {
+                raw.clone_from(&saved);
+                candidate.clone_from(&saved);
+            }
+            1 => saved.clone_from(&raw),
+            _ => {}
+        }
         if random.below(12) == 0 {
             // A CPU or DMA write replaces a word between windows.
             let index = random.below(u64::from(PROGRAM_WORDS)) as u32;
@@ -231,9 +245,14 @@ fn compare(seed: u64, blocks: &mut Blocks) {
             random.below(60)
         };
         let time = GuestTime::from_ticks(now);
-        let expected = raw.run_local_clocks_mode::<false>(time, limit, &mut Blocks::interpreter());
+        let expected = raw.run_local_clocks_mode::<false>(time, limit, &mut single);
         let result = candidate.run_local_clocks(time, limit, blocks);
         assert_eq!(result, expected, "seed {seed}, window {window}");
+        assert_eq!(
+            total(blocks.issue_stats().unwrap()) - start,
+            single.issue_stats().unwrap().outside,
+            "local issues at seed {seed}, window {window}"
+        );
         assert_eq!(
             digest(&candidate),
             digest(&raw),
@@ -254,6 +273,7 @@ fn compare(seed: u64, blocks: &mut Blocks) {
 fn enabled() -> Blocks {
     let mut blocks = Blocks::default();
     blocks.set_enabled(true);
+    blocks.enable_issue_stats();
     blocks
 }
 
@@ -284,6 +304,24 @@ fn compiled_blocks_match_the_interpreter_on_many_seeds() {
         compare(seed, &mut blocks);
     }
     eprintln!("{:?}", blocks.stats());
+}
+
+#[test]
+fn local_sp_moves_do_not_build_refused_blocks() {
+    let mut rsp = Rsp::default();
+    let status = 0x4001_2000; // mfc0 r1, SP_STATUS
+    for (index, word) in [status, MTC0_SEMAPHORE, BREAK].into_iter().enumerate() {
+        assert!(rsp.write_local_word(PhysicalAddress(0x0400_1000 + 4 * index as u32), word));
+    }
+    rsp.enable_cpu_clock();
+    assert!(rsp.write_reg(PhysicalAddress(0x0404_0010), 1));
+    rsp.semaphore = true;
+    let mut blocks = enabled();
+    let (_, exit) = rsp.run_local_clocks(GuestTime::from_ticks(0), 30, &mut blocks);
+    assert_eq!(exit, None);
+    assert_eq!(rsp.pc, 8);
+    assert!(!rsp.semaphore);
+    assert_eq!(blocks.stats().builds, 0);
 }
 
 #[test]
@@ -332,6 +370,53 @@ fn a_block_takes_the_interpreters_clocks_and_exit_pipeline() {
     );
     assert_eq!(blocks.stats().runs, 2);
     assert_eq!(blocks.stats().clocks, 12);
+    // Three ordinary issues in the short window and one at the target.
+    // Neither load waits nor the idle tick after the slot issue a word.
+    assert_eq!(
+        blocks.issue_stats().unwrap(),
+        RspIssueStats {
+            generated: 8,
+            outside: 4,
+            ..Default::default()
+        }
+    );
+}
+
+#[test]
+fn issues_count_words_even_when_a_jump_emits_zero_or_two_operations() {
+    let mut rsp = Rsp::default();
+    let mut blocks = enabled();
+    for (index, word) in [
+        0x0800_0002, // j 8, resolved by the block exit
+        VMUDH,       // interpreted slot
+        0x2401_0018, // addiu r1, r0, 24
+        0x0020_f809, // jalr r31, r1 (read target and write link)
+        0x27e2_0000, // addiu r2, r31, 0
+        BREAK,
+        BREAK,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert!(rsp.write_local_word(PhysicalAddress(0x0400_1000 + 4 * index as u32), word));
+    }
+    rsp.enable_cpu_clock();
+    assert!(rsp.write_reg(PhysicalAddress(0x0404_0010), 1));
+    rsp.try_block(&mut blocks, 20).unwrap();
+    assert_eq!(rsp.pc, 8);
+    assert_eq!(blocks.stats().segment_calls, 0);
+    rsp.try_block(&mut blocks, 20).unwrap();
+    assert_eq!((rsp.pc, rsp.registers[2]), (24, 20));
+    assert_eq!(blocks.stats().segment_calls, 1);
+    assert_eq!(
+        blocks.issue_stats().unwrap(),
+        RspIssueStats {
+            generated: 3,
+            helpers: 1,
+            jumps: 1,
+            outside: 0
+        }
+    );
 }
 
 #[test]
@@ -372,7 +457,7 @@ fn entry_pipelines_share_code_compiled_on_first_fit() {
     let mut idle = rsp.clone();
     idle.pc = 4;
     let mut waiting = rsp.clone();
-    assert_eq!(waiting.cpu_clock_tick(&mut NoLocalDpc), Ok(()));
+    assert_eq!(waiting.cpu_clock_tick(&mut NoLocalDpc), Ok(true));
     assert_eq!(waiting.pc, 4);
     assert_ne!(waiting.pipeline, idle.pipeline);
 
@@ -380,11 +465,17 @@ fn entry_pipelines_share_code_compiled_on_first_fit() {
     // Too short a window builds the entry without compiling it.
     assert_eq!(idle.try_block(&mut blocks, 2), None);
     assert_eq!(blocks.stats().compiled, 0);
+    assert_eq!(blocks.stats().segment_calls, 0);
     let idle_clocks = idle.try_block(&mut blocks, 100).expect("fits");
     let waiting_clocks = waiting.try_block(&mut blocks, 100).expect("fits");
     assert_eq!((idle_clocks, waiting_clocks), (3, 5));
     let stats = blocks.stats();
     assert_eq!((stats.builds, stats.compiled, stats.runs), (2, 1, 2));
+    assert!(stats.enabled);
+    assert_eq!(stats.segment_calls, 2);
+    blocks.set_enabled(false);
+    assert!(!blocks.stats().enabled);
+    assert_eq!(blocks.stats().segment_calls, 2);
 }
 
 #[test]
@@ -449,4 +540,59 @@ fn vector_words_inside_a_block_feed_native_segments_and_fill_a_slot() {
     let stats = blocks.stats();
     // LQV, VMUDH, MFC2 and SQV ran inside the one block, from PC 0.
     assert_eq!((stats.runs, stats.interpreted), (1, 4), "{stats:?}");
+    assert_eq!(stats.segment_calls, 2); // ADDIU and BGTZ straddle interpreted words.
+}
+
+#[test]
+fn a_plan_with_only_vector_transfers_makes_no_generated_calls() {
+    let mut rsp = Rsp::default();
+    // LDV v2[12], -8(r1) stops at byte 15. SDV v2[12], 8(r1)
+    // wraps in the register, so its last four bytes come from v2[0..4].
+    let transfer = 3 << 11 | 12 << 7;
+    let load = i_type(0x32, 1, 2, transfer | 0x7f);
+    let store = i_type(0x3a, 1, 2, transfer | 1);
+    for (index, word) in [load, store, BREAK].into_iter().enumerate() {
+        assert!(rsp.write_local_word(PhysicalAddress(0x0400_1000 + 4 * index as u32), word));
+    }
+    rsp.enable_cpu_clock();
+    assert!(rsp.write_reg(PhysicalAddress(0x0404_0010), 1));
+    let mut blocks = enabled();
+    // Reuse the same plan with a different live base and source bytes.
+    for (base, byte) in [(6u32, 0xab), (32, 0xcd)] {
+        let mut machine = rsp.clone();
+        machine.registers[1] = base;
+        machine
+            .memory
+            .write_dmem(base.wrapping_sub(8), &[1, 2, 3, byte, 5, 6, 7, 8]);
+        assert!(machine.try_block(&mut blocks, 100).is_some());
+        assert_eq!(
+            machine.memory.read_dmem::<8>(base + 8),
+            [1, 2, 3, byte, 0, 0, 0, 0]
+        );
+        assert_eq!(machine.pc, 8);
+    }
+    let stats = blocks.stats();
+    assert_eq!((stats.compiled, stats.runs, stats.interpreted), (1, 2, 4));
+    assert_eq!(stats.segment_calls, 0);
+}
+
+#[test]
+fn a_restored_imem_runs_its_own_block() {
+    let mut rsp = Rsp::default();
+    for (index, word) in [0x2401_0001, 0x2402_0002, BREAK].into_iter().enumerate() {
+        let address = PhysicalAddress(0x0400_1000 + 4 * index as u32);
+        assert!(rsp.write_local_word(address, word)); // addiu r1, 1; addiu r2, 2
+    }
+    rsp.enable_cpu_clock();
+    assert!(rsp.write_reg(PhysicalAddress(0x0404_0010), 1));
+    let saved = rsp.clone();
+    // Run the block of a replaced word, then restore the saved IMEM.
+    assert!(rsp.write_local_word(PhysicalAddress(0x0400_1000), 0x2401_0007));
+    let mut blocks = enabled();
+    assert_eq!(rsp.try_block(&mut blocks, 100), Some(2));
+    assert_eq!(rsp.registers[1], 7);
+    rsp.clone_from(&saved);
+    assert_eq!(rsp.try_block(&mut blocks, 100), Some(2));
+    assert_eq!(rsp.registers[1..3], [1, 2]);
+    assert_eq!(blocks.stats().builds, 2);
 }

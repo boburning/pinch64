@@ -97,11 +97,15 @@ fn confirmation_cannot_follow_changed_files() {
     assert_eq!(fs::read(&paths.data).unwrap(), competing);
     fs::write(&paths.data, b"short").unwrap();
     assert_eq!(commit(), Err(RecoveryError::Changed));
+    let short = prompt(profile, &source);
+    assert!(short.incomplete());
+    fs::write(&paths.data, b"other").unwrap();
     assert_eq!(
-        recover_card(profile, &source, None),
-        Err(RecoveryError::Occupied)
+        recover_card(profile, &source, Some(&short)),
+        Err(RecoveryError::Changed)
     );
-    assert_eq!(fs::read(&paths.data).unwrap(), b"short");
+    assert_eq!(fs::read(&paths.data).unwrap(), b"other");
+    assert!(!previous(&paths, b"short").exists());
     fs::remove_file(&paths.data).unwrap();
     assert_eq!(commit(), Err(RecoveryError::Changed));
     assert!(prompt(profile, &source).missing_card());
@@ -109,6 +113,46 @@ fn confirmation_cannot_follow_changed_files() {
     assert!(!previous(&paths, &stored).exists());
     assert_eq!(fs::read(&source).unwrap(), selected);
     assert!(!SavePaths::pak(profile, 1).data.exists());
+}
+
+#[test]
+fn numbered_restore_retains_truncated_and_empty_destinations() {
+    let root = scratch("restore-short-card");
+    let profile = &root.0;
+    let selected = pinch64_host::new_controller_pak(42);
+    for (slot, stored) in [b"short".as_slice(), b""].into_iter().enumerate() {
+        let paths = SavePaths::pak(profile, slot);
+        let source = retain(&paths, selected.as_slice());
+        fs::write(&paths.data, stored).unwrap();
+        let preserved = previous(&paths, stored);
+
+        let choice = prompt(profile, &source);
+        assert!(choice.incomplete());
+        assert!(!choice.missing_card());
+        assert_eq!(fs::read(&paths.data).unwrap(), stored);
+        assert!(!preserved.exists());
+
+        let commit = || recover_card(profile, &source, Some(&choice));
+        let lock = paths.open_lock().unwrap();
+        assert_eq!(commit(), Err(RecoveryError::InUse));
+        drop(lock);
+
+        fs::write(&preserved, b"unrelated backup").unwrap();
+        assert_eq!(commit(), Err(RecoveryError::Storage));
+        assert_eq!(fs::read(&paths.data).unwrap(), stored);
+        assert_eq!(fs::read(&preserved).unwrap(), b"unrelated backup");
+        assert_eq!(fs::read(&source).unwrap(), selected.as_slice());
+        fs::remove_file(&preserved).unwrap();
+
+        commit().unwrap();
+        assert_eq!(fs::read(&paths.data).unwrap(), selected.as_slice());
+        assert_eq!(fs::read(&source).unwrap(), selected.as_slice());
+        assert_eq!(fs::read(&preserved).unwrap(), stored);
+        assert_eq!(
+            recover_card(profile, &preserved, None),
+            Err(RecoveryError::Invalid)
+        );
+    }
 }
 
 #[test]
@@ -222,6 +266,19 @@ fn matching_names_outside_the_profile_and_aliased_files_are_not_choices() {
         invalid(&source);
         fs::remove_file(&source).unwrap();
         fs::write(&source, &selected).unwrap();
+
+        let short = root.0.join("short.mpk");
+        fs::write(&short, b"short").unwrap();
+        fs::remove_file(&paths.data).unwrap();
+        symlink(&short, &paths.data).unwrap();
+        assert_eq!(
+            recover_card(&profile, &source, None),
+            Err(RecoveryError::Occupied)
+        );
+        assert_eq!(fs::read_link(&paths.data).unwrap(), short);
+        assert_eq!(fs::read(&short).unwrap(), b"short");
+        fs::remove_file(&paths.data).unwrap();
+        fs::write(&paths.data, &stored).unwrap();
     }
     let choice = prompt(&profile, &source);
     for (file, alias) in [(&source, &other.lock), (&paths.data, &other.data)] {
@@ -234,6 +291,14 @@ fn matching_names_outside_the_profile_and_aliased_files_are_not_choices() {
     }
     assert_eq!(fs::read(&source).unwrap(), selected);
     assert_eq!(fs::read(&paths.data).unwrap(), stored);
+
+    let oversized = vec![0x16; CONTROLLER_PAK_BYTES + 1];
+    fs::write(&paths.data, &oversized).unwrap();
+    assert_eq!(
+        recover_card(&profile, &source, None),
+        Err(RecoveryError::Occupied)
+    );
+    assert_eq!(fs::read(&paths.data).unwrap(), oversized);
 }
 
 #[test]
@@ -281,6 +346,15 @@ fn dedicated_restore_requires_mountable_cards_and_the_surviving_owner() {
         assert_eq!(fs::read(&paths.data).unwrap(), unusable);
         fs::write(&paths.data, &stored).unwrap();
     }
+
+    fs::write(&paths.data, b"short").unwrap();
+    assert_eq!(
+        recover_card(&profile, &source, None),
+        Err(RecoveryError::Occupied)
+    );
+    assert_eq!(commit(), Err(RecoveryError::Changed));
+    assert_eq!(fs::read(&paths.data).unwrap(), b"short");
+    fs::write(&paths.data, &stored).unwrap();
 
     recover_card(&profile, &source, Some(&prompt(&profile, &source))).unwrap();
     assert_eq!(fs::read(&paths.data).unwrap(), selected);

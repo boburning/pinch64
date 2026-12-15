@@ -72,13 +72,13 @@ impl MemoryObjective {
         }
     }
 
-    pub fn json(&self, sample: &MemorySample) -> serde_json::Value {
+    pub fn json(&self, sample: &MemorySample, budget: u32) -> serde_json::Value {
         serde_json::json!({
             "physical": hex32(self.physical),
             "expected": lower_hex(&self.expected),
             "actual": sample.actual.as_deref().map(lower_hex),
             "matched": sample.matched,
-            "status": sample.status(),
+            "status": sample.status(budget),
             "after_request": sample.after_request,
             "ticks": sample.ticks,
         })
@@ -90,18 +90,41 @@ impl MemorySample {
         self.halted || self.matched || self.actual.is_none()
     }
 
-    /// Called after termination: an unmatched observable sample exhausted the
-    /// caller's field-request budget. A halt never turns into success merely
-    /// because the marker was also present at that boundary.
-    pub fn status(&self) -> &'static str {
+    /// A failed checkpoint can stop between samples with budget left.
+    /// A halt takes priority even if the marker was also present.
+    pub fn status(&self, budget: u32) -> &'static str {
         if self.halted {
             "halted"
         } else if self.actual.is_none() {
             "unobservable"
         } else if self.matched {
             "matched"
+        } else if self.after_request < budget {
+            "interrupted"
         } else {
             "budget_exhausted"
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn interruption_keeps_the_last_observation_with_budget_left() {
+        let objective = parse_memory_objective("0x400:ff").unwrap();
+        let sample = MemorySample {
+            actual: Some(vec![0xab]),
+            matched: false,
+            halted: false,
+            after_request: 1,
+            ticks: 123,
+        };
+        let report = objective.json(&sample, 2);
+        assert_eq!(report["status"], "interrupted");
+        assert_eq!(report["actual"], "ab");
+        assert_eq!(report["after_request"], 1);
+        assert_eq!(sample.status(1), "budget_exhausted");
     }
 }

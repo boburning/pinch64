@@ -182,8 +182,9 @@ For a development comparison with the reference CPU, configure a second
 build tree with `-DPINCH64_QT_NATIVE_CPU=ON -DPINCH64_QT_TESTS=ON`. Build
 and run the same workflow in that tree. This enables the experimental
 native CPU for the session worker, including reference fallback. The guest
-fixture runs a short register loop so the test can check that generated code
-actually retired instructions. Use disposable profiles for comparisons.
+fixture runs two loops so the test can check that generated code retired
+instructions and a previously compiled block ran again after **Restart
+game**. Use disposable profiles for comparisons.
 Ordinary builds leave the option off. Set it explicitly to `OFF` when
 reusing a configured tree for the reference CPU.
 
@@ -321,9 +322,12 @@ Open stops before mounting cards if the selected image has an existing
 save but no detected cartridge save hardware, or if its save has the wrong
 length. The message identifies the file, including for a game inside a ZIP.
 Close other sessions and keep the original file. Try the build that wrote it
-with a copy of the profile. To start fresh, move the file and any matching
-`.sav.previous` folder somewhere safe outside the profile first. If the game has detected save hardware, you can
-also import a matching backup into the empty location before opening it.
+with a copy of the profile. If the game has detected save hardware and
+the file is shorter than expected, leave it in place. Use **Game setup →
+Import cartridge save…** with a verified export or retained generation.
+If the file is larger than expected, move it somewhere safe before
+importing. To start fresh, move both the file and any matching
+`.sav.previous` folder outside the profile first.
 The raw format cannot distinguish different boards with the same capacity.
 
 Pause shows the selected cartridge save device and capacity. A game can
@@ -423,6 +427,9 @@ keyboard or pointer for menus when controller 1 has no gamepad.
 Choose **Swap here** on a second gamepad to exchange their ports. Paks
 and button settings stay with their ports. Moves and swaps apply to the
 current connections. A disconnected seat stays reserved for **Reconnect**.
+To fill that seat with a gamepad already assigned elsewhere, choose
+**Select** on that gamepad and **Replace** on the disconnected controller.
+This leaves the original port without that pad. Its Pak stays with the port.
 If a device connects or disconnects during selection, choose again.
 
 In Pause, open **Gamepad controls…** and choose a controller. If a connected
@@ -775,6 +782,11 @@ A numbered card can hold several games and is identified by slot.
 **Cancel** leaves the card untouched.
 **Restore whole card** replaces every game’s data on the card. A numbered
 card is restored byte for byte, even if the selected copy is damaged.
+If the stored numbered card is shorter than 32 KiB, the confirmation
+identifies it as incomplete. Pinch64 keeps the remaining bytes in the
+card’s history folder before replacing it. That short file cannot be
+mounted or selected as a whole card. Larger files still block restoration.
+
 For a dedicated game card, both versions must match the existing owner
 and pass the automatic mount checks. The player retains the selected copy
 in place and any displaced bytes in the card’s history folder. Later saves rotate
@@ -833,7 +845,7 @@ player checks the enclosing folder name and the SHA-256 of the save
 bytes against the raw filename. Use trusted copies. Checksums detect
 accidental changes but cannot authenticate a file or its origin.
 
-If the destination is empty, import creates the save. If it contains a
+If the destination is missing, import creates the save. If it contains a
 regular save of the expected size, **Replace cartridge save?** shows the
 game, selected copy and stored save path. Check which progress you want.
 The digest in the path identifies the game. It cannot tell which copy
@@ -841,7 +853,15 @@ has better progress. Choose **Cancel** to leave both files alone, or
 **Replace cartridge save** to keep the selected file and restore its bytes.
 The player retains different displaced bytes in the save’s `.previous`
 folder before replacing the stored file. Recovery copies rotate during
-later saves. A folder or a file of the wrong size blocks this action.
+later saves.
+
+If the stored save is shorter than expected, including zero bytes, use
+a completed copy with `complete.sha256` or a retained generation.
+The confirmation identifies the incomplete save. Pinch64 preserves
+its remaining bytes in the history folder before replacement. You can
+keep those bytes for investigation, but they cannot be loaded as a full
+save. A folder, an oversized file or an older empty completion marker
+paired with a short destination still blocks replacement.
 
 In the confirmation, check the game or card at the top. Use Up and Down
 to review the warning and both paths before replacing progress. On a controller,
@@ -899,6 +919,12 @@ Compare `native_retired` and `reference_retired` for generated and fallback
 instructions. `entries` includes calls that exit before committing an
 instruction (`zero_retirement_entries`). `compiled_regions`, `compiled_bytes`
 and `compilation_ns` measure compilation, which is part of worker time.
+After **Restart game**, `reused_blocks` counts distinct blocks compiled
+before the restart that have since retired instructions. `reused_retired`
+counts those instructions as a subset of `native_retired`. Reusing code
+does not add to compilation totals. Only the current game can keep
+[productive blocks](../../docs/EXECUTION_STRATEGY.md#pinch64-architectural-assessment)
+in memory across a restart. A successful state load drops them.
 These totals start over on a new session, restart or successful state load.
 Pausing, canceling a restart or refusing a load preserves them.
 
@@ -931,6 +957,34 @@ shorten the wait and host scheduling can extend it. Paused idle time and
 opening a game are excluded. Totals last until the session ends. These
 worker deadlines do not measure display presentation or input latency.
 
+For a paired run, set `PINCH64_INPUT_DIGEST=1` before opening the game.
+The diagnostic report then includes `session.input_sha256` for the
+effective four-port inputs sampled by the worker after mapping. It covers
+the same requests as `worker_pacing.requests`, including across resets and
+state loads. Paused idle time and UI events add no samples. Open a new
+session to start over. See [headless comparisons](../../docs/TESTING.md)
+for the matching `--input-digest` format. This fingerprint can identify
+known input sequences. Leave it off for ordinary reports.
+
+During a game, `session.input_sampling` measures the handoff from the Qt
+thread to the worker. It tracks the mapped keyboard state and the set of
+mapped gamepad states (`keyboard` and `gamepads`) separately, before
+combining them and applying stick settings or guest port preferences.
+A pad connecting or disappearing can change that set. Repeating an unchanged
+state adds no sample.
+
+For each source, `samples` counts requests that picked up a change.
+`superseded` counts earlier changes replaced before those pickups. For
+example, pressing and releasing a key between requests can contribute one
+sample and one superseded change even if the guest sees a neutral controller.
+`last_request` uses the one-based `worker_pacing` count, or zero before
+the first sample. `last_wait_ns`, `max_wait_ns` and `total_wait_ns` measure
+time from publication of the latest change to pickup, using a monotonic
+clock. Leaving gameplay discards pending changes. Totals last until the
+session ends. The report contains no input values, device identifiers or
+event timestamps from this measurement. It excludes physical input delay,
+time before publication, guest polling and display latency.
+
 The optional `worker_window` reports the last complete interval in the
 current run. It counts whole requests until `guest_ns` reaches one second
 of guest time, even if no image arrives. Its `work_ns` uses the same step
@@ -962,6 +1016,15 @@ with silence. The first batch after a pause, guest audio gap, state load
 or device reset starts a new interval. Session totals survive these breaks
 and clear on End session. These observations cover the player queue before
 SDL conversion. They cannot establish audible gaps or device latency.
+
+In `audio_callback`, `queued_frames` is the number of 48 kHz stereo frames
+still in the player queue when the report is requested. Queue depth and
+SDL pull totals come from one observation, even when the worker has not
+published another field. The producer totals and `low_at_step_start`
+reflect the latest worker publication. A running measurement can sample
+`PlayerModel::diagnosticReport` during a stall and again after recovery.
+The pause menu requests its report after clearing the queue, so its
+current depth is zero. Use the session totals there to assess prior demand.
 
 The `audio_callback` demand counters cover positive SDL pull requests
 during active playback. After a pull, the queue has low reserve if it

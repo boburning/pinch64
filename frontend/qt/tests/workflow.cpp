@@ -14,6 +14,7 @@
 #include <QKeyEvent>
 #include <QMimeData>
 #include <QPointer>
+#include <QScopeGuard>
 #include <QQmlApplicationEngine>
 #include <QQuickStyle>
 #include <QQuickWindow>
@@ -146,7 +147,7 @@ void verifyGuestVulkan(const QJsonObject &report)
         QCOMPARE(rdram, QStringLiteral("mirrored"));
 }
 
-void verifyNativeCpu(const QJsonValue &cpu, bool hasRun)
+void verifyNativeCpu(const QJsonValue &cpu, bool hasRun, bool reused = false)
 {
 #ifdef PINCH64_QT_NATIVE_CPU
     QVERIFY(cpu.isObject());
@@ -157,8 +158,14 @@ void verifyNativeCpu(const QJsonValue &cpu, bool hasRun)
     }
     const auto compilationNs = counters.value("compilation_ns").toInteger(-1);
     QVERIFY(hasRun ? compilationNs >= 0 : compilationNs == 0);
+    const auto blocks = counters.value("reused_blocks").toInteger(-1);
+    const auto retired = counters.value("reused_retired").toInteger(-1);
+    QVERIFY(reused ? blocks > 0 : blocks == 0);
+    QVERIFY(reused ? retired >= blocks : retired == 0);
+    QVERIFY(retired <= counters.value("native_retired").toInteger(-1));
 #else
     Q_UNUSED(hasRun);
+    Q_UNUSED(reused);
     QVERIFY(cpu.isUndefined());
 #endif
 }
@@ -178,6 +185,7 @@ public:
 
 private slots:
     void keyboardProfile();
+    void requestInputDigest();
     void playPauseAndReturn();
     void compactCardConfirmation();
     void compactArchiveChoice();
@@ -269,11 +277,20 @@ void Workflow::compactArchiveChoice()
     QVERIFY(games->setProperty("model", QStringList{path.arg(1), path.arg(2), path.arg(3), tall, path.arg(5)}));
     QVERIFY(QMetaObject::invokeMethod(dialog, "open"));
     QTRY_VERIFY(games->hasActiveFocus());
+    QCOMPARE(games->property("currentIndex").toInt(), -1);
+    auto *openGame = item(window, "openArchiveGame");
+    QVERIFY(openGame && !openGame->isEnabled());
     for (int i = 0; i < 3; ++i) {
         QTest::keyClick(window, Qt::Key_Down);
         QTRY_COMPARE(games->property("currentIndex").toInt(), i);
         auto *row = games->property("currentItem").value<QQuickItem *>();
         QVERIFY(row);
+        QVERIFY(openGame->isEnabled());
+        const auto *choice = QAccessible::queryAccessibleInterface(row);
+        QVERIFY(choice);
+        QVERIFY(choice->state().selected);
+        QCOMPARE(choice->childCount(), 0);
+        QCOMPARE(choice->text(QAccessible::Name), QStringLiteral("%1 of 5. %2").arg(i + 1).arg(path.arg(i + 1)));
         auto *label = row->property("contentItem").value<QQuickItem *>();
         QVERIFY(label);
         QVERIFY(label->property("text").toString().contains(path.arg(i + 1)));
@@ -492,6 +509,68 @@ void Workflow::declaredExpansionPak()
     QVERIFY(!reopened.expansionConflict());
     reopened.endSession();
     QTRY_COMPARE(reopened.phase(), PlayerModel::Home);
+}
+
+void Workflow::requestInputDigest()
+{
+    QTemporaryDir profile;
+    QVERIFY(profile.isValid());
+    const auto previous = qgetenv("PINCH64_INPUT_DIGEST");
+    const auto restore = qScopeGuard([previous] {
+        if (previous.isNull())
+            qunsetenv("PINCH64_INPUT_DIGEST");
+        else
+            qputenv("PINCH64_INPUT_DIGEST", previous);
+    });
+    qputenv("SDL_AUDIO_DRIVER", "disk");
+    qputenv("SDL_AUDIO_DISK_OUTPUT_FILE", QFile::encodeName(profile.filePath(QStringLiteral("audio.raw"))));
+    const auto game = QUrl::fromLocalFile(QString::fromLocal8Bit(qgetenv("PINCH64_QT_FIXTURE")));
+    for (bool enabled : {false, true}) {
+        qputenv("PINCH64_INPUT_DIGEST", enabled ? "1" : "0");
+        PlayerModel player(profile.path(), {});
+        for (int port = 0; port < 4; ++port)
+            player.setPresence(port, PlayerModel::Empty);
+        player.openPaused(game);
+        QTRY_COMPARE_WITH_TIMEOUT(player.phase(), PlayerModel::Paused, 15000);
+        const auto session = [&] {
+            const auto report = QJsonDocument::fromJson(player.diagnosticReport(nullptr).toUtf8()).object();
+            return report.value("session").toObject();
+        };
+        const auto initial = session();
+        const auto keyboardSamples = [](const QJsonObject &snapshot) {
+            return snapshot.value("input_sampling").toObject().value("keyboard").toObject()
+                .value("samples").toInteger(-1);
+        };
+        QCOMPARE(keyboardSamples(initial), 0);
+        QCOMPARE(initial.contains("input_sha256"), enabled);
+        if (enabled)
+            QCOMPARE(initial.value("input_sha256").toString(),
+                QString::fromLatin1(QCryptographicHash::hash({}, QCryptographicHash::Sha256).toHex()));
+        player.resume();
+        QTRY_VERIFY_WITH_TIMEOUT(player.guestTicks() > 0, 15000);
+        // Changes reach the worker independently of the empty guest ports.
+        // The four-port digest below must still reflect only absent controllers.
+        player.keys(1, true, true);
+        player.keys(1, true, true);
+        QTRY_COMPARE_WITH_TIMEOUT(keyboardSamples(session()), 1, 15000);
+        player.keys(0, true, true);
+        QTRY_COMPARE_WITH_TIMEOUT(keyboardSamples(session()), 2, 15000);
+        player.pause();
+        QTRY_COMPARE_WITH_TIMEOUT(player.phase(), PlayerModel::Paused, 15000);
+        const auto paused = session();
+        QCOMPARE(keyboardSamples(paused), 2);
+        const auto requests = paused.value("worker_pacing").toObject().value("requests").toInteger();
+        QVERIFY(requests > 0);
+        QCOMPARE(paused.contains("input_sha256"), enabled);
+        if (enabled) {
+            const QByteArray samples(requests * 20, '\0');
+            QCOMPARE(paused.value("input_sha256").toString(),
+                QString::fromLatin1(QCryptographicHash::hash(samples, QCryptographicHash::Sha256).toHex()));
+        }
+        player.endSession();
+        QTRY_COMPARE(player.phase(), PlayerModel::Home);
+        QVERIFY(!session().contains("input_sha256"));
+    }
 }
 
 void Workflow::titlePorts()
@@ -1551,7 +1630,8 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     QVERIFY(audio.value("dry_restarts").toInteger(-1) >= 0);
     QVERIFY(audio.value("dropped_frames").toInteger(-1) >= 0);
     const auto pulls = session.value("audio_callback").toObject();
-    QCOMPARE(pulls.size(), 7);
+    QCOMPARE(pulls.size(), 8);
+    QCOMPARE(pulls.value("queued_frames").toInteger(-1), 0);
     QCOMPARE(pulls.value("failed_writes").toInteger(-1), 0);
     QCOMPARE(pulls.value("failed_write_frames").toInteger(-1), 0);
     const auto shortPulls = pulls.value("short_pulls").toInteger(-1);
@@ -1576,6 +1656,23 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     QVERIFY(requests >= lateRequests);
     QVERIFY(lateRequests >= pacing.value("rebases").toInteger());
     QVERIFY(pacing.value("work_ns").toInteger() > 0);
+    const auto sampling = session.value("input_sampling").toObject();
+    QCOMPARE(sampling.size(), 2);
+    for (const auto *source : {"keyboard", "gamepads"}) {
+        const auto stats = sampling.value(QLatin1StringView(source)).toObject();
+        QCOMPARE(stats.size(), 6);
+        for (const auto *key : {"samples", "superseded", "last_request", "last_wait_ns",
+                               "max_wait_ns", "total_wait_ns"}) {
+            QVERIFY2(stats.value(QLatin1StringView(key)).toInteger(-1) >= 0, key);
+        }
+        const auto last = stats.value("last_request").toInteger();
+        QVERIFY(last <= requests);
+        QVERIFY(stats.value("samples").toInteger() <= last);
+        QVERIFY(stats.value("last_wait_ns").toInteger() <= stats.value("max_wait_ns").toInteger());
+        QVERIFY(stats.value("max_wait_ns").toInteger() <= stats.value("total_wait_ns").toInteger());
+    }
+    // The remapped key press and release above produced distinct guest images.
+    QVERIFY(sampling.value("keyboard").toObject().value("samples").toInteger() >= 2);
     QFile executable(QCoreApplication::applicationFilePath());
     QVERIFY(executable.open(QIODevice::ReadOnly));
     const auto buildHash = QCryptographicHash::hash(executable.readAll(), QCryptographicHash::Sha256).toHex();
@@ -1604,6 +1701,7 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     QTRY_VERIFY(visibleFocus(item(window, "reportCloseButton")));
     const auto reopenedReport = QJsonDocument::fromJson(preview->property("text").toString().toUtf8()).object();
     QCOMPARE(reopenedReport.value("session").toObject().value("worker_pacing").toObject(), pacing);
+    QCOMPARE(reopenedReport.value("session").toObject().value("input_sampling").toObject(), sampling);
     auto *reportSave = item(window, "reportSaveButton");
     auto *reportPicker = window->findChild<QObject *>(QStringLiteral("reportPicker"));
     QVERIFY(reportSave && reportPicker);
@@ -1653,6 +1751,7 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     const auto homeReport = QJsonDocument::fromJson(player.diagnosticReport(window).toUtf8()).object();
     QVERIFY(!homeReport.value("session").toObject().contains("save_failures"));
     QVERIFY(!homeReport.value("session").toObject().contains("worker_pacing"));
+    QVERIFY(!homeReport.value("session").toObject().contains("input_sampling"));
     const auto homeBackend = homeReport.value("backend");
     QVERIFY(homeBackend.isObject());
     QVERIFY(!homeBackend.toObject().contains("guest_vulkan"));
@@ -2621,7 +2720,7 @@ void Workflow::restartGame()
     const auto restartedTicks = player.guestTicks();
     QVERIFY(restartedTicks > 0);
     const auto restartedCpu = sessionDiagnostic().value("native_cpu");
-    verifyNativeCpu(restartedCpu, true);
+    verifyNativeCpu(restartedCpu, true, true);
     press(progress);
     QTRY_VERIFY(visibleFocus(close));
     press(item(window, "loadStateButton"));
@@ -3396,6 +3495,43 @@ void Workflow::copyAndEndAfterFailedReturn()
     auto rebootedSave = foreignSave;
     rebootedSave[3] = 0x62; // The intervening boot incremented the first SRAM word.
     QCOMPARE(readBytes(savePath), rebootedSave);
+
+    // A partial numbered file is evidence to retain, never a card to mount.
+    const auto partial = expectedCard.left(123);
+    const auto partialDigest = QCryptographicHash::hash(partial, QCryptographicHash::Sha256).toHex();
+    const auto backup = cardPath + QStringLiteral(".previous/pinch64-%1.raw").arg(QString::fromLatin1(partialDigest));
+    QVERIFY(writeBytes(cardPath, partial));
+    for (bool confirm : {false, true}) {
+        QVERIFY(player.recoverCard(QUrl::fromLocalFile(exported)));
+        QTRY_COMPARE(player.pending(), PlayerModel::ConfirmingRecovery);
+        QTRY_VERIFY(visibleFocus(cancel));
+        QVERIFY(player.restoringIncomplete());
+        QVERIFY(!player.recoveryFailed());
+        verifyRecoveryDescriptions(window, cancel, replace, QStringLiteral("Card 1"),
+                                   QStringLiteral("The stored card is incomplete."));
+        QCOMPARE(readBytes(cardPath), partial);
+        QVERIFY(!QFile::exists(backup));
+        if (confirm)
+            QTRY_VERIFY(replace->isEnabled());
+        press(confirm ? replace : cancel);
+        QTRY_COMPARE(player.pending(), PlayerModel::None);
+        QVERIFY(!player.restoringIncomplete());
+        if (!confirm)
+            QCOMPARE(readBytes(cardPath), partial);
+    }
+    QCOMPARE(readBytes(backup), partial);
+    QCOMPARE(readBytes(cardPath), expectedCard);
+    QCOMPARE(readBytes(exported), expectedCard);
+    PlayerModel cold(profile.path(), {});
+    cold.setRequestedPak(0, PlayerModel::ControllerPak);
+    cold.openGame(fixture);
+    QTRY_COMPARE_WITH_TIMEOUT(cold.phase(), PlayerModel::Playing, 15000);
+    QCOMPARE(cold.installedPaks().first(), PlayerModel::ControllerPak);
+    expectedCard[0x7fe0] = 3;
+    QTRY_COMPARE(readBytes(cardPath), expectedCard);
+    cold.endSession();
+    QTRY_COMPARE(cold.phase(), PlayerModel::Home);
+    QCOMPARE(readBytes(backup), partial);
 }
 
 void Workflow::createControllerCards()
@@ -3877,8 +4013,15 @@ void Workflow::importRecoverySave()
     QCOMPARE(player.phase(), PlayerModel::Home);
     QVERIFY(player.recoveryFeedback().isEmpty());
     QVERIFY(!notice->isVisible());
-    QTRY_VERIFY(visibleFocus(open));
+    QTRY_VERIFY(visibleFocus(importSave));
+    QTest::keyClick(window, Qt::Key_Space);
+    QTRY_VERIFY(pickerReady(window, sourcePicker));
+    QVERIFY(QMetaObject::invokeMethod(sourcePicker, "reject"));
+    waitForPlayer();
+    QTRY_VERIFY(visibleFocus(importSave));
     QVERIFY(!QFile::exists(savePath));
+    QCOMPARE(readBytes(source.fileName()), original);
+    QCOMPARE(readBytes(receipt.fileName()), expectedReceipt);
 
     // An edited save still has the matching name and size.
     auto corrupted = original;
@@ -4072,6 +4215,39 @@ void Workflow::importRecoverySave()
     QTRY_VERIFY(player.recoveryFeedback().startsWith(QStringLiteral("Cartridge save imported")));
     QCOMPARE(readBytes(savePath), original);
     QCOMPARE(readBytes(kept), advanced);
+    QCOMPARE(readBytes(source.fileName()), original);
+
+    // Even with an intact retained generation, ordinary boot must
+    // refuse a truncated save until the player confirms restoration.
+    const auto partial = original.left(13);
+    QVERIFY(edited.open(QIODevice::WriteOnly));
+    QCOMPARE(edited.write(partial), partial.size());
+    edited.close();
+    player.openPaused(fixture);
+    QTRY_COMPARE(player.pending(), PlayerModel::None);
+    QCOMPARE(player.phase(), PlayerModel::Home);
+    QVERIFY(player.problem().contains(QStringLiteral("leave it in place")));
+    QVERIFY(player.problem().contains(QStringLiteral("Import cartridge save…")));
+    QCOMPARE(readBytes(savePath), partial);
+    for (bool accept : {false, true}) {
+        selectRecoveryGame(fixture);
+        QTRY_COMPARE(player.pending(), PlayerModel::ConfirmingRecovery);
+        QTRY_VERIFY(visibleFocus(cancel));
+        QVERIFY(player.restoringIncomplete());
+        QVERIFY(!player.recoveringCard());
+        verifyRecoveryDescriptions(window, cancel, replace, fixture.fileName(),
+                                   QStringLiteral("The stored cartridge save is incomplete."));
+        QCOMPARE(readBytes(savePath), partial);
+        QVERIFY(!QFile::exists(retained(partial)));
+        if (accept)
+            QTRY_VERIFY(replace->isEnabled());
+        press(accept ? replace : cancel);
+        QTRY_COMPARE(player.pending(), PlayerModel::None);
+        if (!accept)
+            QCOMPARE(readBytes(savePath), partial);
+    }
+    QCOMPARE(readBytes(savePath), original);
+    QCOMPARE(readBytes(retained(partial)), partial);
     QCOMPARE(readBytes(source.fileName()), original);
 
     // Older copies have only an empty completion marker.

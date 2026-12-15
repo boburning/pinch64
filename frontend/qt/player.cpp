@@ -234,13 +234,15 @@ QString PlayerModel::diagnosticReport(QQuickWindow *window) const
             {QStringLiteral("peak_queued_frames"), qint64(audio.peakFrames)},
             {QStringLiteral("unavailable_batches"), qint64(audio.unavailableBatches)},
         });
+        const auto queue = pinch_player_audio_queue(m_player.get());
         session.insert(QStringLiteral("audio_callback"), QJsonObject{
-            {QStringLiteral("requests"), qint64(audio.pulls.requests)},
-            {QStringLiteral("low_after_pull"), qint64(audio.pulls.lowAfterPull)},
-            {QStringLiteral("short_pulls"), qint64(audio.pulls.shortPulls)},
-            {QStringLiteral("missing_frames"), qint64(audio.pulls.missingFrames)},
-            {QStringLiteral("failed_writes"), qint64(audio.pulls.failedWrites)},
-            {QStringLiteral("failed_write_frames"), qint64(audio.pulls.failedWriteFrames)},
+            {QStringLiteral("queued_frames"), qint64(queue.queuedFrames)},
+            {QStringLiteral("requests"), qint64(queue.pulls.requests)},
+            {QStringLiteral("low_after_pull"), qint64(queue.pulls.lowAfterPull)},
+            {QStringLiteral("short_pulls"), qint64(queue.pulls.shortPulls)},
+            {QStringLiteral("missing_frames"), qint64(queue.pulls.missingFrames)},
+            {QStringLiteral("failed_writes"), qint64(queue.pulls.failedWrites)},
+            {QStringLiteral("failed_write_frames"), qint64(queue.pulls.failedWriteFrames)},
             {QStringLiteral("low_at_step_start"), qint64(audio.lowAtStepStart)},
         });
         const auto &cpu = m_view.nativeCpu;
@@ -253,7 +255,13 @@ QString PlayerModel::diagnosticReport(QQuickWindow *window) const
                 {QStringLiteral("compiled_regions"), qint64(cpu.compiledRegions)},
                 {QStringLiteral("compiled_bytes"), qint64(cpu.compiledBytes)},
                 {QStringLiteral("compilation_ns"), qint64(cpu.compilationNs)},
+                {QStringLiteral("reused_blocks"), qint64(cpu.reusedBlocks)},
+                {QStringLiteral("reused_retired"), qint64(cpu.reusedRetired)},
             });
+        }
+        if (m_view.inputDigestEnabled) {
+            const QByteArray digest(reinterpret_cast<const char *>(m_view.inputDigest), 32);
+            session.insert(QStringLiteral("input_sha256"), QString::fromLatin1(digest.toHex()));
         }
         const auto &pacing = m_view.pacingHealth;
         session.insert(QStringLiteral("worker_pacing"), QJsonObject{
@@ -264,6 +272,20 @@ QString PlayerModel::diagnosticReport(QQuickWindow *window) const
             {QStringLiteral("work_ns"), qint64(pacing.workNs)},
             {QStringLiteral("requested_wait_ns"), qint64(pacing.requestedWaitNs)},
             {QStringLiteral("elapsed_wait_ns"), qint64(pacing.elapsedWaitNs)},
+        });
+        const auto sampling = [](const PinchInputSampling &source) {
+            return QJsonObject{
+                {QStringLiteral("samples"), qint64(source.samples)},
+                {QStringLiteral("superseded"), qint64(source.superseded)},
+                {QStringLiteral("last_request"), qint64(source.lastRequest)},
+                {QStringLiteral("last_wait_ns"), qint64(source.lastWaitNs)},
+                {QStringLiteral("max_wait_ns"), qint64(source.maxWaitNs)},
+                {QStringLiteral("total_wait_ns"), qint64(source.totalWaitNs)},
+            };
+        };
+        session.insert(QStringLiteral("input_sampling"), QJsonObject{
+            {QStringLiteral("keyboard"), sampling(m_view.keyboardSampling)},
+            {QStringLiteral("gamepads"), sampling(m_view.gamepadSampling)},
         });
         if (m_view.windowGuestNs != 0) {
             session.insert(QStringLiteral("worker_window"), QJsonObject{
@@ -525,7 +547,8 @@ QString PlayerModel::sessionProblem() const
         return tr("A save exists, but Pinch64 detected no cartridge save hardware. Keep the file and try the version that saved it.\n%1")
             .arg(QDir::toNativeSeparators(savePath()));
     case SaveSize:
-        return tr("This cartridge save has the wrong size. Expected %1 bytes for %2. Move the file to a safe place before importing a matching backup. To start fresh, also move its .sav.previous folder if present.\n%3")
+        return tr("This cartridge save has the wrong size. Expected %1 bytes for %2. If shorter, leave it in place and use Game setup → Import cartridge save… with a verified copy. "
+                  "If larger, move it somewhere safe before importing. To start fresh, move the file and any .sav.previous folder.\n%3")
             .arg(m_view.saveBytes).arg(saveBoard(), QDir::toNativeSeparators(savePath()));
     case ReadSave: return tr("Pinch64 couldn’t read this game’s save or open its save folder. Check the folder before trying again.");
     case WriteSave: return clockConflict(); // Detailed storage or conflict guidance in problem().
@@ -688,7 +711,7 @@ QString PlayerModel::recoveryFeedback() const
     case InvalidCopy: return tr("Choose the matching game and an unchanged save. Keep the .sav with complete.sha256 or the older complete file or the .raw in its original .sav.previous folder.");
     case Occupied:
         return tr("This game already has a file or folder at the save location. Close all players first. "
-                  "If this is your save file, back it up and move it outside the profile before importing.\n%1")
+                  "For an incomplete save, leave it in place and choose a copy with complete.sha256 or a retained .raw file. Otherwise, back up the existing item and move it outside the profile before importing.\n%1")
             .arg(QDir::toNativeSeparators(savePath()));
     case InUse: return tr("This game’s save is in use. End other sessions and retry the import.");
     case Changed:
@@ -1204,12 +1227,12 @@ QString PlayerModel::centerStick(int port, quint32 revision, bool reset)
     return {};
 }
 
-bool PlayerModel::swapGamepads(int first, int second, quint32 revision)
+bool PlayerModel::swapGamepads(int first, int second, quint32 revision, bool replace)
 {
     if (!m_player || first < 0 || second < 0)
         return false;
     const bool accepted = pinch_player_swap_gamepads(
-        m_player.get(), std::size_t(first), std::size_t(second), revision);
+        m_player.get(), std::size_t(first), std::size_t(second), revision, replace);
     // A stale choice can still have consumed hotplug updates.
     ++m_requestGeneration;
     poll(true);

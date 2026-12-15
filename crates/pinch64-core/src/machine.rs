@@ -289,6 +289,26 @@ impl Machine {
         self.rsp_blocks.set_enabled(enabled);
     }
 
+    /// Track successful CPU-clocked RSP issues from here. Guest restores
+    /// preserve the accumulated counts and do not turn tracking on or off.
+    #[cfg(feature = "native-rsp")]
+    pub fn enable_rsp_issue_stats(&mut self) {
+        self.rsp_blocks.enable_issue_stats();
+    }
+
+    /// Successful issues since tracking started, if requested.
+    #[cfg(feature = "native-rsp")]
+    pub fn rsp_issue_stats(&self) -> Option<crate::RspIssueStats> {
+        self.rsp_blocks.issue_stats()
+    }
+
+    /// Inspect host RSP block work without advancing the guest. Disabling
+    /// blocks discards generated code but retains the counters.
+    #[cfg(feature = "native-rsp")]
+    pub fn rsp_block_stats(&self) -> crate::RspBlockStats {
+        self.rsp_blocks.stats()
+    }
+
     /// The CPU's explicit fields at the current instruction boundary.
     pub fn observe_cpu(&self) -> CpuObservation {
         self.cpu

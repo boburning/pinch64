@@ -1292,6 +1292,12 @@ impl CartridgeSession {
         self.machine.cartridge_transfer_pak()
     }
 
+    /// Track successful RSP issues across subsequent requests and restores.
+    #[cfg(feature = "native-rsp")]
+    pub fn enable_rsp_issue_stats(&mut self) {
+        self.machine.enable_rsp_issue_stats();
+    }
+
     /// Compare backing RAM at AI submission with samples read during play.
     pub fn enable_ai_activity(&mut self) {
         self.machine.enable_ai_activity();
@@ -1706,6 +1712,14 @@ impl CartridgeSession {
         self.recover_renderer_with(|bytes, state, continuation| {
             Renderer::rebuild(&device, bytes, state, continuation)
         })
+    }
+
+    /// Start fresh draw counts on the attached renderer. Enable again
+    /// after a snapshot restore, which builds a new renderer.
+    pub fn enable_rdp_draws(&mut self) {
+        if let Some(renderer) = &mut self.renderer {
+            renderer.enable_draw_counts();
+        }
     }
 
     /// Drain successful command submissions since enabling counts or the

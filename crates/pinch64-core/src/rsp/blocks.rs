@@ -4,8 +4,9 @@
 //!
 //! A block starts at a PC with no pending delay slot and runs straight-line
 //! local words, optionally ending with a branch or jump and its delay slot.
-//! Scalar ALU work, DMEM loads and stores, branches and jumps run as
-//! generated code. Vector compute, COP2 moves, LWC2 and SWC2 run through the
+//! Scalar ALU work, DMEM loads and stores, branch decisions, links and
+//! register targets run as generated code. A direct J needs only the exit.
+//! Vector compute, COP2 moves, LWC2 and SWC2 run through the
 //! vector unit and the interpreter between generated steps, with the block's
 //! precomputed timing. A block stops before COP0, BREAK or a refused word,
 //! which the interpreter runs. The block keeps the IMEM words it was built
@@ -22,6 +23,7 @@
 use super::NoLocalDpc;
 use super::Rsp;
 use crate::rsp_pipeline::Pipeline;
+use crate::sp_memory::ImemGeneration;
 use pinch64_native::rsp::{Alu, CompiledBlock, Condition, Operand, Operation, Outcome, Width};
 
 /// Words a block may hold before it ends at the next word. A branch or
@@ -34,21 +36,49 @@ const MIN_WORDS: usize = 2;
 /// compiled code reach this many, to bound host memory.
 const MAX_ENTRIES: usize = 4096;
 
-/// Host counters, not guest state.
+/// Cumulative host work in local RSP windows, including any run-ahead.
+/// Neither block clocks nor segment calls measure guest retirement coverage.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub(crate) struct Stats {
+pub struct RspBlockStats {
+    /// Whether local windows currently permit block execution.
+    pub enabled: bool,
+    /// Calls into generated scalar code. A block can make zero or more.
+    pub segment_calls: u64,
     /// Block runs.
-    pub(crate) runs: u64,
+    pub runs: u64,
     /// RSP clocks those runs covered.
-    pub(crate) clocks: u64,
+    pub clocks: u64,
     /// Entries built, including those that only record a refusal.
-    pub(crate) builds: u64,
-    /// Code compiled. Pipeline variants of a block share its code.
-    pub(crate) compiled: u64,
+    pub builds: u64,
+    /// Plans compiled, including ones with no scalar segment. Pipeline variants share a plan.
+    pub compiled: u64,
     /// Words blocks ran through the vector unit or the interpreter.
-    pub(crate) interpreted: u64,
+    pub interpreted: u64,
     /// Times the cache was discarded at its size bound.
-    pub(crate) flushes: u64,
+    pub flushes: u64,
+}
+
+/// Successfully issued words on the CPU clock while tracking is enabled.
+/// The four categories partition guest work. Pipeline waits, failed issues
+/// and discarded run-ahead do not contribute to any of them.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct RspIssueStats {
+    /// Words lowered into generated segments, once per guest word.
+    pub generated: u64,
+    /// Vector instructions and COP2 moves run by ordinary handlers inside blocks.
+    pub helpers: u64,
+    /// Direct jumps resolved by a block's exit without generated operations.
+    pub jumps: u64,
+    /// Successful issues outside blocks, including local vector batches.
+    pub outside: u64,
+}
+
+#[derive(Default)]
+struct IssueTracking {
+    counts: RspIssueStats,
+    // A lead may be discarded and replayed. Roll back committed issue
+    // attribution while keeping the host work of both attempts.
+    before_lead: RspIssueStats,
 }
 
 #[derive(Clone, Copy)]
@@ -84,6 +114,8 @@ struct Entry {
     pipeline: Pipeline,
     /// The covered words, then any words that stopped the block.
     words: Box<[u32]>,
+    /// The IMEM generation at which IMEM last held the words.
+    held: ImemGeneration,
     /// `None` records that no block is worth running here.
     block: Option<Timed>,
 }
@@ -94,7 +126,9 @@ enum Step {
     Native(usize),
     /// Vector compute, which touches only the vector unit.
     Compute(u32),
-    /// A word the interpreter runs inside the block: COP2 moves, LWC2, SWC2.
+    /// LWC2 or SWC2 using the live scalar base register and DMEM.
+    Transfer(u32),
+    /// COP2 moves through the interpreter.
     Interpreted(u32),
 }
 
@@ -103,6 +137,9 @@ enum Step {
 struct Plan {
     code: CompiledBlock,
     steps: Vec<Step>,
+    // One guest word can emit several operations, or none.
+    generated: usize,
+    helpers: usize,
 }
 
 struct Code {
@@ -112,11 +149,11 @@ struct Code {
 
 /// Entries and code by entry PC.
 pub(crate) struct Blocks {
-    enabled: bool,
     entries: Vec<Vec<Entry>>,
     code: Vec<Vec<Code>>,
     count: usize,
-    stats: Stats,
+    stats: RspBlockStats,
+    tracking: Option<Box<IssueTracking>>,
 }
 
 impl Default for Blocks {
@@ -124,21 +161,24 @@ impl Default for Blocks {
     /// that clocks a local window also runs blocks.
     fn default() -> Self {
         Self {
-            enabled: cfg!(test),
             entries: Vec::new(),
             code: Vec::new(),
             count: 0,
-            stats: Stats::default(),
+            tracking: None,
+            stats: RspBlockStats {
+                enabled: cfg!(test),
+                ..Default::default()
+            },
         }
     }
 }
 
 impl Blocks {
     pub(crate) fn set_enabled(&mut self, enabled: bool) {
-        if self.enabled == enabled {
+        if self.stats.enabled == enabled {
             return;
         }
-        self.enabled = enabled;
+        self.stats.enabled = enabled;
         if !enabled {
             self.clear();
         }
@@ -147,14 +187,39 @@ impl Blocks {
     /// No blocks: the single-issue interpreter, as a test reference.
     #[cfg(test)]
     pub(crate) fn interpreter() -> Self {
-        Self {
-            enabled: false,
-            ..Self::default()
+        let mut blocks = Self::default();
+        blocks.set_enabled(false);
+        blocks
+    }
+
+    pub(crate) fn enable_issue_stats(&mut self) {
+        self.tracking.get_or_insert_default();
+    }
+
+    pub(crate) fn issue_stats(&self) -> Option<RspIssueStats> {
+        self.tracking.as_ref().map(|tracking| tracking.counts)
+    }
+
+    pub(crate) fn save_lead_issues(&mut self) {
+        if let Some(tracking) = &mut self.tracking {
+            tracking.before_lead = tracking.counts;
         }
     }
 
-    #[cfg(test)]
-    pub(crate) fn stats(&self) -> Stats {
+    pub(crate) fn discard_lead_issues(&mut self) {
+        if let Some(tracking) = &mut self.tracking {
+            tracking.counts = tracking.before_lead;
+        }
+    }
+
+    #[inline]
+    pub(crate) fn record_outside(&mut self, words: u64) {
+        if let Some(tracking) = &mut self.tracking {
+            tracking.counts.outside += words;
+        }
+    }
+
+    pub(crate) fn stats(&self) -> RspBlockStats {
         self.stats
     }
 
@@ -189,17 +254,26 @@ impl Blocks {
         let mut steps = Vec::new();
         let mut segments = Vec::new();
         let mut operations = Vec::new();
+        let mut generated = 0;
+        let mut helpers = 0;
         let mut word_pc = pc;
         for &word in words {
+            let before = operations.len();
             match decode(word, word_pc, &mut operations) {
-                Word::Plain | Word::Control(_) => {}
+                Word::Plain | Word::Control(_) => {
+                    debug_assert!(operations.len() > before || word >> 26 == 2);
+                    generated += usize::from(operations.len() > before);
+                }
                 Word::Interpreted => {
+                    helpers += 1;
                     if !operations.is_empty() {
                         steps.push(Step::Native(segments.len()));
                         segments.push(std::mem::take(&mut operations));
                     }
                     steps.push(if super::local_vector_runs::vector_compute(word) {
                         Step::Compute(word)
+                    } else if matches!(word >> 26, 0x32 | 0x3a) {
+                        Step::Transfer(word)
                     } else {
                         Step::Interpreted(word)
                     });
@@ -218,7 +292,12 @@ impl Blocks {
         self.count += 1;
         self.code[index].push(Code {
             words: words.into(),
-            plan: Plan { code, steps },
+            plan: Plan {
+                code,
+                steps,
+                generated,
+                helpers,
+            },
         });
         Some(self.code[index].len() - 1)
     }
@@ -400,7 +479,7 @@ fn decode(word: u32, pc: u16, operations: &mut Vec<Operation>) -> Word {
 /// vector compute to the cheaper vector runs.
 #[inline]
 pub(super) fn may_start(word: u32) -> bool {
-    Rsp::local_word(word) && !super::local_vector_runs::vector_compute(word)
+    word >> 26 != 0x10 && Rsp::local_word(word) && !super::local_vector_runs::vector_compute(word)
 }
 
 /// Issue `word` from `pipeline` as the CPU-retirement clock would,
@@ -487,6 +566,7 @@ fn build(rsp: &Rsp, pipeline: &Pipeline) -> Entry {
     Entry {
         pipeline: pipeline.clone(),
         words: words.into_boxed_slice(),
+        held: rsp.memory.imem_generation(),
         block,
     }
 }
@@ -507,14 +587,24 @@ impl Rsp {
     pub(super) fn try_block(&mut self, blocks: &mut Blocks, available: u64) -> Option<u64> {
         debug_assert!(self.resume_pc.is_none() && !self.taken_slot);
         debug_assert!(may_start(self.memory.instruction(self.pc)));
-        if !blocks.enabled || available < MIN_WORDS as u64 {
+        if !blocks.stats.enabled || available < MIN_WORDS as u64 {
             return None;
         }
         let index = usize::from(self.pc >> 2);
-        let found = blocks.entries.get(index).and_then(|entries| {
-            entries
-                .iter()
-                .position(|entry| entry.pipeline == self.pipeline && self.holds(&entry.words))
+        let generation = self.memory.imem_generation();
+        let found = blocks.entries.get_mut(index).and_then(|entries| {
+            entries.iter_mut().position(|entry| {
+                if entry.pipeline != self.pipeline {
+                    return false;
+                }
+                if entry.held != generation {
+                    if !self.holds(&entry.words) {
+                        return false;
+                    }
+                    entry.held = generation;
+                }
+                true
+            })
         });
         let position = match found {
             Some(position) => position,
@@ -555,6 +645,7 @@ impl Rsp {
         for step in &plan.steps {
             match step {
                 Step::Native(segment) => {
+                    blocks.stats.segment_calls += 1;
                     outcome = plan
                         .code
                         .run(*segment, &mut self.registers, self.memory.dmem_mut());
@@ -563,6 +654,11 @@ impl Rsp {
                     blocks.stats.interpreted += 1;
                     let executed = self.vector.execute(*word);
                     debug_assert!(executed, "a supported vector word");
+                }
+                Step::Transfer(word) => {
+                    blocks.stats.interpreted += 1;
+                    let transferred = self.transfer_vector_memory(*word);
+                    debug_assert!(transferred, "a supported vector transfer");
                 }
                 Step::Interpreted(word) => {
                     blocks.stats.interpreted += 1;
@@ -586,6 +682,12 @@ impl Rsp {
         self.pipeline
             .clone_from(&block.pipelines[usize::from(taken)]);
         self.publication_owed = false;
+        if let Some(tracking) = &mut blocks.tracking {
+            let issued = &mut tracking.counts;
+            issued.generated += plan.generated as u64;
+            issued.helpers += plan.helpers as u64;
+            issued.jumps += (block.covered - plan.generated - plan.helpers) as u64;
+        }
         blocks.stats.runs += 1;
         blocks.stats.clocks += block.clocks;
         Some(block.clocks)

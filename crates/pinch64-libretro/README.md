@@ -41,6 +41,33 @@ The file advertises cartridge extensions only. Load diagnostic `.bin`
 files explicitly. Cartridge save memory is supported independently of save
 states.
 
+### Try native CPU execution
+
+Cartridges use the reference CPU by default. To try the native CPU, build
+in a separate target directory and use an isolated frontend profile with
+copies of your saves.
+
+```sh
+cargo build --release --locked -p pinch64-libretro --features rdp,native-cpu --target-dir target/libretro-native
+```
+
+Install the core from `target/libretro-native/release` using the names
+above. This selects the native CPU for cartridges at build time. It needs
+a host that permits executable memory. Direct-load programs still use the
+reference CPU. Video and RSP selection are independent.
+
+With frontend info logging enabled, look for `native CPU selected` at load
+and `first native CPU progress` after generated code actually retires
+instructions. The latter reports the generated and reference counts up
+to that point on the current timeline, once per load. Reference fallback
+is expected. Compilation can introduce pauses.
+
+Reset can reuse guarded blocks from the same game. Loading a state starts
+with an empty code cache. A rejected state leaves that cache intact.
+States contain no generated code and require the same core sources and
+features. Switching builds can invalidate states. Keep the original core
+and its states together. Ordinary save files keep their [layout](#save-file-layout).
+
 ### Keep ZIP games and their saves together
 
 **Back up the save directory with RetroArch closed before changing how you
@@ -67,6 +94,29 @@ two differently named ZIPs can share a save when you select members
 explicitly. If progress appears missing, close RetroArch and check both
 names in the configured save directory. Keep both originals and try the
 original selection with a copy of the earlier save in an isolated directory.
+
+### Leave a controller port empty
+
+A connected controller at rest can still give the game access to its
+Controller Pak. To leave the port empty, select **None** as the controller
+device for that port. The Pak option controls the accessory separately.
+
+**Back up the save directory with RetroArch closed before testing port
+changes.** A loaded remap can override even `--nodevice`. On Linux
+RetroArch 1.20.0, a core remap enabling all four controllers let the game
+write to all four cards despite `--nodevice=1 --nodevice=3`. Setting the
+devices only in the global configuration also left all four connected.
+
+For a repeatable test on that build, use a separate profile and a copy of
+the save. With four users and default port assignments, choose one route:
+
+- Set `auto_remaps_enable = "false"` in the test configuration and pass
+  `--nodevice=1 --nodevice=3` to leave ports 1 and 3 empty.
+- With automatic remaps enabled, use a core remap named
+  `Pinch64/Pinch64.rmp` under the remapping directory. Set
+  `input_libretro_device_p1` through `input_libretro_device_p4` to
+  `"0"`, `"1"`, `"0"`, `"1"` respectively. Check the verbose log for
+  the remap RetroArch actually loaded.
 
 ## Adapter behavior
 

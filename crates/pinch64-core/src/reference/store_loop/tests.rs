@@ -132,8 +132,9 @@ fn cached_store_loop_matches_ir_through_the_final_slot_and_interlock() {
     assert_eq!(batch.cpu.time.ticks(), start + 9 * CLOCKS + 37);
     assert_eq!(batch.cpu_stall.unwrap().pending, 5);
     assert_eq!(batch.stall_ticks_skipped() - skipped, 9 * 2 + 37);
-    // The dispatcher first steps one lap, including two single-cycle stalls.
-    assert_eq!(candidate.stall_ticks_skipped(), 8 * 2 + 37);
+    // Rebuilding deadlines steps the first load and its interlock.
+    // Resident execution absorbs the other interlock before the first backedge.
+    assert_eq!(candidate.stall_ticks_skipped(), 1 + 8 * 2 + 37);
     assert_eq!(
         batch.observe_bytes(DESTINATION, 18),
         Some(

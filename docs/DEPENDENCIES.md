@@ -162,7 +162,7 @@ the boundary expands enough that generated bindings would remove manual code.
 | `sdl3` 0.23.0 (exact) | `pinch64-sdl`, `pinch64-desktop`, opt-in `pinch64-qt` | Diagnostic window and renderer; shared desktop gamepads, mapping and audio (D13) | `build-from-source-static` only | MIT; SDL itself (`sdl3-sys`, `sdl3-src`) Zlib | [vhspace/sdl3-rs](https://github.com/vhspace/sdl3-rs), [libsdl-org/SDL](https://github.com/libsdl-org/SDL) 3.4.22 |
 | `sdl3-sys` 0.7.4 (exact, the version `sdl3` resolves) | `pinch64-sdl` | Select native build options | Linux `no-link`, all targets `no-sdl-camera`, `-dialog`, `-gpu`, `-haptic`, `-power`, `-sensor`, `-tray` | Zlib | [maia/sdl3-sys-rs](https://codeberg.org/maia/sdl3-sys-rs) |
 | `jiff` 1.1.1 | `pinch64-host` | Local date, time and UTC offset that seed and correct a cartridge clock (`cartridge_clock::WallClock::now`) | `std`, `tz-system`, `tzdb-zoneinfo`, `tzdb-concatenated`, `tzdb-bundle-platform` (no `perf-inline`, `tz-fat`, `serde` or logging) | Unlicense OR MIT | [BurntSushi/jiff](https://github.com/BurntSushi/jiff) |
-| `jni` 0.22.4 | `pinch64-android` | Native-method exports, Java arrays, strings and exceptions for the Android adapter (D13) | default only (no `invocation`: nothing starts or embeds a JVM) | MIT OR Apache-2.0 | [jni-rs/jni-rs](https://github.com/jni-rs/jni-rs) |
+| `jni` | `pinch64-android` | Native-method exports, Java arrays, strings and exceptions for the Android adapter (D13) | default only (no `invocation`: nothing starts or embeds a JVM) | MIT OR Apache-2.0 | [jni-rs/jni-rs](https://github.com/jni-rs/jni-rs) |
 | `sdl3-src` 3.4.22 (build) | `pinch64-sdl` | Pinned SDL source for Linux | Default | Zlib | [SDL](https://github.com/libsdl-org/SDL/tree/release-3.4.22) |
 | `cmake` 0.1.58 (build) | `pinch64-sdl` | Build the staged SDL source on Linux | Default | MIT OR Apache-2.0 | [cmake-rs](https://github.com/rust-lang/cmake-rs) |
 | `rpkg-config` 0.1.2 (build) | `pinch64-sdl` | Read static link inputs from the installed SDL package file | Default | Zlib OR MIT OR Apache-2.0 | [rpkg-config-rs](https://github.com/maia-s/rpkg-config-rs) |
@@ -231,12 +231,16 @@ the boundary expands enough that generated bindings would remove manual code.
   For hot blocks, Cranelift's platform calling convention, indirect
   calls and explicit stack slots let the core approve each resident data access
   at its actual address. The generated entry borrows a transfer handler and
-  context synchronously. The handler receives a tag, guest address and an
-  initialized 64-bit scratch value. The call must never unwind. Only scalar
+  context synchronously. The handler receives a tag, an argument
+  (a guest address, COP0 register number or zero for arithmetic)
+  and an initialized 64-bit scratch value. A COP1
+  tag indexes a decoded operation in this block. Pinch64 retains its existing
+  software arithmetic and exception semantics. The call must never unwind. Only scalar
   results and a completion flag return to generated code. Neither guest values
-  nor handler results provide host addresses. A scalar entry argument selects
-  whether to run a terminal branch and slot. One 32-bit result carries the
-  completed count and sampled condition, including a refused slot.
+  nor handler results provide host addresses. A scalar entry argument bounds
+  complete passes through a terminal branch and slot. Zero stops before the
+  pair. One 32-bit result carries earlier complete passes, the final prefix
+  length and the sampled condition, including a refused slot.
   The direct Cranelift family uses published commit
   `af889753ac9218cb98eb0ed3ffd5e26ee8650c3e`; native build and runtime inputs
   include the selected ISA code generator, `regalloc2`, `region`, `memmap2`,
@@ -305,21 +309,20 @@ the boundary expands enough that generated bindings would remove manual code.
   GPL-3.0. Check the symbols again when features change. A future binary
   distribution of the desktop adapter must carry SDL's Zlib, the yuv2rgb
   BSD-3-Clause and HIDAPI's notices. No such distribution exists yet.
-- **JNI (Android adapter only).** `jni` brings `jni-sys`, `combine` (with
-  `bytes` and `memchr`), `simd_cesu8` (with `simdutf8`), `thiserror`, `log` and
-  `cfg-if`, and the proc-macros `jni-macros`, `jni-sys-macros` and
-  `thiserror-impl` (through `syn` 2 and 3, `quote`, `proc-macro2`). Its
-  Windows-only `windows-link`, and the optional `java-locator` and
-  `libloading` of `invocation`, are not built for Linux or Android. Build
-  scripts: `jni`'s only selects its thread-attachment guard from the target OS
-  (it lists `walkdir` as a build dependency but does not use it; `walkdir`
-  brings `same-file` and, on Windows hosts only, `winapi-util` and
-  `windows-sys`);
-  `jni-macros` queries the compiler version through `rustc_version` (with
-  `semver`); `thiserror` probes the compiler. None compiles C or links a
-  native library. `syn` 3 is a second `syn` version, which cargo-deny reports
-  as a duplicate warning. Only `pinch64-android` depends on `jni`, and the
-  crate builds and tests on Linux without an Android SDK.
+- **JNI (Android adapter only).** `jni` brings `jni-sys`, `simd_cesu8` (with
+  `simdutf8`), `thiserror`, `log`, `cfg-if` and the proc-macros `jni-macros`,
+  `jni-sys-macros` and `thiserror-impl`. The macros use `syn` 2 and 3,
+  `quote` and `proc-macro2`. The `jni` build script selects the thread-attachment
+  guard for the target OS. `jni-macros` queries the compiler version through
+  `rustc_version` and `semver`. `thiserror` also probes the compiler.
+  On Android, [JMap](https://github.com/jni-rs/jni-rs/blob/f396f5a9d21583e62df38d78bb66b705167bdde3/crates/jni/src/objects/jmap.rs#L13-L31)
+  checks for API 24 default methods via
+  [`android_system_properties`](https://github.com/nical/android_system_properties/tree/1b32e5e5e1e0449438ed4cbc3f8a1418ad17c07c)
+  (MIT or Apache-2.0), which loads Android libc symbols dynamically to read
+  `ro.build.version.sdk`. The adapter does not use `JMap`. Windows targets
+  resolve a second version of `windows-link` for `jni`. The optional
+  `invocation` dependencies stay disabled. Linux builds and host JVM tests
+  can exercise the adapter without an Android device.
 - **Proc-macro inputs (headless and desktop).** `clap_derive` and `serde_derive` run at
   build time through `syn`, `quote`, `proc-macro2` and `unicode-ident`.
 - **Build scripts (core and headless graph).** `cpufeatures`, `libc`, `proc-macro2`, `quote`,
@@ -459,6 +462,7 @@ execution.
 | cargo-ndk | 4.1.2 (Apache-2.0 OR MIT), `cargo install --locked` | crates.io | Building `libpinch64_android.so` for `arm64-v8a` and `x86_64` from the Gradle build |
 | cargo-deny | 0.22.3, CI archive SHA-256 in `ci.yml` | GitHub Releases in CI, crates.io for local installation | Dependency policy check |
 | nemu64-test source, its nightly toolchain, nust64 | nemu64-test `9a8b9f7` (MIT) with `conformance/nemu64-test/skip.patch`; the nightly in its `rust-toolchain.toml` (`nightly-2026-07-16` with `rust-src`); nust64 0.4.1 (`cargo +stable install --locked`) | github.com; Rustup; crates.io | Building the ROM for the optional [nemu64-test baseline](../conformance/nemu64-test/README.md); not needed to build or test Pinch64 |
+| `llvm-readobj` | Optional LLVM tool, exercised with 23.1.5 from Rust 1.100.1 (`llvm-tools`, Apache-2.0 WITH LLVM-exception) | Rustup | Reading embedded ELF headers, sections and demangled symbols for the [nemu64-test stop annotation](../conformance/nemu64-test/README.md#explain-an-unsupported-instruction) |
 | Renovate | Hosted GitHub app | Mend | Sole dependency-update PR provider. See [automation coverage](#automation-coverage) and the [Dependency Dashboard](https://github.com/boburning/pinch64/issues/43). |
 
 ### Fixtures and diagnostic inputs
@@ -754,7 +758,23 @@ commit when pinned). The submodule checkout stays at the export's pinned tree.
   from [upstream PR #79](https://github.com/Themaister/parallel-rdp/pull/79)
   at shader generation. The patch sign-extends the starting X before the
   64-bit edge addition, keeping triangles starting left of the scissor from
-  exceeding the tile budget and losing framebuffer pixels. The
+  exceeding the tile budget and losing framebuffer pixels. It also applies
+  Pinch64's MIT [second-cycle TEXEL1 patch](../crates/pinch64-rdp/generated/cycle1-texel1.patch),
+  whose renderer half is [`native/cycle1-texel1.patch`](../crates/pinch64-rdp/native/cycle1-texel1.patch)
+  ([#840](https://github.com/boburning/pinch64/issues/840)). In the second
+  cycle of 2-cycle mode, upstream deliberately reads the same pixel's TEXEL0
+  for TEXEL1. ata4's angrylion-rdp-plus `9c8b9ed` reads the next pixel's
+  TEXEL0, stepping along the same line even at a span's end. The
+  angrylion-rdp-plus fork that paraLLEl-RDP pins for its own conformance
+  tests reads the same pixel's, from an ad-hoc testing change
+  (Themaister/angrylion-rdp-plus `31cb215`). Neither has hardware
+  confirmation. Pinch64 follows ata4's version. A survey of owned retail
+  images found the selector live in 8 of 108. The patch reuses the next-pixel
+  coordinate paraLLEl-RDP computes in 1-cycle mode, without its next-line rule
+  at a span's end, and samples the current pixel's LOD tile where angrylion
+  uses the next pixel's, or at a span's end the next span's. The added sample grows the ubershader and rasterizer
+  modules by about 30%; their compile and run time on unaffected draws is not
+  measured. Remove both halves if upstream adopts the behavior. The
   [generated bank record](../crates/pinch64-rdp/generated/README.md) gives
   the current hash. `build.rs` stages the export's `parallel-rdp/` files in
   `OUT_DIR` with the committed bank, because upstream includes it relative
@@ -780,6 +800,7 @@ commit when pinned). The submodule checkout stays at the export's pinned tree.
   git -C parallel-rdp checkout 1cecd042b2619bc505c12bfdc713808386f2b54d
   git -C parallel-rdp submodule update --init --recursive
   git -C parallel-rdp apply --whitespace=error-all "$Pinch64ShaderInputs/binning-start-x.patch"
+  git -C parallel-rdp apply --whitespace=error-all "$Pinch64ShaderInputs/cycle1-texel1.patch"
   git -C parallel-rdp/Granite/third_party/spirv-tools apply --whitespace=error-all \
     "$Pinch64ShaderInputs/spirv-tools-storage-only-constants.patch"
   cmake -S parallel-rdp -B build -DCMAKE_BUILD_TYPE=Release \

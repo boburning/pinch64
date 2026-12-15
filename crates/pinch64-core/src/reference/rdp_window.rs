@@ -86,7 +86,7 @@ impl Machine {
                         // publication still occurs before ordinary execution retries it.
                         break;
                     }
-                    // Any first COP0, BREAK or Count/Compare tick still inside
+                    // A nonlocal COP0 move, BREAK or Count/Compare tick inside
                     // the original limits goes through the ordinary guarded path.
                     ordinary_next = true;
                     continue;
@@ -125,15 +125,17 @@ impl Machine {
             if self.rsp.as_ref().is_some_and(Rsp::cpu_clock_active)
                 && Rsp::cpu_clock_phase(next_tick)
                 && let Some((rsp, bus)) = self.rsp_with_dpc()
-                && (rsp
-                    .cpu_clock_tick(&mut DrawDpc {
-                        bus,
-                        window: &mut window,
-                    })
-                    .is_err()
-                    || window.joined)
             {
-                break;
+                match rsp.cpu_clock_tick(&mut DrawDpc {
+                    bus,
+                    window: &mut window,
+                }) {
+                    Ok(issued) => self.rsp_blocks.record_outside(u64::from(issued)),
+                    Err(_) => break,
+                }
+                if window.joined {
+                    break;
+                }
             }
         }
         RdpDrawProgress {

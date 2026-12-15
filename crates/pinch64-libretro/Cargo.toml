@@ -18,6 +18,8 @@ native-rsp = ["pinch64-host/native-rsp"]
 # Cartridge video (#33): paraLLEl-RDP on the frontend's negotiated Vulkan
 # device, or on a headless device of this core's own with software frames.
 rdp = ["pinch64-host/rdp"]
+# Opt in to guarded native CPU execution for cartridges, with reference fallback.
+native-cpu = ["pinch64-host/native-cpu"]
 
 [dependencies]
 pinch64-core = { path = "../pinch64-core" }

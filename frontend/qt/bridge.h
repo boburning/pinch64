@@ -44,13 +44,16 @@ struct PinchPullHealth {
     std::uint64_t failedWrites;
     std::uint64_t failedWriteFrames;
 };
+struct PinchQueueHealth {
+    std::uint64_t queuedFrames;
+    PinchPullHealth pulls;
+};
 struct PinchAudioHealth {
     std::uint64_t batches;
     std::uint64_t dryRestarts;
     std::uint64_t droppedFrames;
     std::uint64_t peakFrames;
     std::uint64_t unavailableBatches;
-    PinchPullHealth pulls;
     std::uint64_t lowAtStepStart;
 };
 struct PinchNativeCpu {
@@ -61,6 +64,8 @@ struct PinchNativeCpu {
     std::uint64_t compiledRegions;
     std::uint64_t compiledBytes;
     std::uint64_t compilationNs;
+    std::uint64_t reusedBlocks;
+    std::uint64_t reusedRetired;
 };
 
 struct PinchPacingHealth {
@@ -71,6 +76,14 @@ struct PinchPacingHealth {
     std::uint64_t workNs;
     std::uint64_t requestedWaitNs;
     std::uint64_t elapsedWaitNs;
+};
+struct PinchInputSampling {
+    std::uint64_t samples;
+    std::uint64_t superseded;
+    std::uint64_t lastRequest;
+    std::uint64_t lastWaitNs;
+    std::uint64_t maxWaitNs;
+    std::uint64_t totalWaitNs;
 };
 struct PinchVulkanDevice {
     std::uint32_t apiVersion;
@@ -115,6 +128,10 @@ struct PinchView {
     bool audioUnavailable;
     PinchAudioHealth audioHealth;
     PinchPacingHealth pacingHealth;
+    bool inputDigestEnabled;
+    std::uint8_t inputDigest[32];
+    PinchInputSampling keyboardSampling;
+    PinchInputSampling gamepadSampling;
     bool nativeCpuEnabled;
     PinchNativeCpu nativeCpu;
     std::uint64_t windowGuestNs;
@@ -188,7 +205,7 @@ void pinch_player_cancel_stick_travel(PinchPlayer *);
 bool pinch_player_has_stick_travel(const PinchPlayer *, std::size_t port);
 bool pinch_player_has_left_stick(const PinchPlayer *, std::size_t port);
 bool pinch_player_has_stick_center(const PinchPlayer *, std::size_t port);
-bool pinch_player_swap_gamepads(PinchPlayer *, std::size_t first, std::size_t second, std::uint32_t revision);
+bool pinch_player_swap_gamepads(PinchPlayer *, std::size_t first, std::size_t second, std::uint32_t revision, bool replace);
 bool pinch_player_reconnect_gamepad(PinchPlayer *, std::int32_t port, std::uint32_t revision);
 bool pinch_player_pause(PinchPlayer *);
 bool pinch_player_resume(PinchPlayer *);
@@ -198,5 +215,6 @@ bool pinch_player_capture_state(PinchPlayer *);
 bool pinch_player_load_state(PinchPlayer *);
 bool pinch_player_restart(PinchPlayer *);
 void pinch_player_keys(PinchPlayer *, std::uint32_t keys, bool active, bool windowFocused);
+PinchQueueHealth pinch_player_audio_queue(const PinchPlayer *);
 void pinch_player_poll(PinchPlayer *, bool serviceIo, void *context, void (*receive)(void *, const PinchView *));
 }

@@ -473,6 +473,26 @@
             "https://github.com/boburning/pinch64/issues/39#issuecomment-7696296058"
           ],
           "compared_with": "strikers-quick-match"
+        },
+        {
+          "id": "strikers-stadium-recheck",
+          "origin": "project",
+          "tested_at": "2026-12-14",
+          "build": "f251f7c791dfcb834f94dada4154d07f9277b04f",
+          "host": "Debian 13 Linux x86-64, Xeon Platinum 8573C, Rust 1.100.1 release, Mesa 25.0.7 llvmpipe Vulkan 1.4.305",
+          "adapter": "libretro rdp, standalone C frontend, unpaced",
+          "cpu": "reference",
+          "rdram_mib": 8,
+          "setup": "Cold boot, Auto expansion, fresh timed EEPROM, four joypads with Rumble Paks. Only port 1 sends input.",
+          "scenario": "Choose Quick Match and accept both teams. In retro_run calls, wait 860, Start 8, wait 90, A 8, wait 80, A 6, wait 170, A 10, wait 173. Wait another 90 calls without input.",
+          "level": "Title/menu",
+          "outcome": "passed",
+          "result": "Choose Stadium showed Random at call 1405. Audio callbacks delivered 1,121,124 stereo frames by then and 1,193,197 by call 1495. The earlier mixer timeout did not recur on this route.",
+          "limits": "The core warned of busy EEPROM at call 4. Save persistence, physical feedback, listening and sustained play were outside this check. The cause of the timing difference remains open.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7717687144"
+          ],
+          "compared_with": "strikers-highpri-timeout"
         }
       ]
     },
@@ -847,6 +867,27 @@
             "https://github.com/boburning/pinch64/issues/40#issuecomment-7711578613"
           ],
           "compared_with": "blob-enemy-visibility-8m"
+        },
+        {
+          "id": "blob-enemy-transforms-8m",
+          "origin": "project",
+          "tested_at": "2026-12-15",
+          "build": "ac2ac25421be517dfdc2244e1b4993b2e8d44ec7",
+          "host": "Debian 13 Linux x86-64, Rust 1.100.1 release, EPYC 9V74, Mesa 25.0.7 llvmpipe Vulkan",
+          "adapter": "headless rdp with --rdp-draws and a separate check of the matrices and vertices sent to the RSP",
+          "cpu": "reference",
+          "rdram_mib": 8,
+          "setup": "Cold boots, port 1 connected, no Paks, erased EEPROM.",
+          "scenario": "Look for the enemies with a stationary camera and while moving to absorb Frost. Check the geometry on both 110-request routes.",
+          "level": "Boots",
+          "outcome": "failed",
+          "result": "The enemies stayed invisible. The released game applied the camera to the floor and player but replaced it with each enemy's own transform. Every enemy vertex was outside the view. The game stopped sending the Frost sphere after absorption.",
+          "limits": "The geometry check used the emulator's observed inputs. It agrees with the published game source. No original console comparison or general playability claim.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/40#issuecomment-7724097506",
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7665365798"
+          ],
+          "compared_with": "blob-triangle-rejection-8m"
         }
       ]
     },
@@ -1408,6 +1449,348 @@
           "evidence": [
             "https://github.com/boburning/pinch64/issues/39#issuecomment-7708822635"
           ]
+        }
+      ]
+    },
+    {
+      "title": "Tetris 64",
+      "revision": "0",
+      "region": "NTSC-J",
+      "image": "Privately held retail cartridge image",
+      "sha256": null,
+      "save_board": "EEPROM 4 Kibit",
+      "observations": [
+        {
+          "id": "tetris64-jp-first-line",
+          "origin": "project",
+          "tested_at": "2026-12-14",
+          "build": "cad96f27b170e9bc9848856cc06a43d539918902",
+          "host": "Linux x86-64 on WSL2, Ryzen 7 5700X, Rust 1.100.1 release, Mesa 25.2.8 llvmpipe Vulkan 1.4.318, imported RDRAM",
+          "adapter": "headless rdp",
+          "cpu": "reference",
+          "rdram_mib": 8,
+          "setup": "Cold boot with erased EEPROM and the Expansion Pak enabled. Scripted controller on port 1, no Pak, other ports empty.",
+          "scenario": "Start a game and place six pieces. Fill the last two gaps in the second row from the bottom with the square and check the board after the clear.",
+          "level": "Gameplay demonstrated",
+          "outcome": "passed",
+          "result": "The row filled by request 1,562, flashed at 1,578 and cleared by 1,600. At 1,635 the four cells above had dropped one row and the nine occupied cells in the bottom row remained in place.",
+          "limits": "One unpaced headless objective. Physical controls, audio playback, real-time speed, saving and further progress remain unverified.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7715728342"
+          ]
+        },
+        {
+          "id": "tetris64-jp-first-line-native",
+          "origin": "project",
+          "tested_at": "2026-12-14",
+          "build": "cad96f27b170e9bc9848856cc06a43d539918902",
+          "host": "Linux x86-64 on WSL2, Ryzen 7 5700X, Rust 1.100.1 release, Mesa 25.2.8 llvmpipe Vulkan 1.4.318, imported RDRAM",
+          "adapter": "headless rdp",
+          "cpu": "Cranelift with reference fallback",
+          "rdram_mib": 8,
+          "setup": "Cold boot with erased EEPROM and the Expansion Pak enabled. Scripted controller on port 1, no Pak, other ports empty.",
+          "scenario": "Start a game and place six pieces. Fill the last two gaps in the second row from the bottom with the square and check the board after the clear.",
+          "level": "Gameplay demonstrated",
+          "outcome": "passed",
+          "result": "Controller polls, video, audio and the final state digest agreed with reference execution across 1,635 requests. Generated code retired 988,800,002 instructions and ordinary execution retired 154,840,397. Omitting the last Left press left both gaps open.",
+          "limits": "Mixed execution on one route. Agreement between engines does not establish hardware accuracy, real-time speed or full game compatibility.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7715728342"
+          ],
+          "compared_with": "tetris64-jp-first-line"
+        }
+      ]
+    },
+    {
+      "title": "Paper Mario",
+      "revision": "0",
+      "region": "NTSC-U",
+      "image": "Privately held retail cartridge image",
+      "sha256": null,
+      "save_board": "FlashRAM 128 KiB",
+      "observations": [
+        {
+          "id": "paper-mario-us-partner",
+          "origin": "project",
+          "tested_at": "2026-12-14",
+          "build": "e5e4d40706ab697c660be9de49946a94dd741a6b",
+          "host": "Linux x86-64 on WSL2, Ryzen 7 5700X, Rust 1.100.1 release, Mesa 25.2.8 llvmpipe Vulkan 1.4.318, imported RDRAM",
+          "adapter": "headless rdp",
+          "cpu": "reference",
+          "rdram_mib": 4,
+          "setup": "Cold boot from a copy of the normalized RetroPie chapters 1–4 FlashRAM pack. Scripted controller on port 1 without a Pak, other ports empty. RSP blocks off.",
+          "scenario": "Load file four with Bow. Switch to Parakarry in the party menu, jump into the save block and confirm Save.",
+          "level": "Gameplay demonstrated",
+          "outcome": "passed",
+          "result": "The game reported a completed save after 2,113 requests. It polled the controller in 2,101 requests, produced 2,107 VI fields and 1,120,821 PCM frames, and changed 243 bytes in the FlashRAM export.",
+          "limits": "The supplied file already contained chapter progress and 999 coins. The test covers one unpaced route with guest audio. Earlier chapters, host playback and sustained speed remain unverified.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7722364150"
+          ]
+        },
+        {
+          "id": "paper-mario-us-partner-native",
+          "origin": "project",
+          "tested_at": "2026-12-14",
+          "build": "e5e4d40706ab697c660be9de49946a94dd741a6b",
+          "host": "Linux x86-64 on WSL2, Ryzen 7 5700X, Rust 1.100.1 release, Mesa 25.2.8 llvmpipe Vulkan 1.4.318, imported RDRAM",
+          "adapter": "headless rdp",
+          "cpu": "Cranelift with reference fallback",
+          "rdram_mib": 4,
+          "setup": "Cold boot from a copy of the normalized RetroPie chapters 1–4 FlashRAM pack. Scripted controller on port 1 without a Pak, other ports empty. Local RSP blocks enabled.",
+          "scenario": "Load file four with Bow. Switch to Parakarry in the party menu, jump into the save block and confirm Save.",
+          "level": "Gameplay demonstrated",
+          "outcome": "passed",
+          "result": "The recorded controller polls, scanouts, guest audio, final state digest and FlashRAM bytes matched the reference run. Generated CPU code retired 159,066,745 instructions and fallback retired 2,325,309,626. The RSP engine called generated scalar code 55,292,168 times. Omitting only the final confirmation left the game at the prompt with the original save bytes.",
+          "limits": "This seeded route checks agreement across two execution paths. It leaves hardware accuracy, real-time speed and the rest of the game unverified.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7722364150"
+          ],
+          "compared_with": "paper-mario-us-partner"
+        },
+        {
+          "id": "paper-mario-us-partner-reload",
+          "origin": "project",
+          "tested_at": "2026-12-14",
+          "build": "e5e4d40706ab697c660be9de49946a94dd741a6b",
+          "host": "Linux x86-64 on WSL2, Ryzen 7 5700X, Rust 1.100.1 release, Mesa 25.2.8 llvmpipe Vulkan 1.4.318",
+          "adapter": "SDL desktop with offscreen video and dummy audio",
+          "cpu": "Cranelift with reference fallback, then reference on cold reload",
+          "rdram_mib": 4,
+          "setup": "Use the same file four and controller script in a fresh profile with the normal desktop save writer. Enable local RSP blocks for the write. Start another process with a copy of the saved bytes and RSP blocks off.",
+          "scenario": "Switch from Bow to Parakarry, confirm Save, exit and load file four again. Check which partner stands beside Mario at the same save block.",
+          "level": "Gameplay demonstrated",
+          "outcome": "passed",
+          "result": "The desktop writer produced the same 128 KiB as the two headless runs. After 1,570 requests from a cold restart Mario had Parakarry with him. The original file loaded Bow at that point. The reload left the save unchanged.",
+          "limits": "The save came from an uninterrupted replay. This covers an orderly exit and ordinary FlashRAM reload on one host. Power loss, Qt import, physical controls and audible output remain untested here.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/38#issuecomment-7722241726",
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7722364150"
+          ],
+          "compared_with": "paper-mario-us-partner-native"
+        }
+      ]
+    },
+    {
+      "title": "Yoshi’s Story",
+      "revision": "0",
+      "region": "NTSC-U",
+      "image": "Privately held retail cartridge image",
+      "sha256": null,
+      "save_board": "EEPROM 16 Kibit",
+      "observations": [
+        {
+          "id": "yoshis-story-us-magma-native",
+          "origin": "project",
+          "tested_at": "2026-12-14",
+          "build": "df0ed30323aa16a126b05210ebbba1109fc1b466",
+          "host": "Linux x86-64 on WSL2, Ryzen 7 5700X, Rust 1.100.1 release, Mesa 25.2.8 llvmpipe Vulkan 1.4.318, imported RDRAM",
+          "adapter": "headless rdp",
+          "cpu": "Cranelift with reference fallback",
+          "rdram_mib": 4,
+          "setup": "Cold boot with a copy of the N64GameSaves US English/Japanese unlock EEPROM. Scripted controller on port 1 without a Pak, other ports empty. Local RSP blocks enabled.",
+          "scenario": "Choose Magma Castle on page six of Trial Mode. With the green Yoshi, land on the moving dragon and pick up a banana over the lava.",
+          "level": "Gameplay demonstrated",
+          "outcome": "passed",
+          "result": "The banana disappeared from the stage and filled one spot on the fruit border. The route took 2,323 requests with 2,317 VI fields, 2,280 requests with controller replies and 1,236,066 guest PCM frames. The EEPROM stayed unchanged. The CPU retired 78,637,675 instructions in generated code and 2,687,083,517 in fallback. Generated RSP segments ran 54,999,446 times. Without the last B press the banana stayed in place and the fruit border was empty.",
+          "limits": "A fresh game initialized the EEPROM before reaching the menu. Replaying from that initialized save showed empty stage slots. This comparison covers one seeded route and leaves sustained speed and hardware accuracy unverified.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7723055876",
+            "https://github.com/boburning/pinch64/issues/38#issuecomment-7723027153"
+          ]
+        },
+        {
+          "id": "yoshis-story-us-magma",
+          "origin": "project",
+          "tested_at": "2026-12-14",
+          "build": "df0ed30323aa16a126b05210ebbba1109fc1b466",
+          "host": "Linux x86-64 on WSL2, Ryzen 7 5700X, Rust 1.100.1 release, Mesa 25.2.8 llvmpipe Vulkan 1.4.318, imported RDRAM",
+          "adapter": "headless rdp",
+          "cpu": "reference",
+          "rdram_mib": 4,
+          "setup": "Cold boot with a copy of the N64GameSaves US English/Japanese unlock EEPROM. Scripted controller on port 1 without a Pak, other ports empty. RSP blocks off.",
+          "scenario": "Choose Magma Castle on page six of Trial Mode. With the green Yoshi, land on the moving dragon and pick up a banana over the lava.",
+          "level": "Gameplay demonstrated",
+          "outcome": "passed",
+          "result": "The reference run matched the earlier native run across all 2,323 requests, including controller replies, scanouts, guest audio and final state digest. Both exported the original 2 KiB EEPROM unchanged.",
+          "limits": "The supplied save unlocked stage selection. Earning the unlock, finishing the stage, live audio and physical controls remain untested.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7723055876",
+            "https://github.com/boburning/pinch64/issues/38#issuecomment-7723027153"
+          ],
+          "compared_with": "yoshis-story-us-magma-native"
+        }
+      ]
+    },
+    {
+      "title": "Doom 64",
+      "revision": "0",
+      "region": "NTSC-U",
+      "image": "Privately held retail cartridge image",
+      "sha256": null,
+      "save_board": null,
+      "observations": [
+        {
+          "id": "doom-64-us-terraformer-native",
+          "origin": "project",
+          "tested_at": "2026-12-14",
+          "build": "11e8fc4a351977a1043a0099fddd3ad4470cc090",
+          "host": "Linux x86-64 on WSL2, Ryzen 7 5700X, Rust 1.100.1 release, Mesa 25.2.8 llvmpipe Vulkan 1.4.318, imported RDRAM",
+          "adapter": "headless rdp",
+          "cpu": "Cranelift with reference fallback",
+          "rdram_mib": 4,
+          "setup": "Cold boot on the US revision 0 cartridge with a copy of the N64GameSaves Controller Pak labeled US revision 1. One scripted controller on port 1, other ports empty. No cartridge save. Local RSP blocks enabled.",
+          "scenario": "Open Password, load Level 02 with C-Left and C-Right together, move forward and switch to the line map to check the destination.",
+          "level": "Gameplay demonstrated",
+          "outcome": "passed",
+          "result": "The first-person view opened in a dark corridor. The map identified The Terraformer and showed the player marker past the narrow passage. The run reached 1,289 VI fields in 1,296 requests with 525 requests containing controller replies and 471,721 guest PCM frames. The 32 KiB card stayed unchanged. The CPU retired 676,064,122 instructions in generated code and 590,909,770 in fallback. Generated RSP segments ran 17,094,768 times. Without forward input the marker remained outside the passage.",
+          "limits": "An empty formatted card opened manual password entry instead of the list of levels. This result covers the specified card and scripted input. Hardware accuracy and speed remain unverified.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7724202626",
+            "https://github.com/boburning/pinch64/issues/38#issuecomment-7724012080"
+          ]
+        },
+        {
+          "id": "doom-64-us-terraformer",
+          "origin": "project",
+          "tested_at": "2026-12-15",
+          "build": "11e8fc4a351977a1043a0099fddd3ad4470cc090",
+          "host": "Linux x86-64 on WSL2, Ryzen 7 5700X, Rust 1.100.1 release, Mesa 25.2.8 llvmpipe Vulkan 1.4.318, imported RDRAM",
+          "adapter": "headless rdp",
+          "cpu": "reference",
+          "rdram_mib": 4,
+          "setup": "Cold boot on the US revision 0 cartridge with a copy of the N64GameSaves Controller Pak labeled US revision 1. One scripted controller on port 1, other ports empty. No cartridge save. RSP blocks off.",
+          "scenario": "Open Password, load Level 02 with C-Left and C-Right together, move forward and switch to the line map to check the destination.",
+          "level": "Gameplay demonstrated",
+          "outcome": "passed",
+          "result": "The reference run matched the earlier native run across all 1,296 requests, including controller replies, scanouts, guest audio and final state digest. Both exported the original 32 KiB Pak unchanged.",
+          "limits": "Only the revision 0 cartridge was tested. This covers loading one note and moving in the level. Creating a new note, completing the level and live playback remain untested.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7724202626",
+            "https://github.com/boburning/pinch64/issues/38#issuecomment-7724012080"
+          ],
+          "compared_with": "doom-64-us-terraformer-native"
+        },
+        {
+          "id": "doom-64-us-terraformer-keyboard",
+          "origin": "project",
+          "tested_at": "2026-12-15",
+          "build": "11e8fc4a351977a1043a0099fddd3ad4470cc090",
+          "host": "Linux x86-64 on WSL2, Ryzen 7 5700X, Rust 1.100.1 release, llvmpipe Vulkan, isolated Xvfb display, SDL X11 with software presentation and dummy audio",
+          "adapter": "SDL desktop",
+          "cpu": "Cranelift with reference fallback",
+          "rdram_mib": 4,
+          "setup": "Cold boot with a separate copy of the same Pak labeled US revision 1 on port 1. Desktop keyboard enabled, other ports empty. Native RSP requested. Unpaced stepping through desktop control.",
+          "scenario": "Load Level 02 using J and L together. Move with Up and press I twice to check the location on the map.",
+          "level": "Gameplay demonstrated",
+          "outcome": "passed",
+          "result": "Six controller replies carried both C buttons together. The map showed the player inside The Terraformer. A headless replay of the mapped keys matched all 525 controller replies and guest timestamps, audio frame counts and rate segments. Both retired 676,393,850 generated CPU instructions and 591,014,503 in fallback. The Pak stayed unchanged.",
+          "limits": "X11 test keys drove the isolated desktop. The keyboard used full forward input and moved farther than the earlier scripted route. Desktop RSP counts, PCM equality, physical input and live playback remain unverified.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7724263175",
+            "https://github.com/boburning/pinch64/issues/38#issuecomment-7724012080"
+          ],
+          "compared_with": "doom-64-us-terraformer-native"
+        }
+      ]
+    },
+    {
+      "title": "Star Fox 64",
+      "revision": "1",
+      "region": "NTSC-U",
+      "image": "Privately held retail cartridge image",
+      "sha256": null,
+      "save_board": "EEPROM 4 Kibit",
+      "observations": [
+        {
+          "id": "star-fox-64-us-expert-native",
+          "origin": "project",
+          "tested_at": "2026-12-14",
+          "build": "11e8fc4a351977a1043a0099fddd3ad4470cc090",
+          "host": "Linux x86-64 on WSL2, Ryzen 7 5700X, Rust 1.100.1 release, Mesa 25.2.8 llvmpipe Vulkan 1.4.318, imported RDRAM",
+          "adapter": "headless rdp",
+          "cpu": "Cranelift with reference fallback",
+          "rdram_mib": 4,
+          "setup": "Cold boot with a copy of the N64GameSaves US revision 1 unlock EEPROM. Scripted controller on port 1 without a Pak, other ports empty. Local RSP blocks enabled.",
+          "scenario": "Select Expert on the main menu. Enter Corneria, fly through the clouds and steer left over the water to avoid the first red flash.",
+          "level": "Gameplay demonstrated",
+          "outcome": "passed",
+          "result": "The craft appeared at the left without the red flash. The run reached 2,150 VI fields in 2,157 requests, with 1,001 requests containing a controller reply and 1,147,812 guest PCM frames. All 512 EEPROM bytes stayed unchanged. The CPU retired 170,943,442 instructions in generated code and 2,403,560,931 in fallback. Generated RSP segments ran 115,293,744 times. With the steering interval removed the screen flashed red.",
+          "limits": "An erased board and its initialized export both left Main Game selected with the same menu input. This scripted comparison leaves hardware accuracy, real-time speed and the rest of the campaign unverified.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7723793190",
+            "https://github.com/boburning/pinch64/issues/38#issuecomment-7723781756"
+          ]
+        },
+        {
+          "id": "star-fox-64-us-expert",
+          "origin": "project",
+          "tested_at": "2026-12-14",
+          "build": "11e8fc4a351977a1043a0099fddd3ad4470cc090",
+          "host": "Linux x86-64 on WSL2, Ryzen 7 5700X, Rust 1.100.1 release, Mesa 25.2.8 llvmpipe Vulkan 1.4.318, imported RDRAM",
+          "adapter": "headless rdp",
+          "cpu": "reference",
+          "rdram_mib": 4,
+          "setup": "Cold boot with a copy of the N64GameSaves US revision 1 unlock EEPROM. Scripted controller on port 1 without a Pak, other ports empty. RSP blocks off.",
+          "scenario": "Select Expert on the main menu. Enter Corneria, fly through the clouds and steer left over the water to avoid the first red flash.",
+          "level": "Gameplay demonstrated",
+          "outcome": "passed",
+          "result": "The reference run matched the earlier native run across all 2,157 requests, including controller replies, scanouts, guest audio and final state digest. Both exported the original 512-byte EEPROM unchanged.",
+          "limits": "The alternate difficulty was already unlocked. This flight covers the opening of one mission. Medal history, mission completion, physical controls and host playback remain untested.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7723793190",
+            "https://github.com/boburning/pinch64/issues/38#issuecomment-7723781756"
+          ],
+          "compared_with": "star-fox-64-us-expert-native"
+        }
+      ]
+    },
+    {
+      "title": "Power Rangers – Lightspeed Rescue",
+      "revision": "0",
+      "region": "NTSC-U",
+      "image": "Privately held retail cartridge image",
+      "sha256": null,
+      "save_board": null,
+      "observations": [
+        {
+          "id": "power-rangers-lightspeed-rescue-us-street-native",
+          "origin": "project",
+          "tested_at": "2026-12-14",
+          "build": "11e8fc4a351977a1043a0099fddd3ad4470cc090",
+          "host": "Linux x86-64 on WSL2, Ryzen 7 5700X, Rust 1.100.1 release, Mesa 25.2.8 llvmpipe Vulkan 1.4.318, imported RDRAM",
+          "adapter": "headless rdp",
+          "cpu": "Cranelift with reference fallback",
+          "rdram_mib": 8,
+          "setup": "Cold boot with the Expansion Pak and no cartridge save. One scripted controller on port 1 without a Pak, other ports empty. Local RSP blocks enabled.",
+          "scenario": "Enter Virtual Room 1 in Episode 1 of Titanium Quest. Guide the yellow Ranger along the street to the green patch and watch the top bar on contact.",
+          "level": "Gameplay demonstrated",
+          "outcome": "passed",
+          "result": "A yellow flash appeared near the character and a red section appeared at the end of the top bar. The run reached 4,177 VI fields in 4,184 requests, with 2,479 requests containing controller replies and 766,872 guest PCM frames. The CPU retired 847,539,462 instructions in generated code and 3,563,767,912 in fallback. Generated RSP segments ran 84,480,452 times. Without the last forward input the Ranger stopped short and the bar showed no red section.",
+          "limits": "One unpaced route with deferred rendering. Hardware accuracy, the rest of the episode and later missions remain unverified.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7724288337"
+          ]
+        },
+        {
+          "id": "power-rangers-lightspeed-rescue-us-street",
+          "origin": "project",
+          "tested_at": "2026-12-15",
+          "build": "11e8fc4a351977a1043a0099fddd3ad4470cc090",
+          "host": "Linux x86-64 on WSL2, Ryzen 7 5700X, Rust 1.100.1 release, Mesa 25.2.8 llvmpipe Vulkan 1.4.318, imported RDRAM",
+          "adapter": "headless rdp",
+          "cpu": "reference",
+          "rdram_mib": 8,
+          "setup": "Cold boot with the Expansion Pak and no cartridge save. One scripted controller on port 1 without a Pak, other ports empty. RSP blocks off.",
+          "scenario": "Enter Virtual Room 1 in Episode 1 of Titanium Quest. Guide the yellow Ranger along the street to the green patch and watch the top bar on contact.",
+          "level": "Gameplay demonstrated",
+          "outcome": "passed",
+          "result": "The reference run matched the earlier native run across all 4,184 requests, including controller replies, scanouts, guest audio and final state digest. Both published draw work 12,271 times.",
+          "limits": "This covers movement and one collision. The training objective and episode remain unfinished. Live audio, physical controls and sustained speed remain untested.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7724288337"
+          ],
+          "compared_with": "power-rangers-lightspeed-rescue-us-street-native"
         }
       ]
     }

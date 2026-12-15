@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The SummerCart64 SD card image for `cartridge boot`.
+//! The SummerCart64 SD card image for cartridge diagnostics.
 
 use pinch64_core::{Machine, SdCardImage};
 use sha2::{Digest, Sha256};
@@ -10,9 +10,36 @@ use std::{io::Write, path::Path, sync::Arc};
 const MAX_IMAGE_BYTES: u64 = 1 << 30;
 
 pub(crate) struct Report {
-    pub(crate) written_sectors: usize,
+    written_sectors: usize,
     /// SHA-256 of the image with the guest's writes applied.
-    pub(crate) sha256: String,
+    sha256: String,
+    // Export errors can contain local paths. Only the outcome goes into JSON.
+    export: Option<Result<(), String>>,
+}
+
+impl Report {
+    pub(crate) fn json(&self) -> serde_json::Value {
+        let mut card = serde_json::json!({
+            "written_sectors": self.written_sectors,
+            "sha256": self.sha256,
+        });
+        if let Some(result) = &self.export {
+            card["written"] = result.is_ok().into();
+        }
+        card
+    }
+
+    pub(crate) fn print(&self) {
+        println!("SD card written sectors {}", self.written_sectors);
+        println!("SD card SHA-256 {}", self.sha256);
+        if let Some(result) = &self.export {
+            println!("SD card image written: {}", result.is_ok());
+        }
+    }
+
+    pub(crate) fn export_error(self) -> Option<String> {
+        self.export?.err()
+    }
 }
 
 pub(crate) fn read(path: &Path) -> Result<SdCardImage, String> {
@@ -38,7 +65,7 @@ pub(crate) fn same_file(input: &Path, output: &Path) -> bool {
 
 /// Summarize the card and, with `out`, write the image with the guest's
 /// writes applied to a file that must not exist yet.
-pub(crate) fn report(machine: &Machine, out: Option<&Path>) -> Result<Report, String> {
+pub(crate) fn report(machine: &Machine, out: Option<&Path>) -> Report {
     let image = machine
         .sd_card_image()
         .expect("an attached SummerCart64 board holds the card");
@@ -49,22 +76,25 @@ pub(crate) fn report(machine: &Machine, out: Option<&Path>) -> Result<Report, St
         bytes[start..start + data.len()].copy_from_slice(data);
         written_sectors += 1;
     }
-    if let Some(out) = out {
-        let error = |detail: String| format!("SD card output {}: {detail}", out.display());
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(out)
-            .map_err(|source| error(source.to_string()))?;
-        if let Err(source) = file.write_all(&bytes).and_then(|()| file.sync_all()) {
-            drop(file);
-            // This run created the file, so a partial copy is removed.
-            let _ = std::fs::remove_file(out);
-            return Err(error(source.to_string()));
-        }
-    }
-    Ok(Report {
+    Report {
         written_sectors,
         sha256: crate::result::lower_hex(&Sha256::digest(&bytes)),
-    })
+        export: out.map(|path| write_image(path, &bytes)),
+    }
+}
+
+fn write_image(out: &Path, bytes: &[u8]) -> Result<(), String> {
+    let error = |detail: String| format!("SD card output {}: {detail}", out.display());
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(out)
+        .map_err(|source| error(source.to_string()))?;
+    if let Err(source) = file.write_all(bytes).and_then(|()| file.sync_all()) {
+        drop(file);
+        // This run created the file, so a partial copy is removed.
+        let _ = std::fs::remove_file(out);
+        return Err(error(source.to_string()));
+    }
+    Ok(())
 }

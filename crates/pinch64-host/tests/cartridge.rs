@@ -1497,6 +1497,60 @@ mod rendered {
     }
 
     #[test]
+    fn a_cpu_write_under_disabled_depth_reaches_the_next_texture_load() {
+        // The fill binds no Z image. At its power-on address (zero), a
+        // 640x240 depth plane would span both command lists and the texels.
+        // The CPU replaces the texels *after* DPC_END and before Load Tile.
+        const TEX: u32 = 0x0002_0000;
+        const SECOND: u32 = RDP_LIST + 0x40;
+        let load = vec![
+            0x2700_0000,
+            0, // SyncPipe
+            0x3d10_0003,
+            TEX, // Set Texture Image, RGBA16, width 4
+            0x3510_0200,
+            0, // Set Tile, one word per line, TMEM offset 0
+            0x3400_0000,
+            0x0000_c000, // Load Tile, texels 0 through 3
+        ];
+        let mut guest = Guest::default().video().fill_red();
+        guest.code.push(0x3c08_a002); // lui t0, uncached TEX
+        guest.code.extend(store(0, 0x003f_07c0));
+        guest.code.extend(store(4, 0xf801_ffff));
+        guest.code.push(0x3c08_a410); // lui t0, DPC
+        guest.code.extend(store(0, SECOND));
+        guest.code.extend(store(4, SECOND + 4 * load.len() as u32));
+        guest.data.push((SECOND, load));
+
+        let mut session = guest.idle().boot();
+        assert!(session.attach_renderer(Renderer::new().unwrap()));
+        session.enable_rdp_draws();
+        assert_eq!(
+            session.run_field(ControllerState::default()),
+            CartridgeField::Field
+        );
+        let machine = session.machine();
+        let pixels = [0x00, 0x3f, 0x07, 0xc0, 0xf8, 0x01, 0xff, 0xff];
+        assert_eq!(
+            machine.observe_bytes(PhysicalAddress(FB), 2),
+            Some([0xf8, 1].as_slice())
+        );
+        assert_eq!(
+            machine.observe_bytes(PhysicalAddress(TEX), 8),
+            Some(pixels.as_slice())
+        );
+        assert_eq!(machine.rdp_state().unwrap().tmem[..8], pixels);
+        let mut hidden = [9; 4];
+        assert!(machine.read_hidden_rdram_for_rdp(TEX, &mut hidden));
+        assert_eq!(hidden, [3, 0, 3, 3]);
+        let immediate = std::env::var_os("PINCH64_RDP_DEFER").is_some_and(|v| v == "0");
+        assert_eq!(
+            session.take_rdp_draws().unwrap().publications,
+            if immediate { 2 } else { 1 }
+        );
+    }
+
+    #[test]
     fn rsp_dpc_end_cutoff_preserves_copy_draws_and_sync_full() {
         const STRIDE: u32 = 640 * 2;
         const LOWER_ROW: u32 = 10;

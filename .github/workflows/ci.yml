@@ -160,13 +160,16 @@ jobs:
         run: |
           cargo clippy --locked -p pinch64-headless -p pinch64-core -p pinch64-desktop --features pinch64-headless/native-cpu,pinch64-desktop/native-cpu,pinch64-desktop/rdp --all-targets -- -D warnings
           cargo test --locked -p pinch64-core --features native-cpu --lib reference::native::tests
-      - name: Lint and execute the core without native RSP blocks
+      - name: Lint and execute the core without native RSP blocks and headless with them
         if: steps.scope.outputs.native != 'false'
         # The player frontends enable native-rsp by default, so the workspace
-        # run below unifies it into the core. Keep the interpreter-only core.
+        # run below unifies it into the core. Keep the interpreter-only core,
+        # and headless's own feature.
         run: |
           cargo clippy --locked -p pinch64-headless -p pinch64-core --all-targets -- -D warnings
           cargo test --locked -p pinch64-core --lib
+          cargo clippy --locked -p pinch64-headless --features native-rsp --all-targets -- -D warnings
+          cargo test --locked -p pinch64-headless --features native-rsp --test cartridge_run rsp_
       - name: Build the headless executable
         if: steps.scope.outputs.native != 'false'
         run: cargo build --locked -p pinch64-headless
@@ -212,9 +215,11 @@ jobs:
       - name: Run desktop cartridges with paraLLEl-RDP
         if: steps.scope.outputs.native != 'false'
         run: cargo test --locked -p pinch64-desktop --features rdp,native-cpu --test cartridge --test control -- --nocapture
-      - name: Run libretro cartridges with the interim paraLLEl-RDP renderer
+      - name: Run the libretro native CPU and renderer checks
         if: steps.scope.outputs.native != 'false'
-        run: cargo test --locked -p pinch64-libretro --features rdp --test cartridge --test vulkan -- --nocapture
+        run: |
+          cargo test --locked -p pinch64-libretro --features native-cpu --lib
+          cargo test --locked -p pinch64-libretro --features rdp --test cartridge --test vulkan -- --nocapture
       - name: Run headless cartridge fields with paraLLEl-RDP
         if: steps.scope.outputs.native != 'false'
         run: cargo test --locked -p pinch64-headless --features rdp,native-cpu --test cartridge_run -- --nocapture

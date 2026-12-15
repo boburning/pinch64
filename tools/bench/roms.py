@@ -5,9 +5,28 @@
 Each image is the repository's libdragon compatibility IPL3 fixture
 (Unlicense) followed by a small original guest:
 
+- calls.z64: repeats one direct call and captures the link in its slot.
+- likely.z64: counts the live slots of an alternating branch-likely.
+- leaves.z64: adds a short integer body before each return.
 - compute.z64: a register and cached-RAM loop that touches no device.
 - product.z64: a cached feedback loop using both halves of a word product.
+- weighted.z64: follows packed node links, summing weights and addresses.
+- palette.z64: expands cached byte indices through a word palette into uncached halfwords.
+- clock.z64: measures consecutive Count samples and masks the live Status word.
+- filter.z64: sums and counts interior values in rows of sixteen.
+- checked.z64: accumulates signed bytes with overflow-checking arithmetic.
+- odds.z64 and odds-sparse.z64: sum complementary subsets of the first 16,384 odd numbers.
+- compare.z64: counts exact single-precision comparisons through FCSR.
+- bc1.z64: counts the same comparisons through live BC1TL slots.
+- dot.z64: accumulates pairs of single-precision products through the data cache.
+- scale.z64: moves integers through scaled floating-point conversions.
+- folded.z64: sums a recurrence stored in an unconditional branch slot.
+- phases.z64: fills four bins from many sites, then repeatedly sums them.
 - ring.z64: follows a ring of cached nodes, updating their visit counts.
+- ring-next.z64: loads the next offset in the branch slot for immediate use.
+- ring8.z64 and ring16.z64: use halfword offsets and narrow visit counts.
+- ring64.z64: follows word offsets and stores doubleword visit counts.
+- ring-cop1.z64: moves those counts through paired floating-point registers.
 - streams.z64: fills bytes, transforms words and copies bytes across warm lines.
 - mapped.z64: the compute loop, fetching and accessing data at KUSEG
   addresses through one cached TLB entry, as games such as GoldenEye do.
@@ -17,6 +36,7 @@ Each image is the repository's libdragon compatibility IPL3 fixture
 - rsp.z64: the tone guest with the RSP running an endless loop of scalar,
   DMEM and vector instructions, so it runs through every CPU stall.
 - rsp-compute.z64: the same RSP work alongside the cached compute loop.
+- rsp-status.z64: polls SP_STATUS for BREAK and restarts a counted RSP task.
 - rsp-flag.z64: the same RSP work while the CPU waits for a cached flag
   set by each VI interrupt. Counts observed wakes at 0x300008.
 
@@ -90,6 +110,35 @@ def program_vi(interrupt_line=None):
     return code
 
 
+def calls(body=()):
+    code = program_vi() + [lui(T7, 0xA030), lui(T2, 16), addiu(T3, 0, 0), addiu(T4, 0, 0)]
+    loop = len(code)
+    code += [addiu(T2, T2, -1), addiu(T3, T3, 1), addu(T4, T4, T3), xor(T5, T4, T2)]
+    # IPL3 loads the payload at 0x80000400. The callee follows the
+    # call pair, loop branch pair, two result stores and final idle pair.
+    callee = len(code) + 8
+    code += [0x0C000000 | (0x100 + callee), addu(T6, 31, 0)]
+    code += [bne(T2, 0, loop - len(code) - 1), NOP, sw(T3, 0, T7), sw(T6, 4, T7),
+             beq(0, 0, -1), NOP]
+    assert len(code) == callee
+    return code + [*body, jr(31), NOP] + [0] * 16
+
+
+def likely():
+    code = program_vi() + [lui(T7, 0xA030), lui(T2, 16), addiu(T3, 0, 0), addiu(T4, 0, 0)]
+    loop = len(code)
+    code += [addiu(T2, T2, -1), addiu(T3, T3, 1), addu(T5, T3, T2), andi(T6, T2, 1)]
+    # BEQL rejoins at PC+8 on both paths. Only even iterations count the slot.
+    code += [i_type(0x14, T6, 0, 1), addiu(T4, T4, 1)]
+    code += [bne(T2, 0, loop - len(code) - 1), NOP, sw(T3, 0, T7), sw(T4, 4, T7),
+             beq(0, 0, -1), NOP]
+    return code + [0] * 16
+
+
+def leaves():
+    return calls([addu(T4, T4, T5), xor(T5, T4, T2), sll(T5, T5, 1), addu(T4, T4, T5)])
+
+
 def compute(work_area=(lui(T2, 0x8020),)):
     code = program_vi() + [*work_area, addiu(T3, 0, 0)]
     loop = len(code)
@@ -110,6 +159,60 @@ def product():
              r_type(0, 0, T5, 0, 0x10), r_type(0, 0, T6, 0, 0x12),  # mfhi, mflo
              xor(T7, T5, T6), addiu(T7, T7, 17)]
     code += [beq(0, 0, loop - (len(code) + 1)), sw(T7, 12, T2)]
+    return code + [0] * 16
+
+
+def weighted():
+    # Each node packs a four-bit weight and the next address divided by
+    # sixteen. MULTU reconstructs the address in LO and the weight in HI.
+    code = program_vi() + [lui(T0, 0x8020), lui(T7, 0xA030)]
+    code += [lui(T1, 0x0802), addu(T2, T0, 0), addiu(T3, 0, 64),
+             addiu(T4, 0, 0), lui(T5, 0x1000)]
+    code += [addiu(T4, T4, 23), andi(T4, T4, 63), addu(T6, T4, T1),
+             sw(T6, 0, T2), addu(T1, T1, T5), addiu(T3, T3, -1),
+             bne(T3, 0, -7), addiu(T2, T2, 16)]
+
+    outer = len(code)
+    code += [addiu(T1, 0, 16), addu(T2, T0, 0), addiu(T3, 0, 16384),
+             addiu(T5, 0, 0), addiu(T6, 0, 0)]
+    code += [lw(T4, 0, T2), r_type(T4, T1, 0, 0, 0x19),  # multu
+             r_type(0, 0, T2, 0, 0x12), r_type(0, 0, T4, 0, 0x10),  # mflo, mfhi
+             addu(T5, T5, T4), addiu(T3, T3, -1),
+             bne(T3, 0, -7), addu(T6, T6, T2)]
+    code += [sw(T5, 0, T7), sw(T6, 4, T7)]
+    code += branch_back(code, outer)
+    return code + [0] * 16
+
+
+def palette():
+    # Dirty indices and palette stay in distinct D-cache lines. Each group
+    # of four bytes selects entries 3, 1, 0, 2 in big-endian order.
+    code = program_vi() + [lui(T0, 0x8020), addiu(T2, T0, 0x800)]
+    for i, color in enumerate([0xA11A, 0xB22B, 0xC33C, 0xD44D]):
+        code += store(T2, i * 4, 0xFFFF0000 | color)
+    code += [lui(T1, 0x0301), ori(T1, T1, 2), addu(T3, T0, 0), addiu(T4, T0, 1024)]
+    code += [addiu(T3, T3, 4), bne(T3, T4, -2), sw(T1, -4, T3)]
+    outer = len(code)
+    code += [addu(T3, T0, 0), lui(T5, 0xA030)]
+    code += [lbu(T6, 0, T3), addiu(T5, T5, 2), sll(T6, T6, 2), addu(T6, T2, T6),
+             lw(T6, 0, T6), addiu(T3, T3, 1), bne(T3, T4, -7),
+             i_type(0x29, T5, T6, -2)]  # SH in the slot, including the final pixel
+    code += branch_back(code, outer)
+    return code + [0] * 16
+
+
+def clock():
+    # Set IM0 with interrupts disabled. Align the eight hot words to a
+    # single I-cache line. Each immediate consumer incurs one interlock.
+    code = program_vi() + [ori(T1, 0, 0x100), mtc0(T1, 12), lui(T7, 0xA030)]
+    code += [NOP] * ((-len(code) - 1) % 8)
+    outer = len(code)
+    code += [addiu(T4, 0, 16384)]
+    code += [mfc0(T0, 9), addu(T0, T0, 0), mfc0(T1, 12), andi(T1, T1, 0x100),
+             r_type(T0, T2, T3, 0, 0x23),  # SUBU: current Count minus previous
+             addiu(T4, T4, -1), bne(T4, 0, -7), addu(T2, T0, 0)]
+    code += [sw(T3, 0, T7), sw(T1, 4, T7)]
+    code += branch_back(code, outer)
     return code + [0] * 16
 
 
@@ -136,22 +239,186 @@ def streams():
     return code + [0] * 16
 
 
-def ring():
+def filtered_sum():
+    # Number the values 1..16384 in rows of 16. Skip both endpoints
+    # of every row. Count first, then undo that count on either exit.
+    code = program_vi() + [lui(T7, 0xA030), addiu(T2, 0, 16384), addiu(T1, 0, 15)]
+    outer = len(code)
+    code += [addiu(T3, 0, 0), addiu(T5, 0, 0), addiu(T6, 0, 0)]
+    code += [andi(T4, T3, 15), beq(T4, 0, 6), addiu(T5, T5, 1),
+             beq(T4, T1, 5), addiu(T3, T3, 1),
+             addu(T6, T6, T3), bne(T3, T2, -7), NOP,
+             addiu(T3, T3, 1), bne(T3, T2, -10), addiu(T5, T5, -1)]
+    code += [sw(T5, 0, T7), sw(T6, 4, T7)]
+    code += branch_back(code, outer)
+    return code + [0] * 16
+
+
+def odd_sum(sparse=False):
+    # Test the same six-word prefix with frequent and rare fallthroughs.
+    # Its slot counts all inputs. Only the fallthrough updates the sum.
+    skip = bne if sparse else beq
+    code = program_vi() + [lui(T7, 0xA030)]
+    outer = len(code)
+    code += [addiu(T2, 0, 16384), addiu(T3, 0, 0), addiu(T4, 0, 0), addiu(T5, 0, 0)]
+    code += [addiu(T2, T2, -1), andi(T0, T2, 15), addu(T1, T2, T2), addiu(T1, T1, 1),
+             skip(T0, 0, 3), addiu(T3, T3, 1),
+             addu(T4, T4, T1), addiu(T5, T5, 1), bne(T2, 0, -9), NOP]
+    code += [sw(T3, 0, T7), sw(T5, 4, T7), sw(T4, 8, T7)]
+    code += branch_back(code, outer)
+    return code + [0] * 16
+
+
+def compare(branch=False):
+    # Convert each integer from 8192 down to 1 exactly, then test <= 4096.
+    code = program_vi() + [lui(T1, 0x2400), mtc0(T1, 12),  # CU1 and FR
+                           lui(T1, 0x4580), 0x44892000,  # mtc1 t1, f4
+                           lui(T7, 0xA030)]
+    outer = len(code)
+    code += [addiu(T0, 0, 8192), addiu(T2, 0, 0)]
+    read_condition = [0x4449F800, r_type(0, T1, T1, 23, 2), andi(T1, T1, 1)]  # CFC1, bit 23
+    code += [0x44880000, 0x468000A0, 0x4604103E]  # mtc1, cvt.s.w, c.le.s f2, f4
+    if branch:
+        # Both successors are PC+8. Only a true comparison increments the count.
+        code += [NOP, 0x45030001, addiu(T2, T2, 1),  # bc1tl +1 and its slot
+                 addiu(T0, T0, -1), bne(T0, 0, -8), NOP]
+        code += read_condition
+    else:
+        code += read_condition + [addu(T2, T2, T1), addiu(T0, T0, -1), bne(T0, 0, -9), NOP]
+    code += [sw(T2, 0, T7), sw(T1, 4, T7)]
+    code += branch_back(code, outer)
+    return code + [0] * 16
+
+
+def checked():
+    # Revisit four signed bytes. Bias each by 129, then accumulate
+    # their running word sum into a doubleword, less one per sample.
+    code = program_vi() + [lui(T4, 0x8020), lui(T7, 0xA030),
+                           lui(T0, 0x8001), ori(T0, T0, 0x7FFF), sw(T0, 0, T4)]
+    outer = len(code)
+    code += [addiu(T1, 0, 0), addiu(T3, 0, 16384), addiu(T5, 0, 0), addiu(T6, 0, 0)]
+    code += [andi(T2, T1, 3), addu(T2, T2, T4),
+             i_type(0x20, T2, T0, 0), i_type(0x08, T0, T0, 129),  # lb, addi
+             r_type(T5, T0, T5, 0, 0x20),  # add t5, t5, t0
+             r_type(T6, T5, T6, 0, 0x2C),  # dadd t6, t6, t5
+             i_type(0x08, T1, T1, 1), bne(T1, T3, -8),
+             i_type(0x18, T6, T6, -1)]  # daddi in the slot
+    code += [i_type(0x3F, T7, T6, 0)]  # sd t6, 0(t7)
+    code += branch_back(code, outer)
+    return code + [0] * 16
+
+
+def dot():
+    # Accumulate 8,192 pairs of exact single-precision products. The first
+    # factor alternates between 1.5 and 2, so the multiply latency changes.
+    code = program_vi() + [lui(T1, 0x2400), mtc0(T1, 12),  # CU1 and FR
+                           lui(T2, 0x8020), lui(T7, 0xA030)]
+    code += store(T2, 0, 0x3FC00000) + store(T2, 4, 0x40000000)
+    code += store(T2, 8, 0x40200000)  # 2.5
+    outer = len(code)
+    code += [addu(T4, T2, 0), addiu(T3, 0, 16384), sw(0, 12, T2),
+             i_type(0x31, T2, 6, 12)]  # lwc1 f6, 12(t2)
+    code += [i_type(0x31, T4, 2, 0), i_type(0x31, T2, 4, 8),
+             0x46041202, 0x46083180,  # mul.s f8, f2, f4 / add.s f6, f6, f8
+             i_type(0x39, T2, 6, 12), i_type(0x31, T2, 6, 12),  # store and reload the sum
+             addiu(T3, T3, -1), bne(T3, 0, -8), i_type(0x0E, T4, T4, 4)]  # xori
+    code += [i_type(0x39, T7, 6, 0), i_type(0x39, T7, 8, 4)]  # sum, last product
+    code += branch_back(code, outer)
+    return code + [0] * 16
+
+
+def scale():
+    # Sum floor(1.5 * i), i = 1..8192. Both the inputs and products
+    # are exact binary32 values. The odd products end in one half.
+    code = program_vi() + [lui(T1, 0x2400), mtc0(T1, 12),  # CU1 and FR
+                           lui(T1, 0x3FC0), 0x44892000,  # mtc1 t1, f4
+                           lui(T7, 0xA030)]
+    outer = len(code)
+    code += [addiu(T0, 0, 1), addiu(T2, 0, 0), addiu(T3, 0, 8192)]
+    code += [0x44880000, 0x468000A0,  # mtc1 t0, f0 / cvt.s.w f2, f0
+             0x46041082, 0x4600118D,  # mul.s f2, f2, f4 / trunc.w.s f6, f2
+             0x44093000, addu(T2, T2, T1),  # mfc1 t1, f6 / add into the sum
+             addiu(T3, T3, -1), bne(T3, 0, -8), addiu(T0, T0, 1)]
+    code += [sw(T2, 0, T7), sw(T1, 4, T7)]  # sum, last integer
+    code += branch_back(code, outer)
+    return code + [0] * 16
+
+
+def folded():
+    # The unconditional branch commits the next term in its slot. The
+    # skipped path poisons the sum so a wrong successor stays visible.
+    code = program_vi() + [lui(T2, 0x8020), lui(T7, 0xA030)]
+    outer = len(code)
+    code += [sw(0, 0, T2), addiu(T4, 0, 8192), addiu(T5, 0, 0)]
+    code += [lw(T0, 0, T2), addiu(T0, T0, 1), addu(T5, T5, T0),
+             addiu(T4, T4, -1), beq(0, 0, 3), sw(T0, 0, T2),
+             addiu(T5, 0, -1), NOP,
+             bne(T4, 0, -9), NOP]
+    code += [lw(T0, 0, T2), sw(T0, 0, T7), sw(T5, 4, T7)]
+    code += branch_back(code, outer)
+    return code + [0] * 16
+
+
+def phases():
+    # Each loop adds its own weight to all four bins.
+    code = program_vi() + [lui(T7, 0xA030), lui(T2, 0x8020), addiu(T3, 0, 0)]
+    code += [sw(0, off, T2) for off in range(0, 16, 4)]
+    for weight in range(1, 265):
+        code += [addiu(T0, 0, 8192),
+                 andi(T4, T0, 12), addu(T4, T4, T2), lw(T5, 0, T4),
+                 addiu(T5, T5, weight), sw(T5, 0, T4), addiu(T0, T0, -1),
+                 bne(T0, 0, -7), addiu(T3, T3, 1)]
+    code += [sw(T3, 0, T7)]
+    # Switch to a stable working set. Sum one term short of a power
+    # of two to keep the low bits of the bin total after wrapping.
+    outer = len(code)
+    code += [lui(T0, 4), addiu(T0, T0, -1), addiu(T6, 0, 0)]
+    code += [andi(T4, T0, 12), addu(T4, T4, T2), lw(T5, 0, T4),
+             addu(T6, T6, T5), addiu(T0, T0, -1), bne(T0, 0, -6), NOP]
+    code += [sw(T6, 4, T7)]
+    code += branch_back(code, outer)
+    return code + [0] * 16
+
+
+def ring(width=4, *, cop1=False, slot_load=False):
     # 64 nodes spaced one cache line apart. Following the next offset
     # visits every node since 17 is relatively prime to 64.
     code = program_vi() + [lui(T0, 0x8020), lui(T7, 0xA030)]
+    if cop1:
+        assert width == 8
+        code += [lui(T1, 0x2000), mtc0(T1, 12)]  # CU1, paired registers
     outer = len(code)
+    # The count occupies the second word or the second doubleword.
+    clear = i_type(0x3F, T2, 0, 8) if width == 8 else sw(0, 4, T2)
     code += [addu(T2, T0, 0), addiu(T3, 0, 64), addiu(T4, 0, 0)]
     code += [addiu(T4, T4, 17 * 16), andi(T4, T4, 1023),
-             sw(T4, 0, T2), sw(0, 4, T2),
+             sw(T4, 0, T2), clear,
              addiu(T3, T3, -1), bne(T3, 0, -6), addiu(T2, T2, 16)]
 
     code += [addu(T2, T0, 0), addiu(T3, 0, 16384), addiu(T6, 0, 0)]
     # Use the next node immediately. Reload its incremented count before
     # adding it to the total, so a write must be visible on the next hit.
-    code += [lw(T4, 0, T2), addu(T2, T0, T4), lw(T1, 4, T2), addiu(T1, T1, 1),
-             sw(T1, 4, T2), lw(T5, 4, T2), addu(T6, T6, T5), addiu(T3, T3, -1),
-             bne(T3, 0, -9), NOP]
+    # Offsets fit in 16 bits. Narrow accesses use the low bytes of
+    # each big-endian word, leaving the initial node layout unchanged.
+    next_offset = lw(T4, 0, T2) if width >= 4 else i_type(0x25, T2, T4, 2)
+    load, store_count = {1: (0x24, 0x28), 2: (0x25, 0x29), 4: (0x23, 0x2B),
+                         8: (0x37, 0x3F)}[width]
+    count_offset = 8 if width == 8 else 8 - width
+    # With a slot load, use the initial LW only to prime the first
+    # address. Each later pass consumes the preceding slot's result.
+    visit = len(code) + int(slot_load)
+    code += [next_offset, addu(T2, T0, T4)]
+    if cop1:
+        # Each odd doubleword transfer uses the entire even register.
+        code += [i_type(0x35, T2, 3, 8), 0x44291800,  # ldc1 f3 / dmfc1 t1, f3
+                 addiu(T1, T1, 1),
+                 0x44A92800, i_type(0x3D, T2, 5, 8),  # dmtc1 t1, f5 / sdc1 f5
+                 i_type(0x35, T2, 7, 8), 0x442D3800]  # ldc1 f7 / dmfc1 t5, f7
+    else:
+        code += [i_type(load, T2, T1, count_offset), addiu(T1, T1, 1),
+                 i_type(store_count, T2, T1, count_offset), i_type(load, T2, T5, count_offset)]
+    code += [addu(T6, T6, T5), addiu(T3, T3, -1)]
+    code += [bne(T3, 0, visit - len(code) - 1), next_offset if slot_load else NOP]
     code += [sw(T6, 0, T7), sw(T5, 4, T7)]
     code += branch_back(code, outer)
     return code + [0] * 16
@@ -201,10 +468,15 @@ RSP_LOOP = [
 ]
 
 
-def start_rsp():
+def load_rsp(words):
     code = [lui(T0, 0xA400)]  # SP DMEM; IMEM is at 0x1000
-    for i, word in enumerate(RSP_LOOP):
+    for i, word in enumerate(words):
         code += store(T0, 0x1000 + 4 * i, word)
+    return code
+
+
+def start_rsp():
+    code = load_rsp(RSP_LOOP)
     code += [lui(T0, 0xA408), sw(0, 0, T0)]  # SP_PC = 0
     code += [lui(T0, 0xA404)] + store(T0, 0x10, 0x5)  # SP_STATUS: clear halt and broke
     return code
@@ -216,6 +488,26 @@ def rsp():
 
 def rsp_compute():
     return start_rsp() + compute()
+
+
+def rsp_status():
+    # Count to 1,024 in DMEM with vector work between the stores.
+    task = [
+        addiu(T0, 0, 1024), addiu(T1, 0, 0),
+        addiu(T1, T1, 1), sw(T1, 0, 0),
+        0x4A020850, 0x4A0418D0,  # vadd, vadd
+        addiu(T0, T0, -1), bne(T0, 0, -6), NOP,
+        0x0000000D,  # break
+    ]
+    code = program_vi() + load_rsp(task)
+    code += [lui(T2, 0xA408), lui(T3, 0xA404), lui(T4, 0xA030), ori(T5, 0, 5)]
+    loop = len(code)
+    code += [
+        sw(0, 0, T2), sw(T5, 0x10, T3),  # reset PC, clear HALT and BROKE
+        lw(T1, 0x10, T3), andi(T6, T1, 1), beq(T6, 0, -3), NOP,
+        lw(T7, 0, T0), sw(T7, 0, T4), sw(T1, 4, T4),  # DMEM count and SP_STATUS
+    ]
+    return code + branch_back(code, loop) + [0] * 16
 
 
 def idle(*, signal_vi=False):
@@ -271,9 +563,21 @@ def main():
         sys.exit(__doc__)
     out = pathlib.Path(sys.argv[1])
     out.mkdir(parents=True, exist_ok=True)
-    for name, build in [("compute", compute), ("product", product), ("streams", streams),
-                        ("ring", ring), ("mapped", mapped), ("tone", tone), ("idle", idle),
-                        ("rsp", rsp), ("rsp-compute", rsp_compute), ("rsp-flag", rsp_flag)]:
+    for name, build in [("compute", compute), ("product", product),
+                        ("weighted", weighted), ("palette", palette), ("clock", clock),
+                        ("streams", streams),
+                        ("compare", compare), ("bc1", lambda: compare(branch=True)),
+                        ("filter", filtered_sum), ("checked", checked),
+                        ("odds", odd_sum), ("odds-sparse", lambda: odd_sum(sparse=True)),
+                        ("dot", dot), ("scale", scale),
+                        ("folded", folded), ("phases", phases), ("ring", ring),
+                        ("ring-next", lambda: ring(slot_load=True)),
+                        ("ring8", lambda: ring(1)), ("ring16", lambda: ring(2)),
+                        ("ring64", lambda: ring(8)), ("ring-cop1", lambda: ring(8, cop1=True)),
+                        ("mapped", mapped), ("tone", tone), ("idle", idle),
+                        ("rsp", rsp), ("rsp-compute", rsp_compute),
+                        ("rsp-status", rsp_status), ("rsp-flag", rsp_flag),
+                        ("calls", calls), ("leaves", leaves), ("likely", likely)]:
         path = out / f"{name}.z64"
         path.write_bytes(image(build()))
         print(f"wrote {path}")

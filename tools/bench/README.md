@@ -17,15 +17,35 @@ by a small original guest that programs the VI before its main loop, so
 
 | Image | Guest work | What it measures |
 |---|---|---|
+| `calls.z64` | Calls a leaf 1,048,576 times and copies the link in the slot | Generated call loop and link forwarding |
+| `likely.z64` | Counts every other delay slot of a BEQL | Annulled slot and discarded clock |
+| `leaves.z64` | Adds four dependent operations before each return in `calls` | Register work inside a generated call loop |
 | `compute.z64` | Loads, stores, ALU work and a taken branch in cached KSEG0 RAM; no device access | CPU execution and per-tick cost, including eligible native loop work |
 | `product.z64` | Mixes both halves of a MULTU product into a cached word in the branch slot | Native HI/LO updates, multiply timing and dependent loads across iterations |
+| `weighted.z64` | Multiplies packed node values by 16 to recover the next address and weight | MULTU, dependent MFLO and MFHI, both sums, cached pointer chasing |
+| `palette.z64` | Expands 1,024 indices through a four-word palette | Resident byte and word lookups, uncached halfword output in a branch slot |
+| `clock.z64` | Subtracts consecutive Count samples and masks Status | Live COP0 reads, immediate ALU interlocks and repeated passes |
+| `filter.z64` | Counts and sums the interior values in 1,024 rows of sixteen consecutive integers | Two forward branches, their slots and the loop backedge |
+| `checked.z64` | Accumulates a running sum of signed bytes into a 64-bit total | LB to ADDI interlock, signed ADD and DADD, DADDI in a loop slot |
+| `odds.z64`, `odds-sparse.z64` | Sum odd numbers while keeping fifteen of sixteen inputs or the complementary one | Identical prefix length, opposite branch frequencies and a shared backedge |
+| `compare.z64` | Count 8,192 comparisons against 4,096 | Read the condition bit after a dependent single-precision comparison |
+| `bc1.z64` | Count the same true conditions in the slot of BC1TL | Branch decisions after a live FCSR change and slot annulment |
+| `dot.z64` | Accumulates alternating single-precision products through a cached word | COP1 transfers, adjacent results and operand-dependent latency |
+| `scale.z64` | Sums integers after scaling by 1.5 and truncating | GPR and COP1 moves, conversions, dependent arithmetic |
+| `folded.z64` | Sums successive integers and commits each one in a BEQ slot | Constant predicate, load interlock, cached slot store |
+| `phases.z64` | Changes from many short-lived counting loops to a single repeated sum | Warmup, replacement, compilation cost and late native coverage |
 | `ring.z64` | Follows 64 cached node offsets, increments each visited count and reloads it into a running sum | Generated transfers with load-dependent addresses, store visibility and interlocks |
 | `streams.z64` | Fills 256 cached bytes in descending order, flips the low 16 bits of each word and copies the result back one byte at a time | Native cursor increments, interlocks and revalidation across live cache lines |
+| `ring-next.z64` | Load the next node offset in the branch slot | Carry a load-use wait into the next generated pass |
+| `ring8.z64`, `ring16.z64` | Follow halfword offsets and update byte or halfword counts | Cached narrow accesses, byte wrap and zero extension |
+| `ring64.z64` | Follow word offsets and update doubleword counts | Cached LD and SD, including reloading a dirty doubleword |
+| `ring-cop1.z64` | Visit the same nodes through paired floating-point registers | Cached LDC1 and SDC1, DMFC1 and DMTC1, and an immediate reload |
 | `mapped.z64` | The compute loop at KUSEG addresses, for both fetches and data, through one cached TLB entry | TLB translation cost, as in GoldenEye |
 | `tone.z64` | Polls AI_STATUS and queues a 1,024-frame square wave whenever the FIFO has room | Uncached register reads and device scheduling |
 | `idle.z64` | Enables VI and COP0 timer interrupts and idles in `b .`; the handler counts timer interrupts at `0x300000` and VI interrupts at `0x300004` | Interrupt delivery and idle-loop skipping |
 | `rsp.z64` | The tone guest while the RSP runs an endless loop of scalar, DMEM and vector instructions | An RSP that stays local through CPU memory stalls, the best case for clocking it in bulk |
 | `rsp-compute.z64` | The same RSP loop alongside the cached CPU compute loop | Generated CPU execution while the RSP runs local instructions |
+| `rsp-status.z64` | Polls SP_STATUS until BREAK, reads the DMEM count and restarts the RSP | CPU status polls while the RSP runs a local task |
 | `rsp-flag.z64` | The same RSP loop while the CPU waits on a cached flag set by the VI handler | Branch, delay-slot load and interlock timing across interrupts |
 
 They need no ROM, BIOS or network, so any contributor or CI job can
@@ -95,9 +115,10 @@ The version 1 `pinch64-throughput-benchmark` result includes the common guest
 progress and each build's executable SHA-256, wall-clock seconds in round
 order, best time, and rates from that best time. It also records the requested
 engine and `execution_samples` in the same round order as `wall_seconds`.
-Every execution sample retains the reported native counters, their total CPU
-retirements, the observed CPU native retirement fraction and explicitly
-unavailable RSP coverage.
+Each execution sample retains available native counters, total CPU
+retirements, the observed CPU native retirement fraction and independent
+[RSP issue measurements](#compare-rsp-execution). Missing measurements
+remain `null`.
 Both modes interpret build
 arguments as file paths, including bare filenames in the current directory.
 They hash the executable files outside the measured interval and require the
@@ -133,6 +154,28 @@ Pass additional `cartridge run` options in the `--arg=` form, for example
 `--arg=--memory --arg=0x300000:8` on the idle image. The idle image finishes
 120 fields in well under a second, so give it `--fields 3000` or more.
 
+For `calls` and `leaves`, check the iteration count and the low word of the link
+at the uncached result marker. The call at 0x800004b4 returns to
+0x800004bc. Use 24 fields without the marker stop for timing. Both
+workloads can execute the call, leaf, return and closing branch in one
+generated loop. Look for many more generated iterations than entries.
+The empty leaf in `calls` exercises just the return and its slot.
+`leaves` adds dependent register work before that pair.
+
+```sh
+for rom in calls leaves; do
+  for engine in reference native; do
+    pinch64 cartridge run --fields 24 --engine "$engine" --format json \
+      --until-memory 0x300000:00100000800004bc "$rom.z64"
+  done
+done
+```
+
+For `likely`, both successors are PC+8. Of 1,048,576 decisions, the
+524,288 even countdown values execute the increment in the slot. Check
+`--until-memory 0x300000:0010000000080000` with each engine. Use 16 fields
+without the marker stop for timing.
+
 For `streams`, the first and last words start as `ff fe fd fc` and
 `03 02 01 00`. XOR with `0000ffff` gives the two big-endian results
 published at physical 0x300000. Check for a completed pass, then
@@ -145,10 +188,170 @@ pinch64 cartridge run --fields 4 --engine native --format json \
   --until-memory 0x300000:fffe02030302feff streams.z64
 ```
 
+For `palette`, the repeating indices 3, 1, 0, 2 select the low halfwords
+D44D, B22B, A11A, C33C. The final group starts at byte offset 2,040 in
+the output. Check it with both engines, including the untaken branch's
+slot. For timing, omit the stop and compare 60 requests.
+
+```sh
+for engine in reference native; do
+  pinch64 cartridge run --fields 4 --engine "$engine" --format json \
+    --until-memory 0x3007f8:d44db22ba11ac33c palette.z64
+done
+```
+
+For `clock`, eight instructions including the branch slot and two
+interlocks take ten clocks. Count advances once per two clocks, so the
+last two samples differ by five even across wrap. Status has IM0 set
+with interrupts disabled. Check both words, then omit the stop for
+timing. Check generated retirement and repeated passes separately.
+
+```sh
+for engine in reference native; do
+  pinch64 cartridge run --fields 4 --engine "$engine" --format json \
+    --until-memory 0x300000:0000000500000100 clock.z64
+done
+```
+
+For `weighted`, a stride of 23 visits all 64 nodes in a circuit.
+Multiplying the packed value by 16 puts the weight in HI and the next
+address in LO. Each weight from 0 to 15 occurs 1,024 times across the
+16,384 visits, giving 122,880. In the low word of the address sum the
+base contribution wraps to zero. The offsets sum to
+`256 × 16 × (0 + … + 63) = 8,257,536`. Check both words, generated
+retirements and repeated passes before timing without the stop.
+
+```sh
+for engine in reference native; do
+  pinch64 cartridge run --fields 4 --engine "$engine" --format json \
+    --until-memory 0x300000:0001e000007e0000 weighted.z64
+done
+```
+
+For `folded`, each pass loads the previous term, increments it and adds
+it to the sum. BEQ compares zero with itself. Its slot stores the new
+term for the next pass, and the branch skips a write of −1 to the sum.
+After 8,192 passes the two words are 8,192 and
+`8192 × 8193 / 2 = 33,558,528`. Check generated word reads and writes
+as well as the two results before timing without the stop.
+
+```sh
+for engine in reference native; do
+  pinch64 cartridge run --fields 4 --engine "$engine" --format json \
+    --until-memory 0x300000:0000200002001000 folded.z64
+done
+```
+
+For `phases`, 264 distinct loops each visit four bins 2,048 times
+apiece. They publish the total number of visits, 2,162,688. Each bin
+holds `2,048 × (1 + … + 264) = 71,639,040`. A different loop then
+sums 262,143 entries from those bins. The low word of the result is
+`0x7bbae000`.
+
+```sh
+for engine in reference native; do
+  pinch64 cartridge run --fields 24 --engine "$engine" --format json \
+    --until-memory 0x300000:002100007bbae000 phases.z64
+done
+```
+
+For throughput, compare fresh invocations at 24 and 72 fields with
+`--memory 0x300000:8` and no early stop. Check guest reports first.
+Subtract the shorter run's generated and ordinary counts from the
+longer run's. This isolates work in the repeated sum even when the
+initial fill compiled successfully. Record compilation time and peak
+memory separately. Compiled regions and bytes are lifetime totals.
+
+For `filter`, exclude the first and last value of each row from the
+integers 1 through 16,384. The remaining values form 7,168 pairs that
+each sum to 16,385. Expect 14,336 values totaling 117,447,680. Check
+both words before timing without the early stop. Inspect the generated
+retirements, iterations and side exits on the native path.
+
+```sh
+for engine in reference native; do
+  pinch64 cartridge run --fields 4 --engine "$engine" --format json \
+    --until-memory 0x300000:0000380007001c00 filter.z64
+done
+```
+
+For `checked`, adding 129 to the signed bytes −128, 1, 127 and −1 gives
+1, 130, 256 and 128. The first four partial sums are 1, 131, 387 and
+515. After subtracting one per sample they contribute 1,030. Each group
+adds 515 to the starting sum of the next, increasing its contribution
+by 2,060. The first 4,096 groups therefore total `1030 × 4096²`.
+Check all eight bytes before timing. The running word sum fits in 32
+bits, but the final total needs a doubleword.
+
+```sh
+for engine in reference native; do
+  pinch64 cartridge run --fields 4 --engine "$engine" --format json \
+    --until-memory 0x300000:0000000406000000 checked.z64
+done
+```
+
+For both `odds` guests the branch slot counts 16,384 inputs. The sparse
+case keeps 1,024 values of the form `32k + 1` for `k` from 0 through 1,023.
+Their sum is 16,761,856. The first 16,384 odd numbers sum to 16,384²,
+so the remaining 15,360 values sum to 251,673,600. Check the total count,
+kept count and sum, then compare generated entries, iterations and bytes
+on each workload without the early stop.
+
+```sh
+for engine in reference native; do
+  pinch64 cartridge run --fields 4 --engine "$engine" --format json \
+    --until-memory 0x300000:0000400000003c000f003c00 odds.z64
+  pinch64 cartridge run --fields 4 --engine "$engine" --format json \
+    --until-memory 0x300000:000040000000040000ffc400 odds-sparse.z64
+done
+```
+
+For `dot`, each pair contributes `1.5 × 2.5 + 2 × 2.5 = 8.75`. The
+8,192 pairs give exactly 71,680, with 5 as the last product. All partial
+sums are multiples of a quarter within binary32 precision. Verify both
+words, then omit the early stop for timing. In the native run look for
+generated iterations, word reads, writes and retirements. The compiled
+loop invokes the core's software arithmetic for each product and sum.
+
+```sh
+for engine in reference native; do
+  pinch64 cartridge run --fields 4 --engine "$engine" --format json \
+    --until-memory 0x300000:478c000040a00000 dot.z64
+done
+```
+
+For `compare` and `bc1`, the integers from 8,192 down to 1 convert exactly to single
+precision. The last 4,096 satisfy the inclusive comparison, including the
+final input. The first reads the condition through CFC1 each time.
+The second adds one only in a live slot and reads the final condition
+after the loop. Check `--until-memory 0x300000:0000100000000001` in both
+engines. Omit the stop for timing over 24 fields.
+
+For `scale`, each pair of positive inputs `2k − 1` and `2k` produces
+`3k − 2` and `3k` after multiplying by 1.5 and truncating. All products
+are exact in binary32. Summing `6k − 2` for `k = 1..4096` gives 50,335,744.
+The last integer is 12,288. Require generated retirement and iterations
+in the native run before comparing throughput without the stop.
+
+```sh
+for engine in reference native; do
+  pinch64 cartridge run --fields 4 --engine "$engine" --format json \
+    --until-memory 0x300000:0300100000003000 scale.z64
+done
+```
+
 For `ring`, a stride of 17 nodes visits every node once per circuit
 because 17 and 64 are coprime. Each of 64 nodes receives 256 visits
 in 16,384 steps. The reloaded counts therefore sum to
 `64 × 256 × 257 / 2 = 0x00202000`. The last value is `0x00000100`.
+In `ring-next`, the branch slot loads the offset for the next pass.
+The first ADDU consumes it immediately. Check the same sum and final
+value, then compare generated entries and iterations at equal guest work.
+The same values hold for `ring16`, `ring64` and `ring-cop1`. The latter
+moves each count through odd-numbered floating-point registers with FR
+clear. Check for generated doubleword reads and writes in its native run.
+In `ring8` each count wraps to zero on
+the last visit, so the sum is `64 × 255 × 256 / 2 = 0x001fe000`.
 Check both words with ordinary and native execution, then omit the early
 stop for a paired timing run. Inspect actual generated reads, writes and
 retirements alongside the ordinary contribution.
@@ -157,7 +360,27 @@ retirements alongside the ordinary contribution.
 for engine in reference native; do
   pinch64 cartridge run --fields 4 --engine "$engine" --format json \
     --until-memory 0x300000:0020200000000100 ring.z64
+  pinch64 cartridge run --fields 4 --engine "$engine" --format json \
+    --until-memory 0x300000:0020200000000100 ring-next.z64
+  pinch64 cartridge run --fields 4 --engine "$engine" --format json \
+    --until-memory 0x300000:0020200000000100 ring16.z64
+  pinch64 cartridge run --fields 4 --engine "$engine" --format json \
+    --until-memory 0x300000:0020200000000100 ring64.z64
+  pinch64 cartridge run --fields 4 --engine "$engine" --format json \
+    --until-memory 0x300000:0020200000000100 ring-cop1.z64
+  pinch64 cartridge run --fields 4 --engine "$engine" --format json \
+    --until-memory 0x300000:001fe00000000000 ring8.z64
 done
+```
+
+For `rsp-status`, the RSP increments the DMEM count once for each of
+1,024 iterations before BREAK sets HALT and BROKE. The CPU copies the
+count and the status word that ended the wait to RDRAM before restarting
+the task. Check both words before comparing throughput.
+
+```sh
+pinch64 cartridge run --fields 4 --until-memory 0x300000:0000040000000003 \
+  --format json rsp-status.z64
 ```
 
 For `rsp-flag`, compare the digest of three big-endian words with
@@ -216,9 +439,8 @@ ordinary instructions or their time cost. `compilation_ns` is elapsed time spent
 in native compilation, not CPU utilization. Each invocation starts a fresh
 process, so these samples do not establish persistent warm-cache behavior.
 
-`rsp_native_retirement_fraction` remains `null`: this report does not measure
-RSP retirement coverage. CPU native attribution measures only the workload that
-ran. It does not establish complete program discovery, all game modes, or
+CPU native attribution measures only the workload that ran. It does
+not establish complete program discovery, all game modes, or
 correct whole-game operation. Matching shared-machine observations still needs
 the [independent expectations](../../docs/TESTING.md#evidence-and-independent-expectations)
 appropriate to the changed behavior. Text output summarizes each native sample;
@@ -235,6 +457,39 @@ and raw retail output out of shared evidence, as the
 [decompilation workflow](../../docs/TESTING.md#decompilation-assisted-diagnostics)
 and [compatibility evidence](../../docs/TESTING.md#compatibility-evidence-levels)
 describe; publish only cleared aggregates such as fields/s.
+
+### Compare RSP execution
+
+Stage a headless build with `--features native-rsp`. Repeat `--rsp-blocks`
+once per build, in order. The benchmark sets `PINCH64_NATIVE_RSP` in each
+child process, requests `--rsp-block-stats` and verifies the reported switch.
+The same executable can occupy both positions.
+
+```sh
+python3 -I tools/bench/bench.py --fields 18 --runs 4 --timeout 30 --format json \
+  --rsp-blocks off --rsp-blocks on "$comparison/rsp-flag.z64" \
+  "$comparison/candidate/pinch64" "$comparison/candidate/pinch64" \
+  > "$comparison/rsp-blocks.json"
+```
+
+Use `native-cpu,native-rsp` and repeat `--engine` as well to test both
+switches together. Without `--rsp-blocks` the child inherits the environment.
+Shared `--arg=--rsp-block-stats` and `--arg=--require-rsp-segment` also
+collect RSP evidence. Requiring a segment conflicts with an explicit off arm.
+
+Each execution sample retains `rsp_blocks`, including speculative host work.
+`rsp_total_issued` sums the four [successful issue counts](../../docs/TESTING.md#rsp-issue-attribution).
+All available totals must match across builds and rounds. The JSON field
+`rsp_native_retirement_fraction` uses successful issues as its unit and
+divides `issued.generated` by that total. A zero denominator gives `null`.
+Without issue counts, including on older block reports, both measurements
+are `null`. Neither block clocks nor segment calls establish coverage.
+The comparator checks the cold cartridge clock limit and reserves host
+clocks for all helpers, including those in discarded leads. Each direct J
+resolved by a block exit also needs a committed slot.
+Keep raw samples for helper and jump counts. This aggregate cannot identify
+IMEM variants, individual task costs or which instructions survived host
+compiler optimization.
 
 ### Coordinate a shared Windows benchmark host
 

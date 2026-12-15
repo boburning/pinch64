@@ -302,8 +302,9 @@ extern "C" fn pinch_player_swap_gamepads(
     first: usize,
     second: usize,
     revision: u32,
+    replace: bool,
 ) -> bool {
-    player.swap_gamepads(first, second, revision)
+    player.swap_gamepads(first, second, revision, replace)
 }
 
 #[unsafe(no_mangle)]
@@ -374,6 +375,11 @@ extern "C" fn pinch_player_keys(
     window_focused: bool,
 ) {
     player.set_keys(keys, active, window_focused);
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn pinch_player_audio_queue(player: &Player) -> audio::QueueHealth {
+    player.audio_queue()
 }
 
 #[unsafe(no_mangle)]

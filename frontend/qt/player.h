@@ -73,6 +73,7 @@ class PlayerModel final : public QObject {
     Q_PROPERTY(bool selectingSave READ selectingSave NOTIFY statusChanged)
     Q_PROPERTY(bool recoveringCard READ recoveringCard NOTIFY statusChanged)
     Q_PROPERTY(QUrl profileCardFolder READ profileCardFolder CONSTANT)
+    Q_PROPERTY(bool restoringIncomplete READ restoringIncomplete NOTIFY statusChanged)
     Q_PROPERTY(bool restoringMissingCard READ restoringMissingCard NOTIFY statusChanged)
     Q_PROPERTY(QString recoveryCardName READ recoveryCardName NOTIFY statusChanged)
     Q_PROPERTY(QString recoverySourcePath READ recoverySourcePath NOTIFY statusChanged)
@@ -171,7 +172,8 @@ public:
         return m_view.recovery != NoRecovery && !selectingSave() && m_view.recovery != Imported;
     }
     bool restoringMissingCard() const { return m_view.recovery == MissingCardRecovery; }
-    bool selectingSave() const { return m_view.recovery == Selecting || restoringMissingCard(); }
+    bool restoringIncomplete() const { return m_view.recovery == IncompleteRecovery; }
+    bool selectingSave() const { return m_view.recovery == Selecting || restoringMissingCard() || restoringIncomplete(); }
     bool recoveringCard() const { return m_cardRecovery; }
     QUrl profileCardFolder() const;
     QString recoveryCardName() const;
@@ -228,7 +230,7 @@ public:
     Q_INVOKABLE bool hasStickTravel(int port) const;
     Q_INVOKABLE bool hasLeftStick(int port) const;
     Q_INVOKABLE bool hasStickCenter(int port) const;
-    Q_INVOKABLE bool swapGamepads(int first, int second, quint32 revision);
+    Q_INVOKABLE bool swapGamepads(int first, int second, quint32 revision, bool replace = false);
     Q_INVOKABLE bool reconnectGamepad(int port, quint32 revision);
     void keys(std::uint32_t keys, bool active, bool windowFocused);
 
@@ -259,7 +261,7 @@ private:
     static constexpr std::uint32_t GameCardBit = 1u << 6;
     static constexpr std::uint32_t GameCardOwnerBit = 1u << 7;
     QString sessionProblem() const;
-    enum Recovery { NoRecovery, Selecting, Imported, InvalidCopy, Occupied, Storage, Unconfirmed, InUse, Changed, MissingCardRecovery };
+    enum Recovery { NoRecovery, Selecting, Imported, InvalidCopy, Occupied, Storage, Unconfirmed, InUse, Changed, MissingCardRecovery, IncompleteRecovery };
     bool requestGame(const QUrl &game, const QByteArray &source, bool startPaused, bool buffered = false);
     void poll(bool serviceIo);
     static void scheduleFrame(void *context) noexcept;

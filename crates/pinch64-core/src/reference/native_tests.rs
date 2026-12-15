@@ -13,16 +13,44 @@ mod branch_slot;
 mod byte_update;
 #[path = "native_tests/cache_stream.rs"]
 mod cache_stream;
+#[path = "native_tests/call_loop.rs"]
+mod call_loop;
 #[path = "native_tests/chain.rs"]
 mod chain;
 #[path = "native_tests/conditional.rs"]
 mod conditional;
+#[path = "native_tests/direct_call.rs"]
+mod direct_call;
+#[path = "native_tests/fallthrough.rs"]
+mod fallthrough;
 #[path = "native_tests/halfword_copy.rs"]
 mod halfword_copy;
 #[path = "native_tests/halfword_scan.rs"]
 mod halfword_scan;
+#[path = "native_tests/hot_backedge.rs"]
+mod hot_backedge;
+#[path = "native_tests/hot_bc1.rs"]
+mod hot_bc1;
 #[path = "native_tests/hot_block.rs"]
 mod hot_block;
+#[path = "native_tests/hot_checked.rs"]
+mod hot_checked;
+#[path = "native_tests/hot_compare.rs"]
+mod hot_compare;
+#[path = "native_tests/hot_cop0.rs"]
+mod hot_cop0;
+#[path = "native_tests/hot_cop1.rs"]
+mod hot_cop1;
+#[path = "native_tests/hot_cop1_memory.rs"]
+mod hot_cop1_memory;
+#[path = "native_tests/hot_doubleword.rs"]
+mod hot_doubleword;
+#[path = "native_tests/hot_merge.rs"]
+mod hot_merge;
+#[path = "native_tests/hot_moves.rs"]
+mod hot_moves;
+#[path = "native_tests/hot_product.rs"]
+mod hot_product;
 #[path = "native_tests/indexed.rs"]
 mod indexed;
 #[path = "poll_tests.rs"]
@@ -982,6 +1010,17 @@ fn boot_byte_stream(
     assert_eq!(machine.run(budget(8)).retired, 8);
     assert_eq!(machine.observe_cpu().pc, LOOP_PC);
     machine
+}
+
+fn relocate_first_chip(machine: &mut Machine) {
+    // Move the responder for the first 2 MiB from device ID 0 to ID 4.
+    assert!(
+        machine
+            .ri
+            .as_mut()
+            .unwrap()
+            .write_chip_word(PhysicalAddress(0x03f0_0004), 0x1000_0000)
+    );
 }
 
 fn check_dirty_cache_bytes(machine: &mut Machine, start: u32, expected: &[u8]) {
@@ -2401,6 +2440,48 @@ fn boot_dividing_leaf(after_load: u32) -> Machine {
 }
 
 #[test]
+fn a_checked_caller_still_observes_a_new_stop_inside_the_leaf() {
+    let mut machine = boot_read_only_leaf();
+    let mut engine = NativeCpu::default();
+    // One ordinary lap warms the caller and its separate nine-word leaf.
+    assert_eq!(machine.run(budget(13)).retired, 13);
+    assert_eq!(machine.cpu.pc, LOOP_PC);
+    let edge = DelaySlot {
+        branch_pc: VirtualAddress(LOOP_PC.0 + 8),
+        resume_pc: LOOP_PC,
+    };
+    assert_eq!(
+        machine.try_native_loop(&budget(13), 0, edge, &mut engine),
+        Some(13)
+    );
+    let before = engine.stats();
+    let request = RunRequest {
+        stop_at: Some(VirtualAddress(LEAF_PC.0 + 4)),
+        ..budget(100)
+    };
+    let mut control = copy(&machine);
+    assert_eq!(
+        machine.try_native_loop(&request, 0, edge, &mut engine),
+        None
+    );
+    assert_eq!(
+        engine.stats().observation_boundary,
+        before.observation_boundary + 1
+    );
+    assert_eq!(machine.state_digest(), control.state_digest());
+    let report = machine.run_native(request, &mut engine);
+    assert_eq!(
+        report,
+        RunReport {
+            exit: ExecutionExit::ReachedPc,
+            retired: 3
+        }
+    );
+    assert_eq!(report, control.run_integer_ir(request).run);
+    assert_eq!(machine.state_digest(), control.state_digest());
+}
+
+#[test]
 fn native_leaf_loop_revalidates_the_callee_instruction_view() {
     let mut machine = boot_read_only_leaf();
     let mut reference = copy(&machine);
@@ -2994,6 +3075,58 @@ fn native_loop_stops_before_a_delay_slot_and_restores_without_generated_code() {
 }
 
 #[test]
+fn a_declined_loop_rechecks_the_mapping_and_changed_words() {
+    let mut machine = boot_loop();
+    machine.cpu.gpr[9] = 4;
+    machine.cpu.gpr[11] = 0;
+    let mut words = [0; 8];
+    words[..3].copy_from_slice(&[
+        0x216b_0005, // addi t3, t3, 5 (checked arithmetic)
+        0x1520_fffe, // bne t1, zero, loop
+        0x2529_ffff, // addiu t1, t1, -1
+    ]);
+    replace_loop_line(&mut machine, words);
+    let mut engine = NativeCpu::default();
+    let edge = DelaySlot {
+        branch_pc: VirtualAddress(LOOP_PC.0 + 4),
+        resume_pc: LOOP_PC,
+    };
+    let request = budget(15);
+    let digest = machine.state_digest();
+    for _ in 0..2 {
+        assert_eq!(
+            machine.try_native_loop(&request, 0, edge, &mut engine),
+            None
+        );
+    }
+    assert_eq!(engine.stats().unsupported_region, 2);
+    assert_eq!(machine.state_digest(), digest);
+    // Keep the I-cache untouched but make KSEG0 uncached.
+    let saved = machine.cop0.as_ref().unwrap().config;
+    machine.cop0.as_mut().unwrap().config = (saved & !7) | 2;
+    assert_eq!(
+        machine.try_native_loop(&request, 0, edge, &mut engine),
+        None
+    );
+    assert_eq!(engine.stats().instruction_view, 1);
+    assert_eq!(engine.stats().unsupported_region, 2);
+    machine.cop0.as_mut().unwrap().config = saved;
+
+    words[0] = 0x256b_0003; // addiu t3, t3, 3
+    replace_loop_line(&mut machine, words);
+    let mut reference = copy(&machine);
+    assert_eq!(
+        machine.try_native_loop(&request, 0, edge, &mut engine),
+        Some(15)
+    );
+    assert_eq!(engine.stats().changed_code, 1);
+    assert_eq!(machine.cpu.gpr[11], 15);
+    assert_eq!(machine.cpu.gpr[9], u64::MAX);
+    assert_eq!(reference.run_integer_ir(request).run.retired, 15);
+    assert_eq!(machine.state_digest(), reference.state_digest());
+}
+
+#[test]
 fn native_loops_survive_unsupported_cache_collisions_and_revalidate_code() {
     // Each three-word loop has a declined counterpart 32 words later.
     // A stride of 35 puts each pair in a distinct primary cache slot.
@@ -3279,6 +3412,70 @@ fn native_loop_delivers_vi_interrupt_at_the_scheduled_line_boundary() {
         0x0400
     );
     assert_eq!(machine.state_digest(), ir.state_digest());
+}
+
+#[test]
+fn native_idle_wait_in_an_outer_loop_resumes_the_live_slot_after_rsp_break() {
+    const WAIT: VirtualAddress = VirtualAddress(0xffff_ffff_8000_1000);
+    let outer = DelaySlot {
+        branch_pc: VirtualAddress(WAIT.0 + 12),
+        resume_pc: WAIT,
+    };
+    let program: Vec<_> = [
+        0x5040_ffff, // beql v0, zero, WAIT
+        0x8c62_fffc, // lw v0, -4(v1)
+        0x2484_0001, // addiu a0, a0, 1
+        0x5000_fffc, // beql zero, zero, WAIT
+        0,
+    ]
+    .into_iter()
+    .flat_map(u32::to_be_bytes)
+    .collect();
+    let mut seed =
+        Machine::load_kernel_test_program(PhysicalAddress(0x1000), WAIT, &program).unwrap();
+    seed.cop0.as_mut().unwrap().config |= 1; // Cached KSEG0.
+    seed.cpu.gpr[3] = 0xffff_ffff_8000_2004;
+    assert_eq!(seed.run_integer_ir(budget(2)).run.retired, 2); // Warm both caches.
+    seed.cpu.time = GuestTime::from_ticks(30);
+    seed.cpu_stall = Some(Default::default());
+
+    for warm in [true, false] {
+        let mut machine = copy(&seed);
+        let mut engine = NativeCpu::default();
+        if warm {
+            // Check the outer loop at its real head. The first branch
+            // immediately leaves generated code with no guest effect.
+            machine.device_deadlines = machine.next_device_deadlines();
+            assert_eq!(
+                machine.try_native_loop(&budget(20), 0, outer, &mut engine),
+                Some(0)
+            );
+            assert_eq!(engine.stats().compiled_regions, 1);
+        }
+        machine.cpu.pc = outer.branch_pc;
+        let rsp = machine.rsp.get_or_insert_with(Default::default);
+        rsp.enable_cpu_clock();
+        assert!(rsp.write_local_word(PhysicalAddress(0x0400_1000), 0)); // NOP
+        assert!(rsp.write_local_word(PhysicalAddress(0x0400_1004), 0x0d)); // BREAK
+        assert!(rsp.write_reg(PhysicalAddress(0x0404_0010), 1)); // Clear halt.
+        let mut ir = copy(&machine);
+
+        // The outer branch and slot retire at 31 and 32. BREAK at 33
+        // leaves the self-branch's load due. Nine branch/load pairs
+        // consume 18 ticks plus eight interlocks, with the ninth owed.
+        let expected = RunReport {
+            exit: ExecutionExit::BudgetExhausted,
+            retired: 20,
+        };
+        assert_eq!(ir.run_integer_ir(budget(20)).run, expected);
+        assert_eq!(machine.run_native(budget(20), &mut engine), expected);
+        assert_eq!(machine.cpu.time.ticks(), 58);
+        assert_eq!(machine.cpu.pc, WAIT);
+        assert_eq!(machine.cpu.delay_slot, None);
+        assert_eq!(machine.cpu_stall.unwrap().pending, 1);
+        assert_eq!(machine.cpu.gpr[4], 0);
+        assert_eq!(machine.state_digest(), ir.state_digest());
+    }
 }
 
 #[test]

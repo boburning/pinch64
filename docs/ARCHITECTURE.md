@@ -2559,17 +2559,49 @@ CACHE operations outside the table add no stall of their own. A failed
 SC that makes no access charges nothing. Run budgets and reports count
 retirements, not stall ticks. Other profiles keep one tick per retirement.
 
+On the timed CPU, reference execution and native fallback can
+[retire a run of resident instructions](../crates/pinch64-core/src/reference/resident.rs)
+between observations. Every issue checks the live instruction cache in
+kernel mode. Register instructions, control flow and aligned integer or
+COP1 transfers to resident data lines need no bus service. KSEG0 must
+be configured for caching. In 32-bit mode with ERL clear, the run can
+also use mapped addresses below 0x80000000. Recheck the translation on
+each access, including cacheability and store permission.
+
+MFC0 can sample Count at the current issue clock or read Status. No
+continuing instruction can change interrupt eligibility or read Random.
+Advance Random once for the total retirements. An exception ends the run
+before retirement and uses the ordinary exception path.
+
+Stop before the next timer, device or request deadline and never exceed
+an existing local RSP lead. Without a lead the RSP must be idle. SP DMA
+prevents entry. A stall consumes clocks without retiring work. If the
+whole wait cannot fit, leave the debt for ordinary ticking. Keep idle,
+loop and native dispatch opportunities at their usual boundaries. A
+requested stop PC, watched access, cache miss or unsupported operation
+still uses ordinary stepping. Integer IR keeps its individual ticks.
+
 Reference execution, including fallback in a native request, may clock
 a CPU-clocked RSP ahead of the CPU. While
-the RSP's next issue is local (no SP DMA, not halted or stepping, neither
-COP0 nor BREAK, and no XBUS command fetch), a request clocks up to 1,536
-CPU ticks of its work at once, never past the request's event. Those ticks
-change only SP local memory and RSP state. Before the CPU accesses SP
-memory, SP registers or SP_PC, or writes a DPC register, and at the end of
-every request, the RSP returns to its state at the lead's start and replays
-to the CPU's tick. Every observation, and the state between requests,
-therefore matches clocking one tick at a time; the lead's length is host
-scheduling state. While the RSP is running, generated CPU regions can
+the RSP is running without SP DMA, single-step, a pending tick or XBUS
+command fetch, a request can clock up to 1,536 CPU ticks of local work at
+once, never past the request's event. Local issues change only SP local
+memory and RSP state. They include MFC0 from SP registers 0–7, including
+the semaphore test and set, and MTC0 to the two DMA address registers and
+the semaphore. Length writes start DMA and status writes can halt or
+signal, so both require a full tick, as do all DPC moves and BREAK.
+
+A CPU read of SP_STATUS, including through a mirror, sees the same bits
+throughout a lead. No local issue can change HALT, BROKE, DMA state,
+SSTEP, InterruptOnBreak or the signals. Reading those bits has no side
+effects, so the CPU pays the usual register access cost without replay.
+Before any other CPU access to SP memory or registers (including a write
+to SP_STATUS or a read of SP_PC), a DPC write or the end of a request,
+a leading RSP returns to its saved state and replays to the CPU's tick.
+Every observation and the state between requests therefore match clocking
+one tick at a time. The lead's length is host scheduling state.
+
+While the RSP is running, generated CPU regions can
 consume only ticks the RSP has already clocked locally. The limit includes
 stalls. These regions cannot touch SP memory or registers or write DPC
 registers. Active SP DMA still prevents entry. Ordinary stepping handles
@@ -3276,9 +3308,16 @@ A rendered reference session can instead defer publication
 (`Machine::set_rdp_deferral`, on unless `PINCH64_RDP_DEFER=0`). A submission
 that would stop with `RdpOutputPending` retires and completes its tick, and
 the DPC keeps a conservative 4 KiB page footprint of the pending output
-(`rdp_footprint.rs`). For draws it covers both color and depth through
-the scissor's lower row, including tile initialization and any narrower
-readback. Texture and TLUT loads read their texels plus 16 bytes, since paraLLEl-RDP reads
+(`rdp_footprint.rs`). Draws cover color and depth through the scissor's
+lower row. When Set Other Modes explicitly disables both Z comparison
+and Z update, the draw needs only the color plane. The pinned renderer
+still initializes tile depth, but its depth test ignores that value and
+the shader cannot mark depth dirty. Neither the machine's dependency
+check nor host readback needs a separate depth range for such a draw.
+Keep earlier ranges, color aliases, texture reads, the Z image binding
+and render pass boundaries. Either Z control restores the full depth
+bound for subsequent draws. Texture and TLUT loads read their texels plus
+16 bytes, since paraLLEl-RDP reads
 each line in doublewords from its unaligned start. Further
 submissions join the same deferred batch and extend its footprint. An
 incoming transfer that would overflow the capture first publishes the old
@@ -4727,8 +4766,9 @@ RSP execution or SP DMA, this path preserves the CPU's branch and delay-slot
 phases. Before the next timer, device or request boundary, a running RSP with
 no SP DMA, single-step or owed tick can advance local instructions on each
 due 2:3 clock. The CPU commits the resulting Count, Random, time and branch
-phase together. COP0 and BREAK use the ordinary tick path with the real SP
-and DPC interfaces. An unsupported local word publishes the completed CPU
+phase together. The same local SP register moves can run here. Other COP0
+moves and BREAK use the ordinary tick path with the real SP and DPC
+interfaces. An unsupported local word publishes the completed CPU
 prefix and leaves the RSP tick owed for ordinary retry. The run loop handles
 request stops, deliverable interrupts and RDP publication.
 

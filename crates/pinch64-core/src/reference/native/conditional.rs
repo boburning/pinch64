@@ -230,10 +230,9 @@ impl Lookup {
         let layout = machine.rdram_map();
         let translate = |va, access| {
             let p = Machine::cached_kernel_physical(cop0, va, access)?;
-            if !p.0.is_multiple_of(2) {
+            if !p.0.is_multiple_of(2) || !layout.contains_cached_address(p, 2) {
                 return None;
             }
-            layout.range(p, 2)?;
             Some(p)
         };
         let cache = machine.dcache.as_ref()?;

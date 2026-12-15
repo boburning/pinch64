@@ -12,11 +12,20 @@ mod local_vector_runs;
 
 #[cfg(feature = "native-rsp")]
 pub(crate) use blocks::Blocks;
+#[cfg(feature = "native-rsp")]
+pub use blocks::{RspBlockStats, RspIssueStats};
 
 /// Without `native-rsp`, local windows always interpret.
 #[cfg(not(feature = "native-rsp"))]
 #[derive(Default)]
 pub(crate) struct Blocks;
+
+#[cfg(not(feature = "native-rsp"))]
+impl Blocks {
+    pub(crate) fn record_outside(&mut self, _: u64) {}
+    pub(crate) fn save_lead_issues(&mut self) {}
+    pub(crate) fn discard_lead_issues(&mut self) {}
+}
 
 #[cfg(all(test, not(feature = "native-rsp")))]
 impl Blocks {
@@ -65,7 +74,7 @@ struct NoLocalDpc;
 
 impl DpcPort for NoLocalDpc {
     fn read(&mut self, _: u32) -> Option<u32> {
-        unreachable!("local RSP slice excludes COP0 reads")
+        unreachable!("local RSP slice excludes DPC reads")
     }
 
     fn write(
@@ -75,11 +84,11 @@ impl DpcPort for NoLocalDpc {
         _: &SpLocalMemory,
         _: [Option<crate::dp::DmaSpan>; 2],
     ) -> bool {
-        unreachable!("local RSP slice excludes COP0 writes")
+        unreachable!("local RSP slice excludes DPC writes")
     }
 
     fn refuse_dma(&mut self, _: crate::dp::DmaSpan) -> bool {
-        unreachable!("local RSP slice excludes COP0 writes")
+        unreachable!("local RSP slice excludes DMA starts")
     }
 
     fn output_pending(&self) -> bool {
@@ -411,9 +420,10 @@ impl Rsp {
         self.publication_owed
     }
 
+    /// True for an accepted instruction, false for a pipeline wait.
     // Keep IMEM fetch out of the CPU loop when the RSP is inactive.
     #[inline(never)]
-    pub(crate) fn cpu_clock_tick(&mut self, dpc: &mut dyn DpcPort) -> Result<(), ExecutionExit> {
+    pub(crate) fn cpu_clock_tick(&mut self, dpc: &mut dyn DpcPort) -> Result<bool, ExecutionExit> {
         self.cpu_clock_instruction(self.memory.instruction(self.pc), dpc)
     }
 
@@ -421,14 +431,14 @@ impl Rsp {
         &mut self,
         word: u32,
         dpc: &mut dyn DpcPort,
-    ) -> Result<(), ExecutionExit> {
+    ) -> Result<bool, ExecutionExit> {
         // An interlock or a taken branch's idle cycle uses this tick.
         self.publication_owed = false;
         let Some(mut issued) = self.pipeline.prepare(word, self.taken_slot) else {
             self.clock = ExecutionClock::CpuRetirement {
                 tick_pending: false,
             };
-            return Ok(());
+            return Ok(false);
         };
         let result = self.step(word, dpc);
         if result.is_ok() {
@@ -441,7 +451,7 @@ impl Rsp {
             tick_pending: result.is_err(),
         };
         result
-            .map(|_| ())
+            .map(|_| true)
             .map_err(|UnsupportedInstruction { pc, word }| {
                 ExecutionExit::RspUnsupportedInstruction { pc, word }
             })
@@ -459,11 +469,20 @@ impl Rsp {
             && !self.dma_active()
     }
 
-    /// Whether `word` touches only the RSP's own state. COP0 accesses SP
-    /// status/DMA and the time-sensitive DPC port. BREAK can halt and
-    /// request an external interrupt.
+    /// No DMA is active during a local slice. SP register reads, DMA
+    /// address setup and semaphore effects all stay inside the saved RSP.
+    /// Length writes start DMA, and status writes can signal or halt.
+    /// Leave those, DPC moves, malformed COP0 moves and BREAK to a full tick.
     fn local_word(word: u32) -> bool {
-        !(word >> 26 == 0x10 || word >> 26 == 0 && word & 63 == 0x0d)
+        match word >> 26 {
+            0 => word & 63 != 0x0d,
+            0x10 => {
+                let register = (word >> 11) & 31;
+                let rs = (word >> 21) & 31;
+                word & 0x7ff == 0 && matches!((register, rs), (0..=7, 0) | (0 | 1 | 7, 4))
+            }
+            _ => true,
+        }
     }
 
     /// Whether [`Self::run_local_clocks`] would clock the next issue.
@@ -488,7 +507,7 @@ impl Rsp {
         &mut self,
         now: GuestTime,
         limit: u64,
-        #[cfg_attr(not(feature = "native-rsp"), allow(unused_variables))] blocks: &mut Blocks,
+        blocks: &mut Blocks,
     ) -> (u64, Option<ExecutionExit>) {
         debug_assert!(self.local_clock_ready());
         let first_phase = (now.ticks() % 3 + 1) % 3;
@@ -511,8 +530,10 @@ impl Rsp {
                 && !self.taken_slot
                 && self.pipeline.empty_issues_ready()
             {
-                let Some(fallback) = self.try_local_vector_run(word, &mut next, &mut step, limit)
-                else {
+                let (issued, fallback) =
+                    self.try_local_vector_run(word, &mut next, &mut step, limit);
+                blocks.record_outside(issued);
+                let Some(fallback) = fallback else {
                     break;
                 };
                 word = fallback;
@@ -520,8 +541,9 @@ impl Rsp {
             if !Self::local_word(word) {
                 return (next - 1, None);
             }
-            if let Err(exit) = self.cpu_clock_instruction(word, &mut NoLocalDpc) {
-                return (next, Some(exit));
+            match self.cpu_clock_instruction(word, &mut NoLocalDpc) {
+                Ok(issued) => blocks.record_outside(u64::from(issued)),
+                Err(exit) => return (next, Some(exit)),
             }
             next += step;
             step = 3 - step;
@@ -738,80 +760,7 @@ impl Rsp {
                 .memory
                 .write_dmem(address, &(right as u16).to_be_bytes()),
             0x2b => self.memory.write_dmem(address, &right.to_be_bytes()),
-            0x32 | 0x3a => {
-                let subtype = (word >> 11) & 31;
-                let offset = ((word << 25) as i32) >> 25; // signed seven-bit displacement
-                let width = match subtype {
-                    0..=3 => 1usize << subtype,
-                    4 | 5 | 8..=11 => 16,
-                    6 | 7 => 8,
-                    _ => return Err(unsupported),
-                };
-                let address = left.wrapping_add_signed(offset * width as i32);
-                let element = ((word >> 7) & 15) as usize;
-                match (opcode, subtype) {
-                    (0x32, 0..=3) => {
-                        self.vector
-                            .load_bytes(&self.memory, rt, element, address, width);
-                    }
-                    (0x3a, 0..=3) => {
-                        self.vector
-                            .store_bytes(&mut self.memory, rt, element, address, width);
-                    }
-                    (0x32, 4 | 5) => {
-                        self.vector
-                            .load_quad(&self.memory, rt, element, address, subtype == 5);
-                    }
-                    (0x3a, 4 | 5) => {
-                        self.vector.store_quad(
-                            &mut self.memory,
-                            rt,
-                            element,
-                            address,
-                            subtype == 5,
-                        );
-                    }
-                    (0x32, 6..=8) => {
-                        self.vector
-                            .load_packed(&self.memory, rt, element, address, subtype);
-                    }
-                    (0x3a, 6 | 7) => {
-                        self.vector.store_packed(
-                            &mut self.memory,
-                            rt,
-                            element,
-                            address,
-                            subtype == 7,
-                        );
-                    }
-                    (0x3a, 8) => {
-                        self.vector
-                            .store_half_vector(&mut self.memory, rt, element, address);
-                    }
-                    (0x32, 9) => {
-                        self.vector
-                            .load_fractional(&self.memory, rt, element, address);
-                    }
-                    (0x3a, 9) => {
-                        self.vector
-                            .store_fractional(&mut self.memory, rt, element, address);
-                    }
-                    (0x32, 10) => {} // The LWV encoding retires without a transfer.
-                    (0x3a, 10) => {
-                        self.vector
-                            .store_whole(&mut self.memory, rt, element, address);
-                    }
-                    (0x32, 11) => {
-                        self.vector
-                            .load_transposed(&self.memory, rt, element, address);
-                    }
-                    (0x3a, 11) => {
-                        self.vector
-                            .store_transposed(&mut self.memory, rt, element, address);
-                    }
-                    _ => return Err(unsupported),
-                }
-            }
+            0x32 | 0x3a if self.transfer_vector_memory(word) => {}
             _ => return Err(unsupported),
         }
 
@@ -824,6 +773,78 @@ impl Rsp {
             self.interrupt_pending |= self.interrupt_on_break;
         }
         Ok(broke)
+    }
+
+    /// LWC2 or SWC2 data effects only. A timed block already owns the
+    /// instruction's PC advance and any delay-slot transition.
+    #[inline(always)]
+    fn transfer_vector_memory(&mut self, word: u32) -> bool {
+        let opcode = word >> 26;
+        let left = self.registers[((word >> 21) & 31) as usize];
+        let rt = ((word >> 16) & 31) as usize;
+        let subtype = (word >> 11) & 31;
+        let offset = ((word << 25) as i32) >> 25; // signed seven-bit displacement
+        let width = match subtype {
+            0..=3 => 1usize << subtype,
+            4 | 5 | 8..=11 => 16,
+            6 | 7 => 8,
+            _ => return false,
+        };
+        let address = left.wrapping_add_signed(offset * width as i32);
+        let element = ((word >> 7) & 15) as usize;
+        match (opcode, subtype) {
+            (0x32, 0..=3) => {
+                self.vector
+                    .load_bytes(&self.memory, rt, element, address, width);
+            }
+            (0x3a, 0..=3) => {
+                self.vector
+                    .store_bytes(&mut self.memory, rt, element, address, width);
+            }
+            (0x32, 4 | 5) => {
+                self.vector
+                    .load_quad(&self.memory, rt, element, address, subtype == 5);
+            }
+            (0x3a, 4 | 5) => {
+                self.vector
+                    .store_quad(&mut self.memory, rt, element, address, subtype == 5);
+            }
+            (0x32, 6..=8) => {
+                self.vector
+                    .load_packed(&self.memory, rt, element, address, subtype);
+            }
+            (0x3a, 6 | 7) => {
+                self.vector
+                    .store_packed(&mut self.memory, rt, element, address, subtype == 7);
+            }
+            (0x3a, 8) => {
+                self.vector
+                    .store_half_vector(&mut self.memory, rt, element, address);
+            }
+            (0x32, 9) => {
+                self.vector
+                    .load_fractional(&self.memory, rt, element, address);
+            }
+            (0x3a, 9) => {
+                self.vector
+                    .store_fractional(&mut self.memory, rt, element, address);
+            }
+            (0x32, 10) => {} // The LWV encoding retires without a transfer.
+            (0x3a, 10) => {
+                self.vector
+                    .store_whole(&mut self.memory, rt, element, address);
+            }
+            (0x32, 11) => {
+                self.vector
+                    .load_transposed(&self.memory, rt, element, address);
+            }
+            (0x3a, 11) => {
+                self.vector
+                    .store_transposed(&mut self.memory, rt, element, address);
+            }
+            _ => return false,
+        }
+        true
     }
 
     fn scalar_alu(word: u32, left: u32, right: u32) -> Option<u32> {

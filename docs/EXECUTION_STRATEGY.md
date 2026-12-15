@@ -129,10 +129,13 @@ the differential and session tests. `PINCH64_NATIVE_RSP` set to exactly `0` or
   slot. Prepared straight-line regions covered only about 4.5% of SM64
   local RSP clocks ([#32](https://github.com/boburning/pinch64/issues/32#issuecomment-7626879641)),
   so coverage must grow through control flow and vector work. Scalar ALU
-  work, DMEM loads and stores, branches and jumps run as generated code.
-  Vector compute runs on the vector unit, and COP2 moves, LWC2 and SWC2
-  through the interpreter, inside the block, so a block reaches past them
-  with its precomputed timing; #32 tracks lowering them too. A block stops before COP0, BREAK or
+  work, DMEM loads and stores, branch decisions, links and register
+  targets run as generated code. A plain J needs only the block exit.
+  Vector compute runs on the vector unit. LWC2 and SWC2 call the
+  interpreter’s vector memory operations directly, using the live base
+  register and DMEM. COP2 moves use a full interpreter step. All three
+  count as interpreted words under the block’s precomputed timing.
+  #32 tracks lowering them too. A block stops before COP0, BREAK or
   a refused word, and before a branch whose delay slot it cannot carry; the
   interpreter runs that word.
 - **Timing.** Blocks run only in local windows (`Rsp::run_local_clocks`),
@@ -144,13 +147,19 @@ the differential and session tests. `PINCH64_NATIVE_RSP` set to exactly `0` or
 - **Code lifetime.** The cache keys a block by entry PC, entry pipeline, the
   IMEM words it covers and the words that stopped it, so microcode swaps keep
   the blocks of each program. A block runs only while IMEM still holds those
-  words. Pipeline variants share code, compiled the first time a block fits
+  words. Every IMEM write, IMEM DMA beat and restore gives SP memory a new
+  generation, so an entry compares its words again only after IMEM may have
+  changed.
+  Pipeline variants share code, compiled the first time a block fits
   in a window. Past a fixed bound the cache drops all code. Each generated
   segment borrows the register file and DMEM for one synchronous call.
 - **Evidence.** A differential test runs generated scalar and vector
   microcode through local windows of random phase and length. After every
-  window it compares the hashed RSP state with the interpreter. On Windows
-  x86-64, blocks made retail gameplay 9–14% faster with identical digests
+  window it compares the hashed RSP state and successful issue count with
+  the single-word interpreter. The [benchmark](../tools/bench/README.md#compare-rsp-execution)
+  separates executed host work from the RSP words that survived local
+  run-ahead. On Windows x86-64, blocks made retail gameplay 9–14% faster
+  with identical digests
   ([#32](https://github.com/boburning/pinch64/issues/32#issuecomment-7714547195)).
   The default was adopted after the #39 retail set ran with blocks off and on
   ([#1140](https://github.com/boburning/pinch64/pull/1140)). Other host
@@ -170,24 +179,183 @@ an assumed per-instruction full-state spill would address the wrong problem.
 The [hot block experiment](../crates/pinch64-core/src/reference/native/block.rs)
 extends this approach beyond loop shapes. It counts recurring entry PCs after
 completed branch slots and longer stalls, behind the existing accelerators.
-It lowers a bounded resident prefix of integer operations through the shared
-decoder, including accesses whose addresses depend on earlier loads. Each
-transfer consults the machine's live cache and protection state through a
-synchronous handler. A refusal leaves that instruction to ordinary execution.
+The stall check can identify an entry even when a request or a restore
+resumes partway through the wait. All outstanding clocks are still due.
+It lowers a bounded resident prefix through the shared decoder, including
+integer operations, selected COP1 operations and memory accesses whose
+addresses depend on earlier loads. Integer transfers include aligned LD
+and SD on cached KSEG0 hits. LWL and LWR can each retire independently.
+The handler checks the original byte address and merges only the selected
+lanes into the live register. Loading the word sign bit sign-extends the
+result. A partial LWR preserves the upper bits. Each successful instruction
+counts as one word read. A load returns all 64 bits independently of
+the handler's success flag. The synchronous handler checks the live cache
+and protection state on every transfer. A refusal leaves that instruction
+to ordinary execution.
 Generated register values are visible up to the completed prefix. Its timing
 record distinguishes elapsed waits from an interlock still owed on exit.
-Both discovery and compiled code are local to the native engine. A collision,
-cold site or exhausted compilation budget can leave the work to stepping.
+
+Discovery and compiled code are local to the native engine. Each site
+tracks one PC. An alias during warmup cancels one visit, so a frequent PC
+can survive occasional collisions. A different PC must earn its own visits.
 Every reuse checks the current instruction view and observation boundaries.
 
-A block can end with a dynamic conditional branch and its shared slot. The
-backend samples the condition before the slot can change either input. The
+After checking the complete block against the live instruction cache,
+the engine can reuse that check for any prefix at the same PC in cached
+kernel KSEG0. A shorter check covers only that call. A loop plan,
+including a declined plan, can reuse a check for a direct KSEG0 caller
+with no separate leaf. Mapped code still needs live translations. A
+separate leaf still needs its own instruction and stop checks.
+
+The [instruction cache](../crates/pinch64-core/src/icache.rs) assigns
+a host identity on demand. Exact copies can share it. A fill, rollback,
+invalidation or tag write discards it before touching the line. Fresh
+and deserialized caches start without an identity. Identities never
+wrap or enter guest hashes or snapshot bytes. An absent or different
+identity requires the ordinary word checks. No identity can waive live
+mode, timing, register or data guards.
+
+At capacity, misses fall back to stepping. Periodically a miss starts a
+bounded second-chance scan. A block that retired work since its previous
+inspection gets another turn. Evict at most one cold resident between
+calls, returning its capacity. Failed compilation and invalidation on a
+changed instruction keep their charges to bound repeated attempts. No
+other block holds a link to the released code. Compilation counters include
+code that has since left the cache.
+
+On a cold restart of the same cartridge, the experimental Qt worker
+keeps only resident blocks that retired work on the previous timeline.
+Each keeps its PC and owned code and costs one slot. It must retire work
+again to earn a second chance or survive another restart. Warmup counts,
+failed attempts, loop plans and execution counters start over. The ordinary
+entry and transfer checks still apply, including validation of the current
+instruction words. The cache holds no borrowed guest memory. It stays out
+of snapshots and off disk. Loading a state or opening a new session starts
+with an empty engine.
+
+Blocks can also retire MULT, MULTU, MFHI and MFLO. The loop and block
+emitters share word-product arithmetic. Block calls borrow the live HI and
+LO registers separately from the GPRs. A multiply writes both halves even
+when the next transfer refuses or a branch leaves the block. An internal
+multiply adds four wait clocks before the next issue. A prefix ending at
+the multiply, including a completed branch slot, leaves those clocks due
+in the machine. Other HI/LO operations still end discovery.
+
+[COP1 effects](../crates/pinch64-core/src/reference/native/block/floating.rs)
+include LWC1, SWC1, LDC1, SDC1, the word, doubleword and control register moves,
+binary ADD, SUB, MUL and DIV, the decoded unary moves, sign operations,
+square roots and conversions, and single and double comparisons.
+A dependent comparison waits for its FPR input and updates the condition
+without producing an FPR. With FR clear, odd doubleword transfers use
+the even register of the pair. A double comparison with either operand
+odd still stops before the operation.
+Entry checks usability and takes the current register mode.
+Generated code sequences the operations, calculates addresses,
+routes GPR inputs and results and chooses exits. Transfers between registers
+use no data cache. Arithmetic calls the core's software implementation with
+the live FCSR. A trap leaves the destination unchanged and restores the
+previous FCSR before ordinary delivery. This includes a faulting CTC1,
+whose exception attribution can depend on a subsequent move. The core reserves the
+longest allowed waits, charges the actual operand-dependent clocks and
+preserves a final result's remaining wait and register dependency.
+
+A block can end with an integer branch and its slot. The backend samples
+a dynamic condition before the slot can change either input. It can also
+use a constant condition from the shared decoder. The original instruction
+still determines the wait for a preceding load in both cases. The
 machine owns branch polarity and successor addresses. If a data guard refuses
 the slot, the machine publishes the pending delay slot and resumes there,
-including exception attribution to the branch. A complete slot offers its
-successor to the same idle, loop and block paths as an ordinary slot. A
-deadline or stop can leave the branch and slot to ordinary execution. Likely
-branches, linking branches and nested control flow remain outside this path.
+including exception attribution to the branch. On return to dispatch, a
+completed slot offers its successor to the same idle, loop and block paths
+as an ordinary slot. A deadline or stop can leave the branch and slot to
+ordinary execution.
+
+A terminal non-link branch-likely tests that same predicate before
+executing the slot. When untaken, it exits after the decision and
+resumes at PC+8. The slot has no effects and does not retire. Its one
+discard clock remains due even at a stop on the successor. A taken
+branch still owes its slot if a transfer refuses. Neither path repeats
+inside generated code.
+
+A terminal BC1F, BC1T or either likely form takes its predicate from
+the live FCSR through the synchronous handler. Sample it after earlier
+comparisons and before the slot, even if the slot changes the condition.
+The same slot, retry and annulment rules apply. These branches do not
+repeat or extend the block.
+
+A direct JAL can also end the block. Generated code writes PC+8 to register
+31 before the slot, which can read or replace that link. The core uses the
+same target calculation as the interpreter, with high bits from the slot PC.
+A refused slot retains the link and the pending call target. A prefix ending
+before the call leaves the link untouched.
+
+An observed loop can combine straight-line register work, JAL, a
+read-only leaf returning through JR 31, and the closing ordinary branch.
+Include all three slots. The caller and leaf together fit in 32 words,
+with at most 20 in the leaf. Only the JAL can write register 31. A path
+without loads or divides uses the register loop runner. Each load base
+must survive the whole loop, including the work before the call. Count
+that work on early exits and use the actual call PC for the link and
+target. This local proof requires neither symbols nor a host call stack.
+
+A terminal JR through register 31 uses the live value produced by the
+prefix. Only admit a slot proved to preserve register 31, so the value
+at exit is also the target sampled before the slot. A refused slot owes
+that same target. No call pairing or target alignment is assumed.
+A block ending this way needs at least four words, including the return
+and slot. This admits short leaves such as a cached COP1 store and
+reload. Other blocks still need six words. Other register jumps, conditional
+links and nested control flow remain outside this path.
+
+A forward integer branch with a common slot can extend the block along
+one successor. A successor is warm when its exact PC has a block or is at
+least halfway through warmup. Looking it up counts no visit and ignores
+the retry interval after failed discovery. Other edges can also warm it.
+
+Prefer a reachable warm fallthrough. Follow a taken target if the decoder
+proves the branch taken or only the target is warm and the outcome is
+unknown. A prefix shorter than six words can otherwise continue along a
+reachable cold fallthrough.
+Once the prefix has six words including the pair, only join a taken target
+that starts with an ordinary non-link integer branch back to the block
+entry. An unavailable or unsupported first successor word leaves the
+branch terminal.
+
+A block can span one forward gap in cached KSEG0. Check the two resident
+spans separately up to the selected prefix. Skipped words neither retire
+nor limit a pass. A stop among those words still applies on an exit to
+the skipped path. Price a slot interlock against its actual successor.
+
+Generated code tests the saved predicate after the slot and returns on
+the other outcome. Each exit records the sequential PC offset of its
+last retirement. Apply the corresponding branch decision there, including
+when the first target instruction refuses. The slot is then complete
+and any exception belongs to the target. Earlier decisions cannot override
+a later branch, even after several passes around a loop.
+
+When extending a prefix that could already compile, keep exits immediately
+before the decision and immediately after its slot. The core can select a
+shorter prefix to respect a stop, budget or deadline. Every word in the
+selected prefix must still pass the live instruction checks before entry.
+Price the possible COP1 waits through that prefix. A joined decision can
+still leave an integer prefix available when COP1 is disabled, provided
+the selected prefix contains no COP1 operations, including transfers.
+Only a complete block may repeat.
+
+A direct branch back to the start of a block can stay in generated code
+with a non-COP1 slot. Reserve the first pass and then bound further
+passes by retirements and elapsed clocks, including the interlock from
+the slot to the first instruction. A Count read at the head samples the
+new issue clock each time. Its pass length must be fixed. COP1 slots
+still return to dispatch.
+
+Every pass uses the same guarded instructions and stop checks. Each
+transfer still checks live data. Charge the wait between passes only
+if the next pass retires its first instruction. If that instruction
+refuses, the completed slot remains the last producer. Recheck its
+successor at the current PC, leaving any interlock due. A final fallthrough
+can have a different wait from the loop head. A full pass counter returns
+control to dispatch.
 
 General program discovery, persisted program knowledge, persisted native code
 and autonomous preparation are not established by this source. Existing
