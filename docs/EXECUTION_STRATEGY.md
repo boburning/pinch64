@@ -93,6 +93,41 @@ a separate engine. CPU and RSP semantic operations remain distinct.
 | Decompilation-assisted analysis | Improve symbols, control-flow hypotheses, relocation and diagnostics | Optional, revision-scoped evidence. Do not require source recovery or port build systems during normal play. |
 | Copy-and-patch, alternate IR/backend, bounded proof | Resolve demonstrated compiler latency, footprint or transformation uncertainty | Keep D11/D12/D15 experiments conditional; reject a permanent second stack without net benefit. |
 
+### Compiler scheduling and promotion
+
+E19 separates **when to compile** from **how much to optimize**. The
+[Tetris 64 intervals](https://github.com/boburning/pinch64/issues/2#issuecomment-7735245778)
+with compilation stopped retained 3.87% generated CPU coverage versus 64.03%
+on demand at requests 601–628, but 74.24% versus 75.27% at 917–949.
+Coverage alone cannot attribute an audio gap to compilation.
+
+First correlate compile spans, ordinary fallback and first use with missed
+presentation deadlines and audio gaps. Use the authored phase change and a
+paced player route. Stop if neither compilation stalls nor frequently reused
+expensive blocks justify the work. For a demonstrated cost, compare only
+applicable variants against synchronous demand under equal resource limits:
+
+- Queue initial compilation and run ordinary code while waiting.
+- Compile a cheap first version synchronously and promote hot blocks in the
+  background. Compare promotion of current blocks and a synchronous control
+  at the same optimization settings to isolate scheduling from code quality.
+- If E14 observations exist, compare preparation separately. Require neither
+  persistent artifacts nor a general tier manager.
+
+Bound queued inputs, outstanding work, code bytes and worker CPU. Deduplicate
+requests. Force queue saturation, worker failure, cancellation, reset, restore
+and a mapping or visible-code change between capture and publication. Use
+immutable inputs and revalidate at publication and entry. Reject obsolete
+results, keep active code alive and continue safely without a worker.
+Compare guest observations across forced completion orders.
+
+Record first usable output, median/p95/p99 and worst frame intervals, sustained
+guest speed, audio underruns, CPU and peak memory. Count requests, queue waits,
+duplicate, stale and never-used work, compilation time and actual retirements
+per tier. Repeat cold and warm on a held-out scene and a constrained host
+before generalizing. Keep the simpler baseline unless gains survive fallback
+and contention within predeclared player budgets. Qualify Steam Deck separately.
+
 ### Compiler choice
 
 [Cranelift](https://cranelift.dev/) supports both JIT and AOT; its
@@ -446,6 +481,31 @@ in all play comparisons.
    Retain preparation only for repeatable net benefit within declared budgets
    and unchanged guest results. A failed experiment can still identify a
    useful diagnostic. Defer a shared format until another consumer needs it.
+
+### Learning from misses
+
+For E15, select one recurring expensive fallback from the scene-change trial.
+Use a bounded local trace from the last relevant writer to the first visible
+fetch. Distinguish ROM offset, PI DMA, CPU copy or generated code, transformed
+output, relocation, physical mapping and instruction-cache state where known.
+Record unknown links explicitly. A write alone cannot prove fetch visibility.
+Keep traces private and out of snapshots, with collection disabled during
+ordinary play. Retain the diagnostic only if it explains a miss or saves
+investigation time.
+
+For a new indirect target or overlay, resume ordinarily and record the
+observed edge. Replay from a clean start, validate the current loaded instance
+and try the observation as a hint on another run. Compare fresh demand, local
+history and the added inference at equal budgets. Withhold another destination
+and change the image at the same address. A stale hint must lose to the live
+machine. Never infer complete control flow from successful replay.
+
+Score candidate precision and recall against independently known entries in
+the same revision and address space. Keep the answer key out of discovery.
+Report unknowns separately when the key is incomplete. Also report executed
+work covered, prepared work actually used, cost of bad predictions, manual
+input and benefit on the frozen second workload. A higher symbol count alone
+cannot justify a new preparation path.
 
 ## Technical challenges and research exits
 
