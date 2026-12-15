@@ -2628,11 +2628,19 @@ SP_PC, DMEM and IMEM. The register waits and the shorter local waits
 retain their different load interlocks. Exclude side effects such as
 the semaphore read.
 
+While the RSP has already clocked a run of local instructions, the
+same proof can cover shorter loops too. Require at least one aligned,
+unwatched KSEG1 LW of SP_STATUS and decline all other uncached reads.
+No local tick changes that register. Stop by the last clock covered by
+the lead, including all CPU stalls. The next RSP issue could be BREAK,
+a status write or a DMA start. An instruction that needs SP memory or
+the RSP PC still takes the ordinary path with replay.
+
 A short caller may start with an immediate argument and return from a
-JAL directly to the loop branch. The link suggests when to inspect the
-body. If a caller fails the check, the same request may defer a retry
-at that PC. Ordinary execution continues. Each successful skip needs a
-fresh proof.
+JAL directly to the loop branch, or test the result first during a
+local lead. The link suggests when to inspect the body. If a caller
+fails the check, the same request may defer a retry at that PC.
+Ordinary execution continues. Each successful skip needs a fresh proof.
 
 On the timed CPU, a Count sample can bound this proof. For
 `SUBU r, deadline, r` followed by `BLEZ r`, the signed word difference

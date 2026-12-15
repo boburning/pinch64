@@ -4,6 +4,8 @@ use crate::{
     ExecutionExit, GuestTime, Machine, PhysicalAddress, RunReport, RunRequest, VirtualAddress,
 };
 
+#[path = "poll_tests/active.rs"]
+mod active;
 #[path = "poll_tests/timed.rs"]
 mod timed;
 

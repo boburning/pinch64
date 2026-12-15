@@ -952,13 +952,11 @@ impl Machine {
                 stalls = iterations * cost;
             }
             (iterations * width, false)
-        } else if leading {
-            return 0;
-        } else if let Some(idle) = self.cached_idle_loop(cop0, pc) {
+        } else if !leading && let Some(idle) = self.cached_idle_loop(cop0, pc) {
             let iterations = (room / idle.period()).min(budget_left / 2);
             stalls = iterations * (idle.period() - 2);
             (iterations * 2, false)
-        } else if let Some(until) = self.count_wait_span(cop0, request) {
+        } else if !leading && let Some(until) = self.count_wait_span(cop0, request) {
             // SUBU immediately consumes MFC0. Direct diagnostics have no
             // stall clock and continue to take five ticks per iteration.
             let cost = if self.cpu_stall.is_some() {
@@ -973,6 +971,8 @@ impl Machine {
             let (issued, waits) = poll.repeat(self);
             stalls = waits;
             (issued, false)
+        } else if leading {
+            return 0;
         } else {
             (self.cached_nop_prefix(cop0, request, available), true)
         };
@@ -2284,9 +2284,16 @@ impl Machine {
             }
             0 => instruction == 0 || instruction >> 26 == 0x23,
             12 => instruction == 0,
-            // Look for a short caller returning straight to its branch.
-            // An immediate argument alone also matches hot arithmetic loops.
-            16..=88 => instruction >> 26 == 0 && self.cpu.gpr[31] == slot.branch_pc.0,
+            // A short caller usually returns straight to its branch.
+            // During a local RSP lead also try callers that test the
+            // returned status before branching. The link is only a hint.
+            16..=88 => {
+                let link = self.cpu.gpr[31];
+                instruction >> 26 == 0
+                    && (link == slot.branch_pc.0
+                        || (slot.resume_pc.0..slot.branch_pc.0).contains(&link)
+                            && self.rsp_lead.ahead_of(self.cpu.time))
+            }
             // A long poll can end with a register move as well
             // as a NOP. SPECIAL leaves no Count or FPR forwarding.
             92..=504 => instruction >> 26 == 0,
