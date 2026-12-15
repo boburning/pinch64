@@ -202,14 +202,24 @@ fn each_port_polls_its_own_input_and_restores_with_it() {
         assert!(machine.set_extra_controller(port + 1, Some(input)));
     }
     let frame = every_port(&POLL, 4);
+    machine.begin_cartridge_polls();
     install(&mut machine, frame);
     run(&mut machine, READ_ISSUE + 1);
+    for port in 0..4 {
+        let polls = machine.cartridge_polls(port).unwrap();
+        assert_eq!(polls.count, 1);
+        assert_eq!(polls.first.0, GuestTime::from_ticks(READ_ISSUE));
+        assert_eq!(polls.last, polls.first);
+    }
     assert_eq!(
         machine.last_controller_sample(),
         Some(GuestTime::from_ticks(READ_ISSUE))
     );
     let mut replay = Machine::new(VirtualAddress(0));
     replay.restore(&machine.snapshot());
+    // Beginning the next window with RD64B in flight must not count its
+    // completion again, even after restore. Leave the original window open.
+    replay.begin_cartridge_polls();
     // Input set after the read issued does not change its reply.
     for candidate in [&mut machine, &mut replay] {
         for port in 1..4 {
@@ -235,12 +245,17 @@ fn each_port_polls_its_own_input_and_restores_with_it() {
             );
         }
     }
+    for port in 0..4 {
+        assert_eq!(machine.cartridge_polls(port).unwrap().count, 1);
+        assert!(replay.cartridge_polls(port).is_none());
+    }
     assert_eq!(machine.state_digest(), replay.state_digest());
 }
 
 #[test]
 fn a_poll_reports_only_received_bytes_after_recenter() {
     let mut machine = machine(3);
+    machine.begin_cartridge_polls();
     assert!(machine.set_controller(ControllerState {
         buttons: 0,
         x: 30,
@@ -254,21 +269,30 @@ fn a_poll_reports_only_received_bytes_after_recenter() {
         y: -7,
     }));
     transfer(&mut machine, every_port(&[1, 3, 1], 3));
-    let tick = GuestTime::from_ticks(TRANSFER.len() as u64 + READ_ISSUE);
-    assert_eq!(
-        machine.last_cartridge_poll(0),
-        Some((tick, &[0x80, 0x10, 247][..]))
-    );
+    let first_tick = GuestTime::from_ticks(TRANSFER.len() as u64 + READ_ISSUE);
+    let first = (first_tick, &[0x80, 0x10, 247][..]);
+    assert_eq!(machine.last_cartridge_poll(0), Some(first));
     assert_eq!(machine.last_cartridge_poll(1), None);
     assert_eq!(machine.last_cartridge_poll(4), None);
 
-    // A fifth receive times out. The sentinel is not a controller byte.
+    // Only the second read reaches port 3. A fifth receive times out.
+    // The sentinel is not a controller byte.
+    assert!(machine.set_extra_controller(2, Some(ControllerState::default())));
     transfer(&mut machine, every_port(&[1, 5, 1], 5));
     let tick = GuestTime::from_ticks(2 * TRANSFER.len() as u64 + READ_ISSUE);
     assert_eq!(
         machine.last_cartridge_poll(0),
         Some((tick, &[0x80, 0x10, 247, 224][..]))
     );
+    let polls = machine.cartridge_polls(0).unwrap();
+    assert_eq!(polls.count, 2); // Reset was not a button read.
+    assert_eq!(polls.first, first);
+    assert_eq!(polls.last, (tick, &[0x80, 0x10, 247, 224][..]));
+    let other = machine.cartridge_polls(2).unwrap();
+    assert_eq!(other.count, 1);
+    assert_eq!(other.first, (tick, &[0; 4][..]));
+    assert!(machine.cartridge_polls(1).is_none());
+    assert!(machine.cartridge_polls(4).is_none());
 }
 
 #[test]

@@ -811,12 +811,18 @@ sequence only. Check guest polls and outputs separately.
 Use `--controller-polls` with `--input` or the default controller to see
 which requests sampled a connected pad. Each request, including `no_field`
 and `halted`, then has `polls` in port order 1–4. Each entry is `null` if
-there was no connected poll in that request. Otherwise it gives the latest
-poll's `guest_ticks` (RD64B issue time) and `bytes` (decimal reply bytes
-received by the PIF, excluding any timeout suffix). Earlier polls within
-the same request are omitted. A reply alone does not establish that the
-game read it from memory or acted on it. The flag leaves guest execution
-unchanged and the fields are absent by default.
+there was no connected poll in that request. Otherwise `count` gives the
+number of connected button reads on that port. The latest read supplies
+`guest_ticks` (RD64B issue time) and `bytes` (decimal reply bytes received
+by the PIF, excluding any timeout suffix). When `count` exceeds one,
+`first` gives the earliest read's `guest_ticks` and `bytes`. Intervening
+reads contribute only to the count. Older reports without `count` leave
+the number of reads unknown.
+
+A transfer completing after a request boundary counts only in the request
+that issued it. A reply alone does not establish that the game read it from
+memory or acted on it. The flag leaves guest execution unchanged and the
+fields are absent by default.
 
 If fields continue but gameplay stops, use `--cpu-exceptions` to check
 whether control reached a guest handler. Each request then includes

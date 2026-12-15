@@ -2436,12 +2436,42 @@ fn controller_poll_reports_contain_only_the_current_requests_replies() {
     assert_eq!(first[3], Value::Null);
     let field_ticks = fields[0]["ticks"].as_u64().unwrap();
     for port in [&first[0], &first[2]] {
+        assert_eq!(port["count"], 1);
+        assert!(port.get("first").is_none());
         let ticks = port["guest_ticks"].as_u64().unwrap();
         assert!((1..=field_ticks).contains(&ticks), "{port}");
     }
     // The second request changes the scripted input without issuing a poll.
     assert_eq!(second, serde_json::json!([null, null, null, null]));
 
+    let (output, baseline) = run_json(&rom, &args);
+    assert!(output.status.success(), "{baseline}");
+    assert_eq!(observed, baseline);
+}
+
+#[test]
+fn repeated_polls_report_the_count_and_both_ends_of_the_request() {
+    let scratch = Scratch::new("repeated-polls");
+    // Exactly three WR64B/RD64B pairs before VI starts. No more SI activity.
+    let code = [poll_four_ports().repeat(3), video(), IDLE.to_vec()].concat();
+    let rom = scratch.file("poll-three.z64", &image(&code, &poll_frame()));
+    let args = ["--fields", "2", "--roundtrip-after", "1"];
+    let (output, mut observed) =
+        run_json(&rom, &[args.as_slice(), &["--controller-polls"]].concat());
+    assert!(output.status.success(), "{observed}");
+    let fields = observed["fields"].as_array_mut().unwrap();
+    let replies = fields[0].as_object_mut().unwrap().remove("polls").unwrap();
+    let pad = &replies[0];
+    assert_eq!(pad["count"], 3);
+    assert_eq!(pad["first"]["bytes"], serde_json::json!([0, 0, 0, 0]));
+    assert_eq!(pad["bytes"], serde_json::json!([0, 0, 0, 0]));
+    let first = pad["first"]["guest_ticks"].as_u64().unwrap();
+    let last = pad["guest_ticks"].as_u64().unwrap();
+    assert!(first < last && last <= fields[0]["ticks"].as_u64().unwrap());
+    let after = fields[1].as_object_mut().unwrap().remove("polls").unwrap();
+    assert_eq!(after, serde_json::json!([null, null, null, null]));
+
+    // Compare the entire report, including the encoded snapshot digest.
     let (output, baseline) = run_json(&rom, &args);
     assert!(output.status.success(), "{baseline}");
     assert_eq!(observed, baseline);
@@ -2470,6 +2500,7 @@ fn an_input_script_drives_controllers_per_field() {
         input.to_str().unwrap(),
         "--input-digest",
         "--replay-trace",
+        "--controller-polls",
     ];
     let (output, json) = run_json(&rom, &args);
     assert!(output.status.success(), "{json}");

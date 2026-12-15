@@ -1274,6 +1274,12 @@ impl CartridgeSession {
         self.machine.cartridge_transfer_pak()
     }
 
+    /// Count connected Joybus polls from here until the next reset of
+    /// this observation. Read replies with [`Machine::cartridge_polls`].
+    pub fn begin_controller_polls(&mut self) {
+        self.machine.begin_cartridge_polls();
+    }
+
     /// Track successful RSP issues across subsequent requests and restores.
     #[cfg(feature = "native-rsp")]
     pub fn enable_rsp_issue_stats(&mut self) {

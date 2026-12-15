@@ -151,7 +151,7 @@ enum CartridgeAction {
         /// continue the input script. Requires N < --fields. No state file.
         #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..))]
         roundtrip_after: Option<u32>,
-        /// Report the last connected Joybus poll per port in each request.
+        /// Report connected Joybus poll counts and first and last replies by port per request.
         #[arg(long)]
         controller_polls: bool,
         /// Count synchronous guest CPU exceptions and show the first per request.
