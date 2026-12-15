@@ -2559,6 +2559,28 @@ CACHE operations outside the table add no stall of their own. A failed
 SC that makes no access charges nothing. Run budgets and reports count
 retirements, not stall ticks. Other profiles keep one tick per retirement.
 
+On the timed CPU, reference execution and native fallback can
+[retire a run of resident instructions](../crates/pinch64-core/src/reference/resident.rs)
+between observations. Every issue checks the live instruction cache in
+kernel mode. Register instructions, control flow and aligned integer or
+COP1 transfers to resident data lines need no bus service. KSEG0 must
+be configured for caching. In 32-bit mode with ERL clear, the run can
+also use mapped addresses below 0x80000000. Recheck the translation on
+each access, including cacheability and store permission.
+
+MFC0 can sample Count at the current issue clock or read Status. No
+continuing instruction can change interrupt eligibility or read Random.
+Advance Random once for the total retirements. An exception ends the run
+before retirement and uses the ordinary exception path.
+
+Stop before the next timer, device or request deadline and never exceed
+an existing local RSP lead. Without a lead the RSP must be idle. SP DMA
+prevents entry. A stall consumes clocks without retiring work. If the
+whole wait cannot fit, leave the debt for ordinary ticking. Keep idle,
+loop and native dispatch opportunities at their usual boundaries. A
+requested stop PC, watched access, cache miss or unsupported operation
+still uses ordinary stepping. Integer IR keeps its individual ticks.
+
 Reference execution, including fallback in a native request, may clock
 a CPU-clocked RSP ahead of the CPU. While
 the RSP is running without SP DMA, single-step, a pending tick or XBUS

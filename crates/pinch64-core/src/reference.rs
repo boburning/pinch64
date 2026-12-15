@@ -52,6 +52,7 @@ mod poll;
 mod poll_tests;
 #[cfg(feature = "rdp-output-window")]
 mod rdp_window;
+mod resident;
 mod rsp_lead;
 #[cfg(test)]
 mod rsp_lead_tests;
@@ -266,6 +267,21 @@ impl Machine {
                 retired += count;
                 continue;
             }
+            // Integer IR keeps the single-step path. Give an observed
+            // backedge and the native engine first choice of the work.
+            if !INTEGER_IR && let Some(run) = self.run_resident::<NATIVE>(&request, retired) {
+                retired += run.retired;
+                let completed = match run.completed_slot {
+                    Ok(slot) => slot,
+                    Err(exit) => break exit,
+                };
+                #[cfg(feature = "native-cpu")]
+                if NATIVE {
+                    block_start = completed.is_some();
+                }
+                observed_edge = completed.filter(|slot| slot.resume_pc.0 < slot.branch_pc.0);
+                continue;
+            }
             let prior_slot = self.cpu.delay_slot;
             match self.step::<INTEGER_IR, false>() {
                 Ok(used_ir) => {
@@ -395,7 +411,6 @@ impl Machine {
         };
         let instruction = fetch.word;
         let count_writeback = self.cpu_stall.and_then(|stall| stall.count_writeback);
-        let next_pc = VirtualAddress(pc.0.wrapping_add(4));
         let mut used_ir = false;
         let flow = if INTEGER_IR && let Some(op) = IntegerOp::lower(instruction, self.cop0.as_ref())
         {
@@ -538,7 +553,27 @@ impl Machine {
                 self.ri.as_mut().expect("RI at fetch").restore_read_row(row);
             }
         }
-        let (pc, delay_slot) = match flow? {
+        self.finish_instruction(instruction, flow?, count_writeback, prefetched)?;
+        self.cpu.time = time;
+        if DRAW_PENDING || !self.rdp_output_pending() {
+            self.advance_tick(time, true);
+        }
+        Ok(used_ir)
+    }
+
+    /// Apply flow or deliver the exception before charging a retirement.
+    /// Single steps and resident runs carry the same slot, delayed Count
+    /// writeback, COP1 producer and outstanding stall across a cut.
+    #[inline(always)]
+    fn finish_instruction(
+        &mut self,
+        instruction: u32,
+        flow: InstructionFlow,
+        count_writeback: Option<u8>,
+        prefetched: bool,
+    ) -> Result<(), ExecutionExit> {
+        let next_pc = VirtualAddress(self.cpu.pc.0.wrapping_add(4));
+        let (pc, delay_slot) = match flow {
             InstructionFlow::Sequential => match self.cpu.delay_slot {
                 Some(slot) => {
                     self.completed_slot_hint(slot, instruction);
@@ -591,7 +626,6 @@ impl Machine {
         };
         self.cpu.pc = pc;
         self.cpu.delay_slot = delay_slot;
-        self.cpu.time = time;
         if let Some(stall) = self.cpu_stall.as_mut() {
             if let Some(register) = count_writeback {
                 // The ALU has read the earlier operand. Only schedule this
@@ -606,10 +640,7 @@ impl Machine {
             }
             stall.retire(instruction, self.stall_accrued);
         }
-        if DRAW_PENDING || !self.rdp_output_pending() {
-            self.advance_tick(time, true);
-        }
-        Ok(used_ir)
+        Ok(())
     }
 
     /// A stall tick issues no instruction or interrupt and still clocks the
