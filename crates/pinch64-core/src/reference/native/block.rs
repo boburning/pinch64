@@ -70,6 +70,9 @@ struct Branch {
 #[derive(Default)]
 struct Exit {
     clocks: u32,
+    // Reservation for entry through this prefix, not a charge at exit.
+    // Some(0) still needs CU1, for example for a transfer.
+    cop1_wait: Option<u32>,
     producer: Option<Producer>,
     branch: Option<Branch>,
 }
@@ -388,15 +391,20 @@ fn discover(
                     take_when_true,
                 });
                 clocks += previous.map_or(0, |p| p.internal_wait(word));
+                let cop1_wait = (cop1.required()
+                    || matches!(decision, Some((Predicate::Cop1, ..))))
+                .then_some(cop1.max_wait);
                 words.extend([word, slot]);
                 exits.extend([
                     Exit {
                         clocks,
+                        cop1_wait,
                         producer: None,
                         branch,
                     },
                     Exit {
                         clocks,
+                        cop1_wait,
                         producer,
                         branch,
                     },
@@ -479,6 +487,7 @@ fn discover(
         steps.push(step);
         exits.push(Exit {
             clocks,
+            cop1_wait: cop1.required().then_some(cop1.max_wait),
             producer,
             branch: None,
         });
@@ -703,12 +712,12 @@ impl Machine {
         }
         let site = &mut cache.sites[index];
         let block = site.block.as_ref()?;
-        if block.cop1.required() && !cop0.cop1_usable() {
-            stats.unsupported_region += 1;
-            return None;
-        }
+        let cop1_disabled = block.cop1.required() && !cop0.cop1_usable();
         let full = block.words.len();
-        let elapsed = |n: usize| n as u64 + u64::from(block.exits[n].clocks + block.cop1.max_wait);
+        let elapsed = |n: usize| {
+            let exit = &block.exits[n];
+            n as u64 + u64::from(exit.clocks + exit.cop1_wait.unwrap_or(0))
+        };
         let fits = |n: usize| {
             ticks >= elapsed(n)
                 && request.instruction_budget - retired >= n as u64
@@ -718,12 +727,19 @@ impl Machine {
         };
         // Keep both legal exits of a previously terminal decision. Stop
         // before its branch or after its slot, never between the two.
-        let (count, prefix) = if fits(full) {
+        let (count, prefix) = if !cop1_disabled && fits(full) {
             (full, None)
-        } else if block.exits[full].branch.is_some() && fits(full - 2) {
+        } else if !cop1_disabled && block.exits[full].branch.is_some() && fits(full - 2) {
             (full - 2, Some(BlockLimit::Passes(0)))
-        } else if let Some(n) = block.code.guard_boundaries().find(|&n| fits(n)) {
+        } else if let Some(n) = block
+            .code
+            .guard_boundaries()
+            .find(|&n| (!cop1_disabled || block.exits[n].cop1_wait.is_none()) && fits(n))
+        {
             (n, Some(BlockLimit::GuardBoundary(n)))
+        } else if cop1_disabled {
+            stats.unsupported_region += 1;
+            return None;
         } else {
             stats.observation_boundary += 1;
             return None;

@@ -11,7 +11,7 @@ fn at(offset: u64) -> VirtualAddress {
 
 // A six-word prefix can stand on its own. The next two words and
 // backedge become useful together if the fallthrough also warms up.
-fn row_loop(branch: u32, sum: u32, per_row: u64) -> (Machine, NativeCpu) {
+fn row_loop(branch: u32, slot: u32, sum: u32, per_row: u64) -> (Machine, NativeCpu) {
     let mut machine = boot_payload_at(
         &[
             0x2408_0000, // addiu t0, zero, 0
@@ -27,7 +27,7 @@ fn row_loop(branch: u32, sum: u32, per_row: u64) -> (Machine, NativeCpu) {
             0x0108_5021, // addu t2, t0, t0
             0x254a_ffff, // addiu t2, t2, -1
             branch,      // skip the sum and its count
-            0x2409_0000, // addiu t1, zero, 0 (overwrite the tested value)
+            slot,
             sum,
             0x258c_0001, // addiu t4, t4, 1
             0x1000_fff7, // b loop
@@ -35,6 +35,9 @@ fn row_loop(branch: u32, sum: u32, per_row: u64) -> (Machine, NativeCpu) {
         ],
         LOOP_PC,
     );
+    machine.cop0.as_mut().unwrap().status = CU1 | (1 << 26);
+    assert!(!machine.cop1.write_fcsr(0));
+    machine.cop1.write_doubleword(0, true, 0);
     let mut engine = NativeCpu::default();
     let count = per_row * 512;
     assert_eq!(
@@ -50,10 +53,70 @@ fn row_loop(branch: u32, sum: u32, per_row: u64) -> (Machine, NativeCpu) {
 
 const SUM: u32 = 0x016a_5821; // addu t3, t3, t2
 const SKIP_LAST: u32 = 0x1120_0003; // beq t1, zero, loop+32
+const CLEAR: u32 = 0x2409_0000; // addiu t1, zero, 0 (overwrite the tested value)
+const CU1: u32 = 1 << 29;
+
+#[test]
+fn native_fallthrough_prices_only_the_cop1_work_inside_the_joined_prefix() {
+    let (hot, mut engine) = row_loop(SKIP_LAST, CLEAR, 0x4600_0000, 15 * 10 + 8); // add.s f0, f0, f0
+    for (disabled, count) in [(false, 6), (true, 4), (true, 6)] {
+        let mut machine = copy(&hot);
+        machine.device_deadlines = machine.next_device_deadlines();
+        if disabled {
+            machine.cop0.as_mut().unwrap().status &= !CU1;
+        }
+        let mut reference = copy(&machine);
+        let start = machine.cpu.time.ticks();
+        let request = RunRequest {
+            event_at: (!disabled).then_some(GuestTime::from_ticks(start + 7)),
+            ..budget(if count == 4 { 4 } else { 100 })
+        };
+        let edge = (count == 6).then_some(DelaySlot {
+            branch_pc: at(16),
+            resume_pc: at(24),
+        });
+        assert_eq!(
+            machine.run_native_block(&request, 0, &mut engine),
+            Some((count, edge))
+        );
+        assert_eq!(machine.cpu.time.ticks() - start, count);
+        assert_eq!(reference.run(budget(count)).retired, count);
+        assert_eq!(machine.state_digest(), reference.state_digest());
+        if disabled && count == 6 {
+            // The unavailable ADD.S must still trap on ordinary continuation.
+            let report = machine.run_native(budget(1), &mut engine);
+            assert_eq!(report.retired, 0);
+            assert_eq!(report.exit, ExecutionExit::Cop1UnusableDelivered);
+            assert_eq!(report, reference.run(budget(1)));
+            assert_eq!(machine.state_digest(), reference.state_digest());
+        }
+    }
+}
+
+#[test]
+fn native_fallthrough_stops_before_a_disabled_cop1_slot_even_without_a_wait() {
+    let (mut machine, mut engine) = row_loop(SKIP_LAST, 0x4409_0000, SUM, 15 * 10 + 8); // mfc1 t1, f0
+    machine.cop0.as_mut().unwrap().status &= !CU1;
+    let mut reference = copy(&machine);
+    assert_eq!(
+        machine.run_native_block(&budget(100), 0, &mut engine),
+        Some((4, None))
+    );
+    assert_eq!(reference.run(budget(4)).retired, 4);
+    assert_eq!(machine.state_digest(), reference.state_digest());
+    let report = machine.run_native(budget(2), &mut engine);
+    assert_eq!(report.retired, 1);
+    assert_eq!(report.exit, ExecutionExit::Cop1UnusableDelivered);
+    let registers = machine.exception_registers().unwrap();
+    assert_eq!(registers.epc, at(16));
+    assert_ne!(registers.cause & 0x8000_0000, 0);
+    assert_eq!(report, reference.run(budget(2)));
+    assert_eq!(machine.state_digest(), reference.state_digest());
+}
 
 #[test]
 fn native_fallthrough_keeps_both_prefixes_of_a_joined_decision() {
-    let (hot, mut engine) = row_loop(SKIP_LAST, SUM, 15 * 10 + 8);
+    let (hot, mut engine) = row_loop(SKIP_LAST, CLEAR, SUM, 15 * 10 + 8);
     let start = hot.cpu.time.ticks();
     for (request, count) in [
         (budget(4), 4),
@@ -96,7 +159,7 @@ fn native_fallthrough_keeps_both_prefixes_of_a_joined_decision() {
 
 #[test]
 fn native_fallthrough_joins_a_frequent_successor_and_repeats_to_the_next_exit() {
-    let (mut machine, mut engine) = row_loop(SKIP_LAST, SUM, 15 * 10 + 8);
+    let (mut machine, mut engine) = row_loop(SKIP_LAST, CLEAR, SUM, 15 * 10 + 8);
     let mut reference = copy(&machine);
     let before = engine.stats();
     let sum = machine.cpu.gpr[11];
@@ -127,7 +190,7 @@ fn native_fallthrough_keeps_the_terminal_branch_for_cold_or_unusable_successors(
         // MFC0 Count is frequent but supported only at block entry.
         (SKIP_LAST, 0x400b_4800, 15 * 10 + 8, 8192),
     ] {
-        let (mut machine, mut engine) = row_loop(branch, sum, per_row);
+        let (mut machine, mut engine) = row_loop(branch, CLEAR, sum, per_row);
         machine.cpu.gpr[8] = start;
         let mut reference = copy(&machine);
         assert_eq!(engine.stats().compile_failure, 0);

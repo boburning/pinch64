@@ -280,6 +280,9 @@ When extending a prefix that could already compile, keep exits immediately
 before the decision and immediately after its slot. The core can select a
 shorter prefix to respect a stop, budget or deadline. Every word in the
 selected range must still pass the live instruction checks before entry.
+Price the possible COP1 waits through that prefix. A joined decision can
+still leave an integer prefix available when COP1 is disabled, provided
+the selected prefix contains no COP1 operations, including transfers.
 Only a complete block may repeat.
 
 A direct branch back to the start of a block can stay in generated code
