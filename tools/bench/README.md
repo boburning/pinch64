@@ -390,9 +390,11 @@ for engine in reference native; do
 done
 ```
 
-For `ring`, a stride of 17 nodes visits every node once per circuit
-because 17 and 64 are coprime. Each of 64 nodes receives 256 visits
-in 16,384 steps. The reloaded counts therefore sum to
+For `ring`, node `i` points to `17(i+1) mod 64`. Each step advances by
+one modulo 4. Every fourth visit advances by 36 modulo 64, cycling
+through all 16 nodes of one residue class because 9 and 16 are coprime.
+The four classes cover all 64 nodes. Each receives 256 visits in 16,384
+steps, so the reloaded counts sum to
 `64 × 256 × 257 / 2 = 0x00202000`. The last value is `0x00000100`.
 In `ring-unrolled`, four dependent visits share a single branch. The
 4,096 passes must give the same two words. Compare native retirements,

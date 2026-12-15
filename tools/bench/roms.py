@@ -450,8 +450,8 @@ def phases():
 
 
 def ring(width=4, *, cop1=False, slot_load=False, unrolled=False):
-    # 64 nodes spaced one cache line apart. Following the next offset
-    # visits every node since 17 is relatively prime to 64.
+    # 64 nodes spaced one cache line apart. Node i points to
+    # 17(i+1) mod 64. Every four links advance 36 nodes modulo 64.
     code = program_vi() + [lui(T0, 0x8020), lui(T7, 0xA030)]
     if cop1:
         assert width == 8
