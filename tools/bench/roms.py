@@ -12,6 +12,7 @@ Each image is the repository's libdragon compatibility IPL3 fixture
 - product.z64: a cached feedback loop using both halves of a word product.
 - weighted.z64: follows packed node links, summing weights and addresses.
 - filter.z64: sums and counts interior values in rows of sixteen.
+- compare.z64: counts exact single-precision comparisons through FCSR.
 - dot.z64: accumulates pairs of single-precision products through the data cache.
 - scale.z64: moves integers through scaled floating-point conversions.
 - phases.z64: fills four bins from many sites, then repeatedly sums them.
@@ -208,6 +209,23 @@ def filtered_sum():
              addu(T6, T6, T3), bne(T3, T2, -7), NOP,
              addiu(T3, T3, 1), bne(T3, T2, -10), addiu(T5, T5, -1)]
     code += [sw(T5, 0, T7), sw(T6, 4, T7)]
+    code += branch_back(code, outer)
+    return code + [0] * 16
+
+
+def compare():
+    # Convert each integer from 8192 down to 1 exactly, then test <= 4096.
+    # Consume the live condition bit through CFC1 without branching on it.
+    code = program_vi() + [lui(T1, 0x2400), mtc0(T1, 12),  # CU1 and FR
+                           lui(T1, 0x4580), 0x44892000,  # mtc1 t1, f4
+                           lui(T7, 0xA030)]
+    outer = len(code)
+    code += [addiu(T0, 0, 8192), addiu(T2, 0, 0)]
+    code += [0x44880000, 0x468000A0,  # mtc1 t0, f0 / cvt.s.w f2, f0
+             0x4604103E, 0x4449F800,  # c.le.s f2, f4 / cfc1 t1, FCSR
+             r_type(0, T1, T1, 23, 2), andi(T1, T1, 1), addu(T2, T2, T1),
+             addiu(T0, T0, -1), bne(T0, 0, -9), NOP]
+    code += [sw(T2, 0, T7), sw(T1, 4, T7)]
     code += branch_back(code, outer)
     return code + [0] * 16
 
@@ -414,7 +432,7 @@ def main():
     out = pathlib.Path(sys.argv[1])
     out.mkdir(parents=True, exist_ok=True)
     for name, build in [("compute", compute), ("product", product),
-                        ("weighted", weighted), ("streams", streams),
+                        ("weighted", weighted), ("streams", streams), ("compare", compare),
                         ("filter", filtered_sum), ("dot", dot), ("scale", scale),
                         ("phases", phases), ("ring", ring),
                         ("ring8", lambda: ring(1)), ("ring16", lambda: ring(2)),

@@ -29,6 +29,8 @@ mod halfword_scan;
 mod hot_backedge;
 #[path = "native_tests/hot_block.rs"]
 mod hot_block;
+#[path = "native_tests/hot_compare.rs"]
+mod hot_compare;
 #[path = "native_tests/hot_cop1.rs"]
 mod hot_cop1;
 #[path = "native_tests/hot_doubleword.rs"]

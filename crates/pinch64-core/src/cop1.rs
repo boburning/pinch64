@@ -33,6 +33,7 @@ pub(crate) struct Cop1Binary {
 pub(crate) enum Cop1Arithmetic {
     Binary(Cop1Binary),
     Unary(Cop1Unary),
+    Compare(Cop1Compare),
 }
 
 #[cfg(feature = "native-cpu")]
@@ -41,6 +42,7 @@ impl Cop1Arithmetic {
         match self {
             Self::Binary(op) => op.operation.long_clocks(op.single),
             Self::Unary(op) => op.operation.long_clocks(),
+            Self::Compare(_) => 1,
         }
     }
 
@@ -51,6 +53,7 @@ impl Cop1Arithmetic {
         let result = match self {
             Self::Binary(op) => op.execute(cop1, full),
             Self::Unary(op) => op.execute(cop1, full),
+            Self::Compare(op) => op.execute(cop1, full)?,
         };
         match result {
             Computation::Complete { clocks } => Some(clocks),
@@ -228,12 +231,30 @@ pub(crate) enum Cop1Condition {
         likely: bool,
         displacement: i16,
     },
-    Compare {
-        fs: usize,
-        ft: usize,
-        single: bool,
-        predicate: u32,
-    },
+    Compare(Cop1Compare),
+}
+
+pub(crate) struct Cop1Compare {
+    fs: usize,
+    ft: usize,
+    single: bool,
+    predicate: u32,
+}
+
+impl Cop1Compare {
+    pub(crate) fn execute(&self, cop1: &mut Cop1, full: bool) -> Option<Computation> {
+        // The FR-clear odd double-compare operand behavior is
+        // undefined in the manual and has no pinned hardware case.
+        if !self.single && !full && (self.fs | self.ft) & 1 != 0 {
+            return None;
+        }
+        let exception = cop1.compare(self.fs, self.ft, full, self.single, self.predicate);
+        Some(if exception {
+            Computation::Exception { clocks: 1 }
+        } else {
+            Computation::Complete { clocks: 1 }
+        })
+    }
 }
 
 impl Cop1Condition {
@@ -250,12 +271,12 @@ impl Cop1Condition {
             0x4620_0030 => false,
             _ => return None,
         };
-        Some(Self::Compare {
+        Some(Self::Compare(Cop1Compare {
             fs: ((word >> 11) & 31) as usize,
             ft: ((word >> 16) & 31) as usize,
             single,
             predicate: word & 15,
-        })
+        }))
     }
 }
 
@@ -578,14 +599,7 @@ impl Cop1 {
 
     /// Compare the named operands and report an enabled Invalid exception.
     #[must_use = "true means an enabled FPE was raised and the instruction must not retire"]
-    pub(crate) fn compare(
-        &mut self,
-        fs: usize,
-        ft: usize,
-        full: bool,
-        single: bool,
-        predicate: u32,
-    ) -> bool {
+    fn compare(&mut self, fs: usize, ft: usize, full: bool, single: bool, predicate: u32) -> bool {
         let fs = self.read_doubleword(fs, full);
         // In FR-clear single compares, only fs selects the even alias.
         let ft = self.read_doubleword(ft, full || single);

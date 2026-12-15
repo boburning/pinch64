@@ -1330,6 +1330,12 @@ precision numbers. Split a double square root with an event, restore during
 its wait and compare the dependent narrowing, sign and move results against
 the uninterrupted run. Check the integer sum of the scale workload separately.
 
+The [comparison tests](../crates/pinch64-core/src/reference/native_tests/hot_compare.rs)
+exercise the live FR mode, including a refused odd double, a dependent
+comparison ending a prefix and Invalid in a taken slot. Check the old
+FCSR before retry and the cause, condition, exception PC and handler wait
+after retry. The compare workload reads the condition back through CFC1.
+
 The [branch slot tests](../crates/pinch64-core/src/reference/native_tests/branch_slot.rs)
 enter a conditional through a forward branch, so a loop template cannot
 satisfy the execution check. Verify both successors before and after a slot
