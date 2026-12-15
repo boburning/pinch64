@@ -37,6 +37,23 @@ fn copy(m: &Machine) -> Machine {
 }
 
 #[test]
+fn dispatcher_counts_only_the_waits_it_consumes() {
+    let mut guest = warm(&[
+        0,
+        0x0108_0019, // multu t0, t0
+        0x0000_4812, // mflo t1
+    ]);
+    let mut control = copy(&guest);
+    let report = guest.run(budget(3));
+    assert_eq!(report.retired, 3);
+    assert_eq!(guest.cpu.time.ticks(), 7);
+    assert_eq!(guest.stall_ticks_skipped(), 4);
+    assert_eq!(control.run_integer_ir(budget(3)).run, report);
+    assert_eq!(control.stall_ticks_skipped(), 0);
+    assert_eq!(guest.state_digest(), control.state_digest());
+}
+
+#[test]
 fn dirty_bytes_and_interlocks_survive_a_cut_after_a_reload() {
     let mut guest = warm(&[
         0xfd09_0000, // sd t1, 0(t0)
@@ -61,6 +78,7 @@ fn dirty_bytes_and_interlocks_survive_a_cut_after_a_reload() {
     // Each store has a cached data successor. Only retirements advance
     // Random. The final load's dependent consumer still owes one clock.
     assert_eq!(guest.cpu.time.ticks(), 16);
+    assert_eq!(guest.stall_ticks_skipped(), 4);
     assert_eq!(
         guest
             .cop0
@@ -180,6 +198,7 @@ fn a_cop1_dependency_precedes_a_faulting_control_write() {
         Err(ExecutionExit::FloatingPointExceptionDelivered)
     );
     assert_eq!(guest.cpu.time.ticks(), 8); // 3 + 4 + 1
+    assert_eq!(guest.stall_ticks_skipped(), 5);
     assert_eq!(guest.cpu.gpr[2], 11.0f64.to_bits());
     assert_eq!(guest.cpu.gpr[3], 0);
     assert_eq!(guest.cop0.as_ref().unwrap().cause, 0x1000_003c);

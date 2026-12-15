@@ -157,6 +157,7 @@ impl Machine {
             .expect("kernel profile")
             .advance_without_timer(now, count);
         self.cpu.time = GuestTime::from_ticks(now.ticks() + elapsed);
+        self.stall_ticks_skipped += elapsed - count;
         debug_assert!(!self.any_device_due(self.cpu.time));
         Some(Run {
             retired: count,
