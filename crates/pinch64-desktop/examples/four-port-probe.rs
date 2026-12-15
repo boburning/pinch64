@@ -11,6 +11,11 @@ fn main() -> io::Result<()> {
     let mut args = std::env::args_os().skip(1);
     let image = match (args.next(), args.next(), args.next()) {
         (None, None, None) => support::probe::probe(false, false),
+        (Some(flag), None, None) if flag == "--count-sram" => {
+            // Run the desktop persistence test's counter once before
+            // polling. Its DMA buffer lies between code and the RDP list.
+            support::probe::probe_with_prefix(support::count_sram(0xc00), false, false, 0)
+        }
         (Some(flag), Some(port), None) if flag == "--rumble-port" => {
             let port = match port.to_str() {
                 Some("1") => 1,
@@ -29,6 +34,6 @@ fn main() -> io::Result<()> {
 fn usage() -> io::Error {
     io::Error::new(
         io::ErrorKind::InvalidInput,
-        "usage: four-port-probe [--rumble-port 1|2|3|4]",
+        "usage: four-port-probe [--count-sram | --rumble-port 1|2|3|4]",
     )
 }

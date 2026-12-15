@@ -302,6 +302,10 @@ Observe conditions with bounded deadlines under the reliability policy above.
 | The requested backend ran | Record executed work, actual backend/device, fallback and missing capabilities. Separate cold/warm, traced/untraced and paced/unpaced results; account for concurrent load in performance claims. |
 | A failure is reproducible | A second isolated session follows the report's command with declared public inputs and reproduces a deliberate mismatch, with explicit outcome, expected/actual values and bounded evidence. |
 
+Use the [public SDL cold-return scenario](../crates/pinch64-desktop/README.md#reproduce-a-save-across-cold-launches)
+to check ordinary guest progress through shutdown and relaunch. Reproduce
+its deliberate second-boot counter mismatch in a separate isolated run.
+
 When qualifying a writable progress path, test refusal before touching source
 or live data. Cover direct and aliased diagnostic destinations, exclusive
 staging-file ownership, competing owners, and applicable failure points
@@ -2021,8 +2025,9 @@ For an active scene:
 
 A persistence claim uses the [normal-writer and cold-return procedure](#agent-control-and-reproduction-qualification).
 A rendering or performance scene need not independently qualify that workflow.
-Reuse existing persistence tests and player evidence; #454/#36 own the remaining
-discoverable, unattended save/relaunch handoff and second-agent reproduction.
+Reuse existing persistence tests and player evidence. The
+[SDL cold-return scenario](../crates/pinch64-desktop/README.md#reproduce-a-save-across-cold-launches)
+provides a public example with a deliberate progress mismatch.
 
 Add a preparation helper or control extension when repeated setup, identity
 mistakes or a missing action obstructs an active consumer. A general catalog,
