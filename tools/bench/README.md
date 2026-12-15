@@ -26,6 +26,7 @@ by a small original guest that programs the VI before its main loop, so
 | `palette.z64` | Expands 1,024 indices through a four-word palette | Resident byte and word lookups, uncached halfword output in a branch slot |
 | `clock.z64` | Subtracts consecutive Count samples and masks Status | Live COP0 reads, immediate ALU interlocks and repeated passes |
 | `filter.z64` | Counts and sums the interior values in 1,024 rows of sixteen consecutive integers | Two forward branches, their slots and the loop backedge |
+| `checked.z64` | Accumulates a running sum of signed bytes into a 64-bit total | LB to ADDI interlock, signed ADD and DADD, DADDI in a loop slot |
 | `compare.z64` | Count 8,192 comparisons against 4,096 | Read the condition bit after a dependent single-precision comparison |
 | `bc1.z64` | Count the same true conditions in the slot of BC1TL | Branch decisions after a live FCSR change and slot annulment |
 | `dot.z64` | Accumulates alternating single-precision products through a cached word | COP1 transfers, adjacent results and operand-dependent latency |
@@ -266,6 +267,21 @@ retirements, iterations and side exits on the native path.
 for engine in reference native; do
   pinch64 cartridge run --fields 4 --engine "$engine" --format json \
     --until-memory 0x300000:0000380007001c00 filter.z64
+done
+```
+
+For `checked`, adding 129 to the signed bytes −128, 1, 127 and −1 gives
+1, 130, 256 and 128. The first four partial sums are 1, 131, 387 and
+515. After subtracting one per sample they contribute 1,030. Each group
+adds 515 to the starting sum of the next, increasing its contribution
+by 2,060. The first 4,096 groups therefore total `1030 × 4096²`.
+Check all eight bytes before timing. The running word sum fits in 32
+bits, but the final total needs a doubleword.
+
+```sh
+for engine in reference native; do
+  pinch64 cartridge run --fields 4 --engine "$engine" --format json \
+    --until-memory 0x300000:0000000406000000 checked.z64
 done
 ```
 

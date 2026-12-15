@@ -11,6 +11,14 @@ use super::{
 use cranelift_codegen::ir::{StackSlotData, StackSlotKind};
 
 #[derive(Clone, Copy)]
+pub enum CheckedArithmetic {
+    WordAdd,
+    WordSubtract,
+    DoublewordAdd,
+    DoublewordSubtract,
+}
+
+#[derive(Clone, Copy)]
 pub enum Step {
     /// Sample before the slot, then exit on the selected outcome.
     /// Otherwise continue into the following steps.
@@ -55,6 +63,13 @@ pub enum Step {
     Write {
         output: usize,
         expression: Expression,
+    },
+    /// Exit before the step on signed overflow, even for output zero.
+    Checked {
+        output: usize,
+        operation: CheckedArithmetic,
+        left: Operand,
+        right: Operand,
     },
     Load {
         output: usize,
@@ -191,6 +206,16 @@ impl CompiledBlock {
                 Step::ReadHi { output } | Step::ReadLo { output } => {
                     validate_operand(Operand::Register(output))?;
                     uses_hi_lo = true;
+                }
+                Step::Checked {
+                    output,
+                    left,
+                    right,
+                    ..
+                } => {
+                    validate_operand(Operand::Register(output))?;
+                    validate_operand(left)?;
+                    validate_operand(right)?;
                 }
                 Step::Write { output, expression }
                 | Step::MergeLoad {
@@ -355,6 +380,42 @@ impl CompiledBlock {
                     output,
                     emit_expression(&mut builder, &variables, expression),
                 ),
+                Step::Checked {
+                    output,
+                    operation,
+                    left,
+                    right,
+                } => {
+                    use CheckedArithmetic::*;
+                    let word = matches!(operation, WordAdd | WordSubtract);
+                    // The upper halves have no bearing on word overflow.
+                    let [left, right] = [left, right].map(|operand| {
+                        let value = emit_operand(&mut builder, &variables, operand);
+                        if word {
+                            builder.ins().ireduce(types::I32, value)
+                        } else {
+                            value
+                        }
+                    });
+                    let (value, overflow) = match operation {
+                        WordAdd | DoublewordAdd => builder.ins().sadd_overflow(left, right),
+                        WordSubtract | DoublewordSubtract => {
+                            builder.ins().ssub_overflow(left, right)
+                        }
+                    };
+                    let completed = progress(&mut builder, prior, index, flag);
+                    let next = builder.create_block();
+                    builder
+                        .ins()
+                        .brif(overflow, exit, &[completed.into()], next, &[]);
+                    builder.switch_to_block(next);
+                    let value = if word {
+                        builder.ins().sextend(types::I64, value)
+                    } else {
+                        value
+                    };
+                    (output, value)
+                }
                 Step::Load { tag, .. }
                 | Step::MergeLoad { tag, .. }
                 | Step::Store { tag, .. }
@@ -668,6 +729,44 @@ mod tests {
     }
 
     #[test]
+    fn overflow_between_stores_keeps_only_the_first_store_and_the_original_operand() {
+        use CheckedArithmetic::*;
+        let store = |tag| Step::Store {
+            source: Register(1),
+            address: Expression::Value(Immediate(0)),
+            tag,
+        };
+        for (operation, left) in [
+            (WordAdd, 0x5555_5555_7fff_ffff),
+            (WordSubtract, 0x8000_0000),
+            (DoublewordAdd, i64::MAX as u64),
+            (DoublewordSubtract, i64::MIN as u64),
+        ] {
+            let code = CompiledBlock::compile(&[
+                store(1),
+                Step::Checked {
+                    output: 1,
+                    operation,
+                    left: Register(1),
+                    right: Immediate(1),
+                },
+                store(2),
+            ])
+            .unwrap();
+            let mut registers = [0; REGISTER_COUNT];
+            registers[1] = left;
+            let mut stores = Vec::new();
+            let done = code.run(&mut registers, [&mut 0, &mut 0], 1, |tag, _, value| {
+                stores.push((tag, value));
+                Some(0)
+            });
+            assert_eq!(done.retired, 1);
+            assert_eq!(stores, [(1, left)]);
+            assert_eq!(registers[1], left);
+        }
+    }
+
+    #[test]
     fn transfer_refusal_publishes_only_the_completed_prefix() {
         let code = CompiledBlock::compile(&[
             Step::Load {
@@ -765,7 +864,16 @@ mod tests {
     fn validate_all_register_references_before_emitting_a_block() {
         let invalid = REGISTER_COUNT;
         let address = Expression::Value(Immediate(1));
+        let checked = |output, left, right| Step::Checked {
+            output,
+            operation: CheckedArithmetic::WordAdd,
+            left: Register(left),
+            right: Register(right),
+        };
         for step in [
+            checked(invalid, 1, 2),
+            checked(1, invalid, 2),
+            checked(1, 2, invalid),
             Step::MultiplyWord {
                 left: Register(invalid),
                 right: Immediate(1),
