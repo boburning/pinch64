@@ -234,13 +234,15 @@ QString PlayerModel::diagnosticReport(QQuickWindow *window) const
             {QStringLiteral("peak_queued_frames"), qint64(audio.peakFrames)},
             {QStringLiteral("unavailable_batches"), qint64(audio.unavailableBatches)},
         });
+        const auto queue = pinch_player_audio_queue(m_player.get());
         session.insert(QStringLiteral("audio_callback"), QJsonObject{
-            {QStringLiteral("requests"), qint64(audio.pulls.requests)},
-            {QStringLiteral("low_after_pull"), qint64(audio.pulls.lowAfterPull)},
-            {QStringLiteral("short_pulls"), qint64(audio.pulls.shortPulls)},
-            {QStringLiteral("missing_frames"), qint64(audio.pulls.missingFrames)},
-            {QStringLiteral("failed_writes"), qint64(audio.pulls.failedWrites)},
-            {QStringLiteral("failed_write_frames"), qint64(audio.pulls.failedWriteFrames)},
+            {QStringLiteral("queued_frames"), qint64(queue.queuedFrames)},
+            {QStringLiteral("requests"), qint64(queue.pulls.requests)},
+            {QStringLiteral("low_after_pull"), qint64(queue.pulls.lowAfterPull)},
+            {QStringLiteral("short_pulls"), qint64(queue.pulls.shortPulls)},
+            {QStringLiteral("missing_frames"), qint64(queue.pulls.missingFrames)},
+            {QStringLiteral("failed_writes"), qint64(queue.pulls.failedWrites)},
+            {QStringLiteral("failed_write_frames"), qint64(queue.pulls.failedWriteFrames)},
             {QStringLiteral("low_at_step_start"), qint64(audio.lowAtStepStart)},
         });
         const auto &cpu = m_view.nativeCpu;
