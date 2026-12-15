@@ -34,9 +34,11 @@ const MAX_WORDS: usize = 32;
 #[derive(Default)]
 pub(super) struct Cache {
     sites: Vec<Site>,
-    // Each compilation costs one slot. Only eviction of a cold resident
-    // refunds it. Failure and changing code still consume the budget.
+    // Each attempt costs one slot. Failed plans keep their charges.
+    // Discarded blocks are a subset of charges, released only under
+    // pressure so that changing code cannot force immediate retries.
     charges: usize,
+    invalidated: usize,
     hand: usize,
     denied: u16,
 }
@@ -158,21 +160,43 @@ impl Cache {
     }
 
     #[cold]
-    fn reclaim_one(&mut self) {
+    fn reclaim_one(&mut self, index: usize) {
+        // Returning a charge can leave space but no way to admit a
+        // competing PC. In that case only the occupant can make room.
+        if self.charges < MAX_BLOCKS {
+            self.evict_cold(index);
+            return;
+        }
+        // Spend a discarded block's charge before evicting a resident.
+        if self.invalidated != 0 {
+            // If a different PC also blocks this index, count this
+            // inspection as its chance. Further hits renew it.
+            self.sites[index].recently_used = false;
+            self.invalidated -= 1;
+            self.charges -= 1;
+            return;
+        }
         // One lap at most. A block that actually retired work gets
         // another chance. Zero-progress entries do not pin code.
         for _ in 0..SLOTS {
-            let site = &mut self.sites[self.hand];
+            let next = self.hand;
             self.hand = (self.hand + 1) % SLOTS;
-            if site.block.is_none() || std::mem::take(&mut site.recently_used) {
-                continue;
+            if self.evict_cold(next) {
+                break;
             }
-            // Between calls with exclusive access to the engine. No
-            // generated code or other site retains a link to this block.
-            *site = Site::default();
-            self.charges -= 1;
-            break;
         }
+    }
+
+    fn evict_cold(&mut self, index: usize) -> bool {
+        let site = &mut self.sites[index];
+        if site.block.is_none() || std::mem::take(&mut site.recently_used) {
+            return false;
+        }
+        // Between calls with exclusive access to the engine. No
+        // generated code or other site retains a link to this block.
+        *site = Site::default();
+        self.charges -= 1;
+        true
     }
 
     fn index(pc: VirtualAddress) -> usize {
@@ -217,19 +241,16 @@ impl Cache {
         if compilation_stopped {
             return None;
         }
-        if self.charges == MAX_BLOCKS {
-            // Limit churn to one eviction per full counter cycle,
-            // even when several working sets compete for space.
+        if self.charges == MAX_BLOCKS || self.sites[index].block.is_some() {
+            // One shared counter for both limits. Return at most one
+            // slot per cycle, even when several working sets compete.
             self.denied = self.denied.wrapping_add(1);
             if self.denied == 0 {
-                self.reclaim_one();
+                self.reclaim_one(index);
             }
             return None;
         }
         let site = &mut self.sites[index];
-        if site.block.is_some() {
-            return None;
-        }
         if site.pc != pc.0 {
             // During warmup let each alias cancel one visit instead
             // of erasing the whole count. Never transfer the count to
@@ -1029,6 +1050,7 @@ impl Machine {
             if live[..count] != block.words[..count] {
                 stats.changed_code += 1;
                 *site = Site::default();
+                cache.invalidated += 1;
                 return None;
             }
             if count == full {

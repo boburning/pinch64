@@ -27,6 +27,8 @@ Each image is the repository's libdragon compatibility IPL3 fixture
 - ties.z64 and ties-zero.z64: accumulate a rounding tie under two FCSR modes.
 - scale.z64: moves integers through scaled floating-point conversions.
 - folded.z64: sums a recurrence stored in an unconditional branch slot.
+- replacement.z64: alternates two instructions before a stable loop.
+- replacement-alias.z64: moves to a competing block at the same table index.
 - phases.z64: fills four bins from many sites, then repeatedly sums them.
 - ring.z64: follows a ring of cached nodes, updating their visit counts.
 - ring-unrolled.z64: visits the same sequence of nodes four at a time.
@@ -486,6 +488,56 @@ def folded():
     return code + [0] * 16
 
 
+def replacement(*, alias=False):
+    # Change only the last instruction of a hot block. The second guest
+    # moves to a PC with the same folded word index as the first block.
+    hot, steady = 0x1000, 0x9004 if alias else 0x9044
+    phases = 256 if alias else 258
+    uncached, cached, left, patch, errors, total, count, done = range(16, 24)
+    data = 2
+
+    def call(target, visits):
+        return [0x0C000000 | (target >> 2), addiu(count, 0, visits)]
+
+    slot = hot + 9 * 4
+    other = addiu(total, total, 2)
+    code = program_vi() + [lui(T7, 0xA030), lui(data, 0x8020)]
+    code += [sw(0, off, data) for off in range(0, 16, 4)]
+    code += [lui(uncached, 0xA000), lui(cached, 0x8000), addiu(left, 0, phases),
+             lui(patch, other >> 16), ori(patch, patch, other),
+             addiu(errors, 0, 0), addiu(total, 0, 0), addiu(done, 0, 0)]
+    cycle = len(code)
+    code += call(hot, 8192)
+    code += [sw(patch, slot, uncached), addu(T6, total, 0)]
+    code += call(hot, 1)
+    # The old increment and the newly written immediate must sum to three.
+    code += [r_type(total, T6, T6, 0, 0x23), andi(T5, patch, 0xFFFF), addu(T6, T6, T5),
+             i_type(0x0E, T6, T6, 3), r_type(errors, T6, errors, 0, 0x25),
+             i_type(0x2F, cached, 0x10, slot),  # hit invalidate I
+             i_type(0x0E, patch, patch, 3), addiu(left, left, -1)]
+    code += [bne(left, 0, cycle - len(code) - 1), addiu(done, done, 1)]
+    code += call(hot, 1)
+    code += [lw(T6, slot, uncached), sw(total, 0, T7), sw(errors, 4, T7),
+             sw(done, 8, T7), sw(T6, 12, T7)]
+    # Leave room to start an interval on a field boundary before the new PC.
+    code += [mfc0(T6, 9), lui(T5, 0x30), mfc0(T4, 9),
+             r_type(T4, T6, T4, 0, 0x23), r_type(T4, T5, T4, 0, 0x2B), bne(T4, 0, -4), NOP]
+    code += [addiu(total, 0, 0)]
+    start = len(code)
+    code += call(steady, 16384) + [sw(total, 16, T7)]
+    code += branch_back(code, start)
+    for pc, step in [(hot, 1), (steady, 4)]:
+        # A separate branch returns to the entry. Keep the changing slot
+        # in a CPU block with its own instruction checks.
+        entry = (pc - 0x400) // 4
+        assert len(code) <= entry - 2
+        code += [NOP] * (entry - 2 - len(code)) + [beq(0, 0, 1), NOP]
+        code += [lw(T0, 0, data), addiu(T0, T0, 1), andi(T1, T0, 12), addu(T2, data, T1),
+                 sw(T0, 0, T2), lw(T3, 4, data), xor(T4, T0, T3), addiu(count, count, -1),
+                 bne(count, 0, -11), addiu(total, total, step), jr(31), NOP]
+    return code + [NOP] * ((0x9100 - 0x400) // 4 - len(code))
+
+
 def phases():
     # Each loop adds its own weight to all four bins.
     code = program_vi() + [lui(T7, 0xA030), lui(T2, 0x8020), addiu(T3, 0, 0)]
@@ -765,6 +817,8 @@ def main():
                         ("dot", dot), ("scale", scale),
                         ("ties", ties), ("ties-zero", lambda: ties(toward_zero=True)),
                         ("folded", folded), ("phases", phases), ("ring", ring),
+                        ("replacement", replacement),
+                        ("replacement-alias", lambda: replacement(alias=True)),
                         ("ring-unrolled", lambda: ring(unrolled=True)),
                         ("ring-next", lambda: ring(slot_load=True)),
                         ("ring8", lambda: ring(1)), ("ring16", lambda: ring(2)),

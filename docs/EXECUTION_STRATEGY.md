@@ -278,12 +278,21 @@ wrap or enter guest hashes or snapshot bytes. An absent or different
 identity requires the ordinary word checks. No identity can waive live
 mode, timing, register or data guards.
 
-At capacity, misses fall back to stepping. Periodically a miss starts a
-bounded second-chance scan. A block that retired work since its previous
-inspection gets another turn. Evict at most one cold resident between
-calls, returning its capacity. Failed plans and invalidation on a
-changed instruction keep their charges to bound repeated attempts. No
-other block holds a link to the released code. Compilation counters include
+The block cache charges a slot for each compilation attempt while retries
+are possible. Failed plans keep their charges. An instruction mismatch
+discards the block immediately but defers returning the slot. Otherwise
+changing a single hot word could keep triggering compilation at the
+warmup rate even after filling the cache.
+
+Misses denied by capacity or by a resident at the same table index
+share one counter. Every 65,536 denials can return at most one slot.
+At capacity, return a discarded block's charge first. If none remain,
+inspect at most one lap for a cold resident. With spare capacity only
+the competing resident can make room, so inspect just that index.
+A block that retired work since its last inspection gets another turn.
+Checking a competing resident when returning a discarded charge counts
+as an inspection. All these misses still fall back to stepping. No other
+block holds a link to released code, and compilation counters include
 code that has since left the cache.
 
 On reset or a successful state load in the same cartridge session, the

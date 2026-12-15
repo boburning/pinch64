@@ -59,7 +59,7 @@ fn native_hot_block_uses_a_loaded_index_and_observes_its_own_store() {
     assert!(stats.retired >= 7 && stats.writes > 0, "{stats:?}");
 }
 
-fn warm() -> (Machine, NativeCpu) {
+pub(super) fn warm() -> (Machine, NativeCpu) {
     let mut machine = boot();
     let mut engine = NativeCpu::default();
     let run = machine.run_native(budget(9 * 8192), &mut engine);
