@@ -210,13 +210,13 @@ fn decode(
             base,
             displacement,
         } => {
-            let (call, producer) = match operation {
-                Cop1MemoryOp::LoadWord => (floating::Call::Load(register), None),
-                Cop1MemoryOp::StoreWord => {
-                    (floating::Call::Store(register), Some(Producer::CachedStore))
+            let producer = match operation {
+                Cop1MemoryOp::LoadWord | Cop1MemoryOp::LoadDoubleword => None,
+                Cop1MemoryOp::StoreWord | Cop1MemoryOp::StoreDoubleword => {
+                    Some(Producer::CachedStore)
                 }
-                _ => return None,
             };
+            let call = floating::Call::Memory(operation, register);
             (cop1.push(call, address(base, displacement)), producer)
         }
         Action::Write { output, expression } => (
@@ -499,8 +499,10 @@ impl Memory<'_> {
             0x29 => self.checked(0x29, raw, value),
             0x2b => self.checked(0x2b, raw, value),
             0x31 => self.checked(0x31, raw, value),
+            0x35 => self.checked(0x35, raw, value),
             0x37 => self.checked(0x37, raw, value),
             0x39 => self.checked(0x39, raw, value),
+            0x3d => self.checked(0x3d, raw, value),
             0x3f => self.checked(0x3f, raw, value),
             _ => None,
         }
@@ -562,11 +564,11 @@ impl Memory<'_> {
                     u64::from(word)
                 }
             }
-            0x37 => {
+            0x35 | 0x37 => {
                 stats.doubleword_reads += 1;
                 u64::from_be_bytes(line.read(physical))
             }
-            0x28 | 0x29 | 0x2b | 0x39 | 0x3f => {
+            0x28 | 0x29 | 0x2b | 0x39 | 0x3d | 0x3f => {
                 let width = match opcode {
                     0x28 => {
                         stats.byte_writes += 1;
@@ -576,7 +578,7 @@ impl Memory<'_> {
                         stats.halfword_writes += 1;
                         2
                     }
-                    0x3f => {
+                    0x3d | 0x3f => {
                         stats.doubleword_writes += 1;
                         8
                     }

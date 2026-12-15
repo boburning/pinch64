@@ -22,6 +22,7 @@ Each image is the repository's libdragon compatibility IPL3 fixture
 - ring.z64: follows a ring of cached nodes, updating their visit counts.
 - ring8.z64 and ring16.z64: use halfword offsets and narrow visit counts.
 - ring64.z64: follows word offsets and stores doubleword visit counts.
+- ring-cop1.z64: moves those counts through paired floating-point registers.
 - streams.z64: fills bytes, transforms words and copies bytes across warm lines.
 - mapped.z64: the compute loop, fetching and accessing data at KUSEG
   addresses through one cached TLB entry, as games such as GoldenEye do.
@@ -326,10 +327,13 @@ def phases():
     return code + [0] * 16
 
 
-def ring(width=4):
+def ring(width=4, *, cop1=False):
     # 64 nodes spaced one cache line apart. Following the next offset
     # visits every node since 17 is relatively prime to 64.
     code = program_vi() + [lui(T0, 0x8020), lui(T7, 0xA030)]
+    if cop1:
+        assert width == 8
+        code += [lui(T1, 0x2000), mtc0(T1, 12)]  # CU1, paired registers
     outer = len(code)
     # The count occupies the second word or the second doubleword.
     clear = i_type(0x3F, T2, 0, 8) if width == 8 else sw(0, 4, T2)
@@ -347,10 +351,19 @@ def ring(width=4):
     load, store_count = {1: (0x24, 0x28), 2: (0x25, 0x29), 4: (0x23, 0x2B),
                          8: (0x37, 0x3F)}[width]
     count_offset = 8 if width == 8 else 8 - width
-    code += [next_offset, addu(T2, T0, T4), i_type(load, T2, T1, count_offset), addiu(T1, T1, 1),
-             i_type(store_count, T2, T1, count_offset), i_type(load, T2, T5, count_offset),
-             addu(T6, T6, T5), addiu(T3, T3, -1),
-             bne(T3, 0, -9), NOP]
+    visit = len(code)
+    code += [next_offset, addu(T2, T0, T4)]
+    if cop1:
+        # Each odd doubleword transfer uses the entire even register.
+        code += [i_type(0x35, T2, 3, 8), 0x44291800,  # ldc1 f3 / dmfc1 t1, f3
+                 addiu(T1, T1, 1),
+                 0x44A92800, i_type(0x3D, T2, 5, 8),  # dmtc1 t1, f5 / sdc1 f5
+                 i_type(0x35, T2, 7, 8), 0x442D3800]  # ldc1 f7 / dmfc1 t5, f7
+    else:
+        code += [i_type(load, T2, T1, count_offset), addiu(T1, T1, 1),
+                 i_type(store_count, T2, T1, count_offset), i_type(load, T2, T5, count_offset)]
+    code += [addu(T6, T6, T5), addiu(T3, T3, -1)]
+    code += [bne(T3, 0, visit - len(code) - 1), NOP]
     code += [sw(T6, 0, T7), sw(T5, 4, T7)]
     code += branch_back(code, outer)
     return code + [0] * 16
@@ -476,7 +489,7 @@ def main():
                         ("filter", filtered_sum), ("dot", dot), ("scale", scale),
                         ("folded", folded), ("phases", phases), ("ring", ring),
                         ("ring8", lambda: ring(1)), ("ring16", lambda: ring(2)),
-                        ("ring64", lambda: ring(8)),
+                        ("ring64", lambda: ring(8)), ("ring-cop1", lambda: ring(8, cop1=True)),
                         ("mapped", mapped), ("tone", tone), ("idle", idle),
                         ("rsp", rsp), ("rsp-compute", rsp_compute), ("rsp-flag", rsp_flag),
                         ("calls", calls), ("leaves", leaves), ("likely", likely)]:

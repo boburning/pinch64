@@ -4,7 +4,7 @@
 
 use super::{Block, Machine, Memory, NativeCpuStats, Step};
 use crate::{
-    cop1::{Cop1Arithmetic, Cop1Transfer, Cop1TransferKind},
+    cop1::{Cop1Arithmetic, Cop1MemoryOp, Cop1Transfer, Cop1TransferKind},
     cpu_stall::CpuStall,
 };
 use pinch64_native::{Expression, Operand, block::BlockProgress};
@@ -25,8 +25,7 @@ pub(super) fn is_call(step: Step) -> bool {
 
 pub(super) enum Call {
     Condition,
-    Load(usize),
-    Store(usize),
+    Memory(Cop1MemoryOp, usize),
     Transfer(Cop1Transfer),
     Arithmetic {
         index: usize,
@@ -143,14 +142,25 @@ impl Block {
             match self.cop1.calls.get(index as usize)? {
                 Call::Condition => return Some(u64::from(cop1.condition())),
                 Call::Transfer(transfer) => return transfer.try_retire(cop1, full, address),
-                Call::Load(ft) => {
-                    let word = memory.access(0x31, address, 0)?;
-                    cop1.write_word(*ft, full, word as u32);
-                }
-                Call::Store(ft) => {
-                    let word = cop1.read_word(*ft, full);
-                    memory.access(0x39, address, u64::from(word))?;
-                }
+                // Resolve the transfer register using the live FR setting.
+                // A refused load leaves even an aliased pair untouched.
+                Call::Memory(operation, ft) => match operation {
+                    Cop1MemoryOp::LoadWord => {
+                        let word = memory.access(0x31, address, 0)?;
+                        cop1.write_word(*ft, full, word as u32);
+                    }
+                    Cop1MemoryOp::LoadDoubleword => {
+                        let value = memory.access(0x35, address, 0)?;
+                        cop1.write_doubleword(*ft, full, value);
+                    }
+                    Cop1MemoryOp::StoreWord => {
+                        let word = cop1.read_word(*ft, full);
+                        memory.access(0x39, address, u64::from(word))?;
+                    }
+                    Cop1MemoryOp::StoreDoubleword => {
+                        memory.access(0x3d, address, cop1.read_doubleword(*ft, full))?;
+                    }
+                },
                 Call::Arithmetic {
                     index,
                     word,
