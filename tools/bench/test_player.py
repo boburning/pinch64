@@ -108,6 +108,25 @@ class PlayerComparison(unittest.TestCase):
         self.assertEqual(delta["dropped_frames"], 45)
         self.assertEqual(set(third["delta_from_first"].values()), {0})
 
+    def test_trim_counts_are_separate_and_older_builds_have_no_delta(self):
+        first, second = report(), report()
+        for sample, trimmed in ((first, 9088), (second, 0)):
+            sample["build"]["executable_sha256"] = "b" * 64
+            sample["session"]["audio_producer"]["dropped_frames"] = 2400
+            sample["session"]["audio_callback"]["trimmed_frames"] = trimmed
+        earlier, current = self.compare(report(), first)["samples"]
+        self.assertNotIn("trimmed_frames", earlier["counters"])
+        self.assertEqual(current["counters"]["trimmed_frames"], 9088)
+        self.assertNotIn("trimmed_frames", current["delta_from_first"])
+        delta = self.compare(first, second)["samples"][1]["delta_from_first"]
+        self.assertEqual(delta["trimmed_frames"], -9088)
+        self.assertEqual(delta["dropped_frames"], 0)
+        self.assertEqual(delta["missing_frames"], 0)
+        second["session"]["audio_callback"]["trimmed_frames"] = True
+        self.compare(first, second, error="invalid counter trimmed_frames")
+        del second["session"]["audio_callback"]["trimmed_frames"]
+        self.compare(first, second, error="trim counter availability")
+
     def test_native_totals_checked_even_after_a_reference_control(self):
         other = native()
         cpu = other["session"]["native_cpu"]

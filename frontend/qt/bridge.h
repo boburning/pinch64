@@ -43,6 +43,7 @@ struct PinchPullHealth {
     std::uint64_t missingFrames;
     std::uint64_t failedWrites;
     std::uint64_t failedWriteFrames;
+    std::uint64_t trimmedFrames;
 };
 struct PinchQueueHealth {
     std::uint64_t queuedFrames;
