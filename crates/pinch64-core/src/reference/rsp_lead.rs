@@ -11,9 +11,10 @@
 //!
 //! The CPU can observe or change that state only through SP memory, the SP
 //! registers, DPC register writes (an XBUS fetch reads DMEM), or the end of
-//! the request. Before each, the RSP returns to its state at the lead's start
-//! and replays exactly to the CPU's time, so every observation matches
-//! clocking one tick at a time. Paths that pass several CPU ticks at once
+//! the request. SP_STATUS reads see constant bits throughout a lead.
+//! Before other observations, the RSP returns to the start of the lead
+//! and replays exactly to the CPU's time. This matches clocking one
+//! tick at a time. Paths that pass several CPU ticks at once
 //! (stall skips, active idle windows) must not clock ticks a lead covers.
 //!
 //! The lead's length and back-off are host scheduling state. They change how
@@ -151,6 +152,12 @@ impl Machine {
     pub(super) fn catch_up_rsp_lead_before(&mut self, physical: PhysicalAddress, write: bool) {
         let end = if write { 0x0420_0000 } else { 0x0410_0000 };
         if (0x0400_0000..end).contains(&physical.0) && self.rsp_lead.through.is_some() {
+            // No local tick changes SP_STATUS. A lead excludes single-step
+            // and active DMA, and ends before BREAK, a status write or a
+            // DMA start. The read itself has no side effects.
+            if !write && Rsp::register_address(physical) == Some(Rsp::SP_STATUS) {
+                return;
+            }
             self.catch_up_rsp_lead(true);
         }
     }

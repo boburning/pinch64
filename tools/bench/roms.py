@@ -35,6 +35,7 @@ Each image is the repository's libdragon compatibility IPL3 fixture
 - rsp.z64: the tone guest with the RSP running an endless loop of scalar,
   DMEM and vector instructions, so it runs through every CPU stall.
 - rsp-compute.z64: the same RSP work alongside the cached compute loop.
+- rsp-status.z64: polls SP_STATUS for BREAK and restarts a counted RSP task.
 - rsp-flag.z64: the same RSP work while the CPU waits for a cached flag
   set by each VI interrupt. Counts observed wakes at 0x300008.
 
@@ -464,10 +465,15 @@ RSP_LOOP = [
 ]
 
 
-def start_rsp():
+def load_rsp(words):
     code = [lui(T0, 0xA400)]  # SP DMEM; IMEM is at 0x1000
-    for i, word in enumerate(RSP_LOOP):
+    for i, word in enumerate(words):
         code += store(T0, 0x1000 + 4 * i, word)
+    return code
+
+
+def start_rsp():
+    code = load_rsp(RSP_LOOP)
     code += [lui(T0, 0xA408), sw(0, 0, T0)]  # SP_PC = 0
     code += [lui(T0, 0xA404)] + store(T0, 0x10, 0x5)  # SP_STATUS: clear halt and broke
     return code
@@ -479,6 +485,26 @@ def rsp():
 
 def rsp_compute():
     return start_rsp() + compute()
+
+
+def rsp_status():
+    # Count to 1,024 in DMEM with vector work between the stores.
+    task = [
+        addiu(T0, 0, 1024), addiu(T1, 0, 0),
+        addiu(T1, T1, 1), sw(T1, 0, 0),
+        0x4A020850, 0x4A0418D0,  # vadd, vadd
+        addiu(T0, T0, -1), bne(T0, 0, -6), NOP,
+        0x0000000D,  # break
+    ]
+    code = program_vi() + load_rsp(task)
+    code += [lui(T2, 0xA408), lui(T3, 0xA404), lui(T4, 0xA030), ori(T5, 0, 5)]
+    loop = len(code)
+    code += [
+        sw(0, 0, T2), sw(T5, 0x10, T3),  # reset PC, clear HALT and BROKE
+        lw(T1, 0x10, T3), andi(T6, T1, 1), beq(T6, 0, -3), NOP,
+        lw(T7, 0, T0), sw(T7, 0, T4), sw(T1, 4, T4),  # DMEM count and SP_STATUS
+    ]
+    return code + branch_back(code, loop) + [0] * 16
 
 
 def idle(*, signal_vi=False):
@@ -545,7 +571,8 @@ def main():
                         ("ring8", lambda: ring(1)), ("ring16", lambda: ring(2)),
                         ("ring64", lambda: ring(8)), ("ring-cop1", lambda: ring(8, cop1=True)),
                         ("mapped", mapped), ("tone", tone), ("idle", idle),
-                        ("rsp", rsp), ("rsp-compute", rsp_compute), ("rsp-flag", rsp_flag),
+                        ("rsp", rsp), ("rsp-compute", rsp_compute),
+                        ("rsp-status", rsp_status), ("rsp-flag", rsp_flag),
                         ("calls", calls), ("leaves", leaves), ("likely", likely)]:
         path = out / f"{name}.z64"
         path.write_bytes(image(build()))
