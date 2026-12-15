@@ -1284,6 +1284,15 @@ runs only after paying the remaining 19 clocks.
 Exhaust the block budget before and after training that site. Check ordinary
 execution in the cold case and continued generated retirement in the warm
 case. Active DMA on a prepared entry must count an observation refusal.
+
+Test a working-set change after the budget fills. A productive block must
+survive a second-chance scan. A guard that retires nothing must not pin it.
+After replacement require generated work in the new loop and compare the
+whole state with stepping. Check that occasional colliding PCs neither erase
+a dominant warmup nor inherit its visits. Use the
+[`phases` workload](../tools/bench/README.md) for a late coverage and
+compilation cost comparison without a simulated budget limit.
+
 The [backend tests](../crates/pinch64-native/src/block.rs) also refuse
 each transfer in turn and check which registers and handler calls are visible.
 
