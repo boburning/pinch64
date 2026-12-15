@@ -2495,6 +2495,38 @@ Only retirements advance Random. A stop can leave either the branch
 slot or the interlock pending.
 Keep RSP, DMA, device and interrupt service at their ordinary clocks.
 
+For a longer cached kernel poll, follow up to 128 resident integer
+instructions including calls and delay slots. Replay whole iterations
+only if the path returns to its entry with the same registers, Status,
+COP0 write latch and resident data, including dirty bits. Simulate
+overlapping stack accesses on copies of the lines. With the RSP and SP
+DMA idle and no local lead, aligned KSEG1 LW can also read SP_STATUS,
+SP_PC, DMEM and IMEM. The register waits and the shorter local waits
+retain their different load interlocks. Exclude side effects such as
+the semaphore read.
+
+A short caller may start with an immediate argument and return from a
+JAL directly to the loop branch. The link suggests when to inspect the
+body. If a caller fails the check, the same request may defer a retry
+at that PC. Ordinary execution continues. Each successful skip needs a
+fresh proof.
+
+On the timed CPU, a Count sample can bound this proof. For
+`SUBU r, deadline, r` followed by `BLEZ r`, the signed word difference
+at entry must be positive. End the window at its first possible zero,
+including Count wrap and the phase after a write. The subtraction must
+overwrite the sampled register and the branch slot must replace the
+difference with a constant. This leaves no delayed Count writeback.
+
+One dirty cached word may change. An independent MFC0 Count can feed
+a single SW before its destination is overwritten. Reject any other
+use of the sample, any surviving sample or any other access to the word
+on the path, even before the store. That earlier access could see the
+previous iteration's write. Recompute the final stored value at the
+last MFC0 issue clock, including all prior stalls. Update only the
+resident word. An event or timer during a partial iteration still
+observes ordinary execution.
+
 An explicit Fill reads a whole instruction line even for a resident tag.
 In [Accu64 #1528](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/qualification/cpu.md#explicit-i-cache-fill-service),
 the lower timing band rises by 24 Count per additional Fill against
@@ -2567,6 +2599,16 @@ COP1 transfers to resident data lines need no bus service. KSEG0 must
 be configured for caching. In 32-bit mode with ERL clear, the run can
 also use mapped addresses below 0x80000000. Recheck the translation on
 each access, including cacheability and store permission.
+
+An aligned SB, SH, SW or SD through KSEG1 can also retire in this run.
+Require an installed RDRAM range under the current chip selection, no
+watch match, neither MI Repeat nor Upper, and no deferred RDP output.
+Use the ordinary posted store at the issue tick, including SW overlap
+with an instruction fill, hidden bits, row history and store-buffer
+admission. A store leaves cached data aliases alone. The next device
+deadline includes VI reads. The store cannot pass one or change a
+device deadline. Uncached loads, registers and unanswered transfers
+stay on the ordinary path.
 
 MFC0 can sample Count at the current issue clock or read Status. No
 continuing instruction can change interrupt eligibility or read Random.

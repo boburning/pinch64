@@ -676,45 +676,22 @@ impl Memory<'_> {
     // Called synchronously by generated code. Until all checks pass,
     // leave data, cache state and transfer counters untouched. In
     // particular, a miss must take the ordinary fill and visibility path.
-    fn access(&mut self, opcode: u32, raw: u64, value: u64) -> Option<u64> {
-        // Select the width once. Constant opcodes let the shared
-        // access checks and the transfer specialize together.
-        match opcode {
-            0x10 => {
-                let value = self.cop0.read_word(raw as u32, self.time, false)?;
-                // Only the first instruction can read Count. Advance
-                // the local sample for a possible next full pass.
-                if raw == 9 {
-                    // A final slot's wait can extend past the last guest
-                    // clock. Only the unused next sample can saturate.
-                    self.time =
-                        GuestTime::from_ticks(self.time.ticks().saturating_add(self.pass_ticks));
-                }
-                Some(super::super::sign_extend_word(value))
-            }
-            0x20 => self.checked(0x20, raw, value),
-            0x21 => self.checked(0x21, raw, value),
-            0x22 => self.checked(0x22, raw, value),
-            0x23 => self.checked(0x23, raw, value),
-            0x24 => self.checked(0x24, raw, value),
-            0x25 => self.checked(0x25, raw, value),
-            0x26 => self.checked(0x26, raw, value),
-            0x27 => self.checked(0x27, raw, value),
-            0x28 => self.checked(0x28, raw, value),
-            0x29 => self.checked(0x29, raw, value),
-            0x2b => self.checked(0x2b, raw, value),
-            0x31 => self.checked(0x31, raw, value),
-            0x35 => self.checked(0x35, raw, value),
-            0x37 => self.checked(0x37, raw, value),
-            0x39 => self.checked(0x39, raw, value),
-            0x3d => self.checked(0x3d, raw, value),
-            0x3f => self.checked(0x3f, raw, value),
-            _ => None,
-        }
-    }
-
+    // Inline into the fixed-tag callback so the data guard and transfer
+    // below use the same constant opcode.
     #[inline(always)]
-    fn checked(&mut self, opcode: u32, raw: u64, value: u64) -> Option<u64> {
+    fn access(&mut self, opcode: u32, raw: u64, value: u64) -> Option<u64> {
+        if opcode == 0x10 {
+            let value = self.cop0.read_word(raw as u32, self.time, false)?;
+            // Only the first instruction can read Count. Advance
+            // the local sample for a possible next full pass.
+            if raw == 9 {
+                // A final slot's wait can extend past the last guest
+                // clock. Only the unused next sample can saturate.
+                self.time =
+                    GuestTime::from_ticks(self.time.ticks().saturating_add(self.pass_ticks));
+            }
+            return Some(super::super::sign_extend_word(value));
+        }
         let address = VirtualAddress(raw);
         let (access, alignment) = cpu_stall::data_transfer(opcode)?;
         if !address.is_kseg0() || !raw.is_multiple_of(alignment) {

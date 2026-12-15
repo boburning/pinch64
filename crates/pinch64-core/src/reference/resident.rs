@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Retire CPU instructions between externally visible ticks. The interpreter
-//! still sees each issue time and each live instruction. Only resident
-//! cached loads and stores can touch data. With the interrupt gate
-//! unchanged, no bus traffic and no device or timer due, only Random needs
-//! a batched update. Count is derived from guest time.
+//! still sees each issue time and each live instruction. Data transfers
+//! must hit a resident line or post an integer store to installed RAM.
+//! With the interrupt gate unchanged and no device or timer due, only
+//! Random needs a batched update. Count is derived from guest time.
 
 use super::*;
 use crate::GuestTime;
@@ -190,9 +190,9 @@ impl Machine {
         }
     }
 
-    /// Only aligned scalar accesses to resident cached RDRAM. Kernel mode
-    /// never reverses lanes. The live index and tag decide a hit even
-    /// if backing chip selection has changed. Check before writing.
+    /// Aligned scalar accesses in kernel mode never reverse lanes. The
+    /// live index and tag decide a hit even if chip selection has changed.
+    /// A store bypassing the cache needs the current chip selection.
     fn resident_transfer(&mut self, word: u32) -> Option<()> {
         let opcode = word >> 26;
         let (access, width) = cpu_stall::data_transfer(opcode)?;
@@ -201,7 +201,24 @@ impl Machine {
         if !address.0.is_multiple_of(width) {
             return None;
         }
-        let physical = self.resident_physical(address, access)?;
+        let Some(physical) = self.resident_physical(address, access) else {
+            // No load, COP1 access, register write or unanswered transfer.
+            // Leave deferred RDP output and watches to ordinary stepping.
+            if !matches!(opcode, 0x28 | 0x29 | 0x2b | 0x3f) || self.rdp_output_deferred() {
+                return None;
+            }
+            let physical = address.kseg1_physical()?;
+            if self.cop0.as_ref()?.watch_matches(physical, Access::Store) {
+                return None;
+            }
+            let range = self.rdram_range(physical, width as usize)?;
+            let bytes = self.cpu.gpr[(word as usize >> 16) & 31].to_be_bytes();
+            // The only fallible step is a possible instruction fill,
+            // before any bytes or store-buffer entries change.
+            return self
+                .post_ram_store(address, physical, range, &bytes[8 - width as usize..])
+                .ok();
+        };
         let cop0 = self.cop0.as_ref()?;
         let fp = Cop1MemoryOp::decode(opcode);
         if physical.0 as usize >= self.ram.len()

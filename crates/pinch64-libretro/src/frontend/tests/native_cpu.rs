@@ -130,13 +130,15 @@ fn native_cartridge_progress_follows_the_loaded_timeline() {
         assert_eq!(digest(), next);
         assert!(retro_unserialize(state.as_ptr().cast(), state.len()));
         assert_eq!(stats().entries, 0);
+        assert_eq!(stats().reused_retired, 0);
         assert_eq!(digest(), first);
         assert_eq!(iterations(), completed);
         retro_run();
         assert_eq!(digest(), next);
         assert_eq!(iterations(), expected);
-        assert!(stats().retired > 0);
-        assert_eq!(stats().reused_retired, 0);
+        let resumed = stats();
+        assert!(resumed.reused_blocks > 0);
+        assert!(resumed.reused_retired > 0 && resumed.reused_retired <= resumed.retired);
 
         retro_reset();
         assert_eq!(stats().entries, 0);

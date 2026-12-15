@@ -1494,8 +1494,8 @@ Compare them with integer IR and single-retirement reference requests.
 Check that a warm cached LW loop with a call and overlapping stack writes
 restores the complete register and D-cache state, including dirty bits.
 Compare its retirement count, load and store interlocks, guest time and state
-against ordinary stepping near a budget or event. A changing value, a miss or
-a stop PC must still reach the ordinary path. In mixed execution the skip
+against ordinary stepping near a budget or event. An unmodeled change, a miss
+or a stop PC must still reach the ordinary path. In mixed execution the skip
 counts toward `reference_retired`.
 
 For a short caller with a long callee, run the `cached_call_poll` tests.
@@ -1505,6 +1505,20 @@ latch return to their entry values. A pending Compare inside the masked
 interval must stop batching and reach the exception after interrupts are
 restored. Refuse even a temporary enable beyond the entry mask, including
 when the call would otherwise restore all state.
+
+Run the `timed_poll` tests with and without `native-cpu`. Count the
+idle SP register and local reads separately. Check the last dirty
+timestamp through Count wrap on alternating clock phases and confirm
+the backing RAM is untouched. Compare a deadline just before, at and
+after a whole iteration with single-instruction requests. Stop during
+an SP_STATUS wait, restore and reach expiry. Require refusal for an
+overlapping load on either side of the timestamp, a watched SP word,
+a semaphore read, a running RSP or active SP DMA. The
+[`deadline` workload](../tools/bench/README.md) checks the age of the
+last timestamp and the value computed from all four SP observations.
+Include a changing arithmetic loop with an ADDIU head and a returning
+helper as a timing control. Reexamining its callee on every lap can
+cost as much as executing it.
 
 For short reference loops with a store at the backedge, run
 `cargo test --locked -p pinch64-core --lib cached_store_loop`. Compare with
@@ -2133,6 +2147,37 @@ emulator; it is not a Pinch64 checkpoint. Keep long/private runs outside ordinar
 PR CI. A researched title list guides candidate discovery, without requiring a
 whole-list or save-medium qualification matrix before other work can proceed.
 
+### Paired input and timing diagnostics
+
+For the [fn64 follow-through](IMPLEMENTATION_PLAN.md#fn64-follow-through),
+use existing session observations and isolated copies of the same initial
+progress. Start with a known objective such as the Tetris 64 row clear.
+Replay with one decisive press withheld. Check identical output up to the
+first differing guest read, then the expected board change within a declared
+window. Repeat later in a longer route if the symptom is lost control.
+Distinguish an unsampled press, earlier divergence, an insensitive scene and
+a timeout. A moving menu can respond too. Only the named objective earns
+[gameplay evidence](#compatibility-evidence-levels).
+
+For a timing suspect, count events in complete windows of modeled guest ticks
+independent of the device being checked. For example, derive expected VI
+cadence from the programmed mode and video clock. Split at mode changes and
+account for phase and interlace. Compare fresh controller reads against the
+same scripted workload, allowing zero or multiple polls per field. Treat that
+comparison as a clue unless independently specified. Record source, units,
+tolerance, missing observations and partial windows. Test a lost event even
+when both engines agree. Check instrumentation on/off for unchanged guest
+results and measure host cost. Keep counters opt-in, bounded and out of saves.
+
+Group local reports by subsystem, operation and first divergent effect.
+Preserve the preceding successful boundary, build, effective configuration,
+actual backend, fallback reason and scenario. Separate unsupported behavior,
+expected hardware behavior, harness failures and missing evidence. Confirm
+a suspected shared cause with a reduced case, then rerun affected and
+unaffected controls. Count distinct revisions separately from retries and
+byte-order aliases. Keep private traces local and publish cleared results
+through the existing inventory using the rules below.
+
 ### Track compatibility changes
 
 Match content, scenario, intended backend and equivalent host/configuration.
@@ -2336,6 +2381,15 @@ clock of an RSP lead, an invalidated instruction, and a fault in a branch
 slot. Check that the run actually covered the prefix and stopped before
 an unavailable access. The fixed-seed mixed test repeats short requests
 near both ends of the guest clock range.
+
+For a resident KSEG1 store, check all four widths, hidden bits, the
+distinct cached alias and the exact remaining store-buffer service
+after the fifth store. Cut inside the wait and resume from the
+checkpoint. A slot storing over the taken target must leave old bytes
+in the instruction cache. A [deferred draw](../crates/pinch64-core/src/reference/native_tests.rs)
+must publish before an overlapping store retries. Compare with stepped
+integer IR. Use the [posted and palette workloads](../tools/bench/README.md)
+for consecutive stores and a single store in a branch slot.
 
 For compiler and native experiments, measure three useful comparisons: controlled
 variants that account for common optimizations, the fastest qualified complete

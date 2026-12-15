@@ -85,8 +85,9 @@ impl NativeCpu {
         self.compilation_stopped && self.stats.compiled_regions == 0 && !self.blocks.has_charges()
     }
 
-    /// Start a new timeline after a cold reset of the same cartridge. Only
-    /// productive resident blocks survive, subject to the usual live guards.
+    /// Start a new timeline after resetting the cartridge or successfully
+    /// restoring a state in the same session. Only productive resident
+    /// blocks survive, subject to the usual live guards.
     /// Loop plans, warmup counts and execution statistics start fresh.
     /// A call to [`Self::stop_compiling`] remains in effect.
     pub fn restart(&mut self) {

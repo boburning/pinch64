@@ -213,15 +213,17 @@ changed instruction keep their charges to bound repeated attempts. No
 other block holds a link to the released code. Compilation counters include
 code that has since left the cache.
 
-On a cold restart of the same cartridge, the experimental Qt worker
-keeps only resident blocks that retired work on the previous timeline.
+On reset or a successful state load in the same cartridge session, the
+experimental Qt and libretro native CPU paths keep only resident blocks
+that retired work on the previous timeline.
 Each keeps its PC and owned code and costs one slot. It must retire work
 again to earn a second chance or survive another restart. Warmup counts,
 failed attempts, loop plans and execution counters start over. The ordinary
 entry and transfer checks still apply, including validation of the current
-instruction words. The cache holds no borrowed guest memory. It stays out
-of snapshots and off disk. Loading a state or opening a new session starts
-with an empty engine.
+instruction words. Restored instruction-cache contents can differ from
+backing RAM even at the same PC. A rejected state leaves the engine alone.
+The cache holds no borrowed guest memory. It stays out of snapshots and
+off disk. Opening a new session starts with an empty engine.
 
 The [headless CPU interval](TESTING.md#measure-a-native-cpu-interval) can
 stop compilation on one engine. This decision lasts through restart.
@@ -411,6 +413,39 @@ worker consumes immutable inputs and revalidates before publication. Profiles
 cannot authorize missing effects. Failed preparation, cancellation, memory
 pressure or a new target must preserve an available ordinary path. Deep analysis
 and expensive preparation stay opt-in until measured budgets justify automation.
+
+### Preparation across scene changes
+
+The [compiler-stop experiment](https://github.com/boburning/pinch64/issues/3#issuecomment-7734702598)
+lost all 17,492,296 generated retirements in the suffix after request 12
+on the authored phases case. After request 16, both runs executed the same
+13,694,042 generated instructions in the shorter suffix.
+Use this diagnostic to locate transitions. Keep demand compilation available
+in all play comparisons.
+
+1. Use the existing phase change as a control. Train on one route and withhold
+   a later scene or indirect target. Compare fresh demand compilation with
+   bounded preparation from prior local observations on fresh engines. Report
+   retained same-process code separately. Identify misses that cost time,
+   separating new code from guard refusals, evictions and unsupported work.
+2. Only for a costly discovery gap, try identifying executable spans after
+   DMA, decompression or relocation. Repeat from independent clean starts.
+   Record source, loaded generation, mapping, entry and visible instruction
+   identity. Keep conflicting, rejected and unknown candidates visible.
+   Agreement establishes repeatability only. Prioritize observed costly edges
+   over speculative functions. Compare added hints at the same preparation
+   budget and count useful, unused, missed and incorrect predictions.
+3. Revalidate through normal entry guards. Exercise two images at one address,
+   stale I-cache versus RAM, a modified revision, a withheld indirect target,
+   a branch crossing a page with its delay slot and restore without hints.
+   Reject invalid candidates before execution. Compare precise continuation,
+   ordered device effects, scanout, audio and save outcomes with ordinary runs.
+4. Freeze before trying a different engine family. Include training and
+   validation time, first useful output, transition tail latency, audio gaps,
+   actual generated work, fallback, peak memory and manual intervention.
+   Retain preparation only for repeatable net benefit within declared budgets
+   and unchanged guest results. A failed experiment can still identify a
+   useful diagnostic. Defer a shared format until another consumer needs it.
 
 ## Technical challenges and research exits
 

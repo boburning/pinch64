@@ -127,6 +127,7 @@ impl Machine {
         #[cfg(feature = "native-cpu")]
         let mut block_start = false;
         let mut store_loop_cache = store_loop::Cache::default();
+        let mut idle_probes = poll::Probes::default();
         let mut retired = 0;
         let mut ir_retired = 0;
         // The host may have changed devices between requests, and a restore
@@ -207,8 +208,7 @@ impl Machine {
             }
             #[cfg(feature = "native-cpu")]
             let try_block = NATIVE && std::mem::take(&mut block_start);
-            if !INTEGER_IR && self.idle_hint && self.cpu.delay_slot.is_none() {
-                self.idle_hint = false;
+            if !INTEGER_IR && idle_probes.take_hint(self) {
                 // A leading RSP has already clocked a bounded window for
                 // a status poll. Self-branches keep their projection path.
                 if self.rsp_or_dma_active()
@@ -226,7 +226,7 @@ impl Machine {
                         continue;
                     }
                 } else {
-                    let skipped = self.skip_idle_loop(&request, retired);
+                    let skipped = idle_probes.try_skip(self, &request, retired);
                     if skipped != 0 {
                         retired += skipped;
                         // A NOP prefix may end at a stop or inside the loop.
@@ -880,7 +880,8 @@ impl Machine {
         self.device_deadlines.next = vi.next_service_tick().min(self.device_deadlines.idle);
     }
 
-    /// Whole cached idle iterations change only time and Random.
+    /// Whole idle iterations change time and Random. A timed poll can
+    /// also replace one unobserved Count sample in a dirty cache line.
     /// A cached NOP prefix also advances PC. Leave the first possible
     /// event to ordinary stepping. Polling stalls advance guest time
     /// without changing Random or consuming the retirement budget.
@@ -948,10 +949,10 @@ impl Machine {
             let iterations = (room.min(until) / (5 + cost)).min(budget_left / 5);
             stalls = iterations * cost;
             (iterations * 5, false)
-        } else if let Some((retired, waits)) = self.cached_poll_cost(request, available) {
-            let iterations = available / (retired + waits);
-            stalls = waits * iterations;
-            (retired * iterations, false)
+        } else if let Some(poll) = self.cached_poll_cost(request, available) {
+            let (issued, waits) = poll.repeat(self);
+            stalls = waits;
+            (issued, false)
         } else {
             (self.cached_nop_prefix(cop0, request, available), true)
         };
@@ -2259,6 +2260,9 @@ impl Machine {
             }
             0 => instruction == 0 || instruction >> 26 == 0x23,
             12 => instruction == 0,
+            // Look for a short caller returning straight to its branch.
+            // An immediate argument alone also matches hot arithmetic loops.
+            16..=88 => instruction >> 26 == 0 && self.cpu.gpr[31] == slot.branch_pc.0,
             // A long poll can end with a register move as well
             // as a NOP. SPECIAL leaves no Count or FPR forwarding.
             92..=504 => instruction >> 26 == 0,
@@ -3599,21 +3603,33 @@ impl Machine {
             let layout = self.rdram_map();
             if let Some(range) = layout.range(physical, bytes.len()) {
                 self.publish_before_access(&range, Access::Store)?;
-                if bytes.len() == 4 && address.kseg1_physical().is_some() {
-                    self.overlap_instruction_fill(physical, true)?;
-                }
-                self.ram[range.clone()].copy_from_slice(bytes);
-                self.finish_uncached_store(range);
-                if self.cpu_stall.is_some() {
-                    self.stall_accrued +=
-                        self.store_buffer.post(self.cpu.time.ticks(), bytes.len());
-                }
+                self.post_ram_store(address, physical, range, bytes)?;
             } else if layout.unanswered(physical, bytes.len()) {
                 self.charge_stall(cpu_stall::UNCACHED_ACCESS);
                 self.record_unacknowledged();
             } else {
                 return Err(ExecutionExit::UnsupportedAddress { address, access });
             }
+        }
+        Ok(())
+    }
+
+    /// The RDP barrier and chip selection precede this store. Only a
+    /// direct KSEG1 word can overlap the successor's instruction fill.
+    fn post_ram_store(
+        &mut self,
+        address: VirtualAddress,
+        physical: PhysicalAddress,
+        range: Range<usize>,
+        bytes: &[u8],
+    ) -> Result<(), ExecutionExit> {
+        if bytes.len() == 4 && address.kseg1_physical().is_some() {
+            self.overlap_instruction_fill(physical, true)?;
+        }
+        self.ram[range.clone()].copy_from_slice(bytes);
+        self.finish_uncached_store(range);
+        if self.cpu_stall.is_some() {
+            self.stall_accrued += self.store_buffer.post(self.cpu.time.ticks(), bytes.len());
         }
         Ok(())
     }

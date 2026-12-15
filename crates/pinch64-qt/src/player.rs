@@ -2109,7 +2109,11 @@ impl Active {
             return StateResult::ProtectControllerPak;
         }
         match self.session.restore(state) {
-            Ok(()) => StateResult::Loaded,
+            Ok(()) => {
+                #[cfg(feature = "native-cpu")]
+                self.native.restart();
+                StateResult::Loaded
+            }
             Err(error) => {
                 report_error!("load temporary state: {error}");
                 if self.session.renderer_recovery_pending() {
@@ -2703,10 +2707,6 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
                         _ => active.load_state(),
                     };
                     if result == StateResult::Loaded {
-                        #[cfg(feature = "native-cpu")]
-                        {
-                            active.native = pinch64_core::NativeCpu::default();
-                        }
                         active.mixer.clear(&exchange.audio);
                     }
                     let mut output = exchange.output.lock().unwrap();

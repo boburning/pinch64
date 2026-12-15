@@ -207,13 +207,95 @@ fn a_cop1_dependency_precedes_a_faulting_control_write() {
 }
 
 #[test]
+fn posted_stores_leave_the_fifth_wait_and_the_cached_alias_intact() {
+    let mut guest = warm(&[
+        0xa109_0001, // sb t1, 1(t0)
+        0xa509_0002, // sh t1, 2(t0)
+        0xad09_0004, // sw t1, 4(t0)
+        0xfd09_0008, // sd t1, 8(t0)
+        0xad09_0010, // sw t1, 16(t0)
+        0x8d6a_0000, // lw t2, 0(t3) via the original cached alias
+    ]);
+    guest.cpu.gpr[8] = 0xffff_ffff_a000_2000;
+    guest.cpu.gpr[9] = 0x0123_4567_89ab_cdef;
+    guest.cpu.gpr[11] = DATA.0;
+    guest.hidden_rdram = Some(crate::hidden_rdram::HiddenRdram::new(
+        vec![0; guest.ram.len() / 2].into_boxed_slice(),
+    ));
+    let mut control = copy(&guest);
+    let run = guest.run_resident::<true>(&budget(6), 0).unwrap();
+    assert_eq!(run.retired, 5);
+    assert_eq!(guest.cpu.time.ticks(), 5);
+    // Four services of 33, 33, 33 and 36 half clocks. At tick four
+    // the oldest has 25 left, four beyond the allowed overlap.
+    assert_eq!(guest.cpu_stall.unwrap().pending, 2);
+    assert_eq!(guest.store_buffer.remaining(5), [56, 89, 125, 158]);
+    assert_eq!(guest.observe_word(WORD), Some(0x00ef_cdef));
+    assert_eq!(&guest.ram[0x2004..0x2008], &0x89ab_cdefu32.to_be_bytes());
+    assert_eq!(&guest.ram[0x2008..0x2010], &guest.cpu.gpr[9].to_be_bytes());
+    assert_eq!(&guest.ram[0x2010..0x2014], &0x89ab_cdefu32.to_be_bytes());
+    // The single byte sets just one bit. Every full half has an odd LSB.
+    assert_eq!(
+        &guest.hidden_rdram.as_ref().unwrap().values()[0x1000..0x100a],
+        &[1, 3, 3, 3, 3, 3, 3, 3, 3, 3]
+    );
+    assert_eq!(control.run_integer_ir(budget(5)).run.retired, 5);
+    assert_eq!(guest.state_digest(), control.state_digest());
+    let cut = RunRequest {
+        event_at: Some(GuestTime::from_ticks(6)),
+        ..budget(1)
+    };
+    assert_eq!(guest.run(cut), control.run_integer_ir(cut).run);
+    assert_eq!(guest.cpu_stall.unwrap().pending, 1);
+    let mut resumed = copy(&guest);
+    assert_eq!(
+        resumed.run(budget(1)),
+        control.run_integer_ir(budget(1)).run
+    );
+    assert_eq!(resumed.cpu.time.ticks(), 8);
+    assert_eq!(resumed.cpu.gpr[10], 0);
+    assert_eq!(resumed.state_digest(), control.state_digest());
+}
+
+#[test]
+fn posted_slot_fills_the_taken_instruction_before_replacing_ram() {
+    let mut guest = warm(&[
+        0x1000_0007, // beq zero, zero, word 8
+        0xad09_0000, // sw t1, 0(t0)
+    ]);
+    let target = VirtualAddress(ENTRY.0 + 32);
+    guest.ram[0x1020..0x1024].copy_from_slice(&0x340a_1111u32.to_be_bytes());
+    guest.cpu.gpr[8] = 0xffff_ffff_a000_1020;
+    guest.cpu.gpr[9] = 0x340a_2222;
+    assert_eq!(guest.cached_kernel_instruction(target), None);
+    let mut control = copy(&guest);
+    let run = guest.run_resident::<true>(&budget(3), 0).unwrap();
+    assert_eq!(run.retired, 2);
+    assert_eq!(run.completed_slot.unwrap().unwrap().resume_pc, target);
+    assert_eq!(guest.cpu.pc, target);
+    assert_eq!(guest.cpu_stall.unwrap().pending, 44);
+    assert_eq!(
+        guest.observe_word(PhysicalAddress(0x1020)),
+        Some(0x340a_2222)
+    );
+    assert_eq!(guest.cached_kernel_instruction(target), Some(0x340a_1111));
+    assert_eq!(control.run_integer_ir(budget(2)).run.retired, 2);
+    assert_eq!(guest.state_digest(), control.state_digest());
+    assert_eq!(guest.run(budget(1)), control.run_integer_ir(budget(1)).run);
+    assert_eq!(guest.cpu.gpr[10], 0x1111);
+    assert_eq!(guest.state_digest(), control.state_digest());
+}
+
+#[test]
 fn refusal_leaves_the_first_unavailable_access_untouched() {
     for (address, watch) in [
-        (DATA.0 + 16, 0),           // cold line
-        (DATA.0 + 2, 0),            // misaligned
-        (DATA.0, 0x2001),           // watched
-        (0xffff_ffff_a000_2000, 0), // uncached
-        (0xffff_ffff_a404_0010, 0), // SP_STATUS
+        (DATA.0 + 16, 0),                // cold line
+        (DATA.0 + 2, 0),                 // misaligned
+        (DATA.0, 0x2001),                // watched
+        (0xffff_ffff_a000_2000, 0x2001), // watched uncached alias
+        (0xffff_ffff_a000_2002, 0),      // misaligned uncached alias
+        (0xffff_ffff_a100_2000, 0),      // outside installed RAM
+        (0xffff_ffff_a404_0010, 0),      // SP_STATUS
     ] {
         let mut guest = warm(&[0x2529_0001, 0xad09_0000]); // addiu t1, t1, 1 / sw t1, 0(t0)
         guest.cpu.gpr[8] = address;

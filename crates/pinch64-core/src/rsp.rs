@@ -301,18 +301,26 @@ impl Rsp {
         }
     }
 
-    pub(crate) fn read_reg(&mut self, physical: PhysicalAddress) -> Option<u32> {
-        let address = Self::register_address(physical)?;
+    /// Side-effect-free control words at a decoded SP register address.
+    pub(crate) fn status_or_pc(&self, address: PhysicalAddress) -> Option<u32> {
         match address {
             Self::SP_STATUS => Some(u32::from(self.status())),
-            Self::SP_SEMAPHORE => Some(self.read_semaphore()),
             // Running reads complete with unspecified data. Use the modeled
             // PC as a deterministic sample without disturbing execution.
             Self::SP_PC => Some(u32::from(self.pc)),
-            _ => self
-                .dma
-                .read(address.0.wrapping_sub(Self::SP_REGISTER_BASE)),
+            _ => None,
         }
+    }
+
+    pub(crate) fn read_reg(&mut self, physical: PhysicalAddress) -> Option<u32> {
+        let address = Self::register_address(physical)?;
+        if address == Self::SP_SEMAPHORE {
+            return Some(self.read_semaphore());
+        }
+        self.status_or_pc(address).or_else(|| {
+            self.dma
+                .read(address.0.wrapping_sub(Self::SP_REGISTER_BASE))
+        })
     }
 
     pub(crate) fn write_reg(&mut self, physical: PhysicalAddress, value: u32) -> bool {

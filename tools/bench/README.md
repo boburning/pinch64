@@ -24,7 +24,9 @@ by a small original guest that programs the VI before its main loop, so
 | `product.z64` | Mixes both halves of a MULTU product into a cached word in the branch slot | Native HI/LO updates, multiply timing and dependent loads across iterations |
 | `weighted.z64` | Multiplies packed node values by 16 to recover the next address and weight | MULTU, dependent MFLO and MFHI, both sums, cached pointer chasing |
 | `palette.z64` | Expands 1,024 indices through a four-word palette | Resident byte and word lookups, uncached halfword output in a branch slot |
+| `posted.z64` | Writes 8,192 seven-word records to uncached RAM | Consecutive SW, store-buffer admission and continued execution after a generated exit |
 | `clock.z64` | Subtracts consecutive Count samples and masks Status | Live COP0 reads, immediate ALU interlocks and repeated passes |
+| `deadline.z64` | Polls idle SP registers and memory until a Count deadline | Whole iterations, interlocks and a changing cached timestamp |
 | `filter.z64` | Counts and sums the interior values in 1,024 rows of sixteen consecutive integers | Two forward branches, their slots and the loop backedge |
 | `checked.z64` | Accumulates a running sum of signed bytes into a 64-bit total | LB to ADDI interlock, signed ADD and DADD, DADDI in a loop slot |
 | `odds.z64`, `odds-sparse.z64` | Sum odd numbers while keeping fifteen of sixteen inputs or the complementary one | Identical prefix length, opposite branch frequencies and a shared backedge |
@@ -200,6 +202,20 @@ for engine in reference native; do
 done
 ```
 
+For `posted`, each record at 0x200000 + 28 × index ends with the
+running XOR and sum. XOR of 1 through 8,192 is 0x2000. Applied to
+0x02030405 this gives 0x02032405. Their sum is 8,192 × 8,193 / 2,
+or 0x02001000. Check the final eight bytes of the last record. For
+timing, omit the stop and compare 24 requests. The stores themselves
+remain ordinary work on both engines.
+
+```sh
+for engine in reference native; do
+  pinch64 cartridge run --fields 4 --engine "$engine" --format json \
+    --until-memory 0x237ff8:0203240502001000 posted.z64
+done
+```
+
 For `clock`, eight instructions including the branch slot and two
 interlocks take ten clocks. Count advances once per two clocks, so the
 last two samples differ by five even across wrap. Status has IM0 set
@@ -210,6 +226,23 @@ timing. Check generated retirement and repeated passes separately.
 for engine in reference native; do
   pinch64 cartridge run --fields 4 --engine "$engine" --format json \
     --until-memory 0x300000:0000000500000100 clock.z64
+done
+```
+
+For `deadline`, count from the timestamp MFC0 through the instruction
+before the expiry sample. Seven issues in the helper, two on return and
+twelve in the next lap incur five interlocks (two local loads, one
+cached store, one cached load and one Count read). Add two 38-clock
+register waits and two 27-clock local waits. The total is 156 clocks,
+or 78 Count increments on either phase. The adjacent result is
+`((3 + HALT) ^ PC ^ DMEM ^ IMEM) << 2`,
+with inputs 1, 4, 0x56 and 0x4b. Check the pair on both engines, then
+omit the stop for timing. Skipped issues count as reference work.
+
+```sh
+for engine in reference native; do
+  pinch64 cartridge run --fields 4 --engine "$engine" --format json \
+    --until-memory 0x300000:0000004e00000074 deadline.z64
 done
 ```
 
