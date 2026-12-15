@@ -102,6 +102,19 @@ quality and resource limits qualify. GZIP remains a secondary candidate. Nested,
 encrypted and RAR archives are deferred. M6-19 owns optional archive discovery
 and indexing. [Loading qualification](TESTING.md#compressed-cartridge-qualification)
 
+## Image clarity in motion
+
+Aim for readable text, recognizable distant objects and stable edges during
+play on modern displays. Preserve the game's artwork, lighting and atmosphere.
+A higher pixel count alone says little about these outcomes.
+
+Start by [comparing the same scenes](TESTING.md#image-clarity-comparisons)
+before and after desktop scaling. A useful improvement at native resolution
+can reach the player while higher internal scales are still under study.
+Keep [Original as the default appearance](ENHANCEMENTS.md#resolution-and-appearance).
+Offer Enhanced as an optional candidate if it helps. Leave a future default
+decision open to player evidence. Neither appearance activates game changes.
+
 ## Common enhancements — December 9, 2026
 
 D28 approves the staged [enhancement roadmap](ENHANCEMENTS.md), which owns

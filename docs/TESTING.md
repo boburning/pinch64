@@ -2690,6 +2690,46 @@ matrix, per-game CI job, new mandatory device lab or blanket suite requirement.
 Record each optional family's adopt/narrow/defer/reject or delivered outcome and
 outstanding work in its issue; an early pilot is not universal compatibility.
 
+### Image clarity comparisons
+
+Use the [appearance choices](ENHANCEMENTS.md#resolution-and-appearance) to
+frame a concrete question. Can a player read a label or track a distant
+object more easily while moving? Compare the raw VI scanout and the actual
+composed Qt view separately. A headless frame hash cannot show the effect
+of [Qt's final sampling](../frontend/qt/player.cpp).
+
+| Trial | Internal scale | VI resampling | Final sampling | Question |
+| --- | --- | --- | --- | --- |
+| A / B | 1× | Game default | Linear / nearest | How much softness comes from resizing the same image? |
+| C / D | 1× | Reduced, if supported | Linear / nearest | Does changing VI resampling help at either output setting? |
+| E / F | Fixed [2× trial](GRAPHICS_STRATEGY.md#first-higher-resolution-trial) | Game default | Linear / candidate scaler | Compare A with E for scale alone, then E with F for output sampling. |
+| G | Same as F | Same change as C | Same as F | Does reducing resampling still help at higher resolution? |
+
+Start with the smallest useful pair. Nearest sampling is a diagnostic.
+Keep texture sampling, other VI effects, active aspect, window pixel size
+and source content fixed. Reuse the same scanout to compare final samplers.
+For renderer changes, replay the same inputs and starting state, match
+guest fields and check native effects independently. Record the build,
+adapter, host, display size and capture point. Repeat timing runs with
+capture disabled.
+
+Choose relevant scenes from [existing routes](compatibility.json). Try
+Super Mario 64's first star for edges, Paper Mario's party menu for text
+and seams, Doom 64's dark corridor and map for contrast, or the forest in
+Ocarina of Time for atmosphere. With the right unlocks, try Star Fox 64 over
+the water in Corneria for motion or Yoshi's Story in Magma Castle for sprites.
+Check interlacing with a serrated field fixture or a verified
+Driving Strikers 64 mode. Collect fresh matched captures. Use authored
+fixtures for repeatable public checks and keep private inputs local.
+
+Review short unlabeled clips in varied order alongside stills. Include pans,
+mixed HUD and scenery, fades or field changes as relevant. Record readability,
+shimmer, uneven pixels, lost details, seams and preference separately from
+automated regression results. Check [paced delivery](#performance-and-automatic-quality),
+audio, tail latency and memory against fixed settings. If the benefit vanishes
+in motion, keep the simpler choice. Reserve games outside tuning for broader
+claims. Report the outcome and limits in the owning issue.
+
 ## Automatic behavior qualification
 
 Use the normal entry paths and existing [player journey measurements](#player-experience-measurement-and-release-budgets).

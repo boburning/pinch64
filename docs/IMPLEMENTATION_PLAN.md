@@ -687,10 +687,14 @@ behavior on the relevant path.
 
 D28's [delivery map](ENHANCEMENTS.md#delivery-map) keeps correct baseline
 geometry and supported game-native widescreen in existing M3/M4 scope.
-Optional display preferences and speed additions are later slices, with no new
-mandatory beta gate. Each feature completes against its own
-[qualification](ENHANCEMENTS.md#qualification-and-completion); initial aspect or
-capture delivery need not wait for texture packs, interpolation or game patches.
+Optional speed controls remain separate. M6-20 can deliver a useful
+[appearance option](ENHANCEMENTS.md#resolution-and-appearance)
+through M4-09 as soon as its own checks pass. M4-04 supplies pacing and audio
+evidence. M4-08 may select proven quality settings within the chosen appearance.
+M5-03 compares the player experience and M5-04 checks sustained costs against
+fixed choices. Optional enhancements add no beta gate.
+[Qualify features independently](ENHANCEMENTS.md#qualification-and-completion)
+so presentation and capture can ship ahead of packs, interpolation or patches.
 
 ## 8. Parallel work and sequencing
 
@@ -775,6 +779,7 @@ release prerequisite.
 | A repeatable normal-boot gameplay objective, useful video/audio and durable progress | M2-01/02/04/05/06, M5-02 | Finish the selected M2 scenario and one harder cross-subsystem case. Record boot/menu/gameplay separately, exact inputs, timing scope and first divergence. Keep public diagnostics as reusable baseline evidence. |
 | A useful native path with attributable cost | M3-01/02/03/07, M5-03 | Execute a bounded native slice while profiling the current reference/IR/renderer path. Separate actual native work, fallback, compilation, memory copies and waits. Compare a matched current emulator; final native benefit still needs qualified native execution/lifetime. |
 | Correct rendered continuation and frontend ownership | M2-06, M3-04/05/06, M4-03/06 | Qualify hidden/TMEM/VI history, pending effects, obsolete work and failure atomicity. Renderer rebuilding, libretro serialization and actual frontend Vulkan negotiation are separate claims. |
+| Identify where the picture loses detail | M2-05 #30, M3-04/05/07 #8/#9/#10, M4-09 #370, M5-03 #40, M6-20 #420 | [Compare native VI output and the Qt image](TESTING.md#image-clarity-comparisons) on matched scenes. Isolate final scaling and VI resampling. Independently [test one fixed higher scale](GRAPHICS_STRATEGY.md#first-higher-resolution-trial) before considering live changes. |
 | A small packaged product frontend | M4-09, coordinated with M3-04/06 and M4-01/02/03/04 | Exercise real renderer/session output, an overlay, focus/input ownership, resource recreation, accessible controls and a launch outside the development SDK. Report CPU transfers versus native sharing. Advance usable input, ordinary-save and pacing services in parallel. |
 | An evidence-backed release envelope | M5-01/02/03/04/05 and applicable M4 owners | Reuse scenarios and comparator records as they become runnable. Final claims require the delivered artifact, named OS/backend/frontend/workloads, sustained budgets and recovery evidence. |
 

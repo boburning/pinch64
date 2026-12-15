@@ -21,7 +21,7 @@ work can proceed without closing every parent or qualifying every future host.
 | Correct output geometry and a game's active native widescreen mode | Existing M3-05, M4-04 and M4-09 presentation scope | Preserve the active display aspect and aperture within the declared scope, recover from display changes, and give intelligible guidance where the game owns its mode. |
 | Higher internal resolution and Auto quality | [M3-04 / #8](https://github.com/boburning/pinch64/issues/8), [M3-05 / #9](https://github.com/boburning/pinch64/issues/9), [M4-08 / #14](https://github.com/boburning/pinch64/issues/14) | Native plus qualified backend-supported scales, manual intent and effective settings; fixed or launch-only selection is valid before live transitions qualify. |
 | Output scaling, aspect preferences, crop and stretch | [M6-20 / #420](https://github.com/boburning/pinch64/issues/420), early optional slice | Aspect-preserving fit and integer sizing, explicit crop/stretch, per-game override and reset, with tested mode/scene changes. |
-| AA, filtering, VI appearance and downsampling | M6-20 after applicable M3 capability evidence | A small supported choice of original appearance and optional enhanced presentation with measured cost and an immediate or clearly explained restart-based return. |
+| AA, filtering, VI appearance and downsampling | M6-20 with M4-09, using applicable M3 evidence | Start [clarity comparisons](TESTING.md#image-clarity-comparisons) at 1×. Offer a proven option with measured cost and an immediate or clearly explained restart-based return. |
 | Shader/CRT presets and capture | M6-20 early optional slices | One qualified existing preset workflow and one player-facing screenshot/capture path; distinguish raw game output from the composed image. |
 | HD texture replacement | M6-20 later independent slice | One documented pack-format/revision scope with import, enable/disable, removal, bounded loading and memory, and original-texture fallback. |
 | True widescreen and ultrawide game modifications | [M6-25 / #499](https://github.com/boburning/pinch64/issues/499) | A revision-qualified wider-view pilot with HUD, culling, menus, cutscenes and applicable splitscreen evidence. |
@@ -59,14 +59,38 @@ pending work across scale changes, restore, resource recreation and rollback.
 Failure to qualify live changes keeps the choice launch-only; it does not
 require a replacement renderer or block native play.
 
-Native RDP/VI filtering remains the default appearance. M6-20 evaluates explicit
-sharper/softer output, renderer-supported AA, supersampling/downsampling and
-texture-filter choices, including anisotropic filtering only where the actual
-backend has a meaningful implementation. Each available choice must name its
-stage and cost. An upstream renderer's menu is not proof that every option is
-available in Pinch64. Automatic quality may adjust only implemented, qualified
-controls within the user's selected appearance and bounds; it must not silently
-turn an original look into a different style.
+Keep three player choices independent.
+
+- **Appearance.** Original preserves game-selected RDP/VI filtering and stays
+  the default. It can use a qualified higher internal scale. Keep 1× with
+  original processing available as the reference. Trial one stable Enhanced
+  option for clarity in motion. Give players a way to compare and reset it,
+  including per-game overrides. Expose supported adjustments for a sharper
+  or softer picture.
+- **Performance.** [Auto](IMPLEMENTATION_PLAN.md#adaptive-performance-and-quality)
+  can adapt qualified settings to the output, device and measured headroom
+  within the selected look and manual bounds. Keep style stable across load
+  and scene changes. Leave visual preference to players.
+- **Optional changes.** Leave texture packs, CRT simulation and game patches
+  off by default and enable each separately. Changing appearance must leave
+  game behavior, progress and patch selection alone.
+
+Use [matched comparisons](TESTING.md#image-clarity-comparisons) to decide
+which effects help. Isolate final scaling, VI resampling and any targeted
+horizontal deblur. Disabling all VI filters cannot identify the source of
+softness. Evaluate renderer-supported AA, supersampling/downsampling, texture
+filter choices and, where meaningful, anisotropic sampling. Test adaptive
+sharpening for halos and shimmer, and dither or color precision changes for
+banding and lost shadow detail. Preserve native guest-visible results.
+Name the stage, supported values and measured cost of each option. Upstream
+availability alone does not establish support.
+
+Consider a default change only if players consistently prefer Enhanced in
+blind motion comparisons on games held out of tuning, without material losses
+in readability, effects, responsiveness or smoothness. If results are mixed,
+retain Original and offer a choice. A change to default fidelity needs
+[owner approval](GRAPHICS_STRATEGY.md#evidence-and-remaining-decisions).
+Preserve saved preferences.
 
 Prefer maintained shader/preset facilities over a new shader engine. Qualify
 one import/preset path, parameter changes, cache invalidation and return to
@@ -102,8 +126,10 @@ Choose an initial format based on actual paraLLEl-RDP integration feasibility,
 maintained reuse, pack demand and provenance; do not promise Rice/GLideN64/RT64
 format compatibility merely because another renderer supports it. Establish
 stable texture identification, palette/animation/mip/alpha behavior, seams and
-framebuffer-texture effects before expanding compatibility. Keep algorithmic
-texture scaling separate from replacement assets.
+framebuffer-texture effects before expanding compatibility. If surface detail
+still suffers after presentation improves, compare the original texture with
+an edge-aware scaling trial and a known replacement separately. Distinguish
+smoothing existing detail from supplying new artwork.
 
 The first workflow imports local assets read-only, previews compatibility and
 resource needs, enables a pack for the intended content, exposes loading/failure,
@@ -133,6 +159,31 @@ mode. These evaluations are independent of ordinary aspect, shader and capture
 delivery. Prefer existing recording/streaming tools. Capture must identify raw
 or composed output, overlays, cadence and measured overhead; keep sharing
 deliberate and capture out of canonical state.
+
+### Where program analysis can help
+
+Use text, sprites, backgrounds and 3D surfaces as test cases. A single frame
+can contain all four. Start with a stable preset. Defer runtime classification
+unless a prototype beats that preset on games excluded from tuning without
+visible switching, per-title rules or material overhead. A universal image
+quality score is outside Auto.
+
+For a demonstrated limitation, [M6-01](https://github.com/boburning/pinch64/issues/3)
+can investigate verified camera and object transforms, HUD anchors, culling
+or level-of-detail information. Start with one use such as wider framing or
+motion interpolation. Discard stale information across camera cuts, restores
+or code changes and retain ordinary rendering when evidence is absent.
+Before claiming generality, freeze the method and try it on a different
+engine excluded from development. Record any game-specific data it needs.
+If it needs new per-game code, keep the claim specific to the tested games.
+
+Treat extended draw distance, higher geometry precision, lighting and shadow
+changes as research questions. A missing object may reflect the game's own
+submission or culling decisions. Keep display experiments in M6-20 and any
+change to game logic or guest-visible results under explicit opt-in review
+in [M6-25](#game-enhancements-and-cheats). Defer material and reflection
+upgrades, ray tracing and AI texture reconstruction until a specific use
+shows enough benefit over simpler options to justify the cost.
 
 ## Game enhancements and cheats
 
