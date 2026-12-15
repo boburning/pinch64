@@ -778,10 +778,6 @@ fn one_cycle_lod_takes_a_long_span_end_from_the_next_line() {
         } else {
             difference
         };
-        if lod < 32 {
-            0
-        } else {
-            (lod >> 5).ilog2() as u32
-        }
+        if lod < 32 { 0 } else { (lod >> 5).ilog2() }
     });
 }
