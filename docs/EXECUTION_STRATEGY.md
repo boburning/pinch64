@@ -219,9 +219,14 @@ extends this approach beyond loop shapes. It counts recurring entry PCs after
 completed branch slots and longer stalls, behind the existing accelerators.
 The stall check can identify an entry even when a request or a restore
 resumes partway through the wait. All outstanding clocks are still due.
-It lowers a bounded resident prefix through the shared decoder, including
+It lowers a resident prefix through the shared decoder, including
 integer operations, selected COP1 operations and memory accesses whose
-addresses depend on earlier loads. Integer transfers include aligned LD
+addresses depend on earlier loads. A long path can use the backend's full
+32-word block capacity. Both spans, including branch slots, share that
+budget. An earlier cut can leave the rest of a hot sequence to ordinary
+execution until the next eligible entry.
+
+Integer transfers include aligned LD
 and SD on cached KSEG0 hits. LWL and LWR can each retire independently.
 The handler checks the original byte address and merges only the selected
 lanes into the live register. Loading the word sign bit sign-extends the
@@ -338,6 +343,12 @@ same target calculation as the interpreter, with high bits from the slot PC.
 A refused slot retains the link and the pending call target. A prefix ending
 before the call leaves the link untouched.
 
+When the caller through the slot is too short for a block, discovery can
+continue at the direct callee in cached KSEG0. Both spans need live
+instruction checks. The callee can precede or overlap the caller. Count
+the first visit to a stop PC, and complete the call even if the first
+callee access refuses.
+
 An observed loop can combine straight-line register work, JAL, a
 read-only leaf returning through JR 31, and the closing ordinary branch.
 Include all three slots. The caller and leaf together fit in 32 words,
@@ -370,7 +381,7 @@ that starts with an ordinary non-link integer branch back to the block
 entry. An unavailable or unsupported first successor word leaves the
 branch terminal.
 
-A block can span one forward gap in cached KSEG0. Check the two resident
+A block can follow one nonsequential edge in cached KSEG0. Check the two resident
 spans separately up to the selected prefix. Skipped words neither retire
 nor limit a pass. A stop among those words still applies on an exit to
 the skipped path. Price a slot interlock against its actual successor.

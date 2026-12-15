@@ -38,6 +38,7 @@ by a small original guest that programs the VI before its main loop, so
 | `folded.z64` | Sums successive integers and commits each one in a BEQ slot | Constant predicate, load interlock, cached slot store |
 | `phases.z64` | Changes from many short-lived counting loops to a single repeated sum | Warmup, replacement, compilation cost and late native coverage |
 | `ring.z64` | Follows 64 cached node offsets, increments each visited count and reloads it into a running sum | Generated transfers with load-dependent addresses, store visibility and interlocks |
+| `ring-unrolled.z64` | Visit four successive nodes in a 31-word loop | Generated execution through the fourth visit and backedge |
 | `streams.z64` | Fills 256 cached bytes in descending order, flips the low 16 bits of each word and copies the result back one byte at a time | Native cursor increments, interlocks and revalidation across live cache lines |
 | `ring-next.z64` | Load the next node offset in the branch slot | Carry a load-use wait into the next generated pass |
 | `ring8.z64`, `ring16.z64` | Follow halfword offsets and update byte or halfword counts | Cached narrow accesses, byte wrap and zero extension |
@@ -389,10 +390,16 @@ for engine in reference native; do
 done
 ```
 
-For `ring`, a stride of 17 nodes visits every node once per circuit
-because 17 and 64 are coprime. Each of 64 nodes receives 256 visits
-in 16,384 steps. The reloaded counts therefore sum to
+For `ring`, node `i` points to `17(i+1) mod 64`. Each step advances by
+one modulo 4. Every fourth visit advances by 36 modulo 64, cycling
+through all 16 nodes of one residue class because 9 and 16 are coprime.
+The four classes cover all 64 nodes. Each receives 256 visits in 16,384
+steps, so the reloaded counts sum to
 `64 × 256 × 257 / 2 = 0x00202000`. The last value is `0x00000100`.
+In `ring-unrolled`, four dependent visits share a single branch. The
+4,096 passes must give the same two words. Compare native retirements,
+reads, writes and iterations on this same image across builds. Unrolling
+changes the number of guest instructions between visits.
 In `ring-next`, the branch slot loads the offset for the next pass.
 The first ADDU consumes it immediately. Check the same sum and final
 value, then compare generated entries and iterations at equal guest work.
@@ -409,6 +416,8 @@ retirements alongside the ordinary contribution.
 for engine in reference native; do
   pinch64 cartridge run --fields 4 --engine "$engine" --format json \
     --until-memory 0x300000:0020200000000100 ring.z64
+  pinch64 cartridge run --fields 4 --engine "$engine" --format json \
+    --until-memory 0x300000:0020200000000100 ring-unrolled.z64
   pinch64 cartridge run --fields 4 --engine "$engine" --format json \
     --until-memory 0x300000:0020200000000100 ring-next.z64
   pinch64 cartridge run --fields 4 --engine "$engine" --format json \

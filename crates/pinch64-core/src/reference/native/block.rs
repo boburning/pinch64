@@ -28,7 +28,9 @@ const MAX_BLOCKS: usize = 256;
 const MAX_EMPTY_ENTRIES: u8 = 8;
 const RETRY_INTERVAL: u8 = 64;
 const MIN_WORDS: usize = 6;
-const MAX_WORDS: usize = 24;
+// Use the full native block capacity. Splitting long hot paths earlier
+// can leave the rest of the basic block to ordinary execution.
+const MAX_WORDS: usize = 32;
 
 #[derive(Default)]
 pub(super) struct Cache {
