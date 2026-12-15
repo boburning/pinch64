@@ -7,6 +7,11 @@ diagnostic ([M1-03](https://github.com/boburning/pinch64/issues/23)). It builds
 
 ## Install the cartridge core in RetroArch
 
+**Upgrading?** Before replacing the core, close RetroArch and back up the
+current core, saves and states together. Before opening a game, turn off
+automatic state loading and [check save protection](#protect-saves-from-state-loads).
+An earlier profile can still allow a state to overwrite newer progress.
+
 Follow the [renderer setup](../../docs/DEVELOPMENT.md#parallel-rdp-fixtures)
 for a C++17 compiler and Vulkan runtime. From the workspace root run
 
@@ -40,10 +45,6 @@ The info file identifies the system as `nintendo_64`. Without it, querying
 The file advertises cartridge extensions only. Load diagnostic `.bin`
 files explicitly. Cartridge save memory is supported independently of save
 states.
-
-**Upgrading?** Before opening a game, turn off RetroArch's automatic state
-loading and [check save protection](#protect-saves-from-state-loads).
-An earlier profile can still allow a state to overwrite newer progress.
 
 ### Try native CPU execution
 

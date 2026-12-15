@@ -2307,7 +2307,7 @@ fn assert_protection_notice(reason: &str) {
     let text = &notices[0].text;
     let first_line = text.lines().next().unwrap();
     assert!(first_line.contains("No load"), "{text}");
-    assert!(first_line.contains(reason), "{text}");
+    assert!(first_line.contains(&format!("({reason})")), "{text}");
 }
 
 #[test]
