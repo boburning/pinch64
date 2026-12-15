@@ -288,11 +288,13 @@ The cache holds no borrowed guest memory. It stays out of snapshots and
 off disk. Opening a new session starts with an empty engine.
 
 If Cranelift returns an error finalizing a CPU loop or block, the engine
-retains the reason and stops new CPU compilation for the session. It
+retains the reason and stops new CPU compilation for its lifetime. It
 never obtains an entry for that code. There is no retry to charge against
 the block budget. Validation and lowering errors remain local to the plan.
 Previously published code still needs the usual guards. A transient
-finalization failure can therefore reduce coverage until a new session.
+finalization failure can therefore reduce coverage until the host creates
+a new engine. A restart preserves the failure. The SDL desktop adapter
+creates a new engine on reset or state load.
 This handles returned errors only. The provider can still panic on some
 instruction-cache synchronization failures.
 

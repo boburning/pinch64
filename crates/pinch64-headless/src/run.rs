@@ -708,9 +708,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         report
     });
     #[cfg(feature = "native-cpu")]
-    if let Some(reason) = native.as_ref().and_then(|cpu| cpu.publication_failure()) {
-        eprintln!("native CPU compilation stopped after code publication failed ({reason})");
-    }
+    crate::report_publication_failure(native.as_ref());
     #[cfg(feature = "native-cpu")]
     if options.require_native_retirement {
         let stats = native.as_ref().expect("native engine required").stats();
