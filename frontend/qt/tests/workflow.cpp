@@ -4007,8 +4007,15 @@ void Workflow::importRecoverySave()
     QCOMPARE(player.phase(), PlayerModel::Home);
     QVERIFY(player.recoveryFeedback().isEmpty());
     QVERIFY(!notice->isVisible());
-    QTRY_VERIFY(visibleFocus(open));
+    QTRY_VERIFY(visibleFocus(importSave));
+    QTest::keyClick(window, Qt::Key_Space);
+    QTRY_VERIFY(pickerReady(window, sourcePicker));
+    QVERIFY(QMetaObject::invokeMethod(sourcePicker, "reject"));
+    waitForPlayer();
+    QTRY_VERIFY(visibleFocus(importSave));
     QVERIFY(!QFile::exists(savePath));
+    QCOMPARE(readBytes(source.fileName()), original);
+    QCOMPARE(readBytes(receipt.fileName()), expectedReceipt);
 
     // An edited save still has the matching name and size.
     auto corrupted = original;
