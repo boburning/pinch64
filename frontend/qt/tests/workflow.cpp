@@ -2087,6 +2087,12 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     QTest::keyClick(window, Qt::Key_Escape);
     QTRY_COMPARE(player.phase(), PlayerModel::Paused);
     const auto protectedTicks = player.guestTicks();
+#ifdef PINCH64_QT_NATIVE_CPU
+    // No guest instruction ran between the refused Pak load and loading
+    // the replacement state. A reset on refusal would lose the live block.
+    const auto beforeRefusal = currentCpu().toObject().value("reused_retired").toInteger();
+    QVERIFY(beforeRefusal > 0);
+#endif
     press(progressButton);
     QTRY_VERIFY(visibleFocus(closeProgress));
     press(loadState);
@@ -2094,6 +2100,17 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     QCOMPARE(player.guestTicks(), protectedTicks);
     QCOMPARE(durablePrefix(), QByteArray::fromHex("00000002"));
     press(closeProgress);
+#ifdef PINCH64_QT_NATIVE_CPU
+    // A paused report alone would still show the previous step's counters.
+    press(resume);
+    QTRY_COMPARE(player.phase(), PlayerModel::Playing);
+    QTRY_VERIFY(view->hasActiveFocus());
+    QTRY_VERIFY(player.guestTicks() > protectedTicks);
+    QTest::keyClick(window, Qt::Key_Escape);
+    QTRY_COMPARE(player.phase(), PlayerModel::Paused);
+    QVERIFY(currentCpu().toObject().value("reused_retired").toInteger() > beforeRefusal);
+    QCOMPARE(durablePrefix(), QByteArray::fromHex("00000002"));
+#endif
     press(returnButton);
     QTRY_COMPARE(player.phase(), PlayerModel::Home);
     QVERIFY(save.open(QIODevice::ReadOnly));
