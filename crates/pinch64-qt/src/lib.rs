@@ -302,8 +302,9 @@ extern "C" fn pinch_player_swap_gamepads(
     first: usize,
     second: usize,
     revision: u32,
+    replace: bool,
 ) -> bool {
-    player.swap_gamepads(first, second, revision)
+    player.swap_gamepads(first, second, revision, replace)
 }
 
 #[unsafe(no_mangle)]

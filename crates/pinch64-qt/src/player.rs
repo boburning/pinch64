@@ -1054,7 +1054,13 @@ impl Player {
         pad.connected().then(|| pad.name().unwrap_or_default())
     }
 
-    pub(crate) fn swap_gamepads(&mut self, first: usize, second: usize, revision: u32) -> bool {
+    pub(crate) fn swap_gamepads(
+        &mut self,
+        first: usize,
+        second: usize,
+        revision: u32,
+        replace: bool,
+    ) -> bool {
         let output = self.exchange.output.lock().unwrap();
         if output.phase != Phase::Paused || output.pending != Pending::None {
             return false;
@@ -1070,7 +1076,12 @@ impl Player {
         // whole list before acting on the revision shown in the dialog.
         io.pump_events(None, true);
         self.sampled_menu = None;
-        if io.gamepad_revision != revision || io.missing & (1 << second) != 0 {
+        // Ordinary moves must never consume a reservation. A replacement
+        // must still target the missing seat shown when it was chosen.
+        if io.gamepad_revision != revision
+            || (io.missing & (1 << second) != 0) != replace
+            || (replace && !self.window_focused)
+        {
             return false;
         }
         let Some(pads) = io.gamepads.as_mut() else {
@@ -1081,7 +1092,16 @@ impl Player {
         if destination == Presence::Empty && pads.pad(second).is_none() {
             return false;
         }
-        if first == 0 || second == 0 {
+        if replace {
+            if first >= gamepad::PORTS || pads.pad(second).is_some() {
+                return false;
+            }
+            mask_menu_buttons(
+                &mut io.menu_buttons_held[first],
+                true,
+                &mut pads.states()[first],
+            );
+        } else if first == 0 || second == 0 {
             // Reserve buttons against the old ownership before moving its
             // mask. A press can arrive between the last poll and this swap.
             mask_menu_buttons(&mut io.menu_buttons_held[0], true, &mut pads.states()[0]);
@@ -1091,6 +1111,13 @@ impl Player {
         }
         io.gamepad_revision = io.gamepad_revision.wrapping_add(1);
         io.menu_buttons_held.swap(first, second);
+        if replace {
+            io.missing &= !(1 << second);
+            io.reconnect_port = None;
+            if io.missing == 0 {
+                io.assign_unclaimed();
+            }
+        }
         true
     }
 
@@ -3059,12 +3086,12 @@ mod tests {
         player.set_keys(0, false, true);
         player.poll(true, |_| {});
         let revision = player.sdl.as_ref().unwrap().gamepad_revision;
-        assert!(!player.swap_gamepads(0, 2, revision));
-        assert!(!player.swap_gamepads(0, 4, revision));
+        assert!(!player.swap_gamepads(0, 2, revision, false));
+        assert!(!player.swap_gamepads(0, 4, revision, false));
         buttons.set_virtual_button(0, true).unwrap();
         player.poll(true, |_| {});
-        assert!(player.swap_gamepads(0, 1, revision));
-        assert!(!player.swap_gamepads(1, 0, revision));
+        assert!(player.swap_gamepads(0, 1, revision, false));
+        assert!(!player.swap_gamepads(1, 0, revision, false));
         assert!(player.gamepad_name(0).is_none());
         assert!(player.gamepad_name(1).is_some());
         player.exchange.output.lock().unwrap().phase = Phase::Playing;
@@ -3083,20 +3110,49 @@ mod tests {
             [Some(0x4000), Some(0x8000), None, Some(0)]
         );
         let next = player.sdl.as_ref().unwrap().gamepad_revision;
-        assert!(!player.swap_gamepads(1, 0, next));
+        assert!(!player.swap_gamepads(1, 0, next, false));
         player.exchange.output.lock().unwrap().phase = Phase::Paused;
-        assert!(player.swap_gamepads(1, 0, next));
+        assert!(player.swap_gamepads(1, 0, next, false));
         let other = attach();
         player.poll(true, |_| {});
         let both = player.sdl.as_ref().unwrap().gamepad_revision;
-        assert!(player.swap_gamepads(0, 1, both));
+        assert!(player.swap_gamepads(0, 1, both, false));
         drop(other);
         player.poll(true, |view| {
             assert_eq!(view.missing_gamepads, 1);
         });
         let missing = player.sdl.as_ref().unwrap().gamepad_revision;
-        assert!(!player.swap_gamepads(1, 0, missing));
-        assert!(player.swap_gamepads(1, 3, missing));
+        assert!(!player.swap_gamepads(1, 0, missing, false));
+        assert!(player.swap_gamepads(1, 3, missing, false));
+        let moved = player.sdl.as_ref().unwrap().gamepad_revision;
+        assert!(!player.swap_gamepads(3, 0, missing, true));
+        assert!(!player.swap_gamepads(3, 1, moved, true));
+        player.set_keys(0, false, false);
+        assert!(!player.swap_gamepads(3, 0, moved, true));
+        player.set_keys(0, false, true);
+        assert!(player.reconnect_gamepad(Some(0), moved));
+        assert!(player.swap_gamepads(3, 0, moved, true));
+        let io = player.sdl.as_ref().unwrap();
+        assert_eq!(io.missing, 0);
+        assert_eq!(io.reconnect_port, None);
+        assert!(player.gamepad_name(3).is_none());
+        player.exchange.output.lock().unwrap().phase = Phase::Playing;
+        player.set_keys(0, true, true);
+        let read = |player: &mut Player| {
+            player.poll(true, |_| {});
+            player
+                .exchange
+                .input
+                .lock()
+                .unwrap()
+                .gameplay(presence)
+                .map(|pad| pad.map(|p| p.buttons))
+        };
+        assert_eq!(read(&mut player), [Some(0), None, None, Some(0)]);
+        buttons.set_virtual_button(0, false).unwrap();
+        read(&mut player);
+        buttons.set_virtual_button(0, true).unwrap();
+        assert_eq!(read(&mut player), [Some(0x8000), None, None, Some(0)]);
         drop(buttons);
         drop(pad);
         player.exchange.output.lock().unwrap().phase = Phase::Home;

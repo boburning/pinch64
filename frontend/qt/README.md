@@ -423,6 +423,9 @@ keyboard or pointer for menus when controller 1 has no gamepad.
 Choose **Swap here** on a second gamepad to exchange their ports. Paks
 and button settings stay with their ports. Moves and swaps apply to the
 current connections. A disconnected seat stays reserved for **Reconnect**.
+To fill that seat with a gamepad already assigned elsewhere, choose
+**Select** on that gamepad and **Replace** on the disconnected controller.
+This leaves the original port without that pad. Its Pak stays with the port.
 If a device connects or disconnects during selection, choose again.
 
 In Pause, open **Gamepad controls…** and choose a controller. If a connected

@@ -1224,12 +1224,12 @@ QString PlayerModel::centerStick(int port, quint32 revision, bool reset)
     return {};
 }
 
-bool PlayerModel::swapGamepads(int first, int second, quint32 revision)
+bool PlayerModel::swapGamepads(int first, int second, quint32 revision, bool replace)
 {
     if (!m_player || first < 0 || second < 0)
         return false;
     const bool accepted = pinch_player_swap_gamepads(
-        m_player.get(), std::size_t(first), std::size_t(second), revision);
+        m_player.get(), std::size_t(first), std::size_t(second), revision, replace);
     // A stale choice can still have consumed hotplug updates.
     ++m_requestGeneration;
     poll(true);
