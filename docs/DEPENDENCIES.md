@@ -806,10 +806,13 @@ commit when pinned). The submodule checkout stays at the export's pinned tree.
   Upstream computes 1-cycle texture LOD as in 2-cycle mode, from the larger
   of the current pixel's X and Y coordinate steps. angrylion-rdp-plus takes
   it from the next two pixels on the span (`tclod_1cycle_current_simple` and
-  `tclod_1cycle_next`). Near a span's end it compares the next pixel with the
-  previous one, or uses the next line's first two pixels. The patch follows
-  angrylion, without hardware confirmation. A survey of owned retail images
-  found 1-cycle LOD in 10 of 108. It grows the shader bank by about 2%. The
+  `tclod_1cycle_next`). When a next line exists, near a span's end it
+  compares the next pixel with the previous one, or uses the next line's first
+  two pixels. The patch follows angrylion, without hardware confirmation. With
+  a combiner that reads TEXEL1, the next pixel's texel keeps the current
+  pixel's LOD tile, where angrylion uses the next pixel's. Upscaled rendering
+  is untested. A survey of owned retail images found 1-cycle LOD in 10 of 108.
+  The patch grows the shader bank by under 2%. The
   [generated bank record](../crates/pinch64-rdp/generated/README.md) gives
   the current hash. `build.rs` stages the export's `parallel-rdp/` files in
   `OUT_DIR` with the committed bank, because upstream includes it relative

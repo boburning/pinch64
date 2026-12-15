@@ -7,22 +7,28 @@ cycle1-texel1.patch.
 
 --- a/parallel-rdp/shaders/shading.h
 +++ b/parallel-rdp/shaders/shading.h
-@@ -207,8 +207,58 @@ bool shade_pixel(int x, int y, uint prim
+@@ -195,7 +195,8 @@ bool shade_pixel(int x, int y, uint prim
+ 		if ((setup_flags & TRIANGLE_SETUP_NATIVE_LOD_BIT) != 0)
+ 			tex_interpolation_direction *= SCALING_FACTOR;
+ 
+-	interpolate_stz(span_setup.stzw, attr.dstzw_dx, attr.dstzw_dy, dx, coverage, perspective, uses_lod,
++	// 1-cycle LOD takes its own samples below.
++	interpolate_stz(span_setup.stzw, attr.dstzw_dx, attr.dstzw_dy, dx, coverage, perspective, uses_lod && multi_cycle,
+ 	                tex_interpolation_direction, st, st_dx, st_dy, z, perspective_overflow);
+ 
+ 	// Sample textures.
+@@ -207,7 +208,54 @@ bool shade_pixel(int x, int y, uint prim
  	i16 lod_frac;
  	if (uses_lod)
  	{
 -		compute_lod_2cycle(tile0, tile1, lod_frac, max_level, min_lod, st, st_dx, st_dy, perspective_overflow,
--		                   tex_lod_en, sharpen_lod_en, detail_lod_en);
-+		if (multi_cycle)
-+		{
-+			compute_lod_2cycle(tile0, tile1, lod_frac, max_level, min_lod, st, st_dx, st_dy, perspective_overflow,
-+			                   tex_lod_en, sharpen_lod_en, detail_lod_en);
-+		}
-+		else
++		ivec2 lod_st = st, lod_st_dx = st_dx, lod_st_dy = st_dy;
++		bool lod_overflow = perspective_overflow;
++		if (!multi_cycle)
 +		{
 +			// In 1-cycle mode angrylion-rdp-plus (tclod_1cycle_current_simple and tclod_1cycle_next) takes LOD
-+			// from the next two pixels along the span, with no Y derivative. Near a span's end it looks back one
-+			// pixel, or at a long span's end it uses the next line's first two pixels.
++			// from the next two pixels along the span, with no Y derivative. When a next line exists, near a
++			// span's end it looks back one pixel, or at a long span's end it uses the next line's first two pixels.
 +			int line_index = SCALING_FACTOR * span_offsets.offset + (y - SCALING_FACTOR * span_offsets.ylo + 1);
 +			bool valid_line = uint(span_setups.elems[line_index].valid_line) != 0u;
 +			int span_end = flip ? span_setup.end_x : span_setup.start_x;
@@ -48,23 +54,22 @@ cycle1-texel1.patch.
 +					far_stw = stw + 2 * step_stw;
 +			}
 +
-+			ivec2 next_st, far_st;
-+			bool lod_overflow = false;
++			lod_overflow = false;
 +			if (perspective)
 +			{
-+				next_st = perspective_divide(next_stw >> 16, lod_overflow);
-+				far_st = perspective_divide(far_stw >> 16, lod_overflow);
++				lod_st = perspective_divide(next_stw >> 16, lod_overflow);
++				lod_st_dx = perspective_divide(far_stw >> 16, lod_overflow);
 +			}
 +			else
 +			{
-+				next_st = no_perspective_divide(next_stw >> 16);
-+				far_st = no_perspective_divide(far_stw >> 16);
++				lod_st = no_perspective_divide(next_stw >> 16);
++				lod_st_dx = no_perspective_divide(far_stw >> 16);
 +			}
-+
 +			// With the Y sample equal to the base, only the X difference counts.
-+			compute_lod_2cycle(tile0, tile1, lod_frac, max_level, min_lod, next_st, far_st, next_st, lod_overflow,
-+			                   tex_lod_en, sharpen_lod_en, detail_lod_en);
++			lod_st_dy = lod_st;
 +		}
++
++		compute_lod_2cycle(tile0, tile1, lod_frac, max_level, min_lod, lod_st, lod_st_dx, lod_st_dy, lod_overflow,
+ 		                   tex_lod_en, sharpen_lod_en, detail_lod_en);
  	}
  
- 	i16x4 texel0, texel1;

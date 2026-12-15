@@ -63,11 +63,10 @@
 //! RGB channel, which the 16-bit framebuffer keeps as its top five bits.
 //! In 1-cycle mode the case's selection goes in both combiner cycles. Point
 //! sampling, no perspective. 1-cycle LOD follows angrylion's next-pixel rules
-//! through Pinch64's `one-cycle-lod.patch` (#1214). Not covered: 1-cycle LOD
-//! with TEXEL1 (`render_spans_1cycle_complete`), a long span's last pixel
-//! (the next line's two pixels give the same LOD as stepping on without
-//! perspective), the detail and sharpen blends themselves, perspective, and
-//! LOD from coordinates far enough apart to clamp.
+//! through Pinch64's `one-cycle-lod.patch` (#1214), span ends included. Not
+//! covered: 1-cycle LOD with TEXEL1 (`render_spans_1cycle_complete`), the
+//! detail and sharpen blends themselves, perspective, and LOD from
+//! coordinates far enough apart to clamp.
 
 mod common;
 
@@ -204,22 +203,45 @@ fn texture_triangle(case: &Case, x0: i32, y0: i32) -> Vec<u32> {
     texture_shape(case, x0, y0, None)
 }
 
-/// `texture_triangle`, or with `right` a rectangle whose right edges M and L
-/// are vertical at `right` (a 16.16 X).
-fn texture_shape(case: &Case, x0: i32, y0: i32, right: Option<u32>) -> Vec<u32> {
+/// A rectangle of `LEG` lines from column 0 of its cell to a right edge a
+/// quarter pixel into column `last`, as in `two_cycle_texture.rs`, so that
+/// column is covered and ends or starts the span.
+#[derive(Clone, Copy)]
+struct Rect {
+    /// Major edge H on the left, spans walking right (angrylion's flip), or
+    /// on the right, walking left.
+    left_major: bool,
+    last: i32,
+}
+
+/// `texture_triangle`, or the rectangle `rect`. Its edges are vertical; the
+/// major edge, where the coefficients apply, is H.
+fn texture_shape(case: &Case, x0: i32, y0: i32, rect: Option<Rect>) -> Vec<u32> {
     let y = |v: i32| (v << 2) as u32 & 0x3fff;
     let x = |v: i32| (v << 16) as u32;
     let bottom = y0 + LEG;
-    let (xl, xm, dxmdy) = match right {
-        Some(right) => (right, right, 0),
-        None => (x(x0 + LEG), x(x0), 1 << 16),
+    let (left_major, xl, xh, xm, dxmdy) = match rect {
+        Some(Rect { left_major, last }) => {
+            let left = x(x0);
+            let right = x(x0 + last) | 0x4000;
+            if left_major {
+                (true, right, left, right, 0)
+            } else {
+                (false, left, right, left, 0)
+            }
+        }
+        None => (true, x(x0 + LEG), x(x0), x(x0), 1 << 16),
     };
     let mut words = vec![
-        0x0a << 24 | 1 << 23 | case.max_level << 19 | case.prim_tile << 16 | y(bottom),
+        0x0a << 24
+            | u32::from(left_major) << 23
+            | case.max_level << 19
+            | case.prim_tile << 16
+            | y(bottom),
         y(bottom) << 16 | y(y0),
         xl,
         0,
-        x(x0),
+        xh,
         0,
         xm,
         dxmdy,
@@ -629,64 +651,37 @@ fn one_cycle_lod_ignores_y_away_from_span_ends() {
     ]);
 }
 
-/// Near a span's end angrylion's 1-cycle LOD stops looking two pixels ahead
-/// (tcoord.c lines 700–740, the same rules as `tclod_1cycle_next` for drawn
-/// pixels). When a next line exists, the second-to-last pixel of a long span
-/// (`lodlength` over 7) and the last pixel of a 7-long span compare the next
-/// pixel with the previous one, two steps apart, so the LOD doubles. The last
-/// pixel of a long span compares the next line's first two pixels. Without a
-/// next line every pixel looks ahead.
-///
-/// Each case is a rectangle of `LEG` lines whose vertical right edge ends a
-/// quarter pixel into its last column, as in `two_cycle_texture.rs`, so that
-/// column is the span's covered end: column 11 (`lodlength` 11) or column 7
-/// (`lodlength` 7). S changes by 3 texels per pixel along X only, which is
-/// LOD tile 1; two steps apart it is 6, tile 2. A back step's difference is
-/// negative and reads one less (`tclod_4x17_to_15`), which 3 tolerates and 2
-/// would not. paraLLEl-RDP's 2-cycle LOD gives tile 1 everywhere.
-#[test]
-fn one_cycle_lod_steps_back_near_a_span_end() {
-    let case = one(
-        "span end",
-        [3.0, 0.0],
-        [0.0, 0.0],
-        Show::Texel0,
-        Expect::Tile(1),
-    );
-    let cases = [case, case];
-    let last_columns = [11, 7];
-    let mut rdp = draw(&cases, |_, x0, y0| {
-        let i = if x0 == origin(0).0 { 0 } else { 1 };
-        texture_shape(
-            &case,
-            x0,
-            y0,
-            Some(((x0 + last_columns[i]) << 16 | 0x4000) as u32),
-        )
+/// Draws `case` as each of `rects` and checks every covered pixel against
+/// `tile(rect, row, column)`, and the column right of the rectangle.
+fn check_rects(case: Case, rects: &[Rect], tile: impl Fn(Rect, i32, i32) -> u32) {
+    let cases = vec![case; rects.len()];
+    let mut rdp = draw(&cases, |case, x0, y0| {
+        let i = (0..rects.len()).find(|&i| origin(i) == (x0, y0)).unwrap();
+        texture_shape(case, x0, y0, Some(rects[i]))
     });
     let mut mismatches = Vec::new();
-    for (i, last) in last_columns.into_iter().enumerate() {
+    for (i, &rect) in rects.iter().enumerate() {
         let (x0, y0) = origin(i);
-        // The column whose LOD doubles while a next line exists.
-        let doubled = if last == 11 { 10 } else { 7 };
+        let side = if rect.left_major { "left" } else { "right" };
         for row in 0..LEG {
-            let next_line = row < LEG - 1;
-            for column in 0..=last {
-                let tile = if next_line && column == doubled { 2 } else { 1 };
-                let expected = color(Expect::Tile(tile));
+            for column in 0..=rect.last {
+                let expected = color(Expect::Tile(tile(rect, row, column)));
                 let (x, y) = ((x0 + column) as u32, (y0 + row) as u32);
                 let actual = pixel16(&mut rdp, FB, FB_WIDTH, x, y) & !1;
                 if actual != expected {
                     mismatches.push(format!(
-                        "last column {last} ({column}, {row}): {actual:#06x}, expected {expected:#06x}"
+                        "{side} major, last column {} ({column}, {row}): {actual:#06x}, \
+                         expected {expected:#06x}",
+                        rect.last
                     ));
                 }
             }
-            let (x, y) = ((x0 + last + 1) as u32, (y0 + row) as u32);
+            let (x, y) = ((x0 + rect.last + 1) as u32, (y0 + row) as u32);
             let actual = pixel16(&mut rdp, FB, FB_WIDTH, x, y);
             if actual != BACKGROUND {
                 mismatches.push(format!(
-                    "last column {last} outside ({x}, {y}): {actual:#06x}"
+                    "{side} major, last column {} outside ({x}, {y}): {actual:#06x}",
+                    rect.last
                 ));
             }
         }
@@ -697,4 +692,96 @@ fn one_cycle_lod_steps_back_near_a_span_end() {
         mismatches.len(),
         mismatches[..mismatches.len().min(24)].join("\n")
     );
+}
+
+/// Near a span's end angrylion's 1-cycle LOD stops looking two pixels ahead
+/// (tcoord.c lines 700–740, the same rules as `tclod_1cycle_next` for drawn
+/// pixels). Only when a next line exists, the second-to-last pixel of a long
+/// span (`lodlength` over 7) and the last pixel of a 7-long span compare the
+/// next pixel with the previous one, two steps apart, so the LOD doubles.
+///
+/// Spans walk from the major edge (angrylion `rx`) to the other (`lx`), so a
+/// left-major span ends at its right column and a right-major span at
+/// column 0. `lodlength` is the last column: 11, 8, 7 or 6. S changes by 3
+/// texels per pixel along X only, which is LOD tile 1; two steps apart it is
+/// 6, tile 2. A negative difference reads one less (`tclod_4x17_to_15`),
+/// which 3 tolerates and 2 would not. Upstream paraLLEl-RDP's 2-cycle LOD
+/// gives tile 1 everywhere.
+#[test]
+fn one_cycle_lod_steps_back_near_a_span_end() {
+    let case = one(
+        "span end",
+        [3.0, 0.0],
+        [0.0, 0.0],
+        Show::Texel0,
+        Expect::Tile(1),
+    );
+    let rects: Vec<Rect> = [true, false]
+        .into_iter()
+        .flat_map(|left_major| [11, 8, 7, 6].map(|last| Rect { left_major, last }))
+        .collect();
+    check_rects(case, &rects, |rect, row, column| {
+        let length = rect.last;
+        // The pixel's place along the span's walk.
+        let j = if rect.left_major {
+            column
+        } else {
+            length - column
+        };
+        let doubled = match length {
+            8.. => j == length - 1,
+            7 => j == length,
+            _ => false,
+        };
+        if row < LEG - 1 && doubled { 2 } else { 1 }
+    });
+}
+
+/// At a long span's last pixel, when a next line exists, angrylion's 1-cycle
+/// LOD compares the next line's first pixel with the one after it. Without
+/// perspective this still differs from looking ahead: coordinates truncate to
+/// whole 1/32 texels (`>> 16`), so a difference depends on where the sum
+/// falls. S changes by 63.5/32 texels per pixel and 0.5/32 per line, so
+/// lines alternate between differences of 63 (tile 0) and 64 (tile 1). The
+/// expectation models `tclod_1cycle_current_simple` for a left-major span
+/// whose coefficients start at 0 on column 0.
+#[test]
+fn one_cycle_lod_takes_a_long_span_end_from_the_next_line() {
+    let case = one(
+        "next line",
+        [63.5 / 32.0, 0.0],
+        [0.5 / 32.0, 0.0],
+        Show::Texel0,
+        Expect::Tile(0),
+    );
+    let rect = Rect {
+        left_major: true,
+        last: 11,
+    };
+    // S in 1/32 texels with 16 fraction bits, at a line and column.
+    let ds = (63.5 * 65536.0) as i32;
+    let ds_line = (0.5 * 65536.0) as i32;
+    let s = |row: i32, column: i32| row * ds_line + column * ds;
+    check_rects(case, &[rect], |rect, row, column| {
+        let length = rect.last;
+        let next_line = row < LEG - 1;
+        let (next, far) = if next_line && column == length {
+            (s(row + 1, 0), s(row + 1, 1))
+        } else if next_line && column == length - 1 {
+            (s(row, column + 1), s(row, column - 1))
+        } else {
+            (s(row, column + 1), s(row, column + 2))
+        };
+        let difference = (far >> 16) - (next >> 16);
+        let lod = if difference < 0 {
+            -difference - 1
+        } else {
+            difference
+        };
+        if lod < 32 {
+            0
+        } else {
+            (lod >> 5).ilog2() as u32
+        }
+    });
 }
