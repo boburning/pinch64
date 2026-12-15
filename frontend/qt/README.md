@@ -282,6 +282,14 @@ If the native PipeWire connection breaks, the player releases the
 disconnected devices and retries playback. A temporary gap in requests
 alone does not restart audio.
 
+An open device may stop requesting audio or take time to start. The
+player keeps the newest 250 ms of converted output when the queue fills.
+If at least 50 ms of output overflows without a positive pull, the next
+pull skips older audio, keeping the actual request plus up to 100 ms in
+reserve. This gives the worker extra time to catch up if several pulls
+arrive together. Normal rate steering still targets 50 ms. Audio already
+submitted to SDL or the device can still play.
+
 The worker also owns the shared cartridge session, host pacing,
 renderer and ordinary cartridge save.
 It accepts a single pending operation and publishes completion at a session
@@ -1008,7 +1016,8 @@ totals. `batches` counts processed guest audio batches. `unavailable_batches`
 counts those skipped because the output was unavailable or reset during
 conversion. `peak_queued_frames` measures the largest queue after a delivery,
 including startup silence. `dropped_frames` counts output discarded at the
-queue limit. Both use 48 kHz stereo frames.
+12,000-frame limit, oldest first, including any excess at the start of a
+single oversized delivery. Both use 48 kHz stereo frames.
 
 A `dry_restarts` event means the producer saw fewer than 16 frames before a
 continuing batch. If the callback received everything it requested, the
@@ -1055,6 +1064,13 @@ Measurement starts with the first queued batch, including startup silence.
 Pause, a gap in guest batches, a state load or a device reset disarms the
 signal until new output. The counters survive those breaks and reset for
 a new game.
+
+`audio_callback.trimmed_frames` counts the additional frames skipped when
+pulls resume after an overflow. For example, if 2,400 frames overflow
+without a positive pull, a subsequent 512-frame request trims 6,688 frames
+from a full queue, supplies all 512 and leaves 4,800. A zero-length
+request leaves the trim pending. Clearing the queue cancels it. The
+session total includes trims while draining a guest's final audio.
 
 In the same object, `failed_writes` counts SDL stream submissions that
 returned an error. `failed_write_frames` totals the 48 kHz stereo frames

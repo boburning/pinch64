@@ -216,6 +216,131 @@ fn queue_limit_counts_only_frames_that_do_not_fit() {
     assert_eq!(buffer.queue.lock().unwrap().frames.len(), capacity);
     assert_eq!(mixer.health.peak_frames, u64::from(Sound::MAX_QUEUE));
     assert_eq!(mixer.health.dropped_frames, 2);
+    let frames = pull_frames(&buffer, capacity);
+    assert_eq!(&frames[capacity - 4..], &mixer.output);
+    assert_eq!(buffer.snapshot().pulls.trimmed_frames, 0);
+}
+
+#[test]
+fn stalled_device_resumes_with_the_latest_request_and_reserve() {
+    let target = Sound::TARGET_QUEUE as usize;
+    let capacity = Sound::MAX_QUEUE as usize;
+    for requested in [
+        32,
+        512,
+        target,
+        7_199,
+        7_200,
+        capacity - 1,
+        capacity,
+        capacity + 3,
+    ] {
+        let buffer = available_buffer();
+        let mut mixer = Mixer::default();
+        // The device opens before its first callback. Keep a chronological
+        // record of the converter's stereo output, independent of the queue.
+        let mut converted = Vec::new();
+        for step in 1..=24 {
+            let mut field = batch(800);
+            field.samples.fill([step, -step]);
+            mixer.deliver(&buffer, &[field]);
+            converted.extend_from_slice(&mixer.output);
+        }
+        assert!(converted.len() > capacity + target);
+        assert_eq!(
+            mixer.health.dropped_frames,
+            (converted.len() - capacity) as u64
+        );
+        assert_eq!(mixer.health.startup_silence_frames, target as u64);
+        assert!(pull_frames(&buffer, 0).is_empty());
+        assert_eq!(buffer.snapshot().queued_frames, capacity as u64);
+
+        // Leave up to 100 ms of stereo frames after the actual pull.
+        let retained = (requested + 4_800).min(capacity);
+        let expected = &converted[converted.len() - retained..];
+        let got = pull_frames(&buffer, requested);
+        let supplied = requested.min(capacity);
+        assert_eq!(got.len(), supplied);
+        assert_eq!(got.first(), expected.first(), "request of {requested}");
+        assert!(got == expected[..supplied]);
+        let after = buffer.snapshot();
+        assert_eq!(after.queued_frames, (retained - supplied) as u64);
+        assert_eq!(after.pulls.requests, 1);
+        assert_eq!(after.pulls.trimmed_frames, (capacity - retained) as u64);
+        assert_eq!(after.pulls.missing_frames, (requested - supplied) as u64);
+        assert!(pull_frames(&buffer, retained - supplied) == expected[supplied..]);
+    }
+}
+
+#[test]
+fn backlog_trim_requires_a_full_reserve_dropped_between_pulls() {
+    let target = Sound::TARGET_QUEUE as usize;
+    let capacity = Sound::MAX_QUEUE as usize;
+    let buffer = available_buffer();
+    let mut mixer = Mixer::default();
+    // Two smaller overflows, separated by real demand, must not combine.
+    for _ in 0..2 {
+        buffer.queue.lock().unwrap().frames.resize(capacity, PCM);
+        mixer.deliver(&buffer, &[batch(target - 1)]);
+        assert!(mixer.output.len() < target);
+        assert_eq!(pull_frames(&buffer, 1), vec![PCM]);
+        assert_eq!(buffer.snapshot().queued_frames, (capacity - 1) as u64);
+        assert_eq!(buffer.snapshot().pulls.trimmed_frames, 0);
+    }
+    assert!(mixer.health.dropped_frames > target as u64);
+
+    // At the target with a fresh resampler the ratio is exactly one.
+    // Adding a whole queue displaces exactly the original reserve.
+    mixer.clear(&buffer);
+    buffer.queue.lock().unwrap().frames.resize(target, PCM);
+    let drops = mixer.health.dropped_frames;
+    mixer.deliver(&buffer, &[batch(capacity)]);
+    assert_eq!(mixer.health.dropped_frames - drops, target as u64);
+
+    // Even if the guest goes silent, SDL still consumes the queue's tail.
+    mixer.deliver(&buffer, &[]);
+    assert_eq!(pull_frames(&buffer, 1).len(), 1);
+    let after = buffer.snapshot();
+    assert_eq!(after.queued_frames, 4_800);
+    assert_eq!(after.pulls.trimmed_frames, 7_199);
+    assert_eq!(after.pulls.requests, 2);
+    assert!(!buffer.low_reserve());
+    buffer.clear();
+    assert_eq!(
+        buffer.snapshot().pulls.trimmed_frames,
+        after.pulls.trimmed_frames
+    );
+    buffer.begin_session();
+    assert_eq!(buffer.snapshot().pulls.trimmed_frames, 0);
+}
+
+#[test]
+fn oversized_delivery_is_bounded_and_clear_forgets_the_stall() {
+    let capacity = Sound::MAX_QUEUE as usize;
+    let buffer = available_buffer();
+    let allocated = buffer.queue.lock().unwrap().frames.capacity();
+    let mut mixer = Mixer::default();
+    let mut large = batch(2 * capacity);
+    for (i, frame) in large.samples.iter_mut().enumerate() {
+        *frame = [i as i16, !(i as i16)];
+    }
+    mixer.deliver(&buffer, &[large]);
+    let skipped = mixer.output.len() - capacity;
+    assert!(skipped > Sound::TARGET_QUEUE as usize);
+    assert_eq!(mixer.health.dropped_frames, skipped as u64);
+    assert_eq!(mixer.health.startup_silence_frames, 0);
+    {
+        let queue = buffer.queue.lock().unwrap();
+        assert_eq!(queue.frames.capacity(), allocated);
+        assert!(queue.frames == &mixer.output[skipped..]);
+    }
+    buffer.clear();
+    mixer.deliver(&buffer, &[batch(800)]);
+    let before = buffer.snapshot().queued_frames;
+    assert!(before > u64::from(Sound::TARGET_QUEUE) + 1);
+    assert_eq!(pull_frames(&buffer, 1), vec![[0, 0]]);
+    assert_eq!(buffer.snapshot().queued_frames, before - 1);
+    assert_eq!(buffer.snapshot().pulls.trimmed_frames, 0);
 }
 
 // Run inside the player's serialized SDL ownership test.

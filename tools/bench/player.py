@@ -85,6 +85,8 @@ def sample(report):
                      "startup_silence_frames recovery_silence_frames dropped_frames peak_queued_frames")
     pulls = counters(session["audio_callback"], "requests short_pulls low_after_pull missing_frames "
                      "failed_writes failed_write_frames low_at_step_start")
+    if "trimmed_frames" in session["audio_callback"]:
+        pulls.update(counters(session["audio_callback"], "trimmed_frames"))
     require(audio["batches"] and pulls["requests"], "no active audio demand")
     short = pulls["short_pulls"]
     require(short <= pulls["low_after_pull"] <= pulls["requests"]
@@ -128,6 +130,7 @@ def compare(paths):
     samples = []
     retired = None
     native_by_build = {}
+    trims_by_build = {}
     for number, path in enumerate(paths, 1):
         try:
             report = json.loads(path.read_bytes(), object_pairs_hook=unique_keys,
@@ -145,6 +148,10 @@ def compare(paths):
             native = "native_retired" in metrics
             require(native_by_build.setdefault(run["executable_sha256"], native) == native,
                     "native CPU evidence changed for the same executable")
+            # Earlier players did not expose a backlog trim counter.
+            trims = "trimmed_frames" in metrics
+            require(trims_by_build.setdefault(run["executable_sha256"], trims) == trims,
+                    "trim counter availability changed for the same executable")
             if native:
                 total = metrics["native_retired"] + metrics["reference_retired"]
                 require(total and retired in (None, total), "zero or mismatched CPU retirement total")

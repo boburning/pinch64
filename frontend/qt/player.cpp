@@ -245,6 +245,7 @@ QString PlayerModel::diagnosticReport(QQuickWindow *window) const
             {QStringLiteral("missing_frames"), qint64(queue.pulls.missingFrames)},
             {QStringLiteral("failed_writes"), qint64(queue.pulls.failedWrites)},
             {QStringLiteral("failed_write_frames"), qint64(queue.pulls.failedWriteFrames)},
+            {QStringLiteral("trimmed_frames"), qint64(queue.pulls.trimmedFrames)},
             {QStringLiteral("low_at_step_start"), qint64(audio.lowAtStepStart)},
         });
         const auto &cpu = m_view.nativeCpu;

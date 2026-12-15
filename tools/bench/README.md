@@ -627,10 +627,12 @@ python3 -I tools/bench/player.py control.json candidate.json repeat-control.json
 
 Each sample retains its build hash and counters in capture order. Signed
 differences use the first sample as the baseline. Check repeat variation,
-late work, callback deficits, inserted silence, drops and available native
-CPU work separately. The comparator rejects different input digests,
-request counts, guest audio batch totals, window durations or reported
-backend and configuration mismatches. It needs active audio demand.
+late work, callback deficits, inserted silence, capacity drops, backlog
+trims and available native CPU work separately. A `trimmed_frames` delta
+requires both builds to report the counter. The comparator rejects
+different input digests, request counts, guest audio batch totals, window
+durations or reported backend and configuration mismatches. It needs
+active audio demand.
 Check actual controller reads, guest output and audible continuity separately.
 Qt omits cartridge identity and original save bytes. Keep input fingerprints
 and local reports private. A lower shortage count alone cannot establish

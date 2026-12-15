@@ -21,6 +21,7 @@ struct Queue {
     active: bool,
     short_since_delivery: bool,
     last_request: usize,
+    dropped_since_pull: usize,
     pulls: PullHealth,
 }
 
@@ -41,6 +42,7 @@ impl Default for AudioBuffer {
                 active: false,
                 short_since_delivery: false,
                 last_request: 0,
+                dropped_since_pull: 0,
                 pulls: PullHealth::default(),
             }),
             available: AtomicBool::new(false),
@@ -73,6 +75,7 @@ impl AudioBuffer {
         let mut queue = self.queue.lock().unwrap();
         if discard {
             queue.frames.clear();
+            queue.dropped_since_pull = 0;
             queue.reset = true;
         }
         queue.active = false;
@@ -90,6 +93,19 @@ impl AudioBuffer {
     }
 
     fn pull(&self, queue: &mut Queue, requested: usize, output: &mut Vec<[i16; 2]>) {
+        // A device can open long before its first pull, or go silent while
+        // still open. After losing a full reserve without any demand, skip
+        // stale audio once. Wait for the actual request so a large callback
+        // still gets every frame the full queue could have supplied.
+        let target = Sound::TARGET_QUEUE as usize;
+        if requested != 0 && std::mem::take(&mut queue.dropped_since_pull) >= target {
+            // Leave an extra target for bursts as pulls resume. The
+            // ordinary steering target stays at 50 ms.
+            let keep = requested.saturating_add(2 * target);
+            let trim = queue.frames.len().saturating_sub(keep);
+            queue.frames.drain(..trim);
+            queue.pulls.trimmed_frames += trim as u64;
+        }
         let supplied = requested.min(queue.frames.len());
         output.clear();
         output.extend(queue.frames.drain(..supplied));
@@ -107,7 +123,7 @@ impl AudioBuffer {
     }
 }
 
-/// Active-interval demand and session-wide SDL submission failures.
+/// Active-interval demand and session-wide backlog trims and submission failures.
 #[derive(Clone, Copy, Default)]
 #[repr(C)]
 struct PullHealth {
@@ -117,6 +133,7 @@ struct PullHealth {
     missing_frames: u64,
     failed_writes: u64,
     failed_write_frames: u64,
+    trimmed_frames: u64,
 }
 
 /// One observation under the queue lock, before SDL device conversion.
@@ -220,15 +237,22 @@ impl Mixer {
                 queue.frames.resize(Sound::TARGET_QUEUE as usize, [0, 0]);
                 self.health.recovery_silence_frames += u64::from(Sound::TARGET_QUEUE);
             }
-            let frames = &mut queue.frames;
-            // The device may have taken more frames during conversion.
-            let room = Sound::MAX_QUEUE as usize - frames.len();
-            frames.extend(self.output.iter().take(room).copied());
+            // Keep the newest PCM at the hard limit. The callback may have
+            // drained the queue during conversion. Even a single oversized
+            // batch must fit without first growing the device queue.
+            let capacity = Sound::MAX_QUEUE as usize;
+            let skipped = self.output.len().saturating_sub(capacity);
+            let incoming = &self.output[skipped..];
+            let evicted = incoming.len().saturating_sub(capacity - queue.frames.len());
+            queue.frames.drain(..evicted);
+            queue.frames.extend(incoming);
+            let dropped = skipped + evicted;
+            queue.dropped_since_pull = queue.dropped_since_pull.saturating_add(dropped);
             self.health.batches += 1;
             self.health.dry_restarts += u64::from(plan.underrun);
-            self.health.startup_silence_frames += startup_silence.min(room) as u64;
-            self.health.dropped_frames += self.output.len().saturating_sub(room) as u64;
-            self.health.peak_frames = self.health.peak_frames.max(frames.len() as u64);
+            self.health.startup_silence_frames += startup_silence.saturating_sub(skipped) as u64;
+            self.health.dropped_frames += dropped as u64;
+            self.health.peak_frames = self.health.peak_frames.max(queue.frames.len() as u64);
             queue.active = true;
             buffer
                 .low
