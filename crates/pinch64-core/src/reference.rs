@@ -216,6 +216,9 @@ impl Machine {
                         break exit;
                     }
                     if count != 0 {
+                        // RSP work can end between an idle branch and its
+                        // slot. An earlier backedge no longer names entry.
+                        observed_edge = None;
                         continue;
                     }
                 } else {

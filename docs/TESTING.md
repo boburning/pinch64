@@ -2295,6 +2295,9 @@ The shortcut can also advance a prefix of cached KSEG0 NOPs at a loop head. Chec
 the exact PC at stops inside the prefix and keep the next device access
 and branch in ordinary execution. The native engine can use these
 shortcuts during reference fallback. Count these retirements as reference work.
+With a cached flag wait at the head of an outer loop, end RSP execution
+between the wait branch and its load. Both a cold and a previously checked
+outer loop must resume the slot and preserve the final load interlock.
 A focused direct-stepping case or diagnostic control can isolate the mechanism
 when needed; it does not introduce a normal player-facing backend or fidelity mode.
 

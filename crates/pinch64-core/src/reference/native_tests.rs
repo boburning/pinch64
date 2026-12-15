@@ -3413,6 +3413,70 @@ fn native_loop_delivers_vi_interrupt_at_the_scheduled_line_boundary() {
 }
 
 #[test]
+fn native_idle_wait_in_an_outer_loop_resumes_the_live_slot_after_rsp_break() {
+    const WAIT: VirtualAddress = VirtualAddress(0xffff_ffff_8000_1000);
+    let outer = DelaySlot {
+        branch_pc: VirtualAddress(WAIT.0 + 12),
+        resume_pc: WAIT,
+    };
+    let program: Vec<_> = [
+        0x5040_ffff, // beql v0, zero, WAIT
+        0x8c62_fffc, // lw v0, -4(v1)
+        0x2484_0001, // addiu a0, a0, 1
+        0x5000_fffc, // beql zero, zero, WAIT
+        0,
+    ]
+    .into_iter()
+    .flat_map(u32::to_be_bytes)
+    .collect();
+    let mut seed =
+        Machine::load_kernel_test_program(PhysicalAddress(0x1000), WAIT, &program).unwrap();
+    seed.cop0.as_mut().unwrap().config |= 1; // Cached KSEG0.
+    seed.cpu.gpr[3] = 0xffff_ffff_8000_2004;
+    assert_eq!(seed.run_integer_ir(budget(2)).run.retired, 2); // Warm both caches.
+    seed.cpu.time = GuestTime::from_ticks(30);
+    seed.cpu_stall = Some(Default::default());
+
+    for warm in [true, false] {
+        let mut machine = copy(&seed);
+        let mut engine = NativeCpu::default();
+        if warm {
+            // Check the outer loop at its real head. The first branch
+            // immediately leaves generated code with no guest effect.
+            machine.device_deadlines = machine.next_device_deadlines();
+            assert_eq!(
+                machine.try_native_loop(&budget(20), 0, outer, &mut engine),
+                Some(0)
+            );
+            assert_eq!(engine.stats().compiled_regions, 1);
+        }
+        machine.cpu.pc = outer.branch_pc;
+        let rsp = machine.rsp.get_or_insert_with(Default::default);
+        rsp.enable_cpu_clock();
+        assert!(rsp.write_local_word(PhysicalAddress(0x0400_1000), 0)); // NOP
+        assert!(rsp.write_local_word(PhysicalAddress(0x0400_1004), 0x0d)); // BREAK
+        assert!(rsp.write_reg(PhysicalAddress(0x0404_0010), 1)); // Clear halt.
+        let mut ir = copy(&machine);
+
+        // The outer branch and slot retire at 31 and 32. BREAK at 33
+        // leaves the self-branch's load due. Nine branch/load pairs
+        // consume 18 ticks plus eight interlocks, with the ninth owed.
+        let expected = RunReport {
+            exit: ExecutionExit::BudgetExhausted,
+            retired: 20,
+        };
+        assert_eq!(ir.run_integer_ir(budget(20)).run, expected);
+        assert_eq!(machine.run_native(budget(20), &mut engine), expected);
+        assert_eq!(machine.cpu.time.ticks(), 58);
+        assert_eq!(machine.cpu.pc, WAIT);
+        assert_eq!(machine.cpu.delay_slot, None);
+        assert_eq!(machine.cpu_stall.unwrap().pending, 1);
+        assert_eq!(machine.cpu.gpr[4], 0);
+        assert_eq!(machine.state_digest(), ir.state_digest());
+    }
+}
+
+#[test]
 fn scheduled_dp_completion_bounds_generated_work_during_an_rsp_lead() {
     let mut machine = boot_loop();
     let start = machine.cpu.time;
