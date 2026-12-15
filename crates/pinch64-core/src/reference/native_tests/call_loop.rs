@@ -177,6 +177,8 @@ fn call_loop_counts_the_prefix_before_a_divide_and_trap_exit() {
 #[test]
 fn call_loop_charges_a_divide_even_without_a_load() {
     let (mut machine, edge) = warm(&PREFIX, &[0x0120_001a]); // div zero, t1, zero
+    // Warm-up left HI = 7 and LO = -1. Change both expected results.
+    machine.cpu.gpr[9] = (-5i64) as u64;
     let mut reference = copy(&machine);
     let ticks = machine.cpu.time.ticks();
     let mut engine = NativeCpu::default();
@@ -185,8 +187,8 @@ fn call_loop_charges_a_divide_even_without_a_load() {
         Some(9)
     );
     assert_eq!(machine.cpu.time.ticks(), ticks + 9 + 36);
-    assert_eq!(machine.hi_lo.hi, 7);
-    assert_eq!(machine.hi_lo.lo, u64::MAX);
+    assert_eq!(machine.hi_lo.hi, (-5i64) as u64);
+    assert_eq!(machine.hi_lo.lo, 1);
     assert_eq!(engine.stats().reads, 0);
     assert_eq!(reference.run(budget(9)).retired, 9);
     assert_eq!(machine.state_digest(), reference.state_digest());
