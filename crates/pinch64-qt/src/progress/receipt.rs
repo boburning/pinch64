@@ -91,6 +91,12 @@ pub(super) struct Verified {
     content: Vec<u8>,
 }
 
+impl Verified {
+    pub(super) fn binds_content(&self) -> bool {
+        !self.content.is_empty()
+    }
+}
+
 pub(super) fn verify(source: &Path, bytes: &[u8]) -> Option<Verified> {
     let receipt = source.with_file_name(NAME);
     let legacy = source.with_file_name("complete");
@@ -114,7 +120,7 @@ pub(super) fn verify(source: &Path, bytes: &[u8]) -> Option<Verified> {
 /// The legacy empty marker does not bind a card name to its bytes. Only a
 /// digest receipt can identify an exported replacement for an occupied card.
 pub(super) fn verify_replacement(source: &Path, bytes: &[u8]) -> Option<Verified> {
-    verify(source, bytes).filter(|verified| !verified.content.is_empty())
+    verify(source, bytes).filter(Verified::binds_content)
 }
 
 pub(super) fn check_card(source: &Path, bytes: &[u8]) -> Result<(), ImportError> {

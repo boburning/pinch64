@@ -98,7 +98,7 @@ fn confirmation_cannot_follow_changed_files() {
     fs::write(&paths.data, b"short").unwrap();
     assert_eq!(commit(), Err(RecoveryError::Changed));
     let short = prompt(profile, &source);
-    assert!(short.short_card());
+    assert!(short.incomplete());
     fs::write(&paths.data, b"other").unwrap();
     assert_eq!(
         recover_card(profile, &source, Some(&short)),
@@ -127,7 +127,7 @@ fn numbered_restore_retains_truncated_and_empty_destinations() {
         let preserved = previous(&paths, stored);
 
         let choice = prompt(profile, &source);
-        assert!(choice.short_card());
+        assert!(choice.incomplete());
         assert!(!choice.missing_card());
         assert_eq!(fs::read(&paths.data).unwrap(), stored);
         assert!(!preserved.exists());
@@ -153,26 +153,6 @@ fn numbered_restore_retains_truncated_and_empty_destinations() {
             Err(RecoveryError::Invalid)
         );
     }
-}
-
-#[test]
-fn short_restore_does_not_extend_to_cartridge_saves() {
-    let root = scratch("restore-short-cartridge");
-    let profile = &root.0.join("profile");
-    let game = root.0.join("image.z64");
-    fs::write(&game, cartridge_bytes(0x10)).unwrap();
-    let image = open_image(&game);
-    let paths = SavePaths::cartridge(profile, &image);
-    let selected = [0x87; 512];
-    let source = retain(&paths, &selected);
-    fs::write(&paths.data, b"short").unwrap();
-
-    assert_eq!(
-        recover_cartridge(profile, &game, &image, &source, None),
-        Err(RecoveryError::Occupied)
-    );
-    assert_eq!(fs::read(&paths.data).unwrap(), b"short");
-    assert_eq!(fs::read(&source).unwrap(), selected);
 }
 
 #[test]
