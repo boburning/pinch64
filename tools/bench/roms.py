@@ -9,6 +9,7 @@ Each image is the repository's libdragon compatibility IPL3 fixture
 - leaves.z64: adds a short integer body before each return.
 - compute.z64: a register and cached-RAM loop that touches no device.
 - product.z64: a cached feedback loop using both halves of a word product.
+- weighted.z64: follows packed node links, summing weights and addresses.
 - filter.z64: sums and counts interior values in rows of sixteen.
 - dot.z64: accumulates pairs of single-precision products through the data cache.
 - scale.z64: moves integers through scaled floating-point conversions.
@@ -133,6 +134,28 @@ def product():
              r_type(0, 0, T5, 0, 0x10), r_type(0, 0, T6, 0, 0x12),  # mfhi, mflo
              xor(T7, T5, T6), addiu(T7, T7, 17)]
     code += [beq(0, 0, loop - (len(code) + 1)), sw(T7, 12, T2)]
+    return code + [0] * 16
+
+
+def weighted():
+    # Each node packs a four-bit weight and the next address divided by
+    # sixteen. MULTU reconstructs the address in LO and the weight in HI.
+    code = program_vi() + [lui(T0, 0x8020), lui(T7, 0xA030)]
+    code += [lui(T1, 0x0802), addu(T2, T0, 0), addiu(T3, 0, 64),
+             addiu(T4, 0, 0), lui(T5, 0x1000)]
+    code += [addiu(T4, T4, 23), andi(T4, T4, 63), addu(T6, T4, T1),
+             sw(T6, 0, T2), addu(T1, T1, T5), addiu(T3, T3, -1),
+             bne(T3, 0, -7), addiu(T2, T2, 16)]
+
+    outer = len(code)
+    code += [addiu(T1, 0, 16), addu(T2, T0, 0), addiu(T3, 0, 16384),
+             addiu(T5, 0, 0), addiu(T6, 0, 0)]
+    code += [lw(T4, 0, T2), r_type(T4, T1, 0, 0, 0x19),  # multu
+             r_type(0, 0, T2, 0, 0x12), r_type(0, 0, T4, 0, 0x10),  # mflo, mfhi
+             addu(T5, T5, T4), addiu(T3, T3, -1),
+             bne(T3, 0, -7), addu(T6, T6, T2)]
+    code += [sw(T5, 0, T7), sw(T6, 4, T7)]
+    code += branch_back(code, outer)
     return code + [0] * 16
 
 
@@ -345,7 +368,8 @@ def main():
         sys.exit(__doc__)
     out = pathlib.Path(sys.argv[1])
     out.mkdir(parents=True, exist_ok=True)
-    for name, build in [("compute", compute), ("product", product), ("streams", streams),
+    for name, build in [("compute", compute), ("product", product),
+                        ("weighted", weighted), ("streams", streams),
                         ("filter", filtered_sum), ("dot", dot), ("scale", scale), ("ring", ring),
                         ("mapped", mapped), ("tone", tone), ("idle", idle),
                         ("rsp", rsp), ("rsp-compute", rsp_compute), ("rsp-flag", rsp_flag),

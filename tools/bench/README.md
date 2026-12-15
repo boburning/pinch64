@@ -21,6 +21,7 @@ by a small original guest that programs the VI before its main loop, so
 | `leaves.z64` | Adds four dependent operations before each return in `calls` | Terminal JR through the live link |
 | `compute.z64` | Loads, stores, ALU work and a taken branch in cached KSEG0 RAM; no device access | CPU execution and per-tick cost, including eligible native loop work |
 | `product.z64` | Mixes both halves of a MULTU product into a cached word in the branch slot | Native HI/LO updates, multiply timing and dependent loads across iterations |
+| `weighted.z64` | Multiplies packed node values by 16 to recover the next address and weight | MULTU, dependent MFLO and MFHI, both sums, cached pointer chasing |
 | `filter.z64` | Counts and sums the interior values in 1,024 rows of sixteen consecutive integers | Two forward branches, their slots and the loop backedge |
 | `dot.z64` | Accumulates alternating single-precision products through a cached word | COP1 transfers, adjacent results and operand-dependent latency |
 | `scale.z64` | Sums integers after scaling by 1.5 and truncating | GPR and COP1 moves, conversions, dependent arithmetic |
@@ -164,6 +165,21 @@ from the fill.
 ```sh
 pinch64 cartridge run --fields 4 --engine native --format json \
   --until-memory 0x300000:fffe02030302feff streams.z64
+```
+
+For `weighted`, a stride of 23 visits all 64 nodes in a circuit.
+Multiplying the packed value by 16 puts the weight in HI and the next
+address in LO. Each weight from 0 to 15 occurs 1,024 times across the
+16,384 visits, giving 122,880. In the low word of the address sum the
+base contribution wraps to zero. The offsets sum to
+`256 × 16 × (0 + … + 63) = 8,257,536`. Check both words, generated
+retirements and repeated passes before timing without the stop.
+
+```sh
+for engine in reference native; do
+  pinch64 cartridge run --fields 4 --engine "$engine" --format json \
+    --until-memory 0x300000:0001e000007e0000 weighted.z64
+done
 ```
 
 For `filter`, exclude the first and last value of each row from the

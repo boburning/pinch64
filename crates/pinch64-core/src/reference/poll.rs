@@ -11,6 +11,8 @@ pub(super) enum Producer {
     Load(usize),
     Cop0(usize),
     CachedStore,
+    #[cfg(feature = "native-cpu")]
+    WordProduct,
 }
 
 impl Producer {
@@ -18,6 +20,8 @@ impl Producer {
     /// The last store instead needs the live address at the selected PC.
     pub(super) fn internal_wait(self, word: u32) -> u32 {
         match self {
+            #[cfg(feature = "native-cpu")]
+            Self::WordProduct => cpu_stall::MULTIPLY_WORD,
             Self::Load(reg) if cpu_stall::GprRead::Load.interlocks(word, reg) => {
                 cpu_stall::READ_INTERLOCK
             }

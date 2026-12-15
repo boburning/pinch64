@@ -179,6 +179,14 @@ Both discovery and compiled code are local to the native engine. A collision,
 cold site or exhausted compilation budget can leave the work to stepping.
 Every reuse checks the current instruction view and observation boundaries.
 
+Blocks can also retire MULT, MULTU, MFHI and MFLO. The loop and block
+emitters share word-product arithmetic. Block calls borrow the live HI and
+LO registers separately from the GPRs. A multiply writes both halves even
+when the next transfer refuses or a branch leaves the block. An internal
+multiply adds four wait clocks before the next issue. A prefix ending at
+the multiply, including a completed branch slot, leaves those clocks due
+in the machine. Other HI/LO operations still end discovery.
+
 [COP1 effects](../crates/pinch64-core/src/reference/native/block/floating.rs)
 include LWC1, SWC1, the word, doubleword and control register moves,
 binary ADD, SUB, MUL and DIV, and the decoded unary moves, sign operations,

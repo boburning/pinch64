@@ -33,6 +33,8 @@ mod hot_block;
 mod hot_cop1;
 #[path = "native_tests/hot_moves.rs"]
 mod hot_moves;
+#[path = "native_tests/hot_product.rs"]
+mod hot_product;
 #[path = "native_tests/indexed.rs"]
 mod indexed;
 #[path = "poll_tests.rs"]

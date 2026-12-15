@@ -111,9 +111,11 @@ impl Block {
             stats,
             ram: machine.ram.len(),
         };
-        let registers = &mut machine.cpu.gpr;
+        let gpr = &mut machine.cpu.gpr;
+        let code = &self.code;
+        let hi_lo = [&mut machine.hi_lo.hi, &mut machine.hi_lo.lo];
         if !self.cop1.required() {
-            let progress = self.code.run(registers, passes, |tag, address, value| {
+            let progress = code.run(gpr, hi_lo, passes, |tag, address, value| {
                 memory.access(tag, address, value)
             });
             return Some((progress, Timing::default()));
@@ -126,7 +128,7 @@ impl Block {
         // Only the immediately following position consumes a result.
         // A repeated pass always crossed a branch and a non-COP1 slot.
         let mut through = 0;
-        let progress = self.code.run(registers, passes, |tag, address, value| {
+        let progress = code.run(gpr, hi_lo, passes, |tag, address, value| {
             let Some(index) = tag.checked_sub(FIRST) else {
                 return memory.access(tag, address, value);
             };

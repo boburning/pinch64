@@ -3,9 +3,10 @@
 //! Guarded prefixes with conditional side exits and an optional backedge.
 
 use super::{
-    AbiParam, Allocation, Expression, FunctionBuilder, FunctionBuilderContext, InstBuilder, IntCC,
-    MemFlagsData, Module, Operand, REGISTER_COUNT, Value, emit_expression, emit_operand,
-    finish_code, host_module, register_variables, types, validate_expression, validate_operand,
+    AbiParam, Allocation, Expression, FunctionBuilder, FunctionBuilderContext, HI, InstBuilder,
+    IntCC, LO, MemFlagsData, Module, Operand, REGISTER_COUNT, Value, emit_expression, emit_operand,
+    emit_word_product, finish_code, host_module, register_variables, types, validate_expression,
+    validate_operand,
 };
 use cranelift_codegen::ir::{StackSlotData, StackSlotKind};
 
@@ -18,13 +19,26 @@ pub enum Step {
         exit_when: bool,
     },
     /// Publish the link register before the final slot and report a taken exit.
-    Call { link: u64 },
+    Call {
+        link: u64,
+    },
     /// Sample before executing the single remaining step. The core owns
     /// two successor PCs. On a direct self-edge it can authorize
     /// another pass for one of the predicate values.
     Branch {
         condition: Expression,
         repeat_when: Option<bool>,
+    },
+    MultiplyWord {
+        left: Operand,
+        right: Operand,
+        signed: bool,
+    },
+    ReadHi {
+        output: usize,
+    },
+    ReadLo {
+        output: usize,
     },
     Write {
         output: usize,
@@ -37,7 +51,10 @@ pub enum Step {
     },
     /// A synchronous core operation with no GPR output. The handler
     /// receives its argument in the same position as a transfer address.
-    Effect { argument: Expression, tag: u32 },
+    Effect {
+        argument: Expression,
+        tag: u32,
+    },
     Store {
         source: Operand,
         address: Expression,
@@ -46,7 +63,7 @@ pub enum Step {
 }
 
 type Transfer<F> = extern "C" fn(&mut F, u32, u64, &mut u64) -> u32;
-type Entry<F> = unsafe extern "C" fn(*mut u64, &mut F, Transfer<F>, u32) -> u32;
+type Entry<F> = unsafe extern "C" fn(*mut u64, &mut F, Transfer<F>, u32, *mut u64, *mut u64) -> u32;
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct BlockProgress {
@@ -108,6 +125,7 @@ impl CompiledBlock {
             return Err("invalid block length".to_owned());
         }
         let mut repeat = None;
+        let mut uses_hi_lo = false;
         for (index, &step) in steps.iter().enumerate() {
             match step {
                 Step::Guard { condition, .. } => {
@@ -136,6 +154,15 @@ impl CompiledBlock {
                     }
                     validate_expression(condition)?;
                 }
+                Step::MultiplyWord { left, right, .. } => {
+                    validate_operand(left)?;
+                    validate_operand(right)?;
+                    uses_hi_lo = true;
+                }
+                Step::ReadHi { output } | Step::ReadLo { output } => {
+                    validate_operand(Operand::Register(output))?;
+                    uses_hi_lo = true;
+                }
                 Step::Write { output, expression }
                 | Step::Load {
                     output,
@@ -162,7 +189,7 @@ impl CompiledBlock {
         let mut signature = module.make_signature();
         signature
             .params
-            .extend([ptr, ptr, ptr, types::I32].map(AbiParam::new));
+            .extend([ptr, ptr, ptr, types::I32, ptr, ptr].map(AbiParam::new));
         signature.returns.push(AbiParam::new(types::I32));
         let id = module
             .declare_anonymous_function(&signature)
@@ -185,9 +212,18 @@ impl CompiledBlock {
         let retired = builder.append_block_param(exit, types::I32);
         builder.append_block_params_for_function_params(entry);
         builder.switch_to_block(entry);
-        let [registers, memory, handler, pass_limit] =
+        let [registers, memory, handler, pass_limit, hi, lo] =
             builder.block_params(entry).try_into().expect("signature");
         let variables = register_variables(&mut builder, registers, false);
+        if uses_hi_lo {
+            // Separate live locations keep GPR writes in place across short exits.
+            for (index, address) in [(HI, hi), (LO, lo)] {
+                let value = builder
+                    .ins()
+                    .load(types::I64, MemFlagsData::trusted(), address, 0);
+                builder.def_var(variables[index], value);
+            }
+        }
         // The guest GPR variables are live across the backedge. Keep
         // the counter separate from the predicate sampled before the slot.
         let header = repeat.map(|when| {
@@ -241,6 +277,23 @@ impl CompiledBlock {
                     flag = Some(builder.ins().select(yes, bit, zero));
                     continue;
                 }
+                Step::MultiplyWord {
+                    left,
+                    right,
+                    signed,
+                } => {
+                    let pair = emit_word_product(&mut builder, &variables, left, right, signed);
+                    // A later guard can return before either MFHI or MFLO.
+                    for ((index, address), value) in [(HI, hi), (LO, lo)].into_iter().zip(pair) {
+                        builder.def_var(variables[index], value);
+                        builder
+                            .ins()
+                            .store(MemFlagsData::trusted(), value, address, 0);
+                    }
+                    continue;
+                }
+                Step::ReadHi { output } => (output, builder.use_var(variables[HI])),
+                Step::ReadLo { output } => (output, builder.use_var(variables[LO])),
                 Step::Write { output, expression } => (
                     output,
                     emit_expression(&mut builder, &variables, expression),
@@ -334,6 +387,7 @@ impl CompiledBlock {
     pub fn run<F>(
         &self,
         registers: &mut [u64; REGISTER_COUNT],
+        [hi, lo]: [&mut u64; 2],
         pass_limit: u16,
         mut memory: F,
     ) -> BlockProgress
@@ -341,10 +395,11 @@ impl CompiledBlock {
         F: FnMut(u32, u64, u64) -> Option<u64>,
     {
         // SAFETY: The module uses the platform ABI for both Entry and Transfer.
-        // It stays alive for the call. Only validated GPR offsets address the
-        // borrowed array. Generated code forwards the untouched, disjoint
+        // It stays alive for the call. GPR offsets are validated. HI and LO
+        // are separate exclusive u64 borrows, each accessed at offset zero.
+        // Generated code forwards the untouched, disjoint
         // context to transfer::<F> with an initialized, aligned stack scalar.
-        // Neither borrow escapes and no guest value supplies a host pointer.
+        // No borrow escapes and no guest value supplies a host pointer.
         let result = unsafe {
             let entry = std::mem::transmute::<*const u8, Entry<F>>(self.entry);
             entry(
@@ -352,6 +407,8 @@ impl CompiledBlock {
                 &mut memory,
                 transfer::<F>,
                 u32::from(pass_limit),
+                hi,
+                lo,
             )
         };
         BlockProgress {
@@ -399,7 +456,7 @@ mod tests {
             registers[1] = u64::from(taken);
             registers[31] = 7;
             let mut address = None;
-            let done = code.run(&mut registers, limit, |_, value, _| {
+            let done = code.run(&mut registers, [&mut 0, &mut 0], limit, |_, value, _| {
                 address = Some(value);
                 reply
             });
@@ -432,10 +489,15 @@ mod tests {
                 registers[2] = 42;
                 registers[3] = predicate;
                 let mut calls = Vec::new();
-                let done = code.run(&mut registers, u16::from(active), |tag, address, _| {
-                    calls.push((tag, address));
-                    reply
-                });
+                let done = code.run(
+                    &mut registers,
+                    [&mut 0, &mut 0],
+                    u16::from(active),
+                    |tag, address, _| {
+                        calls.push((tag, address));
+                        reply
+                    },
+                );
                 let expected = if active { &[(9, 42)][..] } else { &[] };
                 assert_eq!(calls, expected);
                 assert_eq!(
@@ -479,7 +541,7 @@ mod tests {
             let mut registers = [0; REGISTER_COUNT];
             registers[2] = 1;
             registers[3] = slot;
-            let done = code.run(&mut registers, limit, |_, _, _| None);
+            let done = code.run(&mut registers, [&mut 0, &mut 0], limit, |_, _, _| None);
             assert_eq!(registers[1], count);
             assert_eq!(registers[2], if limit == 0 { 1 } else { slot });
             assert_eq!(u64::from(done.prior_passes), count - 1);
@@ -523,10 +585,15 @@ mod tests {
         for stop in [1, 2, 3, 4] {
             let mut registers = [0; REGISTER_COUNT];
             let mut calls = Vec::new();
-            let done = code.run(&mut registers, 1, |tag, address, value| {
-                calls.push((tag, address, value));
-                (tag < stop).then_some(0x7fff_ffff)
-            });
+            let done = code.run(
+                &mut registers,
+                [&mut 0, &mut 0],
+                1,
+                |tag, address, value| {
+                    calls.push((tag, address, value));
+                    (tag < stop).then_some(0x7fff_ffff)
+                },
+            );
             let stored = 0xffff_ffff_8000_0000;
             let expected = [(1, u64::MAX, 0), (2, 0x7fff_ffff, stored), (3, 0, 0)];
             assert_eq!(calls, expected[..(stop as usize).min(3)]);
@@ -575,6 +642,18 @@ mod tests {
         let invalid = REGISTER_COUNT;
         let address = Expression::Value(Immediate(1));
         for step in [
+            Step::MultiplyWord {
+                left: Register(invalid),
+                right: Immediate(1),
+                signed: true,
+            },
+            Step::MultiplyWord {
+                left: Immediate(1),
+                right: Register(invalid),
+                signed: false,
+            },
+            Step::ReadHi { output: invalid },
+            Step::ReadLo { output: invalid },
             Step::Write {
                 output: invalid,
                 expression: address,
