@@ -23,6 +23,7 @@ mod stream;
 /// are serialized, and every call revalidates the live guest view.
 #[derive(Default)]
 pub struct NativeCpu {
+    compilation_stopped: bool,
     blocks: block::Cache,
     regions: [Option<CachedRegion>; REGION_SLOTS],
     // Keep twelve displaced regions across collisions with loops
@@ -55,6 +56,8 @@ pub struct NativeCpuStats {
     pub doubleword_writes: u64,
     pub compiled_regions: u64,
     pub compiled_bytes: u64,
+    /// CPU compiler calls, including unsuccessful attempts.
+    pub compilation_attempts: u64,
     pub compilation_ns: u128,
     pub changed_code: u64,
     pub unsupported_region: u64,
@@ -69,11 +72,26 @@ impl NativeCpu {
         self.stats
     }
 
+    /// Stop compiling for the lifetime of this engine. Existing entries
+    /// still require the same live guards. Misses use ordinary execution.
+    /// RSP compilation is controlled separately.
+    pub fn stop_compiling(&mut self) {
+        self.compilation_stopped = true;
+    }
+
+    pub(super) fn fallback_only(&self) -> bool {
+        // Skip native dispatch on a cold, stopped engine. After a restart
+        // there can be charged blocks even with fresh compilation stats.
+        self.compilation_stopped && self.stats.compiled_regions == 0 && !self.blocks.has_charges()
+    }
+
     /// Start a new timeline after a cold reset of the same cartridge. Only
     /// productive resident blocks survive, subject to the usual live guards.
     /// Loop plans, warmup counts and execution statistics start fresh.
+    /// A call to [`Self::stop_compiling`] remains in effect.
     pub fn restart(&mut self) {
         *self = Self {
+            compilation_stopped: self.compilation_stopped,
             blocks: std::mem::take(&mut self.blocks).for_restart(),
             ..Self::default()
         };
@@ -368,6 +386,9 @@ impl Machine {
             *region_slot = None;
         }
         if !region_slot.as_ref().is_some_and(same_loop) {
+            if engine.compilation_stopped {
+                return None;
+            }
             let decoded = if wide {
                 lookup_prefix(words, start, cop0, PrefixStart::CachedWord)
             } else if let Some((entry, _)) = leaf {
@@ -974,6 +995,7 @@ impl DecodedLoop {
                 (prefix, timing)
             })
             .collect();
+        stats.compilation_attempts += 1;
         let begin = Instant::now();
         let compiled = CompiledLoop::compile(Loop {
             body,

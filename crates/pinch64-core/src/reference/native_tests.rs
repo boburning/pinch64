@@ -3017,6 +3017,71 @@ fn native_loop_preserves_the_load_interlock_at_an_event_deadline() {
 }
 
 #[test]
+fn stopped_compiler_respects_a_pending_slot_and_a_restored_instruction_change() {
+    let mut machine = boot_loop();
+    let start = machine.snapshot();
+    let mut engine = NativeCpu::default();
+    assert_eq!(machine.run_native(budget(42), &mut engine).retired, 42);
+    let warm = engine.stats();
+    assert!(warm.compilation_attempts > 0 && warm.retired > 0);
+    engine.stop_compiling();
+    machine.restore(&start);
+    let mut reference = copy(&machine);
+    let at = GuestTime::from_ticks(machine.observe_cpu().time.ticks() + 62);
+    let request = RunRequest {
+        event_at: Some(at),
+        ..budget(200)
+    };
+    let event = RunReport {
+        exit: ExecutionExit::EventDue { at },
+        retired: 53, // eight seven-clock iterations, then five words and the LW wait
+    };
+    assert_eq!(machine.run_native(request, &mut engine), event);
+    assert_eq!(reference.run(request), event);
+    check_prefix(&machine, SLOT_PC, 28, 0x8000_0016);
+    assert_eq!(machine.observe_cpu().delay_slot.unwrap().resume_pc, LOOP_PC);
+    assert_eq!(machine.state_digest(), reference.state_digest());
+    let pending = engine.stats();
+    assert!(pending.retired > warm.retired);
+    let finish = RunRequest {
+        stop_at: Some(FINISH_PC),
+        ..budget(200)
+    };
+    let mut restored = copy(&machine);
+    assert_eq!(
+        restored.run_native(finish, &mut engine),
+        reference.run(finish)
+    );
+    check_finish(&restored, 0x8000_0040);
+    assert_eq!(restored.state_digest(), reference.state_digest());
+    let reused = engine.stats();
+    assert!(reused.retired > pending.retired);
+
+    machine.restore(&start);
+    machine
+        .record_test_write(PhysicalAddress(0x427), 11)
+        .unwrap();
+    machine
+        .icache
+        .as_mut()
+        .unwrap()
+        .hit_invalidate(LOOP_PC, PhysicalAddress(0x420));
+    let mut reference = copy(&machine);
+    assert_eq!(
+        machine.run_native(finish, &mut engine),
+        reference.run(finish)
+    );
+    // One update of +3 before the snapshot, then 23 updates of +11.
+    check_finish(&machine, 0x8000_00f8);
+    assert_eq!(machine.state_digest(), reference.state_digest());
+    let end = engine.stats();
+    assert!(end.changed_code > reused.changed_code);
+    assert_eq!(end.retired, reused.retired);
+    assert_eq!(end.compilation_attempts, warm.compilation_attempts);
+    assert_eq!(end.compiled_bytes, warm.compiled_bytes);
+}
+
+#[test]
 fn native_loop_stops_before_a_delay_slot_and_restores_without_generated_code() {
     let mut machine = boot_loop();
     let mut reference = copy(&machine);

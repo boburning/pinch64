@@ -106,6 +106,10 @@ struct Block {
 }
 
 impl Cache {
+    pub(super) fn has_charges(&self) -> bool {
+        self.charges != 0
+    }
+
     pub(super) fn for_restart(mut self) -> Self {
         let mut charges = 0;
         for site in &mut self.sites {
@@ -168,8 +172,11 @@ impl Cache {
         })
     }
 
-    fn site(&mut self, pc: VirtualAddress) -> Option<usize> {
+    fn site(&mut self, pc: VirtualAddress, compilation_stopped: bool) -> Option<usize> {
         if self.sites.is_empty() {
+            if compilation_stopped {
+                return None;
+            }
             self.sites.resize_with(SLOTS, Site::default);
         }
         let index = Self::index(pc);
@@ -180,6 +187,9 @@ impl Cache {
                 return None;
             }
             return Some(index);
+        }
+        if compilation_stopped {
+            return None;
         }
         if self.charges == MAX_BLOCKS {
             // Limit churn to one eviction per full counter cycle,
@@ -628,6 +638,7 @@ fn discover(
         return None;
     }
     cache.charges += 1;
+    stats.compilation_attempts += 1;
     let started = Instant::now();
     let code = CompiledBlock::compile(&steps);
     stats.compilation_ns += started.elapsed().as_nanos();
@@ -844,7 +855,7 @@ impl Machine {
         engine: &mut NativeCpu,
     ) -> Option<(u64, Option<DelaySlot>)> {
         let pc = self.cpu.pc;
-        let index = engine.blocks.site(pc)?;
+        let index = engine.blocks.site(pc, engine.compilation_stopped)?;
         let stats = &mut engine.stats;
         let Some(ticks) = self.native_tick_limit(request) else {
             stats.observation_boundary += 1;
@@ -1046,14 +1057,14 @@ mod tests {
         assert_eq!(Cache::index(pc), Cache::index(alias));
         for _ in 0..HOT / 2 {
             assert!(!cache.warm(pc));
-            assert!(cache.site(pc).is_none());
+            assert!(cache.site(pc, false).is_none());
         }
         for _ in HOT / 2..HOT - 1 {
             assert!(cache.warm(pc));
             assert!(!cache.warm(alias));
-            assert!(cache.site(pc).is_none());
+            assert!(cache.site(pc, false).is_none());
         }
-        assert!(cache.site(pc).is_some());
+        assert!(cache.site(pc, false).is_some());
         // No block was published. The counter now spaces out retries.
         assert!(!cache.warm(pc));
     }
@@ -1069,20 +1080,20 @@ mod tests {
         'traffic: for _ in 0..HOT {
             for _ in 0..2 {
                 visits += 1;
-                if cache.site(hot).is_some() {
+                if cache.site(hot, false).is_some() {
                     accepted = true;
                     break 'traffic;
                 }
             }
-            assert!(cache.site(alias).is_none());
+            assert!(cache.site(alias, false).is_none());
         }
         assert!(accepted && visits >= HOT);
 
         // Discovery failed. A new dominant PC can still replace it and
         // must earn a full warm-up of its own.
         for _ in 1..HOT {
-            assert!(cache.site(alias).is_none());
+            assert!(cache.site(alias, false).is_none());
         }
-        assert!(cache.site(alias).is_some());
+        assert!(cache.site(alias, false).is_some());
     }
 }

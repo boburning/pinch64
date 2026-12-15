@@ -109,7 +109,11 @@ impl Machine {
     #[cfg(feature = "native-cpu")]
     pub fn run_native(&mut self, request: RunRequest, engine: &mut native::NativeCpu) -> RunReport {
         let before = engine.stats().retired;
-        let report = self.run_engine::<false, true>(request, Some(engine)).run;
+        let report = if engine.fallback_only() {
+            self.run(request)
+        } else {
+            self.run_engine::<false, true>(request, Some(engine)).run
+        };
         engine.record_reference(report.retired - (engine.stats().retired - before));
         report
     }

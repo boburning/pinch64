@@ -223,6 +223,15 @@ instruction words. The cache holds no borrowed guest memory. It stays out
 of snapshots and off disk. Loading a state or opening a new session starts
 with an empty engine.
 
+The [headless CPU interval](TESTING.md#measure-a-native-cpu-interval) can
+stop compilation on one engine. This decision lasts through restart.
+Existing regions and blocks use their normal entry checks. Misses neither
+compile nor compete for block slots. Changes to visible instructions still
+invalidate stale entries. A cold engine without generated code can go directly
+to ordinary execution. This experiment isolates continued use of local
+CPU code, including the cost of fallback when the workload changes.
+It imports no artifact and leaves the RSP policy independent.
+
 Blocks can also retire MULT, MULTU, MFHI and MFLO. The loop and block
 emitters share word-product arithmetic. Block calls borrow the live HI and
 LO registers separately from the GPRs. A multiply writes both halves even
