@@ -278,6 +278,19 @@ fn discover(
         let Some(op) = IntegerOp::lower(word, Some(cop0)) else {
             break;
         };
+        #[derive(Clone, Copy)]
+        enum Predicate {
+            Integer(Expression),
+            Cop1,
+        }
+        let branch = |predicate, displacement: i16, take_when_true, likely| {
+            let pc = (at.0 + 4).wrapping_add_signed(i64::from(displacement) * 4);
+            Some((
+                Target::Direct(VirtualAddress(pc)),
+                take_when_true,
+                Some((predicate, displacement, likely)),
+            ))
+        };
         let control = match op.0 {
             Action::Branch {
                 condition: condition @ Expression::Binary(..),
@@ -285,13 +298,17 @@ fn discover(
                 likely,
                 link: false,
                 displacement,
-            } => Some((
-                Target::Direct(VirtualAddress(
-                    (at.0 + 4).wrapping_add_signed(i64::from(displacement) * 4),
-                )),
+            } => branch(
+                Predicate::Integer(condition),
+                displacement,
                 take_when_true,
-                Some((condition, displacement, likely)),
-            )),
+                likely,
+            ),
+            Action::Cop1Condition(Cop1Condition::Branch {
+                take_when_true,
+                likely,
+                displacement,
+            }) => branch(Predicate::Cop1, displacement, take_when_true, likely),
             Action::DirectJump { index, link: true } => Some((
                 Target::Direct(crate::integer_ir::direct_jump_target(at, index)),
                 true,
@@ -348,6 +365,10 @@ fn discover(
                         },
                     };
                     steps.extend([transfer, step]);
+                    break;
+                };
+                let Predicate::Integer(condition) = condition else {
+                    steps.extend([cop1.branch(likely.then_some(take_when_true)), step]);
                     break;
                 };
                 let condition = lower_expression(condition);

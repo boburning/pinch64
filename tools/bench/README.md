@@ -25,6 +25,7 @@ by a small original guest that programs the VI before its main loop, so
 | `weighted.z64` | Multiplies packed node values by 16 to recover the next address and weight | MULTU, dependent MFLO and MFHI, both sums, cached pointer chasing |
 | `filter.z64` | Counts and sums the interior values in 1,024 rows of sixteen consecutive integers | Two forward branches, their slots and the loop backedge |
 | `compare.z64` | Count 8,192 comparisons against 4,096 | Read the condition bit after a dependent single-precision comparison |
+| `bc1.z64` | Count the same true conditions in the slot of BC1TL | Branch decisions after a live FCSR change and slot annulment |
 | `dot.z64` | Accumulates alternating single-precision products through a cached word | COP1 transfers, adjacent results and operand-dependent latency |
 | `scale.z64` | Sums integers after scaling by 1.5 and truncating | GPR and COP1 moves, conversions, dependent arithmetic |
 | `phases.z64` | Changes from many short-lived counting loops to a single repeated sum | Warmup, replacement, compilation cost and late native coverage |
@@ -239,9 +240,11 @@ for engine in reference native; do
 done
 ```
 
-For `compare`, the integers from 8,192 down to 1 convert exactly to single
+For `compare` and `bc1`, the integers from 8,192 down to 1 convert exactly to single
 precision. The last 4,096 satisfy the inclusive comparison, including the
-final input. Check `--until-memory 0x300000:0000100000000001` in both
+final input. The first reads the condition through CFC1 each time.
+The second adds one only in a live slot and reads the final condition
+after the loop. Check `--until-memory 0x300000:0000100000000001` in both
 engines. Omit the stop for timing over 24 fields.
 
 For `scale`, each pair of positive inputs `2k − 1` and `2k` produces

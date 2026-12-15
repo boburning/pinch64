@@ -1350,6 +1350,12 @@ On annul, expect PC+8 and one pending clock with no data guard.
 The [likely workload](../tools/bench/README.md) counts the slots that
 execute as the predicate alternates.
 
+The [COP1 branch tests](../crates/pinch64-core/src/reference/native_tests/hot_bc1.rs)
+change the condition in the prefix and again in the slot. Check both
+polarities, CU1 refusal, annulment before a cold load and a taken load
+that must still use the sampled target after restore. In the bc1 workload
+only the final 4,096 comparisons should execute the increment.
+
 The [fallthrough tests](../crates/pinch64-core/src/reference/native_tests/fallthrough.rs)
 exercise two short forward decisions and a direct backedge in one block.
 Check each taken exit and a later pass that leaves through the second exit.

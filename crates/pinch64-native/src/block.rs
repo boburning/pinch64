@@ -23,6 +23,13 @@ pub enum Step {
         condition: Expression,
         take_when: bool,
     },
+    /// Sample a synchronous handler before the final slot. A nonzero
+    /// value is true. For a likely branch, execute the slot only when
+    /// the predicate equals the supplied polarity.
+    Test {
+        tag: u32,
+        likely: Option<bool>,
+    },
     /// Publish the link register before the final slot and report a taken exit.
     Call {
         link: u64,
@@ -140,6 +147,7 @@ impl CompiledBlock {
                             Step::Guard { .. }
                                 | Step::Branch { .. }
                                 | Step::Likely { .. }
+                                | Step::Test { .. }
                                 | Step::Call { .. }
                         )
                     {
@@ -153,9 +161,9 @@ impl CompiledBlock {
                     }
                     validate_expression(condition)?;
                 }
-                Step::Call { .. } => {
+                Step::Call { .. } | Step::Test { .. } => {
                     if index + 2 != steps.len() {
-                        return Err("a call needs exactly one slot".to_owned());
+                        return Err("a terminal transfer needs exactly one slot".to_owned());
                     }
                 }
                 Step::Branch {
@@ -272,7 +280,7 @@ impl CompiledBlock {
             }
             if matches!(
                 step,
-                Step::Branch { .. } | Step::Likely { .. } | Step::Call { .. }
+                Step::Branch { .. } | Step::Likely { .. } | Step::Call { .. } | Step::Test { .. }
             ) {
                 let prefix = progress(&mut builder, prior, index, flag);
                 let take = builder.create_block();
@@ -281,6 +289,23 @@ impl CompiledBlock {
                     .brif(pass_limit, take, &[], exit, &[prefix.into()]);
                 builder.switch_to_block(take);
             }
+            let sample = |builder: &mut FunctionBuilder, value, likely: Option<bool>| {
+                let yes = builder.ins().icmp_imm_u(IntCC::NotEqual, value, 0);
+                let bit = builder.ins().iconst(types::I32, i64::from(CONDITION));
+                let zero = builder.ins().iconst(types::I32, 0);
+                let flag = builder.ins().select(yes, bit, zero);
+                if let Some(take_when) = likely {
+                    let done = progress(builder, prior, index + 1, Some(flag));
+                    let next = builder.create_block();
+                    if take_when {
+                        builder.ins().brif(yes, next, &[], exit, &[done.into()]);
+                    } else {
+                        builder.ins().brif(yes, exit, &[done.into()], next, &[]);
+                    }
+                    builder.switch_to_block(next);
+                }
+                flag
+            };
             let (output, value) = match step {
                 Step::Call { link } => {
                     flag = Some(builder.ins().iconst(types::I32, i64::from(CONDITION)));
@@ -290,20 +315,11 @@ impl CompiledBlock {
                 | Step::Likely { condition, .. }
                 | Step::Guard { condition, .. } => {
                     let value = emit_expression(&mut builder, &variables, condition);
-                    let yes = builder.ins().icmp_imm_u(IntCC::NotEqual, value, 0);
-                    let bit = builder.ins().iconst(types::I32, i64::from(CONDITION));
-                    let zero = builder.ins().iconst(types::I32, 0);
-                    flag = Some(builder.ins().select(yes, bit, zero));
-                    if let Step::Likely { take_when, .. } = step {
-                        let done = progress(&mut builder, prior, index + 1, flag);
-                        let next = builder.create_block();
-                        if take_when {
-                            builder.ins().brif(yes, next, &[], exit, &[done.into()]);
-                        } else {
-                            builder.ins().brif(yes, exit, &[done.into()], next, &[]);
-                        }
-                        builder.switch_to_block(next);
-                    }
+                    let likely = match step {
+                        Step::Likely { take_when, .. } => Some(take_when),
+                        _ => None,
+                    };
+                    flag = Some(sample(&mut builder, value, likely));
                     continue;
                 }
                 Step::MultiplyWord {
@@ -327,13 +343,19 @@ impl CompiledBlock {
                     output,
                     emit_expression(&mut builder, &variables, expression),
                 ),
-                Step::Load { address, tag, .. }
-                | Step::Store { address, tag, .. }
-                | Step::Effect {
-                    argument: address,
-                    tag,
-                } => {
-                    let address = emit_expression(&mut builder, &variables, address);
+                Step::Load { tag, .. }
+                | Step::Store { tag, .. }
+                | Step::Effect { tag, .. }
+                | Step::Test { tag, .. } => {
+                    let address = match step {
+                        Step::Load { address, .. } | Step::Store { address, .. } => {
+                            emit_expression(&mut builder, &variables, address)
+                        }
+                        Step::Effect { argument, .. } => {
+                            emit_expression(&mut builder, &variables, argument)
+                        }
+                        _ => builder.ins().iconst(types::I64, 0),
+                    };
                     let tag = builder.ins().iconst(types::I32, i64::from(tag));
                     let operand = match step {
                         Step::Store { source, .. } => {
@@ -353,6 +375,11 @@ impl CompiledBlock {
                     let next = builder.create_block();
                     builder.ins().brif(ok, next, &[], exit, &[completed.into()]);
                     builder.switch_to_block(next);
+                    if let Step::Test { likely, .. } = step {
+                        let value = builder.ins().stack_load(ptr, types::I64, slot, 0);
+                        flag = Some(sample(&mut builder, value, likely));
+                        continue;
+                    }
                     let Step::Load { output, .. } = step else {
                         continue;
                     };
@@ -453,6 +480,51 @@ mod tests {
     use super::*;
     use crate::Binary;
     use Operand::{Immediate, Register};
+
+    #[test]
+    fn handler_predicate_controls_the_slot_without_borrowing_a_register() {
+        let test = Step::Test {
+            tag: 5,
+            likely: Some(false),
+        };
+        let slot = Step::Load {
+            output: 1,
+            address: Expression::Value(Register(1)),
+            tag: 6,
+        };
+        let guard = Step::Guard {
+            condition: Expression::Value(Register(2)),
+            exit_when: true,
+        };
+        for steps in [&[test][..], &[test, slot, slot], &[guard, test, slot]] {
+            assert!(CompiledBlock::compile(steps).is_err());
+        }
+        let code = CompiledBlock::compile(&[test, slot]).unwrap();
+        for (limit, predicate, reply, retired, calls, condition) in [
+            (0, Some(0), Some(3), 0, 0, false),
+            (1, None, Some(3), 0, 1, false),
+            (1, Some(1 << 62), Some(3), 1, 1, true),
+            (1, Some(0), None, 1, 2, false),
+            (1, Some(0), Some(3), 2, 2, false),
+        ] {
+            let mut registers = [0; REGISTER_COUNT];
+            registers[1] = 7;
+            let mut trace = Vec::new();
+            let result = code.run(
+                &mut registers,
+                [&mut 0, &mut 0],
+                limit,
+                |tag, address, value| {
+                    trace.push((tag, address, value));
+                    if tag == 5 { predicate } else { reply }
+                },
+            );
+            assert_eq!(trace, [(5, 0, 0), (6, 7, 0)][..calls]);
+            assert_eq!(result.retired, retired);
+            assert_eq!(result.condition, condition);
+            assert_eq!(registers[1], if retired == 2 { 3 } else { 7 });
+        }
+    }
 
     #[test]
     fn a_direct_call_replaces_the_guard_decision_and_forwards_its_link() {
