@@ -411,6 +411,7 @@ mod tests {
     mod dirty_refill;
     mod dpc_reads;
     mod index_writeback;
+    mod rcp_reads;
     mod refill;
     mod sp_clocks;
     mod store_buffer;

@@ -19,7 +19,8 @@ pub(crate) const DIVIDE_DOUBLEWORD: u32 = 69 - 1;
 pub(crate) const COP0_WRITE: u32 = 2 - 1;
 
 /// One extra clock for an immediate GPR dependency after MFC0/DMFC0,
-/// an integer load from cache or idle SP, or a DPC or idle RDRAM word load.
+/// an integer load from cache or idle SP, or an RCP register or idle RDRAM
+/// word load.
 /// NEC 4.6.5 places it beyond a D-cache miss.
 pub(crate) const READ_INTERLOCK: u32 = 1;
 
@@ -146,10 +147,30 @@ fn rcp_service_ticks(now: u64, rcp_clocks: u32) -> u32 {
     ((admission + rcp_clocks) * 3).div_ceil(2) - phase
 }
 
-/// Accu64 #1531. A dependent DPC_CURRENT read adds 22–23 CPU
-/// clocks over a register copy. Allow one for the load interlock.
-pub(crate) fn dpc_word_read(now: u64) -> u32 {
-    rcp_service_ticks(now, 14)
+/// RCP clocks for a warm uncached word read of an RCP register port.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RcpRegisterPort {
+    /// Accu64 #1531. A dependent DPC_CURRENT read adds 22–23 CPU
+    /// clocks over a register copy. Allow one for the load interlock.
+    Dpc,
+    /// Accu64 #1400 and #1401. One VI_CURRENT, VI_WIDTH, AI_LEN or
+    /// AI_STATUS read adds 10–12 Count over an ALU instruction.
+    VideoOrAudio,
+    /// Accu64 #1400. One MI_VERSION read adds 5–6 Count.
+    Mips,
+}
+
+impl RcpRegisterPort {
+    /// Extra CPU clocks beyond issue, without the load interlock.
+    pub(crate) fn word_read(self, now: u64) -> u32 {
+        rcp_service_ticks(
+            now,
+            match self {
+                Self::Dpc | Self::VideoOrAudio => 14,
+                Self::Mips => 7,
+            },
+        )
+    }
 }
 
 const ROW_HIT_RCP: u32 = 22;
