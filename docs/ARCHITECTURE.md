@@ -2568,6 +2568,16 @@ be configured for caching. In 32-bit mode with ERL clear, the run can
 also use mapped addresses below 0x80000000. Recheck the translation on
 each access, including cacheability and store permission.
 
+An aligned SB, SH, SW or SD through KSEG1 can also retire in this run.
+Require an installed RDRAM range under the current chip selection, no
+watch match, neither MI Repeat nor Upper, and no deferred RDP output.
+Use the ordinary posted store at the issue tick, including SW overlap
+with an instruction fill, hidden bits, row history and store-buffer
+admission. A store leaves cached data aliases alone. The next device
+deadline includes VI reads. The store cannot pass one or change a
+device deadline. Uncached loads, registers and unanswered transfers
+stay on the ordinary path.
+
 MFC0 can sample Count at the current issue clock or read Status. No
 continuing instruction can change interrupt eligibility or read Random.
 Advance Random once for the total retirements. An exception ends the run

@@ -12,6 +12,7 @@ Each image is the repository's libdragon compatibility IPL3 fixture
 - product.z64: a cached feedback loop using both halves of a word product.
 - weighted.z64: follows packed node links, summing weights and addresses.
 - palette.z64: expands cached byte indices through a word palette into uncached halfwords.
+- posted.z64: emits seven uncached words per record through a four-entry store buffer.
 - clock.z64: measures consecutive Count samples and masks the live Status word.
 - filter.z64: sums and counts interior values in rows of sixteen.
 - checked.z64: accumulates signed bytes with overflow-checking arithmetic.
@@ -197,6 +198,23 @@ def palette():
     code += [lbu(T6, 0, T3), addiu(T5, T5, 2), sll(T6, T6, 2), addu(T6, T2, T6),
              lw(T6, 0, T6), addiu(T3, T3, 1), bne(T3, T4, -7),
              i_type(0x29, T5, T6, -2)]  # SH in the slot, including the final pixel
+    code += branch_back(code, outer)
+    return code + [0] * 16
+
+
+def posted():
+    # Each record contains a countdown, a running XOR and a sum. Write
+    # the leading count last. This is not a fill of one invariant value.
+    code = program_vi() + [lui(T0, 0xA020), lui(T7, 0xA030)]
+    outer = len(code)
+    code += [addu(T2, T0, 0), addiu(T3, 0, 8192), addu(T6, 0, 0),
+             lui(T4, 0x0203), ori(T4, T4, 0x0405)]
+    loop = len(code)
+    code += [addu(T6, T6, T3), xor(T4, T4, T3),
+             sw(T3, 4, T2), sw(T4, 8, T2), sw(T6, 12, T2),
+             sw(T3, 16, T2), sw(T4, 20, T2), sw(T6, 24, T2), sw(T3, 0, T2)]
+    code += [addiu(T3, T3, -1), bne(T3, 0, loop - len(code) - 2), addiu(T2, T2, 28)]
+    code += [sw(T6, 0, T7), sw(T4, 4, T7)]
     code += branch_back(code, outer)
     return code + [0] * 16
 
@@ -564,7 +582,8 @@ def main():
     out = pathlib.Path(sys.argv[1])
     out.mkdir(parents=True, exist_ok=True)
     for name, build in [("compute", compute), ("product", product),
-                        ("weighted", weighted), ("palette", palette), ("clock", clock),
+                        ("weighted", weighted), ("palette", palette), ("posted", posted),
+                        ("clock", clock),
                         ("streams", streams),
                         ("compare", compare), ("bc1", lambda: compare(branch=True)),
                         ("filter", filtered_sum), ("checked", checked),

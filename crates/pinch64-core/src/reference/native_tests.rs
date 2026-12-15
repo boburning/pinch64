@@ -4308,6 +4308,88 @@ fn deferred_draw_allows_resident_updates_but_stops_before_backing_access() {
 }
 
 #[test]
+fn posted_store_follows_the_live_chip_selection() {
+    let mut guest = boot_payload_at(
+        &[
+            0,
+            0,           // warm the instruction line and pay its wait
+            0xad09_0000, // sw t1, 0(t0) to the new address
+            0xad49_0004, // sw t1, 4(t2) to the old one
+        ],
+        VirtualAddress(LOOP_PC.0 - 32),
+    );
+    assert_eq!(guest.run(budget(2)).retired, 2);
+    assert_eq!(guest.cpu_stall.unwrap().pending, 0);
+    relocate_first_chip(&mut guest);
+    guest.cpu.gpr[8] = STREAM_BASE + 0x40_0000;
+    guest.cpu.gpr[9] = STREAM_VALUE;
+    guest.cpu.gpr[10] = STREAM_BASE;
+    assert!(guest.rdram_map().unanswered(STREAM_DATA, 4));
+    let mut control = copy(&guest);
+    let run = guest.run_resident::<true>(&budget(2), 0).unwrap();
+    assert_eq!(run.retired, 1);
+    assert_eq!(&guest.ram[0x2ff0..0x2ff4], &[0, 0, 0x45, 0x67]);
+    assert_eq!(control.run_integer_ir(budget(1)).run.retired, 1);
+    assert_eq!(guest.state_digest(), control.state_digest());
+}
+
+#[test]
+fn posted_store_waits_for_deferred_color_output_in_native_fallback() {
+    use crate::RdpWrite;
+
+    let make = || {
+        let mut m = deferred_draw(&[
+            0xad0a_0000, // sw t2, DPC_START(t0)
+            0xad0b_0004, // sw t3, DPC_END(t0)
+            0,
+            0xa5ac_0002, // sh t4, 2(t5) in the color page
+        ]);
+        m.cpu_stall = Some(Default::default());
+        m.cpu.gpr[12] = 0x1234;
+        m.cpu.gpr[13] = 0xffff_ffff_a010_0000;
+        m
+    };
+    let color = PhysicalAddress(0x10_0000);
+    let mut guest = make();
+    let mut control = make();
+    let mut native = NativeCpu::default();
+    assert_eq!(
+        guest.run_native(budget(2), &mut native),
+        control.run_integer_ir(budget(2)).run
+    );
+    assert!(guest.rdp_output_deferred());
+    // Keep the NOP and SH together. Starting a fresh request on SH
+    // would force an ordinary tick to establish device deadlines.
+    let stop = RunReport {
+        exit: ExecutionExit::RdpOutputPending,
+        retired: 1,
+    };
+    assert_eq!(guest.run_native(budget(2), &mut native), stop);
+    assert_eq!(control.run_integer_ir(budget(2)).run, stop);
+    assert_eq!(guest.observe_word(color), Some(0));
+    assert!(guest.store_buffer.idle(guest.cpu.time.ticks()));
+    assert_eq!(guest.state_digest(), control.state_digest());
+    for machine in [&mut guest, &mut control] {
+        machine
+            .complete_rdp(&[RdpWrite {
+                address: color.0,
+                bytes: &[0x56, 0x78, 0x9a, 0xbc],
+            }])
+            .unwrap();
+    }
+    assert_eq!(
+        guest.run_native(budget(1), &mut native),
+        control.run_integer_ir(budget(1)).run
+    );
+    assert_eq!(guest.observe_word(color), Some(0x5678_1234));
+    assert_eq!(
+        guest.store_buffer.remaining(guest.cpu.time.ticks()),
+        [0, 0, 0, 31]
+    );
+    assert_eq!(guest.state_digest(), control.state_digest());
+}
+
+#[test]
 fn native_fill_waits_for_deferred_rdp_output_before_writing_the_color_page() {
     use crate::RdpWrite;
 

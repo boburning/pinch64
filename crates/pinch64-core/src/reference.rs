@@ -3599,21 +3599,33 @@ impl Machine {
             let layout = self.rdram_map();
             if let Some(range) = layout.range(physical, bytes.len()) {
                 self.publish_before_access(&range, Access::Store)?;
-                if bytes.len() == 4 && address.kseg1_physical().is_some() {
-                    self.overlap_instruction_fill(physical, true)?;
-                }
-                self.ram[range.clone()].copy_from_slice(bytes);
-                self.finish_uncached_store(range);
-                if self.cpu_stall.is_some() {
-                    self.stall_accrued +=
-                        self.store_buffer.post(self.cpu.time.ticks(), bytes.len());
-                }
+                self.post_ram_store(address, physical, range, bytes)?;
             } else if layout.unanswered(physical, bytes.len()) {
                 self.charge_stall(cpu_stall::UNCACHED_ACCESS);
                 self.record_unacknowledged();
             } else {
                 return Err(ExecutionExit::UnsupportedAddress { address, access });
             }
+        }
+        Ok(())
+    }
+
+    /// The RDP barrier and chip selection precede this store. Only a
+    /// direct KSEG1 word can overlap the successor's instruction fill.
+    fn post_ram_store(
+        &mut self,
+        address: VirtualAddress,
+        physical: PhysicalAddress,
+        range: Range<usize>,
+        bytes: &[u8],
+    ) -> Result<(), ExecutionExit> {
+        if bytes.len() == 4 && address.kseg1_physical().is_some() {
+            self.overlap_instruction_fill(physical, true)?;
+        }
+        self.ram[range.clone()].copy_from_slice(bytes);
+        self.finish_uncached_store(range);
+        if self.cpu_stall.is_some() {
+            self.stall_accrued += self.store_buffer.post(self.cpu.time.ticks(), bytes.len());
         }
         Ok(())
     }

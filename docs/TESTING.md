@@ -2336,6 +2336,15 @@ slot. Check that the run actually covered the prefix and stopped before
 an unavailable access. The fixed-seed mixed test repeats short requests
 near both ends of the guest clock range.
 
+For a resident KSEG1 store, check all four widths, hidden bits, the
+distinct cached alias and the exact remaining store-buffer service
+after the fifth store. Cut inside the wait and resume from the
+checkpoint. A slot storing over the taken target must leave old bytes
+in the instruction cache. A [deferred draw](../crates/pinch64-core/src/reference/native_tests.rs)
+must publish before an overlapping store retries. Compare with stepped
+integer IR. Use the [posted and palette workloads](../tools/bench/README.md)
+for consecutive stores and a single store in a branch slot.
+
 For compiler and native experiments, measure three useful comparisons: controlled
 variants that account for common optimizations, the fastest qualified complete
 baseline, and the resulting player workload. In particular, account for the
