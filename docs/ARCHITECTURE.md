@@ -2351,9 +2351,12 @@ charge each iteration the phase-dependent cost that stepping would.
 Extending the result to the other VI and AI registers, mirrors, the
 other MI registers, LWU and LWC1 is an inference. LL, LWL and LWR keep
 the base cost.
-Visible scanout, active AI DMA and SP DMA contention, and the
-individual longer reads in both captures remain unmodeled. PI and SI
-reads keep the base cost.
+AI reads cost the same while a buffer plays, as #1401 found with an
+active DMA, and the tests check that arm. Visible scanout and SP DMA
+contention and the individual longer reads in both captures remain
+unmodeled. PI and SI reads keep the base cost. No console capture
+isolates their read service, so the RCP service is not extended to
+them by analogy.
 
 The [Accu64 #1524 console runs](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/qualification/cpu.md#L1319-L1365)
 measured 2,300 Count for a [warm loop](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/cpu.md#L395-L424)

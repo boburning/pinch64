@@ -12,7 +12,13 @@ const AI: u64 = UNCACHED_CODE + 0x0450_0000;
 /// MFC0. A slot is an ALU copy or an LW of `offset` from `base`. With
 /// `adjacent` the ADDU directly follows the slots instead. Returns the
 /// middle and final Count intervals and the loaded values.
-fn bracket(base: u64, offset: u32, reads: [bool; 2], adjacent: bool) -> Vec<([u32; 2], [u64; 2])> {
+fn bracket(
+    setup: fn(&mut Machine),
+    base: u64,
+    offset: u32,
+    reads: [bool; 2],
+    adjacent: bool,
+) -> Vec<([u32; 2], [u64; 2])> {
     (0..6)
         .map(|skip| {
             let mut program = [0; 21];
@@ -42,6 +48,7 @@ fn bracket(base: u64, offset: u32, reads: [bool; 2], adjacent: bool) -> Vec<([u3
             let mut m = stall_probe(CACHED_CODE + 4 * skip, &program);
             m.cpu.gpr[19] = CACHED_CODE;
             m.cpu.gpr[8] = base;
+            setup(&mut m);
             assert_eq!(run_probe(&mut m, 14 - skip).retired, 14 - skip);
             assert_eq!(run_probe(&mut m, 7).retired, 7);
             let since = |gpr: usize| (m.cpu.gpr[gpr] as u32).wrapping_sub(m.cpu.gpr[9] as u32);
@@ -61,12 +68,12 @@ struct Contrast {
 }
 
 /// Paired by phase against the ALU arm of the same schedule.
-fn contrasts(base: u64, offset: u32) -> Vec<Contrast> {
-    let alu = bracket(base, offset, [false, false], false);
-    let first = bracket(base, offset, [true, false], false);
-    let second = bracket(base, offset, [false, true], false);
-    let both = bracket(base, offset, [true, true], false);
-    let adjacent = bracket(base, offset, [true, true], true);
+fn contrasts(setup: fn(&mut Machine), base: u64, offset: u32) -> Vec<Contrast> {
+    let alu = bracket(setup, base, offset, [false, false], false);
+    let first = bracket(setup, base, offset, [true, false], false);
+    let second = bracket(setup, base, offset, [false, true], false);
+    let both = bracket(setup, base, offset, [true, true], false);
+    let adjacent = bracket(setup, base, offset, [true, true], true);
     let minus = |arm: &[([u32; 2], [u64; 2])], phase: usize| {
         [0, 1].map(|stamp| arm[phase].0[stamp] - alu[phase].0[stamp])
     };
@@ -89,7 +96,7 @@ fn check(
     one: std::ops::RangeInclusive<u32>,
     two: std::ops::RangeInclusive<u32>,
 ) {
-    for (phase, c) in contrasts(base, offset).into_iter().enumerate() {
+    for (phase, c) in contrasts(|_| {}, base, offset).into_iter().enumerate() {
         let at = format!("{base:x}+{offset:x} at phase {phase}");
         for read in [c.first, c.second] {
             assert!(
@@ -119,7 +126,7 @@ fn vi_reads_match_the_console_read_minus_alu_contrasts() {
     for offset in [0x10, 0x08, 0x48] {
         check(VI, offset, 10..=12, 21..=22);
         assert!(
-            bracket(VI, offset, [true, true], false)
+            bracket(|_| {}, VI, offset, [true, true], false)
                 .iter()
                 .all(|(_, [a, b])| a == b)
         );
@@ -129,14 +136,29 @@ fn vi_reads_match_the_console_read_minus_alu_contrasts() {
 #[test]
 fn ai_reads_match_the_console_read_minus_alu_contrast() {
     // Accu64 #1401 stamps after the producer: one AI_LEN or AI_STATUS
-    // read adds 10–11 Count, apart from rare longer reads.
-    for offset in [0x04, 0x0c] {
-        for (phase, c) in contrasts(AI, offset).into_iter().enumerate() {
-            for read in [c.first, c.second] {
-                assert!(
-                    (10..=11).contains(&read[0]),
-                    "{offset:x} at phase {phase}: {read:?}"
-                );
+    // read adds 10–11 Count, apart from rare longer reads, both with the
+    // interface idle and while a DMA buffer plays. The model has no AI
+    // DMA contention, and the console showed none.
+    fn playing(m: &mut Machine) {
+        let tick = m.cpu.time.ticks();
+        let layout = m.rdram_map();
+        let ai = m.cartridge_ai.as_mut().expect("cartridge AI");
+        for (register, value) in [(0x10, 511), (0x14, 15), (8, 1), (4, 0x4000)] {
+            assert!(ai.write(register, value, tick, layout));
+        }
+        // DMA busy and enabled, with the buffer far longer than the probe.
+        assert_eq!(ai.read(0x0c).unwrap() & 0x4200_0000, 0x4200_0000);
+    }
+    fn idle(_: &mut Machine) {}
+    for (setup, active) in [(idle as fn(&mut Machine), false), (playing, true)] {
+        for offset in [0x04, 0x0c] {
+            for (phase, c) in contrasts(setup, AI, offset).into_iter().enumerate() {
+                for read in [c.first, c.second] {
+                    assert!(
+                        (10..=11).contains(&read[0]),
+                        "{offset:x} active {active} at phase {phase}: {read:?}"
+                    );
+                }
             }
         }
     }
@@ -150,7 +172,7 @@ fn mi_reads_match_the_console_read_minus_alu_contrasts() {
         check(MI, offset, 5..=6, 11..=12);
     }
     assert!(
-        bracket(MI, 0x04, [true, true], false)
+        bracket(|_| {}, MI, 0x04, [true, true], false)
             .iter()
             .all(|(_, values)| *values == [0x0202_0102; 2])
     );
