@@ -28,6 +28,7 @@ owns adoption and provenance. Run commands from the linked adapter or tool guide
 | Reproduce a CPU or cartridge failure | [Test selection](TESTING.md#choose-the-smallest-useful-boundary), [reference stepping and image inspection](REFERENCE_DIAGNOSTICS.md), [cold boot](TESTING.md#cold-cartridge-boot-diagnostic), [nemu64-test](../conformance/nemu64-test/README.md) |
 | Prove generated CPU code ran | [Public native CPU diagnostic](TESTING.md#opt-in-cranelift-cpu-diagnostic), [ordinary headless fields](TESTING.md#headless-cartridge-field-runs) |
 | Reproduce renderer or desktop behavior | [Vulkan fixtures](DEVELOPMENT.md#parallel-rdp-fixtures), [desktop input scripts](../crates/pinch64-desktop/README.md#automation), [desktop control](../crates/pinch64-desktop/README.md#agent-control) |
+| Reach a useful gameplay scene from an existing save | [Save-seeded scenes](TESTING.md#save-seeded-scenes), [source reference](SAVE_FIXTURES.md), [cartridge-run inputs](TESTING.md#headless-cartridge-field-runs) |
 | Compare speed or profile a bottleneck | [Public benchmark cartridges, comparison, and profiling](../tools/bench/README.md), [measurement evidence](TESTING.md#measurement-and-control-evidence) |
 | Build a reproducible package | [Linux libretro core package](../tools/package/README.md) |
 | Maintain the public site and download presentation | [Sources, local build and publication](../tools/site/README.md) |

@@ -128,6 +128,8 @@ relevant cold/warm cache state, expected observations and completion. Use unique
 profiles, writable media, outputs, device/session identities and local endpoints
 for parallel agents. Preserve originals and ordinary user data. Cold boot plus
 recorded input is useful immediately; report unavailable checkpoints honestly.
+Use the [save-seeded scene procedure](TESTING.md#save-seeded-scenes) when an
+existing ordinary save shortens an active investigation.
 
 Reuse the authored diagnostic cases and build commands. Add discoverable,
 redistributable probes as their behavior is implemented: four-port input,

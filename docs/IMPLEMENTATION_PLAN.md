@@ -974,6 +974,14 @@ and limitations for shipped defaults at each covered image revision and host
 configuration. See the [evidence levels and validation cohorts](TESTING.md#compatibility-and-regressions)
 for how to build, qualify and compare the cohort.
 
+Use [save-seeded scenes](TESTING.md#save-seeded-scenes) to shorten active
+investigations from runnable M2 workloads. M5-01/#38 retains useful reproductions;
+M5-02/#39 records their observed scope. Reuse existing cartridge, input, control
+and benchmark interfaces, selecting scenes by the behavior under investigation.
+M2-07/#454 and M4-03/#36 own additional control or normal-save handoff work when
+needed. Prepared source bytes are intake evidence; a new preparation framework
+or completion of the researched title list is not a delivery prerequisite.
+
 ### Practical CI
 
 See the [CI and merge contract](DEVELOPMENT.md#ci-and-merge-contract) for the
