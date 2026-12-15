@@ -236,10 +236,11 @@ impl CompiledLoop {
         let mut data_span = 0;
         let mut has_store = false;
         let mut uses_hi_lo = false;
+        let mut used = RegisterSet::default();
         for operation in spec.body.iter().copied().chain([spec.delay_slot]) {
             let output = match operation {
                 Operation::Write { output, expression } => {
-                    validate_expression(expression)?;
+                    used.expression(expression)?;
                     output
                 }
                 Operation::LoadWord { output, offset } => {
@@ -248,7 +249,7 @@ impl CompiledLoop {
                 }
                 Operation::StoreWord { source, offset } => {
                     data_span = data_span.max(validate_offset(offset)?);
-                    validate_operand(source)?;
+                    used.operand(source)?;
                     has_store = true;
                     continue;
                 }
@@ -256,13 +257,13 @@ impl CompiledLoop {
                 | Operation::LoadUnsignedHalfword { output, index }
                 | Operation::LoadSignedHalfword { output, index }
                 | Operation::LoadIndexedWord { output, index } => {
-                    validate_operand(Operand::Register(index))?;
+                    used.operand(Operand::Register(index))?;
                     data_span = LINE_BYTES;
                     output
                 }
                 Operation::StoreIndexed { source, index, .. } => {
-                    validate_operand(source)?;
-                    validate_operand(Operand::Register(index))?;
+                    used.operand(source)?;
+                    used.operand(Operand::Register(index))?;
                     data_span = LINE_BYTES;
                     has_store = true;
                     continue;
@@ -272,8 +273,8 @@ impl CompiledLoop {
                     dividend: left,
                     divisor: right,
                 } => {
-                    validate_operand(left)?;
-                    validate_operand(right)?;
+                    used.operand(left)?;
+                    used.operand(right)?;
                     writes[HI] = true;
                     writes[LO] = true;
                     uses_hi_lo = true;
@@ -287,8 +288,10 @@ impl CompiledLoop {
             *writes[..REGISTER_COUNT]
                 .get_mut(output)
                 .ok_or("invalid output register")? = output != 0;
+            // An early exit can reach the writeback before the first assignment.
+            used.gprs[output] = true;
         }
-        validate_expression(spec.condition)?;
+        used.expression(spec.condition)?;
         if (has_store && !spec.side_exits.is_empty())
             || spec.side_exits.len() > 254
             || spec
@@ -307,7 +310,7 @@ impl CompiledLoop {
             {
                 return Err("only a leading register slot can rejoin".into());
             }
-            validate_expression(exit.condition)?;
+            used.expression(exit.condition)?;
         }
 
         let mut allocation = host_module()?;
@@ -337,7 +340,7 @@ impl CompiledLoop {
             .block_params(entry_block)
             .try_into()
             .expect("signature");
-        let variables = register_variables(&mut builder, registers, uses_hi_lo);
+        let variables = used.variables(&mut builder, registers, uses_hi_lo);
         let count = builder.declare_var(types::I32);
         let zero = builder.ins().iconst(types::I32, 0);
         builder.def_var(count, zero);
@@ -576,26 +579,58 @@ impl CompiledLoop {
     }
 }
 
-fn register_variables(
-    builder: &mut FunctionBuilder<'_>,
-    registers: Value,
-    uses_hi_lo: bool,
-) -> [Variable; STATE_WORDS] {
-    std::array::from_fn(|index| {
-        let variable = builder.declare_var(types::I64);
-        let value = if index == 0 || (index >= REGISTER_COUNT && !uses_hi_lo) {
-            builder.ins().iconst(types::I64, 0)
-        } else {
-            builder.ins().load(
-                types::I64,
-                MemFlagsData::trusted(),
-                registers,
-                (index * 8) as i32,
-            )
-        };
-        builder.def_var(variable, value);
-        variable
-    })
+// Collect GPRs during validation so Cranelift needn't process dead loads
+// for every register at each entry. Include destinations that may need
+// their incoming value, including the implicit operand of a merge load.
+#[derive(Default)]
+struct RegisterSet {
+    gprs: [bool; REGISTER_COUNT],
+}
+
+impl RegisterSet {
+    fn operand(&mut self, operand: Operand) -> Result<(), &'static str> {
+        if let Operand::Register(index) = operand {
+            *self.gprs.get_mut(index).ok_or("invalid input register")? = true;
+        }
+        Ok(())
+    }
+
+    fn expression(&mut self, expression: Expression) -> Result<(), &'static str> {
+        match expression {
+            Expression::Value(value) => self.operand(value),
+            Expression::Binary(_, left, right) => {
+                self.operand(left)?;
+                self.operand(right)
+            }
+        }
+    }
+
+    fn variables(
+        self,
+        builder: &mut FunctionBuilder<'_>,
+        registers: Value,
+        uses_hi_lo: bool,
+    ) -> [Variable; STATE_WORDS] {
+        std::array::from_fn(|index| {
+            let variable = builder.declare_var(types::I64);
+            // Only loops pass HI/LO in the register array. Blocks use separate pointers.
+            if !self.gprs.get(index).copied().unwrap_or(uses_hi_lo) {
+                return variable;
+            }
+            let value = if index == 0 {
+                builder.ins().iconst(types::I64, 0)
+            } else {
+                builder.ins().load(
+                    types::I64,
+                    MemFlagsData::trusted(),
+                    registers,
+                    (index * 8) as i32,
+                )
+            };
+            builder.def_var(variable, value);
+            variable
+        })
+    }
 }
 
 fn finish_code(
@@ -623,23 +658,6 @@ fn validate_offset(offset: u8) -> Result<usize, &'static str> {
     (end <= LINE_BYTES)
         .then_some(end)
         .ok_or("invalid word offset")
-}
-
-fn validate_operand(operand: Operand) -> Result<(), &'static str> {
-    match operand {
-        Operand::Register(index) if index >= REGISTER_COUNT => Err("invalid input register"),
-        _ => Ok(()),
-    }
-}
-
-fn validate_expression(expression: Expression) -> Result<(), &'static str> {
-    match expression {
-        Expression::Value(value) => validate_operand(value),
-        Expression::Binary(_, left, right) => {
-            validate_operand(left)?;
-            validate_operand(right)
-        }
-    }
 }
 
 fn emit_operand(
@@ -904,6 +922,42 @@ fn big_endian(builder: &mut FunctionBuilder<'_>, word: Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn loop_exit_before_assignments_preserves_write_only_destinations() {
+        let block = CompiledLoop::compile(Loop {
+            body: &[Operation::Write {
+                output: 31,
+                expression: Expression::Value(Operand::Immediate(5)),
+            }],
+            side_exits: &[SideExit {
+                operation: 0,
+                condition: Expression::Value(Operand::Register(1)),
+                take_when_true: true,
+                slot: ExitSlot::ContinueOnly,
+            }],
+            condition: Expression::Value(Operand::Immediate(0)),
+            take_when_true: true,
+            delay_slot: Operation::Write {
+                output: 2,
+                expression: Expression::Value(Operand::Immediate(7)),
+            },
+        })
+        .unwrap();
+        for (predicate, exit, iterations, expected) in [
+            (1, LoopExit::SideExit(0), 0, (41, 43)),
+            (0, LoopExit::Fallthrough, 1, (5, 7)),
+        ] {
+            let mut registers = [0; REGISTER_COUNT];
+            registers[1] = predicate;
+            registers[31] = 41;
+            registers[2] = 43;
+            let progress = block.run(&mut registers, &mut [0; LINE_BYTES], 0, NonZeroU32::MIN);
+            assert_eq!(progress.exit, exit);
+            assert_eq!(progress.iterations, iterations);
+            assert_eq!((registers[31], registers[2]), expected);
+        }
+    }
 
     #[test]
     fn compiled_byte_accesses_mask_each_index_and_preserve_overlap() {

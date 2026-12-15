@@ -4,9 +4,8 @@
 
 use super::{
     AbiParam, Allocation, Expression, FunctionBuilder, FunctionBuilderContext, HI, InstBuilder,
-    IntCC, LO, MemFlagsData, Module, Operand, REGISTER_COUNT, Value, emit_expression, emit_operand,
-    emit_word_product, finish_code, host_module, register_variables, types, validate_expression,
-    validate_operand,
+    IntCC, LO, MemFlagsData, Module, Operand, REGISTER_COUNT, RegisterSet, Value, emit_expression,
+    emit_operand, emit_word_product, finish_code, host_module, types,
 };
 use cranelift_codegen::ir::{StackSlotData, StackSlotKind};
 
@@ -218,6 +217,7 @@ impl CompiledBlock {
         let mut repeat = None;
         let mut guard_boundaries = 0;
         let mut uses_hi_lo = false;
+        let mut used = RegisterSet::default();
         for (index, &step) in steps.iter().enumerate() {
             match step {
                 Step::Guard {
@@ -240,13 +240,13 @@ impl CompiledBlock {
                     if allow_prefix {
                         guard_boundaries |= (1 << index) | (1 << (index + 2));
                     }
-                    validate_expression(condition)?;
+                    used.expression(condition)?;
                 }
                 Step::Likely { condition, .. } => {
                     if index + 2 != steps.len() {
                         return Err("a likely branch needs exactly one slot".to_owned());
                     }
-                    validate_expression(condition)?;
+                    used.expression(condition)?;
                 }
                 Step::Call { .. } | Step::Test { .. } => {
                     if index + 2 != steps.len() {
@@ -261,15 +261,15 @@ impl CompiledBlock {
                     if index + 2 != steps.len() {
                         return Err("a terminal branch needs exactly one slot".to_owned());
                     }
-                    validate_expression(condition)?;
+                    used.expression(condition)?;
                 }
                 Step::MultiplyWord { left, right, .. } => {
-                    validate_operand(left)?;
-                    validate_operand(right)?;
+                    used.operand(left)?;
+                    used.operand(right)?;
                     uses_hi_lo = true;
                 }
                 Step::ReadHi { output } | Step::ReadLo { output } => {
-                    validate_operand(Operand::Register(output))?;
+                    used.operand(Operand::Register(output))?;
                     uses_hi_lo = true;
                 }
                 Step::Checked {
@@ -278,9 +278,9 @@ impl CompiledBlock {
                     right,
                     ..
                 } => {
-                    validate_operand(Operand::Register(output))?;
-                    validate_operand(left)?;
-                    validate_operand(right)?;
+                    used.operand(Operand::Register(output))?;
+                    used.operand(left)?;
+                    used.operand(right)?;
                 }
                 Step::Write { output, expression }
                 | Step::MergeLoad {
@@ -293,15 +293,15 @@ impl CompiledBlock {
                     address: expression,
                     ..
                 } => {
-                    validate_operand(Operand::Register(output))?;
-                    validate_expression(expression)?;
+                    used.operand(Operand::Register(output))?;
+                    used.expression(expression)?;
                 }
-                Step::Effect { argument, .. } => validate_expression(argument)?,
+                Step::Effect { argument, .. } => used.expression(argument)?,
                 Step::Store {
                     source, address, ..
                 } => {
-                    validate_operand(source)?;
-                    validate_expression(address)?;
+                    used.operand(source)?;
+                    used.expression(address)?;
                 }
             }
         }
@@ -338,7 +338,7 @@ impl CompiledBlock {
         builder.switch_to_block(entry);
         let [registers, memory, table, pass_limit, hi, lo] =
             builder.block_params(entry).try_into().expect("signature");
-        let variables = register_variables(&mut builder, registers, false);
+        let variables = used.variables(&mut builder, registers, false);
         if uses_hi_lo {
             // Separate live locations keep GPR writes in place across short exits.
             for (index, address) in [(HI, hi), (LO, lo)] {
@@ -989,6 +989,44 @@ mod tests {
             assert_eq!(stores, [(1, left)]);
             assert_eq!(registers[1], left);
         }
+    }
+
+    #[test]
+    fn merge_uses_the_incoming_destination_then_the_backedge_value() {
+        let block = CompiledBlock::compile(&[
+            Step::MergeLoad {
+                output: 31,
+                address: Expression::Value(Immediate(3)),
+                tag: 1,
+            },
+            Step::Branch {
+                condition: Expression::Value(Register(4)),
+                repeat_when: Some(true),
+            },
+            Step::Write {
+                output: 4,
+                expression: Expression::Value(Register(0)),
+            },
+        ])
+        .unwrap();
+        let mut registers = [0; REGISTER_COUNT];
+        registers[4] = 1;
+        registers[31] = 0x1234;
+        let mut operands = Vec::new();
+        let progress = block.run(
+            &mut registers,
+            [&mut 0, &mut 0],
+            BlockLimit::Passes(3),
+            |_, _, old| {
+                operands.push(old);
+                Some((old << 8) | 0xab)
+            },
+        );
+        assert_eq!(operands, [0x1234, 0x0012_34ab]);
+        assert_eq!(registers[31], 0x1234_abab);
+        assert_eq!(progress.prior_passes, 1);
+        assert_eq!(progress.retired, 3);
+        assert!(!progress.condition);
     }
 
     #[test]
