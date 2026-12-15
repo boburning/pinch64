@@ -116,7 +116,7 @@ const OPTIONS: [(&CStr, &CStr); PORTS + 4] = [
     ),
     (
         PROTECT_SAVES,
-        c"Protect saves from state loads (reload game); disabled|enabled",
+        c"Protect saves from state loads (reload game); enabled|disabled",
     ),
     (
         HOMEBREW_EEPROM,
@@ -896,24 +896,30 @@ impl Cartridge {
         if self.protect_saves {
             // The frontend may copy its SRAM backup back immediately after
             // unserialize. We publish at retro_run, so refuse conflicts here.
-            if !state.matches_save(&self.session) || !state.matches_controller_paks(&self.session) {
+            // A plain RetroArch overlay may show only the first line.
+            // Include both the refusal and the affected save there.
+            if !state.matches_save(&self.session) {
                 return Err(StateRefusal {
-                    detail:
-                        "save protection blocked a change to cartridge or Controller Pak progress"
-                            .into(),
-                    notice: c"State not loaded. Protecting cartridge or Controller Pak progress.",
+                    detail: "save protection blocked a change to cartridge progress".into(),
+                    notice: c"No load (save)\nProgress protected.",
+                });
+            }
+            if !state.matches_controller_paks(&self.session) {
+                return Err(StateRefusal {
+                    detail: "save protection blocked a change to Controller Pak progress".into(),
+                    notice: c"No load (Pak)\nProgress protected.",
                 });
             }
             if !state.matches_transfer_pak_saves(&self.session) {
                 return Err(StateRefusal {
                     detail: "save protection blocked a change to Game Boy progress".into(),
-                    notice: c"State not loaded. Protecting Game Boy progress.",
+                    notice: c"No load (GB save)\nProgress protected.",
                 });
             }
             if !state.matches_cartridge_clock(&self.session) {
                 return Err(StateRefusal {
                     detail: "save protection blocked a change to the cartridge clock".into(),
-                    notice: c"State not loaded. Protecting the cartridge clock.",
+                    notice: c"No load (clock)\nProgress protected.",
                 });
             }
         }
@@ -2998,6 +3004,8 @@ fn load(program: &[u8], path: Option<&CStr>, game_boy: Option<&[u8]>) -> bool {
         missing_expansion = conflict;
         CartridgeSession::boot_image(image, None, hardware, accessory)
             .map(|session| {
+                // The first advertised value protects new profiles. Frontends
+                // without core options keep their legacy full restore behavior.
                 let protect_saves = option(PROTECT_SAVES, |v| v == b"enabled").unwrap_or(false);
                 let mut cartridge =
                     Box::new(Cartridge::new(session, choice, game_boy, protect_saves));

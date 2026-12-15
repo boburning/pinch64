@@ -2305,8 +2305,9 @@ fn assert_protection_notice(reason: &str) {
     assert_eq!(notices.len(), 1);
     assert_eq!(notices[0].details, Some((2, 1, 0)));
     let text = &notices[0].text;
-    assert!(text.contains("State not loaded"), "{text}");
-    assert!(text.contains(reason), "{text}");
+    let first_line = text.lines().next().unwrap();
+    assert!(first_line.contains("No load"), "{text}");
+    assert!(first_line.contains(reason), "{text}");
 }
 
 #[test]
@@ -2538,6 +2539,44 @@ const ON: (c_uint, c_uint, u16) = (0, RUMBLE_STRONG, u16::MAX);
 const OFF: (c_uint, c_uint, u16) = (0, RUMBLE_STRONG, 0);
 
 #[test]
+fn the_advertised_default_keeps_newer_progress_after_frontend_ram_writeback() {
+    let rom = counter();
+    let mut source = Core::load(&rom).unwrap();
+    source.set_first_word(41);
+    let older = serialize();
+    // SET_VARIABLES advertises the first value as the frontend default.
+    let advertised = {
+        let options = DECLARED.lock().unwrap();
+        let (_, text) = options
+            .iter()
+            .find(|(key, _)| key == "pinch64_protect_saves")
+            .unwrap();
+        match text.split_once("; ").unwrap().1.split('|').next().unwrap() {
+            "enabled" => c"enabled",
+            "disabled" => c"disabled",
+            other => panic!("unknown save protection value {other}"),
+        }
+    };
+    drop(source);
+
+    for (choice, accepted, result) in [(advertised, false, 71), (c"disabled", true, 42)] {
+        let mut core = Core::load_with(&rom, || {
+            *PROTECT_OPTION.lock().unwrap() = Some(choice);
+        })
+        .unwrap();
+        core.set_first_word(70);
+        let newer = core.save_ram().to_vec();
+        // RetroArch's Block SRAM Overwrite puts the backup back before
+        // retro_run. The next guest run can publish a different value.
+        assert_eq!(unserialize(&older), accepted);
+        core.save_ram().copy_from_slice(&newer);
+        core.run(RUNS);
+        assert_eq!(core.first_word(), result);
+        assert!(unserialize(&serialize()), "matching progress can resume");
+    }
+}
+
+#[test]
 fn protected_state_loads_check_the_board_and_each_mounted_pak() {
     let rom = counter();
     let load = || {
@@ -2559,7 +2598,7 @@ fn protected_state_loads_check_the_board_and_each_mounted_pak() {
     target.0.set_first_word(70);
     assert!(!unserialize(&state));
     target.0.run(RUNS);
-    assert_protection_notice("cartridge or Controller Pak");
+    assert_protection_notice("save");
     assert_eq!(target.0.first_word(), 71);
     assert!(!unserialize(&state));
     assert!(unserialize(&serialize()), "matching progress can resume");
@@ -2574,7 +2613,7 @@ fn protected_state_loads_check_the_board_and_each_mounted_pak() {
         let before = target.0.save_ram()[offset];
         assert!(!unserialize(&state), "port {}", port + 1);
         target.0.run(RUNS);
-        assert_protection_notice("cartridge or Controller Pak");
+        assert_protection_notice("Pak");
         assert_eq!(target.0.save_ram()[offset], before);
     }
 }
@@ -2692,7 +2731,7 @@ fn the_expansion_pak_option_follows_the_four_controller_pak_options() {
             ),
             (
                 "pinch64_protect_saves".to_owned(),
-                "Protect saves from state loads (reload game); disabled|enabled".to_owned()
+                "Protect saves from state loads (reload game); enabled|disabled".to_owned()
             ),
             (
                 "pinch64_homebrew_eeprom".to_owned(),
@@ -4282,7 +4321,7 @@ fn progress_protection_refuses_a_transfer_pak_state_before_first_run() {
     // A refused restore still lets the first run adopt the frontend's file.
     protected.game_boy_save()[0] = 18;
     protected.run(RUNS);
-    assert_protection_notice("Game Boy");
+    assert_protection_notice("GB save");
     assert_eq!(protected.save_ram(), n64_save);
     let save = protected.game_boy_save();
     assert_eq!(save[0], 19);
@@ -4644,7 +4683,7 @@ fn a_state_brings_back_its_clock_unless_save_protection_refuses_it() {
     assert!(take_state_notices().is_empty());
     *AUDIO_VIDEO_ENABLE.lock().unwrap() = None;
     protected.run(2);
-    assert_protection_notice("cartridge clock");
+    assert_protection_notice("clock");
     for speculative in 1..=4 {
         *STATE_CONTEXT.lock().unwrap() = Some(speculative);
         assert!(!unserialize(&boot_state));
