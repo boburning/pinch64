@@ -281,3 +281,76 @@ fn native_hot_branch_revalidates_the_slot_before_sampling_the_condition() {
     assert_eq!(machine.cpu.pc, VirtualAddress(LOOP_PC.0 + 24));
     assert_eq!(machine.state_digest(), reference.state_digest());
 }
+
+#[test]
+fn native_hot_return_uses_the_live_link_even_on_a_refused_slot() {
+    for (slot, guarded) in [(0x03e0_4825, false), (0xac5f_2800, true)] {
+        let mut hot = boot_words(
+            0x01e0_f825, // or ra, t7, zero
+            0x03e0_0008, // jr ra
+            slot,        // or t1, ra, zero or sw ra, 0x2800(v0)
+            0x1000_fff7,
+        );
+        hot.cpu.gpr[15] = LOOP_PC.0 + 32;
+        let mut engine = NativeCpu::default();
+        let count = 10 * 8192;
+        assert_eq!(hot.run_native(budget(count), &mut engine).retired, count);
+        assert_eq!(hot.cpu.pc, LOOP_PC);
+        for offset in [24, 32, 35] {
+            let mut machine = entry_copy(&hot);
+            let resume_pc = VirtualAddress(LOOP_PC.0 + offset);
+            machine.cpu.gpr[15] = resume_pc.0;
+            machine.cpu.gpr[31] = 0;
+            if guarded {
+                machine.cpu.gpr[2] += 32; // cold line
+            }
+            let mut reference = copy(&machine);
+            let edge = super::DelaySlot {
+                branch_pc: super::BRANCH_PC,
+                resume_pc,
+            };
+            let retired = if guarded { 5 } else { 6 };
+            assert_eq!(
+                machine.run_native_block(&budget(8), 0, &mut engine),
+                Some((retired, (!guarded).then_some(edge)))
+            );
+            assert_eq!(machine.cpu.gpr[31], resume_pc.0);
+            assert_eq!(
+                reference.run_integer_ir(budget(retired)).run.retired,
+                retired
+            );
+            assert_eq!(machine.state_digest(), reference.state_digest());
+            if guarded {
+                assert_eq!(machine.cpu.delay_slot, Some(edge));
+                assert_eq!(
+                    machine.run_native(budget(1), &mut engine),
+                    reference.run_integer_ir(budget(1)).run
+                );
+                assert_eq!(machine.state_digest(), reference.state_digest());
+            } else {
+                assert_eq!(machine.cpu.gpr[9], resume_pc.0);
+            }
+            assert_eq!(machine.cpu.pc, resume_pc);
+        }
+    }
+}
+
+#[test]
+fn native_hot_return_leaves_a_link_overwrite_to_ordinary_execution() {
+    let mut machine = boot_words(
+        0x01e0_f825, // or ra, t7, zero
+        0x03e0_0008, // jr ra
+        0x67ff_0004, // daddiu ra, ra, 4
+        0x1000_fff7,
+    );
+    machine.cpu.gpr[15] = LOOP_PC.0 + 32;
+    let mut engine = NativeCpu::default();
+    let count = 10 * 8192;
+    assert_eq!(
+        machine.run_native(budget(count), &mut engine).retired,
+        count
+    );
+    assert_eq!(machine.cpu.pc, LOOP_PC);
+    assert_eq!(machine.cpu.gpr[31], LOOP_PC.0 + 36);
+    assert_eq!(machine.run_native_block(&budget(8), 0, &mut engine), None);
+}

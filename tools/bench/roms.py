@@ -6,6 +6,7 @@ Each image is the repository's libdragon compatibility IPL3 fixture
 (Unlicense) followed by a small original guest:
 
 - calls.z64: repeats one direct call and captures the link in its slot.
+- leaves.z64: adds a short integer body before each return.
 - compute.z64: a register and cached-RAM loop that touches no device.
 - product.z64: a cached feedback loop using both halves of a word product.
 - filter.z64: sums and counts interior values in rows of sixteen.
@@ -94,7 +95,7 @@ def program_vi(interrupt_line=None):
     return code
 
 
-def calls():
+def calls(body=()):
     code = program_vi() + [lui(T7, 0xA030), lui(T2, 16), addiu(T3, 0, 0), addiu(T4, 0, 0)]
     loop = len(code)
     code += [addiu(T2, T2, -1), addiu(T3, T3, 1), addu(T4, T4, T3), xor(T5, T4, T2)]
@@ -105,7 +106,11 @@ def calls():
     code += [bne(T2, 0, loop - len(code) - 1), NOP, sw(T3, 0, T7), sw(T6, 4, T7),
              beq(0, 0, -1), NOP]
     assert len(code) == callee
-    return code + [jr(31), NOP] + [0] * 16
+    return code + [*body, jr(31), NOP] + [0] * 16
+
+
+def leaves():
+    return calls([addu(T4, T4, T5), xor(T5, T4, T2), sll(T5, T5, 1), addu(T4, T4, T5)])
 
 
 def compute(work_area=(lui(T2, 0x8020),)):
@@ -344,7 +349,7 @@ def main():
                         ("filter", filtered_sum), ("dot", dot), ("scale", scale), ("ring", ring),
                         ("mapped", mapped), ("tone", tone), ("idle", idle),
                         ("rsp", rsp), ("rsp-compute", rsp_compute), ("rsp-flag", rsp_flag),
-                        ("calls", calls)]:
+                        ("calls", calls), ("leaves", leaves)]:
         path = out / f"{name}.z64"
         path.write_bytes(image(build()))
         print(f"wrote {path}")

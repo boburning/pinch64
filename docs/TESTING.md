@@ -1331,6 +1331,11 @@ the pair by budget, PC and event. On a refused slot, verify the link and
 pending target before retrying a cold or watched store. Check exception PC
 and BD against the call. The [calls workload](../tools/bench/README.md)
 publishes the loop count and the return address observed by the slot.
+Repeat with `leaves` for a callee long enough to generate its return.
+The branch slot tests vary register 31 in the prefix of one cached JR
+block, including an unaligned target and a refused store. Verify the
+pending target before retry and leave slots that replace the link to
+ordinary execution.
 
 The [backedge tests](../crates/pinch64-core/src/reference/native_tests/hot_backedge.rs)
 use two linked nodes. Check five passes in one generated entry, including the
