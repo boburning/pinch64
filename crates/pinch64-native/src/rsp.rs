@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Compiles straight-line RSP scalar segments, one entry each, on a
+//! Compiles a straight-line RSP block into one function on a
 //! borrowed register file and the DMEM bank of a [`Host`]. The caller decodes
 //! guest words, owns timing and control flow, and checks that the block's
 //! words are still in IMEM. Words the generated code does not implement are
@@ -106,26 +106,27 @@ pub enum Operation {
         width: Width,
     },
     /// Record a branch decision from the current register values.
-    /// The segment's result holds its last decision.
+    /// The block's result holds its last decision.
     Decide {
         condition: Condition,
         left: u8,
         right: u8,
     },
     /// Record the current value of a register as a jump target.
-    /// The segment's result holds its last target.
+    /// The block's result holds its last target.
     Target { register: u8 },
     /// Call [`Host::call`] with `index` and the value of `input`, then
     /// write its result to `output`. Register zero reads zero and discards.
     Call { index: u32, input: u8, output: u8 },
 }
 
-/// The state a compiled segment borrows beyond the scalar registers.
+/// The state a compiled block borrows beyond the scalar registers.
 pub trait Host {
     /// The DMEM bank that loads and stores address.
     fn dmem(&mut self) -> &mut [u8; DMEM_BYTES];
     /// Run call `index` with its input register's value and return the
-    /// value for its output register.
+    /// value for its output register. It is called from generated code, so a
+    /// panic here aborts the process.
     fn call(&mut self, index: u32, operand: u32) -> u32;
 }
 
@@ -136,7 +137,7 @@ struct Frame<H> {
     host: *mut H,
 }
 
-/// Called from generated code with the segment's frame.
+/// Called from generated code with the block's frame.
 extern "C" fn call_host<H: Host>(frame: *mut Frame<H>, index: u32, operand: u32) -> u32 {
     // SAFETY: `CompiledBlock::run` passes a frame that lives for the whole
     // call and holds the only pointer to its host. Generated code holds no
@@ -159,47 +160,36 @@ pub struct Outcome {
 
 type Entry = unsafe extern "C" fn(*mut u32, *mut u8, *const u8) -> u64;
 
-/// Straight-line segments compiled together. Each segment is one entry.
+/// One straight-line block compiled as one function.
 pub struct CompiledBlock {
     _allocation: Allocation,
-    entries: Vec<Entry>,
+    entry: Entry,
     code_bytes: usize,
 }
 
 impl CompiledBlock {
-    pub fn compile(segments: &[&[Operation]]) -> Result<Self, String> {
+    pub fn compile(operations: &[Operation]) -> Result<Self, String> {
         let mut allocation = host_module()?;
         let module = allocation.0.as_mut().expect("new module");
         let mut context = module.make_context();
         let mut frontend = FunctionBuilderContext::new();
-        let mut ids = Vec::with_capacity(segments.len());
-        let mut code_bytes = 0;
-        for operations in segments {
-            let id = define(module, &mut context, &mut frontend, operations)?;
-            code_bytes += context
-                .compiled_code()
-                .expect("defined function")
-                .code_buffer()
-                .len();
-            module.clear_context(&mut context);
-            ids.push(id);
-        }
+        let id = define(module, &mut context, &mut frontend, operations)?;
+        let code_bytes = context
+            .compiled_code()
+            .expect("defined function")
+            .code_buffer()
+            .len();
+        module.clear_context(&mut context);
         module
             .finalize_definitions()
             .map_err(|error| error.to_string())?;
-        let entries = ids
-            .into_iter()
-            .map(|id| {
-                let address = module.get_finalized_function(id);
-                // SAFETY: This finalized function has exactly the Entry
-                // signature using the native platform ABI. Allocation owns it
-                // for all calls.
-                unsafe { std::mem::transmute::<*const u8, Entry>(address) }
-            })
-            .collect();
+        let address = module.get_finalized_function(id);
+        // SAFETY: This finalized function has exactly the Entry signature
+        // using the native platform ABI. Allocation owns it for all calls.
+        let entry = unsafe { std::mem::transmute::<*const u8, Entry>(address) };
         Ok(Self {
             _allocation: allocation,
-            entries,
+            entry,
             code_bytes,
         })
     }
@@ -208,14 +198,9 @@ impl CompiledBlock {
         self.code_bytes
     }
 
-    /// Run one segment. Panics if `segment` is out of range.
-    pub fn run<H: Host>(
-        &self,
-        segment: usize,
-        registers: &mut [u32; REGISTERS],
-        host: &mut H,
-    ) -> Outcome {
-        let entry = self.entries[segment];
+    /// Run the block.
+    pub fn run<H: Host>(&self, registers: &mut [u32; REGISTERS], host: &mut H) -> Outcome {
+        let entry = self.entry;
         let host: *mut H = host;
         let mut frame = Frame {
             // SAFETY: `host` comes from a live exclusive reference.
@@ -242,7 +227,7 @@ impl CompiledBlock {
     }
 }
 
-/// Declare and define one segment's function in `module`, leaving its
+/// Declare and define the block's function in `module`, leaving its
 /// compiled code in `context`.
 fn define(
     module: &mut JITModule,
@@ -527,7 +512,7 @@ impl Emitter<'_> {
                 self.store(address, value, width);
             }
             Operation::Decide { .. } | Operation::Target { .. } | Operation::Call { .. } => {
-                unreachable!("emitted by the segment")
+                unreachable!("emitted by the block")
             }
         }
     }
@@ -707,27 +692,28 @@ mod tests {
     }
 
     #[test]
-    fn segments_share_a_module_and_run_independently() {
+    fn blocks_compile_separately_and_run_repeatedly() {
         let add = |output, value| Operation::Alu {
             output,
             alu: Alu::Add,
             left: Operand::Register(output),
             right: Operand::Immediate(value),
         };
-        let block = CompiledBlock::compile(&[&[add(1, 5)], &[], &[add(1, 7), add(2, 1)]])
-            .expect("RSP block must compile on the test host");
+        let first = CompiledBlock::compile(&[add(1, 5)]).expect("RSP block must compile");
+        let second =
+            CompiledBlock::compile(&[add(1, 7), add(2, 1)]).expect("RSP block must compile");
         let mut registers = [0; 32];
         let mut bank = Bank::new();
-        block.run(2, &mut registers, &mut bank);
-        block.run(0, &mut registers, &mut bank);
-        assert_eq!(block.run(1, &mut registers, &mut bank), Outcome::default());
-        assert_eq!(registers[1..3], [12, 1]);
+        second.run(&mut registers, &mut bank);
+        first.run(&mut registers, &mut bank);
+        assert_eq!(second.run(&mut registers, &mut bank), Outcome::default());
+        assert_eq!(registers[1..3], [19, 2]);
         assert!(CompiledBlock::compile(&[]).is_ok());
     }
 
     #[test]
     fn wrapped_accesses_stay_inside_dmem_in_big_endian_order() {
-        let block = CompiledBlock::compile(&[&[
+        let block = CompiledBlock::compile(&[
             Operation::Load {
                 output: 2,
                 base: 1,
@@ -754,14 +740,14 @@ mod tests {
                 right: 0,
             },
             Operation::Target { register: 2 },
-        ]])
+        ])
         .expect("RSP block must compile on the test host");
         let mut registers = [0; 32];
         registers[1] = 0x8000_07ff; // 0x7ff + 0x7ff = 0xffe
         let mut bank = Bank::new();
         bank.dmem[0xffe..].copy_from_slice(&[0x81, 0x02]);
         bank.dmem[..2].copy_from_slice(&[0x03, 0x04]);
-        let outcome = block.run(0, &mut registers, &mut bank);
+        let outcome = block.run(&mut registers, &mut bank);
         let dmem = &bank.dmem;
         assert_eq!(registers[2], 0x8102_0304);
         assert_eq!(registers[3], 0xffff_8102);
@@ -779,7 +765,7 @@ mod tests {
 
     #[test]
     fn calls_run_in_order_between_generated_operations() {
-        let block = CompiledBlock::compile(&[&[
+        let block = CompiledBlock::compile(&[
             Operation::Alu {
                 output: 1,
                 alu: Alu::Add,
@@ -815,12 +801,12 @@ mod tests {
                 left: 2,
                 right: 0,
             },
-        ]])
+        ])
         .expect("RSP block must compile on the test host");
         let mut registers = [0; 32];
         registers[1] = 5;
         let mut bank = Bank::new();
-        let outcome = block.run(0, &mut registers, &mut bank);
+        let outcome = block.run(&mut registers, &mut bank);
         assert_eq!(bank.calls, [(7, 15), (9, 16)]);
         assert_eq!(registers[1..4], [15, 16, 7]);
         assert_eq!(bank.dmem[..8], [9, 0, 0, 0, 0, 0, 0, 16]);

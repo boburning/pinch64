@@ -846,7 +846,8 @@ gprofng display text -source '<pinch64_core::machine::Machine>::run' \
 
 On Linux, macOS and Windows,
 [samply](https://github.com/mstange/samply) records a sampled profile of
-every thread, generated code included, without system packages. It is a
+every thread without system packages. Pinch64 writes no perf map or
+jitdump, so samples in generated code show as unnamed addresses. It is a
 developer tool, not a dependency of any crate. Cargo development
 dependencies cannot install binaries, so each contributor installs the
 pinned version into their own Cargo bin directory:
@@ -858,7 +859,8 @@ samply record --save-only -o /tmp/bench/compute.json.gz -- \
 samply load /tmp/bench/compute.json.gz
 ```
 
-On Linux a non-root user needs `kernel.perf_event_paranoid` of 1 or lower,
+On Windows samply records through ETW, which may ask for administrator
+rights. On Linux a non-root user needs `kernel.perf_event_paranoid` of 1 or lower,
 for example `echo 1 | sudo tee /proc/sys/kernel/perf_event_paranoid` until the
 next boot. Keep profiles of retail cartridges on the machine that ran them.
 They hold guest code addresses and timings for that title.

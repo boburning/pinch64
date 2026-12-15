@@ -544,7 +544,7 @@ fn vector_words_inside_a_block_feed_native_segments_and_fill_a_slot() {
 }
 
 #[test]
-fn a_plan_with_only_vector_transfers_makes_no_generated_calls() {
+fn a_plan_with_only_vector_transfers_counts_no_segment_call() {
     let mut rsp = Rsp::default();
     // LDV v2[12], -8(r1) stops at byte 15. SDV v2[12], 8(r1)
     // wraps in the register, so its last four bytes come from v2[0..4].

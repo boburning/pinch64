@@ -25,9 +25,7 @@ use super::Rsp;
 use crate::rsp_pipeline::Pipeline;
 use crate::rsp_vector::VectorUnit;
 use crate::sp_memory::{ImemGeneration, SpLocalMemory};
-use pinch64_native::rsp::{
-    Alu, CompiledBlock, Condition, Host, Operand, Operation, Outcome, Width,
-};
+use pinch64_native::rsp::{Alu, CompiledBlock, Condition, Host, Operand, Operation, Width};
 use std::rc::Rc;
 
 /// Words a block may hold before it ends at the next word. A branch or
@@ -47,7 +45,7 @@ pub struct RspBlockStats {
     /// Whether local windows currently permit block execution.
     pub enabled: bool,
     /// Block runs whose generated code holds scalar work, at most one call
-    /// per run. Vector words alone or a lone direct jump make none.
+    /// per run. A block of only vector words and jumps makes none.
     pub segment_calls: u64,
     /// Block runs.
     pub runs: u64,
@@ -57,7 +55,7 @@ pub struct RspBlockStats {
     pub builds: u64,
     /// Plans compiled, including ones with no scalar segment. Pipeline variants share a plan.
     pub compiled: u64,
-    /// Words blocks ran through the vector unit or the interpreter.
+    /// Words blocks ran through core handlers: vector work and COP2 moves.
     pub interpreted: u64,
     /// Times the cache was discarded at its size bound.
     pub flushes: u64,
@@ -170,8 +168,7 @@ impl Host for BlockHost<'_> {
 /// Code for the covered words at one PC, shared by every entry pipeline.
 /// One generated function runs them, calling the core for each [`Call`].
 struct Plan {
-    /// `None` when no word needs code, as for a lone direct jump.
-    code: Option<CompiledBlock>,
+    code: CompiledBlock,
     calls: Vec<Call>,
     // One guest word can emit several operations, or none.
     generated: usize,
@@ -320,11 +317,9 @@ impl Blocks {
             }
             word_pc = sequential(word_pc);
         }
-        let code = if operations.is_empty() {
-            None
-        } else {
-            Some(CompiledBlock::compile(&[&operations]).ok()?)
-        };
+        // A block holds at least two words, and only J emits no operation.
+        debug_assert!(!operations.is_empty());
+        let code = CompiledBlock::compile(&operations).ok()?;
         let plan = Rc::new(Plan {
             code,
             calls,
@@ -346,7 +341,7 @@ enum Word {
     Plain,
     /// A branch or jump; its delay slot follows.
     Control(Exit),
-    /// Run by the interpreter inside the block.
+    /// Run by a core handler that the block's generated code calls.
     Interpreted,
     /// Not covered. The block ends before it.
     Stop,
@@ -678,17 +673,14 @@ impl Rsp {
             }
         };
         let block = blocks.entries[index][position].block.as_ref()?;
-        let mut outcome = Outcome::default();
-        if let Some(code) = &plan.code {
-            blocks.stats.segment_calls += u64::from(plan.generated > 0);
-            blocks.stats.interpreted += plan.calls.len() as u64;
-            let mut host = BlockHost {
-                vector: &mut self.vector,
-                memory: &mut self.memory,
-                calls: &plan.calls,
-            };
-            outcome = code.run(0, &mut self.registers, &mut host);
-        }
+        blocks.stats.segment_calls += u64::from(plan.generated > 0);
+        blocks.stats.interpreted += plan.calls.len() as u64;
+        let mut host = BlockHost {
+            vector: &mut self.vector,
+            memory: &mut self.memory,
+            calls: &plan.calls,
+        };
+        let outcome = plan.code.run(&mut self.registers, &mut host);
         let taken = match block.exit {
             Exit::Sequential => false,
             Exit::Branch(_) => outcome.taken,

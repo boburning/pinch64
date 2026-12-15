@@ -775,8 +775,7 @@ impl Rsp {
         Ok(broke)
     }
 
-    /// LWC2 or SWC2 data effects only. A timed block already owns the
-    /// instruction's PC advance and any delay-slot transition.
+    /// LWC2 or SWC2 data effects only, with the live base register.
     #[inline(always)]
     fn transfer_vector_memory(&mut self, word: u32) -> bool {
         let base = self.registers[((word >> 21) & 31) as usize];
