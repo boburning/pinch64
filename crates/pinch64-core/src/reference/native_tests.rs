@@ -27,6 +27,8 @@ mod halfword_copy;
 mod halfword_scan;
 #[path = "native_tests/hot_backedge.rs"]
 mod hot_backedge;
+#[path = "native_tests/hot_bc1.rs"]
+mod hot_bc1;
 #[path = "native_tests/hot_block.rs"]
 mod hot_block;
 #[path = "native_tests/hot_compare.rs"]

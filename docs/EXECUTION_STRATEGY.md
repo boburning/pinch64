@@ -205,7 +205,7 @@ binary ADD, SUB, MUL and DIV, the decoded unary moves, sign operations,
 square roots and conversions, and single and double comparisons.
 A dependent comparison waits for its FPR input and updates the condition
 without producing an FPR. Odd double operands with FR clear still stop
-before the operation. COP1 branches remain outside the generated block.
+before the operation.
 Entry checks usability and takes the current register mode.
 Generated code sequences the operations, calculates addresses,
 routes GPR inputs and results and chooses exits. Transfers between registers
@@ -231,6 +231,12 @@ resumes at PC+8. The slot has no effects and does not retire. Its one
 discard clock remains due even at a stop on the successor. A taken
 branch still owes its slot if a transfer refuses. Neither path repeats
 inside generated code.
+
+A terminal BC1F, BC1T or either likely form takes its predicate from
+the live FCSR through the synchronous handler. Sample it after earlier
+comparisons and before the slot, even if the slot changes the condition.
+The same slot, retry and annulment rules apply. These branches do not
+repeat or extend the block.
 
 A direct JAL can also end the block. Generated code writes PC+8 to register
 31 before the slot, which can read or replace that link. The core uses the

@@ -24,6 +24,7 @@ pub(super) fn is_call(step: Step) -> bool {
 }
 
 pub(super) enum Call {
+    Condition,
     Load(usize),
     Store(usize),
     Transfer(Cop1Transfer),
@@ -49,6 +50,13 @@ impl Operations {
         Step::Effect {
             argument,
             tag: self.tag(call),
+        }
+    }
+
+    pub(super) fn branch(&mut self, likely: Option<bool>) -> Step {
+        Step::Test {
+            tag: self.tag(Call::Condition),
+            likely,
         }
     }
 
@@ -133,6 +141,7 @@ impl Block {
                 return memory.access(tag, address, value);
             };
             match self.cop1.calls.get(index as usize)? {
+                Call::Condition => return Some(u64::from(cop1.condition())),
                 Call::Transfer(transfer) => return transfer.try_retire(cop1, full, address),
                 Call::Load(ft) => {
                     let word = memory.access(0x31, address, 0)?;
