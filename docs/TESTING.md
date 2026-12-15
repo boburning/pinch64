@@ -1437,10 +1437,10 @@ The [direct call tests](../crates/pinch64-core/src/reference/native_tests/direct
 check JAL with a slot that reads or overwrites the new link. Stop before
 the pair by budget, PC and event. On a refused slot, verify the link and
 pending target before retrying a cold or watched store. Check exception PC
-and BD against the call. The [calls workload](../tools/bench/README.md)
-publishes the loop count and the return address observed by the slot.
-Repeat with `leaves` for a callee long enough to generate its return.
-The branch slot tests vary register 31 in the prefix of one cached JR
+and BD against the call.
+
+Standalone return blocks require at least four words, including JR and
+its slot. The branch slot tests vary register 31 in the prefix of one cached JR
 block, including an unaligned target and a refused store. Verify the
 pending target before retry and leave slots that replace the link to
 ordinary execution. The [short return test](../crates/pinch64-core/src/reference/native_tests/hot_cop1.rs)
@@ -1714,7 +1714,8 @@ a byte fill, word transform and byte copy across many lines.
 For a loop with a bounded read-only leaf, compare the old link seen
 by the caller with PC+8 seen by the call slot. Check the return slot
 before the loop decision and the closing slot on both outcomes. Exercise
-a bare return and a register body with the `calls` and `leaves` benchmarks.
+a bare return and a register body with the [`calls` and `leaves` benchmarks](../tools/bench/README.md).
+Both publish the loop count and the link seen by the slot.
 Check the combined 32-word limit, stops in either range, changed code,
 and refusal if the return address can change. For up to four live cached
 inputs, reject even a pre-call change to a load base. Count the caller
