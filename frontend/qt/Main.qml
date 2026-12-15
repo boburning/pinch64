@@ -304,6 +304,10 @@ ApplicationWindow {
             } else if (recoveryConfirmDialog.visible)
                 recoveryConfirmDialog.close()
             if (!window.busy) {
+                // A cancelled game open returns Home without an error. Let
+                // the worker decide whether Cancel beat a failure or launch.
+                if (gamePicker.opener && window.home && !window.player.problem)
+                    window.focusRestoreTarget = gamePicker.opener
                 gamePicker.opener = null
                 window.requestFocusRestore()
                 Qt.callLater(window.completeClose)
@@ -451,11 +455,6 @@ ApplicationWindow {
             opener = button
             open()
         }
-        function cancelRequest() {
-            if (opener)
-                window.focusRestoreTarget = opener
-            window.player.cancelOpen()
-        }
         title: opener === openBufferedButton ? qsTr("Open homebrew with buffered EEPROM")
             : opener === openPausedButton ? qsTr("Open a game paused") : qsTr("Open an N64 game")
         nameFilters: [qsTr("N64 games (*.z64 *.v64 *.n64 *.zip *.Z64 *.V64 *.N64 *.ZIP)"), qsTr("All files (*)")]
@@ -497,7 +496,7 @@ ApplicationWindow {
         onRejected: {
             if (window.player.selectingSave)
                 window.focusRestoreTarget = importSaveButton
-            gamePicker.cancelRequest()
+            player.cancelOpen()
         }
         onClosed: {
             if (player.pending === PlayerModel.Choosing)
@@ -1164,7 +1163,7 @@ ApplicationWindow {
         enabled: (player.phase === PlayerModel.Playing && !window.busy) || player.pending === PlayerModel.Opening
         onActivated: {
             if (player.pending === PlayerModel.Opening)
-                gamePicker.cancelRequest()
+                player.cancelOpen()
             else
                 player.pause()
         }
@@ -1356,7 +1355,7 @@ ApplicationWindow {
                             HomeButton {
                                 visible: player.pending === PlayerModel.Opening
                                 text: qsTr("Cancel")
-                                onClicked: gamePicker.cancelRequest()
+                                onClicked: player.cancelOpen()
                             }
                         }
                         Label {

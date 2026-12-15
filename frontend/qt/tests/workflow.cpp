@@ -102,20 +102,18 @@ void pickerClosed(QQuickWindow *window, QObject *dialog)
     QTRY_COMPARE(QGuiApplication::focusWindow(), window);
 }
 
-// Retry from the keyboard after cancelling both the picker and a ZIP choice.
-// A retry that falls back to ordinary Open can write saves before Pause.
-void retrySetupOpen(QQuickWindow *window, QQuickItem *button, const QUrl &file)
+void verifySetupFocus(QQuickWindow *window, QQuickItem *button)
 {
-    auto *picker = window->findChild<QObject *>(QStringLiteral("gamePicker"));
-    auto *games = item(window, "archiveGames");
     auto *view = item(window, "homeView");
-    QVERIFY(picker && games && view);
+    QVERIFY(view);
     // Offscreen can give the button transient focus before the queued
     // restoration runs. Sending Space then can lose its release.
-    const auto restored = [&] {
-        return !window->property("focusRestorePending").toBool() && visibleFocus(button)
-            && view->boundingRect().contains(button->mapRectToItem(view, button->boundingRect()));
-    };
+    QTRY_VERIFY(!window->property("focusRestorePending").toBool() && visibleFocus(button));
+    QTRY_VERIFY(view->boundingRect().contains(button->mapRectToItem(view, button->boundingRect())));
+}
+
+void cancelSetupPicker(QQuickWindow *window, QObject *picker, QQuickItem *button)
+{
     press(button);
     QTRY_VERIFY(pickerReady(window, picker));
     if (QGuiApplication::platformName() == QStringLiteral("xcb"))
@@ -123,7 +121,17 @@ void retrySetupOpen(QQuickWindow *window, QQuickItem *button, const QUrl &file)
     else
         QVERIFY(QMetaObject::invokeMethod(picker, "reject"));
     pickerClosed(window, picker);
-    QTRY_VERIFY(restored());
+    verifySetupFocus(window, button);
+}
+
+// Retry from the keyboard after cancelling both the picker and a ZIP choice.
+// A retry that falls back to ordinary Open can write saves before Pause.
+void retrySetupOpen(QQuickWindow *window, QQuickItem *button, const QUrl &file)
+{
+    auto *picker = window->findChild<QObject *>(QStringLiteral("gamePicker"));
+    auto *games = item(window, "archiveGames");
+    QVERIFY(picker && games);
+    cancelSetupPicker(window, picker, button);
 
     const auto archive = QUrl::fromLocalFile(QString::fromLocal8Bit(qgetenv("PINCH64_QT_ZIP_FIXTURE")));
     QVERIFY(picker->setProperty("selectedFile", archive));
@@ -133,7 +141,7 @@ void retrySetupOpen(QQuickWindow *window, QQuickItem *button, const QUrl &file)
     pickerClosed(window, picker);
     QTRY_VERIFY(games->hasActiveFocus());
     QTest::keyClick(window, Qt::Key_Escape);
-    QTRY_VERIFY(restored());
+    verifySetupFocus(window, button);
 
     QVERIFY(picker->setProperty("selectedFile", file));
     QTest::keyClick(window, Qt::Key_Space);
@@ -2523,7 +2531,6 @@ void Workflow::openPausedAndCopySaves()
     auto *pakFeedback = item(window, "pakFeedback");
     QVERIFY(openPaused && picker && games && copyButton && copyPicker && resume && view
         && paksButton && closePaks && pakFeedback);
-    const bool xcb = QGuiApplication::platformName() == QStringLiteral("xcb");
 
     QSignalSpy phaseChanges(&player, &PlayerModel::phaseChanged);
     press(item(window, "gameSetupButton"));
@@ -2633,16 +2640,9 @@ void Workflow::openPausedAndCopySaves()
     QVERIFY(player.clearControllerOverrides());
 
     // Dismissing a paused picker must allow the next ordinary open to play.
-    press(openPaused);
-    QTRY_VERIFY(pickerReady(window, picker));
-    if (xcb)
-        QTest::keyClick(QGuiApplication::focusWindow(), Qt::Key_Escape);
-    else
-        QVERIFY(QMetaObject::invokeMethod(picker, "reject"));
-    pickerClosed(window, picker);
+    cancelSetupPicker(window, picker, openPaused);
     QCOMPARE(player.phase(), PlayerModel::Home);
     QCOMPARE(player.pending(), PlayerModel::None);
-    QTRY_VERIFY(!window->property("focusRestorePending").toBool() && visibleFocus(openPaused));
 
     // A new request from outside the picker has no setup button to return to.
     auto *open = item(window, "openGameButton");
@@ -3148,6 +3148,11 @@ void Workflow::rejectedEepromWrite()
     QTRY_VERIFY(visibleFocus(open) && error->isVisible() && error->height() > 0);
     QTRY_VERIFY(view->boundingRect().contains(open->mapRectToItem(view, open->boundingRect())));
     QTRY_VERIFY(view->boundingRect().contains(error->mapRectToItem(view, error->boundingRect())));
+
+    // The old error must not redirect a cancelled retry to ordinary Open.
+    cancelSetupPicker(window, picker, openBuffered);
+    QCOMPARE(player.pending(), PlayerModel::None);
+    QVERIFY(refusedPhases.isEmpty() && player.problem().contains(QStringLiteral("EEPROM")));
 }
 
 void Workflow::closeWithExternallyEditedProgress_data()
