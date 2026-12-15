@@ -1,10 +1,58 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+mod count;
+mod data;
+use count::{CountRead, Sample, SampleUse};
+use data::Lines;
+
 use crate::{
-    Access, Machine, PhysicalAddress, RunRequest, VirtualAddress, cpu_stall,
-    dcache::DataLine,
+    Access, GuestTime, Machine, PhysicalAddress, RunRequest, VirtualAddress, cpu_stall,
     integer_ir::{Action, DataWidth, IntegerEffect, IntegerOp},
+    rsp::Rsp,
 };
+
+pub(super) fn immediate_argument(word: u32) -> bool {
+    word & 0xffe0_0000 == 0x2400_0000 // ADDIU rt, zero, imm
+}
+
+#[derive(Debug, PartialEq)]
+struct Stamp {
+    address: VirtualAddress,
+    physical: PhysicalAddress,
+    offset: u64,
+}
+
+#[derive(Debug, PartialEq)]
+pub(super) struct Poll {
+    iterations: u64,
+    retired: u64,
+    stalls: u64,
+    stamp: Option<Stamp>,
+}
+
+impl Poll {
+    pub(super) fn repeat(self, machine: &mut Machine) -> (u64, u64) {
+        let period = self.retired + self.stalls;
+        let iterations = self.iterations;
+        if let Some(stamp) = self.stamp {
+            // No other access in any iteration can see this word. Re-sample
+            // at the final MFC0, preserving Count wrap, hold and phase.
+            let last = machine.cpu.time.ticks() + (iterations - 1) * period + stamp.offset;
+            let value = machine
+                .cop0
+                .as_ref()
+                .and_then(|cop0| cop0.read_word(9, GuestTime::from_ticks(last), false))
+                .expect("timed poll checked Count");
+            machine
+                .dcache
+                .as_mut()
+                .and_then(|cache| cache.hit_mut(stamp.address, stamp.physical))
+                .expect("poll checked resident line")
+                .write(stamp.physical, &value.to_be_bytes());
+        }
+        (iterations * self.retired, iterations * self.stalls)
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(super) enum Producer {
@@ -36,79 +84,27 @@ impl Producer {
     }
 }
 
-// Shadow only the resident lines touched by a poll. Reused stack slots can
-// change between calls even when the final dirty line is byte-for-byte equal.
-struct Shadow<'a> {
-    base: PhysicalAddress,
-    live: &'a DataLine,
-    copy: DataLine,
-}
-
-#[derive(Default)]
-struct Lines<'a> {
-    slots: [Option<Shadow<'a>>; 16],
-}
-
-impl<'a> Lines<'a> {
-    fn line(
-        &mut self,
-        machine: &'a Machine,
-        address: VirtualAddress,
-        access: Access,
-        width: u64,
-    ) -> Option<(&mut DataLine, PhysicalAddress)> {
-        if !address.is_kseg0() || !address.0.is_multiple_of(width) {
-            return None;
-        }
-        let physical = address.direct_physical(true)?;
-        if physical.0 as usize >= machine.ram.len()
-            || machine.cop0.as_ref()?.watch_matches(physical, access)
-        {
-            return None;
-        }
-        // Only direct KSEG0 is admitted, so each physical line has one
-        // virtual index. A conflicting tag cannot also hit the live cache.
-        let key = PhysicalAddress(physical.0 & !(crate::dcache::LINE_BYTES as u32 - 1));
-        for slot in &mut self.slots {
-            if slot.is_none() {
-                let line = machine.dcache.as_ref()?.hit(address, physical)?;
-                *slot = Some(Shadow {
-                    base: key,
-                    live: line,
-                    copy: *line,
-                });
-            }
-            let shadow = slot.as_mut()?;
-            if shadow.base == key {
-                return Some((&mut shadow.copy, physical));
-            }
-        }
-        None
-    }
-}
-
 impl Machine {
     // Entered through the idle path with an idle RSP and no DMA.
     // A call can take us outside the caller, so decline any stop PC.
     pub(super) fn cached_poll_cost(
         &self,
         request: &RunRequest,
-        available: u64,
-    ) -> Option<(u64, u64)> {
+        mut available: u64,
+    ) -> Option<Poll> {
         let start = self.cpu.pc;
         if available < 256
             || request.stop_at.is_some()
             || self.rdp_output_deferred()
             || self.rsp_lead.covers(self.cpu.time)
-            || self.cpu_stall.is_some_and(|s| s.count_writeback.is_some())
+            || self.cpu_stall.is_some_and(|s| s != Default::default())
             || self.mi_repeat_active()
             || !self.cached_kseg0(start)
         {
             return None;
         }
         let head = self.cached_kernel_instruction(start)?;
-        // Start at a cached word load or a direct call.
-        if !matches!(head >> 26, 0x23 | 0x03) {
+        if !matches!(head >> 26, 0x23 | 0x03) && !immediate_argument(head) {
             return None;
         }
         let initial = self.cop0.as_ref()?;
@@ -118,12 +114,14 @@ impl Machine {
         let mut pc = start;
         let mut resume = None;
         let mut producer: Option<Producer> = None;
+        let mut sample: Option<Sample> = None;
         let mut stalls = 0u64;
         for retired in 1..=128u64 {
             if !pc.is_kseg0() {
                 return None;
             }
             let word = self.cached_kernel_instruction(pc)?;
+            let stored = matches!(producer, Some(Producer::CachedStore));
             if let Some(previous) = producer.take() {
                 stalls += u64::from(previous.internal_wait(word));
             }
@@ -139,6 +137,14 @@ impl Machine {
                     | Action::Store { .. }
             ) {
                 return None;
+            }
+            let mut save = None;
+            if let Some(live) = sample {
+                match live.classify(&op.0)? {
+                    SampleUse::Independent => {}
+                    SampleUse::Overwrite => sample = None,
+                    SampleUse::Save(offset) => save = Some(offset),
+                }
             }
             let mut next = VirtualAddress(pc.0 + 4);
             let slot = resume.take();
@@ -167,6 +173,18 @@ impl Machine {
                             pc.0 + 8
                         }));
                     }
+                }
+                IntegerEffect::MoveCop0 { gpr: reg, .. }
+                    if word & 0xffe0_ffff == 0x4000_4800
+                        && reg != 0
+                        && self.cpu_stall.is_some()
+                        && slot.is_none() =>
+                {
+                    match self.poll_count_read(pc, reg, &mut gpr, retired - 1 + stalls)? {
+                        CountRead::Deadline(ticks) => available = available.min(ticks),
+                        CountRead::Sample(s) => sample = Some(s),
+                    }
+                    producer = Some(Producer::Cop0(reg));
                 }
                 IntegerEffect::MoveCop0 { gpr: reg, transfer }
                     if transfer.register == 12 && !transfer.doubleword =>
@@ -197,33 +215,40 @@ impl Machine {
                     width,
                     unsigned,
                 } if output != 0 => {
-                    let size = match (&width, unsigned) {
-                        (DataWidth::Halfword, true) => 2,
-                        (DataWidth::Word, false) => 4,
-                        (DataWidth::Doubleword, _) => 8,
-                        _ => return None,
-                    };
-                    let (line, physical) = lines.line(self, address, Access::Load, size)?;
-                    gpr[output] = match width {
-                        DataWidth::Halfword => u64::from(u16::from_be_bytes(line.read(physical))),
-                        DataWidth::Word => i32::from_be_bytes(line.read(physical)) as i64 as u64,
-                        DataWidth::Doubleword => u64::from_be_bytes(line.read(physical)),
-                        _ => return None,
-                    };
-                    producer = Some(Producer::Load(output));
+                    if let Some(p) = address.kseg1_physical() {
+                        // A previous cached store interlocks only with
+                        // another cached access. Decline a mixed pair.
+                        if stored
+                            || unsigned
+                            || !matches!(width, DataWidth::Word)
+                            || p.0 & 3 != 0
+                            || self.mi_upper_active()
+                            || self.rsp_or_dma_active()
+                            || cop0.watch_matches(p, Access::Load)
+                        {
+                            return None;
+                        }
+                        let rsp = self.rsp.as_ref()?;
+                        let value = if let Some(word) = rsp.read_local_word(p) {
+                            stalls += u64::from(cpu_stall::SP_LOCAL_LOAD);
+                            producer = Some(Producer::Load(output));
+                            word
+                        } else {
+                            stalls += u64::from(cpu_stall::UNCACHED_ACCESS);
+                            rsp.status_or_pc(Rsp::register_address(p)?)?
+                        };
+                        gpr[output] = super::sign_extend_word(value);
+                    } else {
+                        gpr[output] = lines.load(self, address, width, unsigned)?;
+                        producer = Some(Producer::Load(output));
+                    }
                 }
                 IntegerEffect::Store {
                     address,
                     value,
                     width,
                 } => {
-                    let size = match width {
-                        DataWidth::Word => 4,
-                        DataWidth::Doubleword => 8,
-                        _ => return None,
-                    };
-                    let (line, physical) = lines.line(self, address, Access::Store, size)?;
-                    line.write(physical, &value.to_be_bytes()[8 - size as usize..]);
+                    lines.store(self, address, width, value, save)?;
                     producer = Some(Producer::CachedStore);
                 }
                 _ => return None,
@@ -235,19 +260,23 @@ impl Machine {
             // A store before a call owes no interlock. Require a clean
             // boundary if the final instruction produces any other result.
             if retired <= 24
+                || sample.is_some()
                 || producer.is_some_and(|p| p.internal_wait(head) != 0)
                 || cop0.status != initial.status
                 || cop0.write_latch != initial.write_latch
                 || gpr != self.cpu.gpr
-                || lines
-                    .slots
-                    .iter()
-                    .flatten()
-                    .any(|line| *line.live != line.copy)
+                || !lines.unchanged()
             {
                 return None;
             }
-            return Some((retired, if self.cpu_stall.is_some() { stalls } else { 0 }));
+            let stalls = if self.cpu_stall.is_some() { stalls } else { 0 };
+            let iterations = available / (retired + stalls);
+            return (iterations != 0).then_some(Poll {
+                iterations,
+                retired,
+                stalls,
+                stamp: lines.stamp,
+            });
         }
         None
     }

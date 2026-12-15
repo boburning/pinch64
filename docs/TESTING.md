@@ -1494,8 +1494,8 @@ Compare them with integer IR and single-retirement reference requests.
 Check that a warm cached LW loop with a call and overlapping stack writes
 restores the complete register and D-cache state, including dirty bits.
 Compare its retirement count, load and store interlocks, guest time and state
-against ordinary stepping near a budget or event. A changing value, a miss or
-a stop PC must still reach the ordinary path. In mixed execution the skip
+against ordinary stepping near a budget or event. An unmodeled change, a miss
+or a stop PC must still reach the ordinary path. In mixed execution the skip
 counts toward `reference_retired`.
 
 For a short caller with a long callee, run the `cached_call_poll` tests.
@@ -1505,6 +1505,17 @@ latch return to their entry values. A pending Compare inside the masked
 interval must stop batching and reach the exception after interrupts are
 restored. Refuse even a temporary enable beyond the entry mask, including
 when the call would otherwise restore all state.
+
+Run the `timed_poll` tests with and without `native-cpu`. Count the
+idle SP register and local reads separately. Check the last dirty
+timestamp through Count wrap on alternating clock phases and confirm
+the backing RAM is untouched. Compare a deadline just before, at and
+after a whole iteration with single-instruction requests. Stop during
+an SP_STATUS wait, restore and reach expiry. Require refusal for an
+overlapping load on either side of the timestamp, a watched SP word,
+a semaphore read, a running RSP or active SP DMA. The
+[`deadline` workload](../tools/bench/README.md) checks the age of the
+last timestamp and the value computed from all four SP observations.
 
 For short reference loops with a store at the backedge, run
 `cargo test --locked -p pinch64-core --lib cached_store_loop`. Compare with

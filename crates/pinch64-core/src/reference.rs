@@ -880,7 +880,8 @@ impl Machine {
         self.device_deadlines.next = vi.next_service_tick().min(self.device_deadlines.idle);
     }
 
-    /// Whole cached idle iterations change only time and Random.
+    /// Whole idle iterations change time and Random. A timed poll can
+    /// also replace one unobserved Count sample in a dirty cache line.
     /// A cached NOP prefix also advances PC. Leave the first possible
     /// event to ordinary stepping. Polling stalls advance guest time
     /// without changing Random or consuming the retirement budget.
@@ -948,10 +949,10 @@ impl Machine {
             let iterations = (room.min(until) / (5 + cost)).min(budget_left / 5);
             stalls = iterations * cost;
             (iterations * 5, false)
-        } else if let Some((retired, waits)) = self.cached_poll_cost(request, available) {
-            let iterations = available / (retired + waits);
-            stalls = waits * iterations;
-            (retired * iterations, false)
+        } else if let Some(poll) = self.cached_poll_cost(request, available) {
+            let (issued, waits) = poll.repeat(self);
+            stalls = waits;
+            (issued, false)
         } else {
             (self.cached_nop_prefix(cop0, request, available), true)
         };
@@ -2259,6 +2260,14 @@ impl Machine {
             }
             0 => instruction == 0 || instruction >> 26 == 0x23,
             12 => instruction == 0,
+            // A short caller can start by forming an immediate argument
+            // and spend most of a poll in the callee.
+            16..=88 => {
+                instruction >> 26 == 0
+                    && self
+                        .cached_kernel_instruction(slot.resume_pc)
+                        .is_some_and(poll::immediate_argument)
+            }
             // A long poll can end with a register move as well
             // as a NOP. SPECIAL leaves no Count or FPR forwarding.
             92..=504 => instruction >> 26 == 0,

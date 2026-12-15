@@ -26,6 +26,7 @@ by a small original guest that programs the VI before its main loop, so
 | `palette.z64` | Expands 1,024 indices through a four-word palette | Resident byte and word lookups, uncached halfword output in a branch slot |
 | `posted.z64` | Writes 8,192 seven-word records to uncached RAM | Consecutive SW, store-buffer admission and continued execution after a generated exit |
 | `clock.z64` | Subtracts consecutive Count samples and masks Status | Live COP0 reads, immediate ALU interlocks and repeated passes |
+| `deadline.z64` | Polls idle SP registers and memory until a Count deadline | Whole iterations, interlocks and a changing cached timestamp |
 | `filter.z64` | Counts and sums the interior values in 1,024 rows of sixteen consecutive integers | Two forward branches, their slots and the loop backedge |
 | `checked.z64` | Accumulates a running sum of signed bytes into a 64-bit total | LB to ADDI interlock, signed ADD and DADD, DADDI in a loop slot |
 | `odds.z64`, `odds-sparse.z64` | Sum odd numbers while keeping fifteen of sixteen inputs or the complementary one | Identical prefix length, opposite branch frequencies and a shared backedge |
@@ -225,6 +226,22 @@ timing. Check generated retirement and repeated passes separately.
 for engine in reference native; do
   pinch64 cartridge run --fields 4 --engine "$engine" --format json \
     --until-memory 0x300000:0000000500000100 clock.z64
+done
+```
+
+For `deadline`, count from the timestamp MFC0 through the instruction
+before the expiry sample. Ten issues in the last complete lap and twelve
+in the next include four interlocks (two local loads, one cached load
+and one Count read). Add two 38-clock register waits and two 27-clock
+local waits. The total is 156 clocks, or 78 Count increments on either
+phase. The adjacent result is `((3 + HALT) ^ PC ^ DMEM ^ IMEM) << 2`,
+with inputs 1, 4, 0x56 and 0x4b. Check the pair on both engines, then
+omit the stop for timing. Skipped issues count as reference work.
+
+```sh
+for engine in reference native; do
+  pinch64 cartridge run --fields 4 --engine "$engine" --format json \
+    --until-memory 0x300000:0000004e00000074 deadline.z64
 done
 ```
 

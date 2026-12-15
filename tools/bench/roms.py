@@ -14,6 +14,7 @@ Each image is the repository's libdragon compatibility IPL3 fixture
 - palette.z64: expands cached byte indices through a word palette into uncached halfwords.
 - posted.z64: emits seven uncached words per record through a four-entry store buffer.
 - clock.z64: measures consecutive Count samples and masks the live Status word.
+- deadline.z64: records the age of a cached timestamp while polling an idle SP.
 - filter.z64: sums and counts interior values in rows of sixteen.
 - checked.z64: accumulates signed bytes with overflow-checking arithmetic.
 - odds.z64 and odds-sparse.z64: sum complementary subsets of the first 16,384 odd numbers.
@@ -230,6 +231,34 @@ def clock():
              r_type(T0, T2, T3, 0, 0x23),  # SUBU: current Count minus previous
              addiu(T4, T4, -1), bne(T4, 0, -7), addu(T2, T0, 0)]
     code += [sw(T3, 0, T7), sw(T1, 4, T7)]
+    code += branch_back(code, outer)
+    return code + [0] * 16
+
+
+def deadline():
+    # Read four idle SP ports until a Count deadline. Keep the last
+    # successful sample and a separate result in one dirty cache line.
+    status, pc, word, mix, stamp, result = range(16, 22)
+    code = program_vi() + [lui(T7, 0xA030), lui(T2, 0x8020), sw(0, 0, T2),
+                           lui(T4, 0xA400), lui(T5, 0xA404), lui(T6, 0xA408)]
+    code += store(T5, 16, 2) + store(T6, 0, 4)  # halt and set SP_PC
+    code += store(T4, 0, 0x56) + store(T4, 0x1000, 0x4B)
+    outer = len(code)
+    code += [mfc0(T1, 9), NOP, addiu(T1, T1, 0x7000)]
+    loop = len(code)
+    code += [addiu(T0, 0, 3), lw(status, 16, T5), andi(status, status, 1),
+             lw(pc, 0, T6), lw(word, 0, T4), xor(mix, word, pc),
+             lw(word, 0x1000, T4), xor(mix, mix, word),
+             mfc0(T3, 9), r_type(T1, T3, T3, 0, 0x23),  # SUBU
+             i_type(6, T3, 0, 15), addiu(T3, 0, 0),  # BLEZ to expiry
+             addu(T0, T0, status), xor(T0, T0, mix), sll(T0, T0, 2), sw(T0, 4, T2),
+             mfc0(stamp, 9), lw(result, 4, T2), sw(stamp, 0, T2),
+             xor(T0, T0, result), addiu(stamp, 0, 0), lw(result, 4, T2),
+             addu(T0, T0, result), andi(T0, T0, 255), bne(T0, 0, -25), NOP]
+    assert len(code) == loop + 26
+    # The last sample is 156 CPU clocks old at this MFC0.
+    code += [mfc0(T3, 9), lw(stamp, 0, T2), r_type(T3, stamp, T3, 0, 0x23),
+             sw(T3, 0, T7), sw(result, 4, T7)]
     code += branch_back(code, outer)
     return code + [0] * 16
 
@@ -583,7 +612,7 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     for name, build in [("compute", compute), ("product", product),
                         ("weighted", weighted), ("palette", palette), ("posted", posted),
-                        ("clock", clock),
+                        ("clock", clock), ("deadline", deadline),
                         ("streams", streams),
                         ("compare", compare), ("bc1", lambda: compare(branch=True)),
                         ("filter", filtered_sum), ("checked", checked),
