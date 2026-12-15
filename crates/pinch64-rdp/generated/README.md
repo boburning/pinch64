@@ -6,13 +6,15 @@ It was produced by Granite's `slangmosh` at
 `cf71dee71fb00110749a9a3fcbd87b0297e49b6a` from paraLLEl-RDP
 `1cecd042b2619bc505c12bfdc713808386f2b54d` with
 [`binning-start-x.patch`](binning-start-x.patch),
-[`cycle1-texel1.patch`](cycle1-texel1.patch) and the
+[`cycle1-texel1.patch`](cycle1-texel1.patch),
+[`vi-deinterlace-rounding.patch`](vi-deinterlace-rounding.patch) and the
 [`SPIRV-Tools optimizer fix`](spirv-tools-storage-only-constants.patch) applied
 (`parallel-rdp/shaders/slangmosh.json`, `--strip -O --namespace RDP`). Its
-SHA-256 is `fd7ea75271733ddf6d0148ef1ff5f24aaf307ac4d773a29610733bbf2b157bcf`.
+SHA-256 is `dc45ce0c1f5a998a03f989837c0ae0baa4fe48d59ba7f5050d7426b69ee6da5c`.
 It was generated with CMake 3.28.3 and GCC 13.3.0, after the same build
-reproduced the previous bank (`d9cc020c…`, without `cycle1-texel1.patch`)
-byte for byte.
+reproduced the previous bank (`fd7ea752…`, without
+`vi-deinterlace-rounding.patch`) byte for byte. Only the `vi_deinterlace`
+fragment module differs from that bank.
 The optimizer fix preserves legal conversions in two ubershader variants,
 two depth blend variants and the upscaled-domain resolve shader. It also
 renumbers IDs in one rasterizer variant. The bank retains its previous
