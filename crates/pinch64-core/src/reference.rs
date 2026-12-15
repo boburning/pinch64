@@ -3238,6 +3238,15 @@ impl Machine {
         if access == Access::Store && self.mi_repeat_active() {
             return Err(ExecutionExit::UnsupportedAddress { address, access });
         }
+        let (physical, lanes) = Self::merge_lanes(physical, width, left);
+        Ok((TranslatedAddress { physical, cached }, lanes))
+    }
+
+    fn merge_lanes(
+        physical: PhysicalAddress,
+        width: usize,
+        left: bool,
+    ) -> (PhysicalAddress, Range<usize>) {
         let offset = physical.0 as usize & (width - 1);
         let (start, length, register_start) = if left {
             (physical, width - offset, 8 - width)
@@ -3248,13 +3257,7 @@ impl Machine {
                 7 - offset,
             )
         };
-        Ok((
-            TranslatedAddress {
-                physical: start,
-                cached,
-            },
-            register_start..register_start + length,
-        ))
+        (start, register_start..register_start + length)
     }
 
     /// PI changes only on a read that this answers. Those changes do not feed

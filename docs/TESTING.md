@@ -1302,6 +1302,12 @@ backing memory and load and store interlocks. Refuse an SD in a taken slot,
 restore before retry and check both a cold fill and a misaligned store fault.
 Use the ring64 workload to distinguish generated LD and SD from word traffic.
 
+The [word merge tests](../crates/pinch64-core/src/reference/native_tests/hot_merge.rs)
+check all LWL and LWR byte offsets against dirty cached bytes. Verify the
+upper register bits and a forwarded pair with an immediate consumer.
+A cold or watched slot must leave the load pending for precise retry,
+including after restore.
+
 The [word-product block tests](../crates/pinch64-core/src/reference/native_tests/hot_product.rs)
 follow a chain whose next address comes from LO. Check both halves after
 a watched load on a later iteration, signed inputs wider than one word

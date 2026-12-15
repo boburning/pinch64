@@ -61,6 +61,13 @@ pub enum Step {
         address: Expression,
         tag: u32,
     },
+    /// Like Load, but pass the current destination value to the handler.
+    /// A refused operation leaves the destination unchanged.
+    MergeLoad {
+        output: usize,
+        address: Expression,
+        tag: u32,
+    },
     /// A synchronous core operation with no GPR output. The handler
     /// receives its argument in the same position as a transfer address.
     Effect {
@@ -186,6 +193,11 @@ impl CompiledBlock {
                     uses_hi_lo = true;
                 }
                 Step::Write { output, expression }
+                | Step::MergeLoad {
+                    output,
+                    address: expression,
+                    ..
+                }
                 | Step::Load {
                     output,
                     address: expression,
@@ -344,11 +356,14 @@ impl CompiledBlock {
                     emit_expression(&mut builder, &variables, expression),
                 ),
                 Step::Load { tag, .. }
+                | Step::MergeLoad { tag, .. }
                 | Step::Store { tag, .. }
                 | Step::Effect { tag, .. }
                 | Step::Test { tag, .. } => {
                     let address = match step {
-                        Step::Load { address, .. } | Step::Store { address, .. } => {
+                        Step::Load { address, .. }
+                        | Step::MergeLoad { address, .. }
+                        | Step::Store { address, .. } => {
                             emit_expression(&mut builder, &variables, address)
                         }
                         Step::Effect { argument, .. } => {
@@ -358,6 +373,7 @@ impl CompiledBlock {
                     };
                     let tag = builder.ins().iconst(types::I32, i64::from(tag));
                     let operand = match step {
+                        Step::MergeLoad { output, .. } => builder.use_var(variables[output]),
                         Step::Store { source, .. } => {
                             emit_operand(&mut builder, &variables, source)
                         }
@@ -380,7 +396,7 @@ impl CompiledBlock {
                         flag = Some(sample(&mut builder, value, likely));
                         continue;
                     }
-                    let Step::Load { output, .. } = step else {
+                    let (Step::Load { output, .. } | Step::MergeLoad { output, .. }) = step else {
                         continue;
                     };
                     (output, builder.ins().stack_load(ptr, types::I64, slot, 0))
@@ -765,6 +781,16 @@ mod tests {
             Step::Write {
                 output: invalid,
                 expression: address,
+            },
+            Step::MergeLoad {
+                output: invalid,
+                address,
+                tag: 0,
+            },
+            Step::MergeLoad {
+                output: 1,
+                address: Expression::Value(Register(invalid)),
+                tag: 0,
             },
             Step::Load {
                 output: invalid,
