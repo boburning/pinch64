@@ -407,7 +407,7 @@ fn decode(word: u32, pc: u16, operations: &mut Vec<Operation>) -> Word {
 /// vector compute to the cheaper vector runs.
 #[inline]
 pub(super) fn may_start(word: u32) -> bool {
-    Rsp::local_word(word) && !super::local_vector_runs::vector_compute(word)
+    word >> 26 != 0x10 && Rsp::local_word(word) && !super::local_vector_runs::vector_compute(word)
 }
 
 /// Issue `word` from `pipeline` as the CPU-retirement clock would,

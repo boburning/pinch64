@@ -3,7 +3,7 @@
 //! Clocking a local RSP ahead of the CPU.
 //!
 //! When the RSP's due tick is local (no SP DMA, not halted or stepped, its
-//! next issue neither COP0 nor BREAK, and no XBUS command fetch from DMEM),
+//! next issue local to SP, and no XBUS command fetch from DMEM),
 //! reference execution (including native fallback) clocks local ticks with
 //! [`Rsp::run_local_clocks`], then lets the CPU catch up. Until the first
 //! external RSP operation, those ticks change only SP local memory and RSP
@@ -26,7 +26,7 @@ const MAX_TICKS: u64 = 1536;
 /// The shortest lead after the CPU observed a previous one.
 const MIN_TICKS: u64 = 24;
 /// A lead shorter than this waits as long again before the next attempt,
-/// so frequent COP0 issues do not copy the RSP for a few ticks each.
+/// so frequent external issues do not copy the RSP for a few ticks each.
 const SHORT_TICKS: u64 = 16;
 /// A CPU observation this soon after a lead started backs leads off, from
 /// the first to the last of these ticks, doubling while the CPU keeps
