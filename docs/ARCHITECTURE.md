@@ -2323,7 +2323,7 @@ contrasted warm VI and MI reads with matched ALU arms on two NTSC
 boots, with scanout off or the aperture closed. Two producer slots
 precede a middle Count read, two NOPs and an ADDU of both slots. With
 the format off, one VI_CURRENT or VI_WIDTH read in either slot added
-10–13 Count and two added 21–22. One MI_VERSION read added 5–6 and two
+a median 10–12 Count, up to 13 in single samples, and two added 21–22. One MI_VERSION read added 5–6 and two
 added 11–12. Moving the ADDU next to the reads added 0–1, and 0–2 in
 one VI_WIDTH cell. [Accu64 #1401](https://github.com/rcombs/Accu64/blob/187ab6bcfa9510d634246ff8f3a8b407c425f6f1/docs/qualification/ai.md#L298-L329)
 stamped Count after the producer. One AI_LEN or AI_STATUS read added
@@ -2333,11 +2333,12 @@ VI and AI reads use the DPC service of 14 RCP clocks with the same edge
 rounding. No whole number of RCP clocks with that rounding fits both
 MI bands at every phase. Seven gives two reads 10 Count at one phase,
 and eight gives one read 7. MI reads take a fixed 11 CPU clocks, the
-lower of the two whole costs that fit. Each read adds the load
+only fixed cost that gives both observed one-read values. Neither 11
+nor 12 reproduces the observed two-read 12. Each read adds the load
 interlock for an immediate consumer. `boot::tests::rcp_reads` checks
 the slot, pair and adjacent contrasts on that schedule at all six CPU
 and Count phases. The fixed VI_CURRENT and AI_STATUS poll skips
-charge the same cost on every iteration.
+charge each iteration the phase-dependent cost that stepping would.
 
 Extending the result to the other VI and AI registers, mirrors, the
 other MI registers, LWU and LWC1 is an inference. LL, LWL and LWR keep
@@ -2581,14 +2582,15 @@ step normally to charge the extra load interlock. A loop waiting for
 VI_CURRENT to equal an immediate can advance under the same conditions
 with an uncached word load, XORI, branch on nonzero and NOP. The next
 VI line always bounds that wait, including when interrupts are masked.
-Each iteration advances time by 26 or 27 ticks, by the VI read service
-at its phase plus the XORI interlock, and Random by four retirements.
+Each iteration advances time by 26 or 27 ticks, from four issue ticks,
+the VI read service at its phase and the XORI interlock, and Random by
+four retirements.
 
 A full AI FIFO can hold a cached kernel loop at the uncached AI_STATUS
 load, BLTZ and NOP. The complete sign-extended word must match the
 destination register. Each iteration advances time by 25 or 26 ticks,
-by the AI read service at its phase plus the BLTZ interlock, and
-Random by three retirements. The next audio sample bounds the wait.
+from three issue ticks, the AI read service at its phase and the BLTZ
+interlock, and Random by three retirements. The next audio sample bounds the wait.
 
 These status waits require an idle RSP and no SP DMA, or a local RSP
 lead that already covers all elapsed ticks including stalls. A load

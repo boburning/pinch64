@@ -147,18 +147,20 @@ fn rcp_service_ticks(now: u64, rcp_clocks: u32) -> u32 {
     ((admission + rcp_clocks) * 3).div_ceil(2) - phase
 }
 
-/// RCP clocks for a warm uncached word read of an RCP register port.
+/// The warm uncached word read service of an RCP register port.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum RcpRegisterPort {
     /// Accu64 #1531. A dependent DPC_CURRENT read adds 22–23 CPU
     /// clocks over a register copy. Allow one for the load interlock.
     Dpc,
     /// Accu64 #1400 and #1401. One VI_CURRENT, VI_WIDTH, AI_LEN or
-    /// AI_STATUS read adds 10–12 Count over an ALU instruction.
+    /// AI_STATUS read adds 10–12 Count over an ALU instruction (median
+    /// bands; single samples reach 13).
     VideoOrAudio,
     /// Accu64 #1400. One MI_VERSION read adds 5–6 Count and two add
-    /// 11–12. No RCP-edge rounding of whole RCP clocks fits both at every
-    /// phase, so use a fixed 11 CPU clocks.
+    /// 11–12. With the DPC edge rounding no whole number of RCP clocks
+    /// fits both at every phase. A fixed 11 CPU clocks does, and is the
+    /// only fixed cost that gives both observed one-read values.
     Mips,
 }
 

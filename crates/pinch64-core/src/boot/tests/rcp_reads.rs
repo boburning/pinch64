@@ -113,11 +113,16 @@ fn check(
 #[test]
 fn vi_reads_match_the_console_read_minus_alu_contrasts() {
     // Accu64 #1400 with the format off: one VI_CURRENT or VI_WIDTH read
-    // adds 10–13 Count in either slot and two add 21–22. Moving the ADDU
-    // next to the reads adds 0–1. The mirror shares the register by
-    // inference.
+    // adds a median 10–12 Count in either slot (single samples reach 13)
+    // and two add 21–22. Moving the ADDU next to the reads adds 0–1. The
+    // mirror shares the register by inference. Both reads see one value.
     for offset in [0x10, 0x08, 0x48] {
-        check(VI, offset, 10..=13, 21..=22);
+        check(VI, offset, 10..=12, 21..=22);
+        assert!(
+            bracket(VI, offset, [true, true], false)
+                .iter()
+                .all(|(_, [a, b])| a == b)
+        );
     }
 }
 
