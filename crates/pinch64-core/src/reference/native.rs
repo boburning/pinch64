@@ -85,6 +85,7 @@ impl NativeCpu {
 }
 
 struct CachedRegion {
+    checked: Option<crate::icache::InstructionView>,
     start: VirtualAddress,
     end: VirtualAddress,
     words: Box<[u32]>,
@@ -256,27 +257,20 @@ impl Machine {
         self.stall_accrued = 0;
     }
 
-    pub(super) fn run_native_region(
+    fn prepare_native_region(
         &mut self,
         request: &RunRequest,
-        retired: u64,
-        edge: DelaySlot,
+        available: u64,
+        start: VirtualAddress,
+        end: VirtualAddress,
         engine: &mut NativeCpu,
-    ) -> Option<(u64, Option<DelaySlot>)> {
-        let now = self.cpu.time;
-        let Some(ticks) = self.native_tick_limit(request) else {
-            engine.stats.observation_boundary += 1;
-            return None;
-        };
-        let start = edge.resume_pc;
-        let end = VirtualAddress(edge.branch_pc.0.checked_add(8)?);
+    ) -> Option<usize> {
         let caller_len = end.0.checked_sub(start.0)? / 4;
         let cop0 = self.cop0.as_ref()?;
         if !start.0.is_multiple_of(4) || cop0.address_mode().0 != OperatingMode::Kernel {
             engine.stats.instruction_view += 1;
             return None;
         }
-        let available = ticks.min(request.instruction_budget - retired);
         if available < caller_len
             || self.devices.is_some()
             || request
@@ -303,6 +297,20 @@ impl Machine {
         };
         let cache_slot = ((start.0 >> 2) as usize) % REGION_SLOTS;
         let region_slot = &mut engine.regions[cache_slot];
+        let same_loop = |cached: &CachedRegion| cached.start == start && cached.end == end;
+        // Only a direct KSEG0 caller with no separate leaf can reuse
+        // the previous word check. A leaf has its own stop checks and
+        // a mapped caller can change translation without a cache write.
+        if let Some(cached) = region_slot.as_ref()
+            && same_loop(cached)
+            && cop0.cached_kseg0()
+            && self
+                .icache
+                .as_ref()
+                .is_some_and(|cache| cache.matches_view(cached.checked))
+        {
+            return Some(cache_slot);
+        }
         let mut words = [0; MAX_INSTRUCTIONS];
         let (caller_words, leaf_words) = words.split_at_mut(caller_len as usize);
         if self.cached_kernel_words(start, caller_words).is_none() {
@@ -346,7 +354,6 @@ impl Machine {
             return None;
         }
         let words = &words[..elapsed as usize];
-        let same_loop = |cached: &CachedRegion| cached.start == start && cached.end == end;
         if !region_slot.as_ref().is_some_and(same_loop)
             && let Some(hit) = engine
                 .displaced
@@ -413,13 +420,44 @@ impl Machine {
                 engine.displaced[0] = Some(old);
             }
             *region_slot = Some(CachedRegion {
+                checked: None,
                 start,
                 end,
                 words: words.into(),
                 plan,
             });
         }
-        let region = match &region_slot.as_ref().expect("examined region").plan {
+        if leaf.is_none()
+            && elapsed != 0
+            && start.is_kseg0()
+            && VirtualAddress(start.0 + 4 * (elapsed - 1)).is_kseg0()
+        {
+            region_slot.as_mut()?.checked = self.icache.as_mut()?.view();
+        }
+        Some(cache_slot)
+    }
+
+    pub(super) fn run_native_region(
+        &mut self,
+        request: &RunRequest,
+        retired: u64,
+        edge: DelaySlot,
+        engine: &mut NativeCpu,
+    ) -> Option<(u64, Option<DelaySlot>)> {
+        let now = self.cpu.time;
+        let Some(ticks) = self.native_tick_limit(request) else {
+            engine.stats.observation_boundary += 1;
+            return None;
+        };
+        let start = edge.resume_pc;
+        let end = VirtualAddress(edge.branch_pc.0.checked_add(8)?);
+        let available = ticks.min(request.instruction_budget - retired);
+        let index = self.prepare_native_region(request, available, start, end, engine)?;
+        let cached = engine.regions[index].as_ref().expect("examined region");
+        let words = &cached.words;
+        let elapsed = words.len() as u64;
+        let cop0 = self.cop0.as_ref()?;
+        let region = match &cached.plan {
             Plan::Ready(region) => region,
             Plan::Unsupported => {
                 engine.stats.unsupported_region += 1;

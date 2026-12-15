@@ -2438,6 +2438,48 @@ fn boot_dividing_leaf(after_load: u32) -> Machine {
 }
 
 #[test]
+fn a_checked_caller_still_observes_a_new_stop_inside_the_leaf() {
+    let mut machine = boot_read_only_leaf();
+    let mut engine = NativeCpu::default();
+    // One ordinary lap warms the caller and its separate nine-word leaf.
+    assert_eq!(machine.run(budget(13)).retired, 13);
+    assert_eq!(machine.cpu.pc, LOOP_PC);
+    let edge = DelaySlot {
+        branch_pc: VirtualAddress(LOOP_PC.0 + 8),
+        resume_pc: LOOP_PC,
+    };
+    assert_eq!(
+        machine.try_native_loop(&budget(13), 0, edge, &mut engine),
+        Some(13)
+    );
+    let before = engine.stats();
+    let request = RunRequest {
+        stop_at: Some(VirtualAddress(LEAF_PC.0 + 4)),
+        ..budget(100)
+    };
+    let mut control = copy(&machine);
+    assert_eq!(
+        machine.try_native_loop(&request, 0, edge, &mut engine),
+        None
+    );
+    assert_eq!(
+        engine.stats().observation_boundary,
+        before.observation_boundary + 1
+    );
+    assert_eq!(machine.state_digest(), control.state_digest());
+    let report = machine.run_native(request, &mut engine);
+    assert_eq!(
+        report,
+        RunReport {
+            exit: ExecutionExit::ReachedPc,
+            retired: 3
+        }
+    );
+    assert_eq!(report, control.run_integer_ir(request).run);
+    assert_eq!(machine.state_digest(), control.state_digest());
+}
+
+#[test]
 fn native_leaf_loop_revalidates_the_callee_instruction_view() {
     let mut machine = boot_read_only_leaf();
     let mut reference = copy(&machine);
@@ -3028,6 +3070,58 @@ fn native_loop_stops_before_a_delay_slot_and_restores_without_generated_code() {
     check_finish(&machine, 0x8000_0040);
     assert_eq!(machine.state_digest(), restored.state_digest());
     assert_eq!(machine.state_digest(), ir.state_digest());
+}
+
+#[test]
+fn a_declined_loop_rechecks_the_mapping_and_changed_words() {
+    let mut machine = boot_loop();
+    machine.cpu.gpr[9] = 4;
+    machine.cpu.gpr[11] = 0;
+    let mut words = [0; 8];
+    words[..3].copy_from_slice(&[
+        0x216b_0005, // addi t3, t3, 5 (checked arithmetic)
+        0x1520_fffe, // bne t1, zero, loop
+        0x2529_ffff, // addiu t1, t1, -1
+    ]);
+    replace_loop_line(&mut machine, words);
+    let mut engine = NativeCpu::default();
+    let edge = DelaySlot {
+        branch_pc: VirtualAddress(LOOP_PC.0 + 4),
+        resume_pc: LOOP_PC,
+    };
+    let request = budget(15);
+    let digest = machine.state_digest();
+    for _ in 0..2 {
+        assert_eq!(
+            machine.try_native_loop(&request, 0, edge, &mut engine),
+            None
+        );
+    }
+    assert_eq!(engine.stats().unsupported_region, 2);
+    assert_eq!(machine.state_digest(), digest);
+    // Keep the I-cache untouched but make KSEG0 uncached.
+    let saved = machine.cop0.as_ref().unwrap().config;
+    machine.cop0.as_mut().unwrap().config = (saved & !7) | 2;
+    assert_eq!(
+        machine.try_native_loop(&request, 0, edge, &mut engine),
+        None
+    );
+    assert_eq!(engine.stats().instruction_view, 1);
+    assert_eq!(engine.stats().unsupported_region, 2);
+    machine.cop0.as_mut().unwrap().config = saved;
+
+    words[0] = 0x256b_0003; // addiu t3, t3, 3
+    replace_loop_line(&mut machine, words);
+    let mut reference = copy(&machine);
+    assert_eq!(
+        machine.try_native_loop(&request, 0, edge, &mut engine),
+        Some(15)
+    );
+    assert_eq!(engine.stats().changed_code, 1);
+    assert_eq!(machine.cpu.gpr[11], 15);
+    assert_eq!(machine.cpu.gpr[9], u64::MAX);
+    assert_eq!(reference.run_integer_ir(request).run.retired, 15);
+    assert_eq!(machine.state_digest(), reference.state_digest());
 }
 
 #[test]

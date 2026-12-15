@@ -86,6 +86,7 @@ struct Exit {
 struct Block {
     cop1: floating::Operations,
     words: Box<[u32]>,
+    checked: Option<crate::icache::InstructionView>,
     exits: Box<[Exit]>,
     // Charged only when another pass actually retires its first word.
     backedge_wait: u32,
@@ -597,6 +598,7 @@ fn discover(
         cop1,
         backedge_wait,
         words: words.into(),
+        checked: None,
         exits: exits.into(),
         code,
     }))
@@ -797,7 +799,7 @@ impl Machine {
             return None;
         }
         let site = &mut cache.sites[index];
-        let block = site.block.as_ref()?;
+        let block = site.block.as_mut()?;
         let cop1_disabled = block.cop1.required() && !cop0.cop1_usable();
         let full = block.words.len();
         let room = request.instruction_budget - retired;
@@ -837,15 +839,27 @@ impl Machine {
                 stats.observation_boundary += 1;
                 return None;
             };
-        let mut live = [0; MAX_WORDS];
-        if self.cached_kernel_words(pc, &mut live[..count]).is_none() {
-            stats.instruction_view += 1;
-            return None;
-        }
-        if live[..count] != block.words[..count] {
-            stats.changed_code += 1;
-            *site = Site::default();
-            return None;
+        // The PC, kernel mode and cached KSEG0 mapping have been
+        // checked above. Only an unchanged, fully checked instruction
+        // view covers all prefixes of this block.
+        if !self
+            .icache
+            .as_ref()
+            .is_some_and(|cache| cache.matches_view(block.checked))
+        {
+            let mut live = [0; MAX_WORDS];
+            if self.cached_kernel_words(pc, &mut live[..count]).is_none() {
+                stats.instruction_view += 1;
+                return None;
+            }
+            if live[..count] != block.words[..count] {
+                stats.changed_code += 1;
+                *site = Site::default();
+                return None;
+            }
+            if count == full {
+                block.checked = self.icache.as_mut()?.view();
+            }
         }
         let (progress, fp) = block.run(self, stats, limit, pass_ticks)?;
         let completed = progress.retired;
