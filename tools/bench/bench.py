@@ -187,11 +187,14 @@ def rsp_evidence(report, requested, mode, require_segment):
             raise ValueError("rsp_blocks.enabled disagrees with --rsp-blocks")
         for name in sorted(RSP_COUNTERS):
             check_counter(f"rsp_blocks.{name}", stats[name])
-        if require_segment and not stats["segment_calls"]:
+        runs, calls, helpers = stats["runs"], stats["segment_calls"], stats["interpreted_words"]
+        if require_segment and not calls:
             raise ValueError("required RSP segment did not run")
         if (not stats["enabled"] and any(stats[name] for name in RSP_COUNTERS)
-                or bool(stats["runs"]) != bool(stats["clocks"])
-                or stats["segment_calls"] + stats["interpreted_words"] > stats["clocks"]):
+                or bool(runs) != bool(stats["clocks"]) or bool(runs) != bool(stats["compiled"])
+                or stats["compiled"] > min(runs, stats["builds"])
+                or runs > calls + helpers
+                or max(2 * runs, calls + helpers) > stats["clocks"]):
             raise ValueError("inconsistent RSP block work")
         # Older reports include only host work. Do not infer a zero or a
         # denominator from segment calls or elapsed RSP clocks.
@@ -202,10 +205,13 @@ def rsp_evidence(report, requested, mode, require_segment):
             for name, value in issued.items():
                 check_counter(f"rsp_blocks.issued.{name}", value)
             total = sum(issued.values())
-            if (issued["generated"] and not stats["segment_calls"]
-                    or issued["helpers"] > stats["interpreted_words"]
-                    or issued["jumps"] > stats["runs"]
-                    or total - issued["outside"] > stats["clocks"]):
+            # Host clocks include all helpers, even discarded ones. A
+            # generated word can overlap a segment call, never a helper or
+            # an exit-only jump. Each such jump needs its own in-block slot.
+            generated, jumps = issued["generated"], issued["jumps"]
+            if (generated and not calls or issued["helpers"] > helpers
+                    or jumps > min(runs, generated + issued["helpers"])
+                    or max(calls, generated) + helpers + jumps > stats["clocks"]):
                 raise ValueError("inconsistent RSP issue accounting")
             if total:
                 fraction = issued["generated"] / total
@@ -379,6 +385,10 @@ def main():
                 comparable = json.dumps(report, sort_keys=True, allow_nan=False)
                 if reference is None:
                     fields, requests, ticks, halted = observed_progress(report, args.fields)
+                # A cold cartridge issues on the second and third ticks of
+                # each group of three. An immediate roundtrip loses no time.
+                if available and issues > 2 * ticks // 3:
+                    raise ValueError("total RSP issues exceed the available guest clocks")
             except ValueError as error:
                 sys.exit(f"{args.builds[index]}: {error}")
             if reference is None:

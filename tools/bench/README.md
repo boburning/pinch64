@@ -484,6 +484,9 @@ All available totals must match across builds and rounds. The JSON field
 divides `issued.generated` by that total. A zero denominator gives `null`.
 Without issue counts, including on older block reports, both measurements
 are `null`. Neither block clocks nor segment calls establish coverage.
+The comparator checks the cold cartridge clock limit and reserves host
+clocks for all helpers, including those in discarded leads. Each direct J
+resolved by a block exit also needs a committed slot.
 Keep raw samples for helper and jump counts. This aggregate cannot identify
 IMEM variants, individual task costs or which instructions survived host
 compiler optimization.

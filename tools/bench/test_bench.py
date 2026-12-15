@@ -208,6 +208,37 @@ class BenchmarkDiagnostics(unittest.TestCase):
             self.assertIn(error, self.run_comparison(rsp_report(), candidate, options))
         self.assertIn("unexpected RSP", self.run_comparison(report(), rsp_report()))
 
+    def test_matching_rsp_totals_cannot_double_count_host_clocks_or_skip_slots(self):
+        options = ("--rsp-blocks", "off", "--rsp-blocks", "on")
+        for calls, interpreted, generated, helpers, jumps, outside in (
+            (1, 3, 4, 0, 0, 1),  # Discarded helpers still used host clocks.
+            (2, 2, 0, 1, 1, 3),  # Calls and helpers leave no clock for J.
+            (1, 1, 0, 0, 1, 4),  # No committed slot for J.
+        ):
+            candidate = rsp_report()
+            candidate["rsp_blocks"].update(runs=1, clocks=4, segment_calls=calls,
+                                           interpreted_words=interpreted)
+            candidate["rsp_blocks"]["issued"].update(
+                generated=generated, helpers=helpers, jumps=jumps, outside=outside,
+            )
+            self.assertIn("inconsistent RSP", self.run_comparison(
+                rsp_report(False), candidate, options,
+            ))
+
+    def test_rsp_guest_clock_limit_includes_only_the_due_phase(self):
+        # Four possible issues at ticks 2, 3, 5 and 6. Tick 8 allows five.
+        for ticks in (6, 7, 8):
+            legacy, candidate = rsp_report(), rsp_report()
+            del legacy["rsp_blocks"]["issued"]
+            for sample in (legacy, candidate):
+                sample["fields"][0]["ticks"] = 3
+                sample["fields"][1]["ticks"] = ticks
+            result = self.run_comparison(legacy, candidate, ("--arg=--rsp-block-stats",))
+            if ticks < 8:
+                self.assertIn("available guest clocks", result)
+            else:
+                self.assertEqual(result["guest_ticks"], ticks)
+
     def test_same_executable_cannot_lose_its_rsp_issues_between_rounds(self):
         legacy = rsp_report()
         del legacy["rsp_blocks"]["issued"]
@@ -229,6 +260,7 @@ class BenchmarkDiagnostics(unittest.TestCase):
             ({"issued": None}, "schema"), ({"issued": {}}, "schema"),
             ({"runs": -1}, "integer"), ({"clocks": 2**64}, "integer"),
             ({"enabled": False}, "inconsistent"), ({"segment_calls": 0}, "inconsistent"),
+            ({"runs": 10}, "inconsistent"), ({"compiled": 0}, "inconsistent"),
             ({"interpreted_words": 0}, "inconsistent"), ({"clocks": 2}, "inconsistent"),
         ):
             candidate = rsp_report()
