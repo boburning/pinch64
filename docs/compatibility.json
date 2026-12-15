@@ -1520,7 +1520,7 @@
           "scenario": "Load file four with Bow. Switch to Parakarry in the party menu, jump into the save block and confirm Save.",
           "level": "Gameplay demonstrated",
           "outcome": "passed",
-          "result": "All controller polls, scanouts, audio, final state and FlashRAM bytes matched the reference run. Generated CPU code retired 159,066,745 instructions and fallback retired 2,325,309,626. The RSP engine called generated scalar code 55,292,168 times. Omitting only the final confirmation left the game at the prompt with the original save bytes.",
+          "result": "The recorded controller polls, scanouts, guest audio, final state digest and FlashRAM bytes matched the reference run. Generated CPU code retired 159,066,745 instructions and fallback retired 2,325,309,626. The RSP engine called generated scalar code 55,292,168 times. Omitting only the final confirmation left the game at the prompt with the original save bytes.",
           "limits": "This seeded route checks agreement across two execution paths. It leaves hardware accuracy, real-time speed and the rest of the game unverified.",
           "evidence": [
             "https://github.com/boburning/pinch64/issues/39#issuecomment-7722364150"
