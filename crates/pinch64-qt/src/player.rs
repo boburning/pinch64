@@ -482,6 +482,8 @@ struct NativeActivity {
     compiled_regions: u64,
     compiled_bytes: u64,
     compilation_ns: u64,
+    reused_blocks: u64,
+    reused_retired: u64,
 }
 
 #[derive(Default, Clone, Copy)]
@@ -2053,12 +2055,10 @@ impl Active {
         ))
     }
 
-    // Generated code and its counters belong to a single machine timeline.
-    fn start_timeline(&mut self, exchange: &Exchange) {
+    fn restart(&mut self, exchange: &Exchange) {
+        self.session.reset();
         #[cfg(feature = "native-cpu")]
-        {
-            self.native = pinch64_core::NativeCpu::default();
-        }
+        self.native.restart();
         self.mixer.clear(&exchange.audio);
     }
 
@@ -2208,6 +2208,8 @@ impl Active {
                 compiled_regions: stats.compiled_regions,
                 compiled_bytes: stats.compiled_bytes,
                 compilation_ns: stats.compilation_ns as u64,
+                reused_blocks: stats.reused_blocks,
+                reused_retired: stats.reused_retired,
             };
         }
         output.eeprom_activity = self.session.machine().eeprom_activity().unwrap_or_default();
@@ -2676,8 +2678,7 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
                     output.pending = Pending::None;
                     continue;
                 }
-                active.session.reset();
-                active.start_timeline(exchange);
+                active.restart(exchange);
                 let mut output = exchange.output.lock().unwrap();
                 output.vulkan = VulkanDevice::attached(&active.session);
                 output.retire_frame(&active.session);
@@ -2702,7 +2703,11 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
                         _ => active.load_state(),
                     };
                     if result == StateResult::Loaded {
-                        active.start_timeline(exchange);
+                        #[cfg(feature = "native-cpu")]
+                        {
+                            active.native = pinch64_core::NativeCpu::default();
+                        }
+                        active.mixer.clear(&exchange.audio);
                     }
                     let mut output = exchange.output.lock().unwrap();
                     output.vulkan = VulkanDevice::attached(&active.session);

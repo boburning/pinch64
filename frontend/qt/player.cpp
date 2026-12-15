@@ -255,6 +255,8 @@ QString PlayerModel::diagnosticReport(QQuickWindow *window) const
                 {QStringLiteral("compiled_regions"), qint64(cpu.compiledRegions)},
                 {QStringLiteral("compiled_bytes"), qint64(cpu.compiledBytes)},
                 {QStringLiteral("compilation_ns"), qint64(cpu.compilationNs)},
+                {QStringLiteral("reused_blocks"), qint64(cpu.reusedBlocks)},
+                {QStringLiteral("reused_retired"), qint64(cpu.reusedRetired)},
             });
         }
         if (m_view.inputDigestEnabled) {

@@ -147,7 +147,7 @@ void verifyGuestVulkan(const QJsonObject &report)
         QCOMPARE(rdram, QStringLiteral("mirrored"));
 }
 
-void verifyNativeCpu(const QJsonValue &cpu, bool hasRun)
+void verifyNativeCpu(const QJsonValue &cpu, bool hasRun, bool reused = false)
 {
 #ifdef PINCH64_QT_NATIVE_CPU
     QVERIFY(cpu.isObject());
@@ -158,8 +158,14 @@ void verifyNativeCpu(const QJsonValue &cpu, bool hasRun)
     }
     const auto compilationNs = counters.value("compilation_ns").toInteger(-1);
     QVERIFY(hasRun ? compilationNs >= 0 : compilationNs == 0);
+    const auto blocks = counters.value("reused_blocks").toInteger(-1);
+    const auto retired = counters.value("reused_retired").toInteger(-1);
+    QVERIFY(reused ? blocks > 0 : blocks == 0);
+    QVERIFY(reused ? retired >= blocks : retired == 0);
+    QVERIFY(retired <= counters.value("native_retired").toInteger(-1));
 #else
     Q_UNUSED(hasRun);
+    Q_UNUSED(reused);
     QVERIFY(cpu.isUndefined());
 #endif
 }
@@ -2714,7 +2720,7 @@ void Workflow::restartGame()
     const auto restartedTicks = player.guestTicks();
     QVERIFY(restartedTicks > 0);
     const auto restartedCpu = sessionDiagnostic().value("native_cpu");
-    verifyNativeCpu(restartedCpu, true);
+    verifyNativeCpu(restartedCpu, true, true);
     press(progress);
     QTRY_VERIFY(visibleFocus(close));
     press(item(window, "loadStateButton"));
