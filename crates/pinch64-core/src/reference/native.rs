@@ -47,6 +47,7 @@ pub struct NativeCpuStats {
     pub halfword_writes: u64,
     pub reads: u64,
     pub writes: u64,
+    pub doubleword_reads: u64,
     pub doubleword_writes: u64,
     pub compiled_regions: u64,
     pub compiled_bytes: u64,

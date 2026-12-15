@@ -38,7 +38,7 @@ def native_report():
         "native_retired": 75, "reference_retired": 25,
         "byte_reads": 0, "byte_writes": 0, "word_reads": 3,
         "halfword_reads": 0, "halfword_writes": 0, "word_writes": 3,
-        "doubleword_writes": 0, "compiled_regions": 1, "compiled_bytes": 64,
+        "doubleword_reads": 0, "doubleword_writes": 0, "compiled_regions": 1, "compiled_bytes": 64,
         "compilation_ns": 12000, "changed_code": 0,
         "fallback": {
             "unsupported_region": 5, "instruction_view": 1, "data_guard": 0,

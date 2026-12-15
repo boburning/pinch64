@@ -29,7 +29,7 @@ NATIVE_COUNTERS = frozenset((
     "entries", "zero_retirement_entries", "iterations", "side_exits",
     "native_retired", "reference_retired", "byte_reads", "byte_writes",
     "word_reads", "halfword_reads", "halfword_writes", "word_writes",
-    "doubleword_writes", "compiled_regions", "compiled_bytes", "compilation_ns",
+    "doubleword_reads", "doubleword_writes", "compiled_regions", "compiled_bytes", "compilation_ns",
     "changed_code",
 ))
 NATIVE_REFUSALS = frozenset((

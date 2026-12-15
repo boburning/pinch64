@@ -170,9 +170,11 @@ The stall check can identify an entry even when a request or a restore
 resumes partway through the wait. All outstanding clocks are still due.
 It lowers a bounded resident prefix through the shared decoder, including
 integer operations, selected COP1 operations and memory accesses whose
-addresses depend on earlier loads. Each
-transfer consults the machine's live cache and protection state through a
-synchronous handler. A refusal leaves that instruction to ordinary execution.
+addresses depend on earlier loads. Integer transfers include aligned LD
+and SD on cached KSEG0 hits. A load returns all 64 bits independently of
+the handler's success flag. The synchronous handler checks the live cache
+and protection state on every transfer. A refusal leaves that instruction
+to ordinary execution.
 Generated register values are visible up to the completed prefix. Its timing
 record distinguishes elapsed waits from an interlock still owed on exit.
 Both discovery and compiled code are local to the native engine. A collision,
