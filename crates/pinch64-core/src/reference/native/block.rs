@@ -403,12 +403,21 @@ impl Memory<'_> {
     // leave data, cache state and transfer counters untouched. In
     // particular, a miss must take the ordinary fill and visibility path.
     fn access(&mut self, opcode: u32, raw: u64, value: u64) -> Option<u64> {
-        // Keep the common integer word paths constant through the
-        // alignment, watch and transfer checks on every cache hit.
+        // Select the width once. Constant opcodes let the shared
+        // access checks and the transfer specialize together.
         match opcode {
+            0x20 => self.checked(0x20, raw, value),
+            0x21 => self.checked(0x21, raw, value),
             0x23 => self.checked(0x23, raw, value),
+            0x24 => self.checked(0x24, raw, value),
+            0x25 => self.checked(0x25, raw, value),
+            0x27 => self.checked(0x27, raw, value),
+            0x28 => self.checked(0x28, raw, value),
+            0x29 => self.checked(0x29, raw, value),
             0x2b => self.checked(0x2b, raw, value),
-            _ => self.checked(opcode, raw, value),
+            0x31 => self.checked(0x31, raw, value),
+            0x39 => self.checked(0x39, raw, value),
+            _ => None,
         }
     }
 
