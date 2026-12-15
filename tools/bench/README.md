@@ -17,9 +17,9 @@ by a small original guest that programs the VI before its main loop, so
 
 | Image | Guest work | What it measures |
 |---|---|---|
-| `calls.z64` | Calls a leaf 1,048,576 times and copies the link in the slot | Terminal JAL and link forwarding |
+| `calls.z64` | Calls a leaf 1,048,576 times and copies the link in the slot | Generated call loop and link forwarding |
 | `likely.z64` | Counts every other delay slot of a BEQL | Annulled slot and discarded clock |
-| `leaves.z64` | Adds four dependent operations before each return in `calls` | Terminal JR through the live link |
+| `leaves.z64` | Adds four dependent operations before each return in `calls` | Register work inside a generated call loop |
 | `compute.z64` | Loads, stores, ALU work and a taken branch in cached KSEG0 RAM; no device access | CPU execution and per-tick cost, including eligible native loop work |
 | `product.z64` | Mixes both halves of a MULTU product into a cached word in the branch slot | Native HI/LO updates, multiply timing and dependent loads across iterations |
 | `weighted.z64` | Multiplies packed node values by 16 to recover the next address and weight | MULTU, dependent MFLO and MFHI, both sums, cached pointer chasing |
@@ -155,10 +155,11 @@ Pass additional `cartridge run` options in the `--arg=` form, for example
 
 For `calls` and `leaves`, check the iteration count and the low word of the link
 at the uncached result marker. The call at 0x800004b4 returns to
-0x800004bc. Use 24 fields without the marker stop for timing. Compare
-generated retirements between the two workloads. The empty callee in
-`calls` returns through ordinary execution. The longer body in `leaves`
-allows the generated block to include the return and its slot.
+0x800004bc. Use 24 fields without the marker stop for timing. Both
+workloads can execute the call, leaf, return and closing branch in one
+generated loop. Look for many more generated iterations than entries.
+The empty leaf in `calls` exercises just the return and its slot.
+`leaves` adds dependent register work before that pair.
 
 ```sh
 for rom in calls leaves; do

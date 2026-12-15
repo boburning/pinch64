@@ -86,7 +86,7 @@ impl Machine {
     }
 }
 
-fn leaf_slot(word: u32, cop0: &super::super::Cop0) -> Option<Operation> {
+fn register_write(word: u32, cop0: &super::super::Cop0) -> Option<Operation> {
     match IntegerOp::lower(word, Some(cop0))?.0 {
         Action::Write { output, expression } if output != 31 => Some(Operation::Write {
             output,
@@ -96,6 +96,30 @@ fn leaf_slot(word: u32, cop0: &super::super::Cop0) -> Option<Operation> {
     }
 }
 
+// Only follow a call reached through straight-line register work. A load
+// in the caller can still qualify for ordinary address-prefix compilation.
+pub(super) fn target(
+    caller: &[u32],
+    start: VirtualAddress,
+    cop0: &super::super::Cop0,
+) -> Option<VirtualAddress> {
+    let [prefix @ .., call, _, _, _] = caller else {
+        return None;
+    };
+    if call >> 26 != 3
+        || !prefix
+            .iter()
+            .all(|&word| register_write(word, cop0).is_some())
+    {
+        return None;
+    }
+    let pc = VirtualAddress(start.0 + prefix.len() as u64 * 4);
+    Some(crate::integer_ir::direct_jump_target(
+        pc,
+        call & 0x03ff_ffff,
+    ))
+}
+
 pub(super) fn decode(
     caller: &[u32],
     start: VirtualAddress,
@@ -103,7 +127,7 @@ pub(super) fn decode(
     entry: VirtualAddress,
     cop0: &super::super::Cop0,
 ) -> Option<DecodedLoop> {
-    let [_, call_slot, branch, back_slot] = *caller else {
+    let [ref prefix @ .., _, call_slot, branch, back_slot] = *caller else {
         return None;
     };
     let [body @ .., RETURN_TO_LINK, return_slot] = leaf else {
@@ -112,26 +136,36 @@ pub(super) fn decode(
     let Some(IntegerOp(Action::Branch {
         condition,
         take_when_true,
-        displacement: -3,
+        displacement,
         likely: false,
         link: false,
     })) = IntegerOp::lower(branch, Some(cop0))
     else {
         return None;
     };
+    if displacement != 1 - caller.len() as i16 {
+        return None;
+    }
     let noop = Operation::Write {
         output: 0,
         expression: pinch64_native::Expression::Value(pinch64_native::Operand::Immediate(0)),
     };
-    let mut operations = vec![
+    let mut operations = Vec::with_capacity(caller.len() + leaf.len());
+    for &word in prefix {
+        operations.push(register_write(word, cop0)?);
+    }
+    operations.extend([
         Operation::Write {
             output: 31,
             expression: pinch64_native::Expression::Value(pinch64_native::Operand::Immediate(
-                start.0 + 8,
+                start.0 + (prefix.len() as u64 + 2) * 4,
             )),
         },
-        leaf_slot(call_slot, cop0)?,
-    ];
+        register_write(call_slot, cop0)?,
+    ]);
+    // Prefix exits and divide positions count guest instructions, including
+    // the caller through its slot, even when a branch and slot share one op.
+    let before = operations.len() as u8;
     let mut inputs = Vec::new();
     let mut divides = Vec::new();
     let mut side_exits = Vec::new();
@@ -170,7 +204,7 @@ pub(super) fn decode(
                 link: false,
             }) if displacement > 0 => {
                 let (_, slot) = words.next()?;
-                let operation = leaf_slot(slot, cop0)?;
+                let operation = register_write(slot, cop0)?;
                 if let Operation::Write { output, .. } = operation {
                     sign_extended &= !(1 << output) | 1;
                 }
@@ -183,7 +217,7 @@ pub(super) fn decode(
                     },
                     PrefixExit {
                         annuls_slot: false,
-                        retired: index as u8 + 4, // call, its slot, prefix, branch and slot
+                        retired: before + index as u8 + 2,
                         reads: inputs.len() as u8,
                         target: VirtualAddress(
                             (pc + 4).checked_add_signed(i64::from(displacement) * 4)?,
@@ -207,7 +241,7 @@ pub(super) fn decode(
                     },
                     PrefixExit {
                         annuls_slot: false,
-                        retired: index as u8 + 2,
+                        retired: before + index as u8,
                         reads: inputs.len() as u8,
                         target: VirtualAddress(pc),
                     },
@@ -227,7 +261,7 @@ pub(super) fn decode(
                 if matches!(right, Operand::Register(index) if sign_extended & (1 << index) == 0) {
                     return None;
                 }
-                divides.push(index as u8 + 3); // call, its slot and leaf through DIV
+                divides.push(before + index as u8 + 1);
                 Operation::DivideSignedWord {
                     dividend: lower_operand(left),
                     divisor: lower_operand(right),
@@ -247,25 +281,24 @@ pub(super) fn decode(
     }
     operations.extend([
         noop,
-        leaf_slot(*return_slot, cop0)?,
-        leaf_slot(back_slot, cop0)?,
+        register_write(*return_slot, cop0)?,
+        register_write(back_slot, cop0)?,
     ]);
+    // Only the JAL may write the link. Include that write and the entire
+    // prefix when checking that preflighted loads have stable bases.
     let mut written = 0u32;
-    for op in &operations[1..] {
-        match *op {
-            Operation::Write { output, .. }
-            | Operation::LoadWord { output, .. }
-            | Operation::ReadHi { output } => written |= 1 << output,
-            _ => {}
+    for (index, op) in operations.iter().enumerate() {
+        if let Operation::Write { output, .. }
+        | Operation::LoadWord { output, .. }
+        | Operation::ReadHi { output } = *op
+        {
+            if output == 31 && index != prefix.len() {
+                return None;
+            }
+            written |= 1 << output;
         }
     }
-    let link = 1 << 31;
-    if written & link != 0
-        || inputs.is_empty()
-        || inputs
-            .iter()
-            .any(|input| (written | link) & (1 << input.base) != 0)
-    {
+    if inputs.iter().any(|input| written & (1 << input.base) != 0) {
         return None;
     }
     Some(DecodedLoop {
@@ -273,9 +306,13 @@ pub(super) fn decode(
         operations,
         condition,
         take_when_true,
-        data: RegionData::ReadOnly {
-            inputs: inputs.into(),
-            divides: divides.into(),
+        data: if inputs.is_empty() && divides.is_empty() {
+            RegionData::None
+        } else {
+            RegionData::ReadOnly {
+                inputs: inputs.into(),
+                divides: divides.into(),
+            }
         },
         side_exits,
     })

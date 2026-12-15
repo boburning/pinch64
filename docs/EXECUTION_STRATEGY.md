@@ -276,6 +276,15 @@ same target calculation as the interpreter, with high bits from the slot PC.
 A refused slot retains the link and the pending call target. A prefix ending
 before the call leaves the link untouched.
 
+An observed loop can combine straight-line register work, JAL, a
+read-only leaf returning through JR 31, and the closing ordinary branch.
+Include all three slots. The caller and leaf together fit in 32 words,
+with at most 20 in the leaf. Only the JAL can write register 31. A path
+without loads or divides uses the register loop runner. Each load base
+must survive the whole loop, including the work before the call. Count
+that work on early exits and use the actual call PC for the link and
+target. This local proof requires neither symbols nor a host call stack.
+
 A terminal JR through register 31 uses the live value produced by the
 prefix. Only admit a slot proved to preserve register 31, so the value
 at exit is also the target sampled before the slot. A refused slot owes

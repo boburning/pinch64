@@ -8,7 +8,7 @@ use super::{OperatingMode, poll::Producer};
 use crate::integer_ir::{Action, Binary, DataWidth, Expression, HiLoOperation, IntegerOp, Operand};
 use crate::{Access, DelaySlot, GuestTime, Machine, RunRequest, VirtualAddress, cpu_stall, dcache};
 
-// Keep the four-word caller plus its read-only leaf at the existing bound.
+// Both the caller and its separate leaf must fit in one bounded plan.
 const MAX_LEAF_WORDS: usize = 20;
 const MAX_INSTRUCTIONS: usize = 32;
 const REGION_SLOTS: usize = 32;
@@ -318,19 +318,17 @@ impl Machine {
             return None;
         }
         let mut leaf = None;
-        if let [call, _, _, _] = *caller_words
-            && call >> 26 == 3
-        {
+        if !wide && let Some(entry) = leaf::target(caller_words, start, cop0) {
             let fetch = |address| {
                 Self::cached_kernel_physical(cop0, address, Access::Fetch)
                     .and_then(|physical| self.icache.as_ref()?.read(address, physical))
             };
-            let entry = crate::integer_ir::direct_jump_target(start, call & 0x03ff_ffff);
+            let capacity = leaf_words.len().min(MAX_LEAF_WORDS);
             match leaf::read_words(
                 entry,
                 start.0..end.0,
                 request.stop_at,
-                &mut leaf_words[..MAX_LEAF_WORDS],
+                &mut leaf_words[..capacity],
                 fetch,
             ) {
                 Ok(count) => leaf = Some((entry, count)),
@@ -388,7 +386,12 @@ impl Machine {
                 })
             };
             let mut plan = decoded.map_or(Plan::Unsupported, |region| {
-                region.compile(&mut engine.stats, words, cop0)
+                region.compile(
+                    &mut engine.stats,
+                    words,
+                    cop0,
+                    leaf.map(|_| caller_len as usize),
+                )
             });
             // A split-coordinate lookup already has a full hit path. On
             // a miss the same live words can still form the first address.
@@ -396,7 +399,7 @@ impl Machine {
                 && let RegionData::Indexed(indexed) = &mut region.data
                 && let Some(prefix) =
                     lookup_prefix(words, start, cop0, PrefixStart::Registers { minimum: 6 })
-                && let Plan::Ready(prefix) = prefix.compile(&mut engine.stats, words, cop0)
+                && let Plan::Ready(prefix) = prefix.compile(&mut engine.stats, words, cop0, None)
             {
                 debug_assert!(region.side_exits.is_empty());
                 region.side_exits = prefix.side_exits;
@@ -934,14 +937,21 @@ struct DecodedLoop {
 }
 
 impl DecodedLoop {
-    fn compile(self, stats: &mut NativeCpuStats, words: &[u32], cop0: &super::Cop0) -> Plan {
+    fn compile(
+        self,
+        stats: &mut NativeCpuStats,
+        words: &[u32],
+        cop0: &super::Cop0,
+        leaf_start: Option<usize>,
+    ) -> Plan {
         let (delay_slot, body) = self.operations.split_last().expect("loop has a slot");
         let (side_exits, prefixes): (Vec<_>, Vec<_>) = self.side_exits.into_iter().unzip();
-        // The four-word caller has no loads. Its call and slot retire
-        // before the leaf. A paired likely head counts as one retirement
-        // on the continuing path and never executes a memory slot there.
-        let (path, before) = if matches!(self.data, RegionData::ReadOnly { .. }) {
-            (&words[4..], 2)
+        // The caller has no loads. All but the closing branch pair
+        // retire before the leaf, stored after the caller in the plan.
+        // A paired likely head counts as one retirement on the continuing
+        // path and never executes a memory slot there.
+        let (path, before) = if let Some(caller_len) = leaf_start {
+            (&words[caller_len..], caller_len - 2)
         } else if self.annul_head_slot {
             (&words[2..], 1)
         } else {
