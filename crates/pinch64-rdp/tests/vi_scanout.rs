@@ -188,6 +188,51 @@ fn wide_scanout_refreshes_every_page_even_when_the_range_wraps() {
 }
 
 #[test]
+fn deinterlaced_rows_round_halves_up_on_every_driver() {
+    // RGBA8888 rows with arbitrary codes, so neighboring rows have odd sums.
+    // A linear sampler leaves that tie to the driver; the deinterlace pass
+    // must write the mean rounded up wherever it runs.
+    let mut rdp = renderer();
+    let lines = 240;
+    let mut bytes = Vec::with_capacity((FB_WIDTH * lines * 4) as usize);
+    for y in 0..lines {
+        for x in 0..FB_WIDTH {
+            bytes.extend([
+                (x * 7 + y * 13) as u8,
+                (x * 3 + y * 101) as u8,
+                (x * 29 + y * 5) as u8,
+                255,
+            ]);
+        }
+    }
+    rdp.rdram().unwrap().write(FB as usize, &bytes).unwrap();
+    program_vi(&mut rdp, 3 | AA_REPLICATE | SERRATE);
+    for (field, interpolated_parity) in [(0, 0), (1, 1)] {
+        rdp.set_vi_register(ViRegister::VCurrent, field).unwrap();
+        let scanout = rdp.scanout().unwrap();
+        assert_eq!((scanout.width, scanout.height), (640, 480));
+        let mut ties = 0;
+        for row in (100..400).filter(|row| row % 2 == interpolated_parity) {
+            for column in 0..scanout.width {
+                let above = scanout.pixel(column, row - 1);
+                let below = scanout.pixel(column, row + 1);
+                let expected: [u8; 4] = std::array::from_fn(|channel| {
+                    let sum = u16::from(above[channel]) + u16::from(below[channel]);
+                    ties += usize::from(sum % 2 == 1);
+                    sum.div_ceil(2) as u8
+                });
+                assert_eq!(
+                    scanout.pixel(column, row),
+                    expected,
+                    "interpolated pixel ({column}, {row}) with V_CURRENT={field}"
+                );
+            }
+        }
+        assert!(ties > 10_000, "{ties} rounding ties with V_CURRENT={field}");
+    }
+}
+
+#[test]
 fn serrated_scanout_doubles_ntsc_height_and_tracks_field_phase() {
     let mut rdp = renderer();
     write_pattern(&mut rdp, 240);
@@ -215,11 +260,8 @@ fn serrated_scanout_doubles_ntsc_height_and_tracks_field_phase() {
             [expected5(pattern(x, 31)), expected5(pattern(x, 32))],
             "source row centers with V_CURRENT={field}"
         );
-        let green = channels5(scanout.pixel(x, first_row + 1))[1];
-        assert!(
-            (15..=16).contains(&green),
-            "expected half green between source rows with V_CURRENT={field}, got {green}"
-        );
+        // Green 31 and 0 expand to 248 and 0, so the mean is exact.
+        assert_eq!(channels5(scanout.pixel(x, first_row + 1))[1], 15);
     }
 
     rdp.set_vi_register(ViRegister::Control, progressive)

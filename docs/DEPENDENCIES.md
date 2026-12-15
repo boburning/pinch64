@@ -800,7 +800,15 @@ commit when pinned). The submodule checkout stays at the export's pinned tree.
   at a span's end, and samples the current pixel's LOD tile where angrylion
   uses the next pixel's, or at a span's end the next span's. The added sample grows the ubershader and rasterizer
   modules by about 30%; their compile and run time on unaffected draws is not
-  measured. Remove both halves if upstream adopts the behavior. The
+  measured. Remove both halves if upstream adopts the behavior. The MIT
+  [deinterlace rounding patch](../crates/pinch64-rdp/generated/vi-deinterlace-rounding.patch)
+  ([#30](https://github.com/boburning/pinch64/issues/30)) replaces the
+  linear sample in `vi_deinterlace.frag` with two `texelFetch` reads, 8-bit
+  integer weights and round-half-up. At native scale every interpolated row
+  lies exactly halfway between two field rows. Vulkan leaves filter precision
+  and the float-to-UNORM tie to the driver, so llvmpipe rounded the mean up
+  and an RX 9070 XT rounded it down. The patch keeps llvmpipe's codes. Remove
+  it if upstream defines the rounding. The
   [generated bank record](../crates/pinch64-rdp/generated/README.md) gives
   the current hash. `build.rs` stages the export's `parallel-rdp/` files in
   `OUT_DIR` with the committed bank, because upstream includes it relative
@@ -827,6 +835,7 @@ commit when pinned). The submodule checkout stays at the export's pinned tree.
   git -C parallel-rdp submodule update --init --recursive
   git -C parallel-rdp apply --whitespace=error-all "$Pinch64ShaderInputs/binning-start-x.patch"
   git -C parallel-rdp apply --whitespace=error-all "$Pinch64ShaderInputs/cycle1-texel1.patch"
+  git -C parallel-rdp apply --whitespace=error-all "$Pinch64ShaderInputs/vi-deinterlace-rounding.patch"
   git -C parallel-rdp/Granite/third_party/spirv-tools apply --whitespace=error-all \
     "$Pinch64ShaderInputs/spirv-tools-storage-only-constants.patch"
   cmake -S parallel-rdp -B build -DCMAKE_BUILD_TYPE=Release \
