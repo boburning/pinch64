@@ -220,6 +220,15 @@ to ordinary execution.
 Generated register values are visible up to the completed prefix. Its timing
 record distinguishes elapsed waits from an interlock still owed on exit.
 
+MTC0 Status can retire here when the effective write preserves all bits
+except IE and leaves no interrupt ready. Sample the RCP line at entry
+even if IE starts clear. The timer, device and RSP bounds and the
+exclusion of MMIO keep interrupt sources stable throughout the block.
+Recheck the live source before each write. A successful write updates
+Status and the full COP0 write latch. Later reads see that Status.
+Charge the cartridge wait before the next issue or leave it pending
+at an exit. A refused write stays at its own PC, including in a slot.
+
 Discovery and compiled code are local to the native engine. Each site
 tracks one PC. An alias during warmup cancels one visit, so a frequent PC
 can survive occasional collisions. A different PC must earn its own visits.

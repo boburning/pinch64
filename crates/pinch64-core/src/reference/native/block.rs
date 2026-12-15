@@ -105,6 +105,7 @@ struct TakenPath {
 struct Block {
     taken: Option<TakenPath>,
     cop1: floating::Operations,
+    writes_status: bool,
     words: Box<[u32]>,
     checked: Option<crate::icache::InstructionView>,
     exits: Box<[Exit]>,
@@ -271,10 +272,21 @@ fn decode(
             destination: output,
             ..
         } => (Step::ReadLo { output }, None),
+        Action::MoveCop0 { gpr, transfer }
+            if transfer.write && !transfer.doubleword && transfer.register == 12 =>
+        {
+            (
+                Step::Effect {
+                    argument: lower_expression(Expression::Value(Operand::Register(gpr))),
+                    tag: WRITE_STATUS,
+                },
+                Some(Producer::Cop0Write),
+            )
+        }
         Action::MoveCop0 { gpr, transfer } if !transfer.write && !transfer.doubleword => {
             match transfer.register {
-                // Count samples the entry tick. Status stays constant
-                // throughout a block, including any executed slot.
+                // Count samples the entry tick. Status reads see
+                // prior successful writes, including on a repeated pass.
                 9 if index == 0 => *count_register = Some(gpr),
                 12 => {}
                 _ => return None,
@@ -690,6 +702,9 @@ fn discover(
         taken,
         cop1,
         backedge_wait,
+        writes_status: exits
+            .iter()
+            .any(|exit| matches!(exit.producer, Some(Producer::Cop0Write))),
         words: words.into(),
         checked: None,
         exits: exits.into(),
@@ -697,8 +712,13 @@ fn discover(
     }))
 }
 
+// Six-bit opcodes identify transfers. Distinguish a Status write
+// from MFC0 without encoding a register number in a guest value.
+const WRITE_STATUS: u32 = 64;
+
 struct Memory<'a> {
-    cop0: &'a Cop0,
+    cop0: &'a mut Cop0,
+    rcp_interrupt: bool,
     time: GuestTime,
     pass_ticks: u64,
     cache: &'a mut DataCache,
@@ -714,6 +734,12 @@ impl Memory<'_> {
     // below use the same constant opcode.
     #[inline(always)]
     fn access(&mut self, opcode: u32, raw: u64, value: u64) -> Option<u64> {
+        if opcode == WRITE_STATUS {
+            return self
+                .cop0
+                .try_write_interrupt_enable(raw, self.rcp_interrupt)
+                .then_some(0);
+        }
         if opcode == 0x10 {
             let value = self.cop0.read_word(raw as u32, self.time, false)?;
             // Only the first instruction can read Count. Advance

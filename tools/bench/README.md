@@ -27,6 +27,7 @@ by a small original guest that programs the VI before its main loop, so
 | `palette.z64` | Expands 1,024 indices through a four-word palette | Resident byte and word lookups, uncached halfword output in a branch slot |
 | `posted.z64` | Writes 8,192 seven-word records to uncached RAM | Consecutive SW, store-buffer admission and continued execution after a generated exit |
 | `clock.z64` | Subtracts consecutive Count samples and masks Status | Live COP0 reads, immediate ALU interlocks and repeated passes |
+| `enable.z64` | Counts enabled iterations before and after toggling Status.IE | COP0 writes, dependent reads and waits across repeated passes |
 | `deadline.z64` | Polls idle SP registers and memory until a Count deadline | Whole iterations, interlocks and a changing cached timestamp |
 | `filter.z64` | Counts and sums the interior values in 1,024 rows of sixteen consecutive integers | Two forward branches, their slots and the loop backedge |
 | `checked.z64` | Accumulates a running sum of signed bytes into a 64-bit total | LB to ADDI interlock, signed ADD and DADD, DADDI in a loop slot |
@@ -242,6 +243,19 @@ timing. Check generated retirement and repeated passes separately.
 for engine in reference native; do
   pinch64 cartridge run --fields 4 --engine "$engine" --format json \
     --until-memory 0x300000:0000000500000100 clock.z64
+done
+```
+
+For `enable`, begin with Status clear, including every interrupt mask.
+Each pass reads the current Status, toggles IE, then reads it again.
+Of 16,383 passes, 8,191 start enabled and 8,192 finish enabled. Check
+the two sums in that order. For timing, omit the memory stop and
+report generated retirements and iterations alongside the elapsed time.
+
+```sh
+for engine in reference native; do
+  pinch64 cartridge run --fields 4 --engine "$engine" --format json \
+    --until-memory 0x300000:00001fff00002000 enable.z64
 done
 ```
 

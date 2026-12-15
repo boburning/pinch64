@@ -1336,6 +1336,13 @@ ordinary execution and restore it between issue and writeback. The
 [`clock` workload](../tools/bench/README.md) publishes the expected
 Count interval and Status mask.
 
+Use `enable` to check both Status sums across repeated IE changes.
+Verify a full-width source in the write latch and reject changes to
+masks, mode or register layout before either effect. Assert the exact
+exit before exposing a pending software, RCP or timer interrupt, then
+check delivery after the ordinary write and wait. Exercise an annulled
+slot, a refused slot and a snapshot with a write clock outstanding.
+
 Test a working-set change after the budget fills. A productive block must
 survive a second-chance scan. A guard that retires nothing must not pin it.
 After replacement require generated work in the new loop and compare the
