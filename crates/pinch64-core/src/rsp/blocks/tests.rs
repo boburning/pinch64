@@ -419,6 +419,129 @@ fn issues_count_words_even_when_a_jump_emits_zero_or_two_operations() {
     );
 }
 
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn promote_only_matching_runs_and_replay_discarded_products() {
+    let mut rsp = Rsp::default();
+    assert!(rsp.write_local_word(PhysicalAddress(0x0400_1000), 0x0800_0000)); // J 0
+    let slot = PhysicalAddress(0x0400_1004);
+    assert!(rsp.write_local_word(slot, 0x4a02_080f)); // VMADH v0, v1, v2
+    rsp.vector.write_scalar(1, 0, 1);
+    rsp.vector.write_scalar(2, 0, 1);
+    rsp.enable_cpu_clock();
+    assert!(rsp.write_reg(PhysicalAddress(0x0404_0010), 1));
+    let initial = rsp.clone();
+    let mut blocks = enabled();
+
+    // Count both entry pipelines, including the one with a taken-slot wait.
+    for _ in 1..2048 {
+        rsp.try_block(&mut blocks, 8).unwrap();
+    }
+    assert_eq!(rsp.vector.read_scalar(0, 0), 2047);
+    assert_eq!(blocks.stats().compiled, 1);
+    assert!(blocks.stats().builds >= 2);
+    assert_eq!(rsp.try_block(&mut blocks, 2), None);
+
+    // A different slot at the same PC has its own cold plan.
+    let mut different = rsp.clone();
+    assert!(different.write_local_word(slot, 0x4a02_0807)); // VMUDH
+    different.try_block(&mut blocks, 8).unwrap();
+    assert_eq!(different.vector.read_scalar(0, 0), 1);
+    assert_eq!(blocks.stats().compiled, 2);
+    assert_eq!(blocks.issue_stats().unwrap().helpers, 2048);
+
+    let before = rsp.clone();
+    blocks.save_lead_issues();
+    rsp.try_block(&mut blocks, 8).unwrap();
+    assert_eq!(rsp.vector.read_scalar(0, 0), 2048);
+    assert_eq!(blocks.stats().compiled, 3);
+    assert_eq!(blocks.issue_stats().unwrap().generated, 1);
+    blocks.discard_lead_issues();
+    assert_eq!(blocks.issue_stats().unwrap().generated, 0);
+
+    let mut replay = before;
+    replay.try_block(&mut blocks, 8).unwrap();
+    assert_eq!(digest(&replay), digest(&rsp));
+    let mut first = initial;
+    first.try_block(&mut blocks, 8).unwrap();
+    assert_eq!(first.vector.read_scalar(0, 0), 1);
+    let stats = blocks.stats();
+    assert_eq!(
+        (stats.compiled, stats.runs, stats.interpreted),
+        (3, 2051, 2048)
+    );
+    // Three host products include the discarded one. Only two committed.
+    assert_eq!((stats.promotions, stats.product_words), (1, 3));
+    assert_eq!(stats.segment_calls, 0);
+    assert_eq!(
+        blocks.issue_stats(),
+        Some(RspIssueStats {
+            generated: 2,
+            helpers: 2048,
+            jumps: 2050,
+            outside: 0,
+        })
+    );
+    blocks.set_enabled(false);
+    blocks.set_enabled(true);
+    first.try_block(&mut blocks, 8).unwrap();
+    assert_eq!(blocks.stats().interpreted, 2049);
+}
+
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn compare_hot_products_across_calls_and_dmem_wrap() {
+    let mut random = Random(0xcc03_bb41);
+    let mut blocks = enabled();
+    for selector in 0u32..16 {
+        let mut rsp = program(&mut random);
+        // Overlapping destinations, flag changes, moves in both directions
+        // and a wrapped scalar access between products. End in a taken slot.
+        let vector = |f: u32, d: u32, s: u32, t: u32| {
+            0x4a00_0000 | selector << 21 | t << 16 | s << 11 | d << 6 | f
+        };
+        let words = [
+            0x2405_0007, // ADDIU r5, r0, 7 makes the loop a block start
+            vector(4, 0, 1, 2),
+            vector(13, 1, 1, 0),
+            0xac01_0ffe, // SW r1, 4094(r0)
+            vector(14, 2, 0, 2),
+            vector(15, 31, 2, 1),
+            0x4803_f800, // MFC2 r3, v31[0]
+            0x4883_1800, // MTC2 r3, v3[0]
+            vector(7, 3, 3, 1),
+            vector(0x14, 5, 2, 1), // VADDC writes low and flags
+            vector(12, 1, 3, 5),
+            0x8c04_0ffe, // LW r4, 4094(r0)
+            vector(6, 4, 1, 2),
+            0x0800_0000, // J 0
+            vector(5, 4, 4, 4),
+        ];
+        for (i, word) in words.into_iter().enumerate() {
+            assert!(rsp.write_local_word(PhysicalAddress(0x0400_1000 + 4 * i as u32), word));
+        }
+        let mut raw = rsp.clone();
+        let mut single = Blocks::interpreter();
+        let time = GuestTime::from_ticks(30);
+        // First get the handler plan, then exercise its replacement through
+        // several passes with the real local clock and pipeline checks.
+        assert!(super::may_start(words[0]));
+        rsp.try_block(&mut blocks, 100).unwrap();
+        let code = blocks.code[0].last_mut().unwrap();
+        assert_eq!(code.until_products, super::PRODUCT_RUNS - 1);
+        code.until_products = 1;
+        rsp.clone_from(&raw);
+        let generated = blocks.issue_stats().unwrap().generated;
+        for limit in [27, 124, 21, 200] {
+            let result = raw.run_local_clocks_mode::<false>(time, limit, &mut single);
+            assert_eq!(rsp.run_local_clocks(time, limit, &mut blocks), result);
+            assert_eq!(digest(&rsp), digest(&raw), "selector {selector}");
+        }
+        assert!(blocks.issue_stats().unwrap().generated > generated + 8);
+        assert_eq!(blocks.code[0].last().unwrap().plan.calls.len(), 3);
+    }
+}
+
 #[test]
 fn the_cache_discards_every_block_at_its_bound() {
     let mut blocks = enabled();

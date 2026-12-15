@@ -708,6 +708,8 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         report
     });
     #[cfg(feature = "native-cpu")]
+    crate::report_publication_failure(native.as_ref());
+    #[cfg(feature = "native-cpu")]
     if options.require_native_retirement {
         let stats = native.as_ref().expect("native engine required").stats();
         let before = match (options.cpu_interval, interval_start) {
@@ -825,6 +827,8 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             "interpreted_words": stats.interpreted,
             "builds": stats.builds,
             "compiled": stats.compiled,
+            "promotions": stats.promotions,
+            "product_words": stats.product_words,
             "flushes": stats.flushes,
             "issued": {
                 "generated": issued.generated,

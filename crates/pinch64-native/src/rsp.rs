@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Compiles a straight-line RSP block into one function on a
-//! borrowed register file and the DMEM bank of a [`Host`]. The caller decodes
+//! borrowed register file and the [`Banks`] of a [`Host`]. The caller decodes
 //! guest words, owns timing and control flow, and checks that the block's
 //! words are still in IMEM. Words the generated code does not implement are
 //! [`Operation::Call`]s to the host, in program order. The code runs to
@@ -16,6 +16,9 @@ use cranelift_jit::JITModule;
 use cranelift_module::{FuncId, Module};
 
 use super::{Allocation, host_module};
+
+mod products;
+pub use products::{Product, ProductKind};
 
 const REGISTERS: usize = 32;
 const DMEM_BYTES: usize = 0x1000;
@@ -115,39 +118,69 @@ pub enum Operation {
     /// Record the current value of a register as a jump target.
     /// The block's result holds its last target.
     Target { register: u8 },
+    /// Update eight vector lanes and their 48-bit accumulators.
+    Product(Product),
     /// Call [`Host::call`] with `index` and the value of `input`, then
     /// write its result to `output`. Register zero reads zero and discards.
     Call { index: u32, input: u8, output: u8 },
 }
 
+/// The disjoint storage a block borrows between host calls. Lane zero is
+/// the first element. Lane values have native byte order.
+pub struct Banks<'a> {
+    pub dmem: &'a mut [u8; DMEM_BYTES],
+    pub vectors: &'a mut [[u16; 8]; 32],
+    /// High, middle and low slices in that order.
+    pub accumulator: &'a mut [[u16; 8]; 3],
+}
+
 /// The state a compiled block borrows beyond the scalar registers.
 pub trait Host {
-    /// The DMEM bank that loads and stores address.
-    fn dmem(&mut self) -> &mut [u8; DMEM_BYTES];
+    /// The current banks, which may move during a call.
+    fn banks(&mut self) -> Banks<'_>;
     /// Run call `index` with its input register's value and return the
     /// value for its output register. It is called from generated code, so a
     /// panic here aborts the process.
     fn call(&mut self, index: u32, operand: u32) -> u32;
 }
 
-/// What generated code reads after each call: the current DMEM bank.
+/// The DMEM pointer is first. All other offsets use `offset_of!`.
 #[repr(C)]
 struct Frame<H> {
     dmem: *mut u8,
+    vectors: *mut [u16; 8],
+    accumulator: *mut [u16; 8],
     host: *mut H,
 }
 
+impl<H> Frame<H> {
+    fn new(host: *mut H, banks: Banks<'_>) -> Self {
+        Self {
+            dmem: banks.dmem.as_mut_ptr(),
+            vectors: banks.vectors.as_mut_ptr(),
+            accumulator: banks.accumulator.as_mut_ptr(),
+            host,
+        }
+    }
+}
+
 /// Called from generated code with the block's frame.
-extern "C" fn call_host<H: Host>(frame: *mut Frame<H>, index: u32, operand: u32) -> u32 {
+extern "C" fn call_host<H: Host, const REFRESH: bool>(
+    frame: *mut Frame<H>,
+    index: u32,
+    operand: u32,
+) -> u32 {
     // SAFETY: `CompiledBlock::run` passes a frame that lives for the whole
     // call and holds the only pointer to its host. Generated code holds no
-    // reference to the host itself, and it reloads the DMEM pointer from
-    // the frame after every call, so the pointer derived here replaces any
-    // earlier one before it is used.
+    // reference to the host itself. It publishes all lane writes before a
+    // call. If generated code can access any bank again, REFRESH is
+    // set for the whole block and the code reloads from this frame.
     let frame = unsafe { &mut *frame };
     let host = unsafe { &mut *frame.host };
     let result = host.call(index, operand);
-    frame.dmem = host.dmem().as_mut_ptr();
+    if REFRESH {
+        *frame = Frame::new(frame.host, host.banks());
+    }
     result
 }
 
@@ -165,6 +198,7 @@ pub struct CompiledBlock {
     _allocation: Allocation,
     entry: Entry,
     code_bytes: usize,
+    refresh_banks: bool,
 }
 
 impl CompiledBlock {
@@ -173,7 +207,7 @@ impl CompiledBlock {
         let module = allocation.0.as_mut().expect("new module");
         let mut context = module.make_context();
         let mut frontend = FunctionBuilderContext::new();
-        let id = define(module, &mut context, &mut frontend, operations)?;
+        let (id, refresh_banks) = define(module, &mut context, &mut frontend, operations)?;
         let code_bytes = context
             .compiled_code()
             .expect("defined function")
@@ -191,6 +225,7 @@ impl CompiledBlock {
             _allocation: allocation,
             entry,
             code_bytes,
+            refresh_banks,
         })
     }
 
@@ -202,17 +237,20 @@ impl CompiledBlock {
     pub fn run<H: Host>(&self, registers: &mut [u32; REGISTERS], host: &mut H) -> Outcome {
         let entry = self.entry;
         let host: *mut H = host;
-        let mut frame = Frame {
-            // SAFETY: `host` comes from a live exclusive reference.
-            dmem: unsafe { &mut *host }.dmem().as_mut_ptr(),
-            host,
+        // SAFETY: `host` comes from a live exclusive reference.
+        let mut frame = Frame::new(host, unsafe { &mut *host }.banks());
+        let call: extern "C" fn(*mut Frame<H>, u32, u32) -> u32 = if self.refresh_banks {
+            call_host::<H, true>
+        } else {
+            call_host::<H, false>
         };
-        let call: extern "C" fn(*mut Frame<H>, u32, u32) -> u32 = call_host::<H>;
         // SAFETY: The register file and the host are disjoint and live
-        // throughout the call. Register indices were validated at compile
-        // time and every DMEM access masks its address within the bank.
-        // The code is straight-line, reaches the host only through
-        // `call_host` with this frame, and retains no pointer.
+        // throughout the call. Every DMEM address is masked into the bank.
+        // Register and lane indices were checked at compile time. Each
+        // vector access fits a single eight-lane row and does not require
+        // SIMD alignment. At each call_host boundary generated code drops
+        // its bank pointers. The callback supplies fresh pointers whenever
+        // the code can use them. None escapes this synchronous call.
         let result = unsafe {
             entry(
                 registers.as_mut_ptr(),
@@ -227,14 +265,29 @@ impl CompiledBlock {
     }
 }
 
-/// Declare and define the block's function in `module`, leaving its
-/// compiled code in `context`.
+/// Define the function and report whether its callbacks must refresh
+/// the frame. The same decision governs the generated reloads.
 fn define(
     module: &mut JITModule,
     context: &mut Context,
     frontend: &mut FunctionBuilderContext,
     operations: &[Operation],
-) -> Result<FuncId, String> {
+) -> Result<(FuncId, bool), String> {
+    // Only skip refreshes when the first call is followed exclusively by
+    // scalar register operations or more calls. New operations require
+    // fresh bank pointers until explicitly excluded.
+    let refresh_banks = operations
+        .iter()
+        .skip_while(|op| !matches!(op, Operation::Call { .. }))
+        .any(|op| {
+            !matches!(
+                op,
+                Operation::Alu { .. }
+                    | Operation::Decide { .. }
+                    | Operation::Target { .. }
+                    | Operation::Call { .. }
+            )
+        });
     let mut reads = [false; REGISTERS];
     let mut writes = [false; REGISTERS];
     let mut read = |register: u8| -> Result<(), String> {
@@ -274,6 +327,10 @@ fn define(
             }
             Operation::Target { register } => {
                 read(register)?;
+                continue;
+            }
+            Operation::Product(product) => {
+                product.validate()?;
                 continue;
             }
             Operation::Call { input, output, .. } => {
@@ -344,6 +401,7 @@ fn define(
         dmem,
         pointer_type,
     };
+    let mut vectors = products::Vectors::default();
     for &operation in operations {
         match operation {
             Operation::Decide {
@@ -358,11 +416,15 @@ fn define(
                 let value = emitter.register(register);
                 emitter.builder.def_var(jump, value);
             }
+            Operation::Product(product) => {
+                vectors.emit(&mut emitter.builder, pointer_type, frame, product);
+            }
             Operation::Call {
                 index,
                 input,
                 output,
             } => {
+                vectors.flush(&mut emitter.builder);
                 let operand = emitter.register(input);
                 let index = emitter.builder.ins().iconst(types::I32, i64::from(index));
                 let inst = emitter.builder.ins().call_indirect(
@@ -372,17 +434,21 @@ fn define(
                 );
                 let result = emitter.builder.inst_results(inst)[0];
                 emitter.write(output, result);
-                // The host may have moved the bank's pointer.
-                let pointer =
-                    emitter
-                        .builder
-                        .ins()
-                        .load(pointer_type, MemFlagsData::trusted(), frame, 0);
-                emitter.builder.def_var(dmem, pointer);
+                if refresh_banks {
+                    // The host may have moved DMEM. Products load their
+                    // own fresh pointers on first use after the flush.
+                    let pointer =
+                        emitter
+                            .builder
+                            .ins()
+                            .load(pointer_type, MemFlagsData::trusted(), frame, 0);
+                    emitter.builder.def_var(dmem, pointer);
+                }
             }
             _ => emitter.operation(operation),
         }
     }
+    vectors.flush(&mut emitter.builder);
     let mut builder = emitter.builder;
     for (index, variable) in variables.into_iter().enumerate() {
         if writes[index] {
@@ -407,7 +473,7 @@ fn define(
     module
         .define_function(id, context)
         .map_err(|error| error.to_string())?;
-    Ok(id)
+    Ok((id, refresh_banks))
 }
 
 struct Emitter<'a> {
@@ -511,7 +577,10 @@ impl Emitter<'_> {
                 };
                 self.store(address, value, width);
             }
-            Operation::Decide { .. } | Operation::Target { .. } | Operation::Call { .. } => {
+            Operation::Decide { .. }
+            | Operation::Target { .. }
+            | Operation::Call { .. }
+            | Operation::Product(_) => {
                 unreachable!("emitted by the block")
             }
         }
@@ -663,24 +732,37 @@ mod tests {
     use super::*;
 
     /// DMEM and a log of calls; each call returns its operand plus one and
-    /// moves the bank, as a host may.
+    /// moves the bank, as a host may. Keep both lane banks eight bytes
+    /// off SIMD alignment on x86-64 by placing the DMEM pointer first.
+    #[repr(C, align(16))]
     struct Bank {
         dmem: Box<[u8; DMEM_BYTES]>,
+        vectors: [[u16; 8]; 32],
+        accumulator: [[u16; 8]; 3],
         calls: Vec<(u32, u32)>,
+        borrows: u32,
     }
 
     impl Bank {
         fn new() -> Self {
             Self {
                 dmem: Box::new([0; DMEM_BYTES]),
+                vectors: [[0; 8]; 32],
+                accumulator: [[0; 8]; 3],
                 calls: Vec::new(),
+                borrows: 0,
             }
         }
     }
 
     impl Host for Bank {
-        fn dmem(&mut self) -> &mut [u8; DMEM_BYTES] {
-            &mut self.dmem
+        fn banks(&mut self) -> Banks<'_> {
+            self.borrows += 1;
+            Banks {
+                dmem: &mut self.dmem,
+                vectors: &mut self.vectors,
+                accumulator: &mut self.accumulator,
+            }
         }
 
         fn call(&mut self, index: u32, operand: u32) -> u32 {
@@ -688,6 +770,179 @@ mod tests {
             self.dmem[0] = index as u8;
             self.dmem = self.dmem.clone();
             operand + 1
+        }
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn partial_products_match_signed_48_bit_lane_arithmetic() {
+        use ProductKind::*;
+        let left = [0x8000, 0x7fff, 0xffff, 0x8000, 0x7fff, 0xffff, 1, 0];
+        let right = [0xffff, 0xffff, 0x8000, 0x8000, 0x7fff, 1, 0xffff, 1];
+        let prior: [i64; 8] = [
+            -(1 << 47),
+            (1 << 47) - 1,
+            0xffff,
+            0x7fff_ffff,
+            -0x8000_0001,
+            -1,
+            1 << 32,
+            -(1 << 32),
+        ];
+        for kind in [L, M, N, H] {
+            for accumulate in [false, true] {
+                // Overwrite VS. Every accumulator slice is observable.
+                let op = Product {
+                    kind,
+                    accumulate,
+                    vd: 0,
+                    vs: 0,
+                    vt: 31,
+                    element: 0,
+                };
+                let code = CompiledBlock::compile(&[Operation::Product(op)]).unwrap();
+                let mut bank = Bank::new();
+                bank.vectors[0] = left;
+                bank.vectors[31] = right;
+                bank.accumulator = [32, 16, 0].map(|shift| prior.map(|x| (x >> shift) as u16));
+                code.run(&mut [0; 32], &mut bank);
+                for i in 0..8 {
+                    let (a, b) = (left[i], right[i]);
+                    let signed = |x: u16| i64::from(x as i16);
+                    let product = match kind {
+                        L => (i64::from(a) * i64::from(b)) >> 16,
+                        M => signed(a) * i64::from(b),
+                        N => i64::from(a) * signed(b),
+                        H => (signed(a) * signed(b)) << 16,
+                    };
+                    let sum = product + if accumulate { prior[i] } else { 0 };
+                    let acc = (sum << 16) >> 16;
+                    let expected = match kind {
+                        M | H => (acc >> 16).clamp(-32768, 32767) as u16,
+                        L | N if acc < -0x8000_0000 => 0,
+                        L | N if acc > 0x7fff_ffff => 0xffff,
+                        L | N => acc as u16,
+                    };
+                    assert_eq!(bank.vectors[0][i], expected, "{op:?} lane {i}");
+                    assert_eq!(
+                        bank.accumulator.map(|row| row[i]),
+                        [32, 16, 0].map(|shift| (acc >> shift) as u16),
+                        "{op:?} lane {i}",
+                    );
+                }
+            }
+        }
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn products_publish_and_reload_both_lane_banks_at_a_call() {
+        struct Swap {
+            banks: [Bank; 2],
+            active: usize,
+        }
+        impl Host for Swap {
+            fn banks(&mut self) -> Banks<'_> {
+                self.banks[self.active].banks()
+            }
+            fn call(&mut self, _: u32, _: u32) -> u32 {
+                self.active = 1;
+                0
+            }
+        }
+        let mut host = Swap {
+            banks: [Bank::new(), Bank::new()],
+            active: 0,
+        };
+        host.banks[0].vectors[1] = [2; 8];
+        host.banks[0].vectors[2] = [3; 8];
+        host.banks[1].vectors[1] = [0xfffe; 8];
+        host.banks[1].vectors[2] = [7; 8];
+        host.banks[1].accumulator = [[0; 8], [1; 8], [0x1234; 8]];
+        let op = Product {
+            kind: ProductKind::H,
+            accumulate: false,
+            vd: 1,
+            vs: 1,
+            vt: 2,
+            element: 15,
+        };
+        let code = CompiledBlock::compile(&[
+            Operation::Product(op),
+            Operation::Call {
+                index: 0,
+                input: 0,
+                output: 0,
+            },
+            Operation::Product(Product {
+                accumulate: true,
+                ..op
+            }),
+        ])
+        .unwrap();
+        code.run(&mut [0; 32], &mut host);
+        assert_eq!(host.banks[0].vectors[1], [6; 8]);
+        assert_eq!(host.banks[0].accumulator, [[0; 8], [6; 8], [0; 8]]);
+        assert_eq!(host.banks[1].vectors[1], [0xfff3; 8]);
+        assert_eq!(
+            host.banks[1].accumulator,
+            [[0xffff; 8], [0xfff3; 8], [0x1234; 8]]
+        );
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn all_product_selectors_compile_without_libcalls_on_baseline_x64() {
+        use cranelift_codegen::settings::{self, Configurable};
+        use cranelift_jit::JITBuilder;
+        use cranelift_module::default_libcall_names;
+
+        // Do not infer instruction extensions from the test machine. The
+        // JIT has no implementation of Cranelift's X86Pshufb libcall.
+        let mut flags = settings::builder();
+        flags.set("opt_level", "speed").unwrap();
+        flags.set("use_colocated_libcalls", "false").unwrap();
+        let isa = cranelift_native::builder_with_options(false)
+            .unwrap()
+            .finish(settings::Flags::new(flags))
+            .unwrap();
+        let builder = JITBuilder::with_isa(isa, default_libcall_names());
+        let mut allocation = Allocation(Some(JITModule::new(builder)));
+        let module = allocation.0.as_mut().unwrap();
+        let mut context = module.make_context();
+        let mut frontend = FunctionBuilderContext::new();
+        let operations = std::array::from_fn::<_, 16, _>(|i| {
+            Operation::Product(Product {
+                kind: ProductKind::M,
+                accumulate: false,
+                vd: i as u8,
+                vs: 30,
+                vt: 31,
+                element: i as u8,
+            })
+        });
+        define(module, &mut context, &mut frontend, &operations).unwrap();
+        let relocs = context.compiled_code().unwrap().buffer.relocs();
+        assert!(relocs.is_empty(), "{relocs:?}");
+    }
+
+    #[test]
+    fn reject_invalid_product_indices_before_emission() {
+        let op = Product {
+            kind: ProductKind::H,
+            accumulate: false,
+            vd: 1,
+            vs: 1,
+            vt: 2,
+            element: 0,
+        };
+        for invalid in [
+            Product { vd: 32, ..op },
+            Product { vs: 32, ..op },
+            Product { vt: 32, ..op },
+            Product { element: 16, ..op },
+        ] {
+            assert!(CompiledBlock::compile(&[Operation::Product(invalid)]).is_err());
         }
     }
 
@@ -761,6 +1016,46 @@ mod tests {
         // The store at -2 wraps to 0xffe and writes the same bytes back.
         assert_eq!(dmem[0xffe..], [0x81, 0x02]);
         assert_eq!(dmem[..2], [0x03, 0x04]);
+    }
+
+    #[test]
+    fn calls_after_the_last_bank_access_need_no_new_pointers() {
+        let block = CompiledBlock::compile(&[
+            Operation::Load {
+                output: 1,
+                base: 0,
+                offset: 0,
+                width: Width::Byte,
+                signed: false,
+            },
+            Operation::Call {
+                index: 7,
+                input: 1,
+                output: 2,
+            },
+            Operation::Alu {
+                output: 2,
+                alu: Alu::Add,
+                left: Operand::Register(2),
+                right: Operand::Immediate(10),
+            },
+            Operation::Call {
+                index: 9,
+                input: 2,
+                output: 3,
+            },
+            Operation::Target { register: 3 },
+        ])
+        .unwrap();
+        let mut registers = [0; 32];
+        let mut bank = Bank::new();
+        bank.dmem[0] = 5;
+        let outcome = block.run(&mut registers, &mut bank);
+        assert_eq!(bank.calls, [(7, 5), (9, 16)]);
+        assert_eq!(bank.dmem[0], 9);
+        assert_eq!(registers[1..4], [5, 16, 17]);
+        assert_eq!(outcome.target, 17);
+        assert_eq!(bank.borrows, 1);
     }
 
     #[test]

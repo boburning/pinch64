@@ -479,6 +479,20 @@ impl VectorUnit {
         self.execute_function(word & 63, word)
     }
 
+    /// Borrow the lane arrays, without exposing flags, divider state or the
+    /// layout of the vector unit to generated code.
+    #[cfg(feature = "native-rsp")]
+    pub(crate) fn banks<'a>(
+        &'a mut self,
+        dmem: &'a mut [u8; 0x1000],
+    ) -> pinch64_native::rsp::Banks<'a> {
+        pinch64_native::rsp::Banks {
+            dmem,
+            vectors: &mut self.registers,
+            accumulator: &mut self.accumulator,
+        }
+    }
+
     /// The function's own code for vector compute words: `execute`
     /// without the decode of the function field.
     #[cfg(feature = "native-rsp")]

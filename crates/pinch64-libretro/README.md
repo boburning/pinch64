@@ -7,6 +7,11 @@ diagnostic ([M1-03](https://github.com/boburning/pinch64/issues/23)). It builds
 
 ## Install the cartridge core in RetroArch
 
+**Upgrading?** Before replacing the core, close RetroArch and back up the
+current core, saves and states together. Before opening a game, turn off
+automatic state loading and [check save protection](#protect-saves-from-state-loads).
+An earlier profile can still allow a state to overwrite newer progress.
+
 Follow the [renderer setup](../../docs/DEVELOPMENT.md#parallel-rdp-fixtures)
 for a C++17 compiler and Vulkan runtime. From the workspace root run
 
@@ -235,11 +240,26 @@ The frontend controls message display and save file writes.
 
 ### Protect saves from state loads
 
-Enable **Protect saves from state loads** (`pinch64_protect_saves = "enabled"`)
-and reload the game before loading an older state. RetroArch 1.20.0's
-**Block SRAM Overwrite** alone cannot protect these saves. It puts its
-backup back after the load, before Pinch64 publishes the restored progress
-on the next run.
+Pinch64 now offers **Protect saves from state loads** as **enabled** by
+default. RetroArch keeps saved choices, including **disabled** from an
+earlier installation. Even a profile where you never changed the option
+may have saved that old default. Check the setting for each game.
+
+1. With RetroArch closed, back up the save and state directories together.
+   Preserve the core version that created the states.
+2. Before opening the game, turn off **Load State Automatically** in
+   RetroArch's saving settings. Open the game, set **Protect saves from
+   state loads** to **enabled** in Core Options and save the choice.
+3. Close and reopen the game with automatic loading still off. Confirm
+   the option is enabled and check your in-game progress. Leave automatic
+   loading off if you cannot confirm protection.
+
+RetroArch's **Block SRAM Overwrite** alone can still lose progress.
+In [1.22.2 on Windows](https://github.com/boburning/pinch64/issues/13#issuecomment-7747609896)
+and [1.20.0 on Linux](https://github.com/boburning/pinch64/issues/13#issuecomment-7747637641),
+the frontend put its backup back before the next run published the older
+progress. A frontend that supplies no value for `pinch64_protect_saves`
+retains the full restore behavior.
 
 With protection enabled, the core refuses a cartridge state if it would
 change committed save bytes, an accepted programming or erase operation,
@@ -248,14 +268,22 @@ requires matching Game Boy battery RAM. For Game Boy cartridges with a
 timer, and for an N64 cartridge clock (its `.rtc` file), the full emulated
 clock must also match at the same guest tick, so for a running clock
 protection refuses a state saved at any other moment. Two clocks
-can differ by a fraction of a second even with identical save files. The
-default (`disabled`) restores the complete checkpoint, including progress.
+can differ by a fraction of a second even with identical save files.
+
+For an intentional rollback, keep automatic loading off. Work on a copy of
+the save directory. Set **Protect saves from state loads** to **disabled**
+and reopen the game. Loading a compatible state now restores its complete
+progress, even if the save is newer. Check the result, then re-enable
+protection and reopen the game before continuing.
 
 The comparison uses live progress when the frontend applies the state.
 RetroArch can run the guest before applying an automatic load, so a game
 that writes on startup may already have changed its save by then.
 The guest can still write its saves, and the frontend still manages save
-files and auto-states.
+files and auto-states. Keep automatic loading off for valuable progress.
+Protection cannot separate two games that the frontend points at the same
+ordinary save. Check the [game and archive names](#keep-zip-games-and-their-saves-together)
+and the actual save paths before opening another copy.
 
 ### Changing a Pak during play
 

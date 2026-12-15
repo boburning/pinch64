@@ -27,13 +27,16 @@ by a small original guest that programs the VI before its main loop, so
 | `palette.z64` | Expands 1,024 indices through a four-word palette | Resident byte and word lookups, uncached halfword output in a branch slot |
 | `posted.z64` | Writes 8,192 seven-word records to uncached RAM | Consecutive SW, store-buffer admission and continued execution after a generated exit |
 | `clock.z64` | Subtracts consecutive Count samples and masks Status | Live COP0 reads, immediate ALU interlocks and repeated passes |
+| `enable.z64` | Counts enabled iterations before and after toggling Status.IE | COP0 writes, dependent reads and waits across repeated passes |
 | `deadline.z64` | Polls idle SP registers and memory until a Count deadline | Whole iterations, interlocks and a changing cached timestamp |
 | `filter.z64` | Counts and sums the interior values in 1,024 rows of sixteen consecutive integers | Two forward branches, their slots and the loop backedge |
 | `checked.z64` | Accumulates a running sum of signed bytes into a 64-bit total | LB to ADDI interlock, signed ADD and DADD, DADDI in a loop slot |
 | `odds.z64`, `odds-sparse.z64` | Sum odd numbers while keeping fifteen of sixteen inputs or the complementary one | Identical prefix length, opposite branch frequencies and a shared backedge |
+| `shared-tail.z64`, `shared-tail-sparse.z64` | Count complementary subsets of a countdown, then sum all terms | Two loops enter the same three-word tail with different branch outcomes |
 | `compare.z64` | Count 8,192 comparisons against 4,096 | Read the condition bit after a dependent single-precision comparison |
 | `bc1.z64` | Count the same true conditions in the slot of BC1TL | Branch decisions after a live FCSR change and slot annulment |
 | `dot.z64` | Accumulates alternating single-precision products through a cached word | COP1 transfers, adjacent results and operand-dependent latency |
+| `ties.z64`, `ties-zero.z64` | Sum the excess of a halfway product over 1.5 | Nearest-even and toward-zero rounding, CFC1, exact subtraction and addition |
 | `scale.z64` | Sums integers after scaling by 1.5 and truncating | GPR and COP1 moves, conversions, dependent arithmetic |
 | `folded.z64` | Sums successive integers and commits each one in a BEQ slot | Constant predicate, load interlock, cached slot store |
 | `phases.z64` | Changes from many short-lived counting loops to a single repeated sum | Warmup, replacement, compilation cost and late native coverage |
@@ -49,6 +52,7 @@ by a small original guest that programs the VI before its main loop, so
 | `idle.z64` | Enables VI and COP0 timer interrupts and idles in `b .`; the handler counts timer interrupts at `0x300000` and VI interrupts at `0x300004` | Interrupt delivery and idle-loop skipping |
 | `rsp.z64` | The tone guest while the RSP runs an endless loop of scalar, DMEM and vector instructions | An RSP that stays local through CPU memory stalls, the best case for clocking it in bulk |
 | `rsp-compute.z64` | The same RSP loop alongside the cached CPU compute loop | Generated CPU execution while the RSP runs local instructions |
+| `rsp-products.z64` | Four 16.16 products per lane and a counted restart | Generated integer vector work and accumulator writeback |
 | `rsp-status.z64` | Polls SP_STATUS until BREAK, reads the DMEM count and restarts the RSP | CPU status polls while the RSP runs a local task |
 | `rsp-flag.z64` | The same RSP loop while the CPU waits on a cached flag set by the VI handler | Branch, delay-slot load and interlock timing across interrupts |
 
@@ -246,6 +250,19 @@ for engine in reference native; do
 done
 ```
 
+For `enable`, begin with Status clear, including every interrupt mask.
+Each pass reads the current Status, toggles IE, then reads it again.
+Of 16,383 passes, 8,191 start enabled and 8,192 finish enabled. Check
+the two sums in that order. For timing, omit the memory stop and
+report generated retirements and iterations alongside the elapsed time.
+
+```sh
+for engine in reference native; do
+  pinch64 cartridge run --fields 4 --engine "$engine" --format json \
+    --until-memory 0x300000:00001fff00002000 enable.z64
+done
+```
+
 For `deadline`, count from the timestamp MFC0 through the instruction
 before the expiry sample. Seven issues in the helper, two on return and
 twelve in the next lap incur five interlocks (two local loads, one
@@ -356,17 +373,51 @@ for engine in reference native; do
 done
 ```
 
+Both `shared-tail` guests first visit the tail 8,192 times with a zero
+input. The second loop counts down from 65,536. The sparse variant counts
+the 4,096 multiples of 16 and the other counts the remaining 61,440 inputs.
+After decrementing in the slot, both sum all values from 65,535 through
+zero, giving `65,535 × 32,768 = 2,147,450,880`. The final slot counts all
+65,536 terms. Check the three words, then compare entries and iterations
+without the early stop on both branch frequencies.
+
+```sh
+for engine in reference native; do
+  pinch64 cartridge run --fields 4 --engine "$engine" --format json \
+    --until-memory 0x300000:0000f0007fff800000010000 shared-tail.z64
+  pinch64 cartridge run --fields 4 --engine "$engine" --format json \
+    --until-memory 0x300000:000010007fff800000010000 shared-tail-sparse.z64
+done
+```
+
 For `dot`, each pair contributes `1.5 × 2.5 + 2 × 2.5 = 8.75`. The
 8,192 pairs give exactly 71,680, with 5 as the last product. All partial
 sums are multiples of a quarter within binary32 precision. Verify both
 words, then omit the early stop for timing. In the native run look for
 generated iterations, word reads, writes and retirements. The compiled
-loop invokes the core's software arithmetic for each product and sum.
+loop calls the core for each product and sum.
 
 ```sh
 for engine in reference native; do
   pinch64 cartridge run --fields 4 --engine "$engine" --format json \
     --until-memory 0x300000:478c000040a00000 dot.z64
+done
+```
+
+For `ties`, one unit in the last place at 1.5 is 2⁻²³. The exact
+product `(1 + 2⁻²³) × 1.5` is 1½ units above 1.5. Nearest-even
+rounds that excess to two units. Toward zero rounds it to one in
+`ties-zero`. Subtracting 1.5 and summing 16,384 times gives 2⁻⁸ and
+2⁻⁹ respectively. Check the sum, last product and FCSR sampled just
+after multiplication. Both set the Inexact cause and flag. The low
+bit identifies the toward-zero control.
+
+```sh
+for engine in reference native; do
+  pinch64 cartridge run --fields 4 --engine "$engine" --format json \
+    --until-memory 0x300000:3b8000003fc0000200001004 ties.z64
+  pinch64 cartridge run --fields 4 --engine "$engine" --format json \
+    --until-memory 0x300000:3b0000003fc0000100001005 ties-zero.z64
 done
 ```
 
@@ -554,6 +605,34 @@ must agree on `cpu_interval_total_retired`. The corresponding
 time alongside the interval samples. Compiling less can slow a run when
 ordinary execution costs more than the saved work.
 
+### RSP product check
+
+`rsp-products` sums four 16.16 products in each of eight lanes. The
+multipliers are −1.25, 0.5, 3.5 and 1.75. The inputs are exact eighths,
+so the four products sum to 4.5 times the input without rounding. After
+4,096 iterations the RSP stores the signed, saturated integer parts
+`6, −11, 14, −21, 1155, −578, 32767, −32768` and the eight raw low
+slices. For example, −2.25 × 4.5 is −10.125, which splits into −11 and
+`0xe000`. The CPU copies both vectors to RDRAM and restarts the task.
+
+```sh
+for rsp in 0 1; do
+  PINCH64_NATIVE_RSP=$rsp pinch64 cartridge run --engine native --fields 4 \
+    --format json --rsp-block-stats \
+    --until-memory 0x300000:0006fff5000effeb0483fdbe7fff8000c000e0001000c0006000e0000000e000 \
+    rsp-products.z64
+done
+```
+
+Use a headless build with `native-cpu,native-rsp`. Require the marker
+and matching guest reports in both arms. The decrement starts the loop
+so the product sequence is eligible for a compiled block. On x86-64
+check for a positive `promotions` count and more than 800,000
+`product_words` in the enabled run. Compare `issued.generated` with
+the handler build to count the change in committed work. For paired timing,
+omit the marker and observer, use the same 18 fields in both builds
+and compare equal guest work with RSP blocks enabled.
+
 ### Compare RSP execution
 
 Stage a headless build with `--features native-rsp`. Repeat `--rsp-blocks`
@@ -582,8 +661,11 @@ divides `issued.generated` by that total. A zero denominator gives `null`.
 Without issue counts, including on older block reports, both measurements
 are `null`. Neither block clocks nor segment calls establish coverage.
 The comparator checks the cold cartridge clock limit and reserves host
-clocks for all helpers, including those in discarded leads. Each direct J
-resolved by a block exit also needs a committed slot.
+clocks for helpers and generated products, including discarded leads.
+A vector product can run without a scalar segment. Each direct J resolved
+by a block exit needs a committed slot. Older executables may omit both
+`promotions` and `product_words`. Their presence must remain consistent
+across runs of the same executable.
 Keep raw samples for helper and jump counts. This aggregate cannot identify
 IMEM variants, individual task costs or which instructions survived host
 compiler optimization.

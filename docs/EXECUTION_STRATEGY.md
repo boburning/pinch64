@@ -166,13 +166,11 @@ the differential and session tests. `PINCH64_NATIVE_RSP` set to exactly `0` or
   so coverage must grow through control flow and vector work. Scalar ALU
   work, DMEM loads and stores, branch decisions, links and register
   targets run as generated code. A plain J needs only the block exit.
-  Vector compute runs on the vector unit. LWC2 and SWC2 call the
-  interpreter’s vector memory operations directly, using the live base
-  register and DMEM. COP2 moves use a full interpreter step. All three
-  count as interpreted words under the block’s precomputed timing.
-  #32 tracks lowering them too. A block stops before COP0, BREAK or
-  a refused word, and before a branch whose delay slot it cannot carry; the
-  interpreter runs that word.
+  The first plan calls the core for vector compute, LWC2, SWC2 and COP2
+  moves, passing or receiving live scalar values. A block that starts
+  with vector compute is left to the existing vector runs. A block stops
+  before COP0, BREAK, a refused word or a branch whose delay slot it
+  cannot carry. The interpreter runs that word.
 - **Timing.** Blocks run only in local windows (`Rsp::run_local_clocks`),
   where the CPU and devices cannot observe the RSP. At build time the block
   runs the scalar pipeline model over its words from its entry pipeline. This
@@ -186,8 +184,21 @@ the differential and session tests. `PINCH64_NATIVE_RSP` set to exactly `0` or
   generation, so an entry compares its words again only after IMEM may have
   changed.
   Pipeline variants share code, compiled the first time a block fits
-  in a window. Past a fixed bound the cache drops all code. Each generated
-  segment borrows the register file and DMEM for one synchronous call.
+  in a window. Past a fixed bound the cache drops all code.
+- **Integer products.** On x86-64 the 2,048th run of the same code at
+  the same PC can replace the handler plan with one that generates
+  VMUDL/M/N/H and VMADL/M/N/H directly. Building larger code for
+  seldom-used sequences can cost more than it saves. The threshold
+  counts actual host runs, including discarded leads. Recompilation
+  is synchronous after the usual IMEM and timing checks. The old plan
+  remains callable on failure, with no retry until eviction. Only one
+  plan per key remains in the cache. No host code or counter is saved.
+  Generated code borrows the scalar registers, DMEM, vector registers
+  and accumulator for one call. It writes back pending lane results
+  before returning or calling a core handler. If generated code can
+  access any bank after a handler, every handler refreshes the bank
+  pointers before returning. Flags and divider state stay with the core.
+  See the [fixed-point check](../tools/bench/README.md#rsp-product-check).
 - **Evidence.** A differential test runs generated scalar and vector
   microcode through local windows of random phase and length. After every
   window it compares the hashed RSP state and successful issue count with
@@ -238,6 +249,15 @@ to ordinary execution.
 Generated register values are visible up to the completed prefix. Its timing
 record distinguishes elapsed waits from an interlock still owed on exit.
 
+MTC0 Status can retire here when the effective write preserves all bits
+except IE and leaves no interrupt ready. Sample the RCP line at entry
+even if IE starts clear. The timer, device and RSP bounds and the
+exclusion of MMIO keep interrupt sources stable throughout the block.
+Recheck the live source before each write. A successful write updates
+Status and the full COP0 write latch. Later reads see that Status.
+Charge the cartridge wait before the next issue or leave it pending
+at an exit. A refused write stays at its own PC, including in a slot.
+
 Discovery and compiled code are local to the native engine. Each site
 tracks one PC. An alias during warmup cancels one visit, so a frequent PC
 can survive occasional collisions. A different PC must earn its own visits.
@@ -261,7 +281,7 @@ mode, timing, register or data guards.
 At capacity, misses fall back to stepping. Periodically a miss starts a
 bounded second-chance scan. A block that retired work since its previous
 inspection gets another turn. Evict at most one cold resident between
-calls, returning its capacity. Failed compilation and invalidation on a
+calls, returning its capacity. Failed plans and invalidation on a
 changed instruction keep their charges to bound repeated attempts. No
 other block holds a link to the released code. Compilation counters include
 code that has since left the cache.
@@ -277,6 +297,18 @@ instruction words. Restored instruction-cache contents can differ from
 backing RAM even at the same PC. A rejected state leaves the engine alone.
 The cache holds no borrowed guest memory. It stays out of snapshots and
 off disk. Opening a new session starts with an empty engine.
+
+If Cranelift fails to allocate code for a CPU loop or block
+or returns a finalization error, the engine retains the reason and
+stops new CPU compilation for its lifetime. It
+never obtains an entry for that code. There is no retry to charge against
+the block budget. Validation and lowering errors remain local to the plan.
+Previously published code still needs the usual guards. A transient
+allocation or finalization failure can reduce coverage until the host creates
+a new engine. A restart preserves the failure. The SDL desktop adapter
+creates a new engine on reset or state load.
+This handles returned errors only. The provider can still panic on some
+instruction-cache synchronization failures.
 
 The [headless CPU interval](TESTING.md#measure-a-native-cpu-interval) can
 stop compilation on one engine. This decision lasts through restart.
@@ -369,13 +401,20 @@ links and nested control flow remain outside this path.
 
 A forward integer branch with a common slot can extend the block along
 one successor. A successor is warm when its exact PC has a block or is at
-least halfway through warmup. Looking it up counts no visit and ignores
-the retry interval after failed discovery. Other edges can also warm it.
+least halfway through warmup. Looking it up counts no visit. After reaching
+the threshold without a block, that PC awaits retry. Other edges can also
+reach it, so the retry counter cannot rank the two paths.
 
 Prefer a reachable warm fallthrough. Follow a taken target if the decoder
 proves the branch taken or only the target is warm and the outcome is
-unknown. A prefix shorter than six words can otherwise continue along a
-reachable cold fallthrough.
+unknown. A prefix shorter than six words can usually continue along a
+reachable cold fallthrough. When only the target awaits retry and the
+fallthrough is cold, check for a short tail that could not earn a block
+by itself. Follow it if the two parts together meet the six-word floor.
+The tail must consist of an ordinary non-link integer branch back to the
+entry, a register write in its slot and optional register writes before
+it. Those writes must be free of overflow checks and memory access.
+
 Once the prefix has six words including the pair, only join a taken target
 that starts with an ordinary non-link integer branch back to the block
 entry. An unavailable or unsupported first successor word leaves the
@@ -607,13 +646,13 @@ publishing ROM bytes, proprietary recovered code, personal saves or raw traces.
 
 ## Decisions, unresolved questions and next result
 
-**Retain:** one machine, reference execution, distinct CPU/RSP semantics,
-Cranelift as the initial backend, the existing renderer and exact continuation.
-**Develop incrementally:** honest execution evidence, generalizable hot regions,
-minimal useful knowledge, bounded preparation and separately justified persistence.
-**Research conditionally:** tiering, RSP compilation, interprocedural optimization,
-LLVM, native services and restricted-JIT preparation. **Defer product claims:**
-compiled-only closure and standalone native packages.
+Keep one machine, reference execution, distinct CPU/RSP semantics, Cranelift
+and exact continuation. Improve [existing RSP blocks](#rsp-block-compilation)
+or CPU regions where the installed player spends time. Keep synchronous
+demand as the control. Revisit [scheduling](#compiler-scheduling-and-promotion),
+preparation or persistent reuse when stalls or repeated costs justify their
+resource and lifetime costs. A second backend needs a measured gap. Native
+services retain their own equivalence or separate-runtime obligations.
 
 Reject mandatory decompilations/symbols, compiling every ROM byte as code,
 profiles treated as complete control flow, library-name substitution, per-title
@@ -621,16 +660,29 @@ timing bypasses in faithful execution, untrusted native-cache import, unbounded
 background preparation and a second compiler adopted without measured value.
 Reconsider a deferred technique only when its measured premise changes.
 
-Independent technical challenges identified the native path's limited scope,
-the preparation/persistence dependency, missing RSP coverage, and D31's actual
-snapshot compatibility boundary. Those findings shape this progression. The
-immediate implementation extends the existing benchmark comparator to retain
-validated execution measurements separately from exact guest observations.
-It changes measurement capability, not emulator speed or game support.
+**Test transfer before expanding an optimization.** Use
+[M6-01 / #3](https://github.com/boburning/pinch64/issues/3) with M3-02/03/07
+to pursue [G3](#capability-levels) alongside PC qualification.
 
-Next research should answer a concrete question: can one reusable region or
-program-knowledge consumer improve an already runnable workload, then a withheld
-one, at acceptable total cost? The [existing delivery owners](IMPLEMENTATION_PLAN.md#generalized-whole-game-progression)
-retain these experiments and their remaining prerequisites. Complete discovery,
-generalized service equivalence, restricted-platform loading and whole-library
-performance remain unresolved; this initiative does not claim to have solved them.
+1. Locate a costly transition in a runnable game. Verify fetched code,
+   mapping and visibility, actual exits and deadlines. Bound the host time
+   recoverable after required guest and device work. If even that saving
+   would be immaterial, investigate the larger cost.
+2. Choose a different engine that exercises the same mechanism and keep it
+   out of tuning. Freeze one guarded region or knowledge consumer. Compare
+   against demand on first visit and replay, including an unaffected control.
+   Require a useful benefit beyond variation on the exposed holdout without
+   per-game code. Account for manual hints, startup, audio gaps, stalls, CPU
+   time per guest second, code growth and peak memory.
+3. Challenge a near match, unknown target, DMA replacement, interrupt exit
+   and restore without generated code. Verify intermediate effects and
+   ordinary continuation. To test for lost compilation capacity, repeat
+   A → B → A code replacement and compare the next stable scene with a fresh
+   run. Check actual replacement, remaining capacity, useful native work and
+   stalls before considering any change to eviction or compilation limits.
+
+If only diagnosis transfers, keep that result at its demonstrated level.
+Use the [existing owners](IMPLEMENTATION_PLAN.md#generalized-whole-game-progression)
+for a later complete playthrough and a separate late-game or unfamiliar-engine
+test. Discovery, service equivalence, restricted-platform loading and performance
+across the library remain open.

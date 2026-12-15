@@ -295,16 +295,67 @@ impl Cop0 {
     /// interrupt gate is open and IM2 is set. Otherwise any line value gives
     /// the same answer, so callers can skip evaluating the RCP sources.
     pub(crate) fn rcp_interrupt_observable(&self) -> bool {
-        self.interrupt_gate_open() && self.status & Self::RCP_PENDING != 0
+        Self::interrupt_gate_open(self.status) && self.status & Self::RCP_PENDING != 0
     }
 
-    fn interrupt_gate_open(&self) -> bool {
-        self.status & (Self::IE | Self::EXL | Self::ERL) == Self::IE
+    fn interrupt_gate_open(status: u32) -> bool {
+        status & (Self::IE | Self::EXL | Self::ERL) == Self::IE
+    }
+
+    fn interrupt_ready_at(&self, status: u32, rcp_interrupt: bool) -> bool {
+        Self::interrupt_gate_open(status)
+            && status & self.cause(rcp_interrupt) & Self::INTERRUPT_MASK != 0
     }
 
     pub(crate) fn interrupt_ready(&self, rcp_interrupt: bool) -> bool {
-        self.interrupt_gate_open()
-            && self.status & self.cause(rcp_interrupt) & Self::INTERRUPT_MASK != 0
+        self.interrupt_ready_at(self.status, rcp_interrupt)
+    }
+
+    fn written_status(&self, word: u32) -> Option<u32> {
+        if word
+            & !(Self::CU0
+                | Self::CU1
+                | Self::CU2
+                | Self::CU3
+                | Self::FR
+                | Self::RE
+                | Self::IE
+                | Self::EXL
+                | Self::ERL
+                | Self::KSU
+                | Self::UX
+                | Self::SX
+                | Self::KX
+                | Self::SOFTWARE_DIAGNOSTIC_BITS
+                | Self::STATUS_RESERVED_BIT_19
+                | Self::SOFT_RESET
+                | Self::TLB_SHUTDOWN
+                | Self::BEV
+                | Self::INTERRUPT_MASK)
+            == 0
+            && word & Self::KSU != Self::KSU
+        {
+            let shutdown = self.status & Self::TLB_SHUTDOWN;
+            Some((word & !(Self::STATUS_RESERVED_BIT_19 | Self::TLB_SHUTDOWN)) | shutdown)
+        } else {
+            None
+        }
+    }
+
+    /// A block may only change IE and must stop before a write that
+    /// would require interrupt delivery before the following instruction.
+    #[cfg(feature = "native-cpu")]
+    pub(crate) fn try_write_interrupt_enable(&mut self, source: u64, rcp_interrupt: bool) -> bool {
+        let Some(status) = self.written_status(source as u32) else {
+            return false;
+        };
+        if (status ^ self.status) & !Self::IE != 0 || self.interrupt_ready_at(status, rcp_interrupt)
+        {
+            return false;
+        }
+        self.status = status;
+        self.write_latch = source;
+        true
     }
 
     pub(crate) fn read_doubleword(
@@ -351,32 +402,11 @@ impl Cop0 {
                 self.compare = word;
                 self.cause &= !Self::TIMER_PENDING;
             }
-            12 if word
-                & !(Self::CU0
-                    | Self::CU1
-                    | Self::CU2
-                    | Self::CU3
-                    | Self::FR
-                    | Self::RE
-                    | Self::IE
-                    | Self::EXL
-                    | Self::ERL
-                    | Self::KSU
-                    | Self::UX
-                    | Self::SX
-                    | Self::KX
-                    | Self::SOFTWARE_DIAGNOSTIC_BITS
-                    | Self::STATUS_RESERVED_BIT_19
-                    | Self::SOFT_RESET
-                    | Self::TLB_SHUTDOWN
-                    | Self::BEV
-                    | Self::INTERRUPT_MASK)
-                == 0
-                && word & Self::KSU != Self::KSU =>
-            {
-                let shutdown = self.status & Self::TLB_SHUTDOWN;
-                self.status =
-                    (word & !(Self::STATUS_RESERVED_BIT_19 | Self::TLB_SHUTDOWN)) | shutdown;
+            12 => {
+                let Some(status) = self.written_status(word) else {
+                    return false;
+                };
+                self.status = status;
             }
             13 => {
                 self.cause =

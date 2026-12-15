@@ -351,6 +351,17 @@ next-event exits, unfinished transfers and restored continuation on the covered
 reference/IR/native paths. Retain the declared semantics of historical diagnostic
 fixtures and identify the scope of newer evidence.
 
+For display processor timing (#29, #30, #38), a discriminating control is
+[Accu64 LBI1](https://github.com/rcombs/Accu64/blob/8dd51ed714a91d6433e3308465411640b1952449/docs/qualification/rdp-texture.md#L1588-L1618).
+Match the command stream, masks, VI window and starting state. Compare
+DPC_CURRENT, busy flags and raw MI.DP against observations in CP0 Count
+units from the same END write. Distinguish raw assertion from CPU delivery.
+Hold back one upload size or display condition, then check interrupted
+continuation and intermediate game output. A matching final frame can hide
+changed input or audio. Pair readback changes with a
+[CVR1 coverage control](https://github.com/rcombs/Accu64/blob/8dd51ed714a91d6433e3308465411640b1952449/docs/qualification/rdp-texture.md#L1636-L1675)
+where identical visible bytes can yield different later rendering.
+
 For CPU timing in SP local memory, run
 `cargo test --locked -p pinch64-core --features native-cpu --lib boot::tests::sp_clocks`.
 Compare both banks with warmed instruction lines for the load tests.
@@ -1351,6 +1362,13 @@ ordinary execution and restore it between issue and writeback. The
 [`clock` workload](../tools/bench/README.md) publishes the expected
 Count interval and Status mask.
 
+Use `enable` to check both Status sums across repeated IE changes.
+Verify a full-width source in the write latch and reject changes to
+masks, mode or register layout before either effect. Assert the exact
+exit before exposing a pending software, RCP or timer interrupt, then
+check delivery after the ordinary write and wait. Exercise an annulled
+slot, a refused slot and a snapshot with a write clock outstanding.
+
 Test a working-set change after the budget fills. A productive block must
 survive a second-chance scan. A guard that retires nothing must not pin it.
 After replacement require generated work in the new loop and compare the
@@ -1401,6 +1419,15 @@ an unimplemented input and an enabled divide-by-zero in a slot. The failed
 operation leaves both FCSR and destination unchanged until ordinary delivery.
 Check the restored exception PC, BD and handler wait. Bound a mixed-latency
 backedge by an event and verify both engines on the [dot workload](../tools/bench/README.md).
+
+For generated single-precision arithmetic, check both halfway directions,
+an exponent carry and an enabled Inexact exception after a cached load.
+Double a negative zero product, store and reload it, then subtract it
+from itself. Require positive zero and the short operand latencies.
+The [ties workloads](../tools/bench/README.md) sample FCSR immediately
+after each halfway product and sum the excess of the rounded product over
+1.5. Compare nearest-even and toward-zero on the same inputs. Keep the
+ordinary APFloat path as a separate check of the numerical result.
 
 The [COP1 doubleword cases](../crates/pinch64-core/src/reference/native_tests/hot_cop1_memory.rs)
 alternate full and paired register views after compilation. Check the
@@ -1469,6 +1496,14 @@ run up to the target, but the next full pass must detect the change.
 For a short unconditional skip, check overflow at both slots and the first
 two target instructions. A slot load feeding the target makes the six-word
 pass take seven clocks. Check events at and just after the final slot.
+
+In the [shared-tail workloads](../tools/bench/README.md), first visit a
+short tail through a different edge until it reaches the retry interval.
+With a cold fallthrough, expect fifteen six-word passes and three more
+retirements through the forward slot in one entry. Reverse the predicate
+and keep the warm fallthrough for fifteen seven-word passes and the same
+three-word exit. Check time, registers and the next PC on both paths.
+Changing only the tail's slot in I-cache must prevent stale entry.
 
 The [direct call tests](../crates/pinch64-core/src/reference/native_tests/direct_call.rs)
 check JAL with a slot that reads or overwrites the new link. Stop before
@@ -1816,6 +1851,21 @@ exits alone fail with status 1 and keep the report. Other requirements still
 apply. A pass permits ordinary fallback and establishes no minimum coverage
 fraction or speed. Omit the flag to measure fallback-only workloads.
 
+If CPU code publication fails, `cartridge boot` and `cartridge run` report
+the reason on standard error. Refusal can occur when allocating code or
+when finalizing it. New CPU compilation stops on that engine,
+including across a restart. The execution report still counts actual work.
+To qualify refusal on a capable host, repeat a positive generated run in
+a separate process with dynamic code prohibited for that child. Check the
+effective policy and compare the guest report, replay traces and restored
+state with ordinary execution. With denial from launch, require zero
+compiled regions, entries and generated retirements, a single CPU compiler
+attempt in `demand:0` and successful ordinary continuation. The compile
+failure fallback count can include repeated visits to a failed plan.
+With `--require-native-retirement`, verify exit status 1 and the diagnostic.
+Keep renderer and RSP requirements separate when the same policy can
+prevent those components from running generated code.
+
 #### Measure a native CPU interval
 
 With `--engine native`, run the same workload with `--cpu-interval demand:N`
@@ -1862,13 +1912,21 @@ Check that the guest reports agree after removing the optional top-level
   including pipeline waits. `interpreted_words` counts words handled by
   the vector unit or interpreter **inside** those runs.
 - `builds` counts timing entries including refusals, `compiled` counts
-  compiled plans shared across pipeline variants, and `flushes` counts
-  cache size resets.
+  successful compilations shared across pipeline variants, and
+  `flushes` counts cache size resets. `promotions` counts successful
+  replacements included in `compiled`. Only the initial compilations
+  (`compiled - promotions`) need distinct timing entries.
+- `product_words` counts VMUD and VMAD instructions executed directly
+  in generated code, including discarded leads. On x86-64 a hot
+  [integer product plan](EXECUTION_STRATEGY.md#rsp-block-compilation)
+  can move words from `helpers` to `generated` without changing their
+  sum, the scalar call count or the covered clocks. Check the
+  [fixed-point guest](../tools/bench/README.md#rsp-product-check).
 
-Use `--require-rsp-segment` to enforce this check in unattended runs.
+Use `--require-rsp-segment` to enforce the scalar check in unattended runs.
 It includes the RSP block report and exits with status 1 if no generated
-scalar segment ran, even when a plan was compiled and executed entirely
-by the interpreter. The option leaves the runtime switch unchanged.
+scalar segment ran, even if a block ran only generated products or calls
+to handlers. The option leaves the runtime switch unchanged.
 A successful call anywhere in the run satisfies this RSP requirement.
 Use the separate CPU requirement when both engines must execute generated
 code. Other completion checks still apply.
@@ -1885,7 +1943,7 @@ the running totals. Manual RSP stepping lies outside this interval.
 | Counter | Successful instructions |
 | --- | --- |
 | `generated` | Words lowered into a generated segment. JALR contributes one for its target and link together. |
-| `helpers` | Vector compute, vector transfers and COP2 moves handled inside blocks. |
+| `helpers` | Vector compute, vector transfers and COP2 moves that called core handlers inside blocks. |
 | `jumps` | Direct J resolved by the block exit alone. Its slot counts separately. |
 | `outside` | All other issues, including ordinary local vector batches and external moves. |
 
@@ -2042,11 +2100,18 @@ with `jq -r '.revisions[] | .title as $t | .observations[] | [$t, .id, .level, .
 Keep the release inventory in this one versioned, machine-readable source. Record
 observation origin, title revision, mode, tested build/backend, scenario,
 outcome and evidence links. Link comparable observations and regressions
-without overwriting contradictory or older results. A later static or offline
-view can filter the same records. A submitted report names a candidate case.
+without overwriting contradictory or older results. The [public view](PRODUCT_ROADMAP.md#public-presence-and-release-delivery)
+can retain historical observations. A submitted report names a candidate case.
 Promote its evidence only after reproduction and applicable independent
 qualification. Deduplicate by content, scenario and first failing boundary
 while preserving material differences.
+
+For release claims, check that the observation and linked evidence together
+identify the candidate package/build, host, mode, active CPU/RSP and renderer,
+named objective, defaults, interventions, limits and result. Require a recognized
+level and successful outcome for promotion. A missing link or unknown setting
+leaves the affected claim open. Keep the original record when a new default
+requires a rerun.
 
 ### Peripheral qualification
 
@@ -2552,6 +2617,20 @@ to observe the behavior under test. Pick the duration from warm-up, drift,
 commit or thermal behavior. Record missing observations and scope the claim
 accordingly.
 
+Use two comparisons when changing execution defaults.
+
+- **Cost for equivalent work.** Match starting progress, guest-sampled input,
+  device modes, renderer, cache state and output. Change one engine at a
+  time and test combinations when they interact. Verify actual generated
+  work, refusals and fallback. Alternate run order and retain timing without
+  tracing. Compare guest seconds per active wall second and CPU time per
+  guest second. Controller pressure thresholds cannot certify 1×.
+- **Delivered experience.** Let the real player pick up input naturally.
+  Count late or missed samples and record the actual audio and presentation
+  endpoints. Keep event-to-swap separate from physical button-to-display.
+  Report stalls, drift and recovery separately from intentional pauses.
+  Controlled input pickup can hide the delay this run must measure.
+
 | Measure | Method and target basis |
 | --- | --- |
 | Boot and configuration burden | From a clean profile, start the clock at accepted Open/Load and record first usable output and first control response for cold and warm runs. Count required decisions, per-game overrides, restarts and external lookups, with reasons. The declared default cohort requires zero technical per-title changes. Compare clean installations on their normal entry paths. |
@@ -2659,6 +2738,12 @@ existing adapter/release packages. Use the
 [graphics strategy](GRAPHICS_STRATEGY.md#delivery-and-work-package-owners)
 for optional experiments and platform scope.
 
+On a host with driver-specific upload optimizations, also exercise the
+standard path. Record the selected path and imported or mirrored memory on
+each host. Before adding standalone startup retries, reproduce an unsuitable
+first adapter with a usable alternative. Keep any retry bounded to pre-boot
+selection and respect explicit choices and frontend-owned Vulkan devices.
+
 | Boundary | Evidence to retain |
 | --- | --- |
 | Guest effects | Replay the same framed commands, modeled source bytes/versions, observation point and VI inputs. Check expected native RDRAM ranges, hidden/depth/coverage, TMEM, event/interrupt order, VI format/field history and guard bytes. Use a conservative serial exchange for overlap comparisons and independent authored, hardware or named external-reference evidence for accuracy claims. A new capture format requires a real consumer. |
@@ -2689,6 +2774,46 @@ smallest useful boundary and reuse existing diagnostics. This adds no exhaustive
 matrix, per-game CI job, new mandatory device lab or blanket suite requirement.
 Record each optional family's adopt/narrow/defer/reject or delivered outcome and
 outstanding work in its issue; an early pilot is not universal compatibility.
+
+### Image clarity comparisons
+
+Use the [appearance choices](ENHANCEMENTS.md#resolution-and-appearance) to
+frame a concrete question. Can a player read a label or track a distant
+object more easily while moving? Compare the raw VI scanout and the actual
+composed Qt view separately. A headless frame hash cannot show the effect
+of [Qt's final sampling](../frontend/qt/player.cpp).
+
+| Trial | Internal scale | VI resampling | Final sampling | Question |
+| --- | --- | --- | --- | --- |
+| A / B | 1× | Game default | Linear / nearest | How much softness comes from resizing the same image? |
+| C / D | 1× | Reduced, if supported | Linear / nearest | Does changing VI resampling help at either output setting? |
+| E / F | Fixed [2× trial](GRAPHICS_STRATEGY.md#first-higher-resolution-trial) | Game default | Linear / candidate scaler | Compare A with E for scale alone, then E with F for output sampling. |
+| G | Same as F | Same change as C | Same as F | Does reducing resampling still help at higher resolution? |
+
+Start with the smallest useful pair. Nearest sampling is a diagnostic.
+Keep texture sampling, other VI effects, active aspect, window pixel size
+and source content fixed. Reuse the same scanout to compare final samplers.
+For renderer changes, replay the same inputs and starting state, match
+guest fields and check native effects independently. Record the build,
+adapter, host, display size and capture point. Repeat timing runs with
+capture disabled.
+
+Choose relevant scenes from [existing routes](compatibility.json). Try
+Super Mario 64's first star for edges, Paper Mario's party menu for text
+and seams, Doom 64's dark corridor and map for contrast, or the forest in
+Ocarina of Time for atmosphere. With the right unlocks, try Star Fox 64 over
+the water in Corneria for motion or Yoshi's Story in Magma Castle for sprites.
+Check interlacing with a serrated field fixture or a verified
+Driving Strikers 64 mode. Collect fresh matched captures. Use authored
+fixtures for repeatable public checks and keep private inputs local.
+
+Review short unlabeled clips in varied order alongside stills. Include pans,
+mixed HUD and scenery, fades or field changes as relevant. Record readability,
+shimmer, uneven pixels, lost details, seams and preference separately from
+automated regression results. Check [paced delivery](#performance-and-automatic-quality),
+audio, tail latency and memory against fixed settings. If the benefit vanishes
+in motion, keep the simpler choice. Reserve games outside tuning for broader
+claims. Report the outcome and limits in the owning issue.
 
 ## Automatic behavior qualification
 
@@ -2855,6 +2980,17 @@ cartridge/Pak and storage scope the action claims.
   game/card, selected copy and result. Record interventions and blocked choices,
   including actual picker/focus behavior on the claimed host. Service calls
   alone do not establish the interaction.
+- In the actual libretro frontend, earn newer progress after making a valid
+  state. Try the older state manually and with automatic load enabled and
+  disabled. Exercise protection settings, a Pak and a running cartridge clock.
+  Verify the message and durable contents after a fresh process. Distinguish
+  deliberate rollback from unintended loss. Restrict unsafe automatic restore
+  until a protective path qualifies. Keep one frontend writer and test both
+  same-game archive aliases and different games with identical member names.
+- Across upgrades, check cartridge and Pak files independently of checkpoints.
+  Distinguish a temporary session slot from persistent states. Verify compatible
+  continuation and safe refusal outside the supported build scope, retaining
+  ordinary progress and a usable recovery route.
 
 Keep transaction variants in focused service tests and use a complete UI
 journey for interaction evidence. M5-05 repeats the applicable journey from the

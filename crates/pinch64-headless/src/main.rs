@@ -493,6 +493,13 @@ fn main() -> ExitCode {
     }
 }
 
+#[cfg(feature = "native-cpu")]
+fn report_publication_failure(native: Option<&pinch64_core::NativeCpu>) {
+    if let Some(reason) = native.and_then(pinch64_core::NativeCpu::publication_failure) {
+        eprintln!("native CPU compilation stopped after code publication failed ({reason})");
+    }
+}
+
 fn read_cartridge(path: &Path, format: Format) -> Result<CartridgeImage, String> {
     let bytes = case::read_bounded(path, CARTRIDGE_ROM_MAX_BYTES as u64, "cartridge image")
         .inspect_err(|_| format.startup_failure(StartupStage::ReadImage))
@@ -653,6 +660,8 @@ fn boot_cartridge(
             break;
         }
     }
+    #[cfg(feature = "native-cpu")]
+    report_publication_failure(native.as_ref());
     let sd_card_report = sd_card
         .as_ref()
         .map(|_| sd_card::report(&machine, sd_card_out.as_deref()));

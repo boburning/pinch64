@@ -258,38 +258,194 @@ fn posted_stores_leave_the_fifth_wait_and_the_cached_alias_intact() {
 }
 
 #[test]
-fn posted_slot_fills_the_taken_instruction_before_replacing_ram() {
+fn sw_slot_fetches_the_old_target_before_a_posted_store_or_dirty_writeback() {
+    // Both stores capture the old instruction. The second also pays
+    // for writing back the dirty data line and filling its replacement.
+    for (posted, wait) in [(true, 44), (false, 132)] {
+        let mut guest = warm(&[
+            0x1000_0007, // beq zero, zero, word 8
+            0xad09_0000, // sw t1, 0(t0)
+        ]);
+        let target = VirtualAddress(ENTRY.0 + 32);
+        let victim = PhysicalAddress(0x1020);
+        guest.hidden_rdram = Some(crate::hidden_rdram::HiddenRdram::new(
+            vec![0; guest.ram.len() / 2].into_boxed_slice(),
+        ));
+        guest.ram[0x1020..0x1024].copy_from_slice(&0x340a_1111u32.to_be_bytes());
+        if posted {
+            guest.cpu.gpr[8] = 0xffff_ffff_a000_1020;
+            guest.cpu.gpr[9] = 0x340a_2223;
+        } else {
+            guest
+                .cached_data_line(target, victim, Access::Store)
+                .unwrap()
+                .write(victim, &0x340a_2223u32.to_be_bytes());
+            guest.cpu.gpr[8] = target.0 + 0x2000;
+            guest.cpu.gpr[9] = 0x55;
+        }
+        assert_eq!(guest.cached_kernel_instruction(target), None);
+        let mut control = copy(&guest);
+        let run = guest.run_resident::<true>(&budget(3), 0).unwrap();
+        assert_eq!(run.retired, 2);
+        assert_eq!(run.completed_slot.unwrap().unwrap().resume_pc, target);
+        assert_eq!(guest.cpu.pc, target);
+        assert_eq!(guest.cpu_stall.unwrap().pending, wait);
+        assert_eq!(guest.observe_word(victim), Some(0x340a_2223));
+        // The written halfwords have even then odd low bits.
+        assert_eq!(
+            &guest.hidden_rdram.as_ref().unwrap().values()[0x810..0x812],
+            &[0, 3]
+        );
+        assert_eq!(guest.cached_kernel_instruction(target), Some(0x340a_1111));
+        assert_eq!(control.run_integer_ir(budget(2)).run.retired, 2);
+        assert_eq!(guest.state_digest(), control.state_digest());
+        assert_eq!(guest.run(budget(1)), control.run_integer_ir(budget(1)).run);
+        assert_eq!(guest.cpu.gpr[10], 0x1111);
+        assert_eq!(guest.state_digest(), control.state_digest());
+    }
+}
+
+#[test]
+fn cold_loads_service_each_row_at_its_issue_clock() {
     let mut guest = warm(&[
-        0x1000_0007, // beq zero, zero, word 8
-        0xad09_0000, // sw t1, 0(t0)
+        0x8d09_0010, // lw t1, 16(t0)
+        0x8d0a_0020, // lw t2, 32(t0)
+        0x012a_5821, // addu t3, t1, t2
     ]);
-    let target = VirtualAddress(ENTRY.0 + 32);
-    guest.ram[0x1020..0x1024].copy_from_slice(&0x340a_1111u32.to_be_bytes());
-    guest.cpu.gpr[8] = 0xffff_ffff_a000_1020;
-    guest.cpu.gpr[9] = 0x340a_2222;
-    assert_eq!(guest.cached_kernel_instruction(target), None);
+    // The two invalid lines read the same 2 KiB row.
+    guest.ri = Some(Default::default());
+    guest.ram[0x2010..0x2014].copy_from_slice(&0x8000_0001u32.to_be_bytes());
+    guest.ram[0x2020..0x2024].copy_from_slice(&3u32.to_be_bytes());
     let mut control = copy(&guest);
-    let run = guest.run_resident::<true>(&budget(3), 0).unwrap();
-    assert_eq!(run.retired, 2);
-    assert_eq!(run.completed_slot.unwrap().unwrap().resume_pc, target);
-    assert_eq!(guest.cpu.pc, target);
-    assert_eq!(guest.cpu_stall.unwrap().pending, 44);
+    let run = guest.run_resident::<false>(&budget(3), 0).unwrap();
+    // The first fill waits 41. At clock 42, the next costs 22 RCP
+    // clocks (33 CPU clocks), followed by the one-clock load interlock.
+    assert_eq!(run.retired, 3);
+    assert_eq!(guest.cpu.time.ticks(), 78);
+    assert_eq!(guest.stall_ticks_skipped(), 75);
+    assert_eq!(guest.cpu.gpr[11], 0xffff_ffff_8000_0004);
+    assert_eq!(control.run_integer_ir(budget(3)).run.retired, 3);
+    assert_eq!(guest.state_digest(), control.state_digest());
+}
+
+#[test]
+fn timer_in_a_dirty_fill_waits_for_the_next_issue() {
+    for tick in [3, 17, 18, 19, 45, 46] {
+        let mut guest = warm(&[
+            0xad09_0000, // sw t1, 0(t0)
+            0x254a_0001, // addiu t2, t2, 1
+        ]);
+        // Incoming line zero replaces dirty line 0x2000 in the same bank.
+        guest.ri = Some(Default::default());
+        guest.cpu.gpr[8] = DATA.0 - 0x2000;
+        guest.cpu.gpr[9] = 5;
+        guest
+            .dcache
+            .as_mut()
+            .unwrap()
+            .hit_mut(DATA, WORD)
+            .unwrap()
+            .write(WORD, &0x1234_5679u32.to_be_bytes());
+        let cop0 = guest.cop0.as_mut().unwrap();
+        cop0.compare = 9;
+        cop0.status = 0x8001;
+        let mut control = copy(&guest);
+        let cut = RunRequest {
+            event_at: Some(GuestTime::from_ticks(tick)),
+            ..budget(2)
+        };
+        // Use the established deadlines directly. A new run request
+        // would issue the first instruction by ordinary stepping.
+        let run = guest.run_resident::<false>(&cut, 0).unwrap();
+        assert_eq!(run.retired, 1);
+        assert_eq!(guest.cpu.time.ticks(), 1);
+        assert_eq!(guest.cpu_stall.unwrap().pending, 45);
+        assert_eq!(control.run_integer_ir(budget(1)).run.retired, 1);
+        assert_eq!(guest.state_digest(), control.state_digest());
+
+        let report = guest.run(cut);
+        assert_eq!(report.retired, 0);
+        assert_eq!(report, control.run_integer_ir(cut).run);
+        assert_eq!(guest.cpu.time.ticks(), tick);
+        assert_eq!(guest.cpu_stall.unwrap().pending as u64, 46 - tick);
+        // The same-bank service lasts 47 RCP clocks. Each CPU tick
+        // pays two thirds of one. Only the dirty victim reached RAM.
+        assert_eq!(
+            u64::from(guest.dirty_refill.remaining(tick)),
+            141 - 2 * tick
+        );
+        assert_eq!(guest.observe_word(WORD), Some(0x1234_5679));
+        assert_eq!(guest.observe_word(PhysicalAddress(0)), Some(0));
+        assert_eq!(guest.state_digest(), control.state_digest());
+        let mut resumed = copy(&guest);
+        let report = resumed.run(budget(1));
+        assert_eq!(report.exit, ExecutionExit::InterruptDelivered);
+        assert_eq!(report, control.run_integer_ir(budget(1)).run);
+        assert_eq!(resumed.cpu.time.ticks(), 46);
+        assert_eq!(resumed.cpu.gpr[10], 0);
+        assert_eq!(resumed.state_digest(), control.state_digest());
+    }
+}
+
+#[test]
+fn cold_cop1_load_and_store_use_the_selected_register_lane() {
+    for (status, expected) in [(0x2000_0000, 0x1122_3344), (0x2400_0000, 0)] {
+        let mut guest = warm(&[
+            0xd502_0010, // ldc1 f2, 16(t0)
+            0xe503_0020, // swc1 f3, 32(t0)
+            0x8d09_0020, // lw t1, 32(t0)
+        ]);
+        // Only paired f3 takes the high word of the loaded doubleword.
+        guest.cop0.as_mut().unwrap().status = status;
+        guest.ram[0x2010..0x2018].copy_from_slice(&0x1122_3344_5566_7788u64.to_be_bytes());
+        let mut control = copy(&guest);
+        let run = guest.run_resident::<false>(&budget(3), 0).unwrap();
+        assert_eq!(run.retired, 3);
+        assert_eq!(guest.cpu.time.ticks(), 3 + 41 + 45 + 1);
+        assert_eq!(guest.cpu.gpr[9], expected);
+        assert_eq!(guest.observe_word(PhysicalAddress(0x2020)), Some(0));
+        assert_eq!(control.run_integer_ir(budget(3)).run.retired, 3);
+        assert_eq!(guest.state_digest(), control.state_digest());
+    }
+}
+
+#[test]
+fn unsupported_dirty_victim_refuses_a_fill_before_effects() {
+    let mut guest = warm(&[0xad09_0000]); // sw t1, 0(t0)
+    let cache = guest.dcache.as_mut().unwrap();
+    cache.hit_mut(DATA, WORD).unwrap().write(WORD, &[0x55]);
+    cache.write_indexed_tag(DATA, 0x1_0000, true); // outside RDRAM
+    let mut control = copy(&guest);
+    assert!(guest.run_resident::<true>(&budget(1), 0).is_none());
+    assert_eq!(guest.state_digest(), control.state_digest());
+    let report = guest.run(budget(1));
+    assert_eq!(report.retired, 0);
     assert_eq!(
-        guest.observe_word(PhysicalAddress(0x1020)),
-        Some(0x340a_2222)
+        report.exit,
+        ExecutionExit::UnsupportedAddress {
+            address: DATA,
+            access: Access::Store,
+        }
     );
-    assert_eq!(guest.cached_kernel_instruction(target), Some(0x340a_1111));
-    assert_eq!(control.run_integer_ir(budget(2)).run.retired, 2);
+    assert_eq!(report, control.run_integer_ir(budget(1)).run);
     assert_eq!(guest.state_digest(), control.state_digest());
-    assert_eq!(guest.run(budget(1)), control.run_integer_ir(budget(1)).run);
-    assert_eq!(guest.cpu.gpr[10], 0x1111);
-    assert_eq!(guest.state_digest(), control.state_digest());
+}
+
+#[test]
+fn inactive_chip_bus_refuses_a_cold_store() {
+    let mut guest = warm(&[0xad09_0010]); // sw t1, 16(t0)
+    guest.ri = Some(Default::default());
+    guest.ri.as_mut().unwrap().enable_chip_routing();
+    assert!(!guest.rdram_map().is_identity(guest.ram.len()));
+    let before = guest.state_digest();
+    assert!(guest.run_resident::<false>(&budget(1), 0).is_none());
+    assert_eq!(guest.state_digest(), before);
 }
 
 #[test]
 fn refusal_leaves_the_first_unavailable_access_untouched() {
     for (address, watch) in [
-        (DATA.0 + 16, 0),                // cold line
+        (DATA.0 + 16, 0x2011),           // watched cold line
         (DATA.0 + 2, 0),                 // misaligned
         (DATA.0, 0x2001),                // watched
         (0xffff_ffff_a000_2000, 0x2001), // watched uncached alias

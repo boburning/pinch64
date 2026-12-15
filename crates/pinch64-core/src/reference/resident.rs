@@ -2,7 +2,7 @@
 
 //! Retire CPU instructions between externally visible ticks. The interpreter
 //! still sees each issue time and each live instruction. Data transfers
-//! must hit a resident line or post an integer store to installed RAM.
+//! can hit a resident line, fill from installed RAM or post a RAM store.
 //! With the interrupt gate unchanged and no device or timer due, only
 //! Random needs a batched update. Count is derived from guest time.
 
@@ -190,6 +190,31 @@ impl Machine {
         }
     }
 
+    /// Keep ordinary fill service out of the hit path. Both the requested
+    /// line and any dirty writeback must fall in installed, linear RAM.
+    /// A colliding instruction fill can then complete before writeback,
+    /// with no remaining transfer that could fail after changing state.
+    #[inline(never)]
+    fn resident_fill(
+        &mut self,
+        address: VirtualAddress,
+        physical: PhysicalAddress,
+        access: Access,
+    ) -> Option<&mut DataLine> {
+        if !address.is_kseg0()
+            || self.rdp_output_deferred()
+            || !self.rdram_map().is_identity(self.ram.len())
+            || self
+                .dcache
+                .as_ref()?
+                .dirty_at_index(address)
+                .is_some_and(|victim| victim.0 as usize >= self.ram.len())
+        {
+            return None;
+        }
+        self.cached_data_line(address, physical, access).ok()
+    }
+
     /// Aligned scalar accesses in kernel mode never reverse lanes. The
     /// live index and tag decide a hit even if chip selection has changed.
     /// A store bypassing the cache needs the current chip selection.
@@ -227,19 +252,24 @@ impl Machine {
         {
             return None;
         }
-        let line = self.dcache.as_mut()?.hit_mut(address, physical)?;
+        // Capture the source before a fill borrows the whole machine.
+        let full = cop0.full_fpr_width();
         let rt = (word as usize >> 16) & 31;
-        if access == Access::Store {
-            let bytes = match fp {
-                Some(Cop1MemoryOp::StoreWord) => {
-                    u64::from(self.cop1.read_word(rt, cop0.full_fpr_width()))
-                }
-                Some(Cop1MemoryOp::StoreDoubleword) => {
-                    self.cop1.read_doubleword(rt, cop0.full_fpr_width())
-                }
+        let store = if access == Access::Store {
+            let value = match fp {
+                Some(Cop1MemoryOp::StoreWord) => u64::from(self.cop1.read_word(rt, full)),
+                Some(Cop1MemoryOp::StoreDoubleword) => self.cop1.read_doubleword(rt, full),
                 _ => self.cpu.gpr[rt],
-            }
-            .to_be_bytes();
+            };
+            Some(value.to_be_bytes())
+        } else {
+            None
+        };
+        let line = match self.dcache.as_mut()?.hit_mut(address, physical) {
+            Some(line) => line,
+            None => self.resident_fill(address, physical, access)?,
+        };
+        if let Some(bytes) = store {
             line.write(physical, &bytes[8 - width as usize..]);
             self.charge_store_interlock();
         } else {
@@ -256,13 +286,8 @@ impl Machine {
                 _ => unreachable!("decoded scalar load"),
             };
             match fp {
-                Some(Cop1MemoryOp::LoadWord) => {
-                    self.cop1
-                        .write_word(rt, cop0.full_fpr_width(), value as u32)
-                }
-                Some(Cop1MemoryOp::LoadDoubleword) => {
-                    self.cop1.write_doubleword(rt, cop0.full_fpr_width(), value)
-                }
+                Some(Cop1MemoryOp::LoadWord) => self.cop1.write_word(rt, full, value as u32),
+                Some(Cop1MemoryOp::LoadDoubleword) => self.cop1.write_doubleword(rt, full, value),
                 _ => {
                     self.charge_load_interlock(rt);
                     self.write_register(rt, value);
