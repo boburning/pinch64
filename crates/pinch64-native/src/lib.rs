@@ -12,7 +12,7 @@ use cranelift_codegen::ir::{AbiParam, InstBuilder, MemFlagsData, Value, condcode
 use cranelift_codegen::settings::{self, Configurable};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use cranelift_jit::{JITBuilder, JITModule};
-use cranelift_module::{Module, default_libcall_names};
+use cranelift_module::{Module, ModuleError, default_libcall_names};
 
 pub mod block;
 pub mod rsp;
@@ -663,6 +663,15 @@ impl RegisterSet {
     }
 }
 
+fn definition_error(error: ModuleError) -> CompileError {
+    // The JIT allocates executable storage during definition. A host may
+    // refuse that allocation before we ever get to finalization.
+    match error {
+        ModuleError::Allocation { .. } => CompileError::Publication(error.to_string()),
+        _ => CompileError::Code(error.to_string()),
+    }
+}
+
 fn finish_code(
     module: &mut JITModule,
     id: cranelift_module::FuncId,
@@ -670,7 +679,7 @@ fn finish_code(
 ) -> Result<(*const u8, usize), CompileError> {
     module
         .define_function(id, context)
-        .map_err(|error| error.to_string())?;
+        .map_err(definition_error)?;
     module
         .finalize_definitions()
         .map_err(|error| CompileError::Publication(error.to_string()))?;
@@ -952,6 +961,24 @@ fn big_endian(builder: &mut FunctionBuilder<'_>, word: Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn jit_storage_failure_stops_publication_but_unsupported_code_does_not() {
+        let refused = ModuleError::Allocation {
+            err: std::io::ErrorKind::PermissionDenied.into(),
+        };
+        let unsupported = ModuleError::Compilation(cranelift_codegen::CodegenError::Unsupported(
+            "unsupported operation".into(),
+        ));
+        assert!(matches!(
+            definition_error(refused),
+            CompileError::Publication(_)
+        ));
+        assert!(matches!(
+            definition_error(unsupported),
+            CompileError::Code(_)
+        ));
+    }
 
     #[test]
     fn loop_exit_before_assignments_preserves_write_only_destinations() {
