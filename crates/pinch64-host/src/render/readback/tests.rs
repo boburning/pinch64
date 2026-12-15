@@ -29,10 +29,21 @@ fn registers() -> [u32; 14] {
 }
 
 fn field(rdp: &mut Rdp, readback: &mut Readback, regs: [u32; 14], memory: &[u8]) -> Scanout {
+    field_after_writes(rdp, readback, regs, memory, memory)
+}
+
+fn field_after_writes(
+    rdp: &mut Rdp,
+    readback: &mut Readback,
+    regs: [u32; 14],
+    before: &[u8],
+    after: &[u8],
+) -> Scanout {
+    let repeat = readback.matches(regs, before, after);
     for (reg, value) in VI_REGISTERS.into_iter().zip(regs) {
         rdp.set_vi_register(reg, value).unwrap();
     }
-    readback.scan(rdp, regs, memory).unwrap()
+    readback.scan(rdp, regs, repeat).unwrap()
 }
 
 #[test]
@@ -79,6 +90,27 @@ fn compare_both_neighbors_and_decline_uncertain_sources() {
 }
 
 #[test]
+fn alternating_buffers_compare_the_previous_view_with_the_next() {
+    let mut regs = registers();
+    regs[1] = 64;
+    let readback = Readback {
+        previous: Some(regs),
+        ..Readback::default()
+    };
+    let mut before = vec![0; 8192];
+    before[80] = 0xf8;
+    let mut after = vec![0; 8192];
+    regs[1] = 4096;
+    // Both buffers now hold zero. The previous *picture* was red.
+    assert!(!readback.matches(regs, &before, &after));
+    // The guest could overwrite the original source and put the same
+    // picture in the next buffer in one interval.
+    after[4112] = 0xf8;
+    assert!(readback.matches(regs, &before, &after));
+    assert!(!readback.matches(regs, &before, &after[..6000]));
+}
+
+#[test]
 fn changed_interpolation_neighbor_requires_fresh_pixels() {
     let mut rdp = Rdp::new(RDRAM_BASE_BYTES).unwrap();
     eprintln!("Readback device: {:?}", rdp.device());
@@ -100,11 +132,12 @@ fn changed_interpolation_neighbor_requires_fresh_pixels() {
     // right neighbor alone supplies a quarter of full five-bit red.
     let offset = OTHER + (2 * 320 + 316) * 2;
     let red = 0xf801u16.to_be_bytes();
+    let before = memory.clone();
     memory[offset..offset + 2].copy_from_slice(&red);
     let mut mapping = rdp.rdram().unwrap();
     mapping.write(offset, &red).unwrap();
     mapping.finish().unwrap();
-    let changed = field(&mut rdp, &mut readback, regs, &memory);
+    let changed = field_after_writes(&mut rdp, &mut readback, regs, &before, &memory);
     assert_eq!(changed.pixel(631, 6)[0], 62);
     assert_eq!(changed.pixel(630, 6)[0], 0);
     assert_eq!(readback.repeats, 2);
@@ -156,18 +189,25 @@ fn repeated_fields_preserve_noise_phase_and_blank_transitions() {
 }
 
 #[test]
-fn changed_settings_draws_and_rebuild_break_the_chain() {
+fn coverage_mode_wrap_and_rebuild() {
     use super::super::Renderer;
-    use pinch64_core::RdpCapture;
 
     let mut renderer = Renderer::new().unwrap();
-    let memory = vec![0; RDRAM_BASE_BYTES];
+    let mut memory = vec![0; RDRAM_BASE_BYTES];
     let mut regs = registers();
+    // A red pixel (coverage high bit set) next to black. Changing the
+    // low two coverage bits from 0 to 3 must not affect this contrast.
+    memory[FB + 8..FB + 10].copy_from_slice(&0xf801u16.to_be_bytes());
+    let mut map = renderer.rdp.rdram().unwrap();
+    map.write(FB, &memory[FB..FB + 16]).unwrap();
+    map.finish().unwrap();
+    renderer.rdp.write_hidden_rdram(FB / 2, &[0; 320]).unwrap();
     let show = |renderer: &mut Renderer, regs| {
         field(&mut renderer.rdp, &mut renderer.readback, regs, &memory)
     };
     let first = show(&mut renderer, regs);
-    // The hidden plane cannot affect a scanout with full coverage forced.
+    assert_eq!(first.pixel(8, 3)[0], 248);
+    assert_eq!(first.pixel(9, 3)[0], 124);
     renderer.rdp.write_hidden_rdram(FB / 2, &[3; 320]).unwrap();
     assert!(show(&mut renderer, regs) == first);
     assert_eq!(renderer.readback.repeats, 1);
@@ -183,26 +223,156 @@ fn changed_settings_draws_and_rebuild_break_the_chain() {
     assert!(show(&mut renderer, regs) == pal);
     assert_eq!(renderer.readback.repeats, 2);
 
-    renderer
-        .enqueue_capture(&RdpCapture {
-            commands: vec![Box::from([0x3700_0000, 0xf801_f801])],
-            submission_boundaries: vec![],
-            incomplete: false,
-        })
-        .unwrap();
-    // Neither the command field nor the first clean field can repeat.
-    for repeats in [2, 2, 3] {
-        assert!(show(&mut renderer, regs) == pal);
-        assert_eq!(renderer.readback.repeats, repeats);
-    }
     regs[1] = RDRAM_BASE_BYTES as u32 - 4;
     for _ in 0..2 {
         show(&mut renderer, regs);
     }
-    assert_eq!(renderer.readback.repeats, 3);
+    assert_eq!(renderer.readback.repeats, 2);
     renderer.rdp = renderer.rdp.rebuild().unwrap();
     assert_eq!(
         renderer.rdp.repeat_scanout(),
         Err(RdpError::InvalidArgument)
     );
+}
+
+#[test]
+fn cpu_writes_and_rdp_submissions_break_the_chain() {
+    use super::super::Renderer;
+    use pinch64_core::{
+        CartridgeImage, ExecutionExit, Machine, PhysicalAddress, RdpOutput, RunRequest,
+        VirtualAddress,
+    };
+
+    // Set up a progressive display, then change one visible pixel via KSEG1.
+    let mut words = vec![0x3c08_a440u32]; // VI
+    for (index, value) in registers().into_iter().enumerate() {
+        words.extend([
+            0x3c09_0000 | (value >> 16),
+            0x3529_0000 | (value & 0xffff),
+            0xad09_0000 | (4 * index as u32),
+        ]);
+    }
+    words.extend([0x3c08_a010, 0xa500_0008, 0x3409_f801]); // black
+    let change = 0xffff_ffff_8000_0400 + 4 * words.len() as u64;
+    words.push(0xa509_0008); // red
+    // Draw green to another buffer without changing the displayed source.
+    words.extend([
+        0x3c08_a410,
+        0x3409_0600,
+        0xad09_0000,
+        0x3409_0628,
+        0xad09_0004,
+    ]);
+    words.resize((0x600 - 0x400) / 4, 0);
+    words.extend([
+        0x3f10_001f,
+        OTHER as u32,
+        0x2d00_0000,
+        0x0008_0080,
+        0x2f30_0000,
+        0,
+        0x3700_0000,
+        0x07c1_07c1,
+        0x3607_c07c,
+        0,
+    ]);
+    let mut rom =
+        include_bytes!("../../../../pinch64-core/tests/fixtures/libdragon-ipl3-compat.z64")
+            .to_vec();
+    rom[0x10..0x14].copy_from_slice(&(4 * words.len() as u32).to_be_bytes());
+    rom.extend(words.into_iter().flat_map(u32::to_be_bytes));
+    let mut machine =
+        Machine::start_cartridge_ipl3(CartridgeImage::from_bytes(rom).unwrap()).unwrap();
+    assert!(machine.set_rdp_output(RdpOutput::Host));
+    let mut renderer = Renderer::new().unwrap();
+    let run = |machine: &mut Machine, stop_at| {
+        machine
+            .run(RunRequest {
+                stop_at,
+                event_at: None,
+                instruction_budget: 2_000_000,
+            })
+            .exit
+    };
+    let show = |renderer: &mut Renderer, machine: &mut Machine, red: u8, repeats| {
+        renderer.scan_out(machine).unwrap();
+        assert_eq!(renderer.take_frame().unwrap().pixel(8, 3)[0], red);
+        assert_eq!(renderer.readback.repeats, repeats);
+    };
+
+    for (pc, red, hits) in [(change, 0, 0), (change + 4, 248, 1)] {
+        assert_eq!(
+            run(&mut machine, Some(VirtualAddress(pc))),
+            ExecutionExit::ReachedPc
+        );
+        show(&mut renderer, &mut machine, red, hits);
+        show(&mut renderer, &mut machine, red, hits + 1);
+    }
+    assert_eq!(run(&mut machine, None), ExecutionExit::RdpOutputPending);
+    let progress = renderer.complete(&mut machine, None).unwrap();
+    assert_eq!(progress.retired, 0);
+    assert_eq!(
+        machine.observe_word(PhysicalAddress(OTHER as u32)),
+        Some(0x07c1_07c1)
+    );
+    // Neither the command field nor the first clean field can repeat.
+    for hits in [2, 2, 3] {
+        show(&mut renderer, &mut machine, 248, hits);
+    }
+}
+
+#[test]
+fn repeated_scanout_preserves_the_native_dump() {
+    use std::{env, fs, process};
+
+    const CHILD: &str = "PINCH64_TEST_REPEAT_DUMP";
+    const DUMP: &str = "fields.rdp";
+    if env::var_os(CHILD).is_some() {
+        let record = |reuse: bool| {
+            let mut rdp = Rdp::new(RDRAM_BASE_BYTES).unwrap();
+            let mut memory = vec![0; RDRAM_BASE_BYTES];
+            let mut readback = Readback::default();
+            let regs = registers();
+            field(&mut rdp, &mut readback, regs, &memory);
+            // A dump also records changes outside the picture.
+            let before = memory.clone();
+            memory[OTHER] = 1;
+            let mut map = rdp.rdram().unwrap();
+            map.write(OTHER, &[1]).unwrap();
+            map.finish().unwrap();
+            if !reuse {
+                readback = Readback::default();
+            }
+            field_after_writes(&mut rdp, &mut readback, regs, &before, &memory);
+            assert_eq!(readback.repeats, u32::from(reuse));
+            drop(rdp);
+            fs::read(DUMP).unwrap()
+        };
+        let full = record(false);
+        assert!(full.starts_with(b"RDPDUMP2"));
+        assert!(record(true) == full);
+        return;
+    }
+
+    // The dump setting is process-wide. Keep it and the output isolated.
+    let dir = env::temp_dir().join(format!("pinch64-dump-{}", process::id()));
+    fs::create_dir(&dir).unwrap();
+    let output = process::Command::new(env::current_exe().unwrap())
+        .current_dir(&dir)
+        .env(CHILD, "1")
+        .env("PARALLEL_RDP_DUMP_PATH", DUMP)
+        .args([
+            "--exact",
+            "render::readback::tests::repeated_scanout_preserves_the_native_dump",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    fs::remove_file(dir.join(DUMP)).unwrap();
+    fs::remove_dir(dir).unwrap();
 }

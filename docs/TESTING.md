@@ -681,9 +681,9 @@ session's field budget) or `halted`, and the machine's guest time in ticks.
 With `--render`, paraLLEl-RDP renders guest RDP work on the first usable
 Vulkan device. The host can reuse identical progressive pixels for
 [synchronous readback](../crates/pinch64-host/src/render/readback.rs).
-The report names the device and
-gives each field's scanout size and the SHA-256 of its row-major RGB8 pixels
-(`rgb_sha256`). `--scanout` writes the last scanned-out field as a binary PPM
+The report names the device and gives each field's scanout size and the
+SHA-256 of its row-major RGB8 pixels (`rgb_sha256`). `--scanout` writes
+the last scanned-out field as a binary PPM
 whose pixel bytes are exactly those digest bytes. Use a writable directory
 and a writable destination if it exists. A failed write before replacement
 keeps the previous capture. Replacement follows an existing symlink and
@@ -880,9 +880,10 @@ To test repeated synchronous scanout, run
 `cargo test --locked -p pinch64-host --features rdp --lib render::readback -- --nocapture`
 on a Vulkan device and repeat with `PARALLEL_RDP_ALLOW_EXTERNAL_HOST=0`.
 Check the [executing memory mode](DEVELOPMENT.md#parallel-rdp-fixtures).
-The tests change a single interpolation neighbor, switch modes and
-compare a later noisy field with fresh scanout. When measuring cost, pair
-a stable source with a changing one and an RDP submission workload. Check
+The tests exercise guest CPU writes and RDP submissions, change a single
+interpolation neighbor, switch modes and compare a later noisy field
+and a native dump with fresh scanout. When measuring cost, pair a stable
+source with a changing one and an RDP submission workload. Check
 each field's RGB digest, guest ticks and PCM, including after restore.
 
 Each field request also drains the guest audio the AI read from RDRAM during

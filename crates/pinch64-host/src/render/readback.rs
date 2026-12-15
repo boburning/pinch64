@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Reuse synchronous pixels only for a stable progressive VI source.
-//! The host already synchronized both planes and sent every VI register.
+//! Compare the two existing mirror views before the upload. Still synchronize
+//! both planes and send every VI register before publishing either result.
 
 use pinch64_rdp::{Rdp, RdpError, Scanout, ViRegister};
 use std::ops::Range;
@@ -9,7 +10,6 @@ use std::ops::Range;
 #[derive(Default)]
 pub(super) struct Readback {
     previous: Option<[u32; 14]>,
-    source: Vec<u8>,
     submitted: bool,
     #[cfg(test)]
     repeats: u32,
@@ -17,43 +17,47 @@ pub(super) struct Readback {
 
 impl Readback {
     // Keep every command-producing field on the normal publication path.
-    // Avoid saving a new source on every such field.
     pub(super) fn submitted(&mut self) {
         self.previous = None;
         self.submitted = true;
     }
 
-    pub(super) fn scan(
-        &mut self,
-        rdp: &mut Rdp,
-        mut settings: [u32; 14],
-        rdram: &[u8],
-    ) -> Result<Scanout, RdpError> {
-        let previous = self.previous.take();
-        if std::mem::take(&mut self.submitted) {
-            return rdp.scanout();
-        }
-        let Some(source) = source_bytes(settings).and_then(|range| rdram.get(range)) else {
-            return rdp.scanout();
+    pub(super) fn matches(&self, mut settings: [u32; 14], before: &[u8], after: &[u8]) -> bool {
+        let Some(previous) = self.previous else {
+            return false;
         };
         // The aligned origin only selects the source bytes. Alternating
         // buffers can hold the same picture. Compare every byte directly.
-        settings[ViRegister::Origin as usize / 4] = 0;
-        if previous == Some(settings) && self.source == source {
+        let current = settings;
+        let origin = ViRegister::Origin as usize / 4;
+        settings[origin] = previous[origin];
+        if settings != previous {
+            return false;
+        }
+        let Some(old) = source_bytes(previous).and_then(|range| before.get(range)) else {
+            return false;
+        };
+        source_bytes(current).and_then(|range| after.get(range)) == Some(old)
+    }
+
+    pub(super) fn scan(
+        &mut self,
+        rdp: &mut Rdp,
+        settings: [u32; 14],
+        repeat: bool,
+    ) -> Result<Scanout, RdpError> {
+        self.previous = None;
+        let frame = if repeat {
             let frame = rdp.repeat_scanout()?;
             #[cfg(test)]
             {
                 self.repeats += 1;
             }
-            self.previous = previous;
-            return Ok(frame);
-        }
-
-        let frame = rdp.scanout()?;
-        if !frame.rgba.is_empty() {
-            self.source.clear();
-            self.source.reserve_exact(source.len());
-            self.source.extend_from_slice(source);
+            frame
+        } else {
+            rdp.scanout()?
+        };
+        if !std::mem::take(&mut self.submitted) && !frame.rgba.is_empty() {
             self.previous = Some(settings);
         }
         Ok(frame)
@@ -105,7 +109,7 @@ fn source_bytes(registers: [u32; 14]) -> Option<Range<usize>> {
     };
     let column = last(read(ViRegister::HVideo), read(ViRegister::XScale), left, 1)?;
     let row = last(read(ViRegister::VVideo), read(ViRegister::YScale), top, 2)?;
-    // Bound the retained input even for unusual strides and scale factors.
+    // Bound the comparison even for unusual strides and scale factors.
     let bytes = (row * stride + column + 1) * pixel_bytes;
     (bytes <= 1024 * 1024).then_some(start..start + bytes)
 }

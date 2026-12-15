@@ -1,0 +1,55 @@
+--- a/rdp_device.hpp
++++ b/rdp_device.hpp
+@@ -200,6 +200,7 @@
+ 	void set_vi_register(VIRegister reg, uint32_t value);
+ 
+ 	Vulkan::ImageHandle scanout(const ScanoutOptions &opts = {});
++	bool repeat_scanout();
+ 	void scanout_sync(std::vector<RGBA> &colors, unsigned &width, unsigned &height, const ScanoutOptions &opts = {});
+ 	// A blank scanout succeeds. Returns false if readback staging allocation fails.
+ 	bool scanout_async_buffer(VIScanoutBuffer &buffer, const ScanoutOptions &opts = {});
+@@ -270,6 +271,7 @@
+ 	void init_renderer();
+ 	void enqueue_command_inner(unsigned num_words, const uint32_t *words);
+ 
++	void prepare_scanout();
+ 	Vulkan::ImageHandle scanout(const ScanoutOptions &opts, VkImageLayout target_layout);
+ 
+ #define OP(x) void op_##x(const uint32_t *words)
+--- a/rdp_device.cpp
++++ b/rdp_device.cpp
+@@ -1107,7 +1107,7 @@
+ 	}
+ }
+ 
+-Vulkan::ImageHandle CommandProcessor::scanout(const ScanoutOptions &opts, VkImageLayout target_layout)
++void CommandProcessor::prepare_scanout()
+ {
+ 	Vulkan::QueryPoolHandle start_ts, end_ts;
+ 	drain_command_ring();
+@@ -1132,7 +1132,24 @@
+ 		}
+ 	}
+ 	renderer.unlock_command_processing();
+-
++}
++
++bool CommandProcessor::repeat_scanout()
++{
++	if (vi.previous_frame_blank)
++		return false;
++
++	// Identical progressive pixels with the default options. Keep the
++	// previous image and layout, including for the next ordinary field.
++	prepare_scanout();
++	vi.clear_per_scanline_state();
++	vi.last_valid_frame_count = vi.frame_count++;
++	return true;
++}
++
++Vulkan::ImageHandle CommandProcessor::scanout(const ScanoutOptions &opts, VkImageLayout target_layout)
++{
++	prepare_scanout();
+ 	auto scanout = vi.scanout(target_layout, opts, renderer.get_scaling_factor());
+ 	return scanout;
+ }

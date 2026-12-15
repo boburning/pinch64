@@ -347,6 +347,16 @@ impl Renderer {
     /// Returns whether the read mirror differs from raw storage. Incremental
     /// tracking is available only with stable, identity-mapped RDRAM.
     fn sync(&mut self, machine: &mut Machine) -> Result<bool, RenderError> {
+        // A sync outside scanout replaces the previous field's mirror.
+        self.readback.submitted();
+        self.sync_before_upload(machine, |_, _| {})
+    }
+
+    fn sync_before_upload(
+        &mut self,
+        machine: &mut Machine,
+        compare: impl FnOnce(&[u8], &[u8]),
+    ) -> Result<bool, RenderError> {
         let written = machine.take_rdram_writes_for_rdp();
         let check_storage = written.is_none();
         let full = 0..self.rdram.len() as u32;
@@ -385,6 +395,9 @@ impl Renderer {
             self.synced = true;
             return Ok(filtered);
         }
+        // Both views are complete here. Compare before overwriting the
+        // last scanout's source, even when alternating framebuffers.
+        compare(&self.rdram, &self.scratch);
         let mut runs = Vec::new();
         for range in &ranges {
             let bytes = range.start as usize..range.end as usize;
@@ -513,7 +526,6 @@ impl Renderer {
     }
 
     fn enqueue_capture(&mut self, capture: &RdpCapture) -> Result<Vec<Range<usize>>, RenderError> {
-        self.readback.submitted();
         // From here until the mirrors take the readback, they may not match.
         self.synced = false;
         let flushes = self.boundary_flushes(capture);
@@ -721,10 +733,13 @@ impl Renderer {
     pub(crate) fn scan_out(&mut self, machine: &mut Machine) -> Result<(), RenderError> {
         // Drop any earlier candidate if synchronization or publication fails.
         let mut readback = std::mem::take(&mut self.readback);
-        self.sync(machine)?;
         let registers = machine
             .video_registers()
             .expect("a cartridge machine has a VI");
+        let mut repeat = false;
+        self.sync_before_upload(machine, |before, after| {
+            repeat = readback.matches(registers, before, after);
+        })?;
         for (register, value) in VI_REGISTERS.into_iter().zip(registers) {
             self.rdp
                 .set_vi_register(register, value)
@@ -735,7 +750,7 @@ impl Renderer {
         } else {
             self.frame = Some(
                 readback
-                    .scan(&mut self.rdp, registers, &self.rdram)
+                    .scan(&mut self.rdp, registers, repeat)
                     .map_err(RenderError::Renderer)?,
             );
             self.readback = readback;

@@ -907,15 +907,8 @@ impl Rdp {
     /// out intervening draws and proved identical progressive pixels.
     pub fn repeat_scanout(&mut self) -> Result<Scanout, RdpError> {
         let (width, height) = self.scanout_size.take().ok_or(RdpError::InvalidArgument)?;
-        let mut state = self.continuation()?;
-        if state.vi_previous_frame_blank != 0 {
-            return Err(RdpError::InvalidArgument);
-        }
-        // No previous-frame blending or invalid-input persistence. The
-        // next field can still use the VI frame count for gamma noise.
-        state.vi_frame_count = state.vi_frame_count.wrapping_add(1);
-        self.set_continuation(state)?;
-        self.rotate_frame_context()?;
+        // SAFETY: `raw` is live and the mutable borrow excludes a host mapping.
+        check(unsafe { ffi::p64_rdp_repeat_scanout(self.raw.as_ptr()) })?;
         Ok(self.copy_scanout(width, height))
     }
 

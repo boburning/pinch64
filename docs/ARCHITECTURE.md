@@ -4664,14 +4664,16 @@ hidden RDRAM above), so comparing costs about as much as the pages the guest
 wrote.
 
 On synchronous readback the host can repeat the preceding progressive
-scanout after that synchronization. It compares all VI registers except
-the aligned framebuffer origin, and compares the exact bytes at the two
-origins, including interpolation neighbors. The
-[source bound](../crates/pinch64-host/src/render/readback.rs) holds at most
-1 MiB. It excludes wrapping or clipped starts, coverage AA, divot, dither
-filtering, serration and frame-dependent gamma noise. An RDP submission,
-blank, failed scanout or renderer rebuild breaks the chain. Each repeat
-still advances the VI noise counter and rotates the native frame context.
+scanout. It compares all VI registers except the aligned framebuffer
+origin. Before overwriting the old mirror it compares the exact bytes at
+the two origins, including interpolation neighbors, against the new mirror.
+The [source bound](../crates/pinch64-host/src/render/readback.rs) limits
+the comparison to 1 MiB. It excludes wrapping or clipped starts, coverage
+AA, divot, dither filtering, serration and frame-dependent gamma noise.
+An RDP submission, blank, failed scanout or renderer rebuild breaks the
+chain. Each repeat still prepares the frame (including mirror uploads and
+optional dump recording), advances the VI counter and rotates the native
+frame context.
 It returns a new owned copy of the pixels in the synchronous staging buffer.
 Frontend Vulkan images always use ordinary scanout. No reuse state enters
 the session snapshot.
