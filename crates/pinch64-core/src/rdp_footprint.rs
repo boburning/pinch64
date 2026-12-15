@@ -8,14 +8,16 @@
 //! the host applies them. This module bounds that conservatively, in whole
 //! [`WRITTEN_PAGE_BYTES`] pages of identity-mapped RDRAM:
 //!
-//! - Drawing commands (triangles, texture and fill rectangles) read and write
-//!   the color and depth images. paraLLEl-RDP reads and writes both planes
-//!   from their start addresses, `width` pixels per line, for up to the
-//!   scissor's lower bound in whole lines (`Renderer::update_deduced_height`
-//!   and the tile initialization in `rdp_renderer.cpp`). The bound used here,
+//! - Drawing commands (triangles, texture and fill rectangles) cover color
+//!   and, unless both Z controls are explicitly disabled, depth. The pinned
+//!   shader initializes both planes, but `depth_test.h` ignores the loaded
+//!   depth and DZ without compare, and `memory_interfacing.h` only dirties
+//!   depth on update. Bound each live plane from its start address through
+//!   the scissor's lower row, `width` pixels per line. The bound used here,
 //!   `(yh >> 2) + 1` lines from line 0, contains the host's write targets and
-//!   every line the pinned renderer initializes. Addresses wrap at the RDRAM
-//!   size, as upstream masks them. Hidden RDRAM covers the same halfwords.
+//!   every initialized line of each live plane (`Renderer::update_deduced_height`
+//!   and the tile initialization in `rdp_renderer.cpp`). Addresses wrap at the
+//!   RDRAM size. Hidden RDRAM covers the same halfwords.
 //! - Texture loads (Load Tile, Load Block, Load TLUT) read the texture image.
 //!   The bound starts at the load's first texel and spans the texel count
 //!   paraLLEl-RDP's own incoherent-memory path marks for reading
@@ -40,6 +42,8 @@ pub(crate) struct ImageRegisters {
     pub(crate) color: Option<(u32, u32, u32)>,
     /// Set Z Image address. Upstream starts it at 0.
     pub(crate) depth: u32,
+    /// Keep both planes until Set Other Modes explicitly disables Z.
+    depth_disabled: bool,
     /// Set Scissor's lower bound in quarter lines. Upstream starts it at 0.
     pub(crate) scissor_yh: u32,
     /// Set Texture Image: address, width in texels and size code (0 = 4-bit).
@@ -62,13 +66,16 @@ impl ImageRegisters {
                 self.color = Some((address, (high & 1023) + 1, bytes));
             }
             0x3e => self.depth = low & 0xff_fffe,
+            0x2f => self.depth_disabled = low & 0x30 == 0, // Z compare and Z update
             0x2d => self.scissor_yh = low & 0xfff,
             0x3d => self.texture = (low & 0xff_ffff, (high & 1023) + 1, high >> 19 & 3),
             0x08..=0x0f | 0x24 | 0x25 | 0x36 => {
                 if let Some((address, width, bytes)) = self.color {
                     let pixels = u64::from(width) * (u64::from(self.scissor_yh >> 2) + 1);
                     footprint.add(Access::Write, u64::from(address), pixels * u64::from(bytes));
-                    footprint.add(Access::Write, u64::from(self.depth), pixels * 2);
+                    if !self.depth_disabled {
+                        footprint.add(Access::Write, u64::from(self.depth), pixels * 2);
+                    }
                 }
             }
             0x30 | 0x33 | 0x34 => {

@@ -848,13 +848,16 @@ impl PassImages {
 /// primitive's top edge and the scissor's top edge (`Renderer::allocate_span_jobs`
 /// and `update_deduced_height` in `rdp_renderer.cpp`). Addresses wrap at the
 /// RDRAM size. Hidden RDRAM is written for the same halfwords. Only drawing
-/// commands start a render pass.
+/// commands start a render pass. A draw with Z comparison and update
+/// both off cannot dirty depth, even though the pass initializes it.
 #[derive(Clone, Default)]
 struct WriteTargets {
     /// Color image address, width in pixels and bytes per pixel.
     color: Option<(usize, usize, usize)>,
     /// Depth image address. Upstream starts it at 0.
     depth: usize,
+    /// Set Other Modes has disabled both Z comparison and update.
+    depth_disabled: bool,
     /// The scissor's lower bound, in quarter lines. Upstream starts it at 0.
     scissor_ylo: usize,
     scissor_yhi: usize,
@@ -902,6 +905,9 @@ impl WriteTargets {
                 self.scissor_ylo = (words[0] & 0xfff) as usize;
                 self.scissor_yhi = (words[1] & 0xfff) as usize;
             }
+            // Match the machine's footprint. Keep the image binding for
+            // pass alias checks and for a later draw that re-enables Z.
+            0x2f => self.depth_disabled = words[1] & 0x30 == 0,
             _ => {
                 if let (Some((address, width, bytes_per_pixel)), Some((first_row, end_row))) =
                     (self.color, self.write_rows(words))
@@ -910,8 +916,10 @@ impl WriteTargets {
                     let end = width * end_row;
                     self.pending
                         .push(address + first * bytes_per_pixel..address + end * bytes_per_pixel);
-                    self.pending
-                        .push(self.depth + first * 2..self.depth + end * 2);
+                    if !self.depth_disabled {
+                        self.pending
+                            .push(self.depth + first * 2..self.depth + end * 2);
+                    }
                 }
             }
         }
@@ -1192,6 +1200,28 @@ mod tests {
             commands.push(&other);
             assert_eq!(targets(&commands), [], "opcode {opcode:#x}");
         }
+    }
+
+    #[test]
+    fn disabled_depth_keeps_color_and_earlier_depth_writes() {
+        let mut tracker = WriteTargets::default();
+        let off = [0xef00_00f0, 0x000f_0044];
+        for command in [&COLOR_16, &SCISSOR_240, &DEPTH, &off] {
+            tracker.observe(command);
+        }
+        assert!(tracker.take(RDRAM).is_empty());
+        tracker.observe(&[0x2400_0000, 0, 0, 0]);
+        let first_color_row = 0x10_0000..0x10_0280;
+        assert_eq!(tracker.take(RDRAM), [first_color_row]);
+
+        tracker.observe(&[0x2f00_00f0, 0x20]); // Z update
+        tracker.observe(&[0x3600_0000, 0]);
+        tracker.observe(&off);
+        tracker.observe(&FILL);
+        assert_eq!(
+            tracker.take(RDRAM),
+            [0x10_0000..0x10_0000 + 320 * 241 * 2, 0x20_0000..0x20_0280]
+        );
     }
 
     #[test]
