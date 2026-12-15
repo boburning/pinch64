@@ -5,10 +5,10 @@
 //! list over DPC, waits for the DP interrupt, reads pixels and Z values back
 //! from RDRAM, and starts the VI. The wait shows that SYNC_FULL raises the
 //! interrupt for the guest; it does not order the reads, because the machine
-//! publishes the renderer's RDRAM effects within the DPC_END store. The test checks the guest's readback and
-//! the scanout. Together they show that the rendering path ran end to end
-//! (renderer, machine RDRAM, CPU loads and VI), not only that it was
-//! configured.
+//! publishes the renderer's RDRAM effects within the DPC_END store. The test
+//! checks the guest's readback and the scanout. Together they show that the
+//! rendering path ran end to end (renderer, machine RDRAM, CPU loads and VI),
+//! not only that it was configured.
 //!
 //! Expectations come from the sources the focused `pinch64-rdp` fixtures
 //! cite, not from a Pinch64 run:
