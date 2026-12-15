@@ -24,6 +24,7 @@ by a small original guest that programs the VI before its main loop, so
 | `product.z64` | Mixes both halves of a MULTU product into a cached word in the branch slot | Native HI/LO updates, multiply timing and dependent loads across iterations |
 | `weighted.z64` | Multiplies packed node values by 16 to recover the next address and weight | MULTU, dependent MFLO and MFHI, both sums, cached pointer chasing |
 | `palette.z64` | Expands 1,024 indices through a four-word palette | Resident byte and word lookups, uncached halfword output in a branch slot |
+| `posted.z64` | Writes 8,192 seven-word records to uncached RAM | Consecutive SW, store-buffer admission and continued execution after a generated exit |
 | `clock.z64` | Subtracts consecutive Count samples and masks Status | Live COP0 reads, immediate ALU interlocks and repeated passes |
 | `filter.z64` | Counts and sums the interior values in 1,024 rows of sixteen consecutive integers | Two forward branches, their slots and the loop backedge |
 | `checked.z64` | Accumulates a running sum of signed bytes into a 64-bit total | LB to ADDI interlock, signed ADD and DADD, DADDI in a loop slot |
@@ -197,6 +198,20 @@ slot. For timing, omit the stop and compare 60 requests.
 for engine in reference native; do
   pinch64 cartridge run --fields 4 --engine "$engine" --format json \
     --until-memory 0x3007f8:d44db22ba11ac33c palette.z64
+done
+```
+
+For `posted`, each record at 0x200000 + 28 × index ends with the
+running XOR and sum. XOR of 1 through 8,192 is 0x2000. Applied to
+0x02030405 this gives 0x02032405. Their sum is 8,192 × 8,193 / 2,
+or 0x02001000. Check the final eight bytes of the last record. For
+timing, omit the stop and compare 24 requests. The stores themselves
+remain ordinary work on both engines.
+
+```sh
+for engine in reference native; do
+  pinch64 cartridge run --fields 4 --engine "$engine" --format json \
+    --until-memory 0x237ff8:0203240502001000 posted.z64
 done
 ```
 
