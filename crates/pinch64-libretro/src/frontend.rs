@@ -113,7 +113,7 @@ const OPTIONS: [(&CStr, &CStr); PORTS + 4] = [
     ),
     (
         PROTECT_SAVES,
-        c"Protect saves from state loads (reload game); enabled|disabled",
+        c"Protect saves from state loads (reload game); enabled|allow rollback",
     ),
     (
         HOMEBREW_EEPROM,
@@ -2964,9 +2964,11 @@ fn load(program: &[u8], path: Option<&CStr>, game_boy: Option<&[u8]>) -> bool {
         }
         CartridgeSession::boot_image(image, None, plan.hardware, accessory)
             .map(|session| {
-                // The first advertised value protects new profiles. Frontends
-                // without core options keep their legacy full restore behavior.
-                let protect_saves = option(PROTECT_SAVES, |v| v == b"enabled").unwrap_or(false);
+                // A frontend can persist the old default of "disabled" without
+                // the player ever choosing it. Require an explicit opt-in before
+                // a state load can replace progress, even on an upgrade.
+                let protect_saves =
+                    option(PROTECT_SAVES, |v| v != b"allow rollback").unwrap_or(true);
                 let mut cartridge =
                     Box::new(Cartridge::new(session, choice, game_boy, protect_saves));
                 cartridge.stick_deadzone = StickDeadZone::current();
@@ -2991,12 +2993,12 @@ fn load(program: &[u8], path: Option<&CStr>, game_boy: Option<&[u8]>) -> bool {
         Ok(content) => {
             // Direct-load programs pass guest PCM unresampled, announcing its
             // rate once audio arrives; cartridges use one fixed rate.
-            let (pal, rate, extended_sram, stick_deadzone) = match &content {
+            let (pal, rate, extended_sram, cartridge_options) = match &content {
                 Content::Cartridge(cart) => (
                     cart.session.machine().uses_pal_video_clock(),
                     Some(CARTRIDGE_SAMPLE_RATE),
                     cart.save_memory.has_extended_sram(),
-                    Some(cart.stick_deadzone),
+                    Some((cart.stick_deadzone, cart.protect_saves)),
                 ),
                 Content::Program(_) => (false, None, false, None),
             };
@@ -3025,8 +3027,13 @@ fn load(program: &[u8], path: Option<&CStr>, game_boy: Option<&[u8]>) -> bool {
             if let Some(report) = save_board_report {
                 info_text(&report);
             }
-            if let Some(choice) = stick_deadzone {
-                choice.report();
+            if let Some((stick_deadzone, protect_saves)) = cartridge_options {
+                stick_deadzone.report();
+                info_text(if protect_saves {
+                    "Pinch64: state loads protect saves\n"
+                } else {
+                    "Pinch64: state loads can roll back saves\n"
+                });
             }
             // Both the launch logs and the warning can replace or clear
             // the environment. Never call a retired frontend callback.
