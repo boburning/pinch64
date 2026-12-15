@@ -48,6 +48,22 @@ def native_report():
     return result
 
 
+def rsp_report(enabled=True):
+    result = report()
+    # Two generated words, one helper, an exit-only jump and a BREAK.
+    # The host ran another block speculatively.
+    result["rsp_blocks"] = {
+        "enabled": enabled, "runs": 2, "clocks": 10, "segment_calls": 2,
+        "interpreted_words": 2, "builds": 1, "compiled": 1, "flushes": 0,
+        "issued": {"generated": 2, "helpers": 1, "jumps": 1, "outside": 1},
+    } if enabled else {
+        "enabled": False, "runs": 0, "clocks": 0, "segment_calls": 0,
+        "interpreted_words": 0, "builds": 0, "compiled": 0, "flushes": 0,
+        "issued": {"generated": 0, "helpers": 0, "jumps": 0, "outside": 5},
+    }
+    return result
+
+
 class BenchmarkDiagnostics(unittest.TestCase):
     def run_comparison(self, baseline, candidate, options=()):
         completed = [SimpleNamespace(
@@ -151,6 +167,118 @@ class BenchmarkDiagnostics(unittest.TestCase):
             empty, native_report(), ("--engine", "native", "--engine", "native"),
         ), "candidate: total CPU retirements differ between native samples: baseline 0; current 100")
 
+    def test_rsp_issue_totals_are_independent_of_host_work_and_cpu_engine(self):
+        ordinary, compiled = rsp_report(False), rsp_report()
+        ordinary["execution"] = native_report()["execution"]
+        result = self.run_comparison(ordinary, compiled, (
+            "--engine", "native", "--engine", "reference",
+            "--rsp-blocks", "off", "--rsp-blocks", "on",
+        ))
+        left, right = [b["execution_samples"][0] for b in result["builds"]]
+        self.assertEqual(left["cpu_native_retirement_fraction"], 0.75)
+        self.assertIsNone(right["cpu_native_retirement_fraction"])
+        self.assertEqual(left["rsp_native_retirement_fraction"], 0.0)
+        self.assertEqual(right["rsp_native_retirement_fraction"], 2 / 5)
+        self.assertEqual(right["rsp_total_issued"], 5)
+        self.assertEqual(right["rsp_blocks"], compiled["rsp_blocks"])
+        compiled["fields"][0]["audio"]["sha256"] = "4444"
+        self.assertIn('"/fields/0/audio/sha256"', self.run_comparison(
+            rsp_report(False), compiled, ("--arg=--rsp-block-stats",),
+        ))
+
+    def test_rsp_legacy_and_empty_denominators_are_unavailable(self):
+        legacy, empty = rsp_report(), rsp_report()
+        del legacy["rsp_blocks"]["issued"]
+        empty["rsp_blocks"]["issued"] = dict.fromkeys(bench.RSP_ISSUES, 0)
+        result = self.run_comparison(legacy, empty, ("--arg=--require-rsp-segment",))
+        samples = [b["execution_samples"][0] for b in result["builds"]]
+        self.assertEqual([s["rsp_total_issued"] for s in samples], [None, 0])
+        for sample in samples:
+            self.assertIsNone(sample["rsp_native_retirement_fraction"])
+        self.assertIn("total RSP issues differ", self.run_comparison(
+            empty, rsp_report(), ("--arg=--rsp-block-stats",),
+        ))
+
+    def test_rsp_report_and_mode_must_match_the_request(self):
+        for candidate, options, error in (
+            (report(), ("--arg=--rsp-block-stats",), "missing"),
+            (rsp_report(False), ("--arg=--require-rsp-segment",), "segment did not run"),
+            (rsp_report(False), ("--rsp-blocks", "on", "--rsp-blocks", "on"), "disagrees"),
+        ):
+            self.assertIn(error, self.run_comparison(rsp_report(), candidate, options))
+        self.assertIn("unexpected RSP", self.run_comparison(report(), rsp_report()))
+
+    def test_matching_rsp_totals_cannot_double_count_host_clocks_or_skip_slots(self):
+        options = ("--rsp-blocks", "off", "--rsp-blocks", "on")
+        for calls, interpreted, generated, helpers, jumps, outside in (
+            (1, 3, 4, 0, 0, 1),  # Discarded helpers still used host clocks.
+            (2, 2, 0, 1, 1, 3),  # Calls and helpers leave no clock for J.
+            (1, 1, 0, 0, 1, 4),  # No committed slot for J.
+        ):
+            candidate = rsp_report()
+            candidate["rsp_blocks"].update(runs=1, clocks=4, segment_calls=calls,
+                                           interpreted_words=interpreted)
+            candidate["rsp_blocks"]["issued"].update(
+                generated=generated, helpers=helpers, jumps=jumps, outside=outside,
+            )
+            self.assertIn("inconsistent RSP", self.run_comparison(
+                rsp_report(False), candidate, options,
+            ))
+
+    def test_rsp_guest_clock_limit_includes_only_the_due_phase(self):
+        # Four possible issues at ticks 2, 3, 5 and 6. Tick 8 allows five.
+        for ticks in (6, 7, 8):
+            legacy, candidate = rsp_report(), rsp_report()
+            del legacy["rsp_blocks"]["issued"]
+            for sample in (legacy, candidate):
+                sample["fields"][0]["ticks"] = 3
+                sample["fields"][1]["ticks"] = ticks
+            result = self.run_comparison(legacy, candidate, ("--arg=--rsp-block-stats",))
+            if ticks < 8:
+                self.assertIn("available guest clocks", result)
+            else:
+                self.assertEqual(result["guest_ticks"], ticks)
+
+    def test_same_executable_cannot_lose_its_rsp_issues_between_rounds(self):
+        legacy = rsp_report()
+        del legacy["rsp_blocks"]["issued"]
+        completed = [SimpleNamespace(returncode=0, stdout=json.dumps(value).encode(), stderr=b"")
+                     for value in (rsp_report(), legacy)]
+        arguments = ["bench.py", "--runs", "2", "--fields", "2", "--rsp-blocks", "on",
+                     "probe.z64", "same"]
+        with (patch.object(sys, "argv", arguments),
+              patch.object(bench, "executable_sha256", return_value="same-hash"),
+              patch.object(bench.subprocess, "run", side_effect=completed),
+              redirect_stdout(io.StringIO()) as output, self.assertRaises(SystemExit) as error):
+            bench.main()
+        self.assertEqual(output.getvalue(), "")
+        self.assertIn("rsp_blocks.issued availability changed", error.exception.code)
+
+    def test_unknown_malformed_and_inconsistent_rsp_counters_fail_closed(self):
+        for changes, error in (
+            ({"enabled": 1}, "schema"), ({"future": 1}, "schema"),
+            ({"issued": None}, "schema"), ({"issued": {}}, "schema"),
+            ({"runs": -1}, "integer"), ({"clocks": 2**64}, "integer"),
+            ({"enabled": False}, "inconsistent"), ({"segment_calls": 0}, "inconsistent"),
+            ({"runs": 10}, "inconsistent"), ({"compiled": 0}, "inconsistent"),
+            ({"interpreted_words": 0}, "inconsistent"), ({"clocks": 2}, "inconsistent"),
+        ):
+            candidate = rsp_report()
+            candidate["rsp_blocks"].update(changes)
+            self.assertIn(error, self.run_comparison(
+                rsp_report(), candidate, ("--arg=--rsp-block-stats",),
+            ))
+        for key, value, error in (
+            ("extra", 0, "schema"), ("outside", False, "integer"),
+            ("helpers", 0.5, "integer"), ("jumps", 3, "inconsistent"),
+            ("generated", 100, "inconsistent"),
+        ):
+            candidate = rsp_report()
+            candidate["rsp_blocks"]["issued"][key] = value
+            self.assertIn(error, self.run_comparison(
+                rsp_report(), candidate, ("--arg=--rsp-block-stats",),
+            ))
+
     def test_missing_reference_evidence_and_zero_native_work_are_explicit(self):
         for ordinary, fraction in ((100, 0.0), (0, None)):
             with self.subTest(ordinary=ordinary):
@@ -245,6 +373,9 @@ class BenchmarkDiagnostics(unittest.TestCase):
 
     def test_conflicting_or_incomplete_engine_selection_fails_before_launch(self):
         for options in (("--engine", "native"),
+                        ("--rsp-blocks", "on"),
+                        ("--rsp-blocks", "on", "--rsp-blocks", "off",
+                         "--arg=--require-rsp-segment"),
                         ("--engine", "native", "--engine", "reference", "--arg=--engine=native"),
                         ("--arg=--engine",), ("--arg=--engine=unknown",),
                         ("--arg=--engine=native", "--arg=--engine=reference")):
@@ -259,13 +390,16 @@ class BenchmarkDiagnostics(unittest.TestCase):
 
     def test_per_round_execution_and_wall_samples_follow_rotated_builds(self):
         values = [native_report() for _ in range(4)]
+        for value, enabled in zip(values, (False, True, True, False)):
+            value.update(rsp_report(enabled))
         for value, compilation in zip(values, (100, 200, 300, 400)):
             value["execution"]["compilation_ns"] = compilation
         completed = [SimpleNamespace(returncode=0, stdout=json.dumps(value).encode(), stderr=b"")
                      for value in values]
         stdout = io.StringIO()
         arguments = ["bench.py", "--runs", "2", "--fields", "2", "--format", "json",
-                     "--engine", "native", "--engine", "native", "probe.z64", "base", "next"]
+                     "--engine", "native", "--engine", "native",
+                     "--rsp-blocks", "off", "--rsp-blocks", "on", "probe.z64", "base", "next"]
         with (patch.object(sys, "argv", arguments),
               patch.object(bench, "executable_sha256", side_effect=lambda path: path.name),
               patch.object(bench.subprocess, "run", side_effect=completed) as run,
@@ -278,6 +412,11 @@ class BenchmarkDiagnostics(unittest.TestCase):
         self.assertEqual([b["wall_seconds"] for b in result["builds"]], [[1, 4], [2, 3]])
         self.assertEqual([[s["stats"]["compilation_ns"] for s in b["execution_samples"]]
                           for b in result["builds"]], [[100, 400], [200, 300]])
+        self.assertEqual([call.kwargs["env"]["PINCH64_NATIVE_RSP"] for call in run.call_args_list],
+                         ["0", "1", "1", "0"])
+        self.assertTrue(all(call.args[0].count("--rsp-block-stats") == 1
+                            for call in run.call_args_list))
+        self.assertEqual([b["requested_rsp_blocks"] for b in result["builds"]], ["off", "on"])
 
     def test_total_cpu_retirement_drift_in_a_later_round_fails_without_summary(self):
         first, second = native_report(), native_report()

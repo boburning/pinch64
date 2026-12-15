@@ -13,12 +13,19 @@ mod local_vector_runs;
 #[cfg(feature = "native-rsp")]
 pub(crate) use blocks::Blocks;
 #[cfg(feature = "native-rsp")]
-pub use blocks::RspBlockStats;
+pub use blocks::{RspBlockStats, RspIssueStats};
 
 /// Without `native-rsp`, local windows always interpret.
 #[cfg(not(feature = "native-rsp"))]
 #[derive(Default)]
 pub(crate) struct Blocks;
+
+#[cfg(not(feature = "native-rsp"))]
+impl Blocks {
+    pub(crate) fn record_outside(&mut self, _: u64) {}
+    pub(crate) fn save_lead_issues(&mut self) {}
+    pub(crate) fn discard_lead_issues(&mut self) {}
+}
 
 #[cfg(all(test, not(feature = "native-rsp")))]
 impl Blocks {
@@ -413,9 +420,10 @@ impl Rsp {
         self.publication_owed
     }
 
+    /// True for an accepted instruction, false for a pipeline wait.
     // Keep IMEM fetch out of the CPU loop when the RSP is inactive.
     #[inline(never)]
-    pub(crate) fn cpu_clock_tick(&mut self, dpc: &mut dyn DpcPort) -> Result<(), ExecutionExit> {
+    pub(crate) fn cpu_clock_tick(&mut self, dpc: &mut dyn DpcPort) -> Result<bool, ExecutionExit> {
         self.cpu_clock_instruction(self.memory.instruction(self.pc), dpc)
     }
 
@@ -423,14 +431,14 @@ impl Rsp {
         &mut self,
         word: u32,
         dpc: &mut dyn DpcPort,
-    ) -> Result<(), ExecutionExit> {
+    ) -> Result<bool, ExecutionExit> {
         // An interlock or a taken branch's idle cycle uses this tick.
         self.publication_owed = false;
         let Some(mut issued) = self.pipeline.prepare(word, self.taken_slot) else {
             self.clock = ExecutionClock::CpuRetirement {
                 tick_pending: false,
             };
-            return Ok(());
+            return Ok(false);
         };
         let result = self.step(word, dpc);
         if result.is_ok() {
@@ -443,7 +451,7 @@ impl Rsp {
             tick_pending: result.is_err(),
         };
         result
-            .map(|_| ())
+            .map(|_| true)
             .map_err(|UnsupportedInstruction { pc, word }| {
                 ExecutionExit::RspUnsupportedInstruction { pc, word }
             })
@@ -499,7 +507,7 @@ impl Rsp {
         &mut self,
         now: GuestTime,
         limit: u64,
-        #[cfg_attr(not(feature = "native-rsp"), allow(unused_variables))] blocks: &mut Blocks,
+        blocks: &mut Blocks,
     ) -> (u64, Option<ExecutionExit>) {
         debug_assert!(self.local_clock_ready());
         let first_phase = (now.ticks() % 3 + 1) % 3;
@@ -522,8 +530,10 @@ impl Rsp {
                 && !self.taken_slot
                 && self.pipeline.empty_issues_ready()
             {
-                let Some(fallback) = self.try_local_vector_run(word, &mut next, &mut step, limit)
-                else {
+                let (issued, fallback) =
+                    self.try_local_vector_run(word, &mut next, &mut step, limit);
+                blocks.record_outside(issued);
+                let Some(fallback) = fallback else {
                     break;
                 };
                 word = fallback;
@@ -531,8 +541,9 @@ impl Rsp {
             if !Self::local_word(word) {
                 return (next - 1, None);
             }
-            if let Err(exit) = self.cpu_clock_instruction(word, &mut NoLocalDpc) {
-                return (next, Some(exit));
+            match self.cpu_clock_instruction(word, &mut NoLocalDpc) {
+                Ok(issued) => blocks.record_outside(u64::from(issued)),
+                Err(exit) => return (next, Some(exit)),
             }
             next += step;
             step = 3 - step;

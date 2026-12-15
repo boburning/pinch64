@@ -1274,6 +1274,12 @@ impl CartridgeSession {
         self.machine.cartridge_transfer_pak()
     }
 
+    /// Track successful RSP issues across subsequent requests and restores.
+    #[cfg(feature = "native-rsp")]
+    pub fn enable_rsp_issue_stats(&mut self) {
+        self.machine.enable_rsp_issue_stats();
+    }
+
     /// Compare backing RAM at AI submission with samples read during play.
     pub fn enable_ai_activity(&mut self) {
         self.machine.enable_ai_activity();

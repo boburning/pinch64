@@ -115,9 +115,10 @@ The version 1 `pinch64-throughput-benchmark` result includes the common guest
 progress and each build's executable SHA-256, wall-clock seconds in round
 order, best time, and rates from that best time. It also records the requested
 engine and `execution_samples` in the same round order as `wall_seconds`.
-Every execution sample retains the reported native counters, their total CPU
-retirements, the observed CPU native retirement fraction and explicitly
-unavailable RSP coverage.
+Each execution sample retains available native counters, total CPU
+retirements, the observed CPU native retirement fraction and independent
+[RSP issue measurements](#compare-rsp-execution). Missing measurements
+remain `null`.
 Both modes interpret build
 arguments as file paths, including bare filenames in the current directory.
 They hash the executable files outside the measured interval and require the
@@ -438,9 +439,8 @@ ordinary instructions or their time cost. `compilation_ns` is elapsed time spent
 in native compilation, not CPU utilization. Each invocation starts a fresh
 process, so these samples do not establish persistent warm-cache behavior.
 
-`rsp_native_retirement_fraction` remains `null`: this report does not measure
-RSP retirement coverage. CPU native attribution measures only the workload that
-ran. It does not establish complete program discovery, all game modes, or
+CPU native attribution measures only the workload that ran. It does
+not establish complete program discovery, all game modes, or
 correct whole-game operation. Matching shared-machine observations still needs
 the [independent expectations](../../docs/TESTING.md#evidence-and-independent-expectations)
 appropriate to the changed behavior. Text output summarizes each native sample;
@@ -457,6 +457,39 @@ and raw retail output out of shared evidence, as the
 [decompilation workflow](../../docs/TESTING.md#decompilation-assisted-diagnostics)
 and [compatibility evidence](../../docs/TESTING.md#compatibility-evidence-levels)
 describe; publish only cleared aggregates such as fields/s.
+
+### Compare RSP execution
+
+Stage a headless build with `--features native-rsp`. Repeat `--rsp-blocks`
+once per build, in order. The benchmark sets `PINCH64_NATIVE_RSP` in each
+child process, requests `--rsp-block-stats` and verifies the reported switch.
+The same executable can occupy both positions.
+
+```sh
+python3 -I tools/bench/bench.py --fields 18 --runs 4 --timeout 30 --format json \
+  --rsp-blocks off --rsp-blocks on "$comparison/rsp-flag.z64" \
+  "$comparison/candidate/pinch64" "$comparison/candidate/pinch64" \
+  > "$comparison/rsp-blocks.json"
+```
+
+Use `native-cpu,native-rsp` and repeat `--engine` as well to test both
+switches together. Without `--rsp-blocks` the child inherits the environment.
+Shared `--arg=--rsp-block-stats` and `--arg=--require-rsp-segment` also
+collect RSP evidence. Requiring a segment conflicts with an explicit off arm.
+
+Each execution sample retains `rsp_blocks`, including speculative host work.
+`rsp_total_issued` sums the four [successful issue counts](../../docs/TESTING.md#rsp-issue-attribution).
+All available totals must match across builds and rounds. The JSON field
+`rsp_native_retirement_fraction` uses successful issues as its unit and
+divides `issued.generated` by that total. A zero denominator gives `null`.
+Without issue counts, including on older block reports, both measurements
+are `null`. Neither block clocks nor segment calls establish coverage.
+The comparator checks the cold cartridge clock limit and reserves host
+clocks for all helpers, including those in discarded leads. Each direct J
+resolved by a block exit also needs a committed slot.
+Keep raw samples for helper and jump counts. This aggregate cannot identify
+IMEM variants, individual task costs or which instructions survived host
+compiler optimization.
 
 ### Coordinate a shared Windows benchmark host
 

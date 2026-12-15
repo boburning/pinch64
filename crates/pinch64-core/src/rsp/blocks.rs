@@ -4,8 +4,9 @@
 //!
 //! A block starts at a PC with no pending delay slot and runs straight-line
 //! local words, optionally ending with a branch or jump and its delay slot.
-//! Scalar ALU work, DMEM loads and stores, branches and jumps run as
-//! generated code. Vector compute, COP2 moves, LWC2 and SWC2 run through the
+//! Scalar ALU work, DMEM loads and stores, branch decisions, links and
+//! register targets run as generated code. A direct J needs only the exit.
+//! Vector compute, COP2 moves, LWC2 and SWC2 run through the
 //! vector unit and the interpreter between generated steps, with the block's
 //! precomputed timing. A block stops before COP0, BREAK or a refused word,
 //! which the interpreter runs. The block keeps the IMEM words it was built
@@ -56,6 +57,29 @@ pub struct RspBlockStats {
     pub interpreted: u64,
     /// Times the cache was discarded at its size bound.
     pub flushes: u64,
+}
+
+/// Successfully issued words on the CPU clock while tracking is enabled.
+/// The four categories partition guest work. Pipeline waits, failed issues
+/// and discarded run-ahead do not contribute to any of them.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct RspIssueStats {
+    /// Words lowered into generated segments, once per guest word.
+    pub generated: u64,
+    /// Vector instructions and COP2 moves run by ordinary handlers inside blocks.
+    pub helpers: u64,
+    /// Direct jumps resolved by a block's exit without generated operations.
+    pub jumps: u64,
+    /// Successful issues outside blocks, including local vector batches.
+    pub outside: u64,
+}
+
+#[derive(Default)]
+struct IssueTracking {
+    counts: RspIssueStats,
+    // A lead may be discarded and replayed. Roll back committed issue
+    // attribution while keeping the host work of both attempts.
+    before_lead: RspIssueStats,
 }
 
 #[derive(Clone, Copy)]
@@ -112,6 +136,9 @@ enum Step {
 struct Plan {
     code: CompiledBlock,
     steps: Vec<Step>,
+    // One guest word can emit several operations, or none.
+    generated: usize,
+    helpers: usize,
 }
 
 struct Code {
@@ -125,6 +152,7 @@ pub(crate) struct Blocks {
     code: Vec<Vec<Code>>,
     count: usize,
     stats: RspBlockStats,
+    tracking: Option<Box<IssueTracking>>,
 }
 
 impl Default for Blocks {
@@ -135,6 +163,7 @@ impl Default for Blocks {
             entries: Vec::new(),
             code: Vec::new(),
             count: 0,
+            tracking: None,
             stats: RspBlockStats {
                 enabled: cfg!(test),
                 ..Default::default()
@@ -160,6 +189,33 @@ impl Blocks {
         let mut blocks = Self::default();
         blocks.set_enabled(false);
         blocks
+    }
+
+    pub(crate) fn enable_issue_stats(&mut self) {
+        self.tracking.get_or_insert_default();
+    }
+
+    pub(crate) fn issue_stats(&self) -> Option<RspIssueStats> {
+        self.tracking.as_ref().map(|tracking| tracking.counts)
+    }
+
+    pub(crate) fn save_lead_issues(&mut self) {
+        if let Some(tracking) = &mut self.tracking {
+            tracking.before_lead = tracking.counts;
+        }
+    }
+
+    pub(crate) fn discard_lead_issues(&mut self) {
+        if let Some(tracking) = &mut self.tracking {
+            tracking.counts = tracking.before_lead;
+        }
+    }
+
+    #[inline]
+    pub(crate) fn record_outside(&mut self, words: u64) {
+        if let Some(tracking) = &mut self.tracking {
+            tracking.counts.outside += words;
+        }
     }
 
     pub(crate) fn stats(&self) -> RspBlockStats {
@@ -193,11 +249,18 @@ impl Blocks {
         let mut steps = Vec::new();
         let mut segments = Vec::new();
         let mut operations = Vec::new();
+        let mut generated = 0;
+        let mut helpers = 0;
         let mut word_pc = pc;
         for &word in words {
+            let before = operations.len();
             match decode(word, word_pc, &mut operations) {
-                Word::Plain | Word::Control(_) => {}
+                Word::Plain | Word::Control(_) => {
+                    debug_assert!(operations.len() > before || word >> 26 == 2);
+                    generated += usize::from(operations.len() > before);
+                }
                 Word::Interpreted => {
+                    helpers += 1;
                     if !operations.is_empty() {
                         steps.push(Step::Native(segments.len()));
                         segments.push(std::mem::take(&mut operations));
@@ -220,7 +283,12 @@ impl Blocks {
         }
         let segments: Vec<&[Operation]> = segments.iter().map(Vec::as_slice).collect();
         let code = CompiledBlock::compile(&segments).ok()?;
-        let plan = Rc::new(Plan { code, steps });
+        let plan = Rc::new(Plan {
+            code,
+            steps,
+            generated,
+            helpers,
+        });
         self.stats.compiled += 1;
         self.count += 1;
         self.code[index].push(Code {
@@ -609,6 +677,12 @@ impl Rsp {
         self.pipeline
             .clone_from(&block.pipelines[usize::from(taken)]);
         self.publication_owed = false;
+        if let Some(tracking) = &mut blocks.tracking {
+            let issued = &mut tracking.counts;
+            issued.generated += plan.generated as u64;
+            issued.helpers += plan.helpers as u64;
+            issued.jumps += (block.covered - plan.generated - plan.helpers) as u64;
+        }
         blocks.stats.runs += 1;
         blocks.stats.clocks += block.clocks;
         Some(block.clocks)

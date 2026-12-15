@@ -3,7 +3,7 @@
 //! Compiled blocks against the interpreter on generated microcode: the full
 //! hashed RSP state and each window's result must match.
 
-use super::{Blocks, MAX_ENTRIES, interpreted};
+use super::{Blocks, MAX_ENTRIES, RspIssueStats, interpreted};
 use crate::rsp::{NoLocalDpc, Rsp};
 use crate::{GuestTime, PhysicalAddress};
 use sha2::{Digest, Sha256};
@@ -211,6 +211,10 @@ fn compare(seed: u64, blocks: &mut Blocks) {
     let mut candidate = raw.clone();
     let mut now = random.below(3) + 30;
     let mut saved = raw.clone();
+    let mut single = Blocks::interpreter();
+    single.enable_issue_stats();
+    let total = |s: RspIssueStats| s.generated + s.helpers + s.jumps + s.outside;
+    let start = total(blocks.issue_stats().unwrap());
     for window in 0..40 {
         match random.below(12) {
             // Restore an earlier state, as a lead does, with its own IMEM.
@@ -241,9 +245,14 @@ fn compare(seed: u64, blocks: &mut Blocks) {
             random.below(60)
         };
         let time = GuestTime::from_ticks(now);
-        let expected = raw.run_local_clocks_mode::<false>(time, limit, &mut Blocks::interpreter());
+        let expected = raw.run_local_clocks_mode::<false>(time, limit, &mut single);
         let result = candidate.run_local_clocks(time, limit, blocks);
         assert_eq!(result, expected, "seed {seed}, window {window}");
+        assert_eq!(
+            total(blocks.issue_stats().unwrap()) - start,
+            single.issue_stats().unwrap().outside,
+            "local issues at seed {seed}, window {window}"
+        );
         assert_eq!(
             digest(&candidate),
             digest(&raw),
@@ -264,6 +273,7 @@ fn compare(seed: u64, blocks: &mut Blocks) {
 fn enabled() -> Blocks {
     let mut blocks = Blocks::default();
     blocks.set_enabled(true);
+    blocks.enable_issue_stats();
     blocks
 }
 
@@ -360,6 +370,53 @@ fn a_block_takes_the_interpreters_clocks_and_exit_pipeline() {
     );
     assert_eq!(blocks.stats().runs, 2);
     assert_eq!(blocks.stats().clocks, 12);
+    // Three ordinary issues in the short window and one at the target.
+    // Neither load waits nor the idle tick after the slot issue a word.
+    assert_eq!(
+        blocks.issue_stats().unwrap(),
+        RspIssueStats {
+            generated: 8,
+            outside: 4,
+            ..Default::default()
+        }
+    );
+}
+
+#[test]
+fn issues_count_words_even_when_a_jump_emits_zero_or_two_operations() {
+    let mut rsp = Rsp::default();
+    let mut blocks = enabled();
+    for (index, word) in [
+        0x0800_0002, // j 8, resolved by the block exit
+        VMUDH,       // interpreted slot
+        0x2401_0018, // addiu r1, r0, 24
+        0x0020_f809, // jalr r31, r1 (read target and write link)
+        0x27e2_0000, // addiu r2, r31, 0
+        BREAK,
+        BREAK,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert!(rsp.write_local_word(PhysicalAddress(0x0400_1000 + 4 * index as u32), word));
+    }
+    rsp.enable_cpu_clock();
+    assert!(rsp.write_reg(PhysicalAddress(0x0404_0010), 1));
+    rsp.try_block(&mut blocks, 20).unwrap();
+    assert_eq!(rsp.pc, 8);
+    assert_eq!(blocks.stats().segment_calls, 0);
+    rsp.try_block(&mut blocks, 20).unwrap();
+    assert_eq!((rsp.pc, rsp.registers[2]), (24, 20));
+    assert_eq!(blocks.stats().segment_calls, 1);
+    assert_eq!(
+        blocks.issue_stats().unwrap(),
+        RspIssueStats {
+            generated: 3,
+            helpers: 1,
+            jumps: 1,
+            outside: 0
+        }
+    );
 }
 
 #[test]
@@ -400,7 +457,7 @@ fn entry_pipelines_share_code_compiled_on_first_fit() {
     let mut idle = rsp.clone();
     idle.pc = 4;
     let mut waiting = rsp.clone();
-    assert_eq!(waiting.cpu_clock_tick(&mut NoLocalDpc), Ok(()));
+    assert_eq!(waiting.cpu_clock_tick(&mut NoLocalDpc), Ok(true));
     assert_eq!(waiting.pc, 4);
     assert_ne!(waiting.pipeline, idle.pipeline);
 

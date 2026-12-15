@@ -124,7 +124,8 @@ enables it with `PINCH64_NATIVE_RSP=1`.
   slot. Prepared straight-line regions covered only about 4.5% of SM64
   local RSP clocks ([#32](https://github.com/boburning/pinch64/issues/32#issuecomment-7626879641)),
   so coverage must grow through control flow and vector work. Scalar ALU
-  work, DMEM loads and stores, branches and jumps run as generated code.
+  work, DMEM loads and stores, branch decisions, links and register
+  targets run as generated code. A plain J needs only the block exit.
   Vector compute runs on the vector unit. LWC2 and SWC2 call the
   interpreter’s vector memory operations directly, using the live base
   register and DMEM. COP2 moves use a full interpreter step. All three
@@ -149,8 +150,10 @@ enables it with `PINCH64_NATIVE_RSP=1`.
   segment borrows the register file and DMEM for one synchronous call.
 - **Evidence.** A differential test runs generated scalar and vector
   microcode through local windows of random phase and length. After every
-  window it compares the hashed RSP state with the interpreter. Adoption as a
-  default needs a measured retail gain.
+  window it compares the hashed RSP state and successful issue count with
+  the single-word interpreter. The [benchmark](../tools/bench/README.md#compare-rsp-execution)
+  separates executed host work from the RSP words that survived local
+  run-ahead. Adoption as a default needs a measured retail gain.
 
 ## Pinch64 architectural assessment
 

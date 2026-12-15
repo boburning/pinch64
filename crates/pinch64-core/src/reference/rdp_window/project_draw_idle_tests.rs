@@ -335,6 +335,35 @@ fn the_first_cop0_and_break_ticks_use_the_guarded_path() {
     }
 }
 
+#[cfg(feature = "native-rsp")]
+#[test]
+fn a_draw_refused_rsp_issue_counts_once_after_publication() {
+    // At ticks 39 and 41 the local pair issues. DPC_CLOCK at 42 needs
+    // publication. The next CPU tick (43) has no new RSP clock.
+    let mut guest = setup(38, 0, &[0x2401_0007, 0xac01_0000, 0x4002_6000, 0]);
+    guest.set_native_rsp(false);
+    guest.enable_rsp_issue_stats();
+    guest.take_rdp_commands().unwrap();
+    let progress = guest.advance_pending_draw(5, &[FRAMEBUFFER], |_, _| unreachable!());
+    assert_eq!(progress.retired, 4);
+    assert_eq!(guest.cpu.time.ticks(), 42);
+    assert_eq!(guest.rsp_issue_stats().unwrap().outside, 2);
+    assert!(guest.rsp.as_ref().unwrap().cpu_clock_tick_pending());
+    guest
+        .complete_rdp(&[RdpWrite {
+            address: 0x3000,
+            bytes: &[0xf8, 1, 0xf8, 1],
+        }])
+        .unwrap();
+    assert_eq!(guest.run(cpu_request(0)).retired, 0);
+    assert_eq!(guest.cpu.time.ticks(), 42);
+    assert_eq!(guest.rsp_issue_stats().unwrap().outside, 2);
+    assert_eq!(guest.run(cpu_request(1)).retired, 1);
+    assert_eq!(guest.cpu.time.ticks(), 43);
+    assert!(!guest.rsp.as_ref().unwrap().cpu_clock_tick_pending());
+    assert_eq!(guest.rsp_issue_stats().unwrap().outside, 3);
+}
+
 #[test]
 fn draw_admission_retains_dirty_pages_across_later_projection() {
     // WR_LEN at PClock 39 schedules a beat at 41. DPC_END at 47 fetches

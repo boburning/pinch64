@@ -314,6 +314,8 @@ fn rsp_block_stats_are_opt_in_and_report_generated_execution() {
             "interpreted_words": 0,
             "builds": 0,
             "flushes": 0,
+            // Two initial words, 64 trips of four words, store and BREAK.
+            "issued": {"generated": 0, "helpers": 0, "jumps": 0, "outside": 260},
         })
     );
     assert_eq!(disabled, baseline);
@@ -337,6 +339,12 @@ fn rsp_block_stats_are_opt_in_and_report_generated_execution() {
     }
     assert_eq!(stats["interpreted_words"], 0);
     assert_eq!(stats["flushes"], 0);
+    let issued = &stats["issued"];
+    let generated = issued["generated"].as_u64().unwrap();
+    assert!(generated > 0, "{stats}");
+    assert_eq!(issued["helpers"], 0);
+    assert_eq!(issued["jumps"], 0);
+    assert_eq!(generated + issued["outside"].as_u64().unwrap(), 260);
     assert_eq!(enabled, baseline);
 }
 
@@ -374,6 +382,12 @@ fn rsp_segment_requirement_rejects_vector_only_block_runs() {
         );
     }
     assert_eq!(stats["segment_calls"], 0);
+    let issued = &stats["issued"];
+    assert_eq!(issued["generated"], 0);
+    assert_eq!(issued["jumps"], 0);
+    let helpers = issued["helpers"].as_u64().unwrap();
+    assert!(helpers > 0, "{stats}");
+    assert_eq!(helpers + issued["outside"].as_u64().unwrap(), 33);
 
     let (output, required) = run_rsp_result(&rom, "1", &["--require-rsp-segment"]);
     assert_eq!(output.status.code(), Some(1), "{required}");
