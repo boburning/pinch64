@@ -165,6 +165,7 @@ jobs:
         run: |
           cargo clippy --locked -p pinch64-headless -p pinch64-core --features pinch64-headless/native-rsp --all-targets -- -D warnings
           cargo test --locked -p pinch64-core --features native-rsp --lib
+          cargo test --locked -p pinch64-headless --features native-rsp --test cartridge_run rsp_
       - name: Build the headless executable
         if: steps.scope.outputs.native != 'false'
         run: cargo build --locked -p pinch64-headless

@@ -9,7 +9,8 @@ must agree on the common cartridge observations. Older v2 builds can omit save
 diagnostics.
 
 Usage: bench.py [--fields N] [--runs N] [--timeout SECONDS] [--format text|json]
-                [--engine reference|native]... [--arg=EXTRA]... ROM BUILD...
+                [--engine reference|native]... [--rsp-blocks off|on]...
+                [--arg=EXTRA]... ROM BUILD...
 Pass extra `cartridge run` options in the `--arg=--option` form.
 Exit status: 0 when all output matches, 1 when any output differs or a
 run fails, 2 for a usage error.
@@ -18,6 +19,7 @@ import argparse
 import hashlib
 import json
 import math
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -36,6 +38,10 @@ NATIVE_REFUSALS = frozenset((
     "unsupported_region", "instruction_view", "data_guard",
     "observation_boundary", "compile_failure",
 ))
+RSP_COUNTERS = frozenset((
+    "runs", "clocks", "segment_calls", "interpreted_words", "builds", "compiled", "flushes",
+))
+RSP_ISSUES = frozenset(("generated", "helpers", "jumps", "outside"))
 
 
 def first_difference(expected, actual, pointer=""):
@@ -119,6 +125,11 @@ def read_report(stdout):
     return report
 
 
+def check_counter(name, value):
+    if type(value) is not int or not 0 <= value <= 2**64 - 1:
+        raise ValueError(f"expected an unsigned 64-bit integer {name}")
+
+
 def execution_evidence(report, requested_engine):
     """Remove only the supported diagnostic schema from guest comparison."""
     stats = report.get("execution", MISSING)
@@ -139,8 +150,7 @@ def execution_evidence(report, requested_engine):
         for name, value in [(key, stats[key]) for key in sorted(NATIVE_COUNTERS)] + [
             (f"fallback.{key}", refusals[key]) for key in sorted(NATIVE_REFUSALS)
         ]:
-            if type(value) is not int or not 0 <= value <= 2**64 - 1:
-                raise ValueError(f"expected an unsigned 64-bit integer execution.{name}")
+            check_counter(f"execution.{name}", value)
         productive = stats["entries"] - stats["zero_retirement_entries"]
         native = stats["native_retired"]
         if (productive < 0 or native < productive
@@ -155,7 +165,55 @@ def execution_evidence(report, requested_engine):
         "stats": stats,
         "cpu_total_retired": total,
         "cpu_native_retirement_fraction": fraction,
-        "rsp_native_retirement_fraction": None,
+    }
+
+
+def rsp_evidence(report, requested, mode, require_segment):
+    """Host block work can include discarded leads. Only issued words give coverage."""
+    stats = report.get("rsp_blocks", MISSING)
+    total = fraction = None
+    if stats is MISSING:
+        if requested:
+            raise ValueError("requested RSP block evidence is missing")
+        stats = None
+    else:
+        if not requested:
+            raise ValueError("unexpected RSP block evidence")
+        if (not isinstance(stats, dict)
+                or stats.keys() - {"issued"} != RSP_COUNTERS | {"enabled"}
+                or type(stats["enabled"]) is not bool):
+            raise ValueError("unsupported rsp_blocks schema")
+        if mode is not None and stats["enabled"] != (mode == "on"):
+            raise ValueError("rsp_blocks.enabled disagrees with --rsp-blocks")
+        for name in sorted(RSP_COUNTERS):
+            check_counter(f"rsp_blocks.{name}", stats[name])
+        if require_segment and not stats["segment_calls"]:
+            raise ValueError("required RSP segment did not run")
+        if (not stats["enabled"] and any(stats[name] for name in RSP_COUNTERS)
+                or bool(stats["runs"]) != bool(stats["clocks"])
+                or stats["segment_calls"] + stats["interpreted_words"] > stats["clocks"]):
+            raise ValueError("inconsistent RSP block work")
+        # Older reports include only host work. Do not infer a zero or a
+        # denominator from segment calls or elapsed RSP clocks.
+        if "issued" in stats:
+            issued = stats["issued"]
+            if not isinstance(issued, dict) or issued.keys() != RSP_ISSUES:
+                raise ValueError("unsupported rsp_blocks.issued schema")
+            for name, value in issued.items():
+                check_counter(f"rsp_blocks.issued.{name}", value)
+            total = sum(issued.values())
+            if (issued["generated"] and not stats["segment_calls"]
+                    or issued["helpers"] > stats["interpreted_words"]
+                    or issued["jumps"] > stats["runs"]
+                    or total - issued["outside"] > stats["clocks"]):
+                raise ValueError("inconsistent RSP issue accounting")
+            if total:
+                fraction = issued["generated"] / total
+        del report["rsp_blocks"]
+    return {
+        "rsp_blocks": stats,
+        "rsp_total_issued": total,
+        "rsp_native_retirement_fraction": fraction,
     }
 
 
@@ -233,6 +291,8 @@ def main():
                         help="summary format (default: text)")
     parser.add_argument("--engine", action="append", choices=("reference", "native"),
                         help="CPU engine; repeat once per BUILD, in build order")
+    parser.add_argument("--rsp-blocks", action="append", choices=("off", "on"),
+                        help="select and measure RSP blocks once per BUILD, in build order")
     parser.add_argument("--arg", action="append", default=[], help="extra cartridge run option")
     parser.add_argument("rom")
     parser.add_argument("builds", nargs="+", metavar="BUILD", help="path to a headless executable")
@@ -242,6 +302,16 @@ def main():
     if args.timeout is not None and (not math.isfinite(args.timeout) or args.timeout <= 0):
         parser.error("--timeout must be a finite positive number of seconds")
     engines, engine_arguments = selected_engines(parser, args)
+    require_segment = "--require-rsp-segment" in args.arg
+    if args.rsp_blocks:
+        if len(args.rsp_blocks) != len(args.builds):
+            parser.error("supply one --rsp-blocks for each BUILD, in build order")
+        if require_segment and "off" in args.rsp_blocks:
+            parser.error("--require-rsp-segment conflicts with --rsp-blocks off")
+        if not require_segment and "--rsp-block-stats" not in args.arg:
+            args.arg.append("--rsp-block-stats")
+    rsp_modes = args.rsp_blocks or [None] * len(args.builds)
+    rsp_requested = require_segment or "--rsp-block-stats" in args.arg
 
     # Anchor even a bare filename to this directory. Letting subprocess
     # search PATH can run a different executable than the one we record.
@@ -252,15 +322,21 @@ def main():
     execution_samples = [[] for _ in executables]
     reference = None
     native_retirement_total = None
+    rsp_issue_total = None
+    issue_reports = {}
     optional = {}
     for round_index in range(args.runs):
         for offset in range(count):
             index = (round_index + offset) % count
             command = [str(executables[index]), "cartridge", "run", "--format", "json",
                        "--fields", str(args.fields), *engine_arguments[index], *args.arg, args.rom]
+            mode = rsp_modes[index]
+            env = None
+            if mode is not None:
+                env = dict(os.environ, PINCH64_NATIVE_RSP="1" if mode == "on" else "0")
             start = time.perf_counter()
             try:
-                result = subprocess.run(command, capture_output=True, timeout=args.timeout)
+                result = subprocess.run(command, capture_output=True, timeout=args.timeout, env=env)
             except subprocess.TimeoutExpired:
                 sys.exit(f"{args.builds[index]} exceeded the {args.timeout:g} s timeout "
                          f"in round {round_index + 1}")
@@ -280,6 +356,16 @@ def main():
                         raise ValueError("total CPU retirements differ between native samples: "
                                          f"baseline {native_retirement_total}; current {total}")
                     native_retirement_total = total
+                execution.update(rsp_evidence(report, rsp_requested, mode, require_segment))
+                issues = execution["rsp_total_issued"]
+                available = issues is not None
+                if issue_reports.setdefault(digests[index], available) != available:
+                    raise ValueError("rsp_blocks.issued availability changed between runs")
+                if available:
+                    if rsp_issue_total is not None and issues != rsp_issue_total:
+                        raise ValueError("total RSP issues differ between samples: "
+                                         f"baseline {rsp_issue_total}; current {issues}")
+                    rsp_issue_total = issues
                 # Earlier v2 builds lack some observations. Require stable
                 # presence per executable and agreement wherever available.
                 save = report.get("save")
@@ -313,8 +399,8 @@ def main():
             mixed = True
             print(f"Some builds omit {name}. Compared it only where available.", file=sys.stderr)
     results = []
-    for build, digest, engine, wall_seconds, execution in zip(
-        args.builds, digests, engines, samples, execution_samples,
+    for build, digest, engine, mode, wall_seconds, execution in zip(
+        args.builds, digests, engines, rsp_modes, samples, execution_samples,
     ):
         seconds = min(wall_seconds)
         fields_per_second = fields / seconds
@@ -337,12 +423,20 @@ def main():
                     print(f"  round {round_number}: observed native CPU retirements {coverage}; "
                           f"native {stats['native_retired']}, ordinary {stats['reference_retired']}; "
                           f"compilation {stats['compilation_ns']} ns")
-            print("  RSP native retirement coverage unavailable; use --format json for all samples")
+                rsp = evidence["rsp_blocks"]
+                if rsp is not None:
+                    fraction = evidence["rsp_native_retirement_fraction"]
+                    coverage = "unavailable" if fraction is None else f"{fraction:.2%}"
+                    print(f"  round {round_number}: RSP blocks {'on' if rsp['enabled'] else 'off'}, "
+                          f"generated issue share {coverage}, segment calls {rsp['segment_calls']}")
+            if not rsp_requested:
+                print("  RSP generated issue share unavailable")
         else:
             results.append({
                 "path": build,
                 "executable_sha256": digest,
                 "requested_engine": engine,
+                "requested_rsp_blocks": mode,
                 "wall_seconds": wall_seconds,
                 "execution_samples": execution,
                 "best_wall_seconds": seconds,

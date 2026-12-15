@@ -356,10 +356,7 @@ impl Machine {
             {
                 return Err(exit);
             }
-            let (rsp, mut dpc) = self.rsp_with_dpc().expect("pending RSP tick");
-            if let Err(exit) = rsp.cpu_clock_tick(&mut dpc) {
-                return Err(self.rsp_exit(exit));
-            }
+            self.issue_rsp_tick()?;
         }
         Ok(())
     }
@@ -681,14 +678,20 @@ impl Machine {
             if self.start_rsp_lead() {
                 return Ok(true);
             }
-            if let Some((rsp, mut dpc)) = self.rsp_with_dpc()
-                && let Err(exit) = rsp.cpu_clock_tick(&mut dpc)
-            {
-                return Err(self.rsp_exit(exit));
-            }
+            self.issue_rsp_tick()?;
             return Ok(true);
         }
         Ok(false)
+    }
+
+    /// An ordinary RSP tick or its retry after a refusal.
+    fn issue_rsp_tick(&mut self) -> Result<(), ExecutionExit> {
+        let (rsp, mut dpc) = self.rsp_with_dpc().expect("active or pending RSP tick");
+        let issued = rsp
+            .cpu_clock_tick(&mut dpc)
+            .map_err(|exit| self.rsp_exit(exit))?;
+        self.rsp_blocks.record_outside(u64::from(issued));
+        Ok(())
     }
 
     /// Advances timers, devices and DMA to `time` after the instruction there,

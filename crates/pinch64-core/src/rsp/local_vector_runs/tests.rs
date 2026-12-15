@@ -77,7 +77,7 @@ fn local_vector_run_admits_three_live_words() {
     let mut step = 1;
     assert_eq!(
         candidate.try_local_vector_run(VMUDH, &mut next, &mut step, 5),
-        None
+        (3, None)
     );
     assert_eq!((next, step, candidate.pc), (6, 2, 12));
     assert_eq!(lanes(&candidate, 4), [42, 0xffff_ff88]);
@@ -98,7 +98,7 @@ fn local_vector_run_admits_three_live_words() {
     let mut step = 1;
     assert_eq!(
         short.try_local_vector_run(VMUDH, &mut next, &mut step, 5),
-        Some(VMUDH)
+        (0, Some(VMUDH))
     );
     assert_eq!((next, step), (2, 1));
     assert_eq!(digest(&short), before);
@@ -221,7 +221,7 @@ fn local_vector_run_leaves_branch_slot_idle_clock_and_break_on_the_raw_path() {
     assert!(!candidate.halted);
     assert!(!candidate.broke);
     for rsp in [&mut raw, &mut candidate] {
-        assert_eq!(rsp.cpu_clock_tick(&mut NoLocalDpc), Ok(()));
+        assert_eq!(rsp.cpu_clock_tick(&mut NoLocalDpc), Ok(true));
         assert!(rsp.halted);
         assert!(rsp.broke);
     }
@@ -265,7 +265,7 @@ fn local_vector_run_observes_imem_replacement_and_an_owed_retry() {
         assert_eq!(rsp.pc, 16);
         assert!(rsp.cpu_clock_tick_pending());
         assert!(rsp.write_local_word(PhysicalAddress(0x0402_1010), VSAW_MID));
-        assert_eq!(rsp.cpu_clock_tick(&mut NoLocalDpc), Ok(()));
+        assert_eq!(rsp.cpu_clock_tick(&mut NoLocalDpc), Ok(true));
         assert_eq!(rsp.pc, 20);
         assert!(!rsp.cpu_clock_tick_pending());
         assert_eq!(lanes(rsp, 4), [42, 0xffff_ff88]);
@@ -299,9 +299,9 @@ fn replacing_a_refused_load_leaves_no_late_result() {
     );
     assert!(rsp.cpu_clock_tick_pending());
     assert!(rsp.write_local_word(PhysicalAddress(0x0400_1000), 0)); // NOP.
-    assert_eq!(rsp.cpu_clock_tick(&mut NoLocalDpc), Ok(()));
+    assert_eq!(rsp.cpu_clock_tick(&mut NoLocalDpc), Ok(true));
     assert_eq!(rsp.pc, 4);
-    assert_eq!(rsp.cpu_clock_tick(&mut NoLocalDpc), Ok(()));
+    assert_eq!(rsp.cpu_clock_tick(&mut NoLocalDpc), Ok(true));
     assert_eq!(rsp.pc, 8);
     assert_eq!(rsp.registers[2], 26);
 }

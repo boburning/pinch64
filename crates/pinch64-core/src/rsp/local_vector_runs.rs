@@ -12,7 +12,7 @@ fn sequential_pc(pc: u16) -> u16 {
 }
 
 impl Rsp {
-    /// Read candidate words from live IMEM. Return the next word for the
+    /// Return the number of successful issues and the next live word for the
     /// raw driver, or `None` when every due clock fits inside the vector run.
     pub(super) fn try_local_vector_run(
         &mut self,
@@ -20,15 +20,15 @@ impl Rsp {
         next: &mut u64,
         step: &mut u64,
         limit: u64,
-    ) -> Option<u32> {
+    ) -> (u64, Option<u32>) {
         let second_pc = sequential_pc(self.pc);
         let second = self.memory.instruction(second_pc);
         if !vector_compute(second) {
-            return Some(first);
+            return (0, Some(first));
         }
         let third = self.memory.instruction(sequential_pc(second_pc));
         if !vector_compute(third) {
-            return Some(first);
+            return (0, Some(first));
         }
 
         let available = super::clocks_until(limit, *next, *step);
@@ -60,7 +60,7 @@ impl Rsp {
         self.pipeline.commit_empty_issues(issued);
         self.pc = pc;
         super::advance_clocks(next, step, issued);
-        fallback
+        (issued, fallback)
     }
 }
 

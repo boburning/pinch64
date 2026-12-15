@@ -1213,9 +1213,11 @@ raw counters paired with wall samples. Native/ordinary attribution may differ,
 but their total must agree across all available native samples for the same
 guest work. Compile timing or admission-counter differences cannot substitute
 for or erase a guest mismatch. Unknown execution schemas must be
-reviewed before being excluded from comparison. The current cartridge report
-does not provide independent total-CPU-retirement or RSP attribution, and the
-benchmark does not fabricate them.
+reviewed before being excluded from comparison. The reference CPU still
+has no independent retirement total. The [RSP comparison](../tools/bench/README.md#compare-rsp-execution)
+checks successful issue totals across all measured samples, including
+reference CPU runs. It aggregates across IMEM contents. A claim about
+particular microcode still needs its identity and a matching interval.
 
 G4 requires runtime compilation actually disabled, with the missing-code policy
 exercised. It may retain interpretation. G5 additionally needs an explicit
@@ -1756,6 +1758,8 @@ exits alone fail with status 1 and keep the report. Other requirements still
 apply. A pass permits ordinary fallback and establishes no minimum coverage
 fraction or speed. Omit the flag to measure fallback-only workloads.
 
+#### RSP issue attribution
+
 For RSP execution, build headless with `native-rsp` and pass
 `--rsp-block-stats` to `cartridge run`. Compare separate processes with
 `PINCH64_NATIVE_RSP=0` and `1` on the [rsp cartridge](../tools/bench/README.md).
@@ -1780,9 +1784,32 @@ A successful call anywhere in the run satisfies this RSP requirement.
 Use the separate CPU requirement when both engines must execute generated
 code. Other completion checks still apply.
 
-These totals include local run-ahead. They provide no retirement fraction
-or count of fallback outside blocks. Keep them separate from CPU execution
-statistics and omit the flag for ordinary benchmark comparisons.
+Those host counters include local run-ahead. Even discarded work can
+satisfy the segment requirement. The separate `rsp_blocks.issued` object
+counts each successful CPU-clocked RSP instruction once, from the first
+request through the last. This includes BREAK. A pipeline wait, an idle
+clock after a taken branch and a failed issue each contribute zero. A
+retry counts when it succeeds. Discarding a lead restores the counts
+before replay. Guest snapshots omit the observer and a restore preserves
+the running totals. Manual RSP stepping lies outside this interval.
+
+| Counter | Successful instructions |
+| --- | --- |
+| `generated` | Words lowered into a generated segment. JALR contributes one for its target and link together. |
+| `helpers` | Vector compute, vector transfers and COP2 moves handled inside blocks. |
+| `jumps` | Direct J resolved by the block exit alone. Its slot counts separately. |
+| `outside` | All other issues, including ordinary local vector batches and external moves. |
+
+With RSP blocks disabled every word is outside. Check the headless
+scalar fixture's 260 issues (two initial words, 64 trips of four, store
+and BREAK) and vector fixture's 33 (16 transfer pairs and BREAK). The
+[lead tests](../crates/pinch64-core/src/reference/rsp_lead_tests.rs)
+discard completed blocks after one CPU-visible instruction and check
+repeated faults and restores. Enable `native-rsp,rdp-output-window` together
+to exercise refusal and retry across draw publication. Omit instrumentation
+for ordinary timing comparisons and measure its cost on the workload.
+
+#### Rendered native CPU execution
 
 To exercise real renderer output and generated CPU work in the same session,
 initialize the pinned renderer and run the directed headless fixture on a

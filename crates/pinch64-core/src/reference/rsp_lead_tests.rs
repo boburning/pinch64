@@ -239,6 +239,8 @@ fn a_poll_samples_before_break_on_the_same_tick() {
 #[test]
 fn a_cpu_status_write_after_a_poll_can_still_halt_before_a_projected_store() {
     let mut guest = machine(0x4_0010, 1);
+    #[cfg(feature = "native-rsp")]
+    guest.enable_rsp_issue_stats();
     guest.cpu.time = GuestTime::from_ticks(2);
     guest.rsp_lead.open(true, None);
     assert!(guest.start_rsp_lead());
@@ -252,10 +254,65 @@ fn a_cpu_status_write_after_a_poll_can_still_halt_before_a_projected_store() {
         .write_uncached_word(address, Rsp::SP_STATUS, 2)
         .unwrap();
     guest.rsp_lead.close();
+    #[cfg(feature = "native-rsp")]
+    {
+        // The lead ran whole blocks. Only the initial ADDIU survived.
+        assert!(guest.rsp_block_stats().segment_calls > 0);
+        assert_eq!(
+            guest.rsp_issue_stats(),
+            Some(crate::RspIssueStats {
+                outside: 1,
+                ..Default::default()
+            })
+        );
+    }
     let rsp = guest.rsp.as_mut().unwrap();
     assert_eq!(rsp.read_reg(Rsp::SP_STATUS), Some(1));
     assert_eq!(rsp.read_reg(PhysicalAddress(0x0408_0000)), Some(4));
     assert_eq!(rsp.read_local_word(PhysicalAddress(0x0400_0000)), Some(0));
+}
+
+#[cfg(feature = "native-rsp")]
+#[test]
+fn rsp_issue_counts_survive_restore_and_exclude_failed_leads_and_retries() {
+    const BAD: u32 = 0xfc00_0000;
+    let mut guest = with_program(0, 1, &[0, 0, 0, BAD]);
+    let start = guest.snapshot();
+    let bytes = guest.snapshot_bytes();
+    assert_eq!(guest.rsp_issue_stats(), None);
+    guest.enable_rsp_issue_stats();
+    assert_eq!(guest.snapshot_bytes(), bytes);
+    guest.cpu.time = GuestTime::from_ticks(2);
+    guest.rsp_lead.open(true, None);
+    assert!(!guest.start_rsp_lead());
+    guest.rsp_lead.close();
+    assert!(guest.rsp_block_stats().segment_calls > 0);
+    assert_eq!(guest.rsp_issue_stats(), Some(Default::default()));
+
+    guest.set_native_rsp(false);
+    guest.restore(&start);
+    for completed in [3, 6] {
+        // Three NOPs succeed. The fourth word fails, including on retry.
+        for _ in 0..2 {
+            assert_eq!(
+                guest.run(requests()[0]).exit,
+                ExecutionExit::RspUnsupportedInstruction { pc: 12, word: BAD }
+            );
+            guest.enable_rsp_issue_stats();
+            assert_eq!(
+                guest.rsp_issue_stats(),
+                Some(crate::RspIssueStats {
+                    outside: completed,
+                    ..Default::default()
+                })
+            );
+        }
+        guest.restore(&start);
+        assert_eq!(guest.rsp_issue_stats().unwrap().outside, completed);
+        guest.restore_owned(crate::Snapshot::from_bytes(&bytes, &guest).unwrap());
+        assert_eq!(guest.rsp_issue_stats().unwrap().outside, completed);
+        assert_eq!(guest.snapshot_bytes(), bytes);
+    }
 }
 
 /// The CPU idles in a cached `b .` while the RSP starts a DMA into DMEM and

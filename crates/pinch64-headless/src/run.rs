@@ -462,6 +462,12 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     if options.ai_activity {
         session.enable_ai_activity();
     }
+    #[cfg(feature = "native-rsp")]
+    let track_rsp = options.rsp_block_stats || options.require_rsp_segment;
+    #[cfg(feature = "native-rsp")]
+    if track_rsp {
+        session.enable_rsp_issue_stats();
+    }
     #[cfg(feature = "native-cpu")]
     let mut native = options.native_cpu.then(pinch64_core::NativeCpu::default);
     let mut fields = Vec::new();
@@ -742,8 +748,12 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         .map(|_| crate::sd_card::report(session.machine(), options.sd_card_out));
     let cartridge_sha256 = lower_hex(&session.cartridge_sha256());
     #[cfg(feature = "native-rsp")]
-    let rsp_blocks = (options.rsp_block_stats || options.require_rsp_segment).then(|| {
+    let rsp_blocks = track_rsp.then(|| {
         let stats = session.machine().rsp_block_stats();
+        let issued = session
+            .machine()
+            .rsp_issue_stats()
+            .expect("RSP issue tracking enabled before the first request");
         if options.require_rsp_segment && stats.segment_calls == 0 {
             problems.push(format!(
                 "--require-rsp-segment: expected generated RSP scalar work, got 0 segment calls in {} block runs (enabled: {})",
@@ -759,6 +769,12 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             "builds": stats.builds,
             "compiled": stats.compiled,
             "flushes": stats.flushes,
+            "issued": {
+                "generated": issued.generated,
+                "helpers": issued.helpers,
+                "jumps": issued.jumps,
+                "outside": issued.outside,
+            },
         })
     });
     let state_digest = lower_hex(&session.machine().state_digest());

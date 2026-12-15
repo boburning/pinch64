@@ -119,7 +119,7 @@ enum CartridgeAction {
         #[cfg(feature = "native-cpu")]
         #[arg(long)]
         require_native_retirement: bool,
-        /// Report local RSP block work and generated scalar segment calls.
+        /// Report RSP host block work and successful CPU-clocked RSP issues.
         #[cfg(feature = "native-rsp")]
         #[arg(long)]
         rsp_block_stats: bool,
