@@ -1,8 +1,975 @@
 {
   "version": 1,
+  "games": [
+    {
+      "id": "super-mario-64",
+      "title": "Super Mario 64",
+      "kind": "retail",
+      "label": "early-test",
+      "summary": "The first star was collected, saved and loaded again. Speed and sound have not been checked.",
+      "answer": "Too early to count on. One route to the first star works in the Windows desktop app, on Linux and through the libretro core, and the save comes back after a restart. Nobody has checked full speed, sound through speakers, or anything after that first star.",
+      "sources": [
+        "sm64-us-first-star",
+        "sm64-us-first-star-windows-player",
+        "sm64-us-first-star-reload",
+        "sm64-us-first-star-libretro"
+      ],
+      "players": {
+        "checked": 1,
+        "max": 1,
+        "note": "One player, with scripted or keyboard input. No physical controller was used.",
+        "sources": [
+          "sm64-us-first-star",
+          "sm64-us-first-star-windows-player"
+        ]
+      },
+      "saving": {
+        "state": "works",
+        "note": "File A showed one star after closing and reopening the game in the Windows desktop app, in a Linux run and through the libretro core.",
+        "sources": [
+          "sm64-us-first-star-windows-player",
+          "sm64-us-first-star-reload",
+          "sm64-us-first-star-libretro"
+        ]
+      },
+      "ending": {
+        "state": "not-checked",
+        "note": "Only the first star in Bob-omb Battlefield has been played.",
+        "sources": [
+          "sm64-us-first-star"
+        ]
+      },
+      "platforms": [
+        {
+          "name": "Windows",
+          "label": "early-test",
+          "note": "Installed desktop app on Windows 11 with keyboard input: first star, save, close and reopen. Also an automated run without a window.",
+          "sources": [
+            "sm64-us-first-star-windows-player",
+            "sm64-us-first-star-windows"
+          ]
+        },
+        {
+          "name": "Linux",
+          "label": "early-test",
+          "note": "Automated runs under WSL2 without a window: the same route, save and reload.",
+          "sources": [
+            "sm64-us-first-star",
+            "sm64-us-first-star-native",
+            "sm64-us-first-star-reload"
+          ]
+        },
+        {
+          "name": "libretro",
+          "label": "early-test",
+          "note": "The libretro core in a test frontend, not RetroArch: the same route, save and reload.",
+          "sources": [
+            "sm64-us-first-star-libretro",
+            "sm64-us-first-star-libretro-native"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "paper-mario",
+      "title": "Paper Mario",
+      "kind": "retail",
+      "label": "early-test",
+      "summary": "Swapping partners and saving worked from a mid-game save. The opening chapters have not been played.",
+      "answer": "Too early to count on. A short route from an existing mid-game save worked on Linux, and the new save loaded after a restart. The start of the game, speed and sound are unchecked.",
+      "sources": [
+        "paper-mario-us-partner",
+        "paper-mario-us-partner-reload"
+      ],
+      "players": {
+        "checked": 1,
+        "max": 1,
+        "note": "One player with scripted input.",
+        "sources": [
+          "paper-mario-us-partner"
+        ]
+      },
+      "saving": {
+        "state": "works",
+        "note": "Saved at a save block, exited and reloaded with the new partner beside Mario. Only an orderly exit was tried, not a power loss.",
+        "sources": [
+          "paper-mario-us-partner-reload"
+        ]
+      },
+      "ending": {
+        "state": "not-checked",
+        "note": "One short route in the middle of the game, from a save that already had chapter progress.",
+        "sources": [
+          "paper-mario-us-partner"
+        ]
+      },
+      "platforms": [
+        {
+          "name": "Linux",
+          "label": "early-test",
+          "note": "Automated runs under WSL2 without a window, including the desktop save writer.",
+          "sources": [
+            "paper-mario-us-partner",
+            "paper-mario-us-partner-native",
+            "paper-mario-us-partner-reload"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "free64doom",
+      "title": "Free64Doom",
+      "kind": "homebrew",
+      "label": "early-test",
+      "summary": "The first level plays, and saving to a Controller Pak worked in the desktop app and in RetroArch.",
+      "answer": "Promising for a quick look. The first level starts, and save and load work across a restart with a Controller Pak plugged in. Later levels, speed and sound are unchecked.",
+      "sources": [
+        "free64doom-qt-card",
+        "free64doom-qt-auto-return",
+        "free64doom-retroarch-auto"
+      ],
+      "players": {
+        "checked": 1,
+        "max": null,
+        "note": "One player, with the keyboard in the desktop app and scripted input elsewhere.",
+        "sources": [
+          "free64doom-qt-card",
+          "free64doom-retroarch-auto"
+        ]
+      },
+      "saving": {
+        "state": "works",
+        "note": "Save and load confirmed after closing and reopening. Without a Controller Pak the game refuses to save and reports a bad or missing Pak.",
+        "sources": [
+          "free64doom-qt-card",
+          "free64doom-qt-auto-return",
+          "free64doom-retroarch-auto",
+          "free64doom-save-without-card"
+        ]
+      },
+      "ending": {
+        "state": "not-checked",
+        "note": "First level only.",
+        "sources": [
+          "free64doom-retroarch-auto"
+        ]
+      },
+      "before_you_start": [
+        {
+          "kind": "accessory",
+          "title": "Plug in a Controller Pak to save",
+          "body": "The game saves only to a Controller Pak. In one desktop-app test with a fresh profile, and in RetroArch, the Auto setting chose one on port 1.",
+          "sources": [
+            "free64doom-save-without-card",
+            "free64doom-qt-auto-return",
+            "free64doom-retroarch-auto"
+          ]
+        },
+        {
+          "kind": "caution",
+          "title": "The game can wipe a damaged Pak",
+          "body": "It may format a damaged Controller Pak when it starts, and saving replaces any note whose name starts with FREEDOOM.",
+          "sources": [
+            "free64doom-manual-card"
+          ]
+        }
+      ],
+      "platforms": [
+        {
+          "name": "Linux",
+          "label": "early-test",
+          "note": "Desktop app with keyboard input: play, save, close and load. Also a libretro test frontend.",
+          "sources": [
+            "free64doom-qt-card",
+            "free64doom-qt-auto-return",
+            "free64doom-manual-card"
+          ]
+        },
+        {
+          "name": "libretro",
+          "label": "early-test",
+          "note": "RetroArch 1.20.0: save, exit, reopen and load. One cold run stopped at the slot menu; another restored the level.",
+          "sources": [
+            "free64doom-retroarch-auto"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "pandemonium",
+      "title": "Pandemonium",
+      "kind": "homebrew",
+      "label": "early-test",
+      "summary": "Reached the first boss fight and paused and resumed twice. A volume setting was saved.",
+      "answer": "Promising for a quick look. The opening boss encounter runs, and a changed setting is still there after a restart. Nobody has beaten the boss, listened to the sound or measured speed.",
+      "sources": [
+        "pandemonium-guardian-4m",
+        "pandemonium-volume-8m"
+      ],
+      "players": {
+        "checked": 1,
+        "max": null,
+        "note": "One player with scripted input.",
+        "sources": [
+          "pandemonium-guardian-4m"
+        ]
+      },
+      "saving": {
+        "state": "works",
+        "note": "Master Volume changed from 10 to 9 and was still 9 after a cold restart.",
+        "sources": [
+          "pandemonium-volume-4m",
+          "pandemonium-volume-8m"
+        ]
+      },
+      "ending": {
+        "state": "not-checked",
+        "note": "Stopped during the first boss encounter.",
+        "sources": [
+          "pandemonium-guardian-4m"
+        ]
+      },
+      "platforms": [
+        {
+          "name": "Linux",
+          "label": "early-test",
+          "note": "Automated runs without a window. Memory size was chosen by hand, not by Auto.",
+          "sources": [
+            "pandemonium-volume-4m",
+            "pandemonium-volume-8m",
+            "pandemonium-guardian-4m",
+            "pandemonium-guardian-8m"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "voidstrider64",
+      "title": "VoidStrider64",
+      "kind": "homebrew",
+      "label": "early-test",
+      "summary": "A short arena run worked in the desktop app, including pause. A setting survived a restart.",
+      "answer": "Promising for a quick look. Moving, firing and pausing work in the desktop app with keyboard controls. A full run, speed and sound are unchecked.",
+      "sources": [
+        "voidstrider-qt-arena",
+        "voidstrider-qt-auto-options"
+      ],
+      "players": {
+        "checked": 1,
+        "max": null,
+        "note": "One player on the keyboard.",
+        "sources": [
+          "voidstrider-qt-arena"
+        ]
+      },
+      "saving": {
+        "state": "works",
+        "note": "Reduce Flash was switched on and was still on in a new session.",
+        "sources": [
+          "voidstrider-qt-auto-options"
+        ]
+      },
+      "ending": {
+        "state": "not-checked",
+        "note": "One short arena.",
+        "sources": [
+          "voidstrider-qt-arena"
+        ]
+      },
+      "platforms": [
+        {
+          "name": "Linux",
+          "label": "early-test",
+          "note": "Desktop app with keyboard: options, a short arena and pause.",
+          "sources": [
+            "voidstrider-qt-auto-options",
+            "voidstrider-qt-arena"
+          ]
+        },
+        {
+          "name": "libretro",
+          "label": "early-test",
+          "note": "RetroArch 1.20.0 reached the title screen. Nothing was played.",
+          "sources": [
+            "voidstrider-retroarch-auto-title"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "doom-64",
+      "title": "Doom 64",
+      "kind": "retail",
+      "label": "early-test",
+      "summary": "Loaded level 2 from a saved Controller Pak and walked around, including with keyboard controls.",
+      "answer": "Too early to count on. One level loads from an existing Controller Pak and movement works on Linux. Finishing a level, making a new save, speed and sound are all unchecked.",
+      "sources": [
+        "doom-64-us-terraformer",
+        "doom-64-us-terraformer-keyboard"
+      ],
+      "players": {
+        "checked": 1,
+        "max": null,
+        "note": "One player, scripted and with the keyboard.",
+        "sources": [
+          "doom-64-us-terraformer",
+          "doom-64-us-terraformer-keyboard"
+        ]
+      },
+      "saving": {
+        "state": "not-checked",
+        "note": "Reading an existing Controller Pak worked. Creating a new save has not been tried.",
+        "sources": [
+          "doom-64-us-terraformer"
+        ]
+      },
+      "ending": {
+        "state": "not-checked",
+        "note": "A few steps into level 2.",
+        "sources": [
+          "doom-64-us-terraformer-native"
+        ]
+      },
+      "platforms": [
+        {
+          "name": "Linux",
+          "label": "early-test",
+          "note": "Automated runs under WSL2, plus the SDL desktop player with keyboard on a virtual display.",
+          "sources": [
+            "doom-64-us-terraformer-native",
+            "doom-64-us-terraformer",
+            "doom-64-us-terraformer-keyboard"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "star-fox-64",
+      "title": "Star Fox 64",
+      "kind": "retail",
+      "label": "early-test",
+      "summary": "Flew the opening of Corneria in Expert mode. The rest of the game is untried.",
+      "answer": "Too early to count on. The opening of one mission flies correctly on Linux. Finishing a mission, versus mode, saving, speed and sound are unchecked.",
+      "sources": [
+        "star-fox-64-us-expert-native",
+        "star-fox-64-us-expert"
+      ],
+      "players": {
+        "checked": 1,
+        "max": 4,
+        "note": "Only the one-player campaign has been touched. Versus mode is untried.",
+        "sources": [
+          "star-fox-64-us-expert-native"
+        ]
+      },
+      "saving": {
+        "state": "not-checked",
+        "note": "The save stayed unchanged during the flight. Earning and keeping a medal has not been tried.",
+        "sources": [
+          "star-fox-64-us-expert"
+        ]
+      },
+      "ending": {
+        "state": "not-checked",
+        "note": "The opening of the first mission, from a save with Expert already unlocked.",
+        "sources": [
+          "star-fox-64-us-expert"
+        ]
+      },
+      "platforms": [
+        {
+          "name": "Linux",
+          "label": "early-test",
+          "note": "Automated runs under WSL2 without a window.",
+          "sources": [
+            "star-fox-64-us-expert-native",
+            "star-fox-64-us-expert"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "yoshis-story",
+      "title": "Yoshi’s Story",
+      "kind": "retail",
+      "label": "early-test",
+      "summary": "Picked up fruit in one Trial Mode stage. Nothing else has been tried.",
+      "answer": "Too early to count on. A few seconds of one stage work on Linux, starting from a save that already had stages unlocked.",
+      "sources": [
+        "yoshis-story-us-magma-native",
+        "yoshis-story-us-magma"
+      ],
+      "players": {
+        "checked": 1,
+        "max": null,
+        "note": "One player with scripted input.",
+        "sources": [
+          "yoshis-story-us-magma"
+        ]
+      },
+      "saving": {
+        "state": "not-checked",
+        "note": "A fresh game prepared its save before the menu. Saving progress has not been tried.",
+        "sources": [
+          "yoshis-story-us-magma-native"
+        ]
+      },
+      "ending": {
+        "state": "not-checked",
+        "note": "Part of one stage in Trial Mode.",
+        "sources": [
+          "yoshis-story-us-magma"
+        ]
+      },
+      "platforms": [
+        {
+          "name": "Linux",
+          "label": "early-test",
+          "note": "Automated runs under WSL2 without a window.",
+          "sources": [
+            "yoshis-story-us-magma-native",
+            "yoshis-story-us-magma"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "tetris-64",
+      "title": "Tetris 64",
+      "kind": "retail",
+      "label": "early-test",
+      "summary": "Cleared a first line. Saving and longer play are untried.",
+      "answer": "Too early to count on. Pieces drop, a line clears and the stack falls as it should on Linux. Nothing longer has been tried.",
+      "sources": [
+        "tetris64-jp-first-line",
+        "tetris64-jp-first-line-native"
+      ],
+      "players": {
+        "checked": 1,
+        "max": null,
+        "note": "One player with scripted input.",
+        "sources": [
+          "tetris64-jp-first-line"
+        ]
+      },
+      "saving": {
+        "state": "not-checked",
+        "note": "Not checked.",
+        "sources": [
+          "tetris64-jp-first-line"
+        ]
+      },
+      "ending": {
+        "state": "not-checked",
+        "note": "Only one line was cleared.",
+        "sources": [
+          "tetris64-jp-first-line"
+        ]
+      },
+      "platforms": [
+        {
+          "name": "Linux",
+          "label": "early-test",
+          "note": "Automated runs under WSL2 without a window.",
+          "sources": [
+            "tetris64-jp-first-line",
+            "tetris64-jp-first-line-native"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "power-rangers-lightspeed-rescue",
+      "title": "Power Rangers – Lightspeed Rescue",
+      "kind": "retail",
+      "label": "early-test",
+      "summary": "Walked through part of the first training room. Nothing else has been tried.",
+      "answer": "Too early to count on. Movement and one collision work on Linux. The training objective was not finished.",
+      "sources": [
+        "power-rangers-lightspeed-rescue-us-street-native",
+        "power-rangers-lightspeed-rescue-us-street"
+      ],
+      "players": {
+        "checked": 1,
+        "max": null,
+        "note": "One player with scripted input.",
+        "sources": [
+          "power-rangers-lightspeed-rescue-us-street-native"
+        ]
+      },
+      "saving": {
+        "state": "not-checked",
+        "note": "Not checked.",
+        "sources": [
+          "power-rangers-lightspeed-rescue-us-street"
+        ]
+      },
+      "ending": {
+        "state": "not-checked",
+        "note": "Part of the first training room.",
+        "sources": [
+          "power-rangers-lightspeed-rescue-us-street"
+        ]
+      },
+      "platforms": [
+        {
+          "name": "Linux",
+          "label": "early-test",
+          "note": "Automated runs under WSL2 without a window.",
+          "sources": [
+            "power-rangers-lightspeed-rescue-us-street-native",
+            "power-rangers-lightspeed-rescue-us-street"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "zelda-ocarina-of-time",
+      "title": "The Legend of Zelda: Ocarina of Time",
+      "kind": "retail",
+      "label": "known-problem",
+      "summary": "Ran at less than half speed outdoors on the tested Windows PC, with broken-up sound.",
+      "answer": "Not yet. The opening plays and saving works, but the first outdoor area ran at 43% of full speed with sound dropouts. Wait for a newer result before starting an adventure this long.",
+      "sources": [
+        "oot-forest"
+      ],
+      "players": {
+        "checked": 1,
+        "max": 1,
+        "note": "One player.",
+        "sources": [
+          "oot-room"
+        ]
+      },
+      "saving": {
+        "state": "works",
+        "note": "Created a file, saved in the first room and found it intact after reopening the game.",
+        "sources": [
+          "oot-room"
+        ]
+      },
+      "ending": {
+        "state": "not-checked",
+        "note": "Walked through the opening forest, minutes into the game.",
+        "sources": [
+          "oot-forest"
+        ]
+      },
+      "platforms": [
+        {
+          "name": "Windows",
+          "label": "known-problem",
+          "note": "Radeon RX 9070 XT PC: 0.43 times full speed outdoors, with 396 audio underruns over the measured stretch.",
+          "sources": [
+            "oot-room",
+            "oot-forest"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "n64brew-game-jam-2024",
+      "title": "N64brew Game Jam 2024",
+      "kind": "homebrew",
+      "label": "known-problem",
+      "summary": "Four players can join and score in one minigame, but with default save timing the next launch opens a crash-recovery prompt.",
+      "answer": "Fine for one sitting, with a catch. Four players joined and scored in 64Beats, in an automated Linux run and in RetroArch. With default save timing the game acts as if it crashed when you come back, and choosing Yes at that prompt led to an error screen in testing. Turning on buffered save writes avoided this.",
+      "sources": [
+        "jam-64beats-four-players",
+        "jam-64beats-retroarch",
+        "jam-restart",
+        "jam-recovery-choice",
+        "jam-restart-buffered"
+      ],
+      "players": {
+        "checked": 4,
+        "max": 4,
+        "note": "All four joined together. Two controllers scored at a time, with scripted input, in the 64Beats minigame only.",
+        "sources": [
+          "jam-64beats-four-players",
+          "jam-64beats-four-left",
+          "jam-64beats-retroarch"
+        ]
+      },
+      "saving": {
+        "state": "with-setting",
+        "note": "With default timing some save writes met a busy chip and the next launch showed the recovery prompt. With buffered writes all three writes completed and the game restarted normally.",
+        "sources": [
+          "jam-restart-timed",
+          "jam-restart-buffered"
+        ]
+      },
+      "ending": {
+        "state": "not-checked",
+        "note": "One minigame out of the collection.",
+        "sources": [
+          "jam-64beats"
+        ]
+      },
+      "before_you_start": [
+        {
+          "kind": "setting",
+          "title": "Turn on buffered save writes",
+          "body": "With default timing, each launch after playing opened a crash-recovery prompt. With buffered writes on while the save was written, the next launch reached the title. The option is off by default.",
+          "sources": [
+            "jam-restart",
+            "jam-restart-buffered"
+          ]
+        },
+        {
+          "kind": "caution",
+          "title": "At the recovery prompt, choose No",
+          "body": "Choosing Yes led to an error screen in testing. No reached the title, but the prompt came back on the next launch.",
+          "sources": [
+            "jam-recovery-choice"
+          ]
+        }
+      ],
+      "platforms": [
+        {
+          "name": "Linux",
+          "label": "known-problem",
+          "note": "Automated runs: four players scored, but restarting showed the recovery prompt with default save timing.",
+          "sources": [
+            "jam-restart",
+            "jam-recovery-choice",
+            "jam-restart-timed",
+            "jam-restart-buffered"
+          ]
+        },
+        {
+          "name": "libretro",
+          "label": "early-test",
+          "note": "RetroArch 1.20.0: the four-player 64Beats test matched the Linux run. Restarting was not checked there.",
+          "sources": [
+            "jam-64beats-retroarch"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "driving-strikers-64",
+      "title": "Driving Strikers 64",
+      "kind": "homebrew",
+      "label": "known-problem",
+      "summary": "A full match plays, but saved options are lost after a restart unless buffered save writes are on.",
+      "answer": "Playable for a match, with a catch. A whole match ran to the final whistle on Linux. Options you save are back to their defaults next time unless buffered save writes are on.",
+      "sources": [
+        "strikers-castle-match",
+        "strikers-restart-timed",
+        "strikers-restart-buffered"
+      ],
+      "players": {
+        "checked": 1,
+        "max": 4,
+        "note": "One player finished a match. Players 2 to 4 could join on the team screen, and no multiplayer match has been played.",
+        "sources": [
+          "strikers-castle-match",
+          "strikers-team-assignment"
+        ]
+      },
+      "saving": {
+        "state": "with-setting",
+        "note": "With default timing only 12 of 76 save writes were accepted and the Duration option went back to two minutes. With buffered writes it was kept.",
+        "sources": [
+          "strikers-restart-timed",
+          "strikers-restart-buffered"
+        ]
+      },
+      "ending": {
+        "state": "not-applicable",
+        "note": "Match-based game. One full match finished 5–2, mostly with neutral input.",
+        "sources": [
+          "strikers-castle-match"
+        ]
+      },
+      "before_you_start": [
+        {
+          "kind": "setting",
+          "title": "Turn on buffered save writes",
+          "body": "Without it, changed options are not kept between sessions. The option is off by default.",
+          "sources": [
+            "strikers-restart-timed",
+            "strikers-restart-buffered"
+          ]
+        }
+      ],
+      "platforms": [
+        {
+          "name": "Linux",
+          "label": "known-problem",
+          "note": "Automated runs: a full match completed, but options were lost on restart with default save timing.",
+          "sources": [
+            "strikers-castle-match",
+            "strikers-restart-timed"
+          ]
+        },
+        {
+          "name": "libretro",
+          "label": "known-problem",
+          "note": "libretro core in a test frontend: with one menu input timing the sound stopped and the stadium menu never appeared. A recheck with the same inputs did not repeat it, and the cause is still open.",
+          "sources": [
+            "strikers-highpri-timeout",
+            "strikers-stadium-recheck"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "juicn-64",
+      "title": "JUIC’N 64",
+      "kind": "homebrew",
+      "label": "known-problem",
+      "summary": "Plays, but high scores did not save correctly with default save timing. Buffered save writes fixed it.",
+      "answer": "Playable, but your scores may not stick. With default save timing a new high score did not rank in the desktop app, and automated runs left the score table with an invalid checksum. With buffered save writes the scores were kept on both editions.",
+      "sources": [
+        "juicin-ntsc-qt-ranked-timed",
+        "juicin-ntsc-qt-ranked-buffered",
+        "juicin-pal-ranked-timed",
+        "juicin-pal-ranked-buffered"
+      ],
+      "players": {
+        "checked": 1,
+        "max": null,
+        "note": "One player with scripted or keyboard input.",
+        "sources": [
+          "juicin-ntsc-gym",
+          "juicin-ntsc-qt-ranked-buffered"
+        ]
+      },
+      "saving": {
+        "state": "with-setting",
+        "note": "Default timing left an unranked score or an invalid checksum. Buffered writes saved all ten scores with a valid checksum.",
+        "sources": [
+          "juicin-ntsc-qt-ranked-timed",
+          "juicin-pal-ranked-timed",
+          "juicin-ntsc-qt-ranked-buffered",
+          "juicin-pal-ranked-buffered"
+        ]
+      },
+      "ending": {
+        "state": "not-applicable",
+        "note": "Score-attack game. Played to game over.",
+        "sources": [
+          "juicin-pal-ranked-buffered"
+        ]
+      },
+      "before_you_start": [
+        {
+          "kind": "setting",
+          "title": "Turn on buffered save writes",
+          "body": "Needed for high scores to survive a restart. In the desktop app this is Open buffered, chosen for each session. It is off by default.",
+          "sources": [
+            "juicin-ntsc-qt-ranked-timed",
+            "juicin-ntsc-qt-ranked-buffered"
+          ]
+        },
+        {
+          "kind": "caution",
+          "title": "Back up your save first",
+          "body": "The test records advise keeping a separate known-good save, because a bad write leaves the score table invalid. The game also reset a damaged score table when started with buffering.",
+          "sources": [
+            "juicin-ntsc-ranked",
+            "juicin-ntsc-qt-ranked-buffered"
+          ]
+        }
+      ],
+      "platforms": [
+        {
+          "name": "Linux",
+          "label": "known-problem",
+          "note": "Desktop app and automated runs: scores not kept with default save timing, kept with buffered writes.",
+          "sources": [
+            "juicin-ntsc-qt-ranked-timed",
+            "juicin-ntsc-qt-ranked-buffered",
+            "juicin-pal-ranked-timed"
+          ]
+        },
+        {
+          "name": "libretro",
+          "label": "early-test",
+          "note": "PAL edition through a libretro test frontend and RetroArch 1.20.0, with buffered writes: the new score survived a restart. Default timing was not tried there.",
+          "sources": [
+            "juicin-pal-ranked-libretro",
+            "juicin-pal-ranked-retroarch"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "superbounce64",
+      "title": "Superbounce64",
+      "kind": "homebrew",
+      "label": "known-problem",
+      "summary": "Plays and rumbles, but your best score does not come back after a restart. The records point at the game itself.",
+      "answer": "Playable in one sitting. The game writes your best score to a Controller Pak and then does not find it next time. The records point at how this alpha release names its save, not at Pinch64, but no rebuilt game or real console has confirmed it.",
+      "sources": [
+        "superbounce-pak-write",
+        "superbounce-pak-reload",
+        "superbounce-raw-reload"
+      ],
+      "players": {
+        "checked": 1,
+        "max": null,
+        "note": "One player with scripted input.",
+        "sources": [
+          "superbounce-pak-write"
+        ]
+      },
+      "saving": {
+        "state": "problem",
+        "note": "The score was written correctly, then BEST read 0 after a restart. The game skipped its own save while looking for it.",
+        "sources": [
+          "superbounce-pak-write",
+          "superbounce-pak-reload",
+          "superbounce-raw-reload"
+        ]
+      },
+      "ending": {
+        "state": "not-applicable",
+        "note": "Score-attack game. Played to game over.",
+        "sources": [
+          "superbounce-pak-write"
+        ]
+      },
+      "platforms": [
+        {
+          "name": "Linux",
+          "label": "known-problem",
+          "note": "Automated run: best score not found after a restart.",
+          "sources": [
+            "superbounce-raw-reload"
+          ]
+        },
+        {
+          "name": "libretro",
+          "label": "known-problem",
+          "note": "libretro core in a test frontend: the same result. Rumble signals reached the frontend.",
+          "sources": [
+            "superbounce-pak-reload",
+            "superbounce-rumble"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "legend-of-blob-64",
+      "title": "Legend of Blob 64",
+      "kind": "homebrew",
+      "label": "known-problem",
+      "summary": "Enemies are invisible. The records trace this to the game’s own positioning, not the emulator.",
+      "answer": "Not worth it yet. You can move and use powers, but you cannot see the enemies. Three separate checks traced this to how this early release positions them, which agrees with its published source. No real console has been compared.",
+      "sources": [
+        "blob-frost-8m",
+        "blob-enemy-visibility-8m",
+        "blob-triangle-rejection-8m",
+        "blob-enemy-transforms-8m"
+      ],
+      "players": {
+        "checked": 1,
+        "max": null,
+        "note": "One player with scripted input.",
+        "sources": [
+          "blob-frost-8m"
+        ]
+      },
+      "saving": {
+        "state": "not-checked",
+        "note": "Not checked.",
+        "sources": [
+          "blob-frost-8m"
+        ]
+      },
+      "ending": {
+        "state": "not-checked",
+        "note": "A few seconds in the arena.",
+        "sources": [
+          "blob-frost-8m"
+        ]
+      },
+      "before_you_start": [
+        {
+          "kind": "accessory",
+          "title": "Needs the Expansion Pak",
+          "body": "The game stops with an error on 4 MB of memory. Choose 8 MB.",
+          "sources": [
+            "blob-expansion-4m"
+          ]
+        }
+      ],
+      "platforms": [
+        {
+          "name": "Linux",
+          "label": "known-problem",
+          "note": "Automated runs without a window.",
+          "sources": [
+            "blob-expansion-4m",
+            "blob-frost-8m",
+            "blob-enemy-visibility-8m",
+            "blob-triangle-rejection-8m",
+            "blob-enemy-transforms-8m"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "libdragon-eepromfs-test",
+      "title": "libdragon EEPROMFS Test",
+      "kind": "test program",
+      "label": "early-test",
+      "summary": "A save-chip test program, not a game. Both chip sizes passed in an automated run and in RetroArch.",
+      "answer": "This is a test program for developers. It writes files to a cartridge save chip and reads them back after a restart. Both chip sizes passed.",
+      "sources": [
+        "eepromfs-4k-sdl",
+        "eepromfs-16k-sdl",
+        "eepromfs-4k-retroarch",
+        "eepromfs-16k-retroarch"
+      ],
+      "saving": {
+        "state": "works",
+        "note": "Every byte matched the expected layout after a restart, on 4 Kibit and 16 Kibit chips.",
+        "sources": [
+          "eepromfs-4k-sdl",
+          "eepromfs-16k-sdl",
+          "eepromfs-4k-retroarch",
+          "eepromfs-16k-retroarch"
+        ]
+      },
+      "ending": {
+        "state": "not-applicable",
+        "note": "Both test cycles completed.",
+        "sources": [
+          "eepromfs-4k-sdl",
+          "eepromfs-16k-sdl"
+        ]
+      },
+      "platforms": [
+        {
+          "name": "Linux",
+          "label": "early-test",
+          "note": "Automated SDL runs without a window.",
+          "sources": [
+            "eepromfs-4k-sdl",
+            "eepromfs-16k-sdl"
+          ]
+        },
+        {
+          "name": "libretro",
+          "label": "early-test",
+          "note": "RetroArch 1.20.0 with recorded input.",
+          "sources": [
+            "eepromfs-4k-retroarch",
+            "eepromfs-16k-retroarch"
+          ]
+        }
+      ]
+    }
+  ],
   "revisions": [
     {
       "title": "N64brew Game Jam 2024",
+      "game": "n64brew-game-jam-2024",
+      "edition": "Release 1.2.1",
       "revision": "1.2.1",
       "region": "NTSC",
       "image": "https://github.com/n64brew/N64brew-GameJam2024/releases/tag/1.2.1",
@@ -241,6 +1208,8 @@
     },
     {
       "title": "Driving Strikers 64",
+      "game": "driving-strikers-64",
+      "edition": "v1.03",
       "revision": "1.03 (release_103)",
       "region": "Unspecified (00), NTSC default",
       "image": "https://github.com/SpookyIluha/Driving-Strikers-64/releases/tag/release_103",
@@ -498,6 +1467,8 @@
     },
     {
       "title": "libdragon EEPROMFS Test 4k",
+      "game": "libdragon-eepromfs-test",
+      "edition": "4 Kibit save chip",
       "revision": "98154dafd5ac50e74ee09a5de1035d24a53f54f0",
       "region": "Unspecified (00), NTSC default",
       "image": "https://github.com/DragonMinded/libdragon/tree/98154dafd5ac50e74ee09a5de1035d24a53f54f0/examples/eepromfstest",
@@ -544,6 +1515,8 @@
     },
     {
       "title": "libdragon EEPROMFS Test 16k",
+      "game": "libdragon-eepromfs-test",
+      "edition": "16 Kibit save chip",
       "revision": "98154dafd5ac50e74ee09a5de1035d24a53f54f0",
       "region": "Unspecified (00), NTSC default",
       "image": "https://github.com/DragonMinded/libdragon/tree/98154dafd5ac50e74ee09a5de1035d24a53f54f0/examples/eepromfstest",
@@ -590,6 +1563,8 @@
     },
     {
       "title": "The Legend of Zelda: Ocarina of Time",
+      "game": "zelda-ocarina-of-time",
+      "edition": "USA, original release",
       "revision": "0",
       "region": "NTSC-U",
       "image": "Privately held retail cartridge image",
@@ -637,6 +1612,8 @@
     },
     {
       "title": "VoidStrider64",
+      "game": "voidstrider64",
+      "edition": "v0.6a",
       "revision": "v0.6a",
       "region": "Unspecified (00), NTSC default",
       "image": "https://github.com/Cyd0n1a/VoidStrider64/releases/tag/v0.6a",
@@ -701,6 +1678,8 @@
     },
     {
       "title": "Pandemonium",
+      "game": "pandemonium",
+      "edition": "v0.71",
       "revision": "v0.71",
       "region": "Unspecified (00), NTSC default",
       "image": "https://github.com/Boxingbruin/Pandemonium/releases/tag/v0.71",
@@ -784,6 +1763,8 @@
     },
     {
       "title": "Legend of Blob 64",
+      "game": "legend-of-blob-64",
+      "edition": "v0.0.1a",
       "revision": "v0.0.1a",
       "region": "Unspecified (00), NTSC default",
       "image": "https://github.com/Cyd0n1a/LegendOfBlob64/releases/tag/v0.0.1a",
@@ -893,6 +1874,9 @@
     },
     {
       "title": "JUIC’N 64",
+      "game": "juicn-64",
+      "edition": "NTSC, v1.0",
+      "edition_note": "The desktop app needed buffered writes. Not tried through libretro.",
       "revision": "v1.0",
       "region": "NTSC",
       "image": "https://github.com/kivan117/juicin64/releases/tag/v1.0",
@@ -1017,6 +2001,9 @@
     },
     {
       "title": "JUIC’N 64",
+      "game": "juicn-64",
+      "edition": "PAL, v1.0",
+      "edition_note": "Automated runs needed buffered writes. The libretro core and RetroArch were tried only with buffered writes.",
       "revision": "v1.0",
       "region": "PAL",
       "image": "https://github.com/kivan117/juicin64/releases/tag/v1.0",
@@ -1180,6 +2167,8 @@
     },
     {
       "title": "Superbounce64",
+      "game": "superbounce64",
+      "edition": "v0.9a alpha",
       "revision": "v0.9a alpha",
       "region": "Unspecified (00), NTSC default",
       "image": "https://github.com/Cyd0n1a/Superbounce64/releases/tag/v0.9a",
@@ -1265,6 +2254,8 @@
     },
     {
       "title": "Free64Doom",
+      "game": "free64doom",
+      "edition": "v0.23",
       "revision": "v0.23 (FREEDOOM.z64)",
       "region": "Unspecified (00), NTSC default",
       "image": "https://github.com/RetroGamer02/free64doom/releases/tag/v0.23",
@@ -1366,6 +2357,8 @@
     },
     {
       "title": "Super Mario 64",
+      "game": "super-mario-64",
+      "edition": "USA, original release",
       "revision": "0",
       "region": "NTSC-U",
       "image": "Privately held retail cartridge image",
@@ -1517,6 +2510,8 @@
     },
     {
       "title": "Tetris 64",
+      "game": "tetris-64",
+      "edition": "Japan, original release",
       "revision": "0",
       "region": "NTSC-J",
       "image": "Privately held retail cartridge image",
@@ -1566,6 +2561,8 @@
     },
     {
       "title": "Paper Mario",
+      "game": "paper-mario",
+      "edition": "USA, original release",
       "revision": "0",
       "region": "NTSC-U",
       "image": "Privately held retail cartridge image",
@@ -1636,6 +2633,8 @@
     },
     {
       "title": "Yoshi’s Story",
+      "game": "yoshis-story",
+      "edition": "USA, original release",
       "revision": "0",
       "region": "NTSC-U",
       "image": "Privately held retail cartridge image",
@@ -1687,6 +2686,8 @@
     },
     {
       "title": "Doom 64",
+      "game": "doom-64",
+      "edition": "USA, original release",
       "revision": "0",
       "region": "NTSC-U",
       "image": "Privately held retail cartridge image",
@@ -1759,6 +2760,8 @@
     },
     {
       "title": "Star Fox 64",
+      "game": "star-fox-64",
+      "edition": "USA, revision 1",
       "revision": "1",
       "region": "NTSC-U",
       "image": "Privately held retail cartridge image",
@@ -1810,6 +2813,8 @@
     },
     {
       "title": "Power Rangers – Lightspeed Rescue",
+      "game": "power-rangers-lightspeed-rescue",
+      "edition": "USA, original release",
       "revision": "0",
       "region": "NTSC-U",
       "image": "Privately held retail cartridge image",

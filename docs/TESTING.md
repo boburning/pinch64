@@ -2097,6 +2097,17 @@ A passed objective applies only to the named scenario. Read its limits before
 drawing conclusions about playability. For example, list the observed results
 with `jq -r '.revisions[] | .title as $t | .observations[] | [$t, .id, .level, .outcome] | @tsv' docs/compatibility.json`.
 
+Player summaries are optional. A `games` entry gives a title its player
+`label`, one-sentence `summary`, plain `answer`, `players` checked of `max`,
+`saving` and `ending` states, `before_you_start` items and per-`platforms`
+labels. Revisions join it with `game` and name their `edition`, with an
+optional `edition_note`. Each claim lists `sources`: observation IDs of that
+game. Boots, Title/menu and Gameplay demonstrated present as Early test only.
+Playable needs this table's Playable level on the named platform and edition.
+It covers one player unless more are listed and does not promise the ending.
+Write or update the summary in the change that adds its observations. The
+[public view](../tools/site/README.md#sources-and-evidence) shows the labels.
+
 Keep the release inventory in this one versioned, machine-readable source. Record
 observation origin, title revision, mode, tested build/backend, scenario,
 outcome and evidence links. Link comparable observations and regressions
