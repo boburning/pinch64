@@ -1,0 +1,231 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Retire CPU instructions between externally visible ticks. The interpreter
+//! still sees each issue time and each live instruction. Only resident
+//! KSEG0 data loads and stores can touch memory. With the interrupt gate
+//! unchanged, no bus traffic and no device or timer due, only Random needs
+//! a batched update. Count is derived from guest time.
+
+use super::*;
+use crate::GuestTime;
+
+#[cfg(test)]
+mod tests;
+
+pub(super) struct Run {
+    pub(super) retired: u64,
+    pub(super) completed_slot: Result<Option<DelaySlot>, ExecutionExit>,
+}
+
+impl Machine {
+    /// Called after checking the request, outstanding debt and interrupts.
+    /// Leave the first scheduled observation to ordinary stepping.
+    pub(super) fn run_resident<const NATIVE: bool>(
+        &mut self,
+        request: &RunRequest,
+        retired: u64,
+    ) -> Option<Run> {
+        if request.stop_at.is_some()
+            || !self.cpu.pc.is_kseg0()
+            || self.devices.is_some()
+            || self.mi_repeat_active()
+            || self.mi_upper_active()
+            || self
+                .cpu_stall
+                .is_none_or(|s| s.invalidated_fetch || s.count_writeback.is_some())
+        {
+            return None;
+        }
+        let now = self.cpu.time;
+        let leading = self.rsp_lead.ahead_of(now);
+        if self
+            .rsp
+            .as_ref()
+            .is_some_and(|rsp| rsp.dma_active() || (!leading && !rsp.cpu_clock_idle()))
+        {
+            return None;
+        }
+        let cop0 = self.cop0.as_ref()?;
+        if cop0.operating_mode() != OperatingMode::Kernel || !cop0.cached_kseg0() {
+            return None;
+        }
+        let mut deadline = self.device_deadlines.next.min(cop0.next_timer_tick(now));
+        if let Some(event) = request.event_at {
+            deadline = deadline.min(event.ticks());
+        }
+        // Guard elapsed ticks, including stalls. The last tick of a lead
+        // is already clocked. A device's deadline is still due.
+        let mut room = deadline.saturating_sub(now.ticks() + 1);
+        if leading {
+            room = room.min(self.rsp_lead.through() - now.ticks());
+        }
+        if room < 2 {
+            return None;
+        }
+
+        let budget = request.instruction_budget - retired;
+        let mut count = 0;
+        let mut elapsed = 0;
+        let mut completed_slot = Ok(None);
+        while count < budget && elapsed < room {
+            let pc = self.cpu.pc;
+            if !pc.is_kseg0() || !pc.0.is_multiple_of(4) {
+                break;
+            }
+            let Some(word) = self
+                .icache
+                .as_ref()
+                .and_then(|cache| cache.read(pc, pc.direct_physical(true)?))
+            else {
+                break;
+            };
+            self.stall_accrued = 0;
+            let slot = self.cpu.delay_slot;
+            let op = word >> 26;
+            self.cpu.time = GuestTime::from_ticks(now.ticks() + elapsed);
+            let writeback = self.cpu_stall.expect("timed CPU").count_writeback;
+            let flow = match op {
+                0x20
+                | 0x21
+                | 0x23..=0x25
+                | 0x27..=0x29
+                | 0x2b
+                | 0x31
+                | 0x35
+                | 0x37
+                | 0x39
+                | 0x3d
+                | 0x3f => {
+                    if self.resident_transfer(word).is_none() {
+                        break;
+                    }
+                    InstructionFlow::Sequential
+                }
+                // Register operations, branches and traps. Restrict COP0
+                // to MFC0 Count and Status. No continuing issue can read
+                // Random, change the interrupt gate or move a deadline.
+                0..=0x11 | 0x14..=0x19 => {
+                    if op == 0x10 && !matches!(word & 0xffe0_ffff, 0x4000_4800 | 0x4000_6000) {
+                        break;
+                    }
+                    // Leave a branch in a delay slot to ordinary stepping.
+                    if slot.is_some()
+                        && (matches!(op, 1..=7 | 0x14..=0x17)
+                            || op == 0 && matches!(word & 63, 8 | 9)
+                            || op == 0x11 && (word >> 21) & 31 == 8)
+                    {
+                        break;
+                    }
+                    let Ok(flow) = self.execute(word) else {
+                        break;
+                    };
+                    flow
+                }
+                _ => break,
+            };
+            if let Err(exit) = self.finish_instruction(word, flow, writeback, false) {
+                // The exception is already delivered. Never reissue a
+                // faulting computation or count its instruction.
+                completed_slot = Err(exit);
+                break;
+            }
+            count += 1;
+            elapsed += 1;
+            // Preserve idle and backedge probes. The native engine also
+            // probes after a slot or a multi-clock stall.
+            if let Some(slot) = slot
+                && (NATIVE || self.idle_hint || slot.resume_pc.0 < slot.branch_pc.0)
+            {
+                completed_slot = Ok(Some(slot));
+                break;
+            }
+            // Consume only complete waits. If a cut might land inside
+            // one, leave the entire debt to the ordinary stall path.
+            let stall = self.cpu_stall.as_mut().expect("timed CPU");
+            let wait = u64::from(stall.pending);
+            if count == budget || wait >= room - elapsed || NATIVE && wait >= 2 {
+                break;
+            }
+            elapsed += wait;
+            stall.pending = 0;
+        }
+        if count == 0 && completed_slot.is_ok() {
+            return None;
+        }
+        self.cop0
+            .as_mut()
+            .expect("kernel profile")
+            .advance_without_timer(now, count);
+        self.cpu.time = GuestTime::from_ticks(now.ticks() + elapsed);
+        debug_assert!(!self.any_device_due(self.cpu.time));
+        Some(Run {
+            retired: count,
+            completed_slot,
+        })
+    }
+
+    /// Only aligned scalar accesses to resident KSEG0 RDRAM. Kernel mode
+    /// never reverses lanes. The live index and tag decide a hit even
+    /// if backing chip selection has changed. Check before writing.
+    fn resident_transfer(&mut self, word: u32) -> Option<()> {
+        let opcode = word >> 26;
+        let (access, width) = cpu_stall::data_transfer(opcode)?;
+        let base = self.cpu.gpr[(word as usize >> 21) & 31];
+        let address = VirtualAddress(base.wrapping_add_signed(i64::from(word as i16)));
+        if !address.is_kseg0() || !address.0.is_multiple_of(width) {
+            return None;
+        }
+        let physical = address.direct_physical(true)?;
+        let cop0 = self.cop0.as_ref()?;
+        let fp = Cop1MemoryOp::decode(opcode);
+        if physical.0 as usize >= self.ram.len()
+            || cop0.watch_matches(physical, access)
+            || fp.is_some() && !cop0.cop1_usable()
+        {
+            return None;
+        }
+        let line = self.dcache.as_mut()?.hit_mut(address, physical)?;
+        let rt = (word as usize >> 16) & 31;
+        if access == Access::Store {
+            let bytes = match fp {
+                Some(Cop1MemoryOp::StoreWord) => {
+                    u64::from(self.cop1.read_word(rt, cop0.full_fpr_width()))
+                }
+                Some(Cop1MemoryOp::StoreDoubleword) => {
+                    self.cop1.read_doubleword(rt, cop0.full_fpr_width())
+                }
+                _ => self.cpu.gpr[rt],
+            }
+            .to_be_bytes();
+            line.write(physical, &bytes[8 - width as usize..]);
+            self.charge_store_interlock();
+        } else {
+            // A COP1 load writes the selected FPR lane. Only a GPR
+            // load can interlock with an integer consumer.
+            let value = match opcode {
+                0x20 => line.read::<1>(physical)[0] as i8 as i64 as u64,
+                0x21 => i16::from_be_bytes(line.read(physical)) as i64 as u64,
+                0x23 => sign_extend_word(u32::from_be_bytes(line.read(physical))),
+                0x24 => u64::from(line.read::<1>(physical)[0]),
+                0x25 => u64::from(u16::from_be_bytes(line.read(physical))),
+                0x27 | 0x31 => u64::from(u32::from_be_bytes(line.read(physical))),
+                0x35 | 0x37 => u64::from_be_bytes(line.read(physical)),
+                _ => unreachable!("decoded scalar load"),
+            };
+            match fp {
+                Some(Cop1MemoryOp::LoadWord) => {
+                    self.cop1
+                        .write_word(rt, cop0.full_fpr_width(), value as u32)
+                }
+                Some(Cop1MemoryOp::LoadDoubleword) => {
+                    self.cop1.write_doubleword(rt, cop0.full_fpr_width(), value)
+                }
+                _ => {
+                    self.charge_load_interlock(rt);
+                    self.write_register(rt, value);
+                }
+            }
+        }
+        Some(())
+    }
+}
