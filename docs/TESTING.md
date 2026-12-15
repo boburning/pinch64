@@ -2160,6 +2160,19 @@ evidence for the resulting guest behavior.
 | Determinism and updates | Compare startup and continuation across reference and actually selected recompiled paths using identical effective settings and guest inputs. Replay qualified topology events and compare canonical device state and committed effects. Catalog updates leave active sessions stable and compatible states usable. Exercise older defaults with existing progress. Participating multiplayer modes reject mismatched effective topology or media and agree on accepted changes. Rewind/runahead/rollback qualification checks for speculative saves and duplicate output, or records why the path stays restricted. |
 | Shipped paths and ownership | Exercise clean offline startup, player-facing conflict/recovery, per-port overrides and adoption of Auto on standalone and a real supported libretro frontend. On standalone, set profile Rumble Pak and an exact-content port-2 Empty override, save port-2 Auto, then cold-relaunch. Compare the result with the resolver's default and with separately clearing the override to inherit. Check the other three ports and durable card bytes. Verify matching effective settings produce matching guest observations, including when host output capabilities differ. Cover refused or unsupported device negotiation and stable serialization with frontend-owned saves. Android tests lifecycle and permission loss under its own host qualification. |
 
+For the pre-boot choices, compare [inspection](REFERENCE_DIAGNOSTICS.md#cartridge-image-inspection)
+with `pinch64-core`'s `cartridge_ipl3` tests. The destination cases check
+the handoff register and video clock across byte orders. The FlashRAM
+guests check both silicon IDs, including the unknown-model fallback, then
+read progress after cold restart. Check raw and ZIP aliases of two
+authored payloads that share a header with the command below. They must
+keep distinct identities and the same inferred board. This check opens
+no writable saves.
+
+```sh
+cargo test --locked -p pinch64-host --features archive-content same_header_and_board
+```
+
 Choose a representative retail case for each meaningful mechanism, such as a
 verified Pak save workflow, required expanded memory, or a matched revision
 pair with changed rumble behavior. Use the [research cases](HARDWARE_RESEARCH.md#representative-revisions-and-modes)

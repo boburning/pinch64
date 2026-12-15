@@ -15,10 +15,11 @@ use std::sync::Arc;
 use sha2::{Digest, Sha256};
 
 use pinch64_core::{
-    AudioBatch, CONTROLLER_PAK_BYTES, CartridgeClock, CartridgeImage, CartridgeImageError,
-    ControllerState, EepromMode, ExceptionRegisters, ExecutionExit, ExpansionPakError,
-    GameBoyCartridge, Ipl3BootError, IsViewerAttachError, IsViewerOutput, Machine, Sc64AttachError,
-    SdCardImage, Snapshot, SnapshotError,
+    AudioBatch, BootTelevision, CONTROLLER_PAK_BYTES, CartridgeClock, CartridgeImage,
+    CartridgeImageError, ControllerState, EepromMode, ExceptionRegisters, ExecutionExit,
+    ExpansionPakError, FlashModel, GameBoyCartridge, Ipl3BootError, IsViewerAttachError,
+    IsViewerOutput, Machine, SaveBoard, SaveDevice, SaveSource, Sc64AttachError, SdCardImage,
+    Snapshot, SnapshotError,
 };
 
 /// The memory of one Controller Pak.
@@ -108,12 +109,12 @@ pub struct LaunchHardware {
 impl LaunchHardware {
     /// Resolve player preferences before opening writable media. The
     /// homebrew setting applies only to an explicitly declared EEPROM.
-    /// Return the memory evidence too, for reporting choices and conflicts.
+    /// The plan describes normal boot even if authentication later fails.
     pub fn for_play(
         image: &CartridgeImage,
         expansion_pak: Option<bool>,
         buffer_homebrew_eeprom: bool,
-    ) -> (Self, ExpansionPakUse) {
+    ) -> LaunchPlan {
         let usage = ExpansionPakUse::for_image(image);
         let hardware = Self {
             expansion_pak: usage.resolve(expansion_pak),
@@ -124,7 +125,79 @@ impl LaunchHardware {
             },
             ..Self::default()
         };
-        (hardware, usage)
+        LaunchPlan {
+            hardware,
+            requested_expansion: expansion_pak,
+            expansion_use: usage,
+            television: image.boot_television(),
+            save_board: image.save_board(),
+            joybus_clock: image.has_joybus_clock(),
+        }
+    }
+}
+
+/// Player choices and their evidence, before opening progress. Pass only
+/// `hardware` to the session with the same image. The core applies the
+/// image-derived settings itself. No field here grants save ownership.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct LaunchPlan {
+    pub hardware: LaunchHardware,
+    /// None means Auto. Keep an override separate from the image's needs.
+    pub requested_expansion: Option<bool>,
+    pub expansion_use: ExpansionPakUse,
+    pub television: BootTelevision,
+    pub save_board: Option<SaveBoard>,
+    pub joybus_clock: bool,
+}
+
+impl LaunchPlan {
+    /// Keep the request, evidence and resulting RDRAM size visible together.
+    pub fn memory_description(self) -> String {
+        let selection = match self.requested_expansion {
+            None => "auto",
+            Some(true) => "explicitly enabled",
+            Some(false) => "explicitly disabled",
+        };
+        let evidence = match self.expansion_use {
+            ExpansionPakUse::Unspecified => "unspecified",
+            ExpansionPakUse::Unused => "declared unused",
+            ExpansionPakUse::Recommended => "declared recommended",
+            ExpansionPakUse::Required => "declared required",
+            ExpansionPakUse::VerifiedRequired => "required by exact revision",
+        };
+        let mib = if self.hardware.expansion_pak { 8 } else { 4 };
+        format!("Expansion Pak {selection}, {evidence}, {mib} MiB RDRAM")
+    }
+
+    pub fn television_description(self) -> &'static str {
+        match self.television {
+            BootTelevision::PalDestination => "PAL (header destination)",
+            BootTelevision::NtscRegionFree => "NTSC (region-free ED declaration)",
+            BootTelevision::NtscDefault => "NTSC (default)",
+        }
+    }
+
+    pub fn save_board_description(self) -> String {
+        let Some(board) = self.save_board else {
+            return "unresolved".to_owned();
+        };
+        let source = match board.source {
+            SaveSource::Homebrew => "homebrew declaration",
+            SaveSource::HeaderHint => "header hint",
+        };
+        let (device, detail) = match board.device {
+            SaveDevice::Eeprom => (
+                "EEPROM",
+                match self.hardware.eeprom_mode {
+                    EepromMode::Timed => ", timed writes",
+                    EepromMode::Buffered => ", buffered writes",
+                },
+            ),
+            SaveDevice::Sram => ("SRAM", ""),
+            SaveDevice::FlashRam(FlashModel::Matsushita) => ("FlashRAM", ", Matsushita fallback"),
+            SaveDevice::FlashRam(FlashModel::Mx29l1100) => ("FlashRAM", ", MX29L1100"),
+        };
+        format!("{device}, {} bytes ({source}){detail}", board.bytes)
     }
 }
 
@@ -1849,14 +1922,20 @@ mod tests {
                 chunk.reverse();
             }
             let image = CartridgeImage::from_bytes(bytes).unwrap();
-            let (buffered, usage) = LaunchHardware::for_play(&image, None, true);
-            assert_eq!(usage, ExpansionPakUse::Unused);
-            assert!(!buffered.expansion_pak);
-            assert_eq!(buffered.eeprom_mode, EepromMode::Buffered);
-            let (timed, usage) = LaunchHardware::for_play(&image, Some(true), false);
-            assert_eq!(usage, ExpansionPakUse::Unused);
-            assert!(timed.expansion_pak);
-            assert_eq!(timed.eeprom_mode, EepromMode::Timed);
+            let buffered = LaunchHardware::for_play(&image, None, true);
+            assert_eq!(buffered.expansion_use, ExpansionPakUse::Unused);
+            assert_eq!(buffered.requested_expansion, None);
+            assert!(!buffered.hardware.expansion_pak);
+            assert_eq!(buffered.hardware.eeprom_mode, EepromMode::Buffered);
+            let timed = LaunchHardware::for_play(&image, Some(true), false);
+            assert_eq!(timed.expansion_use, ExpansionPakUse::Unused);
+            assert_eq!(timed.requested_expansion, Some(true));
+            assert!(timed.hardware.expansion_pak);
+            assert_eq!(timed.hardware.eeprom_mode, EepromMode::Timed);
+            assert_eq!(
+                timed.memory_description(),
+                "Expansion Pak explicitly enabled, declared unused, 8 MiB RDRAM"
+            );
         }
     }
 

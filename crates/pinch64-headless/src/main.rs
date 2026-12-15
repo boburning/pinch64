@@ -41,7 +41,7 @@ enum Command {
 
 #[derive(Subcommand)]
 enum CartridgeAction {
-    /// Validate the dump format and report normalized identity and raw header fields.
+    /// Report normalized identity, header fields and player hardware choices without booting.
     ///
     /// Automatic byte-order detection supports the standard PI timing signature.
     Inspect {
@@ -531,6 +531,18 @@ fn inspect_cartridge(path: &Path) -> Result<(), String> {
         Some(cic) => println!("CIC {}", cic.name()),
         None => println!("CIC unrecognized"),
     }
+    let plan = pinch64_host::LaunchHardware::for_play(&image, None, false);
+    println!("Television {}", plan.television_description());
+    println!("Cartridge save board {}", plan.save_board_description());
+    println!(
+        "Joybus clock {}",
+        if plan.joybus_clock {
+            "selected by header"
+        } else {
+            "none selected"
+        }
+    );
+    println!("Player default {}", plan.memory_description());
     Ok(())
 }
 

@@ -94,15 +94,17 @@ fn canonical_identity_hardware_and_save_match_raw_across_byte_orders() {
             assert_eq!(image.sha256(), expected);
             assert_eq!(image.bytes(), canonical);
             assert_eq!(image.save_capacity(), Some(32 * 1024));
-            let hardware = LaunchHardware {
-                expansion_pak: true,
-                ..LaunchHardware::default()
-            };
+            let plan = LaunchHardware::for_play(&image, None, false);
+            assert_eq!(
+                plan.save_board.unwrap().source,
+                pinch64_core::SaveSource::Homebrew
+            );
+            assert!(plan.hardware.expansion_pak);
             let progress = vec![0x85; 32 * 1024];
             let session = CartridgeSession::boot_image(
                 image,
                 Some(progress.clone().into_boxed_slice()),
-                hardware,
+                plan.hardware,
                 None,
             )
             .unwrap();
@@ -113,6 +115,60 @@ fn canonical_identity_hardware_and_save_match_raw_across_byte_orders() {
         assert_eq!(fs::read(&raw).unwrap(), bytes);
         assert_eq!(fs::read(&zip).unwrap(), packed);
         assert!(!scratch.0.join("subdir").exists());
+    }
+}
+
+#[test]
+fn same_header_and_board_across_archives_do_not_alias_modified_content() {
+    use pinch64_core::{BootTelevision, EepromMode, FlashModel, SaveBoard, SaveDevice, SaveSource};
+
+    let scratch = Scratch::new();
+    let mut original = game();
+    // Retail-style NAF header with a PAL destination. The revision
+    // bits must not act as ED region-free or Expansion Pak declarations.
+    original[0x3b..0x40].copy_from_slice(b"NAFP\x0e");
+    let mut modified = original.clone();
+    modified[0x1003] ^= 1;
+    assert_ne!(Sha256::digest(&original), Sha256::digest(&modified));
+    for bytes in [original, modified] {
+        let identity: [u8; 32] = Sha256::digest(&bytes).into();
+        for unit in [1, 2, 4] {
+            let mut dump = bytes.clone();
+            for chunk in dump.chunks_exact_mut(unit) {
+                chunk.reverse();
+            }
+            let zip = archive(CompressionMethod::Deflated, &[("game", &dump)]);
+            for path in [scratch.file("game", &dump), scratch.file("game.zip", &zip)] {
+                let image = ready(&path);
+                assert_eq!(image.sha256(), identity);
+                let plan = LaunchHardware::for_play(&image, Some(false), true);
+                assert_eq!(plan.requested_expansion, Some(false));
+                assert_eq!(plan.expansion_use, crate::ExpansionPakUse::Unspecified);
+                assert!(!plan.hardware.expansion_pak);
+                assert_eq!(
+                    plan.memory_description(),
+                    "Expansion Pak explicitly disabled, unspecified, 4 MiB RDRAM"
+                );
+                assert_eq!(plan.hardware.eeprom_mode, EepromMode::Timed);
+                assert_eq!(plan.television, BootTelevision::PalDestination);
+                assert!(plan.joybus_clock);
+                assert_eq!(
+                    plan.save_board,
+                    Some(SaveBoard {
+                        device: SaveDevice::FlashRam(FlashModel::Mx29l1100),
+                        source: SaveSource::HeaderHint,
+                        bytes: 131072,
+                    })
+                );
+                let session =
+                    CartridgeSession::boot_image(image, None, plan.hardware, None).unwrap();
+                assert_eq!(session.cartridge_sha256(), identity);
+                assert_eq!(session.hardware(), plan.hardware);
+                assert!(session.machine().uses_pal_video_clock());
+                assert!(session.cartridge_clock().is_some());
+                assert_eq!(session.save().unwrap().len(), 131072);
+            }
+        }
     }
 }
 

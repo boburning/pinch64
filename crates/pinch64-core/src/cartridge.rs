@@ -16,6 +16,21 @@ pub(crate) const SRAM_BYTES: usize = 32 * 1024;
 pub(crate) const BANKED_SRAM_BYTES: usize = 3 * SRAM_BYTES;
 pub(crate) const LINEAR_SRAM_BYTES: usize = 128 * 1024;
 
+/// Television profile for normal cartridge boot, including the reason.
+/// The NTSC default also covers absent and unrecognized destination codes.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum BootTelevision {
+    PalDestination,
+    NtscDefault,
+    NtscRegionFree,
+}
+
+impl BootTelevision {
+    pub fn is_pal(self) -> bool {
+        self == Self::PalDestination
+    }
+}
+
 /// Cartridge progress storage selected for boot, independent of the
 /// frontend's file layout and any controller accessories.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -29,7 +44,9 @@ pub struct SaveBoard {
 pub enum SaveDevice {
     Eeprom,
     Sram,
-    FlashRam,
+    /// The effective chip model. An ED declaration only selects FlashRAM.
+    /// Both that case and unknown retail models use the Matsushita fallback.
+    FlashRam(Model),
 }
 
 /// Programming behavior of an EEPROM selected at cold boot. This never
@@ -182,14 +199,28 @@ impl CartridgeImage {
         self.sha256
     }
 
-    /// Report the boot selection without exposing internal chip models.
+    /// The same header rule used for the IPL3 handoff and video clock.
+    pub fn boot_television(&self) -> BootTelevision {
+        let header = self.header();
+        if header.game_code[1..3] == *b"ED" && header.version & 2 != 0 {
+            return BootTelevision::NtscRegionFree;
+        }
+        match header.game_code[3] {
+            b'D' | b'F' | b'H' | b'I' | b'L' | b'P' | b'S' | b'U' | b'W' | b'X' | b'Y' | b'Z' => {
+                BootTelevision::PalDestination
+            }
+            _ => BootTelevision::NtscDefault,
+        }
+    }
+
+    /// Report the save hardware selected for normal boot.
     /// This does not authenticate the boot code or validate existing media.
     pub fn save_board(&self) -> Option<SaveBoard> {
         self.resolve_save().map(|(config, source)| SaveBoard {
             device: match config {
                 SaveConfiguration::Eeprom(_) => SaveDevice::Eeprom,
                 SaveConfiguration::Sram(_) => SaveDevice::Sram,
-                SaveConfiguration::Flash(_) => SaveDevice::FlashRam,
+                SaveConfiguration::Flash(model) => SaveDevice::FlashRam(model),
             },
             bytes: config.byte_count(),
             source,
@@ -275,7 +306,7 @@ mod tests {
             (2, SaveDevice::Eeprom, 2048),
             (3, SaveDevice::Sram, 32768),
             (4, SaveDevice::Sram, 98304),
-            (5, SaveDevice::FlashRam, 131072),
+            (5, SaveDevice::FlashRam(Model::Matsushita), 131072),
             (6, SaveDevice::Sram, 131072),
         ] {
             for unit in [1, 2, 4] {
@@ -319,7 +350,7 @@ mod tests {
             assert_eq!(
                 cartridge.save_board(),
                 Some(SaveBoard {
-                    device: SaveDevice::FlashRam,
+                    device: SaveDevice::FlashRam(model),
                     bytes: 128 * 1024,
                     source: if game_code == b"NEDJ" {
                         SaveSource::Homebrew

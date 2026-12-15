@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use pinch64_core::{
-    CartridgeImage, EepromMode, ExecutionExit, GuestTime, Ipl3BootError, Machine, PhysicalAddress,
-    RdpOutput, RunReport, RunRequest, Snapshot, SnapshotError, VirtualAddress,
+    BootTelevision, CartridgeImage, EepromMode, ExecutionExit, FlashModel, GuestTime,
+    Ipl3BootError, Machine, PhysicalAddress, RdpOutput, RunReport, RunRequest, SaveDevice,
+    SaveSource, Snapshot, SnapshotError, VirtualAddress,
 };
 
 const LIBDRAGON: &[u8; 4096] = include_bytes!("fixtures/libdragon-ipl3-compat.z64");
@@ -821,12 +822,21 @@ fn production_ipl3_replays_pcm_generated_by_the_rsp_and_consumed_by_ai() {
 
 #[test]
 fn production_ipl3_guest_reads_programmed_flashram_after_cold_restart() {
-    check_flashram_cold_restart(
-        b"\0EDE\x50",
-        0x9180,
-        0x1111_8001_0032_00f1,
-        [0x0001_0001, 0x0001_0001, 0x0084_0084],
-    );
+    // The ED declaration names a board, not a chip. The pinned ares
+    // table lists NMQ as Flash with an unknown model. Both use Pinch64's
+    // Matsushita fallback, with different evidence for the board.
+    for (header, source) in [
+        (b"\0EDE\x50", SaveSource::Homebrew),
+        (b"NMQE\0", SaveSource::HeaderHint),
+    ] {
+        check_flashram_cold_restart(
+            header,
+            (FlashModel::Matsushita, source),
+            0x9180,
+            0x1111_8001_0032_00f1,
+            [0x0001_0001, 0x0001_0001, 0x0084_0084],
+        );
+    }
 }
 
 #[test]
@@ -837,6 +847,7 @@ fn production_ipl3_guest_reads_programmed_mx29l1100_after_cold_restart() {
     // The pinned ares flash.cpp returns the last halfword read before A5.
     check_flashram_cold_restart(
         b"NZSJ\0",
+        (FlashModel::Mx29l1100, SaveSource::HeaderHint),
         0x48c0,
         0x1111_8001_00c2_001e,
         [0xcdef_000d, 0x000d_000d, 0x008c_008c],
@@ -845,6 +856,7 @@ fn production_ipl3_guest_reads_programmed_mx29l1100_after_cold_restart() {
 
 fn check_flashram_cold_restart(
     header: &[u8; 5],
+    (model, source): (FlashModel, SaveSource),
     array_pi_offset: u32,
     silicon_id: u64,
     [first_busy, busy, ready]: [u64; 3],
@@ -962,6 +974,10 @@ fn check_flashram_cold_restart(
     };
 
     let cartridge = CartridgeImage::from_bytes(rom.clone()).unwrap();
+    let board = cartridge.save_board().unwrap();
+    assert_eq!(board.device, SaveDevice::FlashRam(model));
+    assert_eq!(board.source, source);
+    assert_eq!(board.bytes, 131072);
     let mut first = Machine::start_cartridge_ipl3(cartridge).unwrap();
     assert_eq!(first.observe_cpu().pc, IPL3_ENTRY);
     assert!(!first.cartridge_save_busy());
@@ -1314,16 +1330,18 @@ fn pal_cic_7101_authenticates_the_shared_ipl3_and_hands_off_pal_television_type(
 fn declared_destination_selects_the_qualified_ipl3_console_profile() {
     // ROM Header rev. 5943 and the pinned ares country mapping. Ordinary
     // image revision bits do not act as homebrew region-free flags.
-    for (id, destination, flags, television) in [
-        (*b"SM", b'P', 2, 0), // Europe PAL, normal ROM revision
-        (*b"SM", b'W', 0, 0), // Scandinavia PAL
-        (*b"SM", b'E', 0, 1), // North America NTSC
-        (*b"SM", b'J', 0, 1), // Japan NTSC
-        (*b"ED", b'P', 2, 1), // explicitly region-free, default profile
-        (*b"ED", b'P', 0, 0), // homebrew can request PAL
-        (*b"ED", 0, 0, 1),    // no specified region
-        (*b"SM", 0xab, 0, 1), // unknown destination retains the fallback
-    ] {
+    use BootTelevision::{NtscDefault, NtscRegionFree, PalDestination};
+    let pal = b"DFHILPSUWXYZ"
+        .iter()
+        .map(|&destination| (*b"SM", destination, 2, PalDestination, 0));
+    for (id, destination, flags, profile, television) in pal.chain([
+        (*b"SM", b'E', 0, NtscDefault, 1),
+        (*b"SM", b'J', 0, NtscDefault, 1),
+        (*b"ED", b'P', 2, NtscRegionFree, 1),
+        (*b"ED", b'P', 0, PalDestination, 0),
+        (*b"ED", 0, 0, NtscDefault, 1),
+        (*b"SM", 0xab, 0, NtscDefault, 1),
+    ]) {
         for unit in [1, 2, 4] {
             let mut bytes = LIBDRAGON.to_vec();
             bytes[0x3c..0x3e].copy_from_slice(&id);
@@ -1333,11 +1351,13 @@ fn declared_destination_selects_the_qualified_ipl3_console_profile() {
                 chunk.reverse();
             }
             let image = CartridgeImage::from_bytes(bytes).unwrap();
+            assert_eq!(image.boot_television(), profile);
             let machine = Machine::start_cartridge_ipl3(image).unwrap();
             let cpu = machine.observe_cpu();
             assert_eq!(cpu.pc, IPL3_ENTRY);
             assert_eq!(cpu.time.ticks(), 0);
             assert_eq!(cpu.register(20), Some(television));
+            assert_eq!(machine.uses_pal_video_clock(), television == 0);
             assert_eq!(cpu.register(22), Some(0x3f));
         }
     }
