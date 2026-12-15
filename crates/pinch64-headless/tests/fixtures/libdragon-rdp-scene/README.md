@@ -66,11 +66,12 @@ The ROM links code from three sources besides the Pinch64 source:
   string, time and locale functions) and `floor` and `floorf` from `libm.a`.
   Most carry permissive notices collected in newlib's
   [`COPYING.NEWLIB`](COPYING.NEWLIB). That file is copied here unchanged from
-  the release tarball, SHA-256
-  `0c166a39e1bf0951dfafcd68949fe0e4b6d3658081d6282f39aeefc6310f2f13`.
+  the release tarball (tarball SHA-256
+  `0c166a39e1bf0951dfafcd68949fe0e4b6d3658081d6282f39aeefc6310f2f13`).
   The MIPS `memcpy`, `memset` and `strcmp` (BSD-3-Clause, MIPS Technologies
   and Imagination Technologies) and `funopen` (Eric Blake) carry notices
-  that file lacks. [`NOTICE-newlib-extra.txt`](NOTICE-newlib-extra.txt)
+  that file lacks, and `strlcpy` and `locale` carry holder lines or years
+  that differ from it. [`NOTICE-newlib-extra.txt`](NOTICE-newlib-extra.txt)
   copies them verbatim from their sources.
 - **GCC 16.2.0**: `crti.o`, `crtbegin.o` and the matching end files, under
   the GCC Runtime Library Exception. That exception allows the combined
@@ -82,10 +83,12 @@ build above. The combination is GPL-3.0-or-later.
 ## Expectations
 
 The test derives every expected value from the scene's geometry and the
-Programming Manual's rules. None comes from a renderer's output.
+Programming Manual's rules, except the scanout placement described below.
+None comes from a renderer's output. The RDP evaluates Z and S at a pixel's
+integer x, not at its center, and the formulas below use that.
 
-- **Depth.** The planes cross at x = 80. The guest reads row 40, away from
-  the quads' diagonal seams. Pixels 20..=79 are red and 81..=139 are green.
+- **Depth.** The planes cross at x = 80, about 29 pixels from where each
+  quad's diagonal seam crosses row 40, the row the guest reads. Pixels 20..=79 are red and 81..=139 are green.
   At x = 80 the planes tie, so either color may win there. Pixels 19 and 140
   keep the clear values, because the left edge is inclusive and the right
   edge is exclusive. Each stored Z decodes, through the manual's 14-bit
@@ -107,7 +110,7 @@ Programming Manual's rules. None comes from a renderer's output.
   8-bit scale, because a 5-bit value `4i` widens to `33i`. The 5-bit S
   fraction floors by up to 33/32 and the filter rounds by up to 1/2. The
   setup and edge walk can also be one fraction step, 33/32, off either way,
-  so the test allows 2.6 on rows 149 and 150. S steps 1.6 fraction steps
+  so the test allows 2.6 below and 1.6 above on rows 149 and 150. S steps 1.6 fraction steps
   per pixel, so the output must also rise at every pixel. Point sampling
   would instead give runs of 20 equal pixels.
 

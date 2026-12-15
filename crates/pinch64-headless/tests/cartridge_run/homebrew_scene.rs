@@ -8,9 +8,10 @@
 //! The fixture README derives each expectation from the scene's geometry and
 //! the Programming Manual's rules: interpolated depth and its crossing,
 //! coverage 4 under a top edge on a half pixel, and bilinear filtering that is
-//! linear in S. No expected value comes from a renderer's output. The VI
-//! checks use the placement measured on this ROM's 320x240 mode: twice as
-//! wide, and one line lower.
+//! linear in S. No expected value comes from a renderer's output, except
+//! the VI placement: the scanout checks use the placement measured on this
+//! ROM's 320x240 mode in Pinch64, twice as wide and one line lower, and
+//! compare it with the pixels the guest read back.
 
 use super::*;
 
@@ -86,8 +87,9 @@ fn coverage(pixel: u32) -> u32 {
 }
 
 fn check_depth(readback: &Readback, mismatches: &mut Vec<String>) {
-    // Row 40 stays clear of the quads' diagonal seams. At x = 80 the two
-    // planes tie, so either color may win there.
+    // The crossing at x = 80 lies about 29 pixels from where the quads'
+    // diagonal seams cross row 40. The two planes tie there, so either
+    // color may win.
     for x in 19..=140 {
         let pixel = readback.pixel(x, 40);
         let allowed: &[u32] = match x {
@@ -178,10 +180,11 @@ fn check_filter(readback: &Readback, mismatches: &mut Vec<String>) {
             let pixel = readback.pixel(x, y);
             let value = channel(pixel, 24);
             let solid = [16, 8].iter().all(|&shift| channel(pixel, shift) == value);
-            // The 5-bit S fraction floors by up to 33/32, the filter rounds
-            // by up to 1/2, and the setup and edge walk can be one fraction
-            // step (33/32) off either way.
-            if (f64::from(value) - 33.0 * s).abs() > 2.6 || !solid || coverage(pixel) != 7 {
+            // The 5-bit S fraction floors by up to 33/32 and the filter
+            // rounds by up to 1/2. The setup and edge walk can be one
+            // fraction step (33/32) off either way.
+            let error = f64::from(value) - 33.0 * s;
+            if !(-2.6..=1.6).contains(&error) || !solid || coverage(pixel) != 7 {
                 mismatches.push(format!(
                     "filter ({x}, {y}): {pixel:#010x}, expected {:.2}",
                     33.0 * s
