@@ -211,8 +211,10 @@ A terminal JR through register 31 uses the live value produced by the
 prefix. Only admit a slot proved to preserve register 31, so the value
 at exit is also the target sampled before the slot. A refused slot owes
 that same target. No call pairing or target alignment is assumed.
-Other register jumps, likely branches, conditional links and nested
-control flow remain outside this path.
+A block ending this way needs at least four words, including the return
+and slot. This admits short leaves such as a cached COP1 store and
+reload. Other blocks still need six words. Other register jumps, likely
+branches, conditional links and nested control flow remain outside this path.
 
 A short prefix with a forward conditional can continue along the resident
 fallthrough path. Generated code tests the saved predicate after the slot

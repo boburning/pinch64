@@ -326,7 +326,16 @@ fn discover(
         });
         previous = producer;
     }
-    if words.len() < MIN_WORDS {
+    // Short leaves can still retire the entire body and return in
+    // one entry. Keep the usual floor for other prefixes and calls.
+    let minimum = match exits.last()?.branch {
+        Some(Branch {
+            target: Target::LinkRegister,
+            ..
+        }) => 4,
+        _ => MIN_WORDS,
+    };
+    if words.len() < minimum {
         return None;
     }
     *attempts += 1;

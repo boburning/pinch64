@@ -1335,7 +1335,9 @@ Repeat with `leaves` for a callee long enough to generate its return.
 The branch slot tests vary register 31 in the prefix of one cached JR
 block, including an unaligned target and a refused store. Verify the
 pending target before retry and leave slots that replace the link to
-ordinary execution.
+ordinary execution. The [short return test](../crates/pinch64-core/src/reference/native_tests/hot_cop1.rs)
+checks a cached SWC1, LWC1, JR and ADDIU in five clocks. A cold reload
+must preserve the store and its one-clock interlock before retry.
 
 The [backedge tests](../crates/pinch64-core/src/reference/native_tests/hot_backedge.rs)
 use two linked nodes. Check five passes in one generated entry, including the
