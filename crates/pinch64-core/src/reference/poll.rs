@@ -162,6 +162,7 @@ impl Machine {
             || self.rdp_output_deferred()
             || self.cpu_stall.is_some_and(|s| s != Default::default())
             || self.mi_repeat_active()
+            || !leading && self.rsp_or_dma_active()
             || !self.cached_kseg0(start)
         {
             return None;
@@ -181,18 +182,21 @@ impl Machine {
         let initial = self.cop0.as_ref()?;
         let mut cop0 = *initial;
         let mut gpr = self.cpu.gpr;
+        // Reading the head proved cached KSEG0 in kernel mode. Only IE
+        // may change. Still check each target, alignment and live tag.
+        let cache = self.icache.as_ref()?;
         let mut lines = Lines::default();
         let mut pc = start;
         let mut resume = None;
         let mut producer: Option<Producer> = None;
         let mut sample: Option<Sample> = None;
         let mut stalls = 0u64;
-        let mut saw_status = false;
+        let mut needs_status = leading;
         for retired in 1..=MAX_ISSUES {
-            if !pc.is_kseg0() {
+            if !pc.is_kseg0() || !pc.0.is_multiple_of(4) {
                 return None;
             }
-            let word = self.cached_kernel_instruction(pc)?;
+            let word = cache.read(pc, pc.direct_physical(true)?)?;
             let stored = matches!(producer, Some(Producer::CachedStore));
             if let Some(previous) = producer.take() {
                 stalls += u64::from(previous.internal_wait(word));
@@ -295,7 +299,6 @@ impl Machine {
                             || !matches!(width, DataWidth::Word)
                             || p.0 & 3 != 0
                             || self.mi_upper_active()
-                            || !leading && self.rsp_or_dma_active()
                             || cop0.watch_matches(p, Access::Load)
                         {
                             return None;
@@ -312,7 +315,7 @@ impl Machine {
                             if leading && register != Rsp::SP_STATUS {
                                 return None;
                             }
-                            saw_status |= register == Rsp::SP_STATUS;
+                            needs_status = false;
                             stalls += u64::from(cpu_stall::UNCACHED_ACCESS);
                             rsp.status_or_pc(register)?
                         };
@@ -340,7 +343,7 @@ impl Machine {
             // boundary if the final instruction produces any other result.
             // A register wait can pay for checking even a short loop.
             // Do not extend other idle projections to an active RSP.
-            if leading && !saw_status
+            if needs_status
                 || !leading && retired <= 24
                 || sample.is_some()
                 || producer.is_some_and(|p| p.internal_wait(head) != 0)

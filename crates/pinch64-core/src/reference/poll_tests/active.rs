@@ -130,9 +130,17 @@ fn active_poll_caller_rechecks_the_lead_and_every_sp_address() {
     m.cop0.as_mut().unwrap().watch_lo = 0;
     // Changing the return target must also invalidate the proof.
     line[4..8].copy_from_slice(&0x00c0_0008u32.to_be_bytes()); // jr a2
-    m.cpu.gpr[6] = 0xffff_ffff_8000_0800;
     m.icache.as_mut().unwrap().fill(pc, physical, line);
-    assert_eq!(m.skip_idle_loop(&request, 0), 0);
+    m.cpu.gpr[6] = LOOP_PC.0 + 12;
+    assert!(m.cached_poll_cost(&request, 1000).is_some());
+    for target in [
+        0xffff_ffff_8000_0800, // missing line
+        0xffff_ffff_a000_042c, // uncached alias of the return
+        LOOP_PC.0 + 31,        // unaligned, at the end of a resident line
+    ] {
+        m.cpu.gpr[6] = target;
+        assert_eq!(m.skip_idle_loop(&request, 0), 0, "{target:x}");
+    }
     m.icache.as_mut().unwrap().restore_line(pc, original);
     let through = m.rsp_lead.through();
     let laps = (through - START) / 47;
