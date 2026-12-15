@@ -114,8 +114,26 @@ pub struct RunOptions<'a> {
 
 #[derive(serde::Serialize)]
 struct Poll {
+    count: u64,
+    #[serde(flatten)]
+    last: PollReply,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    first: Option<PollReply>,
+}
+
+#[derive(serde::Serialize)]
+struct PollReply {
     guest_ticks: u64,
     bytes: Box<[u8]>,
+}
+
+impl PollReply {
+    fn new((time, bytes): (pinch64_core::GuestTime, &[u8])) -> Self {
+        Self {
+            guest_ticks: time.ticks(),
+            bytes: bytes.into(),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -519,9 +537,9 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         if let Some(interval) = options.cpu_interval.filter(|i| i.after_request == index) {
             interval_start = Some(interval.begin(native.as_mut().expect("native engine required")));
         }
-        let poll_start = options
-            .controller_polls
-            .then(|| session.machine().observe_cpu().time.ticks());
+        if options.controller_polls {
+            session.begin_controller_polls();
+        }
         let ports = script.as_ref().map_or_else(
             || [Some(ControllerState::default()), None, None, None],
             |script| script.ports_at(u64::from(index)),
@@ -595,14 +613,13 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                 ("halted", None)
             }
         };
-        // Poll history survives disconnects. Include only RD64B issues
-        // from this request, as in desktop control's per-field report.
-        let polls = poll_start.map(|start| {
+        let polls = options.controller_polls.then(|| {
             Box::new(std::array::from_fn(|port| {
-                let (time, bytes) = session.machine().last_cartridge_poll(port)?;
-                (time.ticks() >= start).then(|| Poll {
-                    guest_ticks: time.ticks(),
-                    bytes: bytes.into(),
+                let polls = session.machine().cartridge_polls(port)?;
+                Some(Poll {
+                    count: polls.count,
+                    last: PollReply::new(polls.last),
+                    first: (polls.count > 1).then(|| PollReply::new(polls.first)),
                 })
             }))
         });

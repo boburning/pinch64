@@ -95,11 +95,31 @@ struct Controller {
     address_error: bool,
 }
 
-#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 struct Poll {
     time: GuestTime,
     reply: [u8; 4],
     received: usize,
+}
+
+impl Poll {
+    fn observed(&self) -> (GuestTime, &[u8]) {
+        (self.time, &self.reply[..self.received])
+    }
+}
+
+#[derive(Clone, Copy)]
+struct PollStart {
+    first: Poll,
+    count: u64,
+}
+
+/// Connected Joybus reads of one cartridge controller in an observation
+/// window. Each sample gives the RD64B issue tick and bytes the PIF received.
+pub struct ControllerPolls<'a> {
+    pub count: u64,
+    pub first: (GuestTime, &'a [u8]),
+    pub last: (GuestTime, &'a [u8]),
 }
 
 #[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
@@ -107,6 +127,10 @@ struct CartridgeJoybus {
     // Diagnostic history only. Like the sampled input it follows in-memory
     // snapshots, but it cannot affect continuation and is not fingerprinted.
     last_polls: [Option<Poll>; joybus::PORTS],
+    // A diagnostic window starts explicitly, including after a restore.
+    // Reuse the historical last reply instead of collecting a log.
+    #[serde(skip)]
+    poll_window: Option<Box<[Option<PollStart>; joybus::PORTS]>>,
     eeprom: Option<Eeprom>,
     clock: Option<JoybusClock>,
     controller_pak: Option<ControllerPak>,
@@ -234,25 +258,23 @@ struct Port<'a> {
     time: GuestTime,
     input: ControllerState,
     origin: &'a mut [i8; 2],
-    last_poll: &'a mut Option<Poll>,
     address_error: &'a mut bool,
     pak: Option<&'a mut ControllerPak>,
 }
 
 impl Port<'_> {
     /// Run a parsed controller packet with the qualified poll reply.
-    /// Return whether it sampled the held input.
-    fn exchange(self, packet: &mut [u8], reply: &[u8; 4]) -> bool {
+    /// Return a sample only when this packet polled the held input.
+    fn exchange(self, packet: &mut [u8], reply: &[u8; 4]) -> Option<Poll> {
         match packet[2] {
             1 => {
                 let received = joybus::receive(packet, reply);
-                *self.last_poll = Some(Poll {
+                *self.address_error = false;
+                return Some(Poll {
                     time: self.time,
                     reply: *reply,
                     received,
                 });
-                *self.address_error = false;
-                return true;
             }
             2 | 3 => *self.address_error = ControllerPak::exchange(self.pak, packet, self.time),
             command => {
@@ -267,7 +289,7 @@ impl Port<'_> {
                 );
             }
         }
-        false
+        None
     }
 }
 
@@ -1168,8 +1190,38 @@ impl Si {
         let Joybus::Cartridge(cartridge) = &self.joybus else {
             return None;
         };
-        let poll = cartridge.last_polls.get(port)?.as_ref()?;
-        Some((poll.time, &poll.reply[..poll.received]))
+        Some(cartridge.last_polls.get(port)?.as_ref()?.observed())
+    }
+
+    /// Keep the historical reply, but never transfer the caller's active
+    /// observation to a new machine through an in-memory checkpoint.
+    pub(crate) fn snapshot(&self) -> Self {
+        let mut state = self.clone();
+        if let Joybus::Cartridge(cartridge) = &mut state.joybus {
+            cartridge.poll_window = None;
+        }
+        state
+    }
+
+    pub(super) fn begin_poll_window(&mut self) {
+        if let Joybus::Cartridge(cartridge) = &mut self.joybus {
+            cartridge
+                .poll_window
+                .get_or_insert_with(Default::default)
+                .fill(None);
+        }
+    }
+
+    pub(super) fn polls(&self, port: usize) -> Option<ControllerPolls<'_>> {
+        let Joybus::Cartridge(cartridge) = &self.joybus else {
+            return None;
+        };
+        let start = cartridge.poll_window.as_ref()?.get(port)?.as_ref()?;
+        Some(ControllerPolls {
+            count: start.count,
+            first: start.first.observed(),
+            last: self.last_poll(port)?,
+        })
     }
 
     pub(super) fn last_sample(&self) -> Option<GuestTime> {
@@ -1290,7 +1342,7 @@ impl Si {
                 // A `00 00` header sends and receives nothing.
                 continue;
             }
-            match channel {
+            let poll = match channel {
                 0 => {
                     if cartridge.controller_unplugged {
                         packet[1] |= 0x80;
@@ -1298,15 +1350,12 @@ impl Si {
                     }
                     let port = Port {
                         time,
-                        last_poll: &mut cartridge.last_polls[channel],
                         input: self.controller,
                         origin: &mut cartridge.controller_origin,
                         address_error: &mut cartridge.controller_address_error,
                         pak: cartridge.controller_pak.as_mut(),
                     };
-                    if port.exchange(packet, &replies[0]) {
-                        self.sampled_at = Some(time);
-                    }
+                    port.exchange(packet, &replies[0])
                 }
                 1..joybus::PORTS => {
                     let Some(controller) = &mut cartridge.controllers[channel - 1] else {
@@ -1315,15 +1364,12 @@ impl Si {
                     };
                     let port = Port {
                         time,
-                        last_poll: &mut cartridge.last_polls[channel],
                         input: controller.input,
                         origin: &mut controller.origin,
                         address_error: &mut controller.address_error,
                         pak: cartridge.paks[channel - 1].as_mut(),
                     };
-                    if port.exchange(packet, &replies[channel]) {
-                        self.sampled_at = Some(time);
-                    }
+                    port.exchange(packet, &replies[channel])
                 }
                 joybus::EEPROM_CHANNEL => {
                     if let Some(clock) = &mut cartridge.clock
@@ -1341,8 +1387,23 @@ impl Si {
                     } else {
                         packet[1] |= 0x80;
                     }
+                    None
                 }
-                _ => packet[1] |= 0x80,
+                _ => {
+                    packet[1] |= 0x80;
+                    None
+                }
+            };
+            if let Some(poll) = poll {
+                self.sampled_at = Some(time);
+                cartridge.last_polls[channel] = Some(poll);
+                if let Some(window) = &mut cartridge.poll_window {
+                    let start = window[channel].get_or_insert(PollStart {
+                        first: poll,
+                        count: 0,
+                    });
+                    start.count += 1;
+                }
             }
         }
         Some(transfer)
