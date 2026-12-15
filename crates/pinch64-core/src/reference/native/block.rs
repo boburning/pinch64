@@ -226,6 +226,19 @@ fn decode(
             },
             None,
         ),
+        Action::Merge {
+            register,
+            base,
+            displacement,
+            transfer,
+        } if transfer.access == crate::Access::Load && transfer.width == 4 => (
+            Step::MergeLoad {
+                output: register,
+                address: address(base, displacement),
+                tag,
+            },
+            (register != 0).then_some(Producer::Load(register)),
+        ),
         Action::Load {
             output,
             base,
@@ -470,9 +483,11 @@ impl Memory<'_> {
         match opcode {
             0x20 => self.checked(0x20, raw, value),
             0x21 => self.checked(0x21, raw, value),
+            0x22 => self.checked(0x22, raw, value),
             0x23 => self.checked(0x23, raw, value),
             0x24 => self.checked(0x24, raw, value),
             0x25 => self.checked(0x25, raw, value),
+            0x26 => self.checked(0x26, raw, value),
             0x27 => self.checked(0x27, raw, value),
             0x28 => self.checked(0x28, raw, value),
             0x29 => self.checked(0x29, raw, value),
@@ -515,6 +530,21 @@ impl Memory<'_> {
                     half as i16 as i64 as u64
                 } else {
                     u64::from(half)
+                }
+            }
+            0x22 | 0x26 => {
+                // Guard the original address first. The selected bytes stay
+                // within its aligned word, hence within this same cache line.
+                let (start, lanes) = Machine::merge_lanes(physical, 4, opcode == 0x22);
+                let mut bytes = value.to_be_bytes();
+                let loads_sign = lanes.start == 4;
+                bytes[lanes.clone()].copy_from_slice(line.read_bytes(start, lanes.len()));
+                stats.reads += 1;
+                let merged = u64::from_be_bytes(bytes);
+                if loads_sign {
+                    merged as i32 as i64 as u64
+                } else {
+                    merged
                 }
             }
             0x23 | 0x27 | 0x31 => {

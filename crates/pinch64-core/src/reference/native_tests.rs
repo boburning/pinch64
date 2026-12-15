@@ -37,6 +37,8 @@ mod hot_compare;
 mod hot_cop1;
 #[path = "native_tests/hot_doubleword.rs"]
 mod hot_doubleword;
+#[path = "native_tests/hot_merge.rs"]
+mod hot_merge;
 #[path = "native_tests/hot_moves.rs"]
 mod hot_moves;
 #[path = "native_tests/hot_product.rs"]

@@ -171,7 +171,11 @@ resumes partway through the wait. All outstanding clocks are still due.
 It lowers a bounded resident prefix through the shared decoder, including
 integer operations, selected COP1 operations and memory accesses whose
 addresses depend on earlier loads. Integer transfers include aligned LD
-and SD on cached KSEG0 hits. A load returns all 64 bits independently of
+and SD on cached KSEG0 hits. LWL and LWR can each retire independently.
+The handler checks the original byte address and merges only the selected
+lanes into the live register. Loading the word sign bit sign-extends the
+result. A partial LWR preserves the upper bits. Each successful instruction
+counts as one word read. A load returns all 64 bits independently of
 the handler's success flag. The synchronous handler checks the live cache
 and protection state on every transfer. A refusal leaves that instruction
 to ordinary execution.
