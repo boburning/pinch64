@@ -29,11 +29,11 @@ def round_result(output, halt=None, code=1, fields=2, interrupted=False):
 
 
 class RoundTests(unittest.TestCase):
-    def run_until_error(self, expected, commands):
+    def run_until_error(self, expected, commands, *options):
         with tempfile.TemporaryDirectory() as root:
             out = Path(root)
             argv = ["walk.py", root, "pinch64", root, "--fields", "2",
-                    "--build-timeout", "10", "--run-timeout", "20"]
+                    "--build-timeout", "10", "--run-timeout", "20", *options]
             with patch.object(sys, "argv", argv), patch.object(
                 walk, "run_identity", return_value={"skip_patch_sha256": "test"}
             ), patch.object(
@@ -57,6 +57,23 @@ class RoundTests(unittest.TestCase):
         )
         self.assertEqual(skips, {"Probe": "unsupported_instruction (PC 0x0000000000000020)"})
         self.assertEqual(output, repeated)
+
+    def test_a_static_hint_cannot_attribute_or_rewrite_a_skip(self):
+        stop = {"kind": "unsupported_instruction", "pc": "0xFFFFFFFF80001204",
+                "detail": "word 0x10800008", "ticks": 10}
+        observed = round_result("Running Probe...\n", halt=stop, fields=1)
+        payload = json.loads(observed.stdout)
+        payload["cartridge_sha256"] = "a" * 64
+        for hint in (None, ("SomeOtherTest::run", 4, 0x1604)):
+            with self.subTest(hint=hint), patch.object(walk, "stop_location", return_value=hint) as locate:
+                skips, _ = self.run_until_error(
+                    "building the ROM failed", [result(), result(json.dumps(payload), 1), result(code=1)],
+                    "--explain-stops", "llvm-readobj",
+                )
+                locate.assert_called_once()
+                self.assertEqual(skips, {
+                    "Probe": "unsupported_instruction: word 0x10800008 (PC 0xFFFFFFFF80001204)",
+                })
 
     def test_host_failures_do_not_turn_into_blocked_tests(self):
         text = "Running Probe...\n"

@@ -457,6 +457,7 @@ execution.
 | cargo-ndk | 4.1.2 (Apache-2.0 OR MIT), `cargo install --locked` | crates.io | Building `libpinch64_android.so` for `arm64-v8a` and `x86_64` from the Gradle build |
 | cargo-deny | 0.22.3, CI archive SHA-256 in `ci.yml` | GitHub Releases in CI, crates.io for local installation | Dependency policy check |
 | nemu64-test source, its nightly toolchain, nust64 | nemu64-test `9a8b9f7` (MIT) with `conformance/nemu64-test/skip.patch`; the nightly in its `rust-toolchain.toml` (`nightly-2026-07-16` with `rust-src`); nust64 0.4.1 (`cargo +stable install --locked`) | github.com; Rustup; crates.io | Building the ROM for the optional [nemu64-test baseline](../conformance/nemu64-test/README.md); not needed to build or test Pinch64 |
+| `llvm-readobj` | Optional LLVM tool, exercised with 23.1.5 from Rust 1.100.1 (`llvm-tools`, Apache-2.0 WITH LLVM-exception) | Rustup | Reading embedded ELF headers, sections and demangled symbols for the [nemu64-test stop annotation](../conformance/nemu64-test/README.md#explain-an-unsupported-instruction) |
 | Renovate | Hosted GitHub app | Mend | Sole dependency-update PR provider. See [automation coverage](#automation-coverage) and the [Dependency Dashboard](https://github.com/boburning/pinch64/issues/43). |
 
 ### Fixtures and diagnostic inputs
