@@ -43,7 +43,16 @@ attributes keep the source/license fingerprints stable across checkouts.
 | --- | --- | --- |
 | Codex CLI/IDE | `.agents/skills`, discovered from the working directory toward the repository root | `$pinch64-performance` or select it with `/skills` |
 | Claude Code | `.claude/skills/<name>/SKILL.md` | `/pinch64-performance` |
-| Other Agent Skills clients | Use their supported repository mechanism or explicitly read the canonical SKILL.md | Verify actual loading; do not infer it from a model name. |
+| Other Agent Skills clients | Use the client's supported repository mechanism | Verify actual loading in that client. |
+
+If a specialized investigation has no native match, use the
+[workflow table](#workflows-and-activation) only when discovery is unavailable
+or flagged as incomplete. A missing entry alone can be intentional. Never
+use a file read to bypass a disabled skill, a denial or a user-only setting.
+Skip workflows already loaded. Follow only the matching link to
+`.agents/skills/<name>/SKILL.md` in the active worktree and resolve its links
+from the skill's directory. If nothing applies, continue with the
+[task index](README.md).
 
 See [OpenAI skill discovery](https://learn.chatgpt.com/docs/build-skills) and
 [Claude skill discovery](https://code.claude.com/docs/en/skills).
