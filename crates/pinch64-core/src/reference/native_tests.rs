@@ -1004,6 +1004,17 @@ fn boot_byte_stream(
     machine
 }
 
+fn relocate_first_chip(machine: &mut Machine) {
+    // Move the responder for the first 2 MiB from device ID 0 to ID 4.
+    assert!(
+        machine
+            .ri
+            .as_mut()
+            .unwrap()
+            .write_chip_word(PhysicalAddress(0x03f0_0004), 0x1000_0000)
+    );
+}
+
 fn check_dirty_cache_bytes(machine: &mut Machine, start: u32, expected: &[u8]) {
     let cache = machine.dcache.as_mut().unwrap();
     for (offset, &byte) in expected.iter().enumerate() {

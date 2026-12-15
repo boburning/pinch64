@@ -41,7 +41,9 @@ fn evaluate(body: &[Operation], machine: &Machine, layout: ri::RdramMap) -> Opti
                     return None;
                 }
                 let physical = address.direct_physical(true)?;
-                layout.range(physical, size as usize)?;
+                if !layout.contains_cached_address(physical, size as usize) {
+                    return None;
+                }
                 let line = cache?.hit(address, physical)?;
                 gpr[out] = match load {
                     Load::Byte => u64::from(line.read::<1>(physical)[0]),
@@ -260,14 +262,14 @@ impl Machine {
             if !physical.0.is_multiple_of(size as u32) {
                 break;
             }
-            let Some(range) = layout.range(physical, size) else {
-                break;
-            };
             let taken = (condition.evaluate(&gpr) != 0) == take_when_true;
             let next = elapsed + length + waits + u64::from(pending);
             if CACHED_BYTE {
                 // SB is followed by a branch, so there is no store interlock.
                 // A later iteration may load the byte we dirty here.
+                if !layout.contains_cached_address(physical, size) {
+                    break;
+                }
                 let Some(line) = self
                     .dcache
                     .as_mut()
@@ -278,6 +280,9 @@ impl Machine {
                 line.write(physical, &[source.evaluate(&gpr) as u8]);
                 elapsed = next;
             } else {
+                let Some(range) = layout.range(physical, size) else {
+                    break;
+                };
                 if update.is_some() {
                     // The store issues two ticks earlier. Its admission debt must fit
                     // before the branch. Sample both operands before the slot.

@@ -23,6 +23,7 @@ by a small original guest that programs the VI before its main loop, so
 | `compute.z64` | Loads, stores, ALU work and a taken branch in cached KSEG0 RAM; no device access | CPU execution and per-tick cost, including eligible native loop work |
 | `product.z64` | Mixes both halves of a MULTU product into a cached word in the branch slot | Native HI/LO updates, multiply timing and dependent loads across iterations |
 | `weighted.z64` | Multiplies packed node values by 16 to recover the next address and weight | MULTU, dependent MFLO and MFHI, both sums, cached pointer chasing |
+| `palette.z64` | Expands 1,024 indices through a four-word palette | Resident byte and word lookups, uncached halfword output in a branch slot |
 | `filter.z64` | Counts and sums the interior values in 1,024 rows of sixteen consecutive integers | Two forward branches, their slots and the loop backedge |
 | `compare.z64` | Count 8,192 comparisons against 4,096 | Read the condition bit after a dependent single-precision comparison |
 | `bc1.z64` | Count the same true conditions in the slot of BC1TL | Branch decisions after a live FCSR change and slot annulment |
@@ -177,6 +178,18 @@ from the fill.
 ```sh
 pinch64 cartridge run --fields 4 --engine native --format json \
   --until-memory 0x300000:fffe02030302feff streams.z64
+```
+
+For `palette`, the repeating indices 3, 1, 0, 2 select the low halfwords
+D44D, B22B, A11A, C33C. The final group starts at byte offset 2,040 in
+the output. Check it with both engines, including the untaken branch's
+slot. For timing, omit the stop and compare 60 requests.
+
+```sh
+for engine in reference native; do
+  pinch64 cartridge run --fields 4 --engine "$engine" --format json \
+    --until-memory 0x3007f8:d44db22ba11ac33c palette.z64
+done
 ```
 
 For `weighted`, a stride of 23 visits all 64 nodes in a circuit.

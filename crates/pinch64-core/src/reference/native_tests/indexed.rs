@@ -157,6 +157,42 @@ fn native_indexed_stream_commits_uncached_stores_on_both_branch_outcomes() {
 }
 
 #[test]
+fn resident_lookups_survive_moving_the_backing_chip_but_stores_follow_it() {
+    let mut machine = boot_indexed_stream(true);
+    // The two source bytes (0x81, 0xfc) and both table words are
+    // already resident under their original physical tags.
+    super::relocate_first_chip(&mut machine);
+    let map = machine.rdram_map();
+    assert!(map.unanswered(PhysicalAddress(SOURCE + 1), 1));
+    assert!(map.unanswered(PhysicalAddress(TABLE + 0x204), 4));
+    // KSEG1 stores now have to use the relocated physical address.
+    machine.cpu.gpr[4] = 0xffff_ffff_a040_0000 + u64::from(SECOND_DESTINATION);
+    let mut stepped = copy(&machine);
+    let mut batch = copy(&machine);
+    // The direct probe bypasses dispatch after restore.
+    batch.device_deadlines = batch.next_device_deadlines();
+    let request = budget(16);
+    let start = machine.cpu.time.ticks();
+    assert_eq!(stepped.run_integer_ir(request).run.retired, 16);
+    assert_eq!(stepped.cpu.time.ticks(), start + 16);
+    assert_eq!(stepped.cpu.pc, END);
+    assert_eq!(stepped.cpu.gpr[2], 0x0001_abcd);
+    for (backing, half) in [
+        (SECOND_DESTINATION, [0x81, 0x23]),
+        (LAST_DESTINATION, [0xab, 0xcd]),
+    ] {
+        assert_eq!(&stepped.ram[backing as usize..][..2], &half);
+    }
+    let mut native = NativeCpu::default();
+    let generated = machine.try_native_loop(&request, 0, BACKEDGE, &mut native);
+    let batched = batch.run_store_loop(&request, 0, BACKEDGE, &mut Default::default());
+    assert_eq!((generated, batched), (Some(16), Some(16)));
+    assert_eq!(native.stats().retired, 16);
+    assert_eq!(machine.state_digest(), stepped.state_digest());
+    assert_eq!(batch.state_digest(), stepped.state_digest());
+}
+
+#[test]
 fn native_indexed_stream_pays_only_interior_buffer_waits_before_exit() {
     let mut machine = boot_buffered_indexed_stream();
     // Give the dirty cached alias a different value from the first SH.

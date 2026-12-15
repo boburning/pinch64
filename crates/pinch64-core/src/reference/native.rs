@@ -644,8 +644,7 @@ impl Machine {
                         && !self.mi_upper_active()
                         && self
                             .rdram_map()
-                            .range(*physical, usize::from(data.span))
-                            .is_some()
+                            .contains_cached_address(*physical, usize::from(data.span))
                 });
                 let Some(line) = physical.and_then(|p| self.dcache.as_mut()?.hit_mut(address, p))
                 else {
