@@ -87,6 +87,8 @@ struct Block {
     cop1: floating::Operations,
     words: Box<[u32]>,
     exits: Box<[Exit]>,
+    // Charged only when another pass actually retires its first word.
+    backedge_wait: u32,
     code: CompiledBlock,
 }
 
@@ -515,11 +517,10 @@ fn discover(
                     previous = producer;
                     continue;
                 }
-                // Never carry an interlock across a generated backedge.
-                // Resampling Count also requires a fixed pass length.
+                // Resampling Count requires a fixed distance between issues.
+                // A non-COP1 slot can leave a wait before the next pass.
                 let repeat_when = (matches!(target, Target::Direct(dest) if dest == pc)
                     && (count_register.is_none() || cop1.max_wait == 0)
-                    && producer.is_none()
                     && !floating::is_call(step))
                 .then_some(take_when_true);
                 steps.extend([
@@ -588,8 +589,13 @@ fn discover(
     };
     stats.compiled_regions += 1;
     stats.compiled_bytes += code.code_bytes() as u64;
+    let backedge_wait = exits
+        .last()?
+        .producer
+        .map_or(0, |p| p.internal_wait(words[0]));
     Some(Box::new(Block {
         cop1,
+        backedge_wait,
         words: words.into(),
         exits: exits.into(),
         code,
@@ -618,7 +624,10 @@ impl Memory<'_> {
                 // Only the first instruction can read Count. Advance
                 // the local sample for a possible next full pass.
                 if raw == 9 {
-                    self.time = GuestTime::from_ticks(self.time.ticks() + self.pass_ticks);
+                    // A final slot's wait can extend past the last guest
+                    // clock. Only the unused next sample can saturate.
+                    self.time =
+                        GuestTime::from_ticks(self.time.ticks().saturating_add(self.pass_ticks));
                 }
                 Some(super::super::sign_extend_word(value))
             }
@@ -802,17 +811,21 @@ impl Machine {
                 // Each repeat visits the same guarded words. A stop beyond
                 // them cannot limit the number of passes. Register effects
                 // and checked D-cache hits leave the instruction view intact.
-                let passes = if block.code.repeats() {
-                    u16::try_from((room / full as u64).min(ticks / duration)).unwrap_or(u16::MAX)
+                let (passes, pass_ticks) = if block.code.repeats() {
+                    // The first pass fits. Reserve a slot-to-head interlock
+                    // only between passes. Leave the final wait outstanding.
+                    let stride = duration + u64::from(block.backedge_wait);
+                    let by_time = 1 + (ticks - duration) / stride;
+                    let passes =
+                        u16::try_from((room / full as u64).min(by_time)).unwrap_or(u16::MAX);
+                    let pass_ticks = if self.cpu_stall.is_some() {
+                        stride
+                    } else {
+                        full as u64
+                    };
+                    (passes, pass_ticks)
                 } else {
-                    1
-                };
-                let pass_ticks = if passes <= 1 {
-                    0
-                } else if self.cpu_stall.is_some() {
-                    duration
-                } else {
-                    full as u64
+                    (1, 0)
                 };
                 (full, BlockLimit::Passes(passes), pass_ticks)
             } else if let Some((count, limit)) = block.prefix(available, ticks, cop1_disabled) {
@@ -904,10 +917,23 @@ impl Machine {
             stats.iterations += prior + u64::from(completed == full);
         }
         let stalls = if self.cpu_stall.is_some() {
-            if let Some(producer) = exit.producer {
+            let mut producer = exit.producer;
+            let mut waits = u64::from(exit.clocks) + fp.elapsed;
+            if prior != 0 {
+                let pass = &block.exits[full];
+                // If the next head refused, the previous slot is still
+                // the last retirement. Its wait depends on the live
+                // successor, including its translation and watch.
+                if completed == 0 {
+                    producer = pass.producer;
+                }
+                let crossed = prior - u64::from(completed == 0);
+                waits += prior * u64::from(pass.clocks) + crossed * u64::from(block.backedge_wait);
+            }
+            if let Some(producer) = producer {
                 self.leave_native_interlock(producer);
             }
-            prior * u64::from(block.exits[full].clocks) + u64::from(exit.clocks) + fp.elapsed
+            waits
         } else {
             0
         };

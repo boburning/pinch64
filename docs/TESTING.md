@@ -1434,8 +1434,13 @@ use two linked nodes. Check five passes in one generated entry, including the
 final untaken branch. Verify the accumulated sum, dirty counters, internal
 waits and earlier passes on a watched store or a cold first load. A refusal
 after progress is a side exit. Only calls with no retirements count as empty.
-Bound the passes by an event and an instruction budget separately. A store in
-the slot must return to dispatch with its interlock still due. Exercise both
+Bound the passes by an event and an instruction budget separately. For a
+store in the slot, count only waits crossed before the event. Verify the
+last wait after restore and at an untaken branch. If the next load refuses,
+distinguish a cold cached line from an uncached, unaligned or watched
+address. Check the Count samples with a multiply in the slot, including
+near the last guest clock. Use [ring-next](../tools/bench/README.md) for
+a load in the slot and an immediate consumer at the head. Exercise both
 branch polarities and the maximum pass count in the backend and core tests.
 
 When a whole loop cannot compile, the native engine can still execute

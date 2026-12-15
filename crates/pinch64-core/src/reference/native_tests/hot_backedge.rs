@@ -117,40 +117,47 @@ fn native_hot_backedge_stops_on_the_first_untaken_branch() {
 
 #[test]
 fn native_hot_backedge_keeps_the_first_pass_when_the_next_store_is_watched() {
-    let (mut machine, mut engine) = warm();
-    let cop0 = machine.cop0.as_mut().unwrap();
-    cop0.status &= !7;
-    cop0.watch_lo = BASE | 1; // second store, in the lower eight bytes
-    let mut reference = copy(&machine);
-    let start = machine.cpu.time.ticks();
-    let prior = engine.stats();
-    assert_eq!(
-        machine.run_native_block(&budget(80), 0, &mut engine),
-        Some((14, None))
-    );
-    assert_eq!(machine.cpu.time.ticks(), start + 20);
-    assert_eq!(machine.cpu.pc, VirtualAddress(LOOP_PC.0 + 16));
-    assert_eq!(machine.cpu.gpr[14], 4096 * 4097 + 4097);
-    check_dirty_cache_bytes(&mut machine, BASE + 4, &4096_u32.to_be_bytes());
-    check_dirty_cache_bytes(&mut machine, BASE + 12, &4097_u32.to_be_bytes());
-    assert_eq!(engine.stats().reads - prior.reads, 5);
-    assert_eq!(engine.stats().writes - prior.writes, 1);
-    assert_eq!(reference.run(budget(14)).retired, 14);
-    assert_eq!(machine.state_digest(), reference.state_digest());
-
-    let report = machine.run_native(budget(1), &mut engine);
-    assert_eq!(
-        report.exit,
-        super::ExecutionExit::WatchpointDelivered {
-            address: VirtualAddress(0xffff_ffff_8000_2804),
-            access: super::Access::Store
+    // A second store in the slot adds a wait on the first access of
+    // the next pass, even though the later store cannot retire.
+    for (slot, extra) in [(0x014d_5021, 0), (0xad49_0004, 1)] {
+        let (mut machine, mut engine) = warm_with_slot(slot);
+        if extra != 0 {
+            super::finish_backedge_wait(&mut machine, 1);
         }
-    );
-    let registers = machine.exception_registers().unwrap();
-    assert_eq!(registers.epc, VirtualAddress(LOOP_PC.0 + 16));
-    assert_eq!(registers.cause & 0x8000_007c, 0x5c);
-    assert_eq!(report, reference.run(budget(1)));
-    assert_eq!(machine.state_digest(), reference.state_digest());
+        let cop0 = machine.cop0.as_mut().unwrap();
+        cop0.status &= !7;
+        cop0.watch_lo = BASE | 1; // next node, in the lower eight bytes
+        let mut reference = copy(&machine);
+        let start = machine.cpu.time.ticks();
+        let prior = engine.stats();
+        assert_eq!(
+            machine.run_native_block(&budget(80), 0, &mut engine),
+            Some((14, None))
+        );
+        assert_eq!(machine.cpu.time.ticks(), start + 20 + extra);
+        assert_eq!(machine.cpu.pc, VirtualAddress(LOOP_PC.0 + 16));
+        assert_eq!(machine.cpu.gpr[14], 4096 * 4097 + 4097);
+        check_dirty_cache_bytes(&mut machine, BASE + 4, &4096_u32.to_be_bytes());
+        check_dirty_cache_bytes(&mut machine, BASE + 12, &4097_u32.to_be_bytes());
+        assert_eq!(engine.stats().reads - prior.reads, 5);
+        assert_eq!(engine.stats().writes - prior.writes, 1 + extra);
+        assert_eq!(reference.run(budget(14)).retired, 14);
+        assert_eq!(machine.state_digest(), reference.state_digest());
+
+        let report = machine.run_native(budget(1), &mut engine);
+        assert_eq!(
+            report.exit,
+            super::ExecutionExit::WatchpointDelivered {
+                address: VirtualAddress(0xffff_ffff_8000_2804),
+                access: super::Access::Store
+            }
+        );
+        let registers = machine.exception_registers().unwrap();
+        assert_eq!(registers.epc, VirtualAddress(LOOP_PC.0 + 16));
+        assert_eq!(registers.cause & 0x8000_007c, 0x5c);
+        assert_eq!(report, reference.run(budget(1)));
+        assert_eq!(machine.state_digest(), reference.state_digest());
+    }
 }
 
 #[test]
@@ -237,11 +244,195 @@ fn native_hot_backedge_leaves_a_store_slot_interlock_for_the_next_pass() {
         resume_pc: LOOP_PC,
     };
     assert_eq!(
-        machine.run_native_block(&budget(80), 0, &mut engine),
+        machine.run_native_block(&budget(10), 0, &mut engine),
         Some((10, Some(slot)))
     );
     assert_eq!(machine.cpu.time.ticks(), start + 14);
     assert_eq!(machine.cpu_stall.unwrap().pending, 1);
     assert_eq!(reference.run(budget(10)).retired, 10);
     assert_eq!(machine.state_digest(), reference.state_digest());
+}
+
+#[test]
+fn native_hot_backedge_reserves_the_wait_before_a_second_pass() {
+    let (mut machine, mut engine) = warm_with_slot(0xad49_0004);
+    super::finish_backedge_wait(&mut machine, 1);
+    let mut control = copy(&machine);
+    let start = machine.cpu.time.ticks();
+    // Only 28 clocks are available. Two 14-clock passes would fit
+    // without the store-to-load wait between them.
+    let request = super::RunRequest {
+        event_at: Some(super::GuestTime::from_ticks(start + 29)),
+        ..budget(80)
+    };
+    let (count, slot) = machine.run_native_block(&request, 0, &mut engine).unwrap();
+    assert_eq!(count, 10);
+    assert_eq!(slot.unwrap().resume_pc, LOOP_PC);
+    assert_eq!(machine.cpu.time.ticks(), start + 14);
+    assert_eq!(machine.cpu_stall.unwrap().pending, 1);
+    assert_eq!(control.run_integer_ir(budget(10)).run.retired, 10);
+    assert_eq!(machine.state_digest(), control.state_digest());
+}
+
+#[test]
+fn native_hot_backedge_crosses_only_the_store_waits_it_can_pay() {
+    let (mut machine, mut engine) = warm_with_slot(0xad49_0004);
+    super::finish_backedge_wait(&mut machine, 1);
+    let mut control = copy(&machine);
+    let before = engine.stats();
+    let start = machine.cpu.time.ticks();
+    // Each pass takes 14 ticks. One intervening store-to-load wait
+    // fits before the event. The second slot still owes that wait.
+    let request = super::RunRequest {
+        event_at: Some(super::GuestTime::from_ticks(start + 30)),
+        ..budget(80)
+    };
+    let slot = DelaySlot {
+        branch_pc: BRANCH,
+        resume_pc: LOOP_PC,
+    };
+    assert_eq!(
+        machine.run_native_block(&request, 0, &mut engine),
+        Some((20, Some(slot)))
+    );
+    assert_eq!(engine.stats().entries - before.entries, 1);
+    assert_eq!(machine.cpu.time.ticks(), start + 29);
+    assert_eq!(machine.cpu_stall.unwrap().pending, 1);
+    assert_eq!(control.run_integer_ir(budget(20)).run.retired, 20);
+    assert_eq!(machine.state_digest(), control.state_digest());
+    let mut restored = copy(&machine);
+    let report = restored.run_native(request, &mut engine);
+    assert_eq!(report, control.run_integer_ir(request).run);
+    assert_eq!(report.retired, 0);
+    assert_eq!(restored.cpu.time.ticks(), start + 30);
+    assert_eq!(restored.state_digest(), control.state_digest());
+
+    // Two more internal waits. The last branch is untaken, so its
+    // store has a NOP successor and leaves no pending interlock.
+    let finish = VirtualAddress(LOOP_PC.0 + 40);
+    assert_eq!(
+        restored.run_native_block(&budget(80), 0, &mut engine),
+        Some((
+            30,
+            Some(DelaySlot {
+                resume_pc: finish,
+                ..slot
+            })
+        ))
+    );
+    assert_eq!(restored.cpu.time.ticks(), start + 74);
+    assert_eq!(restored.cpu_stall.unwrap().pending, 0);
+    assert_eq!(engine.stats().iterations - before.iterations, 5);
+    assert_eq!(engine.stats().writes - before.writes, 10);
+    assert_eq!(control.run_integer_ir(budget(30)).run.retired, 30);
+    assert_eq!(restored.state_digest(), control.state_digest());
+}
+
+fn warm_six(body: [u32; 6], data: [u32; 4]) -> (Machine, NativeCpu) {
+    let mut program = vec![0; 8];
+    program.extend(body);
+    let mut machine = super::boot_payload(&program);
+    for (i, byte) in data.into_iter().flat_map(u32::to_be_bytes).enumerate() {
+        machine
+            .record_test_write(PhysicalAddress(BASE + i as u32), byte)
+            .unwrap();
+    }
+    machine.cpu.gpr[2] = 0xffff_ffff_8000_2800;
+    machine.cpu.gpr[10] = machine.cpu.gpr[2];
+    machine.cpu.gpr[11] = 0;
+    machine.cpu.gpr[12] = 8197;
+    machine.cpu.gpr[13] = 0;
+    let mut engine = NativeCpu::default();
+    let count = 6 * 8192;
+    assert_eq!(
+        machine.run_native(budget(count), &mut engine).retired,
+        count
+    );
+    assert_eq!(machine.cpu.pc, LOOP_PC);
+    super::finish_backedge_wait(&mut machine, 1);
+    (machine, engine)
+}
+
+#[test]
+fn native_hot_backedge_checks_the_live_address_on_a_refused_head() {
+    let (warm, mut engine) = warm_six(
+        [
+            0x8d48_0000, // lw t0, 0(t2)
+            0x0048_5021, // addu t2, v0, t0
+            0x014d_5021, // addu t2, t2, t5
+            0x258c_ffff, // addiu t4, t4, -1
+            0x1580_fffb, // bne t4, zero, loop
+            0xac4c_0004, // sw t4, 4(v0)
+        ],
+        [0; 4],
+    );
+    for (offset, pending) in [
+        (16, 1),          // cold but cached
+        (1, 0),           // unaligned
+        (8, 0),           // watched
+        (0x2000_0000, 0), // KSEG1
+    ] {
+        let mut machine = copy(&warm);
+        machine.device_deadlines = machine.next_device_deadlines();
+        machine.cpu.gpr[13] = offset;
+        machine.cop0.as_mut().unwrap().watch_lo = (BASE + 8) | 2;
+        let mut control = copy(&machine);
+        let before = engine.stats();
+        let start = machine.cpu.time.ticks();
+        // The first load consumes its one dependent-use tick. The next
+        // pass transfers nothing. Its address decides the store's debt.
+        assert_eq!(
+            machine.run_native_block(&budget(30), 0, &mut engine),
+            Some((6, None))
+        );
+        assert_eq!(machine.cpu.pc, LOOP_PC);
+        assert_eq!(machine.cpu.gpr[10], 0xffff_ffff_8000_2800 + offset);
+        assert_eq!(machine.cpu.time.ticks(), start + 7);
+        assert_eq!(machine.cpu_stall.unwrap().pending, pending);
+        assert_eq!(engine.stats().reads - before.reads, 1);
+        assert_eq!(engine.stats().writes - before.writes, 1);
+        assert_eq!(engine.stats().iterations - before.iterations, 1);
+        assert_eq!(engine.stats().side_exits - before.side_exits, 1);
+        assert_eq!(control.run_integer_ir(budget(6)).run.retired, 6);
+        assert_eq!(machine.state_digest(), control.state_digest());
+        assert_eq!(
+            machine.run_native(budget(1), &mut engine),
+            control.run_integer_ir(budget(1)).run
+        );
+        assert_eq!(machine.state_digest(), control.state_digest());
+    }
+}
+
+#[test]
+fn native_hot_backedge_forwards_a_load_slot_into_a_dependent_head() {
+    // Each slot changes the offset for the next visit. Alternate
+    // values 1 and 2, starting with node zero.
+    let (mut machine, mut engine) = warm_six(
+        [
+            0x004d_5021, // addu t2, v0, t5
+            0x8d49_0004, // lw t1, 4(t2)
+            0x012b_5821, // addu t3, t1, t3
+            0x258c_ffff, // addiu t4, t4, -1
+            0x1580_fffb, // bne t4, zero, loop
+            0x8d4d_0000, // lw t5, 0(t2)
+        ],
+        [8, 1, 0, 2],
+    );
+    assert_eq!(machine.cpu.gpr[11], 3 * 4096);
+    let mut control = copy(&machine);
+    let before = engine.stats();
+    let start = machine.cpu.time.ticks();
+    let (count, slot) = machine
+        .run_native_block(&budget(30), 0, &mut engine)
+        .unwrap();
+    assert_eq!(count, 30);
+    assert_eq!(slot.unwrap().resume_pc, VirtualAddress(LOOP_PC.0 + 24));
+    assert_eq!(machine.cpu.gpr[11], 3 * 4096 + 7);
+    assert_eq!(machine.cpu.gpr[13], 8);
+    assert_eq!(machine.cpu.time.ticks(), start + 39); // five internal waits and four crossed
+    assert_eq!(machine.cpu_stall.unwrap().pending, 0);
+    assert_eq!(engine.stats().entries - before.entries, 1);
+    assert_eq!(engine.stats().reads - before.reads, 10);
+    assert_eq!(control.run_integer_ir(budget(count)).run.retired, count);
+    assert_eq!(machine.state_digest(), control.state_digest());
 }

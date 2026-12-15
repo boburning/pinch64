@@ -296,14 +296,19 @@ the selected prefix contains no COP1 operations, including transfers.
 Only a complete block may repeat.
 
 A direct branch back to the start of a block can stay in generated code
-when its slot leaves no producer to interlock the next pass. COP1 slots
-always return to dispatch after a complete pass. The core bounds
-the pass count by retirements and elapsed clocks through the next permitted
-boundary. The same resident instructions and stop checks apply to each pass.
-Every data transfer still consults live state. The return distinguishes
-earlier complete passes from the final prefix, which can be empty if the
-first access of the next pass fails. A full pass counter returns control
-to dispatch, where execution can continue.
+with a non-COP1 slot. Reserve the first pass and then bound further
+passes by retirements and elapsed clocks, including the interlock from
+the slot to the first instruction. A Count read at the head samples the
+new issue clock each time. Its pass length must be fixed. COP1 slots
+still return to dispatch.
+
+Every pass uses the same guarded instructions and stop checks. Each
+transfer still checks live data. Charge the wait between passes only
+if the next pass retires its first instruction. If that instruction
+refuses, the completed slot remains the last producer. Recheck its
+successor at the current PC, leaving any interlock due. A final fallthrough
+can have a different wait from the loop head. A full pass counter returns
+control to dispatch.
 
 General program discovery, persisted program knowledge, persisted native code
 and autonomous preparation are not established by this source. Existing

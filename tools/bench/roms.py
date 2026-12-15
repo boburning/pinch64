@@ -23,6 +23,7 @@ Each image is the repository's libdragon compatibility IPL3 fixture
 - folded.z64: sums a recurrence stored in an unconditional branch slot.
 - phases.z64: fills four bins from many sites, then repeatedly sums them.
 - ring.z64: follows a ring of cached nodes, updating their visit counts.
+- ring-next.z64: loads the next offset in the branch slot for immediate use.
 - ring8.z64 and ring16.z64: use halfword offsets and narrow visit counts.
 - ring64.z64: follows word offsets and stores doubleword visit counts.
 - ring-cop1.z64: moves those counts through paired floating-point registers.
@@ -379,7 +380,7 @@ def phases():
     return code + [0] * 16
 
 
-def ring(width=4, *, cop1=False):
+def ring(width=4, *, cop1=False, slot_load=False):
     # 64 nodes spaced one cache line apart. Following the next offset
     # visits every node since 17 is relatively prime to 64.
     code = program_vi() + [lui(T0, 0x8020), lui(T7, 0xA030)]
@@ -403,7 +404,9 @@ def ring(width=4, *, cop1=False):
     load, store_count = {1: (0x24, 0x28), 2: (0x25, 0x29), 4: (0x23, 0x2B),
                          8: (0x37, 0x3F)}[width]
     count_offset = 8 if width == 8 else 8 - width
-    visit = len(code)
+    # With a slot load, use the initial LW only to prime the first
+    # address. Each later pass consumes the preceding slot's result.
+    visit = len(code) + int(slot_load)
     code += [next_offset, addu(T2, T0, T4)]
     if cop1:
         # Each odd doubleword transfer uses the entire even register.
@@ -415,7 +418,7 @@ def ring(width=4, *, cop1=False):
         code += [i_type(load, T2, T1, count_offset), addiu(T1, T1, 1),
                  i_type(store_count, T2, T1, count_offset), i_type(load, T2, T5, count_offset)]
     code += [addu(T6, T6, T5), addiu(T3, T3, -1)]
-    code += [bne(T3, 0, visit - len(code) - 1), NOP]
+    code += [bne(T3, 0, visit - len(code) - 1), next_offset if slot_load else NOP]
     code += [sw(T6, 0, T7), sw(T5, 4, T7)]
     code += branch_back(code, outer)
     return code + [0] * 16
@@ -568,6 +571,7 @@ def main():
                         ("odds", odd_sum), ("odds-sparse", lambda: odd_sum(sparse=True)),
                         ("dot", dot), ("scale", scale),
                         ("folded", folded), ("phases", phases), ("ring", ring),
+                        ("ring-next", lambda: ring(slot_load=True)),
                         ("ring8", lambda: ring(1)), ("ring16", lambda: ring(2)),
                         ("ring64", lambda: ring(8)), ("ring-cop1", lambda: ring(8, cop1=True)),
                         ("mapped", mapped), ("tone", tone), ("idle", idle),

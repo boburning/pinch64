@@ -121,7 +121,7 @@ fn native_hot_product_in_a_slot_commits_both_halves_before_its_wait() {
     // RT is signed at bit 34. The low 35 bits are -0x100000001.
     let expected = [(-17i64) as u64, (-16i64) as u64];
     assert_eq!(
-        machine.run_native_block(&budget(18), 0, &mut engine),
+        machine.run_native_block(&budget(6), 0, &mut engine),
         Some((
             6,
             Some(DelaySlot {
