@@ -13,6 +13,7 @@ Each image is the repository's libdragon compatibility IPL3 fixture
 - filter.z64: sums and counts interior values in rows of sixteen.
 - dot.z64: accumulates pairs of single-precision products through the data cache.
 - scale.z64: moves integers through scaled floating-point conversions.
+- phases.z64: fills four bins from many sites, then repeatedly sums them.
 - ring.z64: follows a ring of cached nodes, updating their visit counts.
 - streams.z64: fills bytes, transforms words and copies bytes across warm lines.
 - mapped.z64: the compute loop, fetching and accessing data at KUSEG
@@ -233,6 +234,27 @@ def scale():
     return code + [0] * 16
 
 
+def phases():
+    # Each loop adds its own weight to all four bins.
+    code = program_vi() + [lui(T7, 0xA030), lui(T2, 0x8020), addiu(T3, 0, 0)]
+    code += [sw(0, off, T2) for off in range(0, 16, 4)]
+    for weight in range(1, 265):
+        code += [addiu(T0, 0, 8192),
+                 andi(T4, T0, 12), addu(T4, T4, T2), lw(T5, 0, T4),
+                 addiu(T5, T5, weight), sw(T5, 0, T4), addiu(T0, T0, -1),
+                 bne(T0, 0, -7), addiu(T3, T3, 1)]
+    code += [sw(T3, 0, T7)]
+    # Switch to a stable working set. Sum one term short of a power
+    # of two to keep the low bits of the bin total after wrapping.
+    outer = len(code)
+    code += [lui(T0, 4), addiu(T0, T0, -1), addiu(T6, 0, 0)]
+    code += [andi(T4, T0, 12), addu(T4, T4, T2), lw(T5, 0, T4),
+             addu(T6, T6, T5), addiu(T0, T0, -1), bne(T0, 0, -6), NOP]
+    code += [sw(T6, 4, T7)]
+    code += branch_back(code, outer)
+    return code + [0] * 16
+
+
 def ring():
     # 64 nodes spaced one cache line apart. Following the next offset
     # visits every node since 17 is relatively prime to 64.
@@ -370,7 +392,8 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     for name, build in [("compute", compute), ("product", product),
                         ("weighted", weighted), ("streams", streams),
-                        ("filter", filtered_sum), ("dot", dot), ("scale", scale), ("ring", ring),
+                        ("filter", filtered_sum), ("dot", dot), ("scale", scale),
+                        ("phases", phases), ("ring", ring),
                         ("mapped", mapped), ("tone", tone), ("idle", idle),
                         ("rsp", rsp), ("rsp-compute", rsp_compute), ("rsp-flag", rsp_flag),
                         ("calls", calls), ("leaves", leaves)]:

@@ -460,3 +460,109 @@ fn native_hot_block_resumes_after_an_event_inside_a_divide() {
     assert_eq!(restored.state_digest(), reference.state_digest());
     assert_eq!(engine.stats().retired - before.retired, 6);
 }
+
+#[test]
+fn native_hot_block_follows_the_working_set_when_compilation_fills() {
+    let mut machine = boot_payload_at(
+        &[
+            0x3c0a_8020, // lui t2, 0x8020
+            0xad40_0000, // zero four bins
+            0xad40_0004,
+            0xad40_0008,
+            0xad40_000c,
+            0x2408_2000, // addiu t0, zero, 8192
+            0x240b_0000, // addiu t3, zero, 0
+            0x240e_0000, // addiu t6, zero, 0
+            0x310c_000c, // andi t4, t0, 12
+            0x018a_6021, // addu t4, t4, t2
+            0x8d8d_0000, // lw t5, 0(t4)
+            0x25ad_0001, // addiu t5, t5, 1
+            0xad8d_0000, // sw t5, 0(t4)
+            0x2508_ffff, // addiu t0, t0, -1
+            0x1500_fff9, // bne t0, zero, fill
+            0x256b_0001, // addiu t3, t3, 1
+            0x3c08_0004, // lui t0, 4
+            0x310c_000c, // andi t4, t0, 12
+            0x018a_6021, // addu t4, t4, t2
+            0x8d8d_0000, // lw t5, 0(t4)
+            0x01cd_7021, // addu t6, t6, t5
+            0x2508_ffff, // addiu t0, t0, -1
+            0x1500_fffa, // bne t0, zero, sum
+            0,
+        ],
+        VirtualAddress(LOOP_PC.0 - 32),
+    );
+    let mut reference = copy(&machine);
+    let mut engine = NativeCpu::default();
+    let fill = budget(8 + 8192 * 8);
+    assert_eq!(machine.run_native(fill, &mut engine), reference.run(fill));
+    assert_eq!(machine.cpu.pc, VirtualAddress(LOOP_PC.0 + 32));
+    assert_eq!(machine.cpu.gpr[11], 8192);
+    assert_eq!(machine.state_digest(), reference.state_digest());
+    let before = engine.stats();
+    assert!(before.retired > 0);
+    engine.blocks.exhaust_compilation_budget();
+
+    // The only reusable capacity is the now-cold fill loop. Every bin
+    // contains 2,048. A different loop reads them 262,144 times.
+    let sum = budget(1 + 262144 * 7);
+    assert_eq!(machine.run_native(sum, &mut engine), reference.run(sum));
+    assert_eq!(machine.cpu.pc, VirtualAddress(LOOP_PC.0 + 64));
+    assert_eq!(machine.cpu.gpr[14], 0x2000_0000);
+    assert_eq!(machine.state_digest(), reference.state_digest());
+    assert!(engine.stats().retired > before.retired);
+}
+
+#[test]
+fn native_hot_block_earns_a_second_chance_only_by_retiring_work() {
+    let (mut machine, mut engine) = warm();
+    engine.blocks.exhaust_compilation_budget();
+    let mut pressure = copy(&machine);
+    pressure.cpu.pc = VirtualAddress(LOOP_PC.0 + 0x1000);
+    let mut sweep = |engine: &mut NativeCpu| {
+        // A full counter cycle of misses at another PC.
+        for _ in 0..=u16::MAX {
+            assert!(pressure.run_native_block(&budget(9), 0, engine).is_none());
+        }
+    };
+
+    let before = engine.stats();
+    let mut reference = copy(&machine);
+    sweep(&mut engine);
+    // Stop before the branch. Return to the entry by stepping the
+    // branch and its slot, so only the seven-word prefix earns credit.
+    assert_eq!(
+        machine.run_native_block(&budget(7), 0, &mut engine),
+        Some((7, None))
+    );
+    assert_eq!(reference.run(budget(7)).retired, 7);
+    assert_eq!(machine.state_digest(), reference.state_digest());
+    assert_eq!(machine.run(budget(2)), reference.run(budget(2)));
+    assert_eq!(machine.cpu.pc, LOOP_PC);
+    let live = engine.stats();
+    assert_eq!(live.retired - before.retired, 7);
+    assert_eq!(live.compiled_regions, before.compiled_regions);
+
+    // The next pass reaches generated code, but refuses the very first
+    // load. It cannot keep this block resident for another sweep.
+    sweep(&mut engine);
+    machine.cpu.gpr[2] += 32;
+    assert!(
+        machine
+            .run_native_block(&budget(9), 0, &mut engine)
+            .is_none()
+    );
+    assert_eq!(
+        engine.stats().zero_retirement_entries,
+        live.zero_retirement_entries + 1
+    );
+    sweep(&mut engine);
+    machine.cpu.gpr[2] -= 32;
+    assert!(
+        machine
+            .run_native_block(&budget(9), 0, &mut engine)
+            .is_none()
+    );
+    assert_eq!(engine.stats().entries, live.entries + 1);
+    assert_eq!(machine.state_digest(), reference.state_digest());
+}

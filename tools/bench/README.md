@@ -25,6 +25,7 @@ by a small original guest that programs the VI before its main loop, so
 | `filter.z64` | Counts and sums the interior values in 1,024 rows of sixteen consecutive integers | Two forward branches, their slots and the loop backedge |
 | `dot.z64` | Accumulates alternating single-precision products through a cached word | COP1 transfers, adjacent results and operand-dependent latency |
 | `scale.z64` | Sums integers after scaling by 1.5 and truncating | GPR and COP1 moves, conversions, dependent arithmetic |
+| `phases.z64` | Changes from many short-lived counting loops to a single repeated sum | Warmup, replacement, compilation cost and late native coverage |
 | `ring.z64` | Follows 64 cached node offsets, increments each visited count and reloads it into a running sum | Generated transfers with load-dependent addresses, store visibility and interlocks |
 | `streams.z64` | Fills 256 cached bytes in descending order, flips the low 16 bits of each word and copies the result back one byte at a time | Native cursor increments, interlocks and revalidation across live cache lines |
 | `mapped.z64` | The compute loop at KUSEG addresses, for both fetches and data, through one cached TLB entry | TLB translation cost, as in GoldenEye |
@@ -181,6 +182,26 @@ for engine in reference native; do
     --until-memory 0x300000:0001e000007e0000 weighted.z64
 done
 ```
+
+For `phases`, 264 distinct loops each visit four bins 2,048 times
+apiece. They publish the total number of visits, 2,162,688. Each bin
+holds `2,048 × (1 + … + 264) = 71,639,040`. A different loop then
+sums 262,143 entries from those bins. The low word of the result is
+`0x7bbae000`.
+
+```sh
+for engine in reference native; do
+  pinch64 cartridge run --fields 24 --engine "$engine" --format json \
+    --until-memory 0x300000:002100007bbae000 phases.z64
+done
+```
+
+For throughput, compare fresh invocations at 24 and 72 fields with
+`--memory 0x300000:8` and no early stop. Check guest reports first.
+Subtract the shorter run's generated and ordinary counts from the
+longer run's. This isolates work in the repeated sum even when the
+initial fill compiled successfully. Record compilation time and peak
+memory separately. Compiled regions and bytes are lifetime totals.
 
 For `filter`, exclude the first and last value of each row from the
 integers 1 through 16,384. The remaining values form 7,168 pairs that
