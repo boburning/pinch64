@@ -18,6 +18,7 @@ by a small original guest that programs the VI before its main loop, so
 | Image | Guest work | What it measures |
 |---|---|---|
 | `calls.z64` | Calls a leaf 1,048,576 times and copies the link in the slot | Generated call loop and link forwarding |
+| `two-calls.z64` | Calls an earlier leaf twice per iteration with different arguments | Short callers sharing a callee across native blocks |
 | `likely.z64` | Counts every other delay slot of a BEQL | Annulled slot and discarded clock |
 | `leaves.z64` | Adds four dependent operations before each return in `calls` | Register work inside a generated call loop |
 | `compute.z64` | Loads, stores, ALU work and a taken branch in cached KSEG0 RAM; no device access | CPU execution and per-tick cost, including eligible native loop work |
@@ -170,6 +171,21 @@ for rom in calls leaves; do
     pinch64 cartridge run --fields 24 --engine "$engine" --format json \
       --until-memory 0x300000:00100000800004bc "$rom.z64"
   done
+done
+```
+
+In `two-calls`, iteration `i` passes `i` and `i − 1` to the same leaf.
+The arguments sum to the first `n` odd numbers, or `n²`, for
+`n = 1,048,583`. Each trip also adds the links 0x800004d8 and 0x800004e4.
+Check the low words of the trip count, visit count, argument sum, link
+sum and final link. For timing use 24 fields without the stop. Compare
+generated and ordinary instructions as well as time. The two calls can
+execute in separate blocks without compiling the whole loop.
+
+```sh
+for engine in reference native; do
+  pinch64 cartridge run --fields 24 --engine "$engine" --format json \
+    --until-memory 0x300000:001000070020000e00e000319bc04424800004e4 two-calls.z64
 done
 ```
 
