@@ -112,8 +112,8 @@ impl Cache {
     }
 
     #[cfg(test)]
-    pub(super) fn exhaust_compilation_budget(&mut self) {
-        self.charges = MAX_BLOCKS;
+    pub(super) fn exhaust_compilation_budget(&mut self) -> usize {
+        std::mem::replace(&mut self.charges, MAX_BLOCKS)
     }
 
     #[cold]

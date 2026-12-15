@@ -160,8 +160,10 @@ fn native_restart_drops_a_retained_block_that_never_retired_work() {
 #[test]
 fn native_restart_does_not_grant_a_second_chance_for_earlier_work() {
     let (mut machine, mut engine) = warm();
-    engine.restart();
     engine.blocks.exhaust_compilation_budget();
+    engine.restart();
+    // Only the one retained block counts against this timeline's budget.
+    assert_eq!(engine.blocks.exhaust_compilation_budget(), 1);
     let mut pressure = copy(&machine);
     pressure.cpu.pc = VirtualAddress(LOOP_PC.0 + 0x1000);
     for _ in 0..=u16::MAX {
@@ -176,6 +178,8 @@ fn native_restart_does_not_grant_a_second_chance_for_earlier_work() {
     assert_eq!(machine.run_native_block(&budget(9), 0, &mut engine), None);
     assert_eq!(engine.stats().entries, 0);
     assert_eq!(engine.stats().reused_blocks, 0);
+    engine.restart();
+    assert_eq!(engine.blocks.exhaust_compilation_budget(), 0);
 }
 
 #[test]
