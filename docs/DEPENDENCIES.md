@@ -162,7 +162,7 @@ the boundary expands enough that generated bindings would remove manual code.
 | `sdl3` 0.23.0 (exact) | `pinch64-sdl`, `pinch64-desktop`, opt-in `pinch64-qt` | Diagnostic window and renderer; shared desktop gamepads, mapping and audio (D13) | `build-from-source-static` only | MIT; SDL itself (`sdl3-sys`, `sdl3-src`) Zlib | [vhspace/sdl3-rs](https://github.com/vhspace/sdl3-rs), [libsdl-org/SDL](https://github.com/libsdl-org/SDL) 3.4.22 |
 | `sdl3-sys` 0.7.4 (exact, the version `sdl3` resolves) | `pinch64-sdl` | Select native build options | Linux `no-link`, all targets `no-sdl-camera`, `-dialog`, `-gpu`, `-haptic`, `-power`, `-sensor`, `-tray` | Zlib | [maia/sdl3-sys-rs](https://codeberg.org/maia/sdl3-sys-rs) |
 | `jiff` 1.1.1 | `pinch64-host` | Local date, time and UTC offset that seed and correct a cartridge clock (`cartridge_clock::WallClock::now`) | `std`, `tz-system`, `tzdb-zoneinfo`, `tzdb-concatenated`, `tzdb-bundle-platform` (no `perf-inline`, `tz-fat`, `serde` or logging) | Unlicense OR MIT | [BurntSushi/jiff](https://github.com/BurntSushi/jiff) |
-| `jni` 0.22.4 | `pinch64-android` | Native-method exports, Java arrays, strings and exceptions for the Android adapter (D13) | default only (no `invocation`: nothing starts or embeds a JVM) | MIT OR Apache-2.0 | [jni-rs/jni-rs](https://github.com/jni-rs/jni-rs) |
+| `jni` | `pinch64-android` | Native-method exports, Java arrays, strings and exceptions for the Android adapter (D13) | default only (no `invocation`: nothing starts or embeds a JVM) | MIT OR Apache-2.0 | [jni-rs/jni-rs](https://github.com/jni-rs/jni-rs) |
 | `sdl3-src` 3.4.22 (build) | `pinch64-sdl` | Pinned SDL source for Linux | Default | Zlib | [SDL](https://github.com/libsdl-org/SDL/tree/release-3.4.22) |
 | `cmake` 0.1.58 (build) | `pinch64-sdl` | Build the staged SDL source on Linux | Default | MIT OR Apache-2.0 | [cmake-rs](https://github.com/rust-lang/cmake-rs) |
 | `rpkg-config` 0.1.2 (build) | `pinch64-sdl` | Read static link inputs from the installed SDL package file | Default | Zlib OR MIT OR Apache-2.0 | [rpkg-config-rs](https://github.com/maia-s/rpkg-config-rs) |
@@ -303,21 +303,20 @@ the boundary expands enough that generated bindings would remove manual code.
   GPL-3.0. Check the symbols again when features change. A future binary
   distribution of the desktop adapter must carry SDL's Zlib, the yuv2rgb
   BSD-3-Clause and HIDAPI's notices. No such distribution exists yet.
-- **JNI (Android adapter only).** `jni` brings `jni-sys`, `combine` (with
-  `bytes` and `memchr`), `simd_cesu8` (with `simdutf8`), `thiserror`, `log` and
-  `cfg-if`, and the proc-macros `jni-macros`, `jni-sys-macros` and
-  `thiserror-impl` (through `syn` 2 and 3, `quote`, `proc-macro2`). Its
-  Windows-only `windows-link`, and the optional `java-locator` and
-  `libloading` of `invocation`, are not built for Linux or Android. Build
-  scripts: `jni`'s only selects its thread-attachment guard from the target OS
-  (it lists `walkdir` as a build dependency but does not use it; `walkdir`
-  brings `same-file` and, on Windows hosts only, `winapi-util` and
-  `windows-sys`);
-  `jni-macros` queries the compiler version through `rustc_version` (with
-  `semver`); `thiserror` probes the compiler. None compiles C or links a
-  native library. `syn` 3 is a second `syn` version, which cargo-deny reports
-  as a duplicate warning. Only `pinch64-android` depends on `jni`, and the
-  crate builds and tests on Linux without an Android SDK.
+- **JNI (Android adapter only).** `jni` brings `jni-sys`, `simd_cesu8` (with
+  `simdutf8`), `thiserror`, `log`, `cfg-if` and the proc-macros `jni-macros`,
+  `jni-sys-macros` and `thiserror-impl`. The macros use `syn` 2 and 3,
+  `quote` and `proc-macro2`. The `jni` build script selects the thread-attachment
+  guard for the target OS. `jni-macros` queries the compiler version through
+  `rustc_version` and `semver`. `thiserror` also probes the compiler.
+  On Android, [JMap](https://github.com/jni-rs/jni-rs/blob/f396f5a9d21583e62df38d78bb66b705167bdde3/crates/jni/src/objects/jmap.rs#L13-L31)
+  checks for API 24 default methods via
+  [`android_system_properties`](https://github.com/nical/android_system_properties/tree/1b32e5e5e1e0449438ed4cbc3f8a1418ad17c07c)
+  (MIT or Apache-2.0), which loads Android libc symbols dynamically to read
+  `ro.build.version.sdk`. The adapter does not use `JMap`. Windows targets
+  resolve a second version of `windows-link` for `jni`. The optional
+  `invocation` dependencies stay disabled. Linux builds and host JVM tests
+  can exercise the adapter without an Android device.
 - **Proc-macro inputs (headless and desktop).** `clap_derive` and `serde_derive` run at
   build time through `syn`, `quote`, `proc-macro2` and `unicode-ident`.
 - **Build scripts (core and headless graph).** `cpufeatures`, `libc`, `proc-macro2`, `quote`,
