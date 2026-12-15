@@ -211,6 +211,7 @@ impl Machine {
     fn leave_native_interlock(&mut self, producer: Producer) {
         let wait = match producer {
             Producer::CachedStore => self.store_interlock(self.cpu.pc),
+            Producer::WordProduct => cpu_stall::MULTIPLY_WORD,
             Producer::Load(_) | Producer::Cop0(_) => self
                 .cached_kernel_instruction(self.cpu.pc)
                 .map_or(0, |word| producer.internal_wait(word)),

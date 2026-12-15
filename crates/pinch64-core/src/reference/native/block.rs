@@ -5,7 +5,7 @@
 mod floating;
 
 use super::{
-    Action, Binary, DataWidth, DelaySlot, Expression, IntegerOp, Machine, NativeCpu,
+    Action, Binary, DataWidth, DelaySlot, Expression, HiLoOperation, IntegerOp, Machine, NativeCpu,
     NativeCpuStats, Operand, OperatingMode, Producer, RunRequest, VirtualAddress, cpu_stall,
     lower_expression, lower_operand,
 };
@@ -127,6 +127,29 @@ fn decode(
     };
     let tag = word >> 26;
     Some(match op.0 {
+        Action::HiLo {
+            operation: HiLoOperation::MultiplyWord { signed },
+            left,
+            right,
+            ..
+        } => (
+            Step::MultiplyWord {
+                left: lower_operand(left),
+                right: lower_operand(right),
+                signed,
+            },
+            Some(Producer::WordProduct),
+        ),
+        Action::HiLo {
+            operation: HiLoOperation::ReadHi,
+            destination: output,
+            ..
+        } => (Step::ReadHi { output }, None),
+        Action::HiLo {
+            operation: HiLoOperation::ReadLo,
+            destination: output,
+            ..
+        } => (Step::ReadLo { output }, None),
         // Discovery and every entry require kernel mode, where the
         // doubleword move forms are also available.
         Action::Cop1Transfer(transfer) => (cop1.transfer(transfer), None),

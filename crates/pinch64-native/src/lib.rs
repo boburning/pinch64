@@ -726,6 +726,34 @@ fn emit_expression(
     }
 }
 
+fn emit_word_product(
+    builder: &mut FunctionBuilder<'_>,
+    registers: &[Variable; STATE_WORDS],
+    left: Operand,
+    right: Operand,
+    signed: bool,
+) -> [Value; 2] {
+    let mut left = emit_operand(builder, registers, left);
+    let mut right = emit_operand(builder, registers, right);
+    if signed {
+        // VR4300 MULT uses full RS but sign-extends RT from bit 34.
+        // IMUL keeps the low 64 bits, including for non-word inputs.
+        right = builder.ins().ishl_imm_u(right, 29);
+        right = builder.ins().sshr_imm_u(right, 29);
+    } else {
+        let a = builder.ins().ireduce(types::I32, left);
+        let b = builder.ins().ireduce(types::I32, right);
+        left = builder.ins().uextend(types::I64, a);
+        right = builder.ins().uextend(types::I64, b);
+    }
+    let product = builder.ins().imul(left, right);
+    // Both halves are sign-extended even for MULTU.
+    let hi = builder.ins().sshr_imm_u(product, 32);
+    let word = builder.ins().ireduce(types::I32, product);
+    let lo = builder.ins().sextend(types::I64, word);
+    [hi, lo]
+}
+
 fn emit_operation(
     builder: &mut FunctionBuilder<'_>,
     registers: &[Variable; STATE_WORDS],
@@ -808,24 +836,7 @@ fn emit_operation(
             right,
             signed,
         } => {
-            let mut left = emit_operand(builder, registers, left);
-            let mut right = emit_operand(builder, registers, right);
-            if signed {
-                // VR4300 MULT uses full RS but sign-extends RT from bit 34.
-                // IMUL keeps the low 64 bits, including for non-word inputs.
-                right = builder.ins().ishl_imm_u(right, 29);
-                right = builder.ins().sshr_imm_u(right, 29);
-            } else {
-                let a = builder.ins().ireduce(types::I32, left);
-                let b = builder.ins().ireduce(types::I32, right);
-                left = builder.ins().uextend(types::I64, a);
-                right = builder.ins().uextend(types::I64, b);
-            }
-            let product = builder.ins().imul(left, right);
-            // Both halves are sign-extended even for MULTU.
-            let hi = builder.ins().sshr_imm_u(product, 32);
-            let word = builder.ins().ireduce(types::I32, product);
-            let lo = builder.ins().sextend(types::I64, word);
+            let [hi, lo] = emit_word_product(builder, registers, left, right, signed);
             builder.def_var(registers[HI], hi);
             builder.def_var(registers[LO], lo);
             return;

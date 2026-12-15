@@ -1287,6 +1287,15 @@ case. Active DMA on a prepared entry must count an observation refusal.
 The [backend tests](../crates/pinch64-native/src/block.rs) also refuse
 each transfer in turn and check which registers and handler calls are visible.
 
+The [word-product block tests](../crates/pinch64-core/src/reference/native_tests/hot_product.rs)
+follow a chain whose next address comes from LO. Check both halves after
+a watched load on a later iteration, signed inputs wider than one word
+and a write to register zero. A multiply in the slot or before a refused
+transfer must leave the exact four wait clocks pending. Resume from a
+snapshot through ordinary execution. The [direct call tests](../crates/pinch64-core/src/reference/native_tests/direct_call.rs)
+also square the newly written link in the slot. Check the independently
+derived weight and address totals in the [weighted workload](../tools/bench/README.md).
+
 The [COP1 block tests](../crates/pinch64-core/src/reference/native_tests/hot_cop1.rs)
 change CU1, FR and rounding mode after compilation. Check the raw paired
 register halves, dirty word, Inexact cause and flag, and a dependent ADD

@@ -105,6 +105,35 @@ fn native_hot_direct_call_stops_before_the_call_when_its_slot_cannot_fit() {
 }
 
 #[test]
+fn native_hot_direct_call_multiplies_the_new_link_and_owes_the_callee_four_clocks() {
+    let (mut machine, mut engine) = warm(0x03ff_0019); // multu ra, ra
+    machine.hi_lo.hi = 0;
+    machine.hi_lo.lo = 0;
+    let mut reference = copy(&machine);
+    let start = machine.cpu.time.ticks();
+    assert_eq!(
+        machine.run_native_block(&budget(6), 0, &mut engine),
+        Some((6, Some(CALL)))
+    );
+    // The low word of the link is 2^31 + 1080. Squaring puts
+    // 2^30 + 1080 in HI and 1080^2 in LO.
+    assert_eq!(machine.cpu.gpr[10], OLD_LINK);
+    assert_eq!(machine.cpu.gpr[31], LINK);
+    assert_eq!(machine.hi_lo.hi, 0x4000_0438);
+    assert_eq!(machine.hi_lo.lo, 1_166_400);
+    assert_eq!(machine.cpu.pc, CALLEE);
+    assert_eq!(machine.cpu.time.ticks() - start, 6);
+    assert_eq!(machine.cpu_stall.unwrap().pending, 4);
+    assert_eq!(reference.run(budget(6)).retired, 6);
+    assert_eq!(machine.state_digest(), reference.state_digest());
+
+    let mut restored = copy(&machine);
+    assert_eq!(restored.run(budget(1)), reference.run(budget(1)));
+    assert_eq!(restored.cpu.time.ticks() - start, 11);
+    assert_eq!(restored.state_digest(), reference.state_digest());
+}
+
+#[test]
 fn native_hot_direct_call_keeps_the_link_and_replays_a_refused_slot() {
     let (hot, mut engine) = warm(0xac5f_2800); // sw ra, 0x2800(v0)
     for watched in [false, true] {
