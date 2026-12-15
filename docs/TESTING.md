@@ -1711,9 +1711,16 @@ a cold line, misalignment and a watchpoint before the generated entry.
 The [streams benchmark](../tools/bench/README.md#compare-builds) combines
 a byte fill, word transform and byte copy across many lines.
 
-A loop that calls one bounded read-only leaf
-can consume up to four live cached words at invariant addresses, with call and
-return slots accounted for. A signed word divide updates HI and LO and
+For a loop with a bounded read-only leaf, compare the old link seen
+by the caller with PC+8 seen by the call slot. Check the return slot
+before the loop decision and the closing slot on both outcomes. Exercise
+a bare return and a register body with the `calls` and `leaves` benchmarks.
+Check the combined 32-word limit, stops in either range, changed code,
+and refusal if the return address can change. For up to four live cached
+inputs, reject even a pre-call change to a load base. Count the caller
+through the call slot on early exits from the leaf.
+
+A signed word divide updates HI and LO and
 occupies 37 clocks in a warm cartridge loop. Count a delay from an
 immediately preceding load of the divisor separately. Check a deadline inside the
 interlock, including the pending ticks after restore. A branch that skips
