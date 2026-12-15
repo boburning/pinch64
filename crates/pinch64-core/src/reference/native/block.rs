@@ -60,6 +60,7 @@ struct Branch {
     slot: usize,
     target: Target,
     take_when_true: bool,
+    likely: bool,
 }
 
 // Indexed by retired count, including an empty prefix after a backedge.
@@ -278,7 +279,7 @@ fn discover(
             Action::Branch {
                 condition: condition @ Expression::Binary(..),
                 take_when_true,
-                likely: false,
+                likely,
                 link: false,
                 displacement,
             } => Some((
@@ -286,7 +287,7 @@ fn discover(
                     (at.0 + 4).wrapping_add_signed(i64::from(displacement) * 4),
                 )),
                 take_when_true,
-                Some((condition, displacement)),
+                Some((condition, displacement, likely)),
             )),
             Action::DirectJump { index, link: true } => Some((
                 Target::Direct(crate::integer_ir::direct_jump_target(at, index)),
@@ -300,8 +301,8 @@ fn discover(
             _ => None,
         };
         if let Some((target, take_when_true, decision)) = control {
-            // Keep both paths' common slot. A missing or unsupported
-            // slot leaves the whole decision to ordinary execution.
+            // Require a resident, supported slot before sampling the
+            // decision, even when an untaken branch would annul it.
             if i + 2 <= MAX_WORDS
                 && let Some(slot) = machine.cached_kernel_instruction(VirtualAddress(at.0 + 4))
                 && let Some(slot_op) = IntegerOp::lower(slot, Some(cop0))
@@ -315,6 +316,7 @@ fn discover(
             {
                 let branch = Some(Branch {
                     slot: i + 1,
+                    likely: decision.is_some_and(|(_, _, likely)| likely),
                     target,
                     take_when_true,
                 });
@@ -332,7 +334,7 @@ fn discover(
                         branch,
                     },
                 ]);
-                let Some((condition, displacement)) = decision else {
+                let Some((condition, displacement, likely)) = decision else {
                     let transfer = match target {
                         Target::Direct(_) => Step::Call {
                             link: at.0.wrapping_add(8),
@@ -346,6 +348,16 @@ fn discover(
                     break;
                 };
                 let condition = lower_expression(condition);
+                if likely {
+                    steps.extend([
+                        Step::Likely {
+                            condition,
+                            take_when: take_when_true,
+                        },
+                        step,
+                    ]);
+                    break;
+                }
                 // Extend short forward decisions along the resident
                 // fallthrough path. A taken exit still owns its slot.
                 if words.len() < MIN_WORDS && displacement > 1 {
@@ -429,12 +441,21 @@ impl Memory<'_> {
     // leave data, cache state and transfer counters untouched. In
     // particular, a miss must take the ordinary fill and visibility path.
     fn access(&mut self, opcode: u32, raw: u64, value: u64) -> Option<u64> {
-        // Keep the common integer word paths constant through the
-        // alignment, watch and transfer checks on every cache hit.
+        // Select the width once. Constant opcodes let the shared
+        // access checks and the transfer specialize together.
         match opcode {
+            0x20 => self.checked(0x20, raw, value),
+            0x21 => self.checked(0x21, raw, value),
             0x23 => self.checked(0x23, raw, value),
+            0x24 => self.checked(0x24, raw, value),
+            0x25 => self.checked(0x25, raw, value),
+            0x27 => self.checked(0x27, raw, value),
+            0x28 => self.checked(0x28, raw, value),
+            0x29 => self.checked(0x29, raw, value),
             0x2b => self.checked(0x2b, raw, value),
-            _ => self.checked(opcode, raw, value),
+            0x31 => self.checked(0x31, raw, value),
+            0x39 => self.checked(0x39, raw, value),
+            _ => None,
         }
     }
 
@@ -585,9 +606,16 @@ impl Machine {
         let prior = u64::from(progress.prior_passes);
         let total = prior * full as u64 + completed as u64;
         let exit = &block.exits[completed];
-        let redirected = exit
-            .branch
-            .is_some_and(|b| completed > b.slot && progress.condition == b.take_when_true);
+        // A short exit at a decision can be the annul itself. Only
+        // the taken path attempted the slot and could refuse it.
+        let redirected = exit.branch.is_some_and(|b| {
+            let taken = progress.condition == b.take_when_true;
+            if completed == b.slot {
+                b.likely && !taken
+            } else {
+                taken
+            }
+        });
         stats.entries += 1;
         stats.data_guard += u64::from(completed < count && !redirected);
         stats.side_exits += u64::from(completed < full);
@@ -621,6 +649,12 @@ impl Machine {
                 self.cpu.pc = slot.resume_pc;
                 self.completed_slot_hint(slot, block.words[branch.slot]);
                 completed_slot = Some(slot);
+            } else if redirected {
+                // PC+8 is observable before the discarded slot's clock.
+                self.cpu.pc = VirtualAddress(end);
+                if let Some(stall) = self.cpu_stall.as_mut() {
+                    stall.pending = 1;
+                }
             } else {
                 // The conditional retired, but a refused transfer must
                 // retry as its slot, including exception PC/BD attribution.

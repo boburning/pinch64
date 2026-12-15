@@ -28,7 +28,7 @@ use sdl3::keyboard::Scancode;
 use sdl3::{EventPump, Sdl};
 
 use crate::FrameReady;
-use crate::audio::{AudioBuffer, AudioHealth, DeviceOutput, Mixer};
+use crate::audio::{AudioBuffer, AudioHealth, DeviceOutput, Mixer, QueueHealth};
 use crate::progress::{Progress, SyncFailure, WriteStatus, card_bytes};
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -1308,6 +1308,10 @@ impl Player {
             self.reserve_menu_buttons = false;
         }
         (settled.filter(|_| ready), reserve_buttons)
+    }
+
+    pub(crate) fn audio_queue(&self) -> QueueHealth {
+        self.exchange.audio.snapshot()
     }
 
     pub(crate) fn poll(&mut self, service_io: bool, receive: impl FnOnce(&View)) {

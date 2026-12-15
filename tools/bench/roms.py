@@ -6,6 +6,7 @@ Each image is the repository's libdragon compatibility IPL3 fixture
 (Unlicense) followed by a small original guest:
 
 - calls.z64: repeats one direct call and captures the link in its slot.
+- likely.z64: counts the live slots of an alternating branch-likely.
 - leaves.z64: adds a short integer body before each return.
 - compute.z64: a register and cached-RAM loop that touches no device.
 - product.z64: a cached feedback loop using both halves of a word product.
@@ -15,6 +16,7 @@ Each image is the repository's libdragon compatibility IPL3 fixture
 - scale.z64: moves integers through scaled floating-point conversions.
 - phases.z64: fills four bins from many sites, then repeatedly sums them.
 - ring.z64: follows a ring of cached nodes, updating their visit counts.
+- ring8.z64 and ring16.z64: use halfword offsets and narrow visit counts.
 - streams.z64: fills bytes, transforms words and copies bytes across warm lines.
 - mapped.z64: the compute loop, fetching and accessing data at KUSEG
   addresses through one cached TLB entry, as games such as GoldenEye do.
@@ -109,6 +111,17 @@ def calls(body=()):
              beq(0, 0, -1), NOP]
     assert len(code) == callee
     return code + [*body, jr(31), NOP] + [0] * 16
+
+
+def likely():
+    code = program_vi() + [lui(T7, 0xA030), lui(T2, 16), addiu(T3, 0, 0), addiu(T4, 0, 0)]
+    loop = len(code)
+    code += [addiu(T2, T2, -1), addiu(T3, T3, 1), addu(T5, T3, T2), andi(T6, T2, 1)]
+    # BEQL rejoins at PC+8 on both paths. Only even iterations count the slot.
+    code += [i_type(0x14, T6, 0, 1), addiu(T4, T4, 1)]
+    code += [bne(T2, 0, loop - len(code) - 1), NOP, sw(T3, 0, T7), sw(T4, 4, T7),
+             beq(0, 0, -1), NOP]
+    return code + [0] * 16
 
 
 def leaves():
@@ -255,7 +268,7 @@ def phases():
     return code + [0] * 16
 
 
-def ring():
+def ring(width=4):
     # 64 nodes spaced one cache line apart. Following the next offset
     # visits every node since 17 is relatively prime to 64.
     code = program_vi() + [lui(T0, 0x8020), lui(T7, 0xA030)]
@@ -268,8 +281,14 @@ def ring():
     code += [addu(T2, T0, 0), addiu(T3, 0, 16384), addiu(T6, 0, 0)]
     # Use the next node immediately. Reload its incremented count before
     # adding it to the total, so a write must be visible on the next hit.
-    code += [lw(T4, 0, T2), addu(T2, T0, T4), lw(T1, 4, T2), addiu(T1, T1, 1),
-             sw(T1, 4, T2), lw(T5, 4, T2), addu(T6, T6, T5), addiu(T3, T3, -1),
+    # Offsets fit in 16 bits. Narrow accesses use the low bytes of
+    # each big-endian word, leaving the initial node layout unchanged.
+    next_offset = lw(T4, 0, T2) if width == 4 else i_type(0x25, T2, T4, 2)
+    load, store_count = {1: (0x24, 0x28), 2: (0x25, 0x29), 4: (0x23, 0x2B)}[width]
+    count_offset = 8 - width
+    code += [next_offset, addu(T2, T0, T4), i_type(load, T2, T1, count_offset), addiu(T1, T1, 1),
+             i_type(store_count, T2, T1, count_offset), i_type(load, T2, T5, count_offset),
+             addu(T6, T6, T5), addiu(T3, T3, -1),
              bne(T3, 0, -9), NOP]
     code += [sw(T6, 0, T7), sw(T5, 4, T7)]
     code += branch_back(code, outer)
@@ -394,9 +413,10 @@ def main():
                         ("weighted", weighted), ("streams", streams),
                         ("filter", filtered_sum), ("dot", dot), ("scale", scale),
                         ("phases", phases), ("ring", ring),
+                        ("ring8", lambda: ring(1)), ("ring16", lambda: ring(2)),
                         ("mapped", mapped), ("tone", tone), ("idle", idle),
                         ("rsp", rsp), ("rsp-compute", rsp_compute), ("rsp-flag", rsp_flag),
-                        ("calls", calls), ("leaves", leaves)]:
+                        ("calls", calls), ("leaves", leaves), ("likely", likely)]:
         path = out / f"{name}.z64"
         path.write_bytes(image(build()))
         print(f"wrote {path}")

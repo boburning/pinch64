@@ -59,7 +59,17 @@ impl AudioBuffer {
         self.available() && self.low.load(Ordering::Relaxed)
     }
 
-    fn finish_interval(&self, discard: bool) -> PullHealth {
+    /// Sample only when a diagnostic is requested. The worker may have
+    /// stopped publishing fields while the device continues to pull.
+    pub(crate) fn snapshot(&self) -> QueueHealth {
+        let queue = self.queue.lock().unwrap();
+        QueueHealth {
+            queued_frames: queue.frames.len() as u64,
+            pulls: queue.pulls,
+        }
+    }
+
+    fn finish_interval(&self, discard: bool) {
         let mut queue = self.queue.lock().unwrap();
         if discard {
             queue.frames.clear();
@@ -69,7 +79,6 @@ impl AudioBuffer {
         queue.short_since_delivery = false;
         queue.last_request = 0;
         self.low.store(false, Ordering::Relaxed);
-        queue.pulls
     }
 
     fn clear(&self) {
@@ -110,6 +119,13 @@ struct PullHealth {
     failed_write_frames: u64,
 }
 
+/// One observation under the queue lock, before SDL device conversion.
+#[repr(C)]
+pub(crate) struct QueueHealth {
+    queued_frames: u64,
+    pulls: PullHealth,
+}
+
 /// Session totals measured by the producer, before SDL device conversion.
 /// A low queue at delivery does not prove an audible endpoint glitch.
 #[derive(Clone, Copy, Default)]
@@ -120,7 +136,6 @@ pub(crate) struct AudioHealth {
     dropped_frames: u64,
     peak_frames: u64,
     unavailable_batches: u64,
-    pulls: PullHealth,
     pub(crate) low_at_step_start: u64,
 }
 
@@ -151,14 +166,14 @@ impl Mixer {
     }
 
     pub(crate) fn clear(&mut self, buffer: &AudioBuffer) {
-        self.health.pulls = buffer.finish_interval(true);
+        buffer.finish_interval(true);
         self.guest_silent();
     }
 
     pub(crate) fn deliver(&mut self, buffer: &AudioBuffer, batches: &[AudioBatch]) {
         if batches.is_empty() {
             if self.started {
-                self.health.pulls = buffer.finish_interval(false);
+                buffer.finish_interval(false);
             }
             self.guest_silent();
             return;
@@ -170,7 +185,6 @@ impl Mixer {
         for batch in batches {
             let queued = {
                 let mut queue = buffer.queue.lock().unwrap();
-                self.health.pulls = queue.pulls;
                 if !buffer.available() {
                     self.health.unavailable_batches += 1;
                     self.guest_silent();

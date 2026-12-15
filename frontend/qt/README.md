@@ -991,6 +991,15 @@ or device reset starts a new interval. Session totals survive these breaks
 and clear on End session. These observations cover the player queue before
 SDL conversion. They cannot establish audible gaps or device latency.
 
+In `audio_callback`, `queued_frames` is the number of 48 kHz stereo frames
+still in the player queue when the report is requested. Queue depth and
+SDL pull totals come from one observation, even when the worker has not
+published another field. The producer totals and `low_at_step_start`
+reflect the latest worker publication. A running measurement can sample
+`PlayerModel::diagnosticReport` during a stall and again after recovery.
+The pause menu requests its report after clearing the queue, so its
+current depth is zero. Use the session totals there to assess prior demand.
+
 The `audio_callback` demand counters cover positive SDL pull requests
 during active playback. After a pull, the queue has low reserve if it
 cannot satisfy another request of the same size. The worker reads this

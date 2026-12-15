@@ -219,6 +219,13 @@ completed slot offers its successor to the same idle, loop and block paths
 as an ordinary slot. A deadline or stop can leave the branch and slot to
 ordinary execution.
 
+A terminal non-link branch-likely tests that same predicate before
+executing the slot. When untaken, it exits after the decision and
+resumes at PC+8. The slot has no effects and does not retire. Its one
+discard clock remains due even at a stop on the successor. A taken
+branch still owes its slot if a transfer refuses. Neither path repeats
+inside generated code.
+
 A direct JAL can also end the block. Generated code writes PC+8 to register
 31 before the slot, which can read or replace that link. The core uses the
 same target calculation as the interpreter, with high bits from the slot PC.
@@ -231,8 +238,8 @@ at exit is also the target sampled before the slot. A refused slot owes
 that same target. No call pairing or target alignment is assumed.
 A block ending this way needs at least four words, including the return
 and slot. This admits short leaves such as a cached COP1 store and
-reload. Other blocks still need six words. Other register jumps, likely
-branches, conditional links and nested control flow remain outside this path.
+reload. Other blocks still need six words. Other register jumps, conditional
+links and nested control flow remain outside this path.
 
 A short prefix with a forward conditional can continue along the resident
 fallthrough path. Generated code tests the saved predicate after the slot

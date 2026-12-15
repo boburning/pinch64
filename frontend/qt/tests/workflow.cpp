@@ -1624,7 +1624,8 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     QVERIFY(audio.value("dry_restarts").toInteger(-1) >= 0);
     QVERIFY(audio.value("dropped_frames").toInteger(-1) >= 0);
     const auto pulls = session.value("audio_callback").toObject();
-    QCOMPARE(pulls.size(), 7);
+    QCOMPARE(pulls.size(), 8);
+    QCOMPARE(pulls.value("queued_frames").toInteger(-1), 0);
     QCOMPARE(pulls.value("failed_writes").toInteger(-1), 0);
     QCOMPARE(pulls.value("failed_write_frames").toInteger(-1), 0);
     const auto shortPulls = pulls.value("short_pulls").toInteger(-1);

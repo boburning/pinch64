@@ -39,10 +39,11 @@ fn full_pull_with_low_reserve_does_not_interrupt_pcm() {
         mixer.deliver(&buffer, &batches);
 
         assert_eq!(mixer.health.dry_restarts, u64::from(remaining < 16));
-        assert_eq!(mixer.health.pulls.requests, 1);
-        assert_eq!(mixer.health.pulls.low_after_pull, 1);
-        assert_eq!(mixer.health.pulls.short_pulls, 0);
-        assert_eq!(mixer.health.pulls.missing_frames, 0);
+        let pulls = buffer.snapshot().pulls;
+        assert_eq!(pulls.requests, 1);
+        assert_eq!(pulls.low_after_pull, 1);
+        assert_eq!(pulls.short_pulls, 0);
+        assert_eq!(pulls.missing_frames, 0);
         assert_eq!(
             pull_frames(&buffer, remaining + 16),
             vec![PCM; remaining + 16],
@@ -70,13 +71,15 @@ fn short_pull_reprimes_once_before_resuming_pcm() {
 
     mixer.deliver(&buffer, &batches);
 
-    assert_eq!(pull_frames(&buffer, 16), vec![PCM; 16]);
     assert_eq!(mixer.health.batches, 3);
     assert_eq!(mixer.health.dry_restarts, 2);
-    assert_eq!(mixer.health.pulls.requests, 3);
-    assert_eq!(mixer.health.pulls.low_after_pull, 3);
-    assert_eq!(mixer.health.pulls.short_pulls, 1);
-    assert_eq!(mixer.health.pulls.missing_frames, 3);
+    let pulls = buffer.snapshot().pulls;
+    assert_eq!(pulls.requests, 3);
+    assert_eq!(pulls.low_after_pull, 3);
+    assert_eq!(pulls.short_pulls, 1);
+    assert_eq!(pulls.missing_frames, 3);
+    assert_eq!(pull_frames(&buffer, 16), vec![PCM; 16]);
+    assert_eq!(buffer.snapshot().pulls.requests, 4);
 }
 
 #[test]
@@ -97,6 +100,10 @@ fn dry_restart_requires_continuous_playback() {
 
         finish(&mut mixer, &buffer);
         assert!(pull_frames(&buffer, 1).is_empty());
+        let pulls = buffer.snapshot().pulls;
+        assert_eq!(pulls.requests, 1);
+        assert_eq!(pulls.short_pulls, 1);
+        assert_eq!(pulls.missing_frames, 1);
         mixer.deliver(&buffer, &batches);
 
         let target = Sound::TARGET_QUEUE as usize;
@@ -105,9 +112,10 @@ fn dry_restart_requires_continuous_playback() {
         assert_eq!(&pull_frames(&buffer, 16)[8..], &[PCM; 8], "{reason}");
         assert_eq!(mixer.health.batches, 2);
         assert_eq!(mixer.health.dry_restarts, 0, "resume after {reason}");
-        assert_eq!(mixer.health.pulls.requests, 1);
-        assert_eq!(mixer.health.pulls.short_pulls, 1);
-        assert_eq!(mixer.health.pulls.missing_frames, 1);
+        let resumed = buffer.snapshot().pulls;
+        assert_eq!(resumed.requests, 3);
+        assert_eq!(resumed.short_pulls, 1);
+        assert_eq!(resumed.missing_frames, 1);
     }
 }
 
@@ -286,8 +294,9 @@ impl DeviceOutput {
         assert!(self.buffer.available());
         let mut mixer = Mixer::default();
         mixer.clear(&self.buffer);
-        assert_eq!(mixer.health.pulls.failed_writes, 1);
-        assert_eq!(mixer.health.pulls.failed_write_frames, 2);
+        let pulls = self.buffer.snapshot().pulls;
+        assert_eq!(pulls.failed_writes, 1);
+        assert_eq!(pulls.failed_write_frames, 2);
         self.buffer.begin_session();
         let pulls = self.buffer.queue.lock().unwrap().pulls;
         assert_eq!(pulls.failed_writes, 0);
@@ -314,10 +323,17 @@ fn pull_reserve_tracks_demand_before_a_shortage_and_clears_on_refill() {
     assert!(buffer.low_reserve(), "two frames remain after a full pull");
     assert_eq!(pull(0), 0);
     assert!(buffer.low_reserve());
+    let low = buffer.snapshot();
+    assert_eq!(low.queued_frames, 2);
+    assert_eq!(low.pulls.requests, 2);
     assert_eq!(pull(5), 2);
+    let drained = buffer.snapshot();
+    assert_eq!(drained.queued_frames, 0);
+    assert_eq!(drained.pulls.requests, 3);
+    assert_eq!(drained.pulls.missing_frames, 3);
     mixer.deliver(&buffer, &[batch(4)]);
     assert!(!buffer.low_reserve());
-    let health = mixer.health.pulls;
+    let health = buffer.snapshot().pulls;
     assert_eq!(health.requests, 3);
     assert_eq!(health.low_after_pull, 2);
     assert_eq!(health.short_pulls, 1);
@@ -336,7 +352,7 @@ fn pull_reserve_tracks_demand_before_a_shortage_and_clears_on_refill() {
         pull(1);
         assert!(!buffer.low_reserve());
     }
-    assert_eq!(mixer.health.pulls.requests, 6);
+    assert_eq!(buffer.snapshot().pulls.requests, 6);
     buffer.begin_session();
     assert_eq!(buffer.queue.lock().unwrap().pulls.requests, 0);
 }
