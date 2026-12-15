@@ -18,6 +18,7 @@ by a small original guest that programs the VI before its main loop, so
 | Image | Guest work | What it measures |
 |---|---|---|
 | `calls.z64` | Calls a leaf 1,048,576 times and copies the link in the slot | Terminal JAL and link forwarding |
+| `likely.z64` | Counts every other delay slot of a BEQL | Annulled slot and discarded clock |
 | `leaves.z64` | Adds four dependent operations before each return in `calls` | Terminal JR through the live link |
 | `compute.z64` | Loads, stores, ALU work and a taken branch in cached KSEG0 RAM; no device access | CPU execution and per-tick cost, including eligible native loop work |
 | `product.z64` | Mixes both halves of a MULTU product into a cached word in the branch slot | Native HI/LO updates, multiply timing and dependent loads across iterations |
@@ -154,6 +155,11 @@ for rom in calls leaves; do
   done
 done
 ```
+
+For `likely`, both successors are PC+8. Of 1,048,576 decisions, the
+524,288 even countdown values execute the increment in the slot. Check
+`--until-memory 0x300000:0010000000080000` with each engine. Use 16 fields
+without the marker stop for timing.
 
 For `streams`, the first and last words start as `ff fe fd fc` and
 `03 02 01 00`. XOR with `0000ffff` gives the two big-endian results

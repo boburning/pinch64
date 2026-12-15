@@ -6,6 +6,7 @@ Each image is the repository's libdragon compatibility IPL3 fixture
 (Unlicense) followed by a small original guest:
 
 - calls.z64: repeats one direct call and captures the link in its slot.
+- likely.z64: counts the live slots of an alternating branch-likely.
 - leaves.z64: adds a short integer body before each return.
 - compute.z64: a register and cached-RAM loop that touches no device.
 - product.z64: a cached feedback loop using both halves of a word product.
@@ -108,6 +109,17 @@ def calls(body=()):
              beq(0, 0, -1), NOP]
     assert len(code) == callee
     return code + [*body, jr(31), NOP] + [0] * 16
+
+
+def likely():
+    code = program_vi() + [lui(T7, 0xA030), lui(T2, 16), addiu(T3, 0, 0), addiu(T4, 0, 0)]
+    loop = len(code)
+    code += [addiu(T2, T2, -1), addiu(T3, T3, 1), addu(T5, T3, T2), andi(T6, T2, 1)]
+    # BEQL rejoins at PC+8 on both paths. Only even iterations count the slot.
+    code += [i_type(0x14, T6, 0, 1), addiu(T4, T4, 1)]
+    code += [bne(T2, 0, loop - len(code) - 1), NOP, sw(T3, 0, T7), sw(T4, 4, T7),
+             beq(0, 0, -1), NOP]
+    return code + [0] * 16
 
 
 def leaves():
@@ -373,7 +385,7 @@ def main():
                         ("filter", filtered_sum), ("dot", dot), ("scale", scale), ("ring", ring),
                         ("mapped", mapped), ("tone", tone), ("idle", idle),
                         ("rsp", rsp), ("rsp-compute", rsp_compute), ("rsp-flag", rsp_flag),
-                        ("calls", calls), ("leaves", leaves)]:
+                        ("calls", calls), ("leaves", leaves), ("likely", likely)]:
         path = out / f"{name}.z64"
         path.write_bytes(image(build()))
         print(f"wrote {path}")

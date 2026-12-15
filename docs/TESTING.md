@@ -1323,6 +1323,11 @@ the branch retired, its chosen successor pending and the transfer unperformed.
 Restore that state and check continuation or the exact Watch exception, EPC
 and BD. Charge the load interlock into the branch once and retain the slot's
 load interlock for its actual successor. Stop both at and inside the pair.
+For BEQL and BNEL, compare a taken cold store with an annulled one.
+Only the taken case may attempt the transfer or keep a pending slot.
+On annul, expect PC+8 and one pending clock with no data guard.
+The [likely workload](../tools/bench/README.md) counts the slots that
+execute as the predicate alternates.
 
 The [fallthrough tests](../crates/pinch64-core/src/reference/native_tests/fallthrough.rs)
 exercise two short forward decisions and a direct backedge in one block.
