@@ -40,6 +40,13 @@ impl Clone for SpLocalMemory {
 
     // Copy into the existing banks instead of allocating new ones.
     fn clone_from(&mut self, source: &Self) {
+        // Local RSP clocks can change DMEM while the same IMEM is
+        // reused across many consecutive lead checkpoints.
+        #[cfg(feature = "native-rsp")]
+        if self.imem == source.imem {
+            self.banks[..BANK_BYTES].copy_from_slice(&source.banks[..BANK_BYTES]);
+            return;
+        }
         self.banks.copy_from_slice(source.banks.as_slice());
         #[cfg(feature = "native-rsp")]
         {
@@ -176,6 +183,11 @@ mod tests {
         assert_ne!(other.imem_generation(), beat, "fresh memory");
         other.clone_from(&memory);
         assert_eq!(other.imem_generation(), beat);
+        assert_eq!(other.bytes(), memory.bytes());
+        other.write_dmem(0xfff, &[3, 4]);
+        assert_ne!(other.bytes(), memory.bytes());
+        other.clone_from(&memory);
+        assert_eq!(other.bytes(), memory.bytes());
         assert!(other.write_word(PhysicalAddress(0x0400_1000), 3));
         assert_ne!(other.imem_generation(), memory.imem_generation());
 
