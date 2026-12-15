@@ -61,9 +61,11 @@
 //! The second cycle passes the combined color, as in `two_cycle_texture.rs`.
 //! The first passes TEXEL0 or TEXEL1, or puts ONE times a fraction on every
 //! RGB channel, which the 16-bit framebuffer keeps as its top five bits.
-//! Point sampling, no perspective. Not covered: 1-cycle LOD, the detail and
-//! sharpen blends themselves, perspective, and LOD from coordinates far
-//! enough apart to clamp.
+//! In 1-cycle mode the case's selection goes in both combiner cycles. Point
+//! sampling, no perspective. Not covered: 1-cycle LOD at a span's end, the
+//! detail and sharpen blends themselves, perspective, and LOD from
+//! coordinates far enough apart to clamp. 1-cycle LOD led by Y derivatives
+//! is a known paraLLEl-RDP difference (#1214), kept in an ignored test.
 
 mod common;
 
@@ -132,6 +134,8 @@ struct Case {
     min_level: u32,
     prim_lod_frac: u32,
     show: Show,
+    /// 1-cycle instead of 2-cycle mode.
+    one_cycle: bool,
     expected: Expect,
 }
 
@@ -148,15 +152,17 @@ const fn iso(name: &'static str, k: f64, show: Show, expected: Expect) -> Case {
         min_level: 0,
         prim_lod_frac: 0,
         show,
+        one_cycle: false,
         expected,
     }
 }
 
 /// Set Combine Mode for `show` in the first cycle, with alpha ONE, and the
-/// combined color and alpha in the second. Field layout as in
-/// `common::combine_d`; RGB A input 6 is ONE, B 8 and C 31 zero, C 13 the
+/// combined color and alpha in the second, or `show` in both when
+/// `one_cycle` (1-cycle mode uses the second cycle's inputs). Field layout as
+/// in `common::combine_d`; RGB A input 6 is ONE, B 8 and C 31 zero, C 13 the
 /// LOD fraction and 14 PRIM_LOD_FRAC; alpha 6 is ONE and 7 zero.
-fn combine(show: Show) -> [u32; 2] {
+fn combine(show: Show, one_cycle: bool) -> [u32; 2] {
     let (a, c, d) = match show {
         Show::Texel0 => (8, 31, 1),
         Show::Texel1 => (8, 31, 2),
@@ -166,8 +172,22 @@ fn combine(show: Show) -> [u32; 2] {
     };
     // Only the opcode byte of `combine_d`'s first word.
     let [op, _] = combine_d(0);
-    let high = op & 0xff00_0000 | a << 20 | c << 15 | 7 << 12 | 7 << 9 | 15 << 5 | 31;
-    let low = 8 << 28 | 15 << 24 | 7 << 21 | 7 << 18 | d << 15 | 7 << 12 | 6 << 9 | 7 << 3;
+    let (a1, b1, c1, d1, alpha_d1) = if one_cycle {
+        (a, 8, c, d, 6)
+    } else {
+        (15, 15, 31, 0, 0)
+    };
+    let high = op & 0xff00_0000 | a << 20 | c << 15 | 7 << 12 | 7 << 9 | a1 << 5 | c1;
+    let low = 8 << 28
+        | b1 << 24
+        | 7 << 21
+        | 7 << 18
+        | d << 15
+        | 7 << 12
+        | 6 << 9
+        | d1 << 6
+        | 7 << 3
+        | alpha_d1;
     [high, low]
 }
 
@@ -263,11 +283,12 @@ fn check(cases: &[Case]) {
         // and 42), the case's LOD, sharpen and detail bits, point sampling,
         // no perspective; the blender passes the combined color.
         let mut modes = one_cycle(blender(0, 0, 0, 3));
-        modes[0] |= 1 << 20 | 3 << 10 | case.modes;
+        let cycle = if case.one_cycle { 0 } else { 1 << 20 };
+        modes[0] |= cycle | 3 << 10 | case.modes;
         let [prim, _] = set_primitive_color(0);
         commands.push(sync_pipe().to_vec());
         commands.push(modes.to_vec());
-        commands.push(combine(case.show).to_vec());
+        commands.push(combine(case.show, case.one_cycle).to_vec());
         commands.push(vec![prim | case.min_level << 8 | case.prim_lod_frac, 0]);
         let (x0, y0) = origin(i);
         commands.push(texture_triangle(case, x0, y0));
@@ -481,6 +502,102 @@ fn lod_fractions_follow_level_min_level_and_modes() {
             prim_lod_frac: 0x58,
             show: Show::PrimLodFraction,
             ..lf("PRIM_LOD_FRAC", 1.5, 0x58)
+        },
+    ]);
+}
+
+/// A 1-cycle case with the given derivatives.
+fn one(name: &'static str, per_x: [f64; 2], per_y: [f64; 2], show: Show, expected: Expect) -> Case {
+    Case {
+        per_x,
+        per_y,
+        one_cycle: true,
+        ..iso(name, 0.0, show, expected)
+    }
+}
+
+const QUARTER: [f64; 2] = [0.25, 0.25];
+
+#[test]
+fn one_cycle_lod_selects_tiles_like_two_cycle_where_x_leads() {
+    let tile = |name, k: f64, tile| one(name, [k, k], [k, k], Show::Texel0, Expect::Tile(tile));
+    check(&[
+        tile("four texels per pixel", 4.0, 2),
+        tile("two texels per pixel", 2.0, 1),
+        tile("magnified", 0.5, 0),
+        Case {
+            max_level: 2,
+            ..tile("clamped to max_level", 8.0, 2)
+        },
+        Case {
+            modes: LOD | DETAIL,
+            ..tile("detail", 4.0, 3)
+        },
+        Case {
+            modes: LOD | DETAIL,
+            ..tile("detail, magnified", 0.5, 0)
+        },
+        Case {
+            modes: 0,
+            prim_tile: 3,
+            ..tile("LOD disabled", 4.0, 3)
+        },
+        one(
+            "S along X",
+            [4.0, 0.25],
+            QUARTER,
+            Show::Texel0,
+            Expect::Tile(2),
+        ),
+        one(
+            "T along X",
+            [0.25, 4.0],
+            QUARTER,
+            Show::Texel0,
+            Expect::Tile(2),
+        ),
+        one(
+            "fraction",
+            [1.5, 1.5],
+            [1.5, 1.5],
+            Show::LodFraction,
+            Expect::Fraction(128),
+        ),
+    ]);
+}
+
+/// Away from a span's end, angrylion's 1-cycle LOD compares the next pixel
+/// with the one after it on the same line (`tclod_1cycle_current` and
+/// `tclod_1cycle_next`, tcoord.c lines 605–830), so Y derivatives do not
+/// count. paraLLEl-RDP uses its 2-cycle LOD in both modes and fails these.
+#[test]
+#[ignore = "paraLLEl-RDP takes 1-cycle LOD from Y derivatives too (#1214)"]
+fn one_cycle_lod_ignores_y_away_from_span_ends() {
+    check(&[
+        one(
+            "S along Y",
+            QUARTER,
+            [4.0, 0.25],
+            Show::Texel0,
+            Expect::Tile(0),
+        ),
+        one(
+            "T along Y",
+            QUARTER,
+            [0.25, 4.0],
+            Show::Texel0,
+            Expect::Tile(0),
+        ),
+        // 2-cycle would take LOD 3 from Y and give 128.
+        Case {
+            modes: LOD | DETAIL,
+            ..one(
+                "fraction along X only, detail",
+                QUARTER,
+                [3.0, 3.0],
+                Show::LodFraction,
+                Expect::Fraction(64),
+            )
         },
     ]);
 }
