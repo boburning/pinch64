@@ -811,9 +811,10 @@ varied D-pad, stick and button presses.
 
 A route passes on continued activity with sound. In the last sixth of the
 run (at most 600 requests), the renderer must accept RDP draws in two
-requests, or the scanout must show two different pictures on fields without
-VI gamma dither. That dither adds fresh noise to every field, so its
-scanout digests differ even on a frozen picture. The second half must also
+requests, or the scanout must show three different pictures on fields
+without VI gamma dither. That dither adds fresh noise to every field, so
+its scanout digests differ even on a frozen picture. A still interlaced
+picture alternates between two scanouts. The second half must also
 have non-zero audio. A halt, no picture, or a run of requests without a
 field after input begins fails the route. That run is a thirtieth of the
 requests, at most 120.

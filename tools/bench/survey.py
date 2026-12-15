@@ -175,7 +175,8 @@ def classify(report, fields):
     draws, pictures = sum(drawn[-tail:]), len({digest for digest in clean[-tail:] if digest})
     activity = (f"RDP draws in {draws} of the last {tail} requests and {pictures} distinct "
                 "pictures there without VI gamma dither")
-    if draws < 2 and pictures < 2:
+    # A still interlaced picture alternates between two scanouts, so two prove nothing.
+    if draws < 2 and pictures < 3:
         return False, f"No continued activity: {activity}."
     heard = sum(audible[fields // 2:])
     if not heard:
@@ -248,7 +249,7 @@ def survey(args, rom):
         "rdram_mib": 8 if args.expansion_pak else 4,
         "setup": f"Cold boot with an erased save. Route {route[0]}: {route[3]} Other ports empty.",
         "scenario": (f"Unattended survey of {args.fields} field requests. Pass: RDP draws in two "
-                     f"of the last {tail} requests, or two pictures there without VI gamma "
+                     f"of the last {tail} requests, or three pictures there without VI gamma "
                      "dither, and non-zero audio in the second half."),
         "level": "Boots" if outcome == "passed" else None,
         "outcome": outcome,
@@ -287,6 +288,8 @@ def run(args):
         sys.exit("supply the exact build commit, a host description and the renderer string")
     if any(name.startswith("PINCH64_") for name in os.environ):
         sys.exit("unset PINCH64_ variables: records describe the default settings")
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", args.date):
+        sys.exit("--date must be YYYY-MM-DD")
     date.fromisoformat(args.date)
     if args.out.exists():
         sys.exit("--out must name a new file")
@@ -304,9 +307,13 @@ def run(args):
         if path.is_symlink():
             raise ValueError("refusing a symlink as a checkpoint")
         if path.exists():
-            revision = json.loads(path.read_bytes())
-            if revision["observations"][0]["outcome"] not in SETTLED:
-                raise ValueError("damaged checkpoint")
+            try:
+                revision = json.loads(path.read_bytes())
+                settled = revision["observations"][0]["outcome"] in SETTLED
+            except (ValueError, KeyError, TypeError, IndexError):
+                settled = False
+            if not settled:
+                raise ValueError(f"damaged checkpoint {path.name}")
             return revision, True
         revision = survey(args, rom)
         if fingerprint(rom) != raw:

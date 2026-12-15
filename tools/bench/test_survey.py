@@ -151,6 +151,9 @@ class Classify(unittest.TestCase):
         cases = (
             (dict(halt=40), "Halted at request 41: unimplemented at PC 0x80001234."),
             (dict(pictures=lambda index: None), "No picture"),
+            (dict(pictures=lambda index: None, draws=lambda index: 1), "No picture"),
+            # A still interlaced picture alternates between two scanouts.
+            (dict(pictures=lambda index: index % 2), "and 2 distinct pictures"),
             (dict(no_field=range(FIRST, FIRST + GAP)), f"{GAP} consecutive requests without a field"),
             (dict(pictures=lambda index: min(index, FIELDS - TAIL)), "and 1 distinct pictures"),
             # VI gamma dither gives every field a new digest, even on a frozen picture.
@@ -168,12 +171,12 @@ class Classify(unittest.TestCase):
 
     def test_tolerated_variation(self):
         still = lambda index: 0
-        # Field gaps before input and just after, a short later gap, two tail pictures,
+        # Field gaps before input and just after, a short later gap, three tail pictures,
         # one late sound, gamma without dither, and drawing on a still or dithered
         # picture all pass.
         for changes in (dict(no_field=range(0, FIRST + GAP - 1)),
                         dict(no_field=range(FIRST, FIRST + GAP - 1)),
-                        dict(pictures=lambda index: min(index, FIELDS - TAIL + 1)),
+                        dict(pictures=lambda index: min(index, FIELDS - TAIL + 2)),
                         dict(audible=lambda index: index == FIELDS - 1),
                         dict(pictures=still, draws=lambda index: index >= FIELDS - 2),
                         dict(control=PLAIN | 8),
@@ -317,6 +320,14 @@ class Survey(unittest.TestCase):
         self.run_survey(self.stuck, out="stuck.json")
         self.run_survey(self.stuck, out="stuck again.json")
         self.assertEqual(self.calls, [])
+        for index, damage in enumerate((b"{", b"[]", b'{"observations": [{"outcome": "timed out"}]}')):
+            for record in self.cache.iterdir():
+                record.write_bytes(damage)
+            _, _, err = self.run_survey(self.stuck, out=f"damaged {index}.json", status=1)
+            self.assertRegex(err, r"case 1/1 not surveyed: damaged checkpoint [0-9a-f]{64}\.json")
+            self.assertEqual(self.calls, [])
+        for record in self.cache.iterdir():
+            record.unlink()
         for index, extra in enumerate((["--expansion-pak"], ["--host", "Other host"],
                                        ["--build", "f" * 40], ["--renderer", "driver 2"],
                                        ["--fields", str(FIELDS + 60)])):
@@ -407,8 +418,10 @@ class Survey(unittest.TestCase):
                         ["--host", " "], ["--renderer", " "]):
             with self.assertRaises(SystemExit):
                 self.run_survey(self.easy, options=options)
-        with self.assertRaises(ValueError):
-            self.run_survey(self.easy, options=["--date", "15 December"])
+        for value in ("15 December", "20261215", "2026-13-01"):
+            with self.assertRaises((SystemExit, ValueError)):
+                self.run_survey(self.easy, options=["--date", value])
+            self.assertEqual(self.calls, [])
         os.environ["PINCH64_RDP_DEFER"] = "0"
         with self.assertRaises(SystemExit):
             self.run_survey(self.easy)
