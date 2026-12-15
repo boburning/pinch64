@@ -368,6 +368,9 @@ fn repeated_scanout_preserves_the_native_dump() {
         let tail = &full[full.len() - (12 + 4096 + 16)..];
         assert!(tail.starts_with(update(FINAL).as_flattened()));
         assert!(tail.ends_with([7u32, 9, 4, 6].map(u32::to_ne_bytes).as_flattened()));
+        // The repeat run must create its own recording, even if opening
+        // the dump fails and the renderer continues without a writer.
+        fs::remove_file(DUMP).unwrap();
         assert!(record(true) == full);
         return;
     }
