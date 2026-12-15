@@ -6,8 +6,9 @@
 //! local words, optionally ending with a branch or jump and its delay slot.
 //! Scalar ALU work, DMEM loads and stores, branch decisions, links and
 //! register targets run as generated code. A direct J needs only the exit.
-//! Vector compute, COP2 moves, LWC2 and SWC2 run through the
-//! vector unit and the interpreter between generated steps, with the block's
+//! Vector compute, COP2 moves, LWC2 and SWC2 stay in the core: the
+//! generated code calls the vector unit's handlers for them in program
+//! order, passing and receiving scalar register values, with the block's
 //! precomputed timing. A block stops before COP0, BREAK or a refused word,
 //! which the interpreter runs. The block keeps the IMEM words it was built
 //! from and runs only while IMEM still holds them, so microcode swaps keep
@@ -20,11 +21,13 @@
 //! RSP's scalar and vector state and DMEM, which nothing else observes inside
 //! the window.
 
-use super::NoLocalDpc;
 use super::Rsp;
 use crate::rsp_pipeline::Pipeline;
-use crate::sp_memory::ImemGeneration;
-use pinch64_native::rsp::{Alu, CompiledBlock, Condition, Operand, Operation, Outcome, Width};
+use crate::rsp_vector::VectorUnit;
+use crate::sp_memory::{ImemGeneration, SpLocalMemory};
+use pinch64_native::rsp::{
+    Alu, CompiledBlock, Condition, Host, Operand, Operation, Outcome, Width,
+};
 use std::rc::Rc;
 
 /// Words a block may hold before it ends at the next word. A branch or
@@ -43,7 +46,8 @@ const MAX_ENTRIES: usize = 4096;
 pub struct RspBlockStats {
     /// Whether local windows currently permit block execution.
     pub enabled: bool,
-    /// Calls into generated scalar code. A block can make zero or more.
+    /// Block runs whose generated code holds scalar work, at most one call
+    /// per run. Vector words alone or a lone direct jump make none.
     pub segment_calls: u64,
     /// Block runs.
     pub runs: u64,
@@ -119,23 +123,56 @@ struct Entry {
     block: Option<Timed>,
 }
 
-/// One step of a block's code.
-enum Step {
-    /// A generated segment of the plan's code.
-    Native(usize),
+/// A word the generated code hands back to the core, in program order.
+#[derive(Clone, Copy)]
+enum Call {
     /// Vector compute, which touches only the vector unit.
-    Compute(u32),
-    /// LWC2 or SWC2 using the live scalar base register and DMEM.
+    Compute(fn(&mut VectorUnit, u32) -> bool, u32),
+    /// LWC2 or SWC2 with the base register's value.
     Transfer(u32),
-    /// COP2 moves through the interpreter.
-    Interpreted(u32),
+    /// A COP2 move with RT's value.
+    Move(u32),
+}
+
+/// What a block's calls reach: the vector unit and SP memory.
+struct BlockHost<'a> {
+    vector: &'a mut VectorUnit,
+    memory: &'a mut SpLocalMemory,
+    calls: &'a [Call],
+}
+
+impl Host for BlockHost<'_> {
+    fn dmem(&mut self) -> &mut [u8; 0x1000] {
+        self.memory.dmem_mut()
+    }
+
+    fn call(&mut self, index: u32, operand: u32) -> u32 {
+        match self.calls[index as usize] {
+            Call::Compute(function, word) => {
+                let executed = function(self.vector, word);
+                debug_assert!(executed, "a supported vector word");
+                0
+            }
+            Call::Transfer(word) => {
+                let transferred = super::transfer_vector(self.vector, self.memory, operand, word);
+                debug_assert!(transferred, "a supported vector transfer");
+                0
+            }
+            Call::Move(word) => {
+                let moved = super::move_vector(self.vector, word, operand);
+                debug_assert!(moved.is_some(), "a COP2 move");
+                moved.flatten().unwrap_or(0)
+            }
+        }
+    }
 }
 
 /// Code for the covered words at one PC, shared by every entry pipeline.
-/// Any branch decision or register target is in the last native step.
+/// One generated function runs them, calling the core for each [`Call`].
 struct Plan {
-    code: CompiledBlock,
-    steps: Vec<Step>,
+    /// `None` when no word needs code, as for a lone direct jump.
+    code: Option<CompiledBlock>,
+    calls: Vec<Call>,
     // One guest word can emit several operations, or none.
     generated: usize,
     helpers: usize,
@@ -246,8 +283,7 @@ impl Blocks {
         if let Some(code) = self.code[index].iter().find(|code| *code.words == *words) {
             return Some(Rc::clone(&code.plan));
         }
-        let mut steps = Vec::new();
-        let mut segments = Vec::new();
+        let mut calls = Vec::new();
         let mut operations = Vec::new();
         let mut generated = 0;
         let mut helpers = 0;
@@ -261,31 +297,37 @@ impl Blocks {
                 }
                 Word::Interpreted => {
                     helpers += 1;
-                    if !operations.is_empty() {
-                        steps.push(Step::Native(segments.len()));
-                        segments.push(std::mem::take(&mut operations));
-                    }
-                    steps.push(if super::local_vector_runs::vector_compute(word) {
-                        Step::Compute(word)
+                    let rs = ((word >> 21) & 31) as u8;
+                    let rt = ((word >> 16) & 31) as u8;
+                    let (call, input, output) = if super::local_vector_runs::vector_compute(word) {
+                        (Call::Compute(VectorUnit::function(word), word), 0, 0)
                     } else if matches!(word >> 26, 0x32 | 0x3a) {
-                        Step::Transfer(word)
+                        (Call::Transfer(word), rs, 0)
+                    } else if rs & 4 == 0 {
+                        // MFC2 and CFC2 write RT.
+                        (Call::Move(word), 0, rt)
                     } else {
-                        Step::Interpreted(word)
+                        (Call::Move(word), rt, 0)
+                    };
+                    operations.push(Operation::Call {
+                        index: calls.len() as u32,
+                        input,
+                        output,
                     });
+                    calls.push(call);
                 }
                 Word::Stop => unreachable!("a covered word"),
             }
             word_pc = sequential(word_pc);
         }
-        if !operations.is_empty() {
-            steps.push(Step::Native(segments.len()));
-            segments.push(operations);
-        }
-        let segments: Vec<&[Operation]> = segments.iter().map(Vec::as_slice).collect();
-        let code = CompiledBlock::compile(&segments).ok()?;
+        let code = if operations.is_empty() {
+            None
+        } else {
+            Some(CompiledBlock::compile(&[&operations]).ok()?)
+        };
         let plan = Rc::new(Plan {
             code,
-            steps,
+            calls,
             generated,
             helpers,
         });
@@ -637,30 +679,15 @@ impl Rsp {
         };
         let block = blocks.entries[index][position].block.as_ref()?;
         let mut outcome = Outcome::default();
-        for step in &plan.steps {
-            match step {
-                Step::Native(segment) => {
-                    blocks.stats.segment_calls += 1;
-                    outcome = plan
-                        .code
-                        .run(*segment, &mut self.registers, self.memory.dmem_mut());
-                }
-                Step::Compute(word) => {
-                    blocks.stats.interpreted += 1;
-                    let executed = self.vector.execute(*word);
-                    debug_assert!(executed, "a supported vector word");
-                }
-                Step::Transfer(word) => {
-                    blocks.stats.interpreted += 1;
-                    let transferred = self.transfer_vector_memory(*word);
-                    debug_assert!(transferred, "a supported vector transfer");
-                }
-                Step::Interpreted(word) => {
-                    blocks.stats.interpreted += 1;
-                    let stepped = self.step(*word, &mut NoLocalDpc);
-                    debug_assert!(matches!(stepped, Ok(false)), "a static word");
-                }
-            }
+        if let Some(code) = &plan.code {
+            blocks.stats.segment_calls += u64::from(plan.generated > 0);
+            blocks.stats.interpreted += plan.calls.len() as u64;
+            let mut host = BlockHost {
+                vector: &mut self.vector,
+                memory: &mut self.memory,
+                calls: &plan.calls,
+            };
+            outcome = code.run(0, &mut self.registers, &mut host);
         }
         let taken = match block.exit {
             Exit::Sequential => false,

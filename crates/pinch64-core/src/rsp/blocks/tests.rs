@@ -540,7 +540,7 @@ fn vector_words_inside_a_block_feed_native_segments_and_fill_a_slot() {
     let stats = blocks.stats();
     // LQV, VMUDH, MFC2 and SQV ran inside the one block, from PC 0.
     assert_eq!((stats.runs, stats.interpreted), (1, 4), "{stats:?}");
-    assert_eq!(stats.segment_calls, 2); // ADDIU and BGTZ straddle interpreted words.
+    assert_eq!(stats.segment_calls, 1); // One generated function runs all six words.
 }
 
 #[test]
