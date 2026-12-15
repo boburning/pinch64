@@ -40,6 +40,7 @@ Each image is the repository's libdragon compatibility IPL3 fixture
 - rsp.z64: the tone guest with the RSP running an endless loop of scalar,
   DMEM and vector instructions, so it runs through every CPU stall.
 - rsp-compute.z64: the same RSP work alongside the cached compute loop.
+- rsp-products.z64: four 16.16 products per lane with integer and fractional output.
 - rsp-status.z64: polls SP_STATUS for BREAK and restarts a counted RSP task.
 - rsp-flag.z64: the same RSP work while the CPU waits for a cached flag
   set by each VI interrupt. Counts observed wakes at 0x300008.
@@ -573,14 +574,57 @@ def rsp_status():
         addiu(T0, T0, -1), bne(T0, 0, -6), NOP,
         0x0000000D,  # break
     ]
+    # Publish the DMEM count and SP_STATUS.
+    return repeat_rsp(program_vi() + load_rsp(task), [lw(T7, 0, T0), sw(T7, 0, T4), sw(T1, 4, T4)])
+
+
+def rsp_products():
+    # V1/V2 and V3/V4 hold the low/high halves of two sets of 16.16 numbers.
+    task = [0xC8002000 | v << 16 | (v + 3) for v in range(1, 5)]  # LQV from DMEM 64..127
+    task += [addiu(T0, 0, 4096)]
+    loop = len(task)
+    task += [addiu(T0, T0, -1)]
+    for i in range(4):
+        # Broadcast B[i] to all lanes. Seed with VMUDL, then add the rest.
+        def product(fn, vs, vt):
+            return 0x4A000000 | (8 + i) << 21 | vt << 16 | vs << 11 | 5 << 6 | fn
+
+        task += [
+            product(0x0C if i else 0x04, 1, 3),  # VMADL or VMUDL
+            product(0x0D, 2, 3),  # VMADM
+            product(0x0E, 1, 4),  # VMADN
+            product(0x0F, 2, 4),  # VMADH
+        ]
+    task += [
+        bne(T0, 0, loop - len(task) - 1), NOP,
+        0x4B40019D,  # VSAW v6, ACC_LO
+        0xE8052000, 0xE8062001,  # SQV v5 and v6 at DMEM 0 and 16
+        0x0000000D,  # BREAK
+    ]
     code = program_vi() + load_rsp(task)
+    a = [1.5, -2.25, 3.125, -4.5, 256.75, -128.25, 8192, -8192.25]
+    b = [-1.25, 0.5, 3.5, 1.75, 0, 0, 0, 0]
+    offset = 64
+    for vector in (a, b):
+        for shift in (0, 16):
+            lanes = [(int(x * 65536) >> shift) & 0xFFFF for x in vector]
+            for hi, lo in zip(lanes[::2], lanes[1::2]):
+                code += store(T0, offset, hi << 16 | lo)
+                offset += 4
+    output = []
+    for offset in range(0, 32, 4):
+        output += [lw(T7, offset, T0), sw(T7, offset, T4)]
+    return repeat_rsp(code, output)
+
+
+def repeat_rsp(code, output):
     code += [lui(T2, 0xA408), lui(T3, 0xA404), lui(T4, 0xA030), ori(T5, 0, 5)]
     loop = len(code)
     code += [
         sw(0, 0, T2), sw(T5, 0x10, T3),  # reset PC, clear HALT and BROKE
         lw(T1, 0x10, T3), andi(T6, T1, 1), beq(T6, 0, -3), NOP,
-        lw(T7, 0, T0), sw(T7, 0, T4), sw(T1, 4, T4),  # DMEM count and SP_STATUS
     ]
+    code += output
     return code + branch_back(code, loop) + [0] * 16
 
 
@@ -652,6 +696,7 @@ def main():
                         ("ring64", lambda: ring(8)), ("ring-cop1", lambda: ring(8, cop1=True)),
                         ("mapped", mapped), ("tone", tone), ("idle", idle),
                         ("rsp", rsp), ("rsp-compute", rsp_compute),
+                        ("rsp-products", rsp_products),
                         ("rsp-status", rsp_status), ("rsp-flag", rsp_flag),
                         ("calls", calls), ("two-calls", two_calls),
                         ("leaves", leaves), ("likely", likely)]:

@@ -49,6 +49,7 @@ by a small original guest that programs the VI before its main loop, so
 | `idle.z64` | Enables VI and COP0 timer interrupts and idles in `b .`; the handler counts timer interrupts at `0x300000` and VI interrupts at `0x300004` | Interrupt delivery and idle-loop skipping |
 | `rsp.z64` | The tone guest while the RSP runs an endless loop of scalar, DMEM and vector instructions | An RSP that stays local through CPU memory stalls, the best case for clocking it in bulk |
 | `rsp-compute.z64` | The same RSP loop alongside the cached CPU compute loop | Generated CPU execution while the RSP runs local instructions |
+| `rsp-products.z64` | Four 16.16 products per lane and a counted restart | Generated integer vector work and accumulator writeback |
 | `rsp-status.z64` | Polls SP_STATUS until BREAK, reads the DMEM count and restarts the RSP | CPU status polls while the RSP runs a local task |
 | `rsp-flag.z64` | The same RSP loop while the CPU waits on a cached flag set by the VI handler | Branch, delay-slot load and interlock timing across interrupts |
 
@@ -553,6 +554,33 @@ must agree on `cpu_interval_total_retired`. The corresponding
 `null` for no retirements. Keep preparation cost and full-process wall
 time alongside the interval samples. Compiling less can slow a run when
 ordinary execution costs more than the saved work.
+
+### RSP product check
+
+`rsp-products` sums four 16.16 products in each of eight lanes. The
+multipliers are −1.25, 0.5, 3.5 and 1.75. The inputs are exact eighths,
+so the four products sum to 4.5 times the input without rounding. After
+4,096 iterations the RSP stores the signed, saturated integer parts
+`6, −11, 14, −21, 1155, −578, 32767, −32768` and the eight raw low
+slices. For example, −2.25 × 4.5 is −10.125, which splits into −11 and
+`0xe000`. The CPU copies both vectors to RDRAM and restarts the task.
+
+```sh
+for rsp in 0 1; do
+  PINCH64_NATIVE_RSP=$rsp pinch64 cartridge run --engine native --fields 4 \
+    --format json --rsp-block-stats \
+    --until-memory 0x300000:0006fff5000effeb0483fdbe7fff8000c000e0001000c0006000e0000000e000 \
+    rsp-products.z64
+done
+```
+
+Use a headless build with `native-cpu,native-rsp`. Require the marker
+and matching guest reports in both arms. The decrement starts the loop
+so the product sequence is eligible for a compiled block. On x86-64
+check for more than 900,000 generated issues in the enabled run. Scalar
+instructions alone would give fewer than 200,000. For paired timing,
+omit the marker and observer, use the same 18 fields in both builds
+and compare equal guest work with RSP blocks enabled.
 
 ### Compare RSP execution
 

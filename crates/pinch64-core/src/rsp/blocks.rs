@@ -6,10 +6,10 @@
 //! local words, optionally ending with a branch or jump and its delay slot.
 //! Scalar ALU work, DMEM loads and stores, branch decisions, links and
 //! register targets run as generated code. A direct J needs only the exit.
-//! Vector compute, COP2 moves, LWC2 and SWC2 stay in the core: the
-//! generated code calls the vector unit's handlers for them in program
-//! order, passing and receiving scalar register values, with the block's
-//! precomputed timing. A block stops before COP0, BREAK or a refused word,
+//! Frequently reused code can also execute VMUD and VMAD products directly.
+//! The generated code calls the vector unit for the remaining vector work,
+//! COP2 moves, LWC2 and SWC2 in program order, with the same precomputed
+//! timing in both plans. A block stops before COP0, BREAK or a refused word,
 //! which the interpreter runs. The block keeps the IMEM words it was built
 //! from and runs only while IMEM still holds them, so microcode swaps keep
 //! each program's blocks.
@@ -25,7 +25,9 @@ use super::Rsp;
 use crate::rsp_pipeline::Pipeline;
 use crate::rsp_vector::VectorUnit;
 use crate::sp_memory::{ImemGeneration, SpLocalMemory};
-use pinch64_native::rsp::{Alu, CompiledBlock, Condition, Host, Operand, Operation, Width};
+use pinch64_native::rsp::{
+    Alu, Banks, CompiledBlock, Condition, Host, Operand, Operation, Product, ProductKind, Width,
+};
 
 /// Words a block may hold before it ends at the next word. A branch or
 /// jump found at this bound still takes its delay slot along.
@@ -36,6 +38,9 @@ const MIN_WORDS: usize = 2;
 /// Before each build, discard every entry and all code once entries plus
 /// compiled code reach this many, to bound host memory.
 const MAX_ENTRIES: usize = 4096;
+/// Compile the larger product plan only on the 2,048th actual run of the
+/// same code. A fit check that fails or a new timing entry alone costs none.
+const PRODUCT_RUNS: u16 = 2048;
 
 /// Cumulative host work in local RSP windows, including any run-ahead.
 /// Neither block clocks nor segment calls measure guest retirement coverage.
@@ -52,7 +57,8 @@ pub struct RspBlockStats {
     pub clocks: u64,
     /// Entries built, including those that only record a refusal.
     pub builds: u64,
-    /// Plans compiled, including ones with no scalar segment. Pipeline variants share a plan.
+    /// Successful compilations, including replacements and plans without
+    /// scalar work. Pipeline variants share the current plan.
     pub compiled: u64,
     /// Words blocks ran through core handlers: vector work and COP2 moves.
     pub interpreted: u64,
@@ -141,8 +147,8 @@ struct BlockHost<'a> {
 }
 
 impl Host for BlockHost<'_> {
-    fn dmem(&mut self) -> &mut [u8; 0x1000] {
-        self.memory.dmem_mut()
+    fn banks(&mut self) -> Banks<'_> {
+        self.vector.banks(self.memory.dmem_mut())
     }
 
     fn call(&mut self, index: u32, operand: u32) -> u32 {
@@ -173,12 +179,31 @@ struct Plan {
     calls: Vec<Call>,
     // One guest word can emit several operations, or none.
     generated: usize,
-    helpers: usize,
+    has_scalar: bool,
 }
 
 struct Code {
     words: Box<[u32]>,
     plan: Plan,
+    until_products: u16,
+}
+
+impl Code {
+    /// Called only after checking IMEM and the clock window, with no live
+    /// call into this code. Count host runs, including speculative leads.
+    fn prepare(&mut self, pc: u16, stats: &mut RspBlockStats) -> &Plan {
+        if self.until_products != 0 {
+            self.until_products -= 1;
+            // Try just once. A refusal keeps the original callable plan.
+            if self.until_products == 0
+                && let Some(plan) = Plan::compile(pc, &self.words, true)
+            {
+                self.plan = plan;
+                stats.compiled += 1;
+            }
+        }
+        &self.plan
+    }
 }
 
 /// Entries and code by entry PC.
@@ -285,20 +310,68 @@ impl Blocks {
         {
             return Some(found);
         }
+        let plan = Plan::compile(pc, words, false)?;
+        let until_products = if Product::SUPPORTED
+            && plan
+                .calls
+                .iter()
+                .any(|call| matches!(call, Call::Compute(_, word) if product(*word).is_some()))
+        {
+            PRODUCT_RUNS
+        } else {
+            0
+        };
+        self.stats.compiled += 1;
+        self.count += 1;
+        self.code[index].push(Code {
+            words: words.into(),
+            plan,
+            until_products,
+        });
+        Some(self.code[index].len() - 1)
+    }
+}
+
+fn product(word: u32) -> Option<Product> {
+    if !super::local_vector_runs::vector_compute(word) {
+        return None;
+    }
+    let kind = match word & 63 {
+        0x04 | 0x0c => ProductKind::L,
+        0x05 | 0x0d => ProductKind::M,
+        0x06 | 0x0e => ProductKind::N,
+        0x07 | 0x0f => ProductKind::H,
+        _ => return None,
+    };
+    Some(Product {
+        kind,
+        accumulate: word & 8 != 0,
+        vd: ((word >> 6) & 31) as u8,
+        vs: ((word >> 11) & 31) as u8,
+        vt: ((word >> 16) & 31) as u8,
+        element: ((word >> 21) & 15) as u8,
+    })
+}
+
+impl Plan {
+    fn compile(pc: u16, words: &[u32], lower_products: bool) -> Option<Self> {
         let mut calls = Vec::new();
         let mut operations = Vec::new();
-        let mut generated = 0;
-        let mut helpers = 0;
+        let mut scalar = 0;
+        let mut products = 0;
         let mut word_pc = pc;
         for &word in words {
             let before = operations.len();
             match decode(word, word_pc, &mut operations) {
                 Word::Plain | Word::Control(_) => {
                     debug_assert!(operations.len() > before || word >> 26 == 2);
-                    generated += usize::from(operations.len() > before);
+                    scalar += usize::from(operations.len() > before);
+                }
+                Word::Interpreted if lower_products && let Some(op) = product(word) => {
+                    operations.push(Operation::Product(op));
+                    products += 1;
                 }
                 Word::Interpreted => {
-                    helpers += 1;
                     let rs = ((word >> 21) & 31) as u8;
                     let rt = ((word >> 16) & 31) as u8;
                     let (call, input, output) = if super::local_vector_runs::vector_compute(word) {
@@ -325,18 +398,12 @@ impl Blocks {
         // A block holds at least two words, and only J emits no operation.
         debug_assert!(!operations.is_empty());
         let code = CompiledBlock::compile(&operations).ok()?;
-        self.stats.compiled += 1;
-        self.count += 1;
-        self.code[index].push(Code {
-            words: words.into(),
-            plan: Plan {
-                code,
-                calls,
-                generated,
-                helpers,
-            },
-        });
-        Some(self.code[index].len() - 1)
+        Some(Self {
+            code,
+            calls,
+            generated: scalar + products,
+            has_scalar: scalar > 0,
+        })
     }
 }
 
@@ -677,8 +744,8 @@ impl Rsp {
             }
         };
         let block = blocks.entries[index][position].block.as_ref()?;
-        let plan = &blocks.code[index][code].plan;
-        blocks.stats.segment_calls += u64::from(plan.generated > 0);
+        let plan = blocks.code[index][code].prepare(self.pc, &mut blocks.stats);
+        blocks.stats.segment_calls += u64::from(plan.has_scalar);
         blocks.stats.interpreted += plan.calls.len() as u64;
         let mut host = BlockHost {
             vector: &mut self.vector,
@@ -704,8 +771,8 @@ impl Rsp {
         if let Some(tracking) = &mut blocks.tracking {
             let issued = &mut tracking.counts;
             issued.generated += plan.generated as u64;
-            issued.helpers += plan.helpers as u64;
-            issued.jumps += (block.covered - plan.generated - plan.helpers) as u64;
+            issued.helpers += plan.calls.len() as u64;
+            issued.jumps += (block.covered - plan.generated - plan.calls.len()) as u64;
         }
         blocks.stats.runs += 1;
         blocks.stats.clocks += block.clocks;

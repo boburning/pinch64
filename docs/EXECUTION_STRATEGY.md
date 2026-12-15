@@ -166,13 +166,11 @@ the differential and session tests. `PINCH64_NATIVE_RSP` set to exactly `0` or
   so coverage must grow through control flow and vector work. Scalar ALU
   work, DMEM loads and stores, branch decisions, links and register
   targets run as generated code. A plain J needs only the block exit.
-  Vector compute runs on the vector unit. LWC2 and SWC2 call the
-  interpreter’s vector memory operations directly, using the live base
-  register and DMEM. COP2 moves use a full interpreter step. All three
-  count as interpreted words under the block’s precomputed timing.
-  #32 tracks lowering them too. A block stops before COP0, BREAK or
-  a refused word, and before a branch whose delay slot it cannot carry; the
-  interpreter runs that word.
+  The first plan calls the core for vector compute, LWC2, SWC2 and COP2
+  moves, passing or receiving live scalar values. A block that starts
+  with vector compute is left to the existing vector runs. A block stops
+  before COP0, BREAK, a refused word or a branch whose delay slot it
+  cannot carry. The interpreter runs that word.
 - **Timing.** Blocks run only in local windows (`Rsp::run_local_clocks`),
   where the CPU and devices cannot observe the RSP. At build time the block
   runs the scalar pipeline model over its words from its entry pipeline. This
@@ -186,8 +184,20 @@ the differential and session tests. `PINCH64_NATIVE_RSP` set to exactly `0` or
   generation, so an entry compares its words again only after IMEM may have
   changed.
   Pipeline variants share code, compiled the first time a block fits
-  in a window. Past a fixed bound the cache drops all code. Each generated
-  segment borrows the register file and DMEM for one synchronous call.
+  in a window. Past a fixed bound the cache drops all code.
+- **Integer products.** On x86-64 the 2,048th run of the same code at
+  the same PC can replace the handler plan with one that generates
+  VMUDL/M/N/H and VMADL/M/N/H directly. Building larger code for
+  seldom-used sequences can cost more than it saves. The threshold
+  counts actual host runs, including discarded leads. Recompilation
+  is synchronous after the usual IMEM and timing checks. The old plan
+  remains callable on failure, with no retry until eviction. Only one
+  plan per key remains in the cache. No host code or counter is saved.
+  Generated code borrows the scalar registers, DMEM, vector registers
+  and accumulator for one call. It writes back pending lane results
+  before returning or calling a core handler and reacquires the banks
+  after every handler. Flags and divider state stay with the core.
+  See the [fixed-point check](../tools/bench/README.md#rsp-product-check).
 - **Evidence.** A differential test runs generated scalar and vector
   microcode through local windows of random phase and length. After every
   window it compares the hashed RSP state and successful issue count with
