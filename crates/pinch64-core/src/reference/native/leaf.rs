@@ -73,7 +73,7 @@ impl Machine {
                 self.cpu.gpr[source.base].wrapping_add_signed(i64::from(source.displacement)),
             );
             let physical = Self::cached_kernel_physical(cop0, address, Access::Load)
-                .filter(|p| p.0.is_multiple_of(4) && layout.range(*p, 4).is_some())?;
+                .filter(|p| p.0.is_multiple_of(4) && layout.contains_cached_address(*p, 4))?;
             bytes.copy_from_slice(&cache.hit_mut(address, physical)?.read::<4>(physical));
         }
         Some(code.run_with_hi_lo(

@@ -11,6 +11,7 @@ Each image is the repository's libdragon compatibility IPL3 fixture
 - compute.z64: a register and cached-RAM loop that touches no device.
 - product.z64: a cached feedback loop using both halves of a word product.
 - weighted.z64: follows packed node links, summing weights and addresses.
+- palette.z64: expands cached byte indices through a word palette into uncached halfwords.
 - filter.z64: sums and counts interior values in rows of sixteen.
 - compare.z64: counts exact single-precision comparisons through FCSR.
 - bc1.z64: counts the same comparisons through live BC1TL slots.
@@ -173,6 +174,23 @@ def weighted():
              addu(T5, T5, T4), addiu(T3, T3, -1),
              bne(T3, 0, -7), addu(T6, T6, T2)]
     code += [sw(T5, 0, T7), sw(T6, 4, T7)]
+    code += branch_back(code, outer)
+    return code + [0] * 16
+
+
+def palette():
+    # Dirty indices and palette stay in distinct D-cache lines. Each group
+    # of four bytes selects entries 3, 1, 0, 2 in big-endian order.
+    code = program_vi() + [lui(T0, 0x8020), addiu(T2, T0, 0x800)]
+    for i, color in enumerate([0xA11A, 0xB22B, 0xC33C, 0xD44D]):
+        code += store(T2, i * 4, 0xFFFF0000 | color)
+    code += [lui(T1, 0x0301), ori(T1, T1, 2), addu(T3, T0, 0), addiu(T4, T0, 1024)]
+    code += [addiu(T3, T3, 4), bne(T3, T4, -2), sw(T1, -4, T3)]
+    outer = len(code)
+    code += [addu(T3, T0, 0), lui(T5, 0xA030)]
+    code += [lbu(T6, 0, T3), addiu(T5, T5, 2), sll(T6, T6, 2), addu(T6, T2, T6),
+             lw(T6, 0, T6), addiu(T3, T3, 1), bne(T3, T4, -7),
+             i_type(0x29, T5, T6, -2)]  # SH in the slot, including the final pixel
     code += branch_back(code, outer)
     return code + [0] * 16
 
@@ -453,7 +471,7 @@ def main():
     out = pathlib.Path(sys.argv[1])
     out.mkdir(parents=True, exist_ok=True)
     for name, build in [("compute", compute), ("product", product),
-                        ("weighted", weighted), ("streams", streams),
+                        ("weighted", weighted), ("palette", palette), ("streams", streams),
                         ("compare", compare), ("bc1", lambda: compare(branch=True)),
                         ("filter", filtered_sum), ("dot", dot), ("scale", scale),
                         ("folded", folded), ("phases", phases), ("ring", ring),

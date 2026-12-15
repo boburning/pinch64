@@ -258,7 +258,11 @@ impl Indexed {
         let cache = machine.dcache.as_ref()?;
         let read = |src: VirtualAddress| {
             let byte = Machine::cached_kernel_physical(cop0, src, Access::Load)?;
-            layout.range(byte, 1)?;
+            // A resident line keeps its physical tag when a chip moves.
+            // Only the KSEG1 store needs the current chip selection.
+            if !layout.contains_cached_address(byte, 1) {
+                return None;
+            }
             Some(cache.hit(src, byte)?.read::<1>(byte)[0])
         };
         let gpr = &machine.cpu.gpr;
@@ -275,10 +279,9 @@ impl Indexed {
         // ADDU sign extends the wrapped low word even with a 64-bit base.
         let address = add(gpr[self.table], u64::from(index) * 4);
         let word = Machine::cached_kernel_physical(cop0, address, Access::Load)?;
-        if !word.0.is_multiple_of(4) {
+        if !word.0.is_multiple_of(4) || !layout.contains_cached_address(word, 4) {
             return None;
         }
-        layout.range(word, 4)?;
         Some(cache.hit(address, word)?.read::<4>(word))
     }
 }
