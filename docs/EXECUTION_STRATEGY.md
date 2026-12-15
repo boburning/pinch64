@@ -291,8 +291,9 @@ least halfway through warmup. Looking it up counts no visit and ignores
 the retry interval after failed discovery. Other edges can also warm it.
 
 Prefer a reachable warm fallthrough. Follow a taken target if the decoder
-proves the branch taken or only the target is warm. A prefix shorter than
-six words can otherwise continue along a reachable cold fallthrough.
+proves the branch taken or only the target is warm and the outcome is
+unknown. A prefix shorter than six words can otherwise continue along a
+reachable cold fallthrough.
 Once the prefix has six words including the pair, only join a taken target
 that starts with an ordinary non-link integer branch back to the block
 entry. An unavailable or unsupported first successor word leaves the

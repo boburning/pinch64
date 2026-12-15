@@ -516,12 +516,12 @@ fn discover(
                     steps.extend([cop1.branch(likely.then_some(take_when_true)), step]);
                     break;
                 };
-                // Do not extend a short prefix into unreachable code
-                // when the decoder has already proved the branch taken.
-                let always_taken = matches!(
-                    condition,
-                    Expression::Value(Operand::Constant(v)) if (v != 0) == take_when_true
-                );
+                // Visits from other edges cannot make an unreachable
+                // successor useful here.
+                let known_taken = match condition {
+                    Expression::Value(Operand::Constant(v)) => Some((v != 0) == take_when_true),
+                    _ => None,
+                };
                 let condition = lower_expression(condition);
                 if likely {
                     steps.extend([
@@ -543,9 +543,9 @@ fn discover(
                     // Visits select the words to compile. Keep the live predicate.
                     let follow = taken.is_none()
                         && dest.is_kseg0()
-                        && (always_taken || (!warm_fallthrough && cache.warm(dest)))
+                        && known_taken.unwrap_or_else(|| !warm_fallthrough && cache.warm(dest))
                         && (short || branches_back(machine, dest, pc));
-                    if follow || (!always_taken && (short || warm_fallthrough)) {
+                    if follow || (known_taken != Some(true) && (short || warm_fallthrough)) {
                         if follow {
                             taken = Some(TakenPath {
                                 prefix: words.len(),

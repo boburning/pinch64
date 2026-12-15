@@ -26,7 +26,7 @@ fn row_loop(branch: u32, slot: u32, sum: u32, per_row: u64) -> (Machine, NativeC
             0x3109_000f, // andi t1, t0, 15
             0x0108_5021, // addu t2, t0, t0
             0x254a_ffff, // addiu t2, t2, -1
-            branch,      // skip the sum and its count
+            branch,      // skip the sum or both the sum and its count
             slot,
             sum,
             0x258c_0001, // addiu t4, t4, 1
@@ -291,6 +291,28 @@ fn native_fallthrough_leaves_cold_or_unusable_successors_to_dispatch() {
         assert_eq!(reference.run(budget(6)).retired, 6);
         assert_eq!(reference.state_digest(), machine.state_digest());
     }
+}
+
+#[test]
+fn native_taken_path_leaves_a_longer_detour_to_dispatch() {
+    // BNE skips only the sum on fifteen of sixteen rows. The warm
+    // destination starts with ADDIU, one word before the backedge.
+    let (mut machine, mut engine) = row_loop(0x1520_0002, CLEAR, SUM, 15 * 9 + 10);
+    let mut reference = copy(&machine);
+    assert_eq!(
+        machine.run_native_block(&budget(160), 0, &mut engine),
+        Some((
+            6,
+            Some(DelaySlot {
+                branch_pc: at(16),
+                resume_pc: at(28),
+            })
+        ))
+    );
+    assert_eq!(machine.cpu.pc, at(28));
+    assert_eq!(machine.cpu.gpr[12], 8192);
+    assert_eq!(reference.run(budget(6)).retired, 6);
+    assert_eq!(reference.state_digest(), machine.state_digest());
 }
 
 #[test]
