@@ -20,6 +20,12 @@ program-information consumers. Optional cache and known-code preparation remain
 M3-08/09. M6-01 can begin diagnostic/offline analysis early and later qualify
 broader discovery and cross-game recognition against the ordinary compiler.
 
+The [fn64 comparison and experiments](IMPLEMENTATION_PLAN.md#fn64-follow-through)
+prioritize fixes that help several games, controls that respond at the right
+guest time and fewer stalls when entering a new scene. Test these on existing
+routes. Keep ordinary offline launch available without prior play, analysis,
+symbols or a prepared port. The Windows/Linux beta scope stays unchanged.
+
 M6-02 now has three independently claimable stages: an equivalent native routine
 (E17), an early authored timer/message/yield service with translated callbacks
 (E18), and later native-game delivery followed by a second different-engine or

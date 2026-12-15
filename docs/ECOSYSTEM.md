@@ -289,6 +289,55 @@ readbacks. The objective is total submission, wait, copy and observation cost.
 | **N64Recomp/N64ModernRuntime/RSPRecomp** use known function/overlay structure and host services; configured static RSP handling simplifies DMA/status. **RT64** separates native RAM effects from enhanced/interpolated presentation. The [pinned comparison below](#recompilation-and-native-ports) records these assumptions and their history. | **Reaffirm** D29/D30. Use symbols and control-flow recovery for diagnosis/preparation; prove an equivalent routine or service can return to ordinary execution at each exposed boundary. Full decompilation is unnecessary, but recognized code is not proof of an equivalent replacement. Defer a separate port runtime and dual authoritative renderers. |
 | **Mupen64Plus-Next** fixed EGL integration by using the frontend-owned current display rather than opening another default display. **simple64X** continues a Windows/Mupen-derived product branch; **Joey64** has the existing pinned Android automation audit. [EGL repair](https://github.com/libretro/mupen64plus-libretro-nx/commit/8623e490a8773fcb6c10f424cebbdb0ac44e88ea) · [simple64X](https://github.com/GamesExObscura/simple64X/tree/59673bdcea962732c981fb8610c65ffe224554e9) · [Joey64](JOEY64_RESEARCH.md) | **Retain** frontend ownership, current SDL/Qt services and shared machine policy. Compare exact recovery/input/package journeys, not marketing feature parity. No new settings database or plugin/backend selection layer is justified. |
 
+### fn64 discovery and verification
+
+December 15, 2026 source comparison at [fn64 59a90ebd](https://github.com/fn64/fn64/tree/59a90ebd0241a9c341663fdd0f2b31cf06e6f680).
+The [three experiments](IMPLEMENTATION_PLAN.md#fn64-follow-through) use existing
+owners. External game and performance results were not reproduced here.
+
+- **Discovery.** [Owner proof](https://github.com/fn64/fn64/blob/59a90ebd0241a9c341663fdd0f2b31cf06e6f680/crates/fn64-discover-core/src/owner_proof/mod.rs) separates a candidate
+  function from a justified extent. [Block packs](https://github.com/fn64/fn64/blob/59a90ebd0241a9c341663fdd0f2b31cf06e6f680/crates/fn64-discover-core/src/block_pack/mod.rs)
+  can describe spans without complete functions or embedded instructions.
+  [Boot capture](https://github.com/fn64/fn64/blob/59a90ebd0241a9c341663fdd0f2b31cf06e6f680/crates/fn64-discover-core/src/boot_capture.rs) repeats early execution to recover
+  transformed code. Borrow the distinction between predictions and validated
+  inputs. Repeated boot leaves unseen paths open. Skip full ROM reconstruction,
+  mandatory function recovery and generated per-game builds.
+- **Execution.** [Fallback](https://github.com/fn64/fn64/blob/59a90ebd0241a9c341663fdd0f2b31cf06e6f680/crates/fn64-cpu-runtime/src/fallback.rs) pairs generated runners with
+  interpreted MIPS behind common exits. [Dynamic storage](https://github.com/fn64/fn64/blob/59a90ebd0241a9c341663fdd0f2b31cf06e6f680/crates/fn64-cpu-runtime/src/dynamic_store.rs)
+  caches decoded work. Neither proves a faster native backend for Pinch64.
+  Keep Cranelift, guest-visible instruction checks, low-level RSP execution
+  and canonical restore. Recognized services still need D30 equivalence.
+  Compare a loaded block at a time before considering broader preparation.
+- **Verification.** [Input probes](https://github.com/fn64/fn64/blob/59a90ebd0241a9c341663fdd0f2b31cf06e6f680/docs/STAGE-D.md) can detect a response in
+  a menu. The [ledger reconciliation](https://github.com/fn64/fn64/blob/59a90ebd0241a9c341663fdd0f2b31cf06e6f680/docs/CORPUS-LEDGER.md#reconciliation-at-first-ingest-2026-12-14)
+  found duplicate images and missing per-ROM evidence. Keep cold discovery,
+  capture-assisted preparation, actual execution and completed objectives
+  separate. Use [timing checks](https://github.com/fn64/fn64/blob/59a90ebd0241a9c341663fdd0f2b31cf06e6f680/docs/TIMING-FIDELITY.md) and bounded
+  [unmodeled-path counts](https://github.com/fn64/fn64/blob/59a90ebd0241a9c341663fdd0f2b31cf06e6f680/docs/UNMODELED-CENSUS.md) to investigate silent errors.
+  Avoid a second database, private-ROM CI or stage-based playability ratings.
+- **Graphics and performance.** [Synthetic replay](https://github.com/fn64/fn64/blob/59a90ebd0241a9c341663fdd0f2b31cf06e6f680/docs/RENDERER-TASK-REPLAY.md)
+  and [raw DPC vectors](https://github.com/fn64/fn64/blob/59a90ebd0241a9c341663fdd0f2b31cf06e6f680/docs/RDP-SILICON-VECTORS.md) suggest exchanging authored
+  cases for disputed results such as [one-cycle LOD](https://github.com/boburning/pinch64/issues/1214).
+  Record initial state, commands and affected color, depth and coverage.
+  Separate VI presentation and independent hardware evidence. Prefer existing
+  #30 fixtures. Check shared source assumptions before treating agreement as
+  corroboration. The [performance baseline](https://github.com/fn64/fn64/blob/59a90ebd0241a9c341663fdd0f2b31cf06e6f680/docs/PERF-BASELINE.md) illustrates
+  how short logo runs miss later stalls. Keep paced gameplay and live audio
+  under existing M5 qualification. No renderer switch follows.
+- **Reuse and collaboration.** The [discovery manifest](https://github.com/fn64/fn64/blob/59a90ebd0241a9c341663fdd0f2b31cf06e6f680/crates/fn64-discover-core/Cargo.toml)
+  pulls in runtime, ABI and code generation. Prefer a development-only
+  comparison on authored overlays or delay slots. Consider the dependency-free
+  [diff crate](https://github.com/fn64/fn64/blob/59a90ebd0241a9c341663fdd0f2b31cf06e6f680/crates/fn64-diff/Cargo.toml) only if its checkpoint semantics fit a
+  missing comparison. Check file licenses, notices and provenance before reuse.
+  Respect [fn64's clean-room rules](https://github.com/fn64/fn64/blob/59a90ebd0241a9c341663fdd0f2b31cf06e6f680/AGENTS.md) by exchanging independently
+  authored permissive fixtures and observations without GPL implementation
+  material, private traces or game-derived code.
+- **Existing scope.** Poll-indexed [lockstep tests](https://github.com/fn64/fn64/blob/59a90ebd0241a9c341663fdd0f2b31cf06e6f680/docs/NETPLAY.md) inform
+  M6-03 and replay after local multiplayer. They establish no retail session
+  here. Keep archive selection, progress protection, presentation enhancements
+  and frontend delivery with M4–M6. No new shell, relay, hosted service,
+  orchestration framework or review policy is needed for these experiments.
+
 ### PPSSPP 2.0 applicability
 
 The [December 9 release](https://www.ppsspp.org/news/release-2.0/) is useful prior

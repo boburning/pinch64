@@ -2146,6 +2146,37 @@ emulator; it is not a Pinch64 checkpoint. Keep long/private runs outside ordinar
 PR CI. A researched title list guides candidate discovery, without requiring a
 whole-list or save-medium qualification matrix before other work can proceed.
 
+### Paired input and timing diagnostics
+
+For the [fn64 follow-through](IMPLEMENTATION_PLAN.md#fn64-follow-through),
+use existing session observations and isolated copies of the same initial
+progress. Start with a known objective such as the Tetris 64 row clear.
+Replay with one decisive press withheld. Check identical output up to the
+first differing guest read, then the expected board change within a declared
+window. Repeat later in a longer route if the symptom is lost control.
+Distinguish an unsampled press, earlier divergence, an insensitive scene and
+a timeout. A moving menu can respond too. Only the named objective earns
+[gameplay evidence](#compatibility-evidence-levels).
+
+For a timing suspect, count events in complete windows of modeled guest ticks
+independent of the device being checked. For example, derive expected VI
+cadence from the programmed mode and video clock. Split at mode changes and
+account for phase and interlace. Compare fresh controller reads against the
+same scripted workload, allowing zero or multiple polls per field. Treat that
+comparison as a clue unless independently specified. Record source, units,
+tolerance, missing observations and partial windows. Test a lost event even
+when both engines agree. Check instrumentation on/off for unchanged guest
+results and measure host cost. Keep counters opt-in, bounded and out of saves.
+
+Group local reports by subsystem, operation and first divergent effect.
+Preserve the preceding successful boundary, build, effective configuration,
+actual backend, fallback reason and scenario. Separate unsupported behavior,
+expected hardware behavior, harness failures and missing evidence. Confirm
+a suspected shared cause with a reduced case, then rerun affected and
+unaffected controls. Count distinct revisions separately from retries and
+byte-order aliases. Keep private traces local and publish cleared results
+through the existing inventory using the rules below.
+
 ### Track compatibility changes
 
 Match content, scenario, intended backend and equivalent host/configuration.
