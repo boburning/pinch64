@@ -978,6 +978,9 @@ Use [save-seeded scenes](TESTING.md#save-seeded-scenes) to shorten active
 investigations from runnable M2 workloads. M5-01/#38 retains useful reproductions;
 M5-02/#39 records their observed scope. Reuse existing cartridge, input, control
 and benchmark interfaces, selecting scenes by the behavior under investigation.
+Use the [recommended A–D tiers and numbered order](SAVE_FIXTURES.md#recommended-development-order)
+for otherwise comparable ready work; relevant later cases can advance without
+waiting for earlier tiers to finish.
 M2-07/#454 and M4-03/#36 own additional control or normal-save handoff work when
 needed. Prepared source bytes are intake evidence; a new preparation framework
 or completion of the researched title list is not a delivery prerequisite.

@@ -193,8 +193,10 @@ routes to reach scenes that answer active engineering questions. This
 [save-seeded work](TESTING.md#save-seeded-scenes) begins with runnable M2 workloads
 under M5-01/M5-02, using existing production interfaces. Preserve source and
 runtime evidence separately. Expand preparation or control helpers when they
-remove a concrete obstacle; the researched title list is a reference, not a new
-beta gate or required catalog implementation.
+remove a concrete obstacle. Follow the [recommended A–D development order](SAVE_FIXTURES.md#recommended-development-order)
+when choosing between similarly useful, ready cases; an active defect or a
+distinct behavior can move a later game forward. Tier completion adds no beta
+gate or catalog prerequisite.
 
 **Initial beta.** Use the existing M4/M5 owners for direct open, understandable
 recovery, controller and keyboard basics, dependable native presentation and
