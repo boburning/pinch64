@@ -338,6 +338,39 @@ leaves its result unknown, so the runner closes the connection without another
 request. It kills and reaps a stalled or unfinished desktop and removes its
 private directory. Check `quit_completed` separately from the exit status.
 
+### Reproduce a save across cold launches
+
+Use the [same build](#reproduce-a-four-port-input-failure) and run these
+commands from the repository root. Each invocation owns a new temporary
+directory. It takes no game or save as input.
+
+```sh
+python3 -B tools/desktop-control/four_ports.py --cold-return
+python3 -B tools/desktop-control/four_ports.py --cold-return --mismatch
+```
+
+The first command should pass (exit 0). The second should fail (exit 1)
+with a single mismatch at `launches[1].progress.after_quit.word`.
+It deliberately expects 2 where the guest wrote 1. Rebuild the same
+revision in a fresh checkout and use the report’s `reproduce` command
+to check the failure independently.
+
+`four-port-probe --count-sram` runs the desktop persistence tests’
+[SRAM counter](tests/support/mod.rs) once before the same four-port polls.
+It reads the first big-endian word by PI DMA, increments it modulo 2³²
+and writes it back. An erased 32 KiB board starts at `0xffffffff`, so the
+first boot writes 0 and the next writes 1. All remaining bytes stay `0xff`.
+
+Each entry in `launches` covers a fresh reference desktop process and
+control endpoint. Check the mounted SRAM digest before stepping, both
+fields’ committed files against the live board, the final writer
+acknowledgment, `quit_completed`, exit status and the file after exit.
+The second process uses the same ordinary `--save` file. It must mount
+the first process’s final bytes before any guest input. No checkpoint or
+reset is involved. This checks orderly local persistence on the SDL
+adapter. Interrupted writes and storage failures have separate
+[qualification requirements](../../docs/TESTING.md#agent-control-and-reproduction-qualification).
+
 ### Local protocol
 
 `--cartridge --control FILE` lets an agent or a test play the session with
