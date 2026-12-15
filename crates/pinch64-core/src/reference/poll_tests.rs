@@ -4,6 +4,9 @@ use crate::{
     ExecutionExit, GuestTime, Machine, PhysicalAddress, RunReport, RunRequest, VirtualAddress,
 };
 
+#[path = "poll_tests/timed.rs"]
+mod timed;
+
 const LOOP_PC: VirtualAddress = VirtualAddress(0xffff_ffff_8000_0420);
 const DATA: PhysicalAddress = PhysicalAddress(0x2000);
 const ADDRESS: VirtualAddress = VirtualAddress(0xffff_ffff_8000_2000);
