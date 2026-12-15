@@ -1,0 +1,492 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Exercise the survey, its checkpoints and the inventory merge with authored child reports."""
+from contextlib import redirect_stderr, redirect_stdout
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import runpy
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+
+
+survey = runpy.run_path(str(Path(__file__).with_name("survey.py")))
+site = runpy.run_path(str(Path(__file__).parents[1] / "site" / "build.py"))
+BUILD = "0123456789abcdef0123456789abcdef01234567"
+FIELDS = 120
+FIRST, TAIL, GAP = survey["windows"](FIELDS)
+PLAIN, DITHERED = 0x3202, 0x311e
+SILENT = hashlib.sha256(bytes(4 * 735)).hexdigest()
+
+
+def image(title, code=b"NXXE", version=0, width=1):
+    """A header-only big-endian image, stored 1, 2 or 4 bytes swapped."""
+    data = bytearray(4096)
+    data[:4] = b"\x80\x37\x12\x40"
+    data[0x20:0x34] = title.ljust(20)[:20]
+    data[0x34:0x3b] = b"OUTSIDE"
+    data[0x3b:0x3f] = code
+    data[0x3f] = version
+    data[0x40:] = hashlib.sha256(title + code).digest() * 126
+    for index in range(0, len(data), width):
+        data[index:index + width] = data[index:index + width][::-1]
+    return bytes(data)
+
+
+def report(rom, pictures=lambda index: index, audible=lambda index: True, no_field=(), halt=None,
+           save=None, renderer="driver 1", draws=lambda index: 0, control=PLAIN, fields=FIELDS):
+    rows = []
+    for index in range(fields if halt is None else halt):
+        picture = pictures(index)
+        missing = index in no_field
+        row = {
+            "index": index + 1, "outcome": "no_field" if missing else "field", "ticks": 1,
+            "scanout": None if missing or picture is None else {
+                "width": 640, "height": 240,
+                "rgb_sha256": hashlib.sha256(str(picture).encode()).hexdigest()},
+            "audio": {"frames": 735, "incomplete": False,
+                      "pcm_sha256": "a" * 64 if audible(index) else SILENT},
+            "rdp_draws": {"targets": [{"physical": "0x00100000", "width": 320, "bytes_per_pixel": 2,
+                                       "triangles": draws(index), "texture_rectangles": 0,
+                                       "fill_rectangles": 0}],
+                          "unassigned": 0, "omitted": 0, "publications": 0},
+        }
+        if not missing:
+            row["vi_memory"] = {"registers": [f"0x{control:08X}"] + ["0x00000000"] * 13,
+                                "physical": "0x00000000", "length": 4, "sha256": "b" * 64}
+        rows.append(row)
+    stop = None
+    if halt is not None:
+        rows.append({"index": halt + 1, "outcome": "halted", "ticks": 1, "scanout": None,
+                     "audio": None, "rdp_draws": {"targets": [], "unassigned": 0, "omitted": 0,
+                                                  "publications": 0}})
+        stop = {"kind": "unimplemented", "detail": "private detail", "pc": "0x80001234", "ticks": 9}
+    return {"format": "pinch64-cartridge-run", "version": 2, "renderer": renderer, "halt": stop,
+            "cartridge_sha256": survey["identity"](rom)["sha256"], "save": save, "fields": rows}
+
+
+class Images(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+
+    def identity(self, data):
+        path = self.root / "image"
+        path.write_bytes(data)
+        return survey["identity"](path)
+
+    def test_byte_orders_share_one_canonical_identity(self):
+        expected = {"sha256": hashlib.sha256(image(b"SURVEY TITLE", version=2)).hexdigest(),
+                    "title": "SURVEY TITLE", "revision": "2", "region": "NTSC-U"}
+        for width in (1, 2, 4):
+            self.assertEqual(self.identity(image(b"SURVEY TITLE", version=2, width=width)), expected)
+        # As the emulator, a length need only be a whole number of swap units.
+        self.assertEqual(self.identity(image(b"ODD") + b"\0")["title"], "ODD")
+        self.assertEqual(self.identity(image(b"ODD", width=2) + b"\0\0")["title"], "ODD")
+        for bad in (b"\x00" * 4096, image(b"SHORT")[:64], image(b"SHORT", width=2) + b"\0",
+                    image(b"SHORT", width=4) + b"\0\0"):
+            with self.assertRaises(ValueError):
+                self.identity(bad)
+
+    def test_header_text_and_regions(self):
+        for code, region in ((b"NXXJ", "NTSC-J"), (b"NXXP", "PAL"), (b"NXXD", "PAL (D)"),
+                             (b"NXXZ", "PAL (Z)"), (b"NXXB", "PAL-M (B)"), (b"\x01\0\0E", "NTSC-U"),
+                             (b"\0\0\0\0", "Unspecified (00), NTSC default"),
+                             (b"NXX\x7f", "Country code 7F")):
+            self.assertEqual(self.identity(image(b"T", code))["region"], region)
+        self.assertEqual(self.identity(image(b"  TWO\x00\x01 WORDS\x1b "))["title"], "TWO WORDS")
+        self.assertEqual(self.identity(image(b"TWENTY CHARACTERS OK"))["title"], "TWENTY CHARACTERS OK")
+        self.assertEqual(self.identity(image("ﾎﾟｹﾓﾝ".encode("shift_jis")))["title"], "ﾎﾟｹﾓﾝ")
+        self.assertEqual(self.identity(image(b" \0 "))["title"], "Untitled image NXXE")
+        self.assertEqual(self.identity(image(b"\xff\xfe", b"\0\0\0\0"))["title"],
+                         "Untitled image 00000000")
+
+    def test_controller_pak_matches_the_host_formatter(self):
+        # SHA-256 of `pinch64_host::new_controller_pak(0x70696e63683634)` at a7274a8.
+        card = survey["formatted_pak"]()
+        self.assertEqual(hashlib.sha256(card).hexdigest(),
+                         "aa8fd4aba426dd6bef902fa6e081a4c6df6a266418288fd54f882b66b8b817e6")
+        self.assertEqual(hashlib.sha256(survey["formatted_pak"](0x2a)).hexdigest(),
+                         "1c83412c38a426b8a57973e958b6192993ec4dc2bc1090e8d65d62c33384a6a2")
+        self.assertEqual(len(card), 32768)
+
+    def test_scripts_are_valid_and_wait_before_input(self):
+        seen = set()
+        for name, build, _, _ in survey["ROUTES"]:
+            rows = [line.split() for line in build(FIELDS).splitlines()]
+            numbers = [int(row[0]) for row in rows]
+            self.assertEqual(numbers, sorted(set(numbers)), name)
+            self.assertEqual(rows[0], ["0", "0x0000", "0", "0"])
+            self.assertEqual(numbers[1], FIRST)
+            self.assertLess(numbers[-1], FIELDS)
+            for _, buttons, x, y in rows:
+                self.assertEqual(int(buttons, 16) & ~0xff3f, 0)
+                self.assertTrue(-128 <= int(x) <= 127 and -128 <= int(y) <= 127)
+            seen.add(build(FIELDS))
+            self.assertIn("0x1000", build(FIELDS))
+            self.assertIn("0x8000", build(FIELDS))
+        self.assertEqual(len(seen), len(survey["ROUTES"]))
+
+
+class Classify(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.rom = Path(tmp.name) / "image"
+        self.rom.write_bytes(image(b"CLASSIFY"))
+
+    def verdict(self, **changes):
+        return survey["classify"](report(self.rom, **changes), FIELDS)
+
+    def test_each_boundary(self):
+        still = lambda index: 0
+        passed, detail = self.verdict()
+        self.assertTrue(passed)
+        self.assertIn(f"RDP draws in 0 of the last {TAIL} requests and {TAIL} distinct pictures", detail)
+        self.assertIn(f"{FIELDS} of {FIELDS} requests had non-zero audio, {FIELDS // 2} of them", detail)
+        cases = (
+            (dict(halt=40), "Halted at request 41: unimplemented at PC 0x80001234."),
+            (dict(pictures=lambda index: None), "No picture"),
+            (dict(pictures=lambda index: None, draws=lambda index: 1), "No picture"),
+            # A still interlaced picture alternates between two scanouts.
+            (dict(pictures=lambda index: index % 2), "and 2 distinct pictures"),
+            (dict(no_field=range(FIRST, FIRST + GAP)), f"{GAP} consecutive requests without a field"),
+            (dict(pictures=lambda index: min(index, FIELDS - TAIL)), "and 1 distinct pictures"),
+            # VI gamma dither gives every field a new digest, even on a frozen picture.
+            (dict(control=DITHERED), "No continued activity: RDP draws in 0"),
+            (dict(control=PLAIN | 4), "and 0 distinct pictures"),
+            (dict(control=DITHERED, draws=lambda index: index < FIELDS - TAIL), "No continued activity"),
+            (dict(pictures=still, draws=lambda index: index == FIELDS - 1), f"RDP draws in 1 of the last"),
+            (dict(audible=lambda index: index < FIELDS // 2), "all audio in the second half was zero"),
+        )
+        for changes, text in cases:
+            passed, detail = self.verdict(**changes)
+            self.assertFalse(passed, text)
+            self.assertIn(text, detail)
+            self.assertNotIn("private detail", detail)
+
+    def test_tolerated_variation(self):
+        still = lambda index: 0
+        # Field gaps before input and just after, a short later gap, three tail pictures,
+        # one late sound, gamma without dither, and drawing on a still or dithered
+        # picture all pass.
+        for changes in (dict(no_field=range(0, FIRST + GAP - 1)),
+                        dict(no_field=range(FIRST, FIRST + GAP - 1)),
+                        dict(pictures=lambda index: min(index, FIELDS - TAIL + 2)),
+                        dict(audible=lambda index: index == FIELDS - 1),
+                        dict(pictures=still, draws=lambda index: index >= FIELDS - 2),
+                        dict(control=PLAIN | 8),
+                        dict(control=DITHERED, draws=lambda index: 3)):
+            self.assertTrue(self.verdict(**changes)[0], changes)
+
+    def test_draws_of_every_kind_count(self):
+        for kind in ("texture_rectangles", "fill_rectangles", "unassigned", "omitted"):
+            authored = report(self.rom, pictures=lambda index: 0)
+            for row in authored["fields"][-2:]:
+                (row["rdp_draws"]["targets"][0] if "rect" in kind else row["rdp_draws"])[kind] = 1
+            self.assertTrue(survey["classify"](authored, FIELDS)[0], kind)
+
+    def test_reject_incomplete_reports(self):
+        short = report(self.rom)
+        short["fields"].pop()
+        long = report(self.rom)
+        long["fields"].append(long["fields"][0])
+        undrawn = report(self.rom)
+        del undrawn["fields"][3]["rdp_draws"]
+        unprobed = report(self.rom)
+        del unprobed["fields"][3]["vi_memory"]
+        for bad in (short, long, {"fields": []}, {}):
+            with self.assertRaises(ValueError):
+                survey["classify"](bad, FIELDS)
+        for bad in (undrawn, unprobed):
+            with self.assertRaises(KeyError):
+                survey["classify"](bad, FIELDS)
+
+
+class Survey(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.cache = self.root / "records"
+        self.exe = self.root / "pinch64"
+        self.exe.write_bytes(b"program")
+        self.easy = self.root / "private easy.z64"
+        self.menu = self.root / "private menu.v64"
+        self.stuck = self.root / "private stuck.n64"
+        self.easy.write_bytes(image(b"EASY GAME", b"NEGE"))
+        self.menu.write_bytes(image(b"MENU GAME", b"NMGP", 1, width=2))
+        self.stuck.write_bytes(image(b"STUCK GAME", b"NSGJ", width=4))
+        self.change = lambda command, result: None
+        self.calls = []
+        self.environment = patch.dict(os.environ)
+        self.environment.start()
+        self.addCleanup(self.environment.stop)
+        for name in [name for name in os.environ if name.startswith("PINCH64_")]:
+            del os.environ[name]
+
+    def child(self, command, capture_output, timeout):
+        self.calls.append(command)
+        self.assertTrue(capture_output)
+        self.assertEqual(timeout, 10)
+        self.assertEqual(command[:6], [str(self.exe), "cartridge", "run", "--render", "--format", "json"])
+        self.assertEqual(command[6], "--fields")
+        self.assertEqual(command[8:11], ["--rdp-draws", "--vi-memory", "4"])
+        fields = int(command[7])
+        script = Path(command[command.index("--input") + 1]).read_text()
+        rom = Path(command[-1])
+        pak = "--controller-pak" in command
+        if pak:
+            card = Path(command[command.index("--controller-pak") + 1]).read_bytes()
+            self.assertEqual(card, survey["formatted_pak"]())
+        self.assertEqual(script, survey["ROUTES"][pak][1](fields))
+        still = dict(pictures=lambda index: 0, fields=fields)
+        if rom == self.menu:
+            result = report(rom, save={"kind": "sram", "bytes": 32768},
+                            **(dict(fields=fields) if pak else still))
+        elif rom == self.stuck:
+            result = report(rom, **({"halt": 7} if pak else still))
+        else:
+            result = report(rom, save={"kind": "eeprom", "bytes": 512}, fields=fields)
+        result = self.change(command, result) or result
+        return subprocess.CompletedProcess(command, int(result.get("halt") is not None),
+                                           json.dumps(result).encode(), b"private stderr")
+
+    def run_survey(self, *roms, options=(), status=0, out="records.json"):
+        self.calls.clear()
+        target = self.root / out
+        argv = ["run", "--fields", str(FIELDS), "--timeout", "10", "--cache", str(self.cache),
+                "--out", str(target), "--build", BUILD, "--host", "Test host", "--renderer",
+                "driver 1", "--date", "2026-12-15", *options, str(self.exe), *map(str, roms)]
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with (patch.object(subprocess, "run", self.child), redirect_stdout(stdout),
+              redirect_stderr(stderr)):
+            result = survey["main"](argv)
+        self.assertEqual(result, status, stderr.getvalue())
+        text = target.read_text(encoding="utf-8")
+        for private in ("private", str(self.root), ".z64", ".v64", ".n64"):
+            self.assertNotIn(private, text + stdout.getvalue() + stderr.getvalue())
+        return site["validate_inventory"](json.loads(text))["revisions"], stdout.getvalue(), stderr.getvalue()
+
+    def test_routes_outcomes_and_public_records(self):
+        records, out, _ = self.run_survey(self.stuck, self.menu, self.easy,
+                                          options=["--expansion-pak"])
+        self.assertEqual([len([c for c in self.calls if c[-1] == str(rom)])
+                          for rom in (self.easy, self.menu, self.stuck)], [1, 2, 2])
+        self.assertTrue(all("--expansion-pak" in call for call in self.calls))
+        self.assertIn("1 failed, 2 passed ; 0 not surveyed", out)
+        self.assertEqual(
+            [(r["title"], r["revision"], r["region"], r["save_board"]) for r in records],
+            [("EASY GAME", "0", "NTSC-U", "EEPROM 4 Kibit"), ("MENU GAME", "1", "PAL", "SRAM 32 KiB"),
+             ("STUCK GAME", "0", "NTSC-J", None)])
+        for record, rom in zip(records, (self.easy, self.menu, self.stuck)):
+            self.assertEqual(record["sha256"], survey["identity"](rom)["sha256"])
+            self.assertEqual(record["image"], "Privately held retail cartridge image")
+            (seen,) = record["observations"]
+            self.assertEqual(seen["id"], f"survey-{record['sha256'][:12]}-0123456-8mib")
+            self.assertEqual((seen["build"], seen["host"], seen["tested_at"], seen["rdram_mib"]),
+                             (BUILD, "Test host; renderer driver 1", "2026-12-15", 8))
+            self.assertEqual(seen["evidence"], [])
+        seen = [record["observations"][0] for record in records]
+        self.assertEqual([(o["outcome"], o["level"]) for o in seen],
+                         [("passed", "Boots"), ("passed", "Boots"), ("failed", None)])
+        self.assertIn("Route start-a:", seen[0]["setup"])
+        self.assertIn("Route varied-pak:", seen[1]["setup"])
+        self.assertIn("Route start-a first ended failed: No continued activity", seen[1]["result"])
+        self.assertTrue(seen[2]["result"].startswith("Halted at request 8:"))
+
+    def test_resume_reuses_records_and_binds_the_recipe(self):
+        def interrupt(command, result):
+            if command[-1] == str(self.menu):
+                raise KeyboardInterrupt
+
+        self.change = interrupt
+        with self.assertRaises(KeyboardInterrupt):
+            self.run_survey(self.easy, self.menu)
+        self.assertFalse((self.root / "records.json").exists())
+        self.change = lambda *args: None
+        records, out, _ = self.run_survey(self.menu, self.easy, options=["--date", "2026-12-16"])
+        self.assertEqual({c[-1] for c in self.calls}, {str(self.menu)})
+        self.assertIn("(reused)", out)
+        self.assertEqual([r["observations"][0]["tested_at"] for r in records],
+                         ["2026-12-15", "2026-12-16"])
+        with self.assertRaises(SystemExit):
+            self.run_survey(self.easy)
+        self.assertEqual(self.calls, [])
+        self.run_survey(self.stuck, out="stuck.json")
+        self.run_survey(self.stuck, out="stuck again.json")
+        self.assertEqual(self.calls, [])
+        for index, damage in enumerate((b"{", b"[]", b'{"observations": [{"outcome": "timed out"}]}')):
+            for record in self.cache.iterdir():
+                record.write_bytes(damage)
+            _, _, err = self.run_survey(self.stuck, out=f"damaged {index}.json", status=1)
+            self.assertRegex(err, r"case 1/1 not surveyed: damaged checkpoint [0-9a-f]{64}\.json")
+            self.assertEqual(self.calls, [])
+        for record in self.cache.iterdir():
+            record.unlink()
+        for index, extra in enumerate((["--expansion-pak"], ["--host", "Other host"],
+                                       ["--build", "f" * 40], ["--renderer", "driver 2"],
+                                       ["--fields", str(FIELDS + 60)])):
+            renderer = "driver 2" if "--renderer" in extra else "driver 1"
+            self.change = lambda command, result: result.update(renderer=renderer)
+            for again, calls in enumerate((1, 0)):
+                self.run_survey(self.easy, options=extra, out=f"fresh {index} {again}.json")
+                self.assertEqual(len(self.calls), calls, extra)
+        self.change = lambda *args: None
+        self.exe.write_bytes(b"another program")
+        self.run_survey(self.easy, out="rebuilt.json")
+        self.assertEqual(len(self.calls), 1)
+
+    def test_duplicate_images_are_one_record(self):
+        swapped = self.root / "private copy.n64"
+        swapped.write_bytes(image(b"EASY GAME", b"NEGE", width=4))
+        copies = [self.root / f"private copy {index}.z64" for index in range(8)]
+        for copy in copies:
+            copy.write_bytes(self.easy.read_bytes())
+        records, out, err = self.run_survey(self.easy, swapped, *copies, options=["--jobs", "8"])
+        self.assertEqual(len(records), 1)
+        self.assertEqual(err, "")
+        self.assertIn("1 passed ; 0 not surveyed", out)
+        self.assertEqual(len(list(self.cache.iterdir())), 2)
+
+    def test_timeouts_and_unusable_reports_claim_nothing(self):
+        def timeout(command, result):
+            raise subprocess.TimeoutExpired(command, 10)
+
+        def other_renderer(command, result):
+            result["renderer"] = "driver 2"
+
+        def truncated(command, result):
+            result["fields"].pop()
+
+        def undrawn(command, result):
+            del result["fields"][0]["rdp_draws"]
+
+        def no_renderer(command, result):
+            return {"format": "pinch64-cartridge-startup", "version": 1, "outcome": "error",
+                    "stage": "renderer", "requests_attempted": 0}
+
+        for index, (change, outcome) in enumerate(((timeout, "timed out"),
+                                                   (other_renderer, "harness error"),
+                                                   (truncated, "harness error"),
+                                                   (undrawn, "harness error"),
+                                                   (no_renderer, "harness error"))):
+            self.change = change
+            self.cache = self.root / f"records {index}"
+            (record,), out, _ = self.run_survey(self.easy, out=f"out {index}.json")
+            (seen,) = record["observations"]
+            self.assertEqual((seen["outcome"], seen["level"], record["save_board"]),
+                             (outcome, None, None))
+            self.assertEqual(len(self.calls), 2)
+            self.assertIn(f"1 {outcome}", out)
+            self.assertEqual(list(self.cache.iterdir()), [])
+        self.change = lambda *args: None
+        (record,), out, _ = self.run_survey(self.easy, out="retried.json")
+        self.assertEqual(record["observations"][0]["outcome"], "passed")
+
+    def test_boot_refusal_is_a_settled_failure(self):
+        self.change = lambda command, result: {
+            "format": "pinch64-cartridge-startup", "version": 1, "outcome": "error",
+            "stage": "boot", "requests_attempted": 0}
+        (record,), _, _ = self.run_survey(self.easy)
+        (seen,) = record["observations"]
+        self.assertEqual((seen["outcome"], seen["level"], record["save_board"]), ("failed", None, None))
+        self.assertIn("refused at boot", seen["result"])
+        self.run_survey(self.easy, out="again.json")
+        self.assertEqual(self.calls, [])
+
+    def test_unreadable_images_and_wrong_identity_fail_without_names(self):
+        missing = self.root / "private missing.z64"
+        bad = self.root / "private bad.z64"
+        bad.write_bytes(b"\0" * 4096)
+        records, _, err = self.run_survey(missing, bad, self.easy, status=1)
+        self.assertEqual(len(records), 1)
+        self.assertIn("case 1/3 not surveyed: FileNotFoundError", err)
+        self.assertIn("case 2/3 not surveyed: invalid cartridge", err)
+        self.change = lambda command, result: result.update(cartridge_sha256="0" * 64)
+        self.cache = self.root / "other"
+        records, _, err = self.run_survey(self.menu, status=1, out="other.json")
+        self.assertEqual(records, [])
+        self.assertIn("another cartridge", err)
+
+    def test_reject_ambient_settings_and_invalid_arguments(self):
+        for options in (["--build", "0123456"], ["--fields", "59"], ["--timeout", "0"],
+                        ["--host", " "], ["--renderer", " "]):
+            with self.assertRaises(SystemExit):
+                self.run_survey(self.easy, options=options)
+        for value in ("15 December", "20261215", "2026-13-01"):
+            with self.assertRaises((SystemExit, ValueError)):
+                self.run_survey(self.easy, options=["--date", value])
+            self.assertEqual(self.calls, [])
+        os.environ["PINCH64_RDP_DEFER"] = "0"
+        with self.assertRaises(SystemExit):
+            self.run_survey(self.easy)
+        self.assertEqual(self.calls, [])
+
+    def merge(self, inventory, records, evidence="https://example.com/survey"):
+        out = io.StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(survey["main"](
+                ["merge", "--evidence", evidence, str(inventory), str(records)]), 0)
+        return out.getvalue()
+
+    def test_merge_joins_by_digest_and_keeps_curated_entries(self):
+        self.run_survey(self.easy, self.menu, self.stuck)
+        digest = survey["identity"](self.easy)["sha256"]
+        curated = {"title": "Easy Game: Curated", "revision": "1.0", "region": "NTSC-U",
+                   "image": "Privately held retail cartridge image", "sha256": digest,
+                   "save_board": "EEPROM 4 Kibit", "observations": []}
+        undigested = {**curated, "title": "Menu Game", "sha256": None}
+        inventory = self.root / "compatibility.json"
+        inventory.write_bytes(survey["encoded"]({"version": 1, "revisions": [curated, undigested]}))
+        inventory.chmod(0o644)
+        files = sorted(path.name for path in self.root.iterdir())
+        self.assertIn("added 3 observations and 2 revision entries; left out 0 unsettled",
+                      self.merge(inventory, self.root / "records.json"))
+        merged = site["validate_inventory"](json.loads(inventory.read_text(encoding="utf-8")))
+        self.assertEqual([(r["title"], len(r["observations"])) for r in merged["revisions"]],
+                         [("Easy Game: Curated", 1), ("Menu Game", 0), ("MENU GAME", 1),
+                          ("STUCK GAME", 1)])
+        self.assertEqual({tuple(o["evidence"]) for r in merged["revisions"] for o in r["observations"]},
+                         {("https://example.com/survey",)})
+        for bad in (["merge", str(inventory), str(inventory)],
+                    ["merge", "--evidence", "http://example.com/", str(inventory), str(inventory)]):
+            with self.assertRaises(SystemExit), redirect_stderr(io.StringIO()):
+                survey["main"](bad)
+        before = inventory.read_bytes()
+        self.assertIn("added 0 observations and 0 revision entries",
+                      self.merge(inventory, self.root / "records.json"))
+        self.assertEqual(inventory.read_bytes(), before)
+        self.assertEqual(inventory.stat().st_mode & 0o777, 0o644)
+        self.assertEqual(sorted(path.name for path in self.root.iterdir()), files)
+
+    def test_merge_leaves_out_unsettled_records(self):
+        def timeout(command, result):
+            if command[-1] == str(self.menu):
+                raise subprocess.TimeoutExpired(command, 10)
+
+        self.change = timeout
+        self.run_survey(self.easy, self.menu)
+        inventory = self.root / "compatibility.json"
+        inventory.write_bytes(survey["encoded"]({"version": 1, "revisions": []}))
+        self.assertIn("added 1 observations and 1 revision entries; left out 1 unsettled",
+                      self.merge(inventory, self.root / "records.json"))
+        merged = json.loads(inventory.read_text(encoding="utf-8"))
+        self.assertEqual([r["title"] for r in merged["revisions"]], ["EASY GAME"])
+
+    def test_merge_preserves_the_shipped_inventory_bytes(self):
+        shipped = Path(__file__).parents[2] / "docs" / "compatibility.json"
+        inventory = self.root / "compatibility.json"
+        inventory.write_bytes(shipped.read_bytes())
+        empty = self.root / "empty.json"
+        empty.write_bytes(survey["encoded"]({"version": 1, "revisions": []}))
+        self.merge(inventory, empty)
+        self.assertEqual(inventory.read_bytes(), shipped.read_bytes())
+
+
+if __name__ == "__main__":
+    unittest.main()

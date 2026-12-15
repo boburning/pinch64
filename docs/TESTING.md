@@ -2086,8 +2086,13 @@ shipped compatibility inventory. Record build and toolchain, image revision and
 region, effective guest options and accessories, host/driver/frontend, intended
 scenario and evidence link. Preserve exact identity in the local record for
 private game assets. Publish cleared metadata and aggregate observations,
-without distributing ROMs, firmware, save files or proprietary captures. Use
-the inventory to explain compatibility. Unknown images retain generic launch.
+without distributing ROMs, firmware, save files or proprietary captures. For
+a retail cartridge image the project owner holds, cleared metadata can include
+the header title, revision, region, canonical big-endian SHA-256, selected
+save board and the outcome of an automated run. Local file names and paths
+stay private. [Survey a collection](../tools/bench/README.md#survey-a-private-collection)
+for such records, which establish Boots at most. Use the inventory to explain
+compatibility. Unknown images retain generic launch.
 
 The [compatibility inventory](compatibility.json) groups project observations
 by content revision. Version 1 uses stable observation IDs. `compared_with`

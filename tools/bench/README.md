@@ -798,6 +798,61 @@ independent verification, or if a checkpoint is damaged. Skips do not
 launch the programs or recheck the actual device. No wall times are reused.
 Keep stderr private because a failing child can report paths or inputs.
 
+### Survey a private collection
+
+`survey.py` writes one [inventory](../../docs/compatibility.json) record
+per image without a person watching. Use it for retail cartridge images
+the project owner holds, under the
+[publication rule](../../docs/TESTING.md#compatibility-evidence-levels).
+It needs a build with `rdp` and a Vulkan device. Each image cold boots with
+an erased save. Port 1 rests, then presses Start and A in turn. If that
+route fails, a second cold boot adds an empty formatted Controller Pak and
+varied D-pad, stick and button presses.
+
+A route passes on continued activity with sound. In the last sixth of the
+run (at most 600 requests), the renderer must accept RDP draws in two
+requests, or the scanout must show three different pictures on fields
+without VI gamma dither. That dither adds fresh noise to every field, so
+its scanout digests differ even on a frozen picture. A still interlaced
+picture alternates between two scanouts. The second half must also
+have non-zero audio. A halt, no picture, or a run of requests without a
+field after input begins fails the route. That run is a thirtieth of the
+requests, at most 120.
+
+```sh
+python3 -I tools/bench/survey.py run --cache "$survey/records" --out "$survey/records.json" \
+  --build "$(git rev-parse HEAD)" --host "$host" --renderer "$device" --timeout 900 \
+  --expansion-pak --jobs 4 "$survey/pinch64" "$collection"/*.z64
+python3 -I tools/bench/survey.py merge --evidence "$issue_comment_url" \
+  docs/compatibility.json "$survey/records.json"
+```
+
+Take `$device` from the same preflight as a rendered comparison. It is
+appended to `$host` in each record. Use a stable executable copy built from
+the named commit and unset `PINCH64_` variables. A shell without glob
+expansion needs each image named. The default is 3,600 requests per route.
+Run again with the same arguments after an interruption. Passed and failed
+images are reused. Use a fresh cache directory to test them again. Timeouts
+and unusable reports run again. `--out` must be a new file.
+
+A record holds the header title, revision, region, canonical big-endian
+SHA-256, selected save board and outcome. It never holds a file name, path,
+picture or sound. The same image in another byte order is one record. A pass
+claims Boots only. It does not show that the picture is correct or that it
+left a menu. A failure can be a silent screen the routes cannot leave, so
+inspect it before treating it as a defect. An image refused at boot is a
+failure. A timeout or unusable report is recorded without a level. A file
+that could not be surveyed exits nonzero.
+
+Report the run on its owning issue first, then pass that comment to
+`merge` as the evidence link of every added observation. `merge` adds
+passed and failed records only. It matches an image by SHA-256 alone and
+never changes an existing title or observation. A new entry is labelled a
+privately held retail image. To join a curated or public entry, give that
+entry its SHA-256 first. An observation ID covers one image, build and
+memory size, so a second survey of those adds nothing. Review the diff,
+then build the [site](../site/README.md) to validate the inventory.
+
 ## Fixed-work RDPQ comparison
 
 Use the [fixed-work patch](rdpq-fixed-work.patch) to compare applications
