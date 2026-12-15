@@ -27,8 +27,12 @@
 //! Field positions follow `common` and `blend_depth.rs`: cycle type 1 is
 //! 2-cycle, and the blender passes the combined color through both cycles
 //! (`blender(0, 0, 0, 3)`). Point sampling, no LOD and RGB texture filtering
-//! (bits 43 and 42). What input 2 reads in the second cycle (the next
-//! pixel's TEXEL0 in angrylion-rdp-plus), LOD, detail and sharpen tile
+//! (bits 43 and 42). In the second cycle input 2 reads the next pixel's
+//! TEXEL0: angrylion-rdp-plus `rasterizer.c` samples `nexttexel_color` for
+//! the next pixel before `combiner_2cycle_cycle1` runs (lines 1074–1104) and
+//! promotes it to TEXEL0 only afterwards (lines 1130–1131); `combiner.c`
+//! maps second-cycle TEXEL1 to `nexttexel_color`. The last pixel of each row,
+//! whose next texel comes from the next span, LOD, detail and sharpen tile
 //! selection, and filtering are not covered.
 
 mod common;
@@ -37,7 +41,7 @@ use common::*;
 
 const FB: u32 = 0x0010_0000;
 const FB_WIDTH: u32 = 32;
-const FB_ROWS: u32 = 32;
+const FB_ROWS: u32 = 48;
 const TEX: u32 = 0x0012_0000;
 const SIZE: u32 = 8;
 const X: u32 = 8;
@@ -66,11 +70,13 @@ fn two_cycle_inputs_sample_the_rectangle_tile_and_the_next() {
     const COMBINED: u32 = 0;
     const TEXEL0: u32 = 1;
     const TEXEL1: u32 = 2;
-    // (name, first-cycle D, second-cycle D, texture the pixel shows)
+    // (name, first-cycle D, second-cycle D, texture the pixel shows, and
+    // the texel column offset it shows)
     let cases = [
-        ("cycle 0 TEXEL0", TEXEL0, COMBINED, 0),
-        ("cycle 0 TEXEL1", TEXEL1, COMBINED, 1),
-        ("cycle 1 input 1", COMBINED, TEXEL0, 1),
+        ("cycle 0 TEXEL0", TEXEL0, COMBINED, 0, 0),
+        ("cycle 0 TEXEL1", TEXEL1, COMBINED, 1, 0),
+        ("cycle 1 input 1", COMBINED, TEXEL0, 1, 0),
+        ("cycle 1 input 2", COMBINED, TEXEL1, 0, 1),
     ];
     let y = |i: usize| 1 + 10 * i as u32;
 
@@ -109,7 +115,7 @@ fn two_cycle_inputs_sample_the_rectangle_tile_and_the_next() {
     // sampling, no LOD; the blender passes the combined color.
     let mut modes = one_cycle(blender(0, 0, 0, 3));
     modes[0] |= 1 << 20 | 3 << 10;
-    for (i, &(_, first, second, _)) in cases.iter().enumerate() {
+    for (i, &(_, first, second, _, _)) in cases.iter().enumerate() {
         commands.push(sync_pipe().to_vec());
         commands.push(modes.to_vec());
         commands.push(combine_d2(first, second).to_vec());
@@ -127,11 +133,12 @@ fn two_cycle_inputs_sample_the_rectangle_tile_and_the_next() {
     submit_words(&mut rdp, &commands);
 
     let mut mismatches = Vec::new();
-    for (i, &(name, _, _, which)) in cases.iter().enumerate() {
+    for (i, &(name, _, _, which, ds)) in cases.iter().enumerate() {
         for t in 0..SIZE {
-            for s in 0..SIZE {
+            // A row's last pixel would show a texel from the next span.
+            for s in 0..SIZE - ds {
                 let actual = pixel16(&mut rdp, FB, FB_WIDTH, X + s, y(i) + t) & !1;
-                let expected = texel(which, s, t) & !1;
+                let expected = texel(which, s + ds, t) & !1;
                 if actual != expected {
                     mismatches.push(format!(
                         "{name} s {s} t {t}: {actual:#06x}, expected {expected:#06x}"

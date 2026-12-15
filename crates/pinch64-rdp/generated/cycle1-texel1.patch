@@ -1,0 +1,62 @@
+SPDX-License-Identifier: MIT
+
+Pinch64 change to paraLLEl-RDP 1cecd042b261 (#840): in 2-cycle mode the
+second cycle's TEXEL1 reads the next pixel's TEXEL0, as in angrylion-rdp-plus.
+The renderer half is native/cycle1-texel1.patch.
+
+--- a/parallel-rdp/shaders/shading.h
++++ b/parallel-rdp/shaders/shading.h
+@@ -229,8 +229,12 @@ bool shade_pixel(int x, int y, uint primitive_index, out ShadedData shaded)
+ 	}
+ 
+ 	// A very awkward mechanism where we peek into the next pixel, or in some cases, the next scanline's first pixel.
++	// In 2-cycle mode the second cycle's TEXEL1 is the next pixel's TEXEL0 (angrylion samples it with the next
++	// pixel's LOD tile; this keeps the current pixel's tile).
++	i16x4 next_texel0 = i16x4(0);
+ 	if (uses_pipelined_texel1)
+ 	{
++		ivec2 current_st = st;
+ 		bool valid_line = uint(span_setups.elems[SCALING_FACTOR * span_offsets.offset + (y - SCALING_FACTOR * span_offsets.ylo + 1)].valid_line) != 0u;
+ 		bool long_span = span_setup.lodlength >= 8;
+ 		bool end_span = x == (flip ? span_setup.end_x : span_setup.start_x);
+@@ -249,8 +253,26 @@ bool shade_pixel(int x, int y, uint primitive_index, out ShadedData shaded)
+ 		else
+ 			st = interpolate_st_single(span_setup.stzw, attr.dstzw_dx, dx + interpolation_direction * SCALING_FACTOR, perspective);
+ 
+-		tile1 = tile0;
+-		uses_texel1 = true;
++		if (multi_cycle)
++		{
++			uint tile_info_index0 = uint(state_indices.elems[primitive_index].tile_infos[tile0]);
++			TileInfo tile_info0 = load_tile_info(tile_info_index0);
++#ifdef RASTERIZER_SPEC_CONSTANT
++			if ((STATIC_STATE_FLAGS & RASTERIZATION_USE_STATIC_TEXTURE_SIZE_FORMAT_BIT) != 0)
++			{
++				tile_info0.fmt = u8(TEX_FMT);
++				tile_info0.size = u8(TEX_SIZE);
++			}
++#endif
++			next_texel0 = sample_texture(tile_info0, tmem_instance_index, st, tlut, tlut_type,
++			                             sample_quad, mid_texel, false, bilerp0, derived.factors, i16x4(0));
++			st = current_st;
++		}
++		else
++		{
++			tile1 = tile0;
++			uses_texel1 = true;
++		}
+ 	}
+ 
+ 	if (uses_texel1)
+@@ -302,9 +324,8 @@ bool shade_pixel(int x, int y, uint primitive_index, out ShadedData shaded)
+ 		// I don't think hardware ever intended for you to access texels in second cycle due to this nature.
+ 		i16x4 tmp_texel = combined_inputs.texel0;
+ 		combined_inputs.texel0 = combined_inputs.texel1;
+-		// Following the pipelining, texel1 should become texel0 of next pixel,
+-		// but let's not go there ...
+-		combined_inputs.texel1 = tmp_texel;
++		// Following the pipelining, texel1 becomes texel0 of the next pixel.
++		combined_inputs.texel1 = uses_pipelined_texel1 ? next_texel0 : tmp_texel;
+ 
+ 		// Resample the noise at some arbitrary other offset.
+ 		// This only matters if both noise combiner inputs take noise (very weird).
