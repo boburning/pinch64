@@ -177,9 +177,19 @@ and protection state on every transfer. A refusal leaves that instruction
 to ordinary execution.
 Generated register values are visible up to the completed prefix. Its timing
 record distinguishes elapsed waits from an interlock still owed on exit.
-Both discovery and compiled code are local to the native engine. A collision,
-cold site or exhausted compilation budget can leave the work to stepping.
+
+Discovery and compiled code are local to the native engine. Each site
+tracks one PC. An alias during warmup cancels one visit, so a frequent PC
+can survive occasional collisions. A different PC must earn its own visits.
 Every reuse checks the current instruction view and observation boundaries.
+
+At capacity, misses fall back to stepping. Periodically a miss starts a
+bounded second-chance scan. A block that retired work since its previous
+inspection gets another turn. Evict at most one cold resident between
+calls, returning its capacity. Failed compilation and invalidation on a
+changed instruction keep their charges to bound repeated attempts. No
+other block holds a link to the released code. Compilation counters include
+code that has since left the cache.
 
 Blocks can also retire MULT, MULTU, MFHI and MFLO. The loop and block
 emitters share word-product arithmetic. Block calls borrow the live HI and

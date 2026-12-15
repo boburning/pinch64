@@ -18,8 +18,8 @@ use pinch64_native::block::{CompiledBlock, Step};
 use std::time::Instant;
 
 // Per-engine host budgets. Profiling recurring dispatch PCs favored waiting
-// for thousands of visits over compiling many short-lived prefixes. A full
-// cache keeps its compiled sites. Other code can always return to stepping.
+// for thousands of visits over compiling many short-lived prefixes.
+// A miss or an exhausted budget always leaves stepping available.
 const SLOTS: usize = 8192;
 const HOT: u16 = 4096;
 const MAX_BLOCKS: usize = 256;
@@ -31,7 +31,11 @@ const MAX_WORDS: usize = 24;
 #[derive(Default)]
 pub(super) struct Cache {
     sites: Vec<Site>,
-    attempts: usize,
+    // Each compilation costs one slot. Only eviction of a cold resident
+    // refunds it. Failure and changing code still consume the budget.
+    charges: usize,
+    hand: usize,
+    denied: u16,
 }
 
 #[derive(Default)]
@@ -40,6 +44,7 @@ struct Site {
     hits: u16,
     misses: u8,
     pause: u8,
+    recently_used: bool,
     block: Option<Box<Block>>,
 }
 
@@ -78,7 +83,25 @@ struct Block {
 impl Cache {
     #[cfg(test)]
     pub(super) fn exhaust_compilation_budget(&mut self) {
-        self.attempts = MAX_BLOCKS;
+        self.charges = MAX_BLOCKS;
+    }
+
+    #[cold]
+    fn reclaim_one(&mut self) {
+        // One lap at most. A block that actually retired work gets
+        // another chance. Zero-progress entries do not pin code.
+        for _ in 0..SLOTS {
+            let site = &mut self.sites[self.hand];
+            self.hand = (self.hand + 1) % SLOTS;
+            if site.block.is_none() || std::mem::take(&mut site.recently_used) {
+                continue;
+            }
+            // Between calls with exclusive access to the engine. No
+            // generated code or other site retains a link to this block.
+            *site = Site::default();
+            self.charges -= 1;
+            break;
+        }
     }
 
     fn site(&mut self, pc: VirtualAddress) -> Option<(&mut Site, &mut usize)> {
@@ -86,21 +109,36 @@ impl Cache {
             self.sites.resize_with(SLOTS, Site::default);
         }
         let hash = (pc.0 >> 2) ^ (pc.0 >> 15);
-        let site = &mut self.sites[hash as usize % SLOTS];
-        if site.block.is_some() {
-            if site.pc != pc.0 {
-                return None;
-            }
+        let index = hash as usize % SLOTS;
+        if self.sites[index].pc == pc.0 && self.sites[index].block.is_some() {
+            let site = &mut self.sites[index];
             if site.pause != 0 {
                 site.pause -= 1;
                 return None;
             }
-            return Some((site, &mut self.attempts));
+            return Some((site, &mut self.charges));
         }
-        if self.attempts == MAX_BLOCKS {
+        if self.charges == MAX_BLOCKS {
+            // Limit churn to one eviction per full counter cycle,
+            // even when several working sets compete for space.
+            self.denied = self.denied.wrapping_add(1);
+            if self.denied == 0 {
+                self.reclaim_one();
+            }
+            return None;
+        }
+        let site = &mut self.sites[index];
+        if site.block.is_some() {
             return None;
         }
         if site.pc != pc.0 {
+            // During warmup let each alias cancel one visit instead
+            // of erasing the whole count. Never transfer the count to
+            // a different PC or protect a failed discovery this way.
+            if (1..HOT).contains(&site.hits) {
+                site.hits -= 1;
+                return None;
+            }
             *site = Site {
                 pc: pc.0,
                 ..Site::default()
@@ -109,7 +147,7 @@ impl Cache {
         // Unsupported or temporarily unavailable sites get another
         // discovery attempt after a full counter cycle.
         site.hits = site.hits.wrapping_add(1);
-        (site.hits == HOT).then_some((site, &mut self.attempts))
+        (site.hits == HOT).then_some((site, &mut self.charges))
     }
 }
 
@@ -221,7 +259,7 @@ fn decode(
 fn discover(
     machine: &Machine,
     stats: &mut NativeCpuStats,
-    attempts: &mut usize,
+    charges: &mut usize,
 ) -> Option<Box<Block>> {
     let cop0 = machine.cop0.as_ref()?;
     let pc = machine.cpu.pc;
@@ -376,7 +414,7 @@ fn discover(
     if words.len() < minimum {
         return None;
     }
-    *attempts += 1;
+    *charges += 1;
     let started = Instant::now();
     let code = CompiledBlock::compile(&steps);
     stats.compilation_ns += started.elapsed().as_nanos();
@@ -507,7 +545,7 @@ impl Machine {
         engine: &mut NativeCpu,
     ) -> Option<(u64, Option<DelaySlot>)> {
         let pc = self.cpu.pc;
-        let (site, attempts) = engine.blocks.site(pc)?;
+        let (site, charges) = engine.blocks.site(pc)?;
         let stats = &mut engine.stats;
         let Some(ticks) = self.native_tick_limit(request) else {
             stats.observation_boundary += 1;
@@ -528,7 +566,7 @@ impl Machine {
             return None;
         }
         if site.block.is_none() {
-            site.block = discover(self, stats, attempts);
+            site.block = discover(self, stats, charges);
             return None;
         }
         let block = site.block.as_ref()?;
@@ -603,6 +641,7 @@ impl Machine {
             }
             return None;
         }
+        site.recently_used = true;
         site.misses = 0;
         let mut completed_slot = None;
         self.cpu.pc = VirtualAddress(pc.0 + completed as u64 * 4);
@@ -653,5 +692,38 @@ impl Machine {
             *stall = last;
         }
         Some((total, completed_slot))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Cache, HOT, VirtualAddress};
+
+    #[test]
+    fn a_frequent_entry_can_warm_amid_cold_aliases_without_borrowing_their_visits() {
+        let mut cache = Cache::default();
+        let hot = VirtualAddress(0xffff_ffff_8000_0420);
+        // Flipping these two bits cancels in the folded word index.
+        let alias = VirtualAddress(hot.0 ^ 0x8004);
+        let mut visits = 0;
+        let mut accepted = false;
+        'traffic: for _ in 0..HOT {
+            for _ in 0..2 {
+                visits += 1;
+                if cache.site(hot).is_some() {
+                    accepted = true;
+                    break 'traffic;
+                }
+            }
+            assert!(cache.site(alias).is_none());
+        }
+        assert!(accepted && visits >= HOT);
+
+        // Discovery failed. A new dominant PC can still replace it and
+        // must earn a full warm-up of its own.
+        for _ in 1..HOT {
+            assert!(cache.site(alias).is_none());
+        }
+        assert!(cache.site(alias).is_some());
     }
 }
