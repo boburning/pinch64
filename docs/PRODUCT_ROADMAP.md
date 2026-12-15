@@ -1,10 +1,30 @@
 # Product roadmap
 
-This audit supplements the [implementation plan](IMPLEMENTATION_PLAN.md#7-milestone-roadmap-and-work-packages).
+This roadmap supplements the [implementation plan](IMPLEMENTATION_PLAN.md#7-milestone-roadmap-and-work-packages).
 The plan owns scope and package IDs. Issues and [Project #3](https://github.com/users/boburning/projects/3)
 own active work, status and acceptance. [Architecture](ARCHITECTURE.md) owns
 boundaries, [testing](TESTING.md) owns evidence, and [ecosystem research](ECOSYSTEM.md)
 records the upstream comparisons. This roadmap makes no compatibility or release claim.
+
+## PC beta priorities
+
+**Can a player install Pinch64, open a game offline, earn progress at normal
+speed, quit, reopen and keep playing?** Test that journey on Windows and Linux
+in Qt and in a real libretro frontend. Keep a result for each path. Start from
+the [same candidate and representative sessions](IMPLEMENTATION_PLAN.md#near-term-evidence-and-parallel-work)
+while development continues. All [beta criteria](IMPLEMENTATION_PLAN.md#11-beta-acceptance-criteria)
+still apply, including accessible controls, local multiplayer and recovery.
+
+| When work competes | What should change the next decision |
+| --- | --- |
+| Protect progress first | Resolve ambiguous media ownership, older states that can undo newer saves and unsafe upgrades before widening defaults. Players must be able to recover their cartridge and Pak progress. |
+| Prove ordinary play | Start package, compatibility and sustained trials together. Follow the first failure from Open to the next session. A guest timing error that changes input, sound or rendering can outrank another speed improvement. |
+| Improve execution in parallel | Identify what costs the player time on that journey. Compare a specific change with current defaults, then test the unchanged improvement on an unfamiliar engine. Keep the ordinary path available. |
+| Expand after evidence | Qualify fixed native resolution and startup choices first. Spend on higher scales, live changes, shared images or additional platforms when they solve a measured problem and can preserve progress and guest behavior. |
+
+A qualified single path can inform a separately scoped preview. It cannot
+stand in for the combined PC beta. Use the [delivery sequence](#delivery-sequence)
+for longer-term player features and research.
 
 ## Shared execution direction — December 10, 2026
 
@@ -76,14 +96,13 @@ tested scope. Optional library,
 [RetroAchievements (M6-26)](https://github.com/boburning/pinch64/issues/973)
 and online play remain M6 work.
 
-The [December 11 assessment](audits/2026-12-11-architecture.md) adds current
-implementation evidence after the historical baseline below. Headless and SDL
-can opt in to guarded Cranelift CPU execution, while the current Qt player uses
-reference CPU execution. On x86-64, the desktop, libretro and Qt player
-builds run local RSP work as compiled Cranelift blocks by default. The SDL
-diagnostic can load separate Pak files for all four ports. Qt's current player stores cartridge progress and still needs the
-product controller and Pak flow. The next release evidence is a recoverable
-standalone and libretro player journey within their qualified host scope.
+Since the [December 11 assessment](audits/2026-12-11-architecture.md), Qt
+has gained per-port controller and Pak choices. Qualify the installed player
+with real controllers and saved media. Ordinary Qt builds use the reference
+CPU, with [native CPU comparison builds](../frontend/qt/README.md#build-and-stage)
+available. On x86-64 the desktop, libretro and Qt builds default to
+[compiled RSP blocks](EXECUTION_STRATEGY.md#rsp-block-compilation) for covered
+work. Record both engines actually used when comparing builds.
 
 ## Compressed cartridge loading
 
@@ -96,10 +115,10 @@ works offline directly from the original file.
 [M4-01 / #34](https://github.com/boburning/pinch64/issues/34) owns content
 preparation and identity. [M4-09 / #370](https://github.com/boburning/pinch64/issues/370)
 owns the player journey. [#591](https://github.com/boburning/pinch64/issues/591)
-tracks ZIP and M5-05 repeats it from the shipped package. Target [7-Zip / #590](https://github.com/boburning/pinch64/issues/590)
-for PC beta when decoder integrity, solid-archive cost, cancellation, dependency
-quality and resource limits qualify. GZIP remains a secondary candidate. Nested,
-encrypted and RAR archives are deferred. M6-19 owns optional archive discovery
+tracks ZIP and M5-05 repeats it from the shipped package. Keep [7-Zip / #590](https://github.com/boburning/pinch64/issues/590)
+conditional on decoder integrity, solid-archive cost, cancellation, dependency
+quality and resource limits. ZIP qualification can proceed independently.
+GZIP remains a secondary candidate. Nested, encrypted and RAR archives are deferred. M6-19 owns optional archive discovery
 and indexing. [Loading qualification](TESTING.md#compressed-cartridge-qualification)
 
 ## Image clarity in motion
@@ -335,5 +354,5 @@ declared PC desktop/libretro path and the existing milestone scope.
 | Evaluate later | HDR, VRR certification, encoder/streaming suite and interpolation | M6-20 qualifies native cadence, display recovery and capture first; prefer existing capture tools. Evaluate advanced presentation by visual, latency and guest-behavior evidence. Scoped game-specific widescreen/FPS pilots are planned in M6-25, separate from interpolation. |
 | Defer | Universal movies, cross-version deterministic guarantees, arbitrary remote scripting, TAS editor and hardware playback | Confirm deterministic observation and restore, establish a small movie scope and validate input-poll correspondence on actual hardware. Revisit after verified community use and agreed integrity rules. |
 | Defer | Standalone RetroAchievements, managed online services, all package channels or platforms | [M6-26](https://github.com/boburning/pinch64/issues/973) qualifies supported libretro paths first for achievements, with standalone as a later optional stage. Respect the multiplayer decision for online delivery. Use official package channels only with a qualified build, support owner and sustainable obligations. |
-| Defer | Additional complete product frontends or replacement of the revised D13 choice | Implement the scoped Qt integration first. Reconsider Slint or a platform-specific alternative only against a concrete rendering, lifecycle, access or sustainable-build limitation and representative evidence. Do not maintain parallel product shells. [Decision checkpoint](FRONTEND.md#decision-checkpoint). |
+| Defer | Additional complete product frontends or replacement of the revised D13 choice | Keep Qt as the product frontend. Reconsider Slint or a platform-specific alternative only against a concrete rendering, lifecycle, access or sustainable-build limitation and representative evidence. Do not maintain parallel product shells. [Decision checkpoint](FRONTEND.md#decision-checkpoint). |
 | Unsupported | Per-title default fidelity workarounds, automatic native code imports or external executable plugins | Diagnose hardware behavior and use qualified fallback. Local D21 compilation can use verified descriptive hints within the existing pipeline. Behavior-changing enhancements require a separate decision and reproducible scope. |
