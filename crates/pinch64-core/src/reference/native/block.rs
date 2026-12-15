@@ -74,6 +74,9 @@ struct Branch {
 // still interlock its successor, and any current branch decision.
 #[derive(Default)]
 struct Exit {
+    // Byte offset of the sequential PC after the last retired word,
+    // before applying a possible branch decision. Zero on an empty pass.
+    next: u32,
     clocks: u32,
     // Reserve the worst case at entry. Charge the actual waits at exit.
     max_ticks: u32,
@@ -83,7 +86,16 @@ struct Exit {
     branch: Option<Branch>,
 }
 
+// A forward branch can join a second span after its common slot.
+// The spans are adjacent in generated code and disjoint in guest memory.
+#[derive(Clone, Copy)]
+struct TakenPath {
+    prefix: usize,
+    target: VirtualAddress,
+}
+
 struct Block {
+    taken: Option<TakenPath>,
     cop1: floating::Operations,
     words: Box<[u32]>,
     checked: Option<crate::icache::InstructionView>,
@@ -358,6 +370,20 @@ fn decode(
     })
 }
 
+// Once the prefix is independently useful, only join a taken target
+// that can close the loop immediately. The ordinary decoder still checks
+// the branch, its slot and the timing requirements for repeated passes.
+fn branches_back(machine: &Machine, target: VirtualAddress, pc: VirtualAddress) -> bool {
+    let Some(word) = machine.cached_kernel_instruction(target) else {
+        return false;
+    };
+    matches!(
+        IntegerOp::lower(word, machine.cop0.as_ref()),
+        Some(IntegerOp(Action::Branch { displacement, likely: false, link: false, .. }))
+            if (target.0 + 4).wrapping_add_signed(4 * i64::from(displacement)) == pc.0
+    )
+}
+
 fn discover(
     machine: &Machine,
     stats: &mut NativeCpuStats,
@@ -372,9 +398,15 @@ fn discover(
     let mut cop1 = floating::Operations::default();
     let mut previous: Option<Producer> = None;
     let mut count_register = None;
+    let mut taken: Option<TakenPath> = None;
     while words.len() < MAX_WORDS {
         let i = words.len();
-        let at = VirtualAddress(pc.0 + i as u64 * 4);
+        let at = match taken {
+            Some(path) => VirtualAddress(path.target.0 + (i - path.prefix) as u64 * 4),
+            None => VirtualAddress(pc.0 + i as u64 * 4),
+        };
+        // At most one forward i16 displacement and MAX_WORDS instructions.
+        let offset = (at.0 - pc.0) as u32;
         let Some(word) = machine.cached_kernel_instruction(at) else {
             break;
         };
@@ -451,6 +483,7 @@ fn discover(
                 words.extend([word, slot]);
                 exits.extend([
                     Exit {
+                        next: offset + 4,
                         clocks,
                         max_ticks: max_ticks + 1,
                         needs_cop1,
@@ -458,6 +491,7 @@ fn discover(
                         branch,
                     },
                     Exit {
+                        next: offset + 8,
                         clocks,
                         max_ticks: max_ticks + 2,
                         needs_cop1,
@@ -482,12 +516,12 @@ fn discover(
                     steps.extend([cop1.branch(likely.then_some(take_when_true)), step]);
                     break;
                 };
-                // Do not extend a short prefix into unreachable code
-                // when the decoder has already proved the branch taken.
-                let always_taken = matches!(
-                    condition,
-                    Expression::Value(Operand::Constant(v)) if (v != 0) == take_when_true
-                );
+                // Visits from other edges cannot make an unreachable
+                // successor useful here.
+                let known_taken = match condition {
+                    Expression::Value(Operand::Constant(v)) => Some((v != 0) == take_when_true),
+                    _ => None,
+                };
                 let condition = lower_expression(condition);
                 if likely {
                     steps.extend([
@@ -499,24 +533,36 @@ fn discover(
                     ]);
                     break;
                 }
-                // Extend a short prefix, or join an independently warm
-                // fallthrough. Its visits may come from other edges. Keep
-                // the predicate and slot even on a frequent path.
                 if displacement > 1
-                    && !always_taken
                     && words.len() < MAX_WORDS
-                    && (words.len() < MIN_WORDS || cache.warm(VirtualAddress(at.0 + 8)))
+                    && let Target::Direct(dest) = target
                 {
-                    steps.extend([
-                        Step::Guard {
-                            condition,
-                            exit_when: take_when_true,
-                            allow_prefix: words.len() >= MIN_WORDS,
-                        },
-                        step,
-                    ]);
-                    previous = producer;
-                    continue;
+                    let short = words.len() < MIN_WORDS;
+                    let warm_fallthrough = cache.warm(VirtualAddress(at.0 + 8));
+                    // Prefer an already warm fallthrough unless unreachable.
+                    // Visits select the words to compile. Keep the live predicate.
+                    let follow = taken.is_none()
+                        && dest.is_kseg0()
+                        && known_taken.unwrap_or_else(|| !warm_fallthrough && cache.warm(dest))
+                        && (short || branches_back(machine, dest, pc));
+                    if follow || (known_taken != Some(true) && (short || warm_fallthrough)) {
+                        if follow {
+                            taken = Some(TakenPath {
+                                prefix: words.len(),
+                                target: dest,
+                            });
+                        }
+                        steps.extend([
+                            Step::Guard {
+                                condition,
+                                exit_when: take_when_true != follow,
+                                allow_prefix: !short,
+                            },
+                            step,
+                        ]);
+                        previous = producer;
+                        continue;
+                    }
                 }
                 // Resampling Count requires a fixed distance between issues.
                 // A non-COP1 slot can leave a wait before the next pass.
@@ -541,6 +587,7 @@ fn discover(
         words.push(word);
         steps.push(step);
         exits.push(Exit {
+            next: offset + 4,
             clocks,
             max_ticks: words.len() as u32 + clocks + cop1.max_wait,
             needs_cop1: cop1.required(),
@@ -595,6 +642,7 @@ fn discover(
         .producer
         .map_or(0, |p| p.internal_wait(words[0]));
     Some(Box::new(Block {
+        taken: taken.filter(|p| p.prefix < words.len()),
         cop1,
         backedge_wait,
         words: words.into(),
@@ -743,6 +791,29 @@ impl Memory<'_> {
 }
 
 impl Block {
+    // Count only words on the selected path. A stop in the skipped
+    // interval is reached only after leaving the generated path.
+    fn words_before(&self, pc: VirtualAddress, stop: VirtualAddress) -> u64 {
+        let distance = (stop.0 - pc.0) / 4;
+        match self.taken {
+            Some(p) if stop.0 >= p.target.0 => p.prefix as u64 + (stop.0 - p.target.0) / 4,
+            Some(p) if distance >= p.prefix as u64 => u64::MAX,
+            _ => distance,
+        }
+    }
+
+    fn read_words(&self, machine: &Machine, pc: VirtualAddress, live: &mut [u32]) -> Option<()> {
+        if let Some(path) = self.taken
+            && path.prefix < live.len()
+        {
+            let (first, second) = live.split_at_mut(path.prefix);
+            machine.cached_kernel_words(pc, first)?;
+            machine.cached_kernel_words(path.target, second)
+        } else {
+            machine.cached_kernel_words(pc, live)
+        }
+    }
+
     // A full block cannot run. Choose the longest legal prefix without
     // separating the saved branch decision from its common slot.
     #[cold]
@@ -804,7 +875,7 @@ impl Machine {
         let full = block.words.len();
         let room = request.instruction_budget - retired;
         let available = match request.stop_at {
-            Some(stop) if stop.0 >= pc.0 => room.min((stop.0 - pc.0) / 4),
+            Some(stop) if stop.0 >= pc.0 => room.min(block.words_before(pc, stop)),
             _ => room,
         };
         let duration = u64::from(block.exits[full].max_ticks);
@@ -848,7 +919,7 @@ impl Machine {
             .is_some_and(|cache| cache.matches_view(block.checked))
         {
             let mut live = [0; MAX_WORDS];
-            if self.cached_kernel_words(pc, &mut live[..count]).is_none() {
+            if block.read_words(self, pc, &mut live[..count]).is_none() {
                 stats.instruction_view += 1;
                 return None;
             }
@@ -873,7 +944,10 @@ impl Machine {
             if completed == b.slot {
                 b.likely && !taken
             } else {
-                taken
+                // Refusal at the first target word leaves the branch
+                // complete. The opposite outcome also leaves the path,
+                // but does not count as a failed guard.
+                taken != block.taken.is_some_and(|p| p.prefix == completed)
             }
         });
         stats.entries += 1;
@@ -896,9 +970,9 @@ impl Machine {
         site.recently_used = true;
         site.misses = 0;
         let mut completed_slot = None;
-        self.cpu.pc = VirtualAddress(pc.0 + completed as u64 * 4);
+        self.cpu.pc = VirtualAddress(pc.0 + u64::from(exit.next));
         if let Some(branch) = exit.branch {
-            let end = pc.0 + (branch.slot + 1) as u64 * 4;
+            let end = self.cpu.pc.0 + if completed == branch.slot { 4 } else { 0 };
             let slot = DelaySlot {
                 branch_pc: VirtualAddress(end - 8),
                 resume_pc: if progress.condition == branch.take_when_true {
