@@ -123,6 +123,11 @@ enum CartridgeAction {
         #[cfg(feature = "native-rsp")]
         #[arg(long)]
         rsp_block_stats: bool,
+        /// Require at least one generated RSP scalar segment call.
+        /// Includes --rsp-block-stats without enabling the runtime switch.
+        #[cfg(feature = "native-rsp")]
+        #[arg(long)]
+        require_rsp_segment: bool,
         /// Render RDP work and scan out each field with paraLLEl-RDP on the
         /// first usable Vulkan device (requires the `rdp` build feature).
         #[arg(long)]
@@ -383,6 +388,8 @@ fn main() -> ExitCode {
                     require_native_retirement,
                     #[cfg(feature = "native-rsp")]
                     rsp_block_stats,
+                    #[cfg(feature = "native-rsp")]
+                    require_rsp_segment,
                     render,
                     rdp_draws,
                     replay_trace,
@@ -415,6 +422,8 @@ fn main() -> ExitCode {
                     require_native_retirement,
                     #[cfg(feature = "native-rsp")]
                     rsp_block_stats,
+                    #[cfg(feature = "native-rsp")]
+                    require_rsp_segment,
                     render,
                     rdp_draws,
                     replay_trace,

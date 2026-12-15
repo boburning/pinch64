@@ -888,7 +888,7 @@ does not establish that the game issued every intended write.
 The report is printed once the field requests have run. Exit status 1 means
 a halt without `--until-output`, a missing requested output marker,
 an unmatched or unobservable `--until-memory` objective,
-an unmet `--require-native-retirement` check,
+an unmet `--require-native-retirement` or `--require-rsp-segment` check,
 a range that is not observable guest memory (its `sha256` is `null`),
 no completed field when `--vi-memory` was requested,
 an unconfirmed `--scanout` export because there was no scanout or a write
@@ -1697,6 +1697,14 @@ Check that the guest reports agree after removing the optional top-level
 - `builds` counts timing entries including refusals, `compiled` counts
   compiled plans shared across pipeline variants, and `flushes` counts
   cache size resets.
+
+Use `--require-rsp-segment` to enforce this check in unattended runs.
+It includes the RSP block report and exits with status 1 if no generated
+scalar segment ran, even when a plan was compiled and executed entirely
+by the interpreter. The option leaves the runtime switch unchanged.
+A successful call anywhere in the run satisfies this RSP requirement.
+Use the separate CPU requirement when both engines must execute generated
+code. Other completion checks still apply.
 
 These totals include local run-ahead. They provide no retirement fraction
 or count of fallback outside blocks. Keep them separate from CPU execution

@@ -74,6 +74,8 @@ pub struct RunOptions<'a> {
     pub require_native_retirement: bool,
     #[cfg(feature = "native-rsp")]
     pub rsp_block_stats: bool,
+    #[cfg(feature = "native-rsp")]
+    pub require_rsp_segment: bool,
     pub render: bool,
     pub rdp_draws: bool,
     pub replay_trace: bool,
@@ -740,8 +742,14 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         .map(|_| crate::sd_card::report(session.machine(), options.sd_card_out));
     let cartridge_sha256 = lower_hex(&session.cartridge_sha256());
     #[cfg(feature = "native-rsp")]
-    let rsp_blocks = options.rsp_block_stats.then(|| {
+    let rsp_blocks = (options.rsp_block_stats || options.require_rsp_segment).then(|| {
         let stats = session.machine().rsp_block_stats();
+        if options.require_rsp_segment && stats.segment_calls == 0 {
+            problems.push(format!(
+                "--require-rsp-segment: expected generated RSP scalar work, got 0 segment calls in {} block runs (enabled: {})",
+                stats.runs, stats.enabled
+            ));
+        }
         serde_json::json!({
             "enabled": stats.enabled,
             "runs": stats.runs,
