@@ -677,6 +677,16 @@ commit when pinned). The submodule checkout stays at the export's pinned tree.
   passes the failure through its existing allocation error. Blank scanout
   still returns an empty successful frame. Remove the patch when the
   selected export reports the same staging failure safely.
+- **Mirrored RDRAM read range.** The pinned renderer wraps the start and
+  end page numbers before walking a GPU read. This can skip a full lap
+  of RDRAM, leaving a wide VI scanout with stale pixels (#1217). The
+  [page patch](../crates/pinch64-rdp/native/mirror-read-pages.patch)
+  counts touched pages including the first byte's page offset, caps the
+  count at one full allocation and wraps each page index. Pending writes
+  still select the masked copy path. Recheck the
+  [wide VI fixture](../crates/pinch64-rdp/tests/vi_scanout.rs) in both
+  memory modes on pin updates. Remove the patch when upstream covers
+  full and longer GPU reads.
 - **Host readback invalidation.** The pinned Granite allocator ignores the
   result of `vkInvalidateMappedMemoryRanges`. The
   [checked readback patch](../crates/pinch64-rdp/native/checked-readback.patch)

@@ -151,6 +151,43 @@ fn replicate_mode_scans_rgba5551_one_to_one() {
 }
 
 #[test]
+fn wide_scanout_refreshes_every_page_even_when_the_range_wraps() {
+    use pinch64_rdp::{RDRAM_BASE_BYTES, RDRAM_EXPANDED_BYTES};
+
+    // RGBA8888 in replicate mode. Hold (8, 32) at the same physical
+    // address and change its color so a previous upload cannot pass.
+    const PIXEL: u32 = 0x0020_0020;
+    for (size, pitch, rows, step) in [
+        (RDRAM_BASE_BYTES, 4014, 128, 2),
+        (RDRAM_EXPANDED_BYTES, 3978, 174, 3),
+    ] {
+        let mut rdp = Rdp::new(size).unwrap();
+        eprintln!("paraLLEl-RDP device: {}", rdp.device());
+        program_vi(&mut rdp, 3 | AA_REPLICATE);
+        let origin = PIXEL - (32 * step * pitch + 8) * 4;
+        rdp.set_vi_register(ViRegister::Origin, origin).unwrap();
+        rdp.set_vi_register(ViRegister::Width, pitch).unwrap();
+        rdp.set_vi_register(ViRegister::YScale, step << 10).unwrap();
+        // At 'rows', the pinned VI's padded fetch covers exactly all
+        // 1024-byte pages once rounded, despite being shorter than RAM.
+        // One row either way gives a partial wrap and more than a lap.
+        for (height, red) in [(rows - 1, 17), (rows, 85), (rows + 1, 153)] {
+            let y = height - 4;
+            let after_wrap = origin + (y * step * pitch + 9) * 4 - size as u32;
+            let mut map = rdp.rdram().unwrap();
+            map.write(PIXEL as usize, &[red, 0, 0, 255]).unwrap();
+            map.write(after_wrap as usize, &[0, red, 0, 255]).unwrap();
+            map.finish().unwrap();
+            let window = CANVAS_V << 16 | (CANVAS_V + 2 * height);
+            rdp.set_vi_register(ViRegister::VVideo, window).unwrap();
+            let scanout = rdp.scanout().unwrap();
+            assert_eq!(scanout.pixel(8, 32), [red, 0, 0, 255], "{size}, {height}");
+            assert_eq!(scanout.pixel(9, y), [0, red, 0, 255], "{size}, {height}");
+        }
+    }
+}
+
+#[test]
 fn serrated_scanout_doubles_ntsc_height_and_tracks_field_phase() {
     let mut rdp = renderer();
     write_pattern(&mut rdp, 240);
