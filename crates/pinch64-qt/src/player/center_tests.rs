@@ -156,7 +156,7 @@ pub(super) fn check_center(io: DesktopIo) -> DesktopIo {
     assert_eq!(poll(&mut player), revision);
 
     // Calibration follows the open devices through a move and a swap.
-    assert!(player.swap_gamepads(0, 2, revision));
+    assert!(player.swap_gamepads(0, 2, revision, false));
     assert_eq!(centers(&player), [false, true, true, false]);
     assert_eq!(gameplay(&mut player), [neutral, neutral, neutral, None]);
     assert_eq!(travel(&player), [false, false, true, false]);
@@ -164,7 +164,7 @@ pub(super) fn check_center(io: DesktopIo) -> DesktopIo {
     assert_eq!(gameplay(&mut player)[2], Some([-85, 0]));
     tilt(&first_stick, rest);
     let revision = poll(&mut player);
-    assert!(player.swap_gamepads(1, 2, revision));
+    assert!(player.swap_gamepads(1, 2, revision, false));
     assert_eq!(gameplay(&mut player), [neutral, neutral, neutral, None]);
     assert_eq!(travel(&player), [false, true, false, false]);
     tilt(&first_stick, [-80, 0]);

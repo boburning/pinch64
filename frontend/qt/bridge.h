@@ -203,7 +203,7 @@ void pinch_player_cancel_stick_travel(PinchPlayer *);
 bool pinch_player_has_stick_travel(const PinchPlayer *, std::size_t port);
 bool pinch_player_has_left_stick(const PinchPlayer *, std::size_t port);
 bool pinch_player_has_stick_center(const PinchPlayer *, std::size_t port);
-bool pinch_player_swap_gamepads(PinchPlayer *, std::size_t first, std::size_t second, std::uint32_t revision);
+bool pinch_player_swap_gamepads(PinchPlayer *, std::size_t first, std::size_t second, std::uint32_t revision, bool replace);
 bool pinch_player_reconnect_gamepad(PinchPlayer *, std::int32_t port, std::uint32_t revision);
 bool pinch_player_pause(PinchPlayer *);
 bool pinch_player_resume(PinchPlayer *);

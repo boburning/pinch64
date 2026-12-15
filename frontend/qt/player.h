@@ -228,7 +228,7 @@ public:
     Q_INVOKABLE bool hasStickTravel(int port) const;
     Q_INVOKABLE bool hasLeftStick(int port) const;
     Q_INVOKABLE bool hasStickCenter(int port) const;
-    Q_INVOKABLE bool swapGamepads(int first, int second, quint32 revision);
+    Q_INVOKABLE bool swapGamepads(int first, int second, quint32 revision, bool replace = false);
     Q_INVOKABLE bool reconnectGamepad(int port, quint32 revision);
     void keys(std::uint32_t keys, bool active, bool windowFocused);
 
