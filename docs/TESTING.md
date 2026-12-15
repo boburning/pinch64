@@ -1424,6 +1424,15 @@ ordinary execution. Change just the suffix in I-cache and check that the
 old block cannot run. The [filter workload](../tools/bench/README.md) checks
 the count and sum on paths that alternate between exits and complete passes.
 
+Reverse the branch frequency with the [odds workloads](../tools/bench/README.md).
+On the sparse path, stop at the first skipped word. Expect fifteen passes
+of eight words and six more retirements before the stop. Change a skipped
+word, then change only the slot at the target. A shortened prefix can still
+run up to the target, but the next full pass must detect the change.
+For a short unconditional skip, check overflow at both slots and the first
+two target instructions. A slot load feeding the target makes the six-word
+pass take seven clocks. Check events at and just after the final slot.
+
 The [direct call tests](../crates/pinch64-core/src/reference/native_tests/direct_call.rs)
 check JAL with a slot that reads or overwrites the new link. Stop before
 the pair by budget, PC and event. On a refused slot, verify the link and

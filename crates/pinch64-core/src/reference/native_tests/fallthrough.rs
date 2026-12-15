@@ -267,7 +267,7 @@ fn native_fallthrough_joins_a_frequent_successor_and_repeats_to_the_next_exit() 
 }
 
 #[test]
-fn native_fallthrough_keeps_the_terminal_branch_for_cold_or_unusable_successors() {
+fn native_fallthrough_leaves_cold_or_unusable_successors_to_dispatch() {
     for (branch, sum, per_row, start) in [
         // Take the skip fifteen times out of sixteen, then force a fallthrough.
         (0x1520_0003, SUM, 15 * 8 + 10, 8191),
@@ -290,6 +290,227 @@ fn native_fallthrough_keeps_the_terminal_branch_for_cold_or_unusable_successors(
         );
         assert_eq!(reference.run(budget(6)).retired, 6);
         assert_eq!(reference.state_digest(), machine.state_digest());
+    }
+}
+
+#[test]
+fn native_taken_path_stops_in_the_gap_only_after_the_rare_fallthrough() {
+    // BNE skips the sum on fifteen of sixteen rows. The slot clears
+    // the tested register, so each decision must use the pre-slot value.
+    let (mut machine, mut engine) = row_loop(0x1520_0003, CLEAR, SUM, 15 * 8 + 10);
+    let mut reference = copy(&machine);
+    let sum = machine.cpu.gpr[11];
+    let before = engine.stats();
+    let request = RunRequest {
+        stop_at: Some(at(24)),
+        ..budget(160)
+    };
+    // Fifteen eight-word passes, then six words through the common slot.
+    let edge = DelaySlot {
+        branch_pc: at(16),
+        resume_pc: at(24),
+    };
+    assert_eq!(
+        machine.run_native_block(&request, 0, &mut engine),
+        Some((126, Some(edge)))
+    );
+    assert_eq!(engine.stats().iterations, before.iterations + 15);
+    assert_eq!(engine.stats().data_guard, before.data_guard);
+    assert_eq!(machine.cpu.pc, at(24));
+    assert_eq!(&machine.cpu.gpr[8..14], &[8208, 0, 16415, sum, 512, 8207]);
+    let report = reference.run_integer_ir(request).run;
+    assert_eq!(report.exit, ExecutionExit::ReachedPc);
+    assert_eq!(report.retired, 126);
+    assert_eq!(machine.state_digest(), reference.state_digest());
+
+    assert_eq!(
+        machine.run_native(budget(4), &mut engine),
+        reference.run(budget(4))
+    );
+    assert_eq!(&machine.cpu.gpr[11..14], &[sum + 16415, 513, 8208]);
+    assert_eq!(machine.state_digest(), reference.state_digest());
+}
+
+#[test]
+fn native_taken_path_checks_the_target_only_for_prefixes_that_reach_it() {
+    let (mut machine, mut engine) = row_loop(0x1520_0003, CLEAR, SUM, 15 * 8 + 10);
+    let before = engine.stats();
+    let physical = PhysicalAddress(0x420);
+    let cache = machine.icache.as_mut().unwrap();
+    let mut line = *cache.line_bytes(LOOP_PC, physical).unwrap();
+    // A change to a skipped word cannot change a pass along the taken path.
+    line[24..28].copy_from_slice(&0x240b_ffffu32.to_be_bytes());
+    cache.fill(LOOP_PC, physical, line);
+    let mut reference = copy(&machine);
+    let back = DelaySlot {
+        branch_pc: at(32),
+        resume_pc: LOOP_PC,
+    };
+    assert_eq!(
+        machine.run_native_block(&budget(8), 0, &mut engine),
+        Some((8, Some(back)))
+    );
+    assert_eq!(reference.run(budget(8)).retired, 8);
+    assert_eq!(machine.state_digest(), reference.state_digest());
+
+    // Change the backedge slot on the second line. A stop at that
+    // branch still permits the prefix, but cannot validate the next pass.
+    let cache = machine.icache.as_mut().unwrap();
+    let physical = PhysicalAddress(0x440);
+    let mut target = *cache.line_bytes(at(32), physical).unwrap();
+    target[4..8].copy_from_slice(&0x25ad_0002u32.to_be_bytes());
+    cache.fill(at(32), physical, target);
+    let mut reference = copy(&machine);
+    let request = RunRequest {
+        stop_at: Some(at(32)),
+        ..budget(80)
+    };
+    let edge = DelaySlot {
+        branch_pc: at(16),
+        resume_pc: at(32),
+    };
+    assert_eq!(
+        machine.run_native_block(&request, 0, &mut engine),
+        Some((6, Some(edge)))
+    );
+    assert_eq!(machine.cpu.pc, at(32));
+    assert_eq!(reference.run(request).exit, ExecutionExit::ReachedPc);
+    assert_eq!(machine.state_digest(), reference.state_digest());
+    assert_eq!(engine.stats().changed_code, before.changed_code);
+    assert_eq!(machine.run(budget(2)).retired, 2);
+    assert_eq!(machine.cpu.gpr[13], 8195);
+    assert_eq!(machine.cpu.pc, LOOP_PC);
+    let digest = machine.state_digest();
+    assert_eq!(machine.run_native_block(&budget(8), 0, &mut engine), None);
+    assert_eq!(engine.stats().changed_code, before.changed_code + 1);
+    assert_eq!(machine.state_digest(), digest);
+}
+
+fn short_taken_loop(slot: u32, target: u32) -> (Machine, NativeCpu) {
+    let mut hot = boot_payload_at(
+        &[
+            0x3c02_8000, // lui v0, 0x8000
+            0x8c40_2800, // lw zero, 0x2800(v0)
+            0x2409_0000, // addiu t1, zero, 0
+            0x240a_0000, // addiu t2, zero, 0
+            0x240b_0000, // addiu t3, zero, 0
+            0x240c_0000, // addiu t4, zero, 0
+            0,
+            0,
+            0x1000_0007, // b loop+32
+            slot,
+            0x0000_000d, // BREAK in the skipped span
+            0,
+            0,
+            0,
+            0,
+            0,
+            target,
+            0x216b_0001, // addi t3, t3, 1
+            0x1000_fff5, // b loop
+            0x218c_0001, // addi t4, t4, 1
+        ],
+        VirtualAddress(LOOP_PC.0 - 32),
+    );
+    for offset in 0..4 {
+        hot.record_test_write(PhysicalAddress(0x2800 + offset), 0)
+            .unwrap();
+    }
+    assert_eq!(hot.run(budget(8)).retired, 8);
+    let mut engine = NativeCpu::default();
+    assert_eq!(
+        hot.run_native(budget(6 * 8192), &mut engine).retired,
+        6 * 8192
+    );
+    assert_eq!(hot.cpu.pc, LOOP_PC);
+    assert_eq!(&hot.cpu.gpr[11..13], &[8192; 2]);
+    (hot, engine)
+}
+
+#[test]
+fn native_taken_path_prices_a_slot_load_against_the_first_target_word() {
+    let (hot, mut engine) = short_taken_loop(
+        0x8c49_2800, // lw t1, 0x2800(v0)
+        0x252a_0001, // addiu t2, t1, 1
+    );
+    // Each six-word pass takes seven clocks. Leave the event tick to
+    // stepping even when it coincides with the final slot.
+    let start = hot.cpu.time.ticks();
+    for (delta, retired, elapsed) in [(7, 4, 5), (8, 6, 7), (14, 6, 7), (15, 12, 14)] {
+        let mut machine = copy(&hot);
+        machine.device_deadlines = machine.next_device_deadlines();
+        let mut reference = copy(&hot);
+        let request = RunRequest {
+            event_at: Some(GuestTime::from_ticks(start + delta)),
+            ..budget(24)
+        };
+        let edge = (retired != 4).then_some(DelaySlot {
+            branch_pc: at(40),
+            resume_pc: LOOP_PC,
+        });
+        assert_eq!(
+            machine.run_native_block(&request, 0, &mut engine),
+            Some((retired, edge))
+        );
+        assert_eq!(machine.cpu.time.ticks(), start + elapsed);
+        assert_eq!(machine.cpu.pc, if retired == 4 { at(40) } else { LOOP_PC });
+        assert_eq!(machine.cpu.gpr[10], 1);
+        assert_eq!(reference.run(budget(retired)).retired, retired);
+        assert_eq!(machine.state_digest(), reference.state_digest());
+        assert_eq!(
+            machine.run_native(request, &mut engine),
+            reference.run_integer_ir(request).run
+        );
+        assert_eq!(machine.state_digest(), reference.state_digest());
+    }
+}
+
+#[test]
+fn native_taken_path_recovers_both_slots_and_a_refused_target() {
+    let (hot, mut engine) = short_taken_loop(
+        0x2129_0001, // addi t1, t1, 1
+        0x214a_0001, // addi t2, t2, 1
+    );
+    assert_eq!(&hot.cpu.gpr[9..11], &[8192; 2]);
+    let first = DelaySlot {
+        branch_pc: LOOP_PC,
+        resume_pc: at(32),
+    };
+    let last = DelaySlot {
+        branch_pc: at(40),
+        resume_pc: LOOP_PC,
+    };
+    for (reg, count, pc, pending, completed) in [
+        (9, 1, at(4), Some(first), None),
+        (10, 2, at(32), None, Some(first)),
+        (11, 3, at(36), None, None),
+        (12, 5, at(44), Some(last), None),
+    ] {
+        let mut machine = copy(&hot);
+        machine.device_deadlines = machine.next_device_deadlines();
+        machine.cpu.gpr[reg] = 0x7fff_ffff;
+        let mut reference = copy(&machine);
+        let before = engine.stats();
+        assert_eq!(
+            machine.run_native_block(&budget(12), 0, &mut engine),
+            Some((count, completed))
+        );
+        assert_eq!(engine.stats().data_guard, before.data_guard + 1);
+        assert_eq!(machine.cpu.pc, pc);
+        assert_eq!(machine.cpu.delay_slot, pending);
+        assert_eq!(reference.run(budget(count)).retired, count);
+        assert_eq!(machine.state_digest(), reference.state_digest());
+        let report = machine.run_native(budget(1), &mut engine);
+        assert_eq!(report.exit, ExecutionExit::ArithmeticOverflowDelivered);
+        assert_eq!(report.retired, 0);
+        let trap = machine.exception_registers().unwrap();
+        assert_eq!(trap.epc, pending.map_or(pc, |slot| slot.branch_pc));
+        assert_eq!(
+            trap.cause & 0x8000_007c,
+            if pending.is_some() { 0x8000_0030 } else { 0x30 }
+        );
+        assert_eq!(report, reference.run(budget(1)));
+        assert_eq!(machine.state_digest(), reference.state_digest());
     }
 }
 

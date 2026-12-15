@@ -285,26 +285,35 @@ and slot. This admits short leaves such as a cached COP1 store and
 reload. Other blocks still need six words. Other register jumps, conditional
 links and nested control flow remain outside this path.
 
-A forward integer conditional with a common slot can continue along the
-resident fallthrough path. If the prefix already has six words including
-the pair, extend it only when the successor PC has its own block or is
-at least halfway through warmup. The lookup requires an exact PC match,
-counts no visit and ignores the retry interval after failed discovery.
-Other paths can also reach the successor. Use its history only to choose
-which words to compile. An unavailable or unsupported successor leaves
-the branch terminal.
+A forward integer branch with a common slot can extend the block along
+one successor. A successor is warm when its exact PC has a block or is at
+least halfway through warmup. Looking it up counts no visit and ignores
+the retry interval after failed discovery. Other edges can also warm it.
 
-Generated code tests the saved predicate after the slot and returns
-immediately on a taken edge. The core uses the final retired
-position to recover the corresponding branch, slot and elapsed interlocks.
-A refused transfer immediately after an untaken pair leaves the slot
-complete. Its exception belongs to the successor. Earlier decisions cannot
-override a later branch, even after several passes around a loop.
+Prefer a reachable warm fallthrough. Follow a taken target if the decoder
+proves the branch taken or only the target is warm. A prefix shorter than
+six words can otherwise continue along a reachable cold fallthrough.
+Once the prefix has six words including the pair, only join a taken target
+that starts with an ordinary non-link integer branch back to the block
+entry. An unavailable or unsupported first successor word leaves the
+branch terminal.
+
+A block can span one forward gap in cached KSEG0. Check the two resident
+spans separately up to the selected prefix. Skipped words neither retire
+nor limit a pass. A stop among those words still applies on an exit to
+the skipped path. Price a slot interlock against its actual successor.
+
+Generated code tests the saved predicate after the slot and returns on
+the other outcome. Each exit records the sequential PC offset of its
+last retirement. Apply the corresponding branch decision there, including
+when the first target instruction refuses. The slot is then complete
+and any exception belongs to the target. Earlier decisions cannot override
+a later branch, even after several passes around a loop.
 
 When extending a prefix that could already compile, keep exits immediately
 before the decision and immediately after its slot. The core can select a
 shorter prefix to respect a stop, budget or deadline. Every word in the
-selected range must still pass the live instruction checks before entry.
+selected prefix must still pass the live instruction checks before entry.
 Price the possible COP1 waits through that prefix. A joined decision can
 still leave an integer prefix available when COP1 is disabled, provided
 the selected prefix contains no COP1 operations, including transfers.
