@@ -856,6 +856,14 @@ round trips that made RDP output visible to the guest (one RDRAM sync,
 readback and wait each). Compare it with `PINCH64_RDP_DEFER=0` to see how
 many submissions deferred publication batched.
 
+For depth dependencies, submit draws with Z comparison and update off
+while DMA crosses the bound depth image. Keep the color result and all
+guest observations under immediate and deferred publication. Exercise
+both DMA directions. Re-enable each Z control separately and check that
+a later mode change cannot erase the earlier draw's dependency. Compare
+readback with imported and mirrored RDRAM, including hidden bits and
+texture feedback. Publication counts can differ across these runs.
+
 Look back over preceding requests for a draw to the displayed buffer.
 VI_ORIGIN can point inside an image, and the guest can display an earlier
 image while drawing the next. Clipped commands still count. CPU writes,

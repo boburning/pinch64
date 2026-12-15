@@ -353,11 +353,11 @@ impl RdpState {
         })
     }
 
-    /// The image and scissor registers in force after the framed commands.
+    /// Image, scissor and depth controls in force after the framed commands.
     fn image_registers(&self) -> ImageRegisters {
         let mut registers = ImageRegisters::default();
         let mut unused = RdpFootprint::default();
-        for opcode in [0x3d, 0x3e, 0x3f, 0x2d] {
+        for opcode in [0x3d, 0x3e, 0x3f, 0x2d, 0x2f] {
             if let Some(header) = self.register(opcode) {
                 registers.observe(header, &mut unused);
             }
