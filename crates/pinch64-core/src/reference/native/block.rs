@@ -15,7 +15,7 @@ use crate::{
     cop1::{Cop1Arithmetic, Cop1Condition, Cop1MemoryOp},
     dcache::DataCache,
 };
-use pinch64_native::block::{CompiledBlock, Step};
+use pinch64_native::block::{BlockLimit, CompiledBlock, Step};
 use std::time::Instant;
 
 // Per-engine host budgets. Profiling recurring dispatch PCs favored waiting
@@ -105,19 +105,32 @@ impl Cache {
         }
     }
 
-    fn site(&mut self, pc: VirtualAddress) -> Option<(&mut Site, &mut usize)> {
+    fn index(pc: VirtualAddress) -> usize {
+        let hash = (pc.0 >> 2) ^ (pc.0 >> 15);
+        hash as usize % SLOTS
+    }
+
+    // Consult the successor's own dispatch history without recording a
+    // visit. After an unsuccessful discovery, hits counts toward a retry
+    // rather than measuring warmup. Never borrow an alias's evidence.
+    fn warm(&self, pc: VirtualAddress) -> bool {
+        self.sites.get(Self::index(pc)).is_some_and(|site| {
+            site.pc == pc.0 && (site.block.is_some() || (HOT / 2..HOT).contains(&site.hits))
+        })
+    }
+
+    fn site(&mut self, pc: VirtualAddress) -> Option<usize> {
         if self.sites.is_empty() {
             self.sites.resize_with(SLOTS, Site::default);
         }
-        let hash = (pc.0 >> 2) ^ (pc.0 >> 15);
-        let index = hash as usize % SLOTS;
+        let index = Self::index(pc);
         if self.sites[index].pc == pc.0 && self.sites[index].block.is_some() {
             let site = &mut self.sites[index];
             if site.pause != 0 {
                 site.pause -= 1;
                 return None;
             }
-            return Some((site, &mut self.charges));
+            return Some(index);
         }
         if self.charges == MAX_BLOCKS {
             // Limit churn to one eviction per full counter cycle,
@@ -148,7 +161,7 @@ impl Cache {
         // Unsupported or temporarily unavailable sites get another
         // discovery attempt after a full counter cycle.
         site.hits = site.hits.wrapping_add(1);
-        (site.hits == HOT).then_some((site, &mut self.charges))
+        (site.hits == HOT).then_some(index)
     }
 }
 
@@ -292,7 +305,7 @@ fn decode(
 fn discover(
     machine: &Machine,
     stats: &mut NativeCpuStats,
-    charges: &mut usize,
+    cache: &mut Cache,
 ) -> Option<Box<Block>> {
     let cop0 = machine.cop0.as_ref()?;
     let pc = machine.cpu.pc;
@@ -422,13 +435,19 @@ fn discover(
                     ]);
                     break;
                 }
-                // Extend short forward decisions along the resident
-                // fallthrough path. A taken exit still owns its slot.
-                if words.len() < MIN_WORDS && displacement > 1 && !always_taken {
+                // Extend a short prefix, or join an independently warm
+                // fallthrough. Its visits may come from other edges. Keep
+                // the predicate and slot even on a frequent path.
+                if displacement > 1
+                    && !always_taken
+                    && words.len() < MAX_WORDS
+                    && (words.len() < MIN_WORDS || cache.warm(VirtualAddress(at.0 + 8)))
+                {
                     steps.extend([
                         Step::Guard {
                             condition,
                             exit_when: take_when_true,
+                            allow_prefix: words.len() >= MIN_WORDS,
                         },
                         step,
                     ]);
@@ -465,6 +484,16 @@ fn discover(
         });
         previous = producer;
     }
+    // A warm successor can be absent or unsupported in the current
+    // instruction view. Without a successor the guard ends the block.
+    if let [.., step, _] = steps.as_mut_slice()
+        && let Step::Guard { condition, .. } = *step
+    {
+        *step = Step::Branch {
+            condition,
+            repeat_when: None,
+        };
+    }
     // Short leaves can still retire the entire body and return in
     // one entry. Keep the usual floor for other prefixes and calls.
     let minimum = match exits.last()?.branch {
@@ -486,7 +515,7 @@ fn discover(
     {
         return None;
     }
-    *charges += 1;
+    cache.charges += 1;
     let started = Instant::now();
     let code = CompiledBlock::compile(&steps);
     stats.compilation_ns += started.elapsed().as_nanos();
@@ -647,7 +676,7 @@ impl Machine {
         engine: &mut NativeCpu,
     ) -> Option<(u64, Option<DelaySlot>)> {
         let pc = self.cpu.pc;
-        let (site, charges) = engine.blocks.site(pc)?;
+        let index = engine.blocks.site(pc)?;
         let stats = &mut engine.stats;
         let Some(ticks) = self.native_tick_limit(request) else {
             stats.observation_boundary += 1;
@@ -667,10 +696,12 @@ impl Machine {
             stats.instruction_view += 1;
             return None;
         }
-        if site.block.is_none() {
-            site.block = discover(self, stats, charges);
+        let cache = &mut engine.blocks;
+        if cache.sites[index].block.is_none() {
+            cache.sites[index].block = discover(self, stats, cache);
             return None;
         }
+        let site = &mut cache.sites[index];
         let block = site.block.as_ref()?;
         if block.cop1.required() && !cop0.cop1_usable() {
             stats.unsupported_region += 1;
@@ -685,12 +716,14 @@ impl Machine {
                     .stop_at
                     .is_some_and(|p| (pc.0..pc.0 + n as u64 * 4).contains(&p.0))
         };
-        // Keep the original prefix available when the branch or slot
-        // would cross an observation point. No sampled condition escapes.
-        let count = if fits(full) {
-            full
+        // Keep both legal exits of a previously terminal decision. Stop
+        // before its branch or after its slot, never between the two.
+        let (count, prefix) = if fits(full) {
+            (full, None)
         } else if block.exits[full].branch.is_some() && fits(full - 2) {
-            full - 2
+            (full - 2, Some(BlockLimit::Passes(0)))
+        } else if let Some(n) = block.code.guard_boundaries().find(|&n| fits(n)) {
+            (n, Some(BlockLimit::GuardBoundary(n)))
         } else {
             stats.observation_boundary += 1;
             return None;
@@ -708,9 +741,7 @@ impl Machine {
         // Only register effects and checked D-cache hits can precede a
         // repeated branch. They leave the verified I-cache view and all
         // deadlines intact. Every transfer still checks its live address.
-        let passes = if count != full {
-            0
-        } else if block.code.repeats() {
+        let passes = if prefix.is_none() && block.code.repeats() {
             let room = (request.instruction_budget - retired) / full as u64;
             u16::try_from(room.min(ticks / elapsed(full))).unwrap_or(u16::MAX)
         } else {
@@ -723,7 +754,8 @@ impl Machine {
         } else {
             full as u64
         };
-        let (progress, fp) = block.run(self, stats, passes, pass_ticks)?;
+        let limit = prefix.unwrap_or(BlockLimit::Passes(passes));
+        let (progress, fp) = block.run(self, stats, limit, pass_ticks)?;
         let completed = progress.retired;
         let prior = u64::from(progress.prior_passes);
         let total = prior * full as u64 + completed as u64;
@@ -807,6 +839,26 @@ impl Machine {
 #[cfg(test)]
 mod tests {
     use super::{Cache, HOT, VirtualAddress};
+
+    #[test]
+    fn fallthrough_history_uses_real_visits_to_the_same_pc() {
+        let mut cache = Cache::default();
+        let pc = VirtualAddress(0xffff_ffff_8000_0420);
+        let alias = VirtualAddress(pc.0 ^ 0x8004);
+        assert_eq!(Cache::index(pc), Cache::index(alias));
+        for _ in 0..HOT / 2 {
+            assert!(!cache.warm(pc));
+            assert!(cache.site(pc).is_none());
+        }
+        for _ in HOT / 2..HOT - 1 {
+            assert!(cache.warm(pc));
+            assert!(!cache.warm(alias));
+            assert!(cache.site(pc).is_none());
+        }
+        assert!(cache.site(pc).is_some());
+        // No block was published. The counter now spaces out retries.
+        assert!(!cache.warm(pc));
+    }
 
     #[test]
     fn a_frequent_entry_can_warm_amid_cold_aliases_without_borrowing_their_visits() {

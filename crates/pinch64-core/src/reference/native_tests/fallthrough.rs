@@ -9,6 +9,143 @@ fn at(offset: u64) -> VirtualAddress {
     VirtualAddress(LOOP_PC.0 + offset)
 }
 
+// A six-word prefix can stand on its own. The next two words and
+// backedge become useful together if the fallthrough also warms up.
+fn row_loop(branch: u32, sum: u32, per_row: u64) -> (Machine, NativeCpu) {
+    let mut machine = boot_payload_at(
+        &[
+            0x2408_0000, // addiu t0, zero, 0
+            0x240b_0000, // addiu t3, zero, 0
+            0x240c_0000, // addiu t4, zero, 0
+            0x240d_0000, // addiu t5, zero, 0
+            0,
+            0,
+            0,
+            0,
+            0x2508_0001, // addiu t0, t0, 1
+            0x3109_000f, // andi t1, t0, 15
+            0x0108_5021, // addu t2, t0, t0
+            0x254a_ffff, // addiu t2, t2, -1
+            branch,      // skip the sum and its count
+            0x2409_0000, // addiu t1, zero, 0 (overwrite the tested value)
+            sum,
+            0x258c_0001, // addiu t4, t4, 1
+            0x1000_fff7, // b loop
+            0x25ad_0001, // addiu t5, t5, 1
+        ],
+        LOOP_PC,
+    );
+    let mut engine = NativeCpu::default();
+    let count = per_row * 512;
+    assert_eq!(
+        machine.run_native(budget(count), &mut engine).retired,
+        count
+    );
+    assert_eq!(machine.cpu.pc, LOOP_PC);
+    assert_eq!(machine.cpu.gpr[8], 8192);
+    assert_eq!(machine.cpu.gpr[13], 8192);
+    machine.device_deadlines = machine.next_device_deadlines();
+    (machine, engine)
+}
+
+const SUM: u32 = 0x016a_5821; // addu t3, t3, t2
+const SKIP_LAST: u32 = 0x1120_0003; // beq t1, zero, loop+32
+
+#[test]
+fn native_fallthrough_keeps_both_prefixes_of_a_joined_decision() {
+    let (hot, mut engine) = row_loop(SKIP_LAST, SUM, 15 * 10 + 8);
+    let start = hot.cpu.time.ticks();
+    for (request, count) in [
+        (budget(4), 4),
+        (budget(5), 4),
+        (budget(6), 6),
+        (budget(7), 6),
+        (budget(8), 8),
+        (
+            RunRequest {
+                stop_at: Some(at(20)),
+                ..budget(100)
+            },
+            4,
+        ),
+        (
+            RunRequest {
+                event_at: Some(GuestTime::from_ticks(start + 7)),
+                ..budget(100)
+            },
+            6,
+        ),
+    ] {
+        let mut machine = copy(&hot);
+        machine.device_deadlines = machine.next_device_deadlines();
+        let mut reference = copy(&hot);
+        let edge = (count == 6).then_some(DelaySlot {
+            branch_pc: at(16),
+            resume_pc: at(24),
+        });
+        assert_eq!(
+            machine.run_native_block(&request, 0, &mut engine),
+            Some((count, edge))
+        );
+        assert_eq!(machine.cpu.pc, at(count * 4));
+        assert_eq!(machine.cpu.time.ticks() - start, count);
+        assert_eq!(reference.run(budget(count)).retired, count);
+        assert_eq!(reference.state_digest(), machine.state_digest());
+    }
+}
+
+#[test]
+fn native_fallthrough_joins_a_frequent_successor_and_repeats_to_the_next_exit() {
+    let (mut machine, mut engine) = row_loop(SKIP_LAST, SUM, 15 * 10 + 8);
+    let mut reference = copy(&machine);
+    let before = engine.stats();
+    let sum = machine.cpu.gpr[11];
+    // Fifteen complete passes, then only the prefix and its slot.
+    assert_eq!(
+        machine.run_native_block(&budget(160), 0, &mut engine),
+        Some((
+            156,
+            Some(DelaySlot {
+                branch_pc: at(16),
+                resume_pc: at(32)
+            })
+        ))
+    );
+    assert_eq!(engine.stats().entries, before.entries + 1);
+    assert_eq!(engine.stats().iterations, before.iterations + 15);
+    assert_eq!(machine.cpu.gpr[11], sum + 15 * (2 * 8200 - 1));
+    assert_eq!(&machine.cpu.gpr[12..14], &[513 * 15, 8207]);
+    assert_eq!(reference.run(budget(156)).retired, 156);
+    assert_eq!(reference.state_digest(), machine.state_digest());
+}
+
+#[test]
+fn native_fallthrough_keeps_the_terminal_branch_for_cold_or_unusable_successors() {
+    for (branch, sum, per_row, start) in [
+        // Take the skip fifteen times out of sixteen, then force a fallthrough.
+        (0x1520_0003, SUM, 15 * 8 + 10, 8191),
+        // MFC0 Count is frequent but supported only at block entry.
+        (SKIP_LAST, 0x400b_4800, 15 * 10 + 8, 8192),
+    ] {
+        let (mut machine, mut engine) = row_loop(branch, sum, per_row);
+        machine.cpu.gpr[8] = start;
+        let mut reference = copy(&machine);
+        assert_eq!(engine.stats().compile_failure, 0);
+        assert_eq!(
+            machine.run_native_block(&budget(160), 0, &mut engine),
+            Some((
+                6,
+                Some(DelaySlot {
+                    branch_pc: at(16),
+                    resume_pc: at(24)
+                })
+            ))
+        );
+        assert_eq!(reference.run(budget(6)).retired, 6);
+        assert_eq!(reference.state_digest(), machine.state_digest());
+    }
+}
+
 fn warm() -> (Machine, NativeCpu) {
     let mut machine = boot_payload_at(
         &[

@@ -26,6 +26,7 @@ by a small original guest that programs the VI before its main loop, so
 | `palette.z64` | Expands 1,024 indices through a four-word palette | Resident byte and word lookups, uncached halfword output in a branch slot |
 | `clock.z64` | Subtracts consecutive Count samples and masks Status | Live COP0 reads, immediate ALU interlocks and repeated passes |
 | `filter.z64` | Counts and sums the interior values in 1,024 rows of sixteen consecutive integers | Two forward branches, their slots and the loop backedge |
+| `odds.z64`, `odds-sparse.z64` | Sum odd numbers while keeping fifteen of sixteen inputs or the complementary one | Identical prefix length, opposite branch frequencies and a shared backedge |
 | `compare.z64` | Count 8,192 comparisons against 4,096 | Read the condition bit after a dependent single-precision comparison |
 | `bc1.z64` | Count the same true conditions in the slot of BC1TL | Branch decisions after a live FCSR change and slot annulment |
 | `dot.z64` | Accumulates alternating single-precision products through a cached word | COP1 transfers, adjacent results and operand-dependent latency |
@@ -266,6 +267,22 @@ retirements, iterations and side exits on the native path.
 for engine in reference native; do
   pinch64 cartridge run --fields 4 --engine "$engine" --format json \
     --until-memory 0x300000:0000380007001c00 filter.z64
+done
+```
+
+For both `odds` guests the branch slot counts 16,384 inputs. The sparse
+case keeps 1,024 values of the form `32k + 1` for `k` from 0 through 1,023.
+Their sum is 16,761,856. The first 16,384 odd numbers sum to 16,384²,
+so the remaining 15,360 values sum to 251,673,600. Check the total count,
+kept count and sum, then compare generated entries, iterations and bytes
+on each workload without the early stop.
+
+```sh
+for engine in reference native; do
+  pinch64 cartridge run --fields 4 --engine "$engine" --format json \
+    --until-memory 0x300000:0000400000003c000f003c00 odds.z64
+  pinch64 cartridge run --fields 4 --engine "$engine" --format json \
+    --until-memory 0x300000:000040000000040000ffc400 odds-sparse.z64
 done
 ```
 

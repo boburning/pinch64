@@ -260,15 +260,27 @@ and slot. This admits short leaves such as a cached COP1 store and
 reload. Other blocks still need six words. Other register jumps, conditional
 links and nested control flow remain outside this path.
 
-A short prefix with a forward conditional can continue along the resident
-fallthrough path. Generated code tests the saved predicate after the slot
-and returns immediately on a taken edge. The core uses the final retired
+A forward integer conditional with a common slot can continue along the
+resident fallthrough path. If the prefix already has six words including
+the pair, extend it only when the successor PC has its own block or is
+at least halfway through warmup. The lookup requires an exact PC match,
+counts no visit and ignores the retry interval after failed discovery.
+Other paths can also reach the successor. Use its history only to choose
+which words to compile. An unavailable or unsupported successor leaves
+the branch terminal.
+
+Generated code tests the saved predicate after the slot and returns
+immediately on a taken edge. The core uses the final retired
 position to recover the corresponding branch, slot and elapsed interlocks.
 A refused transfer immediately after an untaken pair leaves the slot
 complete. Its exception belongs to the successor. Earlier decisions cannot
-override a later branch, even after several passes around a loop. The whole
-candidate path still has to pass the instruction, stop and deadline checks
-before entry, apart from the optional final branch and slot.
+override a later branch, even after several passes around a loop.
+
+When extending a prefix that could already compile, keep exits immediately
+before the decision and immediately after its slot. The core can select a
+shorter prefix to respect a stop, budget or deadline. Every word in the
+selected range must still pass the live instruction checks before entry.
+Only a complete block may repeat.
 
 A direct branch back to the start of a block can stay in generated code
 when its slot leaves no producer to interlock the next pass. COP1 slots

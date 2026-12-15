@@ -14,6 +14,7 @@ Each image is the repository's libdragon compatibility IPL3 fixture
 - palette.z64: expands cached byte indices through a word palette into uncached halfwords.
 - clock.z64: measures consecutive Count samples and masks the live Status word.
 - filter.z64: sums and counts interior values in rows of sixteen.
+- odds.z64 and odds-sparse.z64: sum complementary subsets of the first 16,384 odd numbers.
 - compare.z64: counts exact single-precision comparisons through FCSR.
 - bc1.z64: counts the same comparisons through live BC1TL slots.
 - dot.z64: accumulates pairs of single-precision products through the data cache.
@@ -246,6 +247,21 @@ def filtered_sum():
              addu(T6, T6, T3), bne(T3, T2, -7), NOP,
              addiu(T3, T3, 1), bne(T3, T2, -10), addiu(T5, T5, -1)]
     code += [sw(T5, 0, T7), sw(T6, 4, T7)]
+    code += branch_back(code, outer)
+    return code + [0] * 16
+
+
+def odd_sum(sparse=False):
+    # Test the same six-word prefix with frequent and rare fallthroughs.
+    # Its slot counts all inputs. Only the fallthrough updates the sum.
+    skip = bne if sparse else beq
+    code = program_vi() + [lui(T7, 0xA030)]
+    outer = len(code)
+    code += [addiu(T2, 0, 16384), addiu(T3, 0, 0), addiu(T4, 0, 0), addiu(T5, 0, 0)]
+    code += [addiu(T2, T2, -1), andi(T0, T2, 15), addu(T1, T2, T2), addiu(T1, T1, 1),
+             skip(T0, 0, 3), addiu(T3, T3, 1),
+             addu(T4, T4, T1), addiu(T5, T5, 1), bne(T2, 0, -9), NOP]
+    code += [sw(T3, 0, T7), sw(T5, 4, T7), sw(T4, 8, T7)]
     code += branch_back(code, outer)
     return code + [0] * 16
 
@@ -504,6 +520,7 @@ def main():
                         ("streams", streams),
                         ("compare", compare), ("bc1", lambda: compare(branch=True)),
                         ("filter", filtered_sum), ("dot", dot), ("scale", scale),
+                        ("odds", odd_sum), ("odds-sparse", lambda: odd_sum(sparse=True)),
                         ("folded", folded), ("phases", phases), ("ring", ring),
                         ("ring8", lambda: ring(1)), ("ring16", lambda: ring(2)),
                         ("ring64", lambda: ring(8)), ("ring-cop1", lambda: ring(8, cop1=True)),
