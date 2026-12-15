@@ -2681,6 +2681,14 @@ be configured for caching. In 32-bit mode with ERL clear, the run can
 also use mapped addresses below 0x80000000. Recheck the translation on
 each access, including cacheability and store permission.
 
+A KSEG0 data miss can retire in the same run when each installed RDRAM
+byte maps to its own physical address at stable current, the requested
+line and any dirty victim lie in that RAM, and no RDP output is deferred.
+Use the ordinary fill at the issue tick, including dirty writeback,
+hidden bits, row history and the resulting wait. An SW that writes back
+over its successor still fetches the old instruction first. Leave mapped
+misses, watch matches and other bus configurations to ordinary stepping.
+
 An aligned SB, SH, SW or SD through KSEG1 can also retire in this run.
 Require an installed RDRAM range under the current chip selection, no
 watch match, neither MI Repeat nor Upper, and no deferred RDP output.
