@@ -1327,6 +1327,26 @@ fn rsp_quad_transfers_obey_dmem_boundaries_and_vector_element_rules() {
             [0x8c04_0018, 0x8c05_001c],
             [0x1819_1aae, 0xafa0_a1a2],
         ),
+        // LRV reads $10..$17 into the second half, preserving byte 7.
+        (
+            false,
+            true,
+            0x18,
+            0,
+            0,
+            [mfc2(4, 1, 7), mfc2(5, 1, 14)],
+            [0xffff_a710, 0x1617],
+        ),
+        // SRV starts at byte 16, so the first eight bytes wrap back to lane 0.
+        (
+            true,
+            true,
+            0x18,
+            0,
+            8,
+            [0x8c04_0010, 0x8c05_0014],
+            [0xa0a1_a2a3, 0xa4a5_a6a7],
+        ),
         // SRV starts at vector byte 8 + 16 - 2, wrapping to bytes 6 and 7.
         (
             true,
@@ -2113,6 +2133,14 @@ fn sized_vector_transfers_wrap_dmem_and_keep_the_load_store_asymmetry() {
             [0xa0a1_a2a3, 0xa4a5_a6a7, 0xa8a9_aaab, 0xacad_4455],
             [0x4455_6677, 0xa4a5_a6a7],
             [0x1122_33af, 0xa0a1_a288, 0x99aa_bbcc],
+        ),
+        (
+            3,
+            8,
+            8,
+            [0xa0a1_a2a3, 0xa4a5_a6a7, 0x4455_6677, 0x8899_aabb],
+            [0x4455_6677, 0x8899_aabb],
+            [0x1122_33a8, 0xa9aa_abac, 0xadae_afcc],
         ),
         (
             3,

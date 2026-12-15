@@ -105,15 +105,27 @@ impl SpLocalMemory {
         u32::from_be_bytes(bytes)
     }
 
-    // The RSP scalar data port supports misalignment and wraps each byte
-    // within DMEM. CPU accesses use the separately decoded aperture above.
+    // RSP scalar and vector accesses wrap each byte within DMEM. For
+    // wide copies, check that the entire slice fits before IMEM.
+    // CPU accesses use the separately decoded aperture above.
     pub(crate) fn read_dmem<const WIDTH: usize>(&self, address: u32) -> [u8; WIDTH] {
         let start = address as usize & (BANK_BYTES - 1);
+        if WIDTH >= 8
+            && let Some(bytes) = self.banks[start..BANK_BYTES].first_chunk()
+        {
+            return *bytes;
+        }
         std::array::from_fn(|offset| self.banks[(start + offset) & (BANK_BYTES - 1)])
     }
 
     pub(crate) fn write_dmem(&mut self, address: u32, bytes: &[u8]) {
         let start = address as usize & (BANK_BYTES - 1);
+        if bytes.len() >= 8
+            && let Some(out) = self.banks[start..BANK_BYTES].get_mut(..bytes.len())
+        {
+            out.copy_from_slice(bytes);
+            return;
+        }
         for (offset, byte) in bytes.iter().enumerate() {
             self.banks[(start + offset) & (BANK_BYTES - 1)] = *byte;
         }

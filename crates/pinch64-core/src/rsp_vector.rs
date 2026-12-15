@@ -228,6 +228,19 @@ impl VectorUnit {
             self.registers[register][first / 2] = u16::from_be_bytes(memory.read_dmem(address));
             return;
         }
+        if width == 8 && first.is_multiple_of(8) {
+            // Either half replaces four whole lanes without reading the other half.
+            let bytes = memory.read_dmem::<8>(address);
+            let halves = self.registers[register].as_chunks_mut::<4>().0;
+            for (lane, &pair) in halves[first / 8].iter_mut().zip(bytes.as_chunks::<2>().0) {
+                *lane = u16::from_be_bytes(pair);
+            }
+            return;
+        }
+        if first == 0 && width == 16 {
+            self.registers[register] = bytes_lanes(&memory.read_dmem(address));
+            return;
+        }
         let count = width.min(16 - first);
         let mut vector = self.register_bytes(register);
         for (index, byte) in vector[first..first + count].iter_mut().enumerate() {
@@ -250,8 +263,15 @@ impl VectorUnit {
             memory.write_dmem(address, &lane.to_be_bytes());
             return;
         }
-        let vector = self.register_bytes(register);
-        let bytes: [u8; 16] = std::array::from_fn(|index| vector[(first + index) & 15]);
+        if width == 8 && first.is_multiple_of(8) {
+            let half = self.registers[register].as_chunks::<4>().0[(first & 15) / 8];
+            memory.write_dmem(address, half.map(u16::to_be_bytes).as_flattened());
+            return;
+        }
+        // The source wraps every 16 bytes, even when a right store starts
+        // past the last lane. Keep byte zero at the most significant end.
+        let vector = u128::from_be_bytes(self.register_bytes(register));
+        let bytes = vector.rotate_left(first as u32 * 8).to_be_bytes();
         memory.write_dmem(address, &bytes[..width]);
     }
 
