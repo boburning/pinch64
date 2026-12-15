@@ -1297,6 +1297,15 @@ Exhaust the block budget before and after training that site. Check ordinary
 execution in the cold case and continued generated retirement in the warm
 case. Active DMA on a prepared entry must count an observation refusal.
 
+Exercise instruction checks with equal cache copies that later diverge
+and with a serialized round trip. Check fills, tag changes, invalidation
+and rollback. A modified slot on the next line can leave a shorter prefix
+valid. The next full entry must still reject the old block. Switch KSEG0
+to uncached before retrying a declined loop, then replace its checked
+addition with an ordinary word addition and require generated retirement.
+After compiling a call, request a stop inside the callee while the caller
+remains resident. Compare the exact stop and state with stepping.
+
 The [COP0 tests](../crates/pinch64-core/src/reference/native_tests/hot_cop0.rs)
 check live MFC0 Status values, including a slot whose successor interlocks.
 Count can start a block. Check its phase, sign and wrap on repeated passes,
@@ -2286,6 +2295,9 @@ The shortcut can also advance a prefix of cached KSEG0 NOPs at a loop head. Chec
 the exact PC at stops inside the prefix and keep the next device access
 and branch in ordinary execution. The native engine can use these
 shortcuts during reference fallback. Count these retirements as reference work.
+With a cached flag wait at the head of an outer loop, end RSP execution
+between the wait branch and its load. Both a cold and a previously checked
+outer loop must resume the slot and preserve the final load interlock.
 A focused direct-stepping case or diagnostic control can isolate the mechanism
 when needed; it does not introduce a normal player-facing backend or fidelity mode.
 

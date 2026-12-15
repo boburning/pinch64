@@ -187,6 +187,21 @@ tracks one PC. An alias during warmup cancels one visit, so a frequent PC
 can survive occasional collisions. A different PC must earn its own visits.
 Every reuse checks the current instruction view and observation boundaries.
 
+After checking the complete block against the live instruction cache,
+the engine can reuse that check for any prefix at the same PC in cached
+kernel KSEG0. A shorter check covers only that call. A loop plan,
+including a declined plan, can reuse a check for a direct KSEG0 caller
+with no separate leaf. Mapped code still needs live translations. A
+separate leaf still needs its own instruction and stop checks.
+
+The [instruction cache](../crates/pinch64-core/src/icache.rs) assigns
+a host identity on demand. Exact copies can share it. A fill, rollback,
+invalidation or tag write discards it before touching the line. Fresh
+and deserialized caches start without an identity. Identities never
+wrap or enter guest hashes or snapshot bytes. An absent or different
+identity requires the ordinary word checks. No identity can waive live
+mode, timing, register or data guards.
+
 At capacity, misses fall back to stepping. Periodically a miss starts a
 bounded second-chance scan. A block that retired work since its previous
 inspection gets another turn. Evict at most one cold resident between

@@ -693,3 +693,34 @@ fn native_hot_block_earns_a_second_chance_only_by_retiring_work() {
     assert_eq!(engine.stats().entries, live.entries + 1);
     assert_eq!(machine.state_digest(), reference.state_digest());
 }
+
+#[test]
+fn native_hot_block_never_promotes_a_prefix_to_a_full_instruction_check() {
+    let (mut machine, mut engine) = warm();
+    let last = VirtualAddress(LOOP_PC.0 + 32);
+    let mut line = [0; 32];
+    line[..4].copy_from_slice(&0x2409_0007_u32.to_be_bytes()); // addiu t1, zero, 7
+    let cache = machine.icache.as_mut().unwrap();
+    cache.fill(last, PhysicalAddress(0x440), line);
+    // Another site may already have validated its words in this view.
+    cache.view().unwrap();
+    let before = engine.stats();
+    let mut short = copy(&machine);
+    short.device_deadlines = short.next_device_deadlines();
+    let mut control = copy(&short);
+    assert_eq!(
+        short.run_native_block(&budget(7), 0, &mut engine),
+        Some((7, None))
+    );
+    assert_eq!(control.run_integer_ir(budget(7)).run.retired, 7);
+    assert_eq!(short.state_digest(), control.state_digest());
+    assert_eq!(engine.stats().changed_code, before.changed_code);
+
+    // The shortened call could not see the modified slot on the next line.
+    let digest = machine.state_digest();
+    assert_eq!(machine.run_native_block(&budget(9), 0, &mut engine), None);
+    assert_eq!(machine.state_digest(), digest);
+    assert_eq!(engine.stats().changed_code, before.changed_code + 1);
+    assert_eq!(machine.run_native(budget(9), &mut engine).retired, 9);
+    assert_eq!(machine.cpu.gpr[9], 7);
+}
