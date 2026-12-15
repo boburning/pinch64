@@ -3,9 +3,9 @@
 //! Guarded prefixes with conditional side exits and an optional backedge.
 
 use super::{
-    AbiParam, Allocation, Expression, FunctionBuilder, FunctionBuilderContext, HI, InstBuilder,
-    IntCC, LO, MemFlagsData, Module, Operand, REGISTER_COUNT, RegisterSet, Value, emit_expression,
-    emit_operand, emit_word_product, finish_code, host_module, types,
+    AbiParam, Allocation, CompileError, Expression, FunctionBuilder, FunctionBuilderContext, HI,
+    InstBuilder, IntCC, LO, MemFlagsData, Module, Operand, REGISTER_COUNT, RegisterSet, Value,
+    emit_expression, emit_operand, emit_word_product, finish_code, host_module, types,
 };
 use cranelift_codegen::ir::{StackSlotData, StackSlotKind};
 
@@ -210,9 +210,9 @@ pub struct CompiledBlock {
 }
 
 impl CompiledBlock {
-    pub fn compile(steps: &[Step]) -> Result<Self, String> {
+    pub fn compile(steps: &[Step]) -> Result<Self, CompileError> {
         if steps.is_empty() || steps.len() > 32 {
-            return Err("invalid block length".to_owned());
+            return Err("invalid block length".into());
         }
         let mut repeat = None;
         let mut guard_boundaries = 0;
@@ -235,7 +235,7 @@ impl CompiledBlock {
                                 | Step::Call { .. }
                         )
                     {
-                        return Err("a guard needs a non-branch slot and a successor".to_owned());
+                        return Err("a guard needs a non-branch slot and a successor".into());
                     }
                     if allow_prefix {
                         guard_boundaries |= (1 << index) | (1 << (index + 2));
@@ -244,13 +244,13 @@ impl CompiledBlock {
                 }
                 Step::Likely { condition, .. } => {
                     if index + 2 != steps.len() {
-                        return Err("a likely branch needs exactly one slot".to_owned());
+                        return Err("a likely branch needs exactly one slot".into());
                     }
                     used.expression(condition)?;
                 }
                 Step::Call { .. } | Step::Test { .. } => {
                     if index + 2 != steps.len() {
-                        return Err("a terminal transfer needs exactly one slot".to_owned());
+                        return Err("a terminal transfer needs exactly one slot".into());
                     }
                 }
                 Step::Branch {
@@ -259,7 +259,7 @@ impl CompiledBlock {
                 } => {
                     repeat = repeat_when;
                     if index + 2 != steps.len() {
-                        return Err("a terminal branch needs exactly one slot".to_owned());
+                        return Err("a terminal branch needs exactly one slot".into());
                     }
                     used.expression(condition)?;
                 }

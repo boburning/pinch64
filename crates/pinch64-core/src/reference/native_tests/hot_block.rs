@@ -70,6 +70,55 @@ fn warm() -> (Machine, NativeCpu) {
 }
 
 #[test]
+fn rejected_code_allows_new_plans_but_publication_failure_survives_restart() {
+    use pinch64_native::{CompileError, block::CompiledBlock};
+
+    let mut engine = NativeCpu::default();
+    let rejected = engine
+        .compilation
+        .attempt(&mut engine.stats, || CompiledBlock::compile(&[]));
+    assert!(rejected.is_none());
+    assert_eq!(engine.publication_failure(), None);
+    let mut machine = boot();
+    let mut ordinary = copy(&machine);
+    let request = budget(9 * 8192);
+    assert_eq!(
+        machine.run_native(request, &mut engine),
+        ordinary.run(request)
+    );
+    assert!(engine.stats().retired > 0);
+
+    // Model a host refusing a later publication, without changing process
+    // permissions for other tests. The earlier entry must remain usable.
+    let before = engine.stats();
+    let refused = engine.compilation.attempt(&mut engine.stats, || {
+        Err::<CompiledBlock, _>(CompileError::Publication("denied".into()))
+    });
+    assert!(refused.is_none());
+    assert_eq!(
+        engine.stats().compilation_attempts,
+        before.compilation_attempts + 1
+    );
+    assert_eq!(engine.stats().compiled_regions, before.compiled_regions);
+    assert_eq!(engine.publication_failure(), Some("denied"));
+    engine.restart();
+    assert_eq!(engine.publication_failure(), Some("denied"));
+    assert!(!engine.fallback_only());
+    // Cross the backedge once to reach a dispatch boundary in this
+    // request, then retire the next nine instructions in retained code.
+    assert_eq!(
+        machine.run_native(budget(18), &mut engine),
+        ordinary.run(budget(18))
+    );
+    assert_eq!(machine.state_digest(), ordinary.state_digest());
+    assert_eq!(machine.cpu.gpr[8], 0xffff_ffff_8000_0004);
+    assert_eq!(engine.stats().reused_retired, 9);
+    engine.stop_compiling();
+    assert_eq!(engine.publication_failure(), Some("denied"));
+    assert_eq!(engine.stats().compilation_attempts, 0);
+}
+
+#[test]
 fn stopped_compiler_skips_cold_dispatch_and_preserves_blocks_under_pressure() {
     let mut cold = NativeCpu::default();
     cold.stop_compiling();

@@ -270,7 +270,7 @@ mode, timing, register or data guards.
 At capacity, misses fall back to stepping. Periodically a miss starts a
 bounded second-chance scan. A block that retired work since its previous
 inspection gets another turn. Evict at most one cold resident between
-calls, returning its capacity. Failed compilation and invalidation on a
+calls, returning its capacity. Failed plans and invalidation on a
 changed instruction keep their charges to bound repeated attempts. No
 other block holds a link to the released code. Compilation counters include
 code that has since left the cache.
@@ -286,6 +286,15 @@ instruction words. Restored instruction-cache contents can differ from
 backing RAM even at the same PC. A rejected state leaves the engine alone.
 The cache holds no borrowed guest memory. It stays out of snapshots and
 off disk. Opening a new session starts with an empty engine.
+
+If Cranelift returns an error finalizing a CPU loop or block, the engine
+retains the reason and stops new CPU compilation for the session. It
+never obtains an entry for that code. There is no retry to charge against
+the block budget. Validation and lowering errors remain local to the plan.
+Previously published code still needs the usual guards. A transient
+finalization failure can therefore reduce coverage until a new session.
+This handles returned errors only. The provider can still panic on some
+instruction-cache synchronization failures.
 
 The [headless CPU interval](TESTING.md#measure-a-native-cpu-interval) can
 stop compilation on one engine. This decision lasts through restart.

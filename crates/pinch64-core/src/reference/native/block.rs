@@ -5,9 +5,9 @@
 mod floating;
 
 use super::{
-    Action, Binary, DelaySlot, Expression, HiLoOperation, IntegerOp, Machine, NativeCpu,
-    NativeCpuStats, Operand, OperatingMode, Producer, RunRequest, VirtualAddress, cpu_stall,
-    lower_expression, lower_operand,
+    Action, Binary, Compilation, DelaySlot, Expression, HiLoOperation, IntegerOp, Machine,
+    NativeCpu, NativeCpuStats, Operand, OperatingMode, Producer, RunRequest, VirtualAddress,
+    cpu_stall, lower_expression, lower_operand,
 };
 use crate::{
     GuestTime,
@@ -17,7 +17,6 @@ use crate::{
     integer_ir::CheckedArithmetic,
 };
 use pinch64_native::block::{BlockLimit, CheckedArithmetic as NativeChecked, CompiledBlock, Step};
-use std::time::Instant;
 
 // Per-engine host budgets. Profiling recurring dispatch PCs favored waiting
 // for thousands of visits over compiling many short-lived prefixes.
@@ -418,6 +417,7 @@ fn branches_back(machine: &Machine, target: VirtualAddress, pc: VirtualAddress) 
 
 fn discover(
     machine: &Machine,
+    compilation: &mut Compilation,
     stats: &mut NativeCpuStats,
     cache: &mut Cache,
 ) -> Option<Box<Block>> {
@@ -685,16 +685,17 @@ fn discover(
     {
         return None;
     }
-    cache.charges += 1;
-    stats.compilation_attempts += 1;
-    let started = Instant::now();
-    let code = CompiledBlock::compile(&steps);
-    stats.compilation_ns += started.elapsed().as_nanos();
-    let Ok(code) = code else {
+    let code = compilation.attempt(stats, || CompiledBlock::compile(&steps));
+    // Failed plans still consume budget while retries are possible.
+    // A stopped compiler cannot retry. Leave a cold engine able to
+    // skip native dispatch after a publication failure.
+    if compilation.enabled() {
+        cache.charges += 1;
+    }
+    let Some(code) = code else {
         stats.compile_failure += 1;
         return None;
     };
-    stats.compiled_regions += 1;
     stats.compiled_bytes += code.code_bytes() as u64;
     let backedge_wait = exits
         .last()?
@@ -897,7 +898,7 @@ impl Machine {
         engine: &mut NativeCpu,
     ) -> Option<(u64, Option<DelaySlot>)> {
         let pc = self.cpu.pc;
-        let index = engine.blocks.site(pc, engine.compilation_stopped)?;
+        let index = engine.blocks.site(pc, !engine.compilation.enabled())?;
         let stats = &mut engine.stats;
         let Some(ticks) = self.native_tick_limit(request) else {
             stats.observation_boundary += 1;
@@ -919,7 +920,7 @@ impl Machine {
         }
         let cache = &mut engine.blocks;
         if cache.sites[index].block.is_none() {
-            cache.sites[index].block = discover(self, stats, cache);
+            cache.sites[index].block = discover(self, &mut engine.compilation, stats, cache);
             return None;
         }
         let site = &mut cache.sites[index];

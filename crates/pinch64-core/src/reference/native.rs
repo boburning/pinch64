@@ -2,7 +2,7 @@
 
 use std::{num::NonZeroU32, time::Instant};
 
-use pinch64_native::{CompiledLoop, ExitSlot, Loop, LoopExit, Operation, SideExit};
+use pinch64_native::{CompileError, CompiledLoop, ExitSlot, Loop, LoopExit, Operation, SideExit};
 
 use super::{OperatingMode, poll::Producer};
 use crate::integer_ir::{Action, Binary, DataWidth, Expression, HiLoOperation, IntegerOp, Operand};
@@ -23,13 +23,52 @@ mod stream;
 /// are serialized, and every call revalidates the live guest view.
 #[derive(Default)]
 pub struct NativeCpu {
-    compilation_stopped: bool,
+    compilation: Compilation,
     blocks: block::Cache,
     regions: [Option<CachedRegion>; REGION_SLOTS],
     // Keep twelve displaced regions across collisions with loops
     // that cannot compile. All entries require the same live guards.
     displaced: [Option<CachedRegion>; 12],
     stats: NativeCpuStats,
+}
+
+#[derive(Default)]
+enum Compilation {
+    #[default]
+    Demand,
+    Stopped,
+    PublicationFailed(String),
+}
+
+impl Compilation {
+    fn enabled(&self) -> bool {
+        matches!(self, Self::Demand)
+    }
+
+    fn attempt<T>(
+        &mut self,
+        stats: &mut NativeCpuStats,
+        emit: impl FnOnce() -> Result<T, CompileError>,
+    ) -> Option<T> {
+        debug_assert!(self.enabled());
+        stats.compilation_attempts += 1;
+        let begin = Instant::now();
+        let result = emit();
+        stats.compilation_ns += begin.elapsed().as_nanos();
+        match result {
+            Ok(code) => {
+                stats.compiled_regions += 1;
+                Some(code)
+            }
+            Err(CompileError::Code(_)) => None,
+            Err(CompileError::Publication(reason)) => {
+                // Retrying a different plan cannot be relied on to change
+                // host permissions. Already published code is still owned.
+                *self = Self::PublicationFailed(reason);
+                None
+            }
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -76,23 +115,35 @@ impl NativeCpu {
     /// still require the same live guards. Misses use ordinary execution.
     /// RSP compilation is controlled separately.
     pub fn stop_compiling(&mut self) {
-        self.compilation_stopped = true;
+        if self.compilation.enabled() {
+            self.compilation = Compilation::Stopped;
+        }
+    }
+
+    /// Why the host refused publication, if it stopped new CPU compilation.
+    pub fn publication_failure(&self) -> Option<&str> {
+        match &self.compilation {
+            Compilation::PublicationFailed(reason) => Some(reason),
+            _ => None,
+        }
     }
 
     pub(super) fn fallback_only(&self) -> bool {
         // Skip native dispatch on a cold, stopped engine. After a restart
         // there can be charged blocks even with fresh compilation stats.
-        self.compilation_stopped && self.stats.compiled_regions == 0 && !self.blocks.has_charges()
+        !self.compilation.enabled()
+            && self.stats.compiled_regions == 0
+            && !self.blocks.has_charges()
     }
 
     /// Start a new timeline after resetting the cartridge or successfully
     /// restoring a state in the same session. Only productive resident
     /// blocks survive, subject to the usual live guards.
     /// Loop plans, warmup counts and execution statistics start fresh.
-    /// A call to [`Self::stop_compiling`] remains in effect.
+    /// A manual stop or a publication failure remains in effect.
     pub fn restart(&mut self) {
         *self = Self {
-            compilation_stopped: self.compilation_stopped,
+            compilation: std::mem::take(&mut self.compilation),
             blocks: std::mem::take(&mut self.blocks).for_restart(),
             ..Self::default()
         };
@@ -388,7 +439,7 @@ impl Machine {
             *region_slot = None;
         }
         if !region_slot.as_ref().is_some_and(same_loop) {
-            if engine.compilation_stopped {
+            if !engine.compilation.enabled() {
                 return None;
             }
             let decoded = if wide {
@@ -410,6 +461,7 @@ impl Machine {
             };
             let mut plan = decoded.map_or(Plan::Unsupported, |region| {
                 region.compile(
+                    &mut engine.compilation,
                     &mut engine.stats,
                     words,
                     cop0,
@@ -422,7 +474,13 @@ impl Machine {
                 && let RegionData::Indexed(indexed) = &mut region.data
                 && let Some(prefix) =
                     lookup_prefix(words, start, cop0, PrefixStart::Registers { minimum: 6 })
-                && let Plan::Ready(prefix) = prefix.compile(&mut engine.stats, words, cop0, None)
+                && let Plan::Ready(prefix) = prefix.compile(
+                    &mut engine.compilation,
+                    &mut engine.stats,
+                    words,
+                    cop0,
+                    None,
+                )
             {
                 debug_assert!(region.side_exits.is_empty());
                 region.side_exits = prefix.side_exits;
@@ -962,6 +1020,7 @@ struct DecodedLoop {
 impl DecodedLoop {
     fn compile(
         self,
+        compilation: &mut Compilation,
         stats: &mut NativeCpuStats,
         words: &[u32],
         cop0: &super::Cop0,
@@ -997,20 +1056,18 @@ impl DecodedLoop {
                 (prefix, timing)
             })
             .collect();
-        stats.compilation_attempts += 1;
-        let begin = Instant::now();
-        let compiled = CompiledLoop::compile(Loop {
-            body,
-            condition: lower_expression(self.condition),
-            take_when_true: self.take_when_true,
-            delay_slot: *delay_slot,
-            side_exits: &side_exits,
+        let compiled = compilation.attempt(stats, || {
+            CompiledLoop::compile(Loop {
+                body,
+                condition: lower_expression(self.condition),
+                take_when_true: self.take_when_true,
+                delay_slot: *delay_slot,
+                side_exits: &side_exits,
+            })
         });
-        stats.compilation_ns += begin.elapsed().as_nanos();
-        let Ok(code) = compiled else {
+        let Some(code) = compiled else {
             return Plan::CompileFailed;
         };
-        stats.compiled_regions += 1;
         stats.compiled_bytes += code.code_bytes() as u64;
         Plan::Ready(Box::new(Region {
             annul_head_slot: self.annul_head_slot,

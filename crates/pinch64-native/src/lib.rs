@@ -17,6 +17,36 @@ use cranelift_module::{Module, default_libcall_names};
 pub mod block;
 pub mod rsp;
 
+/// Only a failed publication rules out further CPU compilation on this engine.
+/// Rejection during validation or lowering is specific to the attempted plan.
+#[derive(Debug, Eq, PartialEq)]
+pub enum CompileError {
+    Code(String),
+    Publication(String),
+}
+
+impl From<&'static str> for CompileError {
+    fn from(reason: &'static str) -> Self {
+        Self::Code(reason.to_owned())
+    }
+}
+
+impl From<String> for CompileError {
+    fn from(reason: String) -> Self {
+        Self::Code(reason)
+    }
+}
+
+impl std::fmt::Display for CompileError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Code(reason) | Self::Publication(reason) => f.write_str(reason),
+        }
+    }
+}
+
+impl std::error::Error for CompileError {}
+
 const LINE_BYTES: usize = 16;
 const BYTE_INDEX_MASK: i64 = (LINE_BYTES - 1) as i64;
 const HALFWORD_INDEX_MASK: i64 = (LINE_BYTES - 2) as i64;
@@ -231,7 +261,7 @@ pub struct CompiledLoop {
 }
 
 impl CompiledLoop {
-    pub fn compile(spec: Loop<'_>) -> Result<Self, String> {
+    pub fn compile(spec: Loop<'_>) -> Result<Self, CompileError> {
         let mut writes = [false; STATE_WORDS];
         let mut data_span = 0;
         let mut has_store = false;
@@ -637,13 +667,13 @@ fn finish_code(
     module: &mut JITModule,
     id: cranelift_module::FuncId,
     context: &mut cranelift_codegen::Context,
-) -> Result<(*const u8, usize), String> {
+) -> Result<(*const u8, usize), CompileError> {
     module
         .define_function(id, context)
         .map_err(|error| error.to_string())?;
     module
         .finalize_definitions()
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| CompileError::Publication(error.to_string()))?;
     let code_bytes = context
         .compiled_code()
         .expect("defined function")
@@ -1325,9 +1355,8 @@ mod tests {
                     delay_slot: nop,
                     side_exits: &[],
                 })
-                .err()
-                .as_deref(),
-                Some(expected)
+                .err(),
+                Some(CompileError::Code(expected.to_owned()))
             );
         }
         for store in [
@@ -1355,9 +1384,8 @@ mod tests {
                         slot: ExitSlot::Always,
                     }],
                 })
-                .err()
-                .as_deref(),
-                Some("invalid loop exits")
+                .err(),
+                Some(CompileError::Code("invalid loop exits".to_owned()))
             );
         }
     }

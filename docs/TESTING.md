@@ -1832,6 +1832,19 @@ exits alone fail with status 1 and keep the report. Other requirements still
 apply. A pass permits ordinary fallback and establishes no minimum coverage
 fraction or speed. Omit the flag to measure fallback-only workloads.
 
+If CPU code publication fails, the headless runner reports the reason on
+standard error. New CPU compilation stops on that engine, including across
+a same-session restore. The execution report still counts actual work.
+To qualify refusal on a capable host, repeat a positive generated run in
+a separate process with dynamic code prohibited for that child. Check the
+effective policy and compare the guest report, replay traces and restored
+state with ordinary execution. With denial from launch, require zero
+compiled regions, entries and generated retirements, a single CPU compiler
+attempt in `demand:0` and successful ordinary continuation. Repeat with
+`--require-native-retirement` to verify exit status 1 and the diagnostic.
+Keep renderer and RSP requirements separate when the same policy can
+prevent those components from running generated code.
+
 #### Measure a native CPU interval
 
 With `--engine native`, run the same workload with `--cpu-interval demand:N`
