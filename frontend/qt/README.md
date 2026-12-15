@@ -778,6 +778,11 @@ A numbered card can hold several games and is identified by slot.
 **Cancel** leaves the card untouched.
 **Restore whole card** replaces every game’s data on the card. A numbered
 card is restored byte for byte, even if the selected copy is damaged.
+If the stored numbered card is shorter than 32 KiB, the confirmation
+identifies it as incomplete. Pinch64 keeps the remaining bytes in the
+card’s history folder before replacing it. That short file cannot be
+mounted or selected as a whole card. Larger files still block restoration.
+
 For a dedicated game card, both versions must match the existing owner
 and pass the automatic mount checks. The player retains the selected copy
 in place and any displaced bytes in the card’s history folder. Later saves rotate

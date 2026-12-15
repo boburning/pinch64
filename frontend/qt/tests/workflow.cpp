@@ -3489,6 +3489,43 @@ void Workflow::copyAndEndAfterFailedReturn()
     auto rebootedSave = foreignSave;
     rebootedSave[3] = 0x62; // The intervening boot incremented the first SRAM word.
     QCOMPARE(readBytes(savePath), rebootedSave);
+
+    // A partial numbered file is evidence to retain, never a card to mount.
+    const auto partial = expectedCard.left(123);
+    const auto partialDigest = QCryptographicHash::hash(partial, QCryptographicHash::Sha256).toHex();
+    const auto backup = cardPath + QStringLiteral(".previous/pinch64-%1.raw").arg(QString::fromLatin1(partialDigest));
+    QVERIFY(writeBytes(cardPath, partial));
+    for (bool confirm : {false, true}) {
+        QVERIFY(player.recoverCard(QUrl::fromLocalFile(exported)));
+        QTRY_COMPARE(player.pending(), PlayerModel::ConfirmingRecovery);
+        QTRY_VERIFY(visibleFocus(cancel));
+        QVERIFY(player.restoringShortCard());
+        QVERIFY(!player.recoveryFailed());
+        verifyRecoveryDescriptions(window, cancel, replace, QStringLiteral("Card 1"),
+                                   QStringLiteral("The stored card is incomplete."));
+        QCOMPARE(readBytes(cardPath), partial);
+        QVERIFY(!QFile::exists(backup));
+        if (confirm)
+            QTRY_VERIFY(replace->isEnabled());
+        press(confirm ? replace : cancel);
+        QTRY_COMPARE(player.pending(), PlayerModel::None);
+        QVERIFY(!player.restoringShortCard());
+        if (!confirm)
+            QCOMPARE(readBytes(cardPath), partial);
+    }
+    QCOMPARE(readBytes(backup), partial);
+    QCOMPARE(readBytes(cardPath), expectedCard);
+    QCOMPARE(readBytes(exported), expectedCard);
+    PlayerModel cold(profile.path(), {});
+    cold.setRequestedPak(0, PlayerModel::ControllerPak);
+    cold.openGame(fixture);
+    QTRY_COMPARE_WITH_TIMEOUT(cold.phase(), PlayerModel::Playing, 15000);
+    QCOMPARE(cold.installedPaks().first(), PlayerModel::ControllerPak);
+    expectedCard[0x7fe0] = 3;
+    QTRY_COMPARE(readBytes(cardPath), expectedCard);
+    cold.endSession();
+    QTRY_COMPARE(cold.phase(), PlayerModel::Home);
+    QCOMPARE(readBytes(backup), partial);
 }
 
 void Workflow::createControllerCards()
