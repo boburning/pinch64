@@ -338,6 +338,100 @@ fn cop1_words_alias_the_high_half_only_in_paired_mode() {
     );
 }
 
+/// Two non-global 4 KiB page pairs with the warm lines' virtual indices
+/// and physical tags. Code uses the first odd page, data the second even.
+fn mapped() -> Machine {
+    let mut guest = warm(&[
+        0x8d09_0000, // lw t1, 0(t0)
+        0x2529_0001, // addiu t1, t1, 1
+        0xad09_0000, // sw t1, 0(t0)
+        0x8d0a_0000, // lw t2, 0(t0)
+    ]);
+    guest.cpu.pc = VirtualAddress(0x0040_1000);
+    guest.cpu.gpr[8] = 0x0040_2000;
+    let cop0 = guest.cop0.as_mut().unwrap();
+    cop0.status = 0;
+    let tlb = &mut cop0.tlb;
+    for (index, hi, even, odd) in [
+        (0, 0x0040_002a, 0, (1 << 6) | 0x1a),
+        (1, 0x0040_202a, (2 << 6) | 0x1e, 0),
+    ] {
+        assert!(tlb.write_word(0, index));
+        assert!(tlb.write_word(10, hi));
+        assert!(tlb.write_word(2, even));
+        assert!(tlb.write_word(3, odd));
+        assert!(tlb.execute(TlbOperation::WriteIndexed));
+    }
+    guest
+}
+
+#[test]
+fn mapped_load_and_store_use_the_live_translation() {
+    let mut guest = mapped();
+    let mut control = copy(&guest);
+    let run = guest.run_resident::<false>(&budget(4), 0).unwrap();
+    assert_eq!(run.retired, 4);
+    assert_eq!(guest.cpu.time.ticks(), 6); // load use, then store to load
+    assert_eq!(guest.cpu.gpr[10], 1);
+    assert_eq!(&guest.ram[0x2000..0x2004], &[0; 4]);
+    assert_eq!(control.run_integer_ir(budget(4)).run.retired, 4);
+    assert_eq!(guest.state_digest(), control.state_digest());
+
+    for lo in [
+        (2 << 6) | 0x1a, // now read only
+        (2 << 6) | 0x1c, // invalid
+        (2 << 6) | 0x16, // uncached
+        (3 << 6) | 0x1e, // a different physical tag
+    ] {
+        let mut guest = mapped();
+        assert_eq!(
+            guest.run_resident::<false>(&budget(2), 0).unwrap().retired,
+            2
+        );
+        let tlb = &mut guest.cop0.as_mut().unwrap().tlb;
+        assert!(tlb.write_word(2, lo));
+        assert!(tlb.execute(TlbOperation::WriteIndexed));
+        let mut control = copy(&guest);
+        assert!(guest.run_resident::<false>(&budget(1), 0).is_none());
+        assert_eq!(guest.state_digest(), control.state_digest());
+        let report = guest.run(budget(1));
+        if lo == (2 << 6) | 0x1a {
+            assert_eq!(
+                report.exit,
+                ExecutionExit::TlbFaultDelivered {
+                    address: VirtualAddress(0x0040_2000),
+                    access: Access::Store,
+                    fault: TlbFault::Modification,
+                }
+            );
+        }
+        assert_eq!(report, control.run_integer_ir(budget(1)).run);
+        assert_eq!(guest.state_digest(), control.state_digest());
+    }
+}
+
+#[test]
+fn mapped_fetch_requires_the_current_asid_and_address_mode() {
+    for status in [0, 4, 0x80] {
+        let mut guest = mapped();
+        assert_eq!(
+            guest.run_resident::<false>(&budget(2), 0).unwrap().retired,
+            2
+        );
+        let cop0 = guest.cop0.as_mut().unwrap();
+        if status == 0 {
+            assert!(cop0.tlb.write_word(10, 0x2b));
+        } else {
+            cop0.status = status; // ERL bypasses the TLB, KX permits extended addresses.
+        }
+        let mut control = copy(&guest);
+        assert!(guest.run_resident::<false>(&budget(1), 0).is_none());
+        assert_eq!(guest.state_digest(), control.state_digest());
+        assert_eq!(guest.run(budget(1)), control.run_integer_ir(budget(1)).run);
+        assert_eq!(guest.state_digest(), control.state_digest());
+    }
+}
+
 #[test]
 fn mixed_issues_survive_short_requests_and_the_last_guest_clock() {
     use proptest::prelude::*;

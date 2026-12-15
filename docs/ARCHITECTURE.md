@@ -2561,13 +2561,17 @@ retirements, not stall ticks. Other profiles keep one tick per retirement.
 
 On the timed CPU, reference execution and native fallback can
 [retire a run of resident instructions](../crates/pinch64-core/src/reference/resident.rs)
-between observations. Every issue checks the live kernel KSEG0 instruction
-cache. Register instructions, control flow and aligned integer or COP1
-transfers to resident KSEG0 data lines need no bus service. MFC0 can sample
-Count at the current issue clock or read Status. No continuing instruction
-can change interrupt eligibility or read Random. Advance Random once for
-the total retirements. An exception ends the run before retirement and
-uses the ordinary exception path.
+between observations. Every issue checks the live instruction cache in
+kernel mode. Register instructions, control flow and aligned integer or
+COP1 transfers to resident data lines need no bus service. KSEG0 must
+be configured for caching. In 32-bit mode with ERL clear, the run can
+also use mapped addresses below 0x80000000. Recheck the translation on
+each access, including cacheability and store permission.
+
+MFC0 can sample Count at the current issue clock or read Status. No
+continuing instruction can change interrupt eligibility or read Random.
+Advance Random once for the total retirements. An exception ends the run
+before retirement and uses the ordinary exception path.
 
 Stop before the next timer, device or request deadline and never exceed
 an existing local RSP lead. Without a lead the RSP must be idle. SP DMA

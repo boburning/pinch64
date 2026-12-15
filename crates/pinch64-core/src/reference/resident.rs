@@ -2,7 +2,7 @@
 
 //! Retire CPU instructions between externally visible ticks. The interpreter
 //! still sees each issue time and each live instruction. Only resident
-//! KSEG0 data loads and stores can touch memory. With the interrupt gate
+//! cached loads and stores can touch data. With the interrupt gate
 //! unchanged, no bus traffic and no device or timer due, only Random needs
 //! a batched update. Count is derived from guest time.
 
@@ -26,7 +26,6 @@ impl Machine {
         retired: u64,
     ) -> Option<Run> {
         if request.stop_at.is_some()
-            || !self.cpu.pc.is_kseg0()
             || self.devices.is_some()
             || self.mi_repeat_active()
             || self.mi_upper_active()
@@ -69,13 +68,16 @@ impl Machine {
         let mut completed_slot = Ok(None);
         while count < budget && elapsed < room {
             let pc = self.cpu.pc;
-            if !pc.is_kseg0() || !pc.0.is_multiple_of(4) {
+            if !pc.0.is_multiple_of(4) {
                 break;
             }
+            let Some(physical) = self.resident_physical(pc, Access::Fetch) else {
+                break;
+            };
             let Some(word) = self
                 .icache
                 .as_ref()
-                .and_then(|cache| cache.read(pc, pc.direct_physical(true)?))
+                .and_then(|cache| cache.read(pc, physical))
             else {
                 break;
             };
@@ -165,7 +167,30 @@ impl Machine {
         })
     }
 
-    /// Only aligned scalar accesses to resident KSEG0 RDRAM. Kernel mode
+    /// Kernel mode and KSEG0 caching are fixed throughout a run. Also
+    /// admit a low 32-bit user address when the TLB selects cached memory.
+    /// The remembered lookup still checks the current ASID, permissions
+    /// and page. Leave every translation fault to ordinary stepping.
+    #[inline(always)]
+    fn resident_physical(
+        &mut self,
+        address: VirtualAddress,
+        access: Access,
+    ) -> Option<PhysicalAddress> {
+        if address.is_kseg0() {
+            return address.direct_physical(true);
+        }
+        let cop0 = self.cop0.as_mut()?;
+        if address.0 >= 0x8000_0000 || cop0.error_level() || cop0.address_mode().1 {
+            return None;
+        }
+        match cop0.tlb.translate_cached(address, access) {
+            Translation::Mapped(mapped) if mapped.cached => Some(mapped.physical),
+            _ => None,
+        }
+    }
+
+    /// Only aligned scalar accesses to resident cached RDRAM. Kernel mode
     /// never reverses lanes. The live index and tag decide a hit even
     /// if backing chip selection has changed. Check before writing.
     fn resident_transfer(&mut self, word: u32) -> Option<()> {
@@ -173,10 +198,10 @@ impl Machine {
         let (access, width) = cpu_stall::data_transfer(opcode)?;
         let base = self.cpu.gpr[(word as usize >> 21) & 31];
         let address = VirtualAddress(base.wrapping_add_signed(i64::from(word as i16)));
-        if !address.is_kseg0() || !address.0.is_multiple_of(width) {
+        if !address.0.is_multiple_of(width) {
             return None;
         }
-        let physical = address.direct_physical(true)?;
+        let physical = self.resident_physical(address, access)?;
         let cop0 = self.cop0.as_ref()?;
         let fp = Cop1MemoryOp::decode(opcode);
         if physical.0 as usize >= self.ram.len()

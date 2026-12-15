@@ -2232,11 +2232,14 @@ different guest frame rate to satisfy a host target.
 
 For [resident CPU runs](../crates/pinch64-core/src/reference/resident/tests.rs),
 check the bytes left dirty by each width, paired and full COP1 registers,
-and the clocks still owed at a cut. Compare against stepped integer IR
-at a timer match, the last clock of an RSP lead, an invalidated instruction,
-and a fault in a branch slot. Check that the run actually covered the
-prefix and stopped before an unavailable access. The fixed-seed mixed
-test repeats short requests near both ends of the guest clock range.
+skipped waits and clocks still owed at a cut. Change ASID, address mode,
+physical page, cacheability and permissions after a mapped load. Check
+that a refused store leaves the line and exception delivery to ordinary
+stepping. Compare against stepped integer IR at a timer match, the last
+clock of an RSP lead, an invalidated instruction, and a fault in a branch
+slot. Check that the run actually covered the prefix and stopped before
+an unavailable access. The fixed-seed mixed test repeats short requests
+near both ends of the guest clock range.
 
 For compiler and native experiments, measure three useful comparisons: controlled
 variants that account for common optimizations, the fastest qualified complete
