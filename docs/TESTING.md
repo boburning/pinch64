@@ -1443,6 +1443,15 @@ the pair by budget, PC and event. On a refused slot, verify the link and
 pending target before retrying a cold or watched store. Check exception PC
 and BD against the call.
 
+The [short call tests](../crates/pinch64-core/src/reference/native_tests/short_call.rs)
+join a short caller and a resident callee in one guarded block. Check a
+stop below the caller, a slot load consumed at the target, and the link
+across an earlier untaken branch. Refuse the slot and then the first
+callee instruction separately. Restore without generated code and check
+that an overflow at the target has a clear BD bit. Change each span
+independently, then check first-visit stops on a recursive call. Compare
+the [two-call workload](../tools/bench/README.md) with the single-call loops.
+
 Standalone return blocks require at least four words, including JR and
 its slot. The branch slot tests vary register 31 in the prefix of one cached JR
 block, including an unaligned target and a refused store. Verify the
