@@ -70,6 +70,45 @@ fn warm() -> (Machine, NativeCpu) {
 }
 
 #[test]
+fn stopped_compiler_reuses_a_guarded_block_across_restart_but_never_replaces_it() {
+    let (_, mut engine) = warm();
+    assert!(engine.stats().compilation_attempts > 0);
+    engine.stop_compiling();
+    engine.restart();
+    let request = budget(9 * 8192);
+    let mut machine = boot();
+    let mut reference = copy(&machine);
+    assert_eq!(
+        machine.run_native(request, &mut engine),
+        reference.run_integer_ir(request).run
+    );
+    assert_eq!(machine.state_digest(), reference.state_digest());
+    let reused = engine.stats();
+    assert!(reused.reused_retired > 0);
+    assert_eq!(reused.reused_retired, reused.retired);
+    assert_eq!(reused.compilation_attempts, 0);
+    check_dirty_cache_bytes(&mut machine, BASE + 4, &[0x80, 0, 0, 4]);
+
+    // Exceed normal warmup again with +5 instead of +1 at the same PC.
+    // The new sum selects BASE+8 and must never execute in the old block.
+    let mut changed = boot();
+    changed.ram[0x424..0x428].copy_from_slice(&0x2508_0005_u32.to_be_bytes());
+    let mut reference = copy(&changed);
+    assert_eq!(
+        changed.run_native(request, &mut engine),
+        reference.run_integer_ir(request).run
+    );
+    let end = engine.stats();
+    assert_eq!(end.changed_code, reused.changed_code + 1);
+    assert_eq!(end.entries, reused.entries);
+    assert_eq!(end.reference_retired - reused.reference_retired, 9 * 8192);
+    assert_eq!(end.compilation_attempts, 0);
+    assert_eq!(end.compiled_bytes, 0);
+    check_dirty_cache_bytes(&mut changed, BASE + 8, &[0x80, 0, 0, 8]);
+    assert_eq!(changed.state_digest(), reference.state_digest());
+}
+
+#[test]
 fn native_restart_reuses_a_productive_block_with_fresh_memory_and_counters() {
     let (_, mut engine) = warm();
     engine.restart();

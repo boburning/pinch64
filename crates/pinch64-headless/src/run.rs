@@ -72,6 +72,8 @@ pub struct RunOptions<'a> {
     pub native_cpu: bool,
     #[cfg(feature = "native-cpu")]
     pub require_native_retirement: bool,
+    #[cfg(feature = "native-cpu")]
+    pub stop_cpu_compilation_after: Option<u32>,
     #[cfg(feature = "native-rsp")]
     pub rsp_block_stats: bool,
     #[cfg(feature = "native-rsp")]
@@ -329,6 +331,14 @@ fn roundtrip(session: &mut CartridgeSession) -> Result<(usize, String), String> 
 }
 
 pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
+    #[cfg(feature = "native-cpu")]
+    if options
+        .stop_cpu_compilation_after
+        .is_some_and(|n| n >= options.fields)
+    {
+        options.format.startup_failure(StartupStage::Input);
+        return Err("--stop-cpu-compilation-after must be less than --fields".into());
+    }
     if options.roundtrip_after.is_some_and(|n| n >= options.fields) {
         options.format.startup_failure(StartupStage::Input);
         return Err("--roundtrip-after must be less than --fields".into());
@@ -470,6 +480,8 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     }
     #[cfg(feature = "native-cpu")]
     let mut native = options.native_cpu.then(pinch64_core::NativeCpu::default);
+    #[cfg(feature = "native-cpu")]
+    let mut before_stop = None;
     let mut fields = Vec::new();
     let mut halt = None;
     // Each field keeps only its digest; the latest image is kept for --scanout.
@@ -498,6 +510,12 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             if options.rdp_draws {
                 session.enable_rdp_draws();
             }
+        }
+        #[cfg(feature = "native-cpu")]
+        if options.stop_cpu_compilation_after == Some(index) {
+            let cpu = native.as_mut().expect("native engine required");
+            before_stop = Some(cpu.stats());
+            cpu.stop_compiling();
         }
         let poll_start = options
             .controller_polls
@@ -658,12 +676,38 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         report
     });
     #[cfg(feature = "native-cpu")]
+    let compilation_stop = options.stop_cpu_compilation_after.map(|after_request| {
+        let Some(before) = before_stop else {
+            problems.push(format!(
+                "--stop-cpu-compilation-after {after_request}: run stopped before continuation"
+            ));
+            return serde_json::json!({"after_request": after_request, "status": "not_reached"});
+        };
+        let end = native.as_ref().expect("native engine required").stats();
+        let attempts = end.compilation_attempts - before.compilation_attempts;
+        if attempts != 0 {
+            problems.push(format!(
+                "CPU compiler called {attempts} times after the requested stop"
+            ));
+        }
+        serde_json::json!({
+            "after_request": after_request,
+            "status": "stopped",
+            "compilation_attempts": attempts,
+            "native_retired": end.retired - before.retired,
+            "reference_retired": end.reference_retired - before.reference_retired,
+        })
+    });
+    #[cfg(feature = "native-cpu")]
     if options.require_native_retirement {
         let stats = native.as_ref().expect("native engine required").stats();
-        if stats.retired == 0 || stats.entries <= stats.zero_retirement_entries {
+        let before = before_stop.unwrap_or_default();
+        let retired = stats.retired - before.retired;
+        let entries = stats.entries - before.entries;
+        let empty = stats.zero_retirement_entries - before.zero_retirement_entries;
+        if retired == 0 || entries <= empty {
             problems.push(format!(
-                "--require-native-retirement: expected generated work, got {} native retirements in {} entries ({} with zero retirements)",
-                stats.retired, stats.entries, stats.zero_retirement_entries
+                "--require-native-retirement: expected generated work, got {retired} native retirements in {entries} entries ({empty} with zero retirements)"
             ));
         }
     }
@@ -889,6 +933,9 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             #[cfg(feature = "native-cpu")]
             if let Some(cpu) = &native {
                 println!("Engine native: {:?}", cpu.stats());
+                if let Some(stop) = compilation_stop {
+                    println!("CPU compilation stop {stop}");
+                }
             }
             for (port, pak) in (1..).zip(&paks) {
                 match pak {
@@ -1014,6 +1061,9 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             #[cfg(feature = "native-cpu")]
             if let Some(cpu) = &native {
                 json["execution"] = crate::result::native_execution(cpu.stats());
+                if let Some(stop) = compilation_stop {
+                    json["execution"]["compilation_stop"] = stop;
+                }
             }
             #[cfg(feature = "native-rsp")]
             if let Some(stats) = rsp_blocks {

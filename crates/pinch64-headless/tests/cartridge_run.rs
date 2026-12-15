@@ -759,6 +759,115 @@ fn audio_image() -> Vec<u8> {
 
 #[cfg(feature = "native-cpu")]
 #[test]
+fn stopping_cpu_compilation_keeps_guarded_code_across_a_roundtrip() {
+    let scratch = Scratch::new("stop-cpu-compilation");
+    let mut code = video();
+    code.extend([
+        0x2409_ffff, // t1 = -1
+        0x2529_ffff, // loop: addiu t1, t1, -1
+        0x1520_fffe, // bne t1, zero, loop
+        0x254a_0001, // addiu t2, t2, 1
+    ]);
+    let rom = scratch.file("loop.z64", &image(&code, &[]));
+    let args = ["--fields", "4", "--roundtrip-after", "2"];
+    let (ordinary, baseline) = run_json(&rom, &args);
+    assert!(ordinary.status.success(), "{baseline}");
+    for after in [0, 2] {
+        let mut options = args.to_vec();
+        let cutoff = after.to_string();
+        options.extend([
+            "--engine",
+            "native",
+            "--stop-cpu-compilation-after",
+            &cutoff,
+        ]);
+        if after != 0 {
+            options.push("--require-native-retirement");
+        }
+        let (output, mut report) = run_json(&rom, &options);
+        assert!(output.status.success(), "{report}");
+        let execution = report.as_object_mut().unwrap().remove("execution").unwrap();
+        let stop = &execution["compilation_stop"];
+        assert_eq!(stop["status"], "stopped");
+        assert_eq!(stop["after_request"], after);
+        assert_eq!(stop["compilation_attempts"], 0);
+        if after == 0 {
+            assert_eq!(execution["entries"], 0);
+            assert_eq!(execution["compiled_bytes"], 0);
+            assert_eq!(execution["compiled_regions"], 0);
+            assert_eq!(execution["compilation_ns"], 0);
+            assert_eq!(execution["native_retired"], 0);
+            assert_eq!(stop["native_retired"], 0);
+            assert_eq!(stop["reference_retired"], execution["reference_retired"]);
+        } else {
+            let reused = stop["native_retired"].as_u64().unwrap();
+            assert!(reused > 0 && reused < execution["native_retired"].as_u64().unwrap());
+        }
+        assert_eq!(report, baseline);
+    }
+}
+
+#[cfg(feature = "native-cpu")]
+#[test]
+fn stopping_cpu_compilation_requires_a_continuation_and_excludes_warmup_credit() {
+    let scratch = Scratch::new("stop-cpu-warmup");
+    let rom = scratch.file("green.z64", &green_image());
+    let args = [
+        "--fields",
+        "4",
+        "--engine",
+        "native",
+        "--stop-cpu-compilation-after",
+        "2",
+    ];
+    // The green fill retires generated code before settling into the idle loop.
+    let (required, report) = run_json(
+        &rom,
+        &[args.as_slice(), &["--require-native-retirement"]].concat(),
+    );
+    assert_eq!(required.status.code(), Some(1), "{report}");
+    assert!(String::from_utf8_lossy(&required.stderr).contains("--require-native-retirement"));
+    assert!(report["execution"]["native_retired"].as_u64().unwrap() > 0);
+    let stop = &report["execution"]["compilation_stop"];
+    assert_eq!(stop["status"], "stopped");
+    assert_eq!(stop["native_retired"], 0);
+
+    let (early, report) = run_json(
+        &rom,
+        &[args.as_slice(), &["--until-memory", "0x100000:07c1"]].concat(),
+    );
+    assert_eq!(early.status.code(), Some(1), "{report}");
+    assert_eq!(report["memory_objective"]["status"], "matched");
+    assert_eq!(
+        report["execution"]["compilation_stop"],
+        serde_json::json!({"after_request": 2, "status": "not_reached"})
+    );
+}
+
+#[cfg(feature = "native-cpu")]
+#[test]
+fn stopping_cpu_compilation_rejects_reference_or_no_remaining_request() {
+    let scratch = Scratch::new("stop-cpu-invalid");
+    let rom = scratch.file("idle.z64", &image(&IDLE, &[]));
+    for (engine, after, exit) in [("reference", "0", 2), ("native", "2", 1)] {
+        let output = pinch64(&[
+            "cartridge",
+            "run",
+            "--fields",
+            "2",
+            "--engine",
+            engine,
+            "--stop-cpu-compilation-after",
+            after,
+            rom.to_str().unwrap(),
+        ]);
+        assert_eq!(output.status.code(), Some(exit));
+        assert!(String::from_utf8_lossy(&output.stderr).contains("--stop-cpu-compilation-after"));
+    }
+}
+
+#[cfg(feature = "native-cpu")]
+#[test]
 fn requiring_native_retirement_fails_a_fallback_only_run() {
     let scratch = Scratch::new("native-retirement-fallback");
     let rom = scratch.file("audio.z64", &audio_image());
