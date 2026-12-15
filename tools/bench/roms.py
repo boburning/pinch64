@@ -26,6 +26,7 @@ Each image is the repository's libdragon compatibility IPL3 fixture
 - folded.z64: sums a recurrence stored in an unconditional branch slot.
 - phases.z64: fills four bins from many sites, then repeatedly sums them.
 - ring.z64: follows a ring of cached nodes, updating their visit counts.
+- ring-unrolled.z64: visits the same sequence of nodes four at a time.
 - ring-next.z64: loads the next offset in the branch slot for immediate use.
 - ring8.z64 and ring16.z64: use halfword offsets and narrow visit counts.
 - ring64.z64: follows word offsets and stores doubleword visit counts.
@@ -448,7 +449,7 @@ def phases():
     return code + [0] * 16
 
 
-def ring(width=4, *, cop1=False, slot_load=False):
+def ring(width=4, *, cop1=False, slot_load=False, unrolled=False):
     # 64 nodes spaced one cache line apart. Following the next offset
     # visits every node since 17 is relatively prime to 64.
     code = program_vi() + [lui(T0, 0x8020), lui(T7, 0xA030)]
@@ -485,7 +486,12 @@ def ring(width=4, *, cop1=False, slot_load=False):
     else:
         code += [i_type(load, T2, T1, count_offset), addiu(T1, T1, 1),
                  i_type(store_count, T2, T1, count_offset), i_type(load, T2, T5, count_offset)]
-    code += [addu(T6, T6, T5), addiu(T3, T3, -1)]
+    code += [addu(T6, T6, T5)]
+    if unrolled:
+        # Four dependent word visits and the loop control fit in 31 words.
+        assert width == 4 and not cop1 and not slot_load
+        code += code[visit:] * 3
+    code += [addiu(T3, T3, -4 if unrolled else -1)]
     code += [bne(T3, 0, visit - len(code) - 1), next_offset if slot_load else NOP]
     code += [sw(T6, 0, T7), sw(T5, 4, T7)]
     code += branch_back(code, outer)
@@ -640,6 +646,7 @@ def main():
                         ("odds", odd_sum), ("odds-sparse", lambda: odd_sum(sparse=True)),
                         ("dot", dot), ("scale", scale),
                         ("folded", folded), ("phases", phases), ("ring", ring),
+                        ("ring-unrolled", lambda: ring(unrolled=True)),
                         ("ring-next", lambda: ring(slot_load=True)),
                         ("ring8", lambda: ring(1)), ("ring16", lambda: ring(2)),
                         ("ring64", lambda: ring(8)), ("ring-cop1", lambda: ring(8, cop1=True)),

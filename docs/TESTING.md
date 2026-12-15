@@ -1310,6 +1310,12 @@ iterations. Block entries can publish a complete prefix without executing a
 backedge. At a refused transfer, compare the PC, registers, dirty bytes, elapsed
 clocks and outstanding interlock with stepping. The refused transfer is still
 due. After a successful store, the next cached load must see the new value.
+For [long blocks](../crates/pinch64-core/src/reference/native_tests/long_block.rs),
+compare a full fallthrough with a taken exit and events at the slot and
+its successor. Check that stepping completes the event tick. Change the
+last visible word, stop just before it and check that the next full entry
+rejects stale code. Use
+`ring-unrolled` to measure four dependent visits in one backedge pass.
 Exercise signed and unsigned widths, reads into register zero, watchpoints,
 changed and missing instructions, exception delivery, DMA and exact deadline
 edges. A branch back to DIVU isolates discovery after its 36 wait clocks.
