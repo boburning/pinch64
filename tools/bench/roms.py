@@ -6,6 +6,7 @@ Each image is the repository's libdragon compatibility IPL3 fixture
 (Unlicense) followed by a small original guest:
 
 - calls.z64: repeats one direct call and captures the link in its slot.
+- two-calls.z64: calls the same earlier leaf twice with different arguments.
 - likely.z64: counts the live slots of an alternating branch-likely.
 - leaves.z64: adds a short integer body before each return.
 - compute.z64: a register and cached-RAM loop that touches no device.
@@ -124,6 +125,23 @@ def calls(body=()):
              beq(0, 0, -1), NOP]
     assert len(code) == callee
     return code + [*body, jr(31), NOP] + [0] * 16
+
+
+def two_calls():
+    # Two short callers share a backward target. Each slot captures
+    # its own link and each return slot counts one visit.
+    code = program_vi() + [lui(T7, 0xA030), lui(T0, 16), ori(T0, T0, 7)]
+    code += [addiu(reg, 0, 0) for reg in (T1, T2, T3, T4)]
+    code += [beq(0, 0, 5), NOP]
+    call = 0x0C000000 | (0x100 + len(code))
+    code += [addu(T3, T3, T1), addu(T4, T4, T6), jr(31), addiu(T2, T2, 1)]
+    loop = len(code)
+    # Pass i and i - 1, then restore i in the loop branch slot.
+    code += [addiu(T0, T0, -1), addiu(T1, T1, 1), call, addu(T6, 31, 0),
+             addiu(T1, T1, -1), call, addu(T6, 31, 0)]
+    code += [bne(T0, 0, loop - len(code) - 1), addiu(T1, T1, 1)]
+    code += [sw(T1, 0, T7), sw(T2, 4, T7), sw(T3, 8, T7), sw(T4, 12, T7), sw(T6, 16, T7)]
+    return code + [beq(0, 0, -1), NOP] + [0] * 16
 
 
 def likely():
@@ -628,7 +646,8 @@ def main():
                         ("mapped", mapped), ("tone", tone), ("idle", idle),
                         ("rsp", rsp), ("rsp-compute", rsp_compute),
                         ("rsp-status", rsp_status), ("rsp-flag", rsp_flag),
-                        ("calls", calls), ("leaves", leaves), ("likely", likely)]:
+                        ("calls", calls), ("two-calls", two_calls),
+                        ("leaves", leaves), ("likely", likely)]:
         path = out / f"{name}.z64"
         path.write_bytes(image(build()))
         print(f"wrote {path}")

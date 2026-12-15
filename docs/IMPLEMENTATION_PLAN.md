@@ -881,6 +881,48 @@ Check mature facilities already in the selected dependencies before extending
 custom host code. A comparison that validates the present choice is a completed
 investigation; it does not create a requirement to replace that choice.
 
+### fn64 follow-through
+
+Use the [source comparison](ECOSYSTEM.md#fn64-discovery-and-verification)
+to refine three existing experiments. Start the first two independently on
+current routes. Start discovery where a measured miss warrants it. These
+are optional investigations within existing packages, with no new beta gates.
+
+1. **Which failures share a cause?** [#38](https://github.com/boburning/pinch64/issues/38)
+   and [#454](https://github.com/boburning/pinch64/issues/454) use existing
+   replay and case reports to group the first failing observation across
+   revisions. Try one input-sensitive route and a second game with a similar
+   symptom. Retain a grouping only if it helps isolate a common mechanism or
+   separates misleading matches. [#39](https://github.com/boburning/pinch64/issues/39)
+   keeps the individual outcomes. Use the [paired controls](TESTING.md#paired-input-and-timing-diagnostics).
+2. **Can a repeatable run still have the wrong cadence?**
+   [#29](https://github.com/boburning/pinch64/issues/29) with #38 tests one
+   independently specified device rate and one workload-dependent indicator
+   in the same guest-time window. Require detection of a deliberately mistimed
+   fixture and no alarm on its correct counterpart before expanding coverage.
+   Keep only observations that help localize a defect at measured overhead.
+3. **Can preparation cover a scene change?** [#3](https://github.com/boburning/pinch64/issues/3)
+   and [#7](https://github.com/boburning/pinch64/issues/7) compare a withheld
+   transition under the [E14/E15 protocol](EXECUTION_STRATEGY.md#preparation-across-scene-changes).
+   [#5](https://github.com/boburning/pinch64/issues/5) owns entry safety and
+   [#10](https://github.com/boburning/pinch64/issues/10) measures net cost.
+   Keep demand compilation if preparation loses. Carry a useful diagnostic
+   forward independently of any decision on persistence (#6).
+
+### Execution research priorities
+
+The [five-project comparison](ECOSYSTEM.md#execution-references-beyond-fn64)
+extends the fn64 work above. Use existing issues. These experiments add no
+Windows/Linux beta requirement or change of defaults.
+
+| When | Work and owners | Decision |
+| --- | --- | --- |
+| Next measured transition | M3-07 [#10](https://github.com/boburning/pinch64/issues/10), M3-02 [#2](https://github.com/boburning/pinch64/issues/2) and M3-03 [#5](https://github.com/boburning/pinch64/issues/5) | Attribute stalls before building [E19](EXECUTION_STRATEGY.md#compiler-scheduling-and-promotion). A negative result ends the trial. |
+| Alongside native work | M3-01 [#32](https://github.com/boburning/pinch64/issues/32), #5 and M5-01 [#38](https://github.com/boburning/pinch64/issues/38) | Exercise [partial RSP replacement and CPU invalidation](TESTING.md#compiled-code-replacement-cases) with authored guests. Test existing boundaries now and linked or pending code as those paths land. |
+| Next recurring failure | M2-07 [#454](https://github.com/boburning/pinch64/issues/454), #38 and M5-02 [#39](https://github.com/boburning/pinch64/issues/39) | [Regroup and replay](AGENT_TESTING.md#reclassifying-a-failure) existing evidence. Retain only fields needed to reproduce or distinguish causes. |
+| A costly unexplained miss | M6-01 [#3](https://github.com/boburning/pinch64/issues/3), #454 and M3-09 [#7](https://github.com/boburning/pinch64/issues/7) | Trace [executable provenance](EXECUTION_STRATEGY.md#learning-from-misses) first. Feed validated observations into E14/E15 only if they improve diagnosis or preparation. |
+| Before relying on recognized routines | M6-02 [#4](https://github.com/boburning/pinch64/issues/4) | Add [contextual near matches](TESTING.md#routine-recognition-controls) to E17/E18. Keep ordinary continuation and service equivalence separate from recognition. |
+
 ## 9. Experiment register
 
 Each experiment starts with a written question, comparison workload, correctness condition, metrics, and a bounded engineering allocation. End it with adopt, narrow, defer, or reject. Retain the findings and remove abandoned runtime code.
@@ -905,6 +947,7 @@ Each experiment starts with a written question, comparison workload, correctness
 | E16 | Safe adaptive controls and live scale transitions (M3-04/M3-05, M4-08) | Fixed qualified renderer/settings; paced fixed-quality sessions after M4-04 exists | Native/hidden/TMEM state, pending effects, and visual history survive transitions; change and rollback costs are bounded. Comparable paced trials improve sustained output health or usable quality without guest divergence, latency regression, or oscillation. Record supported controls/hosts and live versus startup-only findings; a defer/reject result does not block baseline rendering or require a replacement. |
 | E17 | One shared-machine native specialization (M6-02) | Best qualified ordinary compiled form and an improved compiled form | A bounded native equivalent preserves all claimed intermediate effects, faults, time and continuation. Include guards/state-transfer cost, two independently linked programs, a withheld example and rejected near matches. Retain useful analysis/IR results if substitution is declined. |
 | E18 | Homegrown native-service ownership (M6-02) | Authored guest timer/message/yield service with independent expected behavior and compiled callbacks | Exercise pending operations, callback return, a dynamic-code/indirect boundary and a second fixture. Establish reference/IR continuation with substitutions disabled at every exposed boundary or define a separate runtime contract. Measure work reduction, host cost, determinism, lifecycle and shared implementation. A positive result permits later game/reuse qualification; an isolated stub cannot close it. |
+| E19 | [Compilation scheduling and tiered promotion](EXECUTION_STRATEGY.md#compiler-scheduling-and-promotion) (M3-02/03/07) | Current synchronous demand execution with the same guest work | Trial only for measured compilation stalls or repeated hot work. Require equivalent guest continuation, reproducible player benefit and bounded contention, memory and wasted work. |
 
 E01 measures the approved initial CPU backend and E13 resolves the approved RSP reuse question early. E02–E11 are triggered by concrete evidence or product readiness. E12 and E14 are staged optional late-M3 evaluations. E15/E17/E18 retain M6 ownership and the early research entry points above, separately from later execution/product qualification. A defer or reject decision remains valid when the measured benefit does not justify implementation. E16 begins with renderer capability/state/cost evidence in M3 and validates policy outcomes under actual pacing in M4; it can narrow live control to existing safe effects or startup-only scale selection. Neither a second compiler comparison, E04 shader migration, persistent caching, broader AOT, native-service experiments, nor live internal-resolution switching is an initial delivery gate.
 

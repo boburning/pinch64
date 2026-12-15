@@ -1455,6 +1455,15 @@ the pair by budget, PC and event. On a refused slot, verify the link and
 pending target before retrying a cold or watched store. Check exception PC
 and BD against the call.
 
+The [short call tests](../crates/pinch64-core/src/reference/native_tests/short_call.rs)
+join a short caller and a resident callee in one guarded block. Check a
+stop below the caller, a slot load consumed at the target, and the link
+across an earlier untaken branch. Refuse the slot and then the first
+callee instruction separately. Restore without generated code and check
+that an overflow at the target has a clear BD bit. Change each span
+independently, then check first-visit stops on a recursive call. Compare
+the [two-call workload](../tools/bench/README.md) with the single-call loops.
+
 Standalone return blocks require at least four words, including JR and
 its slot. The branch slot tests vary register 31 in the prefix of one cached JR
 block, including an unaligned target and a refused store. Verify the
@@ -1882,6 +1891,36 @@ The fixture checks the rendered framebuffer and a separately calculated CPU
 memory result. It requires actual generated retirements and matching field
 reports.
 
+### Compiled code replacement cases
+
+Use authored programs with independently specified results. Compare ordinary
+and accelerated execution at the affected boundaries, including timing,
+pending work and final state. Require positive generated work on the intended
+path. A correct fallback can verify an exit but cannot qualify a compiled hit.
+
+- **RSP.** Warm a resident microcode block. Use SP DMA to replace only its
+  prefix with scalar code that branches into the untouched suffix. Place
+  the delay slot at the boundary. Include an overlapping cached block, a
+  second replacement and a restore between generations. Check the old prefix
+  cannot execute after replacement, the suffix still works, and the slot,
+  DMA effects and pipeline waits occur exactly once.
+- **CPU.** Warm a path with an unrelated invalidation, change backing RAM,
+  then execute guest index and hit cache operations both normally and in a
+  branch delay slot. Target the current line and the successor separately.
+  Verify stale cache visibility before invalidation, correct refetch and
+  precise next PC. Compare observation on/off. Exercise active links and
+  pending compilation when supported, including a late stale result.
+
+### Routine recognition controls
+
+For E17/E18, pair a known match with a changed body after a matching prefix,
+identical bytes with a different mapped callee or data dependency, a relocated
+copy, overlay reuse and a modified revision. Require the dependencies actually
+assumed by the substitution. Check a valid relocation still works where
+claimed. Ambiguity, stale context or an unmodeled device effect must preserve
+ordinary execution before any replacement effect. Exercise direct and indirect
+entries. A correct identification still needs the equivalence checks below.
+
 ### Native specialization and services
 
 For M6-02/E17, compare the best ordinary compiled form, an improved compiled form
@@ -2157,6 +2196,37 @@ Investigate a foreign state for a named useful scene in its compatible source
 emulator; it is not a Pinch64 checkpoint. Keep long/private runs outside ordinary
 PR CI. A researched title list guides candidate discovery, without requiring a
 whole-list or save-medium qualification matrix before other work can proceed.
+
+### Paired input and timing diagnostics
+
+For the [fn64 follow-through](IMPLEMENTATION_PLAN.md#fn64-follow-through),
+use existing session observations and isolated copies of the same initial
+progress. Start with a known objective such as the Tetris 64 row clear.
+Replay with one decisive press withheld. Check identical output up to the
+first differing guest read, then the expected board change within a declared
+window. Repeat later in a longer route if the symptom is lost control.
+Distinguish an unsampled press, earlier divergence, an insensitive scene and
+a timeout. A moving menu can respond too. Only the named objective earns
+[gameplay evidence](#compatibility-evidence-levels).
+
+For a timing suspect, count events in complete windows of modeled guest ticks
+independent of the device being checked. For example, derive expected VI
+cadence from the programmed mode and video clock. Split at mode changes and
+account for phase and interlace. Compare fresh controller reads against the
+same scripted workload, allowing zero or multiple polls per field. Treat that
+comparison as a clue unless independently specified. Record source, units,
+tolerance, missing observations and partial windows. Test a lost event even
+when both engines agree. Check instrumentation on/off for unchanged guest
+results and measure host cost. Keep counters opt-in, bounded and out of saves.
+
+Group local reports by subsystem, operation and first divergent effect.
+Preserve the preceding successful boundary, build, effective configuration,
+actual backend, fallback reason and scenario. Separate unsupported behavior,
+expected hardware behavior, harness failures and missing evidence. Confirm
+a suspected shared cause with a reduced case, then rerun affected and
+unaffected controls. Count distinct revisions separately from retries and
+byte-order aliases. Keep private traces local and publish cleared results
+through the existing inventory using the rules below.
 
 ### Track compatibility changes
 

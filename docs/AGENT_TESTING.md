@@ -159,6 +159,21 @@ deliberately failing expectation. Add richer first-divergence search or reducers
 when an actual investigation justifies them. User movie tooling, homebrew/debugger
 products and external launcher integration remain [M6-21, M6-22 and M6-24](PRODUCT_ROADMAP.md#delivery-sequence).
 
+### Reclassifying a failure
+
+When similar failures recur, keep the original bounded local observations
+separate from a versioned grouping rule. Reclassify a saved report without
+rerunning the game. Preserve the original result and link each derived group
+to its input. Test two similar symptoms with different causes and a missing
+observation that must remain unknown. Use only relevant fields such as the
+first failed device operation, fallback reason or renderer mode.
+
+For a second isolated replay, reconstruct allowlisted settings from validated
+data, check content and save identities, and compare effective settings and
+the first failed boundary. Report unavailable capabilities or mismatches.
+Never execute commands or reuse output destinations supplied by a report.
+Keep private inputs local and retain one [public inventory](TESTING.md#compatibility-evidence-levels).
+
 ## Frontend and platform qualification
 
 Expose stable semantic identity, accessible role/name/value, enabled/selected

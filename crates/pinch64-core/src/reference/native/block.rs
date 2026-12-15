@@ -65,8 +65,16 @@ struct Branch {
     // Number of words retired when the branch still owes its slot.
     slot: usize,
     target: Target,
-    take_when_true: bool,
+    // Jumps have no predicate. In particular, a call inside a block
+    // must ignore any flag left over from an earlier guard.
+    take_when: Option<bool>,
     likely: bool,
+}
+
+impl Branch {
+    fn taken(self, condition: bool) -> bool {
+        self.take_when.is_none_or(|value| value == condition)
+    }
 }
 
 // Indexed by retired count, including an empty prefix after a backedge.
@@ -76,7 +84,7 @@ struct Branch {
 struct Exit {
     // Byte offset of the sequential PC after the last retired word,
     // before applying a possible branch decision. Zero on an empty pass.
-    next: u32,
+    next: i32,
     clocks: u32,
     // Reserve the worst case at entry. Charge the actual waits at exit.
     max_ticks: u32,
@@ -86,8 +94,8 @@ struct Exit {
     branch: Option<Branch>,
 }
 
-// A forward branch can join a second span after its common slot.
-// The spans are adjacent in generated code and disjoint in guest memory.
+// One branch or direct call can join a second span after its slot.
+// The callee can precede the caller in guest memory.
 #[derive(Clone, Copy)]
 struct TakenPath {
     prefix: usize,
@@ -415,8 +423,9 @@ fn discover(
             Some(path) => VirtualAddress(path.target.0 + (i - path.prefix) as u64 * 4),
             None => VirtualAddress(pc.0 + i as u64 * 4),
         };
-        // At most one forward i16 displacement and MAX_WORDS instructions.
-        let offset = (at.0 - pc.0) as u32;
+        // Both spans start in KSEG0, so even a backward call and the
+        // sequential PC after its last word fit a signed byte offset.
+        let offset = at.0 as i32 - pc.0 as i32;
         let Some(word) = machine.cached_kernel_instruction(at) else {
             break;
         };
@@ -485,7 +494,7 @@ fn discover(
                     slot: i + 1,
                     likely: decision.is_some_and(|(_, _, likely)| likely),
                     target,
-                    take_when_true,
+                    take_when: decision.map(|_| take_when_true),
                 });
                 clocks += previous.map_or(0, |p| p.internal_wait(word));
                 let needs_cop1 = cop1.required() || matches!(decision, Some((Predicate::Cop1, ..)));
@@ -520,6 +529,20 @@ fn discover(
                         },
                     };
                     steps.extend([transfer, step]);
+                    // A short caller alone would not earn a block. Try
+                    // the fixed callee in the same instruction view.
+                    if words.len() < MIN_WORDS
+                        && taken.is_none()
+                        && let Target::Direct(dest) = target
+                        && dest.is_kseg0()
+                    {
+                        taken = Some(TakenPath {
+                            prefix: words.len(),
+                            target: dest,
+                        });
+                        previous = producer;
+                        continue;
+                    }
                     break;
                 };
                 let Predicate::Integer(condition) = condition else {
@@ -606,6 +629,17 @@ fn discover(
         });
         previous = producer;
     }
+    let taken = taken.filter(|p| p.prefix < words.len());
+    if let Some(path) = taken
+        && let Step::Call { link } = steps[path.prefix - 2]
+    {
+        // The call's exits already name the target. Inside the block
+        // only the link write remains, visible even to a refused slot.
+        steps[path.prefix - 2] = Step::Write {
+            output: 31,
+            expression: lower_expression(Expression::Value(Operand::Constant(link))),
+        };
+    }
     // A warm successor can be absent or unsupported in the current
     // instruction view. Without a successor the guard ends the block.
     if let [.., step, _] = steps.as_mut_slice()
@@ -653,7 +687,7 @@ fn discover(
         .producer
         .map_or(0, |p| p.internal_wait(words[0]));
     Some(Box::new(Block {
-        taken: taken.filter(|p| p.prefix < words.len()),
+        taken,
         cop1,
         backedge_wait,
         words: words.into(),
@@ -782,12 +816,15 @@ impl Block {
     // Count only words on the selected path. A stop in the skipped
     // interval is reached only after leaving the generated path.
     fn words_before(&self, pc: VirtualAddress, stop: VirtualAddress) -> u64 {
-        let distance = (stop.0 - pc.0) / 4;
-        match self.taken {
-            Some(p) if stop.0 >= p.target.0 => p.prefix as u64 + (stop.0 - p.target.0) / 4,
-            Some(p) if distance >= p.prefix as u64 => u64::MAX,
-            _ => distance,
+        let distance = |start: VirtualAddress| stop.0.checked_sub(start.0).map(|n| n / 4);
+        let first = distance(pc);
+        // In overlapping spans, the first visit wins.
+        if let Some(path) = self.taken
+            && first.is_none_or(|n| n >= path.prefix as u64)
+        {
+            return distance(path.target).map_or(u64::MAX, |n| path.prefix as u64 + n);
         }
+        first.unwrap_or(u64::MAX)
     }
 
     fn read_words(&self, machine: &Machine, pc: VirtualAddress, live: &mut [u32]) -> Option<()> {
@@ -863,8 +900,8 @@ impl Machine {
         let full = block.words.len();
         let room = request.instruction_budget - retired;
         let available = match request.stop_at {
-            Some(stop) if stop.0 >= pc.0 => room.min(block.words_before(pc, stop)),
-            _ => room,
+            Some(stop) => room.min(block.words_before(pc, stop)),
+            None => room,
         };
         let duration = u64::from(block.exits[full].max_ticks);
         let (count, limit, pass_ticks) =
@@ -928,7 +965,7 @@ impl Machine {
         // A short exit at a decision can be the annul itself. Only
         // the taken path attempted the slot and could refuse it.
         let redirected = exit.branch.is_some_and(|b| {
-            let taken = progress.condition == b.take_when_true;
+            let taken = b.taken(progress.condition);
             if completed == b.slot {
                 b.likely && !taken
             } else {
@@ -958,12 +995,12 @@ impl Machine {
         site.recently_used = true;
         site.misses = 0;
         let mut completed_slot = None;
-        self.cpu.pc = VirtualAddress(pc.0 + u64::from(exit.next));
+        self.cpu.pc = VirtualAddress(pc.0.wrapping_add_signed(i64::from(exit.next)));
         if let Some(branch) = exit.branch {
             let end = self.cpu.pc.0 + if completed == branch.slot { 4 } else { 0 };
             let slot = DelaySlot {
                 branch_pc: VirtualAddress(end - 8),
-                resume_pc: if progress.condition == branch.take_when_true {
+                resume_pc: if branch.taken(progress.condition) {
                     match branch.target {
                         Target::Direct(dest) => dest,
                         Target::LinkRegister => VirtualAddress(self.cpu.gpr[31]),
