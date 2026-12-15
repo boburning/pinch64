@@ -219,6 +219,33 @@ fn native_restart_checks_the_new_instruction_view_before_reusing_code() {
 }
 
 #[test]
+fn native_restart_respects_restored_cached_code_and_an_owed_delay_slot() {
+    let (mut machine, mut engine) = warm();
+    let mut earlier = boot();
+    // Fetch ADDIU +5, then put +1 back in RDRAM without invalidating
+    // the instruction line. Only the checkpoint's I-cache has +5.
+    earlier.ram[0x424..0x428].copy_from_slice(&0x2508_0005_u32.to_be_bytes());
+    assert_eq!(earlier.run(budget(8)).retired, 8);
+    assert_eq!(earlier.cpu.pc, VirtualAddress(LOOP_PC.0 + 32));
+    earlier.ram[0x424..0x428].copy_from_slice(&0x2508_0001_u32.to_be_bytes());
+    let state = crate::Snapshot::from_bytes(&earlier.snapshot_bytes(), &machine).unwrap();
+    machine.restore_owned(state);
+    engine.restart();
+
+    // Complete the slot and three more iterations. The cached sum is
+    // 0x80000003 + 5, so the indexed store must target BASE + 8.
+    let request = budget(1 + 3 * 9);
+    let run = machine.run_native(request, &mut engine);
+    assert_eq!(run.retired, 28);
+    assert_eq!(run, earlier.run(request));
+    assert_eq!(machine.state_digest(), earlier.state_digest());
+    assert_eq!(machine.cpu.gpr[8], 0xffff_ffff_8000_0008);
+    check_dirty_cache_bytes(&mut machine, BASE + 8, &[0x80, 0, 0, 8]);
+    assert_eq!(engine.stats().changed_code, 1);
+    assert_eq!(engine.stats().reused_retired, 0);
+}
+
+#[test]
 fn native_restart_drops_a_retained_block_that_never_retired_work() {
     let (mut machine, mut engine) = warm();
     engine.restart();

@@ -919,12 +919,14 @@ Compare `native_retired` and `reference_retired` for generated and fallback
 instructions. `entries` includes calls that exit before committing an
 instruction (`zero_retirement_entries`). `compiled_regions`, `compiled_bytes`
 and `compilation_ns` measure compilation, which is part of worker time.
-After **Restart game**, `reused_blocks` counts distinct blocks compiled
-before the restart that have since retired instructions. `reused_retired`
+After **Restart game** or a successful temporary state load, `reused_blocks`
+counts distinct blocks from the previous timeline that have retired
+instructions on the current one. `reused_retired`
 counts those instructions as a subset of `native_retired`. Reusing code
 does not add to compilation totals. Only the current game can keep
 [productive blocks](../../docs/EXECUTION_STRATEGY.md#pinch64-architectural-assessment)
-in memory across a restart. A successful state load drops them.
+in memory. Loading a state still checks the restored instruction view
+before running a retained block. Returning Home drops the code cache.
 These totals start over on a new session, restart or successful state load.
 Pausing, canceling a restart or refusing a load preserves them.
 
