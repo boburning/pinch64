@@ -871,10 +871,15 @@ mod tests {
             let mut registers = [0; REGISTER_COUNT];
             registers[1] = left;
             let mut stores = Vec::new();
-            let done = code.run(&mut registers, [&mut 0, &mut 0], 1, |tag, _, value| {
-                stores.push((tag, value));
-                Some(0)
-            });
+            let done = code.run(
+                &mut registers,
+                [&mut 0, &mut 0],
+                BlockLimit::Passes(1),
+                |tag, _, value| {
+                    stores.push((tag, value));
+                    Some(0)
+                },
+            );
             assert_eq!(done.retired, 1);
             assert_eq!(stores, [(1, left)]);
             assert_eq!(registers[1], left);
