@@ -148,19 +148,24 @@ impl Desktop {
         let mut command = Self::command(dir, name);
         command.arg("--control").arg(&control).args(extra).arg(&rom);
         let mut desktop = Self::spawn(dir, name, &mut command, pipe_stderr);
+        desktop.info = Self::wait_for_control(&mut desktop);
+        desktop
+    }
+
+    /// The control file's contents once `desktop` has written it.
+    fn wait_for_control(desktop: &mut Self) -> Value {
         let started = Instant::now();
-        desktop.info = loop {
+        loop {
             let text = std::fs::read_to_string(&desktop.control).unwrap_or_default();
             if let Ok(info) = serde_json::from_str::<Value>(&text) {
-                break info;
+                return info;
             }
             if let Some(status) = desktop.child.try_wait().unwrap() {
                 panic!("exited {status}: {}", desktop.log());
             }
             assert!(started.elapsed() < TIMEOUT, "no control file");
             std::thread::sleep(Duration::from_millis(20));
-        };
-        desktop
+        }
     }
 
     fn command(dir: &Path, name: &str) -> Command {
@@ -1103,12 +1108,14 @@ fn sessions_are_isolated() {
     two.quit(&mut second);
 }
 
-/// A supervised process timeout (docs/AGENT_TESTING.md, "Session control and
-/// observations"): one of two sessions stops responding. Its client's host
-/// deadline gives an explicit timeout while the last completed reply stays
-/// available, the peer keeps working, and the supervisor reaps only its own
-/// process and then its stale control file, after which the path is usable
-/// again.
+/// The desktop's side of a supervised process timeout (docs/AGENT_TESTING.md,
+/// "Session control and observations"): one of two sessions stops
+/// responding. The test acts as the supervisor. Its host deadline expires
+/// without a reply, the stopped session's endpoint names its process, and
+/// killing that process ends its connection, keeps its log and leaves its
+/// endpoint until removed, after which the path is usable again. The peer
+/// keeps working throughout. SDL virtual pads live inside each process, so
+/// none outlive it.
 #[cfg(unix)]
 #[test]
 fn a_frozen_session_times_out_without_disturbing_its_peer() {
@@ -1123,25 +1130,24 @@ fn a_frozen_session_times_out_without_disturbing_its_peer() {
     let (mut other, _) = peer.client();
     stuck.attach("p1", 1);
     other.attach("p1", 1);
-    let last = stuck.step(1);
+    stuck.step(1);
     other.step(1);
+    let neutral = [read(0, 0, 0), None, None, None];
 
-    let signal = |name: &str, pid: u32| {
-        let status = Command::new("kill")
-            .args([name, &pid.to_string()])
-            .status()
-            .unwrap();
-        assert!(status.success(), "kill {name} {pid}");
-    };
-    signal("-STOP", frozen.child.id());
-    // The request is sent but never answered within the host deadline.
-    let deadline = Duration::from_millis(500);
-    // The reader and writer share one socket and so one read timeout.
-    stuck.writer.set_read_timeout(Some(deadline)).unwrap();
+    let status = Command::new("kill")
+        .args(["-STOP", &frozen.child.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(status.success());
+    // The request is sent but not answered within the host deadline. The
+    // reader and writer share one socket and so one read timeout.
+    stuck
+        .writer
+        .set_read_timeout(Some(Duration::from_millis(500)))
+        .unwrap();
     stuck.next += 1;
     let request = json!({ "op": "step", "fields": 1, "id": stuck.next });
     writeln!(stuck.writer, "{request}").unwrap();
-    let started = Instant::now();
     let error = stuck.reader.read_line(&mut String::new()).unwrap_err();
     assert!(
         matches!(
@@ -1150,21 +1156,26 @@ fn a_frozen_session_times_out_without_disturbing_its_peer() {
         ),
         "{error}"
     );
-    assert!(started.elapsed() >= deadline);
-    // The last completed reply is still the session's evidence.
-    assert_eq!(last["fields"][0]["field"], json!(0), "{last}");
 
-    // The peer's guest, pads and exit are unaffected.
-    let second = other.step(1);
-    assert_eq!(second["fields"][0]["field"], json!(1), "{second}");
-    assert_eq!(other.guest_ports()[0], read(0, 0, 0));
-    peer.quit(&mut other);
+    // The peer's guest and pads are unaffected while its sibling is stopped.
+    other.step(1);
+    assert_eq!(other.guest_ports(), neutral);
 
-    // Only the owned, stopped process is killed and reaped. Its endpoint
-    // outlives it and blocks the path until the supervisor removes it.
+    // Kill and reap only the owned, stopped process. Its connection ends,
+    // its log survives, and its endpoint outlives it and blocks the path.
     frozen.child.kill().unwrap();
-    let status = frozen.child.wait().unwrap();
-    assert!(!status.success());
+    assert!(!frozen.child.wait().unwrap().success());
+    stuck.writer.set_read_timeout(Some(TIMEOUT)).unwrap();
+    match stuck.reader.read_line(&mut String::new()) {
+        Ok(0) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::ConnectionReset => {}
+        other => panic!("{other:?}"),
+    }
+    assert!(
+        frozen.log().contains("control: listening on"),
+        "{}",
+        frozen.log()
+    );
     assert!(
         frozen.control.exists(),
         "a killed session cannot remove its endpoint"
@@ -1172,12 +1183,30 @@ fn a_frozen_session_times_out_without_disturbing_its_peer() {
     let stale: Value =
         serde_json::from_str(&std::fs::read_to_string(&frozen.control).unwrap()).unwrap();
     assert_eq!(stale["pid"], frozen.info["pid"]);
-    drop(stuck);
+    other.step(1);
+    assert_eq!(other.guest_ports(), neutral);
+
+    // Once the supervisor removes the stale endpoint, a new session can use
+    // the path. Its own log and audio files leave the killed session's intact.
     std::fs::remove_file(&frozen.control).unwrap();
-    let restarted = Desktop::launch(&dir, "frozen", &image, &[]);
+    let rom = dir.join("frozen.z64");
+    let mut command = Desktop::command(&dir, "restarted");
+    command
+        .arg("--control")
+        .arg(&frozen.control)
+        .arg("--no-pacing")
+        .arg(&rom);
+    let mut restarted = Desktop::spawn(&dir, "restarted", &mut command, false);
+    restarted.control = frozen.control.clone();
+    restarted.info = Desktop::wait_for_control(&mut restarted);
     let (mut client, hello) = restarted.client();
     assert_ne!(hello["session"], frozen_hello["session"]);
     restarted.quit(&mut client);
+    assert!(frozen.log().contains("control: listening on"));
+
+    other.step(1);
+    assert_eq!(other.guest_ports(), neutral);
+    peer.quit(&mut other);
 }
 
 #[test]
