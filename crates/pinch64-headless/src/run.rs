@@ -825,6 +825,8 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             "interpreted_words": stats.interpreted,
             "builds": stats.builds,
             "compiled": stats.compiled,
+            "promotions": stats.promotions,
+            "product_words": stats.product_words,
             "flushes": stats.flushes,
             "issued": {
                 "generated": issued.generated,

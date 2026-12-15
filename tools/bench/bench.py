@@ -42,9 +42,12 @@ INTERVAL_DELTAS = frozenset((
     "entries", "zero_retirement_entries", "native_retired", "reference_retired",
     "compiled_regions", "compiled_bytes", "compilation_ns",
 ))
-RSP_COUNTERS = frozenset((
-    "runs", "clocks", "segment_calls", "interpreted_words", "builds", "compiled", "flushes",
+RSP_HOST = frozenset((
+    "enabled", "runs", "clocks", "segment_calls", "interpreted_words",
+    "builds", "compiled", "flushes",
 ))
+RSP_SCHEMAS = (RSP_HOST, RSP_HOST | {"issued"},
+               RSP_HOST | {"issued", "promotions", "product_words"})
 RSP_ISSUES = frozenset(("generated", "helpers", "jumps", "outside"))
 
 
@@ -241,21 +244,32 @@ def rsp_evidence(report, requested, mode, require_segment):
         if not requested:
             raise ValueError("unexpected RSP block evidence")
         if (not isinstance(stats, dict)
-                or stats.keys() - {"issued"} != RSP_COUNTERS | {"enabled"}
+                or stats.keys() not in RSP_SCHEMAS
                 or type(stats["enabled"]) is not bool):
             raise ValueError("unsupported rsp_blocks schema")
         if mode is not None and stats["enabled"] != (mode == "on"):
             raise ValueError("rsp_blocks.enabled disagrees with --rsp-blocks")
-        for name in sorted(RSP_COUNTERS):
+        counters = stats.keys() - {"enabled", "issued"}
+        for name in sorted(counters):
             check_counter(f"rsp_blocks.{name}", stats[name])
         runs, calls, helpers = stats["runs"], stats["segment_calls"], stats["interpreted_words"]
         if require_segment and not calls:
             raise ValueError("required RSP segment did not run")
-        if (not stats["enabled"] and any(stats[name] for name in RSP_COUNTERS)
-                or bool(runs) != bool(stats["clocks"]) or bool(runs) != bool(stats["compiled"])
-                or stats["compiled"] > min(runs, stats["builds"])
-                or runs > calls + helpers
-                or max(2 * runs, calls + helpers) > stats["clocks"]):
+        # Only the initial plan needs a new entry. A successful replacement
+        # has run both its old helpers and at least one generated product.
+        promotions = stats.get("promotions", 0)
+        products = stats.get("product_words", 0)
+        initial = stats["compiled"] - promotions
+        # Each scalar call covers at least one word distinct from the products.
+        host_min = calls + products
+        if (not stats["enabled"] and any(stats[name] for name in counters)
+                or bool(runs) != bool(stats["clocks"]) or bool(runs) != bool(initial)
+                or initial > stats["builds"] or stats["compiled"] > runs
+                or promotions > min(initial, products, helpers)
+                or bool(products) != bool(promotions)
+                or "promotions" in stats and calls > runs
+                or runs > host_min + helpers
+                or max(2 * runs, host_min + helpers) > stats["clocks"]):
             raise ValueError("inconsistent RSP block work")
         # Older reports include only host work. Do not infer a zero or a
         # denominator from segment calls or elapsed RSP clocks.
@@ -266,13 +280,13 @@ def rsp_evidence(report, requested, mode, require_segment):
             for name, value in issued.items():
                 check_counter(f"rsp_blocks.issued.{name}", value)
             total = sum(issued.values())
-            # Host clocks include all helpers, even discarded ones. A
-            # generated word can overlap a segment call, never a helper or
-            # an exit-only jump. Each such jump needs its own in-block slot.
+            # A generated issue can overlap a host product or scalar call,
+            # never a helper or an exit-only jump. Each J needs its own slot.
+            # Discarded host work still consumed clocks.
             generated, jumps = issued["generated"], issued["jumps"]
-            if (generated and not calls or issued["helpers"] > helpers
+            if (generated > products and not calls or issued["helpers"] > helpers
                     or jumps > min(runs, generated + issued["helpers"])
-                    or max(calls, generated) + helpers + jumps > stats["clocks"]):
+                    or max(host_min, generated) + helpers + jumps > stats["clocks"]):
                 raise ValueError("inconsistent RSP issue accounting")
             if total:
                 fraction = issued["generated"] / total
@@ -420,6 +434,7 @@ def main(argv=None, *, check_report=None):
     interval_totals = {}
     rsp_issue_total = None
     issue_reports = {}
+    product_reports = {}
     optional = {}
     for round_index in range(args.runs):
         for offset in range(count):
@@ -475,6 +490,9 @@ def main(argv=None, *, check_report=None):
                 available = issues is not None
                 if issue_reports.setdefault(digests[index], available) != available:
                     raise ValueError("rsp_blocks.issued availability changed between runs")
+                products = "promotions" in (execution["rsp_blocks"] or {})
+                if product_reports.setdefault(digests[index], products) != products:
+                    raise ValueError("RSP product counter availability changed between runs")
                 if available:
                     if rsp_issue_total is not None and issues != rsp_issue_total:
                         raise ValueError("total RSP issues differ between samples: "

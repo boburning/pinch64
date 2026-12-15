@@ -577,8 +577,9 @@ done
 Use a headless build with `native-cpu,native-rsp`. Require the marker
 and matching guest reports in both arms. The decrement starts the loop
 so the product sequence is eligible for a compiled block. On x86-64
-check for more than 900,000 generated issues in the enabled run. Scalar
-instructions alone would give fewer than 200,000. For paired timing,
+check for a positive `promotions` count and more than 800,000
+`product_words` in the enabled run. Compare `issued.generated` with
+the handler build to count the change in committed work. For paired timing,
 omit the marker and observer, use the same 18 fields in both builds
 and compare equal guest work with RSP blocks enabled.
 
@@ -610,8 +611,11 @@ divides `issued.generated` by that total. A zero denominator gives `null`.
 Without issue counts, including on older block reports, both measurements
 are `null`. Neither block clocks nor segment calls establish coverage.
 The comparator checks the cold cartridge clock limit and reserves host
-clocks for all helpers, including those in discarded leads. Each direct J
-resolved by a block exit also needs a committed slot.
+clocks for helpers and generated products, including discarded leads.
+A vector product can run without a scalar segment. Each direct J resolved
+by a block exit needs a committed slot. Older executables may omit both
+`promotions` and `product_words`. Their presence must remain consistent
+across runs of the same executable.
 Keep raw samples for helper and jump counts. This aggregate cannot identify
 IMEM variants, individual task costs or which instructions survived host
 compiler optimization.

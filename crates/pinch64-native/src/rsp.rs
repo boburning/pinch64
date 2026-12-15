@@ -856,6 +856,42 @@ mod tests {
         );
     }
 
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn all_product_selectors_compile_without_libcalls_on_baseline_x64() {
+        use cranelift_codegen::settings::{self, Configurable};
+        use cranelift_jit::JITBuilder;
+        use cranelift_module::default_libcall_names;
+
+        // Do not infer instruction extensions from the test machine. The
+        // JIT has no implementation of Cranelift's X86Pshufb libcall.
+        let mut flags = settings::builder();
+        flags.set("opt_level", "speed").unwrap();
+        flags.set("use_colocated_libcalls", "false").unwrap();
+        let isa = cranelift_native::builder_with_options(false)
+            .unwrap()
+            .finish(settings::Flags::new(flags))
+            .unwrap();
+        let builder = JITBuilder::with_isa(isa, default_libcall_names());
+        let mut allocation = Allocation(Some(JITModule::new(builder)));
+        let module = allocation.0.as_mut().unwrap();
+        let mut context = module.make_context();
+        let mut frontend = FunctionBuilderContext::new();
+        let operations = std::array::from_fn::<_, 16, _>(|i| {
+            Operation::Product(Product {
+                kind: ProductKind::M,
+                accumulate: false,
+                vd: i as u8,
+                vs: 30,
+                vt: 31,
+                element: i as u8,
+            })
+        });
+        define(module, &mut context, &mut frontend, &operations).unwrap();
+        let relocs = context.compiled_code().unwrap().buffer.relocs();
+        assert!(relocs.is_empty(), "{relocs:?}");
+    }
+
     #[test]
     fn reject_invalid_product_indices_before_emission() {
         let op = Product {

@@ -470,6 +470,8 @@ fn promote_only_matching_runs_and_replay_discarded_products() {
         (stats.compiled, stats.runs, stats.interpreted),
         (3, 2051, 2048)
     );
+    // Three host products include the discarded one. Only two committed.
+    assert_eq!((stats.promotions, stats.product_words), (1, 3));
     assert_eq!(stats.segment_calls, 0);
     assert_eq!(
         blocks.issue_stats(),

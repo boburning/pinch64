@@ -1862,14 +1862,18 @@ Check that the guest reports agree after removing the optional top-level
   including pipeline waits. `interpreted_words` counts words handled by
   the vector unit or interpreter **inside** those runs.
 - `builds` counts timing entries including refusals, `compiled` counts
-  successful compilations including replacements shared across pipeline
-  variants, and `flushes` counts cache size resets. On x86-64 a hot
+  successful compilations shared across pipeline variants, and
+  `flushes` counts cache size resets. `promotions` counts successful
+  replacements included in `compiled`. Only the initial compilations
+  (`compiled - promotions`) need distinct timing entries.
+- `product_words` counts VMUD and VMAD instructions executed directly
+  in generated code, including discarded leads. On x86-64 a hot
   [integer product plan](EXECUTION_STRATEGY.md#rsp-block-compilation)
   can move words from `helpers` to `generated` without changing their
   sum, the scalar call count or the covered clocks. Check the
   [fixed-point guest](../tools/bench/README.md#rsp-product-check).
 
-Use `--require-rsp-segment` to enforce this check in unattended runs.
+Use `--require-rsp-segment` to enforce the scalar check in unattended runs.
 It includes the RSP block report and exits with status 1 if no generated
 scalar segment ran, even if a block ran only generated products or calls
 to handlers. The option leaves the runtime switch unchanged.

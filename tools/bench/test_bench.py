@@ -79,7 +79,7 @@ def rsp_report(enabled=True):
 
 
 class BenchmarkDiagnostics(unittest.TestCase):
-    def run_comparison(self, baseline, candidate, options=()):
+    def run_comparison(self, baseline, candidate, options=(), *, same_binary=False):
         completed = [SimpleNamespace(
             returncode=0, stdout=json.dumps(value).encode(), stderr=b"",
         ) for value in (baseline, candidate)]
@@ -87,7 +87,8 @@ class BenchmarkDiagnostics(unittest.TestCase):
         arguments = ["bench.py", "--runs", "1", "--fields", "2", "--format", "json",
                      *options, "probe.z64", "baseline", "candidate"]
         with (patch.object(sys, "argv", arguments),
-              patch.object(bench, "executable_sha256", side_effect=lambda path: path.name),
+              patch.object(bench, "executable_sha256",
+                           side_effect=lambda path: "same" if same_binary else path.name),
               patch.object(bench.subprocess, "run", side_effect=completed) as run,
               redirect_stdout(stdout)):
             try:
@@ -361,6 +362,48 @@ class BenchmarkDiagnostics(unittest.TestCase):
             bench.main()
         self.assertEqual(output.getvalue(), "")
         self.assertIn("rsp_blocks.issued availability changed", error.exception.code)
+
+    def test_generated_product_slot_does_not_require_a_scalar_call(self):
+        # A hot J with a VMADH slot. One promoted run was discarded.
+        candidate = rsp_report()
+        stats = candidate["rsp_blocks"]
+        stats.update(builds=2, compiled=3, promotions=1, product_words=3,
+                     runs=2051, clocks=6151, segment_calls=0, interpreted_words=2048)
+        stats["issued"].update(generated=2, helpers=2048, jumps=2050, outside=0)
+        sample = bench.rsp_evidence(dict(candidate), True, "on", False)
+        self.assertEqual(sample["rsp_total_issued"], 4100)
+        self.assertEqual(sample["rsp_native_retirement_fraction"], 2 / 4100)
+        with self.assertRaisesRegex(ValueError, "segment did not run"):
+            bench.rsp_evidence(dict(candidate), True, "on", True)
+
+        for change, error in (
+            ({"promotions": False}, "integer"),
+            ({"product_words": -1}, "integer"),
+            ({"promotions": 0}, "inconsistent"),
+            ({"promotions": 2}, "inconsistent"),  # Only one original plan.
+            ({"compiled": 4}, "inconsistent"),  # More originals than entries.
+            ({"product_words": 2}, "inconsistent"),  # Missing a host run.
+            ({"product_words": 2054}, "inconsistent"),  # No room for every J.
+            ({"issued": dict(stats["issued"], generated=4)}, "inconsistent"),
+        ):
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, error):
+                bench.rsp_evidence({"rsp_blocks": dict(stats, **change)}, True, "on", False)
+
+        for key in ("promotions", "product_words", "issued"):
+            incomplete = dict(stats)
+            del incomplete[key]
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, "schema"):
+                bench.rsp_evidence({"rsp_blocks": incomplete}, True, "on", False)
+
+    def test_product_counters_can_differ_by_build_but_cannot_disappear(self):
+        current = rsp_report()
+        current["rsp_blocks"].update(promotions=0, product_words=0)
+        options = ("--arg=--rsp-block-stats",)
+        result = self.run_comparison(rsp_report(), current, options)
+        self.assertEqual(result["completed_vi_fields"], 2)
+        self.assertIn("availability changed", self.run_comparison(
+            current, rsp_report(), options, same_binary=True,
+        ))
 
     def test_unknown_malformed_and_inconsistent_rsp_counters_fail_closed(self):
         for changes, error in (

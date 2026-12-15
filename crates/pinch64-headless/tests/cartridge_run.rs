@@ -310,6 +310,8 @@ fn rsp_block_stats_are_opt_in_and_report_generated_execution() {
             "runs": 0,
             "clocks": 0,
             "compiled": 0,
+            "promotions": 0,
+            "product_words": 0,
             "segment_calls": 0,
             "interpreted_words": 0,
             "builds": 0,
@@ -338,6 +340,8 @@ fn rsp_block_stats_are_opt_in_and_report_generated_execution() {
         );
     }
     assert_eq!(stats["interpreted_words"], 0);
+    assert_eq!(stats["promotions"], 0);
+    assert_eq!(stats["product_words"], 0);
     assert_eq!(stats["flushes"], 0);
     let issued = &stats["issued"];
     let generated = issued["generated"].as_u64().unwrap();

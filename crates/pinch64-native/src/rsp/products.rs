@@ -191,12 +191,22 @@ fn route(b: &mut FunctionBuilder<'_>, vt: Value, element: u8) -> Value {
             // Preserve the byte within the lane. Replace the lane index
             // within each pair (2..3) or each group of four (4..7).
             let mask = if element < 4 { 1 } else { 3 };
-            let bytes: [u8; 16] =
-                std::array::from_fn(|i| (i as u8 & !(mask << 1)) | ((element & mask) << 1));
-            let shuffle = b.func.dfg.immediates.push(bytes.to_vec().into());
+            // Shuffle one half at a time so Cranelift can use SSE2's
+            // PSHUFLW and PSHUFHW. A general byte permutation can request
+            // an unavailable libcall on machines without SSSE3.
             let order = MemFlagsData::new().with_endianness(Endianness::Little);
-            let bytes = b.ins().bitcast(types::I8X16, order, vt);
-            let result = b.ins().shuffle(bytes, bytes, shuffle);
+            let mut result = b.ins().bitcast(types::I8X16, order, vt);
+            for half in 0..2 {
+                let bytes: [u8; 16] = std::array::from_fn(|i| {
+                    if i / 8 == half {
+                        (i as u8 & !(mask << 1)) | ((element & mask) << 1)
+                    } else {
+                        i as u8
+                    }
+                });
+                let shuffle = b.func.dfg.immediates.push(bytes.to_vec().into());
+                result = b.ins().shuffle(result, result, shuffle);
+            }
             b.ins().bitcast(types::I16X8, order, result)
         }
     }

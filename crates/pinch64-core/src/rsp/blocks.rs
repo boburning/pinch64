@@ -60,6 +60,10 @@ pub struct RspBlockStats {
     /// Successful compilations, including replacements and plans without
     /// scalar work. Pipeline variants share the current plan.
     pub compiled: u64,
+    /// Successful replacements included in `compiled`.
+    pub promotions: u64,
+    /// Directly generated VMUD and VMAD words, including discarded leads.
+    pub product_words: u64,
     /// Words blocks ran through core handlers: vector work and COP2 moves.
     pub interpreted: u64,
     /// Times the cache was discarded at its size bound.
@@ -178,8 +182,8 @@ struct Plan {
     code: CompiledBlock,
     calls: Vec<Call>,
     // One guest word can emit several operations, or none.
-    generated: usize,
-    has_scalar: bool,
+    scalar: usize,
+    products: usize,
 }
 
 struct Code {
@@ -200,6 +204,7 @@ impl Code {
             {
                 self.plan = plan;
                 stats.compiled += 1;
+                stats.promotions += 1;
             }
         }
         &self.plan
@@ -401,8 +406,8 @@ impl Plan {
         Some(Self {
             code,
             calls,
-            generated: scalar + products,
-            has_scalar: scalar > 0,
+            scalar,
+            products,
         })
     }
 }
@@ -745,7 +750,8 @@ impl Rsp {
         };
         let block = blocks.entries[index][position].block.as_ref()?;
         let plan = blocks.code[index][code].prepare(self.pc, &mut blocks.stats);
-        blocks.stats.segment_calls += u64::from(plan.has_scalar);
+        blocks.stats.segment_calls += u64::from(plan.scalar > 0);
+        blocks.stats.product_words += plan.products as u64;
         blocks.stats.interpreted += plan.calls.len() as u64;
         let mut host = BlockHost {
             vector: &mut self.vector,
@@ -770,9 +776,10 @@ impl Rsp {
         self.publication_owed = false;
         if let Some(tracking) = &mut blocks.tracking {
             let issued = &mut tracking.counts;
-            issued.generated += plan.generated as u64;
+            let generated = plan.scalar + plan.products;
+            issued.generated += generated as u64;
             issued.helpers += plan.calls.len() as u64;
-            issued.jumps += (block.covered - plan.generated - plan.calls.len()) as u64;
+            issued.jumps += (block.covered - generated - plan.calls.len()) as u64;
         }
         blocks.stats.runs += 1;
         blocks.stats.clocks += block.clocks;
