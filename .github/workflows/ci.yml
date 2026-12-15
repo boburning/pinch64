@@ -210,9 +210,11 @@ jobs:
       - name: Run desktop cartridges with paraLLEl-RDP
         if: steps.scope.outputs.native != 'false'
         run: cargo test --locked -p pinch64-desktop --features rdp,native-cpu --test cartridge --test control -- --nocapture
-      - name: Run libretro cartridges with the interim paraLLEl-RDP renderer
+      - name: Run the libretro native CPU and renderer checks
         if: steps.scope.outputs.native != 'false'
-        run: cargo test --locked -p pinch64-libretro --features rdp --test cartridge --test vulkan -- --nocapture
+        run: |
+          cargo test --locked -p pinch64-libretro --features native-cpu --lib
+          cargo test --locked -p pinch64-libretro --features rdp --test cartridge --test vulkan -- --nocapture
       - name: Run headless cartridge fields with paraLLEl-RDP
         if: steps.scope.outputs.native != 'false'
         run: cargo test --locked -p pinch64-headless --features rdp,native-cpu --test cartridge_run -- --nocapture
