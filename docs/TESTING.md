@@ -319,7 +319,11 @@ The initial end-to-end check runs two independent isolated sessions without
 colliding profiles, writable saves/Paks, devices, outputs or local endpoints.
 Exercise a structured startup failure, guest budget exhaustion, cancellation
 with held input and a supervised nonresponsive process. Verify owned-resource
-cleanup and preserve the last available evidence. Unavailable required
+cleanup and preserve the last available evidence. On Unix, the desktop
+control test `a_frozen_session_times_out_without_disturbing_its_peer` stops
+one of two sessions. It checks that the client's deadline expires, that the
+peer still steps and exits cleanly, that the supervisor reaps only its own
+process, and that the stale endpoint is removed so the path works again. Unavailable required
 capabilities cannot pass; qualified cold-start replay remains useful without
 renderer checkpoints. Broader platform, physical-device and sustained checks
 retain their existing cadence and acceptance owners. No universal PR matrix

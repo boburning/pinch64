@@ -1103,6 +1103,83 @@ fn sessions_are_isolated() {
     two.quit(&mut second);
 }
 
+/// A supervised process timeout (docs/AGENT_TESTING.md, "Session control and
+/// observations"): one of two sessions stops responding. Its client's host
+/// deadline gives an explicit timeout while the last completed reply stays
+/// available, the peer keeps working, and the supervisor reaps only its own
+/// process and then its stale control file, after which the path is usable
+/// again.
+#[cfg(unix)]
+#[test]
+fn a_frozen_session_times_out_without_disturbing_its_peer() {
+    let dir = out_dir("desktop-control-frozen");
+    let image = probe(false, false);
+    let mut frozen = Desktop::launch(&dir, "frozen", &image, &[]);
+    let peer = Desktop::launch(&dir, "peer", &image, &[]);
+    // The endpoint names its process, so a supervisor can tell its own
+    // session from another one at the same path.
+    assert_eq!(frozen.info["pid"], json!(frozen.child.id()));
+    let (mut stuck, frozen_hello) = frozen.client();
+    let (mut other, _) = peer.client();
+    stuck.attach("p1", 1);
+    other.attach("p1", 1);
+    let last = stuck.step(1);
+    other.step(1);
+
+    let signal = |name: &str, pid: u32| {
+        let status = Command::new("kill")
+            .args([name, &pid.to_string()])
+            .status()
+            .unwrap();
+        assert!(status.success(), "kill {name} {pid}");
+    };
+    signal("-STOP", frozen.child.id());
+    // The request is sent but never answered within the host deadline.
+    let deadline = Duration::from_millis(500);
+    // The reader and writer share one socket and so one read timeout.
+    stuck.writer.set_read_timeout(Some(deadline)).unwrap();
+    stuck.next += 1;
+    let request = json!({ "op": "step", "fields": 1, "id": stuck.next });
+    writeln!(stuck.writer, "{request}").unwrap();
+    let started = Instant::now();
+    let error = stuck.reader.read_line(&mut String::new()).unwrap_err();
+    assert!(
+        matches!(
+            error.kind(),
+            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+        ),
+        "{error}"
+    );
+    assert!(started.elapsed() >= deadline);
+    // The last completed reply is still the session's evidence.
+    assert_eq!(last["fields"][0]["field"], json!(0), "{last}");
+
+    // The peer's guest, pads and exit are unaffected.
+    let second = other.step(1);
+    assert_eq!(second["fields"][0]["field"], json!(1), "{second}");
+    assert_eq!(other.guest_ports()[0], read(0, 0, 0));
+    peer.quit(&mut other);
+
+    // Only the owned, stopped process is killed and reaped. Its endpoint
+    // outlives it and blocks the path until the supervisor removes it.
+    frozen.child.kill().unwrap();
+    let status = frozen.child.wait().unwrap();
+    assert!(!status.success());
+    assert!(
+        frozen.control.exists(),
+        "a killed session cannot remove its endpoint"
+    );
+    let stale: Value =
+        serde_json::from_str(&std::fs::read_to_string(&frozen.control).unwrap()).unwrap();
+    assert_eq!(stale["pid"], frozen.info["pid"]);
+    drop(stuck);
+    std::fs::remove_file(&frozen.control).unwrap();
+    let restarted = Desktop::launch(&dir, "frozen", &image, &[]);
+    let (mut client, hello) = restarted.client();
+    assert_ne!(hello["session"], frozen_hello["session"]);
+    restarted.quit(&mut client);
+}
+
 #[test]
 fn a_controlled_session_records_and_replays_its_controllers() {
     let dir = out_dir("desktop-control-record");
