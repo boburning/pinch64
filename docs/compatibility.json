@@ -1479,6 +1479,76 @@
           "compared_with": "tetris64-jp-first-line"
         }
       ]
+    },
+    {
+      "title": "Paper Mario",
+      "revision": "0",
+      "region": "NTSC-U",
+      "image": "Privately held retail cartridge image",
+      "sha256": null,
+      "save_board": "FlashRAM 128 KiB",
+      "observations": [
+        {
+          "id": "paper-mario-us-partner",
+          "origin": "project",
+          "tested_at": "2026-12-14",
+          "build": "e5e4d40706ab697c660be9de49946a94dd741a6b",
+          "host": "Linux x86-64 on WSL2, Ryzen 7 5700X, Rust 1.100.1 release, Mesa 25.2.8 llvmpipe Vulkan 1.4.318, imported RDRAM",
+          "adapter": "headless rdp",
+          "cpu": "reference",
+          "rdram_mib": 4,
+          "setup": "Cold boot from a copy of the normalized RetroPie chapters 1–4 FlashRAM pack. Scripted controller on port 1 without a Pak, other ports empty. RSP blocks off.",
+          "scenario": "Load file four with Bow. Switch to Parakarry in the party menu, jump into the save block and confirm Save.",
+          "level": "Gameplay demonstrated",
+          "outcome": "passed",
+          "result": "The game reported a completed save after 2,113 requests. It polled the controller in 2,101 requests, produced 2,107 VI fields and 1,120,821 PCM frames, and changed 243 bytes in the FlashRAM export.",
+          "limits": "The supplied file already contained chapter progress and 999 coins. The test covers one unpaced route with guest audio. Earlier chapters, host playback and sustained speed remain unverified.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7722364150"
+          ]
+        },
+        {
+          "id": "paper-mario-us-partner-native",
+          "origin": "project",
+          "tested_at": "2026-12-14",
+          "build": "e5e4d40706ab697c660be9de49946a94dd741a6b",
+          "host": "Linux x86-64 on WSL2, Ryzen 7 5700X, Rust 1.100.1 release, Mesa 25.2.8 llvmpipe Vulkan 1.4.318, imported RDRAM",
+          "adapter": "headless rdp",
+          "cpu": "Cranelift with reference fallback",
+          "rdram_mib": 4,
+          "setup": "Cold boot from a copy of the normalized RetroPie chapters 1–4 FlashRAM pack. Scripted controller on port 1 without a Pak, other ports empty. Local RSP blocks enabled.",
+          "scenario": "Load file four with Bow. Switch to Parakarry in the party menu, jump into the save block and confirm Save.",
+          "level": "Gameplay demonstrated",
+          "outcome": "passed",
+          "result": "The recorded controller polls, scanouts, guest audio, final state digest and FlashRAM bytes matched the reference run. Generated CPU code retired 159,066,745 instructions and fallback retired 2,325,309,626. The RSP engine called generated scalar code 55,292,168 times. Omitting only the final confirmation left the game at the prompt with the original save bytes.",
+          "limits": "This seeded route checks agreement across two execution paths. It leaves hardware accuracy, real-time speed and the rest of the game unverified.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7722364150"
+          ],
+          "compared_with": "paper-mario-us-partner"
+        },
+        {
+          "id": "paper-mario-us-partner-reload",
+          "origin": "project",
+          "tested_at": "2026-12-14",
+          "build": "e5e4d40706ab697c660be9de49946a94dd741a6b",
+          "host": "Linux x86-64 on WSL2, Ryzen 7 5700X, Rust 1.100.1 release, Mesa 25.2.8 llvmpipe Vulkan 1.4.318",
+          "adapter": "SDL desktop with offscreen video and dummy audio",
+          "cpu": "Cranelift with reference fallback, then reference on cold reload",
+          "rdram_mib": 4,
+          "setup": "Use the same file four and controller script in a fresh profile with the normal desktop save writer. Enable local RSP blocks for the write. Start another process with a copy of the saved bytes and RSP blocks off.",
+          "scenario": "Switch from Bow to Parakarry, confirm Save, exit and load file four again. Check which partner stands beside Mario at the same save block.",
+          "level": "Gameplay demonstrated",
+          "outcome": "passed",
+          "result": "The desktop writer produced the same 128 KiB as the two headless runs. After 1,570 requests from a cold restart Mario had Parakarry with him. The original file loaded Bow at that point. The reload left the save unchanged.",
+          "limits": "The save came from an uninterrupted replay. This covers an orderly exit and ordinary FlashRAM reload on one host. Power loss, Qt import, physical controls and audible output remain untested here.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/38#issuecomment-7722241726",
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7722364150"
+          ],
+          "compared_with": "paper-mario-us-partner-native"
+        }
+      ]
     }
   ]
 }
