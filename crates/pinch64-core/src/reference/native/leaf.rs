@@ -310,7 +310,6 @@ pub(super) fn decode(
             RegionData::None
         } else {
             RegionData::ReadOnly {
-                caller_len: caller.len(),
                 inputs: inputs.into(),
                 divides: divides.into(),
             }

@@ -159,7 +159,6 @@ enum RegionData {
     Indexed(indexed::Indexed),
     Fill(fill::Fill),
     ReadOnly {
-        caller_len: usize,
         inputs: Box<[ReadWord]>,
         /// One-based retirements of signed word divides on the full path.
         divides: Box<[u8]>,
@@ -387,7 +386,12 @@ impl Machine {
                 })
             };
             let mut plan = decoded.map_or(Plan::Unsupported, |region| {
-                region.compile(&mut engine.stats, words, cop0)
+                region.compile(
+                    &mut engine.stats,
+                    words,
+                    cop0,
+                    leaf.map(|_| caller_len as usize),
+                )
             });
             // A split-coordinate lookup already has a full hit path. On
             // a miss the same live words can still form the first address.
@@ -395,7 +399,7 @@ impl Machine {
                 && let RegionData::Indexed(indexed) = &mut region.data
                 && let Some(prefix) =
                     lookup_prefix(words, start, cop0, PrefixStart::Registers { minimum: 6 })
-                && let Plan::Ready(prefix) = prefix.compile(&mut engine.stats, words, cop0)
+                && let Plan::Ready(prefix) = prefix.compile(&mut engine.stats, words, cop0, None)
             {
                 debug_assert!(region.side_exits.is_empty());
                 region.side_exits = prefix.side_exits;
@@ -772,9 +776,7 @@ impl Machine {
                 0,
                 limit,
             ),
-            RegionData::ReadOnly {
-                inputs, divides, ..
-            } => {
+            RegionData::ReadOnly { inputs, divides } => {
                 let cost = if timed {
                     u64::from(cpu_stall::DIVIDE_WORD) * divides.len() as u64
                 } else {
@@ -935,14 +937,20 @@ struct DecodedLoop {
 }
 
 impl DecodedLoop {
-    fn compile(self, stats: &mut NativeCpuStats, words: &[u32], cop0: &super::Cop0) -> Plan {
+    fn compile(
+        self,
+        stats: &mut NativeCpuStats,
+        words: &[u32],
+        cop0: &super::Cop0,
+        leaf_start: Option<usize>,
+    ) -> Plan {
         let (delay_slot, body) = self.operations.split_last().expect("loop has a slot");
         let (side_exits, prefixes): (Vec<_>, Vec<_>) = self.side_exits.into_iter().unzip();
         // The caller has no loads. All but the closing branch pair
         // retire before the leaf, stored after the caller in the plan.
         // A paired likely head counts as one retirement on the continuing
         // path and never executes a memory slot there.
-        let (path, before) = if let RegionData::ReadOnly { caller_len, .. } = self.data {
+        let (path, before) = if let Some(caller_len) = leaf_start {
             (&words[caller_len..], caller_len - 2)
         } else if self.annul_head_slot {
             (&words[2..], 1)
