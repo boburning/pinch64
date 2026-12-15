@@ -56,6 +56,7 @@ fn main() {
         "native/queued-render-pass.patch",
         "native/frontend-workers.patch",
         "native/command-ring-wait.patch",
+        "native/cycle1-texel1.patch",
     ];
     let granite_patches = [
         "native/host-texture-allocation.patch",

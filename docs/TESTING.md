@@ -1312,6 +1312,15 @@ compilation cost comparison without a simulated budget limit.
 The [backend tests](../crates/pinch64-native/src/block.rs) also refuse
 each transfer in turn and check which registers and handler calls are visible.
 
+The [checked arithmetic tests](../crates/pinch64-core/src/reference/native_tests/hot_checked.rs)
+exercise word and doubleword limits, including noncanonical upper halves
+and discarded results. Check the exact prefix before overflow, any pending
+load, and the branch decision after multiple passes. Restore and retry the
+fault in ordinary execution. Check Cause, EPC and unchanged registers.
+An annulled slot must never raise the exception. The
+[`checked` workload](../tools/bench/README.md) has a hand-derived 64-bit
+result for the nonfaulting path.
+
 The [doubleword tests](../crates/pinch64-core/src/reference/native_tests/hot_doubleword.rs)
 load a high-bit value and all ones, then check dirty cache bytes, unchanged
 backing memory and load and store interlocks. Refuse an SD in a taken slot,

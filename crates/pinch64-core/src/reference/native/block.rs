@@ -14,8 +14,9 @@ use crate::{
     cop0::Cop0,
     cop1::{Cop1Arithmetic, Cop1Condition, Cop1MemoryOp},
     dcache::DataCache,
+    integer_ir::CheckedArithmetic,
 };
-use pinch64_native::block::{BlockLimit, CompiledBlock, Step};
+use pinch64_native::block::{BlockLimit, CheckedArithmetic as NativeChecked, CompiledBlock, Step};
 use std::time::Instant;
 
 // Per-engine host budgets. Profiling recurring dispatch PCs favored waiting
@@ -263,6 +264,25 @@ fn decode(
             },
             None,
         ),
+        Action::CheckedArithmetic {
+            output,
+            operation,
+            left,
+            right,
+        } => (
+            Step::Checked {
+                output,
+                operation: match operation {
+                    CheckedArithmetic::WordAdd => NativeChecked::WordAdd,
+                    CheckedArithmetic::WordSubtract => NativeChecked::WordSubtract,
+                    CheckedArithmetic::DoublewordAdd => NativeChecked::DoublewordAdd,
+                    CheckedArithmetic::DoublewordSubtract => NativeChecked::DoublewordSubtract,
+                },
+                left: lower_operand(left),
+                right: lower_operand(right),
+            },
+            None,
+        ),
         Action::Merge {
             register,
             base,
@@ -379,7 +399,9 @@ fn discover(
                 && let Some(slot_op) = IntegerOp::lower(slot, Some(cop0))
                 // The live link after the slot must still be the one JR sampled.
                 && (!matches!(target, Target::LinkRegister) || match slot_op.0 {
-                    Action::Write { output, .. } | Action::Load { output, .. } => output != 31,
+                    Action::Write { output, .. }
+                    | Action::CheckedArithmetic { output, .. }
+                    | Action::Load { output, .. } => output != 31,
                     Action::Store { .. } => true,
                     _ => false,
                 })
@@ -838,8 +860,8 @@ impl Machine {
                     stall.pending = 1;
                 }
             } else {
-                // The conditional retired, but a refused transfer must
-                // retry as its slot, including exception PC/BD attribution.
+                // The branch retired. Retry the refused instruction as
+                // its slot, including exception PC/BD attribution.
                 self.cpu.delay_slot = Some(slot);
             }
         }

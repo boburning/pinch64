@@ -115,6 +115,55 @@ fn native_fallthrough_stops_before_a_disabled_cop1_slot_even_without_a_wait() {
 }
 
 #[test]
+fn native_fallthrough_attributes_overflow_on_either_side_of_the_slot() {
+    // ADDI t3, t3, 1. The same live overflow can be the slot of a
+    // taken or untaken branch, or the first step after a completed pair.
+    const INC: u32 = 0x216b_0001;
+    for (slot, sum, input, resume) in [
+        (INC, SUM, 8192, Some(at(24))),
+        (INC, SUM, 8191, Some(at(32))),
+        (CLEAR, INC, 8192, None),
+    ] {
+        let (mut machine, mut engine) = row_loop(SKIP_LAST, slot, sum, 15 * 10 + 8);
+        machine.cpu.gpr[8] = input;
+        machine.cpu.gpr[11] = 0x7fff_ffff;
+        let mut reference = copy(&machine);
+        let pending = resume.map(|resume_pc| DelaySlot {
+            branch_pc: at(16),
+            resume_pc,
+        });
+        let completed = pending.is_none().then_some(DelaySlot {
+            branch_pc: at(16),
+            resume_pc: at(24),
+        });
+        let n = if pending.is_some() { 5 } else { 6 };
+        assert_eq!(
+            machine.run_native_block(&budget(100), 0, &mut engine),
+            Some((n, completed))
+        );
+        assert_eq!(machine.cpu.delay_slot, pending);
+        assert_eq!(machine.cpu.gpr[11], 0x7fff_ffff);
+        assert_eq!(reference.run(budget(n)).retired, n);
+        assert_eq!(machine.state_digest(), reference.state_digest());
+        let report = machine.run_native(budget(1), &mut engine);
+        assert_eq!(report.exit, ExecutionExit::ArithmeticOverflowDelivered);
+        assert_eq!(report.retired, 0);
+        let exception = machine.exception_registers().unwrap();
+        assert_eq!(
+            exception.epc,
+            if pending.is_some() { at(16) } else { at(24) }
+        );
+        assert_eq!(
+            exception.cause & 0x8000_007c,
+            if pending.is_some() { 0x8000_0030 } else { 0x30 }
+        );
+        assert_eq!(machine.cpu.gpr[11], 0x7fff_ffff);
+        assert_eq!(report, reference.run(budget(1)));
+        assert_eq!(machine.state_digest(), reference.state_digest());
+    }
+}
+
+#[test]
 fn native_fallthrough_keeps_both_prefixes_of_a_joined_decision() {
     let (hot, mut engine) = row_loop(SKIP_LAST, CLEAR, SUM, 15 * 10 + 8);
     let start = hot.cpu.time.ticks();
