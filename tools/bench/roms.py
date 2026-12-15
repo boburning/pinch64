@@ -14,6 +14,7 @@ Each image is the repository's libdragon compatibility IPL3 fixture
 - palette.z64: expands cached byte indices through a word palette into uncached halfwords.
 - clock.z64: measures consecutive Count samples and masks the live Status word.
 - filter.z64: sums and counts interior values in rows of sixteen.
+- checked.z64: accumulates signed bytes with overflow-checking arithmetic.
 - compare.z64: counts exact single-precision comparisons through FCSR.
 - bc1.z64: counts the same comparisons through live BC1TL slots.
 - dot.z64: accumulates pairs of single-precision products through the data cache.
@@ -271,6 +272,24 @@ def compare(branch=False):
     return code + [0] * 16
 
 
+def checked():
+    # Revisit four signed bytes. Bias each by 129, then accumulate
+    # their running word sum into a doubleword, less one per sample.
+    code = program_vi() + [lui(T4, 0x8020), lui(T7, 0xA030),
+                           lui(T0, 0x8001), ori(T0, T0, 0x7FFF), sw(T0, 0, T4)]
+    outer = len(code)
+    code += [addiu(T1, 0, 0), addiu(T3, 0, 16384), addiu(T5, 0, 0), addiu(T6, 0, 0)]
+    code += [andi(T2, T1, 3), addu(T2, T2, T4),
+             i_type(0x20, T2, T0, 0), i_type(0x08, T0, T0, 129),  # lb, addi
+             r_type(T5, T0, T5, 0, 0x20),  # add t5, t5, t0
+             r_type(T6, T5, T6, 0, 0x2C),  # dadd t6, t6, t5
+             i_type(0x08, T1, T1, 1), bne(T1, T3, -8),
+             i_type(0x18, T6, T6, -1)]  # daddi in the slot
+    code += [i_type(0x3F, T7, T6, 0)]  # sd t6, 0(t7)
+    code += branch_back(code, outer)
+    return code + [0] * 16
+
+
 def dot():
     # Accumulate 8,192 pairs of exact single-precision products. The first
     # factor alternates between 1.5 and 2, so the multiply latency changes.
@@ -503,7 +522,8 @@ def main():
                         ("weighted", weighted), ("palette", palette), ("clock", clock),
                         ("streams", streams),
                         ("compare", compare), ("bc1", lambda: compare(branch=True)),
-                        ("filter", filtered_sum), ("dot", dot), ("scale", scale),
+                        ("filter", filtered_sum), ("checked", checked),
+                        ("dot", dot), ("scale", scale),
                         ("folded", folded), ("phases", phases), ("ring", ring),
                         ("ring8", lambda: ring(1)), ("ring16", lambda: ring(2)),
                         ("ring64", lambda: ring(8)), ("ring-cop1", lambda: ring(8, cop1=True)),

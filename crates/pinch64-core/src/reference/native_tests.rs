@@ -31,6 +31,8 @@ mod hot_backedge;
 mod hot_bc1;
 #[path = "native_tests/hot_block.rs"]
 mod hot_block;
+#[path = "native_tests/hot_checked.rs"]
+mod hot_checked;
 #[path = "native_tests/hot_compare.rs"]
 mod hot_compare;
 #[path = "native_tests/hot_cop0.rs"]
