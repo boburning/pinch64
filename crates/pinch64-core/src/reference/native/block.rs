@@ -106,6 +106,10 @@ struct Block {
 }
 
 impl Cache {
+    pub(super) fn has_charges(&self) -> bool {
+        self.charges != 0
+    }
+
     pub(super) fn for_restart(mut self) -> Self {
         let mut charges = 0;
         for site in &mut self.sites {

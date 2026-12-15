@@ -901,6 +901,7 @@ The report is printed once the field requests have run. Exit status 1 means
 a halt without `--until-output`, a missing requested output marker,
 an unmatched or unobservable `--until-memory` objective,
 an unmet `--require-native-retirement` or `--require-rsp-segment` check,
+an unreached `--cpu-interval` or CPU compilation during a stopped interval,
 a range that is not observable guest memory (its `sha256` is `null`),
 no completed field when `--vi-memory` was requested,
 an unconfirmed `--scanout` export because there was no scanout or a write
@@ -1220,7 +1221,8 @@ reference CPU runs. It aggregates across IMEM contents. A claim about
 particular microcode still needs its identity and a matching interval.
 
 G4 requires runtime compilation actually disabled, with the missing-code policy
-exercised. It may retain interpretation. G5 additionally needs an explicit
+exercised. It may retain interpretation. A [stopped CPU interval](#measure-a-native-cpu-interval)
+tests this condition for one engine and part of one session. G5 additionally needs an explicit
 reachable-code/transform/indirect-flow closure argument for admitted content and
 enforced assumptions; finite traces, a completed campaign or 100% observed native
 coverage are insufficient. Native routine/service substitution has separate D30
@@ -1757,6 +1759,35 @@ guest work, including a prefix before a side exit. Compilation and immediate
 exits alone fail with status 1 and keep the report. Other requirements still
 apply. A pass permits ordinary fallback and establishes no minimum coverage
 fraction or speed. Omit the flag to measure fallback-only workloads.
+
+#### Measure a native CPU interval
+
+With `--engine native`, run the same workload with `--cpu-interval demand:N`
+and `--cpu-interval stop:N`. Use a decimal count of completed requests,
+including blank requests, from zero through one less than `--fields`.
+Both runs use demand compilation up to that boundary. The second then
+disables CPU compilation for the rest of the run. Use `stop:0` for ordinary
+execution from boot with the native engine's retirement accounting.
+The guard checks on existing code still apply. Unseen or changed code
+can always use ordinary execution. Neither option changes RSP compilation.
+
+The optional `execution.interval` gives `policy`, `after_request`, and
+`status`. When `measured`, its entry, zero-retirement entry, retirement,
+compiled region, byte and compilation time counters cover only the
+remaining requests. Outer counters still cover the whole run.
+`compilation_attempts` counts CPU compiler calls including failed ones.
+Cached refusals can recur without another compiler call. `elapsed_ns` is
+wall time from just before the next request through the last request's
+diagnostics, including any later roundtrip. A restore at the starting
+boundary precedes measurement. Final exports and report formatting follow it.
+
+An early marker can prevent the next request. In that case the interval
+has status `not_reached`, no measurements and exit status 1. A compiler
+call in a stopped interval also fails the run. With an interval,
+`--require-native-retirement` checks only work during the interval.
+See the [paired comparison](../tools/bench/README.md#measure-cpu-compilation-and-reuse)
+for changes in code coverage and time. This same-process experiment does
+not exercise loading prepared code or operating-system restrictions on JITs.
 
 #### RSP issue attribution
 

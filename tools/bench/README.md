@@ -458,6 +458,39 @@ and raw retail output out of shared evidence, as the
 and [compatibility evidence](../../docs/TESTING.md#compatibility-evidence-levels)
 describe; publish only cleared aggregates such as fields/s.
 
+### Measure CPU compilation and reuse
+
+Use the [CPU interval](../../docs/TESTING.md#measure-a-native-cpu-interval)
+to compare continued demand compilation with guarded reuse and ordinary
+execution. Repeat `--cpu-interval` once per build, in build order. Use
+`none` to omit measurement on an arm, including any reference arm.
+This example compares the same executable from two points on either
+side of the workload change in `phases`.
+
+```sh
+exe="$comparison/candidate/pinch64"
+for n in 12 16; do
+  python3 -I tools/bench/bench.py --fields 26 --runs 4 --timeout 30 --format json \
+    --engine native --engine native --cpu-interval "demand:$n" --cpu-interval "stop:$n" \
+    "$comparison/phases.z64" "$exe" "$exe" > "$comparison/phases-$n.json"
+done
+```
+
+Check the `0x300000:002100007bbae000` guest marker separately. An early marker can
+end a run before its interval. Check the number of compiler calls, generated
+and ordinary retirements and elapsed time in each sample's `stats.interval`.
+Look for work missed by the stopped engine when a new loop appears, then
+repeat after the loop has had time to compile. Try `stop:0` to check a cold
+start and `--arg=--roundtrip-after=16` to check a restore.
+
+The comparator checks the requested policy, boundary, counters and guest
+clock limits for both parts of the run. Samples with the same boundary
+must agree on `cpu_interval_total_retired`. The corresponding
+`cpu_interval_native_retirement_fraction` is the generated share, or
+`null` for no retirements. Keep preparation cost and full-process wall
+time alongside the interval samples. Compiling less can slow a run when
+ordinary execution costs more than the saved work.
+
 ### Compare RSP execution
 
 Stage a headless build with `--features native-rsp`. Repeat `--rsp-blocks`

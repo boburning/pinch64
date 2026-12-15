@@ -79,6 +79,12 @@ impl NativeCpu {
         self.compilation_stopped = true;
     }
 
+    pub(super) fn fallback_only(&self) -> bool {
+        // Skip native dispatch on a cold, stopped engine. After a restart
+        // there can be charged blocks even with fresh compilation stats.
+        self.compilation_stopped && self.stats.compiled_regions == 0 && !self.blocks.has_charges()
+    }
+
     /// Start a new timeline after a cold reset of the same cartridge. Only
     /// productive resident blocks survive, subject to the usual live guards.
     /// Loop plans, warmup counts and execution statistics start fresh.

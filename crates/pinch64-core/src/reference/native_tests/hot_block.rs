@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use super::{
-    LOOP_PC, Machine, NativeCpu, PhysicalAddress, VirtualAddress, boot_payload_at, budget,
-    check_dirty_cache_bytes, copy,
+    DelaySlot, LOOP_PC, Machine, NativeCpu, PhysicalAddress, VirtualAddress, boot_payload_at,
+    budget, check_dirty_cache_bytes, copy,
 };
 
 const BASE: u32 = 0x2680;
@@ -67,6 +67,53 @@ fn warm() -> (Machine, NativeCpu) {
     assert_eq!(machine.cpu.pc, LOOP_PC);
     assert!(engine.stats().retired > 0);
     (machine, engine)
+}
+
+#[test]
+fn stopped_compiler_skips_cold_dispatch_and_preserves_blocks_under_pressure() {
+    let mut cold = NativeCpu::default();
+    cold.stop_compiling();
+    assert!(cold.fallback_only());
+    let mut machine = boot();
+    let mut ordinary = copy(&machine);
+    let request = budget(9 * 8192);
+    assert_eq!(
+        machine.run_native(request, &mut cold),
+        ordinary.run(request)
+    );
+    assert_eq!(machine.state_digest(), ordinary.state_digest());
+    assert_eq!(cold.stats().reference_retired, 9 * 8192);
+    assert_eq!(cold.stats().compilation_attempts, 0);
+    assert_eq!(cold.stats().entries, 0);
+
+    let (mut machine, mut prepared) = warm();
+    prepared.stop_compiling();
+    prepared.restart();
+    assert!(!prepared.fallback_only());
+    assert_eq!(prepared.blocks.exhaust_compilation_budget(), 1);
+    let mut pressure = copy(&machine);
+    pressure.cpu.pc = VirtualAddress(LOOP_PC.0 + 0x1000);
+    // An ordinary full cache would reclaim the block after this many misses.
+    for _ in 0..=u16::MAX {
+        assert_eq!(
+            pressure.run_native_block(&budget(9), 0, &mut prepared),
+            None
+        );
+    }
+    assert_eq!(
+        machine.run_native_block(&budget(9), 0, &mut prepared),
+        Some((
+            9,
+            Some(DelaySlot {
+                branch_pc: VirtualAddress(LOOP_PC.0 + 7 * 4),
+                resume_pc: LOOP_PC,
+            })
+        ))
+    );
+    assert_eq!(machine.observe_cpu().delay_slot, None);
+    assert_eq!(machine.cpu.pc, LOOP_PC);
+    assert_eq!(prepared.stats().reused_retired, 9);
+    assert_eq!(prepared.stats().compilation_attempts, 0);
 }
 
 #[test]

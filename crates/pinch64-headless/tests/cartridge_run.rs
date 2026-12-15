@@ -773,37 +773,57 @@ fn stopping_cpu_compilation_keeps_guarded_code_across_a_roundtrip() {
     let (ordinary, baseline) = run_json(&rom, &args);
     assert!(ordinary.status.success(), "{baseline}");
     for after in [0, 2] {
-        let mut options = args.to_vec();
-        let cutoff = after.to_string();
-        options.extend([
-            "--engine",
-            "native",
-            "--stop-cpu-compilation-after",
-            &cutoff,
-        ]);
-        if after != 0 {
-            options.push("--require-native-retirement");
+        let mut retired = None;
+        for policy in ["demand", "stop"] {
+            let mut options = args.to_vec();
+            let cutoff = format!("{policy}:{after}");
+            options.extend(["--engine", "native", "--cpu-interval", &cutoff]);
+            if after != 0 {
+                options.push("--require-native-retirement");
+            }
+            let (output, mut report) = run_json(&rom, &options);
+            assert!(output.status.success(), "{report}");
+            let execution = report.as_object_mut().unwrap().remove("execution").unwrap();
+            let span = &execution["interval"];
+            assert_eq!(span["status"], "measured");
+            assert_eq!(span["policy"], policy);
+            assert_eq!(span["after_request"], after);
+            let generated = span["native_retired"].as_u64().unwrap();
+            let total = generated + span["reference_retired"].as_u64().unwrap();
+            assert_eq!(*retired.get_or_insert(total), total);
+            if policy == "stop" {
+                for counter in [
+                    "compilation_attempts",
+                    "compiled_bytes",
+                    "compiled_regions",
+                    "compilation_ns",
+                ] {
+                    assert_eq!(span[counter], 0, "{span}");
+                }
+            }
+            if after == 0 {
+                for counter in [
+                    "entries",
+                    "native_retired",
+                    "reference_retired",
+                    "compiled_bytes",
+                    "compiled_regions",
+                    "compilation_ns",
+                ] {
+                    assert_eq!(span[counter], execution[counter]);
+                }
+                if policy == "stop" {
+                    assert_eq!(execution["entries"], 0);
+                    assert_eq!(generated, 0);
+                } else {
+                    assert!(span["compilation_attempts"].as_u64().unwrap() > 0);
+                    assert!(generated > 0);
+                }
+            } else {
+                assert!(generated > 0 && generated < execution["native_retired"].as_u64().unwrap());
+            }
+            assert_eq!(report, baseline);
         }
-        let (output, mut report) = run_json(&rom, &options);
-        assert!(output.status.success(), "{report}");
-        let execution = report.as_object_mut().unwrap().remove("execution").unwrap();
-        let stop = &execution["compilation_stop"];
-        assert_eq!(stop["status"], "stopped");
-        assert_eq!(stop["after_request"], after);
-        assert_eq!(stop["compilation_attempts"], 0);
-        if after == 0 {
-            assert_eq!(execution["entries"], 0);
-            assert_eq!(execution["compiled_bytes"], 0);
-            assert_eq!(execution["compiled_regions"], 0);
-            assert_eq!(execution["compilation_ns"], 0);
-            assert_eq!(execution["native_retired"], 0);
-            assert_eq!(stop["native_retired"], 0);
-            assert_eq!(stop["reference_retired"], execution["reference_retired"]);
-        } else {
-            let reused = stop["native_retired"].as_u64().unwrap();
-            assert!(reused > 0 && reused < execution["native_retired"].as_u64().unwrap());
-        }
-        assert_eq!(report, baseline);
     }
 }
 
@@ -817,8 +837,8 @@ fn stopping_cpu_compilation_requires_a_continuation_and_excludes_warmup_credit()
         "4",
         "--engine",
         "native",
-        "--stop-cpu-compilation-after",
-        "2",
+        "--cpu-interval",
+        "stop:2",
     ];
     // The green fill retires generated code before settling into the idle loop.
     let (required, report) = run_json(
@@ -828,8 +848,8 @@ fn stopping_cpu_compilation_requires_a_continuation_and_excludes_warmup_credit()
     assert_eq!(required.status.code(), Some(1), "{report}");
     assert!(String::from_utf8_lossy(&required.stderr).contains("--require-native-retirement"));
     assert!(report["execution"]["native_retired"].as_u64().unwrap() > 0);
-    let stop = &report["execution"]["compilation_stop"];
-    assert_eq!(stop["status"], "stopped");
+    let stop = &report["execution"]["interval"];
+    assert_eq!(stop["status"], "measured");
     assert_eq!(stop["native_retired"], 0);
 
     let (early, report) = run_json(
@@ -839,8 +859,8 @@ fn stopping_cpu_compilation_requires_a_continuation_and_excludes_warmup_credit()
     assert_eq!(early.status.code(), Some(1), "{report}");
     assert_eq!(report["memory_objective"]["status"], "matched");
     assert_eq!(
-        report["execution"]["compilation_stop"],
-        serde_json::json!({"after_request": 2, "status": "not_reached"})
+        report["execution"]["interval"],
+        serde_json::json!({"after_request": 2, "policy": "stop", "status": "not_reached"})
     );
 }
 
@@ -849,7 +869,14 @@ fn stopping_cpu_compilation_requires_a_continuation_and_excludes_warmup_credit()
 fn stopping_cpu_compilation_rejects_reference_or_no_remaining_request() {
     let scratch = Scratch::new("stop-cpu-invalid");
     let rom = scratch.file("idle.z64", &image(&IDLE, &[]));
-    for (engine, after, exit) in [("reference", "0", 2), ("native", "2", 1)] {
+    for (engine, after, exit) in [
+        ("reference", "stop:0", 2),
+        ("native", "demand:2", 1),
+        ("native", "stop:2", 1),
+        ("native", "other:0", 2),
+        ("native", "stop:+1", 2),
+        ("native", "demand:4294967296", 2),
+    ] {
         let output = pinch64(&[
             "cartridge",
             "run",
@@ -857,12 +884,12 @@ fn stopping_cpu_compilation_rejects_reference_or_no_remaining_request() {
             "2",
             "--engine",
             engine,
-            "--stop-cpu-compilation-after",
+            "--cpu-interval",
             after,
             rom.to_str().unwrap(),
         ]);
         assert_eq!(output.status.code(), Some(exit));
-        assert!(String::from_utf8_lossy(&output.stderr).contains("--stop-cpu-compilation-after"));
+        assert!(String::from_utf8_lossy(&output.stderr).contains("--cpu-interval"));
     }
 }
 

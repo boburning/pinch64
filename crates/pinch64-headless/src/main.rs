@@ -115,17 +115,18 @@ enum CartridgeAction {
         #[arg(long, value_enum, default_value_t = FieldEngine::Reference)]
         engine: FieldEngine,
         /// Require generated code to retire guest instructions during this run.
-        /// With --stop-cpu-compilation-after, require work after that boundary.
+        /// With --cpu-interval, require work after that boundary.
         /// Requires --engine native. Ordinary fallback remains enabled.
         #[cfg(feature = "native-cpu")]
         #[arg(long)]
         require_native_retirement: bool,
-        /// Stop compiling CPU code after N requests, keeping guarded entries.
-        /// Zero prevents compilation from boot. Requires --engine native and
-        /// N < --fields. RSP compilation is independent.
+        /// Measure native CPU work after N requests. Use demand:N to keep
+        /// compiling or stop:N to allow only guarded reuse and fallback.
+        /// stop:0 prevents CPU compilation from boot. Requires --engine native
+        /// and N < --fields. RSP compilation is independent.
         #[cfg(feature = "native-cpu")]
-        #[arg(long, value_name = "N")]
-        stop_cpu_compilation_after: Option<u32>,
+        #[arg(long, value_name = "POLICY:N", value_parser = run::parse_cpu_interval)]
+        cpu_interval: Option<run::CpuInterval>,
         /// Report RSP host block work and successful CPU-clocked RSP issues.
         #[cfg(feature = "native-rsp")]
         #[arg(long)]
@@ -378,12 +379,12 @@ fn main() -> ExitCode {
                 #[cfg(feature = "native-cpu")]
                 CartridgeAction::Run {
                     engine: FieldEngine::Reference,
-                    stop_cpu_compilation_after: Some(_),
+                    cpu_interval: Some(_),
                     ..
                 } => Cli::command()
                     .error(
                         clap::error::ErrorKind::ArgumentConflict,
-                        "--stop-cpu-compilation-after requires --engine native",
+                        "--cpu-interval requires --engine native",
                     )
                     .exit(),
                 #[cfg(feature = "native-cpu")]
@@ -405,7 +406,7 @@ fn main() -> ExitCode {
                     #[cfg(feature = "native-cpu")]
                     require_native_retirement,
                     #[cfg(feature = "native-cpu")]
-                    stop_cpu_compilation_after,
+                    cpu_interval,
                     #[cfg(feature = "native-rsp")]
                     rsp_block_stats,
                     #[cfg(feature = "native-rsp")]
@@ -441,7 +442,7 @@ fn main() -> ExitCode {
                     #[cfg(feature = "native-cpu")]
                     require_native_retirement,
                     #[cfg(feature = "native-cpu")]
-                    stop_cpu_compilation_after,
+                    cpu_interval,
                     #[cfg(feature = "native-rsp")]
                     rsp_block_stats,
                     #[cfg(feature = "native-rsp")]
