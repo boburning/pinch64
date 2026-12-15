@@ -208,8 +208,7 @@ impl Machine {
             }
             #[cfg(feature = "native-cpu")]
             let try_block = NATIVE && std::mem::take(&mut block_start);
-            if !INTEGER_IR && self.idle_hint && self.cpu.delay_slot.is_none() {
-                self.idle_hint = false;
+            if !INTEGER_IR && idle_probes.take_hint(self) {
                 // A leading RSP has already clocked a bounded window for
                 // a status poll. Self-branches keep their projection path.
                 if self.rsp_or_dma_active()
@@ -2263,13 +2262,7 @@ impl Machine {
             12 => instruction == 0,
             // Look for a short caller returning straight to its branch.
             // An immediate argument alone also matches hot arithmetic loops.
-            16..=88 => {
-                instruction >> 26 == 0
-                    && self.cpu.gpr[31] == slot.branch_pc.0
-                    && self
-                        .cached_kernel_instruction(slot.resume_pc)
-                        .is_some_and(poll::immediate_argument)
-            }
+            16..=88 => instruction >> 26 == 0 && self.cpu.gpr[31] == slot.branch_pc.0,
             // A long poll can end with a register move as well
             // as a NOP. SPECIAL leaves no Count or FPR forwarding.
             92..=504 => instruction >> 26 == 0,

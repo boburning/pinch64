@@ -112,14 +112,32 @@ fn timed_poll_retries_a_changing_caller_without_remembering_a_skip() {
     assert_eq!(m.state_digest(), changing);
     m.cpu.gpr[22] ^= 1;
     assert!(m.cached_poll_cost(&req, 500).is_some());
-    assert_eq!(probes.try_skip(&mut m, &req, 1), 0);
+    let now = m.cpu.time.ticks();
+    m.idle_hint = true;
+    assert!(!probes.take_hint(&mut m));
+    assert!(!m.idle_hint);
+    // Another PC and a new run request each qualify independently.
+    let mut other = copy(&m);
+    other.cpu.pc = VirtualAddress(LOOP_PC.0 + 4);
+    other.idle_hint = true;
+    assert!(probes.take_hint(&mut other));
     let mut fresh = copy(&m);
-    fresh.device_deadlines = fresh.next_device_deadlines();
-    assert!(Probes::default().try_skip(&mut fresh, &req, 1) > 0);
-    assert!(probes.try_skip(&mut m, &req, 2048) > 0);
+    assert_eq!(fresh.run(budget(500)).retired, 500);
+    assert!(fresh.idle_ticks_skipped() >= WORDS);
+
+    m.cpu.time = GuestTime::from_ticks(now + 8191);
+    m.idle_hint = true;
+    assert!(!probes.take_hint(&mut m));
+    m.cpu.time = GuestTime::from_ticks(now + 8192);
+    m.idle_hint = true;
+    assert!(probes.take_hint(&mut m));
+    m.device_deadlines = m.next_device_deadlines();
+    assert!(probes.try_skip(&mut m, &req, 1) > 0);
     // Even immediately after success the next probe must recheck the watch.
     m.cop0.as_mut().unwrap().watch_lo = DATA.0 | 1;
-    assert_eq!(probes.try_skip(&mut m, &req, 4096), 0);
+    m.idle_hint = true;
+    assert!(probes.take_hint(&mut m));
+    assert_eq!(probes.try_skip(&mut m, &req, 2), 0);
 
     let mut m = warm(program());
     let mut probes = Probes::default();
@@ -127,6 +145,8 @@ fn timed_poll_retries_a_changing_caller_without_remembering_a_skip() {
     m.device_deadlines.idle = m.cpu.time.ticks() + 100;
     assert_eq!(probes.try_skip(&mut m, &req, 0), 0);
     m.device_deadlines = m.next_device_deadlines();
+    m.idle_hint = true;
+    assert!(probes.take_hint(&mut m));
     assert!(probes.try_skip(&mut m, &req, 1) > 0);
 }
 

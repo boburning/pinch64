@@ -26,6 +26,17 @@ pub(super) struct Probes {
 }
 
 impl Probes {
+    // Consume a rejected hint before doing any device or cache lookups.
+    // Keep an outstanding slot for ordinary execution, as on a cold entry.
+    pub(super) fn take_hint(&self, machine: &mut Machine) -> bool {
+        if !machine.idle_hint || machine.cpu.delay_slot.is_some() {
+            return false;
+        }
+        machine.idle_hint = false;
+        self.missed_call
+            .is_none_or(|(site, retry)| site != machine.cpu.pc || machine.cpu.time.ticks() >= retry)
+    }
+
     pub(super) fn try_skip(
         &mut self,
         machine: &mut Machine,
@@ -33,12 +44,6 @@ impl Probes {
         retired: u64,
     ) -> u64 {
         let pc = machine.cpu.pc;
-        if self
-            .missed_call
-            .is_some_and(|(site, retry)| site == pc && retired < retry)
-        {
-            return 0;
-        }
         let skipped = machine.skip_idle_loop(request, retired);
         // A near device boundary often leaves no room to try at all.
         // Avoid penalizing a caller for an imminent VI line.
@@ -49,18 +54,16 @@ impl Probes {
                 .idle
                 .saturating_sub(machine.cpu.time.ticks())
                 > MIN_ROOM
-            && machine
-                .cached_kernel_instruction(pc)
-                .is_some_and(immediate_argument)
         {
-            // Leave room for at least 16 complete poll bodies.
-            self.missed_call = Some((pc, retired.saturating_add(16 * MAX_ISSUES)));
+            // Include stalls in the retry interval so a caller doing
+            // slow device reads gets another chance as it settles.
+            self.missed_call = Some((pc, machine.cpu.time.ticks().saturating_add(8192)));
         }
         skipped
     }
 }
 
-pub(super) fn immediate_argument(word: u32) -> bool {
+fn immediate_argument(word: u32) -> bool {
     word & 0xffe0_0000 == 0x2400_0000 // ADDIU rt, zero, imm
 }
 
