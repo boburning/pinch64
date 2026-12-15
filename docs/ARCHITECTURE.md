@@ -1318,6 +1318,59 @@ later boot stages and normal frontend launch are separate. See
 the [Mupen64Plus boot handoff comparator](https://github.com/mupen64plus/mupen64plus-core/blob/eb403312affbf1e17ad3338367e9a998b2dc90a0/src/device/pif/bootrom_hle.c),
 and the [libdragon fixture provenance](../crates/pinch64-core/tests/fixtures/README.md).
 
+### Supported cartridge boot variants
+
+This is the M2-02 statement of what normal boot supports. Normal boot
+means `start_cartridge_ipl3` and the host session built on it: the
+cartridge's own IPL3 runs after the IPL2 handoff above, with no
+console firmware file. Direct-load and supplied-ROM test entries are
+diagnostics and never count as retail boot compatibility.
+
+| Area | Supported | Not supported or not yet qualified |
+|---|---|---|
+| Image | z64, v64 and n64 byte orders with the standard PI timing word, 4 KiB to 252 MiB; identity is the SHA-256 of the normalized image | Other first words (refused as `UnknownSignature`); dumps padded or truncated differently are separate images |
+| Boot chip | CIC 6101, 6102/7101, 7102, 6103/7103, 6105/7105 (with the PIF challenge) and 6106/7106, identified by IPL2 checksum | Modified IPL3s that match no family (refused before any code runs); live serial CIC exchanges and the boot watchdog; 5167, 64DD, Aleck64 and iQue |
+| Boot code | Retail IPL3s of those families and libdragon's production and compatibility IPL3s | Any other IPL3 needs a matching CIC checksum |
+| Region | NTSC by default; PAL for destination codes D, F, H, I, L, P, S, U, W, X, Y and Z; ED homebrew can declare region-free (NTSC) | MPAL (Brazil) consoles |
+| Memory | 4 MiB, or 8 MiB with the Expansion Pak, chosen at cold boot | Changing memory without a cold boot |
+| Save board | 4 and 16 Kibit EEPROM; 32 KiB, banked 96 KiB and linear 128 KiB SRAM; 128 KiB FlashRAM (Matsushita and MX29L1100 IDs); the Joybus cartridge clock. Selected by the ED homebrew header or the retail board table (game code, region and revision) | Boards outside the table get no save device; exact physical write timing of every chip |
+| EEPROM mode | Timed by default: an accepted block programs for 562,500 ticks (6 ms) and the chip answers busy. Buffered, only by explicit choice for ED-declared homebrew EEPROM | Measured retail or flashcart commit time ([#27](https://github.com/boburning/pinch64/issues/27)) |
+
+**Evidence.** The redistributable libdragon IPL3 fixtures boot through
+normal boot, and authored guests on them read committed EEPROM, SRAM and
+FlashRAM after a cold restart: see `crates/pinch64-core/tests/cartridge_ipl3.rs`, `cartridge_eeprom.rs`
+and `cartridge_flashram.rs`. On the owner's 416 private images (Windows,
+`ac1193d`, 900 rendered fields, aggregates only), 413 passed CIC
+identification: 6102/7101 366, 6103/7103 23, 6105/7105 19, 6106/7106 3,
+6101 2. No retail image halted; the 3 refused images are translation
+patches with modified IPL3s
+([#39](https://github.com/boburning/pinch64/issues/39#issuecomment-7679303408)).
+No owned image uses CIC 7102. In the library save sweep, all 74 images
+that wrote their save booted again from it with the written bytes
+([#27](https://github.com/boburning/pinch64/issues/27#issuecomment-7560245150)).
+Super Mario 64 earned a star, saved it and showed it after a cold reopen
+in the Windows Qt player
+([#31](https://github.com/boburning/pinch64/issues/31#issuecomment-7732824199)).
+
+**Known save limit.** Homebrew that writes EEPROM blocks back to back
+without polling busy loses the extra writes in Timed mode. JUIC'N 64
+v1.0 shows it: its high-score table is lost or left with a bad checksum
+by default, and it keeps a new first place across a fresh process when
+opened buffered (`compatibility.json`, `juicin-ntsc-qt-ranked-buffered`).
+The owner chose an explicit option over automatic switching or title
+rules. Whether real chips reject those writes is unmeasured.
+
+**Inputs for the [M4-01 resolver](#automatic-hardware-configuration).**
+All are available before a machine starts:
+`CartridgeImage::check_layout` and `from_bytes` (format and identity),
+`CartridgeCic::identify` (bootability), `CartridgeImage::save_board`
+(device, capacity and whether the ED header or the table chose it),
+`supports_buffered_eeprom`, `has_joybus_clock`, `ExpansionPakUse` and
+`AutoPak` (memory and Pak evidence). `LaunchHardware::for_play` applies
+memory and EEPROM mode choices. `Ipl3BootError` explains a refused boot.
+The television type is derived from the header inside the boot entry
+and is not reported before boot.
+
 ### Direct cartridge execution test
 
 The cartridge test loader starts the uncached kernel profile at an aligned
