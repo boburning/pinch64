@@ -46,6 +46,10 @@ struct Site {
     misses: u8,
     pause: u8,
     recently_used: bool,
+    // The eviction sweep clears recently_used. Keep restart eligibility
+    // separate so a sweep cannot erase useful work on this timeline.
+    productive: bool,
+    retained: bool,
     block: Option<Box<Block>>,
 }
 
@@ -82,6 +86,31 @@ struct Block {
 }
 
 impl Cache {
+    pub(super) fn for_restart(mut self) -> Self {
+        let mut charges = 0;
+        for site in &mut self.sites {
+            if site.productive {
+                // Move only the PC and the owned code. No borrowed machine
+                // state survives a call. A retained block takes one ordinary
+                // slot and gets no second chance until it retires work again.
+                *site = Site {
+                    pc: site.pc,
+                    block: site.block.take(),
+                    retained: true,
+                    ..Site::default()
+                };
+                charges += 1;
+            } else {
+                *site = Site::default();
+            }
+        }
+        Self {
+            sites: self.sites,
+            charges,
+            ..Self::default()
+        }
+    }
+
     #[cfg(test)]
     pub(super) fn exhaust_compilation_budget(&mut self) {
         self.charges = MAX_BLOCKS;
@@ -750,6 +779,11 @@ impl Machine {
             }
             return None;
         }
+        if site.retained {
+            stats.reused_blocks += u64::from(!site.productive);
+            stats.reused_retired += total;
+        }
+        site.productive = true;
         site.recently_used = true;
         site.misses = 0;
         let mut completed_slot = None;

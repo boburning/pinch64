@@ -40,6 +40,10 @@ pub struct NativeCpuStats {
     pub iterations: u64,
     pub side_exits: u64,
     pub retired: u64,
+    /// Distinct blocks from before the last restart that have since retired work.
+    pub reused_blocks: u64,
+    /// Subset of `retired` executed by those blocks on this timeline.
+    pub reused_retired: u64,
     pub reference_retired: u64,
     pub byte_reads: u64,
     pub byte_writes: u64,
@@ -63,6 +67,16 @@ pub struct NativeCpuStats {
 impl NativeCpu {
     pub fn stats(&self) -> NativeCpuStats {
         self.stats
+    }
+
+    /// Start a new timeline after a cold reset of the same cartridge. Only
+    /// productive resident blocks survive, subject to the usual live guards.
+    /// Loop plans, warmup counts and execution statistics start fresh.
+    pub fn restart(&mut self) {
+        *self = Self {
+            blocks: std::mem::take(&mut self.blocks).for_restart(),
+            ..Self::default()
+        };
     }
 
     pub(super) fn record_reference(&mut self, retired: u64) {

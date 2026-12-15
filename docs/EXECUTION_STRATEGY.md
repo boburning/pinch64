@@ -195,6 +195,16 @@ changed instruction keep their charges to bound repeated attempts. No
 other block holds a link to the released code. Compilation counters include
 code that has since left the cache.
 
+On a cold restart of the same cartridge, the experimental Qt worker
+keeps only resident blocks that retired work on the previous timeline.
+Each keeps its PC and owned code and costs one slot. It must retire work
+again to earn a second chance or survive another restart. Warmup counts,
+failed attempts, loop plans and execution counters start over. The ordinary
+entry and transfer checks still apply, including validation of the current
+instruction words. The cache holds no borrowed guest memory. It stays out
+of snapshots and off disk. Loading a state or opening a new session starts
+with an empty engine.
+
 Blocks can also retire MULT, MULTU, MFHI and MFLO. The loop and block
 emitters share word-product arithmetic. Block calls borrow the live HI and
 LO registers separately from the GPRs. A multiply writes both halves even

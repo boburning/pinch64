@@ -64,6 +64,8 @@ struct PinchNativeCpu {
     std::uint64_t compiledRegions;
     std::uint64_t compiledBytes;
     std::uint64_t compilationNs;
+    std::uint64_t reusedBlocks;
+    std::uint64_t reusedRetired;
 };
 
 struct PinchPacingHealth {

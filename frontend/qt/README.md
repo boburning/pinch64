@@ -182,8 +182,9 @@ For a development comparison with the reference CPU, configure a second
 build tree with `-DPINCH64_QT_NATIVE_CPU=ON -DPINCH64_QT_TESTS=ON`. Build
 and run the same workflow in that tree. This enables the experimental
 native CPU for the session worker, including reference fallback. The guest
-fixture runs a short register loop so the test can check that generated code
-actually retired instructions. Use disposable profiles for comparisons.
+fixture runs two loops so the test can check that generated code retired
+instructions and a previously compiled block ran again after **Restart
+game**. Use disposable profiles for comparisons.
 Ordinary builds leave the option off. Set it explicitly to `OFF` when
 reusing a configured tree for the reference CPU.
 
@@ -918,6 +919,12 @@ Compare `native_retired` and `reference_retired` for generated and fallback
 instructions. `entries` includes calls that exit before committing an
 instruction (`zero_retirement_entries`). `compiled_regions`, `compiled_bytes`
 and `compilation_ns` measure compilation, which is part of worker time.
+After **Restart game**, `reused_blocks` counts distinct blocks compiled
+before the restart that have since retired instructions. `reused_retired`
+counts those instructions as a subset of `native_retired`. Reusing code
+does not add to compilation totals. Only the current game can keep
+[productive blocks](../../docs/EXECUTION_STRATEGY.md#pinch64-architectural-assessment)
+in memory across a restart. A successful state load drops them.
 These totals start over on a new session, restart or successful state load.
 Pausing, canceling a restart or refusing a load preserves them.
 

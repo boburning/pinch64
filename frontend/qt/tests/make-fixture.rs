@@ -40,12 +40,21 @@ fn main() {
     assert_eq!((4 * PCM_FRAMES) % 8, 0);
     assert_ne!((PCM + 4 * PCM_FRAMES) % 0x2000, 0);
     // Retire generated code before the first save write in native CPU builds.
-    // The countdown uses one cached instruction line and only t0, which
-    // count_sram overwrites before using it.
+    // The first countdown exercises the ordinary loop compiler. The
+    // second has a forward skip, giving the block cache a productive
+    // entry to reuse after Restart. The slot decrements on both paths.
+    // count_sram overwrites t0 and t1 before using them.
     let mut code = vec![
         0x2408_0200, // addiu t0, zero, 512
         0x2508_ffff, // loop: addiu t0, t0, -1
         0x1500_fffe, // bnez t0, loop
+        0,
+        0x2408_2000, // addiu t0, zero, 8192
+        0x3109_000f, // row: andi t1, t0, 15
+        0x1120_0002, // beqz t1, next
+        0x2508_ffff, // addiu t0, t0, -1
+        0x2529_0001, // addiu t1, t1, 1
+        0x1500_fffb, // next: bnez t0, row
         0,
     ];
     code.extend(count_sram(0xc00));
