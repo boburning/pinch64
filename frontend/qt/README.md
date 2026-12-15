@@ -285,9 +285,10 @@ alone does not restart audio.
 An open device may stop requesting audio or take time to start. The
 player keeps the newest 250 ms of converted output when the queue fills.
 If at least 50 ms of output overflows without a positive pull, the next
-pull skips older audio, keeping the actual request plus up to 50 ms in
-reserve. This lets playback catch up without taking frames away from that
-request. Audio already submitted to SDL or the device can still play.
+pull skips older audio, keeping the actual request plus up to 100 ms in
+reserve. This gives the worker extra time to catch up if several pulls
+arrive together. Normal rate steering still targets 50 ms. Audio already
+submitted to SDL or the device can still play.
 
 The worker also owns the shared cartridge session, host pacing,
 renderer and ordinary cartridge save.
@@ -1066,8 +1067,8 @@ a new game.
 
 `audio_callback.trimmed_frames` counts the additional frames skipped when
 pulls resume after an overflow. For example, if 2,400 frames overflow
-without a positive pull, a subsequent 512-frame request trims 9,088 frames
-from a full queue, supplies all 512 and leaves 2,400. A zero-length
+without a positive pull, a subsequent 512-frame request trims 6,688 frames
+from a full queue, supplies all 512 and leaves 4,800. A zero-length
 request leaves the trim pending. Clearing the queue cancels it. The
 session total includes trims while draining a guest's final audio.
 

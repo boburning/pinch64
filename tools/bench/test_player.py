@@ -110,17 +110,17 @@ class PlayerComparison(unittest.TestCase):
 
     def test_trim_counts_are_separate_and_older_builds_have_no_delta(self):
         first, second = report(), report()
-        for sample, trimmed in ((first, 9088), (second, 0)):
+        for sample, trimmed in ((first, 6688), (second, 0)):
             sample["build"]["executable_sha256"] = "b" * 64
             sample["session"]["audio_producer"].update(dropped_frames=2400,
                                                         peak_queued_frames=12_000)
             sample["session"]["audio_callback"]["trimmed_frames"] = trimmed
         earlier, current = self.compare(report(), first)["samples"]
         self.assertNotIn("trimmed_frames", earlier["counters"])
-        self.assertEqual(current["counters"]["trimmed_frames"], 9088)
+        self.assertEqual(current["counters"]["trimmed_frames"], 6688)
         self.assertNotIn("trimmed_frames", current["delta_from_first"])
         delta = self.compare(first, second)["samples"][1]["delta_from_first"]
-        self.assertEqual(delta["trimmed_frames"], -9088)
+        self.assertEqual(delta["trimmed_frames"], -6688)
         self.assertEqual(delta["dropped_frames"], 0)
         self.assertEqual(delta["missing_frames"], 0)
         second["session"]["audio_callback"]["trimmed_frames"] = True

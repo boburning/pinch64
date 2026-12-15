@@ -97,9 +97,11 @@ impl AudioBuffer {
         // still open. After losing a full reserve without any demand, skip
         // stale audio once. Wait for the actual request so a large callback
         // still gets every frame the full queue could have supplied.
-        let reserve = Sound::TARGET_QUEUE as usize;
-        if requested != 0 && std::mem::take(&mut queue.dropped_since_pull) >= reserve {
-            let keep = requested.saturating_add(reserve);
+        let target = Sound::TARGET_QUEUE as usize;
+        if requested != 0 && std::mem::take(&mut queue.dropped_since_pull) >= target {
+            // Leave an extra target for bursts as pulls resume. The
+            // ordinary steering target stays at 50 ms.
+            let keep = requested.saturating_add(2 * target);
             let trim = queue.frames.len().saturating_sub(keep);
             queue.frames.drain(..trim);
             queue.pulls.trimmed_frames += trim as u64;

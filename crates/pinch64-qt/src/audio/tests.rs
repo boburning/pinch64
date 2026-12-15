@@ -225,7 +225,16 @@ fn queue_limit_counts_only_frames_that_do_not_fit() {
 fn stalled_device_resumes_with_the_latest_request_and_reserve() {
     let target = Sound::TARGET_QUEUE as usize;
     let capacity = Sound::MAX_QUEUE as usize;
-    for requested in [32, target, capacity - 1, capacity, capacity + 3] {
+    for requested in [
+        32,
+        512,
+        target,
+        7_199,
+        7_200,
+        capacity - 1,
+        capacity,
+        capacity + 3,
+    ] {
         let buffer = available_buffer();
         let mut mixer = Mixer::default();
         // The device opens before its first callback. Keep a chronological
@@ -246,7 +255,8 @@ fn stalled_device_resumes_with_the_latest_request_and_reserve() {
         assert!(pull_frames(&buffer, 0).is_empty());
         assert_eq!(buffer.snapshot().queued_frames, capacity as u64);
 
-        let retained = (requested + target).min(capacity);
+        // Leave up to 100 ms of stereo frames after the actual pull.
+        let retained = (requested + 4_800).min(capacity);
         let expected = &converted[converted.len() - retained..];
         let got = pull_frames(&buffer, requested);
         let supplied = requested.min(capacity);
@@ -291,8 +301,8 @@ fn backlog_trim_requires_a_full_reserve_dropped_between_pulls() {
     mixer.deliver(&buffer, &[]);
     assert_eq!(pull_frames(&buffer, 1).len(), 1);
     let after = buffer.snapshot();
-    assert_eq!(after.queued_frames, target as u64);
-    assert_eq!(after.pulls.trimmed_frames, (capacity - 1 - target) as u64);
+    assert_eq!(after.queued_frames, 4_800);
+    assert_eq!(after.pulls.trimmed_frames, 7_199);
     assert_eq!(after.pulls.requests, 2);
     assert!(!buffer.low_reserve());
     buffer.clear();
