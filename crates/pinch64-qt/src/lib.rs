@@ -377,6 +377,11 @@ extern "C" fn pinch_player_keys(
 }
 
 #[unsafe(no_mangle)]
+extern "C" fn pinch_player_audio_queue(player: &Player) -> audio::QueueHealth {
+    player.audio_queue()
+}
+
+#[unsafe(no_mangle)]
 extern "C" fn pinch_player_poll(
     player: &mut Player,
     service_io: bool,

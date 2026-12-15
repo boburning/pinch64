@@ -44,13 +44,16 @@ struct PinchPullHealth {
     std::uint64_t failedWrites;
     std::uint64_t failedWriteFrames;
 };
+struct PinchQueueHealth {
+    std::uint64_t queuedFrames;
+    PinchPullHealth pulls;
+};
 struct PinchAudioHealth {
     std::uint64_t batches;
     std::uint64_t dryRestarts;
     std::uint64_t droppedFrames;
     std::uint64_t peakFrames;
     std::uint64_t unavailableBatches;
-    PinchPullHealth pulls;
     std::uint64_t lowAtStepStart;
 };
 struct PinchNativeCpu {
@@ -210,5 +213,6 @@ bool pinch_player_capture_state(PinchPlayer *);
 bool pinch_player_load_state(PinchPlayer *);
 bool pinch_player_restart(PinchPlayer *);
 void pinch_player_keys(PinchPlayer *, std::uint32_t keys, bool active, bool windowFocused);
+PinchQueueHealth pinch_player_audio_queue(const PinchPlayer *);
 void pinch_player_poll(PinchPlayer *, bool serviceIo, void *context, void (*receive)(void *, const PinchView *));
 }
