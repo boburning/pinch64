@@ -157,8 +157,22 @@ fn native_hot_block_preserves_the_first_miss_and_respects_instruction_visibility
     // the prepared block is stale even with identical entry and length.
     machine.ram[0x424..0x428].copy_from_slice(&0x2508_0005_u32.to_be_bytes());
     let mut reference = copy(&machine);
+    // The cached unconditional branch completes three nine-word passes.
+    // Each still adds one to the original word and stores at BASE + 4.
+    let slot = super::DelaySlot {
+        branch_pc: VirtualAddress(LOOP_PC.0 + 28),
+        resume_pc: LOOP_PC,
+    };
     assert_eq!(
         machine.run_native_block(&budget(30), 0, &mut engine),
+        Some((27, Some(slot)))
+    );
+    assert_eq!(machine.cpu.gpr[8], 0xffff_ffff_8000_0004);
+    assert_eq!(reference.run(budget(27)).retired, 27);
+    assert_eq!(reference.state_digest(), machine.state_digest());
+    // A tighter budget still exposes the prefix before the branch.
+    assert_eq!(
+        machine.run_native_block(&budget(7), 0, &mut engine),
         Some((7, None))
     );
     assert_eq!(reference.run(budget(7)).retired, 7);
