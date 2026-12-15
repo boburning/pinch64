@@ -945,6 +945,27 @@ Windows/Linux beta requirement or change of defaults.
 | A costly unexplained miss | M6-01 [#3](https://github.com/boburning/pinch64/issues/3), #454 and M3-09 [#7](https://github.com/boburning/pinch64/issues/7) | Trace [executable provenance](EXECUTION_STRATEGY.md#learning-from-misses) first. Feed validated observations into E14/E15 only if they improve diagnosis or preparation. |
 | Before relying on recognized routines | M6-02 [#4](https://github.com/boburning/pinch64/issues/4) | Add [contextual near matches](TESTING.md#routine-recognition-controls) to E17/E18. Keep ordinary continuation and service equivalence separate from recognition. |
 
+### December 15 audit follow-through
+
+The owner accepted these dispositions on December 15, 2026 after a roadmap
+audit and an independent assessment of it. They refine existing owners. They
+add no milestone, package or beta gate. The preview conditions are the only
+release change. The [beta criteria](#11-beta-acceptance-criteria) keep their
+combined scope until preview sessions show what fails.
+
+| Disposition | Existing owner | Evidence or decision |
+| --- | --- | --- |
+| **Size the speed gap per title** | M3-07 [#10](https://github.com/boburning/pinch64/issues/10), M5-04 [#15](https://github.com/boburning/pinch64/issues/15) | The [Windows retail matrix](https://github.com/boburning/pinch64/issues/10#issuecomment-7731641400) holds compiled RSP blocks on in both arms. Its median reference rates are 34.87, 44.89 and 51.65 fields/s for Super Mario 64, Mario Kart 64 and Ocarina of Time. Native CPU adds 8.1%, 10.2% and 10.8%. Reaching 60 from the reference rates means removing about 12.0, 5.6 and 2.7 ms per field. Accept speed as sustained 1× guest time per title in the installed player. Treat 90 unpaced fields/s as a headroom goal. A ratio over the interpreter is not acceptance. |
+| **Attribute the cost and try a region together** | #10 with M3-02/03 [#2](https://github.com/boburning/pinch64/issues/2)/[#5](https://github.com/boburning/pinch64/issues/5) and M3-01 [#32](https://github.com/boburning/pinch64/issues/32) | Reproduce the slow Super Mario 64 scene in the installed build. Classify exits by cost and change one variable at a time: cache capacity, earlier admission, then preparation of code already seen. Start the [guarded region trial](#generalized-whole-game-progression) on that route alongside, because 12 ms of a 28.7 ms field is more than one local delay can supply. Keep the current paths available. Merge a performance change when its retail comparison beats same-binary noise or it enables a named later step. |
+| **Take the matched Gopher64 speed** | M5-03 [#40](https://github.com/boburning/pinch64/issues/40) | Bring forward the timing half of the [executed comparison](#comparative-engineering-follow-through). Measure aligned scenes of the three routes on the reference PC with a common completion marker. This sizes the gap, which the first-star friction comparison cannot. |
+| **Try build settings on retail routes** | #10 | Compare link-time optimization, one codegen unit and a higher x86-64 level, each alone, on the reference PC. A cloud trial on public cartridges could not resolve effects below about 15–20%, so it decided nothing. Keep a valid baseline x86-64 path and the stock build as the fallback. |
+| **Keep one timing contract** | D05 and D23, M2-04 [#29](https://github.com/boburning/pinch64/issues/29) | Add no reduced-timing mode. Reopen the question only if the attribution shows that required guest work, not its implementation, accounts for the gap. |
+| **Preview before beta** | M5-05 [#41](https://github.com/boburning/pinch64/issues/41), M4-09 [#370](https://github.com/boburning/pinch64/issues/370), #15 | Package the candidate pinned under #41 for Windows and Linux now. A tagged build on standard hosted runners is the intended route. Publication stays a manual owner step. Start with the standalone player. Announce a labelled preview when the three routes sustain 1× with audible output and a physical controller, and the player returns to saved progress. Hold the libretro path out of a public preview until an older state can no longer undo a newer save (M4-06 [#13](https://github.com/boburning/pinch64/issues/13), M4-03 [#36](https://github.com/boburning/pinch64/issues/36)). Use the owned Steam Deck for native Linux and low-power evidence. It remains outside the gates. |
+| **Publish compatibility by title** | M5-02 [#39](https://github.com/boburning/pinch64/issues/39) | The [unattended survey](../tools/bench/README.md#survey-a-private-collection) records title-level Boots evidence under the [publication rule](TESTING.md#compatibility-evidence-levels). Run a known-answer trial, then the collection. Repeat it when execution or renderer changes warrant, not on a fixed schedule. Scanout digests alone cannot show motion, so read the earlier moving-picture counts with that limit. |
+
+The [first higher resolution trial](GRAPHICS_STRATEGY.md#first-higher-resolution-trial)
+already keeps upscaling to a fixed 2× launch setting.
+
 ## 9. Experiment register
 
 Each experiment starts with a written question, comparison workload, correctness condition, metrics, and a bounded engineering allocation. End it with adopt, narrow, defer, or reject. Retain the findings and remove abandoned runtime code.
