@@ -389,3 +389,83 @@ fn native_hot_cop1_carries_a_double_result_from_a_slot_and_replays_a_trap_there(
     assert_eq!(report, reference.run(budget(1)));
     assert_eq!(resumed.state_digest(), reference.state_digest());
 }
+
+#[test]
+fn native_hot_cop1_retires_a_four_word_return_and_preserves_a_cold_reload() {
+    let caller = VirtualAddress(LOOP_PC.0 + 16);
+    let mut machine = boot_payload_at(
+        &[
+            0x3c02_8000, // lui v0, 0x8000
+            0x3442_0000 | BASE,
+            0x0040_1825, // or v1, v0, zero
+            0x8c40_0000, // lw zero, 0(v0)
+            0x2408_0000, // addiu t0, zero, 0
+            0,
+            0,
+            0,
+            0xe442_0000, // swc1 f2, 0(v0)
+            0xc463_0000, // lwc1 f3, 0(v1)
+            0x03e0_0008, // jr ra
+            0x2508_0001, // addiu t0, t0, 1
+            0x0800_0108, // j loop
+            0,
+        ],
+        VirtualAddress(LOOP_PC.0 - 32),
+    );
+    machine.cop0.as_mut().unwrap().status = CU1 | FR;
+    machine.cpu.gpr[31] = caller.0;
+    assert_eq!(machine.run(budget(8)).retired, 8);
+    let mut engine = NativeCpu::default();
+    let warmup = 6 * 8192;
+    assert_eq!(
+        machine.run_native(budget(warmup), &mut engine).retired,
+        warmup
+    );
+    assert_eq!(machine.cpu.pc, LOOP_PC);
+
+    let stored = 0x89ab_cdef_u32;
+    machine.cop1.write_word(2, true, stored);
+    machine.cop1.write_word(3, true, 0);
+    let mut cold = copy(&machine);
+    cold.device_deadlines = cold.next_device_deadlines();
+    let mut reference = copy(&machine);
+    let start = machine.cpu.time.ticks();
+    let before = engine.stats();
+    let slot = super::DelaySlot {
+        branch_pc: VirtualAddress(LOOP_PC.0 + 8),
+        resume_pc: caller,
+    };
+    assert_eq!(
+        machine.run_native_block(&budget(4), 0, &mut engine),
+        Some((4, Some(slot)))
+    );
+    assert_eq!(machine.cpu.time.ticks(), start + 5);
+    assert_eq!(machine.cpu.pc, caller);
+    assert_eq!(machine.cpu.gpr[8], cold.cpu.gpr[8] + 1);
+    assert_eq!(machine.cop1.read_word(3, true), stored);
+    assert_eq!(engine.stats().retired - before.retired, 4);
+    assert_eq!(engine.stats().reads - before.reads, 1);
+    assert_eq!(engine.stats().writes - before.writes, 1);
+    assert_eq!(reference.run(budget(4)).retired, 4);
+    assert_eq!(machine.state_digest(), reference.state_digest());
+
+    // A cacheable miss still owes the store's data port interlock.
+    cold.cpu.gpr[3] += 32;
+    let mut reference = copy(&cold);
+    assert_eq!(
+        cold.run_native_block(&budget(4), 0, &mut engine),
+        Some((1, None))
+    );
+    assert_eq!(cold.cpu.pc, VirtualAddress(LOOP_PC.0 + 4));
+    assert_eq!(cold.cpu.time.ticks(), start + 1);
+    assert_eq!(cold.cpu_stall.unwrap().pending, 1);
+    assert_eq!(cold.cop1.read_word(3, true), 0);
+    check_dirty_cache_bytes(&mut cold, BASE, &stored.to_be_bytes());
+    assert_eq!(reference.run(budget(1)).retired, 1);
+    assert_eq!(cold.state_digest(), reference.state_digest());
+    assert_eq!(
+        cold.run_native(budget(3), &mut engine),
+        reference.run(budget(3))
+    );
+    assert_eq!(cold.state_digest(), reference.state_digest());
+}
