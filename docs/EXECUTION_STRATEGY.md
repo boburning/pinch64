@@ -98,7 +98,7 @@ a separate engine. CPU and RSP semantic operations remain distinct.
 E19 separates **when to compile** from **how much to optimize**. The
 [Tetris 64 intervals](https://github.com/boburning/pinch64/issues/2#issuecomment-7735245778)
 with compilation stopped retained 3.87% generated CPU coverage versus 64.03%
-on demand at requests 601–628, but 74.24% versus 75.27% at 921–949.
+on demand at requests 601–628, but 74.24% versus 75.27% at 917–949.
 Coverage alone cannot attribute an audio gap to compilation.
 
 First correlate compile spans, ordinary fallback and first use with missed
