@@ -391,6 +391,17 @@ impl Memory<'_> {
     // leave data, cache state and transfer counters untouched. In
     // particular, a miss must take the ordinary fill and visibility path.
     fn access(&mut self, opcode: u32, raw: u64, value: u64) -> Option<u64> {
+        // Keep the common integer word paths constant through the
+        // alignment, watch and transfer checks on every cache hit.
+        match opcode {
+            0x23 => self.checked(0x23, raw, value),
+            0x2b => self.checked(0x2b, raw, value),
+            _ => self.checked(opcode, raw, value),
+        }
+    }
+
+    #[inline(always)]
+    fn checked(&mut self, opcode: u32, raw: u64, value: u64) -> Option<u64> {
         let address = VirtualAddress(raw);
         let (access, alignment) = cpu_stall::data_transfer(opcode)?;
         if !address.is_kseg0() || !raw.is_multiple_of(alignment) {
