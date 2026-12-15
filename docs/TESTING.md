@@ -1833,7 +1833,8 @@ not exercise loading prepared code or operating-system restrictions on JITs.
 #### RSP issue attribution
 
 For RSP execution, build headless with `native-rsp` and pass
-`--rsp-block-stats` to `cartridge run`. Compare separate processes with
+`--rsp-block-stats` to `cartridge run`. Such a build runs blocks by default
+on x86-64. Compare separate processes with
 `PINCH64_NATIVE_RSP=0` and `1` on the [rsp cartridge](../tools/bench/README.md).
 Check that the guest reports agree after removing the optional top-level
 `rsp_blocks` object. Text mode prints the same object after `RSP blocks`.

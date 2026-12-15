@@ -153,7 +153,7 @@ the boundary expands enough that generated bindings would remove manual code.
 | --- | --- | --- | --- | --- | --- |
 | `sha2` | `pinch64-core`; `pinch64-headless`; `pinch64-host` | Canonical state digest (`pinch64/m0-state/v1`); case program content identity; program identity in adapter state files; deterministic cold RDRAM read sampling | none (`default-features = false`) | MIT OR Apache-2.0 | [RustCrypto/hashes](https://github.com/RustCrypto/hashes) |
 | `rustc_apfloat` 0.2.3+llvm-462a31f5a5ab | `pinch64-core` | Explicitly rounded COP1 arithmetic and fixed-point conversions with per-operation status | none (`default-features = false`) | Apache-2.0 WITH LLVM-exception | [rust-lang/rustc_apfloat](https://github.com/rust-lang/rustc_apfloat) |
-| `cranelift-codegen`, `cranelift-frontend`, `cranelift-jit`, `cranelift-module`, `cranelift-native` 0.138.1 (exact) | `pinch64-native` | Compile and run guarded CPU diagnostic loops and blocks | Host ISA and standard library. JIT adds the required codegen unwind support without the optional Wasmtime unwinder | Apache-2.0 WITH LLVM-exception | [Published Cranelift revision](https://github.com/bytecodealliance/wasmtime/tree/af889753ac9218cb98eb0ed3ffd5e26ee8650c3e/cranelift) |
+| `cranelift-codegen`, `cranelift-frontend`, `cranelift-jit`, `cranelift-module`, `cranelift-native` 0.138.1 (exact) | `pinch64-native` | Compile and run guarded CPU diagnostic loops and blocks, and RSP blocks (default in the desktop, libretro and Qt player builds) | Host ISA and standard library. JIT adds the required codegen unwind support without the optional Wasmtime unwinder | Apache-2.0 WITH LLVM-exception | [Published Cranelift revision](https://github.com/bytecodealliance/wasmtime/tree/af889753ac9218cb98eb0ed3ffd5e26ee8650c3e/cranelift) |
 | `clap` | `pinch64-headless`; `pinch64-desktop` | Command and argument parsing | `std`, `help`, `usage`, `error-context`, `derive`; no colour, suggestions or terminal sizing | MIT OR Apache-2.0 | [clap-rs/clap](https://github.com/clap-rs/clap) |
 | `serde` | `pinch64-core`, `pinch64-headless`, `pinch64-desktop` | Snapshot state types (D31); typed case manifests and results; desktop `--control` requests | `derive` (with `std`) | MIT OR Apache-2.0 | [serde-rs/serde](https://github.com/serde-rs/serde) |
 | `postcard` 1.2.0 | `pinch64-core` | Persistent snapshot payload (D31) | `alloc` only (`default-features = false`: no `heapless`) | MIT OR Apache-2.0 | [jamesmunns/postcard](https://github.com/jamesmunns/postcard) |
@@ -222,7 +222,10 @@ the boundary expands enough that generated bindings would remove manual code.
   [libc](https://github.com/rust-lang/libc) crate (MIT or Apache-2.0)
   without default features for the target's `O_NONBLOCK` value. The standard
   library opens and locks the file. This adds no package or native library.
-- **Opt-in CPU compilation.** `pinch64-native` uses Cranelift's module for
+- **CPU and RSP compilation.** RSP blocks (`native-rsp`) are built by default
+  into the desktop, libretro and Qt player and run by default on x86-64; CPU
+  compilation stays opt-in.
+  `pinch64-native` uses Cranelift's module for
   allocation, linking, finalization and executable-memory release. Pinch64
   owns the generated function's signature and borrowed register/cache inputs.
   For hot blocks, Cranelift's platform calling convention, indirect
@@ -242,9 +245,11 @@ the boundary expands enough that generated bindings would remove manual code.
   `af889753ac9218cb98eb0ed3ffd5e26ee8650c3e`; native build and runtime inputs
   include the selected ISA code generator, `regalloc2`, `region`, `memmap2`,
   platform allocation APIs and the Wasmtime instruction-cache coherence helper.
-  Keep the notices in each published package when redistributing the diagnostic.
-  The reference headless build uses neither the optional native crate nor the
-  Cranelift graph. No Wasmtime runtime or persistent cache is included.
+  Player builds carry the Cranelift graph. Keep the notices in each published
+  package. The libretro package tool collects them from its dependency tree;
+  four Wasmtime-repository crates ship no license file, so it packages
+  `cranelift-codegen`'s text for them. The reference headless build uses
+  neither the optional native crate nor the Cranelift graph. No Wasmtime runtime or persistent cache is included.
 - **SDL3 native build (desktop diagnostic and Qt player).**
   Both desktop frontends link a static SDL from the pinned `sdl3-src` crate.
   On Linux the [shared SDL build script](../crates/pinch64-sdl/build.rs)

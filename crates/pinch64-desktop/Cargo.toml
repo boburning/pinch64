@@ -21,6 +21,10 @@ serde.workspace = true
 serde_json.workspace = true
 
 [features]
+# Compiled RSP blocks are on by default; PINCH64_NATIVE_RSP=0 turns them off
+# at run time.
+default = ["native-rsp"]
+native-rsp = ["pinch64-host/native-rsp"]
 native-cpu = ["pinch64-host/native-cpu"]
 # Draw cartridge RDP work and scanout with paraLLEl-RDP. Needs the
 # parallel-rdp-standalone submodule, a C++17 compiler and, at run time, Vulkan.

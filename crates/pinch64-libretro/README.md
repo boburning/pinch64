@@ -54,7 +54,10 @@ cargo build --release --locked -p pinch64-libretro --features rdp,native-cpu --t
 Install the core from `target/libretro-native/release` using the names
 above. This selects the native CPU for cartridges at build time. It needs
 a host that permits executable memory. Direct-load programs still use the
-reference CPU. Video and RSP selection are independent.
+reference CPU. Video and RSP selection are independent. On x86-64 every
+build runs local RSP work as compiled blocks by default; set
+`PINCH64_NATIVE_RSP=0` before starting the frontend to keep the RSP on the
+interpreter when troubleshooting.
 
 With frontend info logging enabled, look for `native CPU selected` at load
 and `first native CPU progress` after generated code actually retires

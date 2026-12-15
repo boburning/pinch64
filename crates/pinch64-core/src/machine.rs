@@ -130,6 +130,12 @@ pub(crate) struct DeviceDeadlines {
     pub(crate) idle: u64,
 }
 
+// Frontends keep sessions in statics and on worker threads.
+const _: fn() = || {
+    fn send<T: Send>() {}
+    send::<Machine>();
+};
+
 /// Instance-owned guest state for diagnostic and cartridge execution.
 pub struct Machine {
     pub(crate) cpu: CpuObservation,

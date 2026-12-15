@@ -35,6 +35,15 @@ REPOSITORY = "https://github.com/boburning/pinch64"
 EXPORT_REPOSITORY = "https://github.com/Themaister/parallel-rdp-standalone"
 PACKAGE_ARGS = ["-p", "pinch64-libretro", "--features", "rdp"]
 CARGO_ARGS = ["--locked", "--release", "--target", TARGET, *PACKAGE_ARGS]
+# Crates published without a license file whose upstream repository's
+# license, as packaged in the named crate, covers them: the Wasmtime repository
+# (Apache-2.0 WITH LLVM-exception) for parts of the Cranelift graph.
+SHARED_TEXTS = {
+    "cranelift-assembler-x64": "cranelift-codegen",
+    "cranelift-bitset": "cranelift-codegen",
+    "wasmtime-internal-core": "cranelift-codegen",
+    "wasmtime-internal-jit-icache-coherence": "cranelift-codegen",
+}
 # Native sources compiled into the core, with the notices that cover them.
 NATIVE = [
     # (component, version, license, notice in the checkout, name in the package)
@@ -247,6 +256,15 @@ def license_texts(directory):
     )
 
 
+def shared_texts(name, linked):
+    """License texts for `name` from the crate SHARED_TEXTS names, if linked."""
+    owner = SHARED_TEXTS.get(name)
+    for (other, _), (_, directory, _) in linked:
+        if other == owner:
+            return license_texts(directory)
+    return []
+
+
 def tool_version(cmd, source, env):
     try:
         return run(cmd, cwd=source, env=env).splitlines()[0].strip()
@@ -309,10 +327,11 @@ def stage(source, library, env, commit, module_commit, epoch, stage_dir):
         "| --- | --- | --- | --- |",
     ]
     missing = []
-    for (name, version), (license_, directory, local) in crates(source, env):
+    linked = crates(source, env)
+    for (name, version), (license_, directory, local) in linked:
         if local:
             continue
-        texts = license_texts(directory)
+        texts = license_texts(directory) or shared_texts(name, linked)
         for text in texts:
             put(f"licenses/{name}-{version}/{text.name}", text.read_bytes())
         if not texts:

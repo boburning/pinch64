@@ -88,7 +88,7 @@ a separate engine. CPU and RSP semantic operations remain distinct.
 | Traces and regions | Reduce dispatch/materialization across observed hot paths | Guard assumptions and retain side exits, exceptions and intermediate memory observers. Reconstruct exact partial guest continuation. |
 | Functions / interprocedural optimization | Inline or optimize proved compatible calls and memory effects | Optional knowledge. Guest calls need not be well-nested host calls; interior entries, exceptions and indirect returns remain valid. |
 | Whole-program optimization | Offline optimization when code and effects are sufficiently constrained | Later scoped experiment; large code coverage alone does not prove call targets, aliasing, effects or closed discovery. |
-| RSP recompilation | Accelerate measured scalar/vector microcode costs | Opt-in block compiler under #32 ([RSP block compilation](#rsp-block-compilation)). Keep accumulators/flags, DMA, IMEM lifetime, status and CPU/RSP clocks exact. Unknown/custom microcode keeps generic low-level execution. |
+| RSP recompilation | Accelerate measured scalar/vector microcode costs | Block compiler under #32, default in x86-64 player builds ([RSP block compilation](#rsp-block-compilation)). Keep accumulators/flags, DMA, IMEM lifetime, status and CPU/RSP clocks exact. Unknown/custom microcode keeps generic low-level execution. |
 | Native routine/service replacement | Remove emulated work with independently qualified effects | D30/E17/E18, independent from instruction recompilation. Recognition alone cannot select it; retain the delivered receive-window experiments. |
 | Decompilation-assisted analysis | Improve symbols, control-flow hypotheses, relocation and diagnostics | Optional, revision-scoped evidence. Do not require source recovery or port build systems during normal play. |
 | Copy-and-patch, alternate IR/backend, bounded proof | Resolve demonstrated compiler latency, footprint or transformation uncertainty | Keep D11/D12/D15 experiments conditional; reject a permanent second stack without net benefit. |
@@ -151,8 +151,13 @@ justified by the desire for AOT alone.
 
 [#32](https://github.com/boburning/pinch64/issues/32) evaluates RSP
 compilation on the same Cranelift crate as the CPU loops (`pinch64-native`,
-module `rsp`). It is behind the opt-in `native-rsp` feature, and a run
-enables it with `PINCH64_NATIVE_RSP=1`.
+module `rsp`). The `native-rsp` feature is on by default in the desktop,
+libretro and Qt player builds. Headless enables it only through its own
+feature, even when a workspace build unifies it into the host, so reference
+runs interpret unless asked. Blocks run by default only on x86-64:
+retail runs measured them on Windows x86-64, and other x86-64 hosts rely on
+the differential and session tests. `PINCH64_NATIVE_RSP` set to exactly `0` or
+`1` overrides the default. Guest behavior is the same either way.
 
 - **Scope.** A block starts at a PC with no pending delay slot. It runs
   straight-line local words and may end with one branch or jump and its delay
@@ -188,7 +193,15 @@ enables it with `PINCH64_NATIVE_RSP=1`.
   window it compares the hashed RSP state and successful issue count with
   the single-word interpreter. The [benchmark](../tools/bench/README.md#compare-rsp-execution)
   separates executed host work from the RSP words that survived local
-  run-ahead. Adoption as a default needs a measured retail gain.
+  run-ahead. On Windows x86-64, blocks made retail gameplay 9–14% faster
+  with identical digests
+  ([#32](https://github.com/boburning/pinch64/issues/32#issuecomment-7714547195)).
+  Before the default changed, 279 retail titles ran 3600 fields with blocks
+  off and on, with identical per-request output: the
+  [save fixture list](SAVE_FIXTURES.md), earlier #39 problem titles and
+  most of the #39 retail set
+  ([#1140](https://github.com/boburning/pinch64/pull/1140)). Other host
+  architectures need their own retail evidence before their default changes.
 
 ## Pinch64 architectural assessment
 

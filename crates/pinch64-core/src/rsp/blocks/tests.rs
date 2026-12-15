@@ -441,6 +441,29 @@ fn the_cache_discards_every_block_at_its_bound() {
 }
 
 #[test]
+fn a_flush_recompiles_code_a_block_ran_before() {
+    let mut rsp = Rsp::default();
+    for (index, word) in [0x2403_0005, 0x2404_0006, 0x0064_1021, BREAK]
+        .into_iter()
+        .enumerate()
+    {
+        let address = PhysicalAddress(0x0400_1000 + 4 * index as u32);
+        assert!(rsp.write_local_word(address, word));
+    }
+    rsp.enable_cpu_clock();
+    assert!(rsp.write_reg(PhysicalAddress(0x0404_0010), 1));
+    let mut blocks = enabled();
+    let mut again = rsp.clone();
+    let clocks = rsp.try_block(&mut blocks, 100).expect("fits");
+    assert_eq!((rsp.pc, rsp.registers[2]), (12, 11));
+    blocks.clear();
+    assert_eq!(again.try_block(&mut blocks, 100), Some(clocks));
+    assert_eq!(digest(&again), digest(&rsp));
+    let stats = blocks.stats();
+    assert_eq!((stats.builds, stats.compiled, stats.runs), (2, 2, 2));
+}
+
+#[test]
 fn entry_pipelines_share_code_compiled_on_first_fit() {
     let mut rsp = Rsp::default();
     for (index, word) in [0x0021_1021, 0x2403_0005, 0x2404_0006, BREAK]

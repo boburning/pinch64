@@ -11,6 +11,10 @@ name = "pinch64_libretro"
 crate-type = ["cdylib", "rlib"]
 
 [features]
+# Compiled RSP blocks are on by default; PINCH64_NATIVE_RSP=0 turns them off
+# at run time.
+default = ["native-rsp"]
+native-rsp = ["pinch64-host/native-rsp"]
 # Cartridge video (#33): paraLLEl-RDP on the frontend's negotiated Vulkan
 # device, or on a headless device of this core's own with software frames.
 rdp = ["pinch64-host/rdp"]
