@@ -319,7 +319,16 @@ The initial end-to-end check runs two independent isolated sessions without
 colliding profiles, writable saves/Paks, devices, outputs or local endpoints.
 Exercise a structured startup failure, guest budget exhaustion, cancellation
 with held input and a supervised nonresponsive process. Verify owned-resource
-cleanup and preserve the last available evidence. Unavailable required
+cleanup and preserve the last available evidence. Linux CI runs both
+checks. In `a_frozen_session_times_out_without_disturbing_its_peer`
+the desktop control test stops one of two sessions and acts as supervisor.
+Its deadline expires, killing the stopped process ends that connection and
+keeps its log, and its stale endpoint names its pid until removed. The peer
+keeps stepping throughout. `tools/desktop-control/test_four_ports.py` runs
+the four-port runner against a stand-in that hangs before or after
+readiness, or answers out of turn. A hung run is `timed_out` and keeps its
+startup report and last acknowledgment. Either way the runner kills and
+reaps only its own child. Unavailable required
 capabilities cannot pass; qualified cold-start replay remains useful without
 renderer checkpoints. Broader platform, physical-device and sustained checks
 retain their existing cadence and acceptance owners. No universal PR matrix
@@ -1310,6 +1319,12 @@ iterations. Block entries can publish a complete prefix without executing a
 backedge. At a refused transfer, compare the PC, registers, dirty bytes, elapsed
 clocks and outstanding interlock with stepping. The refused transfer is still
 due. After a successful store, the next cached load must see the new value.
+For [long blocks](../crates/pinch64-core/src/reference/native_tests/long_block.rs),
+compare a full fallthrough with a taken exit and events at the slot and
+its successor. Check that stepping completes the event tick. Change the
+last visible word, stop just before it and check that the next full entry
+rejects stale code. Use
+`ring-unrolled` to measure four dependent visits in one backedge pass.
 Exercise signed and unsigned widths, reads into register zero, watchpoints,
 changed and missing instructions, exception delivery, DMA and exact deadline
 edges. A branch back to DIVU isolates discovery after its 36 wait clocks.

@@ -7,12 +7,13 @@ It was produced by Granite's `slangmosh` at
 `1cecd042b2619bc505c12bfdc713808386f2b54d` with
 [`binning-start-x.patch`](binning-start-x.patch),
 [`cycle1-texel1.patch`](cycle1-texel1.patch),
+[`vi-deinterlace-rounding.patch`](vi-deinterlace-rounding.patch),
 [`one-cycle-lod.patch`](one-cycle-lod.patch) and the
 [`SPIRV-Tools optimizer fix`](spirv-tools-storage-only-constants.patch) applied
 (`parallel-rdp/shaders/slangmosh.json`, `--strip -O --namespace RDP`). Its
-SHA-256 is `d44e195c25f00c3be3b975e4060cc8c2f8ebf255e62a8af337c0b034ef4fc358`.
+SHA-256 is `feb73e0c95d1ff275c31655fdd64bff82bfc116d188e230ab7c03ed2ccdb2c9f`.
 It was generated twice with CMake 3.28.3 and GCC 13.3.0, byte for byte, after
-the same build reproduced the previous bank (`fd7ea752…`, without
+the same build reproduced the previous bank (`dc45ce0c…`, without
 `one-cycle-lod.patch`).
 The optimizer fix preserves legal conversions in two ubershader variants,
 two depth blend variants and the upscaled-domain resolve shader. It also
