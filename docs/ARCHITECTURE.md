@@ -2709,8 +2709,9 @@ an existing local RSP lead. Without a lead the RSP must be idle. SP DMA
 prevents entry. A stall consumes clocks without retiring work. If the
 whole wait cannot fit, leave the debt for ordinary ticking. Keep idle,
 loop and native dispatch opportunities at their usual boundaries. A
-requested stop PC, watched access, cache miss or unsupported operation
-still uses ordinary stepping. Integer IR keeps its individual ticks.
+requested stop PC, watch match, instruction miss, ineligible data miss
+or unsupported operation still uses ordinary stepping. Integer IR keeps
+its individual ticks.
 
 Reference execution, including fallback in a native request, may clock
 a CPU-clocked RSP ahead of the CPU. While

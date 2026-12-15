@@ -330,33 +330,41 @@ fn cold_loads_service_each_row_at_its_issue_clock() {
 
 #[test]
 fn timer_in_a_dirty_fill_waits_for_the_next_issue() {
-    let mut initial = warm(&[
-        0xad09_0000, // sw t1, 0(t0)
-        0x254a_0001, // addiu t2, t2, 1
-    ]);
-    // Incoming line zero replaces dirty line 0x2000 in the same bank.
-    initial.ri = Some(Default::default());
-    initial.cpu.gpr[8] = DATA.0 - 0x2000;
-    initial.cpu.gpr[9] = 5;
-    initial
-        .dcache
-        .as_mut()
-        .unwrap()
-        .hit_mut(DATA, WORD)
-        .unwrap()
-        .write(WORD, &0x1234_5679u32.to_be_bytes());
-    let cop0 = initial.cop0.as_mut().unwrap();
-    cop0.compare = 9;
-    cop0.status = 0x8001;
     for tick in [3, 17, 18, 19, 45, 46] {
-        let mut guest = copy(&initial);
-        let mut control = copy(&initial);
+        let mut guest = warm(&[
+            0xad09_0000, // sw t1, 0(t0)
+            0x254a_0001, // addiu t2, t2, 1
+        ]);
+        // Incoming line zero replaces dirty line 0x2000 in the same bank.
+        guest.ri = Some(Default::default());
+        guest.cpu.gpr[8] = DATA.0 - 0x2000;
+        guest.cpu.gpr[9] = 5;
+        guest
+            .dcache
+            .as_mut()
+            .unwrap()
+            .hit_mut(DATA, WORD)
+            .unwrap()
+            .write(WORD, &0x1234_5679u32.to_be_bytes());
+        let cop0 = guest.cop0.as_mut().unwrap();
+        cop0.compare = 9;
+        cop0.status = 0x8001;
+        let mut control = copy(&guest);
         let cut = RunRequest {
             event_at: Some(GuestTime::from_ticks(tick)),
             ..budget(2)
         };
+        // Use the established deadlines directly. A new run request
+        // would issue the first instruction by ordinary stepping.
+        let run = guest.run_resident::<false>(&cut, 0).unwrap();
+        assert_eq!(run.retired, 1);
+        assert_eq!(guest.cpu.time.ticks(), 1);
+        assert_eq!(guest.cpu_stall.unwrap().pending, 45);
+        assert_eq!(control.run_integer_ir(budget(1)).run.retired, 1);
+        assert_eq!(guest.state_digest(), control.state_digest());
+
         let report = guest.run(cut);
-        assert_eq!(report.retired, 1);
+        assert_eq!(report.retired, 0);
         assert_eq!(report, control.run_integer_ir(cut).run);
         assert_eq!(guest.cpu.time.ticks(), tick);
         assert_eq!(guest.cpu_stall.unwrap().pending as u64, 46 - tick);
