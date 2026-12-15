@@ -24,6 +24,7 @@ by a small original guest that programs the VI before its main loop, so
 | `product.z64` | Mixes both halves of a MULTU product into a cached word in the branch slot | Native HI/LO updates, multiply timing and dependent loads across iterations |
 | `weighted.z64` | Multiplies packed node values by 16 to recover the next address and weight | MULTU, dependent MFLO and MFHI, both sums, cached pointer chasing |
 | `filter.z64` | Counts and sums the interior values in 1,024 rows of sixteen consecutive integers | Two forward branches, their slots and the loop backedge |
+| `compare.z64` | Count 8,192 comparisons against 4,096 | Read the condition bit after a dependent single-precision comparison |
 | `dot.z64` | Accumulates alternating single-precision products through a cached word | COP1 transfers, adjacent results and operand-dependent latency |
 | `scale.z64` | Sums integers after scaling by 1.5 and truncating | GPR and COP1 moves, conversions, dependent arithmetic |
 | `ring.z64` | Follows 64 cached node offsets, increments each visited count and reloads it into a running sum | Generated transfers with load-dependent addresses, store visibility and interlocks |
@@ -216,6 +217,11 @@ for engine in reference native; do
     --until-memory 0x300000:478c000040a00000 dot.z64
 done
 ```
+
+For `compare`, the integers from 8,192 down to 1 convert exactly to single
+precision. The last 4,096 satisfy the inclusive comparison, including the
+final input. Check `--until-memory 0x300000:0000100000000001` in both
+engines. Omit the stop for timing over 24 fields.
 
 For `scale`, each pair of positive inputs `2k − 1` and `2k` produces
 `3k − 2` and `3k` after multiplying by 1.5 and truncating. All products

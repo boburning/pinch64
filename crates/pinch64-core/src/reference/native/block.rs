@@ -11,7 +11,7 @@ use super::{
 };
 use crate::{
     cop0::Cop0,
-    cop1::{Cop1Arithmetic, Cop1MemoryOp},
+    cop1::{Cop1Arithmetic, Cop1Condition, Cop1MemoryOp},
     dcache::DataCache,
 };
 use pinch64_native::block::{CompiledBlock, Step};
@@ -160,6 +160,10 @@ fn decode(
         ),
         Action::Cop1Unary(op) => (
             cop1.arithmetic(index, word, Cop1Arithmetic::Unary(op)),
+            None,
+        ),
+        Action::Cop1Condition(Cop1Condition::Compare(op)) => (
+            cop1.arithmetic(index, word, Cop1Arithmetic::Compare(op)),
             None,
         ),
         Action::Cop1Memory {

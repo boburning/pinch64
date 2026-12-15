@@ -191,9 +191,13 @@ in the machine. Other HI/LO operations still end discovery.
 
 [COP1 effects](../crates/pinch64-core/src/reference/native/block/floating.rs)
 include LWC1, SWC1, the word, doubleword and control register moves,
-binary ADD, SUB, MUL and DIV, and the decoded unary moves, sign operations,
-square roots and conversions. Entry checks usability and takes the current
-register mode. Generated code sequences the operations, calculates addresses,
+binary ADD, SUB, MUL and DIV, the decoded unary moves, sign operations,
+square roots and conversions, and single and double comparisons.
+A dependent comparison waits for its FPR input and updates the condition
+without producing an FPR. Odd double operands with FR clear still stop
+before the operation. COP1 branches remain outside the generated block.
+Entry checks usability and takes the current register mode.
+Generated code sequences the operations, calculates addresses,
 routes GPR inputs and results and chooses exits. Transfers between registers
 use no data cache. Arithmetic calls the core's software implementation with
 the live FCSR. A trap leaves the destination unchanged and restores the

@@ -1969,26 +1969,14 @@ impl Machine {
                 i64::from(displacement),
                 unsupported,
             ),
-            Cop1Condition::Compare {
-                fs,
-                ft,
-                single,
-                predicate,
-            } => {
+            Cop1Condition::Compare(op) => {
                 let full = self
                     .cop0
                     .as_ref()
                     .expect("COP1 operations require COP0")
                     .full_fpr_width();
-                // The FR-clear odd double-compare operand behavior is
-                // undefined in the manual and has no pinned hardware case.
-                if !single && !full && (fs | ft) & 1 != 0 {
-                    return Err(unsupported);
-                }
-                if self.cop1.compare(fs, ft, full, single, predicate) {
-                    return Ok(self.computation_exception(1));
-                }
-                Ok(InstructionFlow::Sequential)
+                let result = op.execute(&mut self.cop1, full).ok_or(unsupported)?;
+                Ok(self.finish_computation(result))
             }
         }
     }
