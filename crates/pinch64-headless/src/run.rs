@@ -393,6 +393,11 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         CartridgeSession::boot_with_accessory(bytes, save, options.hardware, accessories[0].take())
             .inspect_err(|_| options.format.startup_failure(StartupStage::Boot))
             .map_err(|error| format!("{}: {error}", options.image.display()))?;
+    // Workspace builds unify `native-rsp` into the host through the player
+    // frontends; this reference tool runs blocks only with its own feature.
+    if !cfg!(feature = "native-rsp") {
+        session.set_native_rsp(false);
+    }
     if options.sd_card.is_some() {
         session
             .attach_sd_card(sd_card)
