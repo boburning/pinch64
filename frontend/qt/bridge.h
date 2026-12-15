@@ -51,6 +51,8 @@ struct PinchQueueHealth {
 struct PinchAudioHealth {
     std::uint64_t batches;
     std::uint64_t dryRestarts;
+    std::uint64_t startupSilenceFrames;
+    std::uint64_t recoverySilenceFrames;
     std::uint64_t droppedFrames;
     std::uint64_t peakFrames;
     std::uint64_t unavailableBatches;

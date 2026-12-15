@@ -39,6 +39,7 @@ fn full_pull_with_low_reserve_does_not_interrupt_pcm() {
         mixer.deliver(&buffer, &batches);
 
         assert_eq!(mixer.health.dry_restarts, u64::from(remaining < 16));
+        assert_eq!(mixer.health.recovery_silence_frames, 0);
         let pulls = buffer.snapshot().pulls;
         assert_eq!(pulls.requests, 1);
         assert_eq!(pulls.low_after_pull, 1);
@@ -60,6 +61,8 @@ fn short_pull_reprimes_once_before_resuming_pcm() {
     mixer.deliver(&buffer, &batches);
     let queued = buffer.queue.lock().unwrap().frames.len();
     assert_eq!(pull_frames(&buffer, queued + 3).len(), queued);
+    assert!(pull_frames(&buffer, 7).is_empty());
+    assert_eq!(mixer.health.recovery_silence_frames, 0);
 
     mixer.deliver(&buffer, &batches);
 
@@ -73,13 +76,49 @@ fn short_pull_reprimes_once_before_resuming_pcm() {
 
     assert_eq!(mixer.health.batches, 3);
     assert_eq!(mixer.health.dry_restarts, 2);
+    assert_eq!(mixer.health.startup_silence_frames, target as u64);
+    assert_eq!(mixer.health.recovery_silence_frames, target as u64);
     let pulls = buffer.snapshot().pulls;
-    assert_eq!(pulls.requests, 3);
-    assert_eq!(pulls.low_after_pull, 3);
-    assert_eq!(pulls.short_pulls, 1);
-    assert_eq!(pulls.missing_frames, 3);
+    assert_eq!(pulls.requests, 4);
+    assert_eq!(pulls.low_after_pull, 4);
+    assert_eq!(pulls.short_pulls, 2);
+    assert_eq!(pulls.missing_frames, 10);
     assert_eq!(pull_frames(&buffer, 16), vec![PCM; 16]);
-    assert_eq!(buffer.snapshot().pulls.requests, 4);
+    assert_eq!(buffer.snapshot().pulls.requests, 5);
+
+    let left = buffer.snapshot().queued_frames as usize;
+    assert_eq!(pull_frames(&buffer, left + 1).len(), left);
+    mixer.deliver(&buffer, &batches);
+    assert_eq!(pull_frames(&buffer, target), vec![[0, 0]; target]);
+    assert_eq!(mixer.health.recovery_silence_frames, 2 * target as u64);
+}
+
+#[test]
+fn gap_with_playable_tail_counts_only_the_added_startup_silence() {
+    let buffer = available_buffer();
+    let mut mixer = Mixer::default();
+    mixer.deliver(&buffer, &[batch(64)]);
+    let remaining = 19;
+    let queued = buffer.snapshot().queued_frames as usize;
+    pull_frames(&buffer, queued - remaining);
+    mixer.deliver(&buffer, &[]);
+
+    let mut quiet = batch(64);
+    quiet.samples.fill([0, 0]);
+    mixer.deliver(&buffer, &[quiet]);
+
+    let target = Sound::TARGET_QUEUE as usize;
+    assert_eq!(pull_frames(&buffer, remaining), vec![PCM; remaining]);
+    assert_eq!(
+        pull_frames(&buffer, target - remaining),
+        vec![[0, 0]; target - remaining]
+    );
+    assert_eq!(pull_frames(&buffer, 16), vec![[0, 0]; 16]);
+    assert_eq!(
+        mixer.health.startup_silence_frames,
+        (2 * target - remaining) as u64
+    );
+    assert_eq!(mixer.health.recovery_silence_frames, 0);
 }
 
 #[test]
@@ -112,6 +151,8 @@ fn dry_restart_requires_continuous_playback() {
         assert_eq!(&pull_frames(&buffer, 16)[8..], &[PCM; 8], "{reason}");
         assert_eq!(mixer.health.batches, 2);
         assert_eq!(mixer.health.dry_restarts, 0, "resume after {reason}");
+        assert_eq!(mixer.health.startup_silence_frames, 2 * target as u64);
+        assert_eq!(mixer.health.recovery_silence_frames, 0);
         let resumed = buffer.snapshot().pulls;
         assert_eq!(resumed.requests, 3);
         assert_eq!(resumed.short_pulls, 1);
@@ -134,6 +175,10 @@ fn unavailable_device_counts_each_batch_and_resets_playback() {
     buffer.available.store(false, Ordering::Relaxed);
     mixer.deliver(&buffer, &batches);
     assert_eq!(mixer.health.unavailable_batches, 2);
+    assert_eq!(
+        mixer.health.startup_silence_frames,
+        u64::from(Sound::TARGET_QUEUE)
+    );
     assert!(buffer.queue.lock().unwrap().frames.is_empty());
 
     buffer.available.store(true, Ordering::Relaxed);
