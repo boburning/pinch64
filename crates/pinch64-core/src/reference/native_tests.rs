@@ -35,6 +35,8 @@ mod hot_block;
 mod hot_compare;
 #[path = "native_tests/hot_cop1.rs"]
 mod hot_cop1;
+#[path = "native_tests/hot_cop1_memory.rs"]
+mod hot_cop1_memory;
 #[path = "native_tests/hot_doubleword.rs"]
 mod hot_doubleword;
 #[path = "native_tests/hot_merge.rs"]

@@ -204,12 +204,13 @@ the multiply, including a completed branch slot, leaves those clocks due
 in the machine. Other HI/LO operations still end discovery.
 
 [COP1 effects](../crates/pinch64-core/src/reference/native/block/floating.rs)
-include LWC1, SWC1, the word, doubleword and control register moves,
+include LWC1, SWC1, LDC1, SDC1, the word, doubleword and control register moves,
 binary ADD, SUB, MUL and DIV, the decoded unary moves, sign operations,
 square roots and conversions, and single and double comparisons.
 A dependent comparison waits for its FPR input and updates the condition
-without producing an FPR. Odd double operands with FR clear still stop
-before the operation.
+without producing an FPR. With FR clear, odd doubleword transfers use
+the even register of the pair. A double comparison with either operand
+odd still stops before the operation.
 Entry checks usability and takes the current register mode.
 Generated code sequences the operations, calculates addresses,
 routes GPR inputs and results and chooses exits. Transfers between registers

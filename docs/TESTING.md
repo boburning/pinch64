@@ -1335,6 +1335,14 @@ operation leaves both FCSR and destination unchanged until ordinary delivery.
 Check the restored exception PC, BD and handler wait. Bound a mixed-latency
 backedge by an event and verify both engines on the [dot workload](../tools/bench/README.md).
 
+The [COP1 doubleword cases](../crates/pinch64-core/src/reference/native_tests/hot_cop1_memory.rs)
+alternate full and paired register views after compilation. Check the
+untouched register, raw bits, FCSR and dirty cache against backing memory.
+A cold or watched LDC1 after SDC1 must preserve the old register. Only the
+cold read owes a data port clock. Restore before retrying a misaligned
+SDC1 in a slot and check the branch EPC and BD. Compare the [ring-cop1 workload](../tools/bench/README.md)
+with its independently derived visit count and sum.
+
 The [register and conversion tests](../crates/pinch64-core/src/reference/native_tests/hot_moves.rs)
 check odd word pairing, doubleword transfers, control masking, sign extension
 and a discarded GPR result. Retry a trapping control write in and out of a
