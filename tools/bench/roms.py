@@ -5,6 +5,7 @@
 Each image is the repository's libdragon compatibility IPL3 fixture
 (Unlicense) followed by a small original guest:
 
+- calls.z64: repeats one direct call and captures the link in its slot.
 - compute.z64: a register and cached-RAM loop that touches no device.
 - product.z64: a cached feedback loop using both halves of a word product.
 - filter.z64: sums and counts interior values in rows of sixteen.
@@ -90,6 +91,20 @@ def program_vi(interrupt_line=None):
     for off, value in registers:
         code += store(T0, off, value)
     return code
+
+
+def calls():
+    code = program_vi() + [lui(T7, 0xA030), lui(T2, 16), addiu(T3, 0, 0), addiu(T4, 0, 0)]
+    loop = len(code)
+    code += [addiu(T2, T2, -1), addiu(T3, T3, 1), addu(T4, T4, T3), xor(T5, T4, T2)]
+    # IPL3 loads the payload at 0x80000400. The callee follows the
+    # call pair, loop branch pair, two result stores and final idle pair.
+    callee = len(code) + 8
+    code += [0x0C000000 | (0x100 + callee), addu(T6, 31, 0)]
+    code += [bne(T2, 0, loop - len(code) - 1), NOP, sw(T3, 0, T7), sw(T6, 4, T7),
+             beq(0, 0, -1), NOP]
+    assert len(code) == callee
+    return code + [jr(31), NOP] + [0] * 16
 
 
 def compute(work_area=(lui(T2, 0x8020),)):
@@ -310,7 +325,8 @@ def main():
     for name, build in [("compute", compute), ("product", product), ("streams", streams),
                         ("filter", filtered_sum), ("dot", dot), ("ring", ring),
                         ("mapped", mapped), ("tone", tone), ("idle", idle),
-                        ("rsp", rsp), ("rsp-compute", rsp_compute), ("rsp-flag", rsp_flag)]:
+                        ("rsp", rsp), ("rsp-compute", rsp_compute), ("rsp-flag", rsp_flag),
+                        ("calls", calls)]:
         path = out / f"{name}.z64"
         path.write_bytes(image(build()))
         print(f"wrote {path}")

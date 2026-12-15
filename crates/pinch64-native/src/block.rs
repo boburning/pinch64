@@ -17,6 +17,8 @@ pub enum Step {
         condition: Expression,
         exit_when: bool,
     },
+    /// Publish the link register before the final slot and report a taken exit.
+    Call { link: u64 },
     /// Sample before executing the single remaining step. The core owns
     /// two successor PCs. On a direct self-edge it can authorize
     /// another pass for one of the predicate values.
@@ -53,7 +55,8 @@ pub struct BlockProgress {
     /// Retired steps in the final pass only.
     pub retired: usize,
     /// Predicate sampled by the most recently retired branch, even
-    /// when its slot refused a transfer. False before the first branch.
+    /// when its slot refused a transfer. A call reports true. False before
+    /// the first branch or call.
     pub condition: bool,
 }
 
@@ -109,11 +112,19 @@ impl CompiledBlock {
             match step {
                 Step::Guard { condition, .. } => {
                     if index + 2 >= steps.len()
-                        || matches!(steps[index + 1], Step::Guard { .. } | Step::Branch { .. })
+                        || matches!(
+                            steps[index + 1],
+                            Step::Guard { .. } | Step::Branch { .. } | Step::Call { .. }
+                        )
                     {
                         return Err("a guard needs a non-branch slot and a successor".to_owned());
                     }
                     validate_expression(condition)?;
+                }
+                Step::Call { .. } => {
+                    if index + 2 != steps.len() {
+                        return Err("a call needs exactly one slot".to_owned());
+                    }
                 }
                 Step::Branch {
                     condition,
@@ -209,16 +220,20 @@ impl CompiledBlock {
                 builder.ins().brif(leave, exit, &[done.into()], next, &[]);
                 builder.switch_to_block(next);
             }
+            if matches!(step, Step::Branch { .. } | Step::Call { .. }) {
+                let prefix = progress(&mut builder, prior, index, flag);
+                let take = builder.create_block();
+                builder
+                    .ins()
+                    .brif(pass_limit, take, &[], exit, &[prefix.into()]);
+                builder.switch_to_block(take);
+            }
             let (output, value) = match step {
+                Step::Call { link } => {
+                    flag = Some(builder.ins().iconst(types::I32, i64::from(CONDITION)));
+                    (31, builder.ins().iconst(types::I64, link as i64))
+                }
                 Step::Branch { condition, .. } | Step::Guard { condition, .. } => {
-                    if matches!(step, Step::Branch { .. }) {
-                        let prefix = progress(&mut builder, prior, index, flag);
-                        let take = builder.create_block();
-                        builder
-                            .ins()
-                            .brif(pass_limit, take, &[], exit, &[prefix.into()]);
-                        builder.switch_to_block(take);
-                    }
                     let value = emit_expression(&mut builder, &variables, condition);
                     let yes = builder.ins().icmp_imm_u(IntCC::NotEqual, value, 0);
                     let bit = builder.ins().iconst(types::I32, i64::from(CONDITION));
@@ -312,7 +327,7 @@ impl CompiledBlock {
     }
 
     /// Return earlier passes and the completed prefix, excluding a refused
-    /// transfer. A zero pass limit stops before an optional terminal branch.
+    /// transfer. A zero pass limit stops before a terminal branch or call.
     /// A self-edge may run up to `pass_limit` complete passes.
     /// The handler must return None before any effect if it cannot perform the
     /// access. It runs through the platform C ABI and must not unwind.
@@ -352,6 +367,48 @@ mod tests {
     use super::*;
     use crate::Binary;
     use Operand::{Immediate, Register};
+
+    #[test]
+    fn a_direct_call_replaces_the_guard_decision_and_forwards_its_link() {
+        let link = 0xffff_ffff_8000_0120;
+        let call = Step::Call { link };
+        let guard = Step::Guard {
+            condition: Expression::Value(Register(1)),
+            exit_when: true,
+        };
+        let slot = Step::Load {
+            output: 31,
+            address: Expression::Value(Register(31)),
+            tag: 1,
+        };
+        for steps in [&[call][..], &[call, slot, slot], &[guard, call, slot]] {
+            assert!(CompiledBlock::compile(steps).is_err());
+        }
+        let nop = Step::Write {
+            output: 0,
+            expression: Expression::Value(Immediate(0)),
+        };
+        let code = CompiledBlock::compile(&[guard, nop, call, slot]).unwrap();
+        for (taken, limit, reply, retired, expected) in [
+            (true, 1, None, 2, 7),
+            (false, 0, None, 2, 7),
+            (false, 1, None, 3, link),
+            (false, 1, Some(9), 4, 9),
+        ] {
+            let mut registers = [0; REGISTER_COUNT];
+            registers[1] = u64::from(taken);
+            registers[31] = 7;
+            let mut address = None;
+            let done = code.run(&mut registers, limit, |_, value, _| {
+                address = Some(value);
+                reply
+            });
+            assert_eq!(done.retired, retired);
+            assert_eq!(done.condition, taken || retired > 2);
+            assert_eq!(address, (retired > 2).then_some(link));
+            assert_eq!(registers[31], expected);
+        }
+    }
 
     #[test]
     fn sample_the_full_predicate_before_the_slot_and_keep_it_across_refusal() {

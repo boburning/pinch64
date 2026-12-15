@@ -1316,6 +1316,13 @@ ordinary execution. Change just the suffix in I-cache and check that the
 old block cannot run. The [filter workload](../tools/bench/README.md) checks
 the count and sum on paths that alternate between exits and complete passes.
 
+The [direct call tests](../crates/pinch64-core/src/reference/native_tests/direct_call.rs)
+check JAL with a slot that reads or overwrites the new link. Stop before
+the pair by budget, PC and event. On a refused slot, verify the link and
+pending target before retrying a cold or watched store. Check exception PC
+and BD against the call. The [calls workload](../tools/bench/README.md)
+publishes the loop count and the return address observed by the slot.
+
 The [backedge tests](../crates/pinch64-core/src/reference/native_tests/hot_backedge.rs)
 use two linked nodes. Check five passes in one generated entry, including the
 final untaken branch. Verify the accumulated sum, dirty counters, internal

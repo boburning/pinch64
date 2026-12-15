@@ -193,14 +193,24 @@ fn discover(
         let Some(op) = IntegerOp::lower(word, Some(cop0)) else {
             break;
         };
-        if let Action::Branch {
-            condition: condition @ Expression::Binary(..),
-            take_when_true,
-            likely: false,
-            link: false,
-            displacement,
-        } = op.0
-        {
+        let control = match op.0 {
+            Action::Branch {
+                condition: condition @ Expression::Binary(..),
+                take_when_true,
+                likely: false,
+                link: false,
+                displacement,
+            } => Some((
+                VirtualAddress((at.0 + 4).wrapping_add_signed(i64::from(displacement) * 4)),
+                take_when_true,
+                Some((condition, displacement)),
+            )),
+            Action::DirectJump { index, link: true } => {
+                Some((crate::integer_ir::direct_jump_target(at, index), true, None))
+            }
+            _ => None,
+        };
+        if let Some((target, take_when_true, decision)) = control {
             // Keep both paths' common slot. A missing or unsupported
             // slot leaves the whole decision to ordinary execution.
             if i + 2 <= MAX_WORDS
@@ -208,8 +218,6 @@ fn discover(
                 && let Some(slot_op) = IntegerOp::lower(slot, Some(cop0))
                 && let Some((step, producer)) = decode(slot, slot_op, i + 1, &mut cop1)
             {
-                let target =
-                    VirtualAddress((at.0 + 4).wrapping_add_signed(i64::from(displacement) * 4));
                 let branch = Some(Branch {
                     slot: i + 1,
                     target,
@@ -229,6 +237,15 @@ fn discover(
                         branch,
                     },
                 ]);
+                let Some((condition, displacement)) = decision else {
+                    steps.extend([
+                        Step::Call {
+                            link: at.0.wrapping_add(8),
+                        },
+                        step,
+                    ]);
+                    break;
+                };
                 let condition = lower_expression(condition);
                 // Extend short forward decisions along the resident
                 // fallthrough path. A taken exit still owns its slot.

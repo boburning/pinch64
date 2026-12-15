@@ -197,8 +197,14 @@ the slot, the machine publishes the pending delay slot and resumes there,
 including exception attribution to the branch. On return to dispatch, a
 completed slot offers its successor to the same idle, loop and block paths
 as an ordinary slot. A deadline or stop can leave the branch and slot to
-ordinary execution. Likely and linking branches and nested control flow
-remain outside this path.
+ordinary execution.
+
+A direct JAL can also end the block. Generated code writes PC+8 to register
+31 before the slot, which can read or replace that link. The core uses the
+same target calculation as the interpreter, with high bits from the slot PC.
+A refused slot retains the link and the pending call target. A prefix ending
+before the call leaves the link untouched. Register jumps, likely branches,
+conditional links and nested control flow remain outside this path.
 
 A short prefix with a forward conditional can continue along the resident
 fallthrough path. Generated code tests the saved predicate after the slot
