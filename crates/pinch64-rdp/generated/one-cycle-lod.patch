@@ -1,0 +1,70 @@
+SPDX-License-Identifier: MIT
+
+Pinch64 change to paraLLEl-RDP 1cecd042b261 (#1214): in 1-cycle mode texture LOD
+comes from the next two pixels along the span, as in angrylion-rdp-plus, not
+from X and Y derivatives at the current pixel. It applies after
+cycle1-texel1.patch.
+
+--- a/parallel-rdp/shaders/shading.h
++++ b/parallel-rdp/shaders/shading.h
+@@ -207,8 +207,58 @@ bool shade_pixel(int x, int y, uint prim
+ 	i16 lod_frac;
+ 	if (uses_lod)
+ 	{
+-		compute_lod_2cycle(tile0, tile1, lod_frac, max_level, min_lod, st, st_dx, st_dy, perspective_overflow,
+-		                   tex_lod_en, sharpen_lod_en, detail_lod_en);
++		if (multi_cycle)
++		{
++			compute_lod_2cycle(tile0, tile1, lod_frac, max_level, min_lod, st, st_dx, st_dy, perspective_overflow,
++			                   tex_lod_en, sharpen_lod_en, detail_lod_en);
++		}
++		else
++		{
++			// In 1-cycle mode angrylion-rdp-plus (tclod_1cycle_current_simple and tclod_1cycle_next) takes LOD
++			// from the next two pixels along the span, with no Y derivative. Near a span's end it looks back one
++			// pixel, or at a long span's end it uses the next line's first two pixels.
++			int line_index = SCALING_FACTOR * span_offsets.offset + (y - SCALING_FACTOR * span_offsets.ylo + 1);
++			bool valid_line = uint(span_setups.elems[line_index].valid_line) != 0u;
++			int span_end = flip ? span_setup.end_x : span_setup.start_x;
++			bool end_span = x == span_end;
++			bool pre_end_span = x + interpolation_direction * SCALING_FACTOR == span_end;
++			bool long_span = span_setup.lodlength >= 8;
++			bool mid_span = span_setup.lodlength == 7;
++
++			ivec3 step_stw = tex_interpolation_direction * ((attr.dstzw_dx.xyw & ~0x1f) >> SCALING_LOG2);
++			ivec3 next_stw, far_stw;
++			if (valid_line && end_span && long_span)
++			{
++				next_stw = span_setups.elems[line_index].stzw.xyw;
++				far_stw = next_stw + step_stw;
++			}
++			else
++			{
++				ivec3 stw = span_setup.stzw.xyw + ((attr.dstzw_dx.xyw & ~0x1f) >> SCALING_LOG2) * dx;
++				next_stw = stw + step_stw;
++				if (valid_line && ((pre_end_span && long_span) || (end_span && mid_span)))
++					far_stw = stw - step_stw;
++				else
++					far_stw = stw + 2 * step_stw;
++			}
++
++			ivec2 next_st, far_st;
++			bool lod_overflow = false;
++			if (perspective)
++			{
++				next_st = perspective_divide(next_stw >> 16, lod_overflow);
++				far_st = perspective_divide(far_stw >> 16, lod_overflow);
++			}
++			else
++			{
++				next_st = no_perspective_divide(next_stw >> 16);
++				far_st = no_perspective_divide(far_stw >> 16);
++			}
++
++			// With the Y sample equal to the base, only the X difference counts.
++			compute_lod_2cycle(tile0, tile1, lod_frac, max_level, min_lod, next_st, far_st, next_st, lod_overflow,
++			                   tex_lod_en, sharpen_lod_en, detail_lod_en);
++		}
+ 	}
+ 
+ 	i16x4 texel0, texel1;

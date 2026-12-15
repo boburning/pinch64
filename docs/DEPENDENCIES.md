@@ -800,7 +800,16 @@ commit when pinned). The submodule checkout stays at the export's pinned tree.
   at a span's end, and samples the current pixel's LOD tile where angrylion
   uses the next pixel's, or at a span's end the next span's. The added sample grows the ubershader and rasterizer
   modules by about 30%; their compile and run time on unaffected draws is not
-  measured. Remove both halves if upstream adopts the behavior. The
+  measured. Remove both halves if upstream adopts the behavior. The MIT
+  [1-cycle LOD patch](../crates/pinch64-rdp/generated/one-cycle-lod.patch)
+  ([#1214](https://github.com/boburning/pinch64/issues/1214)) applies next.
+  Upstream computes 1-cycle texture LOD as in 2-cycle mode, from the larger
+  of the current pixel's X and Y coordinate steps. angrylion-rdp-plus takes
+  it from the next two pixels on the span (`tclod_1cycle_current_simple` and
+  `tclod_1cycle_next`). Near a span's end it compares the next pixel with the
+  previous one, or uses the next line's first two pixels. The patch follows
+  angrylion, without hardware confirmation. A survey of owned retail images
+  found 1-cycle LOD in 10 of 108. It grows the shader bank by about 2%. The
   [generated bank record](../crates/pinch64-rdp/generated/README.md) gives
   the current hash. `build.rs` stages the export's `parallel-rdp/` files in
   `OUT_DIR` with the committed bank, because upstream includes it relative
@@ -827,6 +836,7 @@ commit when pinned). The submodule checkout stays at the export's pinned tree.
   git -C parallel-rdp submodule update --init --recursive
   git -C parallel-rdp apply --whitespace=error-all "$Pinch64ShaderInputs/binning-start-x.patch"
   git -C parallel-rdp apply --whitespace=error-all "$Pinch64ShaderInputs/cycle1-texel1.patch"
+  git -C parallel-rdp apply --whitespace=error-all "$Pinch64ShaderInputs/one-cycle-lod.patch"
   git -C parallel-rdp/Granite/third_party/spirv-tools apply --whitespace=error-all \
     "$Pinch64ShaderInputs/spirv-tools-storage-only-constants.patch"
   cmake -S parallel-rdp -B build -DCMAKE_BUILD_TYPE=Release \
