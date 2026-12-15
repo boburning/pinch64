@@ -721,7 +721,9 @@ ApplicationWindow {
                     Layout.fillWidth: true
                     text: window.player.restoringMissingCard
                         ? qsTr("This card is missing. Pinch64 will restore the whole card at the path below. Your selected copy and previous versions stay in place.")
-                        : window.player.restoringShortCard
+                        : window.player.restoringIncomplete && !recoveryConfirmDialog.restoringCard
+                        ? qsTr("The stored cartridge save is incomplete. Pinch64 will keep its remaining bytes in the save’s history folder before restoring your selected copy. Your selected copy stays in place.")
+                        : window.player.restoringIncomplete
                         ? qsTr("The stored card is incomplete. Pinch64 will keep its remaining bytes in the card’s history folder before restoring the whole card for all games. Your selected copy stays in place.")
                         : recoveryConfirmDialog.restoringCard
                         ? qsTr("This restores the entire Controller Pak, including saves for every game on it. If the copies differ, Pinch64 will keep the stored card as a previous copy. Your selected copy stays in place.")
@@ -745,7 +747,9 @@ ApplicationWindow {
                     Layout.fillWidth: true
                     text: window.player.restoringMissingCard
                         ? qsTr("Missing Controller Pak\n%1").arg(window.player.recoveryDestinationPath)
-                        : window.player.restoringShortCard
+                        : window.player.restoringIncomplete && !recoveryConfirmDialog.restoringCard
+                        ? qsTr("Incomplete cartridge save\n%1").arg(window.player.recoveryDestinationPath)
+                        : window.player.restoringIncomplete
                         ? qsTr("Incomplete Controller Pak\n%1").arg(window.player.recoveryDestinationPath)
                         : recoveryConfirmDialog.restoringCard
                         ? qsTr("Stored Controller Pak\n%1").arg(window.player.recoveryDestinationPath)

@@ -3499,7 +3499,7 @@ void Workflow::copyAndEndAfterFailedReturn()
         QVERIFY(player.recoverCard(QUrl::fromLocalFile(exported)));
         QTRY_COMPARE(player.pending(), PlayerModel::ConfirmingRecovery);
         QTRY_VERIFY(visibleFocus(cancel));
-        QVERIFY(player.restoringShortCard());
+        QVERIFY(player.restoringIncomplete());
         QVERIFY(!player.recoveryFailed());
         verifyRecoveryDescriptions(window, cancel, replace, QStringLiteral("Card 1"),
                                    QStringLiteral("The stored card is incomplete."));
@@ -3509,7 +3509,7 @@ void Workflow::copyAndEndAfterFailedReturn()
             QTRY_VERIFY(replace->isEnabled());
         press(confirm ? replace : cancel);
         QTRY_COMPARE(player.pending(), PlayerModel::None);
-        QVERIFY(!player.restoringShortCard());
+        QVERIFY(!player.restoringIncomplete());
         if (!confirm)
             QCOMPARE(readBytes(cardPath), partial);
     }
@@ -4202,6 +4202,39 @@ void Workflow::importRecoverySave()
     QTRY_VERIFY(player.recoveryFeedback().startsWith(QStringLiteral("Cartridge save imported")));
     QCOMPARE(readBytes(savePath), original);
     QCOMPARE(readBytes(kept), advanced);
+    QCOMPARE(readBytes(source.fileName()), original);
+
+    // Even with an intact retained generation, ordinary boot must
+    // refuse a truncated save until the player confirms restoration.
+    const auto partial = original.left(13);
+    QVERIFY(edited.open(QIODevice::WriteOnly));
+    QCOMPARE(edited.write(partial), partial.size());
+    edited.close();
+    player.openPaused(fixture);
+    QTRY_COMPARE(player.pending(), PlayerModel::None);
+    QCOMPARE(player.phase(), PlayerModel::Home);
+    QVERIFY(player.problem().contains(QStringLiteral("leave it in place")));
+    QVERIFY(player.problem().contains(QStringLiteral("Import cartridge save…")));
+    QCOMPARE(readBytes(savePath), partial);
+    for (bool accept : {false, true}) {
+        selectRecoveryGame(fixture);
+        QTRY_COMPARE(player.pending(), PlayerModel::ConfirmingRecovery);
+        QTRY_VERIFY(visibleFocus(cancel));
+        QVERIFY(player.restoringIncomplete());
+        QVERIFY(!player.recoveringCard());
+        verifyRecoveryDescriptions(window, cancel, replace, fixture.fileName(),
+                                   QStringLiteral("The stored cartridge save is incomplete."));
+        QCOMPARE(readBytes(savePath), partial);
+        QVERIFY(!QFile::exists(retained(partial)));
+        if (accept)
+            QTRY_VERIFY(replace->isEnabled());
+        press(accept ? replace : cancel);
+        QTRY_COMPARE(player.pending(), PlayerModel::None);
+        if (!accept)
+            QCOMPARE(readBytes(savePath), partial);
+    }
+    QCOMPARE(readBytes(savePath), original);
+    QCOMPARE(readBytes(retained(partial)), partial);
     QCOMPARE(readBytes(source.fileName()), original);
 
     // Older copies have only an empty completion marker.

@@ -321,9 +321,12 @@ Open stops before mounting cards if the selected image has an existing
 save but no detected cartridge save hardware, or if its save has the wrong
 length. The message identifies the file, including for a game inside a ZIP.
 Close other sessions and keep the original file. Try the build that wrote it
-with a copy of the profile. To start fresh, move the file and any matching
-`.sav.previous` folder somewhere safe outside the profile first. If the game has detected save hardware, you can
-also import a matching backup into the empty location before opening it.
+with a copy of the profile. If the game has detected save hardware and
+the file is shorter than expected, leave it in place. Use **Game setup →
+Import cartridge save…** with a verified export or retained generation.
+If the file is larger than expected, move it somewhere safe before
+importing. To start fresh, move both the file and any matching
+`.sav.previous` folder outside the profile first.
 The raw format cannot distinguish different boards with the same capacity.
 
 Pause shows the selected cartridge save device and capacity. A game can
@@ -841,7 +844,7 @@ player checks the enclosing folder name and the SHA-256 of the save
 bytes against the raw filename. Use trusted copies. Checksums detect
 accidental changes but cannot authenticate a file or its origin.
 
-If the destination is empty, import creates the save. If it contains a
+If the destination is missing, import creates the save. If it contains a
 regular save of the expected size, **Replace cartridge save?** shows the
 game, selected copy and stored save path. Check which progress you want.
 The digest in the path identifies the game. It cannot tell which copy
@@ -849,7 +852,15 @@ has better progress. Choose **Cancel** to leave both files alone, or
 **Replace cartridge save** to keep the selected file and restore its bytes.
 The player retains different displaced bytes in the save’s `.previous`
 folder before replacing the stored file. Recovery copies rotate during
-later saves. A folder or a file of the wrong size blocks this action.
+later saves.
+
+If the stored save is shorter than expected, including zero bytes, use
+a completed copy with `complete.sha256` or a retained generation.
+The confirmation identifies the incomplete save. Pinch64 preserves
+its remaining bytes in the history folder before replacement. You can
+keep those bytes for investigation, but they cannot be loaded as a full
+save. A folder, an oversized file or an older empty completion marker
+paired with a short destination still blocks replacement.
 
 In the confirmation, check the game or card at the top. Use Up and Down
 to review the warning and both paths before replacing progress. On a controller,

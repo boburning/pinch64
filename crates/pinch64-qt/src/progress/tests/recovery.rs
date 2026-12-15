@@ -92,6 +92,96 @@ fn confirmation_never_authorizes_a_different_or_missing_destination() {
 }
 
 #[test]
+fn verified_export_retains_short_cartridge_progress_after_fresh_confirmation() {
+    let save = Occupied::new("recovery-short-export");
+    let intact = save.prompt();
+    fs::write(&save.paths.data, b"short").unwrap();
+    assert_eq!(save.recover(Some(&intact)), Err(RecoveryError::Changed));
+    let short = save.prompt();
+    assert!(short.incomplete());
+    assert_eq!(fs::read(&save.paths.data).unwrap(), b"short");
+    assert!(!has_history(&save.paths.data).unwrap());
+
+    let competitor = b"other";
+    fs::write(&save.paths.data, competitor).unwrap();
+    assert_eq!(save.recover(Some(&short)), Err(RecoveryError::Changed));
+    let current = save.prompt();
+    let receipt = save.source.with_file_name("complete.sha256");
+    let receipt_bytes = fs::read(&receipt).unwrap();
+    let legacy = save.source.with_file_name("complete");
+    fs::remove_file(&receipt).unwrap();
+    fs::write(&legacy, []).unwrap();
+    assert_eq!(save.recover(Some(&current)), Err(RecoveryError::Changed));
+    assert_eq!(save.recover(None), Err(RecoveryError::Occupied));
+    assert_eq!(fs::read(&save.paths.data).unwrap(), competitor);
+    assert!(!has_history(&save.paths.data).unwrap());
+    fs::remove_file(legacy).unwrap();
+    fs::write(&receipt, &receipt_bytes).unwrap();
+
+    save.recover(Some(&save.prompt())).unwrap();
+    assert_eq!(fs::read(&save.paths.data).unwrap(), SELECTED);
+    assert_eq!(fs::read(save.previous(competitor)).unwrap(), competitor);
+    assert_eq!(fs::read(&save.source).unwrap(), SELECTED);
+    assert_eq!(fs::read(receipt).unwrap(), receipt_bytes);
+}
+
+#[test]
+fn short_cartridge_recovery_still_checks_export_contents_and_game() {
+    let save = Occupied::new("recovery-short-invalid-export");
+    fs::write(&save.paths.data, b"short").unwrap();
+    for invalid in [b"short".as_slice(), STORED.as_slice()] {
+        fs::write(&save.source, invalid).unwrap();
+        assert_eq!(save.recover(None), Err(RecoveryError::Invalid));
+        assert_eq!(fs::read(&save.source).unwrap(), invalid);
+    }
+    fs::write(&save.source, SELECTED).unwrap();
+
+    let other_game = save.game.with_file_name("other.z64");
+    let mut bytes = cartridge_bytes(0x10);
+    bytes[0x20] ^= 1;
+    fs::write(&other_game, bytes).unwrap();
+    let image = open_image(&other_game);
+    let other = SavePaths::cartridge(&save.profile, &image);
+    assert_ne!(other.data, save.paths.data);
+    fs::write(&other.data, b"foreign").unwrap();
+    assert_eq!(
+        recover_cartridge(&save.profile, &other_game, &image, &save.source, None),
+        Err(RecoveryError::Invalid)
+    );
+    assert_eq!(fs::read(&other.data).unwrap(), b"foreign");
+    assert_eq!(fs::read(&save.paths.data).unwrap(), b"short");
+    assert!(!has_history(&save.paths.data).unwrap());
+}
+
+#[test]
+fn retained_cartridge_history_recovers_an_empty_destination() {
+    let mut save = Occupied::new("recovery-empty-history");
+    save.source = save.previous(&SELECTED);
+    fs::create_dir(save.source.parent().unwrap()).unwrap();
+    fs::write(&save.source, SELECTED).unwrap();
+    fs::write(&save.paths.data, []).unwrap();
+    let choice = save.prompt();
+    assert!(choice.incomplete());
+    assert!(fs::read(&save.paths.data).unwrap().is_empty());
+    let preserved = save.previous(&[]);
+    assert!(!preserved.exists());
+
+    save.recover(Some(&choice)).unwrap();
+    assert_eq!(fs::read(&save.source).unwrap(), SELECTED);
+    assert!(fs::read(&preserved).unwrap().is_empty());
+    save.source = preserved;
+    assert_eq!(save.recover(None), Err(RecoveryError::Invalid));
+    let (session, _owner) = boot(
+        &save.game,
+        &save.profile,
+        LaunchHardware::default(),
+        NO_PAKS,
+    )
+    .unwrap();
+    assert_eq!(session.save(), Some(SELECTED.as_slice()));
+}
+
+#[test]
 fn confirmation_binds_the_selected_bytes_and_the_complete_receipt() {
     let save = Occupied::new("recovery-copy");
     let choice = save.prompt();

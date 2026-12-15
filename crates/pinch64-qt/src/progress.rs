@@ -75,7 +75,7 @@ pub(crate) struct Replacement {
     destination: PathBuf,
     selected_sha256: String,
     stored_sha256: Option<String>,
-    short_card: bool,
+    incomplete: bool,
     receipt: Option<Box<receipt::Verified>>,
 }
 
@@ -84,8 +84,8 @@ impl Replacement {
         self.stored_sha256.is_none()
     }
 
-    pub(crate) fn short_card(&self) -> bool {
-        self.short_card
+    pub(crate) fn incomplete(&self) -> bool {
+        self.incomplete
     }
 
     fn confirm(self, expected: Option<&Self>) -> Result<(), RecoveryError> {
@@ -438,7 +438,7 @@ fn replace_occupied(
         destination: fs::canonicalize(&paths.data).map_err(|_| RecoveryError::Changed)?,
         selected_sha256: pinch64_host::sha256_hex(&bytes),
         stored_sha256: Some(pinch64_host::sha256_hex(&stored)),
-        short_card: stored.len() < bytes.len(),
+        incomplete: stored.len() < bytes.len(),
         receipt: receipt.map(Box::new),
     };
     choice.confirm(confirmed)?;
@@ -458,12 +458,26 @@ pub(crate) fn recover_cartridge(
 ) -> Result<(), RecoveryError> {
     let capacity = image.save_capacity().ok_or(RecoveryError::Invalid)?;
     let paths = SavePaths::cartridge(profile, image);
-    let occupied =
-        recovery_destination(&paths.data, capacity..=capacity, confirmed.is_some())?.is_some();
-    let read = || read_recovery(profile, game, image, &paths, source, capacity);
+    let stored_size = recovery_destination(&paths.data, 0..=capacity, confirmed.is_some())?;
+    let read = || {
+        let (bytes, receipt) = read_recovery(profile, game, image, &paths, source, capacity)?;
+        // A legacy export marker cannot identify the selected bytes.
+        // Keep refusing it for an incomplete destination, including if
+        // it replaced a digest receipt while confirmation was open.
+        if stored_size.is_some_and(|size| size < capacity)
+            && receipt.as_ref().is_some_and(|r| !r.binds_content())
+        {
+            return Err(if confirmed.is_some() {
+                RecoveryError::Changed
+            } else {
+                RecoveryError::Occupied
+            });
+        }
+        Ok((bytes, receipt))
+    };
     let (bytes, _) = read()?;
-    if occupied {
-        return replace_occupied(&paths, source, capacity, confirmed, |_| read());
+    if let Some(size) = stored_size {
+        return replace_occupied(&paths, source, size, confirmed, |_| read());
     }
 
     let _lock = paths.open_lock().map_err(recovery_lock_error)?;
@@ -609,7 +623,7 @@ pub(crate) fn recover_card(
         destination: directory.join(name),
         selected_sha256: pinch64_host::sha256_hex(&bytes),
         stored_sha256: None,
-        short_card: false,
+        incomplete: false,
         receipt: receipt.map(Box::new),
     }
     .confirm(confirmed)?;

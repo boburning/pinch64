@@ -74,7 +74,7 @@ enum Recovery {
     InUse,
     Changed,
     MissingCard,
-    ShortCard,
+    Incomplete,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -2342,8 +2342,8 @@ fn recovery_prompt(
     };
     let recovery = if replacement.missing_card() {
         Recovery::MissingCard
-    } else if replacement.short_card() {
-        Recovery::ShortCard
+    } else if replacement.incomplete() {
+        Recovery::Incomplete
     } else {
         Recovery::Selecting
     };

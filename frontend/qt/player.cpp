@@ -545,7 +545,8 @@ QString PlayerModel::sessionProblem() const
         return tr("A save exists, but Pinch64 detected no cartridge save hardware. Keep the file and try the version that saved it.\n%1")
             .arg(QDir::toNativeSeparators(savePath()));
     case SaveSize:
-        return tr("This cartridge save has the wrong size. Expected %1 bytes for %2. Move the file to a safe place before importing a matching backup. To start fresh, also move its .sav.previous folder if present.\n%3")
+        return tr("This cartridge save has the wrong size. Expected %1 bytes for %2. If shorter, leave it in place and use Game setup → Import cartridge save… with a verified copy. "
+                  "If larger, move it somewhere safe before importing. To start fresh, move the file and any .sav.previous folder.\n%3")
             .arg(m_view.saveBytes).arg(saveBoard(), QDir::toNativeSeparators(savePath()));
     case ReadSave: return tr("Pinch64 couldn’t read this game’s save or open its save folder. Check the folder before trying again.");
     case WriteSave: return clockConflict(); // Detailed storage or conflict guidance in problem().
@@ -708,7 +709,7 @@ QString PlayerModel::recoveryFeedback() const
     case InvalidCopy: return tr("Choose the matching game and an unchanged save. Keep the .sav with complete.sha256 or the older complete file or the .raw in its original .sav.previous folder.");
     case Occupied:
         return tr("This game already has a file or folder at the save location. Close all players first. "
-                  "If this is your save file, back it up and move it outside the profile before importing.\n%1")
+                  "For an incomplete save, leave it in place and choose a copy with complete.sha256 or a retained .raw file. Otherwise, back up the existing item and move it outside the profile before importing.\n%1")
             .arg(QDir::toNativeSeparators(savePath()));
     case InUse: return tr("This game’s save is in use. End other sessions and retry the import.");
     case Changed:
