@@ -920,7 +920,8 @@ impl Machine {
         let room = limit.saturating_sub(now.ticks() + 1);
         let available = room.min(budget_left);
         let mut stalls = 0;
-        let (ticks, advance_pc) = if let Some(width) = self.fixed_status_poll_len(cop0, request) {
+        let (ticks, advance_pc) = if let Some(fixed) = self.fixed_status_poll_len(cop0, request) {
+            let (width, port) = fixed;
             // The uncached LW interlocks the CPU. A local RSP lead
             // covers elapsed clocks, including the load's stall.
             let room = if leading {
@@ -928,9 +929,28 @@ impl Machine {
             } else {
                 room
             };
-            let cost = u64::from(cpu_stall::UNCACHED_ACCESS);
-            let iterations = (room / (width + cost)).min(budget_left / width);
-            stalls = iterations * cost;
+            let most = budget_left / width;
+            let mut iterations = 0;
+            if let Some(port) = port {
+                // The register service depends on the RCP phase at each
+                // LW, and the test consumes the result immediately.
+                let mut elapsed = 0;
+                while iterations < most {
+                    let cost = u64::from(
+                        port.word_read(now.ticks() + elapsed) + cpu_stall::READ_INTERLOCK,
+                    );
+                    if elapsed + width + cost > room {
+                        break;
+                    }
+                    elapsed += width + cost;
+                    stalls += cost;
+                    iterations += 1;
+                }
+            } else {
+                let cost = u64::from(cpu_stall::UNCACHED_ACCESS);
+                iterations = (room / (width + cost)).min(most);
+                stalls = iterations * cost;
+            }
             (iterations * width, false)
         } else if leading {
             return 0;
@@ -1137,7 +1157,11 @@ impl Machine {
     /// These registers are side-effect free and stay constant until
     /// the scheduled device deadline. Require the whole register file to
     /// be unchanged after each iteration, including the delay-slot load.
-    fn fixed_status_poll_len(&self, cop0: &Cop0, request: &RunRequest) -> Option<u64> {
+    fn fixed_status_poll_len(
+        &self,
+        cop0: &Cop0,
+        request: &RunRequest,
+    ) -> Option<(u64, Option<cpu_stall::RcpRegisterPort>)> {
         let pc = self.cpu.pc;
         if self.cpu_stall.is_none()
             || cop0.address_mode().0 != OperatingMode::Kernel
@@ -1179,7 +1203,7 @@ impl Machine {
                 && word(8) == Some(0)
                 && (status as i32) < 0
                 && sign_extend_word(status) == self.cpu.gpr[r as usize])
-                .then_some(3);
+                .then_some((3, self.rcp_register_word(PhysicalAddress(0x0450_000c), 4)));
         }
         if word(8) != Some(0x1400_fffd | r << 21) {
             return None;
@@ -1193,7 +1217,7 @@ impl Machine {
                     let result = vi.read(4) ^ (test & 0xffff);
                     result != 0 && u64::from(result) == self.cpu.gpr[r as usize]
                 }))
-            .then_some(4);
+            .then_some((4, self.rcp_register_word(PhysicalAddress(0x0440_0010), 4)));
         }
         if test != 0x3000_0003 | operands {
             return None;
@@ -1235,7 +1259,7 @@ impl Machine {
             }
             _ => false,
         }
-        .then_some(4)
+        .then_some((4, None))
     }
 
     /// Retire the two idle CPU instructions without fetching or decoding them.
@@ -2400,7 +2424,7 @@ impl Machine {
         };
         if cached
             || self.idle_rdram_word(physical, bytes)
-            || self.dpc_word(physical, bytes)
+            || self.rcp_register_word(physical, bytes).is_some()
             || (SpLocalMemory::in_cpu_aperture(physical) && !self.rsp_or_dma_active())
         {
             self.charge_load_interlock(output);
@@ -4008,8 +4032,8 @@ impl Machine {
             && !mapped.cached
             && (width != 4 || self.rdram_range(mapped.physical, width).is_none())
         {
-            if self.dpc_word(mapped.physical, width) {
-                self.charge_stall(cpu_stall::dpc_word_read(self.cpu.time.ticks()));
+            if let Some(port) = self.rcp_register_word(mapped.physical, width) {
+                self.charge_stall(port.word_read(self.cpu.time.ticks()));
             } else {
                 self.charge_base_read(mapped.physical);
             }
@@ -4017,8 +4041,35 @@ impl Machine {
         Ok(mapped)
     }
 
-    fn dpc_word(&self, physical: PhysicalAddress, width: usize) -> bool {
-        width == 4 && self.dp.is_some() && crate::dp::Dpc::register(physical.0).is_some()
+    /// The measured warm service for a successful word read of a DPC, MI,
+    /// VI or AI register, including mirrors.
+    fn rcp_register_word(
+        &self,
+        physical: PhysicalAddress,
+        width: usize,
+    ) -> Option<cpu_stall::RcpRegisterPort> {
+        use cpu_stall::RcpRegisterPort;
+        if width != 4 {
+            return None;
+        }
+        if self.dp.is_some() && crate::dp::Dpc::register(physical.0).is_some() {
+            Some(RcpRegisterPort::Dpc)
+        } else if self
+            .mi
+            .as_ref()
+            .is_some_and(|mi| mi.read_word(physical, 0).is_some())
+        {
+            Some(RcpRegisterPort::Mips)
+        } else if self.vi.is_some() && crate::vi::Vi::register(physical).is_some()
+            || self
+                .cartridge_ai
+                .as_ref()
+                .is_some_and(|ai| Ai::register(physical).and_then(|r| ai.read(r)).is_some())
+        {
+            Some(RcpRegisterPort::VideoOrAudio)
+        } else {
+            None
+        }
     }
 
     fn idle_rdram_word(&self, physical: PhysicalAddress, width: usize) -> bool {

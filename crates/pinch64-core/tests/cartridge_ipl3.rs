@@ -2924,7 +2924,7 @@ fn production_ipl3_pif_load_waits_after_the_posted_store_goes_idle() {
         0x3529_07c0, // PIF RAM
         0x3c0a_0000 | (TAG >> 16),
         0x354a_0000 | (TAG & 0xffff),
-        0x340b_06c9, // countdown of 1,738 branch and delay-slot pairs
+        0x340b_06d6, // countdown of 1,751 branch and delay-slot pairs
         0,           // finish warming the WR4B and LW instruction line
         0xad2a_0000, // WR4B
         0x1560_ffff, // bnez t3, countdown
@@ -2962,7 +2962,7 @@ fn production_ipl3_pif_load_waits_after_the_posted_store_goes_idle() {
         run_to(current, 16);
         // LW issue is one tick before retirement, at the observed
         // +1,795..1,797 Count opening (two CPU ticks per Count).
-        assert_eq!(current.observe_cpu().time.ticks(), store_issue + 3593 + 1);
+        assert_eq!(current.observe_cpu().time.ticks(), store_issue + 3592 + 1);
         run_to(current, 17);
         let cpu = current.observe_cpu();
         assert_eq!(cpu.register(18), Some(u64::from(TAG)));

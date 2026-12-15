@@ -322,13 +322,15 @@ fn si_status_poll_observes_upload_completion_in_a_load_stall() {
 }
 
 fn poll_len(machine: &Machine, stop_at: Option<VirtualAddress>) -> Option<u64> {
-    machine.fixed_status_poll_len(
-        machine.cop0.as_ref().unwrap(),
-        &RunRequest {
-            stop_at,
-            ..request(100)
-        },
-    )
+    machine
+        .fixed_status_poll_len(
+            machine.cop0.as_ref().unwrap(),
+            &RunRequest {
+                stop_at,
+                ..request(100)
+            },
+        )
+        .map(|(width, _)| width)
 }
 
 #[test]
@@ -366,16 +368,17 @@ fn vi_current_poll_resamples_after_line_and_field_transitions() {
     let ticks = |clocks: u64| (clocks * 93_750_000).div_ceil(48_681_818);
     let line = ticks(2048);
     let field = ticks(2048 + 1028);
-    // LW retires every 42 ticks from tick 2 (four instructions and 38 stall
-    // ticks). The first line starts during the LW stall from tick 3908.
-    // The odd field starts on an LW tick, after the old line is sampled.
+    // LW issues every 27 ticks from tick 1: four instructions, 22 ticks
+    // of VI service at this RCP phase and one for the dependent XORI.
+    // LW number 147 samples line zero at tick 3943, one tick before the
+    // next line. The odd field starts during an LW stall, after that LW
+    // has sampled the old line.
     for (tick, retired, stall, loaded, current) in [
-        (line - 1, 373, 3, 0, 0),
-        (line, 0, 2, 0, 2),
-        (line + 1, 0, 1, 0, 2),
-        (line + 6, 4, 38, 2, 2),
-        (field, 188, 38, 2, 1),
-        (field + 42, 4, 38, 1, 1),
+        (line, 585, 23, 0, 2),
+        (line + 1, 0, 22, 0, 2),
+        (line + 27, 4, 23, 2, 2),
+        (field, 288, 14, 2, 1),
+        (field + 27, 4, 14, 1, 1),
     ] {
         let at = GuestTime::from_ticks(tick);
         check_run(
@@ -383,7 +386,7 @@ fn vi_current_poll_resamples_after_line_and_field_transitions() {
             &mut control,
             RunRequest {
                 event_at: Some(at),
-                ..request(500)
+                ..request(700)
             },
             ExecutionExit::EventDue { at },
             retired,
@@ -410,7 +413,7 @@ fn vi_current_poll_resamples_after_line_and_field_transitions() {
         ExecutionExit::ReachedPc,
         3,
     );
-    assert_eq!(candidate.cpu.time.ticks(), field + 42 + 38 + 3);
+    assert_eq!(candidate.cpu.time.ticks(), field + 27 + 14 + 3);
     assert_eq!(candidate.cpu.pc, AFTER);
     assert_eq!(candidate.cpu.gpr[2], 0);
 }
@@ -475,22 +478,25 @@ fn full_ai_poll_resamples_after_the_last_stereo_frame() {
         let mut control = Machine::new(ENTRY);
         control.restore(&candidate.snapshot());
 
-        // Start at tick 2. The second stereo frame after 1024 NTSC
-        // clocks drains the first buffer, four ticks into LW number 49.
+        // LW issues at tick 1 and then alternately 26 and 25 ticks later,
+        // as the AI service takes 22 or 21 ticks at the RCP phase, plus
+        // one for the dependent BLTZ. The second stereo frame after 1024
+        // NTSC clocks drains the first buffer, nine ticks into LW number
+        // 78 at tick 1965.
         let at = GuestTime::from_ticks(2 + (1024_u64 * 93_750_000).div_ceil(48_681_818));
         check_run(
             &mut candidate,
             &mut control,
             RunRequest {
                 event_at: Some(at),
-                ..request(200)
+                ..request(300)
             },
             ExecutionExit::EventDue { at },
-            48 * 3 + 1,
+            77 * 3 + 1,
         );
         assert_eq!(candidate.cpu.time, at);
         assert_eq!(candidate.cpu.pc, POLL_TEST);
-        assert_eq!(candidate.cpu_stall.unwrap().pending, 34);
+        assert_eq!(candidate.cpu_stall.unwrap().pending, 14);
         assert_eq!(candidate.cpu.gpr[2], 0xffff_ffff_c310_0001);
         assert_eq!(
             candidate.cartridge_ai.as_ref().unwrap().read(12),
@@ -506,7 +512,8 @@ fn full_ai_poll_resamples_after_the_last_stereo_frame() {
             ExecutionExit::ReachedPc,
             5,
         );
-        assert_eq!(candidate.cpu.time.ticks(), 1 + 50 * 41);
+        // BLTZ and NOP, then an LW issued at tick 1990 that owes 22 + 1.
+        assert_eq!(candidate.cpu.time.ticks(), at.ticks() + 14 + 2 + 24 + 2);
         assert_eq!(candidate.cpu.gpr[2], 0x4310_0000);
         assert_eq!(control.idle_ticks_skipped(), 0);
         assert!(candidate.idle_ticks_skipped() > 0, "running RSP: {running}");
@@ -516,16 +523,17 @@ fn full_ai_poll_resamples_after_the_last_stereo_frame() {
 #[test]
 fn status_load_stalls_consume_the_local_rsp_lead() {
     // PI includes a cached load in its slot. SI has four NOPs and
-    // 44 cold fetch clocks. Each taken poll costs 4 + 38 clocks.
-    for (mut candidate, prefix, retired) in [
-        (pi_poll(), 0, 17),
-        (si_poll(), 48, 21),
-        (vi_poll(1, 0), 0, 17),
+    // 44 cold fetch clocks. Each taken PI or SI poll costs 4 + 38 clocks
+    // and each VI poll 4 + 22 + 1 at this phase.
+    for (mut candidate, prefix, period, retired, pending) in [
+        (pi_poll(), 0, 42, 17, 30),
+        (si_poll(), 48, 42, 21, 30),
+        (vi_poll(1, 0), 0, 27, 17, 15),
     ] {
         start_local_rsp(&mut candidate, &RSP_COUNTER);
         let mut control = Machine::new(ENTRY);
         control.restore(&candidate.snapshot());
-        let at = GuestTime::from_ticks(candidate.cpu.time.ticks() + prefix + 4 * 42 + 9);
+        let at = GuestTime::from_ticks(candidate.cpu.time.ticks() + prefix + 4 * period + 9);
         check_run(
             &mut candidate,
             &mut control,
@@ -537,17 +545,18 @@ fn status_load_stalls_consume_the_local_rsp_lead() {
             retired,
         );
         assert!(candidate.idle_ticks_skipped() > 0);
-        assert_eq!(candidate.cpu_stall.unwrap().pending, 30);
+        assert_eq!(candidate.cpu_stall.unwrap().pending, pending);
     }
 }
 
 #[test]
 fn full_ai_poll_leaves_the_first_external_rsp_issue_to_its_tick() {
     // At CPU tick 135 the RSP issues its 90th instruction, BREAK.
-    // LW number four sampled the full FIFO at tick 125.
+    // LW number six issued at tick 129, sampled the full FIFO and owes
+    // 21 + 1 ticks through tick 152.
     let mut microcode = [0; 90];
     microcode[89] = 0x0d;
-    for tick in [134, 135, 160] {
+    for tick in [134, 135, 151] {
         let mut candidate = ai_poll(0);
         start_local_rsp(&mut candidate, &microcode);
         let mut control = Machine::new(ENTRY);
@@ -561,10 +570,10 @@ fn full_ai_poll_leaves_the_first_external_rsp_issue_to_its_tick() {
                 ..request(40)
             },
             ExecutionExit::EventDue { at },
-            10,
+            16,
         );
         assert!(candidate.idle_ticks_skipped() > 0);
-        assert_eq!(candidate.cpu_stall.unwrap().pending, (163 - tick) as u32);
+        assert_eq!(candidate.cpu_stall.unwrap().pending, (152 - tick) as u32);
         assert_eq!(
             candidate.rsp.as_ref().unwrap().cpu_clock_idle(),
             tick >= 135

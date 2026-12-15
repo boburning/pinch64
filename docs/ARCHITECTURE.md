@@ -2274,6 +2274,8 @@ retires owes stall ticks for its accesses:
 | Uncached fetch from idle SP DMEM or IMEM | 29 |
 | Uncached load from idle SP DMEM or IMEM | 27, plus one for immediate integer use |
 | Uncached DPC word read | 21–22, plus one for immediate integer use |
+| Uncached VI or AI word read | 21–22, plus one for immediate integer use |
+| Uncached MI word read | 11, plus one for immediate integer use |
 | Uncached LW, LWU or LWC1 from installed RDRAM without pending store service | 39 on a known row change, 31 otherwise, plus any integer load interlock |
 | Uncached store to installed RDRAM | Wait for a free slot |
 | Instruction-cache line fill on a fetch miss | 44 |
@@ -2323,6 +2325,35 @@ phase, counter registers, mirrors and other word loads are inferred.
 Keep sampling at issue. The measurements leave the sample offset
 within LW open. Active SP DMA can extend the observed window to
 31 clocks. That contention remains unmodeled.
+
+[Accu64 #1400](https://github.com/rcombs/Accu64/blob/187ab6bcfa9510d634246ff8f3a8b407c425f6f1/docs/qualification/timing-state.md#L5-L63)
+contrasted warm VI and MI reads with matched ALU arms on two NTSC
+boots, with scanout off or the aperture closed. Two producer slots
+precede a middle Count read, two NOPs and an ADDU of both slots. With
+the format off, one VI_CURRENT or VI_WIDTH read in either slot added
+a median 10–12 Count, up to 13 in single samples, and two added 21–22. One MI_VERSION read added 5–6 and two
+added 11–12. Moving the ADDU next to the reads added 0–1, and 0–2 in
+one VI_WIDTH cell. [Accu64 #1401](https://github.com/rcombs/Accu64/blob/187ab6bcfa9510d634246ff8f3a8b407c425f6f1/docs/qualification/ai.md#L298-L329)
+stamped Count after the producer. One AI_LEN or AI_STATUS read added
+10–11 Count, idle or active, with one 13-Count sample.
+
+VI and AI reads use the DPC service of 14 RCP clocks with the same edge
+rounding. No whole number of RCP clocks with that rounding fits both
+MI bands at every phase. Seven gives two reads 10 Count at one phase,
+and eight gives one read 7. MI reads take a fixed 11 CPU clocks, the
+only fixed cost that gives both observed one-read values. Neither 11
+nor 12 reproduces the observed two-read 12. Each read adds the load
+interlock for an immediate consumer. `boot::tests::rcp_reads` checks
+the slot, pair and adjacent contrasts on that schedule at all six CPU
+and Count phases. The fixed VI_CURRENT and AI_STATUS poll skips
+charge each iteration the phase-dependent cost that stepping would.
+
+Extending the result to the other VI and AI registers, mirrors, the
+other MI registers, LWU and LWC1 is an inference. LL, LWL and LWR keep
+the base cost.
+Visible scanout, active AI DMA and SP DMA contention, and the
+individual longer reads in both captures remain unmodeled. PI and SI
+reads keep the base cost.
 
 The [Accu64 #1524 console runs](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/qualification/cpu.md#L1319-L1365)
 measured 2,300 Count for a [warm loop](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/cpu.md#L395-L424)
@@ -2559,12 +2590,15 @@ step normally to charge the extra load interlock. A loop waiting for
 VI_CURRENT to equal an immediate can advance under the same conditions
 with an uncached word load, XORI, branch on nonzero and NOP. The next
 VI line always bounds that wait, including when interrupts are masked.
-Each iteration advances time by 42 ticks and Random by four retirements.
+Each iteration advances time by 26 or 27 ticks, from four issue ticks,
+the VI read service at its phase and the XORI interlock, and Random by
+four retirements.
 
 A full AI FIFO can hold a cached kernel loop at the uncached AI_STATUS
 load, BLTZ and NOP. The complete sign-extended word must match the
-destination register. Each iteration advances time by 41 ticks and
-Random by three retirements. The next audio sample bounds the wait.
+destination register. Each iteration advances time by 25 or 26 ticks,
+from three issue ticks, the AI read service at its phase and the BLTZ
+interlock, and Random by three retirements. The next audio sample bounds the wait.
 
 These status waits require an idle RSP and no SP DMA, or a local RSP
 lead that already covers all elapsed ticks including stalls. A load
