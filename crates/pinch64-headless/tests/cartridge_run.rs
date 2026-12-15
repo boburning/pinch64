@@ -224,22 +224,12 @@ fn assert_restored_roundtrip(report: &mut Value, after_request: u32) {
 }
 
 #[cfg(feature = "native-rsp")]
-#[test]
-fn rsp_block_stats_are_opt_in_and_report_generated_execution() {
-    // Keep the scalar loop running through several uncached CPU polls so it
-    // has local clock windows in which to execute generated code.
-    let microcode = [
-        0x2401_0000, // addiu r1, zero, 0
-        0x2402_0040, // addiu r2, zero, 64
-        0x2421_0003, // loop: addiu r1, r1, 3
-        0x2442_ffff, // addiu r2, r2, -1
-        0x1440_fffd, // bne r2, zero, loop
-        0,           // nop
-        0xac01_0020, // sw r1, 0x20(zero)
-        0x0000_000d, // break
-    ];
+fn rsp_result_image(microcode: &[u32], initial_dmem: &[(u32, u32)]) -> Vec<u8> {
     let mut code = vec![0x3c08_a400]; // t0 = uncached SP memory
-    for (index, word) in microcode.into_iter().enumerate() {
+    for &(offset, word) in initial_dmem {
+        code.extend(store(offset, word));
+    }
+    for (index, &word) in microcode.iter().enumerate() {
         code.extend(store(0x1000 + 4 * index as u32, word));
     }
     code.extend([
@@ -259,24 +249,41 @@ fn rsp_block_stats_are_opt_in_and_report_generated_execution() {
     ]);
     code.extend(video());
     code.extend(IDLE);
+    image(&code, &[])
+}
+
+#[cfg(feature = "native-rsp")]
+fn run_rsp_result(rom: &Path, native_rsp: &str, extra: &[&str]) -> (Output, Value) {
+    let mut args = vec!["--fields", "1", "--memory", "0x2000:4"];
+    args.extend_from_slice(extra);
+    run_json_with(
+        Command::new(env!("CARGO_BIN_EXE_pinch64")).env("PINCH64_NATIVE_RSP", native_rsp),
+        rom,
+        &args,
+    )
+}
+
+#[cfg(feature = "native-rsp")]
+#[test]
+fn rsp_block_stats_are_opt_in_and_report_generated_execution() {
+    // Keep the scalar loop running through several uncached CPU polls so it
+    // has local clock windows in which to execute generated code.
+    let microcode = [
+        0x2401_0000, // addiu r1, zero, 0
+        0x2402_0040, // addiu r2, zero, 64
+        0x2421_0003, // loop: addiu r1, r1, 3
+        0x2442_ffff, // addiu r2, r2, -1
+        0x1440_fffd, // bne r2, zero, loop
+        0,           // nop
+        0xac01_0020, // sw r1, 0x20(zero)
+        0x0000_000d, // break
+    ];
 
     let scratch = Scratch::new("rsp-block-stats");
-    let rom = scratch.file("rsp-scalar.z64", &image(&code, &[]));
-    let run = |native_rsp, report_stats| {
-        let mut args = vec!["--fields", "1", "--memory", "0x2000:4"];
-        if report_stats {
-            args.push("--rsp-block-stats");
-        }
-        let (output, report) = run_json_with(
-            Command::new(env!("CARGO_BIN_EXE_pinch64")).env("PINCH64_NATIVE_RSP", native_rsp),
-            &rom,
-            &args,
-        );
-        assert!(output.status.success(), "{report}");
-        report
-    };
+    let rom = scratch.file("rsp-scalar.z64", &rsp_result_image(&microcode, &[]));
 
-    let baseline = run("1", false);
+    let (output, baseline) = run_rsp_result(&rom, "1", &[]);
+    assert!(output.status.success(), "{baseline}");
     assert!(baseline.get("rsp_blocks").is_none());
     assert_eq!(baseline["fields"][0]["outcome"], "field");
     assert_eq!(
@@ -284,7 +291,13 @@ fn rsp_block_stats_are_opt_in_and_report_generated_execution() {
         sha256_hex(&(64 * 3_u32).to_be_bytes())
     );
 
-    let mut disabled = run("0", true);
+    let (output, mut disabled) = run_rsp_result(&rom, "0", &["--rsp-block-stats"]);
+    assert!(output.status.success(), "{disabled}");
+    let (output, required) = run_rsp_result(&rom, "0", &["--require-rsp-segment"]);
+    assert_eq!(output.status.code(), Some(1), "{required}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("--require-rsp-segment"), "{stderr}");
+    assert_eq!(required, disabled);
     let stats = disabled
         .as_object_mut()
         .unwrap()
@@ -305,7 +318,11 @@ fn rsp_block_stats_are_opt_in_and_report_generated_execution() {
     );
     assert_eq!(disabled, baseline);
 
-    let mut enabled = run("1", true);
+    let (output, mut enabled) = run_rsp_result(&rom, "1", &["--rsp-block-stats"]);
+    assert!(output.status.success(), "{enabled}");
+    let (output, required) = run_rsp_result(&rom, "1", &["--require-rsp-segment"]);
+    assert!(output.status.success(), "{required}");
+    assert_eq!(required, enabled);
     let stats = enabled
         .as_object_mut()
         .unwrap()
@@ -321,6 +338,48 @@ fn rsp_block_stats_are_opt_in_and_report_generated_execution() {
     assert_eq!(stats["interpreted_words"], 0);
     assert_eq!(stats["flushes"], 0);
     assert_eq!(enabled, baseline);
+}
+
+#[cfg(feature = "native-rsp")]
+#[test]
+fn rsp_segment_requirement_rejects_vector_only_block_runs() {
+    // Repeat the transfers so the RSP reaches a local clock window. Each LDV
+    // loads four bytes at element 12, and each SDV writes those bytes to 0x20.
+    let mut microcode = [
+        0xc802_1e03, // ldv v2[12], 0x18(zero)
+        0xe802_1e04, // sdv v2[12], 0x20(zero)
+    ]
+    .repeat(16);
+    microcode.push(0x0000_000d); // break
+    let marker = 0x1234_5678_u32;
+    let scratch = Scratch::new("rsp-segment-vector-only");
+    let rom = scratch.file(
+        "rsp-vector.z64",
+        &rsp_result_image(&microcode, &[(0x18, marker)]),
+    );
+
+    let (output, report) = run_rsp_result(&rom, "1", &["--rsp-block-stats"]);
+    assert!(output.status.success(), "{report}");
+    assert_eq!(report["fields"][0]["outcome"], "field");
+    assert_eq!(
+        report["memory"][0]["sha256"],
+        sha256_hex(&marker.to_be_bytes())
+    );
+    let stats = &report["rsp_blocks"];
+    assert_eq!(stats["enabled"], true);
+    for counter in ["compiled", "runs", "interpreted_words"] {
+        assert!(
+            stats[counter].as_u64().is_some_and(|value| value > 0),
+            "{stats}"
+        );
+    }
+    assert_eq!(stats["segment_calls"], 0);
+
+    let (output, required) = run_rsp_result(&rom, "1", &["--require-rsp-segment"]);
+    assert_eq!(output.status.code(), Some(1), "{required}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("--require-rsp-segment"), "{stderr}");
+    assert_eq!(required, report);
 }
 
 const FRAMEBUFFER: &str = "0x100000:307200";
