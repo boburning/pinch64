@@ -5,10 +5,11 @@ executable are `pinch64`, crate names start with `pinch64-`, the libretro binary
 stem is `pinch64_libretro`, and the app namespace is `io.github.boburning.pinch64`.
 Use the [task index](docs/README.md) to find the contracts and commands for your change.
 
-For specialized investigations, prefer native repository skills. If the client
-lists no match, check the [skill index](docs/SKILLS.md#workflows-and-activation)
-and read only the relevant `SKILL.md` in this checkout. Respect disabled skills
-and skip this lookup for routine work.
+For specialized investigations, prefer native repository skills. If discovery
+is unavailable or flagged as incomplete and no native skill matches, consult
+the [skill index](docs/SKILLS.md#workflows-and-activation). Read only a matching
+`SKILL.md` in this checkout. Skip already loaded, disabled, denied or user-only
+skills. Routine work needs no lookup.
 
 ## Start and track work
 

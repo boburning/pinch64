@@ -45,11 +45,14 @@ attributes keep the source/license fingerprints stable across checkouts.
 | Claude Code | `.claude/skills/<name>/SKILL.md` | `/pinch64-performance` |
 | Other Agent Skills clients | Use the client's supported repository mechanism | Verify actual loading in that client. |
 
-If the catalog is missing or incomplete, use the [workflow table](#workflows-and-activation)
-for a specialized investigation. Follow the matching link to
-`.agents/skills/<name>/SKILL.md` in the active worktree and resolve its relative
-links from the skill's directory. Skip workflows already loaded or explicitly
-disabled. If nothing matches, continue with the [task index](README.md).
+If a specialized investigation has no native match, use the
+[workflow table](#workflows-and-activation) only when discovery is unavailable
+or flagged as incomplete. A missing entry alone can be intentional. Never
+use a file read to bypass a disabled skill, a denial or a user-only setting.
+Skip workflows already loaded. Follow only the matching link to
+`.agents/skills/<name>/SKILL.md` in the active worktree and resolve its links
+from the skill's directory. If nothing applies, continue with the
+[task index](README.md).
 
 See [OpenAI skill discovery](https://learn.chatgpt.com/docs/build-skills) and
 [Claude skill discovery](https://code.claude.com/docs/en/skills).
