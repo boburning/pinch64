@@ -99,7 +99,44 @@ pub enum Step {
 }
 
 type Transfer<F> = extern "C" fn(&mut F, u32, u64, &mut u64) -> u32;
-type Entry<F> = unsafe extern "C" fn(*mut u64, &mut F, Transfer<F>, u32, *mut u64, *mut u64) -> u32;
+type Entry<F> =
+    unsafe extern "C" fn(*mut u64, &mut F, &Handlers<F>, u32, *mut u64, *mut u64) -> u32;
+
+// The core's integer loads and stores have fixed six-bit tags. Give
+// their synchronous handlers a constant tag so LLVM can combine the
+// alignment, access and width checks. Other tags, including per-block
+// COP1 indices, retain the original dynamic call.
+const GENERIC: u32 = u32::MAX;
+const FALLBACK: usize = 32;
+type Handlers<F> = [Transfer<F>; FALLBACK + 1];
+
+const fn transfer_slot(tag: u32) -> usize {
+    match tag {
+        0x20..=0x3f => (tag - 0x20) as usize,
+        _ => FALLBACK,
+    }
+}
+
+const fn handlers<F>() -> Handlers<F>
+where
+    F: FnMut(u32, u64, u64) -> Option<u64>,
+{
+    // The native ABI represents a function pointer as one pointer word.
+    const {
+        assert!(size_of::<Transfer<F>>() == size_of::<usize>());
+        assert!(align_of::<Transfer<F>>() >= align_of::<usize>());
+    }
+    let mut table = [transfer::<F, GENERIC> as Transfer<F>; FALLBACK + 1];
+    macro_rules! specialize {
+        ($($tag:literal),+) => {
+            $(table[transfer_slot($tag)] = transfer::<F, $tag>;)+
+        };
+    }
+    specialize!(
+        0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x29, 0x2b, 0x37, 0x3f
+    );
+    table
+}
 
 #[derive(Clone, Copy)]
 pub enum BlockLimit {
@@ -146,10 +183,16 @@ fn progress(
     }
 }
 
-extern "C" fn transfer<F>(memory: &mut F, tag: u32, address: u64, operand: &mut u64) -> u32
+extern "C" fn transfer<F, const TAG: u32>(
+    memory: &mut F,
+    tag: u32,
+    address: u64,
+    operand: &mut u64,
+) -> u32
 where
     F: FnMut(u32, u64, u64) -> Option<u64>,
 {
+    let tag = if TAG == GENERIC { tag } else { TAG };
     match memory(tag, address, *operand) {
         Some(value) => {
             *operand = value;
@@ -293,7 +336,7 @@ impl CompiledBlock {
         let retired = builder.append_block_param(exit, types::I32);
         builder.append_block_params_for_function_params(entry);
         builder.switch_to_block(entry);
-        let [registers, memory, handler, pass_limit, hi, lo] =
+        let [registers, memory, table, pass_limit, hi, lo] =
             builder.block_params(entry).try_into().expect("signature");
         let variables = register_variables(&mut builder, registers, false);
         if uses_hi_lo {
@@ -467,6 +510,12 @@ impl CompiledBlock {
                         }
                         _ => builder.ins().iconst(types::I64, 0),
                     };
+                    // The byte offset is fixed at compilation. No guest
+                    // address or register participates in this load.
+                    let offset = (transfer_slot(tag) * size_of::<usize>()) as i32;
+                    let handler = builder
+                        .ins()
+                        .load(ptr, MemFlagsData::trusted(), table, offset);
                     let tag = builder.ins().iconst(types::I32, i64::from(tag));
                     let operand = match step {
                         Step::MergeLoad { output, .. } => builder.use_var(variables[output]),
@@ -590,15 +639,18 @@ impl CompiledBlock {
         // SAFETY: The module uses the platform ABI for both Entry and Transfer.
         // It stays alive for the call. GPR offsets are validated. HI and LO
         // are separate exclusive u64 borrows, each accessed at offset zero.
-        // Generated code forwards the untouched, disjoint
-        // context to transfer::<F> with an initialized, aligned stack scalar.
+        // transfer_slot is at most FALLBACK for any tag. All loads of
+        // Transfer<F> use constant in-bounds pointer-sized offsets into
+        // the aligned immutable array for this F. Each handler has the
+        // same signature and receives only its matching closure and an
+        // initialized, aligned stack scalar as mutable borrows.
         // No borrow escapes and no guest value supplies a host pointer.
         let result = unsafe {
             let entry = std::mem::transmute::<*const u8, Entry<F>>(self.entry);
             entry(
                 registers.as_mut_ptr(),
                 &mut memory,
-                transfer::<F>,
+                &const { handlers::<F>() },
                 control,
                 hi,
                 lo,
@@ -658,6 +710,59 @@ mod tests {
                 }
             );
             assert_eq!(registers[1], u64::from(retired == 0));
+        }
+    }
+
+    #[test]
+    fn transfer_tags_reach_the_current_handler_unchanged() {
+        // Cross both ends of the specialized range and include holes in
+        // it. All of these are opaque tags at the generated-code boundary.
+        for tags in [
+            (0x20..=0x3f).collect::<Vec<_>>(),
+            vec![0, 0x10, 0x1f, 0x40, 0x41, u32::MAX],
+        ] {
+            let stores = tags
+                .iter()
+                .map(|&tag| Step::Store {
+                    tag,
+                    address: Expression::Value(Register(1)),
+                    source: Register(2),
+                })
+                .collect::<Vec<_>>();
+            let code = CompiledBlock::compile(&stores).unwrap();
+            let mut registers = [0; REGISTER_COUNT];
+            registers[1] = 0xffff_ffff_8000_0100;
+            registers[2] = u64::MAX;
+            let mut seen = Vec::new();
+            let done = code.run(
+                &mut registers,
+                [&mut 0, &mut 0],
+                BlockLimit::Passes(1),
+                |tag, address, value| {
+                    seen.push((tag, address, value));
+                    Some(0)
+                },
+            );
+            assert_eq!(done.retired, tags.len());
+            assert_eq!(seen.len(), tags.len());
+            for (i, &tag) in tags.iter().enumerate() {
+                assert_eq!(seen[i], (tag, 0xffff_ffff_8000_0100, u64::MAX));
+            }
+
+            // Re-enter the same code with another closure and refuse
+            // the second transfer. No later callback can run.
+            let mut attempts = 0;
+            let stopped = code.run(
+                &mut registers,
+                [&mut 0, &mut 0],
+                BlockLimit::Passes(1),
+                |_, _, _| {
+                    attempts += 1;
+                    (attempts != 2).then_some(0)
+                },
+            );
+            assert_eq!(attempts, 2);
+            assert_eq!(stopped.retired, 1);
         }
     }
 
