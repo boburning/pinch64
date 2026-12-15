@@ -156,20 +156,19 @@ pub(crate) enum RcpRegisterPort {
     /// Accu64 #1400 and #1401. One VI_CURRENT, VI_WIDTH, AI_LEN or
     /// AI_STATUS read adds 10–12 Count over an ALU instruction.
     VideoOrAudio,
-    /// Accu64 #1400. One MI_VERSION read adds 5–6 Count.
+    /// Accu64 #1400. One MI_VERSION read adds 5–6 Count and two add
+    /// 11–12. No RCP-edge rounding of whole RCP clocks fits both at every
+    /// phase, so use a fixed 11 CPU clocks.
     Mips,
 }
 
 impl RcpRegisterPort {
     /// Extra CPU clocks beyond issue, without the load interlock.
     pub(crate) fn word_read(self, now: u64) -> u32 {
-        rcp_service_ticks(
-            now,
-            match self {
-                Self::Dpc | Self::VideoOrAudio => 14,
-                Self::Mips => 7,
-            },
-        )
+        match self {
+            Self::Dpc | Self::VideoOrAudio => rcp_service_ticks(now, 14),
+            Self::Mips => 11,
+        }
     }
 }
 

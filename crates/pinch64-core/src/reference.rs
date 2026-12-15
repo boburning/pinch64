@@ -929,13 +929,13 @@ impl Machine {
             } else {
                 room
             };
-            let limit = budget_left / width;
+            let most = budget_left / width;
             let mut iterations = 0;
             if let Some(port) = port {
                 // The register service depends on the RCP phase at each
                 // LW, and the test consumes the result immediately.
                 let mut elapsed = 0;
-                while iterations < limit {
+                while iterations < most {
                     let cost = u64::from(
                         port.word_read(now.ticks() + elapsed) + cpu_stall::READ_INTERLOCK,
                     );
@@ -948,7 +948,7 @@ impl Machine {
                 }
             } else {
                 let cost = u64::from(cpu_stall::UNCACHED_ACCESS);
-                iterations = (room / (width + cost)).min(limit);
+                iterations = (room / (width + cost)).min(most);
                 stalls = iterations * cost;
             }
             (iterations * width, false)

@@ -552,7 +552,7 @@ fn status_load_stalls_consume_the_local_rsp_lead() {
 #[test]
 fn full_ai_poll_leaves_the_first_external_rsp_issue_to_its_tick() {
     // At CPU tick 135 the RSP issues its 90th instruction, BREAK.
-    // LW number six sampled the full FIFO at tick 130 and owes
+    // LW number six issued at tick 129, sampled the full FIFO and owes
     // 21 + 1 ticks through tick 152.
     let mut microcode = [0; 90];
     microcode[89] = 0x0d;

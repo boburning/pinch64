@@ -2267,7 +2267,7 @@ retires owes stall ticks for its accesses:
 | Uncached load from idle SP DMEM or IMEM | 27, plus one for immediate integer use |
 | Uncached DPC word read | 21–22, plus one for immediate integer use |
 | Uncached VI or AI word read | 21–22, plus one for immediate integer use |
-| Uncached MI word read | 10–11, plus one for immediate integer use |
+| Uncached MI word read | 11, plus one for immediate integer use |
 | Uncached LW, LWU or LWC1 from installed RDRAM without pending store service | 39 on a known row change, 31 otherwise, plus any integer load interlock |
 | Uncached store to installed RDRAM | Wait for a free slot |
 | Instruction-cache line fill on a fetch miss | 44 |
@@ -2320,20 +2320,28 @@ within LW open. Active SP DMA can extend the observed window to
 
 [Accu64 #1400](https://github.com/rcombs/Accu64/blob/187ab6bcfa9510d634246ff8f3a8b407c425f6f1/docs/qualification/timing-state.md#L5-L63)
 contrasted warm VI and MI reads with matched ALU arms on two NTSC
-boots, with scanout off or the aperture closed. One VI_CURRENT or
-VI_WIDTH read added 10–12 Count and two added 21–22. One MI_VERSION
-read added 5–6 and two added 11–12. Moving the consumer next to the
-read added 0–1. [Accu64 #1401](https://github.com/rcombs/Accu64/blob/187ab6bcfa9510d634246ff8f3a8b407c425f6f1/docs/qualification/ai.md#L298-L329)
-measured 10–11 Count more than ALU for AI_LEN or AI_STATUS, idle or
-active, with one 13-Count outlier. VI and AI reads therefore use the
-DPC service of 14 RCP clocks and MI reads use 7, with the same edge
-rounding, plus the load interlock for an immediate consumer.
-`boot::tests::rcp_reads` checks every contrast at all six CPU and
-Count phases. The fixed VI_CURRENT and AI_STATUS poll skips charge
-the same phase-dependent cost per iteration.
+boots, with scanout off or the aperture closed. Two producer slots
+precede a middle Count read, two NOPs and an ADDU of both slots. With
+the format off, one VI_CURRENT or VI_WIDTH read in either slot added
+10–13 Count and two added 21–22. One MI_VERSION read added 5–6 and two
+added 11–12. Moving the ADDU next to the reads added 0–1, and 0–2 in
+one VI_WIDTH cell. [Accu64 #1401](https://github.com/rcombs/Accu64/blob/187ab6bcfa9510d634246ff8f3a8b407c425f6f1/docs/qualification/ai.md#L298-L329)
+stamped Count after the producer. One AI_LEN or AI_STATUS read added
+10–11 Count, idle or active, with one 13-Count sample.
+
+VI and AI reads use the DPC service of 14 RCP clocks with the same edge
+rounding. No whole number of RCP clocks with that rounding fits both
+MI bands at every phase. Seven gives two reads 10 Count at one phase,
+and eight gives one read 7. MI reads take a fixed 11 CPU clocks, the
+lower of the two whole costs that fit. Each read adds the load
+interlock for an immediate consumer. `boot::tests::rcp_reads` checks
+the slot, pair and adjacent contrasts on that schedule at all six CPU
+and Count phases. The fixed VI_CURRENT and AI_STATUS poll skips
+charge the same cost on every iteration.
 
 Extending the result to the other VI and AI registers, mirrors, the
-other MI registers and word loads other than LW is an inference.
+other MI registers, LWU and LWC1 is an inference. LL, LWL and LWR keep
+the base cost.
 Visible scanout, active AI DMA and SP DMA contention, and the
 individual longer reads in both captures remain unmodeled. PI and SI
 reads keep the base cost.
@@ -2573,11 +2581,13 @@ step normally to charge the extra load interlock. A loop waiting for
 VI_CURRENT to equal an immediate can advance under the same conditions
 with an uncached word load, XORI, branch on nonzero and NOP. The next
 VI line always bounds that wait, including when interrupts are masked.
-Each iteration advances time by 42 ticks and Random by four retirements.
+Each iteration advances time by 26 or 27 ticks, by the VI read service
+at its phase plus the XORI interlock, and Random by four retirements.
 
 A full AI FIFO can hold a cached kernel loop at the uncached AI_STATUS
 load, BLTZ and NOP. The complete sign-extended word must match the
-destination register. Each iteration advances time by 41 ticks and
+destination register. Each iteration advances time by 25 or 26 ticks,
+by the AI read service at its phase plus the BLTZ interlock, and
 Random by three retirements. The next audio sample bounds the wait.
 
 These status waits require an idle RSP and no SP DMA, or a local RSP
