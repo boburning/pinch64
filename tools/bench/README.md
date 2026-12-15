@@ -32,6 +32,7 @@ by a small original guest that programs the VI before its main loop, so
 | `filter.z64` | Counts and sums the interior values in 1,024 rows of sixteen consecutive integers | Two forward branches, their slots and the loop backedge |
 | `checked.z64` | Accumulates a running sum of signed bytes into a 64-bit total | LB to ADDI interlock, signed ADD and DADD, DADDI in a loop slot |
 | `odds.z64`, `odds-sparse.z64` | Sum odd numbers while keeping fifteen of sixteen inputs or the complementary one | Identical prefix length, opposite branch frequencies and a shared backedge |
+| `shared-tail.z64`, `shared-tail-sparse.z64` | Count complementary subsets of a countdown, then sum all terms | Two loops enter the same three-word tail with different branch outcomes |
 | `compare.z64` | Count 8,192 comparisons against 4,096 | Read the condition bit after a dependent single-precision comparison |
 | `bc1.z64` | Count the same true conditions in the slot of BC1TL | Branch decisions after a live FCSR change and slot annulment |
 | `dot.z64` | Accumulates alternating single-precision products through a cached word | COP1 transfers, adjacent results and operand-dependent latency |
@@ -368,6 +369,23 @@ for engine in reference native; do
     --until-memory 0x300000:0000400000003c000f003c00 odds.z64
   pinch64 cartridge run --fields 4 --engine "$engine" --format json \
     --until-memory 0x300000:000040000000040000ffc400 odds-sparse.z64
+done
+```
+
+Both `shared-tail` guests first visit the tail 8,192 times with a zero
+input. The second loop counts down from 65,536. The sparse variant counts
+the 4,096 multiples of 16 and the other counts the remaining 61,440 inputs.
+After decrementing in the slot, both sum all values from 65,535 through
+zero, giving `65,535 × 32,768 = 2,147,450,880`. The final slot counts all
+65,536 terms. Check the three words, then compare entries and iterations
+without the early stop on both branch frequencies.
+
+```sh
+for engine in reference native; do
+  pinch64 cartridge run --fields 4 --engine "$engine" --format json \
+    --until-memory 0x300000:0000f0007fff800000010000 shared-tail.z64
+  pinch64 cartridge run --fields 4 --engine "$engine" --format json \
+    --until-memory 0x300000:000010007fff800000010000 shared-tail-sparse.z64
 done
 ```
 

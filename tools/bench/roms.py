@@ -20,6 +20,7 @@ Each image is the repository's libdragon compatibility IPL3 fixture
 - filter.z64: sums and counts interior values in rows of sixteen.
 - checked.z64: accumulates signed bytes with overflow-checking arithmetic.
 - odds.z64 and odds-sparse.z64: sum complementary subsets of the first 16,384 odd numbers.
+- shared-tail.z64 and shared-tail-sparse.z64: count complementary subsets in a second loop.
 - compare.z64: counts exact single-precision comparisons through FCSR.
 - bc1.z64: counts the same comparisons through live BC1TL slots.
 - dot.z64: accumulates pairs of single-precision products through the data cache.
@@ -355,6 +356,25 @@ def odd_sum(sparse=False):
     return code + [0] * 16
 
 
+def shared_tail(sparse=False):
+    # Start at the tail with T0 zero. Its BNE falls through on all
+    # 8,192 passes of the first loop. The second loop uses the same
+    # three words to sum the countdown and count completed iterations.
+    code = program_vi() + [lui(T7, 0xA030), addiu(T0, 0, 0), addiu(T2, 0, 0),
+                           addiu(T4, 0, 0), addiu(T5, 0, 8192), beq(0, 0, 5), NOP]
+    head = len(code)
+    skip = bne if sparse else beq
+    code += [andi(T3, T0, 15), skip(T3, 0, 2), addiu(T0, T0, -1), addiu(T1, T1, 1)]
+    code += [addu(T2, T2, T0), bne(T0, 0, -6), addiu(T4, T4, 1)]
+    # Only the first loop tests its own counter. After that, publish
+    # each batch of 65,536 inputs and restart at the second loop.
+    code += [beq(T5, 0, 6), NOP, addiu(T5, T5, -1), bne(T5, 0, -7), NOP,
+             beq(0, 0, 4), NOP, sw(T1, 0, T7), sw(T2, 4, T7), sw(T4, 8, T7)]
+    code += [lui(T0, 1), addiu(T1, 0, 0), addiu(T2, 0, 0),
+             beq(0, 0, head - len(code) - 4), addiu(T4, 0, 0)]
+    return code + [0] * 16
+
+
 def compare(branch=False):
     # Convert each integer from 8192 down to 1 exactly, then test <= 4096.
     code = program_vi() + [lui(T1, 0x2400), mtc0(T1, 12),  # CU1 and FR
@@ -680,6 +700,8 @@ def main():
                         ("compare", compare), ("bc1", lambda: compare(branch=True)),
                         ("filter", filtered_sum), ("checked", checked),
                         ("odds", odd_sum), ("odds-sparse", lambda: odd_sum(sparse=True)),
+                        ("shared-tail", shared_tail),
+                        ("shared-tail-sparse", lambda: shared_tail(sparse=True)),
                         ("dot", dot), ("scale", scale),
                         ("ties", ties), ("ties-zero", lambda: ties(toward_zero=True)),
                         ("folded", folded), ("phases", phases), ("ring", ring),

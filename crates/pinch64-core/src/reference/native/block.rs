@@ -42,6 +42,13 @@ pub(super) struct Cache {
     denied: u16,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum History {
+    Cold,
+    Warm,
+    AwaitingRetry,
+}
+
 #[derive(Default)]
 struct Site {
     pc: u64,
@@ -174,13 +181,22 @@ impl Cache {
         hash as usize % SLOTS
     }
 
-    // Consult the successor's own dispatch history without recording a
-    // visit. After an unsuccessful discovery, hits counts toward a retry
-    // rather than measuring warmup. Never borrow an alias's evidence.
-    fn warm(&self, pc: VirtualAddress) -> bool {
-        self.sites.get(Self::index(pc)).is_some_and(|site| {
-            site.pc == pc.0 && (site.block.is_some() || (HOT / 2..HOT).contains(&site.hits))
-        })
+    // Consult the successor's own history without recording a visit.
+    // After crossing HOT without a block, hits spaces out retries. It
+    // no longer measures warmup and cannot rank two competing paths.
+    fn history(&self, pc: VirtualAddress) -> History {
+        let Some(site) = self.sites.get(Self::index(pc)).filter(|s| s.pc == pc.0) else {
+            return History::Cold;
+        };
+        if site.block.is_some() {
+            History::Warm
+        } else if site.hits >= HOT {
+            History::AwaitingRetry
+        } else if site.hits >= HOT / 2 {
+            History::Warm
+        } else {
+            History::Cold
+        }
     }
 
     fn site(&mut self, pc: VirtualAddress, compilation_stopped: bool) -> Option<usize> {
@@ -402,18 +418,41 @@ fn decode(
     })
 }
 
-// Once the prefix is independently useful, only join a taken target
-// that can close the loop immediately. The ordinary decoder still checks
-// the branch, its slot and the timing requirements for repeated passes.
-fn branches_back(machine: &Machine, target: VirtualAddress, pc: VirtualAddress) -> bool {
-    let Some(word) = machine.cached_kernel_instruction(target) else {
-        return false;
+// An independently useful prefix needs an immediate backedge. Two
+// shorter pieces can earn a block together if the tail contains only
+// register writes around the backedge. The normal decoder still checks
+// every word and decides whether repeated passes are possible.
+fn branches_back(
+    machine: &Machine,
+    target: VirtualAddress,
+    pc: VirtualAddress,
+    prefix: usize,
+) -> bool {
+    let read = |at| {
+        let word = machine.cached_kernel_instruction(VirtualAddress(at))?;
+        IntegerOp::lower(word, machine.cop0.as_ref()).map(|op| op.0)
     };
-    matches!(
-        IntegerOp::lower(word, machine.cop0.as_ref()),
-        Some(IntegerOp(Action::Branch { displacement, likely: false, link: false, .. }))
-            if (target.0 + 4).wrapping_add_signed(4 * i64::from(displacement)) == pc.0
-    )
+    let short = prefix < MIN_WORDS;
+    // Stop before the tail could meet the admission floor on its own.
+    for writes in 0..MIN_WORDS - 2 {
+        let at = target.0 + 4 * writes as u64;
+        match read(at) {
+            Some(Action::Write { .. }) if short => continue,
+            Some(Action::Branch {
+                displacement,
+                likely: false,
+                link: false,
+                ..
+            }) => {
+                return (at + 4).wrapping_add_signed(4 * i64::from(displacement)) == pc.0
+                    && (!short
+                        || (prefix + writes + 2 >= MIN_WORDS
+                            && matches!(read(at + 4), Some(Action::Write { .. }))));
+            }
+            _ => return false,
+        }
+    }
+    false
 }
 
 fn discover(
@@ -584,15 +623,25 @@ fn discover(
                     && words.len() < MAX_WORDS
                     && let Target::Direct(dest) = target
                 {
+                    use History::{AwaitingRetry, Cold, Warm};
                     let short = words.len() < MIN_WORDS;
-                    let warm_fallthrough = cache.warm(VirtualAddress(at.0 + 8));
-                    // Prefer an already warm fallthrough unless unreachable.
-                    // Visits select the words to compile. Keep the live predicate.
+                    let fallthrough = cache.history(VirtualAddress(at.0 + 8));
+                    // A tail too short to compile alone can already be
+                    // awaiting retry. Only reconsider it opposite a cold
+                    // fallthrough. Keep the live predicate in every case.
                     let follow = taken.is_none()
                         && dest.is_kseg0()
-                        && known_taken.unwrap_or_else(|| !warm_fallthrough && cache.warm(dest))
-                        && (short || branches_back(machine, dest, pc));
-                    if follow || (known_taken != Some(true) && (short || warm_fallthrough)) {
+                        && match (known_taken, fallthrough, cache.history(dest)) {
+                            (Some(false), ..) | (None, Warm, _) => false,
+                            (Some(true), ..) | (None, _, Warm) => {
+                                short || branches_back(machine, dest, pc, words.len())
+                            }
+                            (None, Cold, AwaitingRetry) if short => {
+                                branches_back(machine, dest, pc, words.len())
+                            }
+                            _ => false,
+                        };
+                    if follow || (known_taken != Some(true) && (short || fallthrough == Warm)) {
                         if follow {
                             taken = Some(TakenPath {
                                 prefix: words.len(),
@@ -1089,7 +1138,7 @@ impl Machine {
 
 #[cfg(test)]
 mod tests {
-    use super::{Cache, HOT, VirtualAddress};
+    use super::{Cache, HOT, History, VirtualAddress};
 
     #[test]
     fn fallthrough_history_uses_real_visits_to_the_same_pc() {
@@ -1098,17 +1147,18 @@ mod tests {
         let alias = VirtualAddress(pc.0 ^ 0x8004);
         assert_eq!(Cache::index(pc), Cache::index(alias));
         for _ in 0..HOT / 2 {
-            assert!(!cache.warm(pc));
+            assert_eq!(cache.history(pc), History::Cold);
             assert!(cache.site(pc, false).is_none());
         }
         for _ in HOT / 2..HOT - 1 {
-            assert!(cache.warm(pc));
-            assert!(!cache.warm(alias));
+            assert_eq!(cache.history(pc), History::Warm);
+            assert_eq!(cache.history(alias), History::Cold);
             assert!(cache.site(pc, false).is_none());
         }
         assert!(cache.site(pc, false).is_some());
         // No block was published. The counter now spaces out retries.
-        assert!(!cache.warm(pc));
+        assert_eq!(cache.history(pc), History::AwaitingRetry);
+        assert_eq!(cache.history(alias), History::Cold);
     }
 
     #[test]

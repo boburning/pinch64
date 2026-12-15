@@ -1486,6 +1486,14 @@ For a short unconditional skip, check overflow at both slots and the first
 two target instructions. A slot load feeding the target makes the six-word
 pass take seven clocks. Check events at and just after the final slot.
 
+In the [shared-tail workloads](../tools/bench/README.md), first visit a
+short tail through a different edge until it reaches the retry interval.
+With a cold fallthrough, expect fifteen six-word passes and three more
+retirements through the forward slot in one entry. Reverse the predicate
+and keep the warm fallthrough for fifteen seven-word passes and the same
+three-word exit. Check time, registers and the next PC on both paths.
+Changing only the tail's slot in I-cache must prevent stale entry.
+
 The [direct call tests](../crates/pinch64-core/src/reference/native_tests/direct_call.rs)
 check JAL with a slot that reads or overwrites the new link. Stop before
 the pair by budget, PC and event. On a refused slot, verify the link and

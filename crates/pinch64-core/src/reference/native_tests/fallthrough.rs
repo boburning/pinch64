@@ -408,6 +408,118 @@ fn native_taken_path_checks_the_target_only_for_prefixes_that_reach_it() {
     assert_eq!(machine.state_digest(), digest);
 }
 
+// Run the three-word tail on a different edge before the main loop.
+// It gets enough visits for discovery but cannot form a block alone.
+fn shared_tail(branch: u32, extra: u64) -> (Machine, NativeCpu) {
+    let mut machine = boot_payload_at(
+        &[
+            0x2408_0000, // addiu t0, zero, 0
+            0x240a_0000, // addiu t2, zero, 0
+            0x240b_0000, // addiu t3, zero, 0
+            0x240c_0000, // addiu t4, zero, 0
+            0x240d_2000, // addiu t5, zero, 8192
+            0,
+            0x1000_0005, // b tail
+            0,
+            0x3109_000f, // loop: andi t1, t0, 15
+            branch,      // skip one increment
+            0x2508_ffff, // addiu t0, t0, -1
+            0x254a_0001, // addiu t2, t2, 1
+            0x0168_5821, // tail: addu t3, t3, t0
+            0x1500_fffa, // bne t0, zero, loop
+            0x258c_0001, // addiu t4, t4, 1
+            0x25ad_ffff, // addiu t5, t5, -1
+            0x15a0_fffb, // bne t5, zero, tail
+            0,
+            0x3c08_0001, // lui t0, 1
+            0x1000_fff4, // b loop
+            0x240c_0000, // addiu t4, zero, 0
+        ],
+        at(16),
+    );
+    let mut engine = NativeCpu::default();
+    let warm = 8192 * 6 + 3;
+    assert_eq!(machine.run_native(budget(warm), &mut engine).retired, warm);
+    assert_eq!(machine.cpu.pc, LOOP_PC);
+    let passes = 8192 * 6 + extra;
+    assert_eq!(
+        machine.run_native(budget(passes), &mut engine).retired,
+        passes
+    );
+    assert_eq!(machine.cpu.pc, LOOP_PC);
+    assert_eq!(machine.cpu.gpr[8], 57344);
+    assert_eq!(machine.cpu.gpr[10], extra);
+    assert_eq!(machine.cpu.gpr[12], 8192);
+    machine.device_deadlines = machine.next_device_deadlines();
+    (machine, engine)
+}
+
+#[test]
+fn native_short_loop_joins_a_shared_tail_only_for_a_cold_fallthrough() {
+    for (branch, extra, first, stride, increments, resume) in [
+        (0x1520_0002, 512, 7, 6, 513, at(12)), // BNE skips fifteen increments in sixteen
+        (0x1120_0002, 7680, 6, 7, 7695, at(16)), // BEQ skips only one
+    ] {
+        let (mut machine, mut engine) = shared_tail(branch, extra);
+        // Consume the multiple of sixteen. Then fifteen passes and the
+        // next decision including its slot should fit in a single entry.
+        assert_eq!(
+            machine.run_native(budget(first), &mut engine).retired,
+            first
+        );
+        assert_eq!(machine.cpu.pc, LOOP_PC);
+        let mut reference = copy(&machine);
+        let before = engine.stats();
+        let start = machine.cpu.time.ticks();
+        let count = 15 * stride + 3;
+        assert_eq!(
+            machine.run_native_block(&budget(128), 0, &mut engine),
+            Some((
+                count,
+                Some(DelaySlot {
+                    branch_pc: at(4),
+                    resume_pc: resume,
+                })
+            ))
+        );
+        assert_eq!(engine.stats().iterations, before.iterations + 15);
+        assert_eq!(machine.cpu.time.ticks(), start + count);
+        assert_eq!(machine.cpu.pc, resume);
+        assert_eq!(machine.cpu.gpr[8], 57327);
+        assert_eq!(machine.cpu.gpr[10], increments);
+        // The tail added 8,208 consecutive terms before this exit.
+        assert_eq!(machine.cpu.gpr[11], (57328 + 65535) * 4104);
+        assert_eq!(machine.cpu.gpr[12], 8208);
+        assert_eq!(reference.run(budget(count)).retired, count);
+        assert_eq!(machine.state_digest(), reference.state_digest());
+    }
+}
+
+#[test]
+fn native_shared_tail_rechecks_the_backedge_slot_before_entry() {
+    let (mut machine, mut engine) = shared_tail(0x1520_0002, 512);
+    assert_eq!(machine.run_native(budget(7), &mut engine).retired, 7);
+    assert_eq!(machine.cpu.pc, LOOP_PC);
+    let physical = PhysicalAddress(0x420);
+    let cache = machine.icache.as_mut().unwrap();
+    let mut line = *cache.line_bytes(LOOP_PC, physical).unwrap();
+    line[24..28].copy_from_slice(&0x258c_0002u32.to_be_bytes()); // addiu t4, t4, 2
+    cache.fill(LOOP_PC, physical, line);
+    let mut reference = copy(&machine);
+    let before = engine.stats();
+    assert_eq!(machine.run_native_block(&budget(6), 0, &mut engine), None);
+    assert_eq!(engine.stats().changed_code, before.changed_code + 1);
+    assert_eq!(engine.stats().instruction_view, before.instruction_view);
+    assert_eq!(engine.stats().entries, before.entries);
+    assert_eq!(machine.state_digest(), reference.state_digest());
+    assert_eq!(
+        machine.run_native(budget(6), &mut engine),
+        reference.run(budget(6))
+    );
+    assert_eq!(machine.cpu.gpr[12], 8195);
+    assert_eq!(machine.state_digest(), reference.state_digest());
+}
+
 fn short_taken_loop(slot: u32, target: u32) -> (Machine, NativeCpu) {
     let mut hot = boot_payload_at(
         &[
