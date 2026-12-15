@@ -3,16 +3,18 @@
 """Survey cartridge images unattended and write one inventory record per title.
 
 `run` cold boots each image through `cartridge run --render` on generic input
-routes until one shows a changing picture with audible sound. It records the
-header title, revision, region and canonical SHA-256 with that outcome.
-`merge` adds those records and their evidence link to a compatibility inventory.
+routes until one keeps drawing, or keeps changing its picture, with audible
+sound. It records the header title, revision, region and canonical SHA-256
+with that outcome. `merge` adds settled records and their evidence link to a
+compatibility inventory.
 
 A pass claims the Boots level only. No gameplay, picture correctness, speed
-or hardware accuracy claim. A failure can be a menu the routes cannot leave.
+or hardware accuracy claim. A failure can be a silent screen the routes
+cannot leave.
 """
 import argparse
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 import hashlib
 import json
 import math
@@ -28,8 +30,9 @@ ORDERS = {b"\x80\x37\x12\x40": 1, b"\x37\x80\x40\x12": 2, b"\x40\x12\x37\x80": 4
 REGIONS = {
     "E": "NTSC-U", "J": "NTSC-J", "P": "PAL", "A": "NTSC (A)", "C": "NTSC (C)",
     "G": "NTSC (G)", "K": "NTSC (K)", "N": "NTSC (N)", "B": "PAL-M (B)",
-    **{code: f"PAL ({code})" for code in "DFHILSUWXY"},
+    **{code: f"PAL ({code})" for code in "DFHILSUWXYZ"},
 }
+SETTLED = ("passed", "failed")
 BOARDS = {"eeprom": "EEPROM", "sram": "SRAM", "flashram": "FlashRAM"}
 A, B, Z, START, UP, DOWN, LEFT, RIGHT, L, R = (
     0x8000, 0x4000, 0x2000, 0x1000, 0x0800, 0x0400, 0x0200, 0x0100, 0x0020, 0x0010)
@@ -37,14 +40,14 @@ HOLD = 6
 PRIVATE_IMAGE = "Privately held retail cartridge image"
 LIMITS = ("Unattended and unpaced with generic input. Picture correctness, audio quality, "
           "speed, controls, saving and gameplay remain unverified. A failure can be a "
-          "menu these routes cannot leave.")
+          "silent screen these routes cannot leave.")
 
 
 def identity(path):
     """Canonical big-endian identity and public header fields of one image."""
     data = path.read_bytes()
     width = ORDERS.get(data[:4])
-    if not width or len(data) < 0x1000 or len(data) % 4:
+    if not width or len(data) < 0x1000 or len(data) % width:
         raise ValueError("invalid cartridge byte order or length")
     if width > 1:
         swapped = bytearray(len(data))
@@ -57,7 +60,7 @@ def identity(path):
     printable = code.decode("ascii", "replace") if all(0x20 < b < 0x7f for b in code) else None
     if not any(char.isalnum() for char in name) or "�" in name:
         name = f"Untitled image {printable or code.hex()}"
-    region = REGIONS.get(printable[3]) if printable else None
+    region = REGIONS.get(chr(code[3]))
     if region is None:
         region = "Unspecified (00), NTSC default" if code[3] == 0 else f"Country code {code[3]:02X}"
     return {"sha256": hashlib.sha256(data).hexdigest(), "title": name,
@@ -134,39 +137,52 @@ def silent_digest(frames, cache={}):
     return cache[frames]
 
 
+def drew(row):
+    """Whether the renderer accepted any RDP draw during this request."""
+    draws = row["rdp_draws"]
+    return bool(sum(target[kind] for target in draws["targets"]
+                    for kind in ("triangles", "texture_rectangles", "fill_rectangles"))
+                + draws["unassigned"] + draws["omitted"])
+
+
 def classify(report, fields):
     """Return `(passed, first failing boundary or summary)` for one complete report."""
     rows = report.get("fields")
     if not isinstance(rows, list) or not rows or len(rows) > fields:
         raise ValueError("missing field reports")
     first, tail, gap = windows(fields)
-    pictures, audible, streak, longest = [], [], 0, 0
+    lit, clean, drawn, audible, streak, longest = False, [], [], [], 0, 0
     for index, row in enumerate(rows):
         scanout, audio = row.get("scanout"), row.get("audio")
-        pictures.append(scanout["rgb_sha256"] if scanout else None)
+        lit = lit or bool(scanout)
+        # VI gamma dither adds fresh noise to every scanout, so those digests always differ.
+        dithered = row["outcome"] == "field" and int(row["vi_memory"]["registers"][0], 16) & 4
+        clean.append(scanout["rgb_sha256"] if scanout and not dithered else None)
+        drawn.append(drew(row))
         audible.append(bool(audio and audio["frames"]
                             and audio["pcm_sha256"] != silent_digest(audio["frames"])))
-        streak = streak + 1 if row.get("outcome") != "field" else 0
-        if index >= first:
-            longest = max(longest, streak)
+        streak = streak + 1 if index >= first and row["outcome"] != "field" else 0
+        longest = max(longest, streak)
     halt = report.get("halt")
     if halt is not None:
         return False, f"Halted at request {len(rows)}: {halt.get('kind')} at PC {halt.get('pc')}."
     if len(rows) != fields:
         raise ValueError("incomplete run without a halt")
-    distinct = len({digest for digest in pictures if digest})
-    if not distinct:
+    if not lit:
         return False, "No picture was scanned out."
     if longest >= gap:
         return False, f"{longest} consecutive requests without a field after input began."
-    if len({digest for digest in pictures[-tail:] if digest}) < 2:
-        return False, f"One picture or none in the last {tail} requests ({distinct} distinct overall)."
+    draws, pictures = sum(drawn[-tail:]), len({digest for digest in clean[-tail:] if digest})
+    activity = (f"RDP draws in {draws} of the last {tail} requests and {pictures} distinct "
+                "pictures there without VI gamma dither")
+    if draws < 2 and pictures < 2:
+        return False, f"No continued activity: {activity}."
     heard = sum(audible[fields // 2:])
     if not heard:
-        return False, (f"The picture kept changing ({distinct} distinct) but all audio in the "
-                       f"second half was zero ({sum(audible)} audible requests earlier).")
-    return True, (f"{distinct} distinct pictures. {sum(audible)} of {fields} requests had "
-                  f"non-zero audio, {heard} of them in the second half.")
+        return False, (f"{activity}, but all audio in the second half was zero "
+                       f"({sum(audible)} audible requests earlier).")
+    return True, (f"{activity}. {sum(audible)} of {fields} requests had non-zero audio, "
+                  f"{heard} of them in the second half.")
 
 
 def attempt(args, rom, work, route):
@@ -174,7 +190,8 @@ def attempt(args, rom, work, route):
     source = work / f"{name}.script"
     source.write_text(build(args.fields), encoding="ascii")
     command = [str(args.executable), "cartridge", "run", "--render", "--format", "json",
-               "--fields", str(args.fields), "--input", str(source)]
+               "--fields", str(args.fields), "--rdp-draws", "--vi-memory", "4",
+               "--input", str(source)]
     if args.expansion_pak:
         command.append("--expansion-pak")
     if pak:
@@ -187,10 +204,12 @@ def attempt(args, rom, work, route):
         return "timed out", f"No report within {args.timeout:g} s.", None
     try:
         report = json.loads(result.stdout)
+        if report.get("format") == "pinch64-cartridge-startup" and report.get("stage") == "boot":
+            return "failed", "The image was refused at boot before any request.", None
         if report.get("format") != "pinch64-cartridge-run" or report.get("renderer") != args.renderer:
             raise ValueError("unexpected report or renderer")
         passed, detail = classify(report, args.fields)
-    except (ValueError, TypeError, KeyError, AttributeError):
+    except (ValueError, TypeError, KeyError, AttributeError, IndexError):
         return "harness error", f"No usable report (exit status {result.returncode}).", None
     return ("passed" if passed else "failed"), detail, report
 
@@ -219,17 +238,18 @@ def survey(args, rom):
     earlier = "".join(f" Route {r[0]} first ended {o}: {d}" for r, o, d in tried[:-1])
     _, tail, _ = windows(args.fields)
     observation = {
-        "id": f"survey-{game['sha256'][:12]}-{args.build[:7]}",
+        "id": f"survey-{game['sha256'][:12]}-{args.build[:7]}-{8 if args.expansion_pak else 4}mib",
         "origin": "project",
         "tested_at": args.date,
         "build": args.build,
-        "host": args.host,
+        "host": f"{args.host}; renderer {args.renderer}",
         "adapter": "headless rdp",
         "cpu": "reference",
         "rdram_mib": 8 if args.expansion_pak else 4,
         "setup": f"Cold boot with an erased save. Route {route[0]}: {route[3]} Other ports empty.",
-        "scenario": (f"Unattended survey of {args.fields} field requests. Pass: at least two "
-                     f"pictures in the last {tail} requests and non-zero audio in the second half."),
+        "scenario": (f"Unattended survey of {args.fields} field requests. Pass: RDP draws in two "
+                     f"of the last {tail} requests, or two pictures there without VI gamma "
+                     "dither, and non-zero audio in the second half."),
         "level": "Boots" if outcome == "passed" else None,
         "outcome": outcome,
         "result": detail + earlier,
@@ -267,6 +287,9 @@ def run(args):
         sys.exit("supply the exact build commit, a host description and the renderer string")
     if any(name.startswith("PINCH64_") for name in os.environ):
         sys.exit("unset PINCH64_ variables: records describe the default settings")
+    date.fromisoformat(args.date)
+    if args.out.exists():
+        sys.exit("--out must name a new file")
     args.executable = args.executable.absolute()
     sources = [Path(__file__), args.executable]
     hashes = [fingerprint(path) for path in sources]
@@ -281,30 +304,36 @@ def run(args):
         if path.is_symlink():
             raise ValueError("refusing a symlink as a checkpoint")
         if path.exists():
-            return json.loads(path.read_bytes()), True
+            revision = json.loads(path.read_bytes())
+            if revision["observations"][0]["outcome"] not in SETTLED:
+                raise ValueError("damaged checkpoint")
+            return revision, True
         revision = survey(args, rom)
         if fingerprint(rom) != raw:
             raise ValueError("the image changed during its run")
         # A timeout or unusable report can be the host's fault, so the next run tries again.
-        if revision["observations"][0]["outcome"] in ("passed", "failed"):
-            publish(path, encoded(revision))
+        if revision["observations"][0]["outcome"] in SETTLED:
+            try:
+                publish(path, encoded(revision))
+            except FileExistsError:
+                pass  # A byte-identical file in another job finished first.
         return revision, False
 
     def guarded(rom):
         try:
             return case(rom)
-        except (OSError, ValueError, KeyError) as error:
+        except (OSError, ValueError, KeyError, TypeError, IndexError) as error:
             return error, False
 
-    revisions, unreadable = {}, 0
+    revisions, skipped = {}, 0
     with ThreadPoolExecutor(max_workers=args.jobs) as pool:
         for index, (result, reused) in enumerate(pool.map(guarded, args.roms), 1):
             label = f"case {index}/{len(args.roms)}"
             if isinstance(result, Exception):
-                unreadable += 1
+                skipped += 1
                 # An operating system error names the file. Keep image names out of logs.
                 reason = type(result).__name__ if isinstance(result, OSError) else result
-                print(f"{label} unreadable: {reason}", file=sys.stderr, flush=True)
+                print(f"{label} not surveyed: {reason}", file=sys.stderr, flush=True)
                 continue
             outcome = result["observations"][0]["outcome"]
             print(label, outcome, "(reused)" if reused else "", flush=True)
@@ -318,8 +347,8 @@ def run(args):
         outcome = revision["observations"][0]["outcome"]
         counts[outcome] = counts.get(outcome, 0) + 1
     print(", ".join(f"{count} {outcome}" for outcome, count in sorted(counts.items())) or "no records",
-          f"; {unreadable} unreadable")
-    return int(unreadable != 0)
+          f"; {skipped} not surveyed")
+    return int(skipped != 0)
 
 
 def merge(args):
@@ -332,10 +361,12 @@ def merge(args):
         sys.exit("both files must be version 1 inventories")
     by_digest = {r["sha256"]: r for r in inventory["revisions"] if r.get("sha256")}
     known = {o["id"] for r in inventory["revisions"] for o in r["observations"]}
-    added = entries = 0
+    added = entries = unsettled = 0
     for revision in fragment["revisions"]:
+        # A timeout or unusable report is the host's to retry, so it is not published.
         fresh = [{**o, "evidence": o["evidence"] or list(args.evidence)}
-                 for o in revision["observations"] if o["id"] not in known]
+                 for o in revision["observations"] if o["id"] not in known and o["outcome"] in SETTLED]
+        unsettled += sum(o["outcome"] not in SETTLED for o in revision["observations"])
         known.update(o["id"] for o in fresh)
         added += len(fresh)
         target = by_digest.get(revision["sha256"])
@@ -346,9 +377,15 @@ def merge(args):
             by_digest[revision["sha256"]] = inventory["revisions"][-1]
             entries += 1
     with tempfile.NamedTemporaryFile(dir=args.inventory.parent, delete=False) as out:
+        temp = Path(out.name)
         out.write(encoded(inventory))
-    os.replace(out.name, args.inventory)
-    print(f"added {added} observations and {entries} revision entries")
+    try:
+        temp.chmod(args.inventory.stat().st_mode & 0o777)
+        os.replace(temp, args.inventory)
+    finally:
+        temp.unlink(missing_ok=True)
+    print(f"added {added} observations and {entries} revision entries; "
+          f"left out {unsettled} unsettled")
     return 0
 
 
@@ -382,5 +419,5 @@ def main(argv=None):
 if __name__ == "__main__":
     try:
         sys.exit(main())
-    except (OSError, ValueError) as error:
-        sys.exit(str(error))
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        sys.exit(f"{type(error).__name__}: {error}")
