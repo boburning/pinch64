@@ -1,0 +1,258 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! VMUD and VMAD on eight lanes. Keep the top 32 bits of each accumulator
+//! together, so the common high product and its signed clamp each operate on
+//! two i32x4 values. The low 16 bits form a separate i16x8 value.
+
+use std::mem::offset_of;
+
+use cranelift_codegen::ir::{
+    Endianness, InstBuilder, MemFlagsData, Value, condcodes::IntCC, types,
+};
+use cranelift_frontend::FunctionBuilder;
+
+use super::Frame;
+
+/// The four suffixes shared by VMUD and VMAD.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ProductKind {
+    /// Upper half of unsigned × unsigned.
+    L,
+    /// Signed × unsigned.
+    M,
+    /// Unsigned × signed.
+    N,
+    /// Signed × signed, shifted left by 16.
+    H,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Product {
+    pub kind: ProductKind,
+    /// VMUD replaces the accumulator. VMAD adds to it.
+    pub accumulate: bool,
+    pub vd: u8,
+    pub vs: u8,
+    pub vt: u8,
+    /// Four-bit selector for the lanes of VT.
+    pub element: u8,
+}
+
+impl Product {
+    pub const SUPPORTED: bool = cfg!(target_arch = "x86_64");
+
+    pub(super) fn validate(self) -> Result<(), String> {
+        if !Self::SUPPORTED {
+            return Err("unsupported RSP product target".to_owned());
+        }
+        if self.vd >= 32 || self.vs >= 32 || self.vt >= 32 || self.element >= 16 {
+            return Err("invalid RSP product register or element".to_owned());
+        }
+        Ok(())
+    }
+}
+
+/// SSA values valid up to the next host call. Scalar operations, including
+/// DMEM accesses, cannot observe the vector unit.
+#[derive(Default)]
+pub(super) struct Vectors {
+    pointers: Option<(Value, Value)>,
+    registers: [Option<Value>; 32],
+    written: [bool; 32],
+    upper: Option<[Value; 2]>,
+    low: Option<Value>,
+}
+
+// Each checked offset spans exactly one [u16; 8]. The row may start at
+// any two-byte boundary, so don't promise natural SIMD alignment.
+fn row() -> MemFlagsData {
+    MemFlagsData::new().with_notrap()
+}
+
+impl Vectors {
+    pub(super) fn emit(
+        &mut self,
+        b: &mut FunctionBuilder<'_>,
+        pointer: types::Type,
+        frame: Value,
+        op: Product,
+    ) {
+        use ProductKind::*;
+        let (vectors, acc) = *self.pointers.get_or_insert_with(|| {
+            let mut address = |offset| {
+                b.ins()
+                    .load(pointer, MemFlagsData::trusted(), frame, offset)
+            };
+            (
+                address(offset_of!(Frame<()>, vectors) as i32),
+                address(offset_of!(Frame<()>, accumulator) as i32),
+            )
+        });
+        let mut read = |i: u8| {
+            *self.registers[usize::from(i)].get_or_insert_with(|| {
+                b.ins()
+                    .load(types::I16X8, row(), vectors, i32::from(i) * 16)
+            })
+        };
+        // Both sources precede the write, including VD == VT on a shuffle.
+        let left = read(op.vs);
+        let right = read(op.vt);
+        let right = route(b, right, op.element);
+        let old_low = if op.accumulate && op.kind != H {
+            Some(
+                self.low
+                    .unwrap_or_else(|| b.ins().load(types::I16X8, row(), acc, 32)),
+            )
+        } else {
+            None
+        };
+        let mut upper = std::array::from_fn(|half| {
+            let a = widen(b, left, half, matches!(op.kind, M | H));
+            let c = widen(b, right, half, matches!(op.kind, N | H));
+            let product = b.ins().imul(a, c);
+            if op.kind == L {
+                b.ins().ushr_imm_u(product, 16)
+            } else {
+                product
+            }
+        });
+        if op.kind == H {
+            // VMADH leaves the low slice alone, even if it hasn't been loaded.
+            if !op.accumulate {
+                let zero = b.ins().iconst(types::I16, 0);
+                self.low = Some(b.ins().splat(types::I16X8, zero));
+            }
+        } else {
+            // A mixed product plus a zero-extended low slice still fits i32:
+            // -32768*65535 .. 32767*65535+65535. Arithmetic shift includes
+            // both the carry from the low slice and the product sign.
+            if let Some(low) = old_low {
+                for (half, part) in upper.iter_mut().enumerate() {
+                    let addend = widen(b, low, half, false);
+                    *part = b.ins().iadd(*part, addend);
+                }
+            }
+            self.low = Some(low_bits(b, upper));
+            upper = upper.map(|x| b.ins().sshr_imm_u(x, 16));
+        }
+        if op.accumulate {
+            let old = self.upper.unwrap_or_else(|| load_upper(b, acc));
+            // The upper 32 bits wrap, including at the 48-bit sign boundary.
+            upper = std::array::from_fn(|i| b.ins().iadd(upper[i], old[i]));
+        }
+        self.upper = Some(upper);
+        let output = match op.kind {
+            M | H => b.ins().snarrow(upper[0], upper[1]),
+            L | N => {
+                let low = self.low.expect("low product");
+                if op.accumulate {
+                    clamp_low(b, upper, low)
+                } else {
+                    low
+                }
+            }
+        };
+        self.registers[usize::from(op.vd)] = Some(output);
+        self.written[usize::from(op.vd)] = true;
+    }
+
+    /// Store every visible result and discard even clean reads and addresses.
+    pub(super) fn flush(&mut self, b: &mut FunctionBuilder<'_>) {
+        let Some((vectors, acc)) = self.pointers else {
+            return;
+        };
+        let upper = self.upper.expect("product accumulator");
+        let high = upper.map(|x| b.ins().sshr_imm_u(x, 16));
+        let high = b.ins().snarrow(high[0], high[1]);
+        let middle = low_bits(b, upper);
+        b.ins().store(row(), high, acc, 0);
+        b.ins().store(row(), middle, acc, 16);
+        if let Some(low) = self.low {
+            b.ins().store(row(), low, acc, 32);
+        }
+        for (i, &written) in self.written.iter().enumerate() {
+            if written {
+                let value = self.registers[i].expect("written vector");
+                b.ins().store(row(), value, vectors, (i * 16) as i32);
+            }
+        }
+        *self = Self::default();
+    }
+}
+
+fn route(b: &mut FunctionBuilder<'_>, vt: Value, element: u8) -> Value {
+    match element {
+        0 | 1 => vt,
+        8..=15 => {
+            let lane = b.ins().extractlane(vt, element & 7);
+            b.ins().splat(types::I16X8, lane)
+        }
+        _ => {
+            // Preserve the byte within the lane. Replace the lane index
+            // within each pair (2..3) or each group of four (4..7).
+            let mask = if element < 4 { 1 } else { 3 };
+            // Shuffle one half at a time so Cranelift can use SSE2's
+            // PSHUFLW and PSHUFHW. A general byte permutation can request
+            // an unavailable libcall on machines without SSSE3.
+            let order = MemFlagsData::new().with_endianness(Endianness::Little);
+            let mut result = b.ins().bitcast(types::I8X16, order, vt);
+            for half in 0..2 {
+                let bytes: [u8; 16] = std::array::from_fn(|i| {
+                    if i / 8 == half {
+                        (i as u8 & !(mask << 1)) | ((element & mask) << 1)
+                    } else {
+                        i as u8
+                    }
+                });
+                let shuffle = b.func.dfg.immediates.push(bytes.to_vec().into());
+                result = b.ins().shuffle(result, result, shuffle);
+            }
+            b.ins().bitcast(types::I16X8, order, result)
+        }
+    }
+}
+
+fn widen(b: &mut FunctionBuilder<'_>, lanes: Value, half: usize, signed: bool) -> Value {
+    match (half, signed) {
+        (0, true) => b.ins().swiden_low(lanes),
+        (0, false) => b.ins().uwiden_low(lanes),
+        (_, true) => b.ins().swiden_high(lanes),
+        (_, false) => b.ins().uwiden_high(lanes),
+    }
+}
+
+fn load_upper(b: &mut FunctionBuilder<'_>, acc: Value) -> [Value; 2] {
+    let high = b.ins().load(types::I16X8, row(), acc, 0);
+    let middle = b.ins().load(types::I16X8, row(), acc, 16);
+    std::array::from_fn(|half| {
+        let high = widen(b, high, half, false);
+        let middle = widen(b, middle, half, false);
+        let high = b.ins().ishl_imm_u(high, 16);
+        b.ins().bor(high, middle)
+    })
+}
+
+/// Sign extend first to make a saturating narrow just truncate.
+fn sign_extend_low(b: &mut FunctionBuilder<'_>, value: Value) -> Value {
+    let shifted = b.ins().ishl_imm_u(value, 16);
+    b.ins().sshr_imm_u(shifted, 16)
+}
+
+fn low_bits(b: &mut FunctionBuilder<'_>, words: [Value; 2]) -> Value {
+    let [lo, hi] = words.map(|x| sign_extend_low(b, x));
+    b.ins().snarrow(lo, hi)
+}
+
+/// VMADL/N return the low slice if high sign extends middle, otherwise
+/// zero on negative overflow or 0xffff on positive overflow.
+fn clamp_low(b: &mut FunctionBuilder<'_>, upper: [Value; 2], low: Value) -> Value {
+    let fits = upper.map(|x| {
+        let signed = sign_extend_low(b, x);
+        b.ins().icmp(IntCC::Equal, x, signed)
+    });
+    let fits = b.ins().snarrow(fits[0], fits[1]);
+    let signs = upper.map(|x| b.ins().sshr_imm_u(x, 31));
+    let negative = b.ins().snarrow(signs[0], signs[1]);
+    let saturated = b.ins().bnot(negative);
+    b.ins().bitselect(fits, low, saturated)
+}
