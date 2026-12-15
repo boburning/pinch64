@@ -86,7 +86,7 @@ impl Machine {
                         // publication still occurs before ordinary execution retries it.
                         break;
                     }
-                    // Any first COP0, BREAK or Count/Compare tick still inside
+                    // A nonlocal COP0 move, BREAK or Count/Compare tick inside
                     // the original limits goes through the ordinary guarded path.
                     ordinary_next = true;
                     continue;

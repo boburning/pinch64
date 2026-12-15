@@ -297,6 +297,24 @@ fn compiled_blocks_match_the_interpreter_on_many_seeds() {
 }
 
 #[test]
+fn local_sp_moves_do_not_build_refused_blocks() {
+    let mut rsp = Rsp::default();
+    let status = 0x4001_2000; // mfc0 r1, SP_STATUS
+    for (index, word) in [status, MTC0_SEMAPHORE, BREAK].into_iter().enumerate() {
+        assert!(rsp.write_local_word(PhysicalAddress(0x0400_1000 + 4 * index as u32), word));
+    }
+    rsp.enable_cpu_clock();
+    assert!(rsp.write_reg(PhysicalAddress(0x0404_0010), 1));
+    rsp.semaphore = true;
+    let mut blocks = enabled();
+    let (_, exit) = rsp.run_local_clocks(GuestTime::from_ticks(0), 30, &mut blocks);
+    assert_eq!(exit, None);
+    assert_eq!(rsp.pc, 8);
+    assert!(!rsp.semaphore);
+    assert_eq!(blocks.stats().builds, 0);
+}
+
+#[test]
 fn a_block_takes_the_interpreters_clocks_and_exit_pipeline() {
     let words = [
         0x8c01_0000, // lw r1, 0(r0)
