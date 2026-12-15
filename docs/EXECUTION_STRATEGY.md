@@ -195,8 +195,9 @@ the differential and session tests. `PINCH64_NATIVE_RSP` set to exactly `0` or
   plan per key remains in the cache. No host code or counter is saved.
   Generated code borrows the scalar registers, DMEM, vector registers
   and accumulator for one call. It writes back pending lane results
-  before returning or calling a core handler and reacquires the banks
-  after every handler. Flags and divider state stay with the core.
+  before returning or calling a core handler. If generated code can
+  access any bank after a handler, every handler refreshes the bank
+  pointers before returning. Flags and divider state stay with the core.
   See the [fixed-point check](../tools/bench/README.md#rsp-product-check).
 - **Evidence.** A differential test runs generated scalar and vector
   microcode through local windows of random phase and length. After every

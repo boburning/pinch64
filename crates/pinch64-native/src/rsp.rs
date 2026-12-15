@@ -165,15 +165,22 @@ impl<H> Frame<H> {
 }
 
 /// Called from generated code with the block's frame.
-extern "C" fn call_host<H: Host>(frame: *mut Frame<H>, index: u32, operand: u32) -> u32 {
+extern "C" fn call_host<H: Host, const REFRESH: bool>(
+    frame: *mut Frame<H>,
+    index: u32,
+    operand: u32,
+) -> u32 {
     // SAFETY: `CompiledBlock::run` passes a frame that lives for the whole
     // call and holds the only pointer to its host. Generated code holds no
     // reference to the host itself. It publishes all lane writes before a
-    // call and reloads bank pointers from the frame before any later use.
+    // call. If generated code can access any bank again, REFRESH is
+    // set for the whole block and the code reloads from this frame.
     let frame = unsafe { &mut *frame };
     let host = unsafe { &mut *frame.host };
     let result = host.call(index, operand);
-    *frame = Frame::new(frame.host, host.banks());
+    if REFRESH {
+        *frame = Frame::new(frame.host, host.banks());
+    }
     result
 }
 
@@ -191,6 +198,7 @@ pub struct CompiledBlock {
     _allocation: Allocation,
     entry: Entry,
     code_bytes: usize,
+    refresh_banks: bool,
 }
 
 impl CompiledBlock {
@@ -199,7 +207,7 @@ impl CompiledBlock {
         let module = allocation.0.as_mut().expect("new module");
         let mut context = module.make_context();
         let mut frontend = FunctionBuilderContext::new();
-        let id = define(module, &mut context, &mut frontend, operations)?;
+        let (id, refresh_banks) = define(module, &mut context, &mut frontend, operations)?;
         let code_bytes = context
             .compiled_code()
             .expect("defined function")
@@ -217,6 +225,7 @@ impl CompiledBlock {
             _allocation: allocation,
             entry,
             code_bytes,
+            refresh_banks,
         })
     }
 
@@ -230,14 +239,18 @@ impl CompiledBlock {
         let host: *mut H = host;
         // SAFETY: `host` comes from a live exclusive reference.
         let mut frame = Frame::new(host, unsafe { &mut *host }.banks());
-        let call: extern "C" fn(*mut Frame<H>, u32, u32) -> u32 = call_host::<H>;
+        let call: extern "C" fn(*mut Frame<H>, u32, u32) -> u32 = if self.refresh_banks {
+            call_host::<H, true>
+        } else {
+            call_host::<H, false>
+        };
         // SAFETY: The register file and the host are disjoint and live
         // throughout the call. Every DMEM address is masked into the bank.
         // Register and lane indices were checked at compile time. Each
         // vector access fits a single eight-lane row and does not require
-        // SIMD alignment. At every call_host boundary generated code drops
-        // its bank pointers and the callback supplies fresh ones. No pointer
-        // escapes this synchronous call.
+        // SIMD alignment. At each call_host boundary generated code drops
+        // its bank pointers. The callback supplies fresh pointers whenever
+        // the code can use them. None escapes this synchronous call.
         let result = unsafe {
             entry(
                 registers.as_mut_ptr(),
@@ -252,14 +265,29 @@ impl CompiledBlock {
     }
 }
 
-/// Declare and define the block's function in `module`, leaving its
-/// compiled code in `context`.
+/// Define the function and report whether its callbacks must refresh
+/// the frame. The same decision governs the generated reloads.
 fn define(
     module: &mut JITModule,
     context: &mut Context,
     frontend: &mut FunctionBuilderContext,
     operations: &[Operation],
-) -> Result<FuncId, String> {
+) -> Result<(FuncId, bool), String> {
+    // Only skip refreshes when the first call is followed exclusively by
+    // scalar register operations or more calls. New operations require
+    // fresh bank pointers until explicitly excluded.
+    let refresh_banks = operations
+        .iter()
+        .skip_while(|op| !matches!(op, Operation::Call { .. }))
+        .any(|op| {
+            !matches!(
+                op,
+                Operation::Alu { .. }
+                    | Operation::Decide { .. }
+                    | Operation::Target { .. }
+                    | Operation::Call { .. }
+            )
+        });
     let mut reads = [false; REGISTERS];
     let mut writes = [false; REGISTERS];
     let mut read = |register: u8| -> Result<(), String> {
@@ -406,13 +434,16 @@ fn define(
                 );
                 let result = emitter.builder.inst_results(inst)[0];
                 emitter.write(output, result);
-                // The host may have moved the bank's pointer.
-                let pointer =
-                    emitter
-                        .builder
-                        .ins()
-                        .load(pointer_type, MemFlagsData::trusted(), frame, 0);
-                emitter.builder.def_var(dmem, pointer);
+                if refresh_banks {
+                    // The host may have moved DMEM. Products load their
+                    // own fresh pointers on first use after the flush.
+                    let pointer =
+                        emitter
+                            .builder
+                            .ins()
+                            .load(pointer_type, MemFlagsData::trusted(), frame, 0);
+                    emitter.builder.def_var(dmem, pointer);
+                }
             }
             _ => emitter.operation(operation),
         }
@@ -442,7 +473,7 @@ fn define(
     module
         .define_function(id, context)
         .map_err(|error| error.to_string())?;
-    Ok(id)
+    Ok((id, refresh_banks))
 }
 
 struct Emitter<'a> {
@@ -709,6 +740,7 @@ mod tests {
         vectors: [[u16; 8]; 32],
         accumulator: [[u16; 8]; 3],
         calls: Vec<(u32, u32)>,
+        borrows: u32,
     }
 
     impl Bank {
@@ -718,12 +750,14 @@ mod tests {
                 vectors: [[0; 8]; 32],
                 accumulator: [[0; 8]; 3],
                 calls: Vec::new(),
+                borrows: 0,
             }
         }
     }
 
     impl Host for Bank {
         fn banks(&mut self) -> Banks<'_> {
+            self.borrows += 1;
             Banks {
                 dmem: &mut self.dmem,
                 vectors: &mut self.vectors,
@@ -982,6 +1016,46 @@ mod tests {
         // The store at -2 wraps to 0xffe and writes the same bytes back.
         assert_eq!(dmem[0xffe..], [0x81, 0x02]);
         assert_eq!(dmem[..2], [0x03, 0x04]);
+    }
+
+    #[test]
+    fn calls_after_the_last_bank_access_need_no_new_pointers() {
+        let block = CompiledBlock::compile(&[
+            Operation::Load {
+                output: 1,
+                base: 0,
+                offset: 0,
+                width: Width::Byte,
+                signed: false,
+            },
+            Operation::Call {
+                index: 7,
+                input: 1,
+                output: 2,
+            },
+            Operation::Alu {
+                output: 2,
+                alu: Alu::Add,
+                left: Operand::Register(2),
+                right: Operand::Immediate(10),
+            },
+            Operation::Call {
+                index: 9,
+                input: 2,
+                output: 3,
+            },
+            Operation::Target { register: 3 },
+        ])
+        .unwrap();
+        let mut registers = [0; 32];
+        let mut bank = Bank::new();
+        bank.dmem[0] = 5;
+        let outcome = block.run(&mut registers, &mut bank);
+        assert_eq!(bank.calls, [(7, 5), (9, 16)]);
+        assert_eq!(bank.dmem[0], 9);
+        assert_eq!(registers[1..4], [5, 16, 17]);
+        assert_eq!(outcome.target, 17);
+        assert_eq!(bank.borrows, 1);
     }
 
     #[test]
