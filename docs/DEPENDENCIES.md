@@ -683,13 +683,14 @@ commit when pinned). The submodule checkout stays at the export's pinned tree.
 - **VI interlaced output.** The pinned scale stage treats native resolution
   as final even when a serrated field needs deinterlacing. The
   [staged patch](../crates/pinch64-rdp/native/vi-deinterlace.patch) chooses
-  downscaling and deinterlacing independently so the existing shader
-  reconstructs full height with the current field's sampling offset. It
+  downscaling and deinterlacing independently so the deinterlace shader,
+  with the rounding patch in the shader bank section below, reconstructs full
+  height with the current field's sampling offset. It
   needs no previous field. Progressive output keeps its original pass order.
   A missing final render target after recording the scale pass reaches the
   shim's allocation error after command submission. Valid blank fields
   return earlier.
-  Recheck both parities and progressive return in `vi_scanout` on pin
+  Recheck both parities, rounding ties and progressive return in `vi_scanout` on pin
   changes. Remove the patch when upstream runs that pass at native scale.
 - **VI staging allocation.** The pinned scanout helper can receive an empty
   Vulkan staging handle. The
@@ -804,8 +805,10 @@ commit when pinned). The submodule checkout stays at the export's pinned tree.
   [deinterlace rounding patch](../crates/pinch64-rdp/generated/vi-deinterlace-rounding.patch)
   ([#30](https://github.com/boburning/pinch64/issues/30)) replaces the
   linear sample in `vi_deinterlace.frag` with two `texelFetch` reads, 8-bit
-  integer weights and round-half-up. At native scale every interpolated row
-  lies exactly halfway between two field rows. Vulkan leaves filter precision
+  integer weights and round-half-up, and stores each code with a quarter-code
+  bias so a driver that truncates instead of rounding writes the same value.
+  At native scale every interpolated row lies exactly halfway between two
+  field rows. Vulkan leaves filter precision
   and the float-to-UNORM tie to the driver, so llvmpipe rounded the mean up
   and an RX 9070 XT rounded it down. The patch keeps llvmpipe's codes. Remove
   it if upstream defines the rounding. The

@@ -10,7 +10,7 @@ It was produced by Granite's `slangmosh` at
 [`vi-deinterlace-rounding.patch`](vi-deinterlace-rounding.patch) and the
 [`SPIRV-Tools optimizer fix`](spirv-tools-storage-only-constants.patch) applied
 (`parallel-rdp/shaders/slangmosh.json`, `--strip -O --namespace RDP`). Its
-SHA-256 is `82ff1a84bd7e95efdfe30382c09a6eb5012c399fbe209c27c0a7f3bb895bc0f8`.
+SHA-256 is `dc45ce0c1f5a998a03f989837c0ae0baa4fe48d59ba7f5050d7426b69ee6da5c`.
 It was generated with CMake 3.28.3 and GCC 13.3.0, after the same build
 reproduced the previous bank (`fd7ea752…`, without
 `vi-deinterlace-rounding.patch`) byte for byte. Only the `vi_deinterlace`

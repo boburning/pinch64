@@ -191,7 +191,9 @@ fn wide_scanout_refreshes_every_page_even_when_the_range_wraps() {
 fn deinterlaced_rows_round_halves_up_on_every_driver() {
     // RGBA8888 rows with arbitrary codes, so neighboring rows have odd sums.
     // A linear sampler leaves that tie to the driver; the deinterlace pass
-    // must write the mean rounded up wherever it runs.
+    // must write the mean rounded up wherever it runs. llvmpipe rounded ties
+    // up before the rounding patch too, so only a driver that rounds them
+    // down tells the patched and unpatched banks apart.
     let mut rdp = renderer();
     let lines = 240;
     let mut bytes = Vec::with_capacity((FB_WIDTH * lines * 4) as usize);
@@ -260,7 +262,9 @@ fn serrated_scanout_doubles_ntsc_height_and_tracks_field_phase() {
             [expected5(pattern(x, 31)), expected5(pattern(x, 32))],
             "source row centers with V_CURRENT={field}"
         );
-        // Green 31 and 0 expand to 248 and 0, so the mean is exact.
+        // Upstream expands green 31 to 248 (`extract_vram.comp` shifts left
+        // by 3), so the mean of 248 and 0 is exact and keeps 15 in the upper
+        // five bits.
         assert_eq!(channels5(scanout.pixel(x, first_row + 1))[1], 15);
     }
 
