@@ -1347,6 +1347,12 @@ load interlock for its actual successor. Stop both at and inside the pair.
 For BEQL and BNEL, compare a taken cold store with an annulled one.
 Only the taken case may attempt the transfer or keep a pending slot.
 On annul, expect PC+8 and one pending clock with no data guard.
+When the decoder folds a comparison of a register with itself, keep the
+wait for a load into that register. Check both polarities and the annul
+clock. Refuse a cold transfer in an unconditional backedge slot and retry
+it at the slot PC. With a register-only slot, bound a repeating constant
+backedge by the remaining budget. The [folded workload](../tools/bench/README.md)
+stores each new term of a recurrence in a BEQ slot.
 The [likely workload](../tools/bench/README.md) counts the slots that
 execute as the predicate alternates.
 

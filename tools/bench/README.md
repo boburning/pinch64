@@ -28,6 +28,7 @@ by a small original guest that programs the VI before its main loop, so
 | `bc1.z64` | Count the same true conditions in the slot of BC1TL | Branch decisions after a live FCSR change and slot annulment |
 | `dot.z64` | Accumulates alternating single-precision products through a cached word | COP1 transfers, adjacent results and operand-dependent latency |
 | `scale.z64` | Sums integers after scaling by 1.5 and truncating | GPR and COP1 moves, conversions, dependent arithmetic |
+| `folded.z64` | Sums successive integers and commits each one in a BEQ slot | Constant predicate, load interlock, cached slot store |
 | `phases.z64` | Changes from many short-lived counting loops to a single repeated sum | Warmup, replacement, compilation cost and late native coverage |
 | `ring.z64` | Follows 64 cached node offsets, increments each visited count and reloads it into a running sum | Generated transfers with load-dependent addresses, store visibility and interlocks |
 | `streams.z64` | Fills 256 cached bytes in descending order, flips the low 16 bits of each word and copies the result back one byte at a time | Native cursor increments, interlocks and revalidation across live cache lines |
@@ -190,6 +191,20 @@ retirements and repeated passes before timing without the stop.
 for engine in reference native; do
   pinch64 cartridge run --fields 4 --engine "$engine" --format json \
     --until-memory 0x300000:0001e000007e0000 weighted.z64
+done
+```
+
+For `folded`, each pass loads the previous term, increments it and adds
+it to the sum. BEQ compares zero with itself. Its slot stores the new
+term for the next pass, and the branch skips a write of −1 to the sum.
+After 8,192 passes the two words are 8,192 and
+`8192 × 8193 / 2 = 33,558,528`. Check generated word reads and writes
+as well as the two results before timing without the stop.
+
+```sh
+for engine in reference native; do
+  pinch64 cartridge run --fields 4 --engine "$engine" --format json \
+    --until-memory 0x300000:0000200002001000 folded.z64
 done
 ```
 

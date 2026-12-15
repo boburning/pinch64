@@ -13,6 +13,10 @@ fn warm() -> (Machine, NativeCpu) {
 }
 
 fn warm_with_slot(slot: u32) -> (Machine, NativeCpu) {
+    warm_loop(0x1580_fff7, slot) // bne t4, zero, loop
+}
+
+fn warm_loop(branch: u32, slot: u32) -> (Machine, NativeCpu) {
     // Two nodes share a cache line. Follow the first word as an offset,
     // increment the other node's counter and add the reloaded value.
     let mut machine = boot_payload_at(
@@ -33,7 +37,7 @@ fn warm_with_slot(slot: u32) -> (Machine, NativeCpu) {
             0x8d4b_0004, // lw t3, 4(t2)
             0x01cb_7021, // addu t6, t6, t3
             0x258c_ffff, // addiu t4, t4, -1
-            0x1580_fff7, // bne t4, zero, loop
+            branch,
             slot,
         ],
         VirtualAddress(LOOP_PC.0 - 32),
@@ -55,6 +59,30 @@ fn warm_with_slot(slot: u32) -> (Machine, NativeCpu) {
     assert_eq!(machine.cpu.gpr[14], 4096 * 4097);
     assert!(engine.stats().retired > 0);
     (machine, engine)
+}
+
+#[test]
+fn native_hot_folded_backedge_repeats_past_zero_but_respects_the_budget() {
+    let (mut machine, mut engine) = warm_loop(
+        0x1000_fff7, // beq zero, zero, loop
+        0x014d_5021, // addu t2, t2, t5
+    );
+    let mut reference = copy(&machine);
+    let start = machine.cpu.time.ticks();
+    let slot = DelaySlot {
+        branch_pc: BRANCH,
+        resume_pc: LOOP_PC,
+    };
+    // Unlike the BNE loop below, the fifth pass does not exit. Eight
+    // passes fit, each with three load waits and a store-to-load wait.
+    assert_eq!(
+        machine.run_native_block(&budget(89), 0, &mut engine),
+        Some((80, Some(slot)))
+    );
+    assert_eq!(machine.cpu.time.ticks(), start + 112);
+    assert_eq!(machine.cpu.gpr[12], (-3_i64) as u64);
+    assert_eq!(reference.run(budget(80)).retired, 80);
+    assert_eq!(machine.state_digest(), reference.state_digest());
 }
 
 #[test]

@@ -293,7 +293,7 @@ fn discover(
         };
         let control = match op.0 {
             Action::Branch {
-                condition: condition @ Expression::Binary(..),
+                condition,
                 take_when_true,
                 likely,
                 link: false,
@@ -371,6 +371,12 @@ fn discover(
                     steps.extend([cop1.branch(likely.then_some(take_when_true)), step]);
                     break;
                 };
+                // Do not extend a short prefix into unreachable code
+                // when the decoder has already proved the branch taken.
+                let always_taken = matches!(
+                    condition,
+                    Expression::Value(Operand::Constant(v)) if (v != 0) == take_when_true
+                );
                 let condition = lower_expression(condition);
                 if likely {
                     steps.extend([
@@ -384,7 +390,7 @@ fn discover(
                 }
                 // Extend short forward decisions along the resident
                 // fallthrough path. A taken exit still owns its slot.
-                if words.len() < MIN_WORDS && displacement > 1 {
+                if words.len() < MIN_WORDS && displacement > 1 && !always_taken {
                     steps.extend([
                         Step::Guard {
                             condition,

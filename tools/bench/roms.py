@@ -16,6 +16,7 @@ Each image is the repository's libdragon compatibility IPL3 fixture
 - bc1.z64: counts the same comparisons through live BC1TL slots.
 - dot.z64: accumulates pairs of single-precision products through the data cache.
 - scale.z64: moves integers through scaled floating-point conversions.
+- folded.z64: sums a recurrence stored in an unconditional branch slot.
 - phases.z64: fills four bins from many sites, then repeatedly sums them.
 - ring.z64: follows a ring of cached nodes, updating their visit counts.
 - ring8.z64 and ring16.z64: use halfword offsets and narrow visit counts.
@@ -271,6 +272,21 @@ def scale():
     return code + [0] * 16
 
 
+def folded():
+    # The unconditional branch commits the next term in its slot. The
+    # skipped path poisons the sum so a wrong successor stays visible.
+    code = program_vi() + [lui(T2, 0x8020), lui(T7, 0xA030)]
+    outer = len(code)
+    code += [sw(0, 0, T2), addiu(T4, 0, 8192), addiu(T5, 0, 0)]
+    code += [lw(T0, 0, T2), addiu(T0, T0, 1), addu(T5, T5, T0),
+             addiu(T4, T4, -1), beq(0, 0, 3), sw(T0, 0, T2),
+             addiu(T5, 0, -1), NOP,
+             bne(T4, 0, -9), NOP]
+    code += [lw(T0, 0, T2), sw(T0, 0, T7), sw(T5, 4, T7)]
+    code += branch_back(code, outer)
+    return code + [0] * 16
+
+
 def phases():
     # Each loop adds its own weight to all four bins.
     code = program_vi() + [lui(T7, 0xA030), lui(T2, 0x8020), addiu(T3, 0, 0)]
@@ -440,7 +456,7 @@ def main():
                         ("weighted", weighted), ("streams", streams),
                         ("compare", compare), ("bc1", lambda: compare(branch=True)),
                         ("filter", filtered_sum), ("dot", dot), ("scale", scale),
-                        ("phases", phases), ("ring", ring),
+                        ("folded", folded), ("phases", phases), ("ring", ring),
                         ("ring8", lambda: ring(1)), ("ring16", lambda: ring(2)),
                         ("ring64", lambda: ring(8)),
                         ("mapped", mapped), ("tone", tone), ("idle", idle),
