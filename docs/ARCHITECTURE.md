@@ -2681,6 +2681,14 @@ be configured for caching. In 32-bit mode with ERL clear, the run can
 also use mapped addresses below 0x80000000. Recheck the translation on
 each access, including cacheability and store permission.
 
+A KSEG0 data miss can retire in the same run when each installed RDRAM
+byte maps to its own physical address at stable current, the requested
+line and any dirty victim lie in that RAM, and no RDP output is deferred.
+Use the ordinary fill at the issue tick, including dirty writeback,
+hidden bits, row history and the resulting wait. An SW that writes back
+over its successor still fetches the old instruction first. Leave mapped
+misses, watch matches and other bus configurations to ordinary stepping.
+
 An aligned SB, SH, SW or SD through KSEG1 can also retire in this run.
 Require an installed RDRAM range under the current chip selection, no
 watch match, neither MI Repeat nor Upper, and no deferred RDP output.
@@ -2701,8 +2709,9 @@ an existing local RSP lead. Without a lead the RSP must be idle. SP DMA
 prevents entry. A stall consumes clocks without retiring work. If the
 whole wait cannot fit, leave the debt for ordinary ticking. Keep idle,
 loop and native dispatch opportunities at their usual boundaries. A
-requested stop PC, watched access, cache miss or unsupported operation
-still uses ordinary stepping. Integer IR keeps its individual ticks.
+requested stop PC, watch match, instruction miss, ineligible data miss
+or unsupported operation still uses ordinary stepping. Integer IR keeps
+its individual ticks.
 
 Reference execution, including fallback in a native request, may clock
 a CPU-clocked RSP ahead of the CPU. While
