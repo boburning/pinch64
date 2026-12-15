@@ -188,6 +188,14 @@ diagnostics and toolkit facilities. Qualify the packaged path separately; basic
 agent operation does not depend on optional movie/debugger products or a toolkit
 change.
 
+**Useful gameplay reproductions.** Use prepared ordinary saves/Paks and recorded
+routes to reach scenes that answer active engineering questions. This
+[save-seeded work](TESTING.md#save-seeded-scenes) begins with runnable M2 workloads
+under M5-01/M5-02, using existing production interfaces. Preserve source and
+runtime evidence separately. Expand preparation or control helpers when they
+remove a concrete obstacle; the researched title list is a reference, not a new
+beta gate or required catalog implementation.
+
 **Initial beta.** Use the existing M4/M5 owners for direct open, understandable
 recovery, controller and keyboard basics, dependable native presentation and
 audio, safe ordinary saves, frontend-owned libretro delivery, a scoped

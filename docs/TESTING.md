@@ -1901,6 +1901,54 @@ mechanism missing from the current cohort. Banjo-Tooie can add an unfinished
 AI DMA restore boundary. [Ecosystem evidence](ECOSYSTEM.md#primary-source-comparison)
 records these candidates and their limits. No expanded title matrix is required.
 
+### Save-seeded scenes
+
+Use an ordinary cartridge save or Controller Pak when it shortens access to a
+named compatibility, performance or regression investigation. Choose the next
+scene by the active engineering question and available matching media. Retain
+fresh-start routes when they exercise the event under investigation; an advanced
+save can skip that event. This work starts on runnable M2 slices under
+[M5-01/#38](https://github.com/boburning/pinch64/issues/38) and
+[M5-02/#39](https://github.com/boburning/pinch64/issues/39).
+The [source reference](SAVE_FIXTURES.md) retains the researched title mapping,
+pinned candidates, preparation identities and holds.
+
+For an active scene:
+
+1. Retain the pinned source, original and prepared hashes, exact archive member
+   and any conversion recipe. Keep the source's region, revision and progress
+   claims separate from observed behavior. Preserve holds and unknown progress;
+   matching capacity alone does not validate a save.
+2. Bind the prepared bytes to the exact local ROM and effective configuration,
+   including memory, accessories and controller topology. Preserve originals
+   and use isolated writable copies. The investigating agent owns preparation
+   and navigation through the existing production interfaces.
+3. Use the [cartridge runner](#headless-cartridge-field-runs), existing
+   [input scripts](../crates/pinch64-desktop/README.md#automation) or
+   [session control](../crates/pinch64-desktop/README.md#agent-control) to record
+   a bounded route and meaningful expected observation. Reuse
+   [benchmark comparisons](../tools/bench/README.md) for matched performance
+   questions. Report missing prerequisites and preserve the first useful failure
+   reproduction under its existing behavior owner.
+4. Append actual scoped observations to the [compatibility inventory](compatibility.json).
+   Distinguish save recognition, scene completion, newly persisted progress and
+   performance. Source availability, prepared bytes and loading an advanced slot
+   do not establish a playthrough to that progress. Keep private media and
+   captures out of shared evidence under the existing publication rules.
+
+A persistence claim uses the [normal-writer and cold-return procedure](#agent-control-and-reproduction-qualification).
+A rendering or performance scene need not independently qualify that workflow.
+Reuse existing persistence tests and player evidence; #454/#36 own the remaining
+discoverable, unattended save/relaunch handoff and second-agent reproduction.
+
+Add a preparation helper or control extension when repeated setup, identity
+mistakes or a missing action obstructs an active consumer. A general catalog,
+preparer, new case schema or foreign-state importer is not a prerequisite.
+Investigate a foreign state for a named useful scene in its compatible source
+emulator; it is not a Pinch64 checkpoint. Keep long/private runs outside ordinary
+PR CI. A researched title list guides candidate discovery, without requiring a
+whole-list or save-medium qualification matrix before other work can proceed.
+
 ### Track compatibility changes
 
 Match content, scenario, intended backend and equivalent host/configuration.
