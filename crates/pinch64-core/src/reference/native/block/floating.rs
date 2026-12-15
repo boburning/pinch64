@@ -7,7 +7,10 @@ use crate::{
     cop1::{Cop1Arithmetic, Cop1MemoryOp, Cop1Transfer, Cop1TransferKind},
     cpu_stall::CpuStall,
 };
-use pinch64_native::{Expression, Operand, block::BlockProgress};
+use pinch64_native::{
+    Expression, Operand,
+    block::{BlockLimit, BlockProgress},
+};
 
 // Integer transfers use their six-bit opcode as a tag. Later tags
 // refer to the COP1 operations in this block, never to host addresses.
@@ -109,7 +112,7 @@ impl Block {
         &self,
         machine: &mut Machine,
         stats: &mut NativeCpuStats,
-        passes: u16,
+        limit: BlockLimit,
         pass_ticks: u64,
     ) -> Option<(BlockProgress, Timing)> {
         let cop0 = machine.cop0.as_ref()?;
@@ -125,7 +128,7 @@ impl Block {
         let code = &self.code;
         let hi_lo = [&mut machine.hi_lo.hi, &mut machine.hi_lo.lo];
         if !self.cop1.required() {
-            let progress = code.run(gpr, hi_lo, passes, |tag, address, value| {
+            let progress = code.run(gpr, hi_lo, limit, |tag, address, value| {
                 memory.access(tag, address, value)
             });
             return Some((progress, Timing::default()));
@@ -138,7 +141,7 @@ impl Block {
         // Only the immediately following position consumes a result.
         // A repeated pass always crossed a branch and a non-COP1 slot.
         let mut through = 0;
-        let progress = code.run(gpr, hi_lo, passes, |tag, address, value| {
+        let progress = code.run(gpr, hi_lo, limit, |tag, address, value| {
             let Some(index) = tag.checked_sub(FIRST) else {
                 return memory.access(tag, address, value);
             };
