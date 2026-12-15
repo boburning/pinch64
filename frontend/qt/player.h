@@ -73,6 +73,7 @@ class PlayerModel final : public QObject {
     Q_PROPERTY(bool selectingSave READ selectingSave NOTIFY statusChanged)
     Q_PROPERTY(bool recoveringCard READ recoveringCard NOTIFY statusChanged)
     Q_PROPERTY(QUrl profileCardFolder READ profileCardFolder CONSTANT)
+    Q_PROPERTY(bool restoringShortCard READ restoringShortCard NOTIFY statusChanged)
     Q_PROPERTY(bool restoringMissingCard READ restoringMissingCard NOTIFY statusChanged)
     Q_PROPERTY(QString recoveryCardName READ recoveryCardName NOTIFY statusChanged)
     Q_PROPERTY(QString recoverySourcePath READ recoverySourcePath NOTIFY statusChanged)
@@ -171,7 +172,8 @@ public:
         return m_view.recovery != NoRecovery && !selectingSave() && m_view.recovery != Imported;
     }
     bool restoringMissingCard() const { return m_view.recovery == MissingCardRecovery; }
-    bool selectingSave() const { return m_view.recovery == Selecting || restoringMissingCard(); }
+    bool restoringShortCard() const { return m_view.recovery == ShortCardRecovery; }
+    bool selectingSave() const { return m_view.recovery == Selecting || restoringMissingCard() || restoringShortCard(); }
     bool recoveringCard() const { return m_cardRecovery; }
     QUrl profileCardFolder() const;
     QString recoveryCardName() const;
@@ -259,7 +261,7 @@ private:
     static constexpr std::uint32_t GameCardBit = 1u << 6;
     static constexpr std::uint32_t GameCardOwnerBit = 1u << 7;
     QString sessionProblem() const;
-    enum Recovery { NoRecovery, Selecting, Imported, InvalidCopy, Occupied, Storage, Unconfirmed, InUse, Changed, MissingCardRecovery };
+    enum Recovery { NoRecovery, Selecting, Imported, InvalidCopy, Occupied, Storage, Unconfirmed, InUse, Changed, MissingCardRecovery, ShortCardRecovery };
     bool requestGame(const QUrl &game, const QByteArray &source, bool startPaused, bool buffered = false);
     void poll(bool serviceIo);
     static void scheduleFrame(void *context) noexcept;
