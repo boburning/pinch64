@@ -609,6 +609,101 @@ acquiring the lease, check that the host is idle before collecting timings.
 This check also covers programs outside the lease and any surviving child
 after a launcher failure.
 
+## Reproduce player and regression results
+
+### Compare paced Qt sessions
+
+Use [Qt diagnostics](../../frontend/qt/README.md) with
+`PINCH64_INPUT_DIGEST=1` and a fresh process per observation. Keep the
+cartridge revision, starting progress, route, host, device, cache and RSP
+settings fixed. Compare uninterrupted runs at the same request boundary.
+Capture while running from a local test driver or export from Diagnostics
+after pausing at the boundary. Pause clears the queue. The tool uses
+session totals and the most recent complete worker window.
+
+```sh
+python3 -I tools/bench/player.py control.json candidate.json repeat-control.json
+```
+
+Each sample retains its build hash and counters in capture order. Signed
+differences use the first sample as the baseline. Check repeat variation,
+late work, callback deficits, inserted silence, drops and available native
+CPU work separately. The comparator rejects different input digests,
+request counts, guest audio batch totals, window durations or reported
+backend and configuration mismatches. It needs active audio demand.
+Check actual controller reads, guest output and audible continuity separately.
+Qt omits cartridge identity and original save bytes. Keep input fingerprints
+and local reports private. A lower shortage count alone cannot establish
+smoother playback.
+
+### Carry ordinary progress through a fresh process
+
+For the [first-star route](https://github.com/boburning/pinch64/issues/31#issuecomment-7732824199),
+use a private, canonical Super Mario 64 NTSC-U revision 0 image and two
+[headless scripts](../../docs/TESTING.md#headless-cartridge-field-runs).
+Earn the star on a blank file and choose Save & Continue. In the second
+script load File A and perform a known action in a course. Specify the
+complete save SHA-256 after each objective from independently inspected
+progress, including unchanged slots. If the save stays unchanged, also
+supply `--render --resume-rgb HEX` for the expected final resumed scanout
+on the tested renderer. Choose a frame that distinguishes a missed action.
+Use `--expansion-pak` for the 8 MiB route.
+
+The following public example needs only Rust and Python. The authored guest
+increments the erased SRAM word to zero, then to one after restart. The
+other 32,764 bytes stay erased. It polls A on the first boot and B on return.
+Run from the repository root.
+
+```sh
+work=$(mktemp -d)
+cargo build --locked -p pinch64-headless
+rustc --edition 2024 crates/pinch64-desktop/examples/four-port-probe.rs -o "$work/probe"
+"$work/probe" --count-sram > "$work/counter.z64"
+printf '0 0x8000 0 0\n1 0x0000 0 0\nend 3\n' > "$work/earn"
+printf '0 0x4000 0 0\n1 0x0000 0 0\nend 3\n' > "$work/resume"
+python3 -I tools/bench/cold_return.py target/debug/pinch64 "$work/counter.z64" \
+  --timeout 60 --poll 1 40000000 \
+  --earn "$work/earn" 3 8aad8d140170d87a9ec2b748f22aa5b2428a2151579094da3f4693dc97863921 \
+  --resume "$work/resume" 3 5c74a86aa53ac33571c2d95e0beaddf1ac8c7a808c1b219abd08148039015ecd
+```
+
+`--poll` names a one-based request in the second process. Its last port-one
+reply must match the four non-neutral Joybus bytes supplied in hex. Changing
+the expectation to `80000000` must fail. The save check requires completed
+writes and verifies the file mounted on reboot and preserved on disk.
+The temporary files are removed on exit. A poll proves the controller was
+read. Use a missed-action control to establish an input-dependent objective.
+This checks the headless cartridge session. Installed Qt and real RetroArch
+still need separate play, exit and resume observations.
+
+### Resume a headless comparison
+
+Use two stable executable copies and a trusted, private local directory
+on a filesystem with hard links. Run again with the same arguments after
+an interruption. Adding or reordering images preserves earlier matches.
+
+```sh
+python3 -I tools/bench/sweep.py --cache "$comparison/matches" --fields 120 --timeout 60 \
+  "$comparison/base/pinch64" "$comparison/candidate/pinch64" \
+  "$comparison/idle.z64" "$comparison/tone.z64"
+```
+
+Each fresh case compares both v2 reports through `bench.py`, including
+input digests, port observations, audio, state and save evidence. Use
+`--input SCRIPT` for a shared route. For compiled paths, supply one
+`--engine` or `--rsp-blocks` choice per build. Enabled paths require
+generated work. For rendering, pass `--renderer "$device"` with the exact
+`renderer` string from a fresh `cartridge run --render --format json`
+preflight on this host. Both builds must name it and produce scanout.
+
+Only matches get a checkpoint. Failures exit nonzero and retry on the next
+run. The key covers the executable files, image, script, checker sources,
+options, host identity and renderer settings. Keep inputs fixed throughout.
+Use a fresh directory after an external runtime or driver change, for
+independent verification, or if a checkpoint is damaged. Skips do not
+launch the programs or recheck the actual device. No wall times are reused.
+Keep stderr private because a failing child can report paths or inputs.
+
 ## Fixed-work RDPQ comparison
 
 Use the [fixed-work patch](rdpq-fixed-work.patch) to compare applications
