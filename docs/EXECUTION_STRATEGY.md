@@ -418,7 +418,8 @@ and expensive preparation stay opt-in until measured budgets justify automation.
 
 The [compiler-stop experiment](https://github.com/boburning/pinch64/issues/3#issuecomment-7734702598)
 lost all 17,492,296 generated retirements in the suffix after request 12
-on the authored phases case. Stopping four requests later preserved them.
+on the authored phases case. After request 16, both runs executed the same
+13,694,042 generated instructions in the shorter suffix.
 Use this diagnostic to locate transitions. Keep demand compilation available
 in all play comparisons.
 
