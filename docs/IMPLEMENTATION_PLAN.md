@@ -881,6 +881,34 @@ Check mature facilities already in the selected dependencies before extending
 custom host code. A comparison that validates the present choice is a completed
 investigation; it does not create a requirement to replace that choice.
 
+### fn64 follow-through
+
+Use the [source comparison](ECOSYSTEM.md#fn64-discovery-and-verification)
+to refine three existing experiments. Start the first two independently on
+current routes. Start discovery where a measured miss warrants it. These
+are optional investigations within existing packages, with no new beta gates.
+
+1. **Which failures share a cause?** [#38](https://github.com/boburning/pinch64/issues/38)
+   and [#454](https://github.com/boburning/pinch64/issues/454) use existing
+   replay and case reports to group the first failing observation across
+   revisions. Try one input-sensitive route and a second game with a similar
+   symptom. Retain a grouping only if it helps isolate a common mechanism or
+   separates misleading matches. [#39](https://github.com/boburning/pinch64/issues/39)
+   keeps the individual outcomes. Use the [paired controls](TESTING.md#paired-input-and-timing-diagnostics).
+2. **Can a repeatable run still have the wrong cadence?**
+   [#29](https://github.com/boburning/pinch64/issues/29) with #38 tests one
+   independently specified device rate and one workload-dependent indicator
+   in the same guest-time window. Require detection of a deliberately mistimed
+   fixture and no alarm on its correct counterpart before expanding coverage.
+   Keep only observations that help localize a defect at measured overhead.
+3. **Can preparation cover a scene change?** [#3](https://github.com/boburning/pinch64/issues/3)
+   and [#7](https://github.com/boburning/pinch64/issues/7) compare a withheld
+   transition under the [E14/E15 protocol](EXECUTION_STRATEGY.md#preparation-across-scene-changes).
+   [#5](https://github.com/boburning/pinch64/issues/5) owns entry safety and
+   [#10](https://github.com/boburning/pinch64/issues/10) measures net cost.
+   Keep demand compilation if preparation loses. Carry a useful diagnostic
+   forward independently of any decision on persistence (#6).
+
 ## 9. Experiment register
 
 Each experiment starts with a written question, comparison workload, correctness condition, metrics, and a bounded engineering allocation. End it with adopt, narrow, defer, or reject. Retain the findings and remove abandoned runtime code.

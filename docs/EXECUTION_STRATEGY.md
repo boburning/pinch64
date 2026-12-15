@@ -414,6 +414,38 @@ cannot authorize missing effects. Failed preparation, cancellation, memory
 pressure or a new target must preserve an available ordinary path. Deep analysis
 and expensive preparation stay opt-in until measured budgets justify automation.
 
+### Preparation across scene changes
+
+The [compiler-stop experiment](https://github.com/boburning/pinch64/issues/3#issuecomment-7734702598)
+lost all 17,492,296 generated retirements in the suffix after request 12
+on the authored phases case. Stopping four requests later preserved them.
+Use this diagnostic to locate transitions. Keep demand compilation available
+in all play comparisons.
+
+1. Use the existing phase change as a control. Train on one route and withhold
+   a later scene or indirect target. Compare fresh demand compilation with
+   bounded preparation from prior local observations on fresh engines. Report
+   retained same-process code separately. Identify misses that cost time,
+   separating new code from guard refusals, evictions and unsupported work.
+2. Only for a costly discovery gap, try identifying executable spans after
+   DMA, decompression or relocation. Repeat from independent clean starts.
+   Record source, loaded generation, mapping, entry and visible instruction
+   identity. Keep conflicting, rejected and unknown candidates visible.
+   Agreement establishes repeatability only. Prioritize observed costly edges
+   over speculative functions. Compare added hints at the same preparation
+   budget and count useful, unused, missed and incorrect predictions.
+3. Revalidate through normal entry guards. Exercise two images at one address,
+   stale I-cache versus RAM, a modified revision, a withheld indirect target,
+   a branch crossing a page with its delay slot and restore without hints.
+   Reject invalid candidates before execution. Compare precise continuation,
+   ordered device effects, scanout, audio and save outcomes with ordinary runs.
+4. Freeze before trying a different engine family. Include training and
+   validation time, first useful output, transition tail latency, audio gaps,
+   actual generated work, fallback, peak memory and manual intervention.
+   Retain preparation only for repeatable net benefit within declared budgets
+   and unchanged guest results. A failed experiment can still identify a
+   useful diagnostic. Defer a shared format until another consumer needs it.
+
 ## Technical challenges and research exits
 
 | Challenge | Credible approach and evidence needed |
