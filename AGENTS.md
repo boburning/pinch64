@@ -5,6 +5,11 @@ executable are `pinch64`, crate names start with `pinch64-`, the libretro binary
 stem is `pinch64_libretro`, and the app namespace is `io.github.boburning.pinch64`.
 Use the [task index](docs/README.md) to find the contracts and commands for your change.
 
+For specialized investigations, prefer native repository skills. If the client
+lists no match, check the [skill index](docs/SKILLS.md#workflows-and-activation)
+and read only the relevant `SKILL.md` in this checkout. Respect disabled skills
+and skip this lookup for routine work.
+
 ## Start and track work
 
 [GitHub Issues](https://github.com/boburning/pinch64/issues) and

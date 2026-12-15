@@ -272,13 +272,14 @@ performance comparisons.
 [AGENTS.md](../AGENTS.md) is the shared policy. [CLAUDE.md](../CLAUDE.md) uses
 the [supported import](https://code.claude.com/docs/en/memory#remove-an-earlier-agents-md-workaround)
 for Claude sessions that rely on it. When setting up or troubleshooting a client,
-confirm that it loads the shared instructions. Keep durable decisions in the
-repository and current assignments and evidence in issues and PRs.
+confirm that it loads the shared instructions. If a runner starts above the
+repository and misses them, tell it at startup to read the working checkout's
+`AGENTS.md`. Keep durable decisions in the repository and current
+assignments and evidence in issues and PRs.
 
-[Repository skills](SKILLS.md) supply narrowly scoped investigation workflows
-through native discovery. Their canonical source and generated Claude copies
-stay in the checkout; shared policy and technical contracts remain in their
-existing owners. Verify actual client loading when qualifying a runner.
+Prefer native [skill discovery](SKILLS.md#discovery-and-invocation). When
+qualifying a runner, record manual file reads separately from native discovery,
+explicit invocation and automatic selection.
 
 Check the selected environment's actual capabilities before assigning specialized
 work: compatible CPU/OS, executable memory, graphics features, frontend/runtime,
