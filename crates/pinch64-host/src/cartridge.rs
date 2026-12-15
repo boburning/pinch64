@@ -1816,9 +1816,9 @@ fn native_rsp_default() -> bool {
         let enabled = match requested.as_ref().and_then(|value| value.to_str()) {
             Some("0") => false,
             Some("1") => true,
-            other => {
-                if requested.is_some() {
-                    eprintln!("pinch64: ignoring PINCH64_NATIVE_RSP={other:?}; use 0 or 1");
+            _ => {
+                if let Some(value) = &requested {
+                    eprintln!("pinch64: ignoring PINCH64_NATIVE_RSP={value:?}; use 0 or 1");
                 }
                 cfg!(target_arch = "x86_64")
             }

@@ -163,7 +163,7 @@ jobs:
       - name: Lint and execute the core without native RSP blocks and headless with them
         if: steps.scope.outputs.native != 'false'
         # The player frontends enable native-rsp by default, so the workspace
-        # run below unifies it into the core. Keep the interpreter-only core,
+        # lint and test steps unify it into the core. Keep the interpreter-only core,
         # and headless's own feature.
         run: |
           cargo clippy --locked -p pinch64-headless -p pinch64-core --all-targets -- -D warnings

@@ -473,7 +473,8 @@ python3 -I tools/bench/bench.py --fields 18 --runs 4 --timeout 30 --format json 
 ```
 
 Use `native-cpu,native-rsp` and repeat `--engine` as well to test both
-switches together. Without `--rsp-blocks` the child inherits the environment.
+switches together. Without `--rsp-blocks` the child inherits the environment, so a `native-rsp`
+build runs blocks on x86-64 unless `PINCH64_NATIVE_RSP=0`.
 Shared `--arg=--rsp-block-stats` and `--arg=--require-rsp-segment` also
 collect RSP evidence. Requiring a segment conflicts with an explicit off arm.
 
