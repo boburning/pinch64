@@ -481,7 +481,11 @@ ApplicationWindow {
             archiveList.currentIndex = -1
             archiveList.forceActiveFocus()
         }
-        onRejected: player.cancelOpen()
+        onRejected: {
+            if (window.player.selectingSave)
+                window.focusRestoreTarget = importSaveButton
+            player.cancelOpen()
+        }
         onClosed: {
             if (player.pending === PlayerModel.Choosing)
                 player.cancelOpen()
