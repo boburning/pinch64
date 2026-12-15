@@ -75,35 +75,44 @@ pub(crate) enum RdramMap {
 }
 
 impl RdramMap {
+    #[inline]
     pub(crate) fn range(&self, physical: PhysicalAddress, length: usize) -> Option<Range<usize>> {
         let chips = match self {
             Self::Linear(bytes) => return Machine::ram_range(*bytes, physical, length),
             Self::Chips { selected, .. } => selected,
         };
-        if physical.0 >= REGISTER_APERTURE {
+        if physical.0 >= REGISTER_APERTURE || length > (REGISTER_APERTURE - physical.0) as usize {
             return None;
         }
         let id = physical.0 >> CHIP_SHIFT;
-        let first_match = |region| {
-            chips
-                .iter()
-                .position(|&candidate| candidate == Some(region))
-        };
-        let chip = first_match(id)?;
-        let offset = physical.0 as usize & (CHIP_BYTES - 1);
-        let end = offset.checked_add(length)?;
-        if (physical.0 as usize).checked_add(length)? > REGISTER_APERTURE as usize {
-            return None;
+        let chip = chips.iter().position(|&selected| selected == Some(id))?;
+        // At most 8 MiB of backing plus a length bounded by the 63 MiB aperture.
+        let start = chip * CHIP_BYTES + (physical.0 as usize & (CHIP_BYTES - 1));
+        let end = start + length;
+        if end <= (chip + 1) * CHIP_BYTES {
+            return Some(start..end);
         }
-        let extra_chips = end.saturating_sub(1) >> CHIP_SHIFT;
-        // Each region must select the next backing chip. An earlier chip
-        // with the same ID takes priority even in the middle of a span.
-        for next in 1..=extra_chips {
-            if first_match(id + next as u32)? != chip + next {
+        Self::spanning_range(chips, chip, id, start..end)
+    }
+
+    // Keep the additional first-match searches off the single-chip path.
+    #[inline(never)]
+    fn spanning_range(
+        chips: &[Option<u32>],
+        chip: usize,
+        id: u32,
+        bytes: Range<usize>,
+    ) -> Option<Range<usize>> {
+        // A duplicate in an earlier slot can shadow an otherwise
+        // consecutive mapping anywhere in the span.
+        for next in chip + 1..bytes.end.div_ceil(CHIP_BYTES) {
+            let region = id + (next - chip) as u32;
+            let first = chips.iter().position(|&slot| slot == Some(region))?;
+            if first != next {
                 return None;
             }
         }
-        Some(chip * CHIP_BYTES + offset..chip * CHIP_BYTES + end)
+        Some(bytes)
     }
 
     /// Whether every RAM byte reads unchanged at its own physical address:
@@ -912,6 +921,25 @@ mod tests {
             current,
             time: GuestTime::default(),
         }
+    }
+
+    #[test]
+    fn remapped_ram_stops_at_the_register_aperture() {
+        // Slot 1 supplies the last four bytes before region 31. Slot 2
+        // answers only the first MiB of that region before registers begin.
+        let layout = chips(
+            [None, Some(30), Some(31), None],
+            [CURRENT_STABLE; MAX_CHIPS],
+        );
+        let start = PhysicalAddress(0x03df_fffc);
+        assert_eq!(layout.range(start, 4), Some(0x003f_fffc..0x0040_0000));
+        assert_eq!(
+            layout.range(start, 0x10_0004),
+            Some(0x003f_fffc..0x0050_0000)
+        );
+        assert_eq!(layout.range(start, 0x10_0005), None);
+        assert_eq!(layout.range(start, usize::MAX), None);
+        assert_eq!(layout.range(PhysicalAddress(0x03f0_0000), 0), None);
     }
 
     #[test]
