@@ -2962,8 +2962,7 @@ fn production_ipl3_pif_load_waits_after_the_posted_store_goes_idle() {
         run_to(current, 16);
         // LW issue is one tick before retirement, inside the observed
         // +1,795..1,797 Count opening (two CPU ticks per Count).
-        let issue = current.observe_cpu().time.ticks() - 1 - store_issue;
-        assert!((3_590..3_596).contains(&issue), "{issue}");
+        assert_eq!(current.observe_cpu().time.ticks(), store_issue + 3591 + 1);
         run_to(current, 17);
         let cpu = current.observe_cpu();
         assert_eq!(cpu.register(18), Some(u64::from(TAG)));

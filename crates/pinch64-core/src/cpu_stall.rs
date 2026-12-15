@@ -159,7 +159,8 @@ pub(crate) enum RcpRegisterPort {
     VideoOrAudio,
     /// Accu64 #559 v1. An SI_STATUS read with a dependent OR takes
     /// 12–15 Count between MFC0 stamps, idle or behind a posted PIF
-    /// write, the same bracket in which DPC_CURRENT takes 13–14.
+    /// write. In that bracket a DPC read took 12–13 (RDO1; 12–15 in
+    /// unscored pilots), and this service gives 12–13.
     Serial,
     /// Accu64 #1400. One MI_VERSION read adds 5–6 Count and two add
     /// 11–12. With the DPC edge rounding no whole number of RCP clocks

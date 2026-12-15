@@ -2274,7 +2274,7 @@ retires owes stall ticks for its accesses:
 | Uncached fetch from idle SP DMEM or IMEM | 29 |
 | Uncached load from idle SP DMEM or IMEM | 27, plus one for immediate integer use |
 | Uncached DPC word read | 21–22, plus one for immediate integer use |
-| Uncached VI, AI or SI word read | 21–22, plus one for immediate integer use |
+| Uncached VI, AI or SI register (SI_DRAM_ADDR, SI_STATUS) word read | 21–22, plus one for immediate integer use |
 | Uncached MI word read | 11, plus one for immediate integer use |
 | Uncached LW, LWU or LWC1 from installed RDRAM without pending store service | 39 on a known row change, 31 otherwise, plus any integer load interlock |
 | Uncached store to installed RDRAM | Wait for a free slot |
@@ -2338,8 +2338,10 @@ stamped Count after the producer. One AI_LEN or AI_STATUS read added
 10–11 Count, with one 13-Count sample.
 [Accu64 #559 v1](https://github.com/rcombs/Accu64/blob/165a09e81f4a26b0ef8cfff1f70ca0d927dbdf70/docs/qualification/si.md#L437-L471)
 bracketed warm SI_STATUS reads between MFC0 stamps with a dependent
-OR, the DPC capture's shape. They took 12–15 Count across the sweep,
-and −1 to +2 Count more behind a posted PIF write than idle.
+OR. They took 12–15 Count across the sweep, and −1 to +2 Count more
+behind a posted PIF write than idle. Accu64 RDO1 measured a DPC read
+in the same bracket at 12–13 Count, 12–15 in unscored pilots. The
+model gives 12–13 there, the low part of the SI band.
 
 VI, AI and SI reads use the DPC service of 14 RCP clocks with the same edge
 rounding. No whole number of RCP clocks with that rounding fits both
@@ -2354,13 +2356,13 @@ charge each iteration the phase-dependent cost that stepping would,
 and so does the SI_STATUS poll skip.
 
 Extending the result to the other VI and AI registers, SI_DRAM_ADDR,
-mirrors, the other MI registers, LWU and LWC1 is an inference. LL, LWL
+SI reads during an SI DMA, mirrors, the other MI registers, LWU and LWC1 is an inference. LL, LWL
 and LWR keep the base cost. AI reads cost the same while a buffer
 plays, as #1401 found in its enabled-active arm. Reads coincident with
 an AI RDRAM fetch were not targeted. Visible scanout and SP DMA
 contention, the SI posted-write difference and the individual longer
 reads in the captures remain unmodeled. PI register reads keep the
-base cost. No console capture isolates their read service, so the RCP
+base cost. Pinch64 cites no capture of their read service, so the RCP
 service is not extended to them by analogy.
 
 The [Accu64 #1524 console runs](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/qualification/cpu.md#L1319-L1365)
@@ -4203,7 +4205,8 @@ saw 979–1,042 Count for settled reads. The same service time applies
 after waiting for an active DMA and to narrow loads through the word
 path. These are extrapolations. The model omits the longer intervals
 after recent WR64B uploads and the dependence on the opening sequence.
-SI registers and supplied PIF ROM reads keep their prior costs.
+SI register word reads use the RCP register service above; supplied
+PIF ROM reads keep the base cost.
 
 A direct read returns PIF RAM bytes without running Joybus, sampling input
 or raising a new SI interrupt. In the timed profile a posted PIF RAM

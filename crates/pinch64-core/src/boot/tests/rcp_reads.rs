@@ -249,10 +249,11 @@ fn si_status_reads_match_the_console_bracket() {
             m.cpu.gpr[5] = SI;
             assert!(m.cartridge_si.is_some());
             assert_eq!(run_probe(&mut m, 14 - skip).retired, 14 - skip);
-            assert_eq!(run_probe(&mut m, 4).retired, 4);
+            assert_eq!(run_probe(&mut m, 3).retired, 3);
             let count = (m.cpu.gpr[13] as u32).wrapping_sub(m.cpu.gpr[21] as u32);
+            // The DPC service gives 12–13 in this bracket, as in RDO1.
             assert!(
-                (12..=15).contains(&count),
+                (12..=13).contains(&count),
                 "{offset:x} at phase {skip}: {count}"
             );
             let register = Si::register(PhysicalAddress(0x0480_0000 | offset)).unwrap();
