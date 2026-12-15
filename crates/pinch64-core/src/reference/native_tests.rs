@@ -33,6 +33,8 @@ mod hot_bc1;
 mod hot_block;
 #[path = "native_tests/hot_compare.rs"]
 mod hot_compare;
+#[path = "native_tests/hot_cop0.rs"]
+mod hot_cop0;
 #[path = "native_tests/hot_cop1.rs"]
 mod hot_cop1;
 #[path = "native_tests/hot_cop1_memory.rs"]

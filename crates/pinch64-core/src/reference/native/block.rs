@@ -10,6 +10,7 @@ use super::{
     lower_expression, lower_operand,
 };
 use crate::{
+    GuestTime,
     cop0::Cop0,
     cop1::{Cop1Arithmetic, Cop1Condition, Cop1MemoryOp},
     dcache::DataCache,
@@ -156,6 +157,7 @@ fn decode(
     op: IntegerOp,
     index: usize,
     cop1: &mut floating::Operations,
+    count_register: &mut Option<usize>,
 ) -> Option<(Step, Option<Producer>)> {
     let address = |base, displacement: i16| {
         lower_expression(Expression::Binary(
@@ -189,6 +191,24 @@ fn decode(
             destination: output,
             ..
         } => (Step::ReadLo { output }, None),
+        Action::MoveCop0 { gpr, transfer } if !transfer.write && !transfer.doubleword => {
+            match transfer.register {
+                // Count samples the entry tick. Status stays constant
+                // throughout a block, including any executed slot.
+                9 if index == 0 => *count_register = Some(gpr),
+                12 => {}
+                _ => return None,
+            }
+            let register = Operand::Constant(u64::from(transfer.register));
+            (
+                Step::Load {
+                    output: gpr,
+                    address: lower_expression(Expression::Value(register)),
+                    tag,
+                },
+                (gpr != 0).then_some(Producer::Cop0(gpr)),
+            )
+        }
         // Discovery and every entry require kernel mode, where the
         // doubleword move forms are also available.
         Action::Cop1Transfer(transfer) => (cop1.transfer(transfer), None),
@@ -282,6 +302,7 @@ fn discover(
     let mut clocks = 0;
     let mut cop1 = floating::Operations::default();
     let mut previous: Option<Producer> = None;
+    let mut count_register = None;
     while words.len() < MAX_WORDS {
         let i = words.len();
         let at = VirtualAddress(pc.0 + i as u64 * 4);
@@ -345,7 +366,7 @@ fn discover(
                     Action::Store { .. } => true,
                     _ => false,
                 })
-                && let Some((step, producer)) = decode(slot, slot_op, i + 1, &mut cop1)
+                && let Some((step, producer)) = decode(slot, slot_op, i + 1, &mut cop1, &mut count_register)
             {
                 let branch = Some(Branch {
                     slot: i + 1,
@@ -414,8 +435,10 @@ fn discover(
                     previous = producer;
                     continue;
                 }
-                // No pending interlock may cross a generated backedge.
+                // Never carry an interlock across a generated backedge.
+                // Resampling Count also requires a fixed pass length.
                 let repeat_when = (matches!(target, Target::Direct(dest) if dest == pc)
+                    && (count_register.is_none() || cop1.max_wait == 0)
                     && producer.is_none()
                     && !floating::is_call(step))
                 .then_some(take_when_true);
@@ -429,7 +452,7 @@ fn discover(
             }
             break;
         }
-        let Some((step, producer)) = decode(word, op, i, &mut cop1) else {
+        let Some((step, producer)) = decode(word, op, i, &mut cop1, &mut count_register) else {
             break;
         };
         clocks += previous.map_or(0, |p| p.internal_wait(word));
@@ -454,6 +477,15 @@ fn discover(
     if words.len() < minimum {
         return None;
     }
+    // An interlocked consumer can leave a second, later Count value
+    // pending in the source register. Only take that pair when the ALU
+    // overwrites it. Keep other pairs on the ordinary writeback path.
+    if let Some(reg) = count_register
+        && cpu_stall::GprRead::Cop0.interlocks(words[1], reg)
+        && !matches!(steps[1], Step::Write { output, .. } if output == reg)
+    {
+        return None;
+    }
     *charges += 1;
     let started = Instant::now();
     let code = CompiledBlock::compile(&steps);
@@ -474,6 +506,8 @@ fn discover(
 
 struct Memory<'a> {
     cop0: &'a Cop0,
+    time: GuestTime,
+    pass_ticks: u64,
     cache: &'a mut DataCache,
     stats: &'a mut NativeCpuStats,
     ram: usize,
@@ -487,6 +521,15 @@ impl Memory<'_> {
         // Select the width once. Constant opcodes let the shared
         // access checks and the transfer specialize together.
         match opcode {
+            0x10 => {
+                let value = self.cop0.read_word(raw as u32, self.time, false)?;
+                // Only the first instruction can read Count. Advance
+                // the local sample for a possible next full pass.
+                if raw == 9 {
+                    self.time = GuestTime::from_ticks(self.time.ticks() + self.pass_ticks);
+                }
+                Some(super::super::sign_extend_word(value))
+            }
             0x20 => self.checked(0x20, raw, value),
             0x21 => self.checked(0x21, raw, value),
             0x22 => self.checked(0x22, raw, value),
@@ -673,7 +716,14 @@ impl Machine {
         } else {
             1
         };
-        let (progress, fp) = block.run(self, stats, passes)?;
+        let pass_ticks = if passes <= 1 {
+            0
+        } else if self.cpu_stall.is_some() {
+            elapsed(full)
+        } else {
+            full as u64
+        };
+        let (progress, fp) = block.run(self, stats, passes, pass_ticks)?;
         let completed = progress.retired;
         let prior = u64::from(progress.prior_passes);
         let total = prior * full as u64 + completed as u64;
