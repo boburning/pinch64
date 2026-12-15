@@ -149,6 +149,35 @@ class Sweep(unittest.TestCase):
             self.run_sweep(self.first, status=1)
             self.assertEqual(list(self.cache.iterdir()), [])
 
+    def test_matching_corrupt_polls_and_audio_do_not_earn_checkpoints(self):
+        first = {"guest_ticks": 50, "bytes": [128]}
+        poll = {"guest_ticks": 90, "bytes": [0, 0, 0, 0], "count": 2, "first": first}
+        segment = {"frames": 3, "clock_hz": 48681818, "clocks_per_sample": 1521}
+        audio = dict(segment, incomplete=False, pcm_sha256="c" * 64, segments=[segment])
+
+        def provide(command, report):
+            report["fields"][0]["polls"][0] = poll
+            report["fields"][0]["audio"] = audio
+            report["audio"]["frames"] = 3
+
+        for bad_poll, bad_audio in (
+            ({}, audio), (dict(poll, bytes=[True]), audio),
+            (dict(poll, count=1), audio), (dict(poll, first=dict(first, guest_ticks=99)), audio),
+            (poll, None), (poll, {"incomplete": True}), (poll, dict(audio, incomplete=True)),
+            (poll, dict(audio, frames=2)), (poll, dict(audio, segments=[])),
+        ):
+            def invalid(command, report):
+                provide(command, report)
+                report["fields"][0]["polls"][0] = bad_poll
+                report["fields"][0]["audio"] = bad_audio
+
+            self.change = invalid
+            self.run_sweep(self.first, status=1)
+            self.assertEqual(list(self.cache.iterdir()), [])
+        self.change = provide
+        self.run_sweep(self.first)
+        self.assertEqual(len(self.calls), 2)
+
     def test_no_credit_for_fallback_only_or_changed_rom(self):
         def fallback(command, report):
             if "execution" in report:

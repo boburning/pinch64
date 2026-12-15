@@ -54,6 +54,49 @@ def cartridge(path):
     return raw, canonical.hexdigest()
 
 
+def check_poll(poll, start, end):
+    def tick(reply):
+        if not isinstance(reply, dict):
+            raise ValueError("invalid controller poll")
+        time, data = reply.get("guest_ticks"), reply.get("bytes")
+        if (type(time) is not int or not start <= time <= end
+                or not isinstance(data, list) or len(data) > 4
+                or any(type(b) is not int or not 0 <= b <= 255 for b in data)):
+            raise ValueError("invalid controller reply or guest tick")
+        return time
+
+    last = tick(poll)
+    # Older v2 reports expose only the last reply. Keep count absent for
+    # exact comparison, so the newer observations cannot be lost.
+    if "count" not in poll and "first" not in poll:
+        return
+    count = poll.get("count")
+    if (type(count) is not int or not 1 <= count < 2**64
+            or ("first" in poll) != (count > 1)
+            or count > 1 and tick(poll["first"]) > last):
+        raise ValueError("invalid controller poll count or ordering")
+
+
+def audio_frames(audio):
+    if audio is None:
+        return 0
+    if (not isinstance(audio, dict) or audio.get("incomplete") is not False
+            or not isinstance(audio.get("pcm_sha256"), str)
+            or not re.fullmatch("[0-9a-f]{64}", audio["pcm_sha256"])
+            or not isinstance(audio.get("segments"), list) or not audio["segments"]):
+        raise ValueError("incomplete per-request audio")
+    segments = audio["segments"]
+    for block in [audio, *segments]:
+        if (not isinstance(block, dict) or type(block.get("frames")) is not int or block["frames"] < 0
+                or any(type(block.get(k)) is not int or block[k] <= 0
+                       for k in ("clock_hz", "clocks_per_sample"))):
+            raise ValueError("invalid audio segment")
+    if (sum(s["frames"] for s in segments) != audio["frames"]
+            or any(audio[k] != segments[-1][k] for k in ("clock_hz", "clocks_per_sample"))):
+        raise ValueError("inconsistent audio segments")
+    return audio["frames"]
+
+
 def check_case(report, execution, image, args):
     """Narrow bench.py to complete v2 reports from the selected paths."""
     audio = report.get("audio")
@@ -85,11 +128,17 @@ def check_case(report, execution, image, args):
         if not isinstance(digest, str) or not re.fullmatch("[0-9a-f]{64}", digest):
             raise ValueError("missing or invalid digest")
     rendered = False
+    start = frames = 0
     for field in report["fields"]:
-        if (not isinstance(field, dict) or "audio" not in field
+        if (not isinstance(field, dict) or type(field.get("ticks")) is not int or "audio" not in field
                 or "scanout" not in field or not isinstance(field.get("polls"), list)
                 or len(field["polls"]) != 4):
             raise ValueError("missing per-request audio, scanout or controller polls")
+        for poll in field["polls"]:
+            if poll is not None:
+                check_poll(poll, start, field["ticks"])
+        start = field["ticks"]
+        frames += audio_frames(field["audio"])
         scanout = field["scanout"]
         if scanout is not None:
             if (not args.renderer or not isinstance(scanout, dict)
@@ -98,6 +147,8 @@ def check_case(report, execution, image, args):
                     or not re.fullmatch("[0-9a-f]{64}", scanout["rgb_sha256"])):
                 raise ValueError("unexpected or invalid scanout")
             rendered = True
+    if frames != audio["frames"]:
+        raise ValueError("inconsistent total audio frames")
     if args.renderer and not rendered:
         raise ValueError("no rendered output")
     if not any(field.get("outcome") == "field" for field in report["fields"]):
