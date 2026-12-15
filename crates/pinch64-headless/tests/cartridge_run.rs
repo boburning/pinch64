@@ -1363,11 +1363,15 @@ fn bad_arguments_are_rejected() {
 }
 
 #[cfg(feature = "rdp")]
+#[path = "cartridge_run/scene.rs"]
+mod scene;
+
+#[cfg(feature = "rdp")]
 mod rendered {
     use super::*;
 
     /// Parse a binary PPM written by `--scanout`.
-    fn ppm(bytes: &[u8]) -> (u32, u32, &[u8]) {
+    pub(super) fn ppm(bytes: &[u8]) -> (u32, u32, &[u8]) {
         let header_end = bytes
             .iter()
             .enumerate()
