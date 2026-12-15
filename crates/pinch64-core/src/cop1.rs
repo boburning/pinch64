@@ -182,6 +182,8 @@ impl Cop1Unary {
         })
     }
 
+    // Let the native callback keep the common register move inline.
+    #[inline]
     pub(crate) fn execute(&self, cop1: &mut Cop1, full: bool) -> Computation {
         let destination = self.destination;
         let source = self.source;
