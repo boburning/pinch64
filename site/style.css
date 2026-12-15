@@ -323,6 +323,7 @@ summary.game-row:focus-visible { outline-offset: -3px; }
   .compat-intro { margin-block-end: 0.75rem; }
   .compat-intro h1 { font-size: var(--step-3); letter-spacing: -0.02em; }
   .compat-intro { gap: 0.5rem; }
+  .compat-lede .intro { display: none; }
   .group-head { padding-block: 0.6rem 0.4rem; }
   .group-promise { line-height: 1.45; }
   .compat-lede p { font-size: var(--step--1); line-height: 1.45; margin-block-end: 0.4rem; }
@@ -344,6 +345,7 @@ summary.game-row:focus-visible { outline-offset: -3px; }
   .group-note { margin-inline: 0; }
   .game-row { grid-template-columns: var(--mark) minmax(0, 1fr) 1rem; grid-template-areas: "mark name chevron" "mark status status" "mark answers answers" "mark checked checked"; padding: 0.7rem 0; row-gap: 0.3rem; }
   .game-answers { gap: 0.25rem 1rem; }
+  .game-name .game-meta { display: none; }
   .game-body { padding: 0.25rem 0 1.25rem; }
   .game-answer { font-size: var(--step-0); }
   .checked-list > div, .where-list li { grid-template-columns: minmax(0, 1fr); }

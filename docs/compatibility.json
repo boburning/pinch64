@@ -721,7 +721,7 @@
       "kind": "homebrew",
       "label": "known-problem",
       "summary": "Plays, but high scores did not save correctly with default save timing. Buffered save writes fixed it.",
-      "answer": "Playable, but your scores may not stick. With default save timing a new high score did not rank in the desktop app, and automated runs left the score table with an invalid checksum. With buffered save writes the scores were kept on both editions.",
+      "answer": "It plays, but your scores may not stick. With default save timing a new high score did not rank in the desktop app, and automated runs left the score table with an invalid checksum. With buffered save writes the scores were kept on both editions.",
       "sources": [
         "juicin-ntsc-qt-ranked-timed",
         "juicin-ntsc-qt-ranked-buffered",
