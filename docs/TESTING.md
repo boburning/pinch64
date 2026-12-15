@@ -351,6 +351,17 @@ next-event exits, unfinished transfers and restored continuation on the covered
 reference/IR/native paths. Retain the declared semantics of historical diagnostic
 fixtures and identify the scope of newer evidence.
 
+For display processor timing (#29, #30, #38), a discriminating control is
+[Accu64 LBI1](https://github.com/rcombs/Accu64/blob/8dd51ed714a91d6433e3308465411640b1952449/docs/qualification/rdp-texture.md#L1588-L1618).
+Match the command stream, masks, VI window and starting state. Compare
+DPC_CURRENT, busy flags and raw MI.DP against observations in CP0 Count
+units from the same END write. Distinguish raw assertion from CPU delivery.
+Hold back one upload size or display condition, then check interrupted
+continuation and intermediate game output. A matching final frame can hide
+changed input or audio. Pair readback changes with a
+[CVR1 coverage control](https://github.com/rcombs/Accu64/blob/8dd51ed714a91d6433e3308465411640b1952449/docs/qualification/rdp-texture.md#L1636-L1675)
+where identical visible bytes can yield different later rendering.
+
 For CPU timing in SP local memory, run
 `cargo test --locked -p pinch64-core --features native-cpu --lib boot::tests::sp_clocks`.
 Compare both banks with warmed instruction lines for the load tests.
@@ -2066,11 +2077,18 @@ with `jq -r '.revisions[] | .title as $t | .observations[] | [$t, .id, .level, .
 Keep the release inventory in this one versioned, machine-readable source. Record
 observation origin, title revision, mode, tested build/backend, scenario,
 outcome and evidence links. Link comparable observations and regressions
-without overwriting contradictory or older results. A later static or offline
-view can filter the same records. A submitted report names a candidate case.
+without overwriting contradictory or older results. The [public view](PRODUCT_ROADMAP.md#public-presence-and-release-delivery)
+can retain historical observations. A submitted report names a candidate case.
 Promote its evidence only after reproduction and applicable independent
 qualification. Deduplicate by content, scenario and first failing boundary
 while preserving material differences.
+
+For release claims, check that the observation and linked evidence together
+identify the candidate package/build, host, mode, active CPU/RSP and renderer,
+named objective, defaults, interventions, limits and result. Require a recognized
+level and successful outcome for promotion. A missing link or unknown setting
+leaves the affected claim open. Keep the original record when a new default
+requires a rerun.
 
 ### Peripheral qualification
 
@@ -2576,6 +2594,20 @@ to observe the behavior under test. Pick the duration from warm-up, drift,
 commit or thermal behavior. Record missing observations and scope the claim
 accordingly.
 
+Use two comparisons when changing execution defaults.
+
+- **Cost for equivalent work.** Match starting progress, guest-sampled input,
+  device modes, renderer, cache state and output. Change one engine at a
+  time and test combinations when they interact. Verify actual generated
+  work, refusals and fallback. Alternate run order and retain timing without
+  tracing. Compare guest seconds per active wall second and CPU time per
+  guest second. Controller pressure thresholds cannot certify 1×.
+- **Delivered experience.** Let the real player pick up input naturally.
+  Count late or missed samples and record the actual audio and presentation
+  endpoints. Keep event-to-swap separate from physical button-to-display.
+  Report stalls, drift and recovery separately from intentional pauses.
+  Controlled input pickup can hide the delay this run must measure.
+
 | Measure | Method and target basis |
 | --- | --- |
 | Boot and configuration burden | From a clean profile, start the clock at accepted Open/Load and record first usable output and first control response for cold and warm runs. Count required decisions, per-game overrides, restarts and external lookups, with reasons. The declared default cohort requires zero technical per-title changes. Compare clean installations on their normal entry paths. |
@@ -2682,6 +2714,12 @@ Apply these checks to the affected slices of M2-05, M3-04/05/06/07 and the
 existing adapter/release packages. Use the
 [graphics strategy](GRAPHICS_STRATEGY.md#delivery-and-work-package-owners)
 for optional experiments and platform scope.
+
+On a host with driver-specific upload optimizations, also exercise the
+standard path. Record the selected path and imported or mirrored memory on
+each host. Before adding standalone startup retries, reproduce an unsuitable
+first adapter with a usable alternative. Keep any retry bounded to pre-boot
+selection and respect explicit choices and frontend-owned Vulkan devices.
 
 | Boundary | Evidence to retain |
 | --- | --- |
@@ -2919,6 +2957,17 @@ cartridge/Pak and storage scope the action claims.
   game/card, selected copy and result. Record interventions and blocked choices,
   including actual picker/focus behavior on the claimed host. Service calls
   alone do not establish the interaction.
+- In the actual libretro frontend, earn newer progress after making a valid
+  state. Try the older state manually and with automatic load enabled and
+  disabled. Exercise protection settings, a Pak and a running cartridge clock.
+  Verify the message and durable contents after a fresh process. Distinguish
+  deliberate rollback from unintended loss. Restrict unsafe automatic restore
+  until a protective path qualifies. Keep one frontend writer and test both
+  same-game archive aliases and different games with identical member names.
+- Across upgrades, check cartridge and Pak files independently of checkpoints.
+  Distinguish a temporary session slot from persistent states. Verify compatible
+  continuation and safe refusal outside the supported build scope, retaining
+  ordinary progress and a usable recovery route.
 
 Keep transaction variants in focused service tests and use a complete UI
 journey for interaction evidence. M5-05 repeats the applicable journey from the

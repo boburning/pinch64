@@ -623,13 +623,13 @@ publishing ROM bytes, proprietary recovered code, personal saves or raw traces.
 
 ## Decisions, unresolved questions and next result
 
-**Retain:** one machine, reference execution, distinct CPU/RSP semantics,
-Cranelift as the initial backend, the existing renderer and exact continuation.
-**Develop incrementally:** honest execution evidence, generalizable hot regions,
-minimal useful knowledge, bounded preparation and separately justified persistence.
-**Research conditionally:** tiering, RSP compilation, interprocedural optimization,
-LLVM, native services and restricted-JIT preparation. **Defer product claims:**
-compiled-only closure and standalone native packages.
+Keep one machine, reference execution, distinct CPU/RSP semantics, Cranelift
+and exact continuation. Improve [existing RSP blocks](#rsp-block-compilation)
+or CPU regions where the installed player spends time. Keep synchronous
+demand as the control. Revisit [scheduling](#compiler-scheduling-and-promotion),
+preparation or persistent reuse when stalls or repeated costs justify their
+resource and lifetime costs. A second backend needs a measured gap. Native
+services retain their own equivalence or separate-runtime obligations.
 
 Reject mandatory decompilations/symbols, compiling every ROM byte as code,
 profiles treated as complete control flow, library-name substitution, per-title
@@ -637,16 +637,29 @@ timing bypasses in faithful execution, untrusted native-cache import, unbounded
 background preparation and a second compiler adopted without measured value.
 Reconsider a deferred technique only when its measured premise changes.
 
-Independent technical challenges identified the native path's limited scope,
-the preparation/persistence dependency, missing RSP coverage, and D31's actual
-snapshot compatibility boundary. Those findings shape this progression. The
-immediate implementation extends the existing benchmark comparator to retain
-validated execution measurements separately from exact guest observations.
-It changes measurement capability, not emulator speed or game support.
+**Test transfer before expanding an optimization.** Use
+[M6-01 / #3](https://github.com/boburning/pinch64/issues/3) with M3-02/03/07
+to pursue [G3](#capability-levels) alongside PC qualification.
 
-Next research should answer a concrete question: can one reusable region or
-program-knowledge consumer improve an already runnable workload, then a withheld
-one, at acceptable total cost? The [existing delivery owners](IMPLEMENTATION_PLAN.md#generalized-whole-game-progression)
-retain these experiments and their remaining prerequisites. Complete discovery,
-generalized service equivalence, restricted-platform loading and whole-library
-performance remain unresolved; this initiative does not claim to have solved them.
+1. Locate a costly transition in a runnable game. Verify fetched code,
+   mapping and visibility, actual exits and deadlines. Bound the host time
+   recoverable after required guest and device work. If even that saving
+   would be immaterial, investigate the larger cost.
+2. Choose a different engine that exercises the same mechanism and keep it
+   out of tuning. Freeze one guarded region or knowledge consumer. Compare
+   against demand on first visit and replay, including an unaffected control.
+   Require a useful benefit beyond variation on the exposed holdout without
+   per-game code. Account for manual hints, startup, audio gaps, stalls, CPU
+   time per guest second, code growth and peak memory.
+3. Challenge a near match, unknown target, DMA replacement, interrupt exit
+   and restore without generated code. Verify intermediate effects and
+   ordinary continuation. To test for lost compilation capacity, repeat
+   A → B → A code replacement and compare the next stable scene with a fresh
+   run. Check actual replacement, remaining capacity, useful native work and
+   stalls before considering any change to eviction or compilation limits.
+
+If only diagnosis transfers, keep that result at its demonstrated level.
+Use the [existing owners](IMPLEMENTATION_PLAN.md#generalized-whole-game-progression)
+for a later complete playthrough and a separate late-game or unfamiliar-engine
+test. Discovery, service equivalence, restricted-platform loading and performance
+across the library remain open.
