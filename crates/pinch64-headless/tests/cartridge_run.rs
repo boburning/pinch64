@@ -1371,6 +1371,10 @@ fn bad_arguments_are_rejected() {
 mod scene;
 
 #[cfg(feature = "rdp")]
+#[path = "cartridge_run/homebrew_scene.rs"]
+mod homebrew_scene;
+
+#[cfg(feature = "rdp")]
 mod rendered {
     use super::*;
 
