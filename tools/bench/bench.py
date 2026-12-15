@@ -370,7 +370,7 @@ def observed_progress(report, requested_fields):
     return fields, len(records), ticks, halted
 
 
-def main():
+def main(argv=None, *, check_report=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[1])
     parser.add_argument("--fields", type=int, default=120)
     parser.add_argument("--runs", type=int, default=3)
@@ -387,7 +387,7 @@ def main():
     parser.add_argument("--arg", action="append", default=[], help="extra cartridge run option")
     parser.add_argument("rom")
     parser.add_argument("builds", nargs="+", metavar="BUILD", help="path to a headless executable")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if args.runs < 1 or args.fields < 1:
         parser.error("--runs and --fields must be at least 1")
     if args.timeout is not None and (not math.isfinite(args.timeout) or args.timeout <= 0):
@@ -469,6 +469,8 @@ def main():
                                          f"baseline {native_retirement_total}; current {total}")
                     native_retirement_total = total
                 execution.update(rsp_evidence(report, rsp_requested, mode, require_segment))
+                if check_report is not None:
+                    check_report(report, execution)
                 issues = execution["rsp_total_issued"]
                 available = issues is not None
                 if issue_reports.setdefault(digests[index], available) != available:
