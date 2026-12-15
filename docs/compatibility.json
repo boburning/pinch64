@@ -1449,6 +1449,69 @@
           "evidence": [
             "https://github.com/boburning/pinch64/issues/39#issuecomment-7708822635"
           ]
+        },
+        {
+          "id": "sm64-us-first-star-windows-player",
+          "origin": "project",
+          "tested_at": "2026-12-15",
+          "build": "641d3f6411a7e91091bfad2eadb3b5e8c4bd102b",
+          "host": "Windows 11 x86-64, Ryzen 7 5700X, MSVC release, RX 9070 XT",
+          "adapter": "Installed Qt 6.12.1 player, SDL dummy audio",
+          "cpu": "reference",
+          "rdram_mib": 8,
+          "setup": "Open the cartridge from the command line with an empty profile, Auto memory and default controller settings. Send keyboard events directly to the player window on a private desktop.",
+          "scenario": "Start a new file A. In Bob-omb Battlefield, free the Chain Chomp and collect Behind Chain Chomp’s Gate. Choose Save and Continue, close the player normally and reopen the game in a fresh process with the same profile.",
+          "level": "Gameplay demonstrated",
+          "outcome": "passed",
+          "result": "The result screen showed one star and two coins. Both copies of file A recorded them. All ten checksums passed and the 512-byte EEPROM matched a separate headless run. On restart, file A showed one star and B–D showed New.",
+          "limits": "Same objective as the headless run with different input timing. The route included pauses. No physical input, audible output, real-time speed or further progress claim.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/31#issuecomment-7732824199",
+            "https://github.com/boburning/pinch64/issues/31#issuecomment-7728736972"
+          ],
+          "compared_with": "sm64-us-first-star"
+        },
+        {
+          "id": "sm64-us-first-star-libretro",
+          "origin": "project",
+          "tested_at": "2026-12-15",
+          "build": "b30dc1cbd6cd497cec7833e376cf555775812928",
+          "host": "Linux x86-64 on WSL2, Ryzen 7 5700X, Rust 1.100.1 release, Mesa 25.2.8 llvmpipe Vulkan 1.4.318",
+          "adapter": "libretro rdp, standalone C frontend, unpaced, software XRGB8888 video",
+          "cpu": "reference",
+          "rdram_mib": 8,
+          "setup": "Enable the Expansion Pak, connect only port 1 with the default Controller Pak and start with erased EEPROM. Use RetroPad buttons and the left stick. The host crate includes native CPU support for the state comparison.",
+          "scenario": "Start file A, free the Chain Chomp in Bob-omb Battlefield and collect Behind Chain Chomp’s Gate. Choose Save and Continue. Supply the resulting save RAM to a new process.",
+          "level": "Gameplay demonstrated",
+          "outcome": "passed",
+          "result": "The game saved one star and two coins. All ten EEPROM checksums passed and the 512 bytes matched the headless and Windows player saves. The file selector showed one star after 910 requests in the new process. Save RAM stayed unchanged on reload.",
+          "limits": "One scripted route. The frontend supplied the save from memory. No RetroArch file handling, host pacing, audible playback or further play tested.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/13#issuecomment-7733457962",
+            "https://github.com/boburning/pinch64/issues/13#issuecomment-7733638538"
+          ],
+          "compared_with": "sm64-us-first-star-windows-player"
+        },
+        {
+          "id": "sm64-us-first-star-libretro-native",
+          "origin": "project",
+          "tested_at": "2026-12-15",
+          "build": "b30dc1cbd6cd497cec7833e376cf555775812928",
+          "host": "Linux x86-64 on WSL2, Ryzen 7 5700X, Rust 1.100.1 release, Mesa 25.2.8 llvmpipe Vulkan 1.4.318",
+          "adapter": "libretro rdp with native-cpu, standalone C frontend, unpaced, software XRGB8888 video",
+          "cpu": "Cranelift with reference fallback",
+          "rdram_mib": 8,
+          "setup": "Use the same expansion memory, controller and input as the reference libretro run. Start with erased EEPROM and use a fresh process for each run.",
+          "scenario": "Repeat the first star and save in file A. Compare every video and audio callback and the final state with reference execution. Reopen the save and try loading an older checkpoint with save protection enabled.",
+          "level": "Gameplay demonstrated",
+          "outcome": "passed",
+          "result": "The native run retired 692,483 generated instructions in the first five requests. All 10,312 video callbacks, 8,229,479 stereo frames, 79 observed EEPROM changes and final state matched reference execution. Cold reload also matched. With save protection enabled, both builds refused the older zero-star checkpoint and kept the star.",
+          "limits": "Mixed execution with substantial fallback. No speed, RetroArch, physical device or cross-version state claim.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/13#issuecomment-7733457962",
+            "https://github.com/boburning/pinch64/issues/13#issuecomment-7733638538"
+          ],
+          "compared_with": "sm64-us-first-star-libretro"
         }
       ]
     },
