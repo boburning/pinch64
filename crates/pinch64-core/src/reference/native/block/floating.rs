@@ -111,10 +111,13 @@ impl Block {
         machine: &mut Machine,
         stats: &mut NativeCpuStats,
         passes: u16,
+        pass_ticks: u64,
     ) -> Option<(BlockProgress, Timing)> {
         let cop0 = machine.cop0.as_ref()?;
         let mut memory = Memory {
             cop0,
+            time: machine.cpu.time,
+            pass_ticks,
             cache: machine.dcache.as_mut()?,
             stats,
             ram: machine.ram.len(),

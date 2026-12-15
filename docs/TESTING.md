@@ -1293,6 +1293,14 @@ Exhaust the block budget before and after training that site. Check ordinary
 execution in the cold case and continued generated retirement in the warm
 case. Active DMA on a prepared entry must count an observation refusal.
 
+The [COP0 tests](../crates/pinch64-core/src/reference/native_tests/hot_cop0.rs)
+check live MFC0 Status values, including a slot whose successor interlocks.
+Count can start a block. Check its phase, sign and wrap on repeated passes,
+stopping before Compare. Leave a surviving interlocked destination to
+ordinary execution and restore it between issue and writeback. The
+[`clock` workload](../tools/bench/README.md) publishes the expected
+Count interval and Status mask.
+
 Test a working-set change after the budget fills. A productive block must
 survive a second-chance scan. A guard that retires nothing must not pin it.
 After replacement require generated work in the new loop and compare the
