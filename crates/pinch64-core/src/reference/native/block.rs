@@ -70,9 +70,10 @@ struct Branch {
 #[derive(Default)]
 struct Exit {
     clocks: u32,
-    // Reservation for entry through this prefix, not a charge at exit.
-    // Some(0) still needs CU1, for example for a transfer.
-    cop1_wait: Option<u32>,
+    // Reserve the worst case at entry. Charge the actual waits at exit.
+    max_ticks: u32,
+    // Even a transfer with no wait still needs CU1.
+    needs_cop1: bool,
     producer: Option<Producer>,
     branch: Option<Branch>,
 }
@@ -391,20 +392,21 @@ fn discover(
                     take_when_true,
                 });
                 clocks += previous.map_or(0, |p| p.internal_wait(word));
-                let cop1_wait = (cop1.required()
-                    || matches!(decision, Some((Predicate::Cop1, ..))))
-                .then_some(cop1.max_wait);
+                let needs_cop1 = cop1.required() || matches!(decision, Some((Predicate::Cop1, ..)));
+                let max_ticks = i as u32 + clocks + cop1.max_wait;
                 words.extend([word, slot]);
                 exits.extend([
                     Exit {
                         clocks,
-                        cop1_wait,
+                        max_ticks: max_ticks + 1,
+                        needs_cop1,
                         producer: None,
                         branch,
                     },
                     Exit {
                         clocks,
-                        cop1_wait,
+                        max_ticks: max_ticks + 2,
+                        needs_cop1,
                         producer,
                         branch,
                     },
@@ -487,7 +489,8 @@ fn discover(
         steps.push(step);
         exits.push(Exit {
             clocks,
-            cop1_wait: cop1.required().then_some(cop1.max_wait),
+            max_ticks: words.len() as u32 + clocks + cop1.max_wait,
+            needs_cop1: cop1.required(),
             producer,
             branch: None,
         });
@@ -677,6 +680,29 @@ impl Memory<'_> {
     }
 }
 
+impl Block {
+    // A full block cannot run. Choose the longest legal prefix without
+    // separating the saved branch decision from its common slot.
+    #[cold]
+    fn prefix(
+        &self,
+        available: u64,
+        ticks: u64,
+        cop1_disabled: bool,
+    ) -> Option<(usize, BlockLimit)> {
+        let fits = |n: usize| n as u64 <= available && u64::from(self.exits[n].max_ticks) <= ticks;
+        let full = self.words.len();
+        if !cop1_disabled && self.exits[full].branch.is_some() && fits(full - 2) {
+            return Some((full - 2, BlockLimit::Passes(0)));
+        }
+        let n = self
+            .code
+            .guard_boundaries()
+            .find(|&n| (!cop1_disabled || !self.exits[n].needs_cop1) && fits(n))?;
+        Some((n, BlockLimit::GuardBoundary(n)))
+    }
+}
+
 impl Machine {
     pub(in crate::reference) fn run_native_block(
         &mut self,
@@ -714,36 +740,39 @@ impl Machine {
         let block = site.block.as_ref()?;
         let cop1_disabled = block.cop1.required() && !cop0.cop1_usable();
         let full = block.words.len();
-        let elapsed = |n: usize| {
-            let exit = &block.exits[n];
-            n as u64 + u64::from(exit.clocks + exit.cop1_wait.unwrap_or(0))
+        let room = request.instruction_budget - retired;
+        let available = match request.stop_at {
+            Some(stop) if stop.0 >= pc.0 => room.min((stop.0 - pc.0) / 4),
+            _ => room,
         };
-        let fits = |n: usize| {
-            ticks >= elapsed(n)
-                && request.instruction_budget - retired >= n as u64
-                && !request
-                    .stop_at
-                    .is_some_and(|p| (pc.0..pc.0 + n as u64 * 4).contains(&p.0))
-        };
-        // Keep both legal exits of a previously terminal decision. Stop
-        // before its branch or after its slot, never between the two.
-        let (count, prefix) = if !cop1_disabled && fits(full) {
-            (full, None)
-        } else if !cop1_disabled && block.exits[full].branch.is_some() && fits(full - 2) {
-            (full - 2, Some(BlockLimit::Passes(0)))
-        } else if let Some(n) = block
-            .code
-            .guard_boundaries()
-            .find(|&n| (!cop1_disabled || block.exits[n].cop1_wait.is_none()) && fits(n))
-        {
-            (n, Some(BlockLimit::GuardBoundary(n)))
-        } else if cop1_disabled {
-            stats.unsupported_region += 1;
-            return None;
-        } else {
-            stats.observation_boundary += 1;
-            return None;
-        };
+        let duration = u64::from(block.exits[full].max_ticks);
+        let (count, limit, pass_ticks) =
+            if !cop1_disabled && full as u64 <= available && duration <= ticks {
+                // Each repeat visits the same guarded words. A stop beyond
+                // them cannot limit the number of passes. Register effects
+                // and checked D-cache hits leave the instruction view intact.
+                let passes = if block.code.repeats() {
+                    u16::try_from((room / full as u64).min(ticks / duration)).unwrap_or(u16::MAX)
+                } else {
+                    1
+                };
+                let pass_ticks = if passes <= 1 {
+                    0
+                } else if self.cpu_stall.is_some() {
+                    duration
+                } else {
+                    full as u64
+                };
+                (full, BlockLimit::Passes(passes), pass_ticks)
+            } else if let Some((count, limit)) = block.prefix(available, ticks, cop1_disabled) {
+                (count, limit, 0)
+            } else if cop1_disabled {
+                stats.unsupported_region += 1;
+                return None;
+            } else {
+                stats.observation_boundary += 1;
+                return None;
+            };
         let mut live = [0; MAX_WORDS];
         if self.cached_kernel_words(pc, &mut live[..count]).is_none() {
             stats.instruction_view += 1;
@@ -754,23 +783,6 @@ impl Machine {
             *site = Site::default();
             return None;
         }
-        // Only register effects and checked D-cache hits can precede a
-        // repeated branch. They leave the verified I-cache view and all
-        // deadlines intact. Every transfer still checks its live address.
-        let passes = if prefix.is_none() && block.code.repeats() {
-            let room = (request.instruction_budget - retired) / full as u64;
-            u16::try_from(room.min(ticks / elapsed(full))).unwrap_or(u16::MAX)
-        } else {
-            1
-        };
-        let pass_ticks = if passes <= 1 {
-            0
-        } else if self.cpu_stall.is_some() {
-            elapsed(full)
-        } else {
-            full as u64
-        };
-        let limit = prefix.unwrap_or(BlockLimit::Passes(passes));
         let (progress, fp) = block.run(self, stats, limit, pass_ticks)?;
         let completed = progress.retired;
         let prior = u64::from(progress.prior_passes);

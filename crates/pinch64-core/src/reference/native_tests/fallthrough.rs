@@ -133,6 +133,13 @@ fn native_fallthrough_keeps_both_prefixes_of_a_joined_decision() {
         ),
         (
             RunRequest {
+                stop_at: Some(at(24)),
+                ..budget(100)
+            },
+            6,
+        ),
+        (
+            RunRequest {
                 event_at: Some(GuestTime::from_ticks(start + 7)),
                 ..budget(100)
             },
@@ -154,6 +161,34 @@ fn native_fallthrough_keeps_both_prefixes_of_a_joined_decision() {
         assert_eq!(machine.cpu.time.ticks() - start, count);
         assert_eq!(reference.run(budget(count)).retired, count);
         assert_eq!(reference.state_digest(), machine.state_digest());
+    }
+}
+
+#[test]
+fn native_fallthrough_uses_the_remaining_budget_with_a_stop_outside_the_body() {
+    let (hot, mut engine) = row_loop(SKIP_LAST, CLEAR, SUM, 15 * 10 + 8);
+    for stop in [VirtualAddress(LOOP_PC.0 - 4), at(40)] {
+        let mut machine = copy(&hot);
+        machine.device_deadlines = machine.next_device_deadlines();
+        let request = RunRequest {
+            stop_at: Some(stop),
+            ..budget(40)
+        };
+        // Ten steps already retired in this request. Each complete
+        // pass goes back to the start, so neither stop is on the path.
+        assert_eq!(
+            machine.run_native_block(&request, 10, &mut engine),
+            Some((
+                30,
+                Some(DelaySlot {
+                    branch_pc: at(32),
+                    resume_pc: LOOP_PC
+                })
+            ))
+        );
+        let mut reference = copy(&hot);
+        assert_eq!(reference.run(budget(30)).retired, 30);
+        assert_eq!(machine.state_digest(), reference.state_digest());
     }
 }
 
