@@ -161,7 +161,10 @@ the differential and session tests. `PINCH64_NATIVE_RSP` set to exactly `0` or
   run-ahead. On Windows x86-64, blocks made retail gameplay 9–14% faster
   with identical digests
   ([#32](https://github.com/boburning/pinch64/issues/32#issuecomment-7714547195)).
-  The default was adopted after the #39 retail set ran with blocks off and on
+  Before the default changed, 279 retail titles ran 3600 fields with blocks
+  off and on, with identical per-request output: the
+  [save fixture list](SAVE_FIXTURES.md), earlier #39 problem titles and
+  most of the #39 retail set
   ([#1140](https://github.com/boburning/pinch64/pull/1140)). Other host
   architectures need their own retail evidence before their default changes.
 
