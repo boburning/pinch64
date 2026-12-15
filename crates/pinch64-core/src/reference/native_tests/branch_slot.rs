@@ -354,3 +354,84 @@ fn native_hot_return_leaves_a_link_overwrite_to_ordinary_execution() {
     assert_eq!(machine.cpu.gpr[31], LOOP_PC.0 + 36);
     assert_eq!(machine.run_native_block(&budget(8), 0, &mut engine), None);
 }
+
+#[test]
+fn native_hot_likely_branch_annuls_or_retires_the_slot_and_replays_a_cold_store() {
+    for (branch, taken_input) in [(0x5120_0003, 1), (0x5520_0003, 0)] {
+        // BEQL and BNEL both select the same successor when taken.
+        let mut hot = boot_words(0x0140_5821, branch, 0xac4b_2800, 0x1000_fff7);
+        let mut engine = NativeCpu::default();
+        // Each pair takes the branch once and annuls the slot once.
+        let count = 19 * 4096;
+        assert_eq!(hot.run_native(budget(count), &mut engine).retired, count);
+        assert_eq!(hot.cpu.pc, LOOP_PC);
+        let edge = super::DelaySlot {
+            branch_pc: super::BRANCH_PC,
+            resume_pc: VirtualAddress(LOOP_PC.0 + 32),
+        };
+        let fallthrough = VirtualAddress(super::BRANCH_PC.0 + 8);
+        for (taken, cold, retired, pc) in [
+            (true, false, 6, edge.resume_pc),
+            (false, true, 5, fallthrough),
+            (true, true, 5, super::SLOT_PC),
+        ] {
+            let mut machine = entry_copy(&hot);
+            machine.cpu.gpr[8] = if taken { taken_input } else { taken_input ^ 1 };
+            if cold {
+                machine.cpu.gpr[2] += 32;
+            }
+            let mut reference = copy(&machine);
+            let before = engine.stats();
+            let start = machine.cpu.time.ticks();
+            let completed_slot = (taken && !cold).then_some(edge);
+            assert_eq!(
+                machine.run_native_block(&budget(8), 0, &mut engine),
+                Some((retired, completed_slot))
+            );
+            assert_eq!(machine.cpu.pc, pc);
+            assert_eq!(machine.cpu.time.ticks() - start, retired);
+            assert_eq!(machine.cpu_stall.unwrap().pending, u32::from(!taken));
+            assert_eq!(machine.cpu.delay_slot, (taken && cold).then_some(edge));
+            assert_eq!(engine.stats().retired - before.retired, retired);
+            assert_eq!(
+                engine.stats().data_guard - before.data_guard,
+                u64::from(taken && cold)
+            );
+            assert_eq!(
+                engine.stats().writes - before.writes,
+                u64::from(completed_slot.is_some())
+            );
+            assert_eq!(reference.run(budget(retired)).retired, retired);
+            assert_eq!(machine.state_digest(), reference.state_digest());
+            if taken && cold {
+                let result = machine.run_native(budget(1), &mut engine);
+                assert_eq!(result.retired, 1);
+                assert_eq!(result, reference.run(budget(1)));
+                assert_eq!(machine.cpu.pc, edge.resume_pc);
+                super::check_dirty_cache_bytes(&mut machine, 0x2820, &8193_u32.to_be_bytes());
+                assert_eq!(machine.state_digest(), reference.state_digest());
+            }
+        }
+
+        let mut stopped = entry_copy(&hot);
+        stopped.cpu.gpr[8] = taken_input;
+        let mut reference = copy(&stopped);
+        let stop = super::RunRequest {
+            stop_at: Some(super::SLOT_PC),
+            ..budget(8)
+        };
+        assert_eq!(
+            stopped.run_native_block(&stop, 0, &mut engine),
+            Some((4, None))
+        );
+        assert_eq!(stopped.cpu.pc, super::BRANCH_PC);
+        assert_eq!(reference.run(budget(4)).retired, 4);
+        assert_eq!(stopped.state_digest(), reference.state_digest());
+        let report = stopped.run_native(stop, &mut engine);
+        assert_eq!(report.exit, super::ExecutionExit::ReachedPc);
+        assert_eq!(report.retired, 1);
+        assert_eq!(report, reference.run(stop));
+        assert_eq!(stopped.cpu.delay_slot, Some(edge));
+        assert_eq!(stopped.state_digest(), reference.state_digest());
+    }
+}

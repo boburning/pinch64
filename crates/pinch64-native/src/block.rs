@@ -18,6 +18,11 @@ pub enum Step {
         condition: Expression,
         exit_when: bool,
     },
+    /// Exit after the decision if the slot is annulled.
+    Likely {
+        condition: Expression,
+        take_when: bool,
+    },
     /// Publish the link register before the final slot and report a taken exit.
     Call {
         link: u64,
@@ -132,10 +137,19 @@ impl CompiledBlock {
                     if index + 2 >= steps.len()
                         || matches!(
                             steps[index + 1],
-                            Step::Guard { .. } | Step::Branch { .. } | Step::Call { .. }
+                            Step::Guard { .. }
+                                | Step::Branch { .. }
+                                | Step::Likely { .. }
+                                | Step::Call { .. }
                         )
                     {
                         return Err("a guard needs a non-branch slot and a successor".to_owned());
+                    }
+                    validate_expression(condition)?;
+                }
+                Step::Likely { condition, .. } => {
+                    if index + 2 != steps.len() {
+                        return Err("a likely branch needs exactly one slot".to_owned());
                     }
                     validate_expression(condition)?;
                 }
@@ -256,7 +270,10 @@ impl CompiledBlock {
                 builder.ins().brif(leave, exit, &[done.into()], next, &[]);
                 builder.switch_to_block(next);
             }
-            if matches!(step, Step::Branch { .. } | Step::Call { .. }) {
+            if matches!(
+                step,
+                Step::Branch { .. } | Step::Likely { .. } | Step::Call { .. }
+            ) {
                 let prefix = progress(&mut builder, prior, index, flag);
                 let take = builder.create_block();
                 builder
@@ -269,12 +286,24 @@ impl CompiledBlock {
                     flag = Some(builder.ins().iconst(types::I32, i64::from(CONDITION)));
                     (31, builder.ins().iconst(types::I64, link as i64))
                 }
-                Step::Branch { condition, .. } | Step::Guard { condition, .. } => {
+                Step::Branch { condition, .. }
+                | Step::Likely { condition, .. }
+                | Step::Guard { condition, .. } => {
                     let value = emit_expression(&mut builder, &variables, condition);
                     let yes = builder.ins().icmp_imm_u(IntCC::NotEqual, value, 0);
                     let bit = builder.ins().iconst(types::I32, i64::from(CONDITION));
                     let zero = builder.ins().iconst(types::I32, 0);
                     flag = Some(builder.ins().select(yes, bit, zero));
+                    if let Step::Likely { take_when, .. } = step {
+                        let done = progress(&mut builder, prior, index + 1, flag);
+                        let next = builder.create_block();
+                        if take_when {
+                            builder.ins().brif(yes, next, &[], exit, &[done.into()]);
+                        } else {
+                            builder.ins().brif(yes, exit, &[done.into()], next, &[]);
+                        }
+                        builder.switch_to_block(next);
+                    }
                     continue;
                 }
                 Step::MultiplyWord {
@@ -626,8 +655,15 @@ mod tests {
             output: 1,
             expression: Expression::Value(Register(2)),
         };
+        let likely = Step::Likely {
+            condition: Expression::Value(Register(1)),
+            take_when: false,
+        };
         for steps in [
-            &[guard(1)][..],
+            &[likely][..],
+            &[likely, copy, copy],
+            &[guard(1), likely, copy],
+            &[guard(1)],
             &[guard(1), copy],
             &[guard(1), guard(2), copy, copy],
             &[guard(1), branch, copy],
