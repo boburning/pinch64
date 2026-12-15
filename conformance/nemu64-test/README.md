@@ -138,6 +138,38 @@ PR and say why in the PR description. A test moving the other way is a
 regression. Changes that merged before this baseline existed are picked up by
 the next refresh.
 
+### Explain an unsupported instruction
+
+Each skip set can change the linked layout. Looking up an earlier PC in
+the last build can silently name a different function. For an optional
+offline annotation, supply a trusted `llvm-readobj` executable. For example,
+on Linux with Rust's `llvm-tools` component installed, use a fresh walk.
+
+```sh
+reader="$(rustc --print target-libdir)/../bin/llvm-readobj"
+"$reader" --version
+python3 -I conformance/nemu64-test/walk.py /tmp/nemu64-test target/release/pinch64 /tmp/nemu64-explained \
+    --explain-stops "$reader"
+```
+
+After recording a blocked test the walker looks for a CPU
+`unsupported_instruction` with a PC and word. It checks the round's ROM
+SHA-256 against the run report and passes the first aligned embedded ELF to
+LLVM. This covers the pinned uncompressed big-endian MIPS ELF64 layout,
+with matching entry point, direct KSEG0 mapping into the 8 MiB RAM window,
+a single covering load and a sized function in file-backed executable
+code. The four bytes at the mapped ROM offset must match the observed
+instruction. A missing reader, a reader failure or timeout (15 seconds),
+ambiguous symbols or an unsupported layout can leave the stop unexplained.
+
+The console gives a **static candidate**, its byte displacement, the byte
+offset in the ROM and that round's digest. A single word can coincide
+after a patch, copy or overlay. This cannot establish the live function's
+identity, its lifetime or whether it can be replaced. Report the reader
+version with any saved annotation. The option and reader are independent
+of skip identity, test attribution and the baseline. Resuming skips
+earlier rounds and therefore omits their annotations.
+
 ## Current result
 
 The walk used the RDRAM register load change for #387 at `e6ee62b019ae041e3183393818ad769435703229`,
