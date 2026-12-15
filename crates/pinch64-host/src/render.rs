@@ -592,21 +592,6 @@ impl Renderer {
         }
         #[cfg(debug_assertions)]
         self.check_targets(&targets)?;
-        // Keep only the two ninth bits per halfword. Normally every byte
-        // already fits. Repair wider values in both scratch and the renderer
-        // before completion, since the next sync skips unchanged pages.
-        for range in &targets {
-            let values = hidden_range(range);
-            let readback = &mut self.hidden_scratch[values.clone()];
-            if readback.iter().fold(0, |bits, value| bits | value) > 0b11 {
-                for value in &mut *readback {
-                    *value &= 0b11;
-                }
-                self.rdp
-                    .write_hidden_rdram(values.start, readback)
-                    .map_err(RenderError::Renderer)?;
-            }
-        }
         // The machine's own bound decides when deferred output is observed,
         // so it must contain everything read back here.
         debug_assert!(
@@ -616,7 +601,6 @@ impl Renderer {
             "the machine's RDP footprint misses write targets {targets:x?}"
         );
         let mut writes = Vec::new();
-        let mut hidden_writes = Vec::new();
         for range in &targets {
             let start = range.start;
             let before = &self.rdram[range.clone()];
@@ -642,6 +626,24 @@ impl Renderer {
                 address: (start + run.start) as u32,
                 bytes: &self.scratch[start + run.start..start + run.end],
             }));
+        }
+        // Keep only the two ninth bits per halfword. Normally every byte
+        // already fits. Repair wider values in both scratch and the renderer
+        // before completion, since the next sync skips unchanged pages.
+        for range in &targets {
+            let values = hidden_range(range);
+            let readback = &mut self.hidden_scratch[values.clone()];
+            if readback.iter().fold(0, |bits, value| bits | value) > 0b11 {
+                for value in &mut *readback {
+                    *value &= 0b11;
+                }
+                self.rdp
+                    .write_hidden_rdram(values.start, readback)
+                    .map_err(RenderError::Renderer)?;
+            }
+        }
+        let mut hidden_writes = Vec::new();
+        for range in &targets {
             let values = hidden_range(range);
             let first = values.start;
             hidden_writes.extend(
