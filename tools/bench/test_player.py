@@ -112,7 +112,8 @@ class PlayerComparison(unittest.TestCase):
         first, second = report(), report()
         for sample, trimmed in ((first, 9088), (second, 0)):
             sample["build"]["executable_sha256"] = "b" * 64
-            sample["session"]["audio_producer"]["dropped_frames"] = 2400
+            sample["session"]["audio_producer"].update(dropped_frames=2400,
+                                                        peak_queued_frames=12_000)
             sample["session"]["audio_callback"]["trimmed_frames"] = trimmed
         earlier, current = self.compare(report(), first)["samples"]
         self.assertNotIn("trimmed_frames", earlier["counters"])
