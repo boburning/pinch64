@@ -10,7 +10,7 @@ It was produced by Granite's `slangmosh` at
 [`one-cycle-lod.patch`](one-cycle-lod.patch) and the
 [`SPIRV-Tools optimizer fix`](spirv-tools-storage-only-constants.patch) applied
 (`parallel-rdp/shaders/slangmosh.json`, `--strip -O --namespace RDP`). Its
-SHA-256 is `284eecd57d23ae19b1b93bdfff5d011e2d6111eccb79c1d5f0c020134e5aa334`.
+SHA-256 is `d44e195c25f00c3be3b975e4060cc8c2f8ebf255e62a8af337c0b034ef4fc358`.
 It was generated twice with CMake 3.28.3 and GCC 13.3.0, byte for byte, after
 the same build reproduced the previous bank (`fd7ea752…`, without
 `one-cycle-lod.patch`).

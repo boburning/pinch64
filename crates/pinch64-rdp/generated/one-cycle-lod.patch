@@ -7,8 +7,7 @@ cycle1-texel1.patch.
 
 --- a/parallel-rdp/shaders/shading.h
 +++ b/parallel-rdp/shaders/shading.h
-@@ -195,7 +195,8 @@ bool shade_pixel(int x, int y, uint prim
- 		if ((setup_flags & TRIANGLE_SETUP_NATIVE_LOD_BIT) != 0)
+@@ -196,5 +196,6 @@ bool shade_pixel(int x, int y, uint prim
  			tex_interpolation_direction *= SCALING_FACTOR;
  
 -	interpolate_stz(span_setup.stzw, attr.dstzw_dx, attr.dstzw_dy, dx, coverage, perspective, uses_lod,
@@ -16,15 +15,20 @@ cycle1-texel1.patch.
 +	interpolate_stz(span_setup.stzw, attr.dstzw_dx, attr.dstzw_dy, dx, coverage, perspective, uses_lod && multi_cycle,
  	                tex_interpolation_direction, st, st_dx, st_dy, z, perspective_overflow);
  
- 	// Sample textures.
-@@ -207,7 +208,54 @@ bool shade_pixel(int x, int y, uint prim
- 	i16 lod_frac;
+@@ -208,5 +209,59 @@ bool shade_pixel(int x, int y, uint prim
  	if (uses_lod)
  	{
 -		compute_lod_2cycle(tile0, tile1, lod_frac, max_level, min_lod, st, st_dx, st_dy, perspective_overflow,
-+		ivec2 lod_st = st, lod_st_dx = st_dx, lod_st_dy = st_dy;
-+		bool lod_overflow = perspective_overflow;
-+		if (!multi_cycle)
++		ivec2 lod_st, lod_st_dx, lod_st_dy;
++		bool lod_overflow;
++		if (multi_cycle)
++		{
++			lod_st = st;
++			lod_st_dx = st_dx;
++			lod_st_dy = st_dy;
++			lod_overflow = perspective_overflow;
++		}
++		else
 +		{
 +			// In 1-cycle mode angrylion-rdp-plus (tclod_1cycle_current_simple and tclod_1cycle_next) takes LOD
 +			// from the next two pixels along the span, with no Y derivative. When a next line exists, near a
@@ -72,4 +76,3 @@ cycle1-texel1.patch.
 +		compute_lod_2cycle(tile0, tile1, lod_frac, max_level, min_lod, lod_st, lod_st_dx, lod_st_dy, lod_overflow,
  		                   tex_lod_en, sharpen_lod_en, detail_lod_en);
  	}
- 
