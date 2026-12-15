@@ -1171,10 +1171,11 @@ fn a_frozen_session_times_out_without_disturbing_its_peer() {
         Err(error) if error.kind() == std::io::ErrorKind::ConnectionReset => {}
         other => panic!("{other:?}"),
     }
+    // The killed session's own endpoint address marks its log.
+    let evidence = frozen.log();
     assert!(
-        frozen.log().contains("control: listening on"),
-        "{}",
-        frozen.log()
+        evidence.contains(frozen.info["address"].as_str().unwrap()),
+        "{evidence}"
     );
     assert!(
         frozen.control.exists(),
@@ -1187,7 +1188,7 @@ fn a_frozen_session_times_out_without_disturbing_its_peer() {
     assert_eq!(other.guest_ports(), neutral);
 
     // Once the supervisor removes the stale endpoint, a new session can use
-    // the path. Its own log and audio files leave the killed session's intact.
+    // the path. Its own log leaves the killed session's intact.
     std::fs::remove_file(&frozen.control).unwrap();
     let rom = dir.join("frozen.z64");
     let mut command = Desktop::command(&dir, "restarted");
@@ -1202,7 +1203,7 @@ fn a_frozen_session_times_out_without_disturbing_its_peer() {
     let (mut client, hello) = restarted.client();
     assert_ne!(hello["session"], frozen_hello["session"]);
     restarted.quit(&mut client);
-    assert!(frozen.log().contains("control: listening on"));
+    assert_eq!(frozen.log(), evidence);
 
     other.step(1);
     assert_eq!(other.guest_ports(), neutral);
