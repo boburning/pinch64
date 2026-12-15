@@ -435,3 +435,81 @@ fn native_hot_likely_branch_annuls_or_retires_the_slot_and_replays_a_cold_store(
         assert_eq!(stopped.state_digest(), reference.state_digest());
     }
 }
+
+#[test]
+fn native_hot_folded_branches_keep_the_load_interlock_and_slot() {
+    // All branches test a value against itself. The decoder can fold
+    // the decision, but the branch still consumes the preceding load.
+    for (branch, successor, annul) in [
+        (0x116b_0003, 32, false), // beq t3, t3, even
+        (0x156b_0003, 24, false), // bne t3, t3, even
+        (0x516b_0003, 32, false), // beql t3, t3, even
+        (0x556b_0003, 24, true),  // bnel t3, t3, even
+    ] {
+        let mut hot = boot_words(
+            0x8c4b_2800, // lw t3, 0x2800(v0)
+            branch,
+            0xac48_2800, // sw t0, 0x2800(v0)
+            0x1000_fff7, // b dispatch
+        );
+        let mut engine = NativeCpu::default();
+        let rounds = 8192;
+        let count = rounds * if annul { 9 } else { 10 };
+        assert_eq!(hot.run_native(budget(count), &mut engine).retired, count);
+        assert_eq!(hot.cpu.pc, LOOP_PC);
+        let mut machine = entry_copy(&hot);
+        let mut reference = copy(&hot);
+        let start = machine.cpu.time.ticks();
+        let retired = if annul { 5 } else { 6 };
+        let pc = VirtualAddress(LOOP_PC.0 + successor);
+        let slot = super::DelaySlot {
+            branch_pc: super::BRANCH_PC,
+            resume_pc: pc,
+        };
+        let before = engine.stats();
+        assert_eq!(
+            machine.run_native_block(&budget(6), 0, &mut engine),
+            Some((retired, (!annul).then_some(slot)))
+        );
+        assert_eq!(machine.cpu.pc, pc);
+        assert_eq!(machine.cpu.time.ticks() - start, retired + 1);
+        assert_eq!(machine.cpu.gpr[11], if annul { 0 } else { rounds });
+        assert_eq!(engine.stats().writes - before.writes, u64::from(!annul));
+        assert_eq!(reference.run(budget(retired)).retired, retired);
+        assert_eq!(machine.state_digest(), reference.state_digest());
+    }
+}
+
+#[test]
+fn native_hot_folded_backedge_retries_a_refused_slot() {
+    let mut hot = boot_words(
+        0x016a_5821, // addu t3, t3, t2
+        0x0401_fff9, // bgez zero, dispatch
+        0x8c4b_2800, // lw t3, 0x2800(v0)
+        0,
+    );
+    let mut engine = NativeCpu::default();
+    // Re-enter through dispatch so the direct loop template cannot
+    // consume the entire warmup before the block sees a hot entry.
+    let dispatch = VirtualAddress(LOOP_PC.0 - 8);
+    let count = 8 * 8192;
+    assert_eq!(hot.run_native(budget(count), &mut engine).retired, count);
+    assert_eq!(hot.cpu.pc, LOOP_PC);
+    let mut machine = entry_copy(&hot);
+    machine.cpu.gpr[2] += 32;
+    let mut reference = copy(&machine);
+    assert_eq!(
+        machine.run_native_block(&budget(6), 0, &mut engine),
+        Some((5, None))
+    );
+    assert_eq!(machine.cpu.pc, super::SLOT_PC);
+    assert_eq!(machine.cpu.delay_slot.unwrap().resume_pc, dispatch);
+    assert_eq!(reference.run(budget(5)).retired, 5);
+    assert_eq!(machine.state_digest(), reference.state_digest());
+    assert_eq!(
+        machine.run_native(budget(1), &mut engine),
+        reference.run(budget(1))
+    );
+    assert_eq!(machine.cpu.pc, dispatch);
+    assert_eq!(machine.state_digest(), reference.state_digest());
+}

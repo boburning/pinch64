@@ -216,8 +216,10 @@ whose exception attribution can depend on a subsequent move. The core reserves t
 longest allowed waits, charges the actual operand-dependent clocks and
 preserves a final result's remaining wait and register dependency.
 
-A block can end with a dynamic conditional branch and its shared slot. The
-backend samples the condition before the slot can change either input. The
+A block can end with an integer branch and its slot. The backend samples
+a dynamic condition before the slot can change either input. It can also
+use a constant condition from the shared decoder. The original instruction
+still determines the wait for a preceding load in both cases. The
 machine owns branch polarity and successor addresses. If a data guard refuses
 the slot, the machine publishes the pending delay slot and resumes there,
 including exception attribution to the branch. On return to dispatch, a
