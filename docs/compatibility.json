@@ -867,6 +867,27 @@
             "https://github.com/boburning/pinch64/issues/40#issuecomment-7711578613"
           ],
           "compared_with": "blob-enemy-visibility-8m"
+        },
+        {
+          "id": "blob-enemy-transforms-8m",
+          "origin": "project",
+          "tested_at": "2026-12-15",
+          "build": "ac2ac25421be517dfdc2244e1b4993b2e8d44ec7",
+          "host": "Debian 13 Linux x86-64, Rust 1.100.1 release, EPYC 9V74, Mesa 25.0.7 llvmpipe Vulkan",
+          "adapter": "headless rdp with --rdp-draws and a separate check of the matrices and vertices sent to the RSP",
+          "cpu": "reference",
+          "rdram_mib": 8,
+          "setup": "Cold boots, port 1 connected, no Paks, erased EEPROM.",
+          "scenario": "Look for the enemies with a stationary camera and while moving to absorb Frost. Check the geometry on both 110-request routes.",
+          "level": "Boots",
+          "outcome": "failed",
+          "result": "The enemies stayed invisible. The released game applied the camera to the floor and player but replaced it with each enemy's own transform. Every enemy vertex was outside the view. The game stopped sending the Frost sphere after absorption.",
+          "limits": "The geometry check used the emulator's observed inputs. It agrees with the published game source. No original console comparison or general playability claim.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/40#issuecomment-7724097506",
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7665365798"
+          ],
+          "compared_with": "blob-triangle-rejection-8m"
         }
       ]
     },
