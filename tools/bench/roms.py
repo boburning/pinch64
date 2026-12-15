@@ -9,6 +9,7 @@ Each image is the repository's libdragon compatibility IPL3 fixture
 - product.z64: a cached feedback loop using both halves of a word product.
 - filter.z64: sums and counts interior values in rows of sixteen.
 - dot.z64: accumulates pairs of single-precision products through the data cache.
+- scale.z64: moves integers through scaled floating-point conversions.
 - ring.z64: follows a ring of cached nodes, updating their visit counts.
 - streams.z64: fills bytes, transforms words and copies bytes across warm lines.
 - mapped.z64: the compute loop, fetching and accessing data at KUSEG
@@ -172,6 +173,23 @@ def dot():
     return code + [0] * 16
 
 
+def scale():
+    # Sum floor(1.5 * i), i = 1..8192. Both the inputs and products
+    # are exact binary32 values. The odd products end in one half.
+    code = program_vi() + [lui(T1, 0x2400), mtc0(T1, 12),  # CU1 and FR
+                           lui(T1, 0x3FC0), 0x44892000,  # mtc1 t1, f4
+                           lui(T7, 0xA030)]
+    outer = len(code)
+    code += [addiu(T0, 0, 1), addiu(T2, 0, 0), addiu(T3, 0, 8192)]
+    code += [0x44880000, 0x468000A0,  # mtc1 t0, f0 / cvt.s.w f2, f0
+             0x46041082, 0x4600118D,  # mul.s f2, f2, f4 / trunc.w.s f6, f2
+             0x44093000, addu(T2, T2, T1),  # mfc1 t1, f6 / add into the sum
+             addiu(T3, T3, -1), bne(T3, 0, -8), addiu(T0, T0, 1)]
+    code += [sw(T2, 0, T7), sw(T1, 4, T7)]  # sum, last integer
+    code += branch_back(code, outer)
+    return code + [0] * 16
+
+
 def ring():
     # 64 nodes spaced one cache line apart. Following the next offset
     # visits every node since 17 is relatively prime to 64.
@@ -308,7 +326,7 @@ def main():
     out = pathlib.Path(sys.argv[1])
     out.mkdir(parents=True, exist_ok=True)
     for name, build in [("compute", compute), ("product", product), ("streams", streams),
-                        ("filter", filtered_sum), ("dot", dot), ("ring", ring),
+                        ("filter", filtered_sum), ("dot", dot), ("scale", scale), ("ring", ring),
                         ("mapped", mapped), ("tone", tone), ("idle", idle),
                         ("rsp", rsp), ("rsp-compute", rsp_compute), ("rsp-flag", rsp_flag)]:
         path = out / f"{name}.z64"

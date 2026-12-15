@@ -9,7 +9,11 @@ use super::{
     NativeCpuStats, Operand, OperatingMode, Producer, RunRequest, VirtualAddress, cpu_stall,
     lower_expression, lower_operand,
 };
-use crate::{cop0::Cop0, cop1::Cop1MemoryOp, dcache::DataCache};
+use crate::{
+    cop0::Cop0,
+    cop1::{Cop1Arithmetic, Cop1MemoryOp},
+    dcache::DataCache,
+};
 use pinch64_native::block::{CompiledBlock, Step};
 use std::time::Instant;
 
@@ -117,7 +121,17 @@ fn decode(
     };
     let tag = word >> 26;
     Some(match op.0 {
-        Action::Cop1Binary(operation) => (cop1.binary(index, word, operation), None),
+        // Discovery and every entry require kernel mode, where the
+        // doubleword move forms are also available.
+        Action::Cop1Transfer(transfer) => (cop1.transfer(transfer), None),
+        Action::Cop1Binary(op) => (
+            cop1.arithmetic(index, word, Cop1Arithmetic::Binary(op)),
+            None,
+        ),
+        Action::Cop1Unary(op) => (
+            cop1.arithmetic(index, word, Cop1Arithmetic::Unary(op)),
+            None,
+        ),
         Action::Cop1Memory {
             operation,
             register,
@@ -244,9 +258,8 @@ fn discover(
                     continue;
                 }
                 // No pending interlock may cross a generated backedge.
-                let repeat_when =
-                    (target == pc && producer.is_none() && !matches!(step, Step::Effect { .. }))
-                        .then_some(take_when_true);
+                let repeat_when = (target == pc && producer.is_none() && !floating::is_call(step))
+                    .then_some(take_when_true);
                 steps.extend([
                     Step::Branch {
                         condition,
