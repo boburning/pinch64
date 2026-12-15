@@ -4308,6 +4308,32 @@ fn deferred_draw_allows_resident_updates_but_stops_before_backing_access() {
 }
 
 #[test]
+fn posted_store_follows_the_live_chip_selection() {
+    let mut guest = boot_payload_at(
+        &[
+            0,
+            0,           // warm the instruction line and pay its wait
+            0xad09_0000, // sw t1, 0(t0) to the new address
+            0xad49_0004, // sw t1, 4(t2) to the old one
+        ],
+        VirtualAddress(LOOP_PC.0 - 32),
+    );
+    assert_eq!(guest.run(budget(2)).retired, 2);
+    assert_eq!(guest.cpu_stall.unwrap().pending, 0);
+    relocate_first_chip(&mut guest);
+    guest.cpu.gpr[8] = STREAM_BASE + 0x40_0000;
+    guest.cpu.gpr[9] = STREAM_VALUE;
+    guest.cpu.gpr[10] = STREAM_BASE;
+    assert!(guest.rdram_map().unanswered(STREAM_DATA, 4));
+    let mut control = copy(&guest);
+    let run = guest.run_resident::<true>(&budget(2), 0).unwrap();
+    assert_eq!(run.retired, 1);
+    assert_eq!(&guest.ram[0x2ff0..0x2ff4], &[0, 0, 0x45, 0x67]);
+    assert_eq!(control.run_integer_ir(budget(1)).run.retired, 1);
+    assert_eq!(guest.state_digest(), control.state_digest());
+}
+
+#[test]
 fn posted_store_waits_for_deferred_color_output_in_native_fallback() {
     use crate::RdpWrite;
 
