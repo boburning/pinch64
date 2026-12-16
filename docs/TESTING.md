@@ -648,7 +648,8 @@ cargo test --locked -p pinch64-core --test cartridge_ipl3 \
 unless `--save` supplies its contents.
 It then makes a declared number of VI field requests. By default controller 1
 is connected with no buttons held and ports 2–4 are empty. `--input SCRIPT`
-replays a per-field controller script for ports 1–4 instead. The format is the
+replays a per-field controller script for ports 1–4 instead. JSON `input`
+names which applies; headless never reads host controllers. The format is the
 desktop's `--input` format ([desktop README](../crates/pinch64-desktop/README.md#automation)),
 parsed by the shared `pinch64_host::script`. Field `N` of the script is request
 `N`, counted from 0. A run refuses a script whose `program` line names another
@@ -1017,7 +1018,12 @@ cargo run --locked --release -p pinch64-headless --features rdp -- cartridge run
 
 The JSON form is `{"format": "pinch64-cartridge-run", "version": 2, ...}` with
 `pinch64_version`, `host` (`os`, `arch`), `cartridge_sha256`, `renderer` (device description or `null`),
-`requested_fields`, `fields[]` (`index`, `outcome`, `ticks`, `scanout`:
+`requested_fields`, `input` (`source`: `script` with `--input`, plus
+`script_sha256`, the SHA-256 of the script file's bytes including comments
+and `program`/`start`/`end` lines; or `default` for controller 1 connected
+with nothing held and ports 2–4 empty. `input_sha256` (`--input-digest`)
+instead hashes the states delivered; more `source` values may be added),
+`fields[]` (`index`, `outcome`, `ticks`, `scanout`:
 `null` or `{capture_stage, width, height, rgb_sha256}`, `audio`: `null` or `{frames,
 clock_hz, clocks_per_sample, segments, pcm_sha256, incomplete}`), `audio` (`frames`,
 `pcm_sha256`, `incomplete` for the whole run), `halt` (`null` or `{kind,
