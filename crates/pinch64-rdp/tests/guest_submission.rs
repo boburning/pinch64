@@ -33,11 +33,14 @@ struct Readback {
     probes: Vec<u32>,
 }
 
+/// Delay loop passes between the END store and the readback.
+const WAIT_PASSES: u32 = 100;
+
 /// The first register that receives a probed word.
 const PROBE_REGISTER: u8 = 16;
 
 /// A cartridge test program that sets DPC_START to `LIST` and DPC_END to `end`,
-/// then loads DPC_CURRENT into t2, DPC_STATUS into t3, MI_INTR into t5 and each
+/// waits, then loads DPC_CURRENT into t2, DPC_STATUS into t3, MI_INTR into t5 and each
 /// word at a physical RDRAM address in `probes` into r16 onwards. Returns the
 /// machine, the number of instructions through the END store, and the total.
 fn submitting_machine(end: u32, probes: &[u32]) -> (Machine, u64, u64) {
@@ -49,10 +52,17 @@ fn submitting_machine(end: u32, probes: &[u32]) -> (Machine, u64, u64) {
         0x3c09_0000 | end >> 16,       // lui t1, end >> 16
         0x3529_0000 | (end & 0xffff),  // ori t1, t1, end
         0xad09_0004,                   // sw t1, DPC_END
-        0x8d0a_0008,                   // lw t2, DPC_CURRENT
-        0x8d0b_000c,                   // lw t3, DPC_STATUS
-        0x3c0c_a430,                   // lui t4, 0xa430 (MI registers)
-        0x8d8d_0008,                   // lw t5, MI_INTR
+        // Wait out the DPC's modeled command time and SyncFull drain (140
+        // ticks for these lists) with a fixed loop of at least 300 ticks, so
+        // the retired count is known.
+        0x240f_0000 | WAIT_PASSES, // addiu t7, zero, WAIT_PASSES
+        0x25ef_ffff,               // wait: addiu t7, t7, -1
+        0x15e0_fffe,               // bne t7, zero, wait
+        0,                         // nop
+        0x8d0a_0008,               // lw t2, DPC_CURRENT
+        0x8d0b_000c,               // lw t3, DPC_STATUS
+        0x3c0c_a430,               // lui t4, 0xa430 (MI registers)
+        0x8d8d_0008,               // lw t5, MI_INTR
     ];
     for (index, &address) in probes.iter().enumerate() {
         let kseg1 = 0xa000_0000 | address;
@@ -67,7 +77,9 @@ fn submitting_machine(end: u32, probes: &[u32]) -> (Machine, u64, u64) {
         Machine::load_cartridge_test_program(CartridgeImage::from_bytes(image).unwrap(), ENTRY)
             .unwrap();
     assert!(machine.set_rdp_output(RdpOutput::Host));
-    (machine, 7, words.len() as u64)
+    // The loop's three instructions retire once per pass.
+    let retired = words.len() as u64 + 3 * u64::from(WAIT_PASSES) - 3;
+    (machine, 7, retired)
 }
 
 /// Writes guest bytes into the machine's RDRAM as recorded host input.
