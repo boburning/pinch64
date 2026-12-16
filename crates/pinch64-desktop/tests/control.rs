@@ -1460,7 +1460,9 @@ fn a_step_reports_why_it_stopped() {
 
 /// An `rdp` build that finds no Vulkan device says so instead of passing:
 /// `renderer` is `unavailable`, a drawing guest halts at its first RDP
-/// command and no image is ever available to capture.
+/// command and no image is ever available to capture. Linux only: elsewhere
+/// Granite can open a driver directly (MoltenVK on macOS), which ignores the
+/// loader variables.
 #[cfg(all(feature = "rdp", target_os = "linux"))]
 #[test]
 fn an_rdp_build_without_a_vulkan_device_reports_an_unavailable_renderer() {
@@ -1468,9 +1470,11 @@ fn an_rdp_build_without_a_vulkan_device_reports_an_unavailable_renderer() {
     let rom = dir.join("draw.z64");
     std::fs::write(&rom, probe(true, false)).unwrap();
     let mut command = Desktop::command(&dir, "draw");
-    // The Vulkan loader reads only these manifests, and none exists.
+    // With these set, the loader searches no other driver manifests.
     let missing = dir.join("missing-icd.json");
     command
+        .env_remove("GRANITE_VULKAN_LIBRARY")
+        .env_remove("VK_ADD_DRIVER_FILES")
         .env("VK_ICD_FILENAMES", &missing)
         .env("VK_DRIVER_FILES", &missing)
         .arg("--control")
@@ -1489,6 +1493,7 @@ fn an_rdp_build_without_a_vulkan_device_reports_an_unavailable_renderer() {
     assert_eq!(step["stop"], "halted", "{step}");
     let last = step["fields"].as_array().unwrap().last().unwrap().clone();
     assert_eq!(last["outcome"], "halted", "{last}");
+    assert!(last["halt"].as_str().is_some(), "{last}");
     let observed = client.ok(json!({ "op": "observe" }));
     assert_eq!(observed["renderer"], json!({ "status": "unavailable" }));
     assert_eq!(observed["halted"], last["halt"]);

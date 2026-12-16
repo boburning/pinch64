@@ -1405,26 +1405,44 @@ mod rendered {
         (width, height, &bytes[header_end..])
     }
 
-    /// `--render` without a usable Vulkan device fails before running and
-    /// reports an error, never a field.
+    /// `--render` without a usable Vulkan device fails at the renderer stage
+    /// before any field request. Linux only: elsewhere Granite can open a
+    /// driver directly (MoltenVK on macOS), which ignores the loader variables.
     #[cfg(target_os = "linux")]
     #[test]
     fn render_without_a_vulkan_device_fails_without_fields() {
         let scratch = Scratch::new("render-no-vulkan");
         let rom = scratch.file("rect.z64", &rectangle_image());
-        // The Vulkan loader reads only these manifests, and none exists.
-        let missing = scratch.file("missing-icd.json", b"");
-        std::fs::remove_file(&missing).unwrap();
+        // With these set, the loader searches no other driver manifests.
+        let missing = scratch.0.join("missing-icd.json");
+        let scanout = scratch.0.join("scanout.ppm");
         let (output, json) = run_json_with(
             Command::new(env!("CARGO_BIN_EXE_pinch64"))
+                .env_remove("GRANITE_VULKAN_LIBRARY")
+                .env_remove("VK_ADD_DRIVER_FILES")
                 .env("VK_ICD_FILENAMES", &missing)
                 .env("VK_DRIVER_FILES", &missing),
             &rom,
-            &["--render", "--fields", "3"],
+            &[
+                "--render",
+                "--fields",
+                "3",
+                "--scanout",
+                scanout.to_str().unwrap(),
+            ],
         );
         assert_eq!(output.status.code(), Some(1));
-        assert_eq!(json["outcome"], "error", "{json}");
-        assert!(json.get("fields").is_none(), "{json}");
+        assert_eq!(
+            json,
+            serde_json::json!({
+                "format": "pinch64-cartridge-startup",
+                "version": 1,
+                "outcome": "error",
+                "stage": "renderer",
+                "requests_attempted": 0,
+            })
+        );
+        assert!(!scanout.exists());
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(
             stderr.contains("--render: no usable Vulkan device"),
