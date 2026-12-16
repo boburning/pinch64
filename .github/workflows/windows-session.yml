@@ -48,9 +48,12 @@ jobs:
           cargo test --locked -p pinch64-desktop --features native-cpu
           --test cartridge --test control
       - name: Exercise overlapping SDL save writers
-        run: >-
-          cargo test --locked -p pinch64-desktop --features native-cpu
-          --bin pinch64-desktop overlapping_save_writers_preserve_the_first_publication
+        run: |
+          $case = 'cartridge::tests::overlapping_save_writers_preserve_the_first_publication'
+          cargo test --locked -p pinch64-desktop --features native-cpu --bin pinch64-desktop -- --exact $case --format pretty --color never |
+            Tee-Object -Variable results
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($results -cnotcontains "test $case ... ok") { throw "No passing result for $case" }
       - name: Check Qt save conflicts and recovery without the Qt SDK
         run: >-
           cargo test --locked -p pinch64-qt --features player --lib
@@ -58,7 +61,9 @@ jobs:
       - name: Exercise a save linked across directories
         env:
           SDL_RENDER_DRIVER: software
-        run: >-
-          cargo test --locked -p pinch64-desktop --features native-cpu
-          --test control a_contested_save_rechecks_the_winning_bytes_before_retrying
-          -- --ignored
+        run: |
+          $case = 'a_contested_save_rechecks_the_winning_bytes_before_retrying'
+          cargo test --locked -p pinch64-desktop --features native-cpu --test control -- --ignored --exact $case --format pretty --color never |
+            Tee-Object -Variable results
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($results -cnotcontains "test $case ... ok") { throw "No passing result for $case" }
