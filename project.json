@@ -1,0 +1,582 @@
+{
+  "schema": 1,
+  "project": "https://github.com/users/boburning/projects/3",
+  "read_started_at": "2026-12-16T19:37:51.580695+00:00",
+  "issues": {
+    "1": {
+      "status": "Done",
+      "priority": null,
+      "size": null
+    },
+    "2": {
+      "status": "Done",
+      "priority": null,
+      "size": null
+    },
+    "3": {
+      "status": "In progress",
+      "priority": null,
+      "size": null
+    },
+    "4": {
+      "status": "Backlog",
+      "priority": null,
+      "size": null
+    },
+    "5": {
+      "status": "In progress",
+      "priority": null,
+      "size": null
+    },
+    "6": {
+      "status": "Backlog",
+      "priority": null,
+      "size": null
+    },
+    "7": {
+      "status": "Backlog",
+      "priority": null,
+      "size": null
+    },
+    "8": {
+      "status": "Backlog",
+      "priority": null,
+      "size": null
+    },
+    "9": {
+      "status": "In progress",
+      "priority": null,
+      "size": null
+    },
+    "10": {
+      "status": "In progress",
+      "priority": null,
+      "size": null
+    },
+    "11": {
+      "status": "In progress",
+      "priority": null,
+      "size": null
+    },
+    "12": {
+      "status": "Backlog",
+      "priority": null,
+      "size": null
+    },
+    "13": {
+      "status": "In progress",
+      "priority": null,
+      "size": null
+    },
+    "14": {
+      "status": "Backlog",
+      "priority": null,
+      "size": null
+    },
+    "15": {
+      "status": "Ready",
+      "priority": null,
+      "size": null
+    },
+    "17": {
+      "status": "Done",
+      "priority": null,
+      "size": null
+    },
+    "18": {
+      "status": "Done",
+      "priority": null,
+      "size": null
+    },
+    "19": {
+      "status": "Done",
+      "priority": null,
+      "size": null
+    },
+    "20": {
+      "status": "Done",
+      "priority": null,
+      "size": null
+    },
+    "21": {
+      "status": "Done",
+      "priority": null,
+      "size": null
+    },
+    "22": {
+      "status": "Done",
+      "priority": null,
+      "size": null
+    },
+    "23": {
+      "status": "Done",
+      "priority": null,
+      "size": null
+    },
+    "24": {
+      "status": "Done",
+      "priority": null,
+      "size": null
+    },
+    "25": {
+      "status": "Done",
+      "priority": null,
+      "size": null
+    },
+    "26": {
+      "status": "In progress",
+      "priority": null,
+      "size": null
+    },
+    "27": {
+      "status": "Done",
+      "priority": null,
+      "size": null
+    },
+    "28": {
+      "status": "Done",
+      "priority": null,
+      "size": null
+    },
+    "29": {
+      "status": "In progress",
+      "priority": null,
+      "size": null
+    },
+    "30": {
+      "status": "In progress",
+      "priority": null,
+      "size": null
+    },
+    "31": {
+      "status": "Done",
+      "priority": null,
+      "size": null
+    },
+    "32": {
+      "status": "Done",
+      "priority": null,
+      "size": null
+    },
+    "33": {
+      "status": "Done",
+      "priority": null,
+      "size": null
+    },
+    "34": {
+      "status": "In progress",
+      "priority": null,
+      "size": null
+    },
+    "35": {
+      "status": "In progress",
+      "priority": null,
+      "size": null
+    },
+    "36": {
+      "status": "In progress",
+      "priority": null,
+      "size": null
+    },
+    "37": {
+      "status": "Backlog",
+      "priority": null,
+      "size": null
+    },
+    "38": {
+      "status": "In progress",
+      "priority": null,
+      "size": null
+    },
+    "39": {
+      "status": "In progress",
+      "priority": null,
+      "size": null
+    },
+    "40": {
+      "status": "In progress",
+      "priority": null,
+      "size": null
+    },
+    "41": {
+      "status": "In progress",
+      "priority": null,
+      "size": null
+    },
+    "52": {
+      "status": "Done",
+      "priority": null,
+      "size": null
+    },
+    "291": {
+      "status": "Done",
+      "priority": null,
+      "size": null
+    },
+    "297": {
+      "status": "Done",
+      "priority": null,
+      "size": null
+    },
+    "334": {
+      "status": "Done",
+      "priority": null,
+      "size": null
+    },
+    "336": {
+      "status": "Done",
+      "priority": null,
+      "size": null
+    },
+    "343": {
+      "status": "Done",
+      "priority": null,
+      "size": null
+    },
+    "344": {
+      "status": "Done",
+      "priority": null,
+      "size": null
+    },
+    "348": {
+      "status": "Done",
+      "priority": null,
+      "size": null
+    },
+    "350": {
+      "status": "Done",
+      "priority": null,
+      "size": null
+    },
+    "370": {
+      "status": "In progress",
+      "priority": null,
+      "size": null
+    },
+    "376": {
+      "status": "Done",
+      "priority": null,
+      "size": null
+    },
+    "377": {
+      "status": "Done",
+      "priority": null,
+      "size": null
+    },
+    "384": {
+      "status": "Done",
+      "priority": null,
+      "size": null
+    },
+    "386": {
+      "status": "Done",
+      "priority": null,
+      "size": null
+    },
+    "387": {
+      "status": "Done",
+      "priority": null,
+      "size": null
+    },
+    "388": {
+      "status": "Done",
+      "priority": null,
+      "size": null
+    },
+    "389": {
+      "status": "Done",
+      "priority": null,
+      "size": null
+    },
+    "391": {
+      "status": "Backlog",
+      "priority": null,
+      "size": null
+    },
+    "397": {
+      "status": "Done",
+      "priority": null,
+      "size": null
+    },
+    "398": {
+      "status": "Backlog",
+      "priority": null,
+      "size": null
+    },
+    "399": {
+      "status": "Backlog",
+      "priority": null,
+      "size": null
+    },
+    "400": {
+      "status": "Backlog",
+      "priority": null,
+      "size": null
+    },
+    "401": {
+      "status": "Backlog",
+      "priority": null,
+      "size": null
+    },
+    "402": {
+      "status": "Backlog",
+      "priority": null,
+      "size": null
+    },
+    "403": {
+      "status": "Backlog",
+      "priority": null,
+      "size": null
+    },
+    "404": {
+      "status": "Backlog",
+      "priority": null,
+      "size": null
+    },
+    "405": {
+      "status": "Backlog",
+      "priority": null,
+      "size": null
+    },
+    "406": {
+      "status": "Backlog",
+      "priority": null,
+      "size": null
+    },
+    "407": {
+      "status": "Backlog",
+      "priority": null,
+      "size": null
+    },
+    "408": {
+      "status": "Done",
+      "priority": null,
+      "size": null
+    },
+    "409": {
+      "status": "Backlog",
+      "priority": null,
+      "size": null
+    },
+    "411": {
+      "status": "Backlog",
+      "priority": null,
+      "size": null
+    },
+    "412": {
+      "status": "Backlog",
+      "priority": null,
+      "size": null
+    },
+    "413": {
+      "status": "Backlog",
+      "priority": null,
+      "size": null
+    },
+    "414": {
+      "status": "Backlog",
+      "priority": null,
+      "size": null
+    },
+    "416": {
+      "status": "Done",
+      "priority": null,
+      "size": null
+    },
+    "418": {
+      "status": "Backlog",
+      "priority": null,
+      "size": null
+    },
+    "419": {
+      "status": "Backlog",
+      "priority": null,
+      "size": null
+    },
+    "420": {
+      "status": "Backlog",
+      "priority": null,
+      "size": null
+    },
+    "421": {
+      "status": "Backlog",
+      "priority": null,
+      "size": null
+    },
+    "422": {
+      "status": "Backlog",
+      "priority": null,
+      "size": null
+    },
+    "423": {
+      "status": "Backlog",
+      "priority": null,
+      "size": null
+    },
+    "424": {
+      "status": "Backlog",
+      "priority": null,
+      "size": null
+    },
+    "428": {
+      "status": "Done",
+      "priority": null,
+      "size": null
+    },
+    "449": {
+      "status": "Done",
+      "priority": null,
+      "size": null
+    },
+    "450": {
+      "status": "Done",
+      "priority": null,
+      "size": null
+    },
+    "452": {
+      "status": "Done",
+      "priority": null,
+      "size": null
+    },
+    "453": {
+      "status": "Done",
+      "priority": null,
+      "size": null
+    },
+    "454": {
+      "status": "In progress",
+      "priority": null,
+      "size": null
+    },
+    "469": {
+      "status": "Done",
+      "priority": null,
+      "size": null
+    },
+    "497": {
+      "status": "Backlog",
+      "priority": null,
+      "size": null
+    },
+    "499": {
+      "status": "Backlog",
+      "priority": null,
+      "size": null
+    },
+    "553": {
+      "status": "Done",
+      "priority": null,
+      "size": null
+    },
+    "562": {
+      "status": "Done",
+      "priority": null,
+      "size": null
+    },
+    "564": {
+      "status": "Done",
+      "priority": null,
+      "size": null
+    },
+    "590": {
+      "status": "Backlog",
+      "priority": null,
+      "size": null
+    },
+    "591": {
+      "status": "Done",
+      "priority": null,
+      "size": null
+    },
+    "641": {
+      "status": "Verification",
+      "priority": null,
+      "size": null
+    },
+    "719": {
+      "status": "Done",
+      "priority": null,
+      "size": null
+    },
+    "773": {
+      "status": "Done",
+      "priority": null,
+      "size": null
+    },
+    "814": {
+      "status": "Done",
+      "priority": null,
+      "size": null
+    },
+    "835": {
+      "status": "Done",
+      "priority": null,
+      "size": null
+    },
+    "840": {
+      "status": "Done",
+      "priority": null,
+      "size": null
+    },
+    "973": {
+      "status": "Backlog",
+      "priority": null,
+      "size": null
+    },
+    "993": {
+      "status": "Done",
+      "priority": null,
+      "size": null
+    },
+    "1101": {
+      "status": "Done",
+      "priority": null,
+      "size": null
+    },
+    "1214": {
+      "status": "Done",
+      "priority": null,
+      "size": null
+    },
+    "1217": {
+      "status": "Done",
+      "priority": null,
+      "size": null
+    },
+    "1242": {
+      "status": "Backlog",
+      "priority": null,
+      "size": null
+    },
+    "1261": {
+      "status": "Verification",
+      "priority": null,
+      "size": null
+    },
+    "1262": {
+      "status": "Done",
+      "priority": null,
+      "size": null
+    },
+    "1263": {
+      "status": "Done",
+      "priority": null,
+      "size": null
+    },
+    "1264": {
+      "status": "In progress",
+      "priority": null,
+      "size": null
+    },
+    "1315": {
+      "status": "Backlog",
+      "priority": null,
+      "size": null
+    },
+    "1328": {
+      "status": "Verification",
+      "priority": null,
+      "size": null
+    }
+  }
+}
