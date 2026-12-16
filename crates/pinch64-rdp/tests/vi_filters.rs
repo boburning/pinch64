@@ -51,8 +51,10 @@
 //! dither and AA filters read when fetching the next source line for a lerp,
 //! on the second of two output lines that share a source line, when the next
 //! output line moves on. The 32-bit antialiasing fixture observes it at
-//! 0.5 and 0.75 line steps, where the next source line is filtered with the
-//! quirk and lerped in. The other fixtures do not: the resampling fixtures
+//! 0.5, 0.75 and about 0.33 line steps, where the next source line is
+//! filtered with the quirk and lerped in. This models angrylion with one
+//! worker; with several, each worker carries the quirk state from its own
+//! previous line. The other fixtures do not: the resampling fixtures
 //! run neither filter, replicate mode never uses the next line, and the
 //! 16-bit antialiasing fixture steps whole lines.
 //!
@@ -402,7 +404,8 @@ fn antialiasing_blends_partial_coverage_toward_full_neighbors() {
     }
 }
 
-/// angrylion `video_filter32`: the antialiased channels of the 32-bit pixel
+/// angrylion `vi_fetch_filter32` with the dither filter off, which applies
+/// `video_filter32` below full coverage: the channels of the 32-bit pixel
 /// at (`x`, `y`) with the given coverage. `fetch_quirk` replaces the lower
 /// neighbors with the two-left and two-right ones.
 fn antialias32(
@@ -465,9 +468,11 @@ fn antialiasing_32_bit_rounds_and_follows_the_fetch_quirk_between_lines() {
     }
     // Whole lines; two output lines per source line, where the second of
     // each pair fetches the next source line with the quirk and lerps it in
-    // by half; and a 0.75 step, where only some fractional lines share their
-    // source line with the line before.
-    for y_step in [0x400, 0x200, 0x300] {
+    // by half; a 0.75 step, where only some fractional lines share their
+    // source line with the line before; and a step of about a third, where
+    // three output lines can share one source line and only the last of
+    // them takes the quirk.
+    for y_step in [0x400, 0x200, 0x300, 0x155] {
         let mut rdp = renderer();
         rdp.rdram().unwrap().write(FB as usize, &bytes).unwrap();
         program_vi(&mut rdp, TYPE_32 | AA_RESAMPLE_EXTRA, width, 0x400, y_step);
