@@ -16,13 +16,13 @@ pub(super) enum CountRead {
 #[derive(Clone, Copy)]
 pub(super) struct Sample {
     reg: usize,
-    offset: u64,
+    offset: [u64; 3],
 }
 
 pub(super) enum SampleUse {
     Independent,
     Overwrite,
-    Save(u64),
+    Save([u64; 3]),
 }
 
 impl Sample {
@@ -71,7 +71,7 @@ impl Machine {
         pc: VirtualAddress,
         reg: usize,
         gpr: &mut [u64; 32],
-        offset: u64,
+        offset: [u64; 3],
     ) -> Option<CountRead> {
         // This is a placeholder for the varying sample. Only the sign of
         // the guarded difference or a projected final SW may observe it.

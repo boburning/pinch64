@@ -69,16 +69,73 @@ fn immediate_argument(word: u32) -> bool {
     word & 0xffe0_0000 == 0x2400_0000 // ADDIU rt, zero, imm
 }
 
+// A word read can put the next lap in a different phase of the
+// three-clock RCP schedule. Propagate each possible starting phase
+// through the reads, including the issue clocks and earlier interlocks.
+#[derive(Default)]
+struct Waits {
+    fixed: u64,
+    reads: [u64; 3],
+}
+
+impl Waits {
+    fn read(&mut self, issued: u64, port: cpu_stall::RcpReadPort) {
+        for (phase, waits) in self.reads.iter_mut().enumerate() {
+            let at = phase as u64 + issued + self.fixed + *waits;
+            *waits += u64::from(port.word_read(at));
+        }
+    }
+
+    fn elapsed(&self, issued: u64, timed: bool) -> [u64; 3] {
+        if timed {
+            self.reads.map(|waits| waits + self.fixed + issued)
+        } else {
+            [issued; 3]
+        }
+    }
+}
+
+// Return complete laps, elapsed ticks and the start offset of the last
+// lap. Once a phase recurs, the costs up to its next visit repeat.
+// Inspect at most three phases before skipping whole cycles, then
+// consume the remaining prefix without crossing the original limit.
+fn fit_laps(period: [u64; 3], now: u64, limit: u64) -> (u64, u64, u64) {
+    let mut seen = [None; 3];
+    let (mut laps, mut elapsed, mut last) = (0, 0, 0);
+    loop {
+        let phase = ((now + elapsed) % 3) as usize;
+        let duration = period[phase];
+        if duration > limit - elapsed {
+            return (laps, elapsed, last);
+        }
+        if let Some((previous, start)) = seen[phase] {
+            let cycle = elapsed - start;
+            let copies = (limit - elapsed) / cycle;
+            if copies > 0 {
+                laps += copies * (laps - previous);
+                elapsed += copies * cycle;
+                last += copies * cycle;
+                continue;
+            }
+        } else {
+            seen[phase] = Some((laps, elapsed));
+        }
+        last = elapsed;
+        elapsed += duration;
+        laps += 1;
+    }
+}
+
 #[derive(Debug, PartialEq)]
 struct Stamp {
     address: VirtualAddress,
     physical: PhysicalAddress,
-    offset: u64,
+    offset: [u64; 3],
 }
 
 #[derive(Debug, PartialEq)]
 pub(super) struct Poll {
-    iterations: u64,
+    last_start: u64,
     retired: u64,
     stalls: u64,
     stamp: Option<Stamp>,
@@ -86,12 +143,11 @@ pub(super) struct Poll {
 
 impl Poll {
     pub(super) fn repeat(self, machine: &mut Machine) -> (u64, u64) {
-        let period = self.retired + self.stalls;
-        let iterations = self.iterations;
         if let Some(stamp) = self.stamp {
             // No other access in any iteration can see this word. Re-sample
             // at the final MFC0, preserving Count wrap, hold and phase.
-            let last = machine.cpu.time.ticks() + (iterations - 1) * period + stamp.offset;
+            let start = machine.cpu.time.ticks() + self.last_start;
+            let last = start + stamp.offset[(start % 3) as usize];
             let value = machine
                 .cop0
                 .as_ref()
@@ -104,7 +160,7 @@ impl Poll {
                 .expect("poll checked resident line")
                 .write(stamp.physical, &value.to_be_bytes());
         }
-        (iterations * self.retired, iterations * self.stalls)
+        (self.retired, self.stalls)
     }
 }
 
@@ -190,7 +246,8 @@ impl Machine {
         let mut resume = None;
         let mut producer: Option<Producer> = None;
         let mut sample: Option<Sample> = None;
-        let mut stalls = 0u64;
+        let mut waits = Waits::default();
+        let timed = self.cpu_stall.is_some();
         let mut needs_status = leading;
         for retired in 1..=MAX_ISSUES {
             if !pc.is_kseg0() || !pc.0.is_multiple_of(4) {
@@ -199,7 +256,7 @@ impl Machine {
             let word = cache.read(pc, pc.direct_physical(true)?)?;
             let stored = matches!(producer, Some(Producer::CachedStore));
             if let Some(previous) = producer.take() {
-                stalls += u64::from(previous.internal_wait(word));
+                waits.fixed += u64::from(previous.internal_wait(word));
             }
             let op = IntegerOp::lower(word, Some(&cop0))?;
             if !matches!(
@@ -241,7 +298,7 @@ impl Machine {
                     if likely && !taken {
                         // An annul costs a clock on the timed CPU and never retires.
                         next = VirtualAddress(pc.0 + 8);
-                        stalls += 1;
+                        waits.fixed += 1;
                     } else {
                         resume = Some(VirtualAddress(if taken {
                             next.0.wrapping_add_signed(4 * i64::from(displacement))
@@ -256,7 +313,12 @@ impl Machine {
                         && self.cpu_stall.is_some()
                         && slot.is_none() =>
                 {
-                    match self.poll_count_read(pc, reg, &mut gpr, retired - 1 + stalls)? {
+                    match self.poll_count_read(
+                        pc,
+                        reg,
+                        &mut gpr,
+                        waits.elapsed(retired - 1, timed),
+                    )? {
                         CountRead::Deadline(ticks) => available = available.min(ticks),
                         CountRead::Sample(s) => sample = Some(s),
                     }
@@ -279,7 +341,7 @@ impl Machine {
                             return None;
                         }
                         cop0.write_latch = source;
-                        stalls += u64::from(cpu_stall::COP0_WRITE);
+                        waits.fixed += u64::from(cpu_stall::COP0_WRITE);
                     } else if reg != 0 {
                         gpr[reg] = super::sign_extend_word(cop0.status);
                         producer = Some(Producer::Cop0(reg));
@@ -305,7 +367,7 @@ impl Machine {
                         }
                         let rsp = self.rsp.as_ref()?;
                         let value = if !leading && let Some(word) = rsp.read_local_word(p) {
-                            stalls += u64::from(cpu_stall::SP_LOCAL_LOAD);
+                            waits.read(retired - 1, cpu_stall::RcpReadPort::SpLocal);
                             producer = Some(Producer::Load(output));
                             word
                         } else {
@@ -316,7 +378,12 @@ impl Machine {
                                 return None;
                             }
                             needs_status = false;
-                            stalls += u64::from(cpu_stall::UNCACHED_ACCESS);
+                            if register == Rsp::SP_STATUS {
+                                waits.read(retired - 1, cpu_stall::RcpReadPort::SpStatus);
+                                producer = Some(Producer::Load(output));
+                            } else {
+                                waits.fixed += u64::from(cpu_stall::UNCACHED_ACCESS);
+                            }
                             rsp.status_or_pc(register)?
                         };
                         gpr[output] = super::sign_extend_word(value);
@@ -354,14 +421,15 @@ impl Machine {
             {
                 return None;
             }
-            let stalls = if self.cpu_stall.is_some() { stalls } else { 0 };
-            let iterations = available / (retired + stalls);
+            let (iterations, elapsed, last_start) =
+                fit_laps(waits.elapsed(retired, timed), now.ticks(), available);
+            let retired = iterations * retired;
             // The caller requires at least four retirements. Check before
             // repeat() can commit a final Count sample to the data cache.
-            return (iterations * retired >= 4).then_some(Poll {
-                iterations,
+            return (retired >= 4).then_some(Poll {
+                last_start,
                 retired,
-                stalls,
+                stalls: elapsed - retired,
                 stamp: lines.stamp,
             });
         }

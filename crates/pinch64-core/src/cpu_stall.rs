@@ -122,9 +122,6 @@ pub(crate) const UNCACHED_ACCESS: u32 = 38;
 /// Accu64 #1491: 128 additional opcodes in idle SP memory cost about
 /// 1,920 Count. Include one issue tick per instruction.
 pub(crate) const SP_LOCAL_FETCH: u32 = 30 - 1;
-/// Accu64 #1492: 32 spaced LW add 432 Count over arithmetic.
-/// An immediate consumer adds a further clock in #1491.
-pub(crate) const SP_LOCAL_LOAD: u32 = 27;
 /// Settled PIF RAM word load. Accu64's warmed probes take about
 /// 1,000 Count at two CPU ticks per Count, including the issue tick.
 pub(crate) const PIF_RAM_LOAD: u32 = 2_000 - 1;
@@ -147,9 +144,14 @@ fn rcp_service_ticks(now: u64, rcp_clocks: u32) -> u32 {
     ((admission + rcp_clocks) * 3).div_ceil(2) - phase
 }
 
-/// The warm uncached word read service of an RCP register port.
+/// The warm uncached word read service of an RCP port.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum RcpRegisterPort {
+pub(crate) enum RcpReadPort {
+    /// Accu64 SPR1: isolated SP_STATUS and SP_DMA_BUSY reads take
+    /// 26, 26 and 27 CPU clocks including four issues and a use wait.
+    SpStatus,
+    /// SPR1: the same bracket takes 32, 32 and 33 in DMEM and IMEM.
+    SpLocal,
     /// Accu64 #1531. A dependent DPC_CURRENT read adds 22–23 CPU
     /// clocks over a register copy. Allow one for the load interlock.
     Dpc,
@@ -169,11 +171,14 @@ pub(crate) enum RcpRegisterPort {
     Mips,
 }
 
-impl RcpRegisterPort {
+impl RcpReadPort {
     /// Extra CPU clocks beyond issue, without the load interlock.
     pub(crate) fn word_read(self, now: u64) -> u32 {
         match self {
-            Self::Dpc | Self::VideoOrAudio | Self::Serial => rcp_service_ticks(now, 14),
+            Self::Dpc | Self::VideoOrAudio | Self::Serial | Self::SpStatus => {
+                rcp_service_ticks(now, 14)
+            }
+            Self::SpLocal => rcp_service_ticks(now, 18),
             Self::Mips => 11,
         }
     }

@@ -1295,7 +1295,7 @@ impl Machine {
         &self,
         cop0: &Cop0,
         request: &RunRequest,
-    ) -> Option<(u64, Option<cpu_stall::RcpRegisterPort>)> {
+    ) -> Option<(u64, Option<cpu_stall::RcpReadPort>)> {
         let pc = self.cpu.pc;
         if self.cpu_stall.is_none()
             || cop0.address_mode().0 != OperatingMode::Kernel
@@ -3158,7 +3158,7 @@ impl Machine {
             // Charge the base read only once the port grants the load.
             // Fetches have no measured data-port hold.
             self.charge_stall(if access == Access::Load {
-                cpu_stall::SP_LOCAL_LOAD
+                cpu_stall::RcpReadPort::SpLocal.word_read(self.cpu.time.ticks())
             } else if self.rsp_or_dma_active() {
                 cpu_stall::UNCACHED_ACCESS
             } else {
@@ -4178,38 +4178,45 @@ impl Machine {
         Ok(mapped)
     }
 
-    /// The measured warm service for a successful word read of a DPC, MI,
-    /// VI, AI or SI register, including mirrors.
+    /// Warm service for the measured register ports, including mirrors.
     fn rcp_register_word(
         &self,
         physical: PhysicalAddress,
         width: usize,
-    ) -> Option<cpu_stall::RcpRegisterPort> {
-        use cpu_stall::RcpRegisterPort;
+    ) -> Option<cpu_stall::RcpReadPort> {
+        use crate::rsp::Rsp;
+        use cpu_stall::RcpReadPort;
         if width != 4 {
             return None;
         }
-        if self.dp.is_some() && crate::dp::Dpc::register(physical.0).is_some() {
-            Some(RcpRegisterPort::Dpc)
+        if self.rsp.is_some()
+            && matches!(
+                Rsp::register_address(physical),
+                Some(Rsp::SP_STATUS | Rsp::SP_DMA_BUSY)
+            )
+        {
+            Some(RcpReadPort::SpStatus)
+        } else if self.dp.is_some() && crate::dp::Dpc::register(physical.0).is_some() {
+            Some(RcpReadPort::Dpc)
         } else if self
             .mi
             .as_ref()
             .is_some_and(|mi| mi.read_word(physical, 0).is_some())
         {
-            Some(RcpRegisterPort::Mips)
+            Some(RcpReadPort::Mips)
         } else if self.vi.is_some() && crate::vi::Vi::register(physical).is_some()
             || self
                 .cartridge_ai
                 .as_ref()
                 .is_some_and(|ai| Ai::register(physical).and_then(|r| ai.read(r)).is_some())
         {
-            Some(RcpRegisterPort::VideoOrAudio)
+            Some(RcpReadPort::VideoOrAudio)
         } else if self
             .cartridge_si
             .as_ref()
             .is_some_and(|si| Si::register(physical).and_then(|r| si.read(r)).is_some())
         {
-            Some(RcpRegisterPort::Serial)
+            Some(RcpReadPort::Serial)
         } else {
             None
         }

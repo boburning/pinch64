@@ -378,6 +378,15 @@ an event before dependent use, a DMA beat between reads and a load
 while the RSP runs. Rerun the cold IPL3 stops below when changing local
 memory timing.
 
+For CPU reads of SP_STATUS, SP_DMA_BUSY, DMEM and IMEM, run
+`cargo test --locked -p pinch64-core --lib boot::tests::sp_read_phase`.
+Use Count stamps with both opening halves and three RCP phases. Check
+the common slow phase, including through paired and 32-load local
+chains, against register-only controls. Change the Count origin. Check
+SP_STATUS before and through use with the RSP stopped and running.
+Run `boot::tests::sp_dmem_read` for a held load requested on a short
+phase and granted on a long phase.
+
 For SP DMA start and row timing run
 `cargo test --locked -p pinch64-core --lib boot::tests::sp_dma_timing`
 and `cargo test --locked -p pinch64-core --test sp_dma`. Mirror the
@@ -1619,7 +1628,9 @@ idle SP register and local reads separately. Check the last dirty
 timestamp through Count wrap on alternating clock phases and confirm
 the backing RAM is untouched. Compare a deadline just before, at and
 after a whole iteration with single-instruction requests. Stop during
-an SP_STATUS wait, restore and reach expiry. Require refusal for an
+an SP_STATUS wait, restore and reach expiry. Include a path with
+different lap lengths and verify the stored sample against the
+actual start of the final lap. Require refusal for an
 overlapping load on either side of the timestamp, a watched SP word,
 a semaphore read, a running RSP or active SP DMA. The
 [`deadline` workload](../tools/bench/README.md) checks the age of the
