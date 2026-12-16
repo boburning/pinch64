@@ -13,6 +13,23 @@ fn fixture(words: &[u32]) -> Machine {
     Machine::load_cartridge_test_program(CartridgeImage::from_bytes(image).unwrap(), ENTRY).unwrap()
 }
 
+/// Insert `count` NOPs before each listed word index. These programs
+/// retire one instruction per CPU tick. A transfer's first beat lands
+/// 25 ticks after its length write, and a row's first beat at least 19
+/// ticks after the previous row's first beat and 2 after its last.
+fn with_nops(words: &[u32], gaps: &[(usize, usize)]) -> Vec<u32> {
+    let mut program = Vec::new();
+    for (index, &word) in words.iter().enumerate() {
+        for &(at, count) in gaps {
+            if at == index {
+                program.extend(std::iter::repeat_n(0, count));
+            }
+        }
+        program.push(word);
+    }
+    program
+}
+
 fn run(machine: &mut Machine, instructions: u64) {
     assert_eq!(
         machine.run(RunRequest {
@@ -68,6 +85,8 @@ fn aligned_rows_wrap_inside_imem_and_replay_between_beats() {
         0x8d5a_1010,
         0x8d5b_0000, // DMEM untouched
     ];
+    // Wait for the first beat, then for the second row's first beat.
+    let words = with_nops(&words, &[(22, 23), (26, 15)]);
     let mut machine = fixture(&words);
     run(&mut machine, 22);
     let mid = machine.snapshot();
@@ -138,6 +157,9 @@ fn snapshots_preserve_a_queued_write_until_active_read_completes() {
         0x8d11_0000,
         0x8d12_0004,
     ];
+    // Wait out the first transfer's start and beats. The queued write's
+    // beat follows 19 ticks after the read's last row started.
+    let words = with_nops(&words, &[(24, 23), (26, 3)]);
     let mut machine = fixture(&words);
     run(&mut machine, 16);
     let queued = machine.snapshot();
@@ -234,11 +256,13 @@ fn cpu_and_rsp_share_dma_registers_without_advancing_cpu_time_on_rsp_run() {
         0xad4b_0010, // release HALT
         0x8d4c_0018, // CPU sees same busy indicator
         0x8d4d_0000, // active SP pointer
-        0x8d4e_0018, // idle after first two CPU retirements
+        0x8d4e_0018, // idle 25 CPU retirements after the RSP's write
         0x8d4f_0000, // advanced SP pointer
         0x8d10_0000, // RSP previously observed BUSY = 1
         0x8d11_0008, // DMA wrote the authored RDRAM word
     ];
+    // The beat lands 25 CPU ticks after the RSP's length write.
+    let words = with_nops(&words, &[(30, 23)]);
     let mut machine = fixture(&words);
     run(&mut machine, 28);
     assert_eq!(
@@ -249,7 +273,7 @@ fn cpu_and_rsp_share_dma_registers_without_advancing_cpu_time_on_rsp_run() {
         })
     );
     assert_eq!(machine.observe_cpu().time.ticks(), 28);
-    run(&mut machine, 6);
+    run(&mut machine, 6 + 23);
     let cpu = machine.observe_cpu();
     for (reg, value) in [(12, 1), (13, 8), (14, 0), (15, 16), (16, 1), (17, 0x5555)] {
         assert_eq!(cpu.register(reg), Some(value), "r{reg}");
@@ -296,7 +320,8 @@ fn cpu_and_rsp_writes_to_dma_status_mirrors_leave_the_active_and_queued_dma_inta
         0x240b_003f,
         0xad0b_0008, // start 64 bytes RDRAM -> DMEM
     ]);
-    let first_finished = words.len() - 1 + 16; // eight beats of two ticks
+    // A 25-tick start, then eight beats of two ticks.
+    let first_finished = words.len() - 1 + 25 + 14;
     words.extend([
         0x240b_0010,
         0xad0b_0000,
@@ -311,7 +336,8 @@ fn cpu_and_rsp_writes_to_dma_status_mirrors_leave_the_active_and_queued_dma_inta
         0xad0b_0010, // release RSP HALT
     ]);
     let released = words.len() as u64;
-    words.resize(first_finished + 2, 0); // the queued one-beat transfer follows
+    // The queued one-beat transfer follows 19 ticks after the first beat.
+    words.resize(first_finished + 5, 0);
     words.extend([
         0x8d54_0080, // RSP readback of FULL
         0x8d55_0084, // RSP readback of BUSY
@@ -374,7 +400,8 @@ fn absent_rdram_supplies_zero_without_aliasing_populated_rdram() {
         0x240b_0fff,
         0xad2b_0008, // the authenticated IPL3 clear geometry
     ];
-    words.extend([0; 1023]);
+    // A 25-tick start and 512 beats of two ticks.
+    words.extend([0; 23 + 1023]);
     words.extend([
         0x8d2c_0018,
         0x8d0d_1000,

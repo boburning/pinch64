@@ -534,8 +534,9 @@ fn local_rsp_prefix_leaves_the_dma_shuttle_on_its_own_tick() {
     for (pclocks, dma, word) in [
         (7, false, 0),
         (8, true, 0),
-        (9, true, 0),
-        (10, false, 0x1234_5678),
+        (31, true, 0),
+        (32, true, 0),
+        (33, false, 0x1234_5678),
     ] {
         let [mut control, mut candidate] = variants(&machine.snapshot());
         let request = request(pclocks);

@@ -540,10 +540,9 @@ fn ai_activity_pairs_only_the_latest_sp_write_with_each_submission() {
         0xad2d_0004, // SP_DRAM_ADDR
         0x340e_000f,
         0xad2e_000c, // SP_WR_LEN starts two beats from DMEM to RDRAM
-        0,
-        0,
-        0,
     ];
+    // The beats land 25 and 27 ticks after each length write.
+    words.resize(words.len() + 26, 0);
     let first_dma = words.len() as u64;
     words.extend([
         0x340f_0010,
@@ -554,6 +553,7 @@ fn ai_activity_pairs_only_the_latest_sp_write_with_each_submission() {
         0xad0f_0010, // AI_DACRATE
         0xad0d_0000, // AI_DRAM_ADDR
     ]);
+    words.resize(words.len() + 23, 0);
     let second_dma = words.len() as u64;
     words.extend([
         0xad6c_0000 | (BUFFER + 4), // overwrite a silent SP frame with signal
@@ -686,9 +686,9 @@ fn ai_pi_and_sp_dma_share_the_same_buffer_on_one_retirement() {
         let second_sample = queued_at + 309;
         // Four PI page starts at 15 RCP clocks and eight halfwords at two
         // clocks give 114 CPU ticks. Setup and writeback add 19. The SP
-        // beat is due one retirement after its start store.
+        // beat is due 24 retirements after its start store.
         let pi_start = first_sample - 132;
-        let sp_start = first_sample - sp_lead - 1;
+        let sp_start = first_sample - sp_lead - 24;
         program.resize(pi_start - 1, 0);
         program.push(0xad2d_000c); // PI_WR_LEN starts ROM to RDRAM
         program.push(0x340d_0007); // SP length register value for eight bytes

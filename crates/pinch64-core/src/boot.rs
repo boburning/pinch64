@@ -408,6 +408,7 @@ mod tests {
     mod rcp_reads;
     mod refill;
     mod sp_clocks;
+    mod sp_dma_timing;
     mod store_buffer;
     mod store_busy;
     mod vi_handoff;
@@ -2914,9 +2915,9 @@ mod tests {
             let mut restored = Machine::new(VirtualAddress(0));
             restored.restore(&machine.snapshot());
 
-            // The first DMA beat needs two CPU ticks, including the load's
-            // retirement. Its second tick is part of the still-owed stall.
-            let at = crate::GuestTime::from_ticks(start + 2);
+            // The first DMA beat lands 25 CPU ticks after WR_LEN, counting
+            // the load's retirement, inside the still-owed stall.
+            let at = crate::GuestTime::from_ticks(start + 25);
             assert_eq!(
                 run(
                     &mut machine,
@@ -2933,7 +2934,7 @@ mod tests {
             assert_eq!(machine.cpu.time, at);
             assert_eq!(machine.cpu.pc, VirtualAddress(UNCACHED_CODE + 4));
             assert_eq!(machine.cpu.register(3), Some(0));
-            assert_eq!(pending_stall(&machine), 68);
+            assert_eq!(pending_stall(&machine), 45);
             assert_eq!(machine.ram[target.clone()], after);
             assert!(!machine.rsp.as_ref().unwrap().dma_active());
 

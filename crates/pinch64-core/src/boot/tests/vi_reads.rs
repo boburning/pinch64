@@ -115,8 +115,8 @@ fn a_zero_length_leap_has_no_read_interval_but_both_lines_advance_refresh() {
 #[test]
 fn a_dma_on_the_group_tick_leaves_history_unknown_until_the_next_read() {
     let mut m = video_probe(&[0x1000_ffff, 0], 0x1f_ffc0, 0x006c_02ec, 0x0002_0008);
-    // The single SP beat takes two ticks.
-    m.run(until(THIRD - 2));
+    // The single SP beat lands 25 ticks after RD_LEN.
+    m.run(until(THIRD - 25));
     assert_eq!(history(&m, 0x10_0000), Some(RowAccess::Change));
     let sp = m.rsp.as_mut().unwrap();
     assert!(sp.write_reg(PhysicalAddress(0x0404_0000), 0x800));

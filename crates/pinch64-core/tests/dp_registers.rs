@@ -1283,9 +1283,10 @@ fn the_dp_interrupt_of_a_pending_submission_waits_for_its_completion() {
 
 #[test]
 fn the_renderer_sees_rdram_as_the_store_left_it_before_same_tick_dma() {
-    // The model's SP DMA from DMEM to RDRAM writes an 8-byte beat every second
-    // tick after it starts (sp_dma.rs). With the END store one tick after the
-    // start a beat falls in the store's tick; one nop later it does not. In both
+    // The model's SP DMA from DMEM to RDRAM writes its first 8-byte beat 25
+    // ticks after it starts and then one every second tick (sp_dma.rs). With
+    // the END store 24 ticks after the start a beat falls in the store's tick;
+    // one nop later it does not. In both
     // phases the renderer must read RDRAM as it was before the store's tick, and
     // the deferred rest of the tick must run exactly once, leaving RDRAM as an
     // unrendered submission of the same length would, at the store's tick and
@@ -1315,7 +1316,7 @@ fn the_renderer_sees_rdram_as_the_store_left_it_before_same_tick_dma() {
         assert!(machine.read_rdram_for_rdp(TARGET, &mut bytes));
         bytes
     };
-    for (pad, beat_at_the_store) in [(0, true), (1, false)] {
+    for (pad, beat_at_the_store) in [(23, true), (24, false)] {
         let rendered = program(FILL_RECTANGLE, pad);
         let mut machine = rendered.machine();
         let before_store = rendered.words.len() - 1 - TRAILING_NOPS;
