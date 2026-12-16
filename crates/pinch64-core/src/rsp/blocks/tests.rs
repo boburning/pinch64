@@ -55,7 +55,7 @@ fn i_type(opcode: u32, rs: u32, rt: u32, immediate: u32) -> u32 {
 fn word(random: &mut Random, index: u32) -> u32 {
     let (rs, rt, rd) = (random.register(), random.register(), random.register());
     let small_offset = (random.below(17) as i32 - 8) as u32;
-    match random.below(52) {
+    match random.below(53) {
         0..=9 => {
             let function = random.pick(&[
                 0x00, 0x02, 0x03, 0x04, 0x06, 0x07, 0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27,
