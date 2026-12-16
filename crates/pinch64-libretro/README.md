@@ -171,8 +171,11 @@ so the letters printed on your controller may differ.
 | R2 | C-Down |
 | R3 (right stick click) | C-Up |
 
-For example, on the **Doom 64** Controller Pak screen, press **X and A
-together** to [load the highlighted save](https://www.emulation64.net/pdf/N64%20-%20Doom%2064%20%28Anglais%29.pdf#page=11).
+In **Doom 64**, open **Options → Password** and highlight a Controller Pak
+save. Press **X and A together** to [load it](https://www.emulation64.net/pdf/N64%20-%20Doom%2064%20%28Anglais%29.pdf#page=11).
+**After completing a level, the same buttons save to the highlighted
+slot.** Check the slot before pressing them.
+
 To use other buttons, open **Quick Menu → Controls → Port 1 Controls**
 in RetroArch and select the C directions you want.
 
