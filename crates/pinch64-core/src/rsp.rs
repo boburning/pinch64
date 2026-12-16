@@ -261,16 +261,15 @@ impl Rsp {
 
     pub(crate) fn cpu_clock_tick(&mut self, dpc: &mut dyn DpcPort) -> Result<(), ExecutionExit> {
         // An interlock or a taken branch's idle cycle uses this tick.
-        if self
-            .pipeline
-            .wait(Operands::decode(self.memory.instruction(self.pc)))
-        {
+        let word = self.memory.instruction(self.pc);
+        let operands = Operands::decode(word);
+        if self.pipeline.wait(operands) {
             self.clock = ExecutionClock::CpuRetirement {
                 tick_pending: false,
             };
             return Ok(());
         }
-        let result = self.step(dpc);
+        let result = self.step(word, Some(operands), dpc);
         self.clock = ExecutionClock::CpuRetirement {
             tick_pending: result.is_err(),
         };
@@ -293,7 +292,7 @@ impl Rsp {
             };
         }
         for retired in 0..budget {
-            let step = self.step(dpc);
+            let step = self.step(self.memory.instruction(self.pc), None, dpc);
             if step.is_ok() && dpc.output_pending() {
                 return RspRunReport {
                     exit: RspExit::RdpOutputPending,
@@ -328,9 +327,13 @@ impl Rsp {
         }
     }
 
-    fn step(&mut self, dpc: &mut dyn DpcPort) -> Result<bool, UnsupportedInstruction> {
+    fn step(
+        &mut self,
+        word: u32,
+        operands: Option<Operands>,
+        dpc: &mut dyn DpcPort,
+    ) -> Result<bool, UnsupportedInstruction> {
         let pc = self.pc;
-        let word = self.memory.instruction(pc);
         let unsupported = UnsupportedInstruction { pc, word };
         let opcode = word >> 26;
         if self.single_step && matches!(opcode, 1 | 4..=7) {
@@ -562,8 +565,8 @@ impl Rsp {
         self.resume_pc = next_slot;
         let taken_slot = std::mem::replace(&mut self.taken_slot, taken);
         // The manual test driver counts instructions, not cycles.
-        if !self.manually_clocked() {
-            self.pipeline.issue(Operands::decode(word), taken_slot);
+        if let Some(operands) = operands {
+            self.pipeline.issue(operands, taken_slot);
         }
         self.halted |= self.single_step || broke;
         if self.halted {
