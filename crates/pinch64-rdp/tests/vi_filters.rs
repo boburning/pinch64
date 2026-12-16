@@ -58,7 +58,7 @@
 //! worker; with several, each worker carries the quirk state from its own
 //! previous line. The other fixtures do not: the resampling fixtures
 //! run neither filter, replicate mode never uses the next line, and the
-//! 16-bit antialiasing fixture steps whole lines.
+//! 16-bit antialiasing and divot fixtures step whole lines.
 //!
 //! The canvas and its blanked edge columns follow `vi_scanout.rs`.
 
