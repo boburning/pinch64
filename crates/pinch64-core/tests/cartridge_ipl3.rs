@@ -1777,11 +1777,62 @@ fn a_refused_rsp_move_precedes_a_reached_boundary() {
     assert_eq!(deferred.state_digest(), immediate.state_digest());
 }
 
-/// Boot a guest that draws into page 0x10_0000 and then has the CPU-clocked
-/// RSP start an SP DMA reading that page. Without `boundary`, run until the
-/// first publication stop and return its time. Then run to `boundary` (or to
-/// that time), publishing at each stop, and expect the request to end there.
-fn refused_move_boundary(deferral: bool, boundary: Option<GuestTime>) -> (Machine, GuestTime) {
+/// The first RSP list is on the same page just past the four 32-byte
+/// rows. Its NoOp can join the draw. The second list reads the last
+/// doubleword of the fourth row and must fetch it only after publication.
+#[test]
+fn rsp_command_fetch_waits_at_the_last_drawn_doubleword() {
+    let rsp = [
+        0x3c01_0010, // lui r1, 0x10
+        0x2422_0080, // r2 = image + 128
+        0x2423_0088, // r3 = image + 136
+        0x2424_0078, // r4 = image + 120
+        0x4082_4000, // mtc0 r2, DPC_START
+        0x4083_4800, // mtc0 r3, DPC_END
+        0x4084_4000, // mtc0 r4, DPC_START
+        0x4082_4800, // mtc0 r2, DPC_END
+        0x0000_000d, // break
+    ];
+    let request = |event_at| RunRequest {
+        stop_at: None,
+        instruction_budget: 20_000_000,
+        event_at,
+    };
+    let mut deferred = draw_then_rsp(true, &rsp);
+    let mut immediate = draw_then_rsp(false, &rsp);
+    for machine in [&mut deferred, &mut immediate] {
+        assert_eq!(
+            machine.run(request(None)).exit,
+            ExecutionExit::RdpOutputPending
+        );
+    }
+    let cut = deferred.observe_cpu().time;
+    let mut draw = deferred.take_rdp_commands().unwrap();
+    assert_eq!(draw.commands.pop().unwrap().as_ref(), [0, 0]);
+    assert_eq!(
+        draw.commands,
+        immediate.take_rdp_commands().unwrap().commands
+    );
+    for machine in [&mut deferred, &mut immediate] {
+        // The fill color repeated twice also encodes a Set Fog Color.
+        machine
+            .complete_rdp(&[pinch64_core::RdpWrite {
+                address: 0x10_0078,
+                bytes: &[0xf8, 1, 0xf8, 1, 0xf8, 1, 0xf8, 1],
+            }])
+            .unwrap();
+        assert_eq!(
+            machine.run(request(Some(cut))).exit,
+            ExecutionExit::EventDue { at: cut }
+        );
+        let capture = machine.take_rdp_commands().unwrap();
+        assert_eq!(capture.commands.last().unwrap().as_ref(), [0xf801_f801; 2]);
+    }
+    assert_eq!(deferred.state_digest(), immediate.state_digest());
+}
+
+/// Draw into 0x10_0000 and release the CPU-clocked RSP.
+fn draw_then_rsp(deferral: bool, rsp: &[u32]) -> Machine {
     const T1: u32 = 9; // SP IMEM
     const T2: u32 = 10; // SP registers
     const T3: u32 = 11; // SP_PC
@@ -1803,8 +1854,9 @@ fn refused_move_boundary(deferral: bool, boundary: Option<GuestTime>) -> (Machin
             0xac00_0000 | base << 21 | T4 << 16 | offset,
         ]);
     };
-    store(T1, 0x1000, 0x4080_1000); // mtc0 zero, SP_RD_LEN
-    store(T1, 0x1004, 0x0000_000d); // break
+    for (i, &word) in rsp.iter().enumerate() {
+        store(T1, 0x1000 + 4 * i as u32, word);
+    }
     store(T3, 0, 0); // SP_PC
     store(T2, 0, 0); // SP_MEM_ADDR
     store(T2, 4, 0x10_0000); // SP_DRAM_ADDR: the drawn pixels
@@ -1814,7 +1866,7 @@ fn refused_move_boundary(deferral: bool, boundary: Option<GuestTime>) -> (Machin
         0x3e00_0000,
         0x0020_0000, // Z at 2 MiB
         0x2d00_0000,
-        0x0000_0010, // scissor through line 4
+        0x0000_0010, // scissor ends at line 4
         0x2f30_0000,
         0x0000_0000, // fill mode
         0x3700_0000,
@@ -1838,6 +1890,21 @@ fn refused_move_boundary(deferral: bool, boundary: Option<GuestTime>) -> (Machin
     .unwrap();
     assert!(machine.set_rdp_output(RdpOutput::Host));
     machine.set_rdp_deferral(deferral);
+    machine
+}
+
+/// Start an SP DMA reading the drawn image. Without `boundary`, run until
+/// the first publication stop and return its time. Then run to `boundary`
+/// (or to that time), publishing at each stop, and expect the request to
+/// end there.
+fn refused_move_boundary(deferral: bool, boundary: Option<GuestTime>) -> (Machine, GuestTime) {
+    let mut machine = draw_then_rsp(
+        deferral,
+        &[
+            0x4080_1000, // mtc0 zero, SP_RD_LEN
+            0x0000_000d, // break
+        ],
+    );
     let publish = |machine: &mut Machine| {
         assert!(!machine.take_rdp_commands().unwrap().incomplete);
         machine.complete_rdp(&[]).unwrap();
