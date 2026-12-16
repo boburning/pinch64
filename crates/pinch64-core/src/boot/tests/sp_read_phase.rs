@@ -158,12 +158,16 @@ fn the_register_service_does_not_spread_to_other_sp_accesses() {
         (STATUS + 0x3_ffe0, 0x9d0a_0000, 22), // LWU of a mirror
         (BUSY, 0xc50a_0000, 22),              // LWC1
         (BUSY + 0x3_ffe0, LW, 22),
-        (STATUS, 0x910a_0000, 38), // LBU
-        (STATUS, 0xad00_0000, 38), // SW
-        (0x0404_0004, LW, 38),     // SP_DRAM_ADDR
-        (0x0404_0014, LW, 38),     // SP_DMA_FULL
-        (0x0404_001c, LW, 38),     // SP_SEMAPHORE
-        (0x0408_0000, LW, 38),     // SP_PC
+        (STATUS, 0x910a_0000, 38),      // LBU
+        (STATUS, 0xad00_0000, 0),       // SW
+        (STATUS, 0xa100_0000, 38),      // SB
+        (STATUS, 0xa500_0000, 38),      // SH
+        (STATUS, 0xfd00_0000, 38),      // SD
+        (0x0404_001c, 0xad00_0000, 38), // SW to SP_SEMAPHORE
+        (0x0404_0004, LW, 38),          // SP_DRAM_ADDR
+        (0x0404_0014, LW, 38),          // SP_DMA_FULL
+        (0x0404_001c, LW, 38),          // SP_SEMAPHORE
+        (0x0408_0000, LW, 38),          // SP_PC
     ] {
         let mut m = stall_probe(CACHED_CODE, &[0, 0, word, 0]);
         m.cpu.gpr[8] = UNCACHED_CODE + u64::from(address);

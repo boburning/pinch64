@@ -329,6 +329,21 @@ fn timed_poll_rejects_escaping_samples_and_overlapping_accesses() {
 }
 
 #[test]
+fn timed_poll_leaves_a_recent_status_write_to_ordinary_execution() {
+    let mut m = warm(program());
+    m.sp_status_write.post(m.cpu.time.ticks() - 1);
+    check_refusal(&mut m, "first status read has extra service");
+    let mut stepped = copy(&m);
+    assert_eq!(m.run(budget(WORDS)).retired, WORDS);
+    m.device_deadlines = m.next_device_deadlines();
+    let skipped = m.skip_idle_loop(&budget(500), 0);
+    assert!(skipped >= WORDS);
+    let n = WORDS + skipped;
+    assert_eq!(stepped.run_integer_ir(budget(n)).run.retired, n);
+    assert_eq!(m.state_digest(), stepped.state_digest());
+}
+
+#[test]
 fn timed_poll_requires_idle_unwatched_side_effect_free_sp_reads() {
     let before = warm(program());
     for addr in [0x0404_0010, 0x0408_0000, 0x0400_0000, 0x0400_1000] {

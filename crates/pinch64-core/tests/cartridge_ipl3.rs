@@ -1441,11 +1441,13 @@ fn production_ipl3_dispatches_the_cpu_clocked_rsp_interrupt_and_replays_eret() {
         ExecutionExit::ReachedPc
     );
     let released = live.observe_cpu().time.ticks();
-    // The release is an uncached store, so 38 stall ticks follow its
-    // retirement. The RSP runs its three instructions inside them, and the
-    // CPU takes the interrupt before its first wait instruction.
-    let intervening = 0;
-    let completed = GuestTime::from_ticks(released + 38);
+    // The posted release retires on an RSP tick. The ADDIU issues on
+    // that tick, SW on the next and BREAK three CPU clocks after release
+    // (RSP phases 2, 0, 2). Three ADDIUs fit in the CPU's warm line.
+    assert_eq!(released % 3, 2);
+    assert_eq!(wait.0 & 31, 20);
+    let intervening = 3;
+    let completed = GuestTime::from_ticks(released + 3);
     let restart = VirtualAddress(wait.0 + 4 * intervening);
     let to_completion = RunRequest {
         stop_at: None,

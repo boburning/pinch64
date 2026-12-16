@@ -2274,7 +2274,8 @@ retires owes stall ticks for its accesses:
 | Base uncached fetch, load or unbuffered store | 38 |
 | Uncached fetch from idle SP DMEM or IMEM | 29 |
 | Uncached load from SP DMEM or IMEM | 27–28 after the port grant, plus one for immediate integer use |
-| Uncached SP_STATUS or SP_DMA_BUSY word read | 21–22, plus one for immediate integer use |
+| Uncached SP_STATUS word store | Posted, no extra issue wait |
+| Uncached SP_STATUS or SP_DMA_BUSY word read | 21–22, plus any SP_STATUS readback delay on that register only and one for immediate integer use |
 | Uncached DPC word read | 21–22, plus one for immediate integer use |
 | Uncached VI, AI or SI register (SI_DRAM_ADDR, SI_STATUS) word read | 21–22, plus one for immediate integer use |
 | Uncached MI word read | 11, plus one for immediate integer use |
@@ -2328,10 +2329,42 @@ Reuse the cached-load interlock for immediate integer use when the
 consumer is a resident kernel instruction. The absolute phase against
 other devices, mirrors, other supported local reads, other word loads
 of the two registers and other consumers are inferences. Keep sampling
-the registers at issue. The exact sample point, contention with scanout
-and the [RSB1](https://github.com/rcombs/Accu64/blob/165a09e81f4a26b0ef8cfff1f70ca0d927dbdf70/docs/qualification/rsp-execution.md#L1860-L1878)
-extra 1–3 Count after a recent SET_SIG0 remain open. Other SP registers
-keep the base uncached wait.
+the registers at issue. The exact sample point and contention with
+scanout remain open. Other SP registers keep the base uncached wait.
+
+An uncached CPU word store to SP_STATUS acts at issue and can overlap
+the next CPU instructions. In [Accu64 RSB1](https://github.com/rcombs/Accu64/blob/165a09e81f4a26b0ef8cfff1f70ca0d927dbdf70/docs/qualification/rsp-execution.md#L1853-L1899)
+the opening MFC0, NOP, SW and SYNC take two Count, including when an
+ALU instruction replaces the store. A [HALT release](https://github.com/rcombs/Accu64/blob/165a09e81f4a26b0ef8cfff1f70ca0d927dbdf70/docs/qualification/rsp-execution.md#L486-L495)
+between Count reads with only SYNC takes one or two Count.
+
+Allow the next SP_STATUS word read to start its usual service no
+earlier than six CPU clocks after the most recent such store. Include
+commands that leave the bits unchanged. Use the RCP admission phase
+at that later clock. In the [warm routes](https://github.com/rcombs/Accu64/blob/165a09e81f4a26b0ef8cfff1f70ca0d927dbdf70/src/fixture_rsp_vector_dma.S#L587-L616)
+the direct LW follows SW by three clocks, or five with the branch and
+slot on return from a detour. The extra waits of three and one put
+the MFC0/LW interval at 26–27 and 24–25 clocks, matching 13–14 and
+12–13 Count. One more independent instruction restores the isolated
+11–12 Count. This delay changes response timing only. It does not
+defer the register update or resample its value.
+
+Mirrors use the same port. Narrow and doubleword stores retain the
+base wait. SP_DMA_BUSY reads and RSP MTC0 commands do not participate.
+The window between the measured spacings, consecutive commands and
+the extension to cold code or other word commands are model choices.
+In particular
+the [one-shot observations](https://github.com/rcombs/Accu64/blob/165a09e81f4a26b0ef8cfff1f70ca0d927dbdf70/docs/qualification/rsp-execution.md#L1996-L2023)
+constrain which DMEM stores and BREAK effects are visible. They leave
+the internal release and forced HALT edges unresolved.
+
+The [HFP1 spacing sweep](https://github.com/rcombs/Accu64/blob/165a09e81f4a26b0ef8cfff1f70ca0d927dbdf70/docs/qualification/rsp-execution.md#L2042-L2077)
+still distinguishes the model from hardware. The warm path from
+release to forced HALT takes 6–21 CPU clocks. Its endpoints differ
+by ten RSP ticks, so a linear worker with one store every two ticks
+would complete five more stores at the last cut. Hardware reports
+only three between the extremes (3–6). A constant shift of the
+HALT edge cannot account for that spread.
 
 Local loads keep the same cost while the RSP runs, and before a
 transfer's first beat or after it retires (BUSY clear). In the DSV5
@@ -2711,9 +2744,10 @@ SP_PC, DMEM and IMEM. SP_PC retains its base wait. For SP_STATUS and
 the local loads, track load interlocks and compute the issue clock
 of each read for all three possible starting phases. Whole iterations
 can differ in length. When a phase repeats, the sequence of costs
-repeats too. Skip only complete iterations and keep the final one's
-start and phase for a stored timestamp. Exclude side effects such as
-the semaphore read.
+repeats too. Decline a loop that reads SP_STATUS while a recent CPU
+command could still delay the first read. Skip only complete iterations.
+Use the final iteration's start and phase for a stored timestamp.
+Exclude side effects such as the semaphore read.
 
 While the RSP has already clocked a run of local instructions, the
 same proof can cover shorter loops too. Require at least one aligned,
@@ -3979,6 +4013,12 @@ writeback service remains, append `IXWB`, a zero and one byte of remaining
 whole CPU clocks. Snapshots store the same relative durations, zero
 when expired. Reject reservations without the timing model or beyond
 the bound allowed by unpaid stalls.
+
+If a CPU SP_STATUS store can still delay readback, append `SPWR`, a
+zero and one byte of remaining CPU clocks. Snapshots store this byte,
+zero when expired. A live duration requires the timing model and an
+RSP. It must be one to five clocks, consistent with the elapsed CPU
+time and at least one tick since issue.
 
 ### Cartridge SI, EEPROM and Controller Pak
 

@@ -134,6 +134,7 @@ struct SnapshotState<Ram> {
     store_buffer: [u8; 4],
     dirty_refill: u8,
     index_writeback: u8,
+    sp_status_write: u8,
 }
 
 impl<Ram: crate::snapshot::bytes::Bytes> SnapshotState<Ram> {
@@ -215,6 +216,11 @@ impl SnapshotState<Box<[u8]>> {
         if !crate::cpu_stall::StoreBuffer::valid(self.store_buffer, self.cpu_stall)
             || !crate::cpu_stall::DirtyRefill::valid(self.dirty_refill, self.cpu_stall)
             || !crate::cpu_stall::IndexWriteback::valid(self.index_writeback, self.cpu_stall)
+            || !crate::cpu_stall::SpStatusWrite::valid(
+                self.sp_status_write,
+                self.cpu.time.ticks(),
+                self.cpu_stall.is_some() && self.rsp.is_some(),
+            )
             || self
                 .dp
                 .as_ref()
@@ -900,6 +906,7 @@ impl Machine {
             store_buffer: self.store_buffer.remaining(self.cpu.time.ticks()),
             dirty_refill: self.dirty_refill.remaining(self.cpu.time.ticks()),
             index_writeback: self.index_writeback.remaining(self.cpu.time.ticks()),
+            sp_status_write: self.sp_status_write.remaining(self.cpu.time.ticks()),
         }
     }
 
@@ -966,6 +973,10 @@ impl Machine {
         self.index_writeback = crate::cpu_stall::IndexWriteback::restore(
             self.cpu.time.ticks(),
             snapshot.index_writeback,
+        );
+        self.sp_status_write = crate::cpu_stall::SpStatusWrite::restore(
+            self.cpu.time.ticks(),
+            snapshot.sp_status_write,
         );
     }
 
@@ -1129,6 +1140,11 @@ impl Machine {
             if indexed != 0 {
                 hash.update(b"IXWB\0");
                 hash.update([indexed]);
+            }
+            let readback = self.sp_status_write.remaining(self.cpu.time.ticks());
+            if readback != 0 {
+                hash.update(b"SPWR\0");
+                hash.update([readback]);
             }
         }
         if let Some(rom) = &self.pif_rom {

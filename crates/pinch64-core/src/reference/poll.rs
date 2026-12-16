@@ -379,6 +379,11 @@ impl Machine {
                             }
                             needs_status = false;
                             if register == Rsp::SP_STATUS {
+                                // A nearby CPU write can lengthen just the first
+                                // lap. Let it retire before projecting repeats.
+                                if self.sp_status_write.remaining(now.ticks()) != 0 {
+                                    return None;
+                                }
                                 waits.read(retired - 1, cpu_stall::RcpReadPort::SpStatus);
                                 producer = Some(Producer::Load(output));
                             } else {
