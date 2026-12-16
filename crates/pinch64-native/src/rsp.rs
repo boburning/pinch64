@@ -91,8 +91,25 @@ pub struct Transfer {
     pub offset: i16,
     pub vector: u8,
     pub element: u8,
+    /// Nominal width. A 16-byte transfer also stops at the DMEM row end.
     pub bytes: u8,
     pub store: bool,
+}
+
+impl Transfer {
+    /// Whether the host can directly shuffle a 16-byte DMEM row.
+    /// The x86 backend can otherwise request a byte-shuffle libcall
+    /// that this JIT does not install.
+    pub fn supports_quad() -> bool {
+        #[cfg(target_arch = "x86_64")]
+        {
+            std::is_x86_feature_detected!("ssse3")
+        }
+        #[cfg(not(target_arch = "x86_64"))]
+        {
+            cfg!(all(target_arch = "aarch64", target_endian = "little"))
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -272,7 +289,8 @@ impl CompiledBlock {
         };
         // SAFETY: Status is passed by value. The register file and host
         // are disjoint and live throughout the call. Every DMEM address
-        // is masked into the bank.
+        // is masked into the bank. A full row starts at a multiple of
+        // 16 no greater than 4080, so all 16 bytes are in bounds.
         // Register and lane indices were checked at compile time. Each
         // vector access fits a single eight-lane row and does not require
         // SIMD alignment. VCO accesses use one aligned u16.
@@ -361,7 +379,9 @@ fn define(
             }
             Operation::Transfer(op) => {
                 read(op.base)?;
-                if op.vector >= 32 || op.element >= 16 || !matches!(op.bytes, 1 | 2 | 4 | 8) {
+                let width_ok = matches!(op.bytes, 1 | 2 | 4 | 8)
+                    || (op.bytes == 16 && Transfer::supports_quad());
+                if op.vector >= 32 || op.element >= 16 || !width_ok {
                     return Err("invalid RSP vector transfer".to_owned());
                 }
                 continue;
@@ -454,6 +474,12 @@ fn define(
             Operation::Target { register } => {
                 let value = emitter.register(register);
                 emitter.builder.def_var(jump, value);
+            }
+            Operation::Transfer(op) if op.bytes == 16 => {
+                let address = emitter.address(op.base, op.offset);
+                let row = emitter.builder.ins().band_imm_u(address, DMEM_MASK & !15);
+                let dmem = emitter.dmem_address(row);
+                vectors.quad(&mut emitter.builder, frame, dmem, address, op);
             }
             Operation::Transfer(op) => {
                 vectors.before_transfer(&mut emitter.builder, op.vector, op.store);
@@ -1235,6 +1261,120 @@ mod tests {
     }
 
     #[test]
+    fn quads_stop_before_dmem_wrap_and_use_the_new_bank_after_a_call() {
+        let load = Transfer {
+            base: 1,
+            offset: -16,
+            vector: 31,
+            element: 0,
+            bytes: 16,
+            store: false,
+        };
+        let program = [
+            Operation::Call {
+                index: 0xf2,
+                input: 1,
+                output: 1,
+            },
+            Operation::Transfer(load),
+            Operation::Transfer(Transfer {
+                base: 2,
+                vector: 30,
+                element: 14,
+                store: true,
+                ..load
+            }),
+        ];
+        let block = CompiledBlock::compile(&program);
+        if !Transfer::supports_quad() {
+            assert!(block.is_err());
+            return;
+        }
+        // Literal LQV and SQV expectations from the pinned RSP cases in
+        // pinch64-core/tests/rsp_reference.rs, moved to DMEM's final row.
+        let mut bank = Bank::new();
+        bank.dmem[4080..].copy_from_slice(&std::array::from_fn::<_, 16, _>(|i| 0x10 + i as u8));
+        bank.vectors[30] = [
+            0xa0a1, 0xa2a3, 0xa4a5, 0xa6a7, 0xa8a9, 0xaaab, 0xacad, 0xaeaf,
+        ];
+        bank.vectors[31] = bank.vectors[30];
+        let mut regs = [0; 32];
+        regs[1] = 12; // The callback returns 13, giving address 0xffd.
+        regs[2] = 11;
+        block.unwrap().run(&mut regs, &mut bank, 0);
+        assert_eq!(bank.borrows, 2);
+        assert_eq!(
+            bank.vectors[31],
+            [
+                0x1d1e, 0x1fa3, 0xa4a5, 0xa6a7, 0xa8a9, 0xaaab, 0xacad, 0xaeaf
+            ]
+        );
+        assert_eq!(
+            bank.dmem[4088..],
+            [0x18, 0x19, 0x1a, 0xae, 0xaf, 0xa0, 0xa1, 0xa2]
+        );
+        assert_eq!(bank.dmem[0], 0xf2);
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn quads_share_pending_vector_results_with_arithmetic_and_short_transfers() {
+        if !Transfer::supports_quad() {
+            return;
+        }
+        let add = |vd, vs, vt| {
+            Operation::Vector(Vector {
+                op: VectorOp::Add,
+                vd,
+                vs,
+                vt,
+                element: 0,
+            })
+        };
+        let move_bytes = |store, bytes, offset, element| {
+            Operation::Transfer(Transfer {
+                base: 0,
+                vector: 3,
+                bytes,
+                offset,
+                element,
+                store,
+            })
+        };
+        let block = CompiledBlock::compile(&[
+            add(3, 1, 2),                 // v3 now holds bytes 11..20 (hex)
+            move_bytes(true, 16, 11, 13), // SQV writes the last five bytes of row 0
+            move_bytes(false, 16, 13, 1), // LQV replaces v3 bytes 1..3
+            add(4, 3, 0),                 // copy the merged register
+            move_bytes(true, 8, 0, 0),    // SDV must see that register too
+            move_bytes(false, 4, 0, 4),   // LLV overwrites bytes 4..7
+            move_bytes(true, 16, 16, 0),  // SQV must reload after the short write
+        ])
+        .unwrap();
+        let mut bank = Bank::new();
+        bank.vectors[1] = [
+            0x0102, 0x0304, 0x0506, 0x0708, 0x090a, 0x0b0c, 0x0d0e, 0x0f10,
+        ];
+        bank.vectors[2] = [0x1010; 8];
+        block.run(&mut [0; 32], &mut bank, 0);
+        assert_eq!(bank.dmem[11..16], [0x1e, 0x1f, 0x20, 0x11, 0x12]);
+        assert_eq!(
+            bank.vectors[4],
+            [
+                0x1120, 0x1112, 0x1516, 0x1718, 0x191a, 0x1b1c, 0x1d1e, 0x1f20
+            ]
+        );
+        assert_eq!(
+            bank.dmem[..8],
+            [0x11, 0x20, 0x11, 0x12, 0x15, 0x16, 0x17, 0x18]
+        );
+        assert_eq!(
+            bank.dmem[16..24],
+            [0x11, 0x20, 0x11, 0x12, 0x11, 0x20, 0x11, 0x12]
+        );
+    }
+
+    #[test]
     fn reject_invalid_transfers_before_emission() {
         let op = Transfer {
             base: 31,
@@ -1250,7 +1390,7 @@ mod tests {
             Transfer { element: 16, ..op },
             Transfer { bytes: 0, ..op },
             Transfer { bytes: 3, ..op },
-            Transfer { bytes: 16, ..op },
+            Transfer { bytes: 32, ..op },
         ] {
             assert!(CompiledBlock::compile(&[Operation::Transfer(invalid)]).is_err());
         }

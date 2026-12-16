@@ -393,12 +393,12 @@ fn arithmetic(word: u32) -> Option<Vector> {
     })
 }
 
-/// LBV, LSV, LLV, LDV and their stores use a signed seven-bit
-/// displacement scaled by the number of bytes, even for a clipped load.
+/// LBV through LQV and their stores scale a signed seven-bit displacement
+/// by the full width, even when the transfer stops before its last byte.
 fn transfer(word: u32) -> Option<Transfer> {
     let opcode = word >> 26;
     let kind = (word >> 11) & 31;
-    if !matches!(opcode, 0x32 | 0x3a) || kind > 3 {
+    if !matches!(opcode, 0x32 | 0x3a) || kind > 4 || (kind == 4 && !Transfer::supports_quad()) {
         return None;
     }
     let bytes = 1 << kind;
