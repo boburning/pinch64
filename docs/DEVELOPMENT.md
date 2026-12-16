@@ -440,13 +440,13 @@ The Project owns status. To repeat a request whose label is already present,
 remove and re-add it. Backlog and Done have no labels.
 
 The remaining label is the last applied request. For observed values without
-Project access, read the [Project snapshot](#project-snapshot). Keep labels accurate: request moves
+Project access, read the [Project snapshot](#project-snapshot). Request moves
 through labels even when you can edit the Project, and after a direct Project
 change, replace or remove the label in the same step. To check a request, read
-the issue's latest `Project status` run. Success logs the Status that the
-Project holds; a failed run leaves the label in place and needs a re-run or a
-repair. Ignore the issue's native status (the REST `status` field): Pinch64 does
-not use it, and it does not follow the Project.
+the `Sync Project status` job in the issue's latest relevant run. Check its
+read-back for the applied Status. If only `Publish Project snapshot` failed,
+refresh the snapshot without repeating the move. Ignore the native REST
+`status` field, which is independent of the Project.
 
 Project #3's own workflows add new issues with the default Backlog Status and set
 Done when an issue closes; "Auto-close issue" closes an issue whose card is set to
@@ -458,8 +458,8 @@ issue with the right reason; do not set Done, which closes it as completed.
 
 Read [project.json](https://github.com/boburning/pinch64/blob/project-snapshot/project.json)
 on the generated `project-snapshot` branch through a repository connector or with
-`gh api repos/boburning/pinch64/contents/project.json?ref=project-snapshot --jq .content | base64 -d`
-(quote the URL in shells that expand wildcards). Schema 1 maps issue numbers
+`gh api 'repos/boburning/pinch64/contents/project.json?ref=project-snapshot' --jq .content | base64 -d`.
+Schema 1 maps issue numbers
 under `issues` to the observed single-select Status, Priority and Size. A null
 value means unset or unavailable. Only nonarchived public Pinch64 issue cards
 are included. A missing card gives no evidence of status. Check claims, dependencies,
@@ -503,9 +503,9 @@ only the `project` scope; GitHub Apps and the workflow's own token cannot write 
 a user-owned Project. The owner accepted a token without an expiry date (#52)
 to avoid scheduled manual rotation. Its only scope is `project` and only `main`
 workflows can read it, but a leaked copy stays valid until revoked. Do not store
-it as a repository secret, broaden its scopes, or reuse it elsewhere. Each run
-reports the token's scopes and expiry from response headers and warns about extra
-scopes. If a replacement token has an expiry, the run also warns within 14 days of
+it as a repository secret, broaden its scopes, or reuse it elsewhere.
+The `Sync Project status` job reports the token's scopes and expiry from
+response headers and warns about extra scopes. If a replacement token has an expiry, the run also warns within 14 days of
 it, and the owner replaces the token before then. Revoke and replace the token if
 it may have leaked.
 
