@@ -42,6 +42,35 @@ experimental scope for uncertain host paths. Repair or contain known
 correctness or data-safety defects. Record pending host checks, then continue
 independent PC work against the accepted behavior.
 
+### Verify a change on another host
+
+Start at the [smallest useful boundary](#choose-the-smallest-useful-boundary).
+A CPU or RSP semantic change usually needs no second host. Use software
+Vulkan for reproducible renderer checks and the affected native driver for
+device claims. For memory visibility, exercise the relevant imported and
+mirrored paths with the same guest inputs. Check [actual selection](GRAPHICS_STRATEGY.md#capability-and-automatic-selection)
+after creation or rebuild, since a request can fall back.
+
+Use an available trusted local launcher or a separate native checkout.
+Resolve a ref once and record the commit and submodule pins. For working
+changes, explicitly select the on-disk overlay, including tracked edits,
+deletions and intended new source files. Exclude private content, credentials
+and build products. Verify the exported file manifest against the source
+and target. Isolate Cargo final and intermediate directories, CMake outputs
+and writable profiles between worktrees. A pinned control cannot verify an edit.
+
+Record the executable digest, target, build options, command, input and
+observed completion. Check that the intended test ran and record the actual
+device, driver and RDRAM mode for rendered runs. For a backend comparison,
+validate each expected backend separately and preserve all comparable guest
+observations. Keep the ordinary build comparator strict.
+
+Use the affected Qt or SDL path for interaction claims and the installed
+artifact for packaging. For [game compatibility](#compatibility-evidence-levels),
+use an authorized route with isolated saves. Offscreen output and captured
+PCM leave physical delivery and [player experience](#player-experience-measurement-and-release-budgets)
+open. Record missing checks with the owning issue.
+
 ## Optional Android development on the PC
 
 The owner approved documenting this optional route on December 7, 2026. Android

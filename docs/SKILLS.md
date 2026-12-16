@@ -32,6 +32,11 @@ task demonstrates a gap that these workflows and normal model judgment do not co
 
 ## Discovery and invocation
 
+A personal skill can locate an optional host launcher and explain local
+setup. Keep paths and SDK choices there. The repository workflows own
+[what to verify](TESTING.md#verify-a-change-on-another-host) regardless of
+which launcher is available. Use distinct names to avoid shadowing them.
+
 Canonical source is `.agents/skills/<name>/`. Generated ordinary-file copies in
 `.claude/skills/<name>/` expose the same bytes to Claude. Edit only canonical
 files; the check below rejects drift. No runtime generator, global install,
