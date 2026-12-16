@@ -837,7 +837,26 @@ commit when pinned). The submodule checkout stays at the export's pinned tree.
   a combiner that reads TEXEL1, the next pixel's texel keeps the current
   pixel's LOD tile, where angrylion uses the next pixel's. Upscaled rendering
   is untested. A survey of owned retail images found 1-cycle LOD in 10 of 108.
-  The patch grows the shader bank by under 2%. The
+  The patch grows the shader bank by under 2%. The MIT
+  [unanswered RDRAM patch](../crates/pinch64-rdp/generated/vi-unanswered-rdram.patch)
+  ([#39](https://github.com/boburning/pinch64/issues/39)) applies last.
+  Upstream's `extract_vram.comp` masks each VI fetch address with the
+  installed RDRAM size, so a frame above the end shows a mirror of
+  installed memory. The VI fetch address is 24 bits, and no chip answers
+  above the installed RDRAM, which reads zero, as for an uncached CPU load
+  ([RI revision 5302](https://n64brew.dev/wiki/RDRAM_Interface?oldid=5302)).
+  angrylion-rdp-plus's `rdram_read_idx16` and `rdram_read_idx32` mask to 24
+  bits and return zero above the installed size, with zero coverage. The
+  patch does the same for color and hidden coverage. Filter neighbors past
+  the end read zero too: the line below a frame that ends at the top of RDRAM
+  changes with the dither or antialiasing filter. The shader assumes the
+  installed chips start at zero, as after the standard IPL3 configuration,
+  rather than following the RI's chip selection. Upscaled extraction applies
+  the same test to the native address but is untested. MLB Featuring Ken
+  Griffey Jr. points VI_ORIGIN up to 16 MiB for a few fields during a
+  transition, where hardware is inferred to show black; no console capture
+  confirms it. RDP accesses keep upstream's mask. Remove the patch if
+  upstream reads zero there. The
   [generated bank record](../crates/pinch64-rdp/generated/README.md) gives
   the current hash. `build.rs` stages the export's `parallel-rdp/` files in
   `OUT_DIR` with the committed bank, because upstream includes it relative
@@ -866,6 +885,7 @@ commit when pinned). The submodule checkout stays at the export's pinned tree.
   git -C parallel-rdp apply --whitespace=error-all "$Pinch64ShaderInputs/cycle1-texel1.patch"
   git -C parallel-rdp apply --whitespace=error-all "$Pinch64ShaderInputs/vi-deinterlace-rounding.patch"
   git -C parallel-rdp apply --whitespace=error-all "$Pinch64ShaderInputs/one-cycle-lod.patch"
+  git -C parallel-rdp apply --whitespace=error-all "$Pinch64ShaderInputs/vi-unanswered-rdram.patch"
   git -C parallel-rdp/Granite/third_party/spirv-tools apply --whitespace=error-all \
     "$Pinch64ShaderInputs/spirv-tools-storage-only-constants.patch"
   cmake -S parallel-rdp -B build -DCMAKE_BUILD_TYPE=Release \

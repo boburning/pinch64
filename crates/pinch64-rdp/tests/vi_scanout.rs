@@ -211,6 +211,8 @@ fn wide_scanout_refreshes_every_page_even_when_the_range_wraps() {
         // At 'rows', the pinned VI's padded fetch covers exactly all
         // 1024-byte pages once rounded, despite being shorter than RAM.
         // One row either way gives a partial wrap and more than a lap.
+        // Past the end of RAM no chip answers, so the fetch reads zero
+        // there rather than the low bytes the range wraps onto.
         for (height, red) in [(rows - 1, 17), (rows, 85), (rows + 1, 153)] {
             let y = height - 4;
             let after_wrap = origin + (y * step * pitch + 9) * 4 - size as u32;
@@ -222,7 +224,50 @@ fn wide_scanout_refreshes_every_page_even_when_the_range_wraps() {
             rdp.set_vi_register(ViRegister::VVideo, window).unwrap();
             let scanout = rdp.scanout().unwrap();
             assert_eq!(scanout.pixel(8, 32), [red, 0, 0, 255], "{size}, {height}");
-            assert_eq!(scanout.pixel(9, y), [0, red, 0, 255], "{size}, {height}");
+            assert_eq!(scanout.pixel(9, y), [0, 0, 0, 255], "{size}, {height}");
+        }
+    }
+}
+
+/// The VI fetch address is 24 bits wide, and no chip answers above the
+/// installed RDRAM, so those pixels read zero (N64brew "RDRAM Interface",
+/// revision 5302, "Accesses outside of mapped RDRAM chips";
+/// angrylion-rdp-plus `rdram_read_idx16`). A frame that runs off the end
+/// turns black there instead of showing the start of RAM, and one that
+/// starts above the end is black throughout.
+#[test]
+fn scanout_above_installed_rdram_reads_zero() {
+    use pinch64_rdp::{RDRAM_BASE_BYTES, RDRAM_EXPANDED_BYTES};
+
+    const LINES: u32 = 200;
+    const KEPT: u32 = 120;
+    let line_bytes = FB_WIDTH * 2;
+    for size in [RDRAM_BASE_BYTES, RDRAM_EXPANDED_BYTES] {
+        let end = size as u32;
+        let mut rdp = Rdp::new(size).unwrap();
+        // Fill all of RAM so any mirrored fetch would show color.
+        let at = |pixel: u32| pattern(pixel % FB_WIDTH, pixel / FB_WIDTH % 240);
+        let bytes: Vec<u8> = (0..end / 2)
+            .flat_map(|pixel| at(pixel).to_be_bytes())
+            .collect();
+        rdp.rdram().unwrap().write(0, &bytes).unwrap();
+        program_vi(&mut rdp, TYPE_16 | AA_REPLICATE);
+
+        let straddle = end - KEPT * line_bytes;
+        rdp.set_vi_register(ViRegister::Origin, straddle).unwrap();
+        assert_scanout(&rdp.scanout().unwrap(), |x, y| {
+            if y < KEPT {
+                at(straddle / 2 + y * FB_WIDTH + x)
+            } else {
+                0
+            }
+        });
+
+        // A whole frame above the end, and a 24-bit origin whose low bits
+        // name installed memory, both read nothing.
+        for origin in [end + 0x1_0000, 0x00ff_0000 - LINES * line_bytes] {
+            rdp.set_vi_register(ViRegister::Origin, origin).unwrap();
+            assert_scanout(&rdp.scanout().unwrap(), |_, _| 0);
         }
     }
 }
