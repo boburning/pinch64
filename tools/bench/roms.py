@@ -48,6 +48,7 @@ Each image is the repository's libdragon compatibility IPL3 fixture
   DMEM and vector instructions, so it runs through every CPU stall.
 - rsp-compute.z64: the same RSP work alongside the cached compute loop.
 - rsp-products.z64: four 16.16 products per lane with integer and fractional output.
+- rsp-vector-entry.z64: the same products with a vector word at the loop target.
 - rsp-sums.z64: signed sums with carry, saturation and raw accumulator slices.
 - rsp-transfers.z64: cross the end of DMEM and update selected bytes of a vector.
 - rsp-status.z64: polls SP_STATUS for BREAK and restarts a counted RSP task.
@@ -863,12 +864,11 @@ def rsp_transfers():
     return repeat_rsp(code, output, work=work)
 
 
-def rsp_products():
+def rsp_products(*, vector_entry=False):
     # V1/V2 and V3/V4 hold the low/high halves of two sets of 16.16 numbers.
     task = [0xC8002000 | v << 16 | (v + 3) for v in range(1, 5)]  # LQV from DMEM 64..127
     task += [addiu(T0, 0, 4096)]
     loop = len(task)
-    task += [addiu(T0, T0, -1)]
     for i in range(4):
         # Broadcast B[i] to all lanes. Seed with VMUDL, then add the rest.
         def product(fn, vs, vt):
@@ -880,6 +880,8 @@ def rsp_products():
             product(0x0E, 1, 4),  # VMADN
             product(0x0F, 2, 4),  # VMADH
         ]
+    # Move only the independent loop counter past the products in the second image.
+    task.insert(len(task) if vector_entry else loop, addiu(T0, T0, -1))
     task += [
         bne(T0, 0, loop - len(task) - 1), NOP,
         0x4B40019D,  # VSAW v6, ACC_LO
@@ -990,6 +992,7 @@ def main():
                         ("mapped", mapped), ("tone", tone), ("idle", idle),
                         ("rsp", rsp), ("rsp-compute", rsp_compute),
                         ("rsp-products", rsp_products),
+                        ("rsp-vector-entry", lambda: rsp_products(vector_entry=True)),
                         ("rsp-sums", rsp_sums),
                         ("rsp-transfers", rsp_transfers),
                         ("rsp-status", rsp_status), ("rsp-flag", rsp_flag),

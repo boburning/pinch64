@@ -647,12 +647,11 @@ fn decode(word: u32, pc: u16, operations: &mut Vec<Operation>) -> Word {
     Word::Plain
 }
 
-/// Whether a block could start with `word`: a quick filter that keeps COP0
-/// and BREAK away from the cache lookup, and leaves runs that start with
-/// vector compute to the cheaper vector runs.
+/// Keep COP0 and BREAK away from the cache lookup. The local driver
+/// also limits vector-compute starts to immediate block successors.
 #[inline]
 pub(super) fn may_start(word: u32) -> bool {
-    word >> 26 != 0x10 && Rsp::local_word(word) && !super::local_vector_runs::vector_compute(word)
+    word >> 26 != 0x10 && Rsp::local_word(word)
 }
 
 /// Issue `word` from `pipeline` as the CPU-retirement clock would,

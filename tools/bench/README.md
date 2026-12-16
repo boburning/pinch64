@@ -56,6 +56,7 @@ by a small original guest that programs the VI before its main loop, so
 | `rsp.z64` | The tone guest while the RSP runs an endless loop of scalar, DMEM and vector instructions | An RSP that stays local through CPU memory stalls, the best case for clocking it in bulk |
 | `rsp-compute.z64` | The same RSP loop alongside the cached CPU compute loop | Generated CPU execution while the RSP runs local instructions |
 | `rsp-products.z64` | Four 16.16 products per lane and a counted restart | Generated integer vector work and accumulator writeback |
+| `rsp-vector-entry.z64` | Same products with the loop decrement after the vector work | Repeated branches to vector code in local RSP windows |
 | `rsp-sums.z64` | VADD and VSUB with mixed carry and borrow | Signed saturation, raw accumulator results and cleared flags |
 | `rsp-transfers.z64` | Copy a changing count across the DMEM boundary while the CPU sums a series | Generated vector loads and stores, clipping, wrap and a branch slot |
 | `rsp-status.z64` | Polls SP_STATUS until BREAK, reads the DMEM count and restarts the RSP | CPU status polls while the RSP runs a local task |
@@ -769,21 +770,30 @@ so the four products sum to 4.5 times the input without rounding. After
 `6, −11, 14, −21, 1155, −578, 32767, −32768` and the eight raw low
 slices. For example, −2.25 × 4.5 is −10.125, which splits into −11 and
 `0xe000`. The CPU copies both vectors to RDRAM and restarts the task.
+`rsp-vector-entry` moves the independent counter decrement from the
+start of the loop to just before BNE. Both versions execute the same
+multiply-adds, but the branch now targets VMUDL.
 
 ```sh
-for rsp in 0 1; do
-  PINCH64_NATIVE_RSP=$rsp pinch64 cartridge run --engine native --fields 4 \
-    --format json --rsp-block-stats \
-    --until-memory 0x300000:0006fff5000effeb0483fdbe7fff8000c000e0001000c0006000e0000000e000 \
-    rsp-products.z64
+for image in rsp-products rsp-vector-entry; do
+  for rsp in 0 1; do
+    PINCH64_NATIVE_RSP=$rsp pinch64 cartridge run --engine native --fields 4 \
+      --format json --rsp-block-stats \
+      --until-memory 0x300000:0006fff5000effeb0483fdbe7fff8000c000e0001000c0006000e0000000e000 \
+      "$image.z64"
+  done
 done
 ```
 
-Use a headless build with `native-cpu,native-rsp`. Require the marker
-and matching guest reports in both arms. The decrement starts the loop
-so the product sequence is eligible for a compiled block. On x86-64
-check for a positive `promotions` count and more than 800,000
-`product_words` in the enabled run. Compare `issued.generated` with
+Use a headless build with `native-cpu,native-rsp`. For each image,
+require the marker and matching guest reports with blocks off and on.
+These short runs can reach the marker with zero native CPU retirements.
+Check RSP execution separately in `rsp_blocks`.
+An immediate successor can enter a vector block even when the first
+word is VMUDL. A new local window or a failed block attempt leaves
+vector starts on the ordinary path, including vector batching.
+On x86-64 check for a positive `promotions` count and more than 800,000
+`product_words` in each enabled run. Compare `issued.generated` with
 the handler build to count the change in committed work. For paired timing,
 omit the marker and observer, use the same 18 fields in both builds
 and compare equal guest work with RSP blocks enabled.
