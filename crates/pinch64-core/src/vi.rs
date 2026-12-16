@@ -187,7 +187,7 @@ impl Vi {
 
     /// A guest store at `tick`. Enabling a stopped VI starts a new field
     /// at the store: Accu64 #1233 (docs/qualification/timing-state.md, "VI
-    /// short restart") stops an NTSC raster at line 64 for 0 to 4,096 Count.
+    /// short restart", 165a09e8) stops an NTSC raster at line 64 for 0 to 4,096 Count.
     /// After every hold, CURRENT next reads 2 one programmed line after the
     /// enable (first or second edge 2,913..3,101 Count), and the field wraps
     /// 783,485..783,632 Count after it. Not modeled: CURRENT keeps its
