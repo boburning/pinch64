@@ -11,7 +11,7 @@ use cranelift_codegen::ir::{
 };
 use cranelift_frontend::FunctionBuilder;
 
-use super::{Frame, Transfer, TransferKind};
+use super::{Frame, Transfer, TransferKind, VectorByte};
 
 /// Partial products (VMUD and VMAD) and signed fractional products.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -95,8 +95,8 @@ impl Vector {
     }
 }
 
-/// SSA values valid up to the next host call. Scalar operations, including
-/// DMEM accesses, cannot observe the vector unit.
+/// SSA values valid up to the next host call. MFC2 and MTC2 use these
+/// same live rows when exchanging bytes with scalar registers.
 #[derive(Default)]
 pub(super) struct Vectors {
     pointers: Option<(Value, Value)>,
@@ -146,6 +146,56 @@ impl Vectors {
         self.written[usize::from(i)] = true;
     }
 
+    /// MFC2 at an odd byte spans two lanes, wrapping from lane 7 to 0.
+    pub(super) fn read_scalar(
+        &mut self,
+        b: &mut FunctionBuilder<'_>,
+        frame: Value,
+        source: VectorByte,
+    ) -> Value {
+        let (vectors, _) = self.banks(b, frame);
+        let row = self.read(b, vectors, source.register);
+        let lane = source.element / 2;
+        let mut value = b.ins().extractlane(row, lane);
+        if source.element & 1 != 0 {
+            let next = b.ins().extractlane(row, (lane + 1) & 7);
+            let high = b.ins().ishl_imm_u(value, 8);
+            let low = b.ins().ushr_imm_u(next, 8);
+            value = b.ins().bor(high, low);
+        }
+        b.ins().sextend(types::I32, value)
+    }
+
+    /// MTC2 never wraps. At byte 15 only the high byte reaches the vector.
+    pub(super) fn write_scalar(
+        &mut self,
+        b: &mut FunctionBuilder<'_>,
+        frame: Value,
+        destination: VectorByte,
+        value: Value,
+    ) {
+        let (vectors, _) = self.banks(b, frame);
+        let row = self.read(b, vectors, destination.register);
+        let byte = destination.element;
+        let half = b.ins().ireduce(types::I16, value);
+        let row = if byte & 1 == 0 {
+            b.ins().insertlane(row, half, byte / 2)
+        } else {
+            // In a little-endian lane, guest byte i is host byte i ^ 1.
+            let order = MemFlagsData::new().with_endianness(Endianness::Little);
+            let bytes = b.ins().bitcast(types::I8X16, order, row);
+            let high = b.ins().ushr_imm_u(half, 8);
+            let high = b.ins().ireduce(types::I8, high);
+            let mut bytes = b.ins().insertlane(bytes, high, byte ^ 1);
+            if byte < 15 {
+                let low = b.ins().ireduce(types::I8, half);
+                bytes = b.ins().insertlane(bytes, low, (byte + 1) ^ 1);
+            }
+            b.ins().bitcast(types::I16X8, order, bytes)
+        };
+        self.write(destination.register, row);
+    }
+
     /// LPV and LUV select eight bytes from a 16-byte window starting
     /// at the preceding multiple of eight. Both overwrite the whole VT.
     pub(super) fn packed(
@@ -192,9 +242,8 @@ impl Vectors {
         self.write(op.vector, lanes);
     }
 
-    /// LQV and SQV can only touch the aligned DMEM row containing the
-    /// effective address. Merge into the destination, preserving both the
-    /// DMEM prefix and any vector bytes outside the transfer.
+    /// LQV, LRV and SQV can only touch the aligned DMEM row containing the
+    /// effective address. Preserve destination bytes outside the transfer.
     pub(super) fn quad(
         &mut self,
         b: &mut FunctionBuilder<'_>,
@@ -216,6 +265,9 @@ impl Vectors {
         let positions: [u8; 16] = std::array::from_fn(|i| {
             if op.is_store() {
                 i as u8
+            } else if op.kind == TransferKind::Lrv {
+                // The row starts at vector byte 16 + element - start.
+                ((i as u8) ^ 1).wrapping_sub(16 + op.element)
             } else {
                 // Keep the prefix before the element outside the row.
                 ((i as u8) ^ 1).checked_sub(op.element).unwrap_or(16)
@@ -247,10 +299,16 @@ impl Vectors {
             let value = b.ins().bitselect(keep, data, source);
             b.ins().store(row(), value, dmem, 0);
         } else {
-            // All indices are in 0..=31. A load never wraps to byte zero.
+            // LRV indices are in -31..=14, LQV indices in 0..=31.
+            // Only one end of the row needs a check for each load.
             let index = b.ins().iadd(positions, start);
-            let end = constant(b, 16);
-            let write = b.ins().icmp(IntCC::SignedLessThan, index, end);
+            let (condition, limit) = if op.kind == TransferKind::Lrv {
+                (IntCC::SignedGreaterThanOrEqual, 0)
+            } else {
+                (IntCC::SignedLessThan, 16)
+            };
+            let bound = constant(b, limit);
+            let write = b.ins().icmp(condition, index, bound);
             let source = b.ins().swizzle(data, index);
             let value = b.ins().bitselect(write, source, lanes);
             let value = b.ins().bitcast(types::I16X8, order, value);
