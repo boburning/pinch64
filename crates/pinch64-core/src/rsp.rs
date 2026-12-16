@@ -352,6 +352,10 @@ impl Rsp {
         self.dma.active()
     }
 
+    pub(crate) fn dma_holds_dmem(&self) -> bool {
+        self.dma.holds_dmem()
+    }
+
     /// RDRAM the active and queued SP DMA may still access.
     pub(crate) fn dma_spans(&self) -> [Option<crate::dp::DmaSpan>; 2] {
         self.dma.rdram_spans()

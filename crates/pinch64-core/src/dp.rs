@@ -1164,6 +1164,14 @@ impl crate::Machine {
     /// continuation. CPU submissions first publish before paying their tick tail.
     #[cfg(feature = "rdp-output-window")]
     pub fn can_extend_pending_draw(&self) -> bool {
+        // A transfer can finish on the tick that submitted this draw.
+        // Complete the latched CPU read through ordinary service first.
+        if self
+            .cpu_stall
+            .is_some_and(|stall| stall.dmem_read.is_some())
+        {
+            return false;
+        }
         // The caller must present this field before running the next tick.
         if self
             .vi

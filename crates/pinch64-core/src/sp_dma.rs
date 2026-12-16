@@ -14,7 +14,7 @@ pub(crate) const BEAT_BYTES: u32 = 8;
 // Five eight-byte beats per nine CPU ticks within a row: two ticks apart,
 // with every fifth interval one tick. Accu64 #1038's totals point to about
 // 1.8 ticks per beat, and #1040's queued chain to under about 1.91
-// (docs/ARCHITECTURE.md). Contention is not modeled.
+// (docs/ARCHITECTURE.md). A waiting CPU read does not slow the DMA.
 const BEAT_TICKS: u8 = 2;
 const SHORT_INTERVAL_EVERY: u32 = 5;
 // Accu64 SBR1 with VI format disabled: the RSP's DMEM load returns the
@@ -54,6 +54,8 @@ struct Active {
     direction: Direction,
     row_length: u32,
     ticks_to_beat: u8,
+    /// An inbound DMEM beat has landed. Keep ownership across row transitions.
+    holds_dmem: bool,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -161,6 +163,7 @@ impl SpDma {
             direction: request.direction,
             row_length: self.current.length & LENGTH_MASK,
             ticks_to_beat,
+            holds_dmem: false,
         });
     }
 
@@ -193,6 +196,12 @@ impl SpDma {
         self.active.is_some()
     }
 
+    /// An uncached CPU data read waits for the current owner. A
+    /// queued successor claims the port only on its own first beat.
+    pub(crate) fn holds_dmem(&self) -> bool {
+        self.active.is_some_and(|active| active.holds_dmem)
+    }
+
     /// Return the backing offset only for an actual eight-byte write to RDRAM.
     pub(crate) fn advance(
         &mut self,
@@ -209,6 +218,7 @@ impl SpDma {
         // Only a beat uses the current RI decode. Keep the countdown
         // and the transfer on the same clock.
         let layout = layout();
+        active.holds_dmem = active.direction == Direction::ToSp && self.current.sp & 0x1000 == 0;
         let row_length = active.row_length;
         let beat = (row_length - (self.current.length & LENGTH_MASK)) / BEAT_BYTES;
         active.ticks_to_beat = Self::beat_interval(beat);
@@ -262,6 +272,9 @@ impl SpDma {
                 active.ticks_to_beat,
             ]);
             hash.update(active.row_length.to_be_bytes());
+            if active.holds_dmem {
+                hash.update(b"DMEM\0");
+            }
         }
         hash.update([u8::from(self.queued.is_some())]);
         if let Some(request) = self.queued {

@@ -111,7 +111,8 @@ impl Machine {
                 if !self.can_step_with_draw_pending() {
                     break;
                 }
-                self.step::<false, true>().expect("qualified CPU step");
+                let step = self.step::<false, true>(None).expect("qualified CPU step");
+                debug_assert!(matches!(step, super::Step::Retired { .. }));
                 retired += 1;
             }
             elapsed += 1;
