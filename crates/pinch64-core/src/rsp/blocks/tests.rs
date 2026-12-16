@@ -445,8 +445,9 @@ fn promote_only_matching_runs_and_replay_discarded_products() {
     let mut blocks = enabled();
 
     // Count both entry pipelines, including the one with a taken-slot wait.
+    // Allow one jump and slot, plus at most the initial idle clock.
     for _ in 1..2048 {
-        rsp.try_block(&mut blocks, 8).unwrap();
+        rsp.try_block(&mut blocks, 3).unwrap();
     }
     assert_eq!(rsp.vector.read_scalar(0, 0), 2047);
     assert_eq!(blocks.stats().compiled, 1);
@@ -456,14 +457,14 @@ fn promote_only_matching_runs_and_replay_discarded_products() {
     // A different slot at the same PC has its own cold plan.
     let mut different = rsp.clone();
     assert!(different.write_local_word(slot, 0x4a02_0807)); // VMUDH
-    different.try_block(&mut blocks, 8).unwrap();
+    different.try_block(&mut blocks, 3).unwrap();
     assert_eq!(different.vector.read_scalar(0, 0), 1);
     assert_eq!(blocks.stats().compiled, 2);
     assert_eq!(blocks.issue_stats().unwrap().helpers, 2048);
 
     let before = rsp.clone();
     blocks.save_lead_issues();
-    rsp.try_block(&mut blocks, 8).unwrap();
+    rsp.try_block(&mut blocks, 3).unwrap();
     assert_eq!(rsp.vector.read_scalar(0, 0), 2048);
     assert_eq!(blocks.stats().compiled, 3);
     assert_eq!(blocks.issue_stats().unwrap().generated, 1);
@@ -471,10 +472,10 @@ fn promote_only_matching_runs_and_replay_discarded_products() {
     assert_eq!(blocks.issue_stats().unwrap().generated, 0);
 
     let mut replay = before;
-    replay.try_block(&mut blocks, 8).unwrap();
+    replay.try_block(&mut blocks, 3).unwrap();
     assert_eq!(digest(&replay), digest(&rsp));
     let mut first = initial;
-    first.try_block(&mut blocks, 8).unwrap();
+    first.try_block(&mut blocks, 3).unwrap();
     assert_eq!(first.vector.read_scalar(0, 0), 1);
     let stats = blocks.stats();
     assert_eq!(
@@ -495,7 +496,7 @@ fn promote_only_matching_runs_and_replay_discarded_products() {
     );
     blocks.set_enabled(false);
     blocks.set_enabled(true);
-    first.try_block(&mut blocks, 8).unwrap();
+    first.try_block(&mut blocks, 3).unwrap();
     assert_eq!(blocks.stats().interpreted, 2049);
 }
 
@@ -638,6 +639,159 @@ fn entry_pipelines_share_code_compiled_on_first_fit() {
     blocks.set_enabled(false);
     assert!(!blocks.stats().enabled);
     assert_eq!(blocks.stats().segment_calls, 2);
+}
+
+#[test]
+fn returning_blocks_check_the_entry_pipeline_and_stopping_word() {
+    let mut idle = Rsp::default();
+    for (index, word) in [
+        0x8c01_0000, // lw r1, 0(r0)
+        0x0021_1021, // addu r2, r1, r1
+        0x2443_0001, // addiu r3, r2, 1
+        0x2464_ffff, // addiu r4, r3, -1
+        BREAK,
+        BREAK,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let address = PhysicalAddress(0x0400_1000 + 4 * index as u32);
+        assert!(idle.write_local_word(address, word));
+    }
+    assert!(idle.write_local_word(PhysicalAddress(0x0400_0000), 7));
+    idle.enable_cpu_clock();
+    assert!(idle.write_reg(PhysicalAddress(0x0404_0010), 1));
+    let mut waiting = idle.clone();
+    assert_eq!(waiting.cpu_clock_tick(&mut NoLocalDpc), Ok(true));
+    idle.pc = 4;
+    idle.registers[1] = 7;
+
+    // Same PC and prefix. The load adds two interlock clocks. Replacing
+    // just the stopping BREAK adds one issue instead (addiu r5, r4, 9).
+    let mut longer = idle.clone();
+    assert!(longer.write_local_word(PhysicalAddress(0x0400_1010), 0x2485_0009));
+    let mut blocks = enabled();
+    for (start, clocks, r5) in [
+        (&idle, 3, 0),
+        (&waiting, 5, 0),
+        (&longer, 4, 23),
+        (&waiting, 5, 0),
+        (&idle, 3, 0),
+        (&longer, 4, 23),
+    ] {
+        let mut candidate = start.clone();
+        assert_eq!(candidate.try_block(&mut blocks, clocks - 1), None);
+        assert_eq!(digest(&candidate), digest(start));
+        let mut reference = start.clone();
+        for _ in 0..clocks {
+            reference.cpu_clock_tick(&mut NoLocalDpc).unwrap();
+        }
+        assert_eq!(candidate.try_block(&mut blocks, clocks), Some(clocks));
+        assert_eq!(candidate.registers[2..6], [14, 15, 14, r5]);
+        assert_eq!(digest(&candidate), digest(&reference));
+    }
+    assert_eq!(blocks.stats().builds, 3);
+    assert_eq!(blocks.stats().compiled, 2);
+}
+
+#[test]
+fn ready_successors_require_the_same_imem_and_a_complete_clock_window() {
+    let mut rsp = Rsp::default();
+    for (index, word) in [
+        0x2421_0001, // ADDIU r1, r1, 1
+        0x0800_0004, // J 16
+        0x2442_0001, // ADDIU r2, r2, 1
+        BREAK,
+        0x2463_0001, // ADDIU r3, r3, 1
+        0x0800_0000, // J 0
+        0x2484_0001, // ADDIU r4, r4, 1
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let address = PhysicalAddress(0x0400_1000 + 4 * index as u32);
+        assert!(rsp.write_local_word(address, word));
+    }
+    rsp.enable_cpu_clock();
+    assert!(rsp.write_reg(PhysicalAddress(0x0404_0010), 1));
+    let mut blocks = enabled();
+    // A direct start at 16 pays no idle clock. Reaching it from the
+    // jump at 4 must miss that cached timing even with time for both.
+    let mut direct = rsp.clone();
+    direct.pc = 16;
+    assert_eq!(direct.try_block(&mut blocks, 3), Some(3));
+    assert_eq!(rsp.try_block(&mut blocks, 7), Some(3));
+    assert_eq!((rsp.pc, rsp.registers[3]), (16, 0));
+    // Each subsequent block inherits one idle clock from a taken slot.
+    for _ in 0..3 {
+        assert_eq!(rsp.try_block(&mut blocks, 4), Some(4));
+    }
+    assert_eq!(rsp.pc, 0);
+    for (budget, used) in [(4, 4), (7, 4), (8, 8), (11, 8), (12, 12)] {
+        let mut candidate = rsp.clone();
+        let mut reference = rsp.clone();
+        let before = blocks.stats();
+        assert_eq!(candidate.try_block(&mut blocks, budget), Some(used));
+        for _ in 0..used {
+            reference.cpu_clock_tick(&mut NoLocalDpc).unwrap();
+        }
+        assert_eq!(digest(&candidate), digest(&reference));
+        assert_eq!(blocks.stats().runs - before.runs, used / 4);
+        assert_eq!(blocks.stats().clocks - before.clocks, used);
+    }
+
+    // Only the second jump's slot changes. Rechecking the first jump
+    // cannot authorize the old slot. Its replacement must run next.
+    assert!(rsp.write_local_word(PhysicalAddress(0x0400_1018), 0x2484_0007));
+    assert_eq!(rsp.try_block(&mut blocks, 8), Some(4));
+    assert_eq!((rsp.pc, rsp.registers[4]), (16, 2));
+    assert_eq!(rsp.try_block(&mut blocks, 4), Some(4));
+    assert_eq!((rsp.pc, rsp.registers[4]), (0, 9));
+}
+
+#[test]
+fn a_promoted_successor_survives_a_discarded_lead() {
+    let mut rsp = Rsp::default();
+    // Advance the byte pointer, jump back, store in the slot.
+    let store = i_type(0x3a, 1, 3, 0x7f); // SBV v3[0], -1(r1)
+    for (index, word) in [0x2421_0001, 0x0800_0000, store].into_iter().enumerate() {
+        let address = PhysicalAddress(0x0400_1000 + 4 * index as u32);
+        assert!(rsp.write_local_word(address, word));
+    }
+    rsp.vector.write_scalar(3, 0, 0x5ac0);
+    rsp.enable_cpu_clock();
+    assert!(rsp.write_reg(PhysicalAddress(0x0404_0010), 1));
+    let mut blocks = enabled();
+    for _ in 0..2046 {
+        rsp.try_block(&mut blocks, 4).unwrap();
+    }
+    // The second of three iterations promotes the store. All start
+    // with one idle clock from the preceding taken slot.
+    let before = rsp.clone();
+    let issued = blocks.issue_stats().unwrap();
+    blocks.save_lead_issues();
+    assert_eq!(rsp.try_block(&mut blocks, 12), Some(12));
+    assert_eq!(rsp.memory.read_dmem::<4>(2046), [0x5a, 0x5a, 0x5a, 0]);
+    assert_eq!(blocks.stats().transfer_words, 2);
+    let lead = blocks.issue_stats().unwrap();
+    assert_eq!(lead.generated - issued.generated, 5);
+    assert_eq!(lead.helpers - issued.helpers, 1);
+
+    blocks.discard_lead_issues();
+    assert_eq!(blocks.issue_stats(), Some(issued));
+    let mut replay = before.clone();
+    assert_eq!(replay.try_block(&mut blocks, 12), Some(12));
+    let mut reference = before;
+    for _ in 0..12 {
+        reference.cpu_clock_tick(&mut NoLocalDpc).unwrap();
+    }
+    assert_eq!(digest(&rsp), digest(&reference));
+    assert_eq!(digest(&replay), digest(&reference));
+    assert_eq!(blocks.stats().transfer_words, 5);
+    let committed = blocks.issue_stats().unwrap();
+    assert_eq!(committed.generated - issued.generated, 6);
+    assert_eq!(committed.helpers, issued.helpers);
+    assert_eq!(committed.jumps - issued.jumps, 3);
 }
 
 #[test]
