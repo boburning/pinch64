@@ -19,7 +19,7 @@ still apply, including accessible controls, local multiplayer and recovery.
 | --- | --- |
 | Protect progress first | Resolve ambiguous media ownership, older states that can undo newer saves and unsafe upgrades before widening defaults. Players must be able to recover their cartridge and Pak progress. |
 | Prove ordinary play | Start package, compatibility and sustained trials together. Follow the first failure from Open to the next session. A guest timing error that changes input, sound or rendering can outrank another speed improvement. |
-| Improve execution in parallel | Identify what costs the player time on that journey. Compare a specific change with current defaults, then test the unchanged improvement on an unfamiliar engine. Keep the ordinary path available. |
+| Improve execution in parallel | Follow [the time lost during play](IMPLEMENTATION_PLAN.md#gameplay-efficiency). Favor changes that help several games or make a larger improvement possible. Test the unchanged candidate on an unfamiliar engine and retain ordinary execution. |
 | Expand after evidence | Qualify fixed native resolution and startup choices first. Spend on higher scales, live changes, shared images or additional platforms when they solve a measured problem and can preserve progress and guest behavior. |
 
 A qualified single path can inform a separately scoped preview. It cannot
@@ -55,6 +55,14 @@ Measure spare capacity separately on equivalent rendered work. Aim for
 second with pacing disabled). Only paced play establishes full speed.
 After native play holds, explore **2× internal resolution on Steam Deck** and
 **4× on Ryzen 5 3600 with GTX 1650**, keeping guest speed at 1×.
+
+Judge progress against Pinch64's own builds. On the development PC, the
+[90 unpaced fields/s goal](IMPLEMENTATION_PLAN.md#december-15-audit-follow-through)
+measures spare capacity for the roughly 60 Hz NTSC workloads. Track CPU
+time per guest second, peak memory and stalls when entering a new scene.
+On handhelds, also consider power use during sustained play. Use
+[external comparisons](TESTING.md#external-performance-comparisons) only
+to inform a specific decision. Another emulator's speed sets no target.
 
 ## Shared execution direction — December 10, 2026
 
