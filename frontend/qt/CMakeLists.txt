@@ -85,8 +85,17 @@ if(TARGET pinch64-ui_qmllint)
     add_dependencies(pinch64_qmllint_json pinch64-ui_qmllint_json)
 endif()
 
+function(link_player_ui target)
+    target_link_libraries(${target} PRIVATE pinch64-ui-plugin pinch64-ui)
+    # Qt 6.12 scans imports for each executable. It watches the executable's
+    # own QML files only, so linking the module alone leaves incremental
+    # installs with stale plugin lists after an import changes.
+    qt_query_qml_module(pinch64-ui QML_FILES player_qml)
+    set_property(TARGET ${target} APPEND PROPERTY QT_QML_MODULE_QML_FILES ${player_qml})
+endfunction()
+
 qt_add_executable(pinch64 WIN32 main.cpp)
-target_link_libraries(pinch64 PRIVATE pinch64-ui-plugin pinch64-ui)
+link_player_ui(pinch64)
 
 option(PINCH64_QT_TESTS "Build the native player workflow test" OFF)
 if(PINCH64_QT_TESTS)
@@ -110,11 +119,12 @@ if(PINCH64_QT_TESTS)
     )
     add_custom_target(player-fixture DEPENDS "${fixture}" "${alternate}" "${zip_fixture}")
     qt_add_executable(pinch64-workflow tests/workflow.cpp)
+    link_player_ui(pinch64-workflow)
     if(PINCH64_QT_NATIVE_CPU)
         target_compile_definitions(pinch64-workflow PRIVATE PINCH64_QT_NATIVE_CPU)
     endif()
     add_dependencies(pinch64-workflow player-fixture)
-    target_link_libraries(pinch64-workflow PRIVATE pinch64-ui-plugin pinch64-ui Qt6::Test)
+    target_link_libraries(pinch64-workflow PRIVATE Qt6::Test)
     add_test(NAME pinch64-workflow COMMAND pinch64-workflow)
     set_tests_properties(pinch64-workflow PROPERTIES
         ENVIRONMENT "PINCH64_QT_FIXTURE=${fixture};PINCH64_QT_ZIP_FIXTURE=${zip_fixture}"
