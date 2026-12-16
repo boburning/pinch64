@@ -30,6 +30,8 @@ use pinch64_rdp::{
     ViRegister,
 };
 
+mod three_draw_probe;
+
 /// VI registers in address order, as `Machine::video_registers` reports them.
 const VI_REGISTERS: [ViRegister; 14] = [
     ViRegister::Control,
@@ -101,6 +103,7 @@ pub struct Renderer {
     synced: bool,
     targets: WriteTargets,
     frame: Option<Scanout>,
+    three_draw_probe: Option<three_draw_probe::Probe>,
 }
 
 impl Renderer {
@@ -125,6 +128,7 @@ impl Renderer {
             synced: false,
             targets: WriteTargets::default(),
             frame: None,
+            three_draw_probe: three_draw_probe::Probe::from_env(),
         })
     }
 
@@ -139,6 +143,9 @@ impl Renderer {
         self.synced = false;
         self.targets = WriteTargets::default();
         self.rdp = Rdp::new(self.rdram_bytes()).map_err(RenderError::Renderer)?;
+        if let Some(probe) = self.three_draw_probe.as_mut() {
+            probe.discard_incomplete_field();
+        }
         Ok(())
     }
 
@@ -340,6 +347,10 @@ impl Renderer {
         let budget = draw_budget.filter(|&budget| {
             budget > 1 && (load_only || capture.draws_only()) && machine.can_extend_pending_draw()
         });
+        let observed = self
+            .three_draw_probe
+            .as_ref()
+            .map(|_| three_draw_probe::Capture::observe(machine, &capture, budget.is_some()));
         self.sync(machine)?;
         let mut targets = self.enqueue_capture(&capture)?;
         let mut progress = RdpDrawProgress::default();
@@ -360,6 +371,9 @@ impl Renderer {
         }
         // Unrelated DMA pages stay recorded for the next ordinary sync.
         self.publish(machine, targets)?;
+        if let Some((probe, head)) = self.three_draw_probe.as_mut().zip(observed) {
+            probe.group(head, progress.joined);
+        }
         Ok(progress)
     }
 
@@ -499,6 +513,12 @@ impl Renderer {
         Ok(())
     }
 
+    pub(crate) fn break_three_draw_probe(&mut self) {
+        if let Some(probe) = self.three_draw_probe.as_mut() {
+            probe.break_adjacency();
+        }
+    }
+
     /// Scan out the field that just started.
     pub(crate) fn scan_out(&mut self, machine: &mut Machine) -> Result<(), RenderError> {
         self.sync(machine)?;
@@ -511,6 +531,9 @@ impl Renderer {
                 .map_err(RenderError::Renderer)?;
         }
         self.frame = Some(self.rdp.scanout().map_err(RenderError::Renderer)?);
+        if let Some(probe) = self.three_draw_probe.as_mut() {
+            probe.field();
+        }
         Ok(())
     }
 }

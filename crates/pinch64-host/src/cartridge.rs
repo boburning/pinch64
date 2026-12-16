@@ -494,6 +494,10 @@ impl CartridgeSession {
         if let Some(halt) = &self.halted {
             return CartridgeField::Halted(halt.clone());
         }
+        #[cfg(feature = "rdp")]
+        if let Some(renderer) = self.renderer.as_mut() {
+            renderer.break_three_draw_probe();
+        }
         // Every request ends at a finished tick, where input is accepted.
         assert!(self.machine.set_controller(input));
         for (port, other) in (1..).zip(others) {
@@ -530,6 +534,10 @@ impl CartridgeSession {
                 | ExecutionExit::SoftwareExceptionDelivered { .. }
                 | ExecutionExit::ReservedInstructionDelivered { .. }
                 | ExecutionExit::TlbFaultDelivered { .. } => {
+                    #[cfg(feature = "rdp")]
+                    if let Some(renderer) = self.renderer.as_mut() {
+                        renderer.break_three_draw_probe();
+                    }
                     if retired > 0 {
                         continue;
                     }
