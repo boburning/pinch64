@@ -302,8 +302,71 @@ fn rejects_bad_or_disagreeing_allocation_tables() {
 }
 
 #[test]
+fn doom_64_checks_the_entire_note_key_and_allocation() {
+    use crate::AutoPak;
+    let hex = "d3404a7e8ca9d20ba034651932e67aa90c6c475c5f4738f222cd1e3056df935f";
+    let digest = std::array::from_fn(|i| u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).unwrap());
+    let mount = |card: &Card| AutoPak::can_mount_card(digest, card);
+    let resume = |card: &Card| AutoPak::can_resume_card(digest, card);
+    let add = |card: &mut Card, slot, pages: &[u8]| {
+        note(card, slot, pages);
+        let dir = entry(card, slot);
+        dir[..6].copy_from_slice(b"NDME5D");
+        dir[9] = 0;
+        dir[16..23].copy_from_slice(&[0x1d, 0x28, 0x28, 0x26, 0x0f, 0x16, 0x14]);
+        card.copy_within(0x100..0x200, 0x200);
+    };
+    let mut card = empty_formatted();
+    assert!(mount(&card));
+    add(&mut card, 15, &[127, 5]);
+    assert!(mount(&card) && resume(&card));
+    let original = card;
+
+    // During creation the game marks the note written one field later.
+    entry(&mut card, 15)[8] = 0;
+    assert!(!mount(&card) && resume(&card));
+    card[0x101] ^= 1;
+    assert!(!mount(&card) && resume(&card));
+    card[0x201] ^= 1;
+    assert!(!resume(&card));
+
+    // A manual checkpoint can carry two checksummed tables that disagree
+    // on the size of this note. Swapping which one is primary cannot make
+    // that ambiguous card safe to restore automatically.
+    card = original;
+    link(&mut card, 127, 1);
+    link(&mut card, 5, 3);
+    assert!(!resume(&card));
+    for i in 0x100..0x200 {
+        card.swap(i, i + 0x100);
+    }
+    assert!(!resume(&card));
+
+    for pages in [&[45][..], &[45, 46, 47]] {
+        let mut wrong_size = empty_formatted();
+        add(&mut wrong_size, 1, pages);
+        assert!(matches!(pak_space(&wrong_size), PakSpace::Formatted { .. }));
+        assert!(!mount(&wrong_size) && !resume(&wrong_size));
+        entry(&mut wrong_size, 1)[..4].fill(0);
+        assert!(!mount(&wrong_size) && !resume(&wrong_size));
+    }
+    card = original;
+    add(&mut card, 0, &[6, 7]);
+    assert!(!mount(&card) && !resume(&card));
+    // A different game, company, extension or name is a separate note.
+    for index in [3, 5, 12, 23] {
+        entry(&mut card, 0)[index] ^= 1;
+        assert!(mount(&card) && resume(&card));
+        entry(&mut card, 0)[index] ^= 1;
+    }
+    card = original;
+    card[0x20] ^= 1;
+    assert!(!mount(&card) && !resume(&card));
+}
+
+#[test]
 fn auto_mount_requires_a_formatted_card_with_a_nonwrapping_inverse() {
-    assert!(!can_auto_mount_controller_pak(&[0; CONTROLLER_PAK_BYTES]));
+    assert!(mount_directory(&[0; CONTROLLER_PAK_BYTES]).is_none());
 
     let mut card = empty_formatted();
     // The device and bank/version words contribute 0x0200 to the sum.
@@ -316,14 +379,14 @@ fn auto_mount_requires_a_formatted_card_with_a_nonwrapping_inverse() {
             card[offset + 28..offset + 32].copy_from_slice(&stored_checksums);
         }
         assert!(matches!(pak_space(&card), PakSpace::Formatted { .. }));
-        assert_eq!(can_auto_mount_controller_pak(&card), can_mount);
+        assert_eq!(mount_directory(&card).is_some(), can_mount);
         assert_eq!(resumable_card(&card), can_mount);
     }
 
     let mut card = empty_formatted();
     card[0x101] ^= 1;
     card.copy_within(0x100..0x200, 0x200);
-    assert!(!can_auto_mount_controller_pak(&card));
+    assert!(mount_directory(&card).is_none());
 }
 
 #[test]
@@ -338,7 +401,7 @@ fn checkpoint_needs_a_stable_id_and_either_allocation_table() {
     for offset in [0x101, 0x201] {
         card[offset] ^= 1;
         assert!(resumable_card(&card));
-        assert!(!can_auto_mount_controller_pak(&card));
+        assert!(mount_directory(&card).is_none());
         card[offset] ^= 1;
     }
     card[0x101] ^= 1;

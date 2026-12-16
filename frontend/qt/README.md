@@ -89,7 +89,8 @@ that port. It selects a Rumble Pak on port 1 for VoidStrider64 v0.6a
 and Star Fox 64 (US revision 1). It selects Rumble Paks on all four
 ports for Driving Strikers 64 release_103. These
 [recommendations](../../docs/HARDWARE_RESEARCH.md#controller-accessory-recommendations)
-match exact releases. Free64Doom v0.23 gets its own save card on port 1.
+match exact releases. Free64Doom v0.23 and Doom 64 (US revision 0)
+each get a separate save card on port 1.
 A per-game Auto choice leaves other slots empty even if the profile
 supplies a card. The card file stays intact. Choose Controller Pak for a
 game that stores progress on a card and Rumble Pak for a different game.
@@ -549,8 +550,8 @@ its motor and the gamepad supports vibration. Pause, focus loss and End
 session stop vibration. Each numbered card is shared across games
 within the profile and has one writer at a time.
 
-**Free64Doom v0.23** saves on controller 1. With that controller available
-and its accessory on **Auto**, open the verified game and use Save Game.
+**Free64Doom v0.23** and **Doom 64 (US revision 0)** save on controller 1.
+With that controller available and its accessory on **Auto**, open the game.
 The player creates a formatted card for this game on first use and opens
 the same card on later launches. Pause shows **This game’s card**. It
 uses none of the four numbered slots. After removal, use **Paks → Insert
@@ -558,18 +559,33 @@ this game’s card** on controller 1 to reconnect the original card without
 losing your temporary state. A saved manual assignment still takes
 precedence over the profile default.
 
+In **Doom 64**, start a new game and choose **Yes** to create a two-page
+note. Save a password after finishing a level. To load a saved password,
+choose **Options → Password**, select the entry and press **C-Left** and
+**C-Right** together (**J** and **L** on the default keyboard). On a gamepad,
+use **Gamepad controls…** in Pause to assign the two directions to separate
+buttons. The same pair saves to the highlighted slot after a level.
+
+Auto checks the card before play because Doom 64
+can change a damaged card before asking for input. It also checks for
+duplicate Doom 64 notes or a matching note with an unexpected size.
+The [exact note key](../../docs/HARDWARE_RESEARCH.md#doom-64-us-revision-0)
+allows unrelated notes to coexist. A full card can still load a save.
+
+In **Free64Doom**, use **Save Game**.
+
 **Already saved on a numbered card?** Auto does not search or migrate
 those saves. Choose **Open paused… → Paks…**, remove the current Pak
 from controller 1 and insert your dedicated numbered card before resuming.
-Avoid using a card shared with other games. At startup the game can format
+Avoid using a card shared with other games. At startup Free64Doom can format
 a card it considers invalid, even if it contains data. Saving can replace
 the first note whose name begins with `FREEDOOM`, including longer names.
 [Startup code](https://github.com/RetroGamer02/free64doom/blob/v0.23/src/i_main.c#L64-L79) · [Save observations](../../docs/HARDWARE_RESEARCH.md#free64doom-v023)
 
 If a numbered card on controller 1 contains data and fails the startup
-checks for this release, the player pauses before the game runs. It also
-pauses if a note starts with `FREEDOOM` but has a longer name, an extension
-or a different game or company code. The player checks all such notes
+checks for either release, the player pauses before the game runs. In
+Free64Doom it also pauses if a note starts with `FREEDOOM` but has a longer
+name, an extension or a different game or company code. The player checks all such notes
 because it cannot tell which ones the game will read. Both warnings apply to saved
 defaults. Choose **Copy saves…** for a backup, then
 **Paks… → Remove Pak** to play without that card. To proceed with the
@@ -789,7 +805,8 @@ If that card is busy, Restore stops without using another slot.
 
 Review the card and both paths. For a verified dedicated card, the player
 shows the game and release when it recognizes the exact image digest
-(currently Free64Doom v0.23). Other dedicated cards show **Game card**.
+(currently Free64Doom v0.23 and Doom 64 US revision 0). Other dedicated
+cards show **Game card**.
 A numbered card can hold several games and is identified by slot.
 **Cancel** leaves the card untouched.
 **Restore whole card** replaces every game’s data on the card. A numbered

@@ -422,7 +422,7 @@ void Workflow::compactCardConfirmation()
     auto *resume = item(window, "resumeAtCardRiskButton");
     QVERIFY(dialog && warning && stay && resume);
     QVERIFY(warning->setProperty("text", QStringLiteral(
-        "The game may format Card 1 on controller 1 and erase its existing saves.")));
+        "Can’t verify Card 1 on controller 1. The game may erase saves or format the card.")));
     QVERIFY(QMetaObject::invokeMethod(dialog, "open"));
     QTRY_VERIFY(visibleFocus(stay));
     QVERIFY(!resume->isEnabled());

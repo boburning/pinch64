@@ -646,8 +646,8 @@ fn auto_card_warning(
     digest: [u8; 32],
     card: &[u8; pinch64_core::CONTROLLER_PAK_BYTES],
 ) -> Option<&'static CStr> {
-    if !host::can_auto_mount_controller_pak(card) {
-        Some(c"Auto skipped an unverified Controller Pak. Back up your save. The game may format the card.")
+    if !host::AutoPak::can_mount_card(digest, card) {
+        Some(c"Auto skipped an unverified Controller Pak. Back up your save. The game may erase saves or format the card.")
     } else if host::AutoPak::has_save_note_collision(digest, card) {
         Some(c"Auto left the controller 1 Pak slot empty. Saving could replace another FREEDOOM note. Back up your save before selecting memory.")
     } else {
@@ -655,17 +655,16 @@ fn auto_card_warning(
     }
 }
 
-// A checkpoint may be partway through a multi-write save. The boot-time
-// format check would reject those intermediate allocation tables. Check
-// the directory for a destructive name match even during such a write.
+// A checkpoint may be partway through a multi-write save. Check the card
+// structure for this game and any destructive name match even during a write.
 fn check_auto_state_card(
     digest: [u8; 32],
     card: &[u8; pinch64_core::CONTROLLER_PAK_BYTES],
 ) -> Result<(), StateRefusal> {
-    if host::AutoPak::risks_format_on_restore(digest, card) {
+    if !host::AutoPak::can_resume_card(digest, card) {
         return Err(StateRefusal {
-            detail: "Auto blocked a state with an unverified Controller Pak ID or no usable allocation table".into(),
-            notice: c"State not loaded. The game could format this Controller Pak. Back up your save before choosing memory and resetting.",
+            detail: "Auto blocked a state with an unverified Controller Pak ID, allocation or game note".into(),
+            notice: c"State not loaded. The game could erase saves or format this Controller Pak. Back up your save before choosing memory and resetting.",
         });
     }
     if host::AutoPak::has_save_note_collision(digest, card) {
@@ -1026,8 +1025,8 @@ impl Cartridge {
         });
     }
 
-    // Free64Doom can format an invalid Pak before the first player input
-    // or replace an unrelated note on a valid Pak during Save Game.
+    // Both games can change a damaged card before the first player input.
+    // Free64Doom can also replace another note during Save Game.
     // Validate the bytes that would actually be mounted, never just the
     // fresh placeholders published at retro_load_game.
     fn validate_auto_cards(&mut self, choices: &mut [PakChoice; PORTS]) {
@@ -3281,6 +3280,46 @@ mod tests {
             [Memory, Empty, Empty, Empty]
         );
         assert!(!legacy[0].protects_card(sha256));
+    }
+
+    #[test]
+    fn doom_64_guards_a_malformed_note_on_boot_and_restore() {
+        use PakChoice::{Empty, Memory, Rumble};
+        use PakRequest::{Auto, LegacyMemory, Manual};
+        let hex = "d3404a7e8ca9d20ba034651932e67aa90c6c475c5f4738f222cd1e3056df935f";
+        let digest =
+            std::array::from_fn(|i| u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).unwrap());
+        for request in [Auto, LegacyMemory] {
+            assert_eq!(
+                PakRequest::resolve([request, Auto, Auto, Auto], digest),
+                [Memory, Empty, Empty, Empty]
+            );
+            assert!(request.protects_card(digest));
+        }
+        for choice in [Memory, Empty, Rumble] {
+            let manual = Manual(choice);
+            assert_eq!(
+                PakRequest::resolve([manual, Auto, Auto, Auto], digest),
+                [choice, Empty, Empty, Empty]
+            );
+            assert!(!manual.protects_card(digest));
+        }
+
+        let mut card = fresh_card(0);
+        assert_eq!(auto_card_warning(digest, &card), None);
+        assert!(check_auto_state_card(digest, &card).is_ok());
+        // A well-formed directory with only one page under the game's key.
+        for table in [0x100, 0x200] {
+            card[table + 11] = 1;
+            card[table + 1] -= 2;
+        }
+        card[0x300..0x309].copy_from_slice(b"NDME5D\0\x05\x02");
+        card[0x310..0x317].copy_from_slice(&[0x1d, 0x28, 0x28, 0x26, 0x0f, 0x16, 0x14]);
+        assert!(auto_card_warning(digest, &card).is_some());
+        assert!(check_auto_state_card(digest, &card).is_err());
+        card[0x305] = b'X'; // Unrelated company.
+        assert_eq!(auto_card_warning(digest, &card), None);
+        assert!(check_auto_state_card(digest, &card).is_ok());
     }
 
     #[test]

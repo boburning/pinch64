@@ -586,7 +586,7 @@ impl Output {
                 && let Some(card) = card_bytes(session, port)
                 && card.iter().any(|&byte| byte != 0)
             {
-                if !pinch64_host::can_auto_mount_controller_pak(card) {
+                if !pinch64_host::AutoPak::can_mount_card(self.save_digest, card) {
                     return CardRisk::Format(port as u32 + 1);
                 }
                 // Only numbered cards are shared across games.
@@ -2836,7 +2836,10 @@ mod tests {
         }
         card[0x300..0x30a].copy_from_slice(b"P64EE5\0@\x02\x03");
         card[0x310..0x319].copy_from_slice(&[0x1f, 0x2b, 0x1e, 0x1e, 0x1d, 0x28, 0x28, 0x26, 0x31]);
-        assert!(pinch64_host::can_auto_mount_controller_pak(&card));
+        assert!(pinch64_host::AutoPak::can_mount_card(
+            save_card_game(),
+            &card
+        ));
         let mut session = CartridgeSession::boot_with_controller_pak(
             crate::guest::rom(vec![0x1000_ffff, 0]),
             None,

@@ -873,8 +873,9 @@ impl Progress {
                 !mounted
                     .as_ref()
                     .is_some_and(|card| card.index == GAME_CARD_INDEX)
-                    || card_bytes(session, port)
-                        .is_some_and(pinch64_host::can_auto_mount_controller_pak)
+                    || card_bytes(session, port).is_some_and(|bytes| {
+                        pinch64_host::AutoPak::can_mount_card(session.cartridge_sha256(), bytes)
+                    })
             })
     }
 

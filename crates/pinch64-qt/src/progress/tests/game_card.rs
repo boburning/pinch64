@@ -10,6 +10,39 @@ const AUTO: [PakChoice; PORTS] = [
 ];
 
 #[test]
+fn dedicated_doom_card_rejects_a_short_note_even_with_the_right_owner() {
+    use crate::progress::game_card;
+    let root = scratch("auto-doom");
+    let profile = root.0.join("profile");
+    let game = root.0.join("image.z64");
+    fs::write(&game, cartridge_bytes(0)).unwrap();
+    let hex = "d3404a7e8ca9d20ba034651932e67aa90c6c475c5f4738f222cd1e3056df935f";
+    let paths = || game_card::named(&profile, hex).unwrap();
+    let (location, digest) = paths();
+    let (_, binding) = game_card::open(paths().0, &profile, &game, digest, Some(42)).unwrap();
+    let mut card = fs::read(&location.data).unwrap();
+    assert!(game_card::can_recover(&location, digest, &card));
+    // Keep both allocation tables consistent and the owner file in place.
+    for table in [0x100, 0x200] {
+        card[table + 11] = 1;
+        card[table + 1] -= 2;
+    }
+    card[0x300..0x309].copy_from_slice(b"NDME5D\0\x05\x02");
+    card[0x310..0x317].copy_from_slice(&[0x1d, 0x28, 0x28, 0x26, 0x0f, 0x16, 0x14]);
+    fs::write(&location.data, &card).unwrap();
+    assert!(!game_card::can_recover(&location, digest, &card));
+    assert!(matches!(
+        binding.reopen(&profile, &game),
+        Err(Problem::GameCardUnavailable)
+    ));
+    assert_eq!(fs::read(&location.data).unwrap(), card);
+    card[0x303] = b'X';
+    fs::write(&location.data, &card).unwrap();
+    assert!(game_card::can_recover(&location, digest, &card));
+    assert!(binding.reopen(&profile, &game).is_ok());
+}
+
+#[test]
 fn dedicated_card_survives_relaunch_and_copies_without_using_a_numbered_slot() {
     let root = scratch("auto-card");
     let profile = root.0.join("profile");

@@ -592,6 +592,12 @@ fn release_labels_require_the_exact_dedicated_card_name() {
     let label = |name: &str| game_card_title(Path::new(name));
     let known = "0c8036b2176228e8a9fdfced918799b073c755ab5aa76b93dd056245c1c36fbe";
     assert_eq!(label(&format!("{known}.mpk")), Some("Free64Doom v0.23"));
+    let retail = "d3404a7e8ca9d20ba034651932e67aa90c6c475c5f4738f222cd1e3056df935f";
+    assert_eq!(
+        label(&format!("{retail}.mpk")),
+        Some("Doom 64 (US revision 0)")
+    );
+    assert_eq!(label(&format!("e{}.mpk", &retail[1..])), None);
     assert_eq!(label(&format!("1{}.mpk", &known[1..])), None);
     assert_eq!(label(&format!("{known}.sav")), None);
     assert_eq!(label("Free64Doom.mpk"), None);

@@ -198,6 +198,47 @@ route.
   mempak” over the level at call 661. Repeat with all four slots on Auto
   on builds containing the recommendation.
 
+### Doom 64, US revision 0
+
+- **Identity and rights.** NDME revision 0, 8,388,608 bytes, normalized SHA-256
+  `d3404a7e8ca9d20ba034651932e67aa90c6c475c5f4738f222cd1e3056df935f`.
+  Pinch64 measured this private retail image and the transactions below.
+  Use a lawful local copy. Keep game data, saves and captures private.
+  The [US booklet, page 8](https://www.emulation64.net/pdf/N64%20-%20Doom%2064%20%28Anglais%29.pdf#page=8)
+  describes the one-time note prompt. The [password load on page 11](https://www.emulation64.net/pdf/N64%20-%20Doom%2064%20%28Anglais%29.pdf#page=11)
+  needs a populated note. Creating a note does not record a completed level.
+- **Controller 1.** [First creation](https://github.com/boburning/pinch64/issues/497#issuecomment-7766647152)
+  at `c5669de8`, Linux x86-64, llvmpipe, release libretro RDP core with
+  default CPU and RSP, NTSC, Auto 8 MiB, one joypad and a newly formatted
+  Controller Pak. Start at zero-based `retro_run` indices 311–320 and
+  415–422, A (RetroPad B) at 532–540 and 650–658, otherwise neutral.
+  Expect New Game to offer note creation. After accepting, expect difficulty
+  selection and 121 free pages. Start a fresh process with only that save
+  memory and omit the final A. Expect difficulty selection without the prompt.
+  With no Pak the game also offers difficulty selection but creates no note.
+  For a [separate cold load with progress](https://github.com/boburning/pinch64/issues/13#issuecomment-7766304832),
+  select Options → Password and press C-Left and C-Right together.
+  The imported card in that check was labeled US revision 1. Only the
+  revision 0 cartridge was exercised.
+- **Media safety.** The [16-card comparison](https://github.com/boburning/pinch64/issues/34#issuecomment-7767230914)
+  found changes to a damaged ID, directory or allocation tables before input.
+  With a missing game code the guest released both pages and later overwrote
+  their contents. Check media before boot. A consistent full card can still
+  be used. The game kept it unchanged on this route and offered its Pak menu.
+  The [initialization](https://jrra.zone/n64/doc/n64man/os/osPfsInitPak.htm)
+  and [note lookup](https://jrra.zone/n64/doc/n64man/os/osPfsFindFile.htm)
+  documentation provide independent context for the format and key.
+- **Note.** The exact key is game code `NDME`, company `5D`, four zero
+  extension bytes and name bytes `1d 28 28 26 0f 16 14` padded to 16 with
+  zeros. Even a change in the last padding byte left the other note intact.
+  With a matching key the guest read all the pages in a one-, two- or
+  three-page chain and picked the first of two duplicates. Accept at most
+  one match of the observed two-page size, including fragmented chains.
+  During creation the key and allocation appeared on call 683 counting from
+  one. The guest set directory byte 8 to 2 on call 684. Only a checkpoint
+  can resume that pending entry with the flag still clear. Verify ownership
+  separately. No claim about password integrity, other revisions or rumble.
+
 ## Pinch64 audit
 
 Reviewed [main at `32dcc22`](https://github.com/boburning/pinch64/tree/32dcc2211930db871b21c77cedb23844b9aa6b4d)
