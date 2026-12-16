@@ -213,13 +213,19 @@ jobs:
           cargo test --locked -p pinch64-host --features rdp,native-cpu -- --nocapture
       - name: Run the rendered host sessions with mirrored RDRAM
         if: steps.scope.outputs.native != 'false'
-        # CPU and DMA writes reaching texture loads, hidden RDRAM, scanout and
-        # restore, through upstream's fallback for drivers without host import.
-        env:
-          PARALLEL_RDP_ALLOW_EXTERNAL_HOST: "0"
+        # CPU and DMA writes reaching texture loads, hidden RDRAM, publication,
+        # scanout, restore and frontend devices, through upstream's fallback
+        # for drivers without host import.
+        shell: bash
         run: |
-          cargo test --locked -p pinch64-host --features rdp,native-cpu --lib -- cartridge::restore_tests cartridge::frontend_tests
-          cargo test --locked -p pinch64-host --features rdp,native-cpu --test cartridge -- rendered::
+          log="$RUNNER_TEMP/host-mirrored.log"
+          host=(cargo test --locked -p pinch64-host --features "rdp,native-cpu")
+          {
+            PARALLEL_RDP_ALLOW_EXTERNAL_HOST=0 "${host[@]}" --lib -- render:: cartridge::restore_tests cartridge::frontend_tests --nocapture
+            PARALLEL_RDP_ALLOW_EXTERNAL_HOST=0 "${host[@]}" --test cartridge -- rendered:: --nocapture
+          } 2>&1 | tee "$log"
+          grep -q "RDRAM mirrored" "$log"
+          if grep -q "RDRAM imported" "$log"; then exit 1; fi
       - name: Run the Qt player Rust adapter tests without the Qt SDK
         if: steps.scope.outputs.native != 'false'
         run: cargo test --locked -p pinch64-qt --features player --lib
