@@ -36,10 +36,11 @@
 //! starts at the center, so when the center is the extreme the runner-up is
 //! the center itself. The channel becomes
 //! `c + (((min + max - 2c) * (7 - coverage) + 4) >> 3)`. With 16-bit
-//! channels the spread is a multiple of 8, so the `+ 4` rounding is not
-//! observed; that needs 32-bit AA. AA modes 0 and 1 differ only in fetch
-//! policy, and both renderers decode them alike, so the fixture runs both
-//! but cannot tell them apart.
+//! channels the spread is a multiple of 8, so only the 32-bit fixture
+//! observes the `+ 4` rounding (`video_filter32`, coverage in alpha bits
+//! 7:5). AA modes 0 and 1 differ only in fetch policy, and both renderers
+//! decode them alike, so the 16-bit fixture runs both but cannot tell them
+//! apart.
 //!
 //! paraLLEl-RDP's VI was written against angrylion and upstream's
 //! vi-conformance compares the two, so a match here shows Pinch64's build,
@@ -49,10 +50,11 @@
 //! on N64brew. Angrylion's fetch quirk changes the lower neighbors that the
 //! dither and AA filters read when fetching the next source line for a lerp,
 //! on the second of two output lines that share a source line, when the next
-//! output line moves on. The resampling fixtures run neither filter,
-//! replicate mode never uses the next line, and the antialiasing fixture
-//! steps one whole line with no fraction, so nothing is lerped and the quirk
-//! is not observed here.
+//! output line moves on. The 32-bit antialiasing fixture observes it at
+//! 0.5 and 0.75 line steps, where the next source line is filtered with the
+//! quirk and lerped in. The other fixtures do not: the resampling fixtures
+//! run neither filter, replicate mode never uses the next line, and the
+//! 16-bit antialiasing fixture steps whole lines.
 //!
 //! The canvas and its blanked edge columns follow `vi_scanout.rs`.
 
@@ -396,6 +398,97 @@ fn antialiasing_blends_partial_coverage_toward_full_neighbors() {
                 let spread = i64::from(pen_min) + i64::from(pen_max) - 2 * c;
                 (((spread * i64::from(7 - cvg) + 4) >> 3) + c) as u8
             })
+        });
+    }
+}
+
+/// angrylion `video_filter32`: the antialiased channels of the 32-bit pixel
+/// at (`x`, `y`) with the given coverage. `fetch_quirk` replaces the lower
+/// neighbors with the two-left and two-right ones.
+fn antialias32(
+    colour: impl Fn(u32, u32) -> [u8; 3],
+    coverage: impl Fn(u32, u32) -> u32,
+    x: u32,
+    y: u32,
+    fetch_quirk: bool,
+) -> [u8; 3] {
+    let centre = colour(x, y);
+    let cvg = coverage(x, y);
+    if cvg == 7 {
+        return centre;
+    }
+    let (left, right) = ((x - 2, y), (x + 2, y));
+    let (down_left, down_right) = if fetch_quirk {
+        (left, right)
+    } else {
+        ((x - 1, y + 1), (x + 1, y + 1))
+    };
+    let neighbors = [
+        (x - 1, y - 1),
+        (x + 1, y - 1),
+        left,
+        right,
+        down_left,
+        down_right,
+    ];
+    let full: Vec<_> = neighbors
+        .iter()
+        .filter(|&&(nx, ny)| coverage(nx, ny) == 7)
+        .map(|&(nx, ny)| colour(nx, ny))
+        .collect();
+    std::array::from_fn(|i| {
+        let mut values = vec![u32::from(centre[i])];
+        values.extend(full.iter().map(|c| u32::from(c[i])));
+        let (pen_min, pen_max) = penultimate(&values);
+        let c = i64::from(centre[i]);
+        let spread = i64::from(pen_min) + i64::from(pen_max) - 2 * c;
+        (((spread * i64::from(7 - cvg) + 4) >> 3) + c) as u8
+    })
+}
+
+#[test]
+fn antialiasing_32_bit_rounds_and_follows_the_fetch_quirk_between_lines() {
+    let width = 640;
+    let colour = |x: u32, y: u32| [0, 1, 2].map(|s| (hash(x, y, s) % 256) as u8);
+    let coverage = |x: u32, y: u32| {
+        let h = hash(x, y, 7) % 16;
+        if h < 9 { 7 } else { h - 9 }
+    };
+    let mut bytes = Vec::with_capacity((width * LINES * 4) as usize);
+    for y in 0..LINES {
+        for x in 0..width {
+            let [r, g, b] = colour(x, y);
+            // Coverage in alpha bits 7:5, arbitrary low bits.
+            let alpha = (coverage(x, y) << 5) as u8 | (hash(x, y, 9) % 32) as u8;
+            bytes.extend([r, g, b, alpha]);
+        }
+    }
+    // Whole lines; two output lines per source line, where the second of
+    // each pair fetches the next source line with the quirk and lerps it in
+    // by half; and a 0.75 step, where only some fractional lines share their
+    // source line with the line before.
+    for y_step in [0x400, 0x200, 0x300] {
+        let mut rdp = renderer();
+        rdp.rdram().unwrap().write(FB as usize, &bytes).unwrap();
+        program_vi(&mut rdp, TYPE_32 | AA_RESAMPLE_EXTRA, width, 0x400, y_step);
+        rdp.set_vi_register(ViRegister::Origin, FB + width * 4)
+            .unwrap();
+        let scanout = rdp.scanout().unwrap();
+        assert_window(&scanout, |x, line| {
+            let source = line * y_step;
+            let (y, y_frac) = (source >> 10, (source >> 5 & 31) as i32);
+            let y = y + 1;
+            let here = antialias32(colour, coverage, x, y, false);
+            if y_frac == 0 {
+                return here;
+            }
+            // A line that shares its source line with the previous output
+            // line and not with the next one.
+            let next = line * y_step + y_step;
+            let previous_shared = line > 0 && ((line - 1) * y_step) >> 10 == source >> 10;
+            let quirk = previous_shared && next >> 10 != source >> 10;
+            let below = antialias32(colour, coverage, x, y + 1, quirk);
+            lerp(here, below, y_frac)
         });
     }
 }
