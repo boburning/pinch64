@@ -2607,6 +2607,8 @@ development resources, not published minimum specifications or measured results.
 | Host or candidate | Development role | Qualification boundary |
 | --- | --- | --- |
 | Owner's PC | Current hardware-specific gameplay, graphics, input/audio and performance reference; also a development host | Routine work may use applicable local/cloud evidence without PC access; qualify this PC's actual OS/backend configurations for claims about it. |
+| Windows 10 PC with a GeForce GT 1030 | Optional NVIDIA and lower-end desktop tests | Identify the CPU, driver and card memory type (DDR4 or GDDR5) before interpreting results. |
+| ThinkPad T480 | Optional laptop and integrated graphics tests | Confirm the installed CPU, active GPU and driver. |
 | Owned Steam Deck | Optional future handheld/Linux comparison | No mandatory run, benchmark floor, milestone dependency, or release gate. |
 | Owner-reported Xiaomi "9T/K20 Pro" | Available for optional Android testing | Exact model/variant and installed environment remain to be confirmed; no native, renderer, or performance qualification is claimed. |
 | Owned Xiaomi Redmi Note 7 | Available for optional Android testing | Installed environment and capabilities remain unverified; no required run, minimum performance, or supported-device claim. |
