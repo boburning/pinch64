@@ -31,6 +31,8 @@ cmake --build target/qt --config Release --parallel
 cmake --install target/qt --config Release --prefix "$PWD/target/qt-stage"
 ```
 
+For a committed install with a file inventory, use the
+[standalone player candidate](../../tools/package/README.md#standalone-player-candidate).
 Give each checkout its own CMake build and stage directories. CMake selects
 the native Rust target and keeps its Cargo intermediates and archive in the
 configured build tree.
@@ -189,10 +191,11 @@ Ordinary builds leave the option off. Set it explicitly to `OFF` when
 reusing a configured tree for the reference CPU.
 
 The [Windows Qt check](../../.github/workflows/windows-qt.yml) runs on
-changes to that workflow or via `gh workflow run windows-qt.yml --ref main`.
+changes to that workflow or its packaging inputs, on `qt-candidate-*` tags,
+or via `gh workflow run windows-qt.yml --ref main`.
 It builds with MSVC and runs the keyboard, unsupported setup, card creation
-and cartridge-as-card refusal tests. It then moves the SDK and build tree
-aside and starts the installed player with an isolated profile. It checks
+and cartridge-as-card refusal tests. It then moves the SDK, build and stage
+aside and starts the player from the extracted ZIP with an isolated profile. It checks
 the Home window, the loaded Qt Core, Quick and Windows platform DLL paths
 and a clean close. This uses software Qt Quick on Windows Server 2025.
 Gameplay with Vulkan, native file pickers, physical devices and release

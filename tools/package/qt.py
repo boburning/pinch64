@@ -1,0 +1,344 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Build, package and check a local x64 Qt player candidate. See README.md."""
+
+import argparse
+import datetime
+import gzip
+import hashlib
+import json
+import os
+import platform
+import stat
+import subprocess
+import sys
+import tarfile
+import zipfile
+import zlib
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from package_inputs import Failure, build_variables, collect, crates, metadata, run
+
+WINDOWS = sys.platform == "win32"
+TARGET = "x86_64-pc-windows-msvc" if WINDOWS else "x86_64-unknown-linux-gnu"
+PLAYER = "bin/pinch64.exe" if WINDOWS else "bin/pinch64"
+RENDERER = "third_party/parallel-rdp-standalone"
+REPO = Path(__file__).resolve().parents[2]
+
+
+def sha256(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def export(repo, revision, dest):
+    """Copy committed files without including local changes or ignored files."""
+    data = subprocess.check_output(["git", "archive", "--format=tar", revision], cwd=repo)
+    dest.mkdir(exist_ok=True)
+    subprocess.run(["tar", "-xf", "-"], cwd=dest, input=data, check=True)
+
+
+def build(repo, revision, sdk, work, tests):
+    if not (repo / RENDERER / ".git").exists():
+        raise Failure(f"first run git submodule update --init {RENDERER}")
+    commit = run(
+        ["git", "rev-parse", "--verify", "--end-of-options", revision + "^{commit}"], repo
+    ).strip()
+    renderer = run(["git", "rev-parse", f"{commit}:{RENDERER}"], repo).strip()
+    epoch = int(run(["git", "show", "-s", "--format=%ct", commit], repo))
+    if not (sdk / "lib/cmake/Qt6/Qt6Config.cmake").is_file():
+        raise Failure(f"{sdk}: expected the native Qt SDK prefix")
+    source, build_dir, stage = work / "src", work / "build", work / "stage"
+    work.mkdir(parents=True)
+    export(repo, commit, source)
+    export(repo / RENDERER, renderer, source / RENDERER)
+
+    env = build_variables(os.environ)
+    # Keep the job cap for the Cargo invocation nested inside the Ninja build.
+    if "CARGO_BUILD_JOBS" in os.environ:
+        env["CARGO_BUILD_JOBS"] = os.environ["CARGO_BUILD_JOBS"]
+    env["SOURCE_DATE_EPOCH"] = str(epoch)
+    # The SDK, generator and Release options come from this recipe.
+    for key in ("CMAKE_TOOLCHAIN_FILE", "CMAKE_PROJECT_INCLUDE", "QT_HOST_PATH"):
+        env.pop(key, None)
+    # Keep build-local source paths out of panic and native location strings.
+    cargo_home = Path(env.get("CARGO_HOME", Path.home() / ".cargo")).resolve()
+    roots = [(work, "/pinch64"), (cargo_home, "/cargo"), (sdk, "/qt")]
+    env["CARGO_ENCODED_RUSTFLAGS"] = "\x1f".join(
+        f"--remap-path-prefix={path}={label}" for path, label in roots
+    )
+    if WINDOWS:
+        for key in ("CL", "_CL_", "LINK", "_LINK_"):
+            env.pop(key, None)
+    else:
+        if any(c.isspace() for path, _ in roots for c in str(path)):
+            raise Failure("use SDK, Cargo and build paths without whitespace")
+        env["CFLAGS"] = env["CXXFLAGS"] = " ".join(
+            f"-ffile-prefix-map={path}={label}" for path, label in roots
+        )
+    env["PATH"] = str(sdk / "bin") + os.pathsep + env["PATH"]
+    if run(["rustc", "--print", "host-tuple"], source, env).strip() != TARGET:
+        raise Failure(f"expected a native {TARGET} toolchain")
+    flags = [
+        "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DPINCH64_QT_NATIVE_CPU=OFF",
+        "-DPINCH64_QT_TESTS=" + ("ON" if tests else "OFF"),
+    ]
+    for cmd in (
+        ["cmake", "-S", "frontend/qt", "-B", build_dir, f"-DQt6_ROOT={sdk}", *flags],
+        ["cmake", "--build", build_dir],
+        ["cmake", "--install", build_dir, "--prefix", stage],
+    ):
+        subprocess.run(cmd, cwd=source, env=env, check=True)
+    cache = {}
+    for line in (build_dir / "CMakeCache.txt").read_text(encoding="utf-8").splitlines():
+        key, found, value = line.partition("=")
+        if found and not key.startswith(("//", "#")):
+            cache[key.split(":")[0]] = value
+    if (
+        Path(cache.get("Qt6_DIR", "")).resolve() != sdk / "lib/cmake/Qt6"
+        or cache.get("PINCH64_QT_NATIVE_CPU") != "OFF"
+    ):
+        raise Failure("check the configured SDK and CPU selection")
+    qtpaths = sdk / "bin" / ("qtpaths.exe" if WINDOWS else "qtpaths")
+    info = {
+        "format": "pinch64-qt-candidate/v1",
+        "commit": commit,
+        "parallel_rdp_export": renderer,
+        "source_date_epoch": epoch,
+        "recipe_sha256": {
+            name: sha256(Path(__file__).with_name(name))
+            for name in ("qt.py", "package_inputs.py", "PLAYER.md")
+        },
+        "target": TARGET,
+        "cmake_options": flags,
+        "source_paths": "rustc roots remapped to /pinch64, /cargo, /qt",
+        "cpu": "reference",
+        "native_rsp_default": True,
+        "rustc": run(["rustc", "--version"], source, env).strip(),
+        "cargo": run(["cargo", "--version"], source, env).strip(),
+        "cmake": run(["cmake", "--version"], source, env).splitlines()[0],
+        "ninja": run(["ninja", "--version"], source, env).strip(),
+        "qt": run([qtpaths, "--qt-version"], source, env).strip(),
+        "python": platform.python_version(),
+        "zlib": zlib.ZLIB_RUNTIME_VERSION,
+    }
+    if WINDOWS:
+        info["msvc_tools"] = os.environ.get("VCToolsVersion", "unavailable")
+        info["windows_sdk"] = os.environ.get("WindowsSDKVersion", "unavailable")
+    else:
+        info["cxx"] = run([cache["CMAKE_CXX_COMPILER"], "--version"], source, env).splitlines()[0]
+    return info, env
+
+
+def notices(work, sdk, info, env):
+    source, stage = work / "src", work / "stage"
+
+    def put(name, data):
+        path = stage / name
+        path.parent.mkdir(exist_ok=True, parents=True)
+        with path.open("xb") as f:
+            f.write(data)
+
+    put("LICENSE", (source / "LICENSE").read_bytes())
+    project = f"https://github.com/boburning/pinch64/blob/{info['commit']}"
+    copying = (source / "COPYING.md").read_bytes().replace(b"](docs/", f"]({project}/docs/".encode())
+    put("COPYING.md", copying)
+    put("PLAYER.md", Path(__file__).with_name("PLAYER.md").read_bytes())
+    packages = metadata(source, env, "--filter-platform", TARGET, "--features", "pinch64-qt/player")
+    linked = crates(source, env, TARGET, ["-p", "pinch64-qt", "--features", "player"], packages)
+    rows = [
+        "# Pinch64 Qt player candidate",
+        "",
+        "Local test candidate. Redistribution review is pending.",
+        "Pinch64 is GPL-3.0-or-later. See LICENSE, COPYING.md and PLAYER.md.",
+        f"Source https://github.com/boburning/pinch64/tree/{info['commit']}",
+        f"Renderer https://github.com/Themaister/parallel-rdp-standalone/tree/{info['parallel_rdp_export']}",
+        "Rust crates and SDL come from crates.io at the versions in Cargo.lock.",
+        "",
+        "| Component | Version | License | Texts |",
+        "| --- | --- | --- | --- |",
+    ]
+    info["missing_license_texts"], _ = collect(
+        source, env, info["parallel_rdp_export"], linked, rows, put
+    )
+    # SDL is statically linked via a build dependency, outside Cargo's normal edges.
+    versions = [p for p in packages if p["name"] == "sdl3-src"]
+    if len(versions) != 1:
+        raise Failure("check the SDL source version and licenses")
+    sdl = versions[0]
+    root = Path(sdl["manifest_path"]).parent / "SDL"
+    for name in (
+        "LICENSE.txt",
+        "src/video/yuv2rgb/LICENSE",
+        "src/hidapi/AUTHORS.txt",
+        "src/hidapi/LICENSE.txt",
+        "src/hidapi/LICENSE-gpl3.txt",
+    ):
+        put("licenses/SDL/" + name, (root / name).read_bytes())
+    rows.append(f"| SDL | {sdl['version']} | Zlib, yuv2rgb BSD-3-Clause, HIDAPI GPL-3.0 | licenses/SDL/ |")
+    if not WINDOWS:
+        rows.append("\nThe Linux build applies the PulseAudio and PipeWire patches in crates/pinch64-sdl.")
+
+    # Keep the upstream component inventory distinct from the files deployed by Qt.
+    for module in ("qtbase", "qtdeclarative", "qtsvg"):
+        spdx = sdk / "sbom" / f"{module}-{info['qt']}.spdx.json"
+        if spdx.is_file():
+            put("qt-sbom/" + spdx.name, spdx.read_bytes())
+    rows += [
+        "",
+        "## Shared libraries",
+        "",
+        f"Qt {info['qt']} uses replaceable shared libraries and plugins.",
+        "MANIFEST.json identifies the files included. SDK inventories, where supplied,",
+        "also describe components that may be absent from the installed player.",
+        "Before distribution, check the license and notices for every deployed file,",
+        "including Qt, ICU and any compiler runtimes. Supply corresponding source",
+        "and library replacement instructions. See docs/DEPENDENCIES.md in the source.",
+    ]
+    put("THIRD_PARTY.md", ("\n".join(rows) + "\n").encode())
+
+
+def inventory_entry(path):
+    entry = {"sha256": sha256(path), "size": path.stat().st_size}
+    if not WINDOWS:
+        entry["executable"] = bool(path.stat().st_mode & stat.S_IXUSR)
+    return entry
+
+
+def installed_files(directory):
+    # glob/rglob can silently skip a directory on a scan error.
+    with os.scandir(directory) as entries:
+        paths = sorted(Path(entry.path) for entry in entries)
+    for path in paths:
+        attrs = path.lstat()
+        if getattr(attrs, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+            raise Failure(f"unexpected Windows link: {path}")
+        if stat.S_ISDIR(attrs.st_mode):
+            yield from installed_files(path)
+        else:
+            yield path, attrs.st_mode
+
+
+def inventory(stage):
+    """Include link targets as well as regular file digests."""
+    files = {}
+    for path, mode in installed_files(stage):
+        name = path.relative_to(stage).as_posix()
+        if stat.S_ISLNK(mode):
+            target = os.readlink(path)
+            if (
+                WINDOWS
+                or os.path.isabs(target)
+                or not path.is_file()
+                or not path.resolve().is_relative_to(stage)
+            ):
+                raise Failure(f"unexpected link {name} -> {target}")
+            files[name] = {"link": target}
+        elif stat.S_ISREG(mode):
+            files[name] = inventory_entry(path)
+        else:
+            raise Failure(f"unexpected file type: {name}")
+    return files
+
+
+def require_runtime(stage):
+    """Check the supported deployment layout before writing any metadata."""
+    paths = [PLAYER, "bin/qt.conf", "qml/QtQuick/Controls/Basic/qmldir"]
+    if WINDOWS:
+        paths += ["bin/Qt6Core.dll", "bin/Qt6Quick.dll", "plugins/platforms/qwindows.dll"]
+    else:
+        paths += ["lib/libQt6Core.so.6", "lib/libQt6Quick.so.6", "plugins/platforms/libqxcb.so"]
+    for name in paths:
+        path = stage / name
+        if not path.is_file() or path.stat().st_size == 0:
+            raise Failure(f"missing or empty runtime file: {name}")
+    if not WINDOWS and not os.access(stage / PLAYER, os.X_OK):
+        raise Failure(f"{PLAYER} is not executable")
+
+
+def check_copy(entries, tree):
+    found = inventory(tree)
+    for path in sorted(entries.keys() | found.keys()):
+        if found.get(path) != entries.get(path):
+            raise Failure(f"archive mismatch: {path}")
+
+
+def archive(stage, entries, out, epoch):
+    """Preserve Qt's relative library links on Linux and package regular files on Windows."""
+    if WINDOWS:
+        stamp = datetime.datetime.fromtimestamp(epoch, datetime.timezone.utc).timetuple()[:6]
+        with zipfile.ZipFile(out, "x") as archive:
+            for name in sorted(entries):
+                item = zipfile.ZipInfo(name, stamp)
+                item.create_system = 3
+                item.external_attr = 0o100644 << 16
+                item.compress_type = zipfile.ZIP_DEFLATED
+                archive.writestr(item, (stage / name).read_bytes())
+    else:
+        with out.open("xb") as raw, gzip.GzipFile(
+            filename="", mode="wb", fileobj=raw, mtime=epoch, compresslevel=5
+        ) as data:
+            with tarfile.open(fileobj=data, mode="w|") as archive:
+                for name, entry in sorted(entries.items()):
+                    item = tarfile.TarInfo(name)
+                    item.mtime = epoch
+                    if "link" in entry:
+                        item.type = tarfile.SYMTYPE
+                        item.linkname = entry["link"]
+                        item.mode = 0o777
+                        archive.addfile(item)
+                    else:
+                        item.mode = 0o755 if entry["executable"] else 0o644
+                        item.size = entry["size"]
+                        with (stage / name).open("rb") as f:
+                            archive.addfile(item, f)
+
+
+def pack(work, info):
+    stage = work / "stage"
+    info["files"] = inventory(stage)
+    require_runtime(stage)
+    manifest = stage / "MANIFEST.json"
+    with manifest.open("xb") as f:
+        f.write((json.dumps(info, indent=2) + "\n").encode())
+    entries = dict(info["files"])
+    entries[manifest.name] = inventory_entry(manifest)
+    suffix = ".zip" if WINDOWS else ".tar.gz"
+    path = work / f"pinch64-qt-{info['commit'][:12]}-{TARGET}{suffix}"
+    pending = work / ("pending" + suffix)
+    archive(stage, entries, pending, info["source_date_epoch"])
+    check = work / "unpacked"
+    check.mkdir()
+    subprocess.run(["cmake", "-E", "tar", "xf", pending], cwd=check, check=True)
+    check_copy(entries, check)
+    pending.rename(path)
+    print(f"{sha256(path)}  {path.name}")
+    print(f"{entries[PLAYER]['sha256']}  {PLAYER}")
+    print(f"{len(entries)} entries checked against {info['commit']}")
+    if info.get("missing_license_texts"):
+        print("Missing license texts for " + ", ".join(info["missing_license_texts"]))
+    return path
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--sdk", type=Path, required=True, help="native Qt SDK prefix")
+    parser.add_argument("--out", type=Path, required=True, help="new directory for this entire build")
+    parser.add_argument("--revision", default="HEAD", help="committed Pinch64 revision")
+    parser.add_argument("--tests", action="store_true", help="also build the workflow test outside the package")
+    args = parser.parse_args()
+    if not WINDOWS and not sys.platform.startswith("linux"):
+        parser.error("use Linux or Windows x64")
+    try:
+        sdk, work = args.sdk.resolve(), args.out.resolve()
+        info, env = build(REPO, args.revision, sdk, work, args.tests)
+        notices(work, sdk, info, env)
+        pack(work, info)
+    except (Failure, OSError, subprocess.CalledProcessError) as e:
+        print(f"qt.py: {e}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

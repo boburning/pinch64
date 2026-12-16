@@ -30,7 +30,7 @@ owns adoption and provenance. Run commands from the linked adapter or tool guide
 | Reproduce renderer or desktop behavior | [Vulkan fixtures](DEVELOPMENT.md#parallel-rdp-fixtures), [desktop input scripts](../crates/pinch64-desktop/README.md#automation), [desktop control](../crates/pinch64-desktop/README.md#agent-control) |
 | Reach a useful gameplay scene from an existing save | [Save-seeded scenes](TESTING.md#save-seeded-scenes), [source reference](SAVE_FIXTURES.md), [cartridge-run inputs](TESTING.md#headless-cartridge-field-runs) |
 | Compare speed or profile a bottleneck | [Public benchmark cartridges, comparison, and profiling](../tools/bench/README.md), [measurement evidence](TESTING.md#measurement-and-control-evidence) |
-| Build a reproducible package | [Linux libretro core package](../tools/package/README.md) |
+| Build a reproducible package | [Qt player candidate and libretro core](../tools/package/README.md) |
 | Maintain the public site and download presentation | [Sources, local build and publication](../tools/site/README.md) |
 | Qualify gameplay or a release | [Host scope](TESTING.md#current-host-verification-scope), [compatibility inventory](compatibility.json), [evidence levels](TESTING.md#compatibility-evidence-levels), [player measures](TESTING.md#player-experience-measurement-and-release-budgets), [beta acceptance](IMPLEMENTATION_PLAN.md#11-beta-acceptance-criteria) |
 

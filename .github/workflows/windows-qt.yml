@@ -2,9 +2,14 @@ name: Windows Qt player
 
 on:
   workflow_dispatch:
+  push:
+    tags: ["qt-candidate-*"]
   pull_request:
     paths:
       - ".github/workflows/windows-qt.yml"
+      - "tools/package/qt.py"
+      - "tools/package/package_inputs.py"
+      - "tools/package/PLAYER.md"
 
 permissions:
   contents: read
@@ -48,7 +53,7 @@ jobs:
             7z x -y "-o$env:RUNNER_TEMP\sdk" $archive
             if ($LASTEXITCODE -ne 0) { throw "Extraction failed for $module" }
           }
-      - name: Build and install the player
+      - name: Build a fresh Windows candidate and verify its archive
         shell: cmd
         run: |
           for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSROOT=%%i"
@@ -57,15 +62,15 @@ jobs:
           set "QT_SDK=%RUNNER_TEMP%\sdk"
           set "PATH=%QT_SDK%\bin;%PATH%"
           rustc -vV || exit /b 1
-          cmake -S frontend/qt -B target/qt -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="%QT_SDK%" -DPINCH64_QT_TESTS=ON || exit /b 1
-          cmake --build target/qt --parallel 3 || exit /b 1
-          cmake --install target/qt --prefix "%RUNNER_TEMP%\Pinch64 stage"
+          set "CMAKE_BUILD_PARALLEL_LEVEL=3"
+          set "CARGO_BUILD_JOBS=3"
+          python -I -B tools/package/qt.py --sdk "%QT_SDK%" --tests --out "%RUNNER_TEMP%\player"
       - name: Exercise keyboard, setup and card recovery without a guest GPU
         run: |
           $env:PATH = "$env:RUNNER_TEMP\sdk\bin;$env:PATH"
           $cases = 'keyboardProfile', 'unsupportedSetupPaks', 'createControllerCards', 'refuseCartridgeSaveAsCard'
           $arguments = @('-o', 'qt-results.xml,xml') + $cases
-          $test = Start-Process .\target\qt\pinch64-workflow.exe -ArgumentList $arguments -Wait -PassThru
+          $test = Start-Process "$env:RUNNER_TEMP\player\build\pinch64-workflow.exe" -ArgumentList $arguments -Wait -PassThru
           Get-Content qt-results.xml
           if ($test.ExitCode -ne 0) { throw "Qt tests exited with $($test.ExitCode)" }
           [xml]$results = Get-Content qt-results.xml -Raw
@@ -77,9 +82,11 @@ jobs:
       - name: Open and close Home outside the SDK and build tree
         run: |
           Rename-Item -LiteralPath "$env:RUNNER_TEMP\sdk" -NewName sdk-away
-          Rename-Item -LiteralPath target\qt -NewName qt-away
           Set-Location $env:RUNNER_TEMP
+          Rename-Item -LiteralPath player\build -NewName build-away
+          Rename-Item -LiteralPath player\stage -NewName stage-away
           $stage = "$env:RUNNER_TEMP\Pinch64 stage"
+          Move-Item -LiteralPath player\unpacked -Destination $stage
           $player = Start-Process "$stage\bin\pinch64.exe" -ArgumentList '--profile isolated' -PassThru
           try {
             $timer = [Diagnostics.Stopwatch]::StartNew()
