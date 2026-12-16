@@ -2403,7 +2403,7 @@ impl Machine {
         if cached
             || self.idle_rdram_word(physical, bytes)
             || self.rcp_register_word(physical, bytes).is_some()
-            || (SpLocalMemory::in_cpu_aperture(physical) && !self.rsp_or_dma_active())
+            || SpLocalMemory::in_cpu_aperture(physical)
         {
             self.charge_load_interlock(output);
         }
@@ -2996,12 +2996,14 @@ impl Machine {
             .as_ref()
             .and_then(|rsp| rsp.read_local_word(physical))
         {
-            self.charge_stall(if self.rsp_or_dma_active() {
-                cpu_stall::UNCACHED_ACCESS
-            } else if access == Access::Fetch {
-                cpu_stall::SP_LOCAL_FETCH
-            } else {
+            // A data load keeps its idle cost while the RSP runs or a
+            // transfer is active (Accu64 DSV5). A fetch has no such evidence.
+            self.charge_stall(if access == Access::Load {
                 cpu_stall::SP_LOCAL_LOAD
+            } else if self.rsp_or_dma_active() {
+                cpu_stall::UNCACHED_ACCESS
+            } else {
+                cpu_stall::SP_LOCAL_FETCH
             });
             return Ok(value);
         }
