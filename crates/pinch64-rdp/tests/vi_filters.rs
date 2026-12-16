@@ -22,7 +22,8 @@
 //! output pixel samples at `offset + index * step`. The integer part selects
 //! the source pixel and line. The fraction's upper five bits weight the
 //! neighbor as `a + (((b - a) * frac + 16) >> 5)`, first down the two lines,
-//! then across. Gamma maps a channel `c` to `2 * isqrt(c << 6)`. A 16-bit
+//! then across. Gamma maps a channel `c` to `2 * isqrt(c << 6)`; gamma dither
+//! is random, so only its bounds and rate are checked. A 16-bit
 //! channel widens to 8 bits by a 3-bit shift (`RGBA16_R` in `n64video.c`).
 //! The dither filter (`vi/restore.c`) adds to the widened channel the sign of
 //! each of its eight neighbors' 5-bit difference from it.
@@ -223,6 +224,89 @@ fn gamma_takes_the_square_root_of_each_channel() {
     assert_window(&scanout, |column, line| {
         ramp(column, line).map(|c| (2 * isqrt(u32::from(c) << 6)) as u8)
     });
+}
+
+const GAMMA_DITHER: u32 = 1 << 2;
+
+#[test]
+fn gamma_dither_adds_noise_within_its_bounds() {
+    // angrylion `vi/gamma.c` draws fresh random bits per pixel. Without
+    // gamma, each channel below 255 gains 0 or 1. With gamma, the six
+    // noise bits fill the low bits under `c << 6` before the square root,
+    // so a channel becomes `2 * isqrt((c << 6) | d)` for some d in 0..64.
+    // The noise source differs between renderers, so the fixture checks
+    // each pixel against those bounds and the share of raised channels
+    // against the share uniform noise gives, within a loose margin.
+    let width = 640;
+    let ramp = |x: u32, y: u32| {
+        let code = |shift: u32| ((x + y * 7 + shift) % 256) as u8;
+        [code(0), code(85), code(170)]
+    };
+    let gamma = |c: u32, d: u32| 2 * isqrt(c << 6 | d);
+    for (control, name) in [
+        (GAMMA_DITHER, "dither"),
+        (GAMMA | GAMMA_DITHER, "gamma dither"),
+    ] {
+        let mut rdp = renderer();
+        write_image(&mut rdp, width, false, ramp);
+        program_vi(
+            &mut rdp,
+            TYPE_32 | AA_REPLICATE | control,
+            width,
+            0x400,
+            0x400,
+        );
+        let scanout = rdp.scanout().unwrap();
+        let first_row = (V_START - CANVAS_V) / 2;
+        let first_column = H_START - CANVAS_H;
+        let mut out_of_bounds = Vec::new();
+        // Raised channels, and the number uniform noise would raise.
+        let mut raised = [0u32; 3];
+        let mut expected_raised = [0f64; 3];
+        for line in 0..(V_END - V_START) / 2 {
+            for column in LEFT_EDGE..(H_END - H_START) - RIGHT_EDGE {
+                let pixel = scanout.pixel(first_column + column, first_row + line);
+                for (channel, c) in ramp(column, line).into_iter().enumerate() {
+                    let c = u32::from(c);
+                    let (low, high, share) = if control & GAMMA == 0 {
+                        let high = (c + 1).min(255);
+                        (c, high, if high > c { 0.5 } else { 0.0 })
+                    } else {
+                        let low = gamma(c, 0);
+                        let above = (0..64).filter(|&d| gamma(c, d) > low).count();
+                        (low, gamma(c, 63), above as f64 / 64.0)
+                    };
+                    let actual = u32::from(pixel[channel]);
+                    if !(low..=high).contains(&actual) {
+                        out_of_bounds.push(format!(
+                            "({column}, {line}) channel {channel}: {actual} outside {low}..={high} for {c}"
+                        ));
+                    }
+                    raised[channel] += u32::from(actual > low);
+                    expected_raised[channel] += share;
+                }
+            }
+        }
+        assert!(
+            out_of_bounds.is_empty(),
+            "{name}: {} channels out of bounds:\n{}",
+            out_of_bounds.len(),
+            out_of_bounds[..out_of_bounds.len().min(16)].join("\n")
+        );
+        for channel in 0..3 {
+            let ratio = f64::from(raised[channel]) / expected_raised[channel];
+            eprintln!(
+                "{name} channel {channel}: {} raised, {:.0} expected",
+                raised[channel], expected_raised[channel]
+            );
+            assert!(
+                (0.8..1.2).contains(&ratio),
+                "{name} channel {channel}: {} raised against {:.0} for uniform noise",
+                raised[channel],
+                expected_raised[channel]
+            );
+        }
+    }
 }
 
 const TYPE_16: u32 = 2;
