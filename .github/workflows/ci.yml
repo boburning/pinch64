@@ -212,6 +212,24 @@ jobs:
             grep -qE "^scoped instance $slot destroyed after [1-9][0-9]* format queries$" \
               "$dispatch_dir/test.log"
           done
+      - name: Select past a refused Vulkan device
+        if: steps.scope.outputs.native != 'false'
+        shell: bash
+        run: |
+          # Two manifests for the same driver give the loader two devices.
+          icd_dir="$(mktemp -d)"
+          trap 'rm -rf "$icd_dir"' EXIT
+          # Mesa names the manifest per architecture on some releases.
+          icd="/usr/share/vulkan/icd.d/lvp_icd.$(uname -m).json"
+          if [[ ! -f "$icd" ]]; then icd=/usr/share/vulkan/icd.d/lvp_icd.json; fi
+          cp "$icd" "$icd_dir/first.json"
+          cp "$icd" "$icd_dir/second.json"
+          export VK_DRIVER_FILES="$icd_dir/first.json:$icd_dir/second.json"
+          export PINCH64_REQUIRE_TWO_DEVICES=1
+          cargo test --locked -p pinch64-rdp --test device_selection
+          # The override names the only candidate, so selection cannot fall back.
+          GRANITE_VULKAN_DEVICE_INDEX=1 \
+            cargo test --locked -p pinch64-rdp --test device_selection -- --ignored
       - name: Run the host cartridge sessions with paraLLEl-RDP
         if: steps.scope.outputs.native != 'false'
         run: |

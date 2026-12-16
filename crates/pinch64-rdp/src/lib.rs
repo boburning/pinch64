@@ -122,6 +122,48 @@ pub fn command_doublewords(opcode: u8) -> usize {
     }
 }
 
+/// Why device selection passed over a candidate.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum RefusalReason {
+    /// The caller asked to refuse it (diagnostics and tests).
+    Requested,
+    /// No Vulkan device could be created on it.
+    DeviceCreation,
+    /// It lacks features paraLLEl-RDP requires.
+    Unsupported,
+}
+
+/// Candidates [`Rdp::new_refusing`] treats as failing. Bit i of each mask is
+/// the i-th candidate in preference order.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SelectionFaults {
+    /// Refused at paraLLEl-RDP's support check, after the processor is built.
+    pub refuse: u32,
+    /// Refused on the failed-device-creation path.
+    pub fail_creation: u32,
+}
+
+/// The outcome of [`Rdp::new_refusing`].
+#[doc(hidden)]
+pub struct Selection {
+    pub result: Result<Rdp, RdpError>,
+    pub refused: Vec<RefusedDevice>,
+    /// The selected device's position in the instance's enumeration.
+    pub selected_index: Option<u32>,
+}
+
+/// A candidate passed over before a device was selected.
+#[derive(Clone, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub struct RefusedDevice {
+    pub device_name: String,
+    /// Its position in the Vulkan instance's physical device enumeration.
+    pub enumeration_index: u32,
+    pub reason: RefusalReason,
+}
+
 /// The selected Vulkan device and driver, as reported by the runtime.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DeviceInfo {
@@ -140,6 +182,10 @@ pub struct DeviceInfo {
     /// (its mapping is this crate's allocation) rather than mirroring it.
     pub rdram_imported: bool,
     pub import_alignment: u64,
+    /// Candidates refused before this device was selected, in the order
+    /// tried; at most the first 8 are described. Empty on a frontend's
+    /// device, which the frontend selects.
+    pub refused: Vec<RefusedDevice>,
 }
 
 impl DeviceInfo {
@@ -171,7 +217,21 @@ impl fmt::Display for DeviceInfo {
             } else {
                 "mirrored"
             },
-        )
+        )?;
+        for refused in &self.refused {
+            write!(f, "; refused {}: {}", refused.device_name, refused.reason)?;
+        }
+        Ok(())
+    }
+}
+
+impl fmt::Display for RefusalReason {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Requested => "requested by caller",
+            Self::DeviceCreation => "device creation failed",
+            Self::Unsupported => "does not meet paraLLEl-RDP requirements",
+        })
     }
 }
 
@@ -549,14 +609,53 @@ impl Rdp {
         alignment: usize,
         device: &RdpDevice,
     ) -> Result<Self, RdpError> {
+        let Selection {
+            result, refused, ..
+        } = Self::selecting(rdram_bytes, alignment, device, SelectionFaults::default());
+        if result.is_err() {
+            // On success the device info carries the refusals.
+            for refused in &refused {
+                eprintln!(
+                    "paraLLEl-RDP refused {}: {}",
+                    refused.device_name, refused.reason
+                );
+            }
+        }
+        result
+    }
+
+    /// As [`Self::new`], with `faults` marking candidates to treat as
+    /// failing. Also returns the refused candidates (at most the first 8),
+    /// whether or not a device was selected, and the selected device's
+    /// position in the Vulkan instance's enumeration.
+    #[doc(hidden)]
+    pub fn new_refusing(rdram_bytes: usize, faults: SelectionFaults) -> Selection {
+        Self::selecting(rdram_bytes, RDRAM_ALIGNMENT, &RdpDevice::Own, faults)
+    }
+
+    fn selecting(
+        rdram_bytes: usize,
+        alignment: usize,
+        device: &RdpDevice,
+        faults: SelectionFaults,
+    ) -> Selection {
         let mode = |name| HostUploadMode::from_override(std::env::var(name).as_deref());
-        Self::create(
+        let mut refusals = ffi::Refusals::zeroed();
+        let result = Self::create(
             rdram_bytes,
             alignment,
             mode("PINCH64_RDP_HOST_BLOCK"),
             mode("PINCH64_RDP_HOST_TILE"),
             device,
-        )
+            faults,
+            &mut refusals,
+        );
+        Selection {
+            result,
+            refused: Vec::from(&refusals),
+            selected_index: (refusals.selected_index != u32::MAX)
+                .then_some(refusals.selected_index),
+        }
     }
 
     /// Select the Vulkan or counted host Block path for a directed regression.
@@ -595,6 +694,8 @@ impl Rdp {
             host_block_mode,
             host_tile_mode,
             &RdpDevice::Own,
+            SelectionFaults::default(),
+            &mut ffi::Refusals::zeroed(),
         )
     }
 
@@ -604,6 +705,8 @@ impl Rdp {
         host_block_mode: HostUploadMode,
         host_tile_mode: HostUploadMode,
         device: &RdpDevice,
+        faults: SelectionFaults,
+        refusals: &mut ffi::Refusals,
     ) -> Result<Self, RdpError> {
         if rdram_bytes != RDRAM_BASE_BYTES && rdram_bytes != RDRAM_EXPANDED_BYTES {
             return Err(RdpError::InvalidArgument);
@@ -622,8 +725,11 @@ impl Rdp {
                     rdram_bytes / HIDDEN_DIVISOR,
                     host_block_mode as u32,
                     host_tile_mode as u32,
+                    faults.refuse,
+                    faults.fail_creation,
                     &mut raw,
                     &mut info,
+                    refusals,
                 )
             },
             // SAFETY: as above; the context is live and outlives the renderer
@@ -645,10 +751,12 @@ impl Rdp {
         };
         check(status)?;
         let raw = NonNull::new(raw).ok_or(RdpError::Internal)?;
+        let mut device_info = DeviceInfo::from(info);
+        device_info.refused = Vec::from(&*refusals);
         Ok(Self {
             raw,
             rdram,
-            device: info.into(),
+            device: device_info,
             frontend: match device {
                 RdpDevice::Own => None,
                 RdpDevice::Frontend { context, .. } => Some(Rc::clone(context)),
@@ -689,7 +797,9 @@ impl Rdp {
                 &mut info,
             )
         })?;
+        let refused = std::mem::take(&mut self.device.refused);
         self.device = info.into();
+        self.device.refused = refused;
         self.undelivered = false;
         self.scanout_size = None;
         Ok(self)
@@ -1124,14 +1234,7 @@ impl std::error::Error for CommandError {}
 
 impl From<ffi::DeviceInfo> for DeviceInfo {
     fn from(info: ffi::DeviceInfo) -> Self {
-        // The shim NUL-terminates these fixed buffers; a missing terminator
-        // yields an empty name rather than a read past the buffer.
-        let text = |chars: &[std::ffi::c_char; 256]| {
-            let bytes = chars.map(|c| c.to_ne_bytes()[0]);
-            CStr::from_bytes_until_nul(&bytes)
-                .map(|name| name.to_string_lossy().into_owned())
-                .unwrap_or_default()
-        };
+        let text = c_text;
         Self {
             api_version: info.api_version,
             driver_version: info.driver_version,
@@ -1144,7 +1247,35 @@ impl From<ffi::DeviceInfo> for DeviceInfo {
             driver_info: text(&info.driver_info),
             rdram_imported: info.rdram_imported != 0,
             import_alignment: info.import_alignment,
+            refused: Vec::new(),
         }
+    }
+}
+
+// The shim NUL-terminates these fixed buffers; a missing terminator
+// yields an empty name rather than a read past the buffer.
+fn c_text(chars: &[std::ffi::c_char; 256]) -> String {
+    let bytes = chars.map(|c| c.to_ne_bytes()[0]);
+    CStr::from_bytes_until_nul(&bytes)
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+impl From<&ffi::Refusals> for Vec<RefusedDevice> {
+    fn from(refusals: &ffi::Refusals) -> Self {
+        let described = (refusals.total as usize).min(ffi::MAX_REFUSALS);
+        refusals.entries[..described]
+            .iter()
+            .map(|entry| RefusedDevice {
+                device_name: c_text(&entry.device_name),
+                enumeration_index: entry.enumeration_index,
+                reason: match entry.reason {
+                    ffi::REFUSED_BY_CALLER => RefusalReason::Requested,
+                    ffi::REFUSED_DEVICE_CREATION => RefusalReason::DeviceCreation,
+                    _ => RefusalReason::Unsupported,
+                },
+            })
+            .collect()
     }
 }
 
