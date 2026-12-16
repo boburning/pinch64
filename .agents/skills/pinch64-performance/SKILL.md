@@ -7,7 +7,8 @@ description: "Investigate a measured Pinch64 slowdown or proposed speedup, inclu
 
 Use [measurement contracts](../../../docs/TESTING.md#measurement-and-control-evidence)
 and the existing [benchmark tools](../../../tools/bench/README.md#compare-builds).
-Start with the claimed workload and cost; avoid an unrelated profiling survey.
+Keep profiling focused on the claimed workload and cost. On a shared PC, follow the
+[lease and deferral guidance](../../../tools/bench/README.md#coordinate-a-shared-windows-benchmark-host).
 
 1. Verify the artifacts before interpreting timing. Record source revisions,
    build options, executable and input digests, host/backend/driver and relevant

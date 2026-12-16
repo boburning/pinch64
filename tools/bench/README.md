@@ -1090,12 +1090,13 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass
 
 This flag applies to that PowerShell process. Cooperating launchers use the
 same Windows named mutex across checkouts. A lease request fails immediately
-by default. Use `-WaitSeconds` to wait for an active batch to finish.
+by default. Leave that default for autonomous runs. Reserve `-WaitSeconds`
+for a deliberate bounded wait.
 [Windows named mutexes](https://learn.microsoft.com/en-us/dotnet/standard/threading/mutexes)
 
 ```powershell
 . .\tools\bench\windows-lease.ps1
-Invoke-Pinch64Benchmark -WaitSeconds 120 -Run {
+Invoke-Pinch64Benchmark -Run {
     $ErrorActionPreference = 'Stop'
     $python = Get-Command python.exe -CommandType Application -TotalCount 1 -ErrorAction Stop
     & $python.Source tools/bench/bench.py --runs 4 $rom $stock $candidate
@@ -1108,6 +1109,14 @@ inside the block and wait for its child processes to finish there. After
 acquiring the lease, check that the host is idle before collecting timings.
 This check also covers programs outside the lease and any surviving child
 after a launcher failure.
+
+If the lease or host is busy, defer timing and continue independent work.
+Avoid polling or stacking retries. Record the decision being tested, source
+and staged binary digests, input, settings, host requirements and rerun
+command in the existing handoff. Keep private details local. Reuse a pending
+batch only for equivalent questions and inputs. Recheck identity and idle
+conditions when capacity returns. A failed run or mismatched observation
+needs investigation and cannot be classified as contention.
 
 ## Reproduce player and regression results
 
