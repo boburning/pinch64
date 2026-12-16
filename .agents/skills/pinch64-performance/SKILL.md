@@ -21,8 +21,9 @@ Start with the claimed workload and cost; avoid an unrelated profiling survey.
    a JIT claim. Do not convert a headless rate into gameplay FPS or host latency.
 3. Run an affected public control with matching correctness observations.
    Use the [benchmark harness](../../../tools/bench/bench.py) for same-engine
-   comparisons. Check run order, binary fingerprints and comparable outputs
-   in the samples. Set a workload-appropriate host timeout. For reference/native
+   comparisons. Check how the harness orders runs and compares outputs.
+   Inspect binary fingerprints and timing samples in its JSON. Set a
+   workload-appropriate host timeout. For reference/native
    comparisons use the [native diagnostic](../../../docs/TESTING.md#opt-in-cranelift-cpu-diagnostic),
    preserving guest comparisons while identifying engine-specific counters.
 4. Separate profiling from timing. Use the smallest trace/profile that can
