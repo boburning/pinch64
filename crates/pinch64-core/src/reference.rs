@@ -2552,6 +2552,39 @@ impl Machine {
                 return Ok(());
             }
         }
+        if physical == crate::rsp::Rsp::SP_STATUS
+            && value & 3 == 1
+            && let Some(rsp) = self.rsp.as_ref()
+            && rsp.audiag_halted()
+        {
+            use std::sync::atomic::Ordering::Relaxed;
+            use crate::audiag::*;
+            let layout = self.rdram_map();
+            let m = rsp.local_memory().bytes();
+            let t = 0xfc0;
+            let ty = be(m, t);
+            let rd = |addr: u32, len: u32| -> Vec<u8> {
+                let len = len.min(0x2000) as usize;
+                let mut out = vec![0u8; len];
+                if len > 0
+                    && let Some(range) = layout.range(crate::PhysicalAddress(addr & 0x00ff_ffff), len)
+                {
+                    layout.copy_read(&self.ram, range, &mut out);
+                }
+                out
+            };
+            let ucode = rd(be(m, t + 0x10), be(m, t + 0x14));
+            let udata = rd(be(m, t + 0x18), be(m, t + 0x1c));
+            let seq = SEQ.fetch_add(1, Relaxed) + 1;
+            TYPE.store(ty, Relaxed);
+            reset_task();
+            eprintln!(
+                "AUD start seq={seq} tick={} type={ty} flags={:#x} boot={:#x}/{:#x} ucode={:#x}/{:#x} udata={:#x}/{:#x} data={:#x}/{:#x} out={:#x}/{:#x} ucode8={} ucodeh={:016x} udatah={:016x} imem0={} imem80={} sppc={:#x}",
+                self.cpu.time.ticks(), be(m, t + 4), be(m, t + 8), be(m, t + 0xc), be(m, t + 0x10), be(m, t + 0x14),
+                be(m, t + 0x18), be(m, t + 0x1c), be(m, t + 0x30), be(m, t + 0x34), be(m, t + 0x28), be(m, t + 0x2c),
+                hex8(&ucode), fnv(&ucode), fnv(&udata), hex8(&m[0x1000..]), hex8(&m[0x1080..]), 0
+            );
+        }
         if let Some(rsp) = self.rsp.as_mut()
             && (rsp.write_local_word(physical, value) || rsp.write_reg(physical, value))
         {
@@ -2626,6 +2659,28 @@ impl Machine {
             && ri.write_word(physical, value)
         {
             return Ok(());
+        }
+        if self.cartridge_ai.is_some()
+            && let Some(register) = Ai::register(physical)
+        {
+            use std::sync::atomic::Ordering::Relaxed;
+            match register {
+                0 => crate::audiag::AI_ADDR.store(value & 0x00ff_fff8, Relaxed),
+                4 => {
+                    let addr = crate::audiag::AI_ADDR.load(Relaxed);
+                    let len = value & 0x3fff8;
+                    let mut buf = vec![0u8; len as usize];
+                    let mapped = layout.range(crate::PhysicalAddress(addr), len as usize);
+                    if let Some(range) = mapped.clone() {
+                        layout.copy_read(&self.ram, range, &mut buf);
+                    }
+                    let nz = buf.iter().filter(|b| **b != 0).count();
+                    eprintln!("AUD ai tick={} addr={addr:#x} len={len:#x} nz={nz} mapped={} h={:016x}", self.cpu.time.ticks(), mapped.is_some(), crate::audiag::fnv(&buf));
+                }
+                0x10 => eprintln!("AUD dacrate tick={} v={value}", self.cpu.time.ticks()),
+                0x8 => eprintln!("AUD aictrl tick={} v={value}", self.cpu.time.ticks()),
+                _ => {}
+            }
         }
         if let Some(ai) = self.cartridge_ai.as_mut()
             && let Some(register) = Ai::register(physical)

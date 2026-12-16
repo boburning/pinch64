@@ -75,3 +75,34 @@ pub use sc64::{Sc64AttachError, SdCardImage, SdCardImageError};
 
 #[cfg(feature = "native-cpu")]
 pub use reference::native::{NativeCpu, NativeCpuStats};
+
+/// PRIVATE audio diagnostics (never pushed).
+pub(crate) mod audiag {
+    use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
+    pub(crate) static SEQ: AtomicU32 = AtomicU32::new(0);
+    pub(crate) static TYPE: AtomicU32 = AtomicU32::new(u32::MAX);
+    pub(crate) static AI_ADDR: AtomicU32 = AtomicU32::new(0);
+    pub(crate) static DMA_DRAM: AtomicU32 = AtomicU32::new(0);
+    pub(crate) static DMA_LEN: AtomicU32 = AtomicU32::new(0);
+    pub(crate) static DMA_NZ: AtomicU64 = AtomicU64::new(0);
+    pub(crate) static DMA_BYTES: AtomicU64 = AtomicU64::new(0);
+    pub(crate) static TASK_WBYTES: AtomicU64 = AtomicU64::new(0);
+    pub(crate) static TASK_WNZ: AtomicU64 = AtomicU64::new(0);
+    pub(crate) static TASK_WLO: AtomicU32 = AtomicU32::new(u32::MAX);
+    pub(crate) static TASK_WHI: AtomicU32 = AtomicU32::new(0);
+    pub(crate) fn fnv(bytes: &[u8]) -> u64 {
+        bytes.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x100_0000_01b3))
+    }
+    pub(crate) fn hex8(bytes: &[u8]) -> String {
+        bytes.iter().take(8).map(|b| format!("{b:02x}")).collect()
+    }
+    pub(crate) fn be(bytes: &[u8], at: usize) -> u32 {
+        u32::from_be_bytes(bytes[at..at + 4].try_into().unwrap())
+    }
+    pub(crate) fn reset_task() {
+        TASK_WBYTES.store(0, Relaxed);
+        TASK_WNZ.store(0, Relaxed);
+        TASK_WLO.store(u32::MAX, Relaxed);
+        TASK_WHI.store(0, Relaxed);
+    }
+}

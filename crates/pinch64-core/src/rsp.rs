@@ -171,6 +171,10 @@ impl Rsp {
             | (u16::from(self.signals) << 7)
     }
 
+    pub(crate) fn audiag_halted(&self) -> bool {
+        self.halted
+    }
+
     pub(crate) fn interrupt_pending(&self) -> bool {
         self.interrupt_pending
     }
@@ -180,6 +184,9 @@ impl Rsp {
         match commands & 3 {
             1 => self.halted = false,
             2 => {
+                if !self.halted {
+                    eprintln!("AUD cpuhalt seq={} type={} pc={:#x}", crate::audiag::SEQ.load(std::sync::atomic::Ordering::Relaxed), crate::audiag::TYPE.load(std::sync::atomic::Ordering::Relaxed) as i32, self.pc);
+                }
                 self.halted = true;
                 self.pipeline.halt();
             }
@@ -727,6 +734,18 @@ impl Rsp {
         self.taken_slot = taken;
         self.halted |= self.single_step || broke;
         if broke {
+            {
+                use std::sync::atomic::Ordering::Relaxed;
+                use crate::audiag::*;
+                let m = self.memory.bytes();
+                let lo = TASK_WLO.load(Relaxed);
+                eprintln!(
+                    "AUD end seq={} type={} pc={:#x} imem80={} imemh={:016x} dma_w={} dma_nz={} w_lo={:#x} w_hi={:#x} sstep={}",
+                    SEQ.load(Relaxed), TYPE.load(Relaxed) as i32, self.pc, hex8(&m[0x1080..]), fnv(&m[0x1080..0x2000]),
+                    TASK_WBYTES.load(Relaxed), TASK_WNZ.load(Relaxed), if lo == u32::MAX { 0 } else { lo }, TASK_WHI.load(Relaxed), self.single_step
+                );
+                TYPE.store(u32::MAX, Relaxed);
+            }
             self.broke = true;
             self.interrupt_pending |= self.interrupt_on_break;
         }

@@ -141,6 +141,13 @@ impl SpDma {
     }
 
     fn start(&mut self, request: Request) {
+        {
+            use std::sync::atomic::Ordering::Relaxed;
+            crate::audiag::DMA_DRAM.store(request.registers.dram, Relaxed);
+            crate::audiag::DMA_LEN.store(request.registers.length, Relaxed);
+            crate::audiag::DMA_NZ.store(0, Relaxed);
+            crate::audiag::DMA_BYTES.store(0, Relaxed);
+        }
         self.current = request.registers;
         self.active = Some(Active {
             direction: request.direction,
@@ -178,6 +185,16 @@ impl SpDma {
             (Direction::ToSp, Some(range)) => layout.copy_read(dram, range, sp),
             (Direction::ToSp, None) => sp.fill(0),
             (Direction::ToRdram, Some(range)) => {
+                {
+                    use std::sync::atomic::Ordering::Relaxed;
+                    let nz = sp.iter().filter(|b| **b != 0).count() as u64;
+                    crate::audiag::DMA_NZ.fetch_add(nz, Relaxed);
+                    crate::audiag::DMA_BYTES.fetch_add(8, Relaxed);
+                    crate::audiag::TASK_WBYTES.fetch_add(8, Relaxed);
+                    crate::audiag::TASK_WNZ.fetch_add(nz, Relaxed);
+                    crate::audiag::TASK_WLO.fetch_min(self.current.dram, Relaxed);
+                    crate::audiag::TASK_WHI.fetch_max(self.current.dram + 8, Relaxed);
+                }
                 dram[range.clone()].copy_from_slice(sp);
                 crate::hidden_rdram::transfer(hidden, dram, range);
             }
@@ -193,6 +210,13 @@ impl SpDma {
             self.current.length = (self.current.length - 0x1000) | active.row_length;
         } else {
             self.current.length |= LENGTH_MASK;
+            if active.direction == Direction::ToRdram {
+                use std::sync::atomic::Ordering::Relaxed;
+                use crate::audiag::*;
+                if TYPE.load(Relaxed) == 2 {
+                    eprintln!("AUD spdmaw seq={} dram={:#x} len={:#x} bytes={} nz={}", SEQ.load(Relaxed), DMA_DRAM.load(Relaxed), DMA_LEN.load(Relaxed), DMA_BYTES.load(Relaxed), DMA_NZ.load(Relaxed));
+                }
+            }
             self.active = None;
             if let Some(request) = self.queued.take() {
                 self.start(request);
