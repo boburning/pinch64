@@ -305,16 +305,17 @@ fn pattern32(x: u32, y: u32) -> [u8; 3] {
 #[test]
 fn each_scanout_follows_the_vi_mode_programmed_for_it() {
     // Each scanout reads only the registers set before it: after a change of
-    // pixel size, framebuffer width, origin or active window, the asserted
-    // canvas (all but each window's edge columns, upper five bits of 16-bit
-    // channels) shows only the new mode. Progressive REPLICATE modes only,
-    // with scales and timing unchanged.
+    // pixel size, framebuffer width, origin, active window or scale, the
+    // asserted canvas (all but each window's edge columns, upper five bits of
+    // 16-bit channels) shows only the new mode. Progressive REPLICATE modes
+    // only, with timing unchanged; the scale steps are whole, so no
+    // resampling filter applies.
     const FB32: u32 = 0x0020_0000;
     // Wider than the window, and a byte stride (1408) unlike the 16-bit
     // modes' (1280).
     const WIDTH32: u32 = 352;
     let mut rdp = renderer();
-    write_pattern(&mut rdp, 248);
+    write_pattern(&mut rdp, 400);
     let mut bytes = Vec::new();
     for y in 0..120 {
         for x in 0..WIDTH32 {
@@ -365,6 +366,22 @@ fn each_scanout_follows_the_vi_mode_programmed_for_it() {
         .unwrap();
     assert_window(&rdp.scanout().unwrap(), full, 3, |x, y| {
         expected5(pattern(x, y + 8))
+    });
+
+    // Halve the scale both ways: output pixel (x, y) samples framebuffer
+    // pixel 2x of line 2y without filtering in REPLICATE, running on into
+    // the following line past column 319. Then restore one-to-one.
+    rdp.set_vi_register(ViRegister::Origin, FB).unwrap();
+    rdp.set_vi_register(ViRegister::XScale, 0x800).unwrap();
+    rdp.set_vi_register(ViRegister::YScale, 0x800).unwrap();
+    assert_window(&rdp.scanout().unwrap(), full, 3, |x, y| {
+        let index = 2 * y * FB_WIDTH + 2 * x;
+        expected5(pattern(index % FB_WIDTH, index / FB_WIDTH))
+    });
+    rdp.set_vi_register(ViRegister::XScale, 0x400).unwrap();
+    rdp.set_vi_register(ViRegister::YScale, 0x400).unwrap();
+    assert_window(&rdp.scanout().unwrap(), full, 3, |x, y| {
+        expected5(pattern(x, y))
     });
 }
 
