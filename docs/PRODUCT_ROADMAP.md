@@ -28,6 +28,34 @@ player. The [December 15 follow-through](IMPLEMENTATION_PLAN.md#december-15-audi
 states when to announce it. Use the [delivery sequence](#delivery-sequence)
 for longer-term player features and research.
 
+## Full-speed hardware goals
+
+Aim for full-speed play at native N64 resolution on an Intel N100 with
+integrated graphics and 8 GB of RAM. Use these targets to guide optimization.
+Published minimums require [sustained measurements](TESTING.md#player-experience-measurement-and-release-budgets)
+on the actual configuration under [#15](https://github.com/boburning/pinch64/issues/15).
+The targets add no hardware purchases, mandatory test matrix or release gates.
+
+| Stage | What to aim for |
+| --- | --- |
+| Preview | Keep the [three installed player routes](https://github.com/boburning/pinch64/issues/1264) on the Ryzen 7 5700X and RX 9070 XT. Use spare capacity on this PC to investigate enhancements. |
+| PC beta | Measure modest desktops at native resolution. Use the Windows 10 living-room PC as an optional NVIDIA check after identifying its CPU, GT 1030 memory type and driver. Compare a stock Steam Deck when available. |
+| 1.0 | Target native resolution on both a Core i5-8400 with a GT 1030 GDDR5 and a stock Steam Deck. Record DDR4 card results separately. |
+| Longer term | Reach the N100 goal and test older laptops such as a Core i5-8250U with UHD 620. Explore RK3566 and H700 handhelds separately. |
+
+For each game and host claimed, sustain one second of guest time per active
+wall second with default settings, responsive controls and continuous audio.
+Preserve original console slowdown and rendering accuracy. Check cold starts
+and sustained play after temperatures stabilize for recurring compilation
+stalls, audio gaps and drift. Include demanding sections such as a crowded
+Mario Kart 64 start and four-player races. An easy stretch can hide a deficit.
+
+Measure spare capacity separately on equivalent rendered work. Aim for
+**25% headroom** on the target minimum machine (1.25 guest seconds per wall
+second with pacing disabled). Only paced play establishes full speed.
+After native play holds, explore **2× internal resolution on Steam Deck** and
+**4× on Ryzen 5 3600 with GTX 1650**, keeping guest speed at 1×.
+
 ## Shared execution direction — December 10, 2026
 
 D29/D30 make Pinch64-owned emulation, program analysis, recompilation and native
