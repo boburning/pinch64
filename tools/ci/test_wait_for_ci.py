@@ -135,7 +135,8 @@ class Delivery(unittest.TestCase):
         # The ref moved before the replacement appeared in Actions. Two merges
         # share one successful push. Each needs its own containment evidence.
         ref = {"object": {"sha": TIP}}
-        evidence = [runs(dict(PUSH, head_sha=MERGE, conclusion="cancelled")), ref,
+        evidence = [{"object": {"sha": MERGE}},
+                    runs(dict(PUSH, head_sha=MERGE, conclusion="cancelled")), ref,
                     runs(), runs(dict(PUSH, status="queued", conclusion=None)), runs(PUSH), ref,
                     {"status": "ahead", "merge_base_commit": {"sha": HEAD}},
                     {"status": "ahead", "merge_base_commit": {"sha": MERGE}}]
@@ -143,15 +144,53 @@ class Delivery(unittest.TestCase):
                          ["timer"] * 3)
         self.assertIn(TIP, result)
         with self.assertRaisesRegex(RuntimeError, "contains"):
-            observe([runs(PUSH), ref, {"status": "diverged"}], None, [MERGE])
+            observe([ref, runs(PUSH), ref, {"status": "diverged"}], None, [MERGE, TIP])
+        with self.assertRaisesRegex(RuntimeError, "contains"):
+            observe([runs(dict(PUSH, head_sha=MERGE)), ref, {"status": "diverged"}],
+                    None, [MERGE])
+
+    def test_success_between_samples_survives_a_new_pending_push(self):
+        # On Dec 16 only 18 seconds separated CI success on #1326 from
+        # the next push. Both the tested commit and the new tip matter.
+        api = ci.GitHub(None)
+        clock = Clock()
+        covered = dict(PUSH, head_sha=MERGE)
+        pending = dict(PUSH, status="in_progress", conclusion=None)
+
+        def github(path, conditional=False):
+            if path == "git/ref/heads/main":
+                return {"object": {"sha": TIP if clock.now else MERGE}}
+            if path.startswith("actions/workflows/"):
+                if not clock.now:
+                    return runs(dict(pending, head_sha=MERGE))
+                return runs(covered if f"head_sha={MERGE}" in path else pending)
+            if path.startswith(f"compare/{MERGE}...{TIP}"):
+                return {"status": "ahead", "merge_base_commit": {"sha": MERGE}}
+            if "/jobs" in path:
+                return jobs(dict(JOB, head_sha=MERGE))
+            self.fail(path)
+
+        api.get = github
+        with patch.object(ci, "time", clock):
+            self.assertIn(MERGE, ci.wait(api, None, [MERGE], 1800))
 
     def test_no_green_from_other_pushes_manual_runs_or_failed_work(self):
         ref = {"object": {"sha": TIP}}
-        for run in (dict(PUSH, event="workflow_dispatch"), dict(PUSH, head_branch="other"),
+        for run in (dict(PUSH, event="workflow_dispatch"), dict(PUSH, head_sha=MERGE),
+                    dict(PUSH, head_branch="other"),
                     dict(PUSH, path="other.yml"), dict(PUSH, conclusion="cancelled"),
                     dict(PUSH, conclusion="failure"), dict(PUSH, conclusion="skipped")):
             with self.subTest(run=run), self.assertRaises(RuntimeError):
                 observe([runs(run), ref, jobs(dict(JOB, head_sha=TIP))], None, [TIP])
+
+    def test_missing_push_can_be_overtaken_but_never_passes_by_itself(self):
+        ref = {"object": {"sha": TIP}}
+        with self.assertRaisesRegex(RuntimeError, "Missing push"):
+            observe([runs(), runs(), ref], None, [TIP], ["timer"])
+        result = observe([runs(), runs(), ref, runs(PUSH), ref,
+                          {"status": "ahead", "merge_base_commit": {"sha": MERGE}},
+                          jobs(dict(JOB, head_sha=TIP))], None, [MERGE], ["timer"] * 2)
+        self.assertIn(TIP, result)
 
     def test_deadline_with_no_run_stops_without_an_extra_request(self):
         api = ci.GitHub(None)

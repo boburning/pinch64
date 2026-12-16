@@ -1004,7 +1004,9 @@ python3 -I tools/ci/wait_for_ci.py --main "$merge"
   selected work and applicable optional checks before the exact-head squash.
   A wait never grants merge authority. An unrelated pending `main` push adds no
   gate. A known integration failure still blocks dependent work.
-- **Main.** The command follows automatic CI pushes, including replacements.
+- **Main.** The command follows the squash's automatic push, or the current
+  tip for a group. A missing or canceled run can give way to a newer push.
+  A later push cannot hide a completed result on the watched commit.
   Record the successful `Required` attempt and tested commit. A descendant
   needs positive ancestry evidence for each supplied merge. A canceled run
   verifies nothing. Coordinate one owner for overlapping waits when possible,
@@ -1026,10 +1028,12 @@ notifications and prolonged silence. When unavailable, and for `main`, the tool
 makes conditional Actions reads about once a minute. It rechecks a quiet PR
 separately every five minutes even if CI is unchanged. Without the CLI, or with
 `--public`, it uses public REST reads with the shared unauthenticated rate
-limit. The default wait budget is 30 minutes (`--timeout` in seconds). The
-tool closes its listener and removes only subscriptions it created. After a
-hard stop, check for a surviving process before restarting. GitHub expires
-subscriptions after 24 hours. Avoid deleting another runner's subscription.
+limit. Allow 30 minutes for PRs and 45 minutes for `main` by default
+(`--timeout` in seconds). The latter allows for two 20-minute jobs across
+a supersession and queue time. The tool closes its listener and removes
+only subscriptions it created. After a hard stop, check for a surviving
+process before restarting. GitHub expires subscriptions after 24 hours.
+Avoid deleting another runner's subscription.
 
 Runners limited to a connector can use an equivalent completion notification
 and fresh state checks or hand off to a runner with a working wait. Keep the

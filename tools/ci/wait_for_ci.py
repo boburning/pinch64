@@ -30,7 +30,7 @@ class GitHub:
     def __init__(self, gh):
         self.gh = gh
         self.reads = self.unchanged = self.attachments = self.events = self.writes = 0
-        # Only the one Actions list for this invocation is conditional.
+        # Only the current Actions list is conditional. Reset on replacement.
         self.etag = None
 
     def command(self, *args):
@@ -209,27 +209,51 @@ def pr_run(api, number, sha, elapsed):
     return None
 
 
-def main_run(api, merges):
-    data = api.get("actions/workflows/ci.yml/runs?event=push&branch=main&per_page=1",
+def main_tip(api):
+    return api.get("git/ref/heads/main")["object"]["sha"]
+
+
+def require_ancestor(api, older, newer):
+    if older != newer:
+        comparison = api.get(f"compare/{older}...{newer}?per_page=1")
+        if comparison["status"] != "ahead" or comparison["merge_base_commit"]["sha"] != older:
+            raise RuntimeError(f"Cannot prove {newer} contains {older}")
+
+
+def main_run(api, merges, sha, first):
+    # A push can finish and be overtaken between reads. Keep its result,
+    # including failures, even if the next push is already running.
+    data = api.get(f"actions/workflows/ci.yml/runs?event=push&branch=main&head_sha={sha}",
                    conditional=True)
-    if data is None or not data["workflow_runs"]:
-        return None
-    run = data["workflow_runs"][0]
-    if run["event"] != "push" or run["path"] != CI or run["head_branch"] != "main":
+    if data is None:
+        return sha, None
+    runs = data["workflow_runs"]
+    if len(runs) != data["total_count"] or len(runs) > 1:
+        raise RuntimeError("Ambiguous main CI runs")
+    if not runs:
+        # A new push can cancel CI before its own run appears in the list.
+        api.etag = None
+        if first:
+            return sha, None
+        tip = main_tip(api)
+        if tip == sha:
+            raise RuntimeError(f"Missing push CI for {sha}. Check Actions.")
+        return tip, None
+    run = runs[0]
+    if (run["event"] != "push" or run["path"] != CI or run["head_branch"] != "main"
+            or run["head_sha"] != sha):
         raise RuntimeError("Unexpected main workflow")
     if run["status"] != "completed":
-        return None
-    sha = run["head_sha"]
-    # A new push can cancel CI before its own run appears in the list.
-    if api.get("git/ref/heads/main")["object"]["sha"] != sha:
-        return None
+        return sha, None
+    tip = main_tip(api)
+    if run["conclusion"] == "cancelled" and tip != sha:
+        api.etag = None
+        return tip, None
     successful(run)
+    require_ancestor(api, sha, tip)
     for merge in merges:
-        if merge != sha:
-            comparison = api.get(f"compare/{merge}...{sha}?per_page=1")
-            if comparison["status"] != "ahead" or comparison["merge_base_commit"]["sha"] != merge:
-                raise RuntimeError(f"Cannot prove {sha} contains {merge}")
-    return run
+        require_ancestor(api, merge, sha)
+    return sha, run
 
 
 def required(api, run):
@@ -248,6 +272,8 @@ def wait(api, number, commits, timeout):
     start = time.monotonic()
     end = start + timeout
     refresh = start
+    target = commits[0] if len(commits) == 1 else main_tip(api)
+    first = True
     with contextlib.closing(api.wakeups(number, end)) as wakeups:
         for reason in wakeups:
             now = time.monotonic()
@@ -261,7 +287,9 @@ def wait(api, number, commits, timeout):
                     refresh = now + PR_REFRESH
                 run = pr_run(api, number, commits[0], now - start)
             else:
-                run = main_run(api, commits)
+                watched, run = main_run(api, commits, target, first)
+                first = watched != target
+                target = watched
             if run:
                 completed = required(api, run)
                 if number:
@@ -278,10 +306,12 @@ def main():
     scope.add_argument("--main", action="store_true", help="cover one or more confirmed squashes")
     parser.add_argument("commits", nargs="+", metavar="SHA")
     parser.add_argument("--public", action="store_true", help="use unauthenticated REST only")
-    parser.add_argument("--timeout", type=int, default=1800, help="wait budget in seconds")
+    parser.add_argument("--timeout", type=int, help="wait budget in seconds (PR 1800, main 2700)")
     args = parser.parse_args()
     if args.pr is not None and (args.pr <= 0 or len(args.commits) != 1):
         parser.error("supply one positive PR number and one head SHA")
+    if args.timeout is None:
+        args.timeout = 1800 if args.pr else 2700
     if args.timeout <= 0 or not all(SHA.fullmatch(s) for s in args.commits):
         parser.error("supply a positive timeout and full lowercase commit SHAs")
     api = GitHub(None if args.public else shutil.which("gh") or shutil.which("gh.exe"))
