@@ -116,7 +116,7 @@ impl Dpc {
                     if let Some(cost) = upload_ticks(image, header) {
                         let start = plan.through;
                         plan.through = plan.through.checked_add(cost)?;
-                        plan.uploads.push(super::tmem::busy(start..plan.through)?);
+                        plan.uploads.extend(super::tmem::busy(start..plan.through));
                     }
                 }
                 // Every command takes time, so each SyncFull has its own edge.

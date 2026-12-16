@@ -45,8 +45,8 @@
 //! Under such a hold DPC_CURRENT reads the first unfetched address and
 //! DPC_STATUS reads FREEZE, the pending bits, CBUF_READY and PIPE_BUSY and
 //! START_GCLK as modeled (set from a transfer's start until SYNC_FULL), with
-//! CMD_BUSY, DMA_BUSY and, unless an earlier upload is in progress,
-//! TMEM_BUSY clear. The pinned ares RDP
+//! CMD_BUSY, DMA_BUSY and, unless an earlier upload's window is open,
+//! TMEM_BUSY clear. That window ignores FREEZE, unlike Accu64 TFR1. The pinned ares RDP
 //! (<https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/rdp/io.cpp>)
 //! likewise fetches nothing while frozen, so its CURRENT stays put and it reports
 //! DMA_BUSY and the buffer-busy bit clear. It agrees only because it models no

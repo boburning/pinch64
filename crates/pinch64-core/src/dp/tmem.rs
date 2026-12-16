@@ -10,22 +10,34 @@
 //! leaves the bit clear and DPC_TMEM unchanged. The settled DPC_TMEM
 //! increment is 34 (310 of 336 loads) or 36 for 128 bytes and 190 or 192
 //! (146 of 168) for 512 bytes. LBI1 and LIA1 offer the upload as their
-//! fourth command: the bit is clear at the +64 cut and set at +96, rises
+//! fourth command: the bit is clear at the +64 cut (and set at +96 in
+//! LBI1), rises
 //! at +66..112, +68..99 (1,024-byte IA16) and +83..130 (2,048-byte IA16),
 //! and falls at +978..1,072 (3,200-byte RGBA16), +651..752 (2,048-byte
 //! RGBA16), +386..433 and +484..737.
 //!
 //! Model: TMEM_BUSY is set from [`RISE_TICKS`] after an upload's modeled
 //! service begins until [`FALL_TICKS`] after it ends, and DPC_TMEM counts
-//! RCP clocks while it is set. Against the upload estimate the rise
-//! brackets allow 150..176 ticks and the fall brackets 84..96. The
-//! settled TMS1 counts choose the ends of those ranges. Because the
-//! estimate's 5 ticks per doubleword slightly exceeds the counters'
-//! slope, the 512-byte count is 2..4 RCP clocks above the console's.
-//! Not modeled: visible scanout, the source page phase (LIA1's +160 cut
-//! reads 109..112 for 1,024 bytes but 89..90 for 2,048, while the model
-//! gives 103 for both), uploads the estimate does not cover (4-bit and
-//! 8-bit images, oversized loads) and TLUT loads.
+//! RCP clocks while it is set. Against the upload estimate the owner
+//! brackets allow a rise delay of 150..176 ticks (the floor from LIA1's
+//! 2,048-byte arm) and a fall delay of 84..96. TMS1's counter cuts pin the
+//! rise near the floor: at the +88 cut (+92..93 Count) the console reads
+//! 19 and the model 17..19, and at the 512-byte +197..198 cut 161 against
+//! 157..159. The settled counts fix the fall at 61 ticks less than the
+//! rise plus the service: 128 bytes settle at 34, as on console, while the
+//! estimate's 5 ticks per doubleword, slightly above the counters' slope,
+//! leaves 512 bytes at 194 (console 190 or 192). DPC_STATUS bit 6 restarts
+//! the count also inside a window, as for the pipe counter; that is
+//! extrapolated. Not modeled: visible scanout; the source page phase
+//! (LIA1's +160 cut reads 109..112 for 1,024 bytes but 89..90 for 2,048,
+//! the model 103 for both); back-to-back 2 KiB uploads, where the
+//! two-upload sweep reads the bit clear at +989..1,005 Count after the
+//! second END but the model falls 55..91 ticks later; FREEZE, which on
+//! console (TFR1) keeps an early-frozen upload from starting and holds a
+//! running one busy while the counter grows, but which this window
+//! ignores; PipeSync time; uploads the estimate does not cover (4-bit and
+//! 8-bit images, oversized loads, loads of 40 bytes or less) and TLUT
+//! loads.
 
 use super::{COUNTER_MASK, Dpc, GuestTime, counter_elapsed, rcp_counter_clock};
 
@@ -48,11 +60,14 @@ fn rcp(tick: u64) -> u32 {
 }
 
 /// The TMEM_BUSY interval of an upload whose service spans `service`.
+/// Loads too short for the window (40 bytes or less), or past the end of
+/// guest time, get none.
 pub(super) fn busy(service: std::ops::Range<u64>) -> Option<Busy> {
-    Some(Busy {
+    let busy = Busy {
         rise: service.start.checked_add(RISE_TICKS)?,
         fall: service.end.checked_add(FALL_TICKS)?,
-    })
+    };
+    (busy.rise < busy.fall).then_some(busy)
 }
 
 impl Dpc {
@@ -285,5 +300,70 @@ mod tests {
             assert!(retired.valid_tmem());
         }
         assert_ne!(digest(&dpc, end + 200), digest(&dpc, end + 400));
+    }
+
+    #[test]
+    fn guest_reads_show_the_window_through_status_bit_4_and_dpc_tmem() {
+        let end = 20_000;
+        let mut dpc = primed(IMAGE_RGBA16);
+        offer(&mut dpc, 0, &[LOAD_SYNC, load_block(512), SYNC_FULL], end);
+        let read = |register, tick| dpc.read(register, GuestTime::from_ticks(tick)).unwrap();
+        // The window opens at END + 158 (the load's service starts at +8).
+        assert_eq!(read(0x0c, end + 157) & 1 << 4, 0);
+        // Bit 4 alone: CMD_BUSY (6) and DMA_BUSY (8) stay clear.
+        assert_eq!(read(0x0c, end + 158) & 0x150, 1 << 4);
+        assert_eq!(read(0x1c, end + 157), 0);
+        assert_eq!(read(0x1c, end + 161), 2);
+    }
+
+    #[test]
+    fn loads_shorter_than_the_window_offset_add_none() {
+        for bytes in [8, 16, 40] {
+            let end = 20_000;
+            let mut dpc = primed(IMAGE_RGBA16);
+            offer(&mut dpc, 0, &[LOAD_SYNC, load_block(bytes), SYNC_FULL], end);
+            assert!(dpc.tmem.is_empty(), "{bytes}");
+            assert_eq!(dpc.tmem_counter(end + 300), 0);
+        }
+        let mut dpc = primed(IMAGE_RGBA16);
+        offer(&mut dpc, 0, &[LOAD_SYNC, load_block(48), SYNC_FULL], 20_000);
+        assert!(dpc.valid_tmem());
+        assert_eq!(dpc.tmem.len(), 1);
+    }
+
+    #[test]
+    fn pending_windows_reach_the_digest_and_restore_checks() {
+        use sha2::Digest;
+        let digest = |dpc: &Dpc, now| {
+            let mut hash = sha2::Sha256::new();
+            dpc.hash_state(&mut hash, GuestTime::from_ticks(now));
+            hash.finalize()
+        };
+        let end = 20_000;
+        let mut dpc = primed(IMAGE_RGBA16);
+        offer(&mut dpc, 0, &[LOAD_SYNC, load_block(512), SYNC_FULL], end);
+        // Before the window opens the count is zero either way.
+        let mut later = dpc.clone();
+        later.tmem[0].fall += 2;
+        assert_eq!(later.tmem_counter(end + 100), dpc.tmem_counter(end + 100));
+        assert_ne!(digest(&later, end + 100), digest(&dpc, end + 100));
+        // A reset DPC with only a pending window still hashes it.
+        let mut bare = Dpc::default();
+        bare.tmem.push_back(Busy { rise: 10, fall: 20 });
+        assert_ne!(digest(&bare, 5), digest(&Dpc::default(), 5));
+        // Reversed or overlapping windows fail the restore check.
+        let mut reversed = dpc.clone();
+        reversed.tmem[0] = Busy { rise: 20, fall: 10 };
+        assert!(!reversed.valid_tmem() && !reversed.valid_completion(end));
+        let mut overlapping = dpc.clone();
+        let first = overlapping.tmem[0];
+        overlapping.tmem.push_back(Busy {
+            rise: first.fall - 1,
+            fall: first.fall + 10,
+        });
+        assert!(!overlapping.valid_tmem());
+        // The host budget refuses a write past it.
+        assert!(dpc.tmem_room(MAX_INTERVALS - 1));
+        assert!(!dpc.tmem_room(MAX_INTERVALS));
     }
 }

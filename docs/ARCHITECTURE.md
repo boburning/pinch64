@@ -3572,7 +3572,8 @@ which fetches nothing while frozen: DPC_CURRENT is the first unfetched
 address, and DPC_STATUS reads FREEZE, the pending bits, CBUF_READY, and
 PIPE_BUSY and START_GCLK as modeled (set from a transfer's start until
 SYNC_FULL), with CMD_BUSY and DMA_BUSY clear and TMEM_BUSY set only
-during an upload already scheduled. The
+inside the window of an upload already scheduled, which FREEZE does not
+hold (unlike Accu64 TFR1). The
 [pinned ares RDP](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/rdp/io.cpp)
 also fetches nothing while frozen and reports CURRENT unchanged and DMA_BUSY
 and its buffer-busy bit clear. It sets PIPE_BUSY and START_GCLK only on
@@ -3672,15 +3673,25 @@ TMEM_BUSY is set from 150 ticks after a modeled 16-bit upload's service
 begins until 89 ticks after it ends. TMS1 (LoadSync, LoadBlock, FullSync)
 raises it 77–109 Count after END and clears it 95–133 Count (128 bytes)
 and 208–241 Count (512 bytes) after END; a NoOp leaves it clear and
-DPC_TMEM unchanged. In LBI1 and LIA1 it is clear at +64 and set at +96,
+DPC_TMEM unchanged. In LBI1 and LIA1 it is clear at +64 (set at +96 in
+LBI1),
 rises 66–130 Count after END and falls 978–1,072, 651–752, 386–433 and
 484–737 Count after END. Against the upload estimate these brackets allow
-a 150–176-tick rise delay and an 84–96-tick fall delay. The settled TMS1
-DPC_TMEM increments (34 or 36 for 128 bytes, 190 or 192 for 512) choose
-the ends; the estimate's five ticks per doubleword leaves the 512-byte
-count 2–4 RCP cycles high. Not modeled: visible scanout, the source page
-phase (LIA1's +160 cut reads 109–112 for 1,024 bytes and 89–90 for 2,048,
-the model 103 for both), and uploads the estimate does not cover. CMD_BUSY,
+a 150–176-tick rise delay and an 84–96-tick fall delay. TMS1's counter
+cuts (19 at +92–93 Count, 161 at the 512-byte +197–198 cut; the model reads
+17–19 and 157–159) hold the rise near 150, and the settled increments (34
+or 36 for 128 bytes, 190 or 192 for 512) place the fall 61 ticks before the
+rise plus the service. The estimate's five ticks per doubleword leaves the
+512-byte count 2–4 RCP cycles high. Not modeled: visible scanout; the
+source page phase (LIA1's +160 cut reads 109–112 for 1,024 bytes and 89–90
+for 2,048, the model 103 for both); back-to-back 2 KiB uploads, which read
+the bit clear 989–1,005 Count after the second END while the model falls
+55–91 ticks later; FREEZE, which on console (TFR1) delays an upload frozen
+early and holds a running one busy with the counter growing; PipeSync
+time; and uploads the estimate does not cover, including loads of 40
+bytes or less, whose service is shorter than the window offset. A status
+bit 6 clear inside a window restarts the count there, extrapolated from
+the pipe counter. CMD_BUSY,
 DMA_BUSY, CBUF_READY and START_GCLK still differ from the two-upload
 observations, which read `170` (DMA_BUSY, CMD_BUSY, PIPE_BUSY and TMEM_BUSY
 without CBUF_READY or START_GCLK) during an upload.
