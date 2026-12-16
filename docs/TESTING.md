@@ -1917,16 +1917,18 @@ Check that the guest reports agree after removing the optional top-level
   replacements included in `compiled`. Only the initial compilations
   (`compiled - promotions`) need distinct timing entries.
 - `product_words` counts VMUD and VMAD instructions executed directly
-  in generated code, including discarded leads. On x86-64 a hot
-  [integer product plan](EXECUTION_STRATEGY.md#rsp-block-compilation)
-  can move words from `helpers` to `generated` without changing their
-  sum, the scalar call count or the covered clocks. Check the
-  [fixed-point guest](../tools/bench/README.md#rsp-product-check).
+  in generated code. `transfer_words` counts generated LBV, LSV, LLV,
+  LDV and their stores. Both include discarded leads. A
+  [hot vector plan](EXECUTION_STRATEGY.md#rsp-block-compilation)
+  can move committed words from `helpers` to `generated` without changing
+  their sum, the scalar call count or the covered clocks. Check the
+  [fixed-point](../tools/bench/README.md#rsp-product-check) and
+  [transfer](../tools/bench/README.md#rsp-transfer-check) guests.
 
 Use `--require-rsp-segment` to enforce the scalar check in unattended runs.
 It includes the RSP block report and exits with status 1 if no generated
-scalar segment ran, even if a block ran only generated products or calls
-to handlers. The option leaves the runtime switch unchanged.
+scalar segment ran, even if a block ran only generated vector operations
+or calls to handlers. The option leaves the runtime switch unchanged.
 A successful call anywhere in the run satisfies this RSP requirement.
 Use the separate CPU requirement when both engines must execute generated
 code. Other completion checks still apply.

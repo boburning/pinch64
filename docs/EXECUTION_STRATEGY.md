@@ -185,24 +185,30 @@ the differential and session tests. `PINCH64_NATIVE_RSP` set to exactly `0` or
   changed.
   Pipeline variants share code, compiled the first time a block fits
   in a window. Past a fixed bound the cache drops all code.
-- **Integer products.** On x86-64 the 2,048th run of the same code at
-  the same PC can replace the handler plan with one that generates
-  VMUDL/M/N/H and VMADL/M/N/H directly. Building larger code for
-  seldom-used sequences can cost more than it saves. The threshold
+- **Hot vector work.** The 2,048th run of the same code at the same PC
+  can replace the handler plan with one that generates LBV, LSV, LLV,
+  LDV and the corresponding stores directly. On x86-64 the same plan
+  can also generate VMUDL/M/N/H and VMADL/M/N/H. Building larger code
+  for seldom-used sequences can cost more than it saves. The threshold
   counts actual host runs, including discarded leads. Recompilation
   is synchronous after the usual IMEM and timing checks. The old plan
   remains callable on failure, with no retry until eviction. Only one
   plan per key remains in the cache. No host code or counter is saved.
   Generated code borrows the scalar registers, DMEM, vector registers
   and accumulator for one call. It writes back pending lane results
-  before returning or calling a core handler. If generated code can
-  access any bank after a handler, every handler refreshes the bank
+  before returning or calling a core handler. A transfer observes
+  earlier products and a partial load preserves untouched bytes. A load
+  stops at the end of its vector, a store wraps within its source and
+  both wrap DMEM addresses at 4 KiB. If generated code can access any
+  bank after a handler, every handler refreshes the bank
   pointers before returning. Flags and divider state stay with the core.
-  See the [fixed-point check](../tools/bench/README.md#rsp-product-check).
+  See the [fixed-point](../tools/bench/README.md#rsp-product-check)
+  and [transfer](../tools/bench/README.md#rsp-transfer-check) checks.
 - **Evidence.** A differential test runs generated scalar and vector
-  microcode through local windows of random phase and length. After every
-  window it compares the hashed RSP state and successful issue count with
-  the single-word interpreter. The [benchmark](../tools/bench/README.md#compare-rsp-execution)
+  microcode through local windows of random phase and length. It replays
+  each program with eligible plans one run from promotion. After every
+  window it compares the hashed RSP state and successful issue count
+  with the single-word interpreter. The [benchmark](../tools/bench/README.md#compare-rsp-execution)
   separates executed host work from the RSP words that survived local
   run-ahead. On Windows x86-64, blocks made retail gameplay 9–14% faster
   with identical digests

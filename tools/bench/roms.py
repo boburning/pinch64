@@ -46,6 +46,7 @@ Each image is the repository's libdragon compatibility IPL3 fixture
   DMEM and vector instructions, so it runs through every CPU stall.
 - rsp-compute.z64: the same RSP work alongside the cached compute loop.
 - rsp-products.z64: four 16.16 products per lane with integer and fractional output.
+- rsp-transfers.z64: cross the end of DMEM and update selected bytes of a vector.
 - rsp-status.z64: polls SP_STATUS for BREAK and restarts a counted RSP task.
 - rsp-call.z64: waits for BREAK through a function returning SP_STATUS.
 - rsp-call-live.z64: also counts every call in the loop branch slot.
@@ -702,6 +703,46 @@ def rsp_call(*, live=False):
     return repeat_rsp(code, [lw(T6, 0, T0), sw(T6, 0, T4), sw(T1, 4, T4), sw(T7, 8, T4)], poll)
 
 
+def rsp_transfers():
+    # v1 sees a new count each trip. The first LDV crosses the DMEM end.
+    # Offsets below count transfers, not bytes.
+    def transfer(op, kind, element, offset, base=0):
+        return op << 26 | base << 21 | 1 << 16 | kind << 11 | element << 7 | (offset & 127)
+
+    task = [addiu(T0, 0, 0), addiu(T1, 0, 4096), addiu(T2, 0, 4)]
+    loop = len(task)
+    task += [
+        addiu(T0, T0, 1), sw(T0, 0, 0),
+        transfer(0x32, 3, 0, -1, T2),  # LDV from 4092
+        transfer(0x32, 3, 8, 0),       # LDV from 0
+        transfer(0x32, 2, 13, 0),      # LLV clips to three bytes
+        transfer(0x32, 1, 1, 1),       # LSV from 2
+        transfer(0x32, 0, 9, 4),       # LBV from 4
+        transfer(0x3A, 3, 12, 2),      # SDV to 16, wrapping the source
+        transfer(0x3A, 2, 4, 6),       # SLV to 24
+        transfer(0x3A, 1, 15, 14),     # SSV to 28, wrapping the source
+        transfer(0x3A, 0, 6, 30),      # SBV to 30
+    ]
+    task += [
+        bne(T0, T1, loop - len(task) - 1),
+        transfer(0x3A, 0, 9, 31),      # SBV to 31 in the slot
+        0x0000000D,                     # BREAK
+    ]
+    code = program_vi() + load_rsp(task)
+    code += store(T0, 4092, 0x11223344) + store(T0, 4, 0x55667788)
+    output = []
+    for offset in range(0, 16, 4):
+        output += [lw(T7, 16 + offset, T0), sw(T7, offset, T4)]
+    # Sum 1 through 4096 while the RSP runs. Publish a CPU witness beside
+    # the vector result so a combined run can exercise both compilers.
+    work = [
+        addiu(T6, 0, 0), addiu(T7, 0, 4096),
+        addu(T6, T6, T7), addiu(T7, T7, -1), bne(T7, 0, -3), NOP,
+        sw(T6, 16, T4),
+    ]
+    return repeat_rsp(code, output, work=work)
+
+
 def rsp_products():
     # V1/V2 and V3/V4 hold the low/high halves of two sets of 16.16 numbers.
     task = [0xC8002000 | v << 16 | (v + 3) for v in range(1, 5)]  # LQV from DMEM 64..127
@@ -741,12 +782,13 @@ def rsp_products():
     return repeat_rsp(code, output)
 
 
-def repeat_rsp(code, output, poll=None):
+def repeat_rsp(code, output, poll=None, *, work=()):
     if poll is None:
         poll = [lw(T1, 0x10, T3), andi(T6, T1, 1), beq(T6, 0, -3), NOP]
     code += [lui(T2, 0xA408), lui(T3, 0xA404), lui(T4, 0xA030), ori(T5, 0, 5)]
     loop = len(code)
     code += [sw(0, 0, T2), sw(T5, 0x10, T3)]  # reset PC, clear HALT and BROKE
+    code.extend(work)
     code += poll + output
     return code + branch_back(code, loop) + [0] * 16
 
@@ -826,6 +868,7 @@ def main():
                         ("mapped", mapped), ("tone", tone), ("idle", idle),
                         ("rsp", rsp), ("rsp-compute", rsp_compute),
                         ("rsp-products", rsp_products),
+                        ("rsp-transfers", rsp_transfers),
                         ("rsp-status", rsp_status), ("rsp-flag", rsp_flag),
                         ("rsp-call", rsp_call), ("rsp-call-live", lambda: rsp_call(live=True)),
                         ("calls", calls), ("two-calls", two_calls),

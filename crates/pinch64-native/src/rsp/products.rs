@@ -156,6 +156,26 @@ impl Vectors {
         self.written[usize::from(op.vd)] = true;
     }
 
+    /// A DMEM transfer observes one register. A partial load must preserve
+    /// its untouched bytes, and subsequent products must read the new row.
+    pub(super) fn before_transfer(&mut self, b: &mut FunctionBuilder<'_>, vector: u8, store: bool) {
+        let i = usize::from(vector);
+        if let Some((vectors, _)) = self.pointers {
+            self.publish(b, vectors, i);
+            if !store {
+                self.registers[i] = None;
+            }
+        }
+    }
+
+    fn publish(&mut self, b: &mut FunctionBuilder<'_>, vectors: Value, i: usize) {
+        if self.written[i] {
+            let value = self.registers[i].expect("written vector");
+            b.ins().store(row(), value, vectors, (i * 16) as i32);
+            self.written[i] = false;
+        }
+    }
+
     /// Store every visible result and discard even clean reads and addresses.
     pub(super) fn flush(&mut self, b: &mut FunctionBuilder<'_>) {
         let Some((vectors, acc)) = self.pointers else {
@@ -170,11 +190,8 @@ impl Vectors {
         if let Some(low) = self.low {
             b.ins().store(row(), low, acc, 32);
         }
-        for (i, &written) in self.written.iter().enumerate() {
-            if written {
-                let value = self.registers[i].expect("written vector");
-                b.ins().store(row(), value, vectors, (i * 16) as i32);
-            }
+        for i in 0..self.written.len() {
+            self.publish(b, vectors, i);
         }
         *self = Self::default();
     }

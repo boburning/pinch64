@@ -83,6 +83,18 @@ pub enum Condition {
     GreaterThanZero,
 }
 
+/// A contiguous LWC2 or SWC2 transfer starting at a guest byte element.
+/// The caller scales the signed displacement by the transfer width.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Transfer {
+    pub base: u8,
+    pub offset: i16,
+    pub vector: u8,
+    pub element: u8,
+    pub bytes: u8,
+    pub store: bool,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Operation {
     /// Register zero discards the result.
@@ -120,6 +132,8 @@ pub enum Operation {
     Target { register: u8 },
     /// Update eight vector lanes and their 48-bit accumulators.
     Product(Product),
+    /// A load stops at the vector end. A store wraps within its source.
+    Transfer(Transfer),
     /// Call [`Host::call`] with `index` and the value of `input`, then
     /// write its result to `output`. Register zero reads zero and discards.
     Call { index: u32, input: u8, output: u8 },
@@ -329,6 +343,13 @@ fn define(
                 read(register)?;
                 continue;
             }
+            Operation::Transfer(op) => {
+                read(op.base)?;
+                if op.vector >= 32 || op.element >= 16 || !matches!(op.bytes, 1 | 2 | 4 | 8) {
+                    return Err("invalid RSP vector transfer".to_owned());
+                }
+                continue;
+            }
             Operation::Product(product) => {
                 product.validate()?;
                 continue;
@@ -415,6 +436,10 @@ fn define(
             Operation::Target { register } => {
                 let value = emitter.register(register);
                 emitter.builder.def_var(jump, value);
+            }
+            Operation::Transfer(op) => {
+                vectors.before_transfer(&mut emitter.builder, op.vector, op.store);
+                emitter.transfer(frame, op);
             }
             Operation::Product(product) => {
                 vectors.emit(&mut emitter.builder, pointer_type, frame, product);
@@ -580,6 +605,7 @@ impl Emitter<'_> {
             Operation::Decide { .. }
             | Operation::Target { .. }
             | Operation::Call { .. }
+            | Operation::Transfer(_)
             | Operation::Product(_) => {
                 unreachable!("emitted by the block")
             }
@@ -705,6 +731,37 @@ impl Emitter<'_> {
         self.builder.ins().jump(join, &[]);
 
         self.builder.switch_to_block(join);
+    }
+
+    fn transfer(&mut self, frame: Value, op: Transfer) {
+        let vectors = self.builder.ins().load(
+            self.pointer_type,
+            MemFlagsData::trusted(),
+            frame,
+            std::mem::offset_of!(Frame<()>, vectors) as i32,
+        );
+        let address = self.address(op.base, op.offset);
+        // Both banks hold bytes in guest order except that each vector
+        // lane is a native u16. Resolve the element mapping at compile time.
+        let count = if op.store {
+            op.bytes
+        } else {
+            op.bytes.min(16 - op.element)
+        };
+        let memory = MemFlagsData::new();
+        for i in 0..count {
+            let element = (op.element + i) & 15;
+            let byte = element ^ u8::from(cfg!(target_endian = "little"));
+            let offset = i32::from(op.vector) * 16 + i32::from(byte);
+            let dmem = self.byte_pointer(address, i64::from(i));
+            let (src, from, dst, to) = if op.store {
+                (vectors, offset, dmem, 0)
+            } else {
+                (dmem, 0, vectors, offset)
+            };
+            let value = self.builder.ins().load(types::I8, memory, src, from);
+            self.builder.ins().store(memory, value, dst, to);
+        }
     }
 
     fn dmem_address(&mut self, offset: Value) -> Value {
@@ -964,6 +1021,76 @@ mod tests {
         assert_eq!(second.run(&mut registers, &mut bank), Outcome::default());
         assert_eq!(registers[1..3], [19, 2]);
         assert!(CompiledBlock::compile(&[]).is_ok());
+    }
+
+    #[test]
+    fn transfers_clip_loads_wrap_stores_and_use_the_bank_after_a_call() {
+        let load = Transfer {
+            base: 1,
+            offset: -2,
+            vector: 31,
+            element: 13,
+            bytes: 8,
+            store: false,
+        };
+        let block = CompiledBlock::compile(&[
+            // The call moves DMEM and sets byte zero between accesses.
+            Operation::Call {
+                index: 0xf2,
+                input: 0,
+                output: 1,
+            },
+            Operation::Transfer(load),
+            Operation::Transfer(Transfer {
+                store: true,
+                ..load
+            }),
+        ])
+        .unwrap();
+        let mut bank = Bank::new();
+        bank.vectors[31] = [
+            0x1020, 0x3040, 0x5060, 0x7080, 0x9010, 0x1122, 0xcdab, 0xbeef,
+        ];
+        bank.dmem[4095] = 0xa1;
+        bank.dmem[1] = 0xc3;
+        bank.dmem[7] = 0x55;
+        block.run(&mut [0; 32], &mut bank);
+        // Base 1 starts the transfer at 4095. Load only bytes 13..15,
+        // then store those three followed by bytes 0..4 from the old lanes.
+        assert_eq!(
+            bank.vectors[31],
+            [
+                0x1020, 0x3040, 0x5060, 0x7080, 0x9010, 0x1122, 0xcda1, 0xf2c3
+            ]
+        );
+        assert_eq!(bank.dmem[4095], 0xa1);
+        assert_eq!(
+            bank.dmem[..8],
+            [0xf2, 0xc3, 0x10, 0x20, 0x30, 0x40, 0x50, 0x55]
+        );
+        assert_eq!(bank.borrows, 2);
+    }
+
+    #[test]
+    fn reject_invalid_transfers_before_emission() {
+        let op = Transfer {
+            base: 31,
+            offset: -8,
+            vector: 31,
+            element: 15,
+            bytes: 8,
+            store: true,
+        };
+        for invalid in [
+            Transfer { base: 32, ..op },
+            Transfer { vector: 32, ..op },
+            Transfer { element: 16, ..op },
+            Transfer { bytes: 0, ..op },
+            Transfer { bytes: 3, ..op },
+            Transfer { bytes: 16, ..op },
+        ] {
+            assert!(CompiledBlock::compile(&[Operation::Transfer(invalid)]).is_err());
+        }
     }
 
     #[test]
