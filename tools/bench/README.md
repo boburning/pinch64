@@ -1140,7 +1140,10 @@ picture or sound. The same image in another byte order is one record. A pass
 claims Boots only. It does not show that the picture is correct or that it
 left a menu. A failure can be a silent screen the routes cannot leave, so
 inspect it before treating it as a defect. An image refused at boot is a
-failure. A timeout or unusable report is recorded without a level. A file
+failure. A timeout or unusable report is recorded without a level.
+The headless command fails a run when a field's VI origin leaves RDRAM,
+because it cannot digest those bytes. The survey reads only the VI
+registers, so it accepts that failure when it is the only one reported. A file
 that could not be surveyed exits nonzero.
 
 Report the run on its owning issue first, then pass that comment to

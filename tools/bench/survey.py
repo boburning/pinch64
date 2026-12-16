@@ -210,8 +210,17 @@ def attempt(args, rom, work, route):
         if report.get("format") != "pinch64-cartridge-run" or report.get("renderer") != args.renderer:
             raise ValueError("unexpected report or renderer")
         # The headless CLI can print a complete report before reporting a failed
-        # observation on stderr. Only a reported guest halt has an expected nonzero exit.
-        if result.returncode != int(report.get("halt") is not None):
+        # observation on stderr. A reported guest halt has an expected nonzero exit.
+        # So does a field whose VI origin leaves RDRAM: the CLI fails the run for its
+        # missing digest, but only the registers are used here. Excuse that alone.
+        halted = report.get("halt") is not None
+        unprobed = any(row.get("vi_memory", {}).get("sha256", "") is None
+                       for row in report.get("fields") or ())
+        problems = result.stderr.decode("utf-8", "replace").splitlines()
+        if unprobed and not halted and not all(line.startswith("--vi-memory: field ")
+                                               for line in problems):
+            raise ValueError("unexpected problem beside an unobservable VI origin")
+        if result.returncode != int(halted or unprobed):
             raise ValueError("unexpected exit status for report")
         passed, detail = classify(report, args.fields)
     except (ValueError, TypeError, KeyError, AttributeError, IndexError):
