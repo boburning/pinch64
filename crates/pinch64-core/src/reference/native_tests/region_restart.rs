@@ -2,7 +2,7 @@
 
 //! A restart retires loop-engine plans before a restored timeline runs.
 //! The restored state was saved as bytes with a different loop immediate
-//! already visible in its instruction cache. The engine must compile a fresh
+//! and its loop line invalidated, so the next fetch sees the new word. The engine must compile a fresh
 //! plan from the restored words instead of finding and replacing the old
 //! one, and the run must match the reference.
 
@@ -51,7 +51,8 @@ fn a_restart_retires_loop_plans_before_a_serialized_restore() {
     check_finish(&machine, 0x8000_00f8);
     assert_eq!(machine.state_digest(), reference.state_digest());
     // A retained plan would be found at the same head and replaced as
-    // changed code. After the restart there is none to find.
+    // changed code. After the restart there is none to find, and exactly
+    // one fresh plan compiles with no recompile.
     let fresh = engine.stats();
     assert_eq!(fresh.changed_code, 0, "{fresh:?}");
     assert_eq!(fresh.compiled_regions, 1, "{fresh:?}");
