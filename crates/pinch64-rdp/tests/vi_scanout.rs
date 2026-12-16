@@ -11,7 +11,8 @@
 //! X_SCALE above the 0x200 REPLICATE erratum.
 //!
 //! The page does not document how 5-bit channels expand to 8 bits, so only the
-//! upper five output bits are asserted. The output canvas is upstream's
+//! upper five output bits are asserted. RGBA8888 in REPLICATE mode is
+//! compared exactly, as upstream presents it. The output canvas is upstream's
 //! presentation contract, not a guest observation: 640 pixels starting at
 //! horizontal position 108 (`VI_H_OFFSET_NTSC`), and one output line per two
 //! half-lines starting at half-line 34 (`VI_V_OFFSET_NTSC`) when not serrated.
@@ -98,21 +99,39 @@ fn expected5(color: u16) -> [u8; 3] {
 
 /// Compares the active window, less the unasserted edge columns, against
 /// `source(x, y)` and the canvas outside the window against black.
+#[track_caller]
 fn assert_scanout(scanout: &Scanout, source: impl Fn(u32, u32) -> u16) {
+    assert_window(scanout, [H_START, H_END, V_START, V_END], 3, |x, y| {
+        expected5(source(x, y))
+    });
+}
+
+/// Compares a progressive canvas: the active window given as
+/// `[h_start, h_end, v_start, v_end]`, less its unasserted edge columns,
+/// against `expected(x, y)`, and everything outside it against black. Output
+/// channels are shifted right by `shift` before comparing.
+#[track_caller]
+fn assert_window(
+    scanout: &Scanout,
+    [h_start, h_end, v_start, v_end]: [u32; 4],
+    shift: u8,
+    expected: impl Fn(u32, u32) -> [u8; 3],
+) {
     assert_eq!(scanout.rgba.len(), 640 * 240);
     assert_eq!(
         (scanout.width, scanout.height),
         (640, 240),
         "upstream NTSC progressive canvas"
     );
-    let first_row = (V_START - CANVAS_V) / 2;
-    let rows = (V_END - V_START) / 2;
-    let first_column = H_START - CANVAS_H;
+    let first_row = (v_start - CANVAS_V) / 2;
+    let rows = (v_end - v_start) / 2;
+    let first_column = h_start - CANVAS_H;
+    let last_column = first_column + (h_end - h_start);
     let mut mismatches = Vec::new();
     for y in 0..scanout.height {
         for x in 0..scanout.width {
-            let actual = channels5(scanout.pixel(x, y));
-            let last_column = first_column + (H_END - H_START);
+            let pixel = scanout.pixel(x, y);
+            let actual = [pixel[0] >> shift, pixel[1] >> shift, pixel[2] >> shift];
             let in_rows = (first_row..first_row + rows).contains(&y);
             if in_rows
                 && ((first_column..first_column + LEFT_EDGE).contains(&x)
@@ -122,7 +141,7 @@ fn assert_scanout(scanout: &Scanout, source: impl Fn(u32, u32) -> u16) {
             }
             let active = in_rows && (first_column..last_column).contains(&x);
             let expected = if active {
-                expected5(source(x - first_column, y - first_row))
+                expected(x - first_column, y - first_row)
             } else {
                 [0; 3]
             };
@@ -271,6 +290,82 @@ fn serrated_scanout_doubles_ntsc_height_and_tracks_field_phase() {
     rdp.set_vi_register(ViRegister::Control, progressive)
         .unwrap();
     assert_scanout(&rdp.scanout().unwrap(), pattern);
+}
+
+/// An RGBA8888 pattern whose bytes vary by column (repeating every 256)
+/// and row.
+fn pattern32(x: u32, y: u32) -> [u8; 3] {
+    [
+        (x * 7 + y * 13) as u8,
+        (x * 3 + y * 101) as u8,
+        (x * 29 + y * 5) as u8,
+    ]
+}
+
+#[test]
+fn each_scanout_follows_the_vi_mode_programmed_for_it() {
+    // Each scanout reads only the registers set before it: after a change of
+    // pixel size, framebuffer width, origin or active window, the asserted
+    // canvas (all but each window's edge columns, upper five bits of 16-bit
+    // channels) shows only the new mode. Progressive REPLICATE modes only,
+    // with scales and timing unchanged.
+    const FB32: u32 = 0x0020_0000;
+    // Wider than the window, and a byte stride (1408) unlike the 16-bit
+    // modes' (1280).
+    const WIDTH32: u32 = 352;
+    let mut rdp = renderer();
+    write_pattern(&mut rdp, 248);
+    let mut bytes = Vec::new();
+    for y in 0..120 {
+        for x in 0..WIDTH32 {
+            bytes.extend(pattern32(x, y));
+            bytes.push(255);
+        }
+    }
+    rdp.rdram().unwrap().write(FB32 as usize, &bytes).unwrap();
+    let full = [H_START, H_END, V_START, V_END];
+    let shifted = 8 * FB_WIDTH * 2;
+
+    program_vi(&mut rdp, TYPE_16 | AA_REPLICATE);
+    assert_window(&rdp.scanout().unwrap(), full, 3, |x, y| {
+        expected5(pattern(x, y))
+    });
+
+    // 32-bit, half the width, a narrower and shorter window elsewhere.
+    let narrow = [H_START + 100, H_START + 420, 60, 300];
+    for (register, value) in [
+        (ViRegister::Control, 3 | AA_REPLICATE),
+        (ViRegister::Origin, FB32),
+        (ViRegister::Width, WIDTH32),
+        (ViRegister::HVideo, narrow[0] << 16 | narrow[1]),
+        (ViRegister::VVideo, narrow[2] << 16 | narrow[3]),
+    ] {
+        rdp.set_vi_register(register, value).unwrap();
+    }
+    assert_window(&rdp.scanout().unwrap(), narrow, 0, pattern32);
+
+    // Back to 16-bit with an inset window, then the full window from an
+    // origin eight lines further on.
+    let inset = [H_START + 40, H_END - 40, 100, 400];
+    for (register, value) in [
+        (ViRegister::Control, TYPE_16 | AA_REPLICATE),
+        (ViRegister::Origin, FB),
+        (ViRegister::Width, FB_WIDTH),
+        (ViRegister::HVideo, inset[0] << 16 | inset[1]),
+        (ViRegister::VVideo, inset[2] << 16 | inset[3]),
+    ] {
+        rdp.set_vi_register(register, value).unwrap();
+    }
+    assert_window(&rdp.scanout().unwrap(), inset, 3, |x, y| {
+        expected5(pattern(x, y))
+    });
+
+    program_vi(&mut rdp, TYPE_16 | AA_REPLICATE);
+    rdp.set_vi_register(ViRegister::Origin, FB + shifted)
+        .unwrap();
+    assert_window(&rdp.scanout().unwrap(), full, 3, |x, y| {
+        expected5(pattern(x, y + 8))
+    });
 }
 
 #[test]
