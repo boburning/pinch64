@@ -407,6 +407,16 @@ impl Rsp {
         time.ticks() % 3 != 1
     }
 
+    /// Offset of the next RSP clock after `now` and distance to the one
+    /// after it. Distances alternate between one and two CPU ticks.
+    pub(crate) fn clock_offsets(now: GuestTime) -> (u64, u64) {
+        match now.ticks() % 3 {
+            0 => (2, 1),
+            1 => (1, 1),
+            _ => (1, 2),
+        }
+    }
+
     /// Whether CPU retirement can clock the RSP at no tick: it is halted or
     /// manually clocked, and owes no retried tick.
     pub(crate) fn cpu_clock_idle(&self) -> bool {
@@ -442,10 +452,63 @@ impl Rsp {
 
     /// Issue the word visible *after* this tick's DMA. Even an otherwise
     /// local instruction cannot be read ahead while IMEM may change.
+    /// Advance the next issue offset and spacing through at most `limit`
+    /// CPU ticks from the start of the window. Return the issued count,
+    /// or None if the caller needs ordinary service on this tick.
     #[inline]
-    pub(crate) fn issue_local(&mut self) -> Option<Result<bool, ExecutionExit>> {
+    pub(crate) fn issue_local(
+        &mut self,
+        next: &mut u64,
+        step: &mut u64,
+        limit: u64,
+    ) -> Option<Result<u64, ExecutionExit>> {
         let word = self.memory.instruction(self.pc);
-        Self::local_word(word).then(|| self.cpu_clock_instruction(word, &mut NoLocalDpc))
+        if !Self::local_word(word) {
+            return None;
+        }
+        // MFC0 r, SP_DMA_BUSY with only the destination unspecified.
+        if word & 0xffe0_ffff == 0x4000_3000
+            && let Some((span, words)) = self.poll_dma_busy(word, limit - *next + 1)
+        {
+            // A whole lap always returns to the same issue phase.
+            *next += span;
+            return Some(Ok(words));
+        }
+        advance_clocks(next, step, 1);
+        Some(
+            self.cpu_clock_instruction(word, &mut NoLocalDpc)
+                .map(u64::from),
+        )
+    }
+
+    /// At a due issue after DMA, run whole MFC0 r, SP_DMA_BUSY / BNE r,
+    /// zero, -2 / NOP laps. Return CPU ticks covered (including this one)
+    /// and issued words. The caller still clocks every transfer tick.
+    #[inline]
+    fn poll_dma_busy(&mut self, word: u32, ticks: u64) -> Option<(u64, u64)> {
+        // Read, two interlock clocks, branch, slot and taken-branch idle
+        // leave the PC and empty pipeline unchanged. Six RSP clocks fit
+        // exactly nine CPU ticks in either issue phase.
+        const LAP: u64 = 9;
+        let r = (word >> 16) & 31;
+        if ticks < LAP
+            || r == 0
+            || self.single_step
+            || self.resume_pc.is_some()
+            || self.taken_slot
+            || !self.pipeline.is_idle()
+        {
+            return None;
+        }
+        let laps = ticks.min(self.dma.busy_with_stable_imem()) / LAP;
+        if laps == 0
+            || self.memory.instruction((self.pc + 4) & Self::PC_MASK) != 0x1400_fffe | (r << 21)
+            || self.memory.instruction((self.pc + 8) & Self::PC_MASK) != 0
+        {
+            return None;
+        }
+        self.write_register(r as usize, 1);
+        Some((laps * LAP, laps * 3))
     }
 
     fn cpu_clock_instruction(
@@ -531,9 +594,7 @@ impl Rsp {
         blocks: &mut Blocks,
     ) -> (u64, Option<ExecutionExit>) {
         debug_assert!(self.local_clock_ready());
-        let first_phase = (now.ticks() % 3 + 1) % 3;
-        let mut next = if first_phase == 1 { 2 } else { 1 };
-        let mut step = if first_phase == 0 { 2 } else { 1 };
+        let (mut next, mut step) = Self::clock_offsets(now);
         #[cfg(feature = "native-rsp")]
         let mut follows_block = false;
         while next <= limit {

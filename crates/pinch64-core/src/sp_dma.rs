@@ -196,6 +196,21 @@ impl SpDma {
         self.active.is_some()
     }
 
+    /// Lower bound on busy ticks with stable IMEM, including the tick
+    /// just serviced. Stop before this row's last beat, even if queued.
+    pub(crate) fn busy_with_stable_imem(&self) -> u64 {
+        let Some(active) = self.active else {
+            return 0;
+        };
+        if active.direction == Direction::ToSp && self.current.sp & 0x1000 != 0 {
+            return 0;
+        }
+        // LENGTH counts bytes remaining after the next beat. Each
+        // additional beat needs at least one tick, even at the short interval.
+        u64::from(active.ticks_to_beat)
+            + u64::from((self.current.length & LENGTH_MASK) / BEAT_BYTES)
+    }
+
     /// An uncached CPU data read waits for the current owner. A
     /// queued successor claims the port only on its own first beat.
     pub(crate) fn holds_dmem(&self) -> bool {
@@ -203,6 +218,7 @@ impl SpDma {
     }
 
     /// Return the backing offset only for an actual eight-byte write to RDRAM.
+    #[inline]
     pub(crate) fn advance(
         &mut self,
         memory: &mut SpLocalMemory,
@@ -217,7 +233,17 @@ impl SpDma {
         }
         // Only a beat uses the current RI decode. Keep the countdown
         // and the transfer on the same clock.
-        let layout = layout();
+        self.transfer_beat(memory, dram, hidden, layout())
+    }
+
+    fn transfer_beat(
+        &mut self,
+        memory: &mut SpLocalMemory,
+        dram: &mut [u8],
+        hidden: Option<&mut crate::hidden_rdram::HiddenRdram>,
+        layout: crate::ri::RdramMap,
+    ) -> Option<usize> {
+        let active = self.active.as_mut().expect("beat after countdown");
         active.holds_dmem = active.direction == Direction::ToSp && self.current.sp & 0x1000 == 0;
         let row_length = active.row_length;
         let beat = (row_length - (self.current.length & LENGTH_MASK)) / BEAT_BYTES;

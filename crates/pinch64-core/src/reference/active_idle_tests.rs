@@ -91,6 +91,40 @@ fn flag_wait(branch: u32, flag: u32, microcode: &[u32]) -> Machine {
 }
 
 #[test]
+fn busy_poll_during_a_cached_wait_must_execute_its_slot() {
+    // With a one-beat transfer ending at 55, reads at 32, 41 and 50
+    // see busy and 59 sees idle. All four slots execute before SW at 66.
+    for (slot, value) in [(0, 0), (0x2484_0001, 4)] {
+        let program = [
+            0x4003_3000, // mfc0 r3, SP_DMA_BUSY
+            0x1460_fffe, // bne r3, zero, -2
+            slot,        // nop or addiu r4, r4, 1
+            0xac04_0180, // sw r4, 0x180(zero)
+            0x0000_000d, // break
+        ];
+        let mut m = flag_wait(0x5040_ffff, 0, &program);
+        let rsp = m.rsp.as_mut().unwrap();
+        let result = PhysicalAddress(0x0400_0180);
+        assert!(rsp.write_local_word(result, u32::MAX));
+        assert!(rsp.write_reg(PhysicalAddress(0x0404_0008), 7));
+        let [mut control, _] = variants(&m.snapshot());
+        for (tick, expected) in [(65, u32::MAX), (66, value)] {
+            let req = RunRequest {
+                event_at: Some(GuestTime::from_ticks(tick)),
+                ..request(100)
+            };
+            assert_eq!(m.run(req), run_unbatched(&mut control, req));
+            assert_eq!(m.cpu.time.ticks(), tick);
+            assert_eq!(
+                m.rsp.as_ref().unwrap().read_local_word(result),
+                Some(expected)
+            );
+            assert_eq!(m.state_digest(), control.state_digest());
+        }
+    }
+}
+
+#[test]
 fn cached_flag_wait_preserves_branch_load_and_interlock_at_event_and_resume() {
     let counter = [0x2421_0001, 0x0800_0000, 0];
     for code in [&[][..], &counter] {
