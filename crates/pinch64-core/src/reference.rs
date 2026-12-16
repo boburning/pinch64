@@ -34,6 +34,8 @@ mod count_wait_tests;
 #[cfg(test)]
 mod count_write_tests;
 #[cfg(test)]
+mod dma_stalls;
+#[cfg(test)]
 mod fp_tests;
 mod idle;
 #[cfg(test)]
@@ -710,38 +712,44 @@ impl Machine {
                 !self.any_device_due(time),
                 "a device became due before its scheduled deadline at {time:?}"
             );
-            // Keep the device service frame off ordinary cartridge ticks.
-            if self.devices.is_none() && !self.rsp.as_ref().is_some_and(|rsp| rsp.dma_active()) {
-                return;
+            // Diagnostic devices keep the deadline at zero.
+            debug_assert!(self.devices.is_none());
+            if self.rsp.as_ref().is_some_and(crate::rsp::Rsp::dma_active) {
+                self.advance_sp_transfer(self.cpu.time);
             }
+            return;
         }
         self.advance_devices(time);
+    }
+
+    /// SP can be active between scheduled device ticks. Even a countdown
+    /// tick makes the RI read history unknown, just as on a full device tick.
+    #[inline]
+    fn advance_sp_transfer(&mut self, time: crate::GuestTime) {
+        let ram_bytes = self.ram.len();
+        let rsp = self.rsp.as_mut().expect("active SP DMA");
+        debug_assert!(rsp.dma_active());
+        rsp.advance_dma(
+            &mut self.ram,
+            self.hidden_rdram.as_mut(),
+            || {
+                self.ri
+                    .as_ref()
+                    .map_or(crate::ri::RdramMap::Linear(ram_bytes), |ri| {
+                        ri.memory_map(ram_bytes, time)
+                    })
+            },
+            self.ai_observer.as_deref_mut(),
+        );
+        if let Some(ri) = &mut self.ri {
+            ri.forget_read_rows();
+        }
     }
 
     #[inline(never)]
     fn advance_devices(&mut self, time: crate::GuestTime) {
         if let Some(devices) = self.devices.as_mut() {
             devices.advance(time, &mut self.ram);
-        }
-        if time.ticks() < self.device_deadlines.next {
-            if let Some(rsp) = self.rsp.as_mut().filter(|rsp| rsp.dma_active()) {
-                let layout = self
-                    .ri
-                    .as_ref()
-                    .map_or(crate::ri::RdramMap::Linear(self.ram.len()), |ri| {
-                        ri.memory_map(self.ram.len(), self.cpu.time)
-                    });
-                rsp.advance_dma(
-                    &mut self.ram,
-                    self.hidden_rdram.as_mut(),
-                    layout,
-                    self.ai_observer.as_deref_mut(),
-                );
-                if let Some(ri) = &mut self.ri {
-                    ri.forget_read_rows();
-                }
-            }
-            return;
         }
         // Most ticks change no device. Each `due` check is exact, so skipping
         // an advance that is not due, and the RI decode only those need,
@@ -801,7 +809,7 @@ impl Machine {
             rsp.advance_dma(
                 &mut self.ram,
                 self.hidden_rdram.as_mut(),
-                layout(),
+                layout,
                 self.ai_observer.as_deref_mut(),
             );
         }
@@ -1025,15 +1033,11 @@ impl Machine {
         count
     }
 
-    /// Passes owed stall ticks at once while each would change nothing but
-    /// time and a local RSP: no device is due before the deadline, Count
-    /// does not reach Compare, the request's event is not passed and the RSP
-    /// moves no DMA. A running RSP clocks its local instructions through the
-    /// window, as `project_idle_rsp_clocks` does for idle loops. Nonlocal
-    /// COP0 moves and BREAK stop it before their tick. Returns whether any
-    /// ticks passed, or the exit of a local RSP fault, which keeps that RSP
-    /// tick owed. The loop steps the limiting tick itself and may skip again
-    /// after it.
+    /// Service an interval of CPU debt before Compare or another device
+    /// is due, at most through the requested event. With active SP DMA
+    /// step each beat and RSP issue in order. Otherwise advance a local
+    /// RSP prefix as for idle loops, stopping before nonlocal operations.
+    /// A failed RSP instruction keeps its issue tick owed.
     fn skip_stall_ticks(
         &mut self,
         request: &RunRequest,
@@ -1046,15 +1050,6 @@ impl Machine {
         }
         let local_rsp = self.rsp_or_dma_active();
         let leading = self.rsp_lead.ahead_of(self.cpu.time);
-        if local_rsp
-            && !leading
-            && !self
-                .rsp
-                .as_ref()
-                .is_some_and(crate::rsp::Rsp::local_clock_ready)
-        {
-            return Ok(false);
-        }
         let now = self.cpu.time;
         // Stall ticks leave Random, so only the timer limits COP0.
         let mut limit = self.device_deadlines.next.min(
@@ -1078,7 +1073,14 @@ impl Machine {
             ticks = ticks.min(self.rsp_lead.through() - now.ticks());
         } else if local_rsp {
             debug_assert!(!self.rsp_lead.ahead_of(now));
-            let rsp = self.rsp.as_mut().expect("checked a local RSP");
+            let rsp = self.rsp.as_mut().expect("checked active RSP or DMA");
+            if rsp.dma_active() {
+                self.service_dma_stall(ticks)?;
+                return Ok(true);
+            }
+            if !rsp.local_clock_ready() {
+                return Ok(false);
+            }
             (ticks, exit) = rsp.run_local_clocks(now, ticks, &mut self.rsp_blocks);
             if ticks == 0 {
                 debug_assert!(exit.is_none(), "a local RSP fault consumes its tick");
@@ -1096,6 +1098,74 @@ impl Machine {
             "a device became due inside skipped stall ticks"
         );
         exit.map_or(Ok(true), Err)
+    }
+
+    /// The CPU cannot issue yet. Advance DMA before the RSP, including
+    /// on a tick that replaces the instruction at its PC. A transfer can
+    /// end mid-stall. Service that tick normally and check the new state
+    /// before grouping any further ticks.
+    #[inline(never)]
+    fn service_dma_stall(&mut self, ticks: u64) -> Result<(), ExecutionExit> {
+        let now = self.cpu.time.ticks();
+        let mut tick = now;
+        let mut issued = 0;
+        let mut finish_rsp_tick = false;
+        let mut fault = None;
+        let ram_bytes = self.ram.len();
+        // No CPU or other device can establish a new row in this window.
+        // Clearing once has the same effect as clearing on every DMA tick.
+        if let Some(ri) = &mut self.ri {
+            ri.forget_read_rows();
+        }
+        let rsp = self.rsp.as_mut().expect("active SP DMA");
+        debug_assert!(rsp.dma_active() && !rsp.cpu_clock_tick_pending());
+        while tick < now + ticks {
+            tick += 1;
+            let time = crate::GuestTime::from_ticks(tick);
+            rsp.advance_dma(
+                &mut self.ram,
+                self.hidden_rdram.as_mut(),
+                || {
+                    self.ri
+                        .as_ref()
+                        .map_or(crate::ri::RdramMap::Linear(ram_bytes), |ri| {
+                            ri.memory_map(ram_bytes, time)
+                        })
+                },
+                self.ai_observer.as_deref_mut(),
+            );
+            if !rsp.dma_active() {
+                finish_rsp_tick = true;
+                break;
+            }
+            if !rsp.cpu_clock_active() || !crate::rsp::Rsp::cpu_clock_phase(time) {
+                continue;
+            }
+            match rsp.issue_local() {
+                None => {
+                    finish_rsp_tick = true;
+                    break;
+                }
+                Some(Ok(did_issue)) => issued += u64::from(did_issue),
+                Some(Err(exit)) => {
+                    fault = Some(exit);
+                    break;
+                }
+            }
+        }
+        // Publish the serviced prefix even on an error. These ticks each
+        // ran the transfer clock, so none count as skipped stall ticks.
+        self.cpu.time = crate::GuestTime::from_ticks(tick);
+        self.cpu_stall.as_mut().expect("entered stalled").pending -= (tick - now) as u32;
+        self.rsp_blocks.record_outside(issued);
+        debug_assert!(!self.any_device_due(self.cpu.time));
+        if let Some(exit) = fault {
+            return Err(self.rsp_exit(exit));
+        }
+        if finish_rsp_tick {
+            self.advance_rsp_clock()?;
+        }
+        Ok(())
     }
 
     fn rsp_or_dma_active(&self) -> bool {

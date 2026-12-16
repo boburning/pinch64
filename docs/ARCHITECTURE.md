@@ -2751,6 +2751,17 @@ CACHE operations outside the table add no stall of their own. A failed
 SC that makes no access charges nothing. Run budgets and reports count
 retirements, not stall ticks. Other profiles keep one tick per retirement.
 
+While the CPU owes [stall ticks](../crates/pinch64-core/src/reference.rs)
+and SP DMA is active, reference execution and native fallback can
+service the transfer through a request event, strictly before the
+next device or Compare deadline. Every CPU tick still advances DMA
+before any due RSP issue. Only beats need the current RDRAM mapping.
+Even a countdown tick invalidates RI read history. A local issue
+fetches its word after DMA, so it sees an IMEM write on the same tick.
+Return to ordinary RSP service for a nonlocal word or the last beat.
+A failed RSP issue remains owed without repeating the DMA tick.
+Integer IR continues to step one CPU tick at a time.
+
 On the timed CPU, reference execution and native fallback can
 [retire a run of resident instructions](../crates/pinch64-core/src/reference/resident.rs)
 between observations. Every issue checks the live instruction cache in
