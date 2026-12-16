@@ -38,6 +38,22 @@ def export(repo, revision, dest):
     subprocess.run(["tar", "-xf", "-"], cwd=dest, input=data, check=True)
 
 
+def check_windows_paths(player, roots):
+    """Check the staged image, including native narrow and wide __FILE__ strings."""
+    # cl may keep either separator, even in a single path. Also account for
+    # drive-letter case and the Windows code page of narrow C strings.
+    image = player.read_bytes().lower().replace(b"\\", b"/")
+    encodings = ["utf-8", "utf-16-le"]
+    if sys.platform == "win32":
+        encodings.append("mbcs")
+    for path, label in roots:
+        prefix = path.as_posix().rstrip("/") + "/"
+        for encoding in encodings:
+            key = prefix.encode(encoding, errors="replace").lower().replace(b"\\", b"/")
+            if key in image:
+                raise Failure(f"player contains a local source path for {label}")
+
+
 def build(repo, revision, sdk, work, tests):
     if not (repo / RENDERER / ".git").exists():
         raise Failure(f"first run git submodule update --init {RENDERER}")
@@ -62,7 +78,7 @@ def build(repo, revision, sdk, work, tests):
     for key in ("CMAKE_TOOLCHAIN_FILE", "CMAKE_PROJECT_INCLUDE", "QT_HOST_PATH"):
         env.pop(key, None)
     # Keep build-local source paths out of panic and native location strings.
-    cargo_home = Path(env.get("CARGO_HOME", Path.home() / ".cargo")).resolve()
+    cargo_home = Path(env.get("CARGO_HOME") or Path.home() / ".cargo").resolve()
     roots = [(work, "/pinch64"), (cargo_home, "/cargo"), (sdk, "/qt")]
     env["CARGO_ENCODED_RUSTFLAGS"] = "\x1f".join(
         f"--remap-path-prefix={path}={label}" for path, label in roots
@@ -70,6 +86,14 @@ def build(repo, revision, sdk, work, tests):
     if WINDOWS:
         for key in ("CL", "_CL_", "LINK", "_LINK_"):
             env.pop(key, None)
+        # Rust's maps cannot reach SDL's nested CMake build or the renderer
+        # compiled by cc. Send the same roots to cl in both builds.
+        env["CARGO_HOME"] = str(cargo_home)
+        env["CL"] = subprocess.list2cmdline(
+            [f"/d1trimfile:{path}{os.sep}" for path, _ in roots]
+        )
+        if len(env["CL"]) > 1024:
+            raise Failure("use shorter SDK, Cargo and build paths for the MSVC CL limit")
     else:
         if any(c.isspace() for path, _ in roots for c in str(path)):
             raise Failure("use SDK, Cargo and build paths without whitespace")
@@ -83,6 +107,10 @@ def build(repo, revision, sdk, work, tests):
         "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DPINCH64_QT_NATIVE_CPU=OFF",
         "-DPINCH64_QT_TESTS=" + ("ON" if tests else "OFF"),
     ]
+    if WINDOWS:
+        # Keep CMake's machine and Release settings when requesting a
+        # content-derived PE stamp instead of the time of the final link.
+        flags.append("-DCMAKE_EXE_LINKER_FLAGS_INIT=/Brepro")
     for cmd in (
         ["cmake", "-S", "frontend/qt", "-B", build_dir, f"-DQt6_ROOT={sdk}", *flags],
         ["cmake", "--build", build_dir],
@@ -123,6 +151,10 @@ def build(repo, revision, sdk, work, tests):
         "zlib": zlib.ZLIB_RUNTIME_VERSION,
     }
     if WINDOWS:
+        if "/Brepro" not in cache.get("CMAKE_EXE_LINKER_FLAGS", "").split():
+            raise Failure("missing /Brepro in the Windows linker flags")
+        check_windows_paths(stage / PLAYER, roots)
+        info["source_paths"] += ", native roots trimmed by cl /d1trimfile"
         info["msvc_tools"] = os.environ.get("VCToolsVersion", "unavailable")
         info["windows_sdk"] = os.environ.get("WindowsSDKVersion", "unavailable")
     else:
