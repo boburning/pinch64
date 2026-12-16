@@ -180,6 +180,7 @@ impl Ai {
                 if self.transfer.is_none() && !self.serial_setting_fits(self.dac_rate) {
                     return false;
                 }
+                eprintln!("p64-ai len tick={tick} bytes={} active={} queued={} rate={}", (value as usize) & MAX_DMA_BYTES, self.transfer.as_ref().map_or(0, |dma| dma.end - dma.next_address), self.cartridge.as_ref().map_or(0, |fifo| fifo.queued.as_ref().map_or(0, |q| q.len())), self.dac_rate);
                 return self.queue_transfer((value as usize) & MAX_DMA_BYTES, tick, layout);
             }
             8 => return self.set_enabled(value & 1 != 0, tick),
@@ -474,6 +475,7 @@ impl Ai {
                         samples_read: 0,
                     })
                 } else {
+                    eprintln!("p64-ai empty tick={tick}");
                     fifo.samples_before_active = 0;
                     fifo.phase = None;
                     fifo.delayed_carry = carry;
