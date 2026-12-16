@@ -526,10 +526,12 @@ impl Renderer {
             }
             self.targets.observe(command);
             self.rdp.command(command).map_err(RenderError::Command)?;
+            crate::combdiag::observe(self as *const Self as usize, command);
             if let Some(draws) = &mut self.draws {
                 draws.observe((command[0] >> 24) & 0x3f, self.targets.color);
             }
         }
+        crate::combdiag::capture_done();
         Ok(self.targets.take(self.rdram.len()))
     }
 

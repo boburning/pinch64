@@ -22,6 +22,7 @@ pub mod cartridge_clock;
 #[cfg(feature = "archive-content")]
 pub mod content;
 #[cfg(feature = "rdp")]
+pub mod combdiag;
 mod draws;
 pub mod game_boy_save;
 mod input;

@@ -318,6 +318,12 @@ enum StartupStage {
 }
 
 pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
+    let result = run_inner(options);
+    pinch64_host::combdiag::dump();
+    result
+}
+
+fn run_inner(options: &RunOptions) -> Result<ExitCode, String> {
     // Preserve the original error for local stderr. Never embed paths, script
     // contents or driver messages in the machine-readable result.
     let failed = |stage: StartupStage| {
