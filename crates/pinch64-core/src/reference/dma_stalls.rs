@@ -63,11 +63,14 @@ const BUSY_LOOP: [u32; 6] = [
 
 #[test]
 fn busy_poll_samples_the_last_queued_beat_in_both_issue_phases() {
-    // Start at 31: reads at 32, 41, 50, 59, 68 and 77. The transfers
+    // Starting at 31 gives reads at 32, 41, 50, 59, 68 and 77. The transfers
     // land at 56/58 and 75/77. The final read sees idle, so branch,
     // slot, ADDIU and SW issue at 81, 83, 84 and 86. Starting at 32
     // moves the last read to 78 and those issues to 83, 84, 86 and 87.
-    for (start, last, store) in [(31, 77, 86), (32, 78, 87)] {
+    // Starting at 33 puts the first read at 35. The transfers end
+    // at 60 and 79. The sixth read at 80 sees idle one tick
+    // after the last beat, and SW follows at 89.
+    for (start, last, store) in [(31, 77, 86), (32, 78, 87), (33, 79, 89)] {
         let mut m = stalled(&BUSY_LOOP);
         m.cpu.time = GuestTime::from_ticks(start);
         m.ram[0x2000..0x2010].fill(0x5a);
