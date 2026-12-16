@@ -291,6 +291,16 @@ pub(super) fn poll_ticks(poll: PollRequest, connected: [bool; PORTS]) -> Option<
         .iter()
         .filter(|&&present| present)
         .count();
+    {
+        use std::sync::Mutex;
+        static SEEN: Mutex<Vec<(Option<u8>, usize, usize)>> = Mutex::new(Vec::new());
+        let key = (poll.command, poll.ports, responders);
+        let mut seen = SEEN.lock().unwrap();
+        if !seen.contains(&key) {
+            seen.push(key);
+            eprintln!("p64-shape cmd={:?} ports={} responders={}", poll.command, poll.ports, responders);
+        }
+    }
     let count = match (poll.command, poll.ports, responders) {
         (None, 0, 0) => 7_300,
         (Some(1), 1, n) => [17_100, 19_500][n],
