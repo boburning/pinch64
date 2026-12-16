@@ -172,11 +172,18 @@ the differential and session tests. `PINCH64_NATIVE_RSP` set to exactly `0` or
   window. This covers loops that jump back to vector work. At a new
   window or after falling back to the interpreter, vector runs keep
   their batching path so short windows do not compile many overlapping
-  suffixes. A block stops before COP0, BREAK, a refused word or a branch
-  whose delay slot it cannot carry. The interpreter runs that word.
+  suffixes. COP0 cannot start a block. Inside one, including its delay
+  slot, a canonical MFC0 from SP_STATUS reads a scalar input to generated
+  code. A block stops before other COP0 moves, BREAK, a refused word or a
+  branch whose delay slot it cannot carry. The interpreter runs that word.
 - **Timing.** Blocks run only in local windows (`Rsp::run_local_clocks`),
-  where the CPU and devices cannot observe the RSP. At build time the block
-  runs the scalar pipeline model over its words from its entry pipeline. This
+  where the CPU and devices cannot observe intermediate changes. The
+  [local window](../crates/pinch64-core/src/reference/rsp_lead.rs) excludes
+  active DMA and single step and ends before a status change. Sample
+  SP_STATUS once at entry to a chain of blocks. A CPU write during a lead
+  discards future issues before applying the write. The next chain samples
+  again, even if it reuses the same code. At build time the block runs the
+  scalar pipeline model over its words from its entry pipeline. This
   gives its exact clock count and its exit pipeline for each branch outcome.
   A block runs only when all its clocks fit in the window. Otherwise the
   interpreter clocks the words one at a time.

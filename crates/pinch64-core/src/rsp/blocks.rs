@@ -10,8 +10,9 @@
 //! VSUB and contiguous vector transfers directly.
 //! The generated code calls the vector unit for the remaining vector work,
 //! COP2 moves, LWC2 and SWC2 in program order, with the same precomputed
-//! timing in both plans. A block stops before COP0, BREAK or a refused word,
-//! which the interpreter runs. The block keeps the IMEM words it was built
+//! timing in both plans. Within a block, MFC0 from SP_STATUS reads the
+//! local chain's status input. Other COP0 operations, BREAK and refused
+//! words stay in the interpreter. The block keeps the IMEM words it was built
 //! from and runs only while IMEM still holds them, so microcode swaps keep
 //! each program's blocks.
 //!
@@ -632,6 +633,8 @@ fn decode(word: u32, pc: u16, operations: &mut Vec<Operation>) -> Word {
         0x0d => alu(rt, Alu::Or, register(rs), immediate_operand(immediate)),
         0x0e => alu(rt, Alu::Xor, register(rs), immediate_operand(immediate)),
         0x0f if rs == 0 => alu(rt, Alu::Or, register(0), immediate_operand(immediate << 16)),
+        // Canonical MFC0 from SP_STATUS only.
+        0x10 if rs == 0 && rd == 4 && word & 0x7ff == 0 => Operation::ReadStatus { output: rt },
         0x20 => load(Width::Byte, true),
         0x21 => load(Width::Halfword, true),
         0x23 | 0x27 => load(Width::Word, false),
@@ -647,7 +650,8 @@ fn decode(word: u32, pc: u16, operations: &mut Vec<Operation>) -> Word {
     Word::Plain
 }
 
-/// Keep COP0 and BREAK away from the cache lookup. The local driver
+/// Keep COP0 starts and BREAK away from the cache lookup. A status
+/// read can still be part of a block or its slot. The local driver
 /// also limits vector-compute starts to immediate block successors.
 #[inline]
 pub(super) fn may_start(word: u32) -> bool {
@@ -820,6 +824,9 @@ impl Rsp {
         let mut elapsed = 0;
         // The local calls can see the vector unit and DMEM, but no
         // observer needs the exit PC or pipeline until we return.
+        // No status writes, single-step, BREAK or DMA in a local chain.
+        // A CPU write ends a lead and the next entry samples again.
+        let status = u32::from(self.status());
         let mut pc = self.pc;
         let pipeline = loop {
             let plan = blocks.code[index][code].prepare(pc, &mut blocks.stats);
@@ -833,7 +840,7 @@ impl Rsp {
                 memory: &mut self.memory,
                 calls: &plan.calls,
             };
-            let outcome = plan.code.run(&mut self.registers, &mut host);
+            let outcome = plan.code.run(&mut self.registers, &mut host, status);
             let taken = match block.exit {
                 Exit::Sequential => false,
                 Exit::Branch(_) => outcome.taken,

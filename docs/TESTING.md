@@ -1935,6 +1935,11 @@ Check that the guest reports agree after removing the optional top-level
   to establish that generated RSP scalar code ran. A block run makes at
   most one such call. A block of only vector words still runs them from
   generated code but counts no scalar call.
+  A generated MFC0 from SP_STATUS counts as a scalar operation. Check
+  the [`rsp-signal` guest](../tools/bench/README.md#compare-builds) for
+  a live status change across windows and the
+  [lead tests](../crates/pinch64-core/src/reference/rsp_lead_tests.rs)
+  for a CPU signal that invalidates a projected read and store.
 - `runs` and `clocks` count block executions and the RSP clocks covered,
   including pipeline waits. `interpreted_words` counts words handled by
   the vector unit or interpreter **inside** those runs.

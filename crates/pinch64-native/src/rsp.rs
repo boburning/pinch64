@@ -120,6 +120,8 @@ pub enum Operation {
         offset: i16,
         width: Width,
     },
+    /// Write the supplied SP_STATUS value to the destination register.
+    ReadStatus { output: u8 },
     /// Record a branch decision from the current register values.
     /// The block's result holds its last decision.
     Decide {
@@ -209,7 +211,7 @@ pub struct Outcome {
     pub target: u32,
 }
 
-type Entry = unsafe extern "C" fn(*mut u32, *mut u8, *const u8) -> u64;
+type Entry = unsafe extern "C" fn(*mut u32, *mut u8, *const u8, u32) -> u64;
 
 /// One straight-line block compiled as one function.
 pub struct CompiledBlock {
@@ -251,8 +253,14 @@ impl CompiledBlock {
         self.code_bytes
     }
 
-    /// Run the block.
-    pub fn run<H: Host>(&self, registers: &mut [u32; REGISTERS], host: &mut H) -> Outcome {
+    /// Run the block with the SP_STATUS value valid throughout this call.
+    /// Only the caller determines when a new observation is due.
+    pub fn run<H: Host>(
+        &self,
+        registers: &mut [u32; REGISTERS],
+        host: &mut H,
+        status: u32,
+    ) -> Outcome {
         let entry = self.entry;
         let host: *mut H = host;
         // SAFETY: `host` comes from a live exclusive reference.
@@ -262,8 +270,9 @@ impl CompiledBlock {
         } else {
             call_host::<H, false>
         };
-        // SAFETY: The register file and the host are disjoint and live
-        // throughout the call. Every DMEM address is masked into the bank.
+        // SAFETY: Status is passed by value. The register file and host
+        // are disjoint and live throughout the call. Every DMEM address
+        // is masked into the bank.
         // Register and lane indices were checked at compile time. Each
         // vector access fits a single eight-lane row and does not require
         // SIMD alignment. VCO accesses use one aligned u16.
@@ -275,6 +284,7 @@ impl CompiledBlock {
                 registers.as_mut_ptr(),
                 (&raw mut frame).cast(),
                 call as *const u8,
+                status,
             )
         };
         Outcome {
@@ -303,6 +313,7 @@ fn define(
                 op,
                 Operation::Alu { .. }
                     | Operation::Decide { .. }
+                    | Operation::ReadStatus { .. }
                     | Operation::Target { .. }
                     | Operation::Call { .. }
             )
@@ -359,6 +370,7 @@ fn define(
                 op.validate()?;
                 continue;
             }
+            Operation::ReadStatus { output } => output,
             Operation::Call { input, output, .. } => {
                 read(input)?;
                 output
@@ -374,7 +386,7 @@ fn define(
     let mut signature = module.make_signature();
     signature
         .params
-        .extend([pointer_type, pointer_type, pointer_type].map(AbiParam::new));
+        .extend([pointer_type, pointer_type, pointer_type, types::I32].map(AbiParam::new));
     signature.returns.push(AbiParam::new(types::I64));
     let id = module
         .declare_anonymous_function(&signature)
@@ -384,7 +396,7 @@ fn define(
     let entry_block = builder.create_block();
     builder.append_block_params_for_function_params(entry_block);
     builder.switch_to_block(entry_block);
-    let [registers, frame, call]: [Value; 3] = builder
+    let [registers, frame, call, status]: [Value; 4] = builder
         .block_params(entry_block)
         .try_into()
         .expect("signature");
@@ -438,6 +450,7 @@ fn define(
                 let decision = emitter.decide(condition, left, right);
                 emitter.builder.def_var(taken, decision);
             }
+            Operation::ReadStatus { output } => emitter.write(output, status),
             Operation::Target { register } => {
                 let value = emitter.register(register);
                 emitter.builder.def_var(jump, value);
@@ -607,7 +620,8 @@ impl Emitter<'_> {
                 };
                 self.store(address, value, width);
             }
-            Operation::Decide { .. }
+            Operation::ReadStatus { .. }
+            | Operation::Decide { .. }
             | Operation::Target { .. }
             | Operation::Call { .. }
             | Operation::Transfer(_)
@@ -869,7 +883,7 @@ mod tests {
                 bank.vectors[0] = left;
                 bank.vectors[31] = right;
                 bank.accumulator = [32, 16, 0].map(|shift| prior.map(|x| (x >> shift) as u16));
-                code.run(&mut [0; 32], &mut bank);
+                code.run(&mut [0; 32], &mut bank, 0);
                 for i in 0..8 {
                     let (a, b) = (left[i], right[i]);
                     let signed = |x: u16| i64::from(x as i16);
@@ -918,7 +932,7 @@ mod tests {
                 bank.vectors[2] = right;
                 bank.vco = flags | (!flags << 8);
                 bank.accumulator = [[0x1234; 8], [0xabcd; 8], [0x5678; 8]];
-                code.run(&mut [0; 32], &mut bank);
+                code.run(&mut [0; 32], &mut bank, 0);
                 assert_eq!(bank.vco, 0);
                 assert_eq!(bank.accumulator[0], [0x1234; 8]);
                 assert_eq!(bank.accumulator[1], [0xabcd; 8]);
@@ -998,7 +1012,7 @@ mod tests {
             Operation::Vector(sub),
         ])
         .unwrap();
-        code.run(&mut [0; 32], &mut host);
+        code.run(&mut [0; 32], &mut host, 0);
         let [first, second] = &host.banks;
         assert_eq!(first.vco, 0);
         assert_eq!(first.vectors[1], [6, 5, 6, 5, 6, 5, 6, 5]);
@@ -1047,7 +1061,7 @@ mod tests {
             }),
         ])
         .unwrap();
-        code.run(&mut [0; 32], &mut host);
+        code.run(&mut [0; 32], &mut host, 0);
         assert_eq!(host.banks[0].vectors[1], [6; 8]);
         assert_eq!(host.banks[0].accumulator, [[0; 8], [6; 8], [0; 8]]);
         assert_eq!(host.banks[1].vectors[1], [0xfff3; 8]);
@@ -1121,6 +1135,31 @@ mod tests {
     }
 
     #[test]
+    fn status_is_a_live_input_across_host_calls() {
+        assert!(CompiledBlock::compile(&[Operation::ReadStatus { output: 32 }]).is_err());
+        let block = CompiledBlock::compile(&[
+            Operation::ReadStatus { output: 31 },
+            Operation::Call {
+                index: 7,
+                input: 31,
+                output: 31,
+            },
+            Operation::ReadStatus { output: 0 },
+            Operation::ReadStatus { output: 1 },
+        ])
+        .unwrap();
+        let mut bank = Bank::new();
+        let mut registers = [0; 32];
+        for status in [0x4040, 0x80] {
+            block.run(&mut registers, &mut bank, status);
+            assert_eq!(registers[0], 0);
+            assert_eq!(registers[1], status);
+            assert_eq!(registers[31], status + 1);
+        }
+        assert_eq!(bank.calls, [(7, 0x4040), (7, 0x80)]);
+    }
+
+    #[test]
     fn blocks_compile_separately_and_run_repeatedly() {
         let add = |output, value| Operation::Alu {
             output,
@@ -1133,9 +1172,9 @@ mod tests {
             CompiledBlock::compile(&[add(1, 7), add(2, 1)]).expect("RSP block must compile");
         let mut registers = [0; 32];
         let mut bank = Bank::new();
-        second.run(&mut registers, &mut bank);
-        first.run(&mut registers, &mut bank);
-        assert_eq!(second.run(&mut registers, &mut bank), Outcome::default());
+        second.run(&mut registers, &mut bank, 0);
+        first.run(&mut registers, &mut bank, 0);
+        assert_eq!(second.run(&mut registers, &mut bank, 0), Outcome::default());
         assert_eq!(registers[1..3], [19, 2]);
         assert!(CompiledBlock::compile(&[]).is_ok());
     }
@@ -1171,7 +1210,7 @@ mod tests {
         bank.dmem[4095] = 0xa1;
         bank.dmem[1] = 0xc3;
         bank.dmem[7] = 0x55;
-        block.run(&mut [0; 32], &mut bank);
+        block.run(&mut [0; 32], &mut bank, 0);
         // Base 1 starts the transfer at 4095. Load only bytes 13..15,
         // then store those three followed by bytes 0..4 from the old lanes.
         assert_eq!(
@@ -1246,7 +1285,7 @@ mod tests {
         let mut bank = Bank::new();
         bank.dmem[0xffe..].copy_from_slice(&[0x81, 0x02]);
         bank.dmem[..2].copy_from_slice(&[0x03, 0x04]);
-        let outcome = block.run(&mut registers, &mut bank);
+        let outcome = block.run(&mut registers, &mut bank, 0);
         let dmem = &bank.dmem;
         assert_eq!(registers[2], 0x8102_0304);
         assert_eq!(registers[3], 0xffff_8102);
@@ -1294,7 +1333,7 @@ mod tests {
         let mut registers = [0; 32];
         let mut bank = Bank::new();
         bank.dmem[0] = 5;
-        let outcome = block.run(&mut registers, &mut bank);
+        let outcome = block.run(&mut registers, &mut bank, 0);
         assert_eq!(bank.calls, [(7, 5), (9, 16)]);
         assert_eq!(bank.dmem[0], 9);
         assert_eq!(registers[1..4], [5, 16, 17]);
@@ -1345,7 +1384,7 @@ mod tests {
         let mut registers = [0; 32];
         registers[1] = 5;
         let mut bank = Bank::new();
-        let outcome = block.run(&mut registers, &mut bank);
+        let outcome = block.run(&mut registers, &mut bank, 0);
         assert_eq!(bank.calls, [(7, 15), (9, 16)]);
         assert_eq!(registers[1..4], [15, 16, 7]);
         assert_eq!(bank.dmem[..8], [9, 0, 0, 0, 0, 0, 0, 16]);

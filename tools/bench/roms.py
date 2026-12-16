@@ -53,6 +53,7 @@ Each image is the repository's libdragon compatibility IPL3 fixture
 - rsp-sums.z64: signed sums with carry, saturation and raw accumulator slices.
 - rsp-transfers.z64: cross the end of DMEM and update selected bytes of a vector.
 - rsp-status.z64: polls SP_STATUS for BREAK and restarts a counted RSP task.
+- rsp-signal.z64: the RSP polls SP_STATUS until the CPU changes signals.
 - rsp-call.z64: waits for BREAK through a function returning SP_STATUS.
 - rsp-call-live.z64: also counts every call in the loop branch slot.
 - rsp-flag.z64: the same RSP work while the CPU waits for a cached flag
@@ -802,6 +803,28 @@ def rsp_compute():
     return start_rsp() + compute()
 
 
+def rsp_signal():
+    # SIG0 holds the RSP in the loop. The BNE tests the old r9 before
+    # its slot samples SP_STATUS for the next AND.
+    task = [
+        ori(T0, 0, 0x80), mfc0(T1, 4), sw(T1, 0, 0),
+        and_(T1, T1, T0), bne(T1, 0, -2), mfc0(T1, 4),
+        sw(T1, 4, 0), 0x0000000D,  # BREAK
+    ]
+    prime = store(T3, 0x10, 0x0C00)  # set SIG0, clear SIG1
+    code = program_vi() + load_rsp(task) + [lui(T3, 0xA404)] + prime
+    # Sum 1 through 4096 while the RSP polls. Publish a CPU result too,
+    # then clear SIG0 and set SIG1 without stopping the RSP.
+    work = [
+        addiu(T6, 0, 0), addiu(T7, 0, 4096),
+        addu(T6, T6, T7), addiu(T7, T7, -1), bne(T7, 0, -3), NOP,
+        sw(T6, 12, T4),
+    ] + store(T3, 0x10, 0x1200)
+    output = [lw(T6, 0, T0), sw(T6, 0, T4), lw(T7, 4, T0),
+              sw(T7, 4, T4), sw(T1, 8, T4)]
+    return repeat_rsp(code, output + prime, work=work)
+
+
 def rsp_status():
     # Count to 1,024 in DMEM with vector work between the stores.
     task = [
@@ -1034,7 +1057,8 @@ def main():
                         ("rsp-vector-entry", lambda: rsp_products(vector_entry=True)),
                         ("rsp-sums", rsp_sums),
                         ("rsp-transfers", rsp_transfers),
-                        ("rsp-status", rsp_status), ("rsp-flag", rsp_flag),
+                        ("rsp-status", rsp_status), ("rsp-signal", rsp_signal),
+                        ("rsp-flag", rsp_flag),
                         ("rsp-call", rsp_call), ("rsp-call-live", lambda: rsp_call(live=True)),
                         ("calls", calls), ("two-calls", two_calls),
                         ("leaves", leaves), ("likely", likely)]:
