@@ -78,6 +78,31 @@ route.
 - **Scope.** The accessory is optional. Physical vibration, other revisions
   and sustained play require separate evidence.
 
+### Star Fox 64, US revision 1
+
+- **Identity and rights.** NFXE revision 1, 12,582,912 bytes. The normalized
+  SHA-256 of the privately held cartridge image is
+  `385bcf1901ed12fb1152f3c227d1968cc54ae41e8566da66695df71af40a573f`.
+  [Revision cross-check](https://github.com/sonicdcer/sf64/blob/65eacdc7708fcfdda2d9a044ceaf55e0d62b5061/README.md#L16)
+  · [US booklet, Rumble Pak section](https://www.world-of-nintendo.com/manuals/nintendo_64/star_fox_64.shtml).
+  Only measured identity and observations are included.
+- **Port 1.** Use the `cec3d4ad` release libretro RDP core on Linux x86-64
+  with llvmpipe, reference CPU, native RSP, Auto 8 MiB and fresh 512-byte
+  EEPROM. Connect one joypad with an explicit Rumble Pak. Capture the
+  frontend rumble callback. From `retro_run` call 1, hold Start on calls
+  345–354 and 474–482, full right on the left stick on 629–638, N64 A
+  on 709–716, Start on 873–880, N64 A on 1,054–1,061 and Start on
+  1,251–1,258, 1,412–1,421 and 1,837–1,844. Use neutral input otherwise.
+  Watch the start of Corneria through call 5,650. Expect 13 strong pulses
+  on the first port, first on at 5,566 and last off at 5,632.
+- **Control.** In [paired Expert flights](https://github.com/boburning/pinch64/issues/34#issuecomment-7763210195),
+  steering away from a hit also removed its pulse. With an empty slot the
+  same route reached play without motor commands. Keeping the Rumble Pak
+  attached and withholding the host callback preserved every frame, audio
+  sample and save byte. This optional accessory has no bearing on the
+  cartridge save board. Other revisions, multiplayer and physical vibration
+  need separate evidence.
+
 ### Driving Strikers 64 1.03
 
 - **Identity.** `release_103` asset `drivingstrikers64.z64`, 16,547,840 bytes.
