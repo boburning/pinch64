@@ -143,9 +143,10 @@ fn an_idle_load_keeps_the_sample_across_an_event_and_restore() {
 }
 
 #[test]
-fn a_load_during_sp_dma_costs_the_same_as_an_idle_load() {
-    // Accu64 DSV5: away from a beat, a CPU DMEM LW during an RSP-issued
-    // transfer takes 13-14 Count more than a NOP, the idle #1492 cost.
+fn a_load_before_the_first_sp_dma_beat_costs_the_same_as_an_idle_load() {
+    // Accu64 ISD1: before the beat of an RSP-issued transfer, a CPU DMEM LW
+    // takes 13-14 Count more than a NOP, the idle #1492 cost. Here the
+    // transfer comes from the CPU with the RSP halted (inferred).
     let mut machine = stall_probe(CACHED_CODE, &[0, 0, 0x8d09_0000, 0x8d0a_0000, 0]);
     machine.cpu.gpr[8] = 0xffff_ffff_a400_0800;
     install(&mut machine, DMEM + 0x800, &[0x1020_3040]);

@@ -2996,8 +2996,9 @@ impl Machine {
             .as_ref()
             .and_then(|rsp| rsp.read_local_word(physical))
         {
-            // A data load keeps its idle cost while the RSP runs or a
-            // transfer is active (Accu64 DSV5). A fetch has no such evidence.
+            // A data load keeps its idle cost while the RSP runs and before
+            // or after a transfer's data (Accu64 ISD1). The hold behind a
+            // moving transfer is not modeled. A fetch has no such evidence.
             self.charge_stall(if access == Access::Load {
                 cpu_stall::SP_LOCAL_LOAD
             } else if self.rsp_or_dma_active() {

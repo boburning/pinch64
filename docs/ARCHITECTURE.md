@@ -2046,7 +2046,7 @@ and [arithmetic, logical and shift pairs](https://github.com/thelemmy/nemu64-tes
 exercise the encoded fields. A match on both fields costs one tick in
 total. A load to GPR zero or a match only on rd costs none. This model
 is limited to supported encodings. Uncached data needs separate timing
-evidence, available below for idle SP local memory and RDRAM words.
+evidence, available below for SP local memory and RDRAM words.
 
 In COP0-enabled CPU profiles, LUI accepts an extra rs. MFHI and MFLO
 accept extra rs and rt fields, and MTHI and MTLO accept extra rt and rd
@@ -2306,17 +2306,23 @@ Use that base for the local word port's loads. Reuse the cached-load
 interlock for immediate integer use when the consumer is a resident
 kernel instruction. Extending the LW result to other supported reads of
 that port, mirrors and other consumers is an inference. Loads keep the
-same cost while the RSP runs or an SP DMA is active. In
-[Accu64 DSV5](https://github.com/rcombs/Accu64/blob/165a09e81f4a26b0ef8cfff1f70ca0d927dbdf70/docs/qualification/contention.md#L25-L45), with the RSP running an RSP-issued
-eight-byte read, a KSEG1 DMEM LW followed by SYNC took 13–14 Count more
-than a NOP at programmed taps before and after the beat, and its
-[read brackets](https://github.com/rcombs/Accu64/blob/165a09e81f4a26b0ef8cfff1f70ca0d927dbdf70/docs/qualification/contention.md#L304-L311) spanned 15–29 Count against 12–15 for
-SP register reads. The interlock while the RSP runs is inferred. At the
-tap whose load returned the beat's new word, the LW took 27–28 Count
-more than the NOP. That hold is not modeled, because the captures do
-not place the beat against the CPU's sample closely enough to calibrate
-it. Fetches during RSP execution or SP DMA keep the base uncached cost
-without evidence. The full IPL3 sequence remains unqualified.
+same cost while the RSP runs and while a transfer waits for its first
+beat or has finished. In the CPU-local subset of
+[Accu64 ISD1](https://github.com/rcombs/Accu64/blob/165a09e81f4a26b0ef8cfff1f70ca0d927dbdf70/docs/qualification/contention.md#L34-L44), with the RSP running and an RSP-issued
+eight-byte read in flight, a KSEG1 DMEM LW followed by SYNC took 13–14
+Count more than a NOP at programmed taps before the beat (BUSY, old
+word) and after it (clear). The model gives 27 ticks, 13–14 Count. The
+interlock while the RSP runs is inferred.
+
+A load while a transfer is moving data waits much longer, and the model
+does not charge that hold. In ISD1 the tap whose load returned the
+beat's new word took 27–28 Count more than the NOP. In
+[#1040](https://github.com/rcombs/Accu64/blob/165a09e81f4a26b0ef8cfff1f70ca0d927dbdf70/docs/qualification/rsp-dma.md#L1114-L1145) a DMEM load at +128 Count into an RSP-issued
+2 KiB read took 132–133 Count, against 15–16 without DMA, and returned
+with BUSY clear; behind queued 512-byte rows it took 25–67 Count more.
+[#1043](https://github.com/rcombs/Accu64/blob/165a09e81f4a26b0ef8cfff1f70ca0d927dbdf70/docs/qualification/rsp-dma.md#L1060-L1081) gives 123–224 Count early in a single
+transfer. Fetches during RSP execution or SP DMA keep the base uncached
+cost without evidence. The full IPL3 sequence remains unqualified.
 
 [Accu64 #1531](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/qualification/rdp-commands.md#L3036-L3062)
 measured 26–27 CPU clocks for a warm
@@ -2948,8 +2954,8 @@ fit 256 x 8 but put 32 x 64 above the model. Scanout contention (SBR1's
 first new word moves to gap 21 with live VI), the faster writes in
 #1038 and #1039, RDRAM layout and page seams, refresh, simultaneous
 local-memory access and bus arbitration remain unmodeled. A CPU load
-of SP local memory keeps its idle cost during a transfer; the longer
-load at a beat is not modeled (see the uncached stall table above).
+of SP local memory that meets a moving transfer is not held (see the
+SP local memory costs after the uncached stall table).
 
 The CPU's word access to SP_SEMAPHORE and the RSP's MFC0/MTC0 for
 COP0 register 7 share one bit. A read returns the previous bit and

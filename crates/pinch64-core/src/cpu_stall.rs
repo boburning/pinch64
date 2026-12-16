@@ -19,8 +19,8 @@ pub(crate) const DIVIDE_DOUBLEWORD: u32 = 69 - 1;
 pub(crate) const COP0_WRITE: u32 = 2 - 1;
 
 /// One extra clock for an immediate GPR dependency after MFC0/DMFC0,
-/// an integer load from cache or idle SP, or an RCP register or idle RDRAM
-/// word load.
+/// an integer load from cache or SP local memory, or an RCP register or idle
+/// RDRAM word load.
 /// NEC 4.6.5 places it beyond a D-cache miss.
 pub(crate) const READ_INTERLOCK: u32 = 1;
 
