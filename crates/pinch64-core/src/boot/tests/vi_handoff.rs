@@ -33,45 +33,45 @@ fn the_first_guest_reads_inherit_the_stopped_vi() {
 
 #[test]
 fn enabling_video_before_programming_sync_uses_the_inherited_line_period() {
-    // With V_SYNC still zero, each active line wraps. The first blank
-    // check at 2048 video clocks sees CTRL enabled. The next line starts
-    // at 4096 clocks, or 2049 if the guest explicitly selected H_SYNC=0.
-    // Convert cumulative video clocks with ceil(clocks * 93750000 / 48681818).
-    for (write, second) in [(0, 7888), (0xad00_001c, 3946)] {
-        let mut machine = handoff_with_probe(&[
-            0x3c08_a440, // t0 = VI
-            write,       // nop or sw zero, H_SYNC
-            0x3409_3202, // 16-bit output
-            0xad09_0000, // sw t1, CTRL
-            0x1000_ffff, // b .
-            0,
-        ]);
-        let start = machine.snapshot();
-        let at = GuestTime::from_ticks(second);
-        let uninterrupted = machine.run(RunRequest {
-            stop_at: None,
-            instruction_budget: 512,
-            event_at: Some(at),
-        });
-        assert_eq!(uninterrupted.exit, ExecutionExit::EventDue { at });
-        let digest = machine.state_digest();
+    // The VI has been off since reset, so enabling it starts a field at the
+    // CTRL store (Accu64 #1233). The store retires at tick 90, video clock
+    // floor(90 * 48681818 / 93750000) = 46. With V_SYNC still zero, each
+    // active line wraps, and lines take the inherited H_SYNC 0x7ff + 1 =
+    // 2048 clocks. Convert with ceil(clocks * 93750000 / 48681818).
+    let (first_edge, second) = (4033, 7977);
+    let mut machine = handoff_with_probe(&[
+        0x3c08_a440, // t0 = VI
+        0,           // nop
+        0x3409_3202, // 16-bit output
+        0xad09_0000, // sw t1, CTRL
+        0x1000_ffff, // b .
+        0,
+    ]);
+    let start = machine.snapshot();
+    let at = GuestTime::from_ticks(second);
+    let uninterrupted = machine.run(RunRequest {
+        stop_at: None,
+        instruction_budget: 512,
+        event_at: Some(at),
+    });
+    assert_eq!(uninterrupted.exit, ExecutionExit::EventDue { at });
+    let digest = machine.state_digest();
 
-        machine.restore(&start);
-        let first = machine.run_to_field(512).unwrap();
-        assert_eq!(
-            first.exit,
-            ExecutionExit::EventDue {
-                at: GuestTime::from_ticks(3944)
-            }
-        );
-        assert_eq!(machine.video_registers().unwrap()[4], 1);
-        assert_eq!(machine.cartridge_field_rate(), None);
-        let saved = crate::Snapshot::from_bytes(&machine.snapshot_bytes(), &machine).unwrap();
-        machine.restore(&saved);
-        let next = machine.run_to_field(512).unwrap();
-        assert_eq!(next.exit, ExecutionExit::EventDue { at });
-        assert_eq!(machine.video_registers().unwrap()[4], 0);
-        assert_eq!(first.retired + next.retired, uninterrupted.retired);
-        assert_eq!(machine.state_digest(), digest);
-    }
+    machine.restore(&start);
+    let first = machine.run_to_field(512).unwrap();
+    assert_eq!(
+        first.exit,
+        ExecutionExit::EventDue {
+            at: GuestTime::from_ticks(first_edge)
+        }
+    );
+    assert_eq!(machine.video_registers().unwrap()[4], 1);
+    assert_eq!(machine.cartridge_field_rate(), None);
+    let saved = crate::Snapshot::from_bytes(&machine.snapshot_bytes(), &machine).unwrap();
+    machine.restore(&saved);
+    let next = machine.run_to_field(512).unwrap();
+    assert_eq!(next.exit, ExecutionExit::EventDue { at });
+    assert_eq!(machine.video_registers().unwrap()[4], 0);
+    assert_eq!(first.retired + next.retired, uninterrupted.retired);
+    assert_eq!(machine.state_digest(), digest);
 }
