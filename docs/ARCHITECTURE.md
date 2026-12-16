@@ -3445,8 +3445,10 @@ under FREEZE clearing START_PENDING without setting END_PENDING, and the
 status words of a started transfer and of one finished by SYNC_FULL. XBUS
 selects SP DMEM, with wrapping offsets, instead of RDRAM; RDRAM reads use
 the RI chip map. Command fetch runs to END in the register write that
-allows it. SYNC_FULL raises MI source 5 on completion of preceding modeled
-work, immediately if none remains. PIPE_BUSY and START_GCLK span from the
+allows it. Each framed command then occupies the DPC for four guest CPU
+ticks after the later of its issue and the preceding command's end, before
+any texture upload service. SYNC_FULL raises MI source 5 when its own
+command time ends, so never at the END store itself. PIPE_BUSY and START_GCLK span from the
 start of a transfer, including an empty one, through SYNC_FULL completion.
 CBUF_READY reads 1. As in ares, this extrapolates to the power-on state
 because the pinned cases show the bit only from a transfer's start on.
@@ -3503,8 +3505,7 @@ Fetch latency, raster time and counter accuracy during unqualified
 fetch progress remain outside this model. See [RDP interface rev. 5765](https://n64brew.dev/wiki/Reality_Display_Processor/Interface?oldid=5765).
 
 **Texture uploads and completion.** On a 16-bit Set Texture Image,
-LoadBlock and LoadTile add guest CPU clocks to the later of the issue tick
-and the last upload deadline. The CPU samples before retirement, the RSP at
+LoadBlock and LoadTile add guest CPU clocks after their own command time. The CPU samples before retirement, the RSP at
 its shared tick. LoadBlock has one row of integral S coordinates. LoadTile
 uses the integral parts of the S and T endpoints. Each span is inclusive.
 Skip the timing estimate for reversed extents, transfers larger than TMEM
@@ -3535,8 +3536,20 @@ MI.DP over a matched no-load list.
   traffic, format-specific anomalies and active FREEZE stalls remain
   unqualified. FREEZE still holds fetch only.
 
+The fixed command time comes from [Accu64 LBI1, LIA1 and
+LBC1](https://github.com/rcombs/Accu64/blob/8dd51ed714a91d6433e3308465411640b1952449/docs/qualification/rdp-texture.md).
+Each list holds 128 commands: Set Texture Image, LoadSync, one upload, NoOps
+and a final SyncFull. Raw MI.DP follows END by 1,252–1,357 Count for a
+3,200-byte RGBA16 LoadBlock, 867–972 for 2,048 bytes and 579–684 for a
+1,024-byte IA16 block. Less the upload estimate above, these allow 3.8–4.9
+ticks per command. Their no-upload masks refill past 240 bytes at 58–98
+Count, as 30 commands at four ticks would. A 2,048-byte IA16 block ends
+later than this model allows, and drawing commands' raster time and fetch
+latency are not modeled, so the command time is a lower bound for them.
+DPC_CURRENT and the per-unit busy bits do not yet follow this progress.
+
 A SYNC_FULL records the work through that command. Later commands cannot
-postpone its interrupt. Equal deadlines share one edge, and ClearDP only
+postpone its interrupt. Each SyncFull has its own edge, and ClearDP only
 acknowledges the asserted source. A later transfer or partial command keeps
 the pipe active when an earlier sync completes. The shared device deadline
 bounds CPU execution, stalls and idle advances. An RSP submission can bring
@@ -3889,8 +3902,8 @@ is excluded.
 When a DPC counter origin or accumulated pipe count is nonzero,
 `DPCT` and a zero byte precede the 24-bit clock origin, pipe origin and
 accumulated pipe count (BE u32 each).
-For outstanding texture work, `DPLD` and a zero byte precede the upload
-deadline (BE u64), the number of future sync edges (BE u32), and each
+For outstanding command work, `DPLD` and a zero byte precede the work's
+end (BE u64, zero once it is no later than the current tick), the number of future sync edges (BE u32), and each
 absolute deadline in order (BE u64). The decoder checks the budget, order
 and interval. A CPU store awaiting publication or its tick tail can still
 owe an edge at the current tick. PIPE_BUSY includes any pending sync.

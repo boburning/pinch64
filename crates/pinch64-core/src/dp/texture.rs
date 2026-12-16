@@ -14,6 +14,17 @@ use super::{
 // Draining the host capture does not discard any outstanding event.
 const MAX_PENDING_SYNCS: usize = (1 << 24) / 16;
 
+/// Guest CPU ticks each framed command occupies the DPC, uploads included,
+/// before any upload service. Accu64 8dd51ed7 LBI1, LIA1 and LBC1
+/// (docs/qualification/rdp-texture.md): 128-command lists whose upload arms
+/// end at raw MI.DP +1,252..1,357 Count (3,200-byte RGBA16), +867..972
+/// (2,048-byte RGBA16) and +579..684 (1,024-byte IA16) after END. Less
+/// each [`upload_ticks`] estimate, they bound this cost to 3.8..4.9 ticks.
+/// Their no-upload masks refill past 240 bytes at +58..98 Count, as 30
+/// commands at 4 ticks would. Drawing commands' raster time and fetch
+/// latency are not modeled, so this is a lower bound for them.
+const COMMAND_TICKS: u64 = 4;
+
 /// Accu64 8dd51ed7, docs/qualification/rdp-texture.md, #1128. Across 16
 /// LoadBlocks the 128 to 2048 byte contrast gives about five CPU ticks
 /// per additional doubleword. At that slope the observed raw-DP brackets
@@ -57,7 +68,6 @@ fn upload_ticks(image: u32, [high, low]: [u32; 2]) -> Option<u64> {
 #[derive(Default)]
 pub(super) struct Transfer {
     pub(super) rdram_access: bool,
-    pub(super) interrupt: bool,
     pub(super) through: u64,
     pub(super) syncs: Vec<u64>,
 }
@@ -72,24 +82,25 @@ impl Dpc {
             return Some(plan);
         }
         let mut image = self.state.register(0x3d).map_or(0, |header| header[0]);
-        let mut last = self.syncs.back().copied();
         for header in framed_headers(&self.partial, data) {
             let opcode = header[0] >> 24 & 63;
             plan.rdram_access |= accesses_rdram(opcode);
+            // Each command waits for the work before it, then takes its own
+            // issue cost, and an upload its service after that.
+            plan.through = plan.through.max(time.ticks()).checked_add(COMMAND_TICKS)?;
             match opcode {
                 0x3d => image = header[0],
                 0x33 | 0x34 => {
                     if let Some(cost) = upload_ticks(image, header) {
-                        plan.through = plan.through.max(time.ticks()).checked_add(cost)?;
+                        plan.through = plan.through.checked_add(cost)?;
                     }
                 }
-                SYNC_FULL if plan.through == 0 => plan.interrupt = true,
-                SYNC_FULL if last != Some(plan.through) => {
+                // Every command takes time, so each SyncFull has its own edge.
+                SYNC_FULL => {
                     if self.syncs.len() + plan.syncs.len() >= MAX_PENDING_SYNCS {
                         return None;
                     }
                     plan.syncs.push(plan.through);
-                    last = Some(plan.through);
                 }
                 _ => {}
             }
@@ -97,19 +108,23 @@ impl Dpc {
         Some(plan)
     }
 
+    /// The next guest-visible edge. Only a SyncFull raises MI.DP and closes
+    /// the pipe, so the end of other outstanding work needs no event.
     pub(crate) fn next_due(&self) -> Option<u64> {
-        self.syncs
-            .front()
-            .copied()
-            .or_else(|| (self.load_through != 0).then_some(self.load_through))
+        self.syncs.front().copied()
+    }
+
+    /// Outstanding work that still delays later commands at `now`. An end at
+    /// or before `now` no longer matters, whenever `advance` clears it.
+    pub(super) fn work_through(&self, now: u64) -> Option<u64> {
+        (self.load_through > now).then_some(self.load_through)
     }
 
     pub(crate) fn valid_completion(&self, now: u64) -> bool {
-        if self.load_through == 0 {
-            return self.syncs.is_empty();
-        }
+        let Some(&first) = self.syncs.front() else {
+            return true;
+        };
         // A CPU store held for publication still owes its device tick.
-        let first = self.next_due().expect("outstanding load");
         let tail_owed = matches!(
             self.stage,
             OutputStage::Pending { tail_owed: true } | OutputStage::Applied
@@ -121,7 +136,7 @@ impl Dpc {
             && self
                 .syncs
                 .back()
-                .is_none_or(|&last| last <= self.load_through)
+                .is_some_and(|&last| last <= self.load_through)
             && (self.pipe_open || self.syncs.back() == Some(&self.load_through))
     }
 
@@ -142,7 +157,7 @@ impl Dpc {
                 self.pipe_origin = 0;
             }
         }
-        if time.ticks() >= self.load_through {
+        if self.syncs.is_empty() && time.ticks() >= self.load_through {
             self.load_through = 0;
         }
     }
@@ -182,10 +197,15 @@ mod tests {
         assert!(!dpc.output_pending());
         assert_eq!(dpc.cursor.current, 0);
         assert!(dpc.take_capture().commands.is_empty());
+        // Four commands at 4 ticks each, and 112 ticks of upload service.
         assert!(write(&mut dpc, 0));
+        assert!(!dpc.interrupt_pending());
+        dpc.advance(GuestTime::from_ticks(4));
         assert!(dpc.interrupt_pending());
         dpc.clear_interrupt();
-        dpc.advance(GuestTime::from_ticks(112));
+        dpc.advance(GuestTime::from_ticks(127));
+        assert!(!dpc.interrupt_pending());
+        dpc.advance(GuestTime::from_ticks(128));
         assert!(dpc.interrupt_pending());
     }
 
@@ -235,12 +255,32 @@ mod tests {
         let image = 0x3d10_0000_0000_1000u64.to_be_bytes();
         let block = 0x3300_0000_0703_f400u64.to_be_bytes();
         let now = GuestTime::from_ticks(0);
-        assert!(dpc.plan(&[sync], now).is_some()); // same edge
-        assert!(dpc.plan(&[image, block, sync], now).is_none());
+        assert!(dpc.plan(&[image, block], now).is_some()); // no new edge
+        assert!(dpc.plan(&[sync], now).is_none());
         dpc.advance(GuestTime::from_ticks(1));
-        assert!(
-            dpc.plan(&[image, block, sync], GuestTime::from_ticks(1))
-                .is_some()
-        );
+        let plan = dpc.plan(&[image, block, sync], GuestTime::from_ticks(1));
+        assert_eq!(plan.unwrap().syncs, [MAX_PENDING_SYNCS as u64 + 12 + 112]);
+    }
+
+    #[test]
+    fn finished_work_hashes_the_same_whenever_it_was_cleared() {
+        use sha2::Digest;
+        let digest = |dpc: &Dpc, now| {
+            let mut hash = sha2::Sha256::new();
+            dpc.hash_state(&mut hash, GuestTime::from_ticks(now));
+            hash.finalize()
+        };
+        let stale = Dpc {
+            load_through: 50,
+            pipe_open: true,
+            ..Dpc::default()
+        };
+        let mut cleared = stale.clone();
+        cleared.advance(GuestTime::from_ticks(50));
+        assert_eq!(cleared.load_through, 0);
+        assert_ne!(digest(&stale, 49), digest(&cleared, 49));
+        assert_eq!(digest(&stale, 50), digest(&cleared, 50));
+        assert!(stale.valid_completion(60));
+        assert!(Dpc::default().valid_completion(60));
     }
 }

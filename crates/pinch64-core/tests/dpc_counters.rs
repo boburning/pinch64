@@ -131,10 +131,14 @@ fn pipe_counter_counts_the_modeled_interval_and_clears_without_ending_it() {
         0xad0a_000c, // CLR_PIPE_BUSY at t15, RCP tick 10
         0x8d04_0018, // a0 at t16, still RCP tick 10
         0x340a_0110,
-        0xad0a_0004, // advance END and consume SYNC_FULL at t18, RCP tick 12
-        0x8d05_0018, // a1 at t19, after SYNC_FULL
+        0xad0a_0004, // advance END and frame SYNC_FULL at t18
+        0,           // SYNC_FULL completes 4 ticks later, at t22 (RCP tick 14)
         0,
-        0x8d06_0018, // a2 at t21, counter remains stopped
+        0,
+        0,
+        0x8d05_0018, // a1 at t23, after SYNC_FULL
+        0,
+        0x8d06_0018, // a2 at t25, counter remains stopped
         0x8d07_000c, // a3 = DPC_STATUS
     ];
     let mut reference = load(&program);
@@ -143,16 +147,17 @@ fn pipe_counter_counts_the_modeled_interval_and_clears_without_ending_it() {
         ExecutionExit::BudgetExhausted
     );
     let snapshot = reference.snapshot();
-    let suffix = request(7);
+    let suffix = request(11);
     let expected = reference.run(suffix);
     assert_eq!(
         expected,
         RunReport {
             exit: ExecutionExit::BudgetExhausted,
-            retired: 7
+            retired: 11
         }
     );
-    for (register, expected) in [(2, 1), (3, 2), (4, 0), (5, 2), (6, 2)] {
+    // Cleared at RCP tick 10, stopped by SYNC_FULL at RCP tick 14.
+    for (register, expected) in [(2, 1), (3, 2), (4, 0), (5, 4), (6, 4)] {
         assert_eq!(reference.observe_cpu().register(register), Some(expected));
     }
     assert_eq!(reference.observe_cpu().register(7).unwrap() & 0x20, 0);
