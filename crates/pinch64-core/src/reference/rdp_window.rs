@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Runs a bounded part of the ordinary machine between a pending RSP draw
-//! and its publication. Any possible observer leaves the next effect for
-//! ordinary execution after publication.
+//! Runs a bounded part of the ordinary machine between a pending RSP draw or
+//! texture load and its publication. Any possible observer leaves the next
+//! effect for ordinary execution after publication.
 
 use crate::cop0::{Cop0, OperatingMode};
 use crate::dp::{DrawDpc, DrawWindow, RdpDrawRegisters, overlaps};
@@ -22,9 +22,9 @@ pub struct RdpDrawProgress {
 }
 
 impl Machine {
-    /// Advance toward the next VI line while a draw is pending. The host must
-    /// have supplied the complete output footprint of the first capture and
-    /// preserve its input version. `admit_draw` checks the next draw against
+    /// Advance toward the next VI line while a capture is pending. The host
+    /// supplies its complete RDRAM write footprint (empty for a texture load)
+    /// and preserves its input version. `admit_draw` checks the next draw against
     /// a conservative span of dirty pages that the renderer has yet to see.
     /// Publish both captures if joined and otherwise publish the first one
     /// before running again. An RSP tick refused by the guard remains owed.

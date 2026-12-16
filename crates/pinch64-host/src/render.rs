@@ -101,6 +101,45 @@ pub struct Renderer {
     synced: bool,
     targets: WriteTargets,
     frame: Option<Scanout>,
+    join_after_load: bool,
+    normalize_load_depth: bool,
+    load_draw_counts: Option<LoadDrawCounts>,
+}
+
+#[derive(Default)]
+struct LoadDrawCounts {
+    loads: u64,
+    attempted: u64,
+    joined: u64,
+    refused_dirty: u64,
+    missing_registers: u64,
+    unsupported_binding: u64,
+    depth_outside_rdram: u64,
+    depth_wrap_disjoint: u64,
+    shared_pages: u64,
+    normalized_depth_checks: u64,
+    normalized_depth_joins: u64,
+}
+
+impl Drop for Renderer {
+    fn drop(&mut self) {
+        if let Some(counts) = &self.load_draw_counts {
+            eprintln!(
+                "Pinch64 load-draw probe: loads={} attempted={} joined={} refused_dirty={} missing_registers={} unsupported_binding={} depth_outside_rdram={} depth_wrap_disjoint={} shared_pages={} normalized_depth_checks={} normalized_depth_joins={}",
+                counts.loads,
+                counts.attempted,
+                counts.joined,
+                counts.refused_dirty,
+                counts.missing_registers,
+                counts.unsupported_binding,
+                counts.depth_outside_rdram,
+                counts.depth_wrap_disjoint,
+                counts.shared_pages,
+                counts.normalized_depth_checks,
+                counts.normalized_depth_joins
+            );
+        }
+    }
 }
 
 impl Renderer {
@@ -125,6 +164,11 @@ impl Renderer {
             synced: false,
             targets: WriteTargets::default(),
             frame: None,
+            join_after_load: std::env::var("PINCH64_RDP_LOAD_DRAW_PROBE").as_deref() == Ok("1"),
+            normalize_load_depth: std::env::var("PINCH64_RDP_NORMALIZE_LOAD_DEPTH").as_deref()
+                == Ok("1"),
+            load_draw_counts: (std::env::var("PINCH64_RDP_LOAD_DRAW_COUNTS").as_deref() == Ok("1"))
+                .then(LoadDrawCounts::default),
         })
     }
 
@@ -324,27 +368,44 @@ impl Renderer {
         Ok(())
     }
 
-    /// Publish the pending submission and a second draw if it can share the
-    /// same readback while preserving the machine's memory dependencies.
+    /// Publish the pending submission and a following draw if it can share
+    /// the same readback while preserving the machine's memory dependencies.
     pub(crate) fn complete(
         &mut self,
         machine: &mut Machine,
         draw_budget: Option<u64>,
     ) -> Result<RdpDrawProgress, RenderError> {
         let capture = Self::take_capture(machine)?;
+        let load =
+            (self.join_after_load || self.load_draw_counts.is_some()) && capture.loads_only();
+        let join_after_load = self.join_after_load && load;
+        let normalize_load_depth = join_after_load && self.normalize_load_depth;
         let budget = draw_budget.filter(|&budget| {
-            budget > 1 && capture.draws_only() && machine.can_extend_pending_draw()
+            budget > 1
+                && (join_after_load || capture.draws_only())
+                && machine.can_extend_pending_draw()
         });
         self.sync(machine)?;
         let mut targets = self.enqueue_capture(&capture)?;
         let mut progress = RdpDrawProgress::default();
-        if let Some(budget) = budget.filter(|_| !targets.is_empty()) {
-            // Close this pass even if a second draw uses the same color or
-            // depth image. Both passes then complete behind the same host wait.
+        let mut dirty_refusal = None;
+        let mut normalized_depth = false;
+        let admitted = budget.filter(|_| join_after_load || !targets.is_empty());
+        if let Some(budget) = admitted {
+            // Keep the backend pass boundary, but share the final host wait.
+            // The first pass reads from the mirror synchronized above. The
+            // machine can write separate backing pages while the mirror stays
+            // untouched, including the source of an already-queued load.
+            debug_assert!(!join_after_load || targets.is_empty());
             self.rdp.flush_commands().map_err(RenderError::Renderer)?;
             let rdram = self.rdram.len();
             progress = machine.advance_pending_draw(budget, &targets, |registers, dirty| {
-                draw_avoids_dirty_pages(registers, dirty, rdram)
+                normalized_depth = normalize_load_depth
+                    && registers
+                        .depth_image
+                        .is_some_and(|[_, address]| (address & 0xff_ffff) as usize >= rdram);
+                dirty_refusal = draw_dirty_page_refusal(registers, dirty, rdram, normalized_depth);
+                dirty_refusal.is_none()
             });
             if progress.joined {
                 let next = Self::take_capture(machine)?;
@@ -354,6 +415,24 @@ impl Renderer {
         }
         // Unrelated DMA pages stay recorded for the next ordinary sync.
         self.publish(machine, targets)?;
+        if load && let Some(counts) = &mut self.load_draw_counts {
+            counts.loads += 1;
+            counts.attempted += u64::from(admitted.is_some());
+            counts.joined += u64::from(progress.joined);
+            counts.refused_dirty += u64::from(dirty_refusal.is_some());
+            counts.normalized_depth_checks += u64::from(normalized_depth);
+            counts.normalized_depth_joins += u64::from(normalized_depth && progress.joined);
+            match dirty_refusal {
+                Some(DirtyDrawRefusal::MissingRegisters) => counts.missing_registers += 1,
+                Some(DirtyDrawRefusal::UnsupportedBinding) => counts.unsupported_binding += 1,
+                Some(DirtyDrawRefusal::DepthOutsideRdram { wrap_disjoint }) => {
+                    counts.depth_outside_rdram += 1;
+                    counts.depth_wrap_disjoint += u64::from(wrap_disjoint);
+                }
+                Some(DirtyDrawRefusal::SharedPages) => counts.shared_pages += 1,
+                None => {}
+            }
+        }
         Ok(progress)
     }
 
@@ -518,36 +597,68 @@ fn hidden_range(range: &Range<usize>) -> Range<usize> {
 /// the deduced image height, including pixels outside the primitive's write
 /// bounds. Upper-bound the height by the scissor and include depth and hidden
 /// coverage even when the mode would use fewer inputs.
-fn draw_avoids_dirty_pages(
+enum DirtyDrawRefusal {
+    MissingRegisters,
+    UnsupportedBinding,
+    DepthOutsideRdram { wrap_disjoint: bool },
+    SharedPages,
+}
+
+fn draw_dirty_page_refusal(
     registers: RdpDrawRegisters,
     dirty: &Range<usize>,
     rdram: usize,
-) -> bool {
+    normalize_depth: bool,
+) -> Option<DirtyDrawRefusal> {
     let (Some([format, color]), Some([_, depth]), Some([_, scissor])) = (
         registers.color_image,
         registers.depth_image,
         registers.scissor,
     ) else {
-        return false;
+        return Some(DirtyDrawRefusal::MissingRegisters);
     };
     let color_bpp = match format >> 19 & 31 {
         2 => 2,
         3 => 4,
-        _ => return false,
+        _ => return Some(DirtyDrawRefusal::UnsupportedBinding),
     };
     let pixels = ((format & 1023) as usize + 1) * (((scissor & 0xfff) >> 2) as usize + 1);
     let color = (color & 0xff_ffff) as usize;
     let depth = (depth & 0xff_ffff) as usize;
+    // The machine has qualified an identity map. At native scale the
+    // pinned renderer masks the depth index for both data and hidden
+    // accesses and wraps its mirrored page indices. Require the entire
+    // resulting plane within installed RDRAM, with no wrap or alias.
+    let depth = if normalize_depth {
+        depth & (rdram - 1)
+    } else {
+        depth
+    };
     let disjoint = |a: &Range<usize>, b: &Range<usize>| a.end <= b.start || b.end <= a.start;
     let color_plane = color..color + pixels * color_bpp;
     let depth_plane = depth..depth + pixels * 2;
-    color.is_multiple_of(8)
-        && depth.is_multiple_of(8)
-        && color_plane.end <= rdram
-        && depth_plane.end <= rdram
-        && disjoint(&color_plane, &depth_plane)
-        && disjoint(&color_plane, dirty)
-        && disjoint(&depth_plane, dirty)
+    if !color.is_multiple_of(8)
+        || !depth.is_multiple_of(8)
+        || color_plane.end > rdram
+        || !disjoint(&color_plane, &depth_plane)
+    {
+        return Some(DirtyDrawRefusal::UnsupportedBinding);
+    }
+    if depth_plane.end > rdram {
+        // Attribution only. The current guard still refuses this binding.
+        let start = depth % rdram;
+        let wrapped = start..start + depth_plane.len();
+        return Some(DirtyDrawRefusal::DepthOutsideRdram {
+            wrap_disjoint: wrapped.end <= rdram
+                && disjoint(&color_plane, &wrapped)
+                && disjoint(&color_plane, dirty)
+                && disjoint(&wrapped, dirty),
+        });
+    }
+    if !disjoint(&color_plane, dirty) || !disjoint(&depth_plane, dirty) {
+        return Some(DirtyDrawRefusal::SharedPages);
+    }
+    None
 }
 
 /// The RDRAM that RDP commands can write, tracked from the command stream.
