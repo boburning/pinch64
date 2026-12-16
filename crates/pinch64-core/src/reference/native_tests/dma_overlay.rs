@@ -114,11 +114,14 @@ const fn leaf(step: u32) -> [u32; 8] {
     ]
 }
 
-/// Each phase calls the leaf `CALLS` times from a counting driver, enough
-/// for the block engine to compile it.
+/// Each phase calls the leaf `CALLS` times from a counting driver. This
+/// must stay above the block engine's 4,096-visit threshold so that each
+/// phase that changes the code recompiles and then runs it natively.
 const CALLS: u64 = 5000;
+const _: () = assert!(CALLS <= 0xffff); // an ORI immediate
 
-/// The same phases as [`payload`], calling [`leaf`] from a driver.
+/// The same phases as [`payload`], calling [`leaf`] from a driver. Main
+/// keeps the same 21 words before `finish`, so `MAIN` and `FINISH` match.
 fn block_payload(invalidate_b: bool) -> Vec<u32> {
     let invalidate = 0xbdf0_0000; // cache Hit_Invalidate_I, 0(t7)
     let mut words = vec![0x0800_0110, 0, 0, 0, 0, 0, 0, 0]; // j main
@@ -217,11 +220,12 @@ fn a_dma_overlay_without_invalidation_keeps_the_old_instructions() {
 fn a_dma_overlay_reaches_the_block_engine_only_after_invalidation() {
     let (total, native) = run_payload(&block_payload(true));
     assert_eq!(total, CALLS * (3 + 3 + 11 + 3));
-    // Generated code reruns the leaf in every phase, and each overlay
-    // that becomes visible is detected as changed code.
+    // Two block sites hold the leaf: the driver's call joined to it, and
+    // the leaf alone. Each sees both overlays become visible, discards its
+    // block and compiles the new code. Every native leaf run is one load.
     let stats = native.stats();
-    assert!(stats.changed_code >= 2, "{stats:?}");
-    assert!(stats.retired > CALLS, "{stats:?}");
+    assert_eq!(stats.changed_code, 4, "{stats:?}");
+    assert!(stats.reads > CALLS, "{stats:?}");
 }
 
 #[test]
@@ -230,5 +234,5 @@ fn a_dma_overlay_without_invalidation_keeps_the_old_block() {
     assert_eq!(total, CALLS * (3 + 3 + 3 + 3));
     let stats = native.stats();
     assert_eq!(stats.changed_code, 0, "{stats:?}");
-    assert!(stats.retired > CALLS, "{stats:?}");
+    assert!(stats.reads > CALLS, "{stats:?}");
 }
