@@ -6,14 +6,14 @@
 //!
 //! Registers follow N64brew "Video Interface", revision 5791
 //! (<https://n64brew.dev/wiki/Video_Interface?oldid=5791>): VI_CTRL TYPE 3 is
-//! 32-bit 8/8/8/8 and TYPE 2 16-bit 5/5/5/3, GAMMA_ENABLE is bit 3,
-//! DITHER_FILTER_ENABLE is bit 16 and AA_MODE in bits 9:8 is 2 for
-//! "resample only" and 3 for REPLICATE. X_SCALE and Y_SCALE hold a 2.10 step
-//! in bits 11:0 and a 2.10 starting offset in bits 27:16. Modes 2 and 3 treat
-//! every pixel as fully covered. The resampling and dither fixtures alternate
-//! partial and full coverage by column, so an antialiasing filter, which
-//! blends a partly covered pixel with fully covered neighbors, would change
-//! their output.
+//! 32-bit 8/8/8/8 and TYPE 2 16-bit 5/5/5/3, GAMMA_ENABLE is bit 3 (gamma
+//! dither, bit 2, follows libdragon), DITHER_FILTER_ENABLE is bit 16 and
+//! AA_MODE in bits 9:8 is 2 for "resample only" and 3 for REPLICATE. X_SCALE
+//! and Y_SCALE hold a 2.10 step in bits 11:0 and a 2.10 starting offset in bits
+//! 27:16. Modes 2 and 3 treat every pixel as fully covered. The resampling and
+//! dither fixtures alternate partial and full coverage by column, so an
+//! antialiasing filter, which blends a partly covered pixel with fully covered
+//! neighbors, would change their output.
 //!
 //! The page describes the resampler as bilinear without giving its rounding,
 //! and gamma as a square-root curve without giving its table. The arithmetic
@@ -23,10 +23,11 @@
 //! the source pixel and line. The fraction's upper five bits weight the
 //! neighbor as `a + (((b - a) * frac + 16) >> 5)`, first down the two lines,
 //! then across. Gamma maps a channel `c` to `2 * isqrt(c << 6)`; gamma dither
-//! is random, so only its bounds and rate are checked. A 16-bit
-//! channel widens to 8 bits by a 3-bit shift (`RGBA16_R` in `n64video.c`).
-//! The dither filter (`vi/restore.c`) adds to the widened channel the sign of
-//! each of its eight neighbors' 5-bit difference from it.
+//! is pseudo-random and renderer-specific, so only its possible outputs and
+//! rate are checked. A 16-bit channel widens to 8 bits by a 3-bit shift
+//! (`RGBA16_R` in `n64video.c`). The dither filter (`vi/restore.c`) adds to the
+//! widened channel the sign of each of its eight neighbors' 5-bit difference
+//! from it.
 //!
 //! In AA modes 0 and 1 a pixel's coverage is its coverage bit (bit 0) over
 //! its two hidden bits. The antialiasing filter (`vi/video.c`,
@@ -226,26 +227,42 @@ fn gamma_takes_the_square_root_of_each_channel() {
     });
 }
 
+// libdragon e356bf3 `vi.h` `VI_GAMMA_DITHER_ENABLE`.
 const GAMMA_DITHER: u32 = 1 << 2;
 
 #[test]
 fn gamma_dither_adds_noise_within_its_bounds() {
-    // angrylion `vi/gamma.c` draws fresh random bits per pixel. Without
-    // gamma, each channel below 255 gains 0 or 1. With gamma, the six
-    // noise bits fill the low bits under `c << 6` before the square root,
-    // so a channel becomes `2 * isqrt((c << 6) | d)` for some d in 0..64.
-    // The noise source differs between renderers, so the fixture checks
-    // each pixel against those bounds and the share of raised channels
-    // against the share uniform noise gives, within a loose margin.
+    // angrylion `vi/gamma.c` draws pseudo-random bits per pixel, as paraLLEl
+    // does from its own hash. Without gamma, each channel below 255 gains 0
+    // or 1. With gamma, six noise bits d fill the low bits under `c << 6`
+    // before the square root, so a channel becomes `2 * isqrt((c << 6) | d)`
+    // for some d in 0..64 (blue's d is noise bits 12-14 over red's bits
+    // 0-2). Each pixel must be one of those values, and each channel's
+    // count of raised pixels must lie within eight binomial standard
+    // deviations of what uniform noise gives, so the check needs only that
+    // the noise is uniform per channel, not either renderer's generator.
     let width = 640;
     let ramp = |x: u32, y: u32| {
         let code = |shift: u32| ((x + y * 7 + shift) % 256) as u8;
         [code(0), code(85), code(170)]
     };
-    let gamma = |c: u32, d: u32| 2 * isqrt(c << 6 | d);
-    for (control, name) in [
-        (GAMMA_DITHER, "dither"),
-        (GAMMA | GAMMA_DITHER, "gamma dither"),
+    // Per code: the possible outputs, and the share of noise that raises it.
+    let dither: Vec<(Vec<u32>, f64)> = (0..256)
+        .map(|c| match c {
+            255 => (vec![255], 0.0),
+            _ => (vec![c, c + 1], 0.5),
+        })
+        .collect();
+    let gamma_dither: Vec<(Vec<u32>, f64)> = (0..256)
+        .map(|c| {
+            let outputs: Vec<u32> = (0..64).map(|d| 2 * isqrt(c << 6 | d)).collect();
+            let raised = outputs.iter().filter(|&&v| v > outputs[0]).count();
+            (outputs, raised as f64 / 64.0)
+        })
+        .collect();
+    for (control, name, table) in [
+        (GAMMA_DITHER, "dither", &dither),
+        (GAMMA | GAMMA_DITHER, "gamma dither", &gamma_dither),
     ] {
         let mut rdp = renderer();
         write_image(&mut rdp, width, false, ramp);
@@ -259,51 +276,46 @@ fn gamma_dither_adds_noise_within_its_bounds() {
         let scanout = rdp.scanout().unwrap();
         let first_row = (V_START - CANVAS_V) / 2;
         let first_column = H_START - CANVAS_H;
-        let mut out_of_bounds = Vec::new();
-        // Raised channels, and the number uniform noise would raise.
+        let mut impossible = Vec::new();
         let mut raised = [0u32; 3];
-        let mut expected_raised = [0f64; 3];
+        let mut mean = [0f64; 3];
+        let mut variance = [0f64; 3];
         for line in 0..(V_END - V_START) / 2 {
             for column in LEFT_EDGE..(H_END - H_START) - RIGHT_EDGE {
                 let pixel = scanout.pixel(first_column + column, first_row + line);
                 for (channel, c) in ramp(column, line).into_iter().enumerate() {
-                    let c = u32::from(c);
-                    let (low, high, share) = if control & GAMMA == 0 {
-                        let high = (c + 1).min(255);
-                        (c, high, if high > c { 0.5 } else { 0.0 })
-                    } else {
-                        let low = gamma(c, 0);
-                        let above = (0..64).filter(|&d| gamma(c, d) > low).count();
-                        (low, gamma(c, 63), above as f64 / 64.0)
-                    };
+                    let (outputs, share) = &table[usize::from(c)];
                     let actual = u32::from(pixel[channel]);
-                    if !(low..=high).contains(&actual) {
-                        out_of_bounds.push(format!(
-                            "({column}, {line}) channel {channel}: {actual} outside {low}..={high} for {c}"
+                    if !outputs.contains(&actual) {
+                        impossible.push(format!(
+                            "({column}, {line}) channel {channel}: {actual} for {c}"
                         ));
                     }
-                    raised[channel] += u32::from(actual > low);
-                    expected_raised[channel] += share;
+                    raised[channel] += u32::from(actual > outputs[0]);
+                    mean[channel] += share;
+                    variance[channel] += share * (1.0 - share);
                 }
             }
         }
         assert!(
-            out_of_bounds.is_empty(),
-            "{name}: {} channels out of bounds:\n{}",
-            out_of_bounds.len(),
-            out_of_bounds[..out_of_bounds.len().min(16)].join("\n")
+            impossible.is_empty(),
+            "{name}: {} impossible channel values:\n{}",
+            impossible.len(),
+            impossible[..impossible.len().min(16)].join("\n")
         );
         for channel in 0..3 {
-            let ratio = f64::from(raised[channel]) / expected_raised[channel];
+            let deviation = (f64::from(raised[channel]) - mean[channel]).abs();
             eprintln!(
-                "{name} channel {channel}: {} raised, {:.0} expected",
-                raised[channel], expected_raised[channel]
+                "{name} channel {channel}: {} raised, {:.0} expected, {:.1} sigma",
+                raised[channel],
+                mean[channel],
+                deviation / variance[channel].sqrt()
             );
             assert!(
-                (0.8..1.2).contains(&ratio),
+                deviation <= 8.0 * variance[channel].sqrt(),
                 "{name} channel {channel}: {} raised against {:.0} for uniform noise",
                 raised[channel],
-                expected_raised[channel]
+                mean[channel]
             );
         }
     }
