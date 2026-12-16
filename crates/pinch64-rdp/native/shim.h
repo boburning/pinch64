@@ -97,11 +97,12 @@ struct p64_rdp_refusals
 // it names an enumerated device, makes that device the only candidate. For
 // diagnostics and tests, bit i of `refuse_mask` fails the i-th candidate's
 // paraLLEl-RDP support check, after its processor is built, and bit i of
-// `fail_creation_mask` fails its device creation. After the
-// argument checks, `refusals` is filled whatever the status. With no
-// candidate left, the status is P64_RDP_DEVICE_UNSUPPORTED when some device
-// was created and then refused, and P64_RDP_NO_DEVICE otherwise. `*out` is
-// null unless the status is P64_RDP_OK.
+// `fail_creation_mask` fails its device creation. With no candidate left,
+// the status is P64_RDP_DEVICE_UNSUPPORTED when some device was created and
+// then refused, and P64_RDP_NO_DEVICE otherwise. Any other failure, or an
+// exception, ends the search with its own status. After the argument checks,
+// `refusals` is filled whatever the status, and `*out` is null unless the
+// status is P64_RDP_OK.
 int p64_rdp_create(void *rdram, size_t rdram_size, size_t rdram_alignment, size_t hidden_rdram_size,
                    unsigned host_block_mode, unsigned host_tile_mode, uint32_t refuse_mask, uint32_t fail_creation_mask,
                    p64_rdp **out, struct p64_rdp_device_info *info, struct p64_rdp_refusals *refusals);

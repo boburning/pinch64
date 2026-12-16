@@ -625,13 +625,14 @@ impl Rdp {
     }
 
     /// As [`Self::new`], with `faults` marking candidates to treat as
-    /// failing. Also returns every refused candidate, whether or not a device
-    /// was selected, and the selected device's position in the Vulkan
-    /// instance's enumeration.
+    /// failing. Also returns the refused candidates (at most the first 8),
+    /// whether or not a device was selected, and the selected device's
+    /// position in the Vulkan instance's enumeration.
     #[doc(hidden)]
     pub fn new_refusing(rdram_bytes: usize, faults: SelectionFaults) -> Selection {
         Self::selecting(rdram_bytes, RDRAM_ALIGNMENT, &RdpDevice::Own, faults)
     }
+
     fn selecting(
         rdram_bytes: usize,
         alignment: usize,

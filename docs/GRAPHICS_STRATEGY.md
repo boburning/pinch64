@@ -121,9 +121,9 @@ tried. The selected device's info lists the refused candidates. When some
 candidate's device was created and every candidate was refused, the error is
 `DeviceUnsupported`. `NoDevice` means no instance could be created, none was
 enumerated or no candidate's device could be created, as before this search
-existed. An exception ends the
-search with its own status. `GRANITE_VULKAN_DEVICE_INDEX` makes the device it
-names the only candidate, so a diagnostic override never silently falls back.
+existed. Any other failure, or an exception, ends the search with its own
+status. `GRANITE_VULKAN_DEVICE_INDEX` makes the device it names the only
+candidate, so a diagnostic override never silently falls back.
 `crates/pinch64-rdp/tests/device_selection.rs` checks the decision in CI with
 two lavapipe manifests and doc-hidden fault masks that send chosen candidates
 into paraLLEl-RDP's support check, after the processor is built, or into
