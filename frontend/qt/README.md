@@ -86,7 +86,8 @@ has two buttons. Cycle the connection through Auto, Connected, Empty
 and Use profile. Cycle the accessory through No Pak, Controller Pak,
 Rumble Pak, Auto and Use profile. **Auto** shows the recommendation for
 that port. It selects a Rumble Pak on port 1 for VoidStrider64 v0.6a
-and on all four ports for Driving Strikers 64 release_103. These
+and Star Fox 64 (US revision 1). It selects Rumble Paks on all four
+ports for Driving Strikers 64 release_103. These
 [recommendations](../../docs/HARDWARE_RESEARCH.md#controller-accessory-recommendations)
 match exact releases. Free64Doom v0.23 gets its own save card on port 1.
 A per-game Auto choice leaves other slots empty even if the profile

@@ -59,7 +59,7 @@ impl<'a> Lines<'a> {
         address: VirtualAddress,
         width: DataWidth,
         value: u64,
-        timestamp: Option<u64>,
+        timestamp: Option<[u64; 3]>,
     ) -> Option<()> {
         let size = match width {
             DataWidth::Word => 4,

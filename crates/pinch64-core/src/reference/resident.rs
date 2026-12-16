@@ -149,10 +149,20 @@ impl Machine {
                     {
                         break;
                     }
-                    let Ok(flow) = self.execute_remaining(word) else {
-                        break;
-                    };
-                    flow
+                    // Only S and D arithmetic can use an exact shortcut.
+                    // Keep transfers on their existing decode path.
+                    if word & 0xffc0_0000 == 0x4600_0000
+                        && let Some(cop0) = self.cop0.as_ref().filter(|cop0| cop0.cop1_usable())
+                        && let Some(result) =
+                            self.cop1.resident_arithmetic(word, cop0.full_fpr_width())
+                    {
+                        self.finish_computation(result)
+                    } else {
+                        let Ok(flow) = self.execute_remaining(word) else {
+                            break;
+                        };
+                        flow
+                    }
                 }
                 _ => break,
             };

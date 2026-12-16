@@ -6,7 +6,7 @@
 //! local words, optionally ending with a branch or jump and its delay slot.
 //! Scalar ALU work, DMEM loads and stores, branch decisions, links and
 //! register targets run as generated code. A direct J needs only the exit.
-//! Frequently reused code can also execute VMUD and VMAD products, VADD,
+//! Frequently reused code can also execute VMUD, VMAD, VMULF, VMACF, VADD,
 //! VSUB and contiguous vector transfers directly.
 //! The generated code calls the vector unit for the remaining vector work,
 //! COP2 moves, LWC2 and SWC2 in program order, with the same precomputed
@@ -65,7 +65,7 @@ pub struct RspBlockStats {
     pub compiled: u64,
     /// Successful replacements included in `compiled`.
     pub promotions: u64,
-    /// Directly generated VMUD and VMAD words, including discarded leads.
+    /// Generated VMUD, VMAD, VMULF and VMACF words, including discarded leads.
     pub product_words: u64,
     /// Directly generated VADD and VSUB words, including discarded leads.
     pub sum_words: u64,
@@ -375,6 +375,7 @@ fn arithmetic(word: u32) -> Option<Vector> {
         accumulate: word & 8 != 0,
     };
     let op = match word & 63 {
+        0x00 | 0x08 => product(ProductKind::F),
         0x04 | 0x0c => product(ProductKind::L),
         0x05 | 0x0d => product(ProductKind::M),
         0x06 | 0x0e => product(ProductKind::N),

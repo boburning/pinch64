@@ -51,6 +51,7 @@ Each image is the repository's libdragon compatibility IPL3 fixture
 - rsp-products.z64: four 16.16 products per lane with integer and fractional output.
 - rsp-vector-entry.z64: the same products with a vector word at the loop target.
 - rsp-sums.z64: signed sums with carry, saturation and raw accumulator slices.
+- rsp-fractional.z64: signed fractional rounding, accumulation and saturation.
 - rsp-transfers.z64: cross the end of DMEM and update selected bytes of a vector.
 - rsp-status.z64: polls SP_STATUS for BREAK and restarts a counted RSP task.
 - rsp-signal.z64: the RSP polls SP_STATUS until the CPU changes signals.
@@ -340,7 +341,7 @@ def deadline():
     helper = len(code) + 11
     code += [0x0C000000 | (0x100 + helper), NOP, beq(T0, 0, -15), NOP]
     assert len(code) == loop + 16
-    # The last sample is 156 CPU clocks old at this MFC0.
+    # The last sample is 141 CPU clocks old here (70 or 71 Count).
     code += [mfc0(T3, 9), lw(stamp, 0, T2), r_type(T3, stamp, T3, 0, 0x23),
              sw(T3, 0, T7), sw(result, 4, T7)]
     code += branch_back(code, outer)
@@ -885,6 +886,29 @@ def rsp_sums():
     return repeat_rsp(code, output)
 
 
+def rsp_fractional():
+    # Same signed halfwords as vector_products_restore_all_accumulator_slices.
+    task = [
+        0xC8012005, 0xC8022006,  # LQV v1, v2 from DMEM 80 and 96
+        addiu(T0, 0, 4096),
+        addiu(T0, T0, -1),
+        0x4A0208C0,  # VMULF v3, v1, v2
+        bne(T0, 0, -3),
+        0x4A020908,  # VMACF v4, v1, v2 in the slot
+        0x4B00015D, 0x4B20019D, 0x4B4001DD,  # VSAR v5..v7, HI, MD, LO
+        0xE8032000, 0xE8042001, 0xE8052002, 0xE8062003, 0xE8072004,  # SQV
+        0x0000000D,  # BREAK
+    ]
+    code = program_vi() + load_rsp(task)
+    for i, pair in enumerate([0x80008000, 0x00010001, 0x00017FFF, 0xE0004000,
+                              0x80007FFF, 0x4000C000, 0xBFFF7FFF, 0xFFFF4000]):
+        code += store(T0, 80 + 4 * i, pair)
+    output = []
+    for offset in range(0, 80, 4):
+        output += [lw(T7, offset, T0), sw(T7, offset, T4)]
+    return repeat_rsp(code, output)
+
+
 def rsp_transfers():
     # v1 sees a new count each trip. The first LDV crosses the DMEM end.
     # Offsets below count transfers, not bytes.
@@ -1056,6 +1080,7 @@ def main():
                         ("rsp-products", rsp_products),
                         ("rsp-vector-entry", lambda: rsp_products(vector_entry=True)),
                         ("rsp-sums", rsp_sums),
+                        ("rsp-fractional", rsp_fractional),
                         ("rsp-transfers", rsp_transfers),
                         ("rsp-status", rsp_status), ("rsp-signal", rsp_signal),
                         ("rsp-flag", rsp_flag),

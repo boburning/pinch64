@@ -59,6 +59,7 @@ by a small original guest that programs the VI before its main loop, so
 | `rsp-products.z64` | Four 16.16 products per lane and a counted restart | Generated integer vector work and accumulator writeback |
 | `rsp-vector-entry.z64` | Same products with the loop decrement after the vector work | Repeated branches to vector code in local RSP windows |
 | `rsp-sums.z64` | VADD and VSUB with mixed carry and borrow | Signed saturation, raw accumulator results and cleared flags |
+| `rsp-fractional.z64` | VMULF and VMACF with a counted restart | Signed rounding, saturation and all three accumulator slices |
 | `rsp-transfers.z64` | Copy a changing count across the DMEM boundary while the CPU sums a series | Generated vector loads and stores, clipping, wrap and a branch slot |
 | `rsp-status.z64` | Polls SP_STATUS until BREAK, reads the DMEM count and restarts the RSP | CPU status polls while the RSP runs a local task |
 | `rsp-signal.z64` | The RSP polls SP_STATUS while the CPU sums a series and changes signals | A status read in a branch slot and a CPU write between local windows |
@@ -300,20 +301,31 @@ for engine in reference native; do
 done
 ```
 
-For `deadline`, count from the timestamp MFC0 through the instruction
-before the expiry sample. Seven issues in the helper, two on return and
-twelve in the next lap incur five interlocks (two local loads, one
-cached store, one cached load and one Count read). Add two 38-clock
-register waits and two 27-clock local waits. The total is 156 clocks,
-or 78 Count increments on either phase. The adjacent result is
+For `deadline`, start a warm lap at the ADDIU. SP_STATUS issues at +1.
+Let `e` be 1 if the lap starts at tick residue 0 modulo 3 and 0 otherwise.
+The register waits are 21 + `e` for SP_STATUS and 38 for SP_PC. DMEM
+and IMEM issue at +64 + `e` and +94 + `e`, both short (27). There are
+six interlocks from SP_STATUS, both local loads, the Count read before
+SUBU, a cached store and a cached load. With 27 issues the lap takes
+146 + `e` clocks. Within two laps the start reaches residue 0 and stays
+there.
+
+From the timestamp MFC0 to the expiry MFC0 count seven issues in the
+helper, two on return and twelve in the next lap. All six interlocks
+and all four waits fall in this interval. The age is
+`21 + 6 + 22 + 38 + 27 + 27 = 141` clocks. Depending on the opening
+half, this gives 70 or 71 Count increments. The adjacent result is
 `((3 + HALT) ^ PC ^ DMEM ^ IMEM) << 2`,
-with inputs 1, 4, 0x56 and 0x4b. Check the pair on both engines, then
-omit the stop for timing. Skipped issues count as reference work.
+with inputs 1, 4, 0x56 and 0x4b. Check both ages on each engine in
+separate runs. The stops sample memory at request boundaries. Omit
+them for timing. Skipped issues count as reference work.
 
 ```sh
 for engine in reference native; do
-  pinch64 cartridge run --fields 4 --engine "$engine" --format json \
-    --until-memory 0x300000:0000004e00000074 deadline.z64
+  for age in 00000046 00000047; do
+    pinch64 cartridge run --fields 4 --engine "$engine" --format json \
+      --until-memory "0x300000:${age}00000074" deadline.z64 || exit 1
+  done
 done
 ```
 
@@ -610,10 +622,12 @@ the CPU loop runs in generated code.
 
 The two `rsp-call` workloads run 4,096 increments per task. Each poll
 issues nine instructions including JAL, JR and their slots. The fourth
-instruction reads SP_STATUS and costs another 38 clocks. The caller
-copies the count, the final status and a running call counter to
-`0x300000`. Check the first two words and compare all twelve bytes across
-builds and engines. The counter stays zero in `rsp-call`. In
+instruction reads SP_STATUS and costs another 21–22 clocks. The next
+JR is independent, so a warm lap takes 30–31 clocks. The caller copies
+the count, the final status and a running call counter to `0x300000`.
+Check the first two words and compare all twelve bytes across engines
+and builds with the same guest timing. A timing change can move the
+last call relative to BREAK. The counter stays zero in `rsp-call`. In
 `rsp-call-live` the branch slot increments it on every call, including
 the one that sees HALT. Dropping even a taken slot changes this result.
 
@@ -878,6 +892,35 @@ On x86-64 require positive `sum_words` when enabled. The surrounding
 CTC2, CFC2 and VSAR handlers exercise publication and reloads. Use
 `rsp-flag` to time consecutive VADD instructions without those calls.
 
+### RSP fractional product check
+
+`rsp-fractional` uses the eight input pairs from
+[`vector_products_restore_all_accumulator_slices`](../../crates/pinch64-core/tests/rsp_reference.rs).
+In each of 4,096 iterations VMULF sets the accumulator to `2ab + 32768`
+for signed halfwords `a` and `b`. VMACF in the branch slot adds `2ab`
+without rounding again. Each destination takes the signed, saturated
+integer part after division by 65,536 rounded down. For example,
+−32768 × −32768 gives `7fff` both times, but the accumulator changes
+from `0000:8000:8000` to `0001:0000:8000`.
+
+The CPU copies the two destinations and the high, middle and low slices
+to RDRAM. Use a headless build with `native-rsp`.
+
+```sh
+for rsp in 0 1; do
+  PINCH64_NATIVE_RSP=$rsp pinch64 cartridge run --fields 4 \
+    --format json --rsp-block-stats --memory 0x300000:16 \
+    --until-memory 0x300010:7fff80000001ffffffff7fff000140000001ffff0000ffffffff000000000000000000020001fffffffffffc0001400080008000800080007ffc800400008000 \
+    rsp-fractional.z64
+done
+```
+
+Require the marker, equal guest observations and the SHA-256 of VMULF's
+`7fff800100010000ffff7ffe00002000`
+(`0341eaaa49bad9f3ab712b1ec58b42a4f44f378efe0c3071e6714e719af6941a`).
+These are the loop's only products. On x86-64 require positive
+`promotions` and `product_words` with blocks enabled.
+
 ### RSP transfer check
 
 `rsp-transfers` increments a word at DMEM 0 to 4096. The last two
@@ -945,6 +988,8 @@ A product, sum or transfer can run without a scalar segment. Each direct J
 resolved by a block exit needs a committed slot. Older executables may
 report just `promotions` and `product_words`, those two plus `transfer_words`,
 or no vector counters. The current format also includes `sum_words`.
+On builds predating generated VMULF and VMACF, `product_words` covers
+only VMUD and VMAD.
 The available counters must stay consistent across runs of the same executable.
 Keep raw samples for helper and jump counts. This aggregate cannot identify
 IMEM variants, individual task costs or which instructions survived host

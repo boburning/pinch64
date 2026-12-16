@@ -2,6 +2,8 @@
 
 use super::*;
 
+mod arithmetic;
+
 const ENTRY: VirtualAddress = VirtualAddress(0xffff_ffff_8000_1000);
 const DATA: VirtualAddress = VirtualAddress(0xffff_ffff_8000_2000);
 const WORD: PhysicalAddress = PhysicalAddress(0x2000);
@@ -580,7 +582,7 @@ fn an_annul_at_the_end_of_a_local_lead_precedes_break() {
     guest.cpu.time = GuestTime::from_ticks(1);
     let mut control = copy(&guest);
     guest.rsp_lead.open(true, None);
-    guest.step::<false, false>().unwrap();
+    guest.step::<false, false>(None).unwrap();
     assert!(guest.advance_rsp_clock().unwrap());
     assert_eq!(guest.rsp_lead.through(), 7);
     let run = guest.run_resident::<false>(&budget(5), 1).unwrap();

@@ -20,6 +20,7 @@
 //! formatted, empty card and takes the frontend's bytes when a file is loaded.
 
 use pinch64_libretro::retro;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{c_char, c_int, c_uint, c_void};
 use std::sync::{Mutex, MutexGuard};
 
@@ -635,13 +636,18 @@ const DEVICE_NONE: c_uint = 0;
 const DEVICE_JOYPAD: c_uint = 1;
 const DEVICE_ANALOG: c_uint = 5;
 const ANALOG_LEFT: c_uint = 0;
+const ANALOG_RIGHT: c_uint = 1;
 const ANALOG_X: c_uint = 0;
 const ANALOG_Y: c_uint = 1;
 const REGION_NTSC: c_uint = 0;
 const REGION_PAL: c_uint = 1;
 const JOYPAD_B: c_uint = 0;
 const JOYPAD_START: c_uint = 3;
+const JOYPAD_A: c_uint = 8;
+const JOYPAD_X: c_uint = 9;
 const JOYPAD_L: c_uint = 10;
+const JOYPAD_R2: c_uint = 13;
+const JOYPAD_R3: c_uint = 15;
 
 /// `struct retro_controller_description` and `retro_controller_info`.
 #[repr(C)]
@@ -656,9 +662,9 @@ struct ControllerInfo {
     num_types: c_uint,
 }
 
-/// The ports the core described inputs for.
-static DESCRIBED_PORTS: Mutex<std::collections::BTreeSet<c_uint>> =
-    Mutex::new(std::collections::BTreeSet::new());
+/// Frontend remap labels by libretro (port, device, index, id).
+type InputNames = BTreeMap<(c_uint, c_uint, c_uint, c_uint), std::ffi::CString>;
+static INPUT_NAMES: Mutex<InputNames> = Mutex::new(BTreeMap::new());
 
 /// `struct retro_input_descriptor` from libretro.h.
 #[repr(C)]
@@ -915,14 +921,18 @@ unsafe extern "C" fn environment(command: c_uint, data: *mut c_void) -> bool {
         }
         ENVIRONMENT_SET_INPUT_DESCRIPTORS => {
             let mut descriptor = data.cast::<InputDescriptor>();
-            // SAFETY: the core passes an array of `retro_input_descriptor`
-            // ending in a null description, alive for the call.
+            let mut names = InputNames::new();
+            // SAFETY: the core passes a terminated array of descriptors with
+            // NUL-terminated labels. Copy them while the callback is active.
             unsafe {
                 while !(*descriptor).description.is_null() {
-                    DESCRIBED_PORTS.lock().unwrap().insert((*descriptor).port);
+                    let d = &*descriptor;
+                    let name = std::ffi::CStr::from_ptr(d.description);
+                    names.insert((d.port, d.device, d.index, d.id), name.to_owned());
                     descriptor = descriptor.add(1);
                 }
             }
+            *INPUT_NAMES.lock().unwrap() = names;
             true
         }
         ENVIRONMENT_SET_CONTROLLER_INFO => {
@@ -1129,7 +1139,7 @@ impl Core {
         RUMBLE.lock().unwrap().clear();
         DECLARED.lock().unwrap().clear();
         PORT_TYPES.lock().unwrap().clear();
-        DESCRIBED_PORTS.lock().unwrap().clear();
+        INPUT_NAMES.lock().unwrap().clear();
         *READ_PORTS.lock().unwrap() = [false; 4];
         // SAFETY: the callbacks keep libretro's signatures.
         unsafe {
@@ -3499,8 +3509,34 @@ fn the_core_offers_a_controller_and_none_in_each_port() {
             vec![controller, none],
         ]
     );
-    let described = DESCRIBED_PORTS.lock().unwrap().clone();
-    assert_eq!(described.into_iter().collect::<Vec<_>>(), [0, 1, 2, 3]);
+    let ports: BTreeSet<_> = INPUT_NAMES
+        .lock()
+        .unwrap()
+        .keys()
+        .map(|key| key.0)
+        .collect();
+    assert_eq!(ports, BTreeSet::from([0, 1, 2, 3]));
+}
+
+#[test]
+fn the_frontend_can_remap_each_c_button_on_every_port() {
+    let _core = Core::load(&port_poller()).unwrap();
+    let names = INPUT_NAMES.lock().unwrap().clone();
+    for port in 0..4 {
+        for (id, expected) in [
+            (JOYPAD_X, c"C-Left"),
+            (JOYPAD_A, c"C-Right"),
+            (JOYPAD_R2, c"C-Down"),
+            (JOYPAD_R3, c"C-Up"),
+        ] {
+            let key = (port, DEVICE_JOYPAD, 0, id);
+            assert_eq!(names.get(&key).map(|s| s.as_c_str()), Some(expected));
+        }
+        for (axis, expected) in [(ANALOG_X, c"C Buttons X"), (ANALOG_Y, c"C Buttons Y")] {
+            let key = (port, DEVICE_ANALOG, ANALOG_RIGHT, axis);
+            assert_eq!(names.get(&key).map(|s| s.as_c_str()), Some(expected));
+        }
+    }
 }
 
 #[test]
@@ -3599,6 +3635,32 @@ fn each_connected_port_reads_its_own_frontend_pad() {
             0xff, 1, 4, 1, 0x10, 0, 0, 0, // port 2
             0xff, 1, 0x84, 1, 0xff, 0xff, 0xff, 0xff, // port 3: none, buffer kept
             0xff, 1, 4, 1, 0, 0x20, 0, 0, // port 4: L
+        ]
+    );
+}
+
+#[test]
+fn a_controller_can_hold_opposite_c_buttons() {
+    // RetroPad IDs from libretro.h. Press both horizontal buttons for a
+    // Controller Pak load, both vertical buttons and two distinct diagonals.
+    let mut core = Core::load_with(&port_poller(), || {
+        *HELD.lock().unwrap() = [
+            (1 << JOYPAD_X) | (1 << JOYPAD_A),
+            (1 << JOYPAD_R2) | (1 << JOYPAD_R3),
+            (1 << JOYPAD_B) | (1 << JOYPAD_X) | (1 << JOYPAD_R3),
+            (1 << JOYPAD_L) | (1 << JOYPAD_A) | (1 << JOYPAD_R2),
+        ];
+    })
+    .unwrap();
+    core.run(RUNS);
+    // Joybus replies in the guest's SRAM. The C nibble is U, D, L, R.
+    assert_eq!(
+        polled(&mut core),
+        [
+            0xff, 1, 4, 1, 0, 3, 0, 0, // C-Left + C-Right
+            0xff, 1, 4, 1, 0, 12, 0, 0, // C-Up + C-Down
+            0xff, 1, 4, 1, 0x80, 10, 0, 0, // A + C-Up + C-Left
+            0xff, 1, 4, 1, 0, 0x25, 0, 0, // L + C-Down + C-Right
         ]
     );
 }

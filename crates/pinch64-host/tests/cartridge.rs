@@ -2192,7 +2192,6 @@ mod rendered {
         };
         field(&mut session);
         field(&mut session);
-        let second = session.snapshot().unwrap().to_bytes();
         field(&mut session);
         let previous = session.frame().unwrap().clone();
         let snapshot = session.snapshot().unwrap();
@@ -2225,17 +2224,23 @@ mod rendered {
 
         // A write interrupted between the new header and an old, intact
         // machine of the same length must not mix two different VI fields.
-        // The idle loop can stop on its branch or in its delay slot.
-        // Only the latter serializes two additional guest addresses.
-        let fourth = session.snapshot().unwrap().to_bytes();
-        let (old, new) = [(&bytes, &fourth), (&second, &bytes), (&second, &fourth)]
-            .into_iter()
-            .find(|(old, new)| old.len() == new.len())
-            .expect("two same-size checkpoints across three idle fields");
+        // Even with the same delay-slot state, variable-width machine
+        // fields can change size. Look for an actual match to field three
+        // over at most two five-field VI leap patterns.
+        let old = &bytes;
+        let new = (4..=13)
+            .map(|number| {
+                if number > 4 {
+                    field(&mut session);
+                }
+                session.snapshot().unwrap().to_bytes()
+            })
+            .find(|new| new.len() == old.len())
+            .expect("a later idle checkpoint the same size as field three");
         assert_ne!(&old[36..40], &new[36..40]);
         assert_ne!(old.last_chunk::<4>(), new.last_chunk::<4>());
         CartridgeSnapshot::from_bytes(old, &session).unwrap();
-        CartridgeSnapshot::from_bytes(new, &session).unwrap();
+        CartridgeSnapshot::from_bytes(&new, &session).unwrap();
         let mut torn = new[..84].to_vec();
         torn.extend_from_slice(&old[84..]);
         assert_eq!(

@@ -122,9 +122,6 @@ pub(crate) const UNCACHED_ACCESS: u32 = 38;
 /// Accu64 #1491: 128 additional opcodes in idle SP memory cost about
 /// 1,920 Count. Include one issue tick per instruction.
 pub(crate) const SP_LOCAL_FETCH: u32 = 30 - 1;
-/// Accu64 #1492: 32 spaced LW add 432 Count over arithmetic.
-/// An immediate consumer adds a further clock in #1491.
-pub(crate) const SP_LOCAL_LOAD: u32 = 27;
 /// Settled PIF RAM word load. Accu64's warmed probes take about
 /// 1,000 Count at two CPU ticks per Count, including the issue tick.
 pub(crate) const PIF_RAM_LOAD: u32 = 2_000 - 1;
@@ -147,9 +144,15 @@ fn rcp_service_ticks(now: u64, rcp_clocks: u32) -> u32 {
     ((admission + rcp_clocks) * 3).div_ceil(2) - phase
 }
 
-/// The warm uncached word read service of an RCP register port.
+/// The warm uncached word read service of an RCP port.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum RcpRegisterPort {
+pub(crate) enum RcpReadPort {
+    /// Accu64 SPR1: isolated SP_STATUS and SP_DMA_BUSY reads take
+    /// 26, 26 and 27 CPU clocks including four issues and a use wait.
+    SpStatus,
+    SpDmaBusy,
+    /// SPR1: the same bracket takes 32, 32 and 33 in DMEM and IMEM.
+    SpLocal,
     /// Accu64 #1531. A dependent DPC_CURRENT read adds 22–23 CPU
     /// clocks over a register copy. Allow one for the load interlock.
     Dpc,
@@ -169,12 +172,59 @@ pub(crate) enum RcpRegisterPort {
     Mips,
 }
 
-impl RcpRegisterPort {
+impl RcpReadPort {
     /// Extra CPU clocks beyond issue, without the load interlock.
     pub(crate) fn word_read(self, now: u64) -> u32 {
         match self {
-            Self::Dpc | Self::VideoOrAudio | Self::Serial => rcp_service_ticks(now, 14),
+            Self::Dpc | Self::VideoOrAudio | Self::Serial | Self::SpStatus | Self::SpDmaBusy => {
+                rcp_service_ticks(now, 14)
+            }
+            Self::SpLocal => rcp_service_ticks(now, 18),
             Self::Mips => 11,
+        }
+    }
+}
+
+/// A CPU word command has already updated SP_STATUS. Only a nearby
+/// read of that register must wait before starting its usual service.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct SpStatusWrite {
+    at: u64,
+    clocks: u8,
+}
+
+impl SpStatusWrite {
+    // Accu64 RSB1: an LW three clocks after SW adds about two Count.
+    // With a return branch and slot it adds about one, and one more
+    // independent instruction puts it back in the isolated window.
+    const SERVICE: u8 = 6;
+
+    pub(crate) fn post(&mut self, now: u64) {
+        self.at = now;
+        self.clocks = Self::SERVICE;
+    }
+
+    pub(crate) fn remaining(self, now: u64) -> u8 {
+        u64::from(self.clocks).saturating_sub(now - self.at) as u8
+    }
+
+    pub(crate) fn readback(self, now: u64) -> u32 {
+        let wait = u32::from(self.remaining(now));
+        // Only the phase is needed. Do not wrap the guest clock.
+        wait + RcpReadPort::SpStatus.word_read(now % 3 + u64::from(wait))
+    }
+
+    pub(crate) fn valid(clocks: u8, now: u64, timed_sp: bool) -> bool {
+        // The store's issue tick has already elapsed at any cut.
+        clocks == 0
+            || timed_sp && clocks < Self::SERVICE && now >= u64::from(Self::SERVICE - clocks)
+    }
+
+    pub(crate) fn restore(at: u64, clocks: u8) -> Self {
+        if clocks == 0 {
+            Self::default()
+        } else {
+            Self { at, clocks }
         }
     }
 }
@@ -450,11 +500,29 @@ impl StoreBuffer {
     }
 }
 
-/// Ticks owed by a retirement or timed exception delivery. No instruction
-/// issues and no interrupt is taken until they elapse. Timers, devices
-/// and the CPU-clocked RSP advance through them.
+/// An uncached data read has reached the DMEM port. Its instruction
+/// has already been fetched and may itself be overwritten by DMA.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct DmemRead {
+    pub(crate) instruction: u32,
+    pub(crate) fetch_cost: u32,
+}
+
+impl DmemRead {
+    pub(crate) fn valid(self) -> bool {
+        matches!(
+            self.instruction >> 26,
+            0x20 | 0x21 | 0x23..=0x25 | 0x27 | 0x31
+        ) && matches!(self.fetch_cost, 0 | UNCACHED_ACCESS | INSTRUCTION_LINE_FILL)
+    }
+}
+
+/// CPU pipeline state. No new instruction issues or interrupt is taken
+/// during a pending stall or held read. Timers, devices and the CPU-clocked
+/// RSP keep running.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct CpuStall {
+    /// Ticks owed by a retirement or timed exception delivery.
     pub(crate) pending: u32,
     /// Encoded fd from the immediately preceding retiring computation.
     pub(crate) cop1_result: Option<u8>,
@@ -464,6 +532,8 @@ pub(crate) struct CpuStall {
     /// The next instruction was fetched before Index Invalidate I retired.
     /// Its bytes remain in the invalid line until this instruction issues.
     pub(crate) invalidated_fetch: bool,
+    /// Waiting for a DMA owner, before retirement or destination write.
+    pub(crate) dmem_read: Option<DmemRead>,
 }
 
 impl CpuStall {

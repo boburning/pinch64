@@ -854,7 +854,7 @@ mod tests {
 
     #[cfg(target_arch = "x86_64")]
     #[test]
-    fn partial_products_match_signed_48_bit_lane_arithmetic() {
+    fn products_match_signed_48_bit_lane_arithmetic() {
         use ProductKind::*;
         let left = [0x8000, 0x7fff, 0xffff, 0x8000, 0x7fff, 0xffff, 1, 0];
         let right = [0xffff, 0xffff, 0x8000, 0x8000, 0x7fff, 1, 0xffff, 1];
@@ -868,7 +868,7 @@ mod tests {
             1 << 32,
             -(1 << 32),
         ];
-        for kind in [L, M, N, H] {
+        for kind in [L, M, N, H, F] {
             for accumulate in [false, true] {
                 // Overwrite VS. Every accumulator slice is observable.
                 let op = Vector {
@@ -882,12 +882,15 @@ mod tests {
                 let mut bank = Bank::new();
                 bank.vectors[0] = left;
                 bank.vectors[31] = right;
+                bank.vco = 0xff01;
                 bank.accumulator = [32, 16, 0].map(|shift| prior.map(|x| (x >> shift) as u16));
                 code.run(&mut [0; 32], &mut bank, 0);
+                assert_eq!(bank.vco, 0xff01);
                 for i in 0..8 {
                     let (a, b) = (left[i], right[i]);
                     let signed = |x: u16| i64::from(x as i16);
                     let product = match kind {
+                        F => 2 * signed(a) * signed(b) + if accumulate { 0 } else { 0x8000 },
                         L => (i64::from(a) * i64::from(b)) >> 16,
                         M => signed(a) * i64::from(b),
                         N => i64::from(a) * signed(b),
@@ -896,7 +899,7 @@ mod tests {
                     let sum = product + if accumulate { prior[i] } else { 0 };
                     let acc = (sum << 16) >> 16;
                     let expected = match kind {
-                        M | H => (acc >> 16).clamp(-32768, 32767) as u16,
+                        M | H | F => (acc >> 16).clamp(-32768, 32767) as u16,
                         L | N if acc < -0x8000_0000 => 0,
                         L | N if acc > 0x7fff_ffff => 0xffff,
                         L | N => acc as u16,
@@ -1094,7 +1097,11 @@ mod tests {
             kind: ProductKind::M,
             accumulate: false,
         };
-        for op in [product, VectorOp::Add, VectorOp::Subtract] {
+        let fractional = VectorOp::Product {
+            kind: ProductKind::F,
+            accumulate: true,
+        };
+        for op in [product, fractional, VectorOp::Add, VectorOp::Subtract] {
             let mut context = module.make_context();
             let mut frontend = FunctionBuilderContext::new();
             let operations = std::array::from_fn::<_, 16, _>(|i| {

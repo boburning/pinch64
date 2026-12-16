@@ -409,6 +409,9 @@ mod tests {
     mod refill;
     mod sp_clocks;
     mod sp_dma_timing;
+    mod sp_dmem_read;
+    mod sp_read_phase;
+    mod sp_status_command;
     mod store_buffer;
     mod store_busy;
     mod vi_handoff;

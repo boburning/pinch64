@@ -129,10 +129,9 @@ fn boot_payload(payload: &[u32]) -> Machine {
 fn boot_payload_at(payload: &[u32], pc: VirtualAddress) -> Machine {
     let mut rom = include_bytes!("../../tests/fixtures/libdragon-ipl3-compat.z64").to_vec();
     // IPL3's copy length affects the first blank VI deadline seen by each
-    // loop. Give the short fixtures the same 320-byte transfer so the
-    // deadline leaves room for the intended generated iterations. With
-    // 256 bytes and the measured MI/VI read service, two fixtures end
-    // their warm loops two ticks before a VI line.
+    // loop. Give the short fixtures the same 320-byte transfer. Tests
+    // that require a specific number of passes may still need to run
+    // through a nearby line first as device timing changes.
     let bytes = size_of_val(payload).max(320);
     rom[0x10..0x14].copy_from_slice(&(bytes as u32).to_be_bytes());
     let end = rom.len() + bytes;

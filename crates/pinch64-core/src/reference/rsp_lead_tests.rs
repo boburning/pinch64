@@ -205,10 +205,10 @@ fn a_poll_samples_before_break_on_the_same_tick() {
     .into_iter()
     .flat_map(u32::to_be_bytes)
     .collect();
-    let mut task = [0; 57];
+    let mut task = [0; 37];
     task[0] = 0x3408_0400; // ori t0, zero, SET_SIG0
-    task[55] = 0x4088_2000; // mtc0 t0, SP_STATUS at tick 84
-    task[56] = 0x0000_000d; // BREAK at tick 86
+    task[35] = 0x4088_2000; // mtc0 t0, SP_STATUS at tick 54
+    task[36] = 0x0000_000d; // BREAK at tick 56
     let mut guest = scheduled(&program, &task);
     guest.cpu.time = GuestTime::from_ticks(1);
     guest.cpu.gpr[8] = 0xffff_ffff_a404_0000;
@@ -216,10 +216,11 @@ fn a_poll_samples_before_break_on_the_same_tick() {
     let mut control = Machine::new(ENTRY);
     control.restore(&guest.snapshot());
 
-    // Four retirements and 38 stall clocks per lap. The first three
-    // samples retire at ticks 2, 44 (inside a lead) and 86. The third
-    // sees SIG0 alone. HALT and BROKE reach the fourth at tick 128.
-    for (budget, tick, sample) in [(9, 86, 0x80), (4, 128, 0x83)] {
+    // Four retirements, a long read (22) and immediate use (1) keep
+    // each LW at residue 1. The first three samples retire at ticks 2,
+    // 29 (inside a lead) and 56. The third sees SIG0 alone. HALT and
+    // BROKE reach the fourth at tick 83.
+    for (budget, tick, sample) in [(9, 56, 0x80), (4, 83, 0x83)] {
         let request = RunRequest {
             instruction_budget: budget,
             stop_at: None,
@@ -230,7 +231,7 @@ fn a_poll_samples_before_break_on_the_same_tick() {
         assert_eq!(result.retired, budget);
         assert_eq!(guest.cpu.time.ticks(), tick);
         assert_eq!(guest.cpu.gpr[9], sample);
-        assert_eq!(guest.cpu_stall.unwrap().pending, 38);
+        assert_eq!(guest.cpu_stall.unwrap().pending, 22 + 1);
         assert_eq!(guest.state_digest(), control.state_digest());
     }
     assert!(guest.rsp_lead.has_led());

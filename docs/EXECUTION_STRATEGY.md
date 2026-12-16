@@ -202,14 +202,17 @@ the differential and session tests. `PINCH64_NATIVE_RSP` set to exactly `0` or
 - **Hot vector work.** The 2,048th run of the same code at the same PC
   can replace the handler plan with one that generates LBV, LSV, LLV,
   LDV and the corresponding stores directly. On x86-64 the same plan
-  can also generate VMUDL/M/N/H, VMADL/M/N/H, VADD and VSUB. Building
-  larger code for seldom-used sequences can cost more than it saves. The threshold
-  counts actual host runs, including discarded leads. Recompilation
-  is synchronous after the usual IMEM and timing checks. The old plan
-  remains callable on failure, with no retry until eviction. Only one
-  plan per key remains in the cache. No host code or counter is saved.
+  can also generate VMUDL/M/N/H, VMADL/M/N/H, VMULF, VMACF, VADD and VSUB.
+  Building larger code for seldom-used sequences can cost more than it saves.
+  The threshold counts actual host runs, including discarded leads.
+  Recompilation is synchronous after the usual IMEM and timing checks.
+  The old plan remains callable on failure, with no retry until eviction.
+  Only one plan per key remains in the cache. No host code or counter is saved.
   Generated code borrows the scalar registers, DMEM, vector registers
-  and accumulator plus VCO for one call. VADD and VSUB consume the
+  and accumulator plus VCO for one call. VMULF rounds the doubled
+  signed product. VMACF adds the doubled product without rounding.
+  Both keep the raw 48-bit result and saturate only the signed destination.
+  VMULU and VMACU still call the core. VADD and VSUB consume the
   incoming carry or borrow per lane, keep the wrapping low slice and
   saturate the destination. Both clear VCO, so another sum before the
   next handler needs no flag read. Publish pending lane and flag results
@@ -220,6 +223,7 @@ the differential and session tests. `PINCH64_NATIVE_RSP` set to exactly `0` or
   bank after a handler, every handler refreshes the bank
   pointers before returning. VCC, VCE and the divider stay with the core.
   See the [fixed-point](../tools/bench/README.md#rsp-product-check),
+  [fractional](../tools/bench/README.md#rsp-fractional-product-check),
   [sum](../tools/bench/README.md#rsp-sum-check)
   and [transfer](../tools/bench/README.md#rsp-transfer-check) checks.
 - **Evidence.** A differential test runs generated scalar and vector

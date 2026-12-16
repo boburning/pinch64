@@ -378,6 +378,26 @@ an event before dependent use, a DMA beat between reads and a load
 while the RSP runs. Rerun the cold IPL3 stops below when changing local
 memory timing.
 
+For CPU reads of SP_STATUS, SP_DMA_BUSY, DMEM and IMEM, run
+`cargo test --locked -p pinch64-core --lib boot::tests::sp_read_phase`.
+Use Count stamps with both opening halves and three RCP phases. Check
+the common slow phase, including through paired and 32-load local
+chains, against register-only controls. Change the Count origin. Check
+SP_STATUS before and through use with the RSP stopped and running.
+Run `boot::tests::sp_dmem_read` for a held load requested on a short
+phase and granted on a long phase.
+
+For SP_STATUS commands run
+`cargo test --locked -p pinch64-core --lib -- sp_status_command timed_poll`
+and `cargo test --locked -p pinch64-core --test cartridge_ipl3`.
+The [warm CPU probes](../crates/pinch64-core/src/boot/tests/sp_status_command.rs)
+separate the store and readback brackets using the RSB1 spacings,
+no-store and no-load controls. They also cover the dependent RSD1
+read, RPE1's early DMEM markers and its 28-NOP BREAK contrast with
+and without interrupts. The six restore cuts and the read on the
+first DMA beat check the inferred timing model. The cartridge case
+checks the interrupt PC and exact ERET resumption after release.
+
 For SP DMA start and row timing run
 `cargo test --locked -p pinch64-core --lib boot::tests::sp_dma_timing`
 and `cargo test --locked -p pinch64-core --test sp_dma`. Mirror the
@@ -648,7 +668,8 @@ cargo test --locked -p pinch64-core --test cartridge_ipl3 \
 unless `--save` supplies its contents.
 It then makes a declared number of VI field requests. By default controller 1
 is connected with no buttons held and ports 2–4 are empty. `--input SCRIPT`
-replays a per-field controller script for ports 1–4 instead. The format is the
+replays a per-field controller script for ports 1–4 instead. JSON `input`
+names which applies; headless never reads host controllers. The format is the
 desktop's `--input` format ([desktop README](../crates/pinch64-desktop/README.md#automation)),
 parsed by the shared `pinch64_host::script`. Field `N` of the script is request
 `N`, counted from 0. A run refuses a script whose `program` line names another
@@ -726,7 +747,14 @@ With `--render`, paraLLEl-RDP renders guest RDP work on the first usable
 Vulkan device. The host can reuse identical progressive pixels for
 [synchronous readback](../crates/pinch64-host/src/render/readback.rs).
 The report names the device and gives each field's scanout size and the
-SHA-256 of its row-major RGB8 pixels (`rgb_sha256`). `--scanout` writes
+SHA-256 of its row-major RGB8 pixels (`rgb_sha256`). Its `capture_stage` is
+`renderer_scanout`: the renderer's VI output at the field start that ended
+that request, not scaled by the host. A `no_field` or `halted` request has
+a `null` scanout. Guest RDRAM bytes, such as the framebuffer, are hashed by
+`vi_memory` (per field, at `VI_ORIGIN`) and `memory[]` (after the last
+request), not by `scanout`. New stage values may be added; do not compare
+digests across stages or across reports that encode pixels differently.
+`--scanout` writes
 the last scanned-out field as a binary PPM
 whose pixel bytes are exactly those digest bytes. Use a writable directory
 and a writable destination if it exists. A failed write before replacement
@@ -1010,8 +1038,13 @@ cargo run --locked --release -p pinch64-headless --features rdp -- cartridge run
 
 The JSON form is `{"format": "pinch64-cartridge-run", "version": 2, ...}` with
 `pinch64_version`, `host` (`os`, `arch`), `cartridge_sha256`, `renderer` (device description or `null`),
-`requested_fields`, `fields[]` (`index`, `outcome`, `ticks`, `scanout`:
-`null` or `{width, height, rgb_sha256}`, `audio`: `null` or `{frames,
+`requested_fields`, `input` (`source`: `script` with `--input`, plus
+`script_sha256`, the SHA-256 of the script file's bytes including comments
+and `program`/`start`/`end` lines; or `default` for controller 1 connected
+with nothing held and ports 2–4 empty. `input_sha256` (`--input-digest`)
+instead hashes the states delivered; more `source` values may be added),
+`fields[]` (`index`, `outcome`, `ticks`, `scanout`:
+`null` or `{capture_stage, width, height, rgb_sha256}`, `audio`: `null` or `{frames,
 clock_hz, clocks_per_sample, segments, pcm_sha256, incomplete}`), `audio` (`frames`,
 `pcm_sha256`, `incomplete` for the whole run), `halt` (`null` or `{kind,
 detail, pc, ticks}`; `ticks` is the guest time in nominal CPU ticks, memory
@@ -1444,14 +1477,28 @@ operation leaves both FCSR and destination unchanged until ordinary delivery.
 Check the restored exception PC, BD and handler wait. Bound a mixed-latency
 backedge by an event and verify both engines on the [dot workload](../tools/bench/README.md).
 
-For generated single-precision arithmetic, check both halfway directions,
+For accelerated single-precision arithmetic, check both halfway directions,
 an exponent carry and an enabled Inexact exception after a cached load.
 Double a negative zero product, store and reload it, then subtract it
 from itself. Require positive zero and the short operand latencies.
 The [ties workloads](../tools/bench/README.md) sample FCSR immediately
 after each halfway product and sum the excess of the rounded product over
-1.5. Compare nearest-even and toward-zero on the same inputs. Keep the
-ordinary APFloat path as a separate check of the numerical result.
+1.5. Compare nearest-even and toward-zero on the same inputs.
+
+The [resident arithmetic tests](../crates/pinch64-core/src/reference/resident/tests/arithmetic.rs)
+check both register modes, all four rounding directions, CU1 priority,
+an enabled trap in a slot and cuts through dependent operations. Compare
+against integer IR, which bypasses resident execution and uses ordinary
+APFloat arithmetic. A native run and a resident run can share the same
+numerical shortcut. Check widening, an exact double product and truncation
+against known bits and clocks. The [numerical tests](../crates/pinch64-core/src/cop1.rs)
+also bracket the product exponents and fixed-point limits. Include native
+CPU support to check compiled refusal before ordinary exception delivery.
+
+```sh
+cargo test --locked -p pinch64-core --lib -- cop1::tests reference::resident::tests::arithmetic
+cargo test --locked -p pinch64-core --features native-cpu --lib -- cop1::tests reference::resident::tests::arithmetic
+```
 
 The [COP1 doubleword cases](../crates/pinch64-core/src/reference/native_tests/hot_cop1_memory.rs)
 alternate full and paired register views after compilation. Check the
@@ -1612,7 +1659,9 @@ idle SP register and local reads separately. Check the last dirty
 timestamp through Count wrap on alternating clock phases and confirm
 the backing RAM is untouched. Compare a deadline just before, at and
 after a whole iteration with single-instruction requests. Stop during
-an SP_STATUS wait, restore and reach expiry. Require refusal for an
+an SP_STATUS wait, restore and reach expiry. Include a path with
+different lap lengths and verify the stored sample against the
+actual start of the final lap. Require refusal for an
 overlapping load on either side of the timestamp, a watched SP word,
 a semaphore read, a running RSP or active SP DMA. The
 [`deadline` workload](../tools/bench/README.md) checks the age of the
@@ -1948,7 +1997,7 @@ Check that the guest reports agree after removing the optional top-level
   `flushes` counts cache size resets. `promotions` counts successful
   replacements included in `compiled`. Only the initial compilations
   (`compiled - promotions`) need distinct timing entries.
-- `product_words` counts VMUD and VMAD instructions executed directly
+- `product_words` counts VMUD, VMAD, VMULF and VMACF executed directly
   in generated code. `sum_words` counts generated VADD and VSUB.
   `transfer_words` counts generated LBV, LSV, LLV, LDV and their stores.
   All three include discarded leads. A
@@ -1956,6 +2005,7 @@ Check that the guest reports agree after removing the optional top-level
   can move committed words from `helpers` to `generated` without changing
   their sum, the scalar call count or the covered clocks. Check the
   [fixed-point](../tools/bench/README.md#rsp-product-check),
+  [fractional](../tools/bench/README.md#rsp-fractional-product-check),
   [sum](../tools/bench/README.md#rsp-sum-check) and
   [transfer](../tools/bench/README.md#rsp-transfer-check) guests.
 

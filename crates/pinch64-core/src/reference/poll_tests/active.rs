@@ -4,10 +4,11 @@ use super::*;
 use crate::rsp::Rsp;
 
 const STATUS: u64 = 0xffff_ffff_a404_0010;
-const START: u64 = 300;
+const START: u64 = 302;
 
-// The fourth issue samples SP_STATUS. The LW owes 38 clocks, so nine
-// retirements take 47 clocks. The link points one word before the branch.
+// The fourth issue samples SP_STATUS at clock residue 2. JR uses only
+// ra, so LW owes 21 clocks and each lap takes 30. The link points one
+// word before the branch.
 fn caller(slot: u32) -> Machine {
     let program: Vec<u8> = [
         0x2404_0001, // addiu a0, zero, 1
@@ -52,20 +53,21 @@ fn until(elapsed: u64) -> RunRequest {
 #[test]
 fn active_poll_caller_samples_before_break_and_resumes_with_its_debt() {
     let mut before = caller(0);
-    // The 316th RSP clock is tick 474, exactly when LW retires on lap 11.
+    // From 302 to 606 there are 404 - 201 = 203 RSP clocks.
+    // BREAK at +304 lands exactly when LW retires on lap 11.
     assert!(
         before
             .rsp
             .as_mut()
             .unwrap()
-            .write_local_word(PhysicalAddress(0x0400_1000 + 315 * 4), 0x0000_000d)
+            .write_local_word(PhysicalAddress(0x0400_1000 + 202 * 4), 0x0000_000d)
     );
     for (elapsed, retired, status, sample, debt) in [
-        (473, 93, 0, 0, 0),
-        (474, 94, 3, 0, 38),
-        (475, 94, 3, 0, 37),
-        (521, 103, 3, 3, 38),
-        (564, 108, 3, 3, 0),
+        (303, 93, 0, 0, 0),
+        (304, 94, 3, 0, 21),
+        (305, 94, 3, 0, 20),
+        (334, 103, 3, 3, 21),
+        (360, 108, 3, 3, 0),
     ] {
         let mut m = copy(&before);
         let mut stepped = copy(&before);
@@ -143,10 +145,10 @@ fn active_poll_caller_rechecks_the_lead_and_every_sp_address() {
     }
     m.icache.as_mut().unwrap().restore_line(pc, original);
     let through = m.rsp_lead.through();
-    let laps = (through - START) / 47;
+    let laps = (through - START) / 30;
     assert_eq!(m.skip_idle_loop(&request, 0), laps * 9);
-    assert_eq!(m.cpu.time.ticks(), START + laps * 47);
-    assert_eq!(m.stall_ticks_skipped(), laps * 38);
+    assert_eq!(m.cpu.time.ticks(), START + laps * 30);
+    assert_eq!(m.stall_ticks_skipped(), laps * 21);
     assert_eq!(m.skip_idle_loop(&request, 0), 0);
     m.catch_up_rsp_lead(false);
     m.rsp_lead.close();
@@ -156,8 +158,8 @@ fn active_poll_caller_rechecks_the_lead_and_every_sp_address() {
 fn active_poll_caller_keeps_real_slot_work_and_stops_inside_the_call() {
     let mut m = caller(0x01e4_7821); // addu t7, t7, a0
     let mut stepped = copy(&m);
-    let expected = stepped.run_integer_ir(until(20 * 47)).run;
-    check_run(&mut m, until(20 * 47), expected);
+    let expected = stepped.run_integer_ir(until(20 * 30)).run;
+    check_run(&mut m, until(20 * 30), expected);
     assert_eq!(m.idle_ticks_skipped(), 0);
     assert_eq!(m.cpu.gpr[15], 20);
     assert_eq!(m.state_digest(), stepped.state_digest());
@@ -187,7 +189,7 @@ fn active_poll_caller_takes_compare_after_the_uncached_wait() {
     cop0.cause &= !0x8000;
     cop0.count_origin = START;
     cop0.count_offset = 0;
-    cop0.compare = 240; // Tick 480, inside lap 11's LW at 474.
+    cop0.compare = 155; // Tick 310, inside lap 11's LW at 304.
     let mut stepped = copy(&m);
     let request = budget(2000);
     let expected = RunReport {
@@ -196,7 +198,7 @@ fn active_poll_caller_takes_compare_after_the_uncached_wait() {
     };
     assert_eq!(stepped.run_integer_ir(request).run, expected);
     check_run(&mut m, request, expected);
-    assert_eq!(m.cpu.time.ticks(), START + 474 + 38);
+    assert_eq!(m.cpu.time.ticks(), START + 304 + 21);
     assert_eq!(m.cop0.as_ref().unwrap().epc, VirtualAddress(LOOP_PC.0 + 36));
     assert_eq!(m.idle_ticks_skipped(), 9 * 9);
     assert_eq!(m.state_digest(), stepped.state_digest());

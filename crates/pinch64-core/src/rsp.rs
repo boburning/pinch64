@@ -218,6 +218,7 @@ impl Rsp {
     const STEP_COMMANDS: u32 = 0x60;
     const SP_REGISTER_BASE: u32 = 0x0404_0000;
     pub(crate) const SP_STATUS: PhysicalAddress = PhysicalAddress(0x0404_0010);
+    pub(crate) const SP_DMA_BUSY: PhysicalAddress = PhysicalAddress(0x0404_0018);
     const SP_SEMAPHORE: PhysicalAddress = PhysicalAddress(0x0404_001c);
     const SP_PC: PhysicalAddress = PhysicalAddress(0x0408_0000);
 
@@ -350,6 +351,10 @@ impl Rsp {
 
     pub(crate) fn dma_active(&self) -> bool {
         self.dma.active()
+    }
+
+    pub(crate) fn dma_holds_dmem(&self) -> bool {
+        self.dma.holds_dmem()
     }
 
     /// RDRAM the active and queued SP DMA may still access.

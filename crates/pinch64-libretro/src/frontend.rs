@@ -3055,46 +3055,29 @@ fn load(program: &[u8], path: Option<&CStr>, game_boy: Option<&[u8]>) -> bool {
 }
 
 fn describe_inputs(environment: unsafe extern "C" fn(c_uint, *mut c_void) -> bool) {
-    const NAMES: [&CStr; 14] = [
-        c"A",
-        c"B",
-        c"Z",
-        c"Start",
-        c"D-Pad Up",
-        c"D-Pad Down",
-        c"D-Pad Left",
-        c"D-Pad Right",
-        c"L",
-        c"R",
-        c"Stick X",
-        c"Stick Y",
-        c"C Buttons X",
-        c"C Buttons Y",
-    ];
     let joypad = retro::BUTTON_MAP
-        .iter()
-        .zip(NAMES)
-        .map(|((id, _, _), name)| (sys::RETRO_DEVICE_JOYPAD, 0, *id, name));
+        .into_iter()
+        .map(|(id, _, name)| (sys::RETRO_DEVICE_JOYPAD, 0, id, name));
     let analog = [
         (
             sys::RETRO_DEVICE_INDEX_ANALOG_LEFT,
             sys::RETRO_DEVICE_ID_ANALOG_X,
-            NAMES[10],
+            c"Stick X",
         ),
         (
             sys::RETRO_DEVICE_INDEX_ANALOG_LEFT,
             sys::RETRO_DEVICE_ID_ANALOG_Y,
-            NAMES[11],
+            c"Stick Y",
         ),
         (
             sys::RETRO_DEVICE_INDEX_ANALOG_RIGHT,
             sys::RETRO_DEVICE_ID_ANALOG_X,
-            NAMES[12],
+            c"C Buttons X",
         ),
         (
             sys::RETRO_DEVICE_INDEX_ANALOG_RIGHT,
             sys::RETRO_DEVICE_ID_ANALOG_Y,
-            NAMES[13],
+            c"C Buttons Y",
         ),
     ]
     .map(|(index, id, name)| (sys::RETRO_DEVICE_ANALOG, index, id, name));
