@@ -1,5 +1,98 @@
 # Packages
 
+Build a [standalone player candidate](#standalone-player-candidate) or the
+[libretro core](#libretro-core). Both use committed source and the renderer
+revision recorded in that source. Both print archive and binary SHA-256
+digests. Neither command publishes anything.
+
+## Standalone player candidate
+
+For [M5-05 #41](https://github.com/boburning/pinch64/issues/41) local testing.
+Use Python 3.9+, Ninja, Git, tar, and the native [Qt player prerequisites](../../frontend/qt/README.md#build-and-stage).
+Use a new short output path. On Linux use paths without spaces for the SDK,
+Cargo home and build. Use the open source Qt 6.12.1 SDK for the target
+compiler. The [Linux](../../.github/workflows/qt-player.yml) and
+[Windows](../../.github/workflows/windows-qt.yml) jobs pin their SDK archives
+by SHA-256. On Linux include ICU. Use an x64 Visual Studio Developer prompt
+for Windows with MSVC 14.44 and the Windows SDK.
+
+From the checkout with `QtSdk` set to the SDK prefix, run on x86-64 Linux
+
+```sh
+git submodule update --init third_party/parallel-rdp-standalone
+python3 -I -B tools/package/qt.py --sdk "$QtSdk" --out target/pc --tests
+QT_QPA_PLATFORM=offscreen ctest --test-dir target/pc/build --no-tests=error --output-on-failure
+```
+
+On Windows x64 use
+
+```bat
+git submodule update --init third_party/parallel-rdp-standalone
+python -I -B tools/package/qt.py --sdk "%QtSdk%" --out target\pc --tests
+```
+
+1. `qt.py` exports `HEAD` (or `--revision REV`) and the pinned renderer
+   from local Git objects. The checkout must have the renderer commit.
+   Changes to game and player source in the working tree stay out. The
+   package recipe and [local player guide](PLAYER.md) come from the checkout
+   running the command. Keep these at the same reviewed revision for a pinned run.
+2. It builds a new CMake Release tree under `build/` with the reference CPU,
+   native RSP support and the normal SDL and Vulkan paths. `--tests` also
+   builds the native test and its fixtures outside the install. Cargo
+   uses locked versions and needs registry access or cached sources.
+3. It installs into `stage/`, checks the runtime layout and records the files,
+   digests, links, tools and source identity in `MANIFEST.json`. The Linux
+   tar.gz keeps relative library links and execute permissions. The Windows
+   ZIP uses ordinary files. The command extracts its own archive into
+   `unpacked/` and checks the full inventory before giving the archive its
+   final name. Keep the archive digest separately.
+4. For a second build, repeat with the same options and a different new
+   directory. Compare both printed digests and the installed manifests.
+   Differences in SDK, compiler, compression or generated code can change
+   bytes. Verify each delivered artifact independently. A successful
+   extraction alone says nothing about reproducibility across toolchains.
+
+### Verify the installed player
+
+Extract the archive again to a new path outside the build. Move the build,
+stage and SDK aside. Clear SDK additions to the search paths. Follow
+[PLAYER.md](PLAYER.md) in the extracted tree using a fresh profile, then
+repeat on an isolated copy of an earlier profile. Keep the previous player
+and untouched profile together. Check loaded library paths and actual game
+display, input and audio. Start with an ordinary save. Drop a ZIP containing
+that game, cancel and retry a duplicate-name selection, and confirm progress
+again after opening via the picker in another process. Check cartridge,
+Controller Pak and settings bytes, the other game's progress and unchanged
+sources. Record any manual fixes and keep the exact archive, platform,
+driver, effective settings and results together locally.
+
+### Tag build and handoff
+
+An owner-selected `qt-candidate-*` tag starts both jobs. Select a reviewed
+commit on main with green integrated checks. Rehearse without a tag with
+`gh workflow run qt-player.yml --ref main` and
+`gh workflow run windows-qt.yml --ref main`. Verify both runs used the same
+commit. Linux runs the native test offscreen and loads the extracted command
+line with XCB. Windows runs selected UI tests then opens and closes the
+extracted Home window and checks loaded modules.
+
+The jobs log identities. They do not upload binaries or create releases.
+Use the commands above to retain the exact local package for qualification.
+A different digest means the local artifact needs its own evidence. The
+[preview conditions](../../docs/IMPLEMENTATION_PLAN.md#december-15-audit-follow-through)
+and manual publication decision stay with the owner.
+
+The package includes Pinch64's license, available Rust and renderer notices,
+SDL, yuv2rgb and HIDAPI texts, and the SDK's Qt component inventories where
+supplied. The component inventories cover more than the deployed files.
+Before any distribution, resolve missing notices, audit the actual Qt plugins,
+ICU and compiler runtimes, prepare library replacement instructions and
+deliver corresponding source for the application and applicable dependencies.
+See [Qt obligations](../../docs/DEPENDENCIES.md) and
+[the release owner](https://github.com/boburning/pinch64/issues/41).
+
+## Libretro core
+
 `libretro.py` builds the Linux or Windows x86-64 libretro cartridge core
 (`pinch64-libretro --features rdp`) from a committed revision and writes a zip
 archive. Pass `--verify` to check that the same toolchain produces identical
@@ -42,7 +135,7 @@ On either host you can run this load check on a trusted local build with
 library. The archive's manifest cannot establish its origin. The check
 does not run a game, initialize Vulkan or check the frontend's save path.
 
-## What it does
+### What the libretro command does
 
 1. Uses a temporary detached worktree of `--revision` (default `HEAD`) and
    fills in the submodule at its pinned commit with `git archive`.
@@ -98,7 +191,7 @@ for a usage error.
 The parsing and archive steps have unit tests:
 `python3 -I -B -m unittest discover -s tools/package`.
 
-## Scope and limits
+### Libretro scope and limits
 
 - A package built on Ubuntu 24.04 needs glibc 2.38 and `GLIBCXX_3.4.30`
   (GCC 13's libstdc++). An older distribution needs a package built on that
@@ -120,4 +213,4 @@ The parsing and archive steps have unit tests:
   RetroArch 1.18 loaded the packaged core and drew the same final frame as an
   ordinary release build.
   The Windows DLL needs separate frontend and device qualification.
-  macOS, Android and the Qt player have no package here.
+  macOS and Android have no package here.
