@@ -101,7 +101,8 @@ static unsigned sp_restore(const uint32_t *before, uint32_t destination)
     SP_DMA_REG[1] = destination;
     SP_DMA_REG[3] = 7;
     for (unsigned spins = 0; spins < 1000000; spins++)
-        if (!(SP_DMA_REG[4] & 0xc) && SP_DMA_REG[1] == destination + 8)
+        // HALT set, BUSY and FULL clear, as Accu64 requires.
+        if ((SP_DMA_REG[4] & 0xd) == 1 && SP_DMA_REG[1] == destination + 8)
             return SP_DMA_REG[0] == 8 && SP_DMEM_REG[0] == before[0] && SP_DMEM_REG[1] == before[1] ? 0 : BAD_DMA;
     return BAD_DMA;
 }

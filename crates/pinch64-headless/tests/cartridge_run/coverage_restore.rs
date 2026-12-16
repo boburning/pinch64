@@ -41,6 +41,7 @@ fn coverage_after_a_framebuffer_restore_matches_the_console() {
         "--fields",
         "60",
         "--render",
+        "--expansion-pak",
         "--is-viewer",
         "--until-output",
         "CVR1 DONE",
@@ -57,9 +58,11 @@ fn coverage_after_a_framebuffer_restore_matches_the_console() {
         .lines()
         .filter_map(|line| line.strip_prefix("CVR1 "))
         .filter(|rest| *rest != "DONE")
-        .map(|rest| {
-            rest.split_whitespace()
-                .skip(1)
+        .enumerate()
+        .map(|(visit, rest)| {
+            let mut words = rest.split_whitespace();
+            assert_eq!(words.next(), Some(visit.to_string().as_str()), "{text}");
+            words
                 .map(|arm| {
                     let (color, errors) = arm.split_once(':').unwrap();
                     (

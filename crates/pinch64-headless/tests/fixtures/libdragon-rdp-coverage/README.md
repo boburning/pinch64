@@ -8,7 +8,7 @@ pairs with readback changes. The test is `coverage_restore` in
 [`cartridge_run`](../../cartridge_run/coverage_restore.rs).
 
 - Size 131,072 bytes, SHA-256
-  `19966e5ec07f32a19ba238a6748e1a7bbb6776c870485233e9792bc0c7fca461`.
+  `d26f51aa3695c75191a74afb63bc2f0074ec42f5d069581eab502cfa125e3c4c`.
 - Source: [`src/rdpcoverage.c`](src/rdpcoverage.c) and the [`Makefile`](Makefile).
 
 ## What the guest does
@@ -59,11 +59,18 @@ values.
 
 The command lists, coordinates, modes, store treatments and the matrix
 come from Accu64's `src/rdp_cpu_coverage_restore.inc` at `8dd51ed`, under
-the MIT license ([license text](LICENSE-Accu64.txt)). The port leaves out
-Accu64's harness, packet format, VI checks and timing samples. It keeps
-the guest-visible sequence: memory layout relative to the pixel pair, the
-lists and each store. The image and texture sit in static, 16-byte aligned
-buffers instead of Accu64's footprint, and the guard words are `5a5a`.
+the MIT license ([license text](LICENSE-Accu64.txt)). The port keeps the
+guest-visible sequence: the lists, the memory layout relative to the pixel
+pair, and each store, including the SP DMA's HALT/BUSY/FULL check.
+It differs from Accu64's run in these ways:
+- It leaves out Accu64's harness, packet format, VI checks, command hash
+  and the DPC_STATUS and MI SP interrupt checks after each step.
+- The image and texture sit in static, 16-byte aligned buffers in base
+  RDRAM, not at Accu64's physical `0x5800f0`, and the guards are `5a5a`.
+- Accu64 runs only on an 8 MiB NTSC console with the VI stopped. The test
+  installs the Expansion Pak to match; the guest neither checks the TV type
+  nor starts the VI. Pinch64 gives the same 32 results with and without the
+  Expansion Pak.
 
 ## Build and notices
 
