@@ -470,7 +470,33 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     let mut pcm = Sha256::new();
     let mut audio_frames = 0usize;
     let mut audio_incomplete = false;
+    let diag_from: Option<u32> = std::env::var("P64_DIAG_FROM_FIELD").ok().and_then(|v| v.parse().ok());
     for index in 0..options.fields {
+        if diag_from == Some(index) { eprintln!("p64-diag enable at field index {index}"); pinch64_core::pdiag::enable(); }
+        {
+            use std::sync::atomic::Ordering::Relaxed;
+            let dump_fields: Vec<u32> = std::env::var("P64_DUMP_FIELDS").ok().map(|v| v.split(',').filter_map(|x| x.parse().ok()).collect()).unwrap_or_default();
+            let c: Vec<u64> = pinch64_core::pdiag::COUNTS.iter().map(|c| c.swap(0, Relaxed)).collect();
+            if index < 40 || dump_fields.contains(&index) || dump_fields.contains(&(index.wrapping_sub(1))) {
+                eprintln!("p64-field done={} vi_intr={} si_up={} si_rd={} mi_mask_w={}", index.wrapping_sub(1) as i32, c[0], c[1], c[2], c[3]);
+            }
+            pinch64_core::pdiag::FIELD.store(index, Relaxed);
+            if dump_fields.contains(&index) {
+                pinch64_core::pdiag::LOOP_SNAP.store(true, Relaxed);
+                let cpu = session.machine().observe_cpu();
+                let regs: Vec<String> = (0..32u8).map(|i| format!("r{i}={:#x}", cpu.register(i).unwrap_or(0))).collect();
+                eprintln!("p64-dump field={index} pc={:#x} {}", cpu.pc.0, regs.join(" "));
+                if let Some(e) = session.machine().exception_registers() { eprintln!("p64-dump field={index} epc={:#x} cause={:#x}", e.epc.0, e.cause); }
+                if let Ok(dir) = std::env::var("P64_DUMP_DIR") {
+                    let mut ram = Vec::with_capacity(8 << 20);
+                    for a in (0..(8u32 << 20)).step_by(4) {
+                        match session.machine().observe_word(PhysicalAddress(a)) { Some(w) => ram.extend(w.to_be_bytes()), None => break }
+                    }
+                    let path = std::path::Path::new(&dir).join(format!("ram-{index}.bin"));
+                    eprintln!("p64-dump wrote {} bytes to {} ok={}", ram.len(), path.display(), std::fs::write(&path, &ram).is_ok());
+                }
+            }
+        }
         let poll_start = options
             .controller_polls
             .then(|| session.machine().observe_cpu().time.ticks());
@@ -598,6 +624,26 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                 .is_some_and(|sample| sample.finished())
         {
             break;
+        }
+    }
+    if diag_from.is_some() {
+        eprintln!("p64-diag final pc={:#x}", session.machine().observe_cpu().pc.0);
+        pinch64_core::pdiag::dump();
+        let cpu = session.machine().observe_cpu();
+        let regs: Vec<String> = (0..32u8).map(|i| format!("r{i}={:#x}", cpu.register(i).unwrap_or(0))).collect();
+        eprintln!("p64-diag final regs {}", regs.join(" "));
+        let mut wanted: Vec<u64> = Vec::new();
+        for pc in pinch64_core::pdiag::top_pcs(40) {
+            for a in [Some(pc), pinch64_core::pdiag::ra_of(pc)].into_iter().flatten() {
+                if !wanted.iter().any(|w| w.abs_diff(a) < 0x40) { wanted.push(a); }
+            }
+        }
+        for pc in wanted {
+            let base = ((pc as u32) & 0x1fff_fffc).saturating_sub(0x80);
+            let words: Vec<String> = (0..64u32)
+                .map(|i| session.machine().observe_word(PhysicalAddress(base + i * 4)).map_or("????????".to_owned(), |w| format!("{w:08x}")))
+                .collect();
+            eprintln!("p64-code top={pc:#x} base={base:#x} {}", words.join(" "));
         }
     }
 

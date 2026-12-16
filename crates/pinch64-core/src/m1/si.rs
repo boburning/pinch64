@@ -997,6 +997,8 @@ impl Si {
                             .expect("covered SI source beat");
                         layout.copy_read(ram, range, beat);
                     }
+                    crate::pdiag::count(1);
+                    crate::pdiag::si_frame("cmd", self.dram, &bytes);
                     let command = bytes[PIF_BYTES - 1];
                     let supported = match &mut self.joybus {
                         Joybus::Diagnostic => {
@@ -1020,6 +1022,8 @@ impl Si {
                     let Some(reply) = self.exchange(start, time, timed, activity) else {
                         return false;
                     };
+                    crate::pdiag::count(2);
+                    crate::pdiag::si_frame("reply", self.dram, &reply.bytes);
                     if let Joybus::Cartridge(cartridge) = &mut self.joybus {
                         cartridge.joybus_ready = None;
                     }

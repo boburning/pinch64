@@ -47,6 +47,7 @@ impl MipsInterface {
             }
             0x0430_0004 | 0x0430_0008 => {} // Read-only version and source registers.
             0x0430_000c => {
+                let old = self.mask;
                 // Each source has consecutive clear and set command bits.
                 for source in 0..6 {
                     if word & (1 << (2 * source)) != 0 {
@@ -56,6 +57,7 @@ impl MipsInterface {
                         self.mask |= 1 << source;
                     }
                 }
+                crate::pdiag::mi_mask(old, self.mask, word);
             }
             _ => return false,
         }

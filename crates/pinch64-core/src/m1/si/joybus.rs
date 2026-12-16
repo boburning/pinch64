@@ -297,7 +297,7 @@ pub(super) fn poll_ticks(poll: PollRequest, connected: [bool; PORTS]) -> Option<
     let count = match (poll.command, poll.ports, responders) {
         (None, 0, 0) => 7_300,
         (Some(1), 1, n) => [17_100, 19_500][n],
-        (Some(1), 2, 2) => 31_700,
+        (Some(1), 2, n) => [26_900, 29_300, 31_700][n], // P64-EXPERIMENT: estimated 2-port shapes
         (Some(1), 3, 3) => 43_800,
         (Some(1), 4, n) => [46_800, 49_000, 51_400, 53_600, 56_000][n],
         (Some(0), 1, n) => [18_100, 19_000][n],
