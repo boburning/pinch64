@@ -1,16 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! VI resampling and gamma fixtures executed by paraLLEl-RDP on a real Vulkan
-//! device, against arithmetic from a separately written software renderer.
+//! VI resampling, gamma and dither filter fixtures executed by paraLLEl-RDP on
+//! a real Vulkan device, against arithmetic from a separately written software
+//! renderer.
 //!
 //! Registers follow N64brew "Video Interface", revision 5791
 //! (<https://n64brew.dev/wiki/Video_Interface?oldid=5791>): VI_CTRL TYPE 3 is
-//! 32-bit 8/8/8/8, GAMMA_ENABLE is bit 3 and AA_MODE in bits 9:8 is 2 for
+//! 32-bit 8/8/8/8 and TYPE 2 16-bit 5/5/5/3, GAMMA_ENABLE is bit 3,
+//! DITHER_FILTER_ENABLE is bit 16 and AA_MODE in bits 9:8 is 2 for
 //! "resample only" and 3 for REPLICATE. X_SCALE and Y_SCALE hold a 2.10 step
 //! in bits 11:0 and a 2.10 starting offset in bits 27:16. Modes 2 and 3 treat
 //! every pixel as fully covered, so the resampling fixture writes partial
 //! coverage (alpha 0x80, bits 7:5 = 4) to check that no antialiasing filter
-//! runs. The dither filter (bit 16) stays off.
+//! runs.
 //!
 //! The page describes the resampler as bilinear without giving its rounding,
 //! and gamma as a square-root curve without giving its table. The arithmetic
@@ -19,15 +21,19 @@
 //! output pixel samples at `offset + index * step`. The integer part selects
 //! the source pixel and line. The fraction's upper five bits weight the
 //! neighbor as `a + (((b - a) * frac + 16) >> 5)`, first down the two lines,
-//! then across. Gamma maps a channel `c` to `2 * isqrt(c << 6)`.
+//! then across. Gamma maps a channel `c` to `2 * isqrt(c << 6)`. A 16-bit
+//! channel widens to 8 bits by a 3-bit shift (`RGBA16_R` in `n64video.c`).
+//! The dither filter (`vi/restore.c`) adds to the widened channel the sign of
+//! each of its eight neighbors' 5-bit difference from it.
 //!
 //! paraLLEl-RDP's VI was written against angrylion and upstream's
 //! vi-conformance compares the two, so a match here shows Pinch64's build,
 //! register path and both RDRAM modes agree with that comparator. It is not
 //! independent confirmation of the rounding or the gamma table; only the
 //! bilinear sampling, step and offset layout and the square-root shape rest
-//! on N64brew. With these steps below 0x400, angrylion's fetch quirk only
-//! feeds the restore and AA filters, which do not run, so it is not observed.
+//! on N64brew. Angrylion's fetch quirk swaps the dither filter's lower
+//! neighbors only when two output lines sample one source line. The dither
+//! filter fixture uses a whole-line step, so the quirk does not apply.
 //!
 //! The canvas and its blanked edge columns follow `vi_scanout.rs`.
 
@@ -184,5 +190,87 @@ fn gamma_takes_the_square_root_of_each_channel() {
     let scanout = rdp.scanout().unwrap();
     assert_window(&scanout, |column, line| {
         ramp(column, line).map(|c| (2 * isqrt(u32::from(c) << 6)) as u8)
+    });
+}
+
+const TYPE_16: u32 = 2;
+const DITHER_FILTER: u32 = 1 << 16;
+
+fn write_image16(rdp: &mut Rdp, width: u32, source: impl Fn(u32, u32) -> [u8; 3]) {
+    let mut bytes = Vec::with_capacity((width * LINES * 2) as usize);
+    for y in 0..LINES {
+        for x in 0..width {
+            let [r, g, b] = source(x, y).map(u16::from);
+            bytes.extend((r << 11 | g << 6 | b << 1 | 1).to_be_bytes());
+        }
+    }
+    rdp.rdram().unwrap().write(FB as usize, &bytes).unwrap();
+}
+
+/// Five-bit channels from the 32-bit pattern.
+fn pattern5(x: u32, y: u32) -> [u8; 3] {
+    pattern(x, y).map(|c| c >> 3)
+}
+
+#[test]
+fn resampling_widens_16_bit_channels_by_shifting() {
+    let mut rdp = renderer();
+    let width = 320;
+    write_image16(&mut rdp, width, pattern5);
+    program_vi(&mut rdp, TYPE_16 | AA_RESAMPLE, width, 0x200, 0x200);
+    let scanout = rdp.scanout().unwrap();
+    let wide = |x, y| pattern5(x, y).map(|c| c << 3);
+    assert_window(&scanout, |column, line| {
+        let (x, y) = (column * 0x200, line * 0x200);
+        let (x_frac, y_frac) = ((x >> 5 & 31) as i32, (y >> 5 & 31) as i32);
+        let (x, y) = (x >> 10, y >> 10);
+        let here = lerp(wide(x, y), wide(x, y + 1), y_frac);
+        let next = lerp(wide(x + 1, y), wide(x + 1, y + 1), y_frac);
+        lerp(here, next, x_frac)
+    });
+}
+
+#[test]
+fn the_dither_filter_moves_each_channel_toward_its_neighbors() {
+    let mut rdp = renderer();
+    let width = 640;
+    // Small differences between neighbors, as left by dithering, in both
+    // directions and with ties.
+    let noise = |x: u32, y: u32| {
+        let wobble = |seed: u32| ((x * seed + y * (seed + 3)) % 3) as u8;
+        [12 + wobble(5), 20 + wobble(7), 3 + wobble(11)]
+    };
+    write_image16(&mut rdp, width, noise);
+    program_vi(
+        &mut rdp,
+        TYPE_16 | AA_REPLICATE | DITHER_FILTER,
+        width,
+        0x400,
+        0x400,
+    );
+    // Start the image one line in, so the line above the first is known.
+    rdp.set_vi_register(ViRegister::Origin, FB + width * 2)
+        .unwrap();
+    let scanout = rdp.scanout().unwrap();
+    assert_window(&scanout, |x, line| {
+        let y = line + 1;
+        let centre = noise(x, y);
+        std::array::from_fn(|i| {
+            let mut sum = i32::from(centre[i]) << 3;
+            for (dx, dy) in [
+                (0, 0),
+                (1, 0),
+                (2, 0),
+                (0, 1),
+                (2, 1),
+                (0, 2),
+                (1, 2),
+                (2, 2),
+            ] {
+                let near = noise(x + dx - 1, y + dy - 1)[i];
+                sum += (i32::from(near) - i32::from(centre[i])).signum();
+            }
+            sum as u8
+        })
     });
 }
