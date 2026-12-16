@@ -225,6 +225,15 @@ jobs:
       - name: Run headless cartridge fields with paraLLEl-RDP
         if: steps.scope.outputs.native != 'false'
         run: cargo test --locked -p pinch64-headless --features rdp,native-cpu --test cartridge_run -- --nocapture
+      - name: Run the rendered cartridge scenes with mirrored RDRAM and immediate publication
+        if: steps.scope.outputs.native != 'false'
+        # The scenes read back pixels, Z and hidden coverage after CPU and DMA writes.
+        shell: bash
+        run: |
+          scenes=(cargo test --locked -p pinch64-headless --features rdp,native-cpu --test cartridge_run -- scene coverage_restore --nocapture)
+          PARALLEL_RDP_ALLOW_EXTERNAL_HOST=0 "${scenes[@]}" 2>&1 | tee mirrored.log
+          grep -q "RDRAM mirrored" mirrored.log
+          PINCH64_RDP_DEFER=0 "${scenes[@]}"
       - name: Show the effective SDL configuration
         if: steps.scope.outputs.native != 'false'
         shell: bash
