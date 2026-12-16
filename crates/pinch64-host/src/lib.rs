@@ -33,6 +33,8 @@ pub use pacing::{Pacer, pace_for};
 pub use pinch64_core::{
     CONTROLLER_PAK_BYTES, GameBoyCartridge, GameBoyCartridgeError, GameBoyClock, GameBoyMapper,
 };
+#[cfg(feature = "rdp-load-draw-replay")]
+pub use render::LoadDrawReplayMode;
 #[cfg(feature = "rdp")]
 pub use render::{RenderError, Renderer};
 pub use storage::write_state;

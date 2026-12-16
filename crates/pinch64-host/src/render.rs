@@ -78,6 +78,16 @@ impl std::fmt::Display for RenderError {
 
 impl std::error::Error for RenderError {}
 
+/// Scratch-only comparison of texture-load publication behavior.
+#[cfg(feature = "rdp-load-draw-replay")]
+#[derive(Clone, Copy, Default, Eq, PartialEq)]
+pub enum LoadDrawReplayMode {
+    Serial,
+    #[default]
+    Joined,
+    JoinedWithoutInitialFlush,
+}
+
 /// A paraLLEl-RDP renderer serving one cartridge session.
 pub struct Renderer {
     rdp: Rdp,
@@ -101,6 +111,10 @@ pub struct Renderer {
     synced: bool,
     targets: WriteTargets,
     frame: Option<Scanout>,
+    #[cfg(feature = "rdp-load-draw-replay")]
+    pub(crate) load_draw_replay: LoadDrawReplayMode,
+    #[cfg(feature = "rdp-load-draw-replay-witness")]
+    pub(crate) witnessed_load_draw_replay: bool,
 }
 
 impl Renderer {
@@ -125,6 +139,10 @@ impl Renderer {
             synced: false,
             targets: WriteTargets::default(),
             frame: None,
+            #[cfg(feature = "rdp-load-draw-replay")]
+            load_draw_replay: LoadDrawReplayMode::default(),
+            #[cfg(feature = "rdp-load-draw-replay-witness")]
+            witnessed_load_draw_replay: false,
         })
     }
 
@@ -337,6 +355,8 @@ impl Renderer {
     ) -> Result<RdpDrawProgress, RenderError> {
         let capture = Self::take_capture(machine)?;
         let load_only = draw_budget.is_some() && capture.loads_only();
+        #[cfg(feature = "rdp-load-draw-replay")]
+        let load_only = load_only && self.load_draw_replay != LoadDrawReplayMode::Serial;
         let budget = draw_budget.filter(|&budget| {
             budget > 1 && (load_only || capture.draws_only()) && machine.can_extend_pending_draw()
         });
@@ -347,7 +367,14 @@ impl Renderer {
             // Keep the pass boundary. The first pass reads the synchronized
             // mirror even if guest DMA changes those bytes in the window.
             // Both passes complete behind the same host wait.
-            self.rdp.flush_commands().map_err(RenderError::Renderer)?;
+            #[cfg(feature = "rdp-load-draw-replay")]
+            let skip_load_flush =
+                load_only && self.load_draw_replay == LoadDrawReplayMode::JoinedWithoutInitialFlush;
+            #[cfg(not(feature = "rdp-load-draw-replay"))]
+            let skip_load_flush = false;
+            if !skip_load_flush {
+                self.rdp.flush_commands().map_err(RenderError::Renderer)?;
+            }
             let rdram = self.rdram.len();
             progress = machine.advance_pending_draw(budget, &targets, |registers, dirty| {
                 draw_avoids_dirty_pages(registers, dirty, rdram, load_only)
@@ -360,6 +387,10 @@ impl Renderer {
         }
         // Unrelated DMA pages stay recorded for the next ordinary sync.
         self.publish(machine, targets)?;
+        #[cfg(feature = "rdp-load-draw-replay-witness")]
+        if load_only && progress.joined {
+            self.witnessed_load_draw_replay = true;
+        }
         Ok(progress)
     }
 

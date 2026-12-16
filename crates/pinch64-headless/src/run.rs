@@ -18,6 +18,9 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+#[cfg(feature = "rdp-load-draw-replay")]
+mod load_draw_replay;
+
 /// A guest physical range whose bytes are digested after the last request.
 #[derive(Clone, Copy, Debug)]
 pub struct MemoryRange {
@@ -173,6 +176,53 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         None
     };
 
+    #[cfg(feature = "rdp-load-draw-replay")]
+    let full_route = std::env::var_os("PINCH64_RDP_LOAD_DRAW_FULL_ROUTE");
+    #[cfg(feature = "rdp-load-draw-replay")]
+    if let Some(checkpoint) = std::env::var_os("PINCH64_RDP_LOAD_DRAW_REPEAT_AT") {
+        if full_route.is_some() {
+            return Err("Select either the full-route or checkpoint load/draw replay".into());
+        }
+        if !options.render
+            || options.scanout.is_some()
+            || options.until_output.is_some()
+            || options.save_out.is_some()
+            || !options.memory.is_empty()
+        {
+            return Err("Load/draw replay needs --render and records its own output checks".into());
+        }
+        #[cfg(feature = "native-cpu")]
+        if options.native_cpu {
+            return Err("Load/draw replay requires the reference CPU path".into());
+        }
+        let checkpoint = checkpoint
+            .to_str()
+            .and_then(|value| value.parse().ok())
+            .ok_or("PINCH64_RDP_LOAD_DRAW_REPEAT_AT must be a request count")?;
+        load_draw_replay::run(&mut session, script.as_ref(), checkpoint, options.fields)?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    #[cfg(feature = "rdp-load-draw-replay")]
+    let full_route = if let Some(mode) = full_route {
+        use pinch64_host::LoadDrawReplayMode;
+        if !options.render {
+            return Err("Full-route load/draw replay requires --render".into());
+        }
+        #[cfg(feature = "native-cpu")]
+        if options.native_cpu {
+            return Err("Full-route load/draw replay requires the reference CPU path".into());
+        }
+        let (name, mode) = match mode.to_str() {
+            Some("serial") => ("serial", LoadDrawReplayMode::Serial),
+            Some("joined") => ("joined", LoadDrawReplayMode::Joined),
+            _ => return Err("PINCH64_RDP_LOAD_DRAW_FULL_ROUTE must be serial or joined".into()),
+        };
+        session.set_load_draw_replay(mode);
+        Some(name)
+    } else {
+        None
+    };
+
     #[cfg(feature = "native-cpu")]
     let mut native = options.native_cpu.then(pinch64_core::NativeCpu::default);
     let mut fields = Vec::new();
@@ -185,6 +235,10 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     let mut pcm = Sha256::new();
     let mut audio_frames = 0usize;
     let mut audio_incomplete = false;
+    #[cfg(feature = "rdp-load-draw-replay")]
+    let route_started = full_route.map(|mode| (mode, std::time::Instant::now()));
+    #[cfg(feature = "rdp-load-draw-replay")]
+    let mut route_prefix = None;
     for index in 0..options.fields {
         let run_reference = |session: &mut CartridgeSession| match &script {
             Some(script) => {
@@ -269,9 +323,28 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             scanout: digest,
             audio,
         });
+        #[cfg(feature = "rdp-load-draw-replay")]
+        if index + 1 == 3466 {
+            route_prefix = route_started.map(|(_, started)| started.elapsed());
+        }
         if halt.is_some() || found_output {
             break;
         }
+    }
+    #[cfg(feature = "rdp-load-draw-replay")]
+    if let Some((mode, started)) = route_started {
+        let total = started.elapsed().as_secs_f64();
+        // Emit both markers after the request loop so logging cannot affect the sample.
+        if let Some(prefix) = route_prefix {
+            eprintln!(
+                "RDP_LOAD_DRAW_FULL_ROUTE mode={mode} window=prefix requests=3466 seconds={:.6}",
+                prefix.as_secs_f64(),
+            );
+        }
+        eprintln!(
+            "RDP_LOAD_DRAW_FULL_ROUTE mode={mode} window=total requests={} seconds={total:.6}",
+            fields.len(),
+        );
     }
 
     // `None` marks a range that is not observable guest memory, such as one

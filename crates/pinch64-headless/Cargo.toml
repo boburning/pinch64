@@ -22,3 +22,5 @@ sha2.workspace = true
 native-cpu = ["pinch64-host/native-cpu"]
 # Render and scan out cartridge fields with paraLLEl-RDP (Vulkan) in `cartridge run`.
 rdp = ["pinch64-host/rdp"]
+rdp-load-draw-replay = ["rdp", "pinch64-host/rdp-load-draw-replay"]
+rdp-load-draw-replay-witness = ["rdp-load-draw-replay", "pinch64-host/rdp-load-draw-replay-witness"]

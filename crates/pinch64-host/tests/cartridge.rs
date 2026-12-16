@@ -1384,6 +1384,43 @@ mod rendered {
 
     #[test]
     fn a_texture_load_and_following_draw_observe_ordered_depth_versions() {
+        check_ordered_depth_versions(|_| {}, |_, _| {});
+    }
+
+    #[test]
+    #[cfg(feature = "rdp-load-draw-replay")]
+    fn load_draw_without_initial_flush_preserves_source_depth_and_restore() {
+        check_ordered_depth_versions(
+            |session| {
+                session.set_load_draw_replay(
+                    pinch64_host::LoadDrawReplayMode::JoinedWithoutInitialFlush,
+                );
+            },
+            |session, _expected_join| {
+                #[cfg(feature = "rdp-load-draw-replay-witness")]
+                assert_eq!(session.witnessed_load_draw_replay(), _expected_join);
+                let checkpoint = session.snapshot().expect("output is already published");
+                assert_eq!(
+                    session.run_field(ControllerState::default()),
+                    CartridgeField::Field
+                );
+                let frame = session.take_frame().expect("rendered field");
+                let state = session.machine().state_digest();
+                session.restore(&checkpoint).unwrap();
+                assert_eq!(
+                    session.run_field(ControllerState::default()),
+                    CartridgeField::Field
+                );
+                assert_eq!(session.take_frame(), Some(frame));
+                assert_eq!(session.machine().state_digest(), state);
+            },
+        );
+    }
+
+    fn check_ordered_depth_versions(
+        configure: impl Fn(&mut CartridgeSession),
+        verify_completion: impl Fn(&mut CartridgeSession, bool),
+    ) {
         const TEX: u32 = 0x0020_0000;
         const STRIDE: u32 = 32 * 2;
         const BLEND_LIST: u32 = RDP_LIST + 0x40;
@@ -1485,6 +1522,7 @@ mod rendered {
             let renderer = Renderer::new().unwrap();
             eprintln!("paraLLEl-RDP device: {}", renderer.rdp().device());
             assert!(session.attach_renderer(renderer));
+            configure(&mut session);
             assert_eq!(
                 session.run_field(ControllerState::default()),
                 CartridgeField::Field
@@ -1516,6 +1554,7 @@ mod rendered {
                 [0xf8, 1, 0xf8, 1, 0xf8, 1, 0xf8, 1],
                 "TMEM has the pre-DMA texture"
             );
+            verify_completion(&mut session, dma == TEX);
         }
     }
 

@@ -739,4 +739,34 @@ impl CartridgeSession {
     pub fn take_frame(&mut self) -> Option<pinch64_rdp::Scanout> {
         self.renderer.as_mut()?.take_frame()
     }
+
+    /// Scratch checkpoint replay control. The ordinary draw/draw policy stays enabled.
+    #[cfg(feature = "rdp-load-draw-replay")]
+    pub fn set_load_draw_replay(&mut self, mode: crate::LoadDrawReplayMode) {
+        let renderer = self.renderer.as_mut().expect("rendered checkpoint replay");
+        renderer.load_draw_replay = mode;
+        #[cfg(feature = "rdp-load-draw-replay-witness")]
+        {
+            renderer.witnessed_load_draw_replay = false;
+        }
+    }
+
+    /// Check that checkpoint rebuilds choose the same device and RDRAM mode.
+    #[cfg(feature = "rdp-load-draw-replay")]
+    pub fn load_draw_replay_device(&self) -> &pinch64_rdp::DeviceInfo {
+        self.renderer
+            .as_ref()
+            .expect("rendered checkpoint replay")
+            .rdp()
+            .device()
+    }
+
+    /// Whether this proof arm published a joined texture load and draw.
+    #[cfg(feature = "rdp-load-draw-replay-witness")]
+    pub fn witnessed_load_draw_replay(&self) -> bool {
+        self.renderer
+            .as_ref()
+            .expect("rendered checkpoint replay")
+            .witnessed_load_draw_replay
+    }
 }

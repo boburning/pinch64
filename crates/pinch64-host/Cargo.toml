@@ -17,3 +17,5 @@ pinch64-rdp = { path = "../pinch64-rdp", optional = true }
 [features]
 native-cpu = ["pinch64-core/native-cpu"]
 rdp = ["dep:pinch64-rdp", "pinch64-core/rdp-output-window"]
+rdp-load-draw-replay = ["rdp"]
+rdp-load-draw-replay-witness = ["rdp-load-draw-replay"]
