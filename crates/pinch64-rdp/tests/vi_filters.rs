@@ -502,11 +502,14 @@ fn antialiasing_blends_partial_coverage_toward_full_neighbors() {
     }
 }
 
-/// Neighbor fetches below the last line of a frame that ends at the top of
-/// RDRAM read zero, with zero coverage, rather than the start of RAM
-/// (angrylion `rdram_read_idx16` and `rdram_read_pair16` above the installed
-/// size). The dither filter then counts a lower neighbor below every
-/// channel, and the antialiasing filter finds no full lower neighbor.
+/// Fetches past the top of RDRAM read zero, with zero coverage, rather than
+/// the start of RAM (angrylion `rdram_read_idx16` and `rdram_read_pair16`
+/// above the installed size). Below a frame that ends there, the dither
+/// filter counts a lower neighbor below every channel and the antialiasing
+/// filter finds no full lower neighbor. A frame that runs two lines past
+/// the end shows its zero coverage directly: those pixels blend fully
+/// toward their full upper neighbors, where the mirrored hidden bits would
+/// give coverage 3.
 #[test]
 fn filters_read_zero_below_a_frame_that_ends_at_the_top_of_rdram() {
     use pinch64_rdp::RDRAM_BASE_BYTES;
@@ -516,23 +519,28 @@ fn filters_read_zero_below_a_frame_that_ends_at_the_top_of_rdram() {
     let end = RDRAM_BASE_BYTES as u32;
     let base = end - rows * width * 2;
     let colour = |x: u32, y: u32| [0, 1, 2].map(|s| (hash(x, y, s) % 30 + 1) as u8);
-    let coverage = |x: u32, y: u32| {
+    let written = |x: u32, y: u32| {
         let h = hash(x, y, 7) % 16;
         if h < 9 { 7 } else { h - 9 }
     };
     // Below the frame nothing answers.
-    let stored = |x: u32, y: u32| (y < rows).then(|| (colour(x, y), coverage(x, y)));
+    let stored = |x: u32, y: u32| (y < rows).then(|| (colour(x, y), written(x, y)));
     let channels = |x, y| stored(x, y).map_or([0; 3], |(c, _)| c);
-    let full = |x, y| stored(x, y).is_some_and(|(_, cvg)| cvg == 7);
+    let coverage = |x, y| stored(x, y).map_or(0, |(_, cvg)| cvg);
+    let full = |x, y| coverage(x, y) == 7;
 
-    for control in [AA_REPLICATE | DITHER_FILTER, AA_RESAMPLE_EXTRA] {
+    for (control, past) in [
+        (AA_REPLICATE | DITHER_FILTER, 0),
+        (AA_RESAMPLE_EXTRA, 0),
+        (AA_RESAMPLE_EXTRA, 2),
+    ] {
         let mut rdp = renderer();
         let mut bytes = Vec::with_capacity((width * rows * 2) as usize);
         let mut hidden = Vec::with_capacity((width * rows) as usize);
         for y in 0..rows {
             for x in 0..width {
                 let [r, g, b] = colour(x, y).map(u16::from);
-                let cvg = coverage(x, y);
+                let cvg = written(x, y);
                 bytes.extend((r << 11 | g << 6 | b << 1 | (cvg >> 2) as u16).to_be_bytes());
                 hidden.push((cvg & 3) as u8);
             }
@@ -546,11 +554,11 @@ fn filters_read_zero_below_a_frame_that_ends_at_the_top_of_rdram() {
         rdp.write_hidden_rdram(0, &vec![3; (width * 2) as usize])
             .unwrap();
         program_vi(&mut rdp, TYPE_16 | control, width, 0x400, 0x400);
-        rdp.set_vi_register(ViRegister::Origin, base + width * 2)
-            .unwrap();
+        let origin = base + (1 + past) * width * 2;
+        rdp.set_vi_register(ViRegister::Origin, origin).unwrap();
         let scanout = rdp.scanout().unwrap();
         assert_window(&scanout, |x, line| {
-            let y = line + 1;
+            let y = line + 1 + past;
             let centre = channels(x, y);
             if control & DITHER_FILTER != 0 {
                 // Replicate mode treats every pixel as fully covered.
