@@ -309,6 +309,13 @@ impl Rdp {
             .map_err(CommandError::Renderer)
     }
 
+    #[cfg(feature = "rdp-publication-probe")]
+    #[doc(hidden)]
+    pub fn probe_flush(&mut self) -> Result<(), RdpError> {
+        // SAFETY: the renderer is live and its exclusive borrow rules out host access.
+        check(unsafe { ffi::p64_rdp_probe_flush(self.raw.as_ptr()) })
+    }
+
     /// Retires all submitted work, then grants host access to RDRAM in guest byte
     /// order. Host writes are published to the renderer when the guard drops.
     /// If publishing fails, the renderer stays in host-access state and rejects

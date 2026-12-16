@@ -20,5 +20,6 @@ sha2 = { version = "0.11.3", default-features = false }
 
 [features]
 native-cpu = ["pinch64-host/native-cpu"]
+rdp-publication-probe = ["rdp", "pinch64-host/rdp-publication-probe"]
 # Render and scan out cartridge fields with paraLLEl-RDP (Vulkan) in `cartridge run`.
 rdp = ["pinch64-host/rdp"]

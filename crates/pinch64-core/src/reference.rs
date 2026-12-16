@@ -39,6 +39,87 @@ enum InstructionFlow {
     },
 }
 
+#[cfg(feature = "rdp-publication-probe")]
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub enum RdpPublicationProbe {
+    Load(u64),
+    Draw(u64),
+    BeforeCpuOrDevice(u64, RdpPublicationCpuStop),
+    BeforeRspEffect(u64, RdpPublicationRspStop),
+    BeforeDpcFetch(u64),
+}
+
+#[cfg(feature = "rdp-publication-probe")]
+impl RdpPublicationProbe {
+    pub fn retired(self) -> u64 {
+        match self {
+            Self::Load(retired)
+            | Self::Draw(retired)
+            | Self::BeforeCpuOrDevice(retired, _)
+            | Self::BeforeRspEffect(retired, _)
+            | Self::BeforeDpcFetch(retired) => retired,
+        }
+    }
+
+    pub fn joined(self) -> bool {
+        matches!(self, Self::Load(_) | Self::Draw(_))
+    }
+}
+
+#[cfg(feature = "rdp-publication-probe")]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum RdpPublicationMode {
+    #[default]
+    BoundaryProbe,
+    JoinLoad,
+    DisjointDma,
+    JoinLoadWithDisjointDma,
+    JoinDrawWithDisjointDma,
+    JoinDrawAcrossDisjointPages,
+}
+
+#[cfg(feature = "rdp-publication-probe")]
+pub struct RdpPublicationProgress {
+    pub outcome: RdpPublicationProbe,
+    pub stall_ticks: u64,
+    pub dma_read_beats: u64,
+    pub dma_write_beats: u64,
+    pub tile_after_dma: Option<crate::dp::RdpLoadTileSourceObservation>,
+    pub draw_after_dma: Option<crate::dp::RdpDrawSourceObservation>,
+}
+
+#[cfg(feature = "rdp-publication-probe")]
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub enum RdpPublicationCpuStop {
+    Request,
+    TickCap,
+    DueDevice,
+    SpDma,
+    DmaDrawOverlap,
+    DmaLayout,
+    CpuControl,
+    InstructionFetch,
+    Instruction(u8),
+    Special(u8),
+    Cop0(u8, u8),
+    UncachedWord(u16, u8),
+    DataAddress(u8),
+    DataMiss(u8),
+}
+
+#[cfg(feature = "rdp-publication-probe")]
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub enum RdpPublicationRspStop {
+    DpcCommand(u8),
+    Dma {
+        to_rdram: bool,
+        overlap: crate::sp_dma::SpDmaDrawOverlap,
+    },
+    Cop0Read(u8),
+    Cop0Write(u8),
+    Instruction(u8),
+}
+
 impl Machine {
     /// Execute covered instructions until the first requested stop or fault.
     pub fn run(&mut self, request: RunRequest) -> RunReport {
@@ -114,17 +195,7 @@ impl Machine {
                     continue;
                 }
             }
-            if let Some(stall) = self.cpu_stall.as_mut().filter(|stall| stall.pending > 0) {
-                // A stall tick: no instruction issues and no interrupt is
-                // taken, but timers, devices and the RSP advance.
-                stall.pending -= 1;
-                let time = self
-                    .cpu
-                    .time
-                    .checked_next()
-                    .expect("the request boundary checked the next tick");
-                self.cpu.time = time;
-                self.advance_tick(time, false);
+            if self.advance_cpu_stall() {
                 if let Err(exit) = self.advance_rsp_clock() {
                     break exit;
                 }
@@ -168,7 +239,7 @@ impl Machine {
             }
             #[cfg(feature = "native-cpu")]
             let prior_slot = if NATIVE { self.cpu.delay_slot } else { None };
-            match self.step::<INTEGER_IR>() {
+            match self.step::<INTEGER_IR, false>() {
                 Ok(used_ir) => {
                     retired += 1;
                     ir_retired += u64::from(used_ir);
@@ -207,7 +278,344 @@ impl Machine {
         }
     }
 
-    fn step<const INTEGER_IR: bool>(&mut self) -> Result<bool, ExecutionExit> {
+    #[cfg(feature = "rdp-publication-probe")]
+    #[doc(hidden)]
+    pub fn probe_pending_rsp_draw(
+        &mut self,
+        request: RunRequest,
+        ranges: &[std::ops::Range<usize>],
+        mode: RdpPublicationMode,
+    ) -> RdpPublicationProgress {
+        assert!(self.can_probe_rsp_draw_publication());
+        self.device_deadline = self.next_device_deadline();
+        self.idle_hint = false;
+        // Bound the experimental interval independently of the case's budget.
+        const PROBE_TICKS: u64 = 1024;
+        let mut retired = 0;
+        let mut stall_ticks = 0;
+        let mut dma_read_beats = 0;
+        let mut dma_write_beats = 0;
+        let mut dma_write_hull: Option<Range<usize>> = None;
+        let mut tile_after_dma = None;
+        let mut draw_after_dma = None;
+        let outcome = 'window: {
+            for _ in 0..PROBE_TICKS {
+                // Keep enough room to finish a guarded RSP hold before an external
+                // PC, event or budget boundary. Ordinary run then decides that exit.
+                let next_pc = self
+                    .cpu
+                    .delay_slot
+                    .map_or(VirtualAddress(self.cpu.pc.0.wrapping_add(4)), |slot| {
+                        slot.resume_pc
+                    });
+                if request.boundary(&self.cpu, retired).is_some()
+                    || retired + 1 >= request.instruction_budget
+                    || request.stop_at == Some(next_pc)
+                    || request
+                        .event_at
+                        .is_some_and(|at| at.ticks() <= self.cpu.time.ticks() + 1)
+                {
+                    break 'window RdpPublicationProbe::BeforeCpuOrDevice(
+                        retired,
+                        RdpPublicationCpuStop::Request,
+                    );
+                }
+                let dma_beat = match self.probe_device_tick(ranges, mode) {
+                    Ok(beat) => beat,
+                    Err(stop) => {
+                        break 'window RdpPublicationProbe::BeforeCpuOrDevice(retired, stop);
+                    }
+                };
+                if self.advance_cpu_stall() {
+                    stall_ticks += 1;
+                } else {
+                    if let Err(stop) = self.probe_register_tick(request.stop_at) {
+                        break 'window RdpPublicationProbe::BeforeCpuOrDevice(retired, stop);
+                    }
+                    // The warmed instruction has no backing-memory effect or nested delay slot.
+                    self.step::<false, true>().expect("qualified register step");
+                    retired += 1;
+                }
+                if let Some(beat) = dma_beat
+                    && let Some(backing) = beat.backing
+                {
+                    dma_write_beats += u64::from(beat.to_rdram);
+                    dma_read_beats += u64::from(!beat.to_rdram);
+                    if beat.to_rdram {
+                        let hull = dma_write_hull.get_or_insert(backing.clone());
+                        hull.start = hull.start.min(backing.start);
+                        hull.end = hull.end.max(backing.end);
+                    }
+                }
+                let time = self.cpu.time;
+                if self
+                    .rsp
+                    .as_ref()
+                    .is_some_and(|rsp| rsp.cpu_clock_tick_due(time))
+                    && let Some((rsp, mut dpc)) = self.rsp_with_dpc()
+                {
+                    dpc.probe_ranges = Some(ranges);
+                    dpc.probe_dma_write_hull = dma_write_hull.as_ref();
+                    dpc.probe_join_load = matches!(
+                        mode,
+                        RdpPublicationMode::JoinLoad | RdpPublicationMode::JoinLoadWithDisjointDma
+                    ) && dma_write_beats == 0;
+                    dpc.probe_join_draw = matches!(
+                        mode,
+                        RdpPublicationMode::JoinDrawWithDisjointDma
+                            | RdpPublicationMode::JoinDrawAcrossDisjointPages
+                    );
+                    dpc.probe_join_dirty_draw =
+                        mode == RdpPublicationMode::JoinDrawAcrossDisjointPages;
+                    dpc.probe_allow_dma_start = matches!(
+                        mode,
+                        RdpPublicationMode::DisjointDma
+                            | RdpPublicationMode::JoinLoadWithDisjointDma
+                            | RdpPublicationMode::JoinDrawWithDisjointDma
+                            | RdpPublicationMode::JoinDrawAcrossDisjointPages
+                    );
+                    if let Err(ExecutionExit::RspUnsupportedInstruction { word, .. }) =
+                        rsp.cpu_clock_tick(&mut dpc)
+                    {
+                        tile_after_dma = dpc.probe_blocked_texture;
+                        draw_after_dma = dpc.probe_blocked_draw;
+                        // The earlier CPU and device work is already retired.
+                        // Ordinary run will retry the owed RSP tick after publication.
+                        let outcome = if dpc.probe_conflicting_fetch {
+                            RdpPublicationProbe::BeforeDpcFetch(retired)
+                        } else {
+                            use RdpPublicationRspStop as Stop;
+                            let opcode = (word >> 26) as u8;
+                            let register = ((word >> 11) & 31) as u8;
+                            let rs = (word >> 21) & 31;
+                            let effect = dpc.probe_dma.unwrap_or(
+                                match (dpc.probe_blocked_opcode, opcode, rs) {
+                                    (Some(opcode), _, _) => Stop::DpcCommand(opcode),
+                                    (None, 0x10, 0) => Stop::Cop0Read(register),
+                                    (None, 0x10, 4) => Stop::Cop0Write(register),
+                                    _ => Stop::Instruction(opcode),
+                                },
+                            );
+                            RdpPublicationProbe::BeforeRspEffect(retired, effect)
+                        };
+                        break 'window outcome;
+                    }
+                    if dpc.probe_load {
+                        break 'window RdpPublicationProbe::Load(retired);
+                    }
+                    if dpc.probe_draw {
+                        draw_after_dma = dpc.probe_blocked_draw;
+                        break 'window RdpPublicationProbe::Draw(retired);
+                    }
+                }
+            }
+            RdpPublicationProbe::BeforeCpuOrDevice(retired, RdpPublicationCpuStop::TickCap)
+        };
+        RdpPublicationProgress {
+            outcome,
+            stall_ticks,
+            dma_read_beats,
+            dma_write_beats,
+            tile_after_dma,
+            draw_after_dma,
+        }
+    }
+
+    #[cfg(feature = "rdp-publication-probe")]
+    fn probe_device_tick(
+        &self,
+        draw_ranges: &[Range<usize>],
+        mode: RdpPublicationMode,
+    ) -> Result<Option<crate::sp_dma::SpDmaBeat>, RdpPublicationCpuStop> {
+        use RdpPublicationCpuStop as Stop;
+        let time = self.cpu.time.ticks();
+        if time.saturating_add(1) >= self.device_deadline {
+            return Err(Stop::DueDevice);
+        }
+        let Some(rsp) = self.rsp.as_ref().filter(|rsp| rsp.dma_active()) else {
+            return Ok(None);
+        };
+        if !matches!(
+            mode,
+            RdpPublicationMode::DisjointDma
+                | RdpPublicationMode::JoinLoadWithDisjointDma
+                | RdpPublicationMode::JoinDrawWithDisjointDma
+                | RdpPublicationMode::JoinDrawAcrossDisjointPages
+        ) {
+            return Err(Stop::SpDma);
+        }
+        let time = crate::GuestTime::from_ticks(time + 1);
+        let layout = self
+            .ri
+            .as_ref()
+            .map_or(crate::ri::RdramMap::Linear(self.ram.len()), |ri| {
+                ri.memory_map(self.ram.len(), time)
+            });
+        if !layout.is_identity(self.ram.len()) {
+            return Err(Stop::DmaLayout);
+        }
+        let beat = rsp.probe_due_dma_beat(layout);
+        if let Some(backing) = beat.as_ref().and_then(|beat| beat.backing.as_ref())
+            && draw_ranges
+                .iter()
+                .any(|draw| backing.start < draw.end && draw.start < backing.end)
+        {
+            return Err(Stop::DmaDrawOverlap);
+        }
+        Ok(beat)
+    }
+
+    #[cfg(feature = "rdp-publication-probe")]
+    fn probe_register_tick(
+        &self,
+        stop_at: Option<VirtualAddress>,
+    ) -> Result<(), RdpPublicationCpuStop> {
+        use crate::integer_ir::Action;
+        use RdpPublicationCpuStop as Stop;
+        let Some(cop0) = self.cop0.as_ref() else {
+            return Err(Stop::CpuControl);
+        };
+        if cop0.tlb_shut_down()
+            || cop0.interrupt_ready(self.rcp_interrupt_requested())
+            || !self.cpu.pc.is_kseg0()
+            || !self.cpu.pc.0.is_multiple_of(4)
+            || cop0.address_mode().0 != OperatingMode::Kernel
+        {
+            return Err(Stop::CpuControl);
+        }
+        let word = Self::cached_kernel_physical(cop0, self.cpu.pc, Access::Fetch)
+            .and_then(|physical| self.icache.as_ref()?.read(self.cpu.pc, physical))
+            .ok_or(Stop::InstructionFetch)?;
+        let opcode = (word >> 26) as u8;
+        match IntegerOp::lower(word, Some(cop0)) {
+            Some(IntegerOp(Action::Write { .. })) => Ok(()),
+            Some(IntegerOp(Action::MoveCop0 { transfer, .. }))
+                if !transfer.write
+                    && !transfer.doubleword
+                    && matches!(transfer.register, 9 | 12) =>
+            {
+                // Count and Status depend on guest time and COP0 state, not RDP output.
+                Ok(())
+            }
+            Some(IntegerOp(Action::MoveCop0 { gpr, transfer }))
+                if transfer.write && !transfer.doubleword && transfer.register == 12 =>
+            {
+                let mut after = *cop0;
+                if after.write_word(12, self.cpu.gpr[gpr], self.cpu.time)
+                    && after.address_mode() == cop0.address_mode()
+                    && !after.interrupt_ready(self.rcp_interrupt_requested())
+                {
+                    Ok(())
+                } else {
+                    Err(Stop::Cop0(4, 12))
+                }
+            }
+            Some(IntegerOp(
+                Action::Branch {
+                    likely: false,
+                    link: false,
+                    ..
+                }
+                | Action::DirectJump { .. }
+                | Action::RegisterJump { .. },
+            )) if self.cpu.delay_slot.is_none() => Ok(()),
+            Some(IntegerOp(Action::Branch {
+                likely: true,
+                link: false,
+                ..
+            })) if self.cpu.delay_slot.is_none() => {
+                // The earlier request check covers PC+4. A likely branch can
+                // additionally skip the slot and resume at PC+8 in this tick.
+                if stop_at == Some(VirtualAddress(self.cpu.pc.0.wrapping_add(8))) {
+                    return Err(Stop::Request);
+                }
+                Ok(())
+            }
+            Some(IntegerOp(Action::Load {
+                base,
+                displacement,
+                width,
+                ..
+            })) => self.probe_data_hit(cop0, base, displacement, width, Access::Load, opcode),
+            Some(IntegerOp(Action::Store {
+                base,
+                displacement,
+                width,
+                ..
+            })) => self.probe_data_hit(cop0, base, displacement, width, Access::Store, opcode),
+            _ if opcode == 0 => Err(Stop::Special((word & 63) as u8)),
+            _ if opcode == 0x10 => Err(Stop::Cop0(
+                ((word >> 21) & 31) as u8,
+                ((word >> 11) & 31) as u8,
+            )),
+            _ => Err(Stop::Instruction(opcode)),
+        }
+    }
+
+    #[cfg(feature = "rdp-publication-probe")]
+    fn probe_data_hit(
+        &self,
+        cop0: &Cop0,
+        base: crate::integer_ir::Operand,
+        displacement: i16,
+        width: DataWidth,
+        access: Access,
+        opcode: u8,
+    ) -> Result<(), RdpPublicationCpuStop> {
+        use RdpPublicationCpuStop as Stop;
+        let address = VirtualAddress(
+            base.evaluate(&self.cpu.gpr)
+                .wrapping_add_signed(i64::from(displacement)),
+        );
+        let bytes = match width {
+            DataWidth::Byte => 1,
+            DataWidth::Halfword => 2,
+            DataWidth::Word => 4,
+            DataWidth::Doubleword => 8,
+        };
+        if !address.0.is_multiple_of(bytes as u64)
+            || cop0.reverse_endian()
+            || self.mi_repeat_active()
+            || self.mi_upper_active()
+        {
+            return Err(Stop::DataAddress(opcode));
+        }
+        if matches!(access, Access::Load)
+            && bytes == 4
+            && let Some(physical) = address.kseg1_physical()
+        {
+            use crate::rsp::Rsp;
+            if self.rsp.is_some()
+                && Rsp::register_address(physical) == Some(Rsp::SP_STATUS)
+                && !cop0.watch_matches(physical, access)
+            {
+                // The ordinary read samples SP state before this tick's SP issue.
+                // It still charges the modeled uncached stall.
+                return Ok(());
+            }
+            return Err(Stop::UncachedWord(
+                (physical.0 >> 16) as u16,
+                (physical.0 & 0x1c) as u8,
+            ));
+        }
+        if !address.is_kseg0() {
+            return Err(Stop::DataAddress(opcode));
+        }
+        let physical = Self::cached_kernel_physical(cop0, address, access)
+            .filter(|&physical| {
+                !cop0.watch_matches(physical, access) && self.rdram_range(physical, bytes).is_some()
+            })
+            .ok_or(Stop::DataAddress(opcode))?;
+        self.dcache
+            .as_ref()
+            .filter(|cache| cache.miss_stall(address, physical) == 0)
+            .map(|_| ())
+            .ok_or(Stop::DataMiss(opcode))
+    }
+
+    fn step<const INTEGER_IR: bool, const PROBE_DRAW: bool>(
+        &mut self,
+    ) -> Result<bool, ExecutionExit> {
         self.stall_accrued = 0;
         let time = self
             .cpu
@@ -387,10 +795,27 @@ impl Machine {
         if let Some(stall) = self.cpu_stall.as_mut() {
             stall.pending = self.stall_accrued;
         }
-        if !self.rdp_output_pending() {
+        if PROBE_DRAW || !self.rdp_output_pending() {
             self.advance_tick(time, true);
         }
         Ok(used_ir)
+    }
+
+    /// Pay an owed CPU stall tick before advancing the RSP. The request has
+    /// already checked the next tick, and no instruction or interrupt issues.
+    fn advance_cpu_stall(&mut self) -> bool {
+        let Some(stall) = self.cpu_stall.as_mut().filter(|stall| stall.pending > 0) else {
+            return false;
+        };
+        stall.pending -= 1;
+        let time = self
+            .cpu
+            .time
+            .checked_next()
+            .expect("the request checked the next tick");
+        self.cpu.time = time;
+        self.advance_tick(time, false);
+        true
     }
 
     /// Clocks a CPU-clocked RSP for the tick at the current time. Its DPC moves

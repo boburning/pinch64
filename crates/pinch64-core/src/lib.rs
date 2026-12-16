@@ -47,6 +47,8 @@ pub use dp::{
     HIDDEN_RDRAM_POWER_ON, RDP_TMEM_BYTES, RdpCapture, RdpCommand, RdpCompletion,
     RdpCompletionError, RdpHiddenWrite, RdpOutput, RdpStateRecord, RdpWrite,
 };
+#[cfg(feature = "rdp-publication-probe")]
+pub use dp::{RdpDrawSourceObservation, RdpLoadTileSourceObservation};
 pub use execution::{
     Access, ExecutionExit, IntegerIrReport, RunReport, RunRequest, SoftwareException, TlbFault,
 };
@@ -56,6 +58,14 @@ pub use m1::{
     GameBoyCartridge, GameBoyCartridgeError, GameBoyClock, GameBoyMapper, SnapshotError,
     VideoError, VideoFrame,
 };
+#[cfg(feature = "rdp-publication-probe")]
+pub use reference::{
+    RdpPublicationCpuStop, RdpPublicationMode, RdpPublicationProbe, RdpPublicationProgress,
+    RdpPublicationRspStop,
+};
+#[cfg(feature = "rdp-publication-probe")]
+pub use sp_dma::SpDmaDrawOverlap;
+
 pub use machine::{CpuObservation, DelaySlot, GuestTime, Machine, PhysicalAddress, VirtualAddress};
 
 pub use ri::ExpansionPakError;

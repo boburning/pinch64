@@ -295,6 +295,16 @@ impl Default for RdpState {
 }
 
 impl RdpState {
+    fn memory_inputs(&self) -> RdpMemoryInputs {
+        let mut setup = RdpMemoryInputs::default();
+        for (slot, word) in self.words.iter().copied().enumerate() {
+            if self.framed & (1 << slot) != 0 {
+                setup.observe((word >> 32) as u32, word as u32);
+            }
+        }
+        setup
+    }
+
     fn record(&mut self, command: &[u32]) {
         let (high, low) = (command[0], command[1]);
         let opcode = high >> 24 & 0x3f;
@@ -334,6 +344,145 @@ impl RdpState {
             hash.update(&self.tmem[..]);
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub enum RdpLoadTileSourceObservation {
+    Disjoint,
+    OverlappingHull,
+    Unsupported,
+}
+
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub enum RdpDrawSourceObservation {
+    SeparatePages,
+    SeparateBytes,
+    OverlappingHull,
+    Unsupported,
+}
+
+pub(crate) fn share_written_pages(
+    left: &std::ops::Range<usize>,
+    right: &std::ops::Range<usize>,
+) -> bool {
+    use crate::hidden_rdram::WRITTEN_PAGE_BYTES as PAGE;
+    left.start / PAGE < right.end.div_ceil(PAGE) && right.start / PAGE < left.end.div_ceil(PAGE)
+}
+
+#[derive(Default)]
+struct RdpMemoryInputs {
+    image: Option<(u32, u32)>,
+    tiles: [Option<u32>; 8],
+    color: Option<(u32, u32)>,
+    depth: Option<u32>,
+    scissor_yhi: Option<u32>,
+}
+
+impl RdpMemoryInputs {
+    fn observe(&mut self, high: u32, low: u32) {
+        match high >> 24 & 0x3f {
+            0x3d => self.image = Some((high, low)),
+            SET_TILE => self.tiles[(low >> 24 & 7) as usize] = Some(high),
+            0x3f => self.color = Some((high, low)),
+            0x3e => self.depth = Some(low & 0xff_ffff),
+            0x2d => self.scissor_yhi = Some(low & 0xfff),
+            _ => {}
+        }
+    }
+
+    /// Classifies the dirty hull against a full scissored framebuffer and Z
+    /// buffer. Shaders load a coarse tile before narrower per-pixel tests.
+    /// Byte separation also covers hidden values since both planes and the
+    /// observed DMA writes are halfword aligned.
+    fn draw_source(
+        &self,
+        dirty: &std::ops::Range<usize>,
+        rdram_len: usize,
+    ) -> RdpDrawSourceObservation {
+        use RdpDrawSourceObservation as Source;
+        let (Some((color, address)), Some(depth), Some(yhi)) =
+            (self.color, self.depth, self.scissor_yhi)
+        else {
+            return Source::Unsupported;
+        };
+        let color_bpp = match color >> 19 & 31 {
+            2 => 2,
+            3 => 4,
+            _ => return Source::Unsupported,
+        };
+        let width = (color & 1023) as usize + 1;
+        let pixels = width * ((yhi >> 2) as usize + 1);
+        let color_start = (address & 0xff_ffff) as usize;
+        let depth_start = depth as usize;
+        let color = color_start..color_start + pixels * color_bpp;
+        let depth = depth_start..depth_start + pixels * 2;
+        if !color_start.is_multiple_of(8)
+            || !depth_start.is_multiple_of(8)
+            || color.end > rdram_len
+            || depth.end > rdram_len
+            || (color.start < depth.end && depth.start < color.end)
+        {
+            return Source::Unsupported;
+        }
+        let overlaps =
+            |range: &std::ops::Range<usize>| range.start < dirty.end && dirty.start < range.end;
+        if overlaps(&color) || overlaps(&depth) {
+            Source::OverlappingHull
+        } else if share_written_pages(&color, dirty) || share_written_pages(&depth, dirty) {
+            Source::SeparateBytes
+        } else {
+            Source::SeparatePages
+        }
+    }
+
+    /// Logical bytes a pinned paraLLEl-RDP RGBA16 Load Tile may sample, rounded to
+    /// complete 8-byte groups relative to each row's first requested pixel.
+    /// A strided source is conservatively treated as one enclosing range.
+    fn rgba16_source_hull(
+        &self,
+        high: u32,
+        low: u32,
+        rdram_len: usize,
+    ) -> Option<std::ops::Range<usize>> {
+        let (image, address) = self.image?;
+        let tile = self.tiles[(low >> 24 & 7) as usize]?;
+        if (image >> 19 & 31) != 2 || (tile >> 19 & 31) != 2 {
+            return None;
+        }
+        let width = ((image & 1023) + 1) as usize;
+        let address = (address & 0xff_ffff) as usize;
+        let slo = (high >> 14 & 1023) as usize;
+        let shi = (low >> 14 & 1023) as usize;
+        let tlo = (high >> 2 & 1023) as usize;
+        let thi = (low >> 2 & 1023) as usize;
+        let rows = thi.checked_sub(tlo)? + 1;
+        let pixels = (shi.checked_sub(slo)? + 1).next_multiple_of(4);
+        if slo + pixels > width {
+            return None;
+        }
+        let row_bytes = pixels * 2;
+        let tile_pitch = ((tile >> 9 & 0x1ff) as usize) * 8;
+        let tmem_coverage = tile_pitch.max(row_bytes);
+        if tmem_coverage * rows > 4096 && 4096 / tmem_coverage < 2 {
+            return None;
+        }
+        let start = address + 2 * (width * tlo + slo);
+        let end = address + 2 * (width * thi + slo) + row_bytes;
+        (end <= rdram_len).then_some(start..end)
+    }
+}
+
+struct PendingDrawInspection<'a> {
+    join_load: bool,
+    join_draw: bool,
+    join_dirty_draw: bool,
+    load: &'a mut bool,
+    draw: &'a mut bool,
+    blocked_opcode: &'a mut Option<u8>,
+    dma_write_hull: Option<&'a std::ops::Range<usize>>,
+    blocked_texture: &'a mut Option<RdpLoadTileSourceObservation>,
+    blocked_draw: &'a mut Option<RdpDrawSourceObservation>,
+    rdram_len: usize,
 }
 
 /// Commands the guest submitted since the previous drain, in submission order.
@@ -472,8 +621,20 @@ impl Dpc {
         register: u32,
         value: u32,
         time: GuestTime,
+        fetch: impl FnMut(u32, bool) -> Option<[u8; 8]>,
+        submitter: Submitter,
+    ) -> bool {
+        self.write_inner(register, value, time, fetch, submitter, None)
+    }
+
+    fn write_inner(
+        &mut self,
+        register: u32,
+        value: u32,
+        time: GuestTime,
         mut fetch: impl FnMut(u32, bool) -> Option<[u8; 8]>,
         submitter: Submitter,
+        pending_draw_load: Option<PendingDrawInspection<'_>>,
     ) -> bool {
         let mut cursor = self.cursor;
         let (mut xbus, mut freeze, mut flush) = (self.xbus, self.freeze, self.flush);
@@ -565,11 +726,99 @@ impl Dpc {
         if rdram_access && self.output == RdpOutput::Unavailable {
             return false;
         }
-        debug_assert_eq!(
-            self.stage,
-            OutputStage::Idle,
-            "the run loop finishes a submission's tick before another store"
-        );
+        if let Some(probe) = pending_draw_load {
+            if self.stage != (OutputStage::Pending { tail_owed: false })
+                || submitter != Submitter::Rsp
+                || self.capture.incomplete
+            {
+                return false;
+            }
+            // Inspect the same framed commands the ordinary write will commit.
+            // A partial END or state-only command can proceed. At most one
+            // backing-memory effect can join, and SyncFull must wait.
+            let mut words = self.partial.len();
+            let mut opcode = self.partial.first().map_or(0, |word| word >> 24 & 0x3f);
+            let mut second_effect = None;
+            let mut captured = self.captured_doublewords;
+            let mut setup = probe.dma_write_hull.map(|_| self.state.memory_inputs());
+            for bytes in &data {
+                if words == 0 {
+                    opcode = u32::from(bytes[0]) & 0x3f;
+                }
+                words += 2;
+                if words == command_doublewords(opcode) * 2 {
+                    captured += words / 2;
+                    if captured > CAPTURE_DOUBLEWORDS {
+                        return false;
+                    }
+                    if opcode == SYNC_FULL {
+                        *probe.blocked_opcode = Some(opcode as u8);
+                        return false;
+                    }
+                    if accesses_rdram(opcode) {
+                        let is_draw = matches!(opcode, 0x08..=0x0f | 0x24 | 0x25 | 0x36);
+                        let draw_source = if is_draw {
+                            setup
+                                .as_ref()
+                                .zip(probe.dma_write_hull)
+                                .map(|(setup, dirty)| setup.draw_source(dirty, probe.rdram_len))
+                        } else {
+                            None
+                        };
+                        let draw_sources_ready = probe.dma_write_hull.is_none()
+                            || (probe.join_dirty_draw
+                                && draw_source == Some(RdpDrawSourceObservation::SeparatePages));
+                        let allowed = (probe.join_load && opcode == 0x34)
+                            || (probe.join_draw && is_draw && draw_sources_ready);
+                        if draw_source.is_some() {
+                            *probe.blocked_draw = draw_source;
+                        }
+                        if !allowed || second_effect.is_some() {
+                            *probe.blocked_opcode = Some(opcode as u8);
+                            if opcode == 0x34
+                                && let (Some(setup), Some(dirty)) = (&setup, probe.dma_write_hull)
+                            {
+                                let [high, low] = [0, 4].map(|start| {
+                                    u32::from_be_bytes(bytes[start..start + 4].try_into().unwrap())
+                                });
+                                use RdpLoadTileSourceObservation as Source;
+                                *probe.blocked_texture = Some(
+                                    match setup.rgba16_source_hull(high, low, probe.rdram_len) {
+                                        Some(source)
+                                            if source.start < dirty.end
+                                                && dirty.start < source.end =>
+                                        {
+                                            Source::OverlappingHull
+                                        }
+                                        Some(_) => Source::Disjoint,
+                                        None => Source::Unsupported,
+                                    },
+                                );
+                            }
+                            return false;
+                        }
+                        second_effect = Some(opcode);
+                    }
+                    if matches!(opcode, 0x3d | SET_TILE | 0x3f | 0x3e | 0x2d)
+                        && let Some(setup) = setup.as_mut()
+                    {
+                        let [high, low] = [0, 4].map(|start| {
+                            u32::from_be_bytes(bytes[start..start + 4].try_into().unwrap())
+                        });
+                        setup.observe(high, low);
+                    }
+                    words = 0;
+                }
+            }
+            *probe.load = second_effect == Some(0x34);
+            *probe.draw = second_effect.is_some() && !*probe.load;
+        } else {
+            debug_assert_eq!(
+                self.stage,
+                OutputStage::Idle,
+                "the run loop finishes a submission's tick before another store"
+            );
+        }
         if rdram_access {
             self.stage = OutputStage::Pending {
                 tail_owed: submitter == Submitter::Cpu,
@@ -744,6 +993,18 @@ impl crate::Machine {
     /// Whether a submission's RDRAM effects await [`Self::complete_rdp`].
     pub fn rdp_output_pending(&self) -> bool {
         self.dp.as_ref().is_some_and(Dpc::output_pending)
+    }
+
+    #[cfg(feature = "rdp-publication-probe")]
+    #[doc(hidden)]
+    pub fn can_probe_rsp_draw_publication(&self) -> bool {
+        self.dp.as_ref().is_some_and(|dp| {
+            dp.stage == (OutputStage::Pending { tail_owed: false }) && !dp.freeze && !dp.flush
+        }) && self
+            .rsp
+            .as_ref()
+            .is_some_and(|rsp| !rsp.dma_active() && !rsp.cpu_clock_tick_pending())
+            && self.rdp_rdram_map().is_identity(self.ram.len())
     }
 
     /// The RDRAM map the RDP uses: the one its submitting store saw when it
@@ -960,6 +1221,32 @@ impl crate::Machine {
                 ram: &self.ram,
                 layout,
                 time: self.cpu.time,
+                #[cfg(feature = "rdp-publication-probe")]
+                probe_ranges: None,
+                #[cfg(feature = "rdp-publication-probe")]
+                probe_load: false,
+                #[cfg(feature = "rdp-publication-probe")]
+                probe_draw: false,
+                #[cfg(feature = "rdp-publication-probe")]
+                probe_join_load: false,
+                #[cfg(feature = "rdp-publication-probe")]
+                probe_join_draw: false,
+                #[cfg(feature = "rdp-publication-probe")]
+                probe_join_dirty_draw: false,
+                #[cfg(feature = "rdp-publication-probe")]
+                probe_allow_dma_start: false,
+                #[cfg(feature = "rdp-publication-probe")]
+                probe_blocked_opcode: None,
+                #[cfg(feature = "rdp-publication-probe")]
+                probe_dma: None,
+                #[cfg(feature = "rdp-publication-probe")]
+                probe_dma_write_hull: None,
+                #[cfg(feature = "rdp-publication-probe")]
+                probe_blocked_texture: None,
+                #[cfg(feature = "rdp-publication-probe")]
+                probe_blocked_draw: None,
+                #[cfg(feature = "rdp-publication-probe")]
+                probe_conflicting_fetch: false,
             },
         ))
     }
@@ -971,10 +1258,62 @@ pub(crate) struct DpcBus<'a> {
     ram: &'a [u8],
     layout: crate::ri::RdramMap,
     time: GuestTime,
+    #[cfg(feature = "rdp-publication-probe")]
+    pub(crate) probe_ranges: Option<&'a [std::ops::Range<usize>]>,
+    #[cfg(feature = "rdp-publication-probe")]
+    pub(crate) probe_load: bool,
+    #[cfg(feature = "rdp-publication-probe")]
+    pub(crate) probe_draw: bool,
+    #[cfg(feature = "rdp-publication-probe")]
+    pub(crate) probe_join_load: bool,
+    #[cfg(feature = "rdp-publication-probe")]
+    pub(crate) probe_join_draw: bool,
+    #[cfg(feature = "rdp-publication-probe")]
+    pub(crate) probe_join_dirty_draw: bool,
+    #[cfg(feature = "rdp-publication-probe")]
+    pub(crate) probe_allow_dma_start: bool,
+    #[cfg(feature = "rdp-publication-probe")]
+    pub(crate) probe_blocked_opcode: Option<u8>,
+    #[cfg(feature = "rdp-publication-probe")]
+    pub(crate) probe_dma: Option<crate::reference::RdpPublicationRspStop>,
+    #[cfg(feature = "rdp-publication-probe")]
+    pub(crate) probe_dma_write_hull: Option<&'a std::ops::Range<usize>>,
+    #[cfg(feature = "rdp-publication-probe")]
+    pub(crate) probe_blocked_texture: Option<RdpLoadTileSourceObservation>,
+    #[cfg(feature = "rdp-publication-probe")]
+    pub(crate) probe_blocked_draw: Option<RdpDrawSourceObservation>,
+    #[cfg(feature = "rdp-publication-probe")]
+    pub(crate) probe_conflicting_fetch: bool,
 }
 
 impl crate::rsp::DpcPort for DpcBus<'_> {
+    #[cfg(feature = "rdp-publication-probe")]
+    fn publication_probe_active(&self) -> bool {
+        self.probe_ranges.is_some()
+    }
+
+    #[cfg(feature = "rdp-publication-probe")]
+    fn probe_allows_dma_start(&self) -> bool {
+        self.probe_allow_dma_start
+    }
+
+    #[cfg(feature = "rdp-publication-probe")]
+    fn note_dma_probe(&mut self, probe: Option<crate::sp_dma::SpDmaProbe>) {
+        if let (Some(ranges), Some(probe)) = (self.probe_ranges, probe)
+            && self.layout.is_identity(self.ram.len())
+        {
+            self.probe_dma = Some(crate::reference::RdpPublicationRspStop::Dma {
+                to_rdram: probe.to_rdram,
+                overlap: probe.draw_overlap(self.ram.len(), ranges),
+            });
+        }
+    }
+
     fn read(&mut self, register: u32) -> Option<u32> {
+        #[cfg(feature = "rdp-publication-probe")]
+        if self.probe_ranges.is_some() && !matches!(register, 0x08 | 0x0c) {
+            return None;
+        }
         // The interface documentation only qualifies DPC_CLOCK as an RSP counter.
         if matches!(register, 0x14 | 0x18 | 0x1c) {
             return None;
@@ -987,6 +1326,53 @@ impl crate::rsp::DpcPort for DpcBus<'_> {
         let Some(dp) = self.dp.as_mut() else {
             return false;
         };
+        #[cfg(feature = "rdp-publication-probe")]
+        if let Some(ranges) = self.probe_ranges {
+            if !matches!(register, 0x00 | 0x04) || !layout.is_identity(ram.len()) {
+                return false;
+            }
+            let mut conflict = false;
+            let guarded_fetch = |address: u32, xbus: bool| {
+                if !xbus {
+                    let read = layout.range(crate::PhysicalAddress(address), 8)?;
+                    if ranges
+                        .iter()
+                        .any(|draw| read.start < draw.end && draw.start < read.end)
+                    {
+                        conflict = true;
+                        return None;
+                    }
+                }
+                fetch_doubleword(address, xbus, Some(dmem), ram, layout)
+            };
+            let join_dirty_draw = self.probe_join_dirty_draw
+                && self.probe_dma_write_hull.is_some_and(|dirty| {
+                    ranges
+                        .iter()
+                        .all(|first| !share_written_pages(first, dirty))
+                });
+            let accepted = dp.write_inner(
+                register,
+                value,
+                self.time,
+                guarded_fetch,
+                Submitter::Rsp,
+                Some(PendingDrawInspection {
+                    join_load: self.probe_join_load,
+                    join_draw: self.probe_join_draw,
+                    join_dirty_draw,
+                    load: &mut self.probe_load,
+                    draw: &mut self.probe_draw,
+                    blocked_opcode: &mut self.probe_blocked_opcode,
+                    dma_write_hull: self.probe_dma_write_hull,
+                    blocked_texture: &mut self.probe_blocked_texture,
+                    blocked_draw: &mut self.probe_blocked_draw,
+                    rdram_len: ram.len(),
+                }),
+            );
+            self.probe_conflicting_fetch = conflict;
+            return accepted;
+        }
         let fetch =
             |address: u32, xbus: bool| fetch_doubleword(address, xbus, Some(dmem), ram, layout);
         dp.write(register, value, self.time, fetch, Submitter::Rsp)
@@ -1018,6 +1404,49 @@ pub(crate) fn fetch_doubleword(
 #[cfg(test)]
 mod tests {
     use super::{Dpc, GuestTime, counter_elapsed, rcp_counter_clock};
+
+    #[cfg(feature = "rdp-publication-probe")]
+    #[test]
+    fn rgba16_tile_source_bounds_include_the_last_padded_group() {
+        let mut setup = super::RdpMemoryInputs::default();
+        setup.observe(0x3d10_0008, 0x1001); // Nine RGBA16 pixels per source row.
+        setup.observe(0x3510_0200, 0x0200_0000); // RGBA16 tile 2.
+        let low = 0x0201_0008; // Tile 2, SH=4, TH=2 in integer coordinates.
+        let high = 0x3400_8004; // SL=2, TL=1 in integer coordinates.
+        assert_eq!(
+            setup.rgba16_source_hull(high, low, 0x2000),
+            Some(0x1017..0x1031)
+        );
+        assert_eq!(setup.rgba16_source_hull(high, low, 0x1030), None);
+        setup.observe(0x3508_0200, 0x0200_0000);
+        assert_eq!(setup.rgba16_source_hull(high, low, 0x2000), None);
+    }
+
+    #[cfg(feature = "rdp-publication-probe")]
+    #[test]
+    fn draw_source_distinguishes_overlap_from_a_shared_dirty_page() {
+        use super::RdpDrawSourceObservation as Source;
+        let mut setup = super::RdpMemoryInputs::default();
+        setup.observe(0x3f10_001f, 0x1000); // RGBA16, 32 pixels per row.
+        setup.observe(0x3e00_0000, 0x4000);
+        setup.observe(0x2d00_0000, 0x0000_003c); // 16 rows, 1 KiB per plane.
+        assert_eq!(
+            setup.draw_source(&(0x4000..0x4008), 0x8000),
+            Source::OverlappingHull
+        );
+        assert_eq!(
+            setup.draw_source(&(0x1400..0x1408), 0x8000),
+            Source::SeparateBytes
+        );
+        assert_eq!(
+            setup.draw_source(&(0x6000..0x6008), 0x8000),
+            Source::SeparatePages
+        );
+        assert_eq!(
+            setup.draw_source(&(0x1000..0x1008), 0x43ff),
+            Source::Unsupported
+        );
+    }
 
     fn digest(dpc: &Dpc) -> Vec<u8> {
         use sha2::Digest;

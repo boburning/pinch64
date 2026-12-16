@@ -316,20 +316,115 @@ impl Renderer {
 
     /// Render the pending submission and complete it with every changed byte.
     pub(crate) fn complete(&mut self, machine: &mut Machine) -> Result<(), RenderError> {
+        let capture = Self::take_complete_capture(machine)?;
+        self.sync(machine)?;
+        let targets = self.enqueue_capture(&capture)?;
+        self.publish(machine, targets)
+    }
+
+    fn take_complete_capture(
+        machine: &mut Machine,
+    ) -> Result<pinch64_core::RdpCapture, RenderError> {
         let capture = machine
             .take_rdp_commands()
             .expect("a cartridge machine has the RDP command interface");
         if capture.incomplete {
             return Err(RenderError::IncompleteCapture);
         }
-        self.sync(machine)?;
+        Ok(capture)
+    }
+
+    fn enqueue_capture(
+        &mut self,
+        capture: &pinch64_core::RdpCapture,
+    ) -> Result<Vec<Range<usize>>, RenderError> {
         // From here until the mirrors take the readback, they may not match.
         self.synced = false;
         for command in &capture.commands {
             self.targets.observe(command);
             self.rdp.command(command).map_err(RenderError::Command)?;
         }
-        let targets = self.targets.take(self.rdram.len());
+        Ok(self.targets.take(self.rdram.len()))
+    }
+
+    #[cfg(feature = "rdp-publication-probe")]
+    pub(crate) fn complete_with_probe(
+        &mut self,
+        machine: &mut Machine,
+        request: pinch64_core::RunRequest,
+        mode: pinch64_core::RdpPublicationMode,
+    ) -> Result<Option<pinch64_core::RdpPublicationProgress>, RenderError> {
+        use pinch64_core::{RdpPublicationMode, RdpPublicationProbe};
+        let capture = Self::take_complete_capture(machine)?;
+        let mut draw = false;
+        let draw_only = capture
+            .commands
+            .iter()
+            .all(|command| match (command[0] >> 24) & 63 {
+                0x08..=0x0f | 0x24 | 0x25 | 0x36 => {
+                    draw = true;
+                    true
+                }
+                0x00 | 0x26..=0x28 | 0x2a..=0x2f | 0x32 | 0x35 | 0x37..=0x3f => true,
+                _ => false,
+            });
+        let eligible = draw_only && draw && machine.can_probe_rsp_draw_publication();
+        self.sync(machine)?;
+        let mut targets = self.enqueue_capture(&capture)?;
+        let observed = if eligible && !targets.is_empty() {
+            if mode != RdpPublicationMode::BoundaryProbe {
+                self.rdp.probe_flush().map_err(RenderError::Renderer)?;
+            }
+            let progress = machine.probe_pending_rsp_draw(request, &targets, mode);
+            if progress.outcome.joined() {
+                // The first draw flushed before guest continuation. Leave pages
+                // that cannot affect either draw dirty for the next ordinary sync.
+                if progress.dma_write_beats == 0 {
+                    assert!(
+                        machine
+                            .take_rdram_writes_for_rdp()
+                            .is_some_and(|written| written.is_empty()),
+                        "a joined submission with no writes must retain valid backing"
+                    );
+                } else {
+                    assert!(matches!(progress.outcome, RdpPublicationProbe::Draw(_)));
+                    assert_eq!(
+                        progress.draw_after_dma,
+                        Some(pinch64_core::RdpDrawSourceObservation::SeparatePages)
+                    );
+                }
+                let second = Self::take_complete_capture(machine)?;
+                if matches!(progress.outcome, RdpPublicationProbe::Draw(_)) {
+                    // Reuse the same wrap and union logic for both outputs.
+                    self.targets.pending.extend(targets);
+                    targets = self.enqueue_capture(&second)?;
+                } else {
+                    assert_eq!(
+                        second
+                            .commands
+                            .iter()
+                            .filter(|command| (command[0] >> 24) & 63 == 0x34)
+                            .count(),
+                        1,
+                    );
+                    assert!(self.enqueue_capture(&second)?.is_empty());
+                }
+            }
+            // Disjoint DMA may dirty pages outside the draw. Retain the dirtiness
+            // for the next ordinary sync, including dirtiness on shared pages.
+            Some(progress)
+        } else {
+            None
+        };
+        self.publish(machine, targets)?;
+        Ok(observed)
+    }
+
+    fn publish(
+        &mut self,
+        machine: &mut Machine,
+        targets: Vec<Range<usize>>,
+    ) -> Result<(), RenderError> {
         {
             let access = self.rdp.rdram().map_err(RenderError::Renderer)?;
             for range in &targets {

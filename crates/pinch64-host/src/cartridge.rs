@@ -178,6 +178,26 @@ pub struct CartridgeSession {
     halted: Option<Halt>,
     #[cfg(feature = "rdp")]
     renderer: Option<Renderer>,
+    #[cfg(feature = "rdp-publication-probe")]
+    rdp_publication_probe: Option<RdpPublicationStats>,
+}
+
+#[cfg(feature = "rdp-publication-probe")]
+#[doc(hidden)]
+#[derive(Debug, Default)]
+pub struct RdpPublicationStats {
+    pub publications: u64,
+    pub bursts: std::collections::BTreeMap<pinch64_core::RdpPublicationProbe, u64>,
+    pub stall_ticks: u64,
+    pub bursts_with_stall_ticks: u64,
+    pub combined_with_stall_ticks: u64,
+    pub dma_read_beats: u64,
+    pub dma_write_beats: u64,
+    pub joined_draws_after_dma: u64,
+    pub tiles_after_dma:
+        std::collections::BTreeMap<pinch64_core::RdpLoadTileSourceObservation, u64>,
+    pub draws_after_dma: std::collections::BTreeMap<pinch64_core::RdpDrawSourceObservation, u64>,
+    mode: pinch64_core::RdpPublicationMode,
 }
 
 impl CartridgeSession {
@@ -239,6 +259,8 @@ impl CartridgeSession {
             halted: None,
             #[cfg(feature = "rdp")]
             renderer: None,
+            #[cfg(feature = "rdp-publication-probe")]
+            rdp_publication_probe: None,
         })
     }
 
@@ -439,7 +461,13 @@ impl CartridgeSession {
         input: ControllerState,
         others: [Option<ControllerState>; 3],
     ) -> CartridgeField {
-        self.run_field_with_cpu(input, others, Machine::run_to_field)
+        self.run_field_with_cpu(
+            input,
+            others,
+            Machine::run_to_field,
+            #[cfg(feature = "rdp-publication-probe")]
+            true,
+        )
     }
 
     /// Run the ordinary cartridge field with a caller-owned native CPU engine.
@@ -450,9 +478,13 @@ impl CartridgeSession {
         others: [Option<ControllerState>; 3],
         engine: &mut pinch64_core::NativeCpu,
     ) -> CartridgeField {
-        self.run_field_with_cpu(input, others, |machine, budget| {
-            machine.run_native_to_vi_field(budget, engine)
-        })
+        self.run_field_with_cpu(
+            input,
+            others,
+            |machine, budget| machine.run_native_to_vi_field(budget, engine),
+            #[cfg(feature = "rdp-publication-probe")]
+            false,
+        )
     }
 
     fn run_field_with_cpu(
@@ -460,6 +492,7 @@ impl CartridgeSession {
         input: ControllerState,
         others: [Option<ControllerState>; 3],
         mut run: impl FnMut(&mut Machine, u64) -> Option<pinch64_core::RunReport>,
+        #[cfg(feature = "rdp-publication-probe")] reference: bool,
     ) -> CartridgeField {
         if let Some(halt) = &self.halted {
             return CartridgeField::Halted(halt.clone());
@@ -474,8 +507,22 @@ impl CartridgeSession {
         // latest of them left once there were two.
         let mut unretired = 0u32;
         let mut stalled_at = None;
+        #[cfg(feature = "rdp-publication-probe")]
+        let mut carried = 0;
         loop {
-            let report = run(&mut self.machine, remaining).expect("the cartridge profile has a VI");
+            let report = {
+                #[cfg(feature = "rdp-publication-probe")]
+                let report = {
+                    let mut report = run(&mut self.machine, remaining - carried)
+                        .expect("the cartridge profile has a VI");
+                    report.retired += std::mem::take(&mut carried);
+                    report
+                };
+                #[cfg(not(feature = "rdp-publication-probe"))]
+                let report =
+                    run(&mut self.machine, remaining).expect("the cartridge profile has a VI");
+                report
+            };
             // A delivery that retires nothing still counts against the
             // request, so the request ends even if the guest never retires.
             remaining = remaining.saturating_sub(report.retired.max(1));
@@ -520,6 +567,52 @@ impl CartridgeSession {
                         .renderer
                         .as_mut()
                         .expect("only an attached renderer selects host RDP output");
+                    #[cfg(feature = "rdp-publication-probe")]
+                    if reference && let Some(stats) = self.rdp_publication_probe.as_mut() {
+                        stats.publications += 1;
+                        let request = self
+                            .machine
+                            .probe_vi_request(remaining)
+                            .expect("the cartridge profile has a VI");
+                        match renderer.complete_with_probe(&mut self.machine, request, stats.mode) {
+                            Ok(Some(progress)) => {
+                                let probe = progress.outcome;
+                                let stall_ticks = progress.stall_ticks;
+                                stats.dma_read_beats += progress.dma_read_beats;
+                                stats.dma_write_beats += progress.dma_write_beats;
+                                if let Some(source) = progress.tile_after_dma {
+                                    *stats.tiles_after_dma.entry(source).or_default() += 1;
+                                }
+                                if let Some(source) = progress.draw_after_dma {
+                                    *stats.draws_after_dma.entry(source).or_default() += 1;
+                                }
+                                *stats.bursts.entry(probe).or_default() += 1;
+                                stats.stall_ticks += stall_ticks;
+                                stats.bursts_with_stall_ticks += u64::from(stall_ticks > 0);
+                                if probe.joined() {
+                                    stats.joined_draws_after_dma +=
+                                        u64::from(progress.dma_write_beats != 0);
+                                    let retired = probe.retired();
+                                    // The ordinary path would return a second pending
+                                    // output here, ending this request with these retirements.
+                                    stats.combined_with_stall_ticks += u64::from(stall_ticks > 0);
+                                    assert!(retired <= remaining);
+                                    remaining = remaining.saturating_sub(retired.max(1));
+                                    if retired > 0 {
+                                        unretired = 0;
+                                        stalled_at = None;
+                                    }
+                                } else {
+                                    // A guard is an internal handoff. Let the next
+                                    // ordinary report debit all those retirements once.
+                                    carried = probe.retired();
+                                }
+                            }
+                            Ok(None) => {}
+                            Err(error) => return self.halt(Halt::Render(error)),
+                        }
+                        continue;
+                    }
                     if let Err(error) = renderer.complete(&mut self.machine) {
                         return self.halt(Halt::Render(error));
                     }
@@ -647,6 +740,73 @@ impl CartridgeSession {
 
 #[cfg(feature = "rdp")]
 impl CartridgeSession {
+    #[cfg(feature = "rdp-publication-probe")]
+    #[doc(hidden)]
+    pub fn enable_rdp_publication_probe(&mut self, mode: pinch64_core::RdpPublicationMode) {
+        self.rdp_publication_probe = Some(RdpPublicationStats {
+            mode,
+            ..RdpPublicationStats::default()
+        });
+    }
+
+    #[cfg(feature = "rdp-publication-probe")]
+    #[doc(hidden)]
+    pub fn finish_rdp_publication_probe(&mut self) -> RdpPublicationStats {
+        self.rdp_publication_probe
+            .take()
+            .expect("the probe is enabled")
+    }
+
+    #[cfg(feature = "rdp-publication-probe")]
+    #[doc(hidden)]
+    pub fn run_rdp_publication_case(
+        &mut self,
+        request: pinch64_core::RunRequest,
+        mode: Option<pinch64_core::RdpPublicationMode>,
+    ) -> Result<
+        (
+            pinch64_core::RunReport,
+            Option<pinch64_core::RdpPublicationProbe>,
+        ),
+        RenderError,
+    > {
+        let renderer = self
+            .renderer
+            .as_mut()
+            .expect("an attached renderer for the probe");
+        let mut retired = 0;
+        let mut observation = None;
+        loop {
+            let next = pinch64_core::RunRequest {
+                instruction_budget: request.instruction_budget - retired,
+                ..request
+            };
+            let mut report = self.machine.run(next);
+            retired += report.retired;
+            if report.exit != ExecutionExit::RdpOutputPending {
+                report.retired = retired;
+                return Ok((report, observation));
+            }
+            if let Some(mode) = mode.filter(|_| observation.is_none()) {
+                let burst = pinch64_core::RunRequest {
+                    instruction_budget: request.instruction_budget - retired,
+                    ..request
+                };
+                observation = renderer
+                    .complete_with_probe(&mut self.machine, burst, mode)
+                    .inspect_err(|error| self.halted = Some(Halt::Render(error.clone())))?
+                    .map(|progress| progress.outcome);
+                if let Some(probe) = observation {
+                    retired += probe.retired();
+                }
+            } else {
+                renderer
+                    .complete(&mut self.machine)
+                    .inspect_err(|error| self.halted = Some(Halt::Render(error.clone())))?;
+            }
+        }
+    }
+
     /// Attach a renderer before the guest first uses the RDP. Submissions then
     /// wait for its RDRAM effects, and each field start is scanned out. Returns
     /// `false`, dropping the renderer, if one is attached, the RDP is in use, or

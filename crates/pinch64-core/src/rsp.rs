@@ -33,6 +33,12 @@ pub(crate) trait DpcPort {
     fn write(&mut self, register: u32, value: u32, dmem: &SpLocalMemory) -> bool;
     /// Whether a submission's RDRAM effects await the host.
     fn output_pending(&self) -> bool;
+    #[cfg(feature = "rdp-publication-probe")]
+    fn publication_probe_active(&self) -> bool;
+    #[cfg(feature = "rdp-publication-probe")]
+    fn probe_allows_dma_start(&self) -> bool;
+    #[cfg(feature = "rdp-publication-probe")]
+    fn note_dma_probe(&mut self, probe: Option<crate::sp_dma::SpDmaProbe>);
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -101,7 +107,7 @@ impl Rsp {
     const PC_MASK: u16 = 0x0ffc;
     const STEP_COMMANDS: u32 = 0x60;
     const SP_REGISTER_BASE: u32 = 0x0404_0000;
-    const SP_STATUS: PhysicalAddress = PhysicalAddress(0x0404_0010);
+    pub(crate) const SP_STATUS: PhysicalAddress = PhysicalAddress(0x0404_0010);
     const SP_SEMAPHORE: PhysicalAddress = PhysicalAddress(0x0404_001c);
     const SP_PC: PhysicalAddress = PhysicalAddress(0x0408_0000);
 
@@ -221,6 +227,14 @@ impl Rsp {
 
     pub(crate) fn dma_active(&self) -> bool {
         self.dma.active()
+    }
+
+    #[cfg(feature = "rdp-publication-probe")]
+    pub(crate) fn probe_due_dma_beat(
+        &self,
+        layout: crate::ri::RdramMap,
+    ) -> Option<crate::sp_dma::SpDmaBeat> {
+        self.dma.probe_due_beat(layout)
     }
 
     pub(crate) fn advance_dma(
@@ -422,6 +436,14 @@ impl Rsp {
                     self.write_register(rt, value);
                 }
                 (register @ 0..=7, 4) => {
+                    #[cfg(feature = "rdp-publication-probe")]
+                    if matches!(register, 2 | 3)
+                        && dpc.publication_probe_active()
+                        && !dpc.probe_allows_dma_start()
+                    {
+                        dpc.note_dma_probe(self.dma.probe_request(4 * register, right));
+                        return Err(unsupported);
+                    }
                     let address = PhysicalAddress(Self::SP_REGISTER_BASE + 4 * register);
                     if !self.write_reg(address, right) {
                         return Err(unsupported);

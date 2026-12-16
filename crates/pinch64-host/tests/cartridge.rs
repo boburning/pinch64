@@ -1237,6 +1237,615 @@ mod rendered {
         );
     }
 
+    #[cfg(feature = "rdp-publication-probe")]
+    #[test]
+    fn pending_rsp_draw_can_reach_an_offset_load_or_stop_at_its_observer() {
+        use pinch64_core::{
+            RdpPublicationCpuStop, RdpPublicationMode, RdpPublicationProbe, RdpPublicationRspStop,
+        };
+
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        enum Observer {
+            Load,
+            SecondDraw,
+            SecondDrawDmaOtherPage,
+            SecondDrawBlendsFirstColor,
+            SecondDrawDmaSharedPage,
+            SecondDrawDmaNextSource,
+            DpcFetch,
+            SyncFull,
+            StartupStall,
+            DisjointDma,
+            DisjointDmaRead,
+            OverlappingDma,
+            OverlappingDmaRead,
+        }
+
+        const LOAD_LIST: u32 = RDP_LIST + 0x40;
+        const SYNC_LIST: u32 = LOAD_LIST + 0x30;
+        const DMA_VERIFY_LIST: u32 = LOAD_LIST + 0x80;
+        const FILL_COLOR: u32 = 0xf801_07c0;
+        const DMA_PATTERN: u32 = 0x1234_2461;
+        const SECOND_FB: u32 = FB + 0x100;
+        let draw = vec![
+            0x3f10_001f,
+            FB, // RGBA16 color image, width 32.
+            0x3e00_0000,
+            FB + 0x2000, // Separate aligned depth image.
+            0x2d00_0000,
+            0x0007_c008, // Scissor (0, 0) to (31, 2).
+            0x2f30_0000,
+            0, // FILL cycle.
+            0x3700_0000,
+            FILL_COLOR,
+            0x3600_c000,
+            0, // Fill inclusive pixels (0, 0) through (3, 0).
+        ];
+        let load = vec![
+            0x2700_0000,
+            0, // SyncPipe.
+            0x3d10_001f,
+            FB - 8, // Texture image begins outside the framebuffer.
+            0x3510_0200,
+            0, // RGBA16 tile 0, stride one word.
+            0x3401_0000,
+            0x0001_c000, // Load s=4..7 at t=0.
+        ];
+
+        for observer in [
+            Observer::Load,
+            Observer::SecondDraw,
+            Observer::SecondDrawDmaOtherPage,
+            Observer::SecondDrawBlendsFirstColor,
+            Observer::SecondDrawDmaSharedPage,
+            Observer::SecondDrawDmaNextSource,
+            Observer::DpcFetch,
+            Observer::SyncFull,
+            Observer::StartupStall,
+            Observer::DisjointDma,
+            Observer::DisjointDmaRead,
+            Observer::OverlappingDma,
+            Observer::OverlappingDmaRead,
+        ] {
+            let blends_first_color = observer == Observer::SecondDrawBlendsFirstColor;
+            let mut draw = draw.clone();
+            if blends_first_color {
+                draw[5] = 0x0007_c030; // Scissor (0, 0) to (31, 12).
+                draw[10] = 0x3600_c01c; // Fill through (3, 7).
+            }
+            let second_fb = if observer == Observer::SecondDrawDmaNextSource {
+                FB + 0x1000
+            } else {
+                SECOND_FB
+            };
+            let dma_address = match observer {
+                Observer::DisjointDma | Observer::DisjointDmaRead => Some(FB + 0x100),
+                Observer::OverlappingDma | Observer::OverlappingDmaRead => Some(FB),
+                Observer::SecondDrawDmaOtherPage | Observer::SecondDrawBlendsFirstColor => {
+                    Some(FB + 0x4000)
+                }
+                Observer::SecondDrawDmaSharedPage => Some(FB + 0x200),
+                Observer::SecondDrawDmaNextSource => Some(second_fb + 8),
+                _ => None,
+            };
+            let second_draw_with_dma = matches!(
+                observer,
+                Observer::SecondDrawDmaOtherPage
+                    | Observer::SecondDrawBlendsFirstColor
+                    | Observer::SecondDrawDmaSharedPage
+                    | Observer::SecondDrawDmaNextSource
+            );
+            let following_draw = observer == Observer::SecondDraw || second_draw_with_dma;
+            let dma_reads = matches!(
+                observer,
+                Observer::DisjointDmaRead | Observer::OverlappingDmaRead
+            );
+            let mode = if second_draw_with_dma {
+                RdpPublicationMode::JoinDrawAcrossDisjointPages
+            } else if following_draw {
+                RdpPublicationMode::JoinDrawWithDisjointDma
+            } else if dma_address.is_some() {
+                RdpPublicationMode::JoinLoadWithDisjointDma
+            } else {
+                RdpPublicationMode::JoinLoad
+            };
+            let mut verify_dma_load = load.clone();
+            let mut load = if blends_first_color {
+                vec![
+                    0x2700_0000,
+                    0, // SyncPipe
+                    0x2f00_00f0,
+                    0xf550_4040, // 1-cycle, no dither, force blend fog with memory color.
+                    0x3cff_ffff,
+                    0xfffd_f6fb, // Combiner returns primitive color and alpha.
+                    0x3a00_0000,
+                    0x0000_00ff,
+                    0x3800_0000,
+                    0x00f8_0080, // Green fog at half alpha, with B = 1 - A.
+                    0x3602_001c,
+                    0x0000_0004, // Rectangle from (0, 1) to (8, 7).
+                ]
+            } else if following_draw {
+                vec![
+                    0x2700_0000,
+                    0, // SyncPipe
+                    0x3f10_001f,
+                    second_fb, // RGBA16 on a second image
+                    0x3700_0000,
+                    DMA_PATTERN, // independent fill color
+                    0x3600_c000,
+                    0, // First four pixels of the second image
+                ]
+            } else {
+                load.clone()
+            };
+            if let Some(address) = dma_address.filter(|_| !dma_reads) {
+                if second_draw_with_dma {
+                    verify_dma_load[3] = address - 8;
+                } else {
+                    load[3] = address - 8;
+                }
+            }
+            let mut rsp = Vec::new();
+            if observer != Observer::StartupStall {
+                // Let the CPU pay its startup stalls and warm the register loop.
+                rsp.extend([
+                    0x2403_0020, // addiu r3, zero, 32
+                    0x2463_ffff, // loop: addiu r3, r3, -1
+                    0x1460_fffe, // bne r3, zero, loop
+                    0,
+                ]);
+            }
+            let move_to_dpc = |rsp: &mut Vec<u32>, value: u32, mtc0: u32| {
+                rsp.extend([
+                    0x3c01_0000 | value >> 16,
+                    0x3421_0000 | (value & 0xffff),
+                    mtc0,
+                ]);
+            };
+            move_to_dpc(&mut rsp, RDP_LIST, 0x4081_4000); // DPC_START
+            move_to_dpc(&mut rsp, RDP_LIST + 4 * draw.len() as u32, 0x4081_4800); // DPC_END
+            rsp.extend([
+                0x4002_5800, // mfc0 r2, DPC_STATUS
+                0xac02_0000, // sw r2, 0(zero): status observation in DMEM
+                0x4004_5000, // mfc0 r4, DPC_CURRENT
+                0xac04_0004, // sw r4, 4(zero): current observation in DMEM
+            ]);
+            match observer {
+                Observer::Load | Observer::SecondDraw | Observer::StartupStall => {}
+                Observer::DisjointDmaRead | Observer::OverlappingDmaRead => {
+                    move_to_dpc(&mut rsp, 0x20, 0x4081_0000); // SP_MEM_ADDR
+                    move_to_dpc(&mut rsp, dma_address.unwrap(), 0x4081_0800); // SP_DRAM_ADDR
+                    rsp.push(0x4080_1000); // One 8-byte beat through SP_RD_LEN.
+                }
+                Observer::DisjointDma
+                | Observer::OverlappingDma
+                | Observer::SecondDrawDmaOtherPage
+                | Observer::SecondDrawBlendsFirstColor
+                | Observer::SecondDrawDmaSharedPage
+                | Observer::SecondDrawDmaNextSource => {
+                    move_to_dpc(&mut rsp, 0x20, 0x4081_0000); // SP_MEM_ADDR
+                    move_to_dpc(&mut rsp, dma_address.unwrap(), 0x4081_0800); // SP_DRAM_ADDR
+                    rsp.extend([
+                        0x3c05_0000 | DMA_PATTERN >> 16,
+                        0x34a5_0000 | DMA_PATTERN & 0xffff,
+                        0xac05_0020, // sw r5, 0x20(zero)
+                        0xac05_0024, // sw r5, 0x24(zero)
+                        0x4080_1800, // One 8-byte beat through SP_WR_LEN.
+                    ]);
+                }
+                Observer::DpcFetch => {
+                    // The alternating fill words themselves form a SET_FOG_COLOR
+                    // command, with the same value as its payload.
+                    move_to_dpc(&mut rsp, FB, 0x4081_4000);
+                    move_to_dpc(&mut rsp, FB + 8, 0x4081_4800);
+                }
+                Observer::SyncFull => {
+                    move_to_dpc(&mut rsp, SYNC_LIST, 0x4081_4000);
+                    move_to_dpc(&mut rsp, SYNC_LIST + 8, 0x4081_4800);
+                }
+            }
+            move_to_dpc(&mut rsp, LOAD_LIST, 0x4081_4000);
+            move_to_dpc(&mut rsp, LOAD_LIST + 8, 0x4081_4800); // SyncPipe only
+            move_to_dpc(&mut rsp, LOAD_LIST + 4 * load.len() as u32, 0x4081_4800);
+            if second_draw_with_dma {
+                move_to_dpc(&mut rsp, DMA_VERIFY_LIST, 0x4081_4000);
+                move_to_dpc(
+                    &mut rsp,
+                    DMA_VERIFY_LIST + 4 * verify_dma_load.len() as u32,
+                    0x4081_4800,
+                );
+            }
+            rsp.push(0x0000_000d); // break
+
+            let mut guest = Guest::default().video();
+            guest.code.push(0x3c08_a010); // Uncached framebuffer.
+            for offset in [0xfff8, 0xfffc, 0, 4, 8, 12] {
+                guest.code.extend(store(offset, 0x5a5a_5a5a));
+            }
+            if blends_first_color {
+                guest.code.extend(store(4 * 64 + 4, 0x0001_0001)); // Black before either draw.
+                guest.code.extend(store(4 * 64 + 12, 0x0001_0001)); // Black outside the fill.
+                guest.code.extend(store(4 * 64 + 20, 0x003f_003f)); // Blue outside both draws.
+            }
+            if observer == Observer::DisjointDmaRead {
+                for offset in [0x100, 0x104] {
+                    guest.code.extend(store(offset, DMA_PATTERN));
+                }
+            }
+            guest.code.push(0x3c08_a400); // SP IMEM is at offset 0x1000.
+            for (index, word) in rsp.iter().enumerate() {
+                guest.code.extend(store(0x1000 + 4 * index as u32, *word));
+            }
+            guest.code.extend([
+                0x3c0f_8010, // t7 = cached framebuffer
+                0x8df8_0000, // Warm the cache line with the RAM sentinel.
+                0x240e_0000, // t6 = count of executed likely slots.
+            ]);
+            let cpu_loop = SEGMENT / 4 + guest.code.len() as u32 + 6;
+            guest.code.extend([
+                0x3c08_a408,            // t0 = SP_PC
+                0xad00_0000,            // sw zero, 0(t0)
+                0x3c08_a404,            // t0 = SP_STATUS block
+                0x240a_0080,            // t2 = 128
+                0x3409_0005,            // t1 = CLR_HALT | CLR_BROKE
+                0xad09_0010,            // Release the CPU-clocked RSP.
+                0x254a_ffff,            // addiu t2, t2, -1
+                0x5140_0005,            // beql t2, zero, done
+                0x25ce_0001,            // Increment t6 only if the branch is taken.
+                0x8df8_0000,            // Load the old cached framebuffer word.
+                0xade9_0008,            // Write the same cache line, with no writeback.
+                0x0800_0000 | cpu_loop, // j loop
+                0,                      // nop (slot)
+                0x8df9_0008,            // Read the dirty cache word after publication.
+                0x3c08_a400,            // t0 = DMEM
+                0x8d0b_0000,            // lw t3, 0(t0): observed DPC_STATUS
+                0x8d0c_0004,            // lw t4, 4(t0): observed DPC_CURRENT
+                0x8d12_0020,            // lw s2, 0x20(t0): DMA destination in DMEM
+                0x3c08_a430,            // t0 = MI
+                0x8d0d_0008,            // lw t5, 8(t0): MI_INTR
+            ]);
+            let stop = VirtualAddress(
+                0xffff_ffff_8000_0000 | u64::from(SEGMENT + 4 * guest.code.len() as u32),
+            );
+            guest.data.push((RDP_LIST, draw.clone()));
+            guest.data.push((LOAD_LIST, load.clone()));
+            guest.data.push((SYNC_LIST, vec![0x2900_0000, 0])); // SyncFull.
+            if second_draw_with_dma {
+                guest.data.push((DMA_VERIFY_LIST, verify_dma_load));
+            }
+            let guest = guest.idle();
+
+            let mut observations = Vec::new();
+            for experimental in [false, true] {
+                let mut session = guest.boot();
+                let renderer = Renderer::new().unwrap();
+                eprintln!("paraLLEl-RDP device: {}", renderer.rdp().device());
+                assert!(session.attach_renderer(renderer));
+                let (run, probe) = session
+                    .run_rdp_publication_case(
+                        RunRequest {
+                            stop_at: Some(stop),
+                            instruction_budget: 2_000_000,
+                            event_at: None,
+                        },
+                        experimental.then_some(mode),
+                    )
+                    .unwrap();
+                assert_eq!(run.exit, ExecutionExit::ReachedPc);
+                if experimental {
+                    let admitted = match (observer, probe) {
+                        (
+                            Observer::Load | Observer::DisjointDmaRead,
+                            Some(RdpPublicationProbe::Load(retired)),
+                        )
+                        | (
+                            Observer::SecondDraw
+                            | Observer::SecondDrawDmaOtherPage
+                            | Observer::SecondDrawBlendsFirstColor,
+                            Some(RdpPublicationProbe::Draw(retired)),
+                        )
+                        | (
+                            Observer::SecondDrawDmaSharedPage | Observer::SecondDrawDmaNextSource,
+                            Some(RdpPublicationProbe::BeforeRspEffect(
+                                retired,
+                                RdpPublicationRspStop::DpcCommand(0x36),
+                            )),
+                        )
+                        | (
+                            Observer::DpcFetch,
+                            Some(RdpPublicationProbe::BeforeDpcFetch(retired)),
+                        )
+                        | (
+                            Observer::SyncFull,
+                            Some(RdpPublicationProbe::BeforeRspEffect(
+                                retired,
+                                RdpPublicationRspStop::DpcCommand(0x29),
+                            )),
+                        )
+                        | (
+                            Observer::DisjointDma,
+                            Some(RdpPublicationProbe::BeforeRspEffect(
+                                retired,
+                                RdpPublicationRspStop::DpcCommand(0x34),
+                            )),
+                        )
+                        | (
+                            Observer::OverlappingDma | Observer::OverlappingDmaRead,
+                            Some(RdpPublicationProbe::BeforeCpuOrDevice(
+                                retired,
+                                RdpPublicationCpuStop::DmaDrawOverlap,
+                            )),
+                        ) => retired,
+                        (Observer::StartupStall, Some(RdpPublicationProbe::Load(0))) => 0,
+                        _ => panic!("wrong publication path {probe:?} for {observer:?}"),
+                    };
+                    assert!(admitted > 0 || observer == Observer::StartupStall);
+                    eprintln!("pending draw observation: {probe:?}, {observer:?}");
+                }
+                let machine = session.machine();
+                let pixels = [0xf8, 0x01, 0x07, 0xc0, 0xf8, 0x01, 0x07, 0xc0];
+                let dma_bytes = [0x12, 0x34, 0x24, 0x61, 0x12, 0x34, 0x24, 0x61];
+                let mut color = [0x5a; 24];
+                let framebuffer = if observer == Observer::OverlappingDma {
+                    &dma_bytes
+                } else {
+                    &pixels
+                };
+                color[8..16].copy_from_slice(framebuffer);
+                assert_eq!(
+                    machine.observe_bytes(PhysicalAddress(FB - 8), 24),
+                    Some(color.as_slice())
+                );
+                let mut hidden = [0; 4];
+                assert!(machine.read_hidden_rdram_for_rdp(FB, &mut hidden));
+                assert_eq!(
+                    hidden,
+                    if observer == Observer::OverlappingDma {
+                        [0, 3, 0, 3]
+                    } else {
+                        [3, 0, 3, 0]
+                    }
+                );
+                if let Some(address) =
+                    dma_address.filter(|_| observer != Observer::OverlappingDmaRead)
+                {
+                    assert_eq!(
+                        machine.observe_bytes(PhysicalAddress(address), 8),
+                        Some(dma_bytes.as_slice()),
+                    );
+                    assert!(machine.read_hidden_rdram_for_rdp(address, &mut hidden));
+                    assert_eq!(hidden, [0, 3, 0, 3]);
+                }
+                if dma_reads {
+                    let word = if observer == Observer::OverlappingDmaRead {
+                        FILL_COLOR
+                    } else {
+                        DMA_PATTERN
+                    };
+                    assert_eq!(
+                        machine.observe_cpu().register(18),
+                        Some(word as i32 as i64 as u64)
+                    );
+                }
+                if blends_first_color {
+                    let pixel = |x: u32| {
+                        let bytes = machine
+                            .observe_bytes(PhysicalAddress(FB + 4 * 64 + 2 * x), 2)
+                            .unwrap();
+                        u16::from_be_bytes(bytes.try_into().unwrap()) & !1
+                    };
+                    // See pinch64-rdp's blend_depth.rs for the manual formula
+                    // and 5-bit weights. Each half-weight 31-range channel
+                    // yields 15 with either formula. Ignore the coverage bit.
+                    assert_eq!(pixel(2), (15 << 11) | (15 << 6), "red fill under green fog");
+                    assert_eq!(pixel(6), 15 << 6, "black beside the fill under green fog");
+                    assert_eq!(pixel(10), 0x003e, "blue guard outside both rectangles");
+                } else if following_draw {
+                    assert_eq!(
+                        machine.observe_bytes(PhysicalAddress(second_fb), 8),
+                        Some(dma_bytes.as_slice())
+                    );
+                    assert!(machine.read_hidden_rdram_for_rdp(second_fb, &mut hidden));
+                    assert_eq!(hidden, [0, 3, 0, 3]);
+                }
+                let state = machine.rdp_state().unwrap();
+                assert_eq!(
+                    state.tmem[..8],
+                    if dma_address.is_some() && !dma_reads {
+                        dma_bytes
+                    } else if following_draw {
+                        [0; 8]
+                    } else {
+                        pixels
+                    }
+                );
+                assert_eq!(
+                    state.commands.contains(&[FILL_COLOR, FILL_COLOR]),
+                    observer == Observer::DpcFetch
+                );
+                assert_eq!(machine.observe_cpu().register(11), Some(0xa8));
+                assert_eq!(machine.observe_cpu().register(14), Some(1));
+                assert_eq!(machine.observe_cpu().register(24), Some(0x5a5a_5a5a));
+                assert_eq!(machine.observe_cpu().register(25), Some(5));
+                assert_eq!(
+                    machine.observe_cpu().register(12),
+                    Some(u64::from(RDP_LIST) + 4 * draw.len() as u64)
+                );
+                assert_eq!(
+                    machine.observe_cpu().register(13).unwrap() & 0x20 != 0,
+                    observer == Observer::SyncFull
+                );
+                let at_stop = (run, machine.observe_cpu().time, machine.state_digest());
+                // Resume through the ordinary cartridge field path after the
+                // explicit request, with a clean, publishable machine.
+                assert!(session.snapshot().is_some());
+                assert_eq!(
+                    session.run_field(ControllerState::default()),
+                    CartridgeField::Field
+                );
+                let frame = session.frame().unwrap();
+                observations.push((
+                    at_stop,
+                    session.machine().state_digest(),
+                    frame.width,
+                    frame.height,
+                    frame.rgba.clone(),
+                ));
+            }
+            assert_eq!(observations[0], observations[1]);
+            let mut field_probe = guest.boot();
+            assert!(field_probe.attach_renderer(Renderer::new().unwrap()));
+            field_probe.enable_rdp_publication_probe(mode);
+            assert_eq!(
+                field_probe.run_field(ControllerState::default()),
+                CartridgeField::Field
+            );
+            let stats = field_probe.finish_rdp_publication_probe();
+            if observer == Observer::StartupStall {
+                assert_eq!(stats.bursts_with_stall_ticks, 1);
+                assert!(stats.stall_ticks > 0);
+                assert_eq!(stats.combined_with_stall_ticks, 1);
+                assert_eq!(stats.bursts.get(&RdpPublicationProbe::Load(0)), Some(&1));
+            } else if dma_address.is_some() {
+                assert_eq!(
+                    stats.dma_read_beats,
+                    u64::from(observer == Observer::DisjointDmaRead)
+                );
+                assert_eq!(
+                    stats.dma_write_beats,
+                    u64::from(observer == Observer::DisjointDma || second_draw_with_dma)
+                );
+                assert_eq!(
+                    stats.joined_draws_after_dma,
+                    u64::from(observer == Observer::SecondDrawDmaOtherPage || blends_first_color)
+                );
+                if observer == Observer::SecondDrawDmaNextSource {
+                    assert_eq!(
+                        stats
+                            .draws_after_dma
+                            .get(&pinch64_core::RdpDrawSourceObservation::OverlappingHull),
+                        Some(&1)
+                    );
+                }
+                if observer == Observer::DisjointDma {
+                    assert_eq!(
+                        stats
+                            .tiles_after_dma
+                            .get(&pinch64_core::RdpLoadTileSourceObservation::OverlappingHull),
+                        Some(&1)
+                    );
+                }
+            } else {
+                let paths: Vec<_> = stats.bursts.keys().copied().collect();
+                assert!(
+                    matches!(
+                        (observer, paths.as_slice()),
+                        (Observer::Load, [RdpPublicationProbe::Load(_)])
+                            | (Observer::SecondDraw, [RdpPublicationProbe::Draw(_)])
+                            | (Observer::DpcFetch, [RdpPublicationProbe::BeforeDpcFetch(_)])
+                            | (
+                                Observer::SyncFull,
+                                [RdpPublicationProbe::BeforeRspEffect(
+                                    _,
+                                    pinch64_core::RdpPublicationRspStop::DpcCommand(0x29)
+                                )]
+                            )
+                    ),
+                    "wrong ordinary field path {observer:?}, {stats:?}"
+                );
+                assert_eq!(stats.stall_ticks, 0);
+            }
+            eprintln!("ordinary field pending draw {observer:?}: {stats:?}");
+            let (_, digest, width, height, rgba) = &observations[0];
+            let scanout = field_probe.frame().unwrap();
+            assert_eq!(field_probe.machine().state_digest(), *digest);
+            assert_eq!((scanout.width, scanout.height), (*width, *height));
+            assert!(scanout.rgba == *rgba);
+        }
+    }
+
+    #[cfg(feature = "rdp-publication-probe")]
+    #[test]
+    #[ignore = "requires the pinned libdragon RDPQ Demo and an actual Vulkan backend"]
+    fn public_rdpq_demo_one_pending_draw_matches_serial_fields() {
+        use sha2::{Digest, Sha256};
+
+        let hex = |bytes: &[u8]| {
+            bytes
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>()
+        };
+        let rom = std::fs::read(std::env::var_os("PINCH64_PROBE_RDPQ_DEMO").unwrap()).unwrap();
+        assert_eq!(
+            hex(&Sha256::digest(&rom)),
+            "51727e41a1440a0007776e702c7923a2f23d6496948f5e37c8d676aa98b08509"
+        );
+        let mut serial = CartridgeSession::boot(rom.clone(), None).unwrap();
+        let mut experimental = CartridgeSession::boot(rom, None).unwrap();
+        for session in [&mut serial, &mut experimental] {
+            let renderer = Renderer::new().unwrap();
+            eprintln!("paraLLEl-RDP device: {}", renderer.rdp().device());
+            assert!(session.attach_renderer(renderer));
+        }
+        let mode = match std::env::var("PINCH64_PROBE_DISJOINT_DMA").as_deref() {
+            Ok("join") => pinch64_core::RdpPublicationMode::JoinLoadWithDisjointDma,
+            Ok("join-draw") => pinch64_core::RdpPublicationMode::JoinDrawWithDisjointDma,
+            Ok("join-pages") => pinch64_core::RdpPublicationMode::JoinDrawAcrossDisjointPages,
+            Ok(_) => pinch64_core::RdpPublicationMode::DisjointDma,
+            _ => pinch64_core::RdpPublicationMode::BoundaryProbe,
+        };
+        experimental.enable_rdp_publication_probe(mode);
+        for field in 1..=27 {
+            if field == 27 {
+                let stats = experimental.finish_rdp_publication_probe();
+                assert!(stats.publications > 0);
+                assert!(!stats.bursts.is_empty());
+                if mode != pinch64_core::RdpPublicationMode::BoundaryProbe {
+                    assert!(stats.dma_write_beats > 0);
+                }
+                eprintln!("one pending publication: {stats:?}");
+                assert!(experimental.snapshot().is_some());
+            }
+            for session in [&mut serial, &mut experimental] {
+                assert_eq!(
+                    session.run_field(ControllerState::default()),
+                    CartridgeField::Field,
+                    "field {field}"
+                );
+            }
+            assert_eq!(
+                serial.take_audio(),
+                experimental.take_audio(),
+                "field {field}"
+            );
+            assert_eq!(serial.save(), experimental.save(), "field {field}");
+            let a = serial.frame().unwrap();
+            let b = experimental.frame().unwrap();
+            assert_eq!((a.width, a.height), (b.width, b.height), "field {field}");
+            assert!(a.rgba == b.rgba, "scanout field {field}");
+            let serial_state = serial.machine().state_digest();
+            assert_eq!(
+                serial_state,
+                experimental.machine().state_digest(),
+                "field {field}"
+            );
+            let ticks = serial.machine().observe_cpu().time.ticks();
+            assert_eq!(ticks, experimental.machine().observe_cpu().time.ticks());
+            let rgb: Vec<_> = a
+                .rgba
+                .iter()
+                .flat_map(|[r, g, b, _]| [*r, *g, *b])
+                .collect();
+            eprintln!(
+                "field {field}: ticks {ticks}, state {}, RGB {}",
+                hex(&serial_state),
+                hex(&Sha256::digest(&rgb))
+            );
+        }
+    }
+
     /// Boot a guest that submits `list` once, then idles.
     fn submit_once(list: Vec<u32>) -> CartridgeSession {
         let mut guest = Guest::default().video();

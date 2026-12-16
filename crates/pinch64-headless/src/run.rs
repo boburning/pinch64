@@ -173,6 +173,40 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         None
     };
 
+    #[cfg(feature = "rdp-publication-probe")]
+    if let Ok(start) = std::env::var("PINCH64_PENDING_DRAW_REPEAT_AT") {
+        if device.is_none() {
+            return Err("Draw benchmark requires an attached renderer".into());
+        }
+        let start = start
+            .parse()
+            .map_err(|_| "Invalid draw benchmark request index")?;
+        run_draw_probe_benchmark(&mut session, script.as_ref(), start, options.fields)?;
+        return Ok(ExitCode::SUCCESS);
+    }
+
+    #[cfg(feature = "rdp-publication-probe")]
+    let publication_probe =
+        options.render && std::env::var_os("PINCH64_PENDING_DRAW_PROBE").is_some();
+    #[cfg(feature = "rdp-publication-probe")]
+    let publication_mode = match std::env::var("PINCH64_PENDING_DRAW_PROBE").as_deref() {
+        Ok("disjoint") => pinch64_core::RdpPublicationMode::DisjointDma,
+        Ok("join") => pinch64_core::RdpPublicationMode::JoinLoadWithDisjointDma,
+        Ok("join-draw") => pinch64_core::RdpPublicationMode::JoinDrawWithDisjointDma,
+        Ok("join-pages") => pinch64_core::RdpPublicationMode::JoinDrawAcrossDisjointPages,
+        _ => pinch64_core::RdpPublicationMode::BoundaryProbe,
+    };
+    #[cfg(feature = "rdp-publication-probe")]
+    let probe_split_after = std::env::var("PINCH64_PENDING_DRAW_SPLIT_AFTER")
+        .ok()
+        .and_then(|value| value.parse::<u32>().ok());
+    #[cfg(feature = "rdp-publication-probe")]
+    let mut probe_split_time = None;
+    #[cfg(feature = "rdp-publication-probe")]
+    if publication_probe {
+        session.enable_rdp_publication_probe(publication_mode);
+    }
+
     #[cfg(feature = "native-cpu")]
     let mut native = options.native_cpu.then(pinch64_core::NativeCpu::default);
     let mut fields = Vec::new();
@@ -186,6 +220,15 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     let mut audio_frames = 0usize;
     let mut audio_incomplete = false;
     for index in 0..options.fields {
+        #[cfg(feature = "rdp-publication-probe")]
+        if publication_probe && probe_split_after == Some(index) {
+            eprintln!(
+                "RDP_PENDING_DRAW_PREFIX {:?}",
+                session.finish_rdp_publication_probe()
+            );
+            session.enable_rdp_publication_probe(publication_mode);
+            probe_split_time = Some(std::time::Instant::now());
+        }
         let run_reference = |session: &mut CartridgeSession| match &script {
             Some(script) => {
                 let field = u64::from(index);
@@ -272,6 +315,20 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         if halt.is_some() || found_output {
             break;
         }
+    }
+
+    #[cfg(feature = "rdp-publication-probe")]
+    if publication_probe {
+        if let Some(start) = probe_split_time {
+            eprintln!(
+                "RDP_PENDING_DRAW_STEADY_SECONDS {:.6}",
+                start.elapsed().as_secs_f64()
+            );
+        }
+        eprintln!(
+            "RDP_PENDING_DRAW {:?}",
+            session.finish_rdp_publication_probe()
+        );
     }
 
     // `None` marks a range that is not observable guest memory, such as one
@@ -586,6 +643,155 @@ fn scanout(_: &CartridgeSession) -> Option<Scanout> {
 
 /// Largest controller script read by `--input`.
 const INPUT_READ_LIMIT: u64 = 16 * 1024 * 1024;
+
+#[cfg(feature = "rdp-publication-probe")]
+fn run_draw_probe_benchmark(
+    session: &mut CartridgeSession,
+    script: Option<&Script>,
+    start: u32,
+    fields: u32,
+) -> Result<(), String> {
+    use pinch64_core::RdpPublicationMode;
+    use std::time::Instant;
+
+    const WARMUP: u32 = 8;
+    const SAMPLE: u32 = 72;
+    let end = start
+        .checked_add(WARMUP + SAMPLE)
+        .filter(|&end| end <= fields)
+        .ok_or("Draw benchmark window exceeds the requested fields")?;
+    let step = |session: &mut CartridgeSession, field: u32| {
+        let field = u64::from(field);
+        let (ports, other) = script.map_or_else(
+            || (ControllerState::default(), [None; 3]),
+            |script| (script.state_at(field), script.ports_at(field)),
+        );
+        match session.run_field_with_controllers(ports, other) {
+            CartridgeField::Field => Ok(true),
+            CartridgeField::NoField => Ok(false),
+            CartridgeField::Halted(reason) => {
+                Err(format!("Draw benchmark halted at {field}: {reason:?}"))
+            }
+        }
+    };
+    let warm = |session: &mut CartridgeSession, interval: std::ops::Range<u32>| {
+        for field in interval {
+            step(session, field)?;
+            session.take_audio();
+            session.take_is_viewer_output();
+        }
+        Ok::<(), String>(())
+    };
+    let observe = |session: &mut CartridgeSession| {
+        let [mut time, mut video, mut source, mut audio, mut viewer] =
+            [(); 5].map(|()| Sha256::new());
+        let (mut gamma_fields, mut source_samples) = (0, 0);
+        for field in start + WARMUP..end {
+            let actual = step(session, field)?;
+            let machine = session.machine();
+            time.update(machine.observe_cpu().time.ticks().to_le_bytes());
+            video.update([u8::from(actual)]);
+            if actual {
+                let display = session.frame().ok_or("Rendered field has no frame")?;
+                video.update(display.width.to_le_bytes());
+                video.update(display.height.to_le_bytes());
+                video.update(display.rgba.as_flattened());
+                let vi = machine.video_registers().ok_or("Missing VI")?;
+                gamma_fields += u32::from(vi[0] & 4 != 0);
+                if let Some(bytes) =
+                    machine.observe_bytes(PhysicalAddress(vi[1] & 0x00ff_ffff), 256 * 1024)
+                {
+                    source.update(bytes);
+                    source_samples += 1;
+                }
+            }
+            let batches = session.take_audio();
+            audio.update(batches.len().to_le_bytes());
+            for batch in batches {
+                audio.update(batch.clock_hz.to_le_bytes());
+                audio.update(batch.clocks_per_sample.to_le_bytes());
+                audio.update([u8::from(batch.incomplete)]);
+                audio.update(batch.samples.len().to_le_bytes());
+                audio.update(pcm_be(&batch.samples));
+            }
+            let output = session.take_is_viewer_output();
+            viewer.update(output.bytes.len().to_le_bytes());
+            viewer.update(output.dropped.to_le_bytes());
+            viewer.update(output.bytes);
+        }
+        Ok::<_, String>((
+            [time, video, source, audio, viewer].map(Digest::finalize),
+            gamma_fields,
+            source_samples,
+        ))
+    };
+
+    warm(session, 0..start)?;
+    let checkpoint = session
+        .snapshot()
+        .ok_or("Draw benchmark checkpoint is pending")?;
+    warm(session, start..start + WARMUP)?;
+    let uninterrupted_observations = observe(session)?;
+    let uninterrupted_state = session.machine().state_digest();
+    let mut restored = None;
+    let modes = [
+        ("reference", None),
+        ("disjoint", Some(RdpPublicationMode::DisjointDma)),
+        (
+            "join-pages",
+            Some(RdpPublicationMode::JoinDrawAcrossDisjointPages),
+        ),
+    ];
+    for round in 0..3 {
+        for step in 0..modes.len() {
+            let (name, mode) = modes[(round + step) % modes.len()];
+            session
+                .restore(&checkpoint)
+                .map_err(|error| error.to_string())?;
+            warm(session, start..start + WARMUP)?;
+            if let Some(mode) = mode {
+                session.enable_rdp_publication_probe(mode);
+            }
+            let started = Instant::now();
+            let observations = observe(session)?;
+            let elapsed = started.elapsed().as_secs_f64();
+            let state = session.machine().state_digest();
+            if let Some((expected_observations, expected_state)) = &restored {
+                let outputs_match = &observations == expected_observations;
+                let state_matches = &state == expected_state;
+                if !outputs_match || !state_matches {
+                    return Err(format!(
+                        "Draw benchmark differs from the restored reference in {name} (outputs match {outputs_match}, machine state matches {state_matches})"
+                    ));
+                }
+            } else {
+                assert_eq!(name, "reference");
+                eprintln!(
+                    "RDP_DRAW_RESTORE state_equal={} time_equal={} video_equal={} source_equal={} audio_equal={} viewer_equal={} gamma_fields={} source_samples={}",
+                    state == uninterrupted_state,
+                    observations.0[0] == uninterrupted_observations.0[0],
+                    observations.0[1] == uninterrupted_observations.0[1],
+                    observations.0[2] == uninterrupted_observations.0[2],
+                    observations.0[3] == uninterrupted_observations.0[3],
+                    observations.0[4] == uninterrupted_observations.0[4],
+                    observations.1,
+                    observations.2,
+                );
+                restored = Some((observations, state));
+            }
+            let joined = mode.map_or(0, |_| {
+                session
+                    .finish_rdp_publication_probe()
+                    .joined_draws_after_dma
+            });
+            eprintln!(
+                "RDP_DRAW_BENCH mode={name} round={} fields={SAMPLE} seconds={elapsed:.6} joined={joined}",
+                round + 1
+            );
+        }
+    }
+    Ok(())
+}
 
 /// Read `--input` and refuse a script for another cartridge or start, or one
 /// whose declared end comes before the last requested field.
