@@ -363,11 +363,13 @@ the accepted behavior and record the remaining gap on its owning issue.
 
 For a long-lived parent, coordinate one editor for a short **Current work**
 section in its body. Link live claims and PRs, the latest evidence relevant to
-acceptance and outstanding blockers. Keep earlier evidence in its existing
-threads. On pause or handoff, update the claim or PR with the candidate and the
-next useful action. Check recent branch, PR and CI activity before treating a
-claim as stale. Coordinate takeover in the issue, or continue an independent
-slice while ownership is uncertain.
+acceptance and outstanding blockers. When several deliveries share one checkbox,
+name each affected criterion and link its evidence and remaining check here.
+Keep earlier evidence in its existing threads. On pause or handoff, update
+the claim or PR with the candidate and the next useful action. Check recent
+branch, PR and CI activity before treating a claim as stale. Coordinate
+takeover in the issue, or continue an independent slice while ownership is
+uncertain.
 
 #### Check relationships before claiming work
 
@@ -398,7 +400,10 @@ Name the observable result and the check that will prove it in the claim.
 Use `Refs #…` while acceptance remains open. If verification must happen after
 merge, avoid automatic closure and request [Verification](#project-status-labels).
 Record the merged revision, environment and result against each criterion on
-the issue. For a remaining gap, identify the next check and the runner or
+the issue. Distinguish demonstrated, partial, unverified and contradicted
+outcomes in plain language. Reuse results while their assumptions hold.
+Recheck affected evidence when the contract, inputs or implementation change.
+For a remaining gap, identify the next check and the runner or
 hardware needed. Once satisfied, close the child as completed, confirm the
 close reason and recheck downstream work. Assess the parent's own criteria
 before closing it, even when every child has closed.
@@ -542,12 +547,40 @@ has labels.
 
 ## Evidence-first work
 
-Before a behavioral change, identify the accepted outcome, affected owner/contracts,
-scope exclusions, and evidence that would distinguish success from a plausible but
-incorrect implementation. Use the existing issue/PR; a small change needs only a
-short explanation. Identify the source of expected behavior before deriving tests
-from new code. An illustrative API in the plan or a model's recollection does not
-establish an implemented capability or a hardware requirement.
+### Specify the change
+
+Before a behavioral change, start with the affected [contract](README.md#find-the-affected-subsystem)
+and its checks. In the existing issue or PR identify the owner, scope,
+exclusions, observable outcome and a check that would catch a plausible
+wrong result. Link existing answers. A sentence can suffice for a small
+change. Routine edits need no separate specification.
+
+- **Feature.** Describe the starting conditions, action and expected
+  response, including failure or recovery where relevant.
+- **Repair.** Contrast the observed defect with the independently expected
+  result. Name adjacent behavior that must survive and exercise it too.
+- **Shared interface.** Settle the [observable obligations](ARCHITECTURE.md#shared-interfaces)
+  before either side relies on a new assumption. Independent work can proceed
+  against the same agreed version.
+- **Experiment.** State the hypothesis, protected behavior, comparison and
+  what would change the decision or end the trial. A supported decision to
+  stop can finish the investigation. Performance or release claims still
+  need their own evidence under [tradeoffs](#resolving-tradeoffs).
+
+Keep accepted behavior in its versioned subsystem guide and
+[executable checks](TESTING.md#check-the-changed-and-preserved-behavior).
+Keep proposals, temporary plans and delivery evidence in the issue or PR.
+If a discovery changes only the approach, revise the plan. If it challenges
+intent, explain the evidence and proposed change against the original
+requirement, apply [decision authority](#resolving-tradeoffs) and reconcile
+the accepted change with its guide, affected checks and issue criteria.
+Preserve lasting rationale in the owning guide or decision record.
+
+### Establish the expectation
+
+Identify the source of expected behavior before deriving tests from new code.
+An illustrative API in the plan or a model's recollection does not establish
+an implemented capability or a hardware requirement.
 
 For consequential original engineering, check the relevant established solutions
 and the project's previous experiments before choosing an approach. Follow the
@@ -707,7 +740,10 @@ criteria, exact candidate and base, diff, relevant contracts and decisions,
 available checks and their results, and known gaps. Keep the packet proportional
 and let the reviewer inspect further source. Link durable source and results
 directly so the reviewer can inspect them without the implementation transcript.
-Examine the actual changes and evidence. Look for concrete defects, counterexamples,
+Compare each claimed outcome and preservation requirement with the accepted
+contract, actual diff and evidence. Challenge any change of intent or lost
+scenario. Separate defects in the proposed delivery from wider acceptance
+still open on the issue. Look for concrete defects, counterexamples,
 and unsupported assumptions, and independently derive consequential expected results.
 Question abstractions without a current consumer, and check that superseded
 paths and duplicate documentation are removed where compatibility permits.

@@ -92,6 +92,22 @@ supported target or runtime check and a qualified baseline. Use the
 [portable development workflow](DEVELOPMENT.md#portable-local-and-cloud-development)
 without speculative abstractions for every future host.
 
+### Shared interfaces
+
+Give each shared behavior one authoritative definition under its
+[owner](#ownership). Agree with affected consumers on inputs, observable
+outputs and side effects, relevant ordering, failures and compatibility.
+Reference the same guide section or versioned format on both sides. Keep
+internal representations and tuning choices local. When the agreement
+changes, identify affected callers and persisted data and how they remain
+usable, migrate or fail explicitly.
+
+For example, the [desktop control protocol](../crates/pinch64-desktop/README.md#agent-control)
+owns the capabilities advertised at startup. The four-port diagnostic decides
+which it needs. Ordinary input observation can run without save digests,
+while a cold return requires them. [Verify both sides](TESTING.md#check-the-changed-and-preserved-behavior)
+at the boundary they share.
+
 ## Standalone UI and presentation
 
 D13 selects Qt Quick/QML for the product interface. The [frontend plan](FRONTEND.md)
