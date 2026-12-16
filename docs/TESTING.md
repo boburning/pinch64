@@ -1981,7 +1981,7 @@ Check that the guest reports agree after removing the optional top-level
   `flushes` counts cache size resets. `promotions` counts successful
   replacements included in `compiled`. Only the initial compilations
   (`compiled - promotions`) need distinct timing entries.
-- `product_words` counts VMUD and VMAD instructions executed directly
+- `product_words` counts VMUD, VMAD, VMULF and VMACF executed directly
   in generated code. `sum_words` counts generated VADD and VSUB.
   `transfer_words` counts generated LBV, LSV, LLV, LDV and their stores.
   All three include discarded leads. A
@@ -1989,6 +1989,7 @@ Check that the guest reports agree after removing the optional top-level
   can move committed words from `helpers` to `generated` without changing
   their sum, the scalar call count or the covered clocks. Check the
   [fixed-point](../tools/bench/README.md#rsp-product-check),
+  [fractional](../tools/bench/README.md#rsp-fractional-product-check),
   [sum](../tools/bench/README.md#rsp-sum-check) and
   [transfer](../tools/bench/README.md#rsp-transfer-check) guests.
 

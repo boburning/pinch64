@@ -13,9 +13,11 @@ use cranelift_frontend::FunctionBuilder;
 
 use super::Frame;
 
-/// The four suffixes shared by VMUD and VMAD.
+/// Partial products (VMUD and VMAD) and signed fractional products.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ProductKind {
+    /// Signed × signed, doubled. Only VMULF adds the rounding constant.
+    F,
     /// Upper half of unsigned × unsigned.
     L,
     /// Signed × unsigned.
@@ -28,7 +30,7 @@ pub enum ProductKind {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum VectorOp {
-    /// VMUD replaces the accumulator. VMAD adds to it.
+    /// VMUD and VMULF replace the accumulator. VMAD and VMACF add to it.
     Product {
         kind: ProductKind,
         accumulate: bool,
@@ -155,8 +157,8 @@ impl Vectors {
             None
         };
         let mut upper = std::array::from_fn(|half| {
-            let a = widen(b, left, half, matches!(kind, M | H));
-            let c = widen(b, right, half, matches!(kind, N | H));
+            let a = widen(b, left, half, matches!(kind, M | H | F));
+            let c = widen(b, right, half, matches!(kind, N | H | F));
             let product = b.ins().imul(a, c);
             if kind == L {
                 b.ins().ushr_imm_u(product, 16)
@@ -164,7 +166,26 @@ impl Vectors {
                 product
             }
         });
-        if kind == H {
+        if kind == F {
+            let add_low = old_low.unwrap_or_else(|| {
+                let round = b.ins().iconst(types::I16, 0x8000);
+                b.ins().splat(types::I16X8, round)
+            });
+            // Only the low slice wraps when doubling. In particular,
+            // 2 * (-32768)^2 must stay positive in the upper slices.
+            let product = b.ins().imul(left, right);
+            let doubled = b.ins().iadd(product, product);
+            self.low = Some(b.ins().iadd(doubled, add_low));
+            // For signed product p and unsigned low addend a,
+            // floor((2*p + a) / 65536) = (p + (a >> 1)) >> 15.
+            // This signed sum fits i32. The discarded bit only affects LO.
+            let half_low = b.ins().ushr_imm_u(add_low, 1);
+            for (half, part) in upper.iter_mut().enumerate() {
+                let addend = widen(b, half_low, half, false);
+                let sum = b.ins().iadd(*part, addend);
+                *part = b.ins().sshr_imm_u(sum, 15);
+            }
+        } else if kind == H {
             // VMADH leaves the low slice alone, even if it hasn't been loaded.
             if !accumulate {
                 let zero = b.ins().iconst(types::I16, 0);
@@ -190,7 +211,7 @@ impl Vectors {
         }
         self.upper = Some(upper);
         match kind {
-            M | H => b.ins().snarrow(upper[0], upper[1]),
+            M | H | F => b.ins().snarrow(upper[0], upper[1]),
             L | N => {
                 let low = self.low.expect("low product");
                 if accumulate {

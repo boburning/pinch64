@@ -550,6 +550,40 @@ fn a_sum_alone_in_a_jump_slot_consumes_vco_without_counting_a_scalar_call() {
     );
 }
 
+#[test]
+fn fractional_accumulation_in_a_jump_slot_wraps_before_saturation() {
+    // As in fractional_accumulate_wraps_at_48_bits_before_saturating.
+    // VMULF produces +2^31 + 0x8000. The last of 65,535 VMACFs crosses
+    // the 48-bit sign boundary. No clipping of the accumulator itself.
+    let mut rsp = Rsp::default();
+    assert!(rsp.write_local_word(PhysicalAddress(0x0400_1000), 0x0800_0000)); // J 0
+    assert!(rsp.write_local_word(PhysicalAddress(0x0400_1004), 0x4a01_0888)); // VMACF v2, v1, v1
+    rsp.vector.write_scalar(1, 0, 0x8000);
+    rsp.vector.write_control(0, 0xff01);
+    rsp.vector.write_control(1, 0x5aa5);
+    rsp.vector.write_control(2, 0x65);
+    assert!(rsp.vector.execute(0x4a01_0880)); // VMULF v2, v1, v1
+    rsp.enable_cpu_clock();
+    assert!(rsp.write_reg(PhysicalAddress(0x0404_0010), 1));
+    let mut blocks = enabled();
+    for _ in 1..65_535 {
+        rsp.try_block(&mut blocks, 3).unwrap();
+    }
+    assert_eq!(rsp.vector.read_scalar(2, 0), 0x7fff);
+    rsp.try_block(&mut blocks, 3).unwrap();
+    assert_eq!(rsp.vector.read_scalar(2, 0) as u16, 0x8000);
+    for (row, expected) in [(8, 0x8000), (9, 0), (10, 0x8000)] {
+        assert!(rsp.vector.execute(0x4a00_00dd | row << 21)); // VSAR v3
+        assert_eq!(rsp.vector.read_scalar(3, 0) as u16, expected);
+    }
+    assert_eq!(rsp.vector.read_control(0) as u16, 0xff01);
+    assert_eq!(rsp.vector.read_control(1), 0x5aa5);
+    assert_eq!(rsp.vector.read_control(2), 0x65);
+    let generated = u64::from(cfg!(target_arch = "x86_64")) * (65_535 - 2_047);
+    assert_eq!(blocks.stats().product_words, generated);
+    assert_eq!(blocks.issue_stats().unwrap().generated, generated);
+}
+
 #[cfg(target_arch = "x86_64")]
 #[test]
 fn compare_hot_products_across_calls_and_dmem_wrap() {
@@ -597,7 +631,13 @@ fn compare_hot_arithmetic(with_sums: bool) {
             words.extend([
                 vector(0x15, 7, 2, 5), // VSUBC sets borrow and nonzero
                 vector(0x11, 6, 7, 1),
-                0x4b40_021d, // VSAR v8, ACC_LO observes the raw difference
+                0x4b40_021d,           // VSAR v8, ACC_LO observes the raw difference
+                vector(8, 9, 1, 6),    // VMACF consumes that low slice
+                vector(0, 10, 31, 10), // VMULF overwrites the shuffled source
+                vector(8, 11, 10, 31),
+                vector(9, 12, 10, 1),  // VMACU reads the generated accumulator
+                vector(8, 12, 2, 12),  // VMACF reloads the helper result
+                vector(1, 13, 12, 31), // VMULU stays with the core too
             ]);
         }
         words.extend([
@@ -633,7 +673,7 @@ fn compare_hot_arithmetic(with_sums: bool) {
         let calls = blocks.code[0].last().unwrap().plan.calls.len();
         if with_sums {
             assert!(blocks.stats().sum_words >= before.sum_words + 2);
-            assert_eq!(calls, 5); // Also VSUBC and VSAR
+            assert_eq!(calls, 7); // Also VSUBC, VSAR, VMACU and VMULU
         } else {
             assert_eq!(blocks.stats().sum_words, before.sum_words);
             assert_eq!(calls, 3); // MFC2, MTC2 and VADDC
