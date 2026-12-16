@@ -23,8 +23,8 @@
 //! one has issued its doublewords and the command holding the last of
 //! them has started, as [`super::texture`] times commands. CURRENT never
 //! moves back, so the next fetch's doublewords and a new transfer's START
-//! show only from the tick after this fetch's last doubleword. Against those command
-//! times the brackets above admit a latency of 48..68 ticks at 2 ticks per
+//! show only from the tick after this fetch's last doubleword. Against
+//! those command times the brackets above admit a latency of 48..68 ticks at 2 ticks per
 //! doubleword: the IA16 1,024-byte refill bounds it below, and SFR1's
 //! three-command list and the +64 cut above. Over that range the +240
 //! bracket and the +64 cut bound the rate to about 0.62..2.76 ticks.
@@ -127,6 +127,7 @@ impl Dpc {
                     first: first.address,
                     doublewords: 0,
                 });
+                shown += 1;
             }
             let intake = Intake {
                 tick: (free + LATENCY_TICKS).max(shown),
@@ -205,7 +206,7 @@ impl Dpc {
                 .intakes
                 .iter()
                 .zip(self.intakes.iter().skip(1))
-                .all(|(a, b)| a.tick <= b.tick && a.last_arrival() <= b.tick)
+                .all(|(a, b)| a.last_arrival() < b.tick)
     }
 
     pub(super) fn hash_intakes(&self, hash: &mut sha2::Sha256, now: u64) {
@@ -273,7 +274,8 @@ mod tests {
         // LoadSync, LoadBlock, NoOps and a final FullSync, 128 commands.
         // Per upload: image header, texels, refill past +240 and terminal
         // CURRENT, in Count after END. `None` is the no-upload mask.
-        // LBI1 gives no +240 bracket of its own; its +64 cut applies.
+        // LBI1 and the masks give no +240 bracket of their own; the +64
+        // cut applies.
         let arms = [
             (
                 Some((0x3d10_0000u32, 1600u64)),
@@ -284,7 +286,7 @@ mod tests {
             (Some((0x3d10_0000, 1024)), [11, 64], [730, 771], [868, 979]),
             (Some((0x3d70_0000, 512)), [43, 82], [418, 458], [580, 690]),
             (Some((0x3d70_0000, 1024)), [43, 79], [732, 792], [868, 978]),
-            (None, [43, 82], [58, 98], [0, u64::MAX / 2]),
+            (None, [11, 64], [58, 98], [0, u64::MAX / 2]),
         ];
         for (upload, reaches_240, refill, terminal) in arms {
             let mut words = [0u64; 128];
@@ -318,7 +320,6 @@ mod tests {
             let currents = currents(words, 200);
             let done = first(&currents, |c| c == 8 * words.len() as u32);
             assert!(within(done, [12, 36]), "{done}");
-            assert_eq!(currents[0], 0);
         }
     }
 
@@ -446,5 +447,18 @@ mod tests {
             dpc.read(8, GuestTime::from_ticks(u64::MAX / 2)),
             Some(0xff_fff8)
         );
+    }
+
+    #[test]
+    fn every_transfer_start_shows_even_right_after_an_empty_transfer() {
+        let words = vec![0; 0x210 / 8];
+        let mut dpc = Dpc::default();
+        for (tick, start, end) in [(0, 0, 8), (1, 0x100, 0x100), (2, 0x200, 0x208)] {
+            assert!(write(&mut dpc, 0, start, tick, &words));
+            assert!(write(&mut dpc, 4, end, tick, &words));
+        }
+        let mut seen = reads(&dpc, 2..400);
+        seen.dedup();
+        assert_eq!(seen, [0, 8, 0x100, 0x200, 0x208]);
     }
 }

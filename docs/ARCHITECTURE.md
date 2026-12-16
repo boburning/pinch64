@@ -3668,12 +3668,13 @@ after END, reads START + 240 at +64, refills past 240 bytes 58–98 Count
 after END for the masks and after each upload ends for the uploads (18–153
 Count after TMEM_BUSY falls for the closed 3,200-byte arm), and reaches END
 before or near raw MI.DP. SFR1 and RFO1 read a short list's terminal CURRENT
-1–36 Count after END. Against the command times above these brackets admit
-a 48–68-tick latency at two ticks per doubleword. Not modeled: visible
+1–36 Count after END. Against the command times above these brackets admit a
+48–68-tick latency at two ticks per doubleword. Not modeled: visible
 scanout, command execution waiting for intake, fetch-ahead while FREEZE
 holds a transfer, FREEZE set after a fetch (CURRENT runs through what was
-already scheduled), and fetches that join doublewords from separate writes. Writes that compare against CURRENT, such
-as an incremental END below it, use the fetched position.
+already scheduled), and fetches that join doublewords from separate writes.
+Writes that compare against CURRENT, such as an incremental END below it,
+use the fetched position.
 
 A SYNC_FULL records the work through that command. Later commands cannot
 postpone its interrupt. Each SyncFull has its own edge, and ClearDP only

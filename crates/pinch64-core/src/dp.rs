@@ -8,8 +8,8 @@
 //! are ignored. Writing DPC_END either extends the current or last transfer (no
 //! start pending), starts the pending transfer (none running, even under FREEZE),
 //! or marks the end pending behind the running one. DPC_CURRENT follows the
-//! command intake in guest time ([`intake`]) and reaches DPC_END after it. FREEZE suspends the DMA without
-//! blocking register writes. Command lengths follow N64brew "Reality Display
+//! command intake in guest time ([`intake`]) and reaches DPC_END after it.
+//! FREEZE suspends the DMA without blocking register writes. Command lengths follow N64brew "Reality Display
 //! Processor/Commands", revision 5947, as in the `pinch64-rdp` fixtures.
 //!
 //! The pinned nemu64-test RDP cases
