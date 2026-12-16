@@ -8,6 +8,10 @@ description = "paraLLEl-RDP integration boundary for Pinch64"
 build = "build.rs"
 links = "pinch64_parallel_rdp"
 
+[features]
+# Disposable Vulkan-only experiment.
+probe-host-flush = []
+
 [build-dependencies]
 cc = { version = "1.2", features = ["parallel"] }
 

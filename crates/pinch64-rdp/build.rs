@@ -85,6 +85,9 @@ fn main() {
         .include("native")
         // Upstream code is compiled as exported; its warnings are not Pinch64 diagnostics.
         .warnings(false);
+    if env::var_os("CARGO_FEATURE_PROBE_HOST_FLUSH").is_some() {
+        cxx.define("PINCH64_PROBE_HOST_FLUSH", None);
+    }
     if target_os == "windows" {
         c.define("VK_USE_PLATFORM_WIN32_KHR", None);
         cxx.define("VK_USE_PLATFORM_WIN32_KHR", None);

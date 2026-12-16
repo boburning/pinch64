@@ -20,6 +20,7 @@
 
 use std::ops::Range;
 
+use pinch64_core::first_rdp_observer_probe as probe;
 use pinch64_core::{
     Machine, RDP_TMEM_BYTES, RdpCompletion, RdpCompletionError, RdpHiddenWrite, RdpWrite,
 };
@@ -100,6 +101,14 @@ pub struct Renderer {
     frame: Option<Scanout>,
 }
 
+impl Drop for Renderer {
+    fn drop(&mut self) {
+        if probe::enabled() {
+            probe::report();
+        }
+    }
+}
+
 impl Renderer {
     /// Create a renderer for the base 4 MiB RDRAM on the first usable Vulkan device.
     pub fn new() -> Result<Self, RdpError> {
@@ -112,8 +121,23 @@ impl Renderer {
     }
 
     fn with_rdram_bytes(bytes: usize) -> Result<Self, RdpError> {
+        let rdp = Rdp::new(bytes)?;
+        if let Some(mode) = std::env::var_os("PINCH64_RDP_FIRST_OBSERVER_PROBE") {
+            let end_observation = if mode == "relax-xbus-end" {
+                probe::EndObservation::XbusWithoutOutput
+            } else if mode == "scan-rdram-end" {
+                probe::EndObservation::CheckBackingReads
+            } else if mode == "scan-rdram-end-status" {
+                probe::EndObservation::CheckBackingReadsAndStatus
+            } else if mode == "scan-rdram-end-reads" {
+                probe::EndObservation::CheckBackingReadsAndDpcReads
+            } else {
+                probe::EndObservation::Strict
+            };
+            probe::begin(end_observation);
+        }
         Ok(Self {
-            rdp: Rdp::new(bytes)?,
+            rdp,
             rdram: vec![0; bytes],
             hidden: vec![0; bytes / 2],
             scratch: vec![0; bytes],
@@ -210,8 +234,9 @@ impl Renderer {
     /// completions may have written ([`Machine::take_rdram_writes_for_rdp`]),
     /// and only those are compared. Outside them, `scratch` and
     /// `hidden_scratch` already equal the mirrors.
-    fn sync(&mut self, machine: &mut Machine) -> Result<(), RenderError> {
+    fn sync(&mut self, machine: &mut Machine) -> Result<probe::SyncUpload, RenderError> {
         let written = machine.take_rdram_writes_for_rdp();
+        let fallback = written.is_none() || !self.synced;
         let full = 0..self.rdram.len() as u32;
         let ranges = match written {
             Some(ranges) if self.synced => ranges,
@@ -243,7 +268,11 @@ impl Renderer {
             self.synced = true;
             #[cfg(debug_assertions)]
             self.check_synced(machine)?;
-            return Ok(());
+            return Ok(probe::SyncUpload {
+                fallback,
+                rdram: self.rdram.len(),
+                hidden: self.hidden.len(),
+            });
         }
         let mut runs = Vec::new();
         let mut hidden_hull: Option<Range<usize>> = None;
@@ -266,6 +295,11 @@ impl Renderer {
                 });
             }
         }
+        let upload = probe::SyncUpload {
+            fallback,
+            rdram: runs.iter().map(std::ops::Range::len).sum(),
+            hidden: hidden_hull.as_ref().map_or(0, std::ops::Range::len),
+        };
         if !runs.is_empty() {
             let mut access = self.rdp.rdram().map_err(RenderError::Renderer)?;
             for run in runs {
@@ -286,7 +320,7 @@ impl Renderer {
         self.synced = true;
         #[cfg(debug_assertions)]
         self.check_synced(machine)?;
-        Ok(())
+        Ok(upload)
     }
 
     /// Debug builds confirm that a sync leaves the renderer and its mirrors
@@ -327,7 +361,28 @@ impl Renderer {
         if capture.incomplete {
             return Err(RenderError::IncompleteCapture);
         }
-        self.sync(machine)?;
+        let draw = if !probe::enabled() || !machine.probe_rsp_submission_identity() {
+            probe::DrawScope::CpuOrNonIdentity
+        } else {
+            let opcodes = || {
+                capture
+                    .commands
+                    .iter()
+                    .map(|command| (command[0] >> 24) & 63)
+            };
+            if opcodes().any(|opcode| opcode == 0x29) {
+                probe::DrawScope::SyncFull
+            } else if opcodes().any(|opcode| matches!(opcode, 0x30 | 0x33 | 0x34)) {
+                if opcodes().any(|opcode| matches!(opcode, 0x08..=0x0f | 0x24..=0x25 | 0x36)) {
+                    probe::DrawScope::LoadAndDraw
+                } else {
+                    probe::DrawScope::LoadOnly
+                }
+            } else {
+                probe::DrawScope::RspDraw
+            }
+        };
+        let upload = self.sync(machine)?;
         // From here until the mirrors take the readback, they may not match.
         self.synced = false;
         for command in &capture.commands {
@@ -385,10 +440,12 @@ impl Renderer {
                 ),
             );
         }
+        let mut hidden_repair = false;
         for range in &targets {
             let values = hidden_range(range);
             let masked = &self.hidden_masked[values.clone()];
             if self.hidden_scratch[values.clone()] != *masked {
+                hidden_repair = true;
                 // Completions are not reported as written, so the next sync
                 // would not replace a wider value: replace it now, before the
                 // machine completes, so a failure leaves the submission pending.
@@ -420,6 +477,13 @@ impl Renderer {
             self.hidden_scratch[values.clone()].copy_from_slice(&self.hidden_masked[values]);
         }
         self.synced = true;
+        probe::completion(
+            draw,
+            &targets,
+            machine.observe_cpu().time.ticks(),
+            upload,
+            hidden_repair,
+        );
         Ok(())
     }
 

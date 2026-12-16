@@ -56,6 +56,13 @@ void p64_rdp_destroy(p64_rdp *rdp);
 // host meta-operations, and the guest-visible NOPs must not reach them.
 int p64_rdp_enqueue(p64_rdp *rdp, const uint32_t *words, unsigned num_words);
 
+#ifdef PINCH64_PROBE_HOST_FLUSH
+// Enqueues the pinned processor's flush marker without mapping guest memory.
+int p64_rdp_probe_flush(p64_rdp *rdp);
+// Waits for the same processor boundary used before normal host access, without mapping.
+int p64_rdp_probe_wait(p64_rdp *rdp);
+#endif
+
 // Waits until every enqueued command has completed and its RDRAM writes are
 // visible in the host buffer, then permits host reads and writes of RDRAM.
 int p64_rdp_begin_host_access(p64_rdp *rdp);

@@ -161,6 +161,38 @@ extern "C" int p64_rdp_enqueue(p64_rdp *rdp, const uint32_t *words, unsigned num
 	}
 }
 
+#ifdef PINCH64_PROBE_HOST_FLUSH
+extern "C" int p64_rdp_probe_flush(p64_rdp *rdp)
+{
+	if (!rdp || rdp->host_access)
+		return P64_RDP_INVALID_ARGUMENT;
+	try
+	{
+		rdp->processor_work_pending = true;
+		rdp->processor->flush();
+		return P64_RDP_OK;
+	}
+	catch (...)
+	{
+		return P64_RDP_INTERNAL_ERROR;
+	}
+}
+extern "C" int p64_rdp_probe_wait(p64_rdp *rdp)
+{
+	if (!rdp || rdp->host_access)
+		return P64_RDP_INVALID_ARGUMENT;
+	try
+	{
+		rdp->synchronize_processor();
+		return P64_RDP_OK;
+	}
+	catch (...)
+	{
+		return P64_RDP_INTERNAL_ERROR;
+	}
+}
+#endif
+
 extern "C" int p64_rdp_begin_host_access(p64_rdp *rdp)
 {
 	if (!rdp || rdp->host_access)

@@ -17,6 +17,9 @@ mod diagnostic;
 mod dp;
 mod execution;
 mod flash;
+
+#[doc(hidden)]
+pub mod first_rdp_observer_probe;
 mod hidden_rdram;
 mod icache;
 mod integer_ir;

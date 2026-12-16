@@ -63,6 +63,10 @@ unsafe extern "C" {
     ) -> i32;
     pub(crate) fn p64_rdp_destroy(rdp: *mut Rdp);
     pub(crate) fn p64_rdp_enqueue(rdp: *mut Rdp, words: *const u32, num_words: u32) -> i32;
+    #[cfg(feature = "probe-host-flush")]
+    pub(crate) fn p64_rdp_probe_flush(rdp: *mut Rdp) -> i32;
+    #[cfg(feature = "probe-host-flush")]
+    pub(crate) fn p64_rdp_probe_wait(rdp: *mut Rdp) -> i32;
     pub(crate) fn p64_rdp_begin_host_access(rdp: *mut Rdp) -> i32;
     pub(crate) fn p64_rdp_end_host_access(rdp: *mut Rdp) -> i32;
     pub(crate) fn p64_rdp_read_hidden_rdram(

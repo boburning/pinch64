@@ -64,7 +64,10 @@ impl HiddenRdram {
     }
 
     /// Record that RAM `range` (indices into `ram`) was written.
+    #[track_caller]
     pub(crate) fn record(&mut self, range: Range<usize>) {
+        use crate::first_rdp_observer_probe::{self as probe, Barrier};
+        probe::observe(&range, Barrier::BackingWrite, std::panic::Location::caller());
         if range.is_empty() {
             return;
         }
@@ -108,6 +111,7 @@ pub(crate) struct Rdram<'a> {
 }
 
 /// Updates `hidden` after a single masked transfer wrote `ram[range]`.
+#[track_caller]
 pub(crate) fn transfer(hidden: Option<&mut HiddenRdram>, ram: &[u8], range: Range<usize>) {
     let Some(hidden) = hidden else {
         return;
@@ -130,6 +134,7 @@ pub(crate) fn transfer(hidden: Option<&mut HiddenRdram>, ram: &[u8], range: Rang
 
 /// Updates `hidden` after `ram[range]` was written one byte transfer at a time,
 /// as ares models PI DMA (`n64/pi/dma.cpp`, `write<Byte>`).
+#[track_caller]
 pub(crate) fn bytewise(hidden: Option<&mut HiddenRdram>, ram: &[u8], range: Range<usize>) {
     let Some(hidden) = hidden else {
         return;

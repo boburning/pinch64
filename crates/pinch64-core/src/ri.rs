@@ -87,7 +87,10 @@ impl RdramMap {
         }
     }
 
+    #[track_caller]
     pub(crate) fn copy_read(self, ram: &[u8], range: Range<usize>, output: &mut [u8]) {
+        use crate::first_rdp_observer_probe::{self as probe, Barrier};
+        probe::observe(&range, Barrier::BackingRead, std::panic::Location::caller());
         let start = range.start;
         let last = range.end.saturating_sub(1);
         output.copy_from_slice(&ram[range]);
@@ -422,6 +425,7 @@ impl RdramInterface {
             }
             _ => return false,
         }
+        crate::first_rdp_observer_probe::stop_current_ri();
         self.refresh_decode();
         true
     }
@@ -453,6 +457,7 @@ impl RdramInterface {
         if sampled & 0x38 != 0x08 {
             return false;
         }
+        crate::first_rdp_observer_probe::stop_current_ri();
         self.broadcast_delay = Some(sampled & 0x3838_1838);
         self.refresh_decode();
         true
@@ -547,6 +552,7 @@ impl RdramInterface {
         {
             return false;
         }
+        crate::first_rdp_observer_probe::stop_current_ri();
         if physical.0 & 0x0008_0000 != 0 {
             for chip in &mut self.chips[..self.installed] {
                 chip.write(register, value);

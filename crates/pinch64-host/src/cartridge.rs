@@ -513,7 +513,14 @@ impl CartridgeSession {
                         stalled_at = Some(digest);
                     }
                 }
-                ExecutionExit::BudgetExhausted => return CartridgeField::NoField,
+                ExecutionExit::BudgetExhausted => {
+                    #[cfg(feature = "rdp")]
+                    pinch64_core::first_rdp_observer_probe::stop(
+                        pinch64_core::first_rdp_observer_probe::Barrier::HostReturn,
+                        self.machine.observe_cpu().time.ticks(),
+                    );
+                    return CartridgeField::NoField;
+                }
                 #[cfg(feature = "rdp")]
                 ExecutionExit::RdpOutputPending => {
                     let renderer = self
@@ -531,6 +538,11 @@ impl CartridgeSession {
 
     fn present(&mut self) -> CartridgeField {
         #[cfg(feature = "rdp")]
+        pinch64_core::first_rdp_observer_probe::stop(
+            pinch64_core::first_rdp_observer_probe::Barrier::Vi,
+            self.machine.observe_cpu().time.ticks(),
+        );
+        #[cfg(feature = "rdp")]
         if let Some(renderer) = self.renderer.as_mut()
             && let Err(error) = renderer.scan_out(&mut self.machine)
         {
@@ -540,6 +552,11 @@ impl CartridgeSession {
     }
 
     fn halt(&mut self, halt: Halt) -> CartridgeField {
+        #[cfg(feature = "rdp")]
+        pinch64_core::first_rdp_observer_probe::stop(
+            pinch64_core::first_rdp_observer_probe::Barrier::HostReturn,
+            self.machine.observe_cpu().time.ticks(),
+        );
         self.halted = Some(halt.clone());
         CartridgeField::Halted(halt)
     }

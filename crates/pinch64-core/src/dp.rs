@@ -423,6 +423,7 @@ impl Dpc {
     }
 
     pub(crate) fn read(&self, register: u32, time: GuestTime) -> Option<u32> {
+        crate::first_rdp_observer_probe::stop_dpc("read", register, time.ticks());
         let cursor = &self.cursor;
         // FREEZE holds a transfer whose fetch-ahead is not qualified. Without
         // a waiting END, hardware CURRENT stays inside the held transfer and
@@ -475,6 +476,18 @@ impl Dpc {
         mut fetch: impl FnMut(u32, bool) -> Option<[u8; 8]>,
         submitter: Submitter,
     ) -> bool {
+        use crate::first_rdp_observer_probe::{self as probe, Barrier};
+        let operation = match submitter {
+            Submitter::Cpu => "cpu_write",
+            Submitter::Rsp => "rsp_write",
+        };
+        let inspect_rsp_end = submitter == Submitter::Rsp
+            && register == 0x04
+            && !self.freeze
+            && !self.flush
+            && probe::inspect_rsp_end(self.xbus);
+        let was_first_observer =
+            !inspect_rsp_end && probe::stop_dpc(operation, register, time.ticks());
         let mut cursor = self.cursor;
         let (mut xbus, mut freeze, mut flush) = (self.xbus, self.freeze, self.flush);
         // FREEZE holds a transfer whose fetch-ahead is not qualified: a write whose
@@ -564,6 +577,35 @@ impl Dpc {
         let rdram_access = completes_rdram_access(&self.partial, &data);
         if rdram_access && self.output == RdpOutput::Unavailable {
             return false;
+        }
+        if was_first_observer || inspect_rsp_end {
+            // An optional shadow mode allows an RSP END with no completed
+            // output or SYNC_FULL, unless a backing read already observed it.
+            let mut words = self.partial.len();
+            let mut opcode = self.partial.first().map_or(0, |word| word >> 24 & 0x3f);
+            let mut saw_sync = false;
+            for bytes in &data {
+                if words == 0 {
+                    opcode = u32::from(bytes[0]) & 0x3f;
+                }
+                words += 2;
+                if words == command_doublewords(opcode) * 2 {
+                    saw_sync |= opcode == SYNC_FULL;
+                    words = 0;
+                }
+            }
+            let barrier = if saw_sync {
+                Barrier::SyncFull
+            } else if rdram_access {
+                Barrier::NextSubmission
+            } else {
+                Barrier::DpcAccess
+            };
+            if inspect_rsp_end && barrier == Barrier::DpcAccess {
+                probe::record_passed_rsp_end(xbus);
+            } else if !inspect_rsp_end || probe::stop_dpc(operation, register, time.ticks()) {
+                probe::retag_dpc(barrier);
+            }
         }
         debug_assert_eq!(
             self.stage,
@@ -744,6 +786,14 @@ impl crate::Machine {
     /// Whether a submission's RDRAM effects await [`Self::complete_rdp`].
     pub fn rdp_output_pending(&self) -> bool {
         self.dp.as_ref().is_some_and(Dpc::output_pending)
+    }
+
+    #[doc(hidden)]
+    pub fn probe_rsp_submission_identity(&self) -> bool {
+        self.dp
+            .as_ref()
+            .is_some_and(|dp| dp.stage == OutputStage::Pending { tail_owed: false })
+            && self.rdp_rdram_map().is_identity(self.ram.len())
     }
 
     /// The RDRAM map the RDP uses: the one its submitting store saw when it

@@ -81,6 +81,7 @@ impl Machine {
         self.reschedule_devices();
         self.idle_hint = false;
         let exit = loop {
+            crate::first_rdp_observer_probe::time(self.cpu.time.ticks());
             if self.rdp_output_pending() {
                 break ExecutionExit::RdpOutputPending;
             }
@@ -411,6 +412,7 @@ impl Machine {
     /// Advances timers, devices and DMA to `time` after the instruction there,
     /// or through a stall tick, which retires nothing and leaves Random.
     fn advance_tick(&mut self, time: crate::GuestTime, retirement: bool) {
+        crate::first_rdp_observer_probe::time(time.ticks());
         if let Some(cop0) = self.cop0.as_mut() {
             cop0.advance(time, retirement);
         }

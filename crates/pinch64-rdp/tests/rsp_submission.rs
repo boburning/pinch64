@@ -163,3 +163,201 @@ fn rsp_submitted_fill_reaches_machine_rdram_before_the_rsp_continues() {
     assert_eq!(probe(2), pair(EVEN, ODD));
     assert_eq!(probe(3), pair(SENTINEL, SENTINEL));
 }
+
+#[test]
+fn first_observer_distinguishes_overlapping_and_disjoint_guest_reads() {
+    use pinch64_core::first_rdp_observer_probe::{
+        self as probe, Barrier, DrawScope, EndObservation, SyncUpload,
+    };
+
+    let list = [
+        set_color_image(FORMAT_RGBA, SIZE_16, WIDTH, FB),
+        set_scissor(0, 0, px(WIDTH - 1), px(8)),
+        set_other_modes_cycle(CYCLE_FILL),
+        set_fill_color(u32::from(EVEN) << 16 | u32::from(ODD)),
+        fill_rectangle(px(8), px(1), px(15), px(4)),
+    ];
+    let code = microcode(&list);
+    let covered = pixel(8, 1);
+    let first_halfword = covered as usize..covered as usize + 2;
+    for (address, barrier, expected_ticks, expected_word) in [
+        (
+            covered,
+            Barrier::BackingRead,
+            1,
+            u32::from(EVEN) << 16 | u32::from(ODD),
+        ),
+        (pixel(6, 1), Barrier::HostReturn, 2, 0x5a5a_5a5a),
+    ] {
+        let (mut machine, released, done) = load(&code, &[address]);
+        assert!(machine.set_rdp_output(RdpOutput::Host));
+        run_cpu(&mut machine, released);
+        for (offset, value) in SENTINEL
+            .to_be_bytes()
+            .repeat((WIDTH * 8) as usize)
+            .into_iter()
+            .enumerate()
+        {
+            machine
+                .record_test_write(PhysicalAddress(FB + offset as u32), value)
+                .unwrap();
+        }
+        assert_eq!(
+            machine.run_rsp(1000).unwrap().exit,
+            RspExit::RdpOutputPending
+        );
+        assert!(machine.probe_rsp_submission_identity());
+        let capture = machine.take_rdp_commands().unwrap();
+        render_and_complete(&mut machine, &mut renderer(), &capture.commands);
+        probe::begin(EndObservation::Strict);
+        probe::completion(
+            DrawScope::RspDraw,
+            std::slice::from_ref(&first_halfword),
+            machine.observe_cpu().time.ticks(),
+            SyncUpload::default(),
+            false,
+        );
+
+        run_cpu(&mut machine, done);
+        assert_eq!(
+            machine.observe_cpu().register(16).unwrap() as u32,
+            expected_word
+        );
+        probe::stop(Barrier::HostReturn, machine.observe_cpu().time.ticks());
+        let trace = probe::take();
+        assert_eq!(trace.candidates, 1);
+        assert_eq!(trace.samples.len(), 1);
+        assert_eq!(trace.samples[0].barrier, barrier);
+        assert_eq!(trace.samples[0].ticks, expected_ticks);
+    }
+}
+
+#[test]
+fn xbus_relaxation_passes_an_empty_end_but_reports_sync_full() {
+    use pinch64_core::first_rdp_observer_probe::{
+        self as probe, Barrier, DrawScope, EndObservation, SyncUpload,
+    };
+
+    let list = [
+        set_color_image(FORMAT_RGBA, SIZE_16, WIDTH, FB),
+        set_scissor(0, 0, px(WIDTH - 1), px(8)),
+        set_other_modes_cycle(CYCLE_FILL),
+        set_fill_color(u32::from(EVEN) << 16 | u32::from(ODD)),
+        fill_rectangle(px(8), px(1), px(15), px(4)),
+    ];
+    let mut code = microcode(&list);
+    assert_eq!(code.pop(), Some(0x0000_000d)); // Replace break with two subsequent END writes.
+    let first_end = 0x100 + 8 * list.len() as u32;
+    code.extend([
+        0xac00_0000 | first_end, // sw zero, end + 0(zero): documented RDP NOP.
+        0xac00_0000 | (first_end + 4),
+        0x2401_0000 | (first_end + 8), // addiu r1, zero, end + 8.
+        0x4081_4800,                   // mtc0 r1, DPC_END.
+        0x3c01_2900,                   // lui r1, the SYNC_FULL opcode.
+        0xac01_0000 | (first_end + 8), // sw r1, end + 8(zero).
+        0xac00_0000 | (first_end + 12),
+        0x2401_0000 | (first_end + 16), // addiu r1, zero, end + 16.
+        0x4081_4800,                    // mtc0 r1, DPC_END.
+        0x0000_000d,                    // break.
+    ]);
+
+    let mut register_digest = None;
+    for (relax, expected_barrier, expected_passes) in [
+        (EndObservation::Strict, Barrier::DpcAccess, 0),
+        (EndObservation::XbusWithoutOutput, Barrier::SyncFull, 1),
+    ] {
+        let (mut machine, released, _) = load(&code, &[]);
+        assert!(machine.set_rdp_output(RdpOutput::Host));
+        run_cpu(&mut machine, released);
+        assert_eq!(
+            machine.run_rsp(1000).unwrap().exit,
+            RspExit::RdpOutputPending
+        );
+        let capture = machine.take_rdp_commands().unwrap();
+        render_and_complete(&mut machine, &mut renderer(), &capture.commands);
+        let target = FB as usize..FB as usize + 2;
+        probe::begin(relax);
+        probe::completion(
+            DrawScope::RspDraw,
+            std::slice::from_ref(&target),
+            machine.observe_cpu().time.ticks(),
+            SyncUpload::default(),
+            false,
+        );
+        assert_eq!(machine.run_rsp(1000).unwrap().exit, RspExit::Break);
+        let trace = probe::take();
+        assert_eq!(trace.samples.len(), 1);
+        assert_eq!(trace.samples[0].barrier, expected_barrier);
+        assert_eq!(trace.passed_rsp_xbus_end, expected_passes);
+        let digest = machine.state_digest();
+        assert_eq!(*register_digest.get_or_insert(digest), digest);
+    }
+}
+
+#[test]
+fn rdram_end_stops_on_a_command_fetch_that_touches_the_pending_range() {
+    use pinch64_core::first_rdp_observer_probe::{
+        self as probe, Barrier, DrawScope, EndObservation, SyncUpload,
+    };
+
+    const COMMANDS: u32 = 0x0020_0000;
+    let draw = [
+        set_color_image(FORMAT_RGBA, SIZE_16, WIDTH, FB),
+        set_scissor(0, 0, px(WIDTH - 1), px(8)),
+        set_other_modes_cycle(CYCLE_FILL),
+        set_fill_color(u32::from(EVEN) << 16 | u32::from(ODD)),
+        fill_rectangle(px(8), px(1), px(15), px(4)),
+    ];
+    let draw_end = 8 * draw.len() as u32;
+    let words: Vec<u32> = draw
+        .into_iter()
+        .chain([[0, 0], sync_full()])
+        .flatten()
+        .collect();
+    let mut code = vec![0x3c01_0020, 0x4081_4000]; // RDRAM address and DPC_START.
+    for next_end in [draw_end, draw_end + 8, draw_end + 16] {
+        code.extend([
+            0x3c01_0020,            // lui r1, 0x0020.
+            0x3421_0000 | next_end, // ori r1, r1, end.
+            0x4081_4800,            // mtc0 r1, DPC_END.
+        ]);
+    }
+    code.push(0x0000_000d);
+
+    let nop = (COMMANDS + draw_end) as usize;
+    let mut digest = None;
+    for (target, barrier, passed_ends) in [
+        (nop..nop + 2, Barrier::BackingRead, 0),
+        (FB as usize..FB as usize + 2, Barrier::SyncFull, 1),
+    ] {
+        let (mut machine, released, _) = load(&code, &[]);
+        assert!(machine.set_rdp_output(RdpOutput::Host));
+        run_cpu(&mut machine, released);
+        for (offset, value) in words.iter().flat_map(|word| word.to_be_bytes()).enumerate() {
+            machine
+                .record_test_write(PhysicalAddress(COMMANDS + offset as u32), value)
+                .unwrap();
+        }
+        assert_eq!(
+            machine.run_rsp(1000).unwrap().exit,
+            RspExit::RdpOutputPending
+        );
+        let capture = machine.take_rdp_commands().unwrap();
+        render_and_complete(&mut machine, &mut renderer(), &capture.commands);
+        probe::begin(EndObservation::CheckBackingReads);
+        probe::completion(
+            DrawScope::RspDraw,
+            std::slice::from_ref(&target),
+            machine.observe_cpu().time.ticks(),
+            SyncUpload::default(),
+            false,
+        );
+        assert_eq!(machine.run_rsp(1000).unwrap().exit, RspExit::Break);
+        let trace = probe::take();
+        assert_eq!(trace.samples.len(), 1);
+        assert_eq!(trace.samples[0].barrier, barrier);
+        assert_eq!(trace.passed_rsp_rdram_end, passed_ends);
+        let state = machine.state_digest();
+        assert_eq!(*digest.get_or_insert(state), state);
+    }
+}
