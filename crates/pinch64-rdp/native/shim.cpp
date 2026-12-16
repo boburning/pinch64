@@ -197,9 +197,10 @@ bool valid_rdram(void *rdram, size_t rdram_size, size_t rdram_alignment)
 }
 
 // Builds the processor on `rdp->device`, whose context is already set.
+// `refuse` fails the support check, for diagnostics and tests.
 int initialize_processor(p64_rdp *rdp, void *rdram, size_t rdram_size, size_t rdram_alignment,
                          size_t hidden_rdram_size, unsigned host_block_mode, unsigned host_tile_mode,
-                         p64_rdp_device_info *info)
+                         p64_rdp_device_info *info, bool refuse = false)
 {
 	describe(rdp->device, *info);
 
@@ -225,7 +226,7 @@ int initialize_processor(p64_rdp *rdp, void *rdram, size_t rdram_size, size_t rd
 	                                               hidden_rdram_size, flags,
 	                                               enabled(host_block_mode), rdp->count_host_blocks,
 	                                               enabled(host_tile_mode), rdp->count_host_tiles));
-	if (!rdp->processor->device_is_supported() || (!rdp->owned_context && rdp->processor->has_workers()))
+	if (refuse || !rdp->processor->device_is_supported() || (!rdp->owned_context && rdp->processor->has_workers()))
 		return P64_RDP_DEVICE_UNSUPPORTED;
 	// Each pass allocates descriptor sets in the current frame context, which
 	// only rotation recycles, and a guest can submit thousands of short passes
@@ -254,10 +255,10 @@ int initialize_processor(p64_rdp *rdp, void *rdram, size_t rdram_size, size_t rd
 
 int finish_create(std::unique_ptr<p64_rdp> rdp, void *rdram, size_t rdram_size, size_t rdram_alignment,
                   size_t hidden_rdram_size, unsigned host_block_mode, unsigned host_tile_mode, p64_rdp **out,
-                  p64_rdp_device_info *info)
+                  p64_rdp_device_info *info, bool refuse = false)
 {
 	const int status = initialize_processor(rdp.get(), rdram, rdram_size, rdram_alignment, hidden_rdram_size,
-	                                        host_block_mode, host_tile_mode, info);
+	                                        host_block_mode, host_tile_mode, info, refuse);
 	if (status == P64_RDP_OK)
 		*out = rdp.release();
 	return status;
@@ -440,17 +441,10 @@ extern "C" int p64_rdp_create(void *rdram, size_t rdram_size, size_t rdram_align
 			const auto at = std::find(selected.begin(), selected.end(), rdp->owned_context->get_gpu());
 			const uint32_t selected_index = at == selected.end() ? UINT32_MAX : uint32_t(at - selected.begin());
 			rdp->device.set_context(*rdp->owned_context);
-			int status = finish_create(std::move(rdp), rdram, rdram_size, rdram_alignment, hidden_rdram_size,
-			                           host_block_mode, host_tile_mode, out, info);
-			uint32_t reason = P64_RDP_REFUSED_UNSUPPORTED;
-			if (status == P64_RDP_OK && masked(refuse_mask))
-			{
-				// Take the unsupported path below with a complete renderer.
-				p64_rdp_destroy(*out);
-				*out = nullptr;
-				status = P64_RDP_DEVICE_UNSUPPORTED;
-				reason = P64_RDP_REFUSED_BY_CALLER;
-			}
+			const bool refuse_this = masked(refuse_mask);
+			const int status = finish_create(std::move(rdp), rdram, rdram_size, rdram_alignment, hidden_rdram_size,
+			                                 host_block_mode, host_tile_mode, out, info, refuse_this);
+			const uint32_t reason = refuse_this ? P64_RDP_REFUSED_BY_CALLER : P64_RDP_REFUSED_UNSUPPORTED;
 			if (status == P64_RDP_OK)
 				refusals->selected_index = selected_index;
 			if (status != P64_RDP_DEVICE_UNSUPPORTED)

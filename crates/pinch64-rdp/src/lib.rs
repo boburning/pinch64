@@ -139,7 +139,7 @@ pub enum RefusalReason {
 #[doc(hidden)]
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SelectionFaults {
-    /// Refused after the renderer is complete, on the unsupported-device path.
+    /// Refused at paraLLEl-RDP's support check, after the processor is built.
     pub refuse: u32,
     /// Refused on the failed-device-creation path.
     pub fail_creation: u32,
@@ -183,7 +183,8 @@ pub struct DeviceInfo {
     pub rdram_imported: bool,
     pub import_alignment: u64,
     /// Candidates refused before this device was selected, in the order
-    /// tried. Empty on a frontend's device, which the frontend selects.
+    /// tried; at most the first 8 are described. Empty on a frontend's
+    /// device, which the frontend selects.
     pub refused: Vec<RefusedDevice>,
 }
 

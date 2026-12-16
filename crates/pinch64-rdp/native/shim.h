@@ -95,13 +95,13 @@ struct p64_rdp_refusals
 // CPU, other; enumeration order within a type) until one creates a device
 // that meets paraLLEl-RDP's requirements. GRANITE_VULKAN_DEVICE_INDEX, when
 // it names an enumerated device, makes that device the only candidate. For
-// diagnostics and tests, bit i of `refuse_mask` refuses the i-th candidate in
-// that order after its renderer is complete, taking the path of a failed
-// support check, and bit i of `fail_creation_mask` takes the path of a failed
-// device creation for it. After the
+// diagnostics and tests, bit i of `refuse_mask` fails the i-th candidate's
+// paraLLEl-RDP support check, after its processor is built, and bit i of
+// `fail_creation_mask` fails its device creation. After the
 // argument checks, `refusals` is filled whatever the status. With no
 // candidate left, the status is P64_RDP_DEVICE_UNSUPPORTED when some device
-// was created and then refused, and P64_RDP_NO_DEVICE otherwise.
+// was created and then refused, and P64_RDP_NO_DEVICE otherwise. `*out` is
+// null unless the status is P64_RDP_OK.
 int p64_rdp_create(void *rdram, size_t rdram_size, size_t rdram_alignment, size_t hidden_rdram_size,
                    unsigned host_block_mode, unsigned host_tile_mode, uint32_t refuse_mask, uint32_t fail_creation_mask,
                    p64_rdp **out, struct p64_rdp_device_info *info, struct p64_rdp_refusals *refusals);

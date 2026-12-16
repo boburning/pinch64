@@ -119,14 +119,15 @@ device and RDP processor. A candidate whose device cannot be created or that
 fails the RDP feature check is torn down and recorded, and the next one is
 tried. The selected device's info lists the refused candidates. When some
 candidate's device was created and every candidate was refused, the error is
-`DeviceUnsupported`. `NoDevice` means none was enumerated or no candidate's
-device could be created, as before this search existed. An exception ends the
+`DeviceUnsupported`. `NoDevice` means no instance could be created, none was
+enumerated or no candidate's device could be created, as before this search
+existed. An exception ends the
 search with its own status. `GRANITE_VULKAN_DEVICE_INDEX` makes the device it
 names the only candidate, so a diagnostic override never silently falls back.
 `crates/pinch64-rdp/tests/device_selection.rs` checks the decision in CI with
 two lavapipe manifests and doc-hidden fault masks that send chosen candidates
-down the shim's failed-support-check path, after the renderer is complete,
-or its failed-device-creation path. The tests follow candidates by
+into paraLLEl-RDP's support check, after the processor is built, or into
+device creation. The tests follow candidates by
 enumeration index read back from the selected device: the first device is
 kept when it passes, a refused or uncreatable preferred device moves
 selection to the next, refusing every candidate reports each one, the
