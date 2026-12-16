@@ -3,6 +3,7 @@
 use super::*;
 
 mod arithmetic;
+mod backedges;
 mod merge;
 
 const ENTRY: VirtualAddress = VirtualAddress(0xffff_ffff_8000_1000);

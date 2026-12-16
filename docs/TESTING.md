@@ -2651,6 +2651,13 @@ slot. Check that the run actually covered the prefix and stopped before
 an unavailable access. The fixed-seed mixed test repeats short requests
 near both ends of the guest clock range.
 
+For [taken branches](../crates/pinch64-core/src/reference/resident/tests/backedges.rs),
+check that a register loop crosses both taken slots in one reference run.
+Compare each budget and event cut with integer IR. A load in the slot
+can still owe its consumer a clock on the next lap. Require a return to
+dispatch for an idle hint, a possible store loop or any native slot.
+Check the store itself with `cached_store_loop` as described above.
+
 For [cached LWL and LWR](../crates/pinch64-core/src/reference/resident/tests/merge.rs),
 check each byte offset against dirty data with a distinct upper register
 half. Only a load replacing bit 31 sign-extends the word. Stop between
