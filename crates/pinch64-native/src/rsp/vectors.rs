@@ -11,7 +11,7 @@ use cranelift_codegen::ir::{
 };
 use cranelift_frontend::FunctionBuilder;
 
-use super::{Frame, Transfer};
+use super::{Frame, Transfer, TransferKind};
 
 /// Partial products (VMUD and VMAD) and signed fractional products.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -112,7 +112,7 @@ pub(super) struct Vectors {
     vcc: Option<(Value, Value)>, // address and low lane mask
 }
 
-// Each checked offset spans one [u16; 8] or one 16-byte DMEM row.
+// Checked offsets span one [u16; 8] or 8 or 16 bytes within DMEM.
 // Neither bank guarantees SIMD alignment, even at offset zero.
 fn row() -> MemFlagsData {
     MemFlagsData::new().with_notrap()
@@ -146,6 +146,52 @@ impl Vectors {
         self.written[usize::from(i)] = true;
     }
 
+    /// LPV and LUV select eight bytes from a 16-byte window starting
+    /// at the preceding multiple of eight. Both overwrite the whole VT.
+    pub(super) fn packed(
+        &mut self,
+        b: &mut FunctionBuilder<'_>,
+        frame: Value,
+        halves: [Value; 2],
+        address: Value,
+        op: Transfer,
+    ) {
+        self.banks(b, frame);
+        let [first, next] = halves.map(|p| b.ins().load(types::I64, row(), p, 0));
+        let data = b.ins().splat(types::I64X2, first);
+        let data = b.ins().insertlane(data, next, 1);
+        let order = MemFlagsData::new().with_endianness(Endianness::Little);
+        let data = b.ins().bitcast(types::I8X16, order, data);
+
+        // Odd bytes are the high halves of native u16 lanes. Send the
+        // low halves outside the table so swizzle fills them with zero.
+        let positions: [u8; 16] = std::array::from_fn(|i| {
+            if i & 1 == 0 {
+                0x80
+            } else {
+                (i as u8 / 2).wrapping_sub(op.element) & 15
+            }
+        });
+        let positions = b.func.dfg.constants.insert(positions.into_iter().collect());
+        let positions = b.ins().vconst(types::I8X16, positions);
+        let start = b.ins().band_imm_u(address, 7);
+        let start = b.ins().ireduce(types::I8, start);
+        let start = b.ins().splat(types::I8X16, start);
+        let mut index = b.ins().iadd(positions, start);
+        if op.element != 0 {
+            // Only nonzero selectors can wrap past byte 15.
+            let mask = b.ins().iconst(types::I8, 0x8f);
+            let mask = b.ins().splat(types::I8X16, mask);
+            index = b.ins().band(index, mask);
+        }
+        let lanes = b.ins().swizzle(data, index);
+        let mut lanes = b.ins().bitcast(types::I16X8, order, lanes);
+        if op.kind == TransferKind::Luv {
+            lanes = b.ins().ushr_imm_u(lanes, 1);
+        }
+        self.write(op.vector, lanes);
+    }
+
     /// LQV and SQV can only touch the aligned DMEM row containing the
     /// effective address. Merge into the destination, preserving both the
     /// DMEM prefix and any vector bytes outside the transfer.
@@ -168,7 +214,7 @@ impl Vectors {
         let start = b.ins().ireduce(types::I8, start);
         let start = b.ins().splat(types::I8X16, start);
         let positions: [u8; 16] = std::array::from_fn(|i| {
-            if op.store {
+            if op.is_store() {
                 i as u8
             } else {
                 // Keep the prefix before the element outside the row.
@@ -181,7 +227,7 @@ impl Vectors {
             let byte = b.ins().iconst(types::I8, n);
             b.ins().splat(types::I8X16, byte)
         };
-        if op.store {
+        if op.is_store() {
             // Negative offsets (at most 15 bytes back) keep the old DMEM.
             // Nonnegative offsets wrap in VT after adding the element.
             let delta = b.ins().isub(positions, start);

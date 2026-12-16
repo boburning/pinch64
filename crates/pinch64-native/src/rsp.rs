@@ -83,32 +83,50 @@ pub enum Condition {
     GreaterThanZero,
 }
 
-/// A contiguous LWC2 or SWC2 transfer starting at a guest byte element.
-/// The caller scales the signed displacement by the transfer width.
+/// Contiguous transfers use their nominal width in bytes. Loads stop
+/// at the vector end and stores wrap their source. At width 16 both
+/// stop at the DMEM row end. Packed loads replace all eight lanes.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TransferKind {
+    Load(u8),
+    Store(u8),
+    Lpv,
+    Luv,
+}
+
+impl TransferKind {
+    /// The x86 backend can request a byte-shuffle libcall without
+    /// SSSE3. This JIT does not install that libcall.
+    pub fn supported(self) -> bool {
+        match self {
+            Self::Load(16) | Self::Store(16) | Self::Lpv | Self::Luv => {
+                #[cfg(target_arch = "x86_64")]
+                {
+                    std::is_x86_feature_detected!("ssse3")
+                }
+                #[cfg(not(target_arch = "x86_64"))]
+                {
+                    cfg!(all(target_arch = "aarch64", target_endian = "little"))
+                }
+            }
+            Self::Load(bytes) | Self::Store(bytes) => matches!(bytes, 1 | 2 | 4 | 8),
+        }
+    }
+}
+
+/// An LWC2 or SWC2 transfer. The caller scales the signed displacement.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Transfer {
     pub base: u8,
     pub offset: i16,
     pub vector: u8,
     pub element: u8,
-    /// Nominal width. A 16-byte transfer also stops at the DMEM row end.
-    pub bytes: u8,
-    pub store: bool,
+    pub kind: TransferKind,
 }
 
 impl Transfer {
-    /// Whether the host can directly shuffle a 16-byte DMEM row.
-    /// The x86 backend can otherwise request a byte-shuffle libcall
-    /// that this JIT does not install.
-    pub fn supports_quad() -> bool {
-        #[cfg(target_arch = "x86_64")]
-        {
-            std::is_x86_feature_detected!("ssse3")
-        }
-        #[cfg(not(target_arch = "x86_64"))]
-        {
-            cfg!(all(target_arch = "aarch64", target_endian = "little"))
-        }
+    fn is_store(self) -> bool {
+        matches!(self.kind, TransferKind::Store(_))
     }
 }
 
@@ -151,7 +169,7 @@ pub enum Operation {
     Target { register: u8 },
     /// Update eight lanes, the affected accumulator slices and flags.
     Vector(Vector),
-    /// A load stops at the vector end. A store wraps within its source.
+    /// Move bytes between DMEM and a vector register.
     Transfer(Transfer),
     /// Call [`Host::call`] with `index` and the value of `input`, then
     /// write its result to `output`. Register zero reads zero and discards.
@@ -383,9 +401,7 @@ fn define(
             }
             Operation::Transfer(op) => {
                 read(op.base)?;
-                let width_ok = matches!(op.bytes, 1 | 2 | 4 | 8)
-                    || (op.bytes == 16 && Transfer::supports_quad());
-                if op.vector >= 32 || op.element >= 16 || !width_ok {
+                if op.vector >= 32 || op.element >= 16 || !op.kind.supported() {
                     return Err("invalid RSP vector transfer".to_owned());
                 }
                 continue;
@@ -479,16 +495,28 @@ fn define(
                 let value = emitter.register(register);
                 emitter.builder.def_var(jump, value);
             }
-            Operation::Transfer(op) if op.bytes == 16 => {
-                let address = emitter.address(op.base, op.offset);
-                let row = emitter.builder.ins().band_imm_u(address, DMEM_MASK & !15);
-                let dmem = emitter.dmem_address(row);
-                vectors.quad(&mut emitter.builder, frame, dmem, address, op);
-            }
-            Operation::Transfer(op) => {
-                vectors.before_transfer(&mut emitter.builder, op.vector, op.store);
-                emitter.transfer(frame, op);
-            }
+            Operation::Transfer(op) => match op.kind {
+                TransferKind::Lpv | TransferKind::Luv => {
+                    let address = emitter.address(op.base, op.offset);
+                    // Each half must fit in DMEM even when the second
+                    // starts at zero. Never read through the bank end.
+                    let first = emitter.builder.ins().band_imm_u(address, DMEM_MASK & !7);
+                    let next = emitter.builder.ins().iadd_imm_s(first, 8);
+                    let next = emitter.builder.ins().band_imm_u(next, DMEM_MASK);
+                    let halves = [emitter.dmem_address(first), emitter.dmem_address(next)];
+                    vectors.packed(&mut emitter.builder, frame, halves, address, op);
+                }
+                TransferKind::Load(16) | TransferKind::Store(16) => {
+                    let address = emitter.address(op.base, op.offset);
+                    let row = emitter.builder.ins().band_imm_u(address, DMEM_MASK & !15);
+                    let dmem = emitter.dmem_address(row);
+                    vectors.quad(&mut emitter.builder, frame, dmem, address, op);
+                }
+                TransferKind::Load(bytes) | TransferKind::Store(bytes) => {
+                    vectors.before_transfer(&mut emitter.builder, op.vector, op.is_store());
+                    emitter.transfer(frame, op, bytes);
+                }
+            },
             Operation::Vector(op) => {
                 vectors.emit(&mut emitter.builder, frame, op);
             }
@@ -782,7 +810,7 @@ impl Emitter<'_> {
         self.builder.switch_to_block(join);
     }
 
-    fn transfer(&mut self, frame: Value, op: Transfer) {
+    fn transfer(&mut self, frame: Value, op: Transfer, bytes: u8) {
         let vectors = self.builder.ins().load(
             self.pointer_type,
             MemFlagsData::trusted(),
@@ -792,10 +820,10 @@ impl Emitter<'_> {
         let address = self.address(op.base, op.offset);
         // Both banks hold bytes in guest order except that each vector
         // lane is a native u16. Resolve the element mapping at compile time.
-        let count = if op.store {
-            op.bytes
+        let count = if op.is_store() {
+            bytes
         } else {
-            op.bytes.min(16 - op.element)
+            bytes.min(16 - op.element)
         };
         let memory = MemFlagsData::new();
         for i in 0..count {
@@ -803,7 +831,7 @@ impl Emitter<'_> {
             let byte = element ^ u8::from(cfg!(target_endian = "little"));
             let offset = i32::from(op.vector) * 16 + i32::from(byte);
             let dmem = self.byte_pointer(address, i64::from(i));
-            let (src, from, dst, to) = if op.store {
+            let (src, from, dst, to) = if op.is_store() {
                 (vectors, offset, dmem, 0)
             } else {
                 (dmem, 0, vectors, offset)
@@ -1036,13 +1064,11 @@ mod tests {
         assert_eq!(bank.vco, 0);
     }
 
-    #[cfg(target_arch = "x86_64")]
     struct Swap {
         banks: [Bank; 2],
         active: usize,
     }
 
-    #[cfg(target_arch = "x86_64")]
     impl Host for Swap {
         fn banks(&mut self) -> Banks<'_> {
             self.banks[self.active].banks()
@@ -1419,8 +1445,7 @@ mod tests {
             offset: -2,
             vector: 31,
             element: 13,
-            bytes: 8,
-            store: false,
+            kind: TransferKind::Load(8),
         };
         let block = CompiledBlock::compile(&[
             // The call moves DMEM and sets byte zero between accesses.
@@ -1431,7 +1456,7 @@ mod tests {
             },
             Operation::Transfer(load),
             Operation::Transfer(Transfer {
-                store: true,
+                kind: TransferKind::Store(8),
                 ..load
             }),
         ])
@@ -1467,8 +1492,7 @@ mod tests {
             offset: -16,
             vector: 31,
             element: 0,
-            bytes: 16,
-            store: false,
+            kind: TransferKind::Load(16),
         };
         let program = [
             Operation::Call {
@@ -1481,12 +1505,12 @@ mod tests {
                 base: 2,
                 vector: 30,
                 element: 14,
-                store: true,
+                kind: TransferKind::Store(16),
                 ..load
             }),
         ];
         let block = CompiledBlock::compile(&program);
-        if !Transfer::supports_quad() {
+        if !load.kind.supported() {
             assert!(block.is_err());
             return;
         }
@@ -1519,7 +1543,7 @@ mod tests {
     #[cfg(target_arch = "x86_64")]
     #[test]
     fn quads_share_pending_vector_results_with_arithmetic_and_short_transfers() {
-        if !Transfer::supports_quad() {
+        if !TransferKind::Load(16).supported() {
             return;
         }
         let add = |vd, vs, vt| {
@@ -1531,24 +1555,24 @@ mod tests {
                 element: 0,
             })
         };
-        let move_bytes = |store, bytes, offset, element| {
+        let move_bytes = |kind, offset, element| {
             Operation::Transfer(Transfer {
                 base: 0,
                 vector: 3,
-                bytes,
+                kind,
                 offset,
                 element,
-                store,
             })
         };
+        use TransferKind::{Load, Store};
         let block = CompiledBlock::compile(&[
-            add(3, 1, 2),                 // v3 now holds bytes 11..20 (hex)
-            move_bytes(true, 16, 11, 13), // SQV writes the last five bytes of row 0
-            move_bytes(false, 16, 13, 1), // LQV replaces v3 bytes 1..3
-            add(4, 3, 0),                 // copy the merged register
-            move_bytes(true, 8, 0, 0),    // SDV must see that register too
-            move_bytes(false, 4, 0, 4),   // LLV overwrites bytes 4..7
-            move_bytes(true, 16, 16, 0),  // SQV must reload after the short write
+            add(3, 1, 2),                  // v3 now holds bytes 11..20 (hex)
+            move_bytes(Store(16), 11, 13), // SQV writes the last five bytes of row 0
+            move_bytes(Load(16), 13, 1),   // LQV replaces v3 bytes 1..3
+            add(4, 3, 0),                  // copy the merged register
+            move_bytes(Store(8), 0, 0),    // SDV must see that register too
+            move_bytes(Load(4), 0, 4),     // LLV overwrites bytes 4..7
+            move_bytes(Store(16), 16, 0),  // SQV must reload after the short write
         ])
         .unwrap();
         let mut bank = Bank::new();
@@ -1575,22 +1599,92 @@ mod tests {
     }
 
     #[test]
+    fn packed_loads_replace_all_lanes_across_a_bank_change() {
+        // Literal LPV and LUV results from the pinned cases in
+        // pinch64-core/tests/rsp_reference.rs. The callback switches
+        // both DMEM and the vector bank between the loads.
+        let load = Transfer {
+            base: 1,
+            offset: 8,
+            vector: 31,
+            element: 6,
+            kind: TransferKind::Lpv,
+        };
+        let block = CompiledBlock::compile(&[
+            Operation::Transfer(load),
+            Operation::Call {
+                index: 0,
+                input: 0,
+                output: 0,
+            },
+            Operation::Transfer(Transfer {
+                base: 2,
+                offset: -8,
+                element: 1,
+                kind: TransferKind::Luv,
+                ..load
+            }),
+        ]);
+        if !load.kind.supported() {
+            assert!(block.is_err());
+            return;
+        }
+        let mut host = Swap {
+            banks: [Bank::new(), Bank::new()],
+            active: 0,
+        };
+        for bank in &mut host.banks {
+            bank.vectors[31] = [0xffff; 8];
+        }
+        host.banks[0].dmem[32..48].copy_from_slice(&[
+            0x10, 0x20, 0x30, 0x40, 0x50, 0x60, 0x70, 0x80, 0x90, 0xa0, 0xb0, 0xc0, 0xd0, 0xe0,
+            0xf0, 0xff,
+        ]);
+        host.banks[1].dmem[4090..].copy_from_slice(&[0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc]);
+        host.banks[1].dmem[..2].copy_from_slice(&[0x11, 0x22]);
+        let mut regs = [0; 32];
+        regs[1] = 0x1b;
+        regs[2] = 0x1003;
+        block.unwrap().run(&mut regs, &mut host, 0);
+        assert_eq!(
+            host.banks[0].vectors[31],
+            [
+                0xe000, 0xf000, 0xff00, 0x1000, 0x2000, 0x3000, 0x4000, 0x5000
+            ]
+        );
+        assert_eq!(
+            host.banks[1].vectors[31],
+            [
+                0x3b80, 0x4400, 0x4c80, 0x5500, 0x5d80, 0x6600, 0x0880, 0x1100
+            ]
+        );
+    }
+
+    #[test]
     fn reject_invalid_transfers_before_emission() {
         let op = Transfer {
             base: 31,
             offset: -8,
             vector: 31,
             element: 15,
-            bytes: 8,
-            store: true,
+            kind: TransferKind::Store(8),
         };
         for invalid in [
             Transfer { base: 32, ..op },
             Transfer { vector: 32, ..op },
             Transfer { element: 16, ..op },
-            Transfer { bytes: 0, ..op },
-            Transfer { bytes: 3, ..op },
-            Transfer { bytes: 32, ..op },
+            Transfer {
+                kind: TransferKind::Load(0),
+                ..op
+            },
+            Transfer {
+                kind: TransferKind::Store(3),
+                ..op
+            },
+            Transfer {
+                kind: TransferKind::Load(32),
+                ..op
+            },
         ] {
             assert!(CompiledBlock::compile(&[Operation::Transfer(invalid)]).is_err());
         }

@@ -65,6 +65,7 @@ by a small original guest that programs the VI before its main loop, so
 | `rsp-fractional.z64` | VMULF and VMACF with a counted restart | Signed rounding, saturation and all three accumulator slices |
 | `rsp-transfers.z64` | Copy a changing count across the DMEM boundary while the CPU sums a series | Generated vector loads and stores, clipping, wrap and a branch slot |
 | `rsp-quad.z64` | Load from every DMEM alignment and store two rows while the CPU sums a series | LQV and SQV row limits, partial vector updates and a branch slot |
+| `rsp-packed.z64` | Read four packed vectors on each trip around DMEM and combine two of them | LPV and LUV window wrap, lane shifts and a branch slot |
 | `rsp-status.z64` | Polls SP_STATUS until BREAK, reads the DMEM count and restarts the RSP | CPU status polls while the RSP runs a local task |
 | `rsp-signal.z64` | The RSP polls SP_STATUS while the CPU sums a series and changes signals | A status read in a branch slot and a CPU write between local windows |
 | `rsp-call.z64`, `rsp-call-live.z64` | Call a helper to read SP_STATUS, then test HALT in the caller | Status waits through calls and a control with work in the branch slot |
@@ -1067,6 +1068,39 @@ done
 Use the [transfer check](#rsp-transfer-check) comparisons. With native
 RSP blocks enabled, expect generated quad transfers on x86-64 with SSSE3
 and little-endian AArch64. Other hosts can run these through handlers.
+
+### RSP packed load check
+
+`rsp-packed` visits all 4,096 DMEM addresses. On the last trip, LPV
+into v1 and the LUV in the delay slot repeat the
+[packed transfer cases](../../crates/pinch64-core/tests/rsp_reference.rs).
+The CPU copies v1 through v5 to `0x300000` after BREAK.
+
+| Vector | Final input | Lane result |
+| --- | --- | --- |
+| v1 | Element 6 at address 35 wraps from 47 to 32 | `e000 f000 ff00 1000 2000 3000 4000 5000` |
+| v2 | Element 1 at address 4091 reads six bytes then two from address zero | `3b80 4400 4c80 5500 5d80 6600 0880 1100` |
+| v3 | LPV starting at 4093 | `aa00 bb00 cc00 1100 2200 3300 4400 5500` |
+| v4 | LUV starting at 32 | `0800 1000 1800 2000 2800 3000 3800 4000` |
+| v5 | v3 XOR v4 | `a200 ab00 d400 3100 0a00 0300 7c00 1500` |
+
+At offset 80 the CPU writes the sum of 1 through 4,096, `00800800`.
+
+```sh
+for rsp in 0 1; do
+  PINCH64_NATIVE_RSP=$rsp pinch64 cartridge run --engine native --fields 4 \
+    --require-native-retirement --format json --rsp-block-stats \
+    --until-memory 0x300000:e000f000ff0010002000300040005000 \
+    --memory 0x300000:84 rsp-packed.z64
+done
+```
+
+Require the marker, matching guest observations and the SHA-256 of the
+84 bytes, `5df52ac0b3a95cc5391944d71fb13d54864181b5b3fb86b3dd99a484e768a002`.
+With blocks enabled on x86-64 with SSSE3 or little-endian AArch64,
+expect positive `transfer_words`. Only the packed loads are in the hot
+loop. Repeat with `--engine reference` and omit `--require-native-retirement`.
+Replace the marker with `--roundtrip-after 1` to check continuation.
 
 ### Compare RSP execution
 

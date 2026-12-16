@@ -1464,18 +1464,23 @@ fn promoted_transfers_match_the_interpreter_at_every_element() {
 }
 
 #[test]
-fn quad_transfers_use_the_live_row_offset_and_preserve_the_rest_of_the_banks() {
+fn shuffled_transfers_use_the_live_address_and_preserve_the_rest_of_the_banks() {
+    // Both pairs use negative and positive displacements. Keep both
+    // packed results in the digest by using distinct destinations.
+    check_shuffled_transfers(0xc83f_207f, 0xe85f_2001); // LQV v31,-16(r1) and SQV v31,16(r2)
+    check_shuffled_transfers(0xc83f_307f, 0xc85e_3801); // LPV v31,-8(r1) and LUV v30,8(r2)
+}
+
+fn check_shuffled_transfers(load: u32, slot: u32) {
     let mut random = Random(0xe010_aafe);
     let mut blocks = enabled();
-    let supported = super::Transfer::supports_quad();
+    let supported = super::TransferKind::Load(16).supported();
     for element in 0..16 {
         let mut original = program(&mut random);
-        // LQV v31[e], -16(r1). Jump with SQV v31[e], 16(r2) in its slot.
-        let op = 4 << 11 | element << 7;
         let words = [
-            i_type(0x32, 1, 31, op | 0x7f),
+            load | element << 7,
             0x0800_0004,
-            i_type(0x3a, 2, 31, op | 1),
+            slot | element << 7,
             UNKNOWN,
             BREAK,
         ];
@@ -1511,7 +1516,7 @@ fn quad_transfers_use_the_live_row_offset_and_preserve_the_rest_of_the_banks() {
             assert_eq!(
                 digest(&rsp),
                 digest(&reference),
-                "element {element}, offset {offset}"
+                "load {load:08x}, element {element}, offset {offset}"
             );
         }
         let hot = blocks.issue_stats().unwrap();
