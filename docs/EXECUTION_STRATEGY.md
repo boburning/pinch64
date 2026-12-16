@@ -167,10 +167,13 @@ the differential and session tests. `PINCH64_NATIVE_RSP` set to exactly `0` or
   work, DMEM loads and stores, branch decisions, links and register
   targets run as generated code. A plain J needs only the block exit.
   The first plan calls the core for vector compute, LWC2, SWC2 and COP2
-  moves, passing or receiving live scalar values. A block that starts
-  with vector compute is left to the existing vector runs. A block stops
-  before COP0, BREAK, a refused word or a branch whose delay slot it
-  cannot carry. The interpreter runs that word.
+  moves, passing or receiving live scalar values. Vector compute can
+  start a block immediately after another block in the same local
+  window. This covers loops that jump back to vector work. At a new
+  window or after falling back to the interpreter, vector runs keep
+  their batching path so short windows do not compile many overlapping
+  suffixes. A block stops before COP0, BREAK, a refused word or a branch
+  whose delay slot it cannot carry. The interpreter runs that word.
 - **Timing.** Blocks run only in local windows (`Rsp::run_local_clocks`),
   where the CPU and devices cannot observe the RSP. At build time the block
   runs the scalar pipeline model over its words from its entry pipeline. This

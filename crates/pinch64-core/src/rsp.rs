@@ -529,15 +529,26 @@ impl Rsp {
         let first_phase = (now.ticks() % 3 + 1) % 3;
         let mut next = if first_phase == 1 { 2 } else { 1 };
         let mut step = if first_phase == 0 { 2 } else { 1 };
+        #[cfg(feature = "native-rsp")]
+        let mut follows_block = false;
         while next <= limit {
             let mut word = self.memory.instruction(self.pc);
             #[cfg(feature = "native-rsp")]
-            if blocks::may_start(word) && self.resume_pc.is_none() && !self.taken_slot {
-                let available = clocks_until(limit, next, step);
-                if let Some(clocks) = self.try_block(blocks, available) {
+            {
+                // A block exit is a useful entry point for a vector loop.
+                // Leave other vector starts to batching so short windows
+                // don't fill the cache with suffixes of the same loop.
+                if blocks::may_start(word)
+                    && (follows_block || !local_vector_runs::vector_compute(word))
+                    && self.resume_pc.is_none()
+                    && !self.taken_slot
+                    && let Some(clocks) = self.try_block(blocks, clocks_until(limit, next, step))
+                {
                     advance_clocks(&mut next, &mut step, clocks);
+                    follows_block = true;
                     continue;
                 }
+                follows_block = false;
             }
             if BATCH_VECTORS
                 && local_vector_runs::vector_compute(word)

@@ -832,6 +832,70 @@ fn ready_successors_require_the_same_imem_and_a_complete_clock_window() {
 }
 
 #[test]
+fn vector_targets_follow_blocks_only_in_the_same_local_window() {
+    let mut rsp = Rsp::default();
+    for (pc, word) in [
+        (0xff4, 0x0800_03ff), // J 0xffc
+        (0xff8, 0x2401_0007), // ADDIU r1, r0, 7
+        (0xffc, VMUDH),       // v3 = v1 * v2
+        (0, 0x4a01_18d0),     // VADD v3, v3, v1
+        (4, 0x4a01_18d0),     // VADD v3, v3, v1
+        (8, BREAK),
+    ] {
+        assert!(rsp.write_local_word(PhysicalAddress(0x0400_1000 + pc), word));
+    }
+    rsp.pc = 0xff4;
+    rsp.vector.write_scalar(1, 0, 3);
+    rsp.vector.write_scalar(2, 0, 4);
+    rsp.enable_cpu_clock();
+    assert!(rsp.write_reg(PhysicalAddress(0x0404_0010), 1));
+
+    let mut blocks = enabled();
+    let mut check = |start: &Rsp, windows: &[u64], pc, value, helpers| {
+        let mut raw = start.clone();
+        let mut candidate = start.clone();
+        let before = blocks.issue_stats().unwrap();
+        let mut ticks = 0;
+        for &limit in windows {
+            let now = GuestTime::from_ticks(ticks);
+            let expected =
+                raw.run_local_clocks_mode::<false>(now, limit, &mut Blocks::interpreter());
+            assert_eq!(
+                candidate.run_local_clocks(now, limit, &mut blocks),
+                expected
+            );
+            assert_eq!(digest(&candidate), digest(&raw));
+            ticks += limit;
+        }
+        assert_eq!((candidate.pc, candidate.registers[1]), (pc, 7));
+        assert_eq!(candidate.vector.read_scalar(3, 0), value);
+        assert_eq!(
+            blocks.issue_stats().unwrap().helpers - before.helpers,
+            helpers
+        );
+    };
+
+    // Jump, slot, idle, then three products/sums at ticks 6, 8 and 9.
+    // The new window after the slot still owes the idle clock, but its
+    // vector run stays outside blocks even with the target already cached.
+    check(&rsp, &[9], 8, 18, 3);
+    check(&rsp, &[3, 6], 8, 18, 0);
+    check(&rsp, &[8], 4, 15, 0);
+    check(&rsp, &[9], 8, 18, 3);
+
+    // An interpreted SP move breaks the chain within the same window.
+    // The two vector words after it still fit, but start outside blocks.
+    let mut after_move = rsp.clone();
+    assert!(after_move.write_local_word(PhysicalAddress(0x0400_1ffc), MTC0_SEMAPHORE));
+    after_move.semaphore = true;
+    check(&after_move, &[9], 8, 6, 0);
+
+    // Only the last word after the wrap changes to VSUB v3, v3, v1.
+    assert!(rsp.write_local_word(PhysicalAddress(0x0400_1004), 0x4a01_18d1));
+    check(&rsp, &[9], 8, 12, 3);
+}
+
+#[test]
 fn a_promoted_successor_survives_a_discarded_lead() {
     let mut rsp = Rsp::default();
     // Advance the byte pointer, jump back, store in the slot.
