@@ -172,7 +172,9 @@ fn the_rsp_submits_an_xbus_list_through_its_dpc_registers() {
     );
     assert_eq!(run_cpu(&mut machine, DONE).exit, ExecutionExit::ReachedPc);
     let cpu = machine.observe_cpu();
-    assert_eq!(cpu.register(4), Some(0x110), "CURRENT equals END");
+    // The fetch reaches CURRENT 56 ticks after it begins (dp/intake.rs), so
+    // the MFC0 right after END still reads START.
+    assert_eq!(cpu.register(4), Some(0x100), "CURRENT still at START");
     assert_eq!(
         cpu.register(5),
         Some(0xa9),
@@ -367,5 +369,5 @@ fn an_rsp_submitted_fill_needs_a_renderer_and_holds_until_completion() {
     );
     assert_eq!(machine.observe_cpu().time, before);
     assert_eq!(run_cpu(&mut machine, DONE).exit, ExecutionExit::ReachedPc);
-    assert_eq!(machine.observe_cpu().register(4), Some(0x110));
+    assert_eq!(machine.observe_cpu().register(4), Some(0x100));
 }

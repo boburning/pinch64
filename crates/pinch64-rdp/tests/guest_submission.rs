@@ -34,7 +34,7 @@ struct Readback {
 }
 
 /// Delay loop passes between the END store and the readback.
-const WAIT_PASSES: u32 = 100;
+const WAIT_PASSES: u32 = 400;
 
 /// The first register that receives a probed word.
 const PROBE_REGISTER: u8 = 16;
@@ -53,8 +53,9 @@ fn submitting_machine(end: u32, probes: &[u32]) -> (Machine, u64, u64) {
         0x3529_0000 | (end & 0xffff),  // ori t1, t1, end
         0xad09_0004,                   // sw t1, DPC_END
         // Wait out the DPC's modeled command time and SyncFull drain (140
-        // ticks for these lists) with a fixed loop of at least 300 ticks, so
-        // the retired count is known.
+        // ticks for the short lists) and the command intake that DPC_CURRENT
+        // reports (under 700 ticks for the 128-command framing list) with a
+        // fixed loop of at least 1,200 ticks, so the retired count is known.
         0x240f_0000 | WAIT_PASSES, // addiu t7, zero, WAIT_PASSES
         0x25ef_ffff,               // wait: addiu t7, t7, -1
         0x15e0_fffe,               // bne t7, zero, wait

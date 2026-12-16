@@ -3544,7 +3544,7 @@ The cartridge profile connects the RDP command interface (DPC) at
 START_PENDING; a DPC_START written while START_PENDING is ignored. DPC_END
 starts the pending transfer when none runs, even under FREEZE, marks
 END_PENDING while one runs, and otherwise extends the last transfer.
-DPC_CURRENT equals DPC_END after a transfer. DPC_STATUS writes set or clear
+DPC_CURRENT reaches DPC_END after a transfer's command intake (below). DPC_STATUS writes set or clear
 XBUS, FREEZE and FLUSH. The [pinned nemu64-test RDP
 cases](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/rdp/mod.rs)
 settle what the interface page leaves open: the ignored second START, END
@@ -3663,8 +3663,27 @@ modeled: visible scanout, which adds about 100–190 Count to the upload
 lists; the further delay SFR1 shows after LoadSync or PipeSync; TMS1's
 512-byte arm, 6–28 Count later than the model; and the much larger shortfall
 of #1408's lists of 16 LoadSyncs. Drawing commands' raster time is not
-modeled either, so the command time is a lower bound for them. DPC_CURRENT
-and the per-unit busy bits do not yet follow this progress.
+modeled either, so the command time is a lower bound for them. The per-unit
+busy bits do not yet follow this progress.
+
+DPC_CURRENT reports the command intake in guest time, while fetch, framing
+and RDRAM publication stay at the write. The DPC takes up to 30 doublewords
+of one transfer per fetch. The first reaches CURRENT 56 ticks after the
+fetch begins and the rest every two ticks. The next fetch begins once this
+one has issued and the command holding its last doubleword has started.
+CURRENT never moves back, and a transfer's START shows before its first
+fetch arrives. In the LBI1 and LIA1 arms CURRENT first moves 11–48 Count
+after END, reads START + 240 at +64, refills past 240 bytes 58–98 Count
+after END for the masks and after each upload ends for the uploads (18–153
+Count after TMEM_BUSY falls for the closed 3,200-byte arm), and reaches END
+before or near raw MI.DP. SFR1 and RFO1 read a short list's terminal CURRENT
+1–36 Count after END. Against the command times above these brackets admit a
+48–68-tick latency at two ticks per doubleword. Not modeled: visible
+scanout, command execution waiting for intake, fetch-ahead while FREEZE
+holds a transfer, FREEZE set after a fetch (CURRENT runs through what was
+already scheduled), and fetches that join doublewords from separate writes.
+Writes that compare against CURRENT, such as an incremental END below it,
+use the fetched position.
 
 A SYNC_FULL records the work through that command. Later commands cannot
 postpone its interrupt. Each SyncFull has its own edge, and ClearDP only

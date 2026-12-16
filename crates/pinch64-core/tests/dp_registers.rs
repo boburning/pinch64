@@ -277,9 +277,11 @@ fn a_command_crossing_end_waits_for_an_incremental_end_and_survives_restore() {
     for _ in 0..2 {
         let remaining = p.words.len() - split;
         assert_eq!(run(&mut machine, remaining).retired, remaining as u64);
-        assert_eq!(reg(&machine, current), 0x2008);
+        // Fetched doublewords reach CURRENT 56 ticks after a fetch begins
+        // (dp/intake.rs), so both reads still see START.
+        assert_eq!(reg(&machine, current), 0x2000);
         assert_eq!(reg(&machine, status), STATUS_RUNNING);
-        assert_eq!(reg(&machine, resumed), 0x2010);
+        assert_eq!(reg(&machine, resumed), 0x2000);
         assert_eq!(reg(&machine, resumed_status), STATUS_RUNNING);
         assert_eq!(
             machine.take_rdp_commands().unwrap().commands,
@@ -1610,7 +1612,8 @@ fn full_sync_waits_only_for_preceding_work_across_stores_and_restore() {
     );
     assert_eq!(machine.state_digest(), restored.state_digest());
     for (register, expected) in [
-        (cursor, 0x1038),
+        // Read a few ticks after END: the first fetch has not reached CURRENT.
+        (cursor, 0x1000),
         (before, 0),
         (first, 0x20),
         (running, STATUS_RUNNING),

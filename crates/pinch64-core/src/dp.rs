@@ -7,9 +7,9 @@
 //! Writing DPC_START latches a pending start; further writes while it is pending
 //! are ignored. Writing DPC_END either extends the current or last transfer (no
 //! start pending), starts the pending transfer (none running, even under FREEZE),
-//! or marks the end pending behind the running one. DPC_CURRENT follows the fetch
-//! and equals DPC_END once a transfer finishes. FREEZE suspends the DMA without
-//! blocking register writes. Command lengths follow N64brew "Reality Display
+//! or marks the end pending behind the running one. DPC_CURRENT follows the
+//! command intake in guest time ([`intake`]) and reaches DPC_END after it.
+//! FREEZE suspends the DMA without blocking register writes. Command lengths follow N64brew "Reality Display
 //! Processor/Commands", revision 5947, as in the `pinch64-rdp` fixtures.
 //!
 //! The pinned nemu64-test RDP cases
@@ -19,7 +19,8 @@
 //! END_VALID stays clear, CURRENT = START), a started transfer reads CBUF_READY,
 //! PIPE_BUSY and START_GCLK, and SYNC_FULL leaves CBUF_READY alone.
 //!
-//! Command fetch runs to END within the register write that allows it.
+//! Command fetch runs to END within the register write that allows it;
+//! only the address DPC_CURRENT reports trails it.
 //! Each framed command then takes a fixed command time, and 16-bit texture
 //! uploads their service, after the work before it. SyncFull raises MI.DP
 //! after its own time and a fixed drain (see [`texture`]). PIPE_BUSY and
@@ -85,6 +86,7 @@
 //! conflict the access makes the output pending and retries after the host
 //! publishes. Guest observations stay in the same order.
 
+mod intake;
 mod texture;
 
 use crate::GuestTime;
@@ -504,6 +506,12 @@ pub(crate) struct Dpc {
     load_through: u64,
     /// Distinct future SyncFull deadlines in guest order.
     syncs: std::collections::VecDeque<u64>,
+    /// DPC_CURRENT before the first of `intakes` shows.
+    shown_current: u32,
+    /// Fetched doublewords still on their way to DPC_CURRENT, in order.
+    intakes: std::collections::VecDeque<intake::Intake>,
+    /// The earliest tick the next command fetch may begin.
+    intake_free: u64,
     clock_origin: u32,
     pipe_origin: u32,
     pipe_accumulated: u32,
@@ -612,7 +620,7 @@ impl Dpc {
         match register {
             0x00 => Some(cursor.start),
             0x04 => Some(cursor.end),
-            0x08 if !unknown => Some(cursor.current),
+            0x08 if !unknown => Some(self.reported_current(time.ticks())),
             0x0c if !unknown => Some(self.status()),
             0x10 => Some(counter_elapsed(rcp_counter_clock(time), self.clock_origin)),
             0x14 | 0x1c => Some(0), // No per-command or TMEM activity model.
@@ -680,6 +688,8 @@ impl Dpc {
     ) -> bool {
         let mut cursor = self.cursor;
         let (mut xbus, mut freeze, mut flush) = (self.xbus, self.freeze, self.flush);
+        // The next fetched doubleword begins a transfer.
+        let mut begins = false;
         // FREEZE holds a transfer whose fetch-ahead is not qualified: a write whose
         // outcome depends on how far hardware fetched stops.
         let held = freeze && cursor.current < cursor.run_end;
@@ -718,6 +728,7 @@ impl Dpc {
                     cursor.run_end = cursor.end;
                     cursor.start_pending = false;
                     cursor.end_pending = false;
+                    begins = true;
                 }
             }
             0x0c => {
@@ -758,9 +769,18 @@ impl Dpc {
         // The planned cursor also carries any pending transfer it promoted, even
         // one that fetches nothing.
         let mut data = Vec::new();
+        let mut fetched = Vec::new();
         let deferred = self.stage == OutputStage::Deferred;
         if !freeze {
-            while let Some(address) = cursor.next() {
+            loop {
+                let pending = cursor.start_pending;
+                let Some(address) = cursor.next() else { break };
+                let promoted = pending && !cursor.start_pending;
+                fetched.push(intake::Fetched {
+                    address,
+                    begins: std::mem::take(&mut begins) || promoted,
+                    consumed: None,
+                });
                 // Deferred commands may write the command memory: publish them
                 // before this fetch reads it.
                 let fetched = address as usize..address as usize + 8;
@@ -784,6 +804,22 @@ impl Dpc {
         let Some(plan) = self.plan(&data, time) else {
             return false;
         };
+        let transfers = fetched
+            .iter()
+            .filter(|doubleword| doubleword.begins)
+            .count();
+        if !self.intake_room(fetched.len(), transfers, time.ticks()) {
+            return false;
+        }
+        // Each fetched doubleword is taken when its command starts.
+        let mut owed = self.partial.len() / 2;
+        let mut taken = fetched.iter_mut();
+        for (header, &start) in framed_headers(&self.partial, &data).zip(&plan.starts) {
+            let doublewords = command_doublewords(header[0] >> 24 & 63) - std::mem::take(&mut owed);
+            for doubleword in taken.by_ref().take(doublewords) {
+                doubleword.consumed = Some(start);
+            }
+        }
         let rdram_access = plan.rdram_access;
         if rdram_access && self.output == RdpOutput::Unavailable {
             return false;
@@ -889,6 +925,7 @@ impl Dpc {
         self.xbus = xbus;
         self.freeze = freeze;
         self.flush = flush;
+        self.schedule_intake(&fetched, time.ticks(), plan.through, cursor.current);
         self.load_through = plan.through;
         self.syncs.extend(plan.syncs);
         for bytes in data {
@@ -1062,6 +1099,7 @@ impl Dpc {
     // A SyncFull due now can still be owed by an unfinished CPU store.
     pub(crate) fn snapshot(&self, now: GuestTime) -> Self {
         let mut saved = self.clone();
+        saved.retire_intakes(now.ticks());
         if saved.syncs.is_empty() {
             saved.load_through = self.work_through(now.ticks()).unwrap_or(0);
         }
@@ -1087,6 +1125,7 @@ impl Dpc {
             && self.stage == OutputStage::Idle
             && counters == [0; 3]
             && self.state.is_power_on()
+            && self.intake_idle(now.ticks())
         {
             return;
         }
@@ -1135,6 +1174,7 @@ impl Dpc {
                 hash.update(due.to_be_bytes());
             }
         }
+        self.hash_intakes(hash, now.ticks());
         self.state.hash(hash);
     }
 }

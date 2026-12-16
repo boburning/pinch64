@@ -86,6 +86,8 @@ pub(super) struct Transfer {
     pub(super) rdram_access: bool,
     pub(super) through: u64,
     pub(super) syncs: Vec<u64>,
+    /// When each framed command starts, in order.
+    pub(super) starts: Vec<u64>,
 }
 
 impl Dpc {
@@ -103,7 +105,9 @@ impl Dpc {
             plan.rdram_access |= accesses_rdram(opcode);
             // Each command waits for the work before it, then takes its own
             // issue cost, and an upload its service after that.
-            plan.through = plan.through.max(time.ticks()).checked_add(COMMAND_TICKS)?;
+            plan.through = plan.through.max(time.ticks());
+            plan.starts.push(plan.through);
+            plan.through = plan.through.checked_add(COMMAND_TICKS)?;
             match opcode {
                 0x3d => image = header[0],
                 0x33 | 0x34 => {
@@ -138,6 +142,9 @@ impl Dpc {
     }
 
     pub(crate) fn valid_completion(&self, now: u64) -> bool {
+        if !self.valid_intakes(self.cursor.current) {
+            return false;
+        }
         let Some(&first) = self.syncs.front() else {
             // Work still running past its last SyncFull keeps the pipe open.
             return self.load_through <= now || self.pipe_open;
@@ -159,6 +166,7 @@ impl Dpc {
     }
 
     pub(crate) fn advance(&mut self, time: GuestTime) {
+        self.retire_intakes(time.ticks());
         if self.load_through == 0 {
             return;
         }
