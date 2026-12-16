@@ -77,6 +77,15 @@ Controller Pak and settings bytes, the other game's progress and unchanged
 sources. Record any manual fixes and keep the exact archive, platform,
 driver, effective settings and results together locally.
 
+Before claiming clean startup, repeat on a disposable system without a
+development SDK. Check the archive digest, record the OS and installed
+runtimes, and try Home before installing anything. If it fails, keep the
+first error and follow [the startup steps](PLAYER.md#if-home-does-not-open).
+Change one prerequisite at a time, then relaunch the same verified player
+with a fresh profile. Record which change resolved the failure. A
+software-rendered Home check covers startup only. Keep the installed-player
+checks above separate.
+
 ### Tag build and handoff
 
 An owner-selected `qt-candidate-*` tag starts both jobs. Select a reviewed

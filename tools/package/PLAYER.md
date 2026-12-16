@@ -5,11 +5,13 @@ Compatibility, speed and sound depend on the game and computer.
 
 ## Start with a fresh profile
 
-1. Extract the entire archive into a new directory. Leave the libraries,
+1. Check the archive's SHA-256 against the digest from your trusted source.
+   Extract the entire archive into a new directory. Leave the libraries,
    plugins and QML files with the player. On Linux, use `tar -xzf` so links
    and execute permissions survive.
 2. Install your GPU vendor's Vulkan driver and the system Vulkan loader.
-   Linux also needs an X11 or XWayland session and Qt's XCB dependencies.
+   On Linux, use an X11 or XWayland desktop with OpenGL and the XCB
+   libraries. See [startup help](#if-home-does-not-open) for missing files.
    A window opening alone does not establish that the game renderer works.
 3. Open a terminal in the extracted directory and run the command for your
    system. Pick a **new, writable** profile path outside the installation.
@@ -62,3 +64,47 @@ differ. A forced exit can lose pending writes.
 For a report, use the commit and platform from `MANIFEST.json`. Include
 the action, symptom and any visible error. Review reports for personal paths.
 Keep games, saves and private logs local.
+
+## If Home does not open
+
+### Windows x64
+
+If Windows reports a missing `VCRUNTIME140.dll`, `VCRUNTIME140_1.dll` or
+`MSVCP140.dll`, the player needs the Microsoft Visual C++ x64 Redistributable.
+Look for `bin/vc_redist.x64.exe` in `MANIFEST.json`. If included, open
+the installer's **Properties → Digital Signatures** and check
+for a valid Microsoft signature. With permission to change this PC, run
+the installer and retry the same launch command.
+If the installer is missing or you cannot verify it, ask your administrator
+for the runtime. Never download individual DLLs.
+
+For a missing Qt DLL, extract the complete archive again into a new folder.
+
+### Linux
+
+Run from a terminal in your graphical desktop. If you see
+`could not connect to display`, check that X11 or XWayland is running
+and accessible from that terminal. The `xcb-cursor` message can appear
+for other failures too.
+
+For a missing library or an XCB plugin that was found but could not load,
+check **both** files from the root of a trusted, verified extraction.
+
+```sh
+ldd ./bin/pinch64 ./plugins/platforms/libqxcb.so
+```
+
+Look for `not found`. For a missing Qt library or plugin, extract the
+archive again with `tar -xzf`. For a missing system library, use your
+distribution's package manager. Here are examples for Debian 13.
+
+| Missing file | Package |
+| --- | --- |
+| `libOpenGL.so.0` | `libopengl0` |
+| `libxcb-cursor.so.0` | `libxcb-cursor0` |
+| `libxcb-icccm.so.4` | `libxcb-icccm4` |
+| `libxkbcommon-x11.so.0` | `libxkbcommon-x11-0` |
+
+Retry the same launch command. If GLX or OpenGL fails to initialize,
+check the desktop's OpenGL driver. A clean `ldd` result cannot confirm
+a working driver.
