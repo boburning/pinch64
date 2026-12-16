@@ -2900,22 +2900,28 @@ mod rendered {
         run(&mut session);
     }
 
+    /// Nine 1 MiB transfers of zero (No Op) commands exceed the core's
+    /// capture budget of 2^20 doublewords before the fill's submission, so
+    /// the renderer cannot complete it and the submission stays pending.
+    fn pending_capture() -> Guest {
+        Guest::default()
+            .video()
+            .tap(|code| {
+                code.push(0x3c08_a410); // lui t0, DPC
+                code.push(0x340b_0009); // ori t3, zero, 9
+                code.extend(store(0x00, 0x0020_0000)); // loop: DPC_START
+                code.extend(store(0x04, 0x0030_0000)); // DPC_END
+                code.push(0x256b_ffff); // addiu t3, t3, -1
+                code.push(0x1560_fff8); // bne t3, zero, loop
+                code.push(0);
+            })
+            .fill_red()
+            .idle()
+    }
+
     #[test]
     fn a_session_halted_with_a_submission_pending_offers_no_state() {
-        // Nine 1 MiB transfers of zero (No Op) commands exceed the core's
-        // capture budget of 2^20 doublewords before the fill's submission, so
-        // the renderer cannot complete it and the submission stays pending.
-        let mut guest = Guest::default().video().tap(|code| {
-            code.push(0x3c08_a410); // lui t0, DPC
-            code.push(0x340b_0009); // ori t3, zero, 9
-            code.extend(store(0x00, 0x0020_0000)); // loop: DPC_START
-            code.extend(store(0x04, 0x0030_0000)); // DPC_END
-            code.push(0x256b_ffff); // addiu t3, t3, -1
-            code.push(0x1560_fff8); // bne t3, zero, loop
-            code.push(0);
-        });
-        guest = guest.fill_red().idle();
-        let mut session = guest.boot();
+        let mut session = pending_capture().boot();
         assert!(session.attach_renderer(Renderer::new().unwrap()));
         assert_eq!(
             session.run_field(ControllerState::default()),
@@ -2924,6 +2930,48 @@ mod rendered {
         assert!(session.machine().rdp_output_pending());
         assert!(session.snapshot().is_none());
         assert!(session.encoded_snapshot_parts().is_none());
+    }
+
+    #[test]
+    fn restoring_over_a_pending_submission_discards_it() {
+        let mut session = pending_capture().boot();
+        assert!(session.attach_renderer(Renderer::new().unwrap()));
+        session.enable_rdp_draws();
+        let checkpoint = session.snapshot().unwrap();
+        let start = session.machine().state_digest();
+        let fb = |session: &CartridgeSession| {
+            session
+                .machine()
+                .observe_bytes(PhysicalAddress(FB), 2)
+                .map(<[u8]>::to_vec)
+        };
+        // RDRAM is unmapped until the boot code configures RI.
+        let at_boot = fb(&session);
+
+        let halted = CartridgeField::Halted(Halt::Render(RenderError::IncompleteCapture));
+        assert_eq!(session.run_field(ControllerState::default()), halted);
+        assert!(session.machine().rdp_output_pending());
+        let pending = session.machine().state_digest();
+        let unfilled = fb(&session);
+        assert!(unfilled.is_some());
+        assert_ne!(unfilled.as_deref(), Some([0xf8, 0x01].as_slice()));
+
+        // Neither the fill nor the pending state reaches the restored
+        // machine, whose digest covers RAM and the DPC output stage. The
+        // halted renderer is replaced, so its draw counts are gone.
+        assert_eq!(session.restore(&checkpoint), Ok(()));
+        assert_eq!(session.halted(), None);
+        assert!(!session.machine().rdp_output_pending());
+        assert_eq!(session.machine().state_digest(), start);
+        assert_eq!(fb(&session), at_boot);
+        assert!(session.take_rdp_draws().is_none());
+        assert!(session.snapshot().is_some());
+
+        // The rebuilt renderer replays the same capture from the checkpoint.
+        assert_eq!(session.run_field(ControllerState::default()), halted);
+        assert!(session.machine().rdp_output_pending());
+        assert_eq!(session.machine().state_digest(), pending);
+        assert_eq!(fb(&session), unfilled);
     }
 
     #[test]
