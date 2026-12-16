@@ -2025,7 +2025,8 @@ Check that the guest reports agree after removing the optional top-level
   replacements included in `compiled`. Only the initial compilations
   (`compiled - promotions`) need distinct timing entries.
 - `product_words` counts VMUD, VMAD, VMULF and VMACF executed directly
-  in generated code. `sum_words` counts generated VADD and VSUB.
+  in generated code. `sum_words` counts generated VADD, VSUB, VADDC
+  and VSUBC.
   `transfer_words` counts generated LBV, LSV, LLV, LDV, LQV and their stores.
   All three include discarded leads. A
   [hot vector plan](EXECUTION_STRATEGY.md#rsp-block-compilation)

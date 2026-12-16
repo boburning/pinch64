@@ -204,7 +204,8 @@ the differential and session tests. `PINCH64_NATIVE_RSP` set to exactly `0` or
   LDV and the corresponding stores directly. On x86-64 with SSSE3 and
   little-endian AArch64, the plan can also generate LQV and SQV.
   On x86-64 the same plan
-  can also generate VMUDL/M/N/H, VMADL/M/N/H, VMULF, VMACF, VADD and VSUB.
+  can also generate VMUDL/M/N/H, VMADL/M/N/H, VMULF, VMACF, VADD, VSUB,
+  VADDC and VSUBC.
   Building larger code for seldom-used sequences can cost more than it saves.
   The threshold counts actual host runs, including discarded leads.
   Recompilation is synchronous after the usual IMEM and timing checks.
@@ -214,10 +215,12 @@ the differential and session tests. `PINCH64_NATIVE_RSP` set to exactly `0` or
   and accumulator plus VCO for one call. VMULF rounds the doubled
   signed product. VMACF adds the doubled product without rounding.
   Both keep the raw 48-bit result and saturate only the signed destination.
-  VMULU and VMACU still call the core. VADD and VSUB consume the
-  incoming carry or borrow per lane, keep the wrapping low slice and
-  saturate the destination. Both clear VCO, so another sum before the
-  next handler needs no flag read. Publish pending lane and flag results
+  VMULU and VMACU still call the core. VADDC and VSUBC write the
+  wrapping result to the destination and low slice. Keep carry or
+  borrow and the VSUBC nonzero bits as lane masks until VCO must be
+  packed. VADD and VSUB consume the incoming low bits, keep the wrapping
+  low slice, saturate the destination and clear VCO. A chain of sums
+  needs at most one flag read. Publish pending lane and flag results
   before returning or calling a core handler. A transfer observes
   earlier arithmetic and a partial load preserves untouched bytes. A load
   stops at the end of its vector and a store wraps within its source.

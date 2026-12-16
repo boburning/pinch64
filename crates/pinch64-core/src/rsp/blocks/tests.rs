@@ -551,6 +551,68 @@ fn promote_only_matching_runs_and_replay_discarded_products() {
 }
 
 #[test]
+fn carry_producers_publish_both_flag_halves_across_a_call_and_a_taken_slot() {
+    let mut rsp = Rsp::default();
+    let words = [
+        0x4a02_08d5, // VSUBC v3, v1, v2
+        0x4844_0000, // CFC2 r4, VCO
+        0x0800_0000, // J 0
+        0x4a02_0894, // VADDC v2, v1, v2
+    ];
+    for (i, word) in words.into_iter().enumerate() {
+        assert!(rsp.write_local_word(PhysicalAddress(0x0400_1000 + 4 * i as u32), word));
+    }
+    rsp.enable_cpu_clock();
+    assert!(rsp.write_reg(PhysicalAddress(0x0404_0010), 1));
+    let mut blocks = enabled();
+    for _ in 1..2048 {
+        rsp.try_block(&mut blocks, 7).unwrap();
+    }
+    // Extend the rsp_reference carry case to require both top flag bits.
+    let left = [0xffff, 0, 0x7fff, 0x8000, 0x8000, 0x7fff, 1, 0x1234];
+    let right = [1, 1, 1, 1, 0x8000, 0x7fff, 0xffff, 0xffff];
+    for lane in 0..8 {
+        rsp.vector.write_scalar(1, lane * 2, left[lane]);
+        rsp.vector.write_scalar(2, lane * 2, right[lane]);
+    }
+    rsp.vector.write_control(0, 0xffff);
+    rsp.vector.write_control(1, 0x5aa5);
+    rsp.vector.write_control(2, 0x65);
+    let mut replay = rsp.clone();
+    let mut ordinary = rsp.clone();
+    let before = blocks.issue_stats().unwrap();
+    blocks.save_lead_issues();
+    let clocks = rsp.try_block(&mut blocks, 7).unwrap();
+    blocks.discard_lead_issues();
+    assert_eq!(blocks.issue_stats(), Some(before));
+    assert_eq!(replay.try_block(&mut blocks, clocks), Some(clocks));
+    for _ in 0..clocks {
+        ordinary.cpu_clock_tick(&mut NoLocalDpc).unwrap();
+    }
+    assert_eq!(digest(&rsp), digest(&ordinary));
+    assert_eq!(digest(&replay), digest(&ordinary));
+
+    // Lanes 1, 6 and 7 borrow. Only 4 and 5 compare equal.
+    assert_eq!(rsp.registers[4], 0xffff_cfc2);
+    assert_eq!(rsp.vector.read_control(0), 0x00d1); // carry in 0, 4, 6, 7
+    assert_eq!(rsp.vector.read_control(1), 0x5aa5);
+    assert_eq!(rsp.vector.read_control(2), 0x65);
+    let difference = [0xfffe, 0xffff, 0x7ffe, 0x7fff, 0, 0, 2, 0x1235];
+    let sum = [0, 1, 0x8000, 0x8001, 0, 0xfffe, 0, 0x1233];
+    assert!(rsp.vector.execute(0x4b40_001d)); // VSAR v0, ACC_LO
+    for lane in 0..8 {
+        assert_eq!(rsp.vector.read_scalar(3, lane * 2) as u16, difference[lane]);
+        assert_eq!(rsp.vector.read_scalar(2, lane * 2) as u16, sum[lane]);
+        assert_eq!(rsp.vector.read_scalar(0, lane * 2) as u16, sum[lane]);
+    }
+    let generated = if cfg!(target_arch = "x86_64") { 2 } else { 0 };
+    assert_eq!(blocks.stats().sum_words, generated * 2); // includes discarded lead
+    let committed = blocks.issue_stats().unwrap();
+    assert_eq!(committed.generated - before.generated, generated);
+    assert_eq!(committed.helpers - before.helpers, 3 - generated);
+}
+
+#[test]
 fn a_sum_alone_in_a_jump_slot_consumes_vco_without_counting_a_scalar_call() {
     let mut rsp = Rsp::default();
     assert!(rsp.write_local_word(PhysicalAddress(0x0400_1000), 0x0800_0000)); // J 0
@@ -637,7 +699,7 @@ fn fractional_accumulation_in_a_jump_slot_wraps_before_saturation() {
 #[cfg(target_arch = "x86_64")]
 #[test]
 fn compare_hot_products_across_calls_and_dmem_wrap() {
-    // VMADL must reload the accumulator written by the VADDC handler.
+    // VMADL must reload the accumulator written by the VABS handler.
     compare_hot_arithmetic(false);
 }
 
@@ -671,10 +733,12 @@ fn compare_hot_arithmetic(with_sums: bool) {
             0x4803_f800, // MFC2 r3, v31[0]
             0x4883_1800, // MTC2 r3, v3[0]
             vector(7, 3, 3, 1),
-            vector(0x14, 5, 2, 1), // VADDC writes low and flags
         ];
         if with_sums {
+            words.push(vector(0x14, 5, 2, 1)); // VADDC writes low and flags
             words.push(vector(0x10, 5, 1, 5)); // VADD consumes carry
+        } else {
+            words.push(vector(0x13, 5, 2, 1)); // VABS replaces low in the core
         }
         words.push(vector(12, 1, 3, 5)); // VMADL
         if with_sums {
@@ -722,11 +786,11 @@ fn compare_hot_arithmetic(with_sums: bool) {
         assert!(blocks.stats().product_words >= before.product_words + 8);
         let calls = blocks.code[0].last().unwrap().plan.calls.len();
         if with_sums {
-            assert!(blocks.stats().sum_words >= before.sum_words + 2);
-            assert_eq!(calls, 7); // Also VSUBC, VSAR, VMACU and VMULU
+            assert!(blocks.stats().sum_words >= before.sum_words + 4);
+            assert_eq!(calls, 5); // Also VSAR, VMACU and VMULU
         } else {
             assert_eq!(blocks.stats().sum_words, before.sum_words);
-            assert_eq!(calls, 3); // MFC2, MTC2 and VADDC
+            assert_eq!(calls, 3); // MFC2, MTC2 and VABS
         }
     }
 }
