@@ -741,6 +741,7 @@ impl Pi {
         else {
             return false;
         };
+        if offset <= 0x10 { eprintln!("p64-pi write off={offset:#x} word={word:#010x} dram={:#x} cart={:#x} save={} pending={} pio={}", self.dram, self.cart, save.is_some(), self.pending.is_some(), self.pio_write.is_some()); }
         let sc64_buffer = sc64.is_some_and(|board| board.decodes_read(PhysicalAddress(self.cart)));
         let open_bus_end = Self::open_bus_window_end(self.cart, save.is_some()).or_else(|| {
             // A DMA requests halfwords, including the last halfword where a

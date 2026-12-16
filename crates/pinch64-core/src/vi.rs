@@ -150,6 +150,7 @@ impl Vi {
     }
 
     pub(crate) fn write(&mut self, register: usize, value: u32) {
+        eprintln!("p64-vi write reg={register} value={value:#010x}");
         const PAIR_10: u32 = 0x03ff_03ff;
         const PAIR_12: u32 = 0x0fff_0fff;
         match register {
