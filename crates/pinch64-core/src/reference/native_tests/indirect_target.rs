@@ -7,7 +7,7 @@
 //! never run. Neither native engine compiles a register-indirect call, so
 //! the `jalr` itself always runs on the reference path; the test checks that
 //! the unknown target is reached from live data, later compiles and runs
-//! natively, and that results stay exact throughout.
+//! natively, and that the final state matches the reference.
 
 use super::{ExecutionExit, NativeCpu, VirtualAddress, boot_payload_at, budget, copy};
 use crate::RunRequest;
@@ -94,17 +94,16 @@ fn an_indirect_call_follows_the_table_to_a_function_that_never_ran() {
     // and the new +7.
     assert_eq!(machine.cpu.gpr[11], CALLS / 2 * (3 + 5 + 3 + 7));
     // Each function compiles once it has had enough visits of its own
-    // (block::HOT, 4096), the new target included. Exactly 3 regions: the
+    // (block::HOT), the new target included. Exactly 3 regions: the
     // driver does not compile, because no engine compiles `jalr`; update this
     // pin if that changes. The table store is data, not changed code.
     let stats = native.stats();
+    let hot = u64::from(super::super::block::HOT);
+    assert!(hot < CALLS / 2, "each function must get hot in one phase");
     assert_eq!(stats.compiled_regions, 3, "{stats:?}");
     assert_eq!(stats.changed_code, 0, "{stats:?}");
     // Every native function run is one load. The +3 function has CALLS
-    // calls and the +5 function CALLS / 2, each minus 4096 warm-up visits,
+    // calls and the +5 function CALLS / 2, each minus HOT warm-up visits,
     // so more reads than that bound prove the +7 function ran natively.
-    assert!(
-        stats.reads > (CALLS - 4096) + (CALLS / 2 - 4096),
-        "{stats:?}"
-    );
+    assert!(stats.reads > (CALLS - hot) + (CALLS / 2 - hot), "{stats:?}");
 }
