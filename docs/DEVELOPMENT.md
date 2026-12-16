@@ -811,13 +811,20 @@ commands, inputs and check selection. `Required` runs on a standard hosted runne
 for PRs, `main` pushes, weekly advisory rechecks, and manual dispatch. It checks
 repository and workflow hygiene, the conformance result parser, formatting, lint,
 build, tests, and dependency policy. On PRs, the [check selector](../tools/ci/select_checks.py)
-can omit native package setup and Rust lint/build/test execution only when the
-complete tested merge diff adds or edits regular Markdown under `docs/` or the
-root `README.md`, `CONTRIBUTING.md`, or `SECURITY.md`. Whitespace, Python tool
-checks, workflow lint, Rust formatting and dependency/advisory policy still run.
+can omit native package setup and Rust lint/build/test execution only for two
+kinds of complete tested merge diff.
+
+- Only additions or edits to regular Markdown under `docs/` or the root
+  `README.md`, `CONTRIBUTING.md`, or `SECURITY.md`.
+- A modification of the existing regular `docs/compatibility.json` alone.
+  The [site tests](../tools/site/test_build.py) validate and render the live
+  inventory. Mixing an inventory edit with any other change runs full CI.
+
+Whitespace, Python tool checks, workflow lint, Rust formatting and
+dependency/advisory policy still run on both paths.
 Unknown inputs, deletions, renames, nonregular files, an unexpected checkout or
 an unavailable diff select the full path. A new build or fixture consumer of an
-allowlisted document must remove that input from the allowlist. All `main`,
+allowlisted file must remove that input from the allowlist. All `main`,
 scheduled and manual runs retain the full integration baseline. This selection
 does not change independent review or feature acceptance.
 
