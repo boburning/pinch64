@@ -18,7 +18,7 @@ use cranelift_module::{FuncId, Module};
 use super::{Allocation, host_module};
 
 mod vectors;
-pub use vectors::{ProductKind, Vector, VectorOp};
+pub use vectors::{Comparison, ProductKind, Vector, VectorOp};
 
 const REGISTERS: usize = 32;
 const DMEM_BYTES: usize = 0x1000;
@@ -167,6 +167,8 @@ pub struct Banks<'a> {
     pub accumulator: &'a mut [[u16; 8]; 3],
     /// Packed VCO. Bit i carries into lane i for lanes 0..8.
     pub vco: &'a mut u16,
+    /// Packed VCC. Bit i selects VS in lane i of VMRG.
+    pub vcc: &'a mut u16,
 }
 
 /// The state a compiled block borrows beyond the scalar registers.
@@ -186,6 +188,7 @@ struct Frame<H> {
     vectors: *mut [u16; 8],
     accumulator: *mut [u16; 8],
     vco: *mut u16,
+    vcc: *mut u16,
     host: *mut H,
 }
 
@@ -196,6 +199,7 @@ impl<H> Frame<H> {
             vectors: banks.vectors.as_mut_ptr(),
             accumulator: banks.accumulator.as_mut_ptr(),
             vco: banks.vco,
+            vcc: banks.vcc,
             host,
         }
     }
@@ -293,7 +297,7 @@ impl CompiledBlock {
         // 16 no greater than 4080, so all 16 bytes are in bounds.
         // Register and lane indices were checked at compile time. Each
         // vector access fits a single eight-lane row and does not require
-        // SIMD alignment. VCO accesses use one aligned u16.
+        // SIMD alignment. VCO and VCC accesses each use one aligned u16.
         // At each call_host boundary generated code drops
         // its bank pointers. The callback supplies fresh pointers whenever
         // the code can use them. None escapes this synchronous call.
@@ -486,7 +490,7 @@ fn define(
                 emitter.transfer(frame, op);
             }
             Operation::Vector(op) => {
-                vectors.emit(&mut emitter.builder, pointer_type, frame, op);
+                vectors.emit(&mut emitter.builder, frame, op);
             }
             Operation::Call {
                 index,
@@ -842,6 +846,7 @@ mod tests {
         vectors: [[u16; 8]; 32],
         accumulator: [[u16; 8]; 3],
         vco: u16,
+        vcc: u16,
         calls: Vec<(u32, u32)>,
         borrows: u32,
     }
@@ -853,6 +858,7 @@ mod tests {
                 vectors: [[0; 8]; 32],
                 accumulator: [[0; 8]; 3],
                 vco: 0,
+                vcc: 0,
                 calls: Vec::new(),
                 borrows: 0,
             }
@@ -867,6 +873,7 @@ mod tests {
                 vectors: &mut self.vectors,
                 accumulator: &mut self.accumulator,
                 vco: &mut self.vco,
+                vcc: &mut self.vcc,
             }
         }
 
@@ -1095,6 +1102,63 @@ mod tests {
 
     #[cfg(target_arch = "x86_64")]
     #[test]
+    fn comparison_consumes_pending_borrows_and_merge_reads_the_new_bank() {
+        let mut host = Swap {
+            banks: [Bank::new(), Bank::new()],
+            active: 0,
+        };
+        let [first, second] = &mut host.banks;
+        first.vectors[1] = [1; 8];
+        first.vectors[2] = [2, 1, 0, 2, 1, 2, 0, 2];
+        first.vco = 0xffff;
+        first.vcc = 0xaa55;
+        second.vectors[1] = [11; 8];
+        second.vectors[2][7] = 22;
+        second.vco = 0xffff;
+        second.vcc = 0x90c6;
+        let subtract = Vector {
+            op: VectorOp::SubtractCarry,
+            vd: 3,
+            vs: 1,
+            vt: 2,
+            element: 0,
+        };
+        let code = CompiledBlock::compile(&[
+            Operation::Vector(subtract),
+            Operation::Vector(Vector {
+                op: VectorOp::Compare(Comparison::Less),
+                vd: 4,
+                vt: 1,
+                ..subtract
+            }),
+            Operation::Call {
+                index: 0,
+                input: 0,
+                output: 0,
+            },
+            Operation::Vector(Vector {
+                op: VectorOp::Merge,
+                vd: 4,
+                element: 15,
+                ..subtract
+            }),
+        ])
+        .unwrap();
+        code.run(&mut [0; 32], &mut host, 0);
+        let [first, second] = &host.banks;
+        // All VLT operands tie. Only lanes 0, 3, 5 and 7 borrowed.
+        assert_eq!(first.vcc, 0xa9);
+        assert_eq!(first.vco, 0);
+        assert_eq!(first.vectors[4], [1; 8]);
+        assert_eq!(first.accumulator[2], [1; 8]);
+        assert_eq!(second.vectors[4], [22, 11, 11, 22, 22, 22, 11, 11]);
+        assert_eq!(second.accumulator[2], second.vectors[4]);
+        assert_eq!(second.vcc, 0x90c6);
+        assert_eq!(second.vco, 0);
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[test]
     fn products_publish_and_reload_both_lane_banks_at_a_call() {
         let mut host = Swap {
             banks: [Bank::new(), Bank::new()],
@@ -1175,6 +1239,11 @@ mod tests {
             VectorOp::Subtract,
             VectorOp::AddCarry,
             VectorOp::SubtractCarry,
+            VectorOp::Compare(Comparison::Less),
+            VectorOp::Compare(Comparison::Equal),
+            VectorOp::Compare(Comparison::NotEqual),
+            VectorOp::Compare(Comparison::GreaterOrEqual),
+            VectorOp::Merge,
         ] {
             let mut context = module.make_context();
             let mut frontend = FunctionBuilderContext::new();

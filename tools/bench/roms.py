@@ -51,6 +51,7 @@ Each image is the repository's libdragon compatibility IPL3 fixture
 - rsp-products.z64: four 16.16 products per lane with integer and fractional output.
 - rsp-vector-entry.z64: the same products with a vector word at the loop target.
 - rsp-sums.z64: signed sums with carry, saturation and raw accumulator slices.
+- rsp-select.z64: signed comparisons, flag ties and merge after comparison.
 - rsp-fractional.z64: signed fractional rounding, accumulation and saturation.
 - rsp-transfers.z64: cross the end of DMEM and update selected bytes of a vector.
 - rsp-quad.z64: vary LQV alignment, clip the load and wrap SQV in a branch slot.
@@ -805,6 +806,16 @@ def rsp_compute():
     return start_rsp() + compute()
 
 
+def cpu_sum(offset):
+    # Sum 1 through 4096 during the task and publish a CPU result beside
+    # the RSP output so a combined run can exercise both compilers.
+    return [
+        addiu(T6, 0, 0), addiu(T7, 0, 4096),
+        addu(T6, T6, T7), addiu(T7, T7, -1), bne(T7, 0, -3), NOP,
+        sw(T6, offset, T4),
+    ]
+
+
 def rsp_signal():
     # SIG0 holds the RSP in the loop. The BNE tests the old r9 before
     # its slot samples SP_STATUS for the next AND.
@@ -815,13 +826,8 @@ def rsp_signal():
     ]
     prime = store(T3, 0x10, 0x0C00)  # set SIG0, clear SIG1
     code = program_vi() + load_rsp(task) + [lui(T3, 0xA404)] + prime
-    # Sum 1 through 4096 while the RSP polls. Publish a CPU result too,
-    # then clear SIG0 and set SIG1 without stopping the RSP.
-    work = [
-        addiu(T6, 0, 0), addiu(T7, 0, 4096),
-        addu(T6, T6, T7), addiu(T7, T7, -1), bne(T7, 0, -3), NOP,
-        sw(T6, 12, T4),
-    ] + store(T3, 0x10, 0x1200)
+    # After the sum, clear SIG0 and set SIG1 without stopping the RSP.
+    work = cpu_sum(12) + store(T3, 0x10, 0x1200)
     output = [lw(T6, 0, T0), sw(T6, 0, T4), lw(T7, 4, T0),
               sw(T7, 4, T4), sw(T1, 8, T4)]
     return repeat_rsp(code, output + prime, work=work)
@@ -887,6 +893,42 @@ def rsp_sums():
     return repeat_rsp(code, output)
 
 
+def rsp_select():
+    # The first four lanes tie with neither, low, high and both VCO bits.
+    task = [0xC8012006, 0xC8022007,  # LQV v1, v2 from DMEM 96 and 112
+            addiu(T0, 0, 4096), ori(T1, 0, 0xFCFA)]
+    loop = len(task)
+    task += [
+        addiu(T0, T0, -1),
+        0x48C90000,  # CTC2 t1, VCO
+        0x4A0208E0,  # VLT v3, v1, v2
+        0x4BC20927,  # VMRG v4, v1, v2[6]
+        0x484A0800,  # CFC2 t2, VCC
+        0x48C90000,  # CTC2 t1, VCO
+        0x4A020961,  # VEQ v5, v1, v2
+        0x484B0800,  # CFC2 t3, VCC
+        0x4A0209A2,  # VNE v6, v1, v2 with cleared VCO
+        0x484C0800,  # CFC2 t4, VCC
+        0x48C90000,  # CTC2 t1, VCO
+    ]
+    task += [
+        bne(T0, 0, loop - len(task) - 1),
+        0x4A0209E3,  # VGE v7, v1, v2 in the slot
+        0x484D0800,  # CFC2 t5, VCC
+        sw(T2, 0, 0), sw(T3, 4, 0), sw(T4, 8, 0), sw(T5, 12, 0),
+        0xE8032001, 0xE8042002, 0xE8052003, 0xE8062004, 0xE8072005,  # SQV v3..v7
+        0x0000000D,  # BREAK
+    ]
+    code = program_vi() + load_rsp(task)
+    for i, pair in enumerate([0x00050005, 0x00050005, 0x80007FFF, 0xFFFF0000,
+                              0x00050005, 0x00050005, 0x7FFF8000, 0x0000FFFF]):
+        code += store(T0, 96 + 4 * i, pair)
+    output = []
+    for offset in range(0, 96, 4):
+        output += [lw(T7, offset, T0), sw(T7, offset, T4)]
+    return repeat_rsp(code, output, work=cpu_sum(96))
+
+
 def rsp_fractional():
     # Same signed halfwords as vector_products_restore_all_accumulator_slices.
     task = [
@@ -940,14 +982,7 @@ def rsp_transfers():
     output = []
     for offset in range(0, 16, 4):
         output += [lw(T7, 16 + offset, T0), sw(T7, offset, T4)]
-    # Sum 1 through 4096 while the RSP runs. Publish a CPU witness beside
-    # the vector result so a combined run can exercise both compilers.
-    work = [
-        addiu(T6, 0, 0), addiu(T7, 0, 4096),
-        addu(T6, T6, T7), addiu(T7, T7, -1), bne(T7, 0, -3), NOP,
-        sw(T6, 16, T4),
-    ]
-    return repeat_rsp(code, output, work=work)
+    return repeat_rsp(code, output, work=cpu_sum(16))
 
 
 def rsp_quad():
@@ -979,12 +1014,7 @@ def rsp_quad():
     output = []
     for offset in range(0, 32, 4):
         output += [lw(T7, 16 + offset, T0), sw(T7, offset, T4)]
-    work = [
-        addiu(T6, 0, 0), addiu(T7, 0, 4096),
-        addu(T6, T6, T7), addiu(T7, T7, -1), bne(T7, 0, -3), NOP,
-        sw(T6, 32, T4),
-    ]
-    return repeat_rsp(code, output, work=work)
+    return repeat_rsp(code, output, work=cpu_sum(32))
 
 
 def rsp_products(*, vector_entry=False):
@@ -1118,6 +1148,7 @@ def main():
                         ("rsp-products", rsp_products),
                         ("rsp-vector-entry", lambda: rsp_products(vector_entry=True)),
                         ("rsp-sums", rsp_sums),
+                        ("rsp-select", rsp_select),
                         ("rsp-fractional", rsp_fractional),
                         ("rsp-transfers", rsp_transfers),
                         ("rsp-quad", rsp_quad),

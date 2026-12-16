@@ -479,7 +479,7 @@ impl VectorUnit {
         self.execute_function(word & 63, word)
     }
 
-    /// Borrow the lane arrays and VCO. Keep VCC, VCE, divider state and
+    /// Borrow the lane arrays, VCO and VCC. Keep VCE, divider state and
     /// the layout of the vector unit private to the core.
     #[cfg(feature = "native-rsp")]
     pub(crate) fn banks<'a>(
@@ -491,6 +491,7 @@ impl VectorUnit {
             vectors: &mut self.registers,
             accumulator: &mut self.accumulator,
             vco: &mut self.vco,
+            vcc: &mut self.vcc,
         }
     }
 

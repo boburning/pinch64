@@ -29,6 +29,14 @@ pub enum ProductKind {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Comparison {
+    Less,
+    Equal,
+    NotEqual,
+    GreaterOrEqual,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum VectorOp {
     /// VMUD and VMULF replace the accumulator. VMAD and VMACF add to it.
     Product {
@@ -41,6 +49,10 @@ pub enum VectorOp {
     /// VADDC and VSUBC replace VCO and never saturate.
     AddCarry,
     SubtractCarry,
+    /// VLT, VEQ, VNE and VGE consume VCO and replace VCC.
+    Compare(Comparison),
+    /// VMRG reads low VCC, preserves both halves and clears VCO.
+    Merge,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -76,10 +88,12 @@ pub(super) struct Vectors {
     written: [bool; 32],
     upper: Option<[Value; 2]>,
     low: Option<Value>,
-    /// Address to write back if a sum has changed VCO. Keep the low and
+    /// Address to write back if an operation has changed VCO. Keep the low and
     /// high flags as lane masks until a call or exit. No masks means clear.
     vco: Option<Value>,
     masks: Option<[Value; 2]>,
+    /// Only comparisons write VCC. The high byte is then always zero.
+    vcc: Option<(Value, Value)>, // address and low lane mask
 }
 
 // Each checked offset spans one [u16; 8] or one 16-byte DMEM row.
@@ -88,17 +102,18 @@ fn row() -> MemFlagsData {
     MemFlagsData::new().with_notrap()
 }
 
+fn bank(b: &mut FunctionBuilder<'_>, frame: Value, offset: usize) -> Value {
+    let pointer = b.func.dfg.value_type(frame);
+    b.ins()
+        .load(pointer, MemFlagsData::trusted(), frame, offset as i32)
+}
+
 impl Vectors {
     fn banks(&mut self, b: &mut FunctionBuilder<'_>, frame: Value) -> (Value, Value) {
         *self.pointers.get_or_insert_with(|| {
-            let pointer = b.func.dfg.value_type(frame);
-            let mut address = |offset| {
-                b.ins()
-                    .load(pointer, MemFlagsData::trusted(), frame, offset)
-            };
             (
-                address(offset_of!(Frame<()>, vectors) as i32),
-                address(offset_of!(Frame<()>, accumulator) as i32),
+                bank(b, frame, offset_of!(Frame<()>, vectors)),
+                bank(b, frame, offset_of!(Frame<()>, accumulator)),
             )
         })
     }
@@ -181,38 +196,33 @@ impl Vectors {
         }
     }
 
-    pub(super) fn emit(
-        &mut self,
-        b: &mut FunctionBuilder<'_>,
-        pointer: types::Type,
-        frame: Value,
-        vector: Vector,
-    ) {
+    /// Consume the last producer once. Only the first consumer in a run
+    /// of arithmetic can need the packed flags from the core.
+    fn take_vco(&mut self, b: &mut FunctionBuilder<'_>, frame: Value) -> Option<[Value; 2]> {
+        if self.vco.is_some() {
+            return self.masks.take();
+        }
+        let address = bank(b, frame, offset_of!(Frame<()>, vco));
+        self.vco = Some(address);
+        let flags = load_flags(b, address);
+        let high = b.ins().ushr_imm_u(flags, 8);
+        Some([lane_mask(b, flags), lane_mask(b, high)])
+    }
+
+    pub(super) fn emit(&mut self, b: &mut FunctionBuilder<'_>, frame: Value, vector: Vector) {
         let (vectors, acc) = self.banks(b, frame);
         // Both sources precede the write, including VD == VT on a shuffle.
         let left = self.read(b, vectors, vector.vs);
         let right = self.read(b, vectors, vector.vt);
         let right = route(b, right, vector.element);
-        let vco_address = |b: &mut FunctionBuilder<'_>| {
-            b.ins().load(
-                pointer,
-                MemFlagsData::trusted(),
-                frame,
-                offset_of!(Frame<()>, vco) as i32,
-            )
-        };
+        let vco_address = |b: &mut FunctionBuilder<'_>| bank(b, frame, offset_of!(Frame<()>, vco));
+        let vcc_address = |b: &mut FunctionBuilder<'_>| bank(b, frame, offset_of!(Frame<()>, vcc));
         let output = match vector.op {
             VectorOp::Product { kind, accumulate } => {
                 self.product(b, acc, left, right, kind, accumulate)
             }
             VectorOp::Add | VectorOp::Subtract => {
-                let carry = if self.vco.is_some() {
-                    self.masks.take().map(|[low, _]| low)
-                } else {
-                    let address = vco_address(b);
-                    self.vco = Some(address);
-                    Some(carry_mask(b, address))
-                };
+                let carry = self.take_vco(b, frame).map(|[low, _]| low);
                 let (low, result) = sum(b, left, right, carry, vector.op == VectorOp::Subtract);
                 self.low = Some(low);
                 result
@@ -231,6 +241,31 @@ impl Vectors {
                     (difference, borrow, nonzero)
                 };
                 self.masks = Some([low, high]);
+                self.low = Some(result);
+                result
+            }
+            VectorOp::Compare(kind) => {
+                let masks = self.take_vco(b, frame);
+                let (result, mask) = compare(b, left, right, masks, kind);
+                let address = self
+                    .vcc
+                    .map_or_else(|| vcc_address(b), |(address, _)| address);
+                self.vcc = Some((address, mask));
+                self.low = Some(result);
+                result
+            }
+            VectorOp::Merge => {
+                let mask = match self.vcc {
+                    Some((_, mask)) => mask,
+                    None => {
+                        let address = vcc_address(b);
+                        let flags = load_flags(b, address);
+                        lane_mask(b, flags)
+                    }
+                };
+                self.vco.get_or_insert_with(|| vco_address(b));
+                self.masks = None;
+                let result = b.ins().bitselect(mask, left, right);
                 self.low = Some(result);
                 result
             }
@@ -358,6 +393,11 @@ impl Vectors {
             };
             b.ins().store(MemFlagsData::trusted(), value, address, 0);
         }
+        if let Some((address, mask)) = self.vcc {
+            let low = b.ins().vhigh_bits(types::I8, mask);
+            let flags = b.ins().uextend(types::I16, low);
+            b.ins().store(MemFlagsData::trusted(), flags, address, 0);
+        }
         if let Some(upper) = self.upper {
             let high = upper.map(|x| b.ins().sshr_imm_u(x, 16));
             let high = b.ins().snarrow(high[0], high[1]);
@@ -375,12 +415,14 @@ impl Vectors {
     }
 }
 
-/// A set low VCO bit becomes -1 in its own lane. Ignore bits 8..15.
-fn carry_mask(b: &mut FunctionBuilder<'_>, address: Value) -> Value {
-    let vco = b
-        .ins()
-        .load(types::I16, MemFlagsData::trusted(), address, 0);
-    let flags = b.ins().splat(types::I16X8, vco);
+fn load_flags(b: &mut FunctionBuilder<'_>, address: Value) -> Value {
+    b.ins()
+        .load(types::I16, MemFlagsData::trusted(), address, 0)
+}
+
+/// A set low bit becomes -1 in its own lane. Ignore bits 8..15.
+fn lane_mask(b: &mut FunctionBuilder<'_>, flags: Value) -> Value {
+    let flags = b.ins().splat(types::I16X8, flags);
     let bits = (0..8).flat_map(|i| (1u16 << i).to_le_bytes()).collect();
     let bits = b.func.dfg.constants.insert(bits);
     let mask = b.ins().vconst(types::I16X8, bits);
@@ -388,6 +430,45 @@ fn carry_mask(b: &mut FunctionBuilder<'_>, address: Value) -> Value {
     let zero = b.ins().iconst(types::I16, 0);
     let zero = b.ins().splat(types::I16X8, zero);
     b.ins().icmp(IntCC::NotEqual, selected, zero)
+}
+
+/// Ties can change VCC but never the selected value. VLT and VGE thus
+/// return signed min and max. VEQ takes VT on a mismatch, VNE takes VS.
+fn compare(
+    b: &mut FunctionBuilder<'_>,
+    left: Value,
+    right: Value,
+    masks: Option<[Value; 2]>,
+    kind: Comparison,
+) -> (Value, Value) {
+    use Comparison::*;
+    let equal = b.ins().icmp(IntCC::Equal, left, right);
+    match kind {
+        Less | GreaterOrEqual => {
+            let mut less = b.ins().icmp(IntCC::SignedLessThan, left, right);
+            if let Some([low, high]) = masks {
+                let both = b.ins().band(low, high);
+                let tie = b.ins().band(equal, both);
+                less = b.ins().bor(less, tie);
+            }
+            if kind == Less {
+                (b.ins().smin(left, right), less)
+            } else {
+                (b.ins().smax(left, right), b.ins().bnot(less))
+            }
+        }
+        Equal | NotEqual => {
+            let match_mask = match masks {
+                Some([_, high]) => b.ins().band_not(equal, high),
+                None => equal,
+            };
+            if kind == Equal {
+                (right, match_mask)
+            } else {
+                (left, b.ins().bnot(match_mask))
+            }
+        }
+    }
 }
 
 /// Return the wrapping low accumulator slice and the signed, clamped VD.

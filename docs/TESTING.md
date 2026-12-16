@@ -2026,15 +2026,16 @@ Check that the guest reports agree after removing the optional top-level
   (`compiled - promotions`) need distinct timing entries.
 - `product_words` counts VMUD, VMAD, VMULF and VMACF executed directly
   in generated code. `sum_words` counts generated VADD, VSUB, VADDC
-  and VSUBC.
+  and VSUBC. `select_words` counts generated VLT, VEQ, VNE, VGE and VMRG.
   `transfer_words` counts generated LBV, LSV, LLV, LDV, LQV and their stores.
-  All three include discarded leads. A
+  All four include discarded leads. A
   [hot vector plan](EXECUTION_STRATEGY.md#rsp-block-compilation)
   can move committed words from `helpers` to `generated` without changing
   their sum, the scalar call count or the covered clocks. Check the
   [fixed-point](../tools/bench/README.md#rsp-product-check),
   [fractional](../tools/bench/README.md#rsp-fractional-product-check),
   [sum](../tools/bench/README.md#rsp-sum-check),
+  [selection](../tools/bench/README.md#rsp-selection-check),
   [transfer](../tools/bench/README.md#rsp-transfer-check) and
   [quad transfer](../tools/bench/README.md#rsp-quad-transfer-check) guests.
 
