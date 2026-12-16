@@ -65,12 +65,41 @@ class Selection(unittest.TestCase):
         self.commit()
         self.assertFalse(self.native())
 
+    def test_only_a_standalone_inventory_edit_skips_native_checks(self):
+        inventory = "docs/compatibility.json"
+        self.write(inventory, "initial\n")
+        self.commit()
+        self.assertTrue(self.native())
+        self.write(inventory, "updated\n")
+        self.commit()
+        self.assertFalse(self.native())
+        for event in ("push", "schedule", "workflow_dispatch"):
+            self.assertTrue(self.native(event))
+        for other in ("README.md", "docs/extra.md", "crates/core.rs"):
+            with self.subTest(other=other):
+                self.write(inventory, other + "\n")
+                self.write(other, "mixed\n")
+                self.commit()
+                self.assertTrue(self.native())
+
+    def test_inventory_replacements_require_native_checks(self):
+        for diff in (
+            b":100644 100755 a b M\0docs/compatibility.json\0",
+            b":120000 120000 a b M\0docs/compatibility.json\0",
+            b":100644 000000 a 0 D\0docs/compatibility.json\0",
+            b":100644 100644 a b R100\0other.json\0docs/compatibility.json\0",
+            b":100644 100644 a b M\0docs/compatibility.json\0:100644 100644 a b M\0docs/z.md\0",
+        ):
+            with self.subTest(diff=diff):
+                self.assertFalse(select_checks.documentation_only(diff))
+
     def test_source_and_unknown_inputs_require_native_checks(self):
         for name in (
             "crates/core.rs", "Cargo.toml", "Cargo.lock", ".gitmodules",
             ".github/workflows/ci.yml", "tools/ci/select_checks.py",
             ".agents/skills/example/SKILL.md", "AGENTS.md", "CLAUDE.md",
             "docs/compatibility.json", "docs/generated.bin", "new.md",
+            "tools/package/PLAYER.md", "docs/other/compatibility.json",
         ):
             with self.subTest(path=name):
                 self.write(name, "changed\n")
