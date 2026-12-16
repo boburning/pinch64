@@ -19,11 +19,11 @@ the affected links and examples. Flag and justify changes to
 
 ## Independent review
 
-Record the [review depth and rationale](https://github.com/boburning/pinch64/blob/main/docs/DEVELOPMENT.md#independent-review)
-and link or include the required review record. Include the accepted policy base,
-reviewed candidate and target base, reviewer/model and native effort settings
-when applicable, findings, repairs, and outcome. Record reported effective effort
-verbatim or as unreported, marking an unmapped value “scale not mapped”.
+Explain why this review depth fits the risk. Link or include the
+[required review record](https://github.com/boburning/pinch64/blob/main/docs/DEVELOPMENT.md#independent-review).
+If the candidate changed after review, identify the final head and what changed.
+Who reassessed the material changes and with what outcome? Explain why the
+earlier verdict still covers any harmless edits.
 
 ## Integration and handoff
 

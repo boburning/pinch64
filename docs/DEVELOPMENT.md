@@ -783,12 +783,19 @@ assessment, and required hardware or runtime evidence must stand on its own.
 **Repair and reassessment.** Resolve material correctness, safety, compatibility,
 data-loss, architectural, acceptance, and maintainability findings before merge,
 by repair or evidence that addresses the concern. Preferences, cosmetic changes,
-speculative enhancements, and unrelated opportunities are advisory. Reassess the
-repair delta and affected interactions on the new candidate at the required effort,
-with the same reviewer where practical. Broaden reassessment when a change
-invalidates earlier findings or assumptions. Preserve valid review for
-demonstrably harmless amendments and record why it still applies. Continue review
-while material questions or changed boundaries need assessment.
+speculative enhancements, and unrelated opportunities are advisory.
+
+Judge amendments by their effect on behavior, contracts, verification and
+acceptance. An optional suggestion can lead to a material change. For example,
+changing which results pass a check is material even if the reviewer called
+the suggestion a nit.
+
+Have an independent reviewer reassess material changes and affected interactions
+on the new candidate at the required effort. Use the same reviewer where practical.
+Broaden reassessment when a change invalidates earlier findings or assumptions.
+Preserve valid review for demonstrably harmless amendments and record why it
+still applies. Continue review while material questions or changed boundaries
+need assessment.
 
 **PR record.** Record the accepted policy base, exact reviewed candidate and
 target base, reviewer identity/model, requested native effort, reported effective
