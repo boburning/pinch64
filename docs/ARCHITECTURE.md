@@ -2875,6 +2875,17 @@ Return to ordinary RSP service for a nonlocal word or the last beat.
 A failed RSP issue remains owed without repeating the DMA tick.
 Integer IR continues to step one CPU tick at a time.
 
+Inside that service or a cached CPU wait, the RSP can repeat a
+[busy poll](../crates/pinch64-core/src/rsp.rs) while its code and
+the busy bit are stable. Require MFC0 of SP_DMA_BUSY into a nonzero
+register, BNE of that register against zero back to the read, and
+a NOP slot. Start with an empty pipeline outside a branch slot and
+with single-step off. The read, two interlock cycles, branch, slot
+and taken-branch idle cycle take nine CPU ticks. Count three issues
+per lap. Fit whole laps before the current row's final beat and
+within the CPU window. Keep advancing DMA on each tick. Inbound
+IMEM transfers and partial laps use ordinary issue.
+
 On the timed CPU, reference execution and native fallback can
 [retire a run of resident instructions](../crates/pinch64-core/src/reference/resident.rs)
 between observations. Every issue checks the live instruction cache in

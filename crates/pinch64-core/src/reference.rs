@@ -1175,7 +1175,8 @@ impl Machine {
         idle: Option<(IdleLoop, u64)>,
     ) -> Result<bool, ExecutionExit> {
         let now = self.cpu.time.ticks();
-        let mut tick = now;
+        let mut elapsed = 0;
+        let (mut next, mut step) = crate::rsp::Rsp::clock_offsets(self.cpu.time);
         let mut issued = 0;
         let mut finish_rsp_tick = false;
         let mut fault = None;
@@ -1187,9 +1188,9 @@ impl Machine {
         }
         let rsp = self.rsp.as_mut().expect("active SP DMA");
         debug_assert!(rsp.dma_active() && !rsp.cpu_clock_tick_pending());
-        while tick < now + ticks {
-            tick += 1;
-            let time = crate::GuestTime::from_ticks(tick);
+        while elapsed < ticks {
+            elapsed += 1;
+            let time = crate::GuestTime::from_ticks(now + elapsed);
             rsp.advance_dma(
                 &mut self.ram,
                 self.hidden_rdram.as_mut(),
@@ -1206,15 +1207,15 @@ impl Machine {
                 finish_rsp_tick = true;
                 break;
             }
-            if !rsp.cpu_clock_active() || !crate::rsp::Rsp::cpu_clock_phase(time) {
+            if elapsed != next || !rsp.cpu_clock_active() {
                 continue;
             }
-            match rsp.issue_local() {
+            match rsp.issue_local(&mut next, &mut step, ticks) {
                 None => {
                     finish_rsp_tick = true;
                     break;
                 }
-                Some(Ok(did_issue)) => issued += u64::from(did_issue),
+                Some(Ok(words)) => issued += words,
                 Some(Err(exit)) => {
                     fault = Some(exit);
                     break;
@@ -1223,11 +1224,11 @@ impl Machine {
         }
         // Publish the serviced prefix even on an error. These ticks each
         // ran the transfer clock, so none count as skipped stall ticks.
-        if let Some((idle, elapsed)) = idle {
-            idle.advance_cpu(self, elapsed, tick - now);
+        if let Some((idle, prior)) = idle {
+            idle.advance_cpu(self, prior, elapsed);
         } else {
-            self.cpu.time = crate::GuestTime::from_ticks(tick);
-            self.cpu_stall.as_mut().expect("entered stalled").pending -= (tick - now) as u32;
+            self.cpu.time = crate::GuestTime::from_ticks(now + elapsed);
+            self.cpu_stall.as_mut().expect("entered stalled").pending -= elapsed as u32;
         }
         self.rsp_blocks.record_outside(issued);
         debug_assert!(!self.any_device_due(self.cpu.time));
