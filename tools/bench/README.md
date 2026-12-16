@@ -57,6 +57,7 @@ by a small original guest that programs the VI before its main loop, so
 | `rsp-compute.z64` | The same RSP loop alongside the cached CPU compute loop | Generated CPU execution while the RSP runs local instructions |
 | `rsp-products.z64` | Four 16.16 products per lane and a counted restart | Generated integer vector work and accumulator writeback |
 | `rsp-sums.z64` | VADD and VSUB with mixed carry and borrow | Signed saturation, raw accumulator results and cleared flags |
+| `rsp-fractional.z64` | VMULF and VMACF with a counted restart | Signed rounding, saturation and all three accumulator slices |
 | `rsp-transfers.z64` | Copy a changing count across the DMEM boundary while the CPU sums a series | Generated vector loads and stores, clipping, wrap and a branch slot |
 | `rsp-status.z64` | Polls SP_STATUS until BREAK, reads the DMEM count and restarts the RSP | CPU status polls while the RSP runs a local task |
 | `rsp-call.z64`, `rsp-call-live.z64` | Call a helper to read SP_STATUS, then test HALT in the caller | Status waits through calls and a control with work in the branch slot |
@@ -813,6 +814,35 @@ On x86-64 require positive `sum_words` when enabled. The surrounding
 CTC2, CFC2 and VSAR handlers exercise publication and reloads. Use
 `rsp-flag` to time consecutive VADD instructions without those calls.
 
+### RSP fractional product check
+
+`rsp-fractional` uses the eight input pairs from
+[`vector_products_restore_all_accumulator_slices`](../../crates/pinch64-core/tests/rsp_reference.rs).
+In each of 4,096 iterations VMULF sets the accumulator to `2ab + 32768`
+for signed halfwords `a` and `b`. VMACF in the branch slot adds `2ab`
+without rounding again. Each destination takes the signed, saturated
+integer part after division by 65,536 rounded down. For example,
+−32768 × −32768 gives `7fff` both times, but the accumulator changes
+from `0000:8000:8000` to `0001:0000:8000`.
+
+The CPU copies the two destinations and the high, middle and low slices
+to RDRAM. Use a headless build with `native-rsp`.
+
+```sh
+for rsp in 0 1; do
+  PINCH64_NATIVE_RSP=$rsp pinch64 cartridge run --fields 4 \
+    --format json --rsp-block-stats --memory 0x300000:16 \
+    --until-memory 0x300010:7fff80000001ffffffff7fff000140000001ffff0000ffffffff000000000000000000020001fffffffffffc0001400080008000800080007ffc800400008000 \
+    rsp-fractional.z64
+done
+```
+
+Require the marker, equal guest observations and the SHA-256 of VMULF's
+`7fff800100010000ffff7ffe00002000`
+(`0341eaaa49bad9f3ab712b1ec58b42a4f44f378efe0c3071e6714e719af6941a`).
+These are the loop's only products. On x86-64 require positive
+`promotions` and `product_words` with blocks enabled.
+
 ### RSP transfer check
 
 `rsp-transfers` increments a word at DMEM 0 to 4096. The last two
@@ -880,6 +910,8 @@ A product, sum or transfer can run without a scalar segment. Each direct J
 resolved by a block exit needs a committed slot. Older executables may
 report just `promotions` and `product_words`, those two plus `transfer_words`,
 or no vector counters. The current format also includes `sum_words`.
+On builds predating generated VMULF and VMACF, `product_words` covers
+only VMUD and VMAD.
 The available counters must stay consistent across runs of the same executable.
 Keep raw samples for helper and jump counts. This aggregate cannot identify
 IMEM variants, individual task costs or which instructions survived host
