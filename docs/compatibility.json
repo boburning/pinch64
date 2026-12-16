@@ -10051,35 +10051,6 @@
       ]
     },
     {
-      "title": "THE LEGEND OF ZELDA",
-      "revision": "15",
-      "region": "NTSC-U",
-      "image": "Privately held retail cartridge image",
-      "sha256": "2a8d9dff460757a0f506a43db9b929510777ef690df620fb4364069a653372a8",
-      "save_board": "SRAM 32 KiB",
-      "observations": [
-        {
-          "id": "survey-2a8d9dff4607-aee3efa-8mib",
-          "origin": "project",
-          "tested_at": "2026-12-16",
-          "build": "aee3efabf4067734da794b1d86c1f9921e862354",
-          "host": "AMD Ryzen 7 5700X, AMD Radeon RX 9070 XT, Windows 11 WSL2 Ubuntu 24.04; renderer llvmpipe (LLVM 20.1.2, 256 bits) [10005:0000, type 4], Vulkan 1.4.318, driver llvmpipe (Mesa 25.2.8-0ubuntu0.24.04.5 (LLVM 20.1.2), id 13, version 0x6402008), RDRAM imported",
-          "adapter": "headless rdp",
-          "cpu": "reference",
-          "rdram_mib": 8,
-          "setup": "Cold boot with an erased save. Route start-a: Port 1 rests, then presses Start every 90 requests and A 45 requests after each Start. No Pak. Other ports empty.",
-          "scenario": "Unattended survey of 3600 field requests. Pass: RDP draws in two of the last 600 requests, or three pictures there without VI gamma dither, and non-zero audio in the second half.",
-          "level": "Boots",
-          "outcome": "passed",
-          "result": "RDP draws in 400 of the last 600 requests and 0 distinct pictures there without VI gamma dither. 1184 of 3600 requests had non-zero audio, 172 of them in the second half.",
-          "limits": "Unattended and unpaced with generic input. Picture correctness, audio quality, speed, controls, saving and gameplay remain unverified. A failure can be a silent screen these routes cannot leave.",
-          "evidence": [
-            "https://github.com/boburning/pinch64/issues/39#issuecomment-7775388435"
-          ]
-        }
-      ]
-    },
-    {
       "title": "THPS2",
       "revision": "0",
       "region": "NTSC-U",
