@@ -365,7 +365,9 @@ The ported CVR1 case runs with
 `cargo test --locked -p pinch64-headless --features rdp --test cartridge_run coverage_restore`.
 CI also runs it and the rendered scenes with
 `PARALLEL_RDP_ALLOW_EXTERNAL_HOST=0` (mirrored RDRAM) and with
-`PINCH64_RDP_DEFER=0` (immediate publication).
+`PINCH64_RDP_DEFER=0` (immediate publication). CI also runs the host's
+rendered sessions (`rendered::`), its `render::` publication and readback
+tests, and its restore and frontend-device tests with mirrored RDRAM.
 
 For CPU timing in SP local memory, run
 `cargo test --locked -p pinch64-core --features native-cpu --lib boot::tests::sp_clocks`.
