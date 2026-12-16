@@ -65,7 +65,36 @@ pub(super) struct Cache {
     waits: u64,
 }
 
+pub(super) enum StorePath {
+    CachedByte,
+    Uncached,
+}
+
 impl Machine {
+    // Reject unrelated slots before leaving resident execution. This
+    // only inspects the live instruction cache. Check again at dispatch
+    // before reading the body or relying on any operand.
+    pub(super) fn store_loop_path(&self, edge: DelaySlot, slot_word: u32) -> Option<StorePath> {
+        // Up to 22 operations, an optional pre-branch store, branch and slot.
+        let bytes = edge.branch_pc.0.checked_sub(edge.resume_pc.0)?;
+        if !(12..=(MAX_BODY_WORDS as u64 + 1) * 4).contains(&bytes) {
+            return None;
+        }
+        match slot_word >> 26 {
+            0x29 if (16..=MAX_BODY_WORDS as u64 * 4).contains(&bytes) => Some(StorePath::Uncached),
+            0x09 => {
+                let last = VirtualAddress(edge.branch_pc.0 - 4);
+                match self.cached_kernel_instruction(last)? >> 26 {
+                    0x28 => Some(StorePath::CachedByte),
+                    0x29 if bytes >= 20 => Some(StorePath::Uncached),
+                    0x3f => Some(StorePath::Uncached),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
     pub(super) fn run_store_loop(
         &mut self,
         request: &RunRequest,
@@ -74,11 +103,8 @@ impl Machine {
         cache: &mut Cache,
     ) -> Option<u64> {
         let start = self.cpu.pc;
-        // Up to 22 operations, an optional pre-branch store, branch and slot.
-        let bytes = edge.branch_pc.0.checked_sub(start.0)?;
         if start != edge.resume_pc
             || self.cpu.delay_slot.is_some()
-            || !(12..=(MAX_BODY_WORDS as u64 + 1) * 4).contains(&bytes)
             || !start.is_kseg0()
             || request.stop_at.is_some()
         {
@@ -89,24 +115,14 @@ impl Machine {
             return None;
         }
         let slot_word = self.cached_kernel_instruction(slot)?;
-        // Screen other backedges before reading the entire loop.
-        match slot_word >> 26 {
-            0x29 if (16..=MAX_BODY_WORDS as u64 * 4).contains(&bytes) => {}
-            0x09 => {
-                let last = VirtualAddress(edge.branch_pc.0 - 4);
-                match self.cached_kernel_instruction(last)? >> 26 {
-                    0x28 => {
-                        return self
-                            .run_store_body::<true>(request, retired, edge, cache, slot_word);
-                    }
-                    0x29 if bytes >= 20 => {}
-                    0x3f => {}
-                    _ => return None,
-                }
+        match self.store_loop_path(edge, slot_word)? {
+            StorePath::CachedByte => {
+                self.run_store_body::<true>(request, retired, edge, cache, slot_word)
             }
-            _ => return None,
-        };
-        self.run_store_body::<false>(request, retired, edge, cache, slot_word)
+            StorePath::Uncached => {
+                self.run_store_body::<false>(request, retired, edge, cache, slot_word)
+            }
+        }
     }
 
     // Select the cache path once per backedge. Keeping the two store paths

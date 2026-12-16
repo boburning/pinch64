@@ -164,10 +164,10 @@ impl Machine {
             }
             count += 1;
             elapsed += 1;
-            // Preserve idle and backedge probes. The native engine also
-            // probes after a slot or a multi-clock stall.
+            // Only idle and store-loop probes need a slot boundary in
+            // reference execution. Native dispatch sees every slot.
             if let Some(slot) = slot
-                && (NATIVE || self.idle_hint || slot.resume_pc.0 < slot.branch_pc.0)
+                && (NATIVE || self.idle_hint || self.store_loop_path(slot, word).is_some())
             {
                 completed_slot = Ok(Some(slot));
                 break;
