@@ -593,7 +593,7 @@
       "revision": "0",
       "region": "NTSC-U",
       "image": "Privately held retail cartridge image",
-      "sha256": null,
+      "sha256": "c916ab315fbe82a22169bff13d6b866e9fddc907461eb6b0a227b82acdf5b506",
       "save_board": "SRAM 32 KiB",
       "observations": [
         {
@@ -1369,7 +1369,7 @@
       "revision": "0",
       "region": "NTSC-U",
       "image": "Privately held retail cartridge image",
-      "sha256": null,
+      "sha256": "17ce077343c6133f8c9f2d6d6d9a4ab62c8cd2aa57c40aea1f490b4c8bb21d91",
       "save_board": "EEPROM 4 Kibit",
       "observations": [
         {
@@ -1644,7 +1644,7 @@
       "revision": "0",
       "region": "NTSC-J",
       "image": "Privately held retail cartridge image",
-      "sha256": null,
+      "sha256": "ba6305efc6a8d8ae1ea4b48e714d8e56abfda872d82af1e2ba4d7701b1166d2e",
       "save_board": "EEPROM 4 Kibit",
       "observations": [
         {
@@ -1693,7 +1693,7 @@
       "revision": "0",
       "region": "NTSC-U",
       "image": "Privately held retail cartridge image",
-      "sha256": null,
+      "sha256": "9ec6d2a5c2fca81ab86312328779fd042b5f3b920bf65df9f6b87b376883cb5b",
       "save_board": "FlashRAM 128 KiB",
       "observations": [
         {
@@ -1763,7 +1763,7 @@
       "revision": "0",
       "region": "NTSC-U",
       "image": "Privately held retail cartridge image",
-      "sha256": null,
+      "sha256": "e8a63388c38f8f0bea37e9b13a97f0898ac5496e08ca2028afb8db9a866e0ce9",
       "save_board": "EEPROM 16 Kibit",
       "observations": [
         {
@@ -1814,7 +1814,7 @@
       "revision": "0",
       "region": "NTSC-U",
       "image": "Privately held retail cartridge image",
-      "sha256": null,
+      "sha256": "d3404a7e8ca9d20ba034651932e67aa90c6c475c5f4738f222cd1e3056df935f",
       "save_board": null,
       "observations": [
         {
@@ -1886,7 +1886,7 @@
       "revision": "1",
       "region": "NTSC-U",
       "image": "Privately held retail cartridge image",
-      "sha256": null,
+      "sha256": "385bcf1901ed12fb1152f3c227d1968cc54ae41e8566da66695df71af40a573f",
       "save_board": "EEPROM 4 Kibit",
       "observations": [
         {
@@ -1937,7 +1937,7 @@
       "revision": "0",
       "region": "NTSC-U",
       "image": "Privately held retail cartridge image",
-      "sha256": null,
+      "sha256": "152b71d4a6e23ee2d2fc5e1f19f4aa787b775487cb9f3e5a39c0b105be029527",
       "save_board": null,
       "observations": [
         {
