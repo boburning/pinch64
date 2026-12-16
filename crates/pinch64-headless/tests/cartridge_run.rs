@@ -1377,6 +1377,10 @@ mod scene;
 mod homebrew_scene;
 
 #[cfg(feature = "rdp")]
+#[path = "cartridge_run/coverage_restore.rs"]
+mod coverage_restore;
+
+#[cfg(feature = "rdp")]
 mod rendered {
     use super::*;
 
