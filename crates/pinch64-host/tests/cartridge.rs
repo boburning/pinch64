@@ -2927,6 +2927,56 @@ mod rendered {
     }
 
     #[test]
+    fn restoring_over_a_pending_submission_discards_it() {
+        // The same pending capture as above, after a checkpoint taken at boot.
+        let mut guest = Guest::default().video().tap(|code| {
+            code.push(0x3c08_a410); // lui t0, DPC
+            code.push(0x340b_0009); // ori t3, zero, 9
+            code.extend(store(0x00, 0x0020_0000)); // loop: DPC_START
+            code.extend(store(0x04, 0x0030_0000)); // DPC_END
+            code.push(0x256b_ffff); // addiu t3, t3, -1
+            code.push(0x1560_fff8); // bne t3, zero, loop
+            code.push(0);
+        });
+        guest = guest.fill_red().idle();
+        let mut session = guest.boot();
+        assert!(session.attach_renderer(Renderer::new().unwrap()));
+        let checkpoint = session.snapshot().unwrap();
+        let start = session.machine().state_digest();
+        let fb = |session: &CartridgeSession| {
+            session
+                .machine()
+                .observe_bytes(PhysicalAddress(FB), 2)
+                .map(<[u8]>::to_vec)
+        };
+        // RDRAM is unmapped until the boot code configures RI.
+        let at_boot = fb(&session);
+
+        let halted = CartridgeField::Halted(Halt::Render(RenderError::IncompleteCapture));
+        assert_eq!(session.run_field(ControllerState::default()), halted);
+        assert!(session.machine().rdp_output_pending());
+        let pending = session.machine().state_digest();
+        let unfilled = fb(&session);
+        assert!(unfilled.is_some());
+        assert_ne!(unfilled.as_deref(), Some([0xf8, 0x01].as_slice()));
+
+        // The restore drops the halted renderer and its submission: neither
+        // the fill nor the pending state reaches the restored machine.
+        assert_eq!(session.restore(&checkpoint), Ok(()));
+        assert_eq!(session.halted(), None);
+        assert!(!session.machine().rdp_output_pending());
+        assert_eq!(session.machine().state_digest(), start);
+        assert_eq!(fb(&session), at_boot);
+        assert!(session.snapshot().is_some());
+
+        // The rebuilt renderer replays the same capture from the checkpoint.
+        assert_eq!(session.run_field(ControllerState::default()), halted);
+        assert!(session.machine().rdp_output_pending());
+        assert_eq!(session.machine().state_digest(), pending);
+        assert_eq!(fb(&session), unfilled);
+    }
+
+    #[test]
     fn reset_keeps_the_renderer_attached() {
         let mut session = Guest::default().video().fill_red().idle().boot();
         assert!(session.attach_renderer(Renderer::new().unwrap()));
