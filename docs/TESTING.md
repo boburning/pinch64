@@ -417,6 +417,9 @@ continuation and intermediate game output. A matching final frame can hide
 changed input or audio. Pair readback changes with a
 [CVR1 coverage control](https://github.com/rcombs/Accu64/blob/8dd51ed714a91d6433e3308465411640b1952449/docs/qualification/rdp-texture.md#L1636-L1675)
 where identical visible bytes can yield different later rendering.
+For publication, separate two changes by a gap. Check matching and
+newer storage in that gap, and the ambiguous filtered read with the
+same output. Verify that unchanged edges remain outside the writes.
 The ported CVR1 case runs with
 `cargo test --locked -p pinch64-headless --features rdp --test cartridge_run coverage_restore`.
 CI also runs it and the rendered scenes with

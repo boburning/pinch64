@@ -11,10 +11,11 @@
 //! with RDRAM and returns every changed value.
 //!
 //! Neither direction transfers all of RDRAM each time. The renderer keeps a
-//! mirror of what its RDRAM and hidden RDRAM hold and sends only what differs
-//! from the machine, comparing only the pages the machine reports as written
-//! since the previous update. After a submission it reads back only the images its commands can
-//! write ([`WriteTargets`]), and debug builds check that nothing else changed.
+//! mirror of both memories and checks the pages the machine reports as written
+//! since the previous update. After a submission it reads back only the images
+//! its commands can write ([`WriteTargets`]). It can return changed data in
+//! one span per target when the gaps still match the machine. Debug builds
+//! check that nothing else changed.
 //! Each completion returns TMEM to the machine, which also records the register
 //! state. After a restore the renderer is rebuilt from that record
 //! ([`Renderer::rebuild`]).
@@ -619,30 +620,15 @@ impl Renderer {
         );
         let mut writes = Vec::new();
         for range in &targets {
-            let start = range.start;
-            let before = &self.rdram[range.clone()];
-            let after = &self.scratch[range.clone()];
-            if filtered {
-                // Low current prevents deferral. Storage is still as it was at
-                // sync. An unchanged filtered byte could be untouched or a
-                // store of that same value. The target is only a bound, so
-                // neither skipping it nor writing the whole range is safe.
-                let raw = machine
-                    .observe_bytes(pinch64_core::PhysicalAddress(start as u32), range.len())
-                    .ok_or(RenderError::UnmappedRdram)?;
-                if raw
-                    .iter()
-                    .zip(before)
-                    .zip(after)
-                    .any(|((stored, input), output)| stored != input && input == output)
-                {
-                    return Err(RenderError::AmbiguousRdramWrite);
-                }
-            }
-            writes.extend(changed_runs(before, after).map(|run| RdpWrite {
-                address: (start + run.start) as u32,
-                bytes: &self.scratch[start + run.start..start + run.end],
-            }));
+            let address = pinch64_core::PhysicalAddress(range.start as u32);
+            append_data_writes(
+                &mut writes,
+                range.start,
+                &self.rdram[range.clone()],
+                &self.scratch[range.clone()],
+                machine.observe_bytes(address, range.len()),
+                filtered,
+            )?;
         }
         // Keep only the two ninth bits per halfword. Normally every byte
         // already fits. Repair wider values in both scratch and the renderer
@@ -1022,24 +1008,75 @@ impl WriteTargets {
     }
 }
 
+/// A target bounds the draw but can include untouched bytes. The machine
+/// applies data writes as plain copies with hidden values supplied separately.
+fn append_data_writes<'a>(
+    writes: &mut Vec<RdpWrite<'a>>,
+    start: usize,
+    before: &[u8],
+    after: &'a [u8],
+    raw: Option<&[u8]>,
+    filtered: bool,
+) -> Result<(), RenderError> {
+    let write = |run: Range<usize>| RdpWrite {
+        address: (start + run.start) as u32,
+        bytes: &after[run],
+    };
+    if filtered {
+        // Low current prevents deferral. Storage is still as it was at
+        // sync. An unchanged filtered byte could be untouched or a store
+        // of that same value. Neither skipping it nor copying it is safe.
+        let stored = raw.ok_or(RenderError::UnmappedRdram)?;
+        if stored
+            .iter()
+            .zip(before)
+            .zip(after)
+            .any(|((stored, input), output)| stored != input && input == output)
+        {
+            return Err(RenderError::AmbiguousRdramWrite);
+        }
+    } else if let Some(stored) = raw {
+        let Some(span) = changed_span(before, after) else {
+            return Ok(());
+        };
+        // Copy across gaps only if they still hold their synchronized
+        // values. The machine can then map and copy the span once.
+        if stored[span.clone()] == before[span.clone()] {
+            writes.push(write(span));
+            return Ok(());
+        }
+    }
+    // An intervening write can make a gap newer than the mirror.
+    writes.extend(changed_runs(before, after).map(write));
+    Ok(())
+}
+
+const COMPARE_BYTES: usize = 64;
+
 /// The smallest range holding every difference between `before` and `after`.
 fn changed_span(before: &[u8], after: &[u8]) -> Option<Range<usize>> {
     let start = first_difference(before, after)?;
-    let end = after.len()
-        - before
-            .iter()
-            .rev()
-            .zip(after.iter().rev())
-            .position(|(a, b)| a != b)
-            .expect("a difference exists");
+    // The first difference also bounds the reverse scan. Skip full
+    // blocks of unchanged padding before finding the last changed byte.
+    let mut end = after.len();
+    while end - start > COMPARE_BYTES
+        && before[end - COMPARE_BYTES..end] == after[end - COMPARE_BYTES..end]
+    {
+        end -= COMPARE_BYTES;
+    }
+    while before[end - 1] == after[end - 1] {
+        end -= 1;
+    }
     Some(start..end)
 }
 
 /// The index of the first difference, comparing whole blocks first.
 fn first_difference(before: &[u8], after: &[u8]) -> Option<usize> {
-    const BLOCK: usize = 64;
     let mut index = 0;
-    for (a, b) in before.chunks(BLOCK).zip(after.chunks(BLOCK)) {
+    for (a, b) in before
+        .chunks(COMPARE_BYTES)
+        .zip(after.chunks(COMPARE_BYTES))
+    {
         if a != b {
             return Some(
                 index
@@ -2030,6 +2067,58 @@ mod tests {
                 native.stats().retired,
             );
         }
+    }
+
+    #[test]
+    fn publication_combines_changes_only_across_matching_storage() {
+        // Two distant pixels with a long unchanged tail. Offset the
+        // target so addresses and offsets into the readback differ.
+        let before = [0x42; 320];
+        let mut after = before;
+        after[3..5].copy_from_slice(&[0x20, 0x80]);
+        after[135] = 0x90;
+        let publish = |raw: Option<&[u8]>, filtered| {
+            let mut writes = Vec::new();
+            append_data_writes(&mut writes, 0x2000, &before, &after, raw, filtered)?;
+            Ok::<_, RenderError>(writes)
+        };
+        let joined = [RdpWrite {
+            address: 0x2003,
+            bytes: &after[3..136],
+        }];
+        assert_eq!(publish(Some(&before), false).unwrap(), joined);
+        let mut stored = before;
+        stored[2] = 0x70;
+        stored[136] = 0x11;
+        assert_eq!(publish(Some(&stored), false).unwrap(), joined);
+
+        // A newer byte in the gap must survive. When the same byte
+        // represents an ambiguous filtered read, publishing must fail.
+        stored = before;
+        stored[64] = 0xaa;
+        let exact = [
+            RdpWrite {
+                address: 0x2003,
+                bytes: &[0x20, 0x80],
+            },
+            RdpWrite {
+                address: 0x2087,
+                bytes: &[0x90],
+            },
+        ];
+        assert_eq!(publish(Some(&stored), false).unwrap(), exact);
+        assert_eq!(publish(None, false).unwrap(), exact);
+        assert_eq!(
+            publish(Some(&stored), true),
+            Err(RenderError::AmbiguousRdramWrite)
+        );
+        assert_eq!(publish(None, true), Err(RenderError::UnmappedRdram));
+
+        // Every byte that differs from storage also changed in the draw.
+        // It is safe to return those writes under filtering.
+        stored[64] = before[64];
+        stored[3] = 0xff;
+        assert_eq!(publish(Some(&stored), true).unwrap(), exact);
     }
 
     #[test]
