@@ -53,6 +53,7 @@ Each image is the repository's libdragon compatibility IPL3 fixture
 - rsp-sums.z64: signed sums with carry, saturation and raw accumulator slices.
 - rsp-fractional.z64: signed fractional rounding, accumulation and saturation.
 - rsp-transfers.z64: cross the end of DMEM and update selected bytes of a vector.
+- rsp-quad.z64: vary LQV alignment, clip the load and wrap SQV in a branch slot.
 - rsp-status.z64: polls SP_STATUS for BREAK and restarts a counted RSP task.
 - rsp-signal.z64: the RSP polls SP_STATUS until the CPU changes signals.
 - rsp-call.z64: waits for BREAK through a function returning SP_STATUS.
@@ -949,6 +950,43 @@ def rsp_transfers():
     return repeat_rsp(code, output, work=work)
 
 
+def rsp_quad():
+    # LQV and SQV scale their displacements by sixteen, even when unaligned.
+    def quad(op, element, offset, base=0):
+        return op << 26 | base << 21 | 1 << 16 | 4 << 11 | element << 7 | (offset & 127)
+
+    task = [addiu(T0, 0, 0), addiu(T1, 0, 4096), addiu(T2, 0, 5)]
+    loop = len(task)
+    task += [
+        addiu(T0, T0, 1), sw(T0, -16, 0),
+        addiu(T3, T0, -3),           # cycle through all DMEM alignments
+        quad(0x32, 0, -1),           # load bytes 4080..4095
+        quad(0x32, 14, 0, T2),       # two bytes fit at the end of v1
+        quad(0x32, 4, 0, T3),        # on the last trip, three bytes to the DMEM end
+        quad(0x3A, 0, 1),            # full row at 16
+    ]
+    task += [
+        bne(T0, T1, loop - len(task) - 1),
+        quad(0x3A, 13, 2, T2),       # slot writes bytes 37..47, wrapping its source
+        0x0000000D,                   # BREAK
+    ]
+    code = program_vi() + load_rsp(task)
+    for address, value in [
+        (4084, 0x11223344), (4088, 0x55667788), (4092, 0x99AABBCC),
+        (4, 0xD0D1D2D3), (32, 0x80818283), (36, 0x84858687),
+    ]:
+        code += store(T0, address, value)
+    output = []
+    for offset in range(0, 32, 4):
+        output += [lw(T7, 16 + offset, T0), sw(T7, offset, T4)]
+    work = [
+        addiu(T6, 0, 0), addiu(T7, 0, 4096),
+        addu(T6, T6, T7), addiu(T7, T7, -1), bne(T7, 0, -3), NOP,
+        sw(T6, 32, T4),
+    ]
+    return repeat_rsp(code, output, work=work)
+
+
 def rsp_products(*, vector_entry=False):
     # V1/V2 and V3/V4 hold the low/high halves of two sets of 16.16 numbers.
     task = [0xC8002000 | v << 16 | (v + 3) for v in range(1, 5)]  # LQV from DMEM 64..127
@@ -1082,6 +1120,7 @@ def main():
                         ("rsp-sums", rsp_sums),
                         ("rsp-fractional", rsp_fractional),
                         ("rsp-transfers", rsp_transfers),
+                        ("rsp-quad", rsp_quad),
                         ("rsp-status", rsp_status), ("rsp-signal", rsp_signal),
                         ("rsp-flag", rsp_flag),
                         ("rsp-call", rsp_call), ("rsp-call-live", lambda: rsp_call(live=True)),

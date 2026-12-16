@@ -1179,6 +1179,68 @@ fn promoted_transfers_match_the_interpreter_at_every_element() {
 }
 
 #[test]
+fn quad_transfers_use_the_live_row_offset_and_preserve_the_rest_of_the_banks() {
+    let mut random = Random(0xe010_aafe);
+    let mut blocks = enabled();
+    let supported = super::Transfer::supports_quad();
+    for element in 0..16 {
+        let mut original = program(&mut random);
+        // LQV v31[e], -16(r1). Jump with SQV v31[e], 16(r2) in its slot.
+        let op = 4 << 11 | element << 7;
+        let words = [
+            i_type(0x32, 1, 31, op | 0x7f),
+            0x0800_0004,
+            i_type(0x3a, 2, 31, op | 1),
+            UNKNOWN,
+            BREAK,
+        ];
+        for (i, word) in words.into_iter().enumerate() {
+            assert!(original.write_local_word(PhysicalAddress(0x0400_1000 + 4 * i as u32), word));
+        }
+        original.memory.write_dmem(0xff0, b"0123456789ABCDEF");
+        original.memory.write_dmem(0, b"abcdefghijklmnop");
+        let before = blocks.issue_stats().unwrap();
+        let clocks = original.clone().try_block(&mut blocks, 100).unwrap();
+        let cold = blocks.issue_stats().unwrap();
+        assert_eq!(cold.helpers - before.helpers, 2);
+        // Use the same promoted code with every byte offset, including
+        // both kinds of wrap in the scalar address calculation.
+        let code = blocks.code[0].last_mut().unwrap();
+        assert_eq!(code.until_promotion != 0, supported);
+        if supported {
+            code.until_promotion = 1;
+        }
+        for offset in 0..16 {
+            let mut rsp = original.clone();
+            rsp.registers[1] = offset;
+            rsp.registers[2] = u32::MAX - offset;
+            let mut reference = rsp.clone();
+            let before = blocks.stats();
+            assert_eq!(rsp.try_block(&mut blocks, clocks - 1), None);
+            assert_eq!(blocks.stats(), before);
+            assert_eq!(digest(&rsp), digest(&reference));
+            for _ in 0..clocks {
+                reference.cpu_clock_tick(&mut NoLocalDpc).unwrap();
+            }
+            assert_eq!(rsp.try_block(&mut blocks, clocks), Some(clocks));
+            assert_eq!(
+                digest(&rsp),
+                digest(&reference),
+                "element {element}, offset {offset}"
+            );
+        }
+        let hot = blocks.issue_stats().unwrap();
+        assert_eq!(hot.jumps - cold.jumps, 16);
+        assert_eq!(
+            hot.generated - cold.generated,
+            if supported { 32 } else { 0 }
+        );
+        assert_eq!(hot.helpers - cold.helpers, if supported { 0 } else { 32 });
+    }
+    assert_eq!(blocks.stats().segment_calls, 0);
+}
+
+#[test]
 fn a_restored_imem_runs_its_own_block() {
     let mut rsp = Rsp::default();
     for (index, word) in [0x2401_0001, 0x2402_0002, BREAK].into_iter().enumerate() {

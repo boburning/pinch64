@@ -61,6 +61,7 @@ by a small original guest that programs the VI before its main loop, so
 | `rsp-sums.z64` | VADD and VSUB with mixed carry and borrow | Signed saturation, raw accumulator results and cleared flags |
 | `rsp-fractional.z64` | VMULF and VMACF with a counted restart | Signed rounding, saturation and all three accumulator slices |
 | `rsp-transfers.z64` | Copy a changing count across the DMEM boundary while the CPU sums a series | Generated vector loads and stores, clipping, wrap and a branch slot |
+| `rsp-quad.z64` | Load from every DMEM alignment and store two rows while the CPU sums a series | LQV and SQV row limits, partial vector updates and a branch slot |
 | `rsp-status.z64` | Polls SP_STATUS until BREAK, reads the DMEM count and restarts the RSP | CPU status polls while the RSP runs a local task |
 | `rsp-signal.z64` | The RSP polls SP_STATUS while the CPU sums a series and changes signals | A status read in a branch slot and a CPU write between local windows |
 | `rsp-call.z64`, `rsp-call-live.z64` | Call a helper to read SP_STATUS, then test HALT in the caller | Status waits through calls and a control with work in the branch slot |
@@ -954,6 +955,32 @@ and check the increase in `issued.generated` against the decrease in
 `issued.helpers`. To check both compilers, build with `native-cpu,native-rsp`,
 repeat with `--engine native --require-native-retirement` and check the
 same marker and guest results. Compare CPU and RSP counters separately.
+
+### RSP quad transfer check
+
+`rsp-quad` increments a word at DMEM 4080 to 4096. On the last trip LQV
+loads the final row (`00001000 11223344 55667788 99aabbcc`). A load from
+address 5 at element 14 fits only `d1 d2` in the vector. The next load
+starts at 4096 − 3 and copies `aa bb cc` to elements 4 through 6 before
+the row ends. An aligned SQV writes the result at address 16.
+
+The SQV in the delay slot starts at address 37 and wraps from element 15
+to 0. It preserves `80 81 82 83 84` and writes the next eleven bytes
+(`aa d1 d2 00 00 10 00 aa bb cc 44`). The CPU copies the two rows to
+0x300000 after BREAK. The word at 0x300020 is the sum of 1 through 4096.
+
+```sh
+for rsp in 0 1; do
+  PINCH64_NATIVE_RSP=$rsp pinch64 cartridge run --fields 4 \
+    --format json --rsp-block-stats \
+    --until-memory 0x300000:00001000aabbcc445566778899aad1d28081828384aad1d200001000aabbcc4400800800 \
+    rsp-quad.z64
+done
+```
+
+Use the [transfer check](#rsp-transfer-check) comparisons. With native
+RSP blocks enabled, expect generated quad transfers on x86-64 with SSSE3
+and little-endian AArch64. Other hosts can run these through handlers.
 
 ### Compare RSP execution
 

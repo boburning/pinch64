@@ -201,7 +201,9 @@ the differential and session tests. `PINCH64_NATIVE_RSP` set to exactly `0` or
   in a window. Past a fixed bound the cache drops all code.
 - **Hot vector work.** The 2,048th run of the same code at the same PC
   can replace the handler plan with one that generates LBV, LSV, LLV,
-  LDV and the corresponding stores directly. On x86-64 the same plan
+  LDV and the corresponding stores directly. On x86-64 with SSSE3 and
+  little-endian AArch64, the plan can also generate LQV and SQV.
+  On x86-64 the same plan
   can also generate VMUDL/M/N/H, VMADL/M/N/H, VMULF, VMACF, VADD and VSUB.
   Building larger code for seldom-used sequences can cost more than it saves.
   The threshold counts actual host runs, including discarded leads.
@@ -218,14 +220,17 @@ the differential and session tests. `PINCH64_NATIVE_RSP` set to exactly `0` or
   next handler needs no flag read. Publish pending lane and flag results
   before returning or calling a core handler. A transfer observes
   earlier arithmetic and a partial load preserves untouched bytes. A load
-  stops at the end of its vector, a store wraps within its source and
-  both wrap DMEM addresses at 4 KiB. If generated code can access any
+  stops at the end of its vector and a store wraps within its source.
+  Short transfers wrap DMEM addresses at 4 KiB. LQV and SQV stop at
+  the end of the current 16-byte DMEM row, even on the last row.
+  If generated code can access any
   bank after a handler, every handler refreshes the bank
   pointers before returning. VCC, VCE and the divider stay with the core.
   See the [fixed-point](../tools/bench/README.md#rsp-product-check),
   [fractional](../tools/bench/README.md#rsp-fractional-product-check),
-  [sum](../tools/bench/README.md#rsp-sum-check)
-  and [transfer](../tools/bench/README.md#rsp-transfer-check) checks.
+  [sum](../tools/bench/README.md#rsp-sum-check),
+  [transfer](../tools/bench/README.md#rsp-transfer-check) and
+  [quad transfer](../tools/bench/README.md#rsp-quad-transfer-check) checks.
 - **Evidence.** A differential test runs generated scalar and vector
   microcode through local windows of random phase and length. It replays
   each program with eligible plans one run from promotion. After every

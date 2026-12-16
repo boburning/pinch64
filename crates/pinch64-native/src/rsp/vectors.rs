@@ -11,7 +11,7 @@ use cranelift_codegen::ir::{
 };
 use cranelift_frontend::FunctionBuilder;
 
-use super::Frame;
+use super::{Frame, Transfer};
 
 /// Partial products (VMUD and VMAD) and signed fractional products.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -78,21 +78,16 @@ pub(super) struct Vectors {
     clear_vco: Option<Value>,
 }
 
-// Each checked offset spans exactly one [u16; 8]. The row may start at
-// any two-byte boundary, so don't promise natural SIMD alignment.
+// Each checked offset spans one [u16; 8] or one 16-byte DMEM row.
+// Neither bank guarantees SIMD alignment, even at offset zero.
 fn row() -> MemFlagsData {
     MemFlagsData::new().with_notrap()
 }
 
 impl Vectors {
-    pub(super) fn emit(
-        &mut self,
-        b: &mut FunctionBuilder<'_>,
-        pointer: types::Type,
-        frame: Value,
-        vector: Vector,
-    ) {
-        let (vectors, acc) = *self.pointers.get_or_insert_with(|| {
+    fn banks(&mut self, b: &mut FunctionBuilder<'_>, frame: Value) -> (Value, Value) {
+        *self.pointers.get_or_insert_with(|| {
+            let pointer = b.func.dfg.value_type(frame);
             let mut address = |offset| {
                 b.ins()
                     .load(pointer, MemFlagsData::trusted(), frame, offset)
@@ -101,16 +96,98 @@ impl Vectors {
                 address(offset_of!(Frame<()>, vectors) as i32),
                 address(offset_of!(Frame<()>, accumulator) as i32),
             )
+        })
+    }
+
+    fn read(&mut self, b: &mut FunctionBuilder<'_>, vectors: Value, i: u8) -> Value {
+        *self.registers[usize::from(i)].get_or_insert_with(|| {
+            b.ins()
+                .load(types::I16X8, row(), vectors, i32::from(i) * 16)
+        })
+    }
+
+    fn write(&mut self, i: u8, value: Value) {
+        self.registers[usize::from(i)] = Some(value);
+        self.written[usize::from(i)] = true;
+    }
+
+    /// LQV and SQV can only touch the aligned DMEM row containing the
+    /// effective address. Merge into the destination, preserving both the
+    /// DMEM prefix and any vector bytes outside the transfer.
+    pub(super) fn quad(
+        &mut self,
+        b: &mut FunctionBuilder<'_>,
+        frame: Value,
+        dmem: Value,
+        address: Value,
+        op: Transfer,
+    ) {
+        let (vectors, _) = self.banks(b, frame);
+        let vt = self.read(b, vectors, op.vector);
+        // On the supported little-endian hosts, flipping byte index bit 0
+        // converts between guest byte order and the bank's native u16 lanes.
+        let order = MemFlagsData::new().with_endianness(Endianness::Little);
+        let lanes = b.ins().bitcast(types::I8X16, order, vt);
+        let data = b.ins().load(types::I8X16, row(), dmem, 0);
+        let start = b.ins().band_imm_u(address, 15);
+        let start = b.ins().ireduce(types::I8, start);
+        let start = b.ins().splat(types::I8X16, start);
+        let positions: [u8; 16] = std::array::from_fn(|i| {
+            if op.store {
+                i as u8
+            } else {
+                // Keep the prefix before the element outside the row.
+                ((i as u8) ^ 1).checked_sub(op.element).unwrap_or(16)
+            }
         });
-        let mut read = |i: u8| {
-            *self.registers[usize::from(i)].get_or_insert_with(|| {
-                b.ins()
-                    .load(types::I16X8, row(), vectors, i32::from(i) * 16)
-            })
+        let positions = b.func.dfg.constants.insert(positions.into_iter().collect());
+        let positions = b.ins().vconst(types::I8X16, positions);
+        let constant = |b: &mut FunctionBuilder<'_>, n| {
+            let byte = b.ins().iconst(types::I8, n);
+            b.ins().splat(types::I8X16, byte)
         };
+        if op.store {
+            // Negative offsets (at most 15 bytes back) keep the old DMEM.
+            // Nonnegative offsets wrap in VT after adding the element.
+            let delta = b.ins().isub(positions, start);
+            let zero = constant(b, 0);
+            let keep = b.ins().icmp(IntCC::SignedLessThan, delta, zero);
+            let index = if op.element == 0 {
+                delta
+            } else {
+                let element = constant(b, i64::from(op.element));
+                let index = b.ins().iadd(delta, element);
+                let mask = constant(b, 15);
+                b.ins().band(index, mask)
+            };
+            let swap = constant(b, 1);
+            let index = b.ins().bxor(index, swap);
+            let source = b.ins().swizzle(lanes, index);
+            let value = b.ins().bitselect(keep, data, source);
+            b.ins().store(row(), value, dmem, 0);
+        } else {
+            // All indices are in 0..=31. A load never wraps to byte zero.
+            let index = b.ins().iadd(positions, start);
+            let end = constant(b, 16);
+            let write = b.ins().icmp(IntCC::SignedLessThan, index, end);
+            let source = b.ins().swizzle(data, index);
+            let value = b.ins().bitselect(write, source, lanes);
+            let value = b.ins().bitcast(types::I16X8, order, value);
+            self.write(op.vector, value);
+        }
+    }
+
+    pub(super) fn emit(
+        &mut self,
+        b: &mut FunctionBuilder<'_>,
+        pointer: types::Type,
+        frame: Value,
+        vector: Vector,
+    ) {
+        let (vectors, acc) = self.banks(b, frame);
         // Both sources precede the write, including VD == VT on a shuffle.
-        let left = read(vector.vs);
-        let right = read(vector.vt);
+        let left = self.read(b, vectors, vector.vs);
+        let right = self.read(b, vectors, vector.vt);
         let right = route(b, right, vector.element);
         let output = match vector.op {
             VectorOp::Product { kind, accumulate } => {
@@ -134,8 +211,7 @@ impl Vectors {
                 result
             }
         };
-        self.registers[usize::from(vector.vd)] = Some(output);
-        self.written[usize::from(vector.vd)] = true;
+        self.write(vector.vd, output);
     }
 
     fn product(
@@ -223,7 +299,7 @@ impl Vectors {
         }
     }
 
-    /// A DMEM transfer observes one register. A partial load must preserve
+    /// A short transfer observes one register. A partial load must preserve
     /// its untouched bytes, and later operands must read the new row.
     pub(super) fn before_transfer(&mut self, b: &mut FunctionBuilder<'_>, vector: u8, store: bool) {
         let i = usize::from(vector);
