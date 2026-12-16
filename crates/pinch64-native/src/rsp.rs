@@ -195,7 +195,9 @@ type Entry = unsafe extern "C" fn(*mut u32, *mut u8, *const u8) -> u64;
 
 /// One straight-line block compiled as one function.
 pub struct CompiledBlock {
-    _allocation: Allocation,
+    // Keep the compiler module out of the plan that every dispatch reads.
+    // It owns the code, but only teardown needs the module itself.
+    _allocation: Box<Allocation>,
     entry: Entry,
     code_bytes: usize,
     refresh_banks: bool,
@@ -222,7 +224,7 @@ impl CompiledBlock {
         // using the native platform ABI. Allocation owns it for all calls.
         let entry = unsafe { std::mem::transmute::<*const u8, Entry>(address) };
         Ok(Self {
-            _allocation: allocation,
+            _allocation: Box::new(allocation),
             entry,
             code_bytes,
             refresh_banks,

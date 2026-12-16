@@ -211,9 +211,17 @@ impl Code {
     }
 }
 
+/// Timing variants at one PC. Pushing another entry preserves the
+/// positions of all earlier variants. Clearing the cache drops both.
+#[derive(Default)]
+struct Slot {
+    variants: Vec<Entry>,
+    recent: usize,
+}
+
 /// Entries and code by entry PC.
 pub(crate) struct Blocks {
-    entries: Vec<Vec<Entry>>,
+    entries: Vec<Slot>,
     code: Vec<Vec<Code>>,
     count: usize,
     stats: RspBlockStats,
@@ -300,10 +308,45 @@ impl Blocks {
         }
         if self.entries.is_empty() {
             let slots = usize::from(Rsp::PC_MASK >> 2) + 1;
-            self.entries.resize_with(slots, Vec::new);
+            self.entries.resize_with(slots, Slot::default);
             self.code.resize_with(slots, Vec::new);
         }
         self.count += 1;
+    }
+
+    fn lookup(&mut self, index: usize, rsp: &Rsp) -> usize {
+        let generation = rsp.memory.imem_generation();
+        if let Some(slot) = self.entries.get(index)
+            && let Some(entry) = slot.variants.get(slot.recent)
+            && entry.held == generation
+            && entry.pipeline == rsp.pipeline
+        {
+            return slot.recent;
+        }
+
+        let found = self.entries.get_mut(index).and_then(|slot| {
+            slot.variants.iter_mut().position(|entry| {
+                if entry.pipeline != rsp.pipeline {
+                    return false;
+                }
+                if entry.held != generation {
+                    if !rsp.holds(&entry.words) {
+                        return false;
+                    }
+                    entry.held = generation;
+                }
+                true
+            })
+        });
+        let position = found.unwrap_or_else(|| {
+            self.reserve();
+            self.stats.builds += 1;
+            let variants = &mut self.entries[index].variants;
+            variants.push(build(rsp, &rsp.pipeline));
+            variants.len() - 1
+        });
+        self.entries[index].recent = position;
+        position
     }
 
     /// The position in `code[index]` of the shared plan for `words` at PC
@@ -700,31 +743,8 @@ impl Rsp {
             return None;
         }
         let index = usize::from(self.pc >> 2);
-        let generation = self.memory.imem_generation();
-        let found = blocks.entries.get_mut(index).and_then(|entries| {
-            entries.iter_mut().position(|entry| {
-                if entry.pipeline != self.pipeline {
-                    return false;
-                }
-                if entry.held != generation {
-                    if !self.holds(&entry.words) {
-                        return false;
-                    }
-                    entry.held = generation;
-                }
-                true
-            })
-        });
-        let position = match found {
-            Some(position) => position,
-            None => {
-                blocks.reserve();
-                blocks.stats.builds += 1;
-                blocks.entries[index].push(build(self, &self.pipeline));
-                blocks.entries[index].len() - 1
-            }
-        };
-        let entry = &blocks.entries[index][position];
+        let position = blocks.lookup(index, self);
+        let entry = &blocks.entries[index].variants[position];
         let block = entry.block.as_ref()?;
         if block.clocks > available {
             return None;
@@ -734,7 +754,7 @@ impl Rsp {
             None => {
                 let words = entry.words[..block.covered].to_vec();
                 let code = blocks.plan(index, self.pc, &words);
-                let block = blocks.entries[index][position].block.as_mut()?;
+                let block = blocks.entries[index].variants[position].block.as_mut()?;
                 match code {
                     Some(code) => {
                         block.code = Some(code);
@@ -742,13 +762,13 @@ impl Rsp {
                     }
                     None => {
                         // Leave an uncompilable block to the interpreter.
-                        blocks.entries[index][position].block = None;
+                        blocks.entries[index].variants[position].block = None;
                         return None;
                     }
                 }
             }
         };
-        let block = blocks.entries[index][position].block.as_ref()?;
+        let block = blocks.entries[index].variants[position].block.as_ref()?;
         let plan = blocks.code[index][code].prepare(self.pc, &mut blocks.stats);
         blocks.stats.segment_calls += u64::from(plan.scalar > 0);
         blocks.stats.product_words += plan.products as u64;
