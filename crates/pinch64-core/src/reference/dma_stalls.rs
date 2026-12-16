@@ -192,9 +192,7 @@ fn imem_dma_replaces_overlapping_blocks_across_restore() {
 
     fn replace(m: &mut Machine, old: [u32; 4], new: [u32; 4]) {
         let start = m.cpu.time.ticks();
-        for (bytes, word) in m.ram[0x2000..0x2010].chunks_exact_mut(4).zip(new) {
-            bytes.copy_from_slice(&word.to_be_bytes());
-        }
+        m.ram[0x2000..0x2010].copy_from_slice(new.map(u32::to_be_bytes).as_flattened());
         transfer(m, 0x1000, 0x2000, 8, 15);
         // Two eight-byte beats while halted. Check both edges of each
         // beat, including the untouched delay slot immediately beyond.
@@ -241,6 +239,7 @@ fn imem_dma_replaces_overlapping_blocks_across_restore() {
     enter(&mut m, 4, 0x334, 3);
     enter(&mut m, 0, 0x456, 4);
     let saved = m.snapshot();
+    let saved_digest = m.state_digest();
 
     // Both entry instructions now stay identical. Only the second beat
     // changes the contribution, from 0x122 to 0x124.
@@ -250,6 +249,7 @@ fn imem_dma_replaces_overlapping_blocks_across_restore() {
     enter(&mut m, 0, 0x57a, 5);
     enter(&mut m, 4, 0x69e, 6);
     m.restore(&saved);
+    assert_eq!(m.state_digest(), saved_digest);
     enter(&mut m, 0, 0x578, 5);
     enter(&mut m, 4, 0x69a, 6);
 }
