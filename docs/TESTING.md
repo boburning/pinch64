@@ -387,6 +387,17 @@ SP_STATUS before and through use with the RSP stopped and running.
 Run `boot::tests::sp_dmem_read` for a held load requested on a short
 phase and granted on a long phase.
 
+For SP_STATUS commands run
+`cargo test --locked -p pinch64-core --lib -- sp_status_command timed_poll`
+and `cargo test --locked -p pinch64-core --test cartridge_ipl3`.
+The [warm CPU probes](../crates/pinch64-core/src/boot/tests/sp_status_command.rs)
+separate the store and readback brackets using the RSB1 spacings,
+no-store and no-load controls. They also cover the dependent RSD1
+read, RPE1's early DMEM markers and its 28-NOP BREAK contrast with
+and without interrupts. The six restore cuts and the read on the
+first DMA beat check the inferred timing model. The cartridge case
+checks the interrupt PC and exact ERET resumption after release.
+
 For SP DMA start and row timing run
 `cargo test --locked -p pinch64-core --lib boot::tests::sp_dma_timing`
 and `cargo test --locked -p pinch64-core --test sp_dma`. Mirror the

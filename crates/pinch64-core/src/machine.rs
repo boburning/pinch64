@@ -169,6 +169,7 @@ pub struct Machine {
     pub(crate) store_buffer: crate::cpu_stall::StoreBuffer,
     pub(crate) dirty_refill: crate::cpu_stall::DirtyRefill,
     pub(crate) index_writeback: crate::cpu_stall::IndexWriteback,
+    pub(crate) sp_status_write: crate::cpu_stall::SpStatusWrite,
     /// Stall ticks the instruction being executed has incurred so far.
     /// Scratch within one step: committed to `cpu_stall` only when the
     /// instruction retires, so it is never encoded.
@@ -259,6 +260,7 @@ impl Machine {
             store_buffer: crate::cpu_stall::StoreBuffer::default(),
             dirty_refill: crate::cpu_stall::DirtyRefill::default(),
             index_writeback: crate::cpu_stall::IndexWriteback::default(),
+            sp_status_write: crate::cpu_stall::SpStatusWrite::default(),
             stall_accrued: 0,
             device_deadlines: DeviceDeadlines::default(),
             scheduled_device_interrupts: None,

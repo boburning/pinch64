@@ -150,6 +150,7 @@ pub(crate) enum RcpReadPort {
     /// Accu64 SPR1: isolated SP_STATUS and SP_DMA_BUSY reads take
     /// 26, 26 and 27 CPU clocks including four issues and a use wait.
     SpStatus,
+    SpDmaBusy,
     /// SPR1: the same bracket takes 32, 32 and 33 in DMEM and IMEM.
     SpLocal,
     /// Accu64 #1531. A dependent DPC_CURRENT read adds 22–23 CPU
@@ -175,11 +176,55 @@ impl RcpReadPort {
     /// Extra CPU clocks beyond issue, without the load interlock.
     pub(crate) fn word_read(self, now: u64) -> u32 {
         match self {
-            Self::Dpc | Self::VideoOrAudio | Self::Serial | Self::SpStatus => {
+            Self::Dpc | Self::VideoOrAudio | Self::Serial | Self::SpStatus | Self::SpDmaBusy => {
                 rcp_service_ticks(now, 14)
             }
             Self::SpLocal => rcp_service_ticks(now, 18),
             Self::Mips => 11,
+        }
+    }
+}
+
+/// A CPU word command has already updated SP_STATUS. Only a nearby
+/// read of that register must wait before starting its usual service.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct SpStatusWrite {
+    at: u64,
+    clocks: u8,
+}
+
+impl SpStatusWrite {
+    // Accu64 RSB1: an LW three clocks after SW adds about two Count.
+    // With a return branch and slot it adds about one, and one more
+    // independent instruction puts it back in the isolated window.
+    const SERVICE: u8 = 6;
+
+    pub(crate) fn post(&mut self, now: u64) {
+        self.at = now;
+        self.clocks = Self::SERVICE;
+    }
+
+    pub(crate) fn remaining(self, now: u64) -> u8 {
+        u64::from(self.clocks).saturating_sub(now - self.at) as u8
+    }
+
+    pub(crate) fn readback(self, now: u64) -> u32 {
+        let wait = u32::from(self.remaining(now));
+        // Only the phase is needed. Do not wrap the guest clock.
+        wait + RcpReadPort::SpStatus.word_read(now % 3 + u64::from(wait))
+    }
+
+    pub(crate) fn valid(clocks: u8, now: u64, timed_sp: bool) -> bool {
+        // The store's issue tick has already elapsed at any cut.
+        clocks == 0
+            || timed_sp && clocks < Self::SERVICE && now >= u64::from(Self::SERVICE - clocks)
+    }
+
+    pub(crate) fn restore(at: u64, clocks: u8) -> Self {
+        if clocks == 0 {
+            Self::default()
+        } else {
+            Self { at, clocks }
         }
     }
 }

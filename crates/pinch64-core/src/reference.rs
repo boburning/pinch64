@@ -3256,9 +3256,28 @@ impl Machine {
         physical: PhysicalAddress,
         value: u32,
     ) -> Result<(), ExecutionExit> {
+        self.write_uncached_lanes(address, physical, value, 4)
+    }
+
+    fn write_uncached_lanes(
+        &mut self,
+        address: VirtualAddress,
+        physical: PhysicalAddress,
+        value: u32,
+        width: usize,
+    ) -> Result<(), ExecutionExit> {
+        use crate::rsp::Rsp;
         self.catch_up_rsp_lead_before(physical, true);
         let access = Access::Store;
-        self.charge_stall(cpu_stall::UNCACHED_ACCESS);
+        // Narrow and doubleword stores also drive a word on SysAD.
+        // The measured short command is a CPU word store only.
+        let posted = width == 4
+            && self.cpu_stall.is_some()
+            && self.rsp.is_some()
+            && Rsp::register_address(physical) == Some(Rsp::SP_STATUS);
+        if !posted {
+            self.charge_stall(cpu_stall::UNCACHED_ACCESS);
+        }
         if self.rdp_output_deferred() {
             self.publish_before_register_write(physical, value)?;
         }
@@ -3275,6 +3294,9 @@ impl Machine {
         if let Some(rsp) = self.rsp.as_mut()
             && (rsp.write_local_word(physical, value) || rsp.write_reg(physical, value))
         {
+            if posted {
+                self.sp_status_write.post(self.cpu.time.ticks());
+            }
             return Ok(());
         }
         let layout = self.rdram_map();
@@ -3670,7 +3692,12 @@ impl Machine {
             && (cartridge_pio || self.uses_rcp_word_lanes(mapped.physical))
         {
             // The RCP accepts the upper word placed on SysAD first.
-            return self.write_uncached_word(address, mapped.physical, (value >> 32) as u32);
+            return self.write_uncached_lanes(
+                address,
+                mapped.physical,
+                (value >> 32) as u32,
+                WIDTH,
+            );
         }
         if matches!(WIDTH, 1 | 2)
             && !mapped.cached
@@ -3685,7 +3712,7 @@ impl Machine {
             let lane = (mapped.physical.0 & 3) as usize;
             // SysAD shifts the full low GPR word into its lane.
             let word = (value as u32) << (8 * (4 - WIDTH - lane));
-            return self.write_uncached_word(address, aligned, word);
+            return self.write_uncached_lanes(address, aligned, word, WIDTH);
         }
         self.write_scalar_ram::<WIDTH>(address, mapped, value)
     }
@@ -4170,7 +4197,12 @@ impl Machine {
             && (width != 4 || self.rdram_range(mapped.physical, width).is_none())
         {
             if let Some(port) = self.rcp_register_word(mapped.physical, width) {
-                self.charge_stall(port.word_read(self.cpu.time.ticks()));
+                let now = self.cpu.time.ticks();
+                self.charge_stall(if port == cpu_stall::RcpReadPort::SpStatus {
+                    self.sp_status_write.readback(now)
+                } else {
+                    port.word_read(now)
+                });
             } else {
                 self.charge_base_read(mapped.physical);
             }
@@ -4189,14 +4221,14 @@ impl Machine {
         if width != 4 {
             return None;
         }
-        if self.rsp.is_some()
-            && matches!(
-                Rsp::register_address(physical),
-                Some(Rsp::SP_STATUS | Rsp::SP_DMA_BUSY)
-            )
-        {
-            Some(RcpReadPort::SpStatus)
-        } else if self.dp.is_some() && crate::dp::Dpc::register(physical.0).is_some() {
+        if self.rsp.is_some() {
+            match Rsp::register_address(physical) {
+                Some(Rsp::SP_STATUS) => return Some(RcpReadPort::SpStatus),
+                Some(Rsp::SP_DMA_BUSY) => return Some(RcpReadPort::SpDmaBusy),
+                _ => {}
+            }
+        }
+        if self.dp.is_some() && crate::dp::Dpc::register(physical.0).is_some() {
             Some(RcpReadPort::Dpc)
         } else if self
             .mi
