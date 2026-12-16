@@ -5,16 +5,18 @@ scanout reads zero above the installed RDRAM instead of a masked mirror. The
 fetch address is 24 bits, as in angrylion-rdp-plus's rdram_read_idx16/32.
 
 diff --git a/parallel-rdp/shaders/extract_vram.comp b/parallel-rdp/shaders/extract_vram.comp
-index 79e8369c..c50023d4 100644
+index 79e8369c..3a2fae7e 100644
 --- a/parallel-rdp/shaders/extract_vram.comp
 +++ b/parallel-rdp/shaders/extract_vram.comp
-@@ -58,6 +58,14 @@ const int SCALING_FACTOR = 1 << SCALING_LOG2;
+@@ -58,6 +58,16 @@ const int SCALING_FACTOR = 1 << SCALING_LOG2;
  
  #include "vi_status.h"
  
 +// Pinch64: the VI fetches through a 24-bit RDRAM address. Above the installed
-+// RDRAM no chip answers, so the fetch reads zero, as an uncached CPU load does.
-+// Masking would instead show a mirror of installed memory.
++// RDRAM no chip answers. As for an uncached CPU load, the fetch is taken to
++// read zero there, including filter neighbors past the end. Masking would show
++// a mirror of installed memory. Installed RDRAM is assumed to start at zero,
++// as after the standard IPL3 chip configuration.
 +bool unanswered(int pixel, uint shift)
 +{
 +	return ((uint(pixel) << shift) & 0xffffffu) >= uint(RDRAM_SIZE);
@@ -23,7 +25,7 @@ index 79e8369c..c50023d4 100644
  uvec4 fetch_color(ivec2 coord)
  {
  	ivec2 slice2d = coord & (SCALING_FACTOR - 1);
-@@ -68,18 +76,20 @@ uvec4 fetch_color(ivec2 coord)
+@@ -68,18 +78,20 @@ uvec4 fetch_color(ivec2 coord)
  	if (FMT_RGBA8888)
  	{
  		int linear_coord = coord.y * registers.fb_width + coord.x + registers.fb_offset;

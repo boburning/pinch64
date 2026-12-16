@@ -847,7 +847,12 @@ commit when pinned). The submodule checkout stays at the export's pinned tree.
   ([RI revision 5302](https://n64brew.dev/wiki/RDRAM_Interface?oldid=5302)).
   angrylion-rdp-plus's `rdram_read_idx16` and `rdram_read_idx32` mask to 24
   bits and return zero above the installed size, with zero coverage. The
-  patch does the same for color and hidden coverage. MLB Featuring Ken
+  patch does the same for color and hidden coverage. Filter neighbors past
+  the end read zero too: the line below a frame that ends at the top of RDRAM
+  changes with the dither or antialiasing filter. The shader assumes the
+  installed chips start at zero, as after the standard IPL3 configuration,
+  rather than following the RI's chip selection. Upscaled extraction applies
+  the same test to the native address but is untested. MLB Featuring Ken
   Griffey Jr. points VI_ORIGIN up to 16 MiB for a few fields during a
   transition, where hardware is inferred to show black; no console capture
   confirms it. RDP accesses keep upstream's mask. Remove the patch if
