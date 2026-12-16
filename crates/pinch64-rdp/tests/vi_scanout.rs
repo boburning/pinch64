@@ -16,6 +16,8 @@
 //! presentation contract, not a guest observation: 640 pixels starting at
 //! horizontal position 108 (`VI_H_OFFSET_NTSC`), and one output line per two
 //! half-lines starting at half-line 34 (`VI_V_OFFSET_NTSC`) when not serrated.
+//! The PAL fixture uses libdragon's PAL timing and upstream's 288-line PAL
+//! canvas, described there.
 //!
 //! The page states that the screen "remains blanked for several pixels" after
 //! H_START while the VI loads values for filtering, even in REPLICATE mode, but not
@@ -387,7 +389,7 @@ fn each_scanout_follows_the_vi_mode_programmed_for_it() {
         expected5(pattern(x, y + 8))
     });
 
-    // Halve the scale both ways: output pixel (x, y) samples framebuffer
+    // Double X_SCALE and Y_SCALE to 2.0: output pixel (x, y) samples framebuffer
     // pixel 2x of line 2y without filtering in REPLICATE, running on into
     // the following line past column 319. Then restore one-to-one.
     rdp.set_vi_register(ViRegister::Origin, FB).unwrap();
@@ -457,12 +459,14 @@ fn interlaced_fields_from_alternate_lines_weave_in_order() {
 fn pal_timing_moves_the_canvas_and_ntsc_timing_restores_it() {
     // libdragon e356bf3 `vi_pal_p` (`vi.h`): BURST 0x0404233a, V_SYNC 625,
     // H_SYNC 0x150c69, LEAP 0x0c6f0c6e, H_VIDEO 128..768, V_VIDEO 95..569,
-    // V_BURST 0x0009026b. Upstream treats V_SYNC above 550 as PAL and then
-    // presents a 288-line canvas starting at horizontal position 128 and
-    // half-line 44 (`VI_*_OFFSET_PAL`, `VI_V_RES_PAL`). That canvas is its
-    // presentation contract; what the fixture checks is that the PAL
-    // window lands inside it as the registers place it, and that switching
-    // back to NTSC timing restores the NTSC canvas.
+    // V_BURST 0x0009026b. Upstream reads only V_SYNC and the window of
+    // these: it treats V_SYNC above 550 as PAL and then presents a 288-line
+    // canvas starting at horizontal position 128 and half-line 44
+    // (`VI_*_OFFSET_PAL`, `VI_V_RES_PAL`), rounding the odd V_START down to a
+    // whole line. That canvas and rounding are its presentation contract;
+    // the fixture checks that the PAL window lands inside it where the
+    // registers and that contract place it, and that switching V_SYNC and
+    // the window back restores the NTSC canvas.
     const PAL: Canvas = Canvas {
         width: 640,
         height: 288,
