@@ -182,7 +182,11 @@ the differential and session tests. `PINCH64_NATIVE_RSP` set to exactly `0` or
   the blocks of each program. A block runs only while IMEM still holds those
   words. Every IMEM write, IMEM DMA beat and restore gives SP memory a new
   generation, so an entry compares its words again only after IMEM may have
-  changed.
+  changed. Within one local window the runner can follow the most
+  recently matched entry at the next PC directly. Its IMEM generation
+  and entry pipeline must still match, its code must be ready and its
+  entire clock cost must fit. Otherwise the local clock loop resumes
+  with the exact PC and pipeline at the last block boundary.
   Pipeline variants share code, compiled the first time a block fits
   in a window. Past a fixed bound the cache drops all code.
 - **Hot vector work.** The 2,048th run of the same code at the same PC

@@ -136,6 +136,27 @@ struct Entry {
     block: Option<Timed>,
 }
 
+impl Entry {
+    /// A local block cannot modify IMEM or leave a pending slot. On the
+    /// same generation the original start and stopping words still hold.
+    /// Leave any miss, build or revalidation to the outer clock loop.
+    fn ready(
+        &self,
+        generation: ImemGeneration,
+        pipeline: &Pipeline,
+        available: u64,
+    ) -> Option<(&Timed, usize)> {
+        if self.held != generation || self.pipeline != *pipeline {
+            return None;
+        }
+        let block = self.block.as_ref()?;
+        if block.clocks > available {
+            return None;
+        }
+        Some((block, block.code?))
+    }
+}
+
 /// A word the generated code hands back to the core, in program order.
 #[derive(Clone, Copy)]
 enum Call {
@@ -720,16 +741,16 @@ impl Rsp {
         })
     }
 
-    /// Run the block at the PC if one exists and its clocks fit in
-    /// `available`. Returns the clocks it took. The caller established that
-    /// no delay slot is pending and the window is local.
+    /// Run the block at the PC and any ready successors that fit in
+    /// `available`. Returns their total clocks. The caller established
+    /// that no delay slot is pending and the window is local.
     pub(super) fn try_block(&mut self, blocks: &mut Blocks, available: u64) -> Option<u64> {
         debug_assert!(self.resume_pc.is_none() && !self.taken_slot);
         debug_assert!(may_start(self.memory.instruction(self.pc)));
         if !blocks.stats.enabled || available < MIN_WORDS as u64 {
             return None;
         }
-        let index = usize::from(self.pc >> 2);
+        let mut index = usize::from(self.pc >> 2);
         let generation = self.memory.imem_generation();
         let found = blocks.entries.get_mut(index).and_then(|entries| {
             entries.iter_mut().position(|entry| {
@@ -754,17 +775,22 @@ impl Rsp {
                 blocks.entries[index].len() - 1
             }
         };
-        let entry = &blocks.entries[index][position];
+        // Keep the most recent pipeline and IMEM match first. Only the code
+        // indices are shared across entries, so no reference follows the move.
+        if position != 0 {
+            blocks.entries[index].swap(0, position);
+        }
+        let entry = &blocks.entries[index][0];
         let block = entry.block.as_ref()?;
         if block.clocks > available {
             return None;
         }
-        let code = match block.code {
+        let mut code = match block.code {
             Some(code) => code,
             None => {
                 let words = entry.words[..block.covered].to_vec();
                 let code = blocks.plan(index, self.pc, &words);
-                let block = blocks.entries[index][position].block.as_mut()?;
+                let block = blocks.entries[index][0].block.as_mut()?;
                 match code {
                     Some(code) => {
                         block.code = Some(code);
@@ -772,49 +798,68 @@ impl Rsp {
                     }
                     None => {
                         // Leave an uncompilable block to the interpreter.
-                        blocks.entries[index][position].block = None;
+                        blocks.entries[index][0].block = None;
                         return None;
                     }
                 }
             }
         };
-        let block = blocks.entries[index][position].block.as_ref()?;
-        let plan = blocks.code[index][code].prepare(self.pc, &mut blocks.stats);
-        blocks.stats.segment_calls += u64::from(plan.scalar > 0);
-        blocks.stats.product_words += plan.products as u64;
-        blocks.stats.transfer_words += plan.transfers as u64;
-        blocks.stats.interpreted += plan.calls.len() as u64;
-        let mut host = BlockHost {
-            vector: &mut self.vector,
-            memory: &mut self.memory,
-            calls: &plan.calls,
+        let mut block = blocks.entries[index][0].block.as_ref()?;
+        let mut elapsed = 0;
+        // The local calls can see the vector unit and DMEM, but no
+        // observer needs the exit PC or pipeline until we return.
+        let mut pc = self.pc;
+        let pipeline = loop {
+            let plan = blocks.code[index][code].prepare(pc, &mut blocks.stats);
+            blocks.stats.segment_calls += u64::from(plan.scalar > 0);
+            blocks.stats.product_words += plan.products as u64;
+            blocks.stats.transfer_words += plan.transfers as u64;
+            blocks.stats.interpreted += plan.calls.len() as u64;
+            let mut host = BlockHost {
+                vector: &mut self.vector,
+                memory: &mut self.memory,
+                calls: &plan.calls,
+            };
+            let outcome = plan.code.run(&mut self.registers, &mut host);
+            let taken = match block.exit {
+                Exit::Sequential => false,
+                Exit::Branch(_) => outcome.taken,
+                Exit::Jump(_) | Exit::Register => true,
+            };
+            pc = match block.exit {
+                _ if !taken => block.sequential_pc,
+                Exit::Branch(target) | Exit::Jump(target) => target,
+                _ => outcome.target as u16 & Self::PC_MASK,
+            };
+            if let Some(tracking) = &mut blocks.tracking {
+                let issued = &mut tracking.counts;
+                let generated = plan.scalar + plan.products + plan.transfers;
+                issued.generated += generated as u64;
+                issued.helpers += plan.calls.len() as u64;
+                issued.jumps += (block.covered - generated - plan.calls.len()) as u64;
+            }
+            blocks.stats.runs += 1;
+            elapsed += block.clocks;
+            let pipeline = &block.pipelines[usize::from(taken)];
+            let remaining = available - elapsed;
+            if remaining < MIN_WORDS as u64 {
+                break pipeline;
+            }
+
+            index = usize::from(pc >> 2);
+            let Some(ready) = blocks.entries[index]
+                .first()
+                .and_then(|entry| entry.ready(generation, pipeline, remaining))
+            else {
+                break pipeline;
+            };
+            (block, code) = ready;
         };
-        let outcome = plan.code.run(&mut self.registers, &mut host);
-        let taken = match block.exit {
-            Exit::Sequential => false,
-            Exit::Branch(_) => outcome.taken,
-            Exit::Jump(_) | Exit::Register => true,
-        };
-        self.pc = match block.exit {
-            _ if !taken => block.sequential_pc,
-            Exit::Branch(target) | Exit::Jump(target) => target,
-            _ => outcome.target as u16 & Self::PC_MASK,
-        };
-        self.resume_pc = None;
-        self.taken_slot = false;
-        self.pipeline
-            .clone_from(&block.pipelines[usize::from(taken)]);
+        self.pc = pc;
+        self.pipeline.clone_from(pipeline);
         self.publication_owed = false;
-        if let Some(tracking) = &mut blocks.tracking {
-            let issued = &mut tracking.counts;
-            let generated = plan.scalar + plan.products + plan.transfers;
-            issued.generated += generated as u64;
-            issued.helpers += plan.calls.len() as u64;
-            issued.jumps += (block.covered - generated - plan.calls.len()) as u64;
-        }
-        blocks.stats.runs += 1;
-        blocks.stats.clocks += block.clocks;
-        Some(block.clocks)
+        blocks.stats.clocks += elapsed;
+        Some(elapsed)
     }
 }
 
