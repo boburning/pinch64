@@ -1581,8 +1581,9 @@ reliability, performance, maintenance, or development benefits. Keep routine PRs
 moving between substantial feature slices. Handle them in the existing PR without
 a separate issue or owner decision. When deferring, record the concrete blocker,
 next evidence needed, and when to revisit it in that PR or the existing owning
-issue. Recheck deferred work as part of triage. An alert that Renovate cannot fix
-still needs assessment and a repair path. When alert access is unavailable, record
+issue. Recheck deferred work on new evidence, including advisories. Before
+closing a deferred bot PR, check what future versions that would suppress and
+how to restore it from the dashboard. When alert access is unavailable, record
 the coverage gap and use available CI, dashboard, and upstream advisory evidence.
 
 ### Automation coverage
@@ -1610,17 +1611,43 @@ resolved native source, AGP/Gradle/JDK/SDK/NDK, and the AndroidX coroutines runt
 with its JVM test dependency. Keep unrelated actions and tooling independently
 reviewable. Routine proposals run throughout the week with three open PRs, one
 new PR per hour, and a three-day minimum for releases with usable timestamps in
-the configured datasources. The time gate does not cover gitlink updates or the
-transitive packages chosen by lockfile regeneration. Keep weekly Monday Cargo
-lockfile maintenance, the monthly validator window, and conflict-driven rebases.
+the configured datasources. Gitlinks are outside this rule. Only Cargo gets
+Monday lockfile maintenance. Keep ordinary Gradle and wrapper updates, the
+monthly validator window and conflict-driven rebases.
 
-Dependabot vulnerability alerts and the dependency graph supply Renovate's
-security PRs. Leave Dependabot update PRs off. Renovate's vulnerability path skips
-ordinary scheduling, release-age and rate limits, and unattended bot automerge
-stays off for every update. The weekly Cargo policy check also assesses advisories
-against unchanged locks. For GitHub Actions verify each full commit SHA against
-the intended upstream repository and release, and inspect material changes to
-permissions, code execution, runtime, cache, and provenance.
+Compatible ranges let Cargo change direct as well as transitive versions without
+a manifest edit. Renovate's experimental [Cargo synchronization](https://docs.renovatebot.com/key-concepts/minimum-release-age/#cargo)
+requests the same three days during routine updates and maintenance. Verify
+the actual Cargo version (1.100 or newer) and newly selected registry versions
+against publication times at resolution when qualifying the hosted behavior
+or if enforcement is uncertain. Missing timestamps do not establish age.
+For manual routine changes, check new selections directly or set the delay
+for one command. Prefer a targeted update when possible. Preview a full
+refresh in a POSIX shell with
+
+```sh
+CARGO_REGISTRY_GLOBAL_MIN_PUBLISH_AGE="3 days" \
+  CARGO_RESOLVER_INCOMPATIBLE_PUBLISH_AGE=deny cargo update --dry-run
+```
+
+A [locked build](https://doc.rust-lang.org/cargo/reference/resolver.html#publish-age)
+can retain a recent fix while a full refresh unlocks it and proposes a downgrade
+or fails to resolve. Reject regressions. Keep the fixed lock and defer routine
+regeneration until the fix is eligible. Preserve required safe version bounds.
+
+Keep Dependabot vulnerability and malware alerts on, Dependabot update PRs off
+and Renovate automerge off. The weekly Cargo policy check also covers unchanged
+locks. Renovate's vulnerability path bypasses ordinary schedules, age and rate
+limits. Inspect the whole repair, including companion updates. Local Cargo
+settings can still apply. Act immediately on applicable alerts even without a
+bot PR. Trace affected copies and parents, repair through a parent if needed,
+or contain an unpatched dependency. Verify the resolved paths and reconcile
+the alert after integration. Follow [private reporting](../SECURITY.md) for
+suspected vulnerabilities.
+
+For GitHub Actions verify each full commit SHA against the intended upstream
+repository and release. Check direct and nested action advisories separately
+and inspect changes to permissions, execution, runtime, cache and provenance.
 
 Review OS-managed packages, Android SDK/NDK and documented cargo-ndk/JDK inputs,
 regeneration toolchains, copied headers, and local patches with the integrations
