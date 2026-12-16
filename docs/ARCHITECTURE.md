@@ -2349,12 +2349,17 @@ the MFC0/LW interval at 26–27 and 24–25 clocks, matching 13–14 and
 11–12 Count. This delay changes response timing only. It does not
 defer the register update or resample its value.
 
+Those are absolute return windows. On the direct route the model
+adds exactly three clocks over a no-store control starting at the
+same phase, or one to two Count. The hardware comparison against
+the corresponding controls reaches an extra three Count. The model
+does not reproduce that full range.
+
 Mirrors use the same port. Narrow and doubleword stores retain the
 base wait. SP_DMA_BUSY reads and RSP MTC0 commands do not participate.
 The window between the measured spacings, consecutive commands and
 the extension to cold code or other word commands are model choices.
-In particular
-the [one-shot observations](https://github.com/rcombs/Accu64/blob/165a09e81f4a26b0ef8cfff1f70ca0d927dbdf70/docs/qualification/rsp-execution.md#L1996-L2023)
+The [one-shot observations](https://github.com/rcombs/Accu64/blob/165a09e81f4a26b0ef8cfff1f70ca0d927dbdf70/docs/qualification/rsp-execution.md#L1996-L2023)
 constrain which DMEM stores and BREAK effects are visible. They leave
 the internal release and forced HALT edges unresolved.
 
