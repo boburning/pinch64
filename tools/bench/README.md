@@ -1659,6 +1659,113 @@ and audio diagnostics across startup, sustained play and pause/resume.
 Check guest work, inputs and outputs separately. Equal wall time with
 different guest requests does not establish an equal-work speedup.
 
+## Profile-guided Qt builds on Linux
+
+Use a clean Bash session at the repository root on x86-64 GNU/Linux with
+Ninja, the [Qt build prerequisites](../../frontend/qt/README.md#build-and-stage)
+and `QtSdk` set to the SDK prefix. Use paths without spaces. Run both blocks
+in order in that shell. This trains the Rust code in the installed player
+with the reference CPU and compiled RSP.
+
+The [Qt build](../../frontend/qt/CMakeLists.txt) passes an explicit Cargo
+target, then links the Rust static library with the C++ driver. Only the
+instrumented build needs the Rust toolchain's profiling runtime. Request
+`__llvm_profile_runtime` at the final ELF link and place its archive
+**after** the Rust library so the linker can resolve the instrumentation.
+
+```bash
+set -euo pipefail
+umask 077
+git submodule update --init third_party/parallel-rdp-standalone
+rustup component add llvm-tools-preview
+unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS LLVM_PROFILE_FILE
+libdir=$(rustc --print target-libdir)
+profdata="$libdir/../bin/llvm-profdata"
+"$profdata" --version
+runtime=("$libdir"/libprofiler_builtins-*.rlib)
+[[ ${#runtime[@]} == 1 && -f ${runtime[0]} ]]
+[[ $PWD != *[[:space:]]* && $libdir != *[[:space:]]* ]]
+mkdir -p target
+work=$(mktemp -d "$PWD/target/qt-pgo.XXXXXXXX")
+echo "$work"
+mkdir "$work/raw"
+merged="$work/qt.profdata"
+
+build_qt_pgo() (
+    build="$work/build-$1"
+    stage="$work/install-$1"
+    [[ ! -e $build && ! -e $stage ]]
+    export RUSTFLAGS=--cfg=pinch64_host_pgo_bench
+    link=()
+    case "$1" in
+        stock) ;;
+        instrumented)
+            RUSTFLAGS+=" -Cprofile-generate=$work/raw"
+            link+=(-DCMAKE_EXE_LINKER_FLAGS:STRING=-Wl,-u,__llvm_profile_runtime
+                   "-DCMAKE_CXX_STANDARD_LIBRARIES:STRING=${runtime[0]}") ;;
+        optimized)
+            RUSTFLAGS+=" -Cprofile-use=$merged"
+            RUSTFLAGS+=' -Cllvm-args=-pgo-warn-missing-function' ;;
+        *) exit 1 ;;
+    esac
+    cmake -S frontend/qt -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_PREFIX_PATH="$QtSdk" -DCMAKE_INSTALL_PREFIX="$stage" \
+        -DPINCH64_QT_NATIVE_CPU=OFF "${link[@]}"
+    cmake --build "$build" --target pinch64 --parallel 2
+    cmake --install "$build" --config Release
+)
+build_qt_pgo stock
+build_qt_pgo instrumented
+```
+
+Use the eight [authored cartridges](#cartridges) below. For each launch
+check that the player enters play, let it run in the foreground and close
+it normally. Stop on any failed launch or profiling warning. Restart with
+a fresh directory to exclude partial or stale profiles.
+
+```bash
+python3 tools/bench/roms.py "$work/train"
+export PINCH64_NATIVE_RSP=1
+player="$work/install-instrumented/bin/pinch64"
+profiles=()
+check_counts() {
+    local symbol live
+    for symbol in "${@:2}"; do
+        live=$("$profdata" show --counts --value-cutoff=1 --function="$symbol" "$1")
+        if [[ $live != *"$symbol"* ]]; then
+            echo "No live counts for $symbol in $1" >&2
+            exit 1
+        fi
+    done
+}
+for name in compute mapped tone idle ring weighted rsp-compute phases; do
+    mkdir "$work/profile-$name"
+    LLVM_PROFILE_FILE="$work/raw/$name-%m-%p.profraw" \
+        "$player" --profile "$work/profile-$name" "$work/train/$name.z64"
+    raw=("$work/raw/$name-"*.profraw)
+    [[ ${#raw[@]} == 1 && -s ${raw[0]} ]]
+    check_counts "${raw[0]}" Machine3run player3run
+    profiles+=("${raw[0]}")
+done
+"$profdata" merge --failure-mode=any -o "$merged" "${profiles[@]}"
+check_counts "$merged" Machine3run Mixer7deliver player3run
+build_qt_pgo optimized
+sha256sum "$merged" "$work"/install-{stock,optimized}/bin/pinch64
+```
+
+The cutoff excludes all-zero records. If names change, inspect the
+profile and verify which paths ran. Resolve any profile mismatches. For a
+missing function warning, check whether its object actually contributes
+to the executable. Repeating the final link with `-Wl,-Map=player.map`
+lists the selected archive members.
+
+Keep profiles local. Leave the training directory out of both installs.
+Compare the stock and optimized players on separate inputs with fresh
+profiles and the same settings. Apply the
+[Qt holdout checks](#windows-qt-player-profile-training-and-holdout)
+to startup, sustained play and pause/resume. Close the dedicated shell
+before returning to ordinary builds.
+
 ## Profile
 
 First build a release executable with source line information.
