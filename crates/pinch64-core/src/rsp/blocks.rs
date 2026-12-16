@@ -7,7 +7,7 @@
 //! Scalar ALU work, DMEM loads and stores, branch decisions, links and
 //! register targets run as generated code. A direct J needs only the exit.
 //! Frequently reused code can also execute VMUD, VMAD, VMULF, VMACF, VADD,
-//! VSUB and contiguous vector transfers directly.
+//! VSUB, VADDC, VSUBC and contiguous vector transfers directly.
 //! The generated code calls the vector unit for the remaining vector work,
 //! COP2 moves, LWC2 and SWC2 in program order, with the same precomputed
 //! timing in both plans. Within a block, MFC0 from SP_STATUS reads the

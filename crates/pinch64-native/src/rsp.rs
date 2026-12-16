@@ -1168,7 +1168,14 @@ mod tests {
             kind: ProductKind::F,
             accumulate: true,
         };
-        for op in [product, fractional, VectorOp::Add, VectorOp::Subtract] {
+        for op in [
+            product,
+            fractional,
+            VectorOp::Add,
+            VectorOp::Subtract,
+            VectorOp::AddCarry,
+            VectorOp::SubtractCarry,
+        ] {
             let mut context = module.make_context();
             let mut frontend = FunctionBuilderContext::new();
             let operations = std::array::from_fn::<_, 16, _>(|i| {
