@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Incremental guest time to raw MI.DP for ordinary 16-bit texture uploads.
-//! Command fetch and RDRAM publication still happen at the submitting write.
+//! Incremental guest time to raw MI.DP: a fixed time per framed command,
+//! ordinary 16-bit texture uploads and the SyncFull drain. Command fetch
+//! and RDRAM publication still happen at the submitting write.
 //! Keep this estimate separate from both host work and DPC_TMEM, which
 //! measures a different interval on hardware.
 
@@ -21,9 +22,10 @@ const MAX_PENDING_SYNCS: usize = (1 << 24) / 8;
 /// MI.DP 1,252..1,357 Count (3,200-byte RGBA16), 867..972 (2,048-byte
 /// RGBA16), 579..684 (1,024-byte IA16) and 964..1,069 (2,048-byte IA16)
 /// after END. Less each [`upload_ticks`] estimate, they leave 616..632
-/// ticks for 128 commands and [`SYNC_DRAIN_TICKS`] together. With the
-/// drain bracket below, that is 3.9..4.1 ticks per command. LBC1's mask
-/// lists refill past 240 bytes at +58..98 Count, as 30 commands at 4
+/// ticks for 128 commands and [`SYNC_DRAIN_TICKS`] together. Jointly with
+/// the SyncFull brackets below, that allows 3.71..4.08 ticks per command,
+/// and 4 is the only whole value. In LBI1 the no-upload LBC1 and LBL1
+/// masks refill past 240 bytes at +58..98 Count, as 30 commands at 4
 /// ticks would. Drawing commands' raster time is not modeled, so this
 /// is a lower bound for them.
 const COMMAND_TICKS: u64 = 4;
@@ -33,8 +35,10 @@ const COMMAND_TICKS: u64 = 4;
 /// +54..76 Count after END for a bare FullSync and for NoOp, NoOp,
 /// FullSync, and RFO1 +57..80 for a FullSync from a CPU END. With the
 /// LBI1 and LIA1 arms at 4 ticks per command, these bound the drain to
-/// 110..120 ticks. Use 58 Count. The extra delay SFR1 shows after
-/// LoadSync or PipeSync is not modeled. Later commands wait for the drain.
+/// 110..120 ticks. Use 58 Count. Later commands wait for the drain.
+/// Not modeled: the extra delay SFR1 shows after LoadSync or PipeSync,
+/// TMS1's 512-byte arm (+246..268 Count, 6..28 later than this model),
+/// and the much larger shortfall of #1408's lists of 16 LoadSyncs.
 const SYNC_DRAIN_TICKS: u64 = 116;
 
 /// Accu64 8dd51ed7, docs/qualification/rdp-texture.md, #1128. Across 16
@@ -254,7 +258,7 @@ mod tests {
     }
 
     #[test]
-    fn pending_edges_must_fit_and_be_strictly_ordered_inside_the_upload_interval() {
+    fn pending_edges_must_fit_and_be_strictly_ordered_inside_the_work_interval() {
         let mut dpc = Dpc {
             load_through: 200,
             syncs: [100, 200].into(),
@@ -302,6 +306,13 @@ mod tests {
         assert_ne!(digest(&stale, 49), digest(&cleared, 49));
         assert_eq!(digest(&stale, 50), digest(&cleared, 50));
         assert!(stale.valid_completion(60));
+        assert!(stale.valid_completion(49), "the pipe is still open");
+        let closed = Dpc {
+            load_through: 50,
+            ..Dpc::default()
+        };
+        assert!(!closed.valid_completion(49));
+        assert!(closed.valid_completion(50));
         assert!(Dpc::default().valid_completion(60));
     }
 }

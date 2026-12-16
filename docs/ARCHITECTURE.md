@@ -3505,13 +3505,13 @@ Counter state survives restore and depends only on guest time.
 Fetch latency, raster time and counter accuracy during unqualified
 fetch progress remain outside this model. See [RDP interface rev. 5765](https://n64brew.dev/wiki/Reality_Display_Processor/Interface?oldid=5765).
 
-**Texture uploads and completion.** On a 16-bit Set Texture Image,
-LoadBlock and LoadTile add guest CPU clocks after their own command time.
-The CPU samples before retirement, the RSP at its shared tick. LoadBlock has one row of integral S coordinates. LoadTile
-uses the integral parts of the S and T endpoints. Each span is inclusive.
-Skip the timing estimate for reversed extents, transfers larger than TMEM
-after row padding, other image sizes and TLUTs. Command framing, renderer
-work and memory effects still apply.
+**Texture uploads and completion.** On a 16-bit Set Texture Image, LoadBlock
+and LoadTile add guest CPU clocks after their own command time. The CPU
+samples before retirement, the RSP at its shared tick. LoadBlock has one row
+of integral S coordinates. LoadTile uses the integral parts of the S and T
+endpoints. Each span is inclusive. Skip the timing estimate for reversed
+extents, transfers larger than TMEM after row padding, other image sizes and
+TLUTs. Command framing, renderer work and memory effects still apply.
 
 For a row of `w` doublewords (four texels per word, rounded up) and `h`
 rows, use `32 + 5*w*h + 9*(h-1) + 27*extra` ticks. Here `extra` counts the
@@ -3546,26 +3546,28 @@ END by 1,252–1,357 Count for a 3,200-byte RGBA16 LoadBlock, 867–972 for
 2,048-byte IA16 block. Less the upload estimate above, all four leave
 616–632 ticks for the commands and the drain. With VI stopped, SFR1 raises
 raw MI.DP 54–76 Count after END for a bare FullSync and for NoOp, NoOp,
-FullSync, and RFO1 57–80 Count for a FullSync from a CPU END. At four
-ticks per command these bound the drain to 110–120 ticks, and the drain
-bracket bounds the command time to 3.9–4.1 ticks. Pinch64 uses a 58-Count
-drain. LBC1's no-upload masks refill past 240 bytes at 58–98 Count, as 30
-commands at four ticks would; its upload-minus-mask brackets check the
-upload estimate only. Visible scanout adds about 190 Count to the upload
-lists, and SFR1 shows further delay after LoadSync or PipeSync; neither is
-modeled. Drawing commands' raster time is not modeled either, so the
-command time is a lower bound for them. DPC_CURRENT and the per-unit busy
-bits do not yet follow this progress.
+FullSync, and RFO1 57–80 Count for a FullSync from a CPU END. At four ticks
+per command these bound the drain to 110–120 ticks. Solved jointly, the
+brackets allow 3.71–4.08 ticks per command, so four is the only whole value.
+Pinch64 uses a 58-Count drain. In LBI1 the no-upload LBC1 and LBL1 masks
+refill past 240 bytes at 58–98 Count, as 30 commands at four ticks would;
+LBC1's upload-minus-mask brackets check the upload estimate only. Not
+modeled: visible scanout, which adds about 100–190 Count to the upload
+lists; the further delay SFR1 shows after LoadSync or PipeSync; TMS1's
+512-byte arm, 6–28 Count later than the model; and the much larger shortfall
+of #1408's lists of 16 LoadSyncs. Drawing commands' raster time is not
+modeled either, so the command time is a lower bound for them. DPC_CURRENT
+and the per-unit busy bits do not yet follow this progress.
 
 A SYNC_FULL records the work through that command. Later commands cannot
 postpone its interrupt. Each SyncFull has its own edge, and ClearDP only
 acknowledges the asserted source. A later transfer or partial command keeps
 the pipe active when an earlier sync completes. The shared device deadline
 bounds CPU execution, stalls and idle advances. An RSP submission can bring
-it forward during an idle window. The DPC budgets up to 2^21 distinct
-future edges, enough for one transfer of SyncFulls through the whole 24-bit
-END − START range. A write exceeding this host budget or
-representable guest time stops as unsupported before any transfer effect.
+it forward during an idle window. The DPC budgets up to 2^21 distinct future
+edges, enough for one transfer of SyncFulls through the whole 24-bit END −
+START range. A write exceeding this host budget or representable guest time
+stops as unsupported before any transfer effect.
 
 A command whose remaining doublewords lie beyond DPC_END waits for a later
 transfer.
@@ -3912,10 +3914,11 @@ When a DPC counter origin or accumulated pipe count is nonzero,
 `DPCT` and a zero byte precede the 24-bit clock origin, pipe origin and
 accumulated pipe count (BE u32 each).
 For outstanding command work, `DPLD` and a zero byte precede the work's
-end (BE u64, zero once it is no later than the current tick), the number of future sync edges (BE u32), and each
-absolute deadline in order (BE u64). The decoder checks the budget, order
-and interval. A CPU store awaiting publication or its tick tail can still
-owe an edge at the current tick. PIPE_BUSY includes any pending sync.
+end (BE u64, zero once no later than the current tick), the number of
+future sync edges (BE u32), and each absolute deadline in order (BE u64).
+The decoder checks the budget, order and interval. A CPU store awaiting
+publication or its tick tail can still owe an edge at the current tick.
+PIPE_BUSY includes any pending sync.
 When any RDP state command has been framed, `RDPS` and a zero byte precede
 the BE u32 mask of recorded slots and each recorded command doubleword
 (BE u64) in slot order. When TMEM is not all zero, `TMEM` and a zero byte
