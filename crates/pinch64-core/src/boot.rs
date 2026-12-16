@@ -412,6 +412,7 @@ mod tests {
     mod dpc_reads;
     mod index_writeback;
     mod refill;
+    mod register_reads;
     mod sp_clocks;
     mod store_buffer;
     mod store_busy;
