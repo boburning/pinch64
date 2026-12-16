@@ -170,11 +170,22 @@ These are questions for Pinch64's #29/#497 calibration, not constants to copy.
 Evaluate a targeted original RSP SIMD path only after the existing opcode and
 linked-code censuses, supplemented where necessary, show a gap. Scalar Rust source does not prove LLVM emitted
 scalar instructions. Count conversion, selector, flag/accumulator, dispatch and
-code-size costs, and retain portable continuation. Make Gopher64 the next
-practical executed interpreter comparator under #40, using the same public
-audio/graphics work and explicit timing/target settings.
+code-size costs, and retain portable continuation.
 [Existing native opcode census](https://github.com/boburning/pinch64/issues/10#issuecomment-7605591751) ·
 [Linked-loop inspection](https://github.com/boburning/pinch64/issues/32#issuecomment-7629357586)
+
+The [December 16 Windows comparison](https://github.com/boburning/pinch64/issues/40#issuecomment-7759800013)
+reported that Gopher64 v1.2.4 processed about 2.8 times as many fields
+per second as Pinch64 `158f7e0a` with its shipping CPU selection across
+three attract sequences.
+Switching CPU engines made little difference there. Pinch64 read back and
+hashed fields headlessly and used the difference between two runs.
+Gopher64 presented to a window and timed the interval in process. Mario
+had different graphics task counts, and the Gopher64 visual check was
+missing. This suggests room to improve across games. It cannot isolate a
+cause, establish like-for-like speed or predict installed gameplay.
+Use [Pinch64 measurements](IMPLEMENTATION_PLAN.md#gameplay-efficiency)
+to choose what to optimize.
 
 ### Graphics publication and historical source bytes
 
@@ -423,11 +434,11 @@ input, diagnostics, libretro and packaging use the existing
 The [follow-through table](IMPLEMENTATION_PLAN.md#comparative-engineering-follow-through)
 maps the additional questions to existing acceptance and owners.
 
-The principal unresolved measurements are matched Gopher64 throughput, the payoff
-of a demonstrably different RSP SIMD design, and paced-player gains. Broader
-graphics-window reach has already been measured; a new proposal must account for
-those results before reopening it. The source/history review does not complete
-the remaining experiments. Missing historical rationale is left unknown. Upstream
+Prioritize the payoff of a distinct RSP SIMD design and actual paced-player
+gains. Apply the [comparison criteria](TESTING.md#external-performance-comparisons)
+before spending more time on another emulator. Revisit broader graphics
+windows only when a proposal accounts for previous results. The source
+review leaves these experiments open. Missing rationale remains unknown. Upstream
 contribution restrictions are respected, and the inspected source or a public
 repository license does not authorize incorporating reconstructed game data.
 

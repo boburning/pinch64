@@ -257,6 +257,42 @@ the differential and session tests. `PINCH64_NATIVE_RSP` set to exactly `0` or
   ([#1140](https://github.com/boburning/pinch64/pull/1140)). Other host
   architectures need their own retail evidence before their default changes.
 
+### Execution across boundaries
+
+Use the [gameplay priorities](IMPLEMENTATION_PLAN.md#gameplay-efficiency)
+to select an expensive transition. Keep the existing machine, timing rules
+and ordinary continuation in every trial.
+
+**CPU and RSP scheduling.** Both the [resident CPU path](../crates/pinch64-core/src/reference/resident.rs)
+and [native entry](../crates/pinch64-core/src/reference/native.rs) can
+refuse work during SP DMA or when the RSP is active without a lead. Measure
+time spent stepping after each refusal, useful window lengths and replay
+after an early observation. Separate projected idle work from instructions
+actually stepped. If the cost is material, test independent cached arithmetic
+or whole iterations of an invariant poll up to the next event. Preserve
+each DMA beat before a due RSP fetch, including a write that changes the
+next instruction. Stop on an uncertain dependency. Compare intermediate
+interrupts, interlocks, publication, faults and restored retries with
+stepped execution and independently timed cases.
+
+**CPU regions.** Use recurring exits to select a hot path across blocks.
+Compare direct links or a larger trace with the same compiler and guards.
+Test whether keeping registers live across an edge and guarding common
+memory accesses saves more than validation and state reconstruction cost.
+A changed instruction view, unknown target, exception or deadline must
+return the exact completed prefix. Include first-use compilation, code
+size and invalidation in the [transfer trial](#decisions-unresolved-questions-and-next-result).
+
+**RSP regions.** [Ready blocks already chain](../crates/pinch64-core/src/rsp/blocks.rs).
+If returning to the host between them is expensive, test compiling a hot
+pair or loop together. Use observed microcode to select it. Measure SIMD
+shuffles, helper calls and vector, flag and accumulator traffic across
+edges. Keep live values only while the instruction memory and pipeline
+checks hold and the next segment fits the clock budget. Exercise a short
+window, changed IMEM, an interrupted lead and unfamiliar microcode. Compare
+state and committed issues against single stepping. Keep the portable path
+available for every unsupported case.
+
 ## Pinch64 architectural assessment
 
 At the audited revision, the shared `Machine`, executable semantic IR, guest

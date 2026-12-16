@@ -2760,27 +2760,50 @@ host classes. Qualify sustained thermal/power behavior for an Android release an
 frontend ownership/missing metrics for libretro. Do not add long thermal tests to
 every PR or reduce guest accuracy/timing to reach an arbitrary performance target.
 
+### External performance comparisons
+
+Use matched Pinch64 builds for routine regression checks and optimization
+decisions. Reuse [#40](https://github.com/boburning/pinch64/issues/40)
+within the scope of the recorded evidence. Collect fresh external timings only when
+an engineering or qualification decision needs them. Identify what
+different outcomes would change, choose the smallest relevant workload
+and stop when the question is answered or the limits are clear. An
+architecture change alone does not trigger a rerun. There is no recurring
+comparison suite, parity threshold or per-PR external benchmark.
+
+For a speed claim, match guest start and end markers, actual rendering and
+audio work, settings and pacing. Pin revisions and separate cold and warm
+results. Prefer timing the same interval inside each process. Account for
+presentation, readback and observation costs. Alternate runs with unchanged
+copies of the same binary as controls. Report mismatches or unresolved
+variation and withhold the affected speed claim. Similar task counts cannot
+establish equal output or correct console timing. Keep default player
+journeys separate.
+
 ### Player experience measurement and release budgets
 
 M4-04 establishes the measurement points and yields paced baselines. M5-03
-matches relevant current comparator builds and measures both the default journey
-and technically comparable settings. M5-04 records the proposed host/workload
-budgets and rationale in its qualification evidence before applying the release
-gates. Identify host, build, driver, frontend, content revision, settings,
-cache state, measurement tool and repeat variability. Include a cheap normal
+supplies [relevant comparisons](#external-performance-comparisons).
+M5-04 records the proposed host/workload budgets and rationale in its
+qualification evidence before applying the release gates. Identify host,
+build, driver, frontend, content revision, settings, cache state, measurement
+tool and repeat variability. Include a cheap normal
 case, the highest-risk representative cases, and a sustained run long enough
 to observe the behavior under test. Pick the duration from warm-up, drift,
 commit or thermal behavior. Record missing observations and scope the claim
 accordingly.
 
-Use two comparisons when changing execution defaults.
+Use two Pinch64 comparisons when changing execution defaults.
 
 - **Cost for equivalent work.** Match starting progress, guest-sampled input,
   device modes, renderer, cache state and output. Change one engine at a
   time and test combinations when they interact. Verify actual generated
   work, refusals and fallback. Alternate run order and retain timing without
   tracing. Compare guest seconds per active wall second and CPU time per
-  guest second. Controller pressure thresholds cannot certify 1×.
+  guest second. Report elapsed time saved on the affected interval against
+  unchanged repeats. Keep overlapping waits separate. Fewer host instructions,
+  more native work or a smaller queue alone cannot establish a speedup.
+  Controller pressure thresholds cannot certify 1×.
 - **Delivered experience.** Let the real player pick up input naturally.
   Count late or missed samples and record the actual audio and presentation
   endpoints. Keep event-to-swap separate from physical button-to-display.
@@ -2793,7 +2816,7 @@ Use two comparisons when changing execution defaults.
 | Emulated speed and native timing | Compare guest time advanced per wall time at 1× and check interrupt/DMA order, VI cadence, audio sample timing and gameplay markers against independent expectations. Preserve console slowdown and irregular native output. Track guest fields, distinct game frames when observable, and host-presented frames separately. |
 | Frame pacing and stutter | Timestamp delivery/actual presentation when available. Report frame interval distribution, missed deadlines and burst length with CPU/RSP, pipeline compilation, transfers, GPU waits and intentional waiting separated. Exercise fullscreen/windowed or relevant fixed/variable refresh modes when claimed, including a game with irregular cadence. Use intended presentation cadence and matched baselines to choose tolerances. |
 | Audio continuity and A/V sync | Measure guest PCM and AI progress before resampling. During normal paced output record host underruns, gaps, queue occupancy, resampler behavior and A/V marker offset over time. No accumulating drift at steady pace. Check bounded buffering and recovery after a representative host stall or audio-device change. Record phase resets and paused/speculative intervals separately. |
-| End-to-end input latency | Measure from a physical button or controlled event to visible output with a timestamped capture or suitable instrument. Use traces to attribute poll, guest observation, queue and display delay. Report distribution, controller transport, display mode and whether the measurement excluded physical stages. Choose the budget from console/game latency, matched competitors and the measured stability margin. |
+| End-to-end input latency | Measure from a physical button or controlled event to visible output with a timestamped capture or suitable instrument. Use traces to attribute poll, guest observation, queue and display delay. Report distribution, controller transport, display mode and whether the measurement excluded physical stages. Choose the budget from console/game latency, relevant existing comparisons and the measured stability margin. |
 | Sustained resource use | Record CPU/RSP cost, GPU utilization/waits, peak and steady memory, allocation/bandwidth pressure, code/pipeline cache growth and first-use cost. Compare Auto, fixed native and relevant optimized backends under identical workloads. Exercise a representative host slowdown and recovery. On later qualified ARM64/Android devices, add native execution, sustained clocks, thermals and power. |
 | Saves and restore | Interrupt a commit at applicable boundaries, including replacement and reopen. Verify the previously committed progress or the complete new commit as defined by the policy, with usable recovery and a single writer. Replay from a selected checkpoint and compare continuation including pending transfers, render and audio. Try invalid states and failed imports while a session and durable saves are present. |
 | Diagnostics and usability | Ask a fresh evaluator to complete the clean workflow and identify a next step from a representative unreadable image, unsupported host capability or unwritable save location. Record completed steps, interventions and confused or blocked decisions. Verify that copied diagnostics identify build/path category, backend and relevant state without including private paths or game/save bytes by default. |
