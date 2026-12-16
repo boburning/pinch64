@@ -299,20 +299,31 @@ for engine in reference native; do
 done
 ```
 
-For `deadline`, count from the timestamp MFC0 through the instruction
-before the expiry sample. Seven issues in the helper, two on return and
-twelve in the next lap incur five interlocks (two local loads, one
-cached store, one cached load and one Count read). Add two 38-clock
-register waits and two 27-clock local waits. The total is 156 clocks,
-or 78 Count increments on either phase. The adjacent result is
+For `deadline`, start a warm lap at the ADDIU. SP_STATUS issues at +1.
+Let `e` be 1 if the lap starts at tick residue 0 modulo 3 and 0 otherwise.
+The register waits are 21 + `e` for SP_STATUS and 38 for SP_PC. DMEM
+and IMEM issue at +64 + `e` and +94 + `e`, both short (27). There are
+six interlocks from SP_STATUS, both local loads, the Count read before
+SUBU, a cached store and a cached load. With 27 issues the lap takes
+146 + `e` clocks. Within two laps the start reaches residue 0 and stays
+there.
+
+From the timestamp MFC0 to the expiry MFC0 count seven issues in the
+helper, two on return and twelve in the next lap. All six interlocks
+and all four waits fall in this interval. The age is
+`21 + 6 + 22 + 38 + 27 + 27 = 141` clocks. Depending on the opening
+half, this gives 70 or 71 Count increments. The adjacent result is
 `((3 + HALT) ^ PC ^ DMEM ^ IMEM) << 2`,
-with inputs 1, 4, 0x56 and 0x4b. Check the pair on both engines, then
-omit the stop for timing. Skipped issues count as reference work.
+with inputs 1, 4, 0x56 and 0x4b. Check both ages on each engine in
+separate runs. The stops sample memory at request boundaries. Omit
+them for timing. Skipped issues count as reference work.
 
 ```sh
 for engine in reference native; do
-  pinch64 cartridge run --fields 4 --engine "$engine" --format json \
-    --until-memory 0x300000:0000004e00000074 deadline.z64
+  for age in 00000046 00000047; do
+    pinch64 cartridge run --fields 4 --engine "$engine" --format json \
+      --until-memory "0x300000:${age}00000074" deadline.z64 || exit 1
+  done
 done
 ```
 
@@ -584,10 +595,12 @@ pinch64 cartridge run --fields 4 --until-memory 0x300000:0000040000000003 \
 
 The two `rsp-call` workloads run 4,096 increments per task. Each poll
 issues nine instructions including JAL, JR and their slots. The fourth
-instruction reads SP_STATUS and costs another 38 clocks. The caller
-copies the count, the final status and a running call counter to
-`0x300000`. Check the first two words and compare all twelve bytes across
-builds and engines. The counter stays zero in `rsp-call`. In
+instruction reads SP_STATUS and costs another 21–22 clocks. The next
+JR is independent, so a warm lap takes 30–31 clocks. The caller copies
+the count, the final status and a running call counter to `0x300000`.
+Check the first two words and compare all twelve bytes across engines
+and builds with the same guest timing. A timing change can move the
+last call relative to BREAK. The counter stays zero in `rsp-call`. In
 `rsp-call-live` the branch slot increments it on every call, including
 the one that sees HALT. Dropping even a taken slot changes this result.
 

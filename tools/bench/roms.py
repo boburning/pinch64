@@ -339,7 +339,7 @@ def deadline():
     helper = len(code) + 11
     code += [0x0C000000 | (0x100 + helper), NOP, beq(T0, 0, -15), NOP]
     assert len(code) == loop + 16
-    # The last sample is 156 CPU clocks old at this MFC0.
+    # The last sample is 141 CPU clocks old here (70 or 71 Count).
     code += [mfc0(T3, 9), lw(stamp, 0, T2), r_type(T3, stamp, T3, 0, 0x23),
              sw(T3, 0, T7), sw(result, 4, T7)]
     code += branch_back(code, outer)
