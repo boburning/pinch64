@@ -301,7 +301,7 @@ namespace
 {
 // Granite's own preference: discrete, integrated, CPU, then anything else,
 // keeping enumeration order within a type.
-unsigned device_rank(const VkPhysicalDeviceProperties &props)
+constexpr unsigned device_rank(const VkPhysicalDeviceProperties &props)
 {
 	if (props.apiVersion < VK_API_VERSION_1_1)
 		return 0;
@@ -318,16 +318,32 @@ unsigned device_rank(const VkPhysicalDeviceProperties &props)
 	}
 }
 
+static_assert([] {
+	VkPhysicalDeviceProperties discrete = {}, integrated = {}, cpu = {}, virtual_gpu = {}, old = {};
+	discrete.apiVersion = integrated.apiVersion = cpu.apiVersion = virtual_gpu.apiVersion = VK_API_VERSION_1_1;
+	old.apiVersion = VK_API_VERSION_1_0;
+	discrete.deviceType = old.deviceType = VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU;
+	integrated.deviceType = VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
+	cpu.deviceType = VK_PHYSICAL_DEVICE_TYPE_CPU;
+	virtual_gpu.deviceType = VK_PHYSICAL_DEVICE_TYPE_VIRTUAL_GPU;
+	return device_rank(discrete) > device_rank(integrated) && device_rank(integrated) > device_rank(cpu) &&
+	       device_rank(cpu) > device_rank(virtual_gpu) && device_rank(old) == device_rank(virtual_gpu);
+}(), "Candidates follow Granite's type preference.");
+
+// The Rust declarations in ffi.rs check the same sizes.
+static_assert(sizeof(p64_rdp_refusal) == 264 && sizeof(p64_rdp_refusals) == 2120,
+              "p64_rdp_refusals layout");
+
 struct Candidate
 {
 	VkPhysicalDevice gpu;
 	VkPhysicalDeviceProperties props;
+	uint32_t enumeration_index;
 };
 
-// The physical devices of `context`'s instance in the order to try them.
-// Volk's global entry points stay unloaded; use the instance's own table.
-std::vector<Candidate> candidates(const Vulkan::Context &context)
+std::vector<VkPhysicalDevice> enumerate(const Vulkan::Context &context)
 {
+	// Volk's global entry points stay unloaded; use the instance's own table.
 	const auto &table = context.get_instance_table();
 	uint32_t count = 0;
 	if (table.vkEnumeratePhysicalDevices(context.get_instance(), &count, nullptr) != VK_SUCCESS || count == 0)
@@ -335,15 +351,23 @@ std::vector<Candidate> candidates(const Vulkan::Context &context)
 	std::vector<VkPhysicalDevice> gpus(count);
 	if (table.vkEnumeratePhysicalDevices(context.get_instance(), &count, gpus.data()) != VK_SUCCESS)
 		return {};
+	gpus.resize(count);
+	return gpus;
+}
+
+// The physical devices of `context`'s instance in the order to try them.
+std::vector<Candidate> candidates(const Vulkan::Context &context)
+{
+	const auto gpus = enumerate(context);
 	std::vector<Candidate> found;
-	for (uint32_t i = 0; i < count; i++)
+	for (uint32_t i = 0; i < gpus.size(); i++)
 	{
-		Candidate candidate = { gpus[i], {} };
-		table.vkGetPhysicalDeviceProperties(gpus[i], &candidate.props);
+		Candidate candidate = { gpus[i], {}, i };
+		context.get_instance_table().vkGetPhysicalDeviceProperties(gpus[i], &candidate.props);
 		found.push_back(candidate);
 	}
 	const int forced = Util::get_environment_int("GRANITE_VULKAN_DEVICE_INDEX", -1);
-	if (forced >= 0 && forced < int(count))
+	if (forced >= 0 && forced < int(found.size()))
 		return { found[forced] };
 	std::stable_sort(found.begin(), found.end(), [](const Candidate &a, const Candidate &b) {
 		return device_rank(a.props) > device_rank(b.props);
@@ -351,15 +375,23 @@ std::vector<Candidate> candidates(const Vulkan::Context &context)
 	return found;
 }
 
-void refuse(p64_rdp_refusals &refusals, const char *device_name, uint32_t reason)
+void refuse(p64_rdp_refusals &refusals, const Candidate &candidate, uint32_t reason)
 {
 	if (refusals.total < P64_RDP_MAX_REFUSALS)
 	{
 		auto &entry = refusals.entries[refusals.total];
 		entry.reason = reason;
-		copy_string(entry.device_name, device_name);
+		entry.enumeration_index = candidate.enumeration_index;
+		copy_string(entry.device_name, candidate.props.deviceName);
 	}
 	refusals.total++;
+}
+
+// With no candidate left: unsupported once any device was created and
+// refused, otherwise no usable device.
+int exhausted(bool created_any)
+{
+	return created_any ? P64_RDP_DEVICE_UNSUPPORTED : P64_RDP_NO_DEVICE;
 }
 }
 
@@ -371,6 +403,7 @@ extern "C" int p64_rdp_create(void *rdram, size_t rdram_size, size_t rdram_align
 		return P64_RDP_INVALID_ARGUMENT;
 	*out = nullptr;
 	*refusals = {};
+	refusals->selected_index = UINT32_MAX;
 	try
 	{
 		std::lock_guard<std::mutex> hold(creation_lock);
@@ -378,35 +411,47 @@ extern "C" int p64_rdp_create(void *rdram, size_t rdram_size, size_t rdram_align
 			return P64_RDP_LOADER_UNAVAILABLE;
 
 		// Each attempt gets its own instance: a refused attempt tears down its
-		// context and processor completely before the next one starts.
+		// processor, device and instance before the next one starts. An
+		// exception ends the search with its own status.
+		bool created_any = false;
 		for (size_t index = 0;; index++)
 		{
 			std::unique_ptr<p64_rdp> rdp(new p64_rdp);
 			rdp->owned_context.reset(new Vulkan::Context);
 			if (!rdp->owned_context->init_instance(nullptr, 0))
-				return P64_RDP_NO_DEVICE;
+				return exhausted(created_any);
 			const auto gpus = candidates(*rdp->owned_context);
 			if (index >= gpus.size())
-				return gpus.empty() ? P64_RDP_NO_DEVICE : P64_RDP_DEVICE_UNSUPPORTED;
-			const VkPhysicalDevice gpu = gpus[index].gpu;
-			// A copy: a refused attempt destroys the instance that owns `gpu`.
-			const VkPhysicalDeviceProperties props = gpus[index].props;
-			if (index < 32 && (refuse_mask >> index & 1) != 0)
+				return exhausted(created_any);
+			// A copy: a refused attempt destroys the instance that owns its handle.
+			const Candidate candidate = gpus[index];
+			if (!rdp->owned_context->init_device(candidate.gpu, VK_NULL_HANDLE, nullptr, 0))
 			{
-				refuse(*refusals, props.deviceName, P64_RDP_REFUSED_BY_CALLER);
+				refuse(*refusals, candidate, P64_RDP_REFUSED_DEVICE_CREATION);
 				continue;
 			}
-			if (!rdp->owned_context->init_device(gpu, VK_NULL_HANDLE, nullptr, 0))
-			{
-				refuse(*refusals, props.deviceName, P64_RDP_REFUSED_DEVICE_CREATION);
-				continue;
-			}
+			created_any = true;
+			// Where the device actually came from, read back from the context.
+			const auto selected = enumerate(*rdp->owned_context);
+			const auto at = std::find(selected.begin(), selected.end(), rdp->owned_context->get_gpu());
+			const uint32_t selected_index = at == selected.end() ? UINT32_MAX : uint32_t(at - selected.begin());
 			rdp->device.set_context(*rdp->owned_context);
 			const int status = finish_create(std::move(rdp), rdram, rdram_size, rdram_alignment, hidden_rdram_size,
 			                                 host_block_mode, host_tile_mode, out, info);
+			if (status == P64_RDP_OK && index < 32 && (refuse_mask >> index & 1) != 0)
+			{
+				// Stand in for a device that fails the support check after the
+				// processor exists, so the refusal tears down a working renderer.
+				p64_rdp_destroy(*out);
+				*out = nullptr;
+				refuse(*refusals, candidate, P64_RDP_REFUSED_BY_CALLER);
+				continue;
+			}
+			if (status == P64_RDP_OK)
+				refusals->selected_index = selected_index;
 			if (status != P64_RDP_DEVICE_UNSUPPORTED)
 				return status;
-			refuse(*refusals, props.deviceName, P64_RDP_REFUSED_UNSUPPORTED);
+			refuse(*refusals, candidate, P64_RDP_REFUSED_UNSUPPORTED);
 		}
 	}
 	catch (const std::bad_alloc &)

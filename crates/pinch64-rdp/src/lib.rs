@@ -124,8 +124,9 @@ pub fn command_doublewords(opcode: u8) -> usize {
 
 /// Why device selection passed over a candidate.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum RefusalReason {
-    /// The caller asked to skip it.
+    /// The caller asked to refuse it (diagnostics and tests).
     Requested,
     /// No Vulkan device could be created on it.
     DeviceCreation,
@@ -133,10 +134,22 @@ pub enum RefusalReason {
     Unsupported,
 }
 
+/// The outcome of [`Rdp::new_refusing`].
+#[doc(hidden)]
+pub struct Selection {
+    pub result: Result<Rdp, RdpError>,
+    pub refused: Vec<RefusedDevice>,
+    /// The selected device's position in the instance's enumeration.
+    pub selected_index: Option<u32>,
+}
+
 /// A candidate passed over before a device was selected.
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub struct RefusedDevice {
     pub device_name: String,
+    /// Its position in the Vulkan instance's physical device enumeration.
+    pub enumeration_index: u32,
     pub reason: RefusalReason,
 }
 
@@ -194,7 +207,7 @@ impl fmt::Display for DeviceInfo {
             },
         )?;
         for refused in &self.refused {
-            write!(f, "; refused {} ({})", refused.device_name, refused.reason)?;
+            write!(f, "; refused {}: {}", refused.device_name, refused.reason)?;
         }
         Ok(())
     }
@@ -203,7 +216,7 @@ impl fmt::Display for DeviceInfo {
 impl fmt::Display for RefusalReason {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            Self::Requested => "skipped on request",
+            Self::Requested => "refused on request",
             Self::DeviceCreation => "device creation failed",
             Self::Unsupported => "does not meet paraLLEl-RDP requirements",
         })
@@ -584,7 +597,9 @@ impl Rdp {
         alignment: usize,
         device: &RdpDevice,
     ) -> Result<Self, RdpError> {
-        let (result, refused) = Self::selecting(rdram_bytes, alignment, device, 0);
+        let Selection {
+            result, refused, ..
+        } = Self::selecting(rdram_bytes, alignment, device, 0);
         if result.is_err() {
             // On success the device info carries the refusals.
             for refused in &refused {
@@ -597,14 +612,13 @@ impl Rdp {
         result
     }
 
-    /// As [`Self::new`], skipping the candidates whose bits are set in
-    /// `refuse_mask` (bit i is the i-th device in preference order). Also
-    /// returns every refused candidate, whether or not a device was selected.
+    /// As [`Self::new`], refusing each candidate whose bit is set in
+    /// `refuse_mask` (bit i is the i-th device in preference order) after
+    /// its renderer is complete. Also returns every refused candidate,
+    /// whether or not a device was selected, and the selected device's
+    /// position in the Vulkan instance's enumeration.
     #[doc(hidden)]
-    pub fn new_refusing(
-        rdram_bytes: usize,
-        refuse_mask: u32,
-    ) -> (Result<Self, RdpError>, Vec<RefusedDevice>) {
+    pub fn new_refusing(rdram_bytes: usize, refuse_mask: u32) -> Selection {
         Self::selecting(rdram_bytes, RDRAM_ALIGNMENT, &RdpDevice::Own, refuse_mask)
     }
 
@@ -613,9 +627,9 @@ impl Rdp {
         alignment: usize,
         device: &RdpDevice,
         refuse_mask: u32,
-    ) -> (Result<Self, RdpError>, Vec<RefusedDevice>) {
+    ) -> Selection {
         let mode = |name| HostUploadMode::from_override(std::env::var(name).as_deref());
-        let mut refused = Vec::new();
+        let mut refusals = ffi::Refusals::zeroed();
         let result = Self::create(
             rdram_bytes,
             alignment,
@@ -623,9 +637,14 @@ impl Rdp {
             mode("PINCH64_RDP_HOST_TILE"),
             device,
             refuse_mask,
-            &mut refused,
+            &mut refusals,
         );
-        (result, refused)
+        Selection {
+            result,
+            refused: Vec::from(&refusals),
+            selected_index: (refusals.selected_index != u32::MAX)
+                .then_some(refusals.selected_index),
+        }
     }
 
     /// Select the Vulkan or counted host Block path for a directed regression.
@@ -665,7 +684,7 @@ impl Rdp {
             host_tile_mode,
             &RdpDevice::Own,
             0,
-            &mut Vec::new(),
+            &mut ffi::Refusals::zeroed(),
         )
     }
 
@@ -676,14 +695,13 @@ impl Rdp {
         host_tile_mode: HostUploadMode,
         device: &RdpDevice,
         refuse_mask: u32,
-        refused: &mut Vec<RefusedDevice>,
+        refusals: &mut ffi::Refusals,
     ) -> Result<Self, RdpError> {
         if rdram_bytes != RDRAM_BASE_BYTES && rdram_bytes != RDRAM_EXPANDED_BYTES {
             return Err(RdpError::InvalidArgument);
         }
         let rdram = Rc::new(Rdram::new(rdram_bytes, alignment)?);
         let mut info = ffi::DeviceInfo::zeroed();
-        let mut refusals = ffi::Refusals::zeroed();
         let mut raw = std::ptr::null_mut();
         let status = match device {
             // SAFETY: `rdram` is a live, aligned allocation of `rdram_bytes` that this
@@ -699,7 +717,7 @@ impl Rdp {
                     refuse_mask,
                     &mut raw,
                     &mut info,
-                    &mut refusals,
+                    refusals,
                 )
             },
             // SAFETY: as above; the context is live and outlives the renderer
@@ -719,11 +737,10 @@ impl Rdp {
                 )
             },
         };
-        *refused = Vec::from(&refusals);
         check(status)?;
         let raw = NonNull::new(raw).ok_or(RdpError::Internal)?;
         let mut device_info = DeviceInfo::from(info);
-        device_info.refused = refused.clone();
+        device_info.refused = Vec::from(&*refusals);
         Ok(Self {
             raw,
             rdram,
@@ -1205,14 +1222,7 @@ impl std::error::Error for CommandError {}
 
 impl From<ffi::DeviceInfo> for DeviceInfo {
     fn from(info: ffi::DeviceInfo) -> Self {
-        // The shim NUL-terminates these fixed buffers; a missing terminator
-        // yields an empty name rather than a read past the buffer.
-        let text = |chars: &[std::ffi::c_char; 256]| {
-            let bytes = chars.map(|c| c.to_ne_bytes()[0]);
-            CStr::from_bytes_until_nul(&bytes)
-                .map(|name| name.to_string_lossy().into_owned())
-                .unwrap_or_default()
-        };
+        let text = c_text;
         Self {
             api_version: info.api_version,
             driver_version: info.driver_version,
@@ -1230,6 +1240,8 @@ impl From<ffi::DeviceInfo> for DeviceInfo {
     }
 }
 
+// The shim NUL-terminates these fixed buffers; a missing terminator
+// yields an empty name rather than a read past the buffer.
 fn c_text(chars: &[std::ffi::c_char; 256]) -> String {
     let bytes = chars.map(|c| c.to_ne_bytes()[0]);
     CStr::from_bytes_until_nul(&bytes)
@@ -1244,6 +1256,7 @@ impl From<&ffi::Refusals> for Vec<RefusedDevice> {
             .iter()
             .map(|entry| RefusedDevice {
                 device_name: c_text(&entry.device_name),
+                enumeration_index: entry.enumeration_index,
                 reason: match entry.reason {
                     ffi::REFUSED_BY_CALLER => RefusalReason::Requested,
                     ffi::REFUSED_DEVICE_CREATION => RefusalReason::DeviceCreation,

@@ -8,59 +8,82 @@
 //! VK_DRIVER_FILES=a.json:b.json cargo test -p pinch64-rdp --test device_selection
 //! ```
 //!
-//! With fewer than two devices the tests that need them return early, saying
-//! so, rather than passing on a single device.
+//! Identical devices have the same name, so the tests follow each candidate
+//! by its position in the instance's enumeration. A refusal is applied after
+//! the candidate's renderer is complete, so a refused candidate also goes
+//! through the full teardown. With fewer than two devices the tests that need
+//! them return early, saying so, rather than passing on a single device.
 
-use pinch64_rdp::{RDRAM_BASE_BYTES, Rdp, RdpError, RefusalReason};
+use pinch64_rdp::{RDRAM_BASE_BYTES, Rdp, RdpError, RefusalReason, RefusedDevice, Selection};
 
-/// The enumerated candidates, found by refusing every one of them.
-fn candidates() -> Vec<String> {
-    let (result, refused) = Rdp::new_refusing(RDRAM_BASE_BYTES, u32::MAX);
+/// The candidates in preference order, found by refusing every one of them.
+fn candidates() -> Vec<RefusedDevice> {
+    let Selection {
+        result,
+        refused,
+        selected_index,
+    } = Rdp::new_refusing(RDRAM_BASE_BYTES, u32::MAX);
     assert_eq!(result.err(), Some(RdpError::DeviceUnsupported));
+    assert_eq!(selected_index, None);
     assert!(
         refused.iter().all(|r| r.reason == RefusalReason::Requested),
         "{refused:?}"
     );
-    refused.into_iter().map(|r| r.device_name).collect()
+    refused
 }
 
-fn two_candidates() -> Option<Vec<String>> {
-    let names = candidates();
-    if names.len() < 2 {
+fn two_candidates() -> Option<Vec<RefusedDevice>> {
+    let candidates = candidates();
+    if candidates.len() < 2 {
         eprintln!(
             "skipped: {} Vulkan device(s); point VK_DRIVER_FILES at two driver manifests",
-            names.len()
+            candidates.len()
         );
         return None;
     }
-    Some(names)
+    assert_ne!(
+        candidates[0].enumeration_index, candidates[1].enumeration_index,
+        "{candidates:?}"
+    );
+    Some(candidates)
 }
 
 #[test]
 fn the_first_supported_candidate_is_selected_without_refusals() {
-    let names = candidates();
-    assert!(!names.is_empty(), "no Vulkan device");
-    let (result, refused) = Rdp::new_refusing(RDRAM_BASE_BYTES, 0);
-    let rdp = result.unwrap();
-    assert!(refused.is_empty(), "{refused:?}");
+    let candidates = candidates();
+    assert!(!candidates.is_empty(), "no Vulkan device");
+    let selection = Rdp::new_refusing(RDRAM_BASE_BYTES, 0);
+    let rdp = selection.result.unwrap();
+    assert!(selection.refused.is_empty(), "{:?}", selection.refused);
     assert!(rdp.device().refused.is_empty());
-    assert_eq!(rdp.device().device_name, names[0]);
+    assert_eq!(rdp.device().device_name, candidates[0].device_name);
+    assert_eq!(
+        selection.selected_index,
+        Some(candidates[0].enumeration_index)
+    );
 }
 
 #[test]
 fn selection_moves_past_a_refused_candidate_and_reports_it() {
-    let Some(names) = two_candidates() else {
+    let Some(candidates) = two_candidates() else {
         return;
     };
-    let (result, refused) = Rdp::new_refusing(RDRAM_BASE_BYTES, 1);
+    let Selection {
+        result,
+        refused,
+        selected_index,
+    } = Rdp::new_refusing(RDRAM_BASE_BYTES, 1);
     let mut rdp = result.unwrap();
-    assert_eq!(refused.len(), 1, "{refused:?}");
-    assert_eq!(refused[0].device_name, names[0]);
-    assert_eq!(refused[0].reason, RefusalReason::Requested);
-    assert_eq!(rdp.device().device_name, names[1]);
+    assert_eq!(refused, candidates[..1], "{refused:?}");
+    assert_eq!(selected_index, Some(candidates[1].enumeration_index));
+    assert_eq!(rdp.device().device_name, candidates[1].device_name);
     assert_eq!(rdp.device().refused, refused);
     let shown = rdp.device().to_string();
-    assert!(shown.contains("; refused "), "{shown}");
+    let expected = format!(
+        "; refused {}: refused on request",
+        candidates[0].device_name
+    );
+    assert!(shown.contains(&expected), "{shown}");
     // The selected device renders, and a rebuild keeps the record.
     rdp = rdp.rebuild().unwrap();
     assert_eq!(rdp.device().refused, refused);
@@ -69,17 +92,20 @@ fn selection_moves_past_a_refused_candidate_and_reports_it() {
 
 #[test]
 fn refusing_every_candidate_reports_each_one() {
-    let Some(names) = two_candidates() else {
+    let Some(candidates) = two_candidates() else {
         return;
     };
-    let (result, refused) = Rdp::new_refusing(RDRAM_BASE_BYTES, 0b11);
-    if names.len() == 2 {
-        assert_eq!(result.err(), Some(RdpError::DeviceUnsupported));
-        let refused_names: Vec<_> = refused.iter().map(|r| r.device_name.clone()).collect();
-        assert_eq!(refused_names, names);
+    let selection = Rdp::new_refusing(RDRAM_BASE_BYTES, 0b11);
+    assert_eq!(selection.refused, candidates[..2]);
+    if candidates.len() == 2 {
+        assert_eq!(selection.result.err(), Some(RdpError::DeviceUnsupported));
+        assert_eq!(selection.selected_index, None);
     } else {
         // A third candidate is selected after both refusals.
-        assert_eq!(result.unwrap().device().device_name, names[2]);
-        assert_eq!(refused.len(), 2);
+        selection.result.unwrap();
+        assert_eq!(
+            selection.selected_index,
+            Some(candidates[2].enumeration_index)
+        );
     }
 }

@@ -70,16 +70,19 @@ enum p64_rdp_refusal_reason
 struct p64_rdp_refusal
 {
 	uint32_t reason;
-	uint32_t reserved;
+	// The candidate's position in the instance's physical device enumeration.
+	uint32_t enumeration_index;
 	char device_name[256];
 };
 
 // Candidates refused before a device was selected, in the order tried. `total`
 // counts every refusal; only the first P64_RDP_MAX_REFUSALS are described.
+// `selected_index` is the selected device's position in the enumeration, read
+// back from the created context, or UINT32_MAX when none was selected.
 struct p64_rdp_refusals
 {
 	uint32_t total;
-	uint32_t reserved;
+	uint32_t selected_index;
 	struct p64_rdp_refusal entries[P64_RDP_MAX_REFUSALS];
 };
 
@@ -92,10 +95,11 @@ struct p64_rdp_refusals
 // CPU, other; enumeration order within a type) until one creates a device
 // that meets paraLLEl-RDP's requirements. GRANITE_VULKAN_DEVICE_INDEX, when
 // it names an enumerated device, makes that device the only candidate. Bit i
-// of `refuse_mask` skips the i-th candidate in that order. `refusals` is
-// filled whatever the status; with no candidate left, the status is
-// P64_RDP_NO_DEVICE when none was enumerated and P64_RDP_DEVICE_UNSUPPORTED
-// otherwise.
+// of `refuse_mask` refuses the i-th candidate in that order after its
+// renderer is complete, standing in for a failed support check. After the
+// argument checks, `refusals` is filled whatever the status. With no
+// candidate left, the status is P64_RDP_DEVICE_UNSUPPORTED when some device
+// was created and then refused, and P64_RDP_NO_DEVICE otherwise.
 int p64_rdp_create(void *rdram, size_t rdram_size, size_t rdram_alignment, size_t hidden_rdram_size,
                    unsigned host_block_mode, unsigned host_tile_mode, uint32_t refuse_mask, p64_rdp **out,
                    struct p64_rdp_device_info *info, struct p64_rdp_refusals *refusals);

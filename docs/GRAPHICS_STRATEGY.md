@@ -117,14 +117,19 @@ discrete, integrated, CPU, then other types and devices below Vulkan 1.1,
 keeping enumeration order within a type. Each candidate gets its own instance,
 device and RDP processor. A candidate whose device cannot be created or that
 fails the RDP feature check is torn down and recorded, and the next one is
-tried. The selected device's info lists the refused candidates. When every
-candidate is refused the error is `DeviceUnsupported`, and `NoDevice` means
-none was enumerated. `GRANITE_VULKAN_DEVICE_INDEX` makes the named device the
-only candidate, so a diagnostic override never silently falls back.
+tried. The selected device's info lists the refused candidates. When some
+candidate's device was created and every candidate was refused, the error is
+`DeviceUnsupported`. `NoDevice` means none was enumerated or no candidate's
+device could be created, as before this search existed. An exception ends the
+search with its own status. `GRANITE_VULKAN_DEVICE_INDEX` makes the device it
+names the only candidate, so a diagnostic override never silently falls back.
 `crates/pinch64-rdp/tests/device_selection.rs` checks the decision in CI with
-two lavapipe manifests and a doc-hidden refusal mask: the first device is kept
-when it passes, a refused preferred device moves selection to the next, and
-refusing every candidate reports each one. The refusal mask stands in for an
+two lavapipe manifests and a doc-hidden refusal mask. The mask refuses a
+candidate after its renderer is complete, so the refused candidate goes
+through the full teardown, and the tests follow candidates by enumeration
+index read back from the selected device: the first device is kept when it
+passes, a refused preferred device moves selection to the next, and refusing
+every candidate reports each one. The refusal mask stands in for an
 unsupported device; an actual feature-check refusal and real multi-adapter
 outcomes still need hosts that have them. Libretro tests frontend authority
 and negotiated refusal behavior separately.

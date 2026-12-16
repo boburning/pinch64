@@ -63,25 +63,29 @@ pub(crate) const MAX_REFUSALS: usize = 8;
 #[derive(Clone, Copy)]
 pub(crate) struct Refusal {
     pub reason: u32,
-    pub reserved: u32,
+    pub enumeration_index: u32,
     pub device_name: [c_char; 256],
 }
 
 #[repr(C)]
 pub(crate) struct Refusals {
     pub total: u32,
-    pub reserved: u32,
+    pub selected_index: u32,
     pub entries: [Refusal; MAX_REFUSALS],
 }
+
+// shim.cpp checks the same sizes.
+const _: () =
+    assert!(std::mem::size_of::<Refusal>() == 264 && std::mem::size_of::<Refusals>() == 2120);
 
 impl Refusals {
     pub(crate) fn zeroed() -> Self {
         Self {
             total: 0,
-            reserved: 0,
+            selected_index: u32::MAX,
             entries: [Refusal {
                 reason: 0,
-                reserved: 0,
+                enumeration_index: 0,
                 device_name: [0; 256],
             }; MAX_REFUSALS],
         }
