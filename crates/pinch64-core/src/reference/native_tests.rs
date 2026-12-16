@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use super::NativeCpu;
+use super::{NativeCpu, decode_loop, probe};
 use crate::tlb::TlbOperation;
 use crate::{
     Access, CartridgeImage, DelaySlot, ExecutionExit, GuestTime, Machine, PhysicalAddress,
@@ -651,6 +651,7 @@ fn native_loop_preserves_sp_dma_beats_while_interrupts_are_masked() {
     let now = machine.observe_cpu().time.ticks();
     let mut reference = copy(&machine);
     let mut native = NativeCpu::default();
+    native.admission_probe = Some(Box::new(probe::AdmissionProbe::new(1)));
     assert_eq!(
         machine.run_native(budget(21), &mut native),
         reference.run(budget(21))
@@ -660,6 +661,10 @@ fn native_loop_preserves_sp_dma_beats_while_interrupts_are_masked() {
     assert!(rsp.dma_active());
     assert_eq!(rsp.read_local_word(SP_SAMPLE), Some(0xffff_ffff));
     assert_eq!(native.stats().entries, 0);
+    let probe = native.admission_probe.as_ref().unwrap();
+    assert!(probe.reasons[probe::SP_DMA] > 0);
+    assert_eq!(probe.reasons[probe::RSP_RUNNING], 0);
+    assert_eq!(probe.running_only, 0);
 
     assert_eq!(
         machine.run_native(budget(1), &mut native),
@@ -703,6 +708,7 @@ fn native_loop_preserves_cpu_clocked_rsp_progress_until_break() {
     let now = machine.observe_cpu().time.ticks();
     let mut reference = copy(&machine);
     let mut native = NativeCpu::default();
+    native.admission_probe = Some(Box::new(probe::AdmissionProbe::new(1)));
     // With no stalls, 24 CPU ticks supply 16 RSP ticks, and the next
     // three CPU ticks reach the eighteenth RSP instruction (the store).
     for (budget_ticks, elapsed, expected_sample) in [(24, 24, 0xffff_ffff), (3, 27, 0x1234)] {
@@ -719,6 +725,14 @@ fn native_loop_preserves_cpu_clocked_rsp_progress_until_break() {
         assert_eq!(machine.state_digest(), reference.state_digest());
     }
 
+    let probe = native.admission_probe.as_ref().unwrap();
+    assert!(probe.running_only > 0);
+    assert_eq!(probe.reasons[probe::SP_DMA], 0);
+    assert_eq!(
+        probe.shadow[probe::Shadow::DataLineReady as usize],
+        probe.running_only
+    );
+
     let request = budget(24);
     assert_eq!(
         machine.run_native(request, &mut native),
@@ -729,6 +743,182 @@ fn native_loop_preserves_cpu_clocked_rsp_progress_until_break() {
     assert_eq!(rsp.read_reg(SP_PC), Some(19 * 4));
     assert!(native.stats().entries > 0);
     assert_eq!(machine.state_digest(), reference.state_digest());
+}
+
+#[test]
+fn native_admission_probe_distinguishes_register_only_shape_from_an_earlier_request() {
+    let mut initial = boot_payload(&[
+        0x2408_0000, // addiu t0, zero, 0
+        0x2409_000a, // addiu t1, zero, 10
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0x2508_0001, // loop: addiu t0, t0, 1
+        0x1509_fffe, // bne t0, t1, loop
+        0,
+    ]);
+    initial.run(budget(3)); // Warm the loop before releasing the RSP.
+    assert_eq!(initial.observe_cpu().pc, LOOP_PC);
+    assert_eq!(initial.observe_cpu().register(8), Some(1));
+    let rsp = initial.rsp.as_mut().unwrap();
+    for index in 0..16 {
+        assert!(rsp.write_local_word(PhysicalAddress(0x0400_1000 + 4 * index), 0));
+    }
+    assert!(rsp.write_reg(PhysicalAddress(0x0408_0000), 0));
+    assert!(rsp.write_reg(PhysicalAddress(0x0404_0010), 0x008d)); // clear halt/broke, mask IRQ
+    assert!(rsp.cpu_clock_running());
+    assert!(!rsp.dma_active());
+
+    let event = GuestTime::from_ticks(initial.observe_cpu().time.ticks() + 5);
+    for (request, expected_register_only, expected_event) in [
+        (budget(9), 2, 0),
+        (
+            RunRequest {
+                event_at: Some(event),
+                ..budget(18)
+            },
+            0,
+            1,
+        ),
+    ] {
+        let mut found = copy(&initial);
+        let mut reference = copy(&initial);
+        let mut native = NativeCpu::default();
+        native.admission_probe = Some(Box::new(probe::AdmissionProbe::new(1)));
+        assert_eq!(
+            found.run_native(request, &mut native),
+            reference.run(request)
+        );
+        assert_eq!(found.state_digest(), reference.state_digest());
+        assert_eq!(native.stats().entries, 0);
+        let probe = native.admission_probe.as_ref().unwrap();
+        assert_eq!(
+            probe.shadow[probe::Shadow::RegisterOnly as usize],
+            expected_register_only
+        );
+        assert_eq!(probe.running_only, expected_register_only);
+        assert_eq!(probe.reasons[probe::REQUEST_EVENT], expected_event);
+        assert_eq!(
+            probe.reasons[probe::RSP_RUNNING],
+            expected_register_only + expected_event
+        );
+    }
+}
+
+#[test]
+fn native_likely_shadow_checks_a_warm_line_without_executing_generated_code() {
+    let mut initial = boot_payload(&[
+        0x3c08_8000, // lui t0, $8000
+        0x3508_2000, // ori t0, t0, $2000 (cached data word)
+        0x240b_0041, // addiu t3, zero, $41
+        0xad0b_0000, // sw t3, 0(t0)
+        0x2409_0005, // addiu t1, zero, 5
+        0x240d_0000, // addiu t5, zero, 0
+        0,
+        0,
+        0x8d0b_0000, // head: lw t3, 0(t0)
+        0x256b_0003, // addiu t3, t3, 3
+        0xad0b_0000, // sw t3, 0(t0)
+        0x2529_ffff, // addiu t1, t1, -1
+        0x5520_fffb, // bnel t1, zero, head
+        0x25ad_0007, // addiu t5, t5, 7 (only on taken paths)
+        0,           // stop before this instruction on fallthrough
+    ]);
+    initial.run(budget(6)); // Take one backedge in the reference path to warm both caches.
+    assert_eq!(initial.observe_cpu().pc, LOOP_PC);
+    assert_eq!(initial.observe_cpu().register(13), Some(7));
+    let start = initial.observe_cpu().time.ticks();
+
+    for (request, clear_boundary, rsp_only, expected_retired, expected_slot_total) in [
+        (
+            RunRequest {
+                stop_at: Some(VirtualAddress(LOOP_PC.0 + 24)),
+                ..budget(100)
+            },
+            3,
+            0,
+            23,
+            28,
+        ),
+        (budget(12), 0, 1, 12, 21),
+    ] {
+        for min_tick in [0, start + 6, start + 7] {
+            let mut found = copy(&initial);
+            if rsp_only > 0 {
+                let rsp = found.rsp.as_mut().unwrap();
+                for index in 0..16 {
+                    assert!(rsp.write_local_word(PhysicalAddress(0x0400_1000 + 4 * index), 0));
+                }
+                assert!(rsp.write_reg(PhysicalAddress(0x0408_0000), 0));
+                assert!(rsp.write_reg(PhysicalAddress(0x0404_0010), 0x008d));
+            }
+            let mut reference = copy(&found);
+            let mut native = NativeCpu::default();
+            let mut probe = probe::AdmissionProbe::new(1);
+            probe.min_tick = min_tick;
+            native.admission_probe = Some(Box::new(probe));
+            let report = found.run_native(request, &mut native);
+            assert_eq!(report, reference.run(request));
+            assert_eq!(report.retired, expected_retired);
+            assert_eq!(found.observe_cpu().time.ticks(), start + expected_retired);
+            assert_eq!(found.observe_cpu().register(13), Some(expected_slot_total));
+            assert_eq!(found.state_digest(), reference.state_digest());
+            assert_eq!(native.stats().entries, 0);
+            assert_eq!(native.stats().compiled_regions, 0);
+            let probe = native.admission_probe.as_ref().unwrap();
+            assert_eq!(
+                probe.likely_clear_boundary.outcomes[probe::Shadow::DataLineReady as usize],
+                clear_boundary - u64::from(clear_boundary > 0 && min_tick > start + 6)
+            );
+            assert_eq!(
+                probe.likely_rsp_only.outcomes[probe::Shadow::DataLineReady as usize],
+                rsp_only - u64::from(rsp_only > 0 && min_tick > start + 6)
+            );
+        }
+    }
+}
+
+#[test]
+fn native_likely_shadow_classifies_the_first_unsupported_side_control() {
+    use probe::DecodeRefusal::*;
+
+    let machine = boot_loop();
+    let cop0 = machine.cop0.as_ref().unwrap();
+    let end = VirtualAddress(LOOP_PC.0 + 24);
+    let ordinary = [
+        0x1520_0007, // bne t1, zero, outside loop
+        0x256b_0001, // addiu t3, t3, 1 (internal slot)
+        0,
+        0,
+        0x5520_fffb, // bnel t1, zero, loop head
+        0x25ad_0007, // addiu t5, t5, 7 (terminal slot)
+    ];
+    assert!(decode_loop(&ordinary, LOOP_PC, end, cop0, true).is_ok());
+    assert!(matches!(
+        decode_loop(&ordinary, LOOP_PC, end, cop0, false),
+        Err(TerminalBranchLikely)
+    ));
+
+    for (slot, word, expected) in [
+        (0, 0x5520_0007, SideLikely),     // first bnel, forward
+        (0, 0x0531_0007, SideLink),       // first bgezal, forward
+        (0, 0x0533_0007, SideLikelyLink), // first bgezall, forward
+        (0, 0x1520_ffff, SideTargetInRegion),
+        (1, 0x1520_0007, SideInvalidSlot), // branch in the first branch's slot
+        (2, 0x1520_0003, SideMultipleForwardExits), // another bne exits to index 6
+        (2, 0x1520_fffd, SideTargetInRegion), // another bne targets index 0
+        (2, 0x1520_fffc, SideTargetBeforeRegion),
+        (2, 0x0320_0008, SideOtherControl), // jr t9
+        (3, 0x1520_0007, SideInvalidSlot),  // terminal branch would be its slot
+    ] {
+        let mut words = ordinary;
+        words[slot] = word;
+        let outcome = decode_loop(&words, LOOP_PC, end, cop0, true);
+        assert_eq!(outcome.err(), Some(expected));
+    }
 }
 
 const MAPPED_LOOP: VirtualAddress = VirtualAddress(0x0040_0420);

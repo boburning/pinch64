@@ -84,6 +84,16 @@ impl DataCache {
     }
 
     #[cfg(feature = "native-cpu")]
+    pub(crate) fn hit(
+        &self,
+        address: VirtualAddress,
+        physical: PhysicalAddress,
+    ) -> Option<&DataLine> {
+        let line = &self.lines[Self::index(address)];
+        line.matches(physical).then_some(line)
+    }
+
+    #[cfg(feature = "native-cpu")]
     pub(crate) fn hit_mut(
         &mut self,
         address: VirtualAddress,

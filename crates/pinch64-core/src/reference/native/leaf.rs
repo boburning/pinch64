@@ -57,6 +57,17 @@ impl Machine {
         code: &CompiledLoop,
         limit: NonZeroU32,
     ) -> Option<(u32, LoopExit)> {
+        let mut data = self.peek_read_only_leaf(inputs)?;
+        let mut hi_lo = [self.hi_lo.hi, self.hi_lo.lo];
+        let result = code.run_with_hi_lo(&mut self.cpu.gpr, &mut hi_lo, &mut data, limit);
+        [self.hi_lo.hi, self.hi_lo.lo] = hi_lo;
+        Some(result)
+    }
+
+    pub(super) fn peek_read_only_leaf(
+        &self,
+        inputs: &[ReadWord],
+    ) -> Option<[u8; dcache::LINE_BYTES]> {
         let cop0 = self.cop0.as_ref()?;
         if cop0.watch_lo & 3 != 0 || self.mi_repeat_active() || self.mi_upper_active() {
             return None;
@@ -66,7 +77,7 @@ impl Machine {
         // cache. Copying hit words has no guest effect. A shared observation
         // deadline keeps them stable through the generated window.
         let layout = self.rdram_map();
-        let cache = self.dcache.as_mut()?;
+        let cache = self.dcache.as_ref()?;
         let mut data = [0; dcache::LINE_BYTES];
         for (source, bytes) in inputs.iter().zip(data.as_chunks_mut::<4>().0) {
             let address = VirtualAddress(
@@ -74,12 +85,9 @@ impl Machine {
             );
             let physical = Self::cached_kernel_physical(cop0, address, Access::Load)
                 .filter(|p| p.0.is_multiple_of(4) && layout.range(*p, 4).is_some())?;
-            bytes.copy_from_slice(&cache.hit_mut(address, physical)?.read::<4>(physical));
+            bytes.copy_from_slice(&cache.hit(address, physical)?.read::<4>(physical));
         }
-        let mut hi_lo = [self.hi_lo.hi, self.hi_lo.lo];
-        let result = code.run_with_hi_lo(&mut self.cpu.gpr, &mut hi_lo, &mut data, limit);
-        [self.hi_lo.hi, self.hi_lo.lo] = hi_lo;
-        Some(result)
+        Some(data)
     }
 }
 
