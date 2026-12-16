@@ -483,11 +483,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         ),
         None => None,
     };
-    let input_source = match &script {
-        Some((_, sha256)) => serde_json::json!({"source": "script", "script_sha256": sha256}),
-        None => serde_json::json!({"source": "neutral"}),
-    };
-    let script = script.map(|(script, _)| script);
+    let (script, script_sha256) = script.unzip();
     let initial_save = session.save().map(sha256_hex);
     let device = if options.render {
         Some(
@@ -1036,7 +1032,10 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                 "cartridge_sha256": cartridge_sha256,
                 "renderer": device,
                 "requested_fields": options.fields,
-                "input": input_source,
+                "input": match script_sha256 {
+                    Some(sha256) => serde_json::json!({"source": "script", "script_sha256": sha256}),
+                    None => serde_json::json!({"source": "default"}),
+                },
                 "fields": fields.iter().enumerate().map(|(index, field)| field.json(index)).collect::<Vec<_>>(),
                 "audio": {
                     "frames": audio_frames,

@@ -420,7 +420,7 @@ fn cpu_drawn_fields_report_the_declared_framebuffer() {
     assert_eq!(json["halt"], Value::Null);
     assert!(json.get("paks").is_none());
     assert!(json.get("input_sha256").is_none());
-    assert_eq!(json["input"], serde_json::json!({"source": "neutral"}));
+    assert_eq!(json["input"], serde_json::json!({"source": "default"}));
     assert_eq!(
         json["cartridge_sha256"],
         sha256_hex(&green_image()).as_str()
@@ -681,11 +681,10 @@ fn input_digest_covers_scripted_requests_in_order_until_an_early_stop() {
     // This guest programs the VI and never polls the controllers.
     let code = [video(), IDLE.to_vec()].concat();
     let rom = scratch.file("vi.z64", &image(&code, &[]));
-    let input = scratch.file(
-        "input.script",
-        b"0 none\n0 port 2 0x1234 -2 9\n0 port 4 0x0000 0 0\n\
-          1 0x0000 0 0\n1 port 2 none\n1 port 3 0xabcd 127 -128\nend 2\n",
-    );
+    // The comment is in the file's hash but delivers nothing.
+    let script = b"# raw bytes\n0 none\n0 port 2 0x1234 -2 9\n0 port 4 0x0000 0 0\n\
+          1 0x0000 0 0\n1 port 2 none\n1 port 3 0xabcd 127 -128\nend 2\n";
+    let input = scratch.file("input.script", script);
     let args = [
         "--fields",
         "2",
@@ -717,7 +716,7 @@ fn input_digest_covers_scripted_requests_in_order_until_an_early_stop() {
         full["input"],
         serde_json::json!({
             "source": "script",
-            "script_sha256": sha256_hex(&std::fs::read(&input).unwrap()),
+            "script_sha256": sha256_hex(script),
         })
     );
 
