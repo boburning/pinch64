@@ -1145,8 +1145,10 @@ Start in a fresh x64 Developer PowerShell with Ninja and the Qt SDK on
 from the [Windows PGO setup](#profile-guided-builds-on-windows).
 Use a short checkout path. SDL's nested MSBuild can exceed its path limit
 when writing tracking logs. This example keeps the experimental native CPU
-on across builds. Keep RSP selection, memory mode, graphics settings and
-the training sources fixed.
+on across builds. Current x64 Qt builds run compiled RSP blocks by default.
+To reproduce the earlier experiment's interpreted RSP, set
+`$env:PINCH64_NATIVE_RSP = '0'` before training and holdouts. Keep the
+chosen RSP mode, memory mode, graphics settings and training inputs fixed.
 
 ```powershell
 $ErrorActionPreference = 'Stop'
