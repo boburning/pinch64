@@ -709,13 +709,31 @@ done
 ```
 
 Repeat with `--arg=--roundtrip-after --arg="$cut"` and separate output
-paths. Require the same guest results for each image, including ordered
-trace tokens and final memory. Compare the native intervals within each
-image. Check generated work actually ran and no new compilation occurred
-under `stop` after the cut. For a block spanning the changed slot, check
-`changed_code` against the identical-slot control. An aggregate count
-cannot identify which generation ran. A later compilation at the same
-address must not count as reuse of an earlier rejected block.
+paths. The runner compares guest reports within each invocation. Its
+summaries omit the individual guest observations.
+
+For the uninterrupted versus restored check, keep both raw reports
+locally. Inside the same loop, after setting `cut` and `bytes`, run
+
+```sh
+"$exe" cartridge run --engine native --fields 24 --format json \
+  --replay-trace --memory "0x300000:$bytes" "$comparison/$image.z64" \
+  > "$comparison/$image-continuous.json"
+"$exe" cartridge run --engine native --fields 24 --format json \
+  --replay-trace --memory "0x300000:$bytes" --roundtrip-after "$cut" \
+  "$comparison/$image.z64" > "$comparison/$image-restored.json"
+```
+
+Require a successful restore at the requested boundary. Separate the
+`roundtrip` and `execution` records before comparing the rest, including
+each ordered trace token, final state digest and memory hash.
+
+Compare the native intervals within each image. Check generated work
+actually ran and no new compilation occurred under `stop` after the
+cut. For a block spanning the changed slot, check `changed_code`
+against the identical-slot control. An aggregate count cannot identify
+which generation ran. A later compilation at the same address must not
+count as reuse of an earlier rejected block.
 
 ### Recover capacity after instruction changes
 
