@@ -11,6 +11,8 @@
 #include "rdp_device.hpp"
 
 #include <algorithm>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <mutex>
@@ -25,6 +27,7 @@ struct p64_rdp
 	size_t hidden_rdram_size = 0;
 	bool host_access = false;
 	bool processor_work_pending = false;
+	bool close_pass_only = false;
 
 	// Each mapping still performs its own host cache maintenance. Reuse only
 	// the completed processor wait while no operation can enqueue more work.
@@ -103,6 +106,18 @@ extern "C" int p64_rdp_create(void *rdram, size_t rdram_size, size_t rdram_align
 		                                               RDP::COMMAND_PROCESSOR_FLAG_HOST_VISIBLE_TMEM_BIT));
 		if (!rdp->processor->device_is_supported())
 			return P64_RDP_DEVICE_UNSUPPORTED;
+		if (const char *mode = std::getenv("PINCH64_RDP_PASS_ONLY"))
+		{
+			if (std::strcmp(mode, "0") != 0 && std::strcmp(mode, "1") != 0)
+				return P64_RDP_INVALID_ARGUMENT;
+			rdp->close_pass_only = mode[0] == '1';
+			if (rdp->close_pass_only)
+			{
+				if (!rdp->processor->supports_pass_only_probe())
+					return P64_RDP_DEVICE_UNSUPPORTED;
+				std::fprintf(stderr, "Pinch64 RDP: pass closure only\n");
+			}
+		}
 		// Upstream decides between importing and mirroring internally (device support,
 		// PARALLEL_RDP_ALLOW_EXTERNAL_HOST, import success). Only an imported buffer maps
 		// back to the caller's own pages.
@@ -131,7 +146,12 @@ extern "C" void p64_rdp_destroy(p64_rdp *rdp)
 	{
 		// Retire all GPU and coherency work before the caller may free RDRAM.
 		if (rdp->processor)
+		{
 			rdp->processor->idle();
+#ifdef PINCH64_RDP_PASS_COUNTERS
+			rdp->processor->report_draw_pass_probe();
+#endif
+		}
 		rdp->processor.reset();
 		rdp->device.wait_idle();
 	}
@@ -168,7 +188,7 @@ extern "C" int p64_rdp_flush_commands(p64_rdp *rdp)
 	try
 	{
 		rdp->processor_work_pending = true;
-		rdp->processor->flush();
+		rdp->processor->flush_draw_pass(!rdp->close_pass_only);
 		return P64_RDP_OK;
 	}
 	catch (...)

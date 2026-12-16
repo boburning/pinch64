@@ -1,0 +1,145 @@
+diff --git a/rdp_common.hpp b/rdp_common.hpp
+index 4609e2c..fd2798d 100644
+--- a/rdp_common.hpp
++++ b/rdp_common.hpp
+@@ -42,6 +42,7 @@ enum class Op
+ 	MetaFlush = 2,
+ 	MetaIdle = 3,
+ 	MetaSetQuirks = 4,
++	MetaCloseDrawPass = 5,
+ 
+ 	FillTriangle = 0x08,
+ 	FillZBufferTriangle = 0x09,
+diff --git a/rdp_device.cpp b/rdp_device.cpp
+index aa0b318..cfc30cc 100644
+--- a/rdp_device.cpp
++++ b/rdp_device.cpp
+@@ -939,6 +939,26 @@ void CommandProcessor::enqueue_command_direct(unsigned, const uint32_t *words)
+ 		break;
+ 	}
+ 
++	case Op::MetaCloseDrawPass:
++	{
++#ifdef PINCH64_RDP_PASS_COUNTERS
++		auto &probe = renderer.pass_probe;
++		probe.close_requests++;
++		probe.requests_without_active_draw_submit +=
++			renderer.active_submissions.load(std::memory_order_relaxed) == 0;
++		uint64_t before = probe.render_command_buffers + probe.fence_only_submits;
++#endif
++		if (words[1])
++			renderer.flush_and_signal();
++		else
++			renderer.flush_queues();
++#ifdef PINCH64_RDP_PASS_COUNTERS
++		probe.requests_retaining_render_pass += renderer.stream.cmd && renderer.pending_render_passes != 0;
++		probe.submits_inside_request += probe.render_command_buffers + probe.fence_only_submits - before;
++#endif
++		break;
++	}
++
+ 	case Op::MetaIdle:
+ 	{
+ 		renderer.notify_idle_command_thread();
+@@ -1050,6 +1070,36 @@ void CommandProcessor::flush()
+ 	enqueue_command_inner(1, words);
+ }
+ 
++void CommandProcessor::flush_draw_pass(bool submit)
++{
++	const uint32_t words[2] = {uint32_t(Op::MetaCloseDrawPass) << 24, uint32_t(submit)};
++	enqueue_command_inner(2, words);
++}
++
++bool CommandProcessor::supports_pass_only_probe() const
++{
++	return renderer.get_scaling_factor() == 1 && !renderer.caps.super_sample_readback;
++}
++
++#ifdef PINCH64_RDP_PASS_COUNTERS
++void CommandProcessor::report_draw_pass_probe()
++{
++	drain_command_ring();
++	renderer.lock_command_processing();
++	auto probe = renderer.pass_probe;
++	renderer.unlock_command_processing();
++	LOGI("Pinch64 pass probe: close_requests=%llu requests_without_active_draw_submit=%llu "
++	     "requests_retaining_render_pass=%llu submits_inside_request=%llu "
++	     "render_command_buffers=%llu fence_only_submits=%llu\n",
++	     static_cast<unsigned long long>(probe.close_requests),
++	     static_cast<unsigned long long>(probe.requests_without_active_draw_submit),
++	     static_cast<unsigned long long>(probe.requests_retaining_render_pass),
++	     static_cast<unsigned long long>(probe.submits_inside_request),
++	     static_cast<unsigned long long>(probe.render_command_buffers),
++	     static_cast<unsigned long long>(probe.fence_only_submits));
++}
++#endif
++
+ uint64_t CommandProcessor::signal_timeline()
+ {
+ 	timeline_value++;
+diff --git a/rdp_device.hpp b/rdp_device.hpp
+index 9cef1e1..e945f70 100644
+--- a/rdp_device.hpp
++++ b/rdp_device.hpp
+@@ -131,6 +131,14 @@ public:
+ 	void idle();
+ 	void begin_frame_context();
+ 
++	// Close the first pass of a Pinch64 draw window. Even in pass-only mode,
++	// the existing renderer queue policies may submit it immediately.
++	void flush_draw_pass(bool submit);
++	bool supports_pass_only_probe() const;
++#ifdef PINCH64_RDP_PASS_COUNTERS
++	void report_draw_pass_probe();
++#endif
++
+ 	// Positions used by the RDP and VI noise shaders and VI blank transitions.
+ 	// Read after effect publication or replace on a newly rebuilt processor.
+ 	struct Continuation
+diff --git a/rdp_renderer.cpp b/rdp_renderer.cpp
+index ec822b5..adf37e7 100644
+--- a/rdp_renderer.cpp
++++ b/rdp_renderer.cpp
+@@ -2416,6 +2416,9 @@ void Renderer::submit_to_queue()
+ 		if (pending_host_visible_render_passes)
+ 		{
+ 			Vulkan::Fence fence;
++#ifdef PINCH64_RDP_PASS_COUNTERS
++			pass_probe.fence_only_submits++;
++#endif
+ 			device->submit_empty(Vulkan::CommandBuffer::Type::AsyncCompute, &fence);
+ 			enqueue_fence_wait(fence);
+ 		}
+@@ -2433,6 +2436,9 @@ void Renderer::submit_to_queue()
+ 	                    (need_host_barrier ? VK_ACCESS_HOST_READ_BIT : VK_ACCESS_TRANSFER_READ_BIT));
+ 
+ 	Vulkan::Fence fence;
++#ifdef PINCH64_RDP_PASS_COUNTERS
++	pass_probe.render_command_buffers++;
++#endif
+ 
+ 	if (is_host_coherent)
+ 	{
+diff --git a/rdp_renderer.hpp b/rdp_renderer.hpp
+index bfb8ec2..aeb8067 100644
+--- a/rdp_renderer.hpp
++++ b/rdp_renderer.hpp
+@@ -318,6 +318,17 @@ private:
+ 	uint32_t sync_indices_needs_flush = 0;
+ 	unsigned buffer_instance = 0;
+ 	uint32_t base_primitive_index = 0;
++#ifdef PINCH64_RDP_PASS_COUNTERS
++	struct
++	{
++		uint64_t close_requests = 0;
++		uint64_t requests_without_active_draw_submit = 0;
++		uint64_t requests_retaining_render_pass = 0;
++		uint64_t submits_inside_request = 0;
++		uint64_t render_command_buffers = 0;
++		uint64_t fence_only_submits = 0;
++	} pass_probe;
++#endif
+ 	unsigned pending_render_passes = 0;
+ 	unsigned pending_render_passes_upscaled = 0;
+ 	unsigned pending_primitives = 0;

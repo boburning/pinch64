@@ -1239,6 +1239,8 @@ mod rendered {
 
     #[test]
     fn rsp_draws_preserve_framebuffer_and_dma_feedback() {
+        use sha2::{Digest, Sha256};
+
         const STRIDE: u32 = 32 * 2;
         const DMA_ROW: u32 = 68 * STRIDE;
         const DMA_PIXELS: u32 = 0x003e_f801; // Blue (LSB 0) and red (LSB 1).
@@ -1379,6 +1381,14 @@ mod rendered {
             assert!(machine.read_hidden_rdram_for_rdp(dma + 8, &mut hidden));
             assert_eq!(hidden, [0, 3, 0, 3], "DMA halfword LSBs");
             assert_eq!(machine.rdp_state().unwrap().tmem[..8], untouched_dma);
+            let frame = session.frame().unwrap();
+            let scanout: [u8; 32] = Sha256::digest(frame.rgba.as_flattened()).into();
+            eprintln!(
+                "Pinch64 pass fixture: dma={dma:#x} state={:02x?} scanout={}x{}:{scanout:02x?}",
+                machine.state_digest(),
+                frame.width,
+                frame.height
+            );
         }
     }
 
