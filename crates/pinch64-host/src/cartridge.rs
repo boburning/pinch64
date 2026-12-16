@@ -290,6 +290,13 @@ const FREE64DOOM_V023: [u8; 32] = [
     0x73, 0xc7, 0x55, 0xab, 0x5a, 0xa7, 0x6b, 0x93, 0xdd, 0x05, 0x62, 0x45, 0xc1, 0xc3, 0x6f, 0xbe,
 ];
 
+const PORT_ONE_RUMBLE: [AutoPak; 4] = [
+    AutoPak::OptionalRumble,
+    AutoPak::Empty,
+    AutoPak::Empty,
+    AutoPak::Empty,
+];
+
 // Offline controller accessory recommendations v1. Provenance, rights and
 // reproduction: HARDWARE_RESEARCH.md, "Controller accessory recommendations".
 const AUTO_PAKS_V1: &[([u8; 32], [AutoPak; 4])] = &[
@@ -302,14 +309,15 @@ const AUTO_PAKS_V1: &[([u8; 32], [AutoPak; 4])] = &[
             AutoPak::Empty,
         ],
     ),
+    (VOIDSTRIDER64_V06A, PORT_ONE_RUMBLE),
     (
-        VOIDSTRIDER64_V06A,
+        // Star Fox 64, US revision 1, single-player Corneria.
         [
-            AutoPak::OptionalRumble,
-            AutoPak::Empty,
-            AutoPak::Empty,
-            AutoPak::Empty,
+            0x38, 0x5b, 0xcf, 0x19, 0x01, 0xed, 0x12, 0xfb, 0x11, 0x52, 0xf3, 0xc2, 0x27, 0xd1,
+            0x96, 0x8c, 0xc5, 0x4a, 0xe4, 0x1e, 0x85, 0x66, 0xda, 0x66, 0x69, 0x5d, 0xf7, 0x1a,
+            0xf4, 0x0a, 0x57, 0x3f,
         ],
+        PORT_ONE_RUMBLE,
     ),
     (
         // Driving Strikers 64 1.03 (release_103), Quick Match menus.
@@ -2034,13 +2042,35 @@ mod tests {
         assert!(REQUIRED_MEMORY_V1.windows(2).all(|pair| pair[0] < pair[1]));
     }
 
+    fn pak_digest(digest: &str) -> [u8; 32] {
+        assert_eq!(digest.len(), 64);
+        std::array::from_fn(|index| {
+            u8::from_str_radix(&digest[index * 2..index * 2 + 2], 16).unwrap()
+        })
+    }
+
     #[test]
     fn voidstrider_v06a_requires_expansion_and_offers_rumble_only_on_port_one() {
         let digest = "1be35dc8d27ebd803cfecb78e05f17c4d8ecb27542931070acb6917f035ead9b";
-        let mut sha256 = std::array::from_fn(|index| {
-            u8::from_str_radix(&digest[index * 2..index * 2 + 2], 16).unwrap()
-        });
+        let mut sha256 = pak_digest(digest);
         assert!(REQUIRED_MEMORY_V1.contains(&sha256));
+        assert_eq!(
+            AutoPak::for_cartridge(sha256),
+            [
+                AutoPak::OptionalRumble,
+                AutoPak::Empty,
+                AutoPak::Empty,
+                AutoPak::Empty,
+            ]
+        );
+        sha256[31] ^= 1;
+        assert_eq!(AutoPak::for_cartridge(sha256), [AutoPak::Empty; 4]);
+    }
+
+    #[test]
+    fn star_fox_64_us_revision_one_offers_rumble_only_on_port_one() {
+        let mut sha256 =
+            pak_digest("385bcf1901ed12fb1152f3c227d1968cc54ae41e8566da66695df71af40a573f");
         assert_eq!(
             AutoPak::for_cartridge(sha256),
             [
@@ -2057,9 +2087,7 @@ mod tests {
     #[test]
     fn auto_pak_recommends_rumble_for_driving_strikers_103() {
         let digest = "b1b8475b0b3d7ee0f9f554f1818305d347ebb0e5453918c0801d7788bf7b1185";
-        let sha256 = std::array::from_fn(|index| {
-            u8::from_str_radix(&digest[index * 2..index * 2 + 2], 16).unwrap()
-        });
+        let sha256 = pak_digest(digest);
         assert_eq!(AutoPak::for_cartridge(sha256), [AutoPak::OptionalRumble; 4]);
     }
 
