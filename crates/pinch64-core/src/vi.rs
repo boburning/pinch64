@@ -255,6 +255,20 @@ impl crate::Machine {
         self.run_to_vi_field_with(instruction_budget, Self::run)
     }
 
+    #[cfg(feature = "rdp-publication-probe")]
+    #[doc(hidden)]
+    pub fn probe_vi_request(&self, instruction_budget: u64) -> Option<crate::RunRequest> {
+        Some(self.vi_request(instruction_budget, self.vi.as_ref()?.next_line_tick()))
+    }
+
+    fn vi_request(&self, instruction_budget: u64, at: u64) -> crate::RunRequest {
+        crate::RunRequest {
+            stop_at: None,
+            instruction_budget,
+            event_at: Some(crate::GuestTime::from_ticks(at)),
+        }
+    }
+
     /// Run a cartridge to the next VI field with the opt-in CPU engine.
     #[cfg(feature = "native-cpu")]
     pub fn run_native_to_vi_field(
@@ -278,14 +292,7 @@ impl crate::Machine {
             // Line starts are scheduled a line ahead, so stopping at each
             // one observes every field start without a second clock.
             let at = self.vi.as_ref().expect("cartridge VI").next_line_tick();
-            let report = run(
-                self,
-                crate::RunRequest {
-                    stop_at: None,
-                    instruction_budget: instruction_budget - retired,
-                    event_at: Some(crate::GuestTime::from_ticks(at)),
-                },
-            );
+            let report = run(self, self.vi_request(instruction_budget - retired, at));
             retired += report.retired;
             let field = matches!(report.exit, crate::ExecutionExit::EventDue { .. })
                 && self.vi.as_ref().expect("cartridge VI").field_started_at(at);

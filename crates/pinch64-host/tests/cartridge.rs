@@ -1237,6 +1237,334 @@ mod rendered {
         );
     }
 
+    #[cfg(feature = "rdp-publication-probe")]
+    #[test]
+    fn pending_rsp_draw_can_reach_an_offset_load_or_stop_at_its_observer() {
+        use pinch64_core::RdpPublicationProbe;
+
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        enum Observer {
+            Load,
+            DpcFetch,
+            SyncFull,
+            StartupStall,
+        }
+
+        const LOAD_LIST: u32 = RDP_LIST + 0x40;
+        const SYNC_LIST: u32 = LOAD_LIST + 0x30;
+        const FILL_COLOR: u32 = 0xf801_07c0;
+        let draw = vec![
+            0x3f10_001f,
+            FB, // RGBA16 color image, width 32.
+            0x2d00_0000,
+            0x0007_c008, // Scissor (0, 0) to (31, 2).
+            0x2f30_0000,
+            0, // FILL cycle.
+            0x3700_0000,
+            FILL_COLOR,
+            0x3600_c000,
+            0, // Fill inclusive pixels (0, 0) through (3, 0).
+        ];
+        let load = vec![
+            0x2700_0000,
+            0, // SyncPipe.
+            0x3d10_001f,
+            FB - 8, // Texture image begins outside the framebuffer.
+            0x3510_0200,
+            0, // RGBA16 tile 0, stride one word.
+            0x3401_0000,
+            0x0001_c000, // Load s=4..7 at t=0.
+        ];
+
+        for observer in [
+            Observer::Load,
+            Observer::DpcFetch,
+            Observer::SyncFull,
+            Observer::StartupStall,
+        ] {
+            let mut rsp = Vec::new();
+            if observer != Observer::StartupStall {
+                // Let the CPU pay its startup stalls and warm the register loop.
+                rsp.extend([
+                    0x2403_0020, // addiu r3, zero, 32
+                    0x2463_ffff, // loop: addiu r3, r3, -1
+                    0x1460_fffe, // bne r3, zero, loop
+                    0,
+                ]);
+            }
+            let move_to_dpc = |rsp: &mut Vec<u32>, value: u32, mtc0: u32| {
+                rsp.extend([
+                    0x3c01_0000 | value >> 16,
+                    0x3421_0000 | (value & 0xffff),
+                    mtc0,
+                ]);
+            };
+            move_to_dpc(&mut rsp, RDP_LIST, 0x4081_4000); // DPC_START
+            move_to_dpc(&mut rsp, RDP_LIST + 4 * draw.len() as u32, 0x4081_4800); // DPC_END
+            rsp.extend([
+                0x4002_5800, // mfc0 r2, DPC_STATUS
+                0xac02_0000, // sw r2, 0(zero): status observation in DMEM
+                0x4004_5000, // mfc0 r4, DPC_CURRENT
+                0xac04_0004, // sw r4, 4(zero): current observation in DMEM
+            ]);
+            match observer {
+                Observer::Load | Observer::StartupStall => {}
+                Observer::DpcFetch => {
+                    // The alternating fill words themselves form a SET_FOG_COLOR
+                    // command, with the same value as its payload.
+                    move_to_dpc(&mut rsp, FB, 0x4081_4000);
+                    move_to_dpc(&mut rsp, FB + 8, 0x4081_4800);
+                }
+                Observer::SyncFull => {
+                    move_to_dpc(&mut rsp, SYNC_LIST, 0x4081_4000);
+                    move_to_dpc(&mut rsp, SYNC_LIST + 8, 0x4081_4800);
+                }
+            }
+            move_to_dpc(&mut rsp, LOAD_LIST, 0x4081_4000);
+            move_to_dpc(&mut rsp, LOAD_LIST + 8, 0x4081_4800); // SyncPipe only
+            move_to_dpc(&mut rsp, LOAD_LIST + 4 * load.len() as u32, 0x4081_4800);
+            rsp.push(0x0000_000d); // break
+
+            let mut guest = Guest::default().video();
+            guest.code.push(0x3c08_a010); // Uncached framebuffer.
+            for offset in [0xfff8, 0xfffc, 0, 4, 8, 12] {
+                guest.code.extend(store(offset, 0x5a5a_5a5a));
+            }
+            guest.code.push(0x3c08_a400); // SP IMEM is at offset 0x1000.
+            for (index, word) in rsp.iter().enumerate() {
+                guest.code.extend(store(0x1000 + 4 * index as u32, *word));
+            }
+            guest.code.extend([
+                0x3c0f_8010, // t7 = cached framebuffer
+                0x8df8_0000, // Warm the cache line with the RAM sentinel.
+                0x240e_0000, // t6 = count of executed likely slots.
+            ]);
+            let cpu_loop = SEGMENT / 4 + guest.code.len() as u32 + 6;
+            guest.code.extend([
+                0x3c08_a408,            // t0 = SP_PC
+                0xad00_0000,            // sw zero, 0(t0)
+                0x3c08_a404,            // t0 = SP_STATUS block
+                0x240a_0080,            // t2 = 128
+                0x3409_0005,            // t1 = CLR_HALT | CLR_BROKE
+                0xad09_0010,            // Release the CPU-clocked RSP.
+                0x254a_ffff,            // addiu t2, t2, -1
+                0x5140_0005,            // beql t2, zero, done
+                0x25ce_0001,            // Increment t6 only if the branch is taken.
+                0x8df8_0000,            // Load the old cached framebuffer word.
+                0xade9_0008,            // Write the same cache line, with no writeback.
+                0x0800_0000 | cpu_loop, // j loop
+                0,                      // nop (slot)
+                0x8df9_0008,            // Read the dirty cache word after publication.
+                0x3c08_a400,            // t0 = DMEM
+                0x8d0b_0000,            // lw t3, 0(t0): observed DPC_STATUS
+                0x8d0c_0004,            // lw t4, 4(t0): observed DPC_CURRENT
+                0x3c08_a430,            // t0 = MI
+                0x8d0d_0008,            // lw t5, 8(t0): MI_INTR
+            ]);
+            let stop = VirtualAddress(
+                0xffff_ffff_8000_0000 | u64::from(SEGMENT + 4 * guest.code.len() as u32),
+            );
+            guest.data.push((RDP_LIST, draw.clone()));
+            guest.data.push((LOAD_LIST, load.clone()));
+            guest.data.push((SYNC_LIST, vec![0x2900_0000, 0])); // SyncFull.
+            let guest = guest.idle();
+
+            let mut observations = Vec::new();
+            for experimental in [false, true] {
+                let mut session = guest.boot();
+                let renderer = Renderer::new().unwrap();
+                eprintln!("paraLLEl-RDP device: {}", renderer.rdp().device());
+                assert!(session.attach_renderer(renderer));
+                let (run, probe) = session
+                    .run_rdp_publication_case(
+                        RunRequest {
+                            stop_at: Some(stop),
+                            instruction_budget: 2_000_000,
+                            event_at: None,
+                        },
+                        experimental,
+                    )
+                    .unwrap();
+                assert_eq!(run.exit, ExecutionExit::ReachedPc);
+                if experimental {
+                    let admitted = match (observer, probe) {
+                        (Observer::Load, Some(RdpPublicationProbe::Load(retired)))
+                        | (
+                            Observer::DpcFetch,
+                            Some(RdpPublicationProbe::BeforeDpcFetch(retired)),
+                        )
+                        | (
+                            Observer::SyncFull,
+                            Some(RdpPublicationProbe::BeforeRspEffect(
+                                retired,
+                                pinch64_core::RdpPublicationRspStop::DpcCommand(0x29),
+                            )),
+                        ) => retired,
+                        (Observer::StartupStall, Some(RdpPublicationProbe::Load(0))) => 0,
+                        _ => panic!("wrong publication path {probe:?} for {observer:?}"),
+                    };
+                    assert!(admitted > 0 || observer == Observer::StartupStall);
+                    eprintln!("pending draw observation: {probe:?}, {observer:?}");
+                }
+                let machine = session.machine();
+                let pixels = [0xf8, 0x01, 0x07, 0xc0, 0xf8, 0x01, 0x07, 0xc0];
+                let mut color = [0x5a; 24];
+                color[8..16].copy_from_slice(&pixels);
+                assert_eq!(
+                    machine.observe_bytes(PhysicalAddress(FB - 8), 24),
+                    Some(color.as_slice())
+                );
+                let mut hidden = [0; 4];
+                assert!(machine.read_hidden_rdram_for_rdp(FB, &mut hidden));
+                assert_eq!(hidden, [3, 0, 3, 0]);
+                let state = machine.rdp_state().unwrap();
+                assert_eq!(state.tmem[..8], pixels);
+                assert_eq!(
+                    state.commands.contains(&[FILL_COLOR, FILL_COLOR]),
+                    observer == Observer::DpcFetch
+                );
+                assert_eq!(machine.observe_cpu().register(11), Some(0xa8));
+                assert_eq!(machine.observe_cpu().register(14), Some(1));
+                assert_eq!(machine.observe_cpu().register(24), Some(0x5a5a_5a5a));
+                assert_eq!(machine.observe_cpu().register(25), Some(5));
+                assert_eq!(
+                    machine.observe_cpu().register(12),
+                    Some(u64::from(RDP_LIST) + 4 * draw.len() as u64)
+                );
+                assert_eq!(
+                    machine.observe_cpu().register(13).unwrap() & 0x20 != 0,
+                    observer == Observer::SyncFull
+                );
+                let at_stop = (run, machine.observe_cpu().time, machine.state_digest());
+                // Resume through the ordinary cartridge field path after the
+                // explicit request, with a clean, publishable machine.
+                assert!(session.snapshot().is_some());
+                assert_eq!(
+                    session.run_field(ControllerState::default()),
+                    CartridgeField::Field
+                );
+                let frame = session.frame().unwrap();
+                observations.push((
+                    at_stop,
+                    session.machine().state_digest(),
+                    frame.width,
+                    frame.height,
+                    frame.rgba.clone(),
+                ));
+            }
+            assert_eq!(observations[0], observations[1]);
+            let mut field_probe = guest.boot();
+            assert!(field_probe.attach_renderer(Renderer::new().unwrap()));
+            field_probe.enable_rdp_publication_probe();
+            assert_eq!(
+                field_probe.run_field(ControllerState::default()),
+                CartridgeField::Field
+            );
+            let stats = field_probe.finish_rdp_publication_probe();
+            if observer == Observer::StartupStall {
+                assert_eq!(stats.bursts_with_stall_ticks, 1);
+                assert!(stats.stall_ticks > 0);
+                assert_eq!(stats.combined_with_stall_ticks, 1);
+                assert_eq!(stats.bursts.get(&RdpPublicationProbe::Load(0)), Some(&1));
+            } else {
+                let paths: Vec<_> = stats.bursts.keys().copied().collect();
+                assert!(
+                    matches!(
+                        (observer, paths.as_slice()),
+                        (Observer::Load, [RdpPublicationProbe::Load(_)])
+                            | (Observer::DpcFetch, [RdpPublicationProbe::BeforeDpcFetch(_)])
+                            | (
+                                Observer::SyncFull,
+                                [RdpPublicationProbe::BeforeRspEffect(
+                                    _,
+                                    pinch64_core::RdpPublicationRspStop::DpcCommand(0x29)
+                                )]
+                            )
+                    ),
+                    "wrong ordinary field path {observer:?}, {stats:?}"
+                );
+                assert_eq!(stats.stall_ticks, 0);
+            }
+            eprintln!("ordinary field pending draw {observer:?}: {stats:?}");
+            let (_, digest, width, height, rgba) = &observations[0];
+            let scanout = field_probe.frame().unwrap();
+            assert_eq!(field_probe.machine().state_digest(), *digest);
+            assert_eq!((scanout.width, scanout.height), (*width, *height));
+            assert!(scanout.rgba == *rgba);
+        }
+    }
+
+    #[cfg(feature = "rdp-publication-probe")]
+    #[test]
+    #[ignore = "requires the pinned libdragon RDPQ Demo and an actual Vulkan backend"]
+    fn public_rdpq_demo_one_pending_draw_matches_serial_fields() {
+        use sha2::{Digest, Sha256};
+
+        let hex = |bytes: &[u8]| {
+            bytes
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>()
+        };
+        let rom = std::fs::read(std::env::var_os("PINCH64_PROBE_RDPQ_DEMO").unwrap()).unwrap();
+        assert_eq!(
+            hex(&Sha256::digest(&rom)),
+            "51727e41a1440a0007776e702c7923a2f23d6496948f5e37c8d676aa98b08509"
+        );
+        let mut serial = CartridgeSession::boot(rom.clone(), None).unwrap();
+        let mut experimental = CartridgeSession::boot(rom, None).unwrap();
+        for session in [&mut serial, &mut experimental] {
+            let renderer = Renderer::new().unwrap();
+            eprintln!("paraLLEl-RDP device: {}", renderer.rdp().device());
+            assert!(session.attach_renderer(renderer));
+        }
+        experimental.enable_rdp_publication_probe();
+        for field in 1..=27 {
+            if field == 27 {
+                let stats = experimental.finish_rdp_publication_probe();
+                assert!(stats.publications > 0);
+                assert!(!stats.bursts.is_empty());
+                eprintln!("one pending publication: {stats:?}");
+                assert!(experimental.snapshot().is_some());
+            }
+            for session in [&mut serial, &mut experimental] {
+                assert_eq!(
+                    session.run_field(ControllerState::default()),
+                    CartridgeField::Field,
+                    "field {field}"
+                );
+            }
+            assert_eq!(
+                serial.take_audio(),
+                experimental.take_audio(),
+                "field {field}"
+            );
+            assert_eq!(serial.save(), experimental.save(), "field {field}");
+            let a = serial.frame().unwrap();
+            let b = experimental.frame().unwrap();
+            assert_eq!((a.width, a.height), (b.width, b.height), "field {field}");
+            assert!(a.rgba == b.rgba, "scanout field {field}");
+            let serial_state = serial.machine().state_digest();
+            assert_eq!(
+                serial_state,
+                experimental.machine().state_digest(),
+                "field {field}"
+            );
+            let ticks = serial.machine().observe_cpu().time.ticks();
+            assert_eq!(ticks, experimental.machine().observe_cpu().time.ticks());
+            let rgb: Vec<_> = a
+                .rgba
+                .iter()
+                .flat_map(|[r, g, b, _]| [*r, *g, *b])
+                .collect();
+            eprintln!(
+                "field {field}: ticks {ticks}, state {}, RGB {}",
+                hex(&serial_state),
+                hex(&Sha256::digest(&rgb))
+            );
+        }
+    }
+
     /// Boot a guest that submits `list` once, then idles.
     fn submit_once(list: Vec<u32>) -> CartridgeSession {
         let mut guest = Guest::default().video();

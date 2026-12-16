@@ -56,6 +56,9 @@ pub use m1::{
     GameBoyCartridge, GameBoyCartridgeError, GameBoyClock, GameBoyMapper, SnapshotError,
     VideoError, VideoFrame,
 };
+#[cfg(feature = "rdp-publication-probe")]
+pub use reference::{RdpPublicationCpuStop, RdpPublicationProbe, RdpPublicationRspStop};
+
 pub use machine::{CpuObservation, DelaySlot, GuestTime, Machine, PhysicalAddress, VirtualAddress};
 
 pub use ri::ExpansionPakError;

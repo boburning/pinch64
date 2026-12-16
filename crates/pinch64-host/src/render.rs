@@ -321,20 +321,94 @@ impl Renderer {
 
     /// Render the pending submission and complete it with every changed byte.
     pub(crate) fn complete(&mut self, machine: &mut Machine) -> Result<(), RenderError> {
+        let capture = Self::take_complete_capture(machine)?;
+        self.sync(machine)?;
+        let targets = self.enqueue_capture(&capture)?;
+        self.publish(machine, targets)
+    }
+
+    fn take_complete_capture(
+        machine: &mut Machine,
+    ) -> Result<pinch64_core::RdpCapture, RenderError> {
         let capture = machine
             .take_rdp_commands()
             .expect("a cartridge machine has the RDP command interface");
         if capture.incomplete {
             return Err(RenderError::IncompleteCapture);
         }
-        self.sync(machine)?;
+        Ok(capture)
+    }
+
+    fn enqueue_capture(
+        &mut self,
+        capture: &pinch64_core::RdpCapture,
+    ) -> Result<Vec<Range<usize>>, RenderError> {
         // From here until the mirrors take the readback, they may not match.
         self.synced = false;
         for command in &capture.commands {
             self.targets.observe(command);
             self.rdp.command(command).map_err(RenderError::Command)?;
         }
-        let targets = self.targets.take(self.rdram.len());
+        Ok(self.targets.take(self.rdram.len()))
+    }
+
+    #[cfg(feature = "rdp-publication-probe")]
+    pub(crate) fn complete_with_probe(
+        &mut self,
+        machine: &mut Machine,
+        request: pinch64_core::RunRequest,
+    ) -> Result<Option<(pinch64_core::RdpPublicationProbe, u64)>, RenderError> {
+        let capture = Self::take_complete_capture(machine)?;
+        let mut draw = false;
+        let draw_only = capture
+            .commands
+            .iter()
+            .all(|command| match (command[0] >> 24) & 63 {
+                0x08..=0x0f | 0x24 | 0x25 | 0x36 => {
+                    draw = true;
+                    true
+                }
+                0x00 | 0x26..=0x28 | 0x2a..=0x2f | 0x32 | 0x35 | 0x37..=0x3f => true,
+                _ => false,
+            });
+        let eligible = draw_only && draw && machine.can_probe_rsp_draw_publication();
+        self.sync(machine)?;
+        let targets = self.enqueue_capture(&capture)?;
+        let observed = if eligible && !targets.is_empty() {
+            self.rdp.probe_flush().map_err(RenderError::Renderer)?;
+            let (observed, stall_ticks) = machine.probe_pending_rsp_draw(request, &targets);
+            assert!(
+                machine
+                    .take_rdram_writes_for_rdp()
+                    .is_some_and(|written| written.is_empty()),
+                "the pending draw burst must retain identity and make no backing writes"
+            );
+            if matches!(observed, pinch64_core::RdpPublicationProbe::Load(_)) {
+                // No admitted guest step touched backing RDRAM. The old draw is
+                // already flushed, and the Load Tile reads its renderer version.
+                let load = Self::take_complete_capture(machine)?;
+                assert_eq!(
+                    load.commands
+                        .iter()
+                        .filter(|command| (command[0] >> 24) & 63 == 0x34)
+                        .count(),
+                    1,
+                );
+                assert!(self.enqueue_capture(&load)?.is_empty());
+            }
+            Some((observed, stall_ticks))
+        } else {
+            None
+        };
+        self.publish(machine, targets)?;
+        Ok(observed)
+    }
+
+    fn publish(
+        &mut self,
+        machine: &mut Machine,
+        targets: Vec<Range<usize>>,
+    ) -> Result<(), RenderError> {
         {
             let access = self.rdp.rdram().map_err(RenderError::Renderer)?;
             for range in &targets {

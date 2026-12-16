@@ -173,6 +173,14 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         None
     };
 
+    #[cfg(feature = "rdp-publication-probe")]
+    let publication_probe =
+        options.render && std::env::var_os("PINCH64_PENDING_DRAW_PROBE").is_some();
+    #[cfg(feature = "rdp-publication-probe")]
+    if publication_probe {
+        session.enable_rdp_publication_probe();
+    }
+
     #[cfg(feature = "native-cpu")]
     let mut native = options.native_cpu.then(pinch64_core::NativeCpu::default);
     let mut fields = Vec::new();
@@ -272,6 +280,14 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         if halt.is_some() || found_output {
             break;
         }
+    }
+
+    #[cfg(feature = "rdp-publication-probe")]
+    if publication_probe {
+        eprintln!(
+            "RDP_PENDING_DRAW {:?}",
+            session.finish_rdp_publication_probe()
+        );
     }
 
     // `None` marks a range that is not observable guest memory, such as one

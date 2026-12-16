@@ -358,7 +358,7 @@ impl Operand {
         }
     }
 
-    fn evaluate(self, registers: &[u64; 32]) -> u64 {
+    pub(crate) fn evaluate(self, registers: &[u64; 32]) -> u64 {
         match self {
             Self::Constant(value) => value,
             Self::Register(index) => registers[index],

@@ -472,8 +472,20 @@ impl Dpc {
         register: u32,
         value: u32,
         time: GuestTime,
+        fetch: impl FnMut(u32, bool) -> Option<[u8; 8]>,
+        submitter: Submitter,
+    ) -> bool {
+        self.write_inner(register, value, time, fetch, submitter, None)
+    }
+
+    fn write_inner(
+        &mut self,
+        register: u32,
+        value: u32,
+        time: GuestTime,
         mut fetch: impl FnMut(u32, bool) -> Option<[u8; 8]>,
         submitter: Submitter,
+        pending_draw_load: Option<(&mut bool, &mut Option<u8>)>,
     ) -> bool {
         let mut cursor = self.cursor;
         let (mut xbus, mut freeze, mut flush) = (self.xbus, self.freeze, self.flush);
@@ -565,11 +577,52 @@ impl Dpc {
         if rdram_access && self.output == RdpOutput::Unavailable {
             return false;
         }
-        debug_assert_eq!(
-            self.stage,
-            OutputStage::Idle,
-            "the run loop finishes a submission's tick before another store"
-        );
+        if let Some((load, blocked_opcode)) = pending_draw_load {
+            if self.stage != (OutputStage::Pending { tail_owed: false })
+                || submitter != Submitter::Rsp
+                || self.capture.incomplete
+            {
+                return false;
+            }
+            // Inspect the same framed commands the ordinary write will commit.
+            // A partial END or state-only command can proceed. At most one Load
+            // Tile can join the outstanding draw, and SyncFull must wait.
+            let mut words = self.partial.len();
+            let mut opcode = self.partial.first().map_or(0, |word| word >> 24 & 0x3f);
+            let mut exactly_one_tile = false;
+            let mut captured = self.captured_doublewords;
+            for bytes in &data {
+                if words == 0 {
+                    opcode = u32::from(bytes[0]) & 0x3f;
+                }
+                words += 2;
+                if words == command_doublewords(opcode) * 2 {
+                    captured += words / 2;
+                    if captured > CAPTURE_DOUBLEWORDS {
+                        return false;
+                    }
+                    if opcode == SYNC_FULL {
+                        *blocked_opcode = Some(opcode as u8);
+                        return false;
+                    }
+                    if accesses_rdram(opcode) {
+                        if opcode != 0x34 || exactly_one_tile {
+                            *blocked_opcode = Some(opcode as u8);
+                            return false;
+                        }
+                        exactly_one_tile = true;
+                    }
+                    words = 0;
+                }
+            }
+            *load = exactly_one_tile;
+        } else {
+            debug_assert_eq!(
+                self.stage,
+                OutputStage::Idle,
+                "the run loop finishes a submission's tick before another store"
+            );
+        }
         if rdram_access {
             self.stage = OutputStage::Pending {
                 tail_owed: submitter == Submitter::Cpu,
@@ -744,6 +797,18 @@ impl crate::Machine {
     /// Whether a submission's RDRAM effects await [`Self::complete_rdp`].
     pub fn rdp_output_pending(&self) -> bool {
         self.dp.as_ref().is_some_and(Dpc::output_pending)
+    }
+
+    #[cfg(feature = "rdp-publication-probe")]
+    #[doc(hidden)]
+    pub fn can_probe_rsp_draw_publication(&self) -> bool {
+        self.dp.as_ref().is_some_and(|dp| {
+            dp.stage == (OutputStage::Pending { tail_owed: false }) && !dp.freeze && !dp.flush
+        }) && self
+            .rsp
+            .as_ref()
+            .is_some_and(|rsp| !rsp.dma_active() && !rsp.cpu_clock_tick_pending())
+            && self.rdp_rdram_map().is_identity(self.ram.len())
     }
 
     /// The RDRAM map the RDP uses: the one its submitting store saw when it
@@ -960,6 +1025,14 @@ impl crate::Machine {
                 ram: &self.ram,
                 layout,
                 time: self.cpu.time,
+                #[cfg(feature = "rdp-publication-probe")]
+                probe_ranges: None,
+                #[cfg(feature = "rdp-publication-probe")]
+                probe_load: false,
+                #[cfg(feature = "rdp-publication-probe")]
+                probe_blocked_opcode: None,
+                #[cfg(feature = "rdp-publication-probe")]
+                probe_conflicting_fetch: false,
             },
         ))
     }
@@ -971,10 +1044,27 @@ pub(crate) struct DpcBus<'a> {
     ram: &'a [u8],
     layout: crate::ri::RdramMap,
     time: GuestTime,
+    #[cfg(feature = "rdp-publication-probe")]
+    pub(crate) probe_ranges: Option<&'a [std::ops::Range<usize>]>,
+    #[cfg(feature = "rdp-publication-probe")]
+    pub(crate) probe_load: bool,
+    #[cfg(feature = "rdp-publication-probe")]
+    pub(crate) probe_blocked_opcode: Option<u8>,
+    #[cfg(feature = "rdp-publication-probe")]
+    pub(crate) probe_conflicting_fetch: bool,
 }
 
 impl crate::rsp::DpcPort for DpcBus<'_> {
+    #[cfg(feature = "rdp-publication-probe")]
+    fn publication_probe_active(&self) -> bool {
+        self.probe_ranges.is_some()
+    }
+
     fn read(&mut self, register: u32) -> Option<u32> {
+        #[cfg(feature = "rdp-publication-probe")]
+        if self.probe_ranges.is_some() && !matches!(register, 0x08 | 0x0c) {
+            return None;
+        }
         // The interface documentation only qualifies DPC_CLOCK as an RSP counter.
         if matches!(register, 0x14 | 0x18 | 0x1c) {
             return None;
@@ -987,6 +1077,36 @@ impl crate::rsp::DpcPort for DpcBus<'_> {
         let Some(dp) = self.dp.as_mut() else {
             return false;
         };
+        #[cfg(feature = "rdp-publication-probe")]
+        if let Some(ranges) = self.probe_ranges {
+            if !matches!(register, 0x00 | 0x04) || !layout.is_identity(ram.len()) {
+                return false;
+            }
+            let mut conflict = false;
+            let guarded_fetch = |address: u32, xbus: bool| {
+                if !xbus {
+                    let read = layout.range(crate::PhysicalAddress(address), 8)?;
+                    if ranges
+                        .iter()
+                        .any(|draw| read.start < draw.end && draw.start < read.end)
+                    {
+                        conflict = true;
+                        return None;
+                    }
+                }
+                fetch_doubleword(address, xbus, Some(dmem), ram, layout)
+            };
+            let accepted = dp.write_inner(
+                register,
+                value,
+                self.time,
+                guarded_fetch,
+                Submitter::Rsp,
+                Some((&mut self.probe_load, &mut self.probe_blocked_opcode)),
+            );
+            self.probe_conflicting_fetch = conflict;
+            return accepted;
+        }
         let fetch =
             |address: u32, xbus: bool| fetch_doubleword(address, xbus, Some(dmem), ram, layout);
         dp.write(register, value, self.time, fetch, Submitter::Rsp)
