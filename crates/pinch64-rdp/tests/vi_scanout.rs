@@ -369,6 +369,50 @@ fn each_scanout_follows_the_vi_mode_programmed_for_it() {
 }
 
 #[test]
+fn interlaced_fields_from_alternate_lines_weave_in_order() {
+    // libdragon e356bf3 (`display.c`, `__display_callback`) drives 480-line
+    // interlaced output this way: SERRATE, Y_SCALE 0x800 (`VI_Y_SCALE_SET(480)`
+    // in `vi.h`), and each field's origin one framebuffer line further on
+    // when V_CURRENT bit 0 reads clear. Each field fetches every other
+    // framebuffer line. Together the two fields must put framebuffer row r on
+    // serrated canvas row r + (V_START - 34) in both fields, so the weave
+    // keeps the framebuffer's row order. The rows between, which the
+    // deinterlace pass interpolates, are left to
+    // `deinterlaced_rows_round_halves_up`.
+    let mut rdp = renderer();
+    write_pattern(&mut rdp, 480);
+    program_vi(&mut rdp, TYPE_16 | AA_REPLICATE | SERRATE);
+    rdp.set_vi_register(ViRegister::YScale, 0x800).unwrap();
+    let first_column = H_START - CANVAS_H;
+    let columns = first_column + LEFT_EDGE..first_column + (H_END - H_START) - RIGHT_EDGE;
+    // A serrated canvas row is one half-line, counted from VI_V_OFFSET_NTSC.
+    let offset = V_START - CANVAS_V;
+    // The active window holds (V_END - V_START) / 2 lines per field.
+    let field_lines = (V_END - V_START) / 2;
+    for field in [0, 1] {
+        let parity = 1 - field;
+        let origin = FB + parity * FB_WIDTH * 2;
+        rdp.set_vi_register(ViRegister::Origin, origin).unwrap();
+        rdp.set_vi_register(ViRegister::VCurrent, field).unwrap();
+        let scanout = rdp.scanout().unwrap();
+        assert_eq!((scanout.width, scanout.height), (640, 480));
+        let mut mismatches = 0;
+        for line in 0..field_lines {
+            let source = 2 * line + parity;
+            for x in columns.clone() {
+                let expected = expected5(pattern(x - first_column, source));
+                let actual = channels5(scanout.pixel(x, source + offset));
+                mismatches += usize::from(actual != expected);
+            }
+        }
+        assert_eq!(
+            mismatches, 0,
+            "field {field}: framebuffer row r must be canvas row r + {offset}"
+        );
+    }
+}
+
+#[test]
 fn steady_blank_type_outputs_no_image() {
     let mut rdp = renderer();
     write_pattern(&mut rdp, 240);
