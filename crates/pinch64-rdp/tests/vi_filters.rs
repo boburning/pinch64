@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! VI resampling, gamma, dither and antialiasing filter fixtures executed by
-//! paraLLEl-RDP on a real Vulkan device, against arithmetic from a separately
-//! written software renderer.
+//! VI resampling, gamma, dither, antialiasing and divot filter fixtures
+//! executed by paraLLEl-RDP on a real Vulkan device, against arithmetic from a
+//! separately written software renderer.
 //!
 //! Registers follow N64brew "Video Interface", revision 5791
 //! (<https://n64brew.dev/wiki/Video_Interface?oldid=5791>): VI_CTRL TYPE 3 is
@@ -40,7 +40,9 @@
 //! observes the `+ 4` rounding (`video_filter32`, coverage in alpha bits
 //! 7:5). AA modes 0 and 1 differ only in fetch policy, and both renderers
 //! decode them alike, so the 16-bit fixture runs both but cannot tell them
-//! apart.
+//! apart. The divot filter (`vi/divot.c`, VI_CTRL bit 4) then replaces each
+//! channel of an antialiased pixel with the median of it and its antialiased
+//! left and right neighbors, unless all three are fully covered.
 //!
 //! paraLLEl-RDP's VI was written against angrylion and upstream's
 //! vi-conformance compares the two, so a match here shows Pinch64's build,
@@ -496,4 +498,50 @@ fn antialiasing_32_bit_rounds_and_follows_the_fetch_quirk_between_lines() {
             lerp(here, below, y_frac)
         });
     }
+}
+
+const DIVOT: u32 = 1 << 4;
+
+#[test]
+fn divot_takes_the_median_of_three_unless_all_are_fully_covered() {
+    let width = 640;
+    let colour = |x: u32, y: u32| [0, 1, 2].map(|s| (hash(x, y, s + 20) % 256) as u8);
+    // Mostly full coverage, so some runs of three are all full and the
+    // antialiasing filter has full neighbors to blend with.
+    let coverage = |x: u32, y: u32| {
+        let h = hash(x, y, 27) % 16;
+        if h < 11 { 7 } else { h - 11 }
+    };
+    let mut bytes = Vec::with_capacity((width * LINES * 4) as usize);
+    for y in 0..LINES {
+        for x in 0..width {
+            let [r, g, b] = colour(x, y);
+            bytes.extend([r, g, b, (coverage(x, y) << 5) as u8]);
+        }
+    }
+    let mut rdp = renderer();
+    rdp.rdram().unwrap().write(FB as usize, &bytes).unwrap();
+    program_vi(
+        &mut rdp,
+        TYPE_32 | AA_RESAMPLE_EXTRA | DIVOT,
+        width,
+        0x400,
+        0x400,
+    );
+    rdp.set_vi_register(ViRegister::Origin, FB + width * 4)
+        .unwrap();
+    let scanout = rdp.scanout().unwrap();
+    assert_window(&scanout, |x, line| {
+        let y = line + 1;
+        let filtered = |x| antialias32(colour, coverage, x, y, false);
+        let (left, centre, right) = (filtered(x - 1), filtered(x), filtered(x + 1));
+        if [x - 1, x, x + 1].iter().all(|&x| coverage(x, y) == 7) {
+            return centre;
+        }
+        std::array::from_fn(|i| {
+            let mut three = [left[i], centre[i], right[i]];
+            three.sort_unstable();
+            three[1]
+        })
+    });
 }
