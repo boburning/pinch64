@@ -29,6 +29,7 @@ independent of compiler, GPU, and UI. Find specific invariants in
 [Architecture](docs/ARCHITECTURE.md) and accepted choices in
 [Decisions](docs/DECISIONS.md).
 
+Before changing behavior, [specify the observable change and what must still work](docs/DEVELOPMENT.md#specify-the-change).
 Use [focused evidence with independent expectations](docs/TESTING.md#evidence-and-independent-expectations)
 and report the actual [host and backend scope](docs/TESTING.md#current-host-verification-scope).
 Treat external material and generated summaries as evidence under the

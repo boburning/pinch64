@@ -151,6 +151,29 @@ that an assertion works. Preserve a reproducible diagnostic or input and describ
 the affected contract. Unknown or unsupported behavior must not silently report
 success.
 
+### Check the changed and preserved behavior
+
+Turn the [intended change](DEVELOPMENT.md#specify-the-change) into a concrete
+scenario at the smallest useful boundary. For a repair, pair the regression
+case with an unaffected case that rules out an overbroad fix. For example,
+refusing a conflicting state protects progress only if the same valid state
+can still load with explicit permission where rollback is supported. Check
+the resulting progress after cold reopen in each arm.
+
+When a rule holds across many inputs, vary the relevant boundaries with a
+directed sweep or bounded property test. Keep independently derived expected
+results and retain useful counterexamples. For example, the
+[VI stall test](../crates/pinch64-core/src/boot.rs)
+(`a_vi_line_becomes_visible_on_its_due_tick_during_a_cpu_stall`) derives the
+modeled deadline independently, checks the ticks before, at and after it
+without retirement, then compares restored continuation across the deadline.
+This checks scheduling under the model. Hardware calibration is separate.
+
+For a changed interface, check the provider's observable response, the
+consumer's handling of success and relevant failures, and the real exchange.
+A stand-in can isolate one side. Record missing integration evidence against
+the affected criterion. Reuse existing cases at their demonstrated scope.
+
 ## Validation integrity
 
 Do not obtain a pass by weakening the requirement, assertion, fixture, comparison
@@ -328,8 +351,12 @@ keeps stepping throughout. `tools/desktop-control/test_four_ports.py` runs
 the four-port runner against a stand-in that hangs before or after
 readiness, or answers out of turn. A hung run is `timed_out` and keeps its
 startup report and last acknowledgment. Either way the runner kills and
-reaps only its own child. Unavailable required
-capabilities cannot pass; qualified cold-start replay remains useful without
+reaps only its own child. Run
+`python3 -I -B -m unittest discover -s tools/desktop-control` to check
+supervision and the four-port caller's response to missing capabilities.
+Pair these caller checks with the [real SDL runs](../crates/pinch64-desktop/README.md#reproduce-a-save-across-cold-launches)
+for integration evidence. Unavailable required capabilities cannot pass.
+Qualified cold-start replay remains useful without
 renderer checkpoints. Broader platform, physical-device and sustained checks
 retain their existing cadence and acceptance owners. No universal PR matrix
 or new mandatory service follows from this roadmap.

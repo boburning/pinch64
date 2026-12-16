@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The four-port runner as a supervisor of a desktop that stops responding.
+"""Four-port capability negotiation, field observations and supervision.
 
 A stand-in desktop follows the startup and control protocol in
 crates/pinch64-desktop/README.md ("Agent control") up to a chosen point
@@ -17,8 +17,68 @@ import tempfile
 import textwrap
 import time
 import unittest
+from unittest.mock import Mock
 
 import four_ports
+
+
+class FieldEvidence(unittest.TestCase):
+    def setUp(self):
+        self.hello = {
+            "protocol": 1, "session": "s", "timeline": 0, "field": 0,
+            "engine": "reference", "renderer": None, "cartridge": "probe",
+            "controller_polls": True, "quit_completion": True,
+        }
+
+    def report(self):
+        return {"rom_sha256": "probe", "expected": [four_ports.PRESSED],
+                "fields": [], "mismatches": []}
+
+    def test_missing_capability_stops_before_input(self):
+        for capability in ("controller_polls", "quit_completion", "save_digests"):
+            save = Path("unused.sav") if capability == "save_digests" else None
+            for absent in (True, False):
+                with self.subTest(capability=capability, absent=absent):
+                    hello = self.hello.copy()
+                    if absent:
+                        hello.pop(capability, None)
+                    else:
+                        hello[capability] = False
+                    peer = Mock(spec=four_ports.Session, hello=hello)
+                    with self.assertRaises(four_ports.Incomplete) as caught:
+                        four_ports.exercise(peer, self.report(), save)
+                    self.assertEqual(caught.exception.outcome, "unsupported")
+                    peer.attach.assert_not_called()
+                    peer.set.assert_not_called()
+                    peer.step.assert_not_called()
+
+    def test_input_without_save_digests_requires_current_polls(self):
+        # The four guest replies are A, Start, B and D-up. Even identical
+        # bytes from another field cannot confirm this step.
+        polls = [{"guest_ticks": 5, "bytes": [b, 0, 0, 0]} for b in (128, 16, 64, 8)]
+        pads = {f"p{i}": {"port": i, "sdl": {"buttons": [button]}}
+                for i, button in enumerate(("south", "start", "west", "dpad_up"), 1)}
+        ports = [{"buttons": b, "x": 0, "y": 0}
+                 for b in ("0x8000", "0x1000", "0x4000", "0x0800")]
+        peer = Mock(spec=four_ports.Session, hello=self.hello)
+        peer.attach.side_effect = lambda pad, port: port
+        peer.step.return_value = {
+            "stop": "fields", "ran": 1, "next_field": 1,
+            "fields": [{"field": 0, "timeline": 0, "outcome": "field", "halt": None,
+                        "pads": pads, "ports": ports, "polls": polls}],
+        }
+        observation = {"session": "s", "timeline": 0, "field": 1, "guest_ticks": 10,
+                       "last_polls": {"field": 0, "ports": polls}}
+        peer.call.return_value = observation
+        report = self.report()
+        four_ports.exercise(peer, report, None)
+        self.assertEqual(report["mismatches"], [])
+        self.assertEqual(len(report["fields"]), 1)
+
+        observation["last_polls"]["field"] = 1
+        with self.assertRaises(four_ports.ControlError):
+            four_ports.exercise(peer, self.report(), None)
+
 
 STAND_IN = textwrap.dedent("""\
     import json, os, socket, sys, time
