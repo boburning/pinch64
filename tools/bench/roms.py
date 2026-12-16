@@ -15,6 +15,7 @@ Each image is the repository's libdragon compatibility IPL3 fixture
 - palette.z64: expands cached byte indices through a word palette into uncached halfwords.
 - posted.z64: emits seven uncached words per record through a four-entry store buffer.
 - dma-rows.z64: queues a strided DMEM round trip during conflicting CPU fills.
+- dma-idle.z64: the same transfers while the CPU waits for an SP interrupt.
 - clock.z64: measures consecutive Count samples and masks the live Status word.
 - enable.z64: counts enabled iterations before and after toggling Status.IE.
 - deadline.z64: records the age of a cached timestamp while polling an idle SP.
@@ -257,7 +258,7 @@ def posted():
     return code + [0] * 16
 
 
-def dma_rows():
+def dma_rows(*, idle=False):
     # While DMA wraps through DMEM 0, sum 64..1 and wait for DMA_BUSY to clear.
     task = [addiu(T0, 0, 64), addiu(T1, 0, 0),
             addu(T1, T1, T0), addiu(T0, T0, -1), bne(T0, 0, -3), NOP,
@@ -266,6 +267,16 @@ def dma_rows():
     code = program_vi() + load_rsp(task)
     src, dst, port, pc, dmem, read, write = range(8, 15)
     start, run, cache, value, left, sentinel, output = range(15, 22)
+    if idle:
+        # The SP interrupt handler publishes SP_STATUS to a cached flag
+        # before acknowledging the interrupt. Only SP is unmasked.
+        handler = [lw(K1, 16, port), andi(K1, K1, 0x7F), sw(K1, 0, cache),
+                   ori(K1, 0, 8), sw(K1, 16, port), ERET]
+        code += [lui(K0, 0xA000)]
+        for i, word in enumerate(handler):
+            code += store(K0, 0x180 + 4 * i, word)
+        code += [lui(K0, 0xA430)] + store(K0, 12, 2)
+        code += [ori(K1, 0, 0x401), mtc0(K1, 12)]  # IE and IM2
     # Number the source words. Mark the gaps so a packed copy cannot pass.
     code += [lui(src, 0xA020), lui(dst, 0xA030), lui(value, 0x1234),
              lui(sentinel, 0x7654), ori(sentinel, sentinel, 0x3210), addiu(left, 0, 256),
@@ -278,6 +289,8 @@ def dma_rows():
              lui(output, 0xA030), ori(start, 0, 0xF80), ori(run, 0, 5),
              lui(read, 0x0100), ori(read, read, 0xF01F),
              lui(write, 0x0200), ori(write, write, 0xF01F)]
+    if idle:
+        code += [ori(run, run, 0x100), lui(cache, 0x8031), sw(0, 0, cache)]
     # Queue the write before leaving this I-cache line. Clear halt and broke.
     while len(code) % 8:
         code.append(NOP)
@@ -285,12 +298,18 @@ def dma_rows():
     code += [sw(start, 0, port), sw(src, 4, port), sw(read, 8, port),
              sw(start, 0, port), sw(dst, 4, port), sw(write, 12, port),
              sw(0, 0, pc), sw(run, 16, port)]
-    # Alternate conflicting D-cache fills. Wait for HALT with DMA idle and
-    # nothing queued, then publish the RSP sum through the uncached alias.
-    code += [lw(value, 0, cache), lw(value, 8192, cache)] * 3
-    code += [lw(value, 16, port), andi(value, value, 13), addiu(value, value, -1),
-             bne(value, 0, -4), NOP, lw(value, 0x800, dmem),
-             sw(value, 0x400, output)]
+    if idle:
+        # The slot samples the flag for the next branch. Copy the wake
+        # value out before clearing it for the following interrupt.
+        code += [lw(value, 0, cache), beq(value, 0, -1), lw(value, 0, cache),
+                 sw(value, 0x404, output), sw(0, 0, cache)]
+    else:
+        # Alternate conflicting D-cache fills. Wait for HALT with DMA idle
+        # and nothing queued.
+        code += [lw(value, 0, cache), lw(value, 8192, cache)] * 3
+        code += [lw(value, 16, port), andi(value, value, 13), addiu(value, value, -1),
+                 bne(value, 0, -4), NOP]
+    code += [lw(value, 0x800, dmem), sw(value, 0x400, output)]
     return code + branch_back(code, loop) + [NOP] * 16
 
 
@@ -1124,6 +1143,7 @@ def main():
     for name, build in [("compute", compute), ("product", product),
                         ("weighted", weighted), ("palette", palette), ("posted", posted),
                         ("dma-rows", dma_rows),
+                        ("dma-idle", lambda: dma_rows(idle=True)),
                         ("clock", clock), ("deadline", deadline),
                         ("enable", enable),
                         ("streams", streams),

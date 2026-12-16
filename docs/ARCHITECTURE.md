@@ -5219,17 +5219,26 @@ different values when SP DMA advances during the first read's modeled stall.
 Computing both reads before advancing that work changes the second observation.
 Use smaller exits or qualified helpers where a larger region cannot preserve it.
 
-The reference CPU can retire a cached kernel `beq $zero, $zero, .` with a
-`nop` delay slot from the current instruction-cache contents. During active
-RSP execution or SP DMA, this path preserves the CPU's branch and delay-slot
-phases. Before the next timer, device or request boundary, a running RSP with
-no SP DMA, single-step or owed tick can advance local instructions on each
-due 2:3 clock. The CPU commits the resulting Count, Random, time and branch
+Reference execution and native fallback can retire a cached kernel
+`beq $zero, $zero, .` with a `nop` delay slot from the current instruction
+cache. A [cached flag wait](../crates/pinch64-core/src/reference/idle.rs)
+can also retire a taken branch and the unchanged load in its slot.
+During active RSP execution or SP DMA, both preserve the branch, delay slot
+and any load interlock. Before the next timer, device or request boundary,
+a running RSP with no SP DMA, single-step or owed tick can advance local
+instructions on each due 2:3 clock. The CPU commits Count, Random, time and branch
 phase together. The same local SP register moves can run here. Other COP0
 moves and BREAK use the ordinary tick path with the real SP and DPC
 interfaces. An unsupported local word publishes the completed CPU
 prefix and leaves the RSP tick owed for ordinary retry. The run loop handles
 request stops, deliverable interrupts and RDP publication.
+
+During an SP transfer the same [per-tick DMA service](../crates/pinch64-core/src/reference.rs)
+used for CPU stalls can run inside this idle window. A transfer can
+overwrite the backing memory of the loop or flag without changing the
+resident cache lines. Before handling an external RSP effect or reporting
+a fault, commit the elapsed CPU phase and advance Random once per
+retirement. Recheck interrupts and deadlines after ordinary RSP issue.
 
 ### Implemented CPU IR
 

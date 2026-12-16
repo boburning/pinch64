@@ -60,6 +60,12 @@ impl IdleLoop {
 
     /// Local RSP prefixes can start or end on any clock of the pair.
     pub(super) fn advance(self, machine: &mut Machine, elapsed: u64, ticks: u64) {
+        let retired = self.advance_cpu(machine, elapsed, ticks);
+        machine.stall_ticks_skipped += ticks - retired;
+    }
+
+    /// Commit the CPU phase even when SP DMA serviced every clock.
+    pub(super) fn advance_cpu(self, machine: &mut Machine, elapsed: u64, ticks: u64) -> u64 {
         let now = machine.cpu.time;
         let retired = self.retired(elapsed + ticks) - self.retired(elapsed);
         machine
@@ -69,7 +75,7 @@ impl IdleLoop {
             .advance_without_timer(now, retired);
         machine.cpu.time = crate::GuestTime::from_ticks(now.ticks() + ticks);
         self.set_phase(machine, elapsed + ticks);
-        machine.stall_ticks_skipped += ticks - retired;
+        retired
     }
 }
 
