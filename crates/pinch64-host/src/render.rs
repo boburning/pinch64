@@ -14,8 +14,9 @@
 //! from the machine, comparing only the pages the machine reports as written
 //! since the previous update. After a submission it reads back only the images its commands can
 //! write ([`WriteTargets`]), and debug builds check that nothing else changed.
-//! Each completion returns TMEM to the machine, which also records the register
-//! state. After a restore the renderer is rebuilt from that record
+//! A completion containing a texture or palette load returns TMEM to the
+//! machine, which also records the register state. After a restore the renderer
+//! is rebuilt from that record
 //! ([`Renderer::restore`]).
 
 use std::ops::Range;
@@ -330,7 +331,11 @@ impl Renderer {
         self.sync(machine)?;
         // From here until the mirrors take the readback, they may not match.
         self.synced = false;
+        let mut loaded_tmem = false;
         for command in &capture.commands {
+            // Load TLUT, Load Block and Load Tile are the only commands routed
+            // through renderer.load_tile in paraLLEl-RDP's rdp_device.cpp.
+            loaded_tmem |= matches!((command[0] >> 24) & 0x3f, 0x30 | 0x33 | 0x34);
             self.targets.observe(command);
             self.rdp.command(command).map_err(RenderError::Command)?;
         }
@@ -397,20 +402,20 @@ impl Renderer {
                     .map_err(RenderError::Renderer)?;
             }
         }
-        // Only loads change TMEM and each reads RDRAM, so every change ends a
-        // submission here: returning it keeps the machine's record current.
-        let tmem: Box<[u8; RDP_TMEM_BYTES]> = self
-            .rdp
-            .tmem()
-            .map_err(RenderError::Renderer)?
-            .into_boxed_slice()
-            .try_into()
-            .expect("TMEM has its fixed size");
+        // Publish each load at its existing guest boundary. Without a load,
+        // the machine already holds the current TMEM.
+        let tmem = loaded_tmem
+            .then(|| self.rdp.tmem())
+            .transpose()
+            .map_err(RenderError::Renderer)?;
+        let tmem: Option<&[u8; RDP_TMEM_BYTES]> = tmem
+            .as_deref()
+            .map(|bytes| bytes.try_into().expect("TMEM has its fixed size"));
         machine
             .finish_rdp_submission(RdpCompletion {
                 writes: &writes,
                 hidden: &hidden_writes,
-                tmem: Some(&tmem),
+                tmem,
             })
             .map_err(RenderError::Completion)?;
         for range in &targets {

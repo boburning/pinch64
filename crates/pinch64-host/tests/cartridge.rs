@@ -1187,6 +1187,41 @@ mod rendered {
     }
 
     #[test]
+    fn a_palette_only_submission_publishes_tmem() {
+        // Two RGBA16 palette entries follow the single submitted command list.
+        // Each TLUT entry occupies one word in the upper half of TMEM, with
+        // the same value in all four banks (see rdp/tests/texel_formats.rs).
+        let list = [
+            0x3d10_0001, // SET_TEXTURE_IMAGE RGBA16, width 2
+            RDP_LIST + 0x20,
+            0x3580_0100, // SET_TILE I4, TMEM word 0x100
+            0x0700_0000, // tile 7
+            0x3000_0000, // LOAD_TLUT tile 7, entries 0 and 1
+            0x0700_4000,
+            0x2900_0000, // SYNC_FULL
+            0,
+        ];
+        let mut guest = Guest::default().video();
+        guest.code.push(0x3c08_a410); // t0 = DPC
+        guest.code.extend(store(0x00, RDP_LIST));
+        guest
+            .code
+            .extend(store(0x04, RDP_LIST + 4 * list.len() as u32));
+        guest.data.push((RDP_LIST, list.into()));
+        guest.data.push((RDP_LIST + 0x20, vec![0xf801_07c1, 0]));
+        let mut session = guest.idle().boot();
+        assert!(session.attach_renderer(Renderer::new().unwrap()));
+        assert_eq!(
+            session.run_field(ControllerState::default()),
+            CartridgeField::Field
+        );
+        let state = session.machine().rdp_state().unwrap();
+        assert_eq!(&state.tmem[0x800..0x808], &[0xf8, 0x01].repeat(4));
+        assert_eq!(&state.tmem[0x808..0x810], &[0x07, 0xc1].repeat(4));
+        assert_eq!(&state.tmem[0x810..0x818], &[0; 8]);
+    }
+
+    #[test]
     fn a_triangle_publishes_both_partial_scanlines() {
         const WIDTH: u32 = 640;
         const FIRST: u32 = 2 * (10 * WIDTH + 16);
