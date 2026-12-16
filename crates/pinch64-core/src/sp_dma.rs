@@ -11,9 +11,23 @@ const LENGTH_MASK: u32 = 0x0ff8;
 const COUNT_MASK: u32 = 0x000f_f000;
 const SKIP_MASK: u32 = 0xff80_0000;
 pub(crate) const BEAT_BYTES: u32 = 8;
-// Eight bytes per two CPU ticks approximates the documented 3.7 bytes per
-// PClock without modeling contention. Cold-cartridge memory stalls count.
+// Eight bytes per two CPU ticks within a row. Accu64's Cause-only 1 x 2,048
+// band leaves little room above it, and #1038's totals and #1039's BUSY
+// polls point to a faster beat (docs/ARCHITECTURE.md). Contention is not
+// modeled.
 const BEAT_TICKS: u8 = 2;
+// Accu64 SBR1 with VI format disabled: the RSP's DMEM load returns the
+// first word of an eight-byte RD_LEN at gap 16, not 15 (other observers,
+// schedules and harnesses see 15–21; docs/ARCHITECTURE.md), so the first
+// beat of a transfer started from idle lands 25 CPU ticks after the length
+// write. Calibrated for RSP-issued transfers only.
+const START_TICKS: u8 = 25;
+// Accu64 fixed-address row geometry: 256 rows of eight bytes take
+// 2,013–2,355 Count more than one 2,048-byte row, and 32 rows of 64 bytes
+// 6–110 more with Cause-only sampling. A row's first beat follows the
+// previous row's first beat by at least 19 CPU ticks. A queued successor
+// follows its predecessor the same way (inferred).
+const ROW_TICKS: u8 = 19;
 
 #[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum Direction {
@@ -132,7 +146,7 @@ impl SpDma {
                 if self.active.is_some() {
                     self.queued = Some(request);
                 } else {
-                    self.start(request);
+                    self.start(request, START_TICKS);
                 }
             }
             _ => return false,
@@ -140,13 +154,22 @@ impl SpDma {
         true
     }
 
-    fn start(&mut self, request: Request) {
+    fn start(&mut self, request: Request, ticks_to_beat: u8) {
         self.current = request.registers;
         self.active = Some(Active {
             direction: request.direction,
             row_length: self.current.length & LENGTH_MASK,
-            ticks_to_beat: BEAT_TICKS,
+            ticks_to_beat,
         });
+    }
+
+    /// Ticks from a row's last beat to the next row's first beat.
+    fn next_row_ticks(row_length: u32) -> u8 {
+        let beats = row_length / BEAT_BYTES + 1;
+        let since_first = (beats - 1).saturating_mul(u32::from(BEAT_TICKS));
+        u32::from(ROW_TICKS)
+            .saturating_sub(since_first)
+            .max(u32::from(BEAT_TICKS)) as u8
     }
 
     /// Whether a transfer is active. `advance` counts its beat only then.
@@ -167,6 +190,7 @@ impl SpDma {
         if active.ticks_to_beat != 0 {
             return None;
         }
+        let row_length = active.row_length;
         active.ticks_to_beat = BEAT_TICKS;
         let sp = memory.dma_beat(self.current.sp);
         let range = layout.range(
@@ -192,11 +216,12 @@ impl SpDma {
             let skip = (self.current.length & SKIP_MASK) >> 20;
             self.current.dram = (self.current.dram + skip) & RDRAM_ADDRESS_MASK;
             self.current.length = (self.current.length - 0x1000) | active.row_length;
+            active.ticks_to_beat = Self::next_row_ticks(row_length);
         } else {
             self.current.length |= LENGTH_MASK;
             self.active = None;
             if let Some(request) = self.queued.take() {
-                self.start(request);
+                self.start(request, Self::next_row_ticks(row_length));
             }
         }
         written

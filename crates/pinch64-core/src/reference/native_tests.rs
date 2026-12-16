@@ -3610,7 +3610,7 @@ fn native_loop_preserves_sp_dma_beats_while_interrupts_are_masked() {
     let mut machine = boot_loop();
     machine.cop0.as_mut().unwrap().status &= !1; // IE
     // Start a 256-byte RDRAM -> DMEM transfer at a boundary where the RSP is
-    // halted. The eleventh 8-byte beat publishes after 22 guest ticks under
+    // halted. The eleventh 8-byte beat publishes after 45 guest ticks under
     // the established Pinch64 SP DMA timing model.
     const SAMPLE: u32 = 0x1020_3040;
     const SP_SAMPLE: PhysicalAddress = PhysicalAddress(0x0400_0850);
@@ -3629,12 +3629,13 @@ fn native_loop_preserves_sp_dma_beats_while_interrupts_are_masked() {
     let now = machine.observe_cpu().time.ticks();
     let mut reference = copy(&machine);
     let mut native = NativeCpu::default();
-    // Three iterations take 21 ticks including the three LW delays.
+    // Six iterations and one instruction take 43 ticks including the six
+    // LW delays.
     assert_eq!(
-        machine.run_native(budget(18), &mut native),
-        reference.run(budget(18))
+        machine.run_native(budget(37), &mut native),
+        reference.run(budget(37))
     );
-    assert_eq!(machine.observe_cpu().time.ticks(), now + 21);
+    assert_eq!(machine.observe_cpu().time.ticks(), now + 43);
     let rsp = machine.rsp.as_ref().unwrap();
     assert!(rsp.dma_active());
     assert_eq!(rsp.read_local_word(SP_SAMPLE), Some(0xffff_ffff));

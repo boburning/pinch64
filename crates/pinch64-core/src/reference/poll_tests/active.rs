@@ -209,13 +209,30 @@ fn active_poll_caller_uses_the_visible_callee_across_sp_dma() {
     // until invalidation, then observe the new slot. Repeat in reverse.
     for (replacement, counts) in [
         (0x01e4_7821u32, [0, 40]), // nop -> addu t7, t7, a0
-        (0, [80, 80]),             // addu -> nop
+        (0, [81, 81]),             // addu -> nop, after one more lap while draining
     ] {
         let rsp = m.rsp.as_mut().unwrap();
         assert!(rsp.write_local_word(PhysicalAddress(0x0400_0080), replacement));
         assert!(rsp.write_reg(PhysicalAddress(0x0404_0000), 0x80));
         assert!(rsp.write_reg(PhysicalAddress(0x0404_0004), 0x448));
         assert!(rsp.write_reg(PhysicalAddress(0x0404_000c), 7));
+        // Let the beat land and return to the loop head first. The loop
+        // polls SP_STATUS, so a lap sampled while DMA_BUSY was set makes
+        // the first inspection miss, which defers the next one at this
+        // site past the request. That path still matches stepping.
+        let (mut early, mut stepped) = (copy(&m), copy(&m));
+        let request = budget(40 * 9);
+        let before = early.idle_ticks_skipped();
+        assert_eq!(early.run(request), stepped.run_integer_ir(request).run);
+        assert_eq!(early.state_digest(), stepped.state_digest());
+        assert_eq!(
+            early.idle_ticks_skipped(),
+            before,
+            "deferred after the miss"
+        );
+        while m.rsp.as_ref().unwrap().dma_active() || m.cpu.pc != LOOP_PC {
+            assert_eq!(m.run_integer_ir(budget(1)).run.retired, 1);
+        }
         for (refill, count) in [false, true].into_iter().zip(counts) {
             if refill {
                 m.icache

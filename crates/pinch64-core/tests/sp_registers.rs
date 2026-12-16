@@ -127,11 +127,13 @@ fn doubleword_store_to_mirrored_sp_register_writes_only_the_first_bus_word() {
         0x354a_0300, // t2 = 0x00001000_00000300
         0xfd0a_0000, // set SP address only, do not replace DRAM address
         0xad20_0008, // issue one 8-byte transfer
-        0,           // nominal second retirement completes the first beat
         0x8d0b_0000, // read final SP address through mirror
         0x8d0c_0004, // read final DRAM address through mirror
         0x8d0d_0018, // idle
     ];
+    // The beat lands 25 one-tick retirements after the length write.
+    let mut words = words.to_vec();
+    words.splice(10..10, [0; 24]);
     let mut machine = fixture(&words);
     retire(&mut machine, words.len());
     let cpu = machine.observe_cpu();

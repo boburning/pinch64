@@ -874,9 +874,9 @@ fn sp_dma_reads_after_pi_publication_on_a_shared_retirement() {
         ];
         // The two page starts and four halfwords cost 38 RCP clocks.
         // Setup and writeback add 34 half CPU ticks. The SP beat is due
-        // one retirement after its start store.
+        // 24 retirements after its start store.
         let pi_publish = program.len() + 73;
-        let sp_start = pi_publish - sp_lead - 1;
+        let sp_start = pi_publish - sp_lead - 24;
         program.resize(sp_start - 1, 0);
         program.push(0xad2b_0008); // SP_RD_LEN
         program.resize(pi_publish, 0);

@@ -370,6 +370,12 @@ the 128-opcode fetch difference, dependent and spaced load differences,
 an event before dependent use, and a DMA beat between reads. Rerun
 the cold IPL3 stops below when changing local memory timing.
 
+For SP DMA start and row timing run
+`cargo test --locked -p pinch64-core --lib boot::tests::sp_dma_timing`
+and `cargo test --locked -p pinch64-core --test sp_dma`. Mirror the
+console fixture's RSP program and observer where the model distinguishes
+them, and prefer contrasts to absolute release-to-interrupt times.
+
 For DPC word reads run
 `cargo test --locked -p pinch64-core --lib dpc_reads` and
 `cargo test --locked -p pinch64-core --test dpc_counters --test dp_registers`.
