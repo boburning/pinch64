@@ -3728,7 +3728,17 @@ A rendered reference session can instead defer publication
 that would stop with `RdpOutputPending` retires and completes its tick, and
 the DPC keeps a conservative 4 KiB page footprint of the pending output
 (`rdp_footprint.rs`). Draws cover color and depth through the scissor's
-lower row. When Set Other Modes explicitly disables both Z comparison
+lower row. For guest accesses the DPC also tracks up to four draw ranges,
+enough for a color and depth pair even if both wrap. Each covers the full
+image width from row zero to the exclusive lower scissor edge, rounded up
+to a whole row (at least one). This includes tile initialization outside the
+primitive. Round the byte ranges outwards to 64 bytes to keep cache lines,
+native words and hidden halfwords together. If a new range cannot fit,
+the entire batch falls back to the page masks. Readback and feedback
+between submissions always retain the original page bound, including the
+extra row at an integral scissor edge.
+
+When Set Other Modes explicitly disables both Z comparison
 and Z update, the draw needs only the color plane. The pinned renderer
 still initializes tile depth, but its depth test ignores that value and
 the shader cannot mark depth dirty. Neither the machine's dependency
@@ -3750,11 +3760,12 @@ immediate publication. Every
 guest access to RDRAM checks the footprint before it has an effect:
 instruction and data cache fills and victim writes, uncached loads and
 stores, cache operations, DPC command fetches, and RDRAM and RI register
-writes. A read of a written page, or a write of a read or written page, makes
-the output pending and stops before the access, which retries after
-completion. A DMA start (SP, PI, SI or AI) whose RDRAM span conflicts does the
-same, and a submission whose footprint meets a DMA still in flight is
-published at once. An RSP access is refused through its owed-tick mechanism,
+writes. Reads and writes that intersect a draw range, and writes to a
+page read by a texture load, make the output pending. The access stops
+before taking effect and retries after completion. A DMA start (SP, PI,
+SI or AI) whose RDRAM span conflicts does the same, and a submission
+whose footprint meets a DMA still in flight is published at once.
+An RSP access is refused through its owed-tick mechanism,
 so `run` stops with `RdpOutputPending` before the RSP step. That owed tick
 then runs before the engine reports a request boundary its tick already
 reached, as the move does under immediate publication. The host publishes

@@ -967,6 +967,15 @@ round trips that made RDP output visible to the guest (one RDRAM sync,
 readback and wait each). Compare it with `PINCH64_RDP_DEFER=0` to see how
 many submissions deferred publication batched.
 
+For same-page dependencies, draw up to an integral scissor edge and place
+CPU data at the start of the following row. Check the first conflicting
+access, then extend the scissor one quarter-line to include that row.
+Exercise SP DMA before and after submission in both directions. In
+`pinch64-host`'s rendered cartridge tests, compare the clipped fills, CPU
+texels, hidden bits and TMEM with both memory modes and with immediate
+publication. A same-page texture load still separates submissions even
+when the CPU data lies just outside both draws.
+
 For depth dependencies, submit draws with Z comparison and update off
 while DMA crosses the bound depth image. Keep the color result and all
 guest observations under immediate and deferred publication. Exercise

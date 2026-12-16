@@ -81,10 +81,9 @@
 //!
 //! Deferred publication: when the reference engine passes a [`Deferral`], the
 //! store instead retires as if the output were already applied, and the DPC
-//! records a conservative page footprint of it ([`RdpFootprint`]). The guest
-//! keeps running until an access would observe or overwrite those pages; that
-//! access makes the output pending and retries after the host publishes. The
-//! observable order is the same as above; only the host round trip moves.
+//! records a conservative memory footprint ([`RdpFootprint`]). At the first
+//! conflict the access makes the output pending and retries after the host
+//! publishes. Guest observations stay in the same order.
 
 mod texture;
 
@@ -517,7 +516,7 @@ pub(crate) struct Dpc {
     stage: OutputStage,
     state: RdpState,
     /// While [`OutputStage::Deferred`], or pending after a deferral was
-    /// considered: the pages the unpublished commands may touch. Host
+    /// considered: the RDRAM the unpublished commands may touch. Host
     /// bookkeeping that the digest leaves out.
     footprint: RdpFootprint,
     /// A deferred submission must be published before a refused access retries.
@@ -807,7 +806,7 @@ impl Dpc {
             #[cfg(not(feature = "rdp-output-window"))]
             Completion::Never(_) => None,
         };
-        // The pages every unpublished command may touch once this write's
+        // The RDRAM every unpublished command may touch once this write's
         // commands join them, while deferral is available.
         let footprint = deferral
             .filter(|_| rdram_access || deferred)

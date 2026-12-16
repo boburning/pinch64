@@ -1497,6 +1497,85 @@ mod rendered {
     }
 
     #[test]
+    fn cpu_texels_just_past_a_clipped_fill_survive_the_next_draw() {
+        // Each image uses a single 64-byte row. The rectangles extend
+        // into row 1, but the scissor ends at 1.0. Put CPU texels just
+        // beyond the first image and use the same page for a second fill.
+        let fill = |address, color| {
+            vec![
+                0x3f10_001f,
+                address, // RGBA16, width 32
+                0x2d00_0000,
+                0x0008_0004, // Scissor to (32, 1)
+                0x2f30_0000,
+                0, // Fill cycle
+                0x3700_0000,
+                color,
+                0x3607_c004,
+                0, // Fill (0, 0) through (31, 1)
+            ]
+        };
+        let load = vec![
+            0x2700_0000,
+            0, // SyncPipe
+            0x3d10_0003,
+            FB + 64, // RGBA16, width 4
+            0x3510_0200,
+            0, // One word per line
+            0x3400_0000,
+            0x0000_c000, // Load Tile, texels 0 through 3
+        ];
+        let mut guest = Guest::default().video();
+        for (offset, list) in [
+            (0, fill(FB, 0xf801_f801)),
+            (0x40, fill(FB + 128, 0x07c0_07c0)),
+            (0x80, load),
+        ] {
+            let address = RDP_LIST + offset;
+            guest.code.push(0x3c08_a410); // lui t0, DPC
+            guest.code.extend(store(0, address));
+            guest.code.extend(store(4, address + 4 * list.len() as u32));
+            guest.data.push((address, list));
+            if offset == 0 {
+                guest.code.push(0x3c08_a010); // lui t0, uncached FB
+                guest.code.extend(store(64, 0x003f_07c0));
+                guest.code.extend(store(68, 0xf801_ffff));
+            }
+        }
+
+        let mut session = guest.idle().boot();
+        assert!(session.attach_renderer(Renderer::new().unwrap()));
+        session.enable_rdp_draws();
+        assert_eq!(
+            session.run_field(ControllerState::default()),
+            CartridgeField::Field
+        );
+        let machine = session.machine();
+        let pixels = [0x00, 0x3f, 0x07, 0xc0, 0xf8, 0x01, 0xff, 0xff];
+        for (offset, color) in [(0, [0xf8, 1]), (128, [7, 0xc0])] {
+            assert_eq!(
+                machine.observe_bytes(PhysicalAddress(FB + offset), 64),
+                Some(color.repeat(32).as_slice())
+            );
+        }
+        assert_eq!(
+            machine.observe_bytes(PhysicalAddress(FB + 64), 8),
+            Some(pixels.as_slice())
+        );
+        assert_eq!(machine.rdp_state().unwrap().tmem[..8], pixels);
+        let mut hidden = [9; 4];
+        assert!(machine.read_hidden_rdram_for_rdp(FB + 64, &mut hidden));
+        assert_eq!(hidden, [3, 0, 3, 3]);
+        // The two draws can share a publication, but the same-page
+        // texture load must wait even though it reads only the gap.
+        let immediate = std::env::var_os("PINCH64_RDP_DEFER").is_some_and(|v| v == "0");
+        assert_eq!(
+            session.take_rdp_draws().unwrap().publications,
+            if immediate { 3 } else { 2 }
+        );
+    }
+
+    #[test]
     fn a_cpu_write_under_disabled_depth_reaches_the_next_texture_load() {
         // The fill binds no Z image. At its power-on address (zero), a
         // 640x240 depth plane would span both command lists and the texels.

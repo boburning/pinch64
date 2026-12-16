@@ -5,7 +5,7 @@
 //! The DPC model applies a submission's RDRAM effects within the submitting
 //! store. A host that defers them must still apply them before anything can
 //! tell the difference. These cases put a guest access on each side of the
-//! submission's page bound and check where `run` stops, then that deferral
+//! submission's bound and check where `run` stops, then that deferral
 //! leaves every observation, the final RDRAM and the state digest as they
 //! are without it. The fake renderer's writes depend only on the commands,
 //! in order, as a real renderer's do.
@@ -28,7 +28,7 @@ const COLOR_IMAGE: u32 = 0x10_0000;
 const TEXTURE_IMAGE: u32 = 0x30_0000;
 
 /// 16-bit color image, 16 pixels wide, at 1 MiB; Z at 2 MiB; scissor
-/// through line 4. Drawing touches 160 bytes of each image.
+/// ending at line 4. Four rows occupy 128 bytes of each image.
 const IMAGES: [[u32; 2]; 3] = [
     [0x3f10_000f, COLOR_IMAGE],
     [0x3e00_0000, 0x0020_0000],
@@ -261,6 +261,73 @@ fn sp_dma_over_deferred_output_waits_for_it() {
         run(&mut deferred, &p, &mut FakeRenderer::default()),
         [start]
     );
+}
+
+/// The scissor clips the sixteen-pixel-wide images at byte 128. Extending
+/// it by one quarter-line includes the next row. Shortening it again cannot
+/// drop that row from an earlier draw.
+#[test]
+fn a_store_on_the_same_page_waits_only_when_a_draw_reaches_it() {
+    const Z: u32 = 7;
+    for plane in [COLOR, Z] {
+        let mut p = Program::new();
+        p.lui(Z, 0xa020);
+        p.submit(&IMAGES);
+        p.submit(&[FILL_RECTANGLE]);
+        p.store(plane, 128, 42);
+        let (_, before) = p.lw(plane, 128);
+        p.submit(&[[0x2d00_0000, 17], FILL_RECTANGLE, IMAGES[2]]);
+        let hazard = p.store(plane, 128, 73);
+        let (_, after) = p.lw(plane, 128);
+        let (_, color) = p.lw(COLOR, 8);
+
+        let mut deferred = p.machine(true);
+        assert_eq!(
+            run(&mut deferred, &p, &mut FakeRenderer::default()),
+            [hazard]
+        );
+        assert_eq!(
+            [before, after, color].map(|r| reg(&deferred, r)),
+            [42, 73, 2]
+        );
+        let mut immediate = p.machine(false);
+        run(&mut immediate, &p, &mut FakeRenderer::default());
+        assert_eq!(deferred.state_digest(), immediate.state_digest());
+    }
+}
+
+/// SP_RD_LEN and SP_WR_LEN at the image end, both when the draw is
+/// submitted and when a transfer is requested over a deferred draw.
+#[test]
+fn a_dma_abutting_the_image_leaves_the_draw_deferred() {
+    for dma in [0x08, 0x0c] {
+        for draw_first in [false, true] {
+            let mut p = Program::new();
+            p.submit(&IMAGES);
+            if draw_first {
+                p.submit(&[FILL_RECTANGLE]);
+            }
+            p.store(SP, 0, 0);
+            p.store(SP, 4, COLOR_IMAGE + 128);
+            p.store(SP, dma, 0xff8);
+            if !draw_first {
+                p.submit(&[FILL_RECTANGLE]);
+            }
+            p.lw(COLOR, 128);
+            let (read, color) = p.lw(COLOR, 4);
+
+            let mut deferred = p.machine(true);
+            assert_eq!(
+                run(&mut deferred, &p, &mut FakeRenderer::default()),
+                [read],
+                "DMA {dma:#x}, draw first {draw_first}"
+            );
+            assert_eq!(reg(&deferred, color), 1);
+            let mut immediate = p.machine(false);
+            run(&mut immediate, &p, &mut FakeRenderer::default());
+            assert_eq!(deferred.state_digest(), immediate.state_digest());
+        }
+    }
 }
 
 /// Set Other Modes (N64brew RDP Commands rev. 5947) controls the Z image
