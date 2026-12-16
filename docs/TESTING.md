@@ -384,6 +384,16 @@ and `cargo test --locked -p pinch64-core --test sp_dma`. Mirror the
 console fixture's RSP program and observer where the model distinguishes
 them, and prefer contrasts to absolute release-to-interrupt times.
 
+For CPU stalls during SP DMA run
+`cargo test --locked -p pinch64-core --lib reference::dma_stalls`.
+The [stall tests](../crates/pinch64-core/src/reference/dma_stalls.rs)
+compare against integer IR at every tick of a wait. Have the first beat
+replace the instruction due on that tick, both at Compare and before it.
+Check queued writes, retry, single-step halt, RI history, read timestamps
+and a renderer write observed by the next beat. Exercise both active
+and halted transfers. For a sustained comparison on both CPU engines,
+use [the `dma-rows` guest](../tools/bench/README.md#compare-builds).
+
 For DPC word reads run
 `cargo test --locked -p pinch64-core --lib dpc_reads` and
 `cargo test --locked -p pinch64-core --test dpc_counters --test dp_registers`.

@@ -199,13 +199,16 @@ impl SpDma {
         memory: &mut SpLocalMemory,
         dram: &mut [u8],
         hidden: Option<&mut crate::hidden_rdram::HiddenRdram>,
-        layout: crate::ri::RdramMap,
+        layout: impl FnOnce() -> crate::ri::RdramMap,
     ) -> Option<usize> {
         let active = self.active.as_mut()?;
         active.ticks_to_beat -= 1;
         if active.ticks_to_beat != 0 {
             return None;
         }
+        // Only a beat uses the current RI decode. Keep the countdown
+        // and the transfer on the same clock.
+        let layout = layout();
         let row_length = active.row_length;
         let beat = (row_length - (self.current.length & LENGTH_MASK)) / BEAT_BYTES;
         active.ticks_to_beat = Self::beat_interval(beat);

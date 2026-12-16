@@ -377,7 +377,7 @@ impl Rsp {
         &mut self,
         dram: &mut [u8],
         hidden: Option<&mut crate::hidden_rdram::HiddenRdram>,
-        layout: crate::ri::RdramMap,
+        layout: impl FnOnce() -> crate::ri::RdramMap,
         observer: Option<&mut crate::ai_activity::AiObserver>,
     ) {
         if let Some(offset) = self.dma.advance(&mut self.memory, dram, hidden, layout)
@@ -435,6 +435,14 @@ impl Rsp {
         self.cpu_clock_instruction(self.memory.instruction(self.pc), dpc)
     }
 
+    /// Issue the word visible *after* this tick's DMA. Even an otherwise
+    /// local instruction cannot be read ahead while IMEM may change.
+    #[inline]
+    pub(crate) fn issue_local(&mut self) -> Option<Result<bool, ExecutionExit>> {
+        let word = self.memory.instruction(self.pc);
+        Self::local_word(word).then(|| self.cpu_clock_instruction(word, &mut NoLocalDpc))
+    }
+
     fn cpu_clock_instruction(
         &mut self,
         word: u32,
@@ -477,8 +485,8 @@ impl Rsp {
             && !self.dma_active()
     }
 
-    /// No DMA is active during a local slice. SP register reads, DMA
-    /// address setup and semaphore effects all stay inside the saved RSP.
+    /// SP register reads, DMA address setup and semaphore effects
+    /// stay inside the RSP. This says nothing about future fetches.
     /// Length writes start DMA, and status writes can signal or halt.
     /// Leave those, DPC moves, malformed COP0 moves and BREAK to a full tick.
     fn local_word(word: u32) -> bool {

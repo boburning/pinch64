@@ -26,6 +26,7 @@ by a small original guest that programs the VI before its main loop, so
 | `weighted.z64` | Multiplies packed node values by 16 to recover the next address and weight | MULTU, dependent MFLO and MFHI, both sums, cached pointer chasing |
 | `palette.z64` | Expands 1,024 indices through a four-word palette | Resident byte and word lookups, uncached halfword output in a branch slot |
 | `posted.z64` | Writes 8,192 seven-word records to uncached RAM | Consecutive SW, store-buffer admission and continued execution after a generated exit |
+| `dma-rows.z64` | Queues an SP DMA read and write across the end of DMEM | CPU stalls during SP DMA and a running RSP |
 | `clock.z64` | Subtracts consecutive Count samples and masks Status | Live COP0 reads, immediate ALU interlocks and repeated passes |
 | `enable.z64` | Counts enabled iterations before and after toggling Status.IE | COP0 writes, dependent reads and waits across repeated passes |
 | `deadline.z64` | Polls idle SP registers and memory until a Count deadline | Whole iterations, interlocks and a changing cached timestamp |
@@ -242,6 +243,34 @@ for engine in reference native; do
     --until-memory 0x237ff8:0203240502001000 posted.z64
 done
 ```
+
+For `dma-rows`, the CPU alternates cached loads 8 KiB apart while the
+SP reads 16 rows into DMEM from offset 0xF80 and writes them back from
+the same offset. Each row holds eight big-endian words. Row `r` starts at
+source word `12*r` and destination word `16*r`. For `r` and `j` from 0 to 15,
+expect word `16*r+j` at 0x300000 to be `0x12340000 + 12*r + j` if `j < 8`,
+and `0x76543210` otherwise. The 1,024 bytes have SHA-256
+`382f46348b66ca6ae7a243f9d7804807cca6e60d3d8e72225ebf4b568fc45f44`.
+The RSP writes 64 × 65 / 2 at DMEM 0x800, outside the wrapped transfer.
+The CPU publishes this sum after both DMA and the RSP stop.
+
+```sh
+for engine in reference native; do
+  pinch64 cartridge run --fields 4 --engine "$engine" --format json \
+    --memory 0x300000:1024 --until-memory 0x300400:00000820 dma-rows.z64
+done
+```
+
+Check both the stop and the array. Then omit the stop, add
+`--memory 0x300400:4 --replay-trace --rsp-block-stats` and compare three
+requests with and without `--roundtrip-after 1`. Check equal guest ticks,
+state, memory, field traces and total RSP issues. Repeat with
+`PINCH64_NATIVE_RSP=0` and `1` on a build with both native engines.
+Inspect `execution.native_retired` and `rsp_blocks.issued.generated`
+separately. With zero native CPU retirements, the native run checks
+CPU fallback even when the RSP executes compiled blocks.
+For timing, run the same image for 24 requests without tracing,
+round trips or counters on each build.
 
 For `clock`, eight instructions including the branch slot and two
 interlocks take ten clocks. Count advances once per two clocks, so the

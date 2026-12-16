@@ -1,0 +1,335 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use super::*;
+use crate::{GuestTime, RdpOutput, rsp::Rsp};
+
+const START: u64 = 31;
+const DEBT: u32 = 70;
+const PC: VirtualAddress = VirtualAddress(0xffff_ffff_8000_1000);
+
+fn stalled(words: &[u32]) -> Machine {
+    let mut machine =
+        Machine::load_kernel_test_program(PhysicalAddress(0x1000), PC, &[0; 32]).unwrap();
+    machine.cpu.time = GuestTime::from_ticks(START);
+    machine.cop0.as_mut().unwrap().compare = 28; // Timer at tick 56.
+    machine.cpu_stall = Some(Default::default());
+    machine.cpu_stall.as_mut().unwrap().pending = DEBT;
+    let mut rsp = Rsp::default();
+    rsp.enable_cpu_clock();
+    for (index, word) in words.iter().copied().enumerate() {
+        assert!(rsp.write_local_word(PhysicalAddress(0x0400_1000 + index as u32 * 4), word));
+    }
+    assert!(rsp.write_reg(PhysicalAddress(0x0404_0010), 1));
+    machine.rsp = Some(rsp);
+    machine
+}
+
+fn transfer(m: &mut Machine, sp: u32, dram: u32, length_reg: u32, value: u32) {
+    let rsp = m.rsp.as_mut().unwrap();
+    for (offset, v) in [(0, sp), (4, dram), (length_reg, value)] {
+        assert!(rsp.write_reg(PhysicalAddress(0x0404_0000 + offset), v));
+    }
+}
+
+fn restore(snapshot: &crate::Snapshot) -> Machine {
+    let mut m = Machine::new(PC);
+    m.restore(snapshot);
+    m
+}
+
+fn through(tick: u64) -> RunRequest {
+    RunRequest {
+        instruction_budget: 1,
+        stop_at: None,
+        event_at: Some(GuestTime::from_ticks(tick)),
+    }
+}
+
+fn check_boundary(m: &Machine, tick: u64, timer: u64) {
+    assert_eq!(m.cpu.time.ticks(), tick);
+    assert_eq!(m.cpu.pc, PC);
+    assert_eq!(m.cpu_stall.unwrap().pending, DEBT - (tick - START) as u32);
+    assert_eq!(m.cop0.as_ref().unwrap().cause & 0x8000 != 0, tick >= timer);
+}
+
+#[test]
+fn imem_arrives_before_issue_and_queued_readback_follows_the_stores() {
+    let mut m = stalled(&[0; 32]);
+    // The 17th RSP clock at tick 56 fetches PC 0x40. The first
+    // eight bytes arrive that tick and the second eight at tick 58.
+    let patch = [
+        0x2401_2211_u32,
+        0xac01_0180, // addiu, sw
+        0x2401_4433,
+        0xac01_0184,
+    ];
+    for (i, word) in patch.iter().enumerate() {
+        let start = 0x2000 + i * 4;
+        m.ram[start..start + 4].copy_from_slice(&word.to_be_bytes());
+    }
+    transfer(&mut m, 0x1040, 0x2000, 8, 15);
+    transfer(&mut m, 0x180, 0x3000, 12, 7);
+    // Compare can coincide with the first beat or fall after the new code executes.
+    for (compare, timer) in [(28, 56), (36, 72)] {
+        m.cop0.as_mut().unwrap().compare = compare;
+        let start = m.snapshot();
+        for at in START + 1..=START + u64::from(DEBT) {
+            let mut candidate = restore(&start);
+            let mut oracle = restore(&start);
+            let req = through(at);
+            let expected = RunReport {
+                retired: 0,
+                exit: ExecutionExit::EventDue {
+                    at: GuestTime::from_ticks(at),
+                },
+            };
+            assert_eq!(oracle.run_integer_ir(req).run, expected);
+            assert_eq!(candidate.run(req), expected);
+            check_boundary(&candidate, at, timer);
+            assert_eq!(candidate.state_digest(), oracle.state_digest(), "at {at}");
+            let rsp = candidate.rsp.as_ref().unwrap();
+            // Stores are the 18th and 20th clocks. The queued beat
+            // follows the first row's first beat by 19 CPU ticks.
+            for (address, tick, value) in [
+                (0x1040, 56, patch[0]),
+                (0x1048, 58, patch[2]),
+                (0x180, 57, 0x2211),
+                (0x184, 60, 0x4433),
+            ] {
+                assert_eq!(
+                    rsp.read_local_word(PhysicalAddress(0x0400_0000 + address)),
+                    Some(if at >= tick { value } else { 0 }),
+                    "at {at}"
+                );
+            }
+            assert_eq!(rsp.dma_active(), at < 75);
+            assert_eq!(
+                &candidate.ram[0x3000..0x3008],
+                if at >= 75 {
+                    &[0, 0, 0x22, 0x11, 0, 0, 0x44, 0x33]
+                } else {
+                    &[0; 8]
+                }
+            );
+            let mut resumed = restore(&candidate.snapshot());
+            let next = through(START + u64::from(DEBT) + 1);
+            assert_eq!(resumed.run(next), oracle.run_integer_ir(next).run);
+            assert_eq!(
+                resumed.state_digest(),
+                oracle.state_digest(),
+                "resumed from {at}"
+            );
+        }
+    }
+}
+
+#[test]
+fn retrying_an_unsupported_word_does_not_repeat_the_dma_beat() {
+    let mut m = stalled(&[0; 32]);
+    m.cop0.as_mut().unwrap().compare = 36;
+    m.ram[0x2000..0x2004].copy_from_slice(&u32::MAX.to_be_bytes());
+    transfer(&mut m, 0x1040, 0x2000, 8, 15);
+    let mut oracle = restore(&m.snapshot());
+    let unsupported = RunReport {
+        retired: 0,
+        exit: ExecutionExit::RspUnsupportedInstruction {
+            pc: 0x40,
+            word: u32::MAX,
+        },
+    };
+    for at in [56, 65] {
+        assert_eq!(m.run(through(at)), unsupported);
+        assert_eq!(oracle.run_integer_ir(through(at)).run, unsupported);
+        check_boundary(&m, 56, 72);
+        assert_eq!(m.state_digest(), oracle.state_digest());
+        m = restore(&m.snapshot());
+    }
+    for machine in [&mut m, &mut oracle] {
+        let rsp = machine.rsp.as_mut().unwrap();
+        assert!(rsp.cpu_clock_tick_pending());
+        assert!(rsp.write_local_word(PhysicalAddress(0x0400_1040), 0));
+    }
+    assert_eq!(m.run(through(59)), oracle.run_integer_ir(through(59)).run);
+    check_boundary(&m, 59, 72);
+    assert!(!m.rsp.as_ref().unwrap().dma_active());
+    assert_eq!(m.state_digest(), oracle.state_digest());
+}
+
+#[test]
+fn a_pending_draw_publishes_before_the_next_dma_read() {
+    let mut words = vec![0; 10];
+    words.extend([
+        0x2401_0002,
+        0x4081_5800,
+        0x4080_4000,
+        0x2401_0010,
+        0x4081_4800,
+    ]);
+    let mut m = stalled(&words);
+    m.dp = Some(Default::default());
+    assert!(m.set_rdp_output(RdpOutput::Host));
+    let commands = [[0x3605_0028, 0], [0x2900_0000, 0]];
+    for (i, word) in commands.into_iter().flatten().enumerate() {
+        assert!(
+            m.rsp
+                .as_mut()
+                .unwrap()
+                .write_local_word(PhysicalAddress(0x0400_0000 + 4 * i as u32), word)
+        );
+    }
+    transfer(&mut m, 0x100, 0x2000, 8, 31);
+    let mut oracle = restore(&m.snapshot());
+    // XBUS draw and SyncFull at cycle 16, including a COP0 interlock.
+    for _ in 0..2 {
+        let expected = RunReport {
+            retired: 0,
+            exit: ExecutionExit::RdpOutputPending,
+        };
+        assert_eq!(m.run(through(95)), expected);
+        assert_eq!(oracle.run_integer_ir(through(95)).run, expected);
+        check_boundary(&m, 54, 56);
+        assert!(m.rsp.as_ref().unwrap().dma_active());
+        assert_eq!(m.state_digest(), oracle.state_digest());
+    }
+    for machine in [&mut m, &mut oracle] {
+        let capture = machine.take_rdp_commands().unwrap();
+        assert!(!capture.incomplete);
+        assert_eq!(capture.commands, commands.map(Box::<[u32]>::from));
+
+        machine
+            .complete_rdp(&[crate::RdpWrite {
+                address: 0x2000,
+                bytes: &[1, 2, 3, 4],
+            }])
+            .unwrap();
+    }
+    // The first beat at tick 56 must see the renderer's new word.
+    let next = through(68);
+    assert_eq!(m.run(next), oracle.run_integer_ir(next).run);
+    check_boundary(&m, 68, 56);
+    assert_eq!(
+        m.rsp
+            .as_ref()
+            .unwrap()
+            .read_local_word(PhysicalAddress(0x0400_0100)),
+        Some(0x0102_0304)
+    );
+    assert_eq!(m.state_digest(), oracle.state_digest());
+}
+
+#[test]
+fn stepping_halts_the_rsp_without_interrupting_the_transfer() {
+    // The first tick (34) establishes the device deadline. The first
+    // RSP clock (35) clears one word of DMEM before SSTEP halts.
+    let mut m = stalled(&[0xac00_0200, 0xac00_0204]);
+    m.cpu.time = GuestTime::from_ticks(33);
+    m.ram[0x2400..0x2408].fill(0x89);
+    let rsp = m.rsp.as_mut().unwrap();
+    for x in [0, 4] {
+        assert!(rsp.write_local_word(PhysicalAddress(0x0400_0200 + x), 0x5566_7788));
+    }
+    assert!(rsp.write_reg(PhysicalAddress(0x0404_0010), 0x40));
+    transfer(&mut m, 0x300, 0x2400, 8, 7);
+    for at in [34, 35, 36, 55, 56, 57, 58, 59, 70] {
+        let mut control = restore(&m.snapshot());
+        let mut guest = restore(&m.snapshot());
+        let end = through(at);
+        assert_eq!(guest.run(end), control.run_integer_ir(end).run);
+        assert_eq!(guest.state_digest(), control.state_digest());
+        assert_eq!(guest.cpu.time.ticks(), at);
+        assert_eq!(guest.cpu_stall.unwrap().pending, DEBT - (at - 33) as u32);
+        let rsp = guest.rsp.as_ref().unwrap();
+        let word = |n| rsp.read_local_word(PhysicalAddress(n)).unwrap();
+        assert_eq!(word(0x0400_0200), if at >= 35 { 0 } else { 0x5566_7788 });
+        assert_eq!(word(0x0400_0204), 0x5566_7788);
+        assert_eq!(word(0x0400_0304), if at >= 58 { 0x8989_8989 } else { 0 });
+        assert_eq!(rsp.dma_active(), at < 58);
+        assert_eq!(rsp.cpu_clock_idle(), at >= 35);
+    }
+}
+
+#[test]
+fn halted_and_running_transfer_stalls_are_admitted() {
+    for halted in [false, true] {
+        let mut guest = stalled(&[0; 32]);
+        guest.cop0.as_mut().unwrap().compare = 36;
+        if halted {
+            assert!(
+                guest
+                    .rsp
+                    .as_mut()
+                    .unwrap()
+                    .write_reg(PhysicalAddress(0x0404_0010), 2)
+            );
+        }
+        guest.ram[0x2000..0x2008].fill(0xee);
+        transfer(&mut guest, 0x800, 0x2000, 8, 15);
+        guest.device_deadlines = guest.next_device_deadlines();
+        let mut control = restore(&guest.snapshot());
+        let req = through(56);
+        assert_eq!(control.run_integer_ir(req).run.retired, 0);
+        // A matching state alone could also come from ordinary stepping.
+        assert_eq!(guest.skip_stall_ticks(&req, DEBT), Ok(true));
+        check_boundary(&guest, 56, 72);
+        assert_eq!(guest.stall_ticks_skipped(), 0);
+        assert_eq!(
+            guest
+                .rsp
+                .as_ref()
+                .unwrap()
+                .read_local_word(PhysicalAddress(0x0400_0800)),
+            Some(0xeeee_eeee)
+        );
+        assert_eq!(guest.state_digest(), control.state_digest());
+    }
+}
+
+#[test]
+fn countdown_forgets_open_rows_and_beats_use_their_own_time() {
+    let mut guest = stalled(&[0; 32]);
+    guest.cop0.as_mut().unwrap().compare = 36;
+    let ri = guest.ri.insert(Default::default());
+    ri.enable_chip_routing();
+    for (offset, value) in [(4, 0x40), (8, 0), (12, 0x14), (0, 0x0e)] {
+        assert!(ri.write_word(PhysicalAddress(0x0470_0000 + offset), value));
+    }
+    assert!(ri.write_broadcast_delay(PhysicalAddress(0x03f8_0008), 0x1808_2838, Some(16)));
+    // Enable the first device at current 11 (inverted pin value 0x34).
+    assert!(ri.write_chip_word(PhysicalAddress(0x03f0_000c), 0x02c0_8000));
+    assert_eq!(ri.read_fill(PhysicalAddress(0x4000), 0x4000), None);
+    assert_eq!(
+        ri.read_fill(PhysicalAddress(0x4000), 0x4000),
+        Some(crate::ri::RowAccess::Hit)
+    );
+    guest.ram[0x2000..0x2018].fill(0xff);
+    transfer(&mut guest, 0x800, 0x2000, 8, 23);
+    guest.device_deadlines = guest.next_device_deadlines();
+    let mut oracle = restore(&guest.snapshot());
+
+    // No beat until tick 56. Even the shortest grouped countdown invalidates RI.
+    assert_eq!(guest.skip_stall_ticks(&through(33), DEBT), Ok(true));
+    check_boundary(&guest, 33, 72);
+    assert!(guest.ri.as_mut().unwrap().forget_read_row(0x4000).is_none());
+
+    let end = through(60);
+    assert_eq!(guest.run(end), oracle.run_integer_ir(end).run);
+    check_boundary(&guest, 60, 72);
+    assert_eq!(guest.state_digest(), oracle.state_digest());
+    let rsp = guest.rsp.as_ref().unwrap();
+    // For each all-ones byte the model keeps bit i when digest byte i
+    // is below 128. Calculated separately with SHA-256 over
+    // b"pinch64/rdram-current/v1\0" + tick (BE64) + byte address (BE32).
+    for (offset, expected) in [
+        (0, 0x7cd1_95fb),
+        (4, 0x3608_de43), // tick 56
+        (8, 0x97d1_60b9),
+        (12, 0xf413_bcbb), // tick 58
+        (16, 0xe519_dc81),
+        (20, 0xbd5e_55a8), // tick 60
+    ] {
+        assert_eq!(
+            rsp.read_local_word(PhysicalAddress(0x0400_0800 + offset)),
+            Some(expected)
+        );
+    }
+}
