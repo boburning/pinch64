@@ -123,6 +123,137 @@ fn imem_arrives_before_issue_and_queued_readback_follows_the_stores() {
     }
 }
 
+#[cfg(feature = "native-rsp")]
+#[test]
+fn imem_dma_replaces_overlapping_blocks_across_restore() {
+    const SP_PC: PhysicalAddress = PhysicalAddress(0x0408_0000);
+    const PROGRAM: [u32; 12] = [
+        0x2401_0010, // addiu r1, zero, 0x10
+        0x2402_0100, // addiu r2, zero, 0x100 (second entry)
+        0x2442_0001, // addiu r2, r2, 1
+        0x1000_0002, // beq zero, zero, 0x18
+        0x2463_0001, // addiu r3, r3, 1 (slot, first untouched word)
+        0x0000_000d, // BREAK if the redirect is lost
+        0x8c04_0000, // lw r4, 0(zero)
+        0x0082_2021, // addu r4, r4, r2
+        0x0081_2021, // addu r4, r4, r1
+        0xac04_0000, // sw r4, 0(zero)
+        0xac03_0004, // sw r3, 4(zero)
+        0x0000_000d, // BREAK
+    ];
+
+    fn advance(m: &mut Machine, tick: u64, check: impl FnOnce(&mut Rsp)) {
+        let mut control = restore(&m.snapshot());
+        control.set_native_rsp(false);
+        let expected = RunReport {
+            retired: 0,
+            exit: ExecutionExit::EventDue {
+                at: GuestTime::from_ticks(tick),
+            },
+        };
+        assert_eq!(control.run_integer_ir(through(tick)).run, expected);
+        assert_eq!(m.run(through(tick)), expected);
+        check(m.rsp.as_mut().unwrap());
+        assert_eq!(m.state_digest(), control.state_digest(), "at {tick}");
+    }
+
+    fn enter(m: &mut Machine, pc: u32, sum: u32, slots: u32) {
+        let before = m.rsp_issue_stats().unwrap();
+        let start = m.cpu.time.ticks();
+        let rsp = m.rsp.as_mut().unwrap();
+        assert!(rsp.write_reg(SP_PC, pc));
+        assert!(rsp.write_reg(Rsp::SP_STATUS, 5)); // clear HALT and BROKE
+
+        // At phase zero, ten issues plus one taken-slot idle clock and
+        // two LW interlocks put the second store on clock 13 (tick 20).
+        // Entering at 4 removes one issue: clock 12 (tick 18).
+        let (ticks, words) = if pc == 0 { (20, 10) } else { (18, 9) };
+        advance(m, start + ticks, |rsp| {
+            assert_eq!(rsp.read_reg(SP_PC), Some(0x2c));
+            assert_eq!(rsp.read_reg(Rsp::SP_STATUS), Some(0));
+            let results =
+                [0x0400_0000, 0x0400_0004].map(|a| rsp.read_local_word(PhysicalAddress(a)));
+            assert_eq!(
+                results,
+                [Some(sum), Some(slots)],
+                "PC {pc} at tick {}",
+                start + ticks
+            );
+        });
+        assert_eq!(
+            m.rsp_issue_stats().unwrap().generated - before.generated,
+            words
+        );
+
+        advance(m, start + 21, |rsp| {
+            assert_eq!(rsp.read_reg(Rsp::SP_STATUS), Some(3)); // HALT and BROKE
+        });
+    }
+
+    fn replace(m: &mut Machine, old: [u32; 4], new: [u32; 4]) {
+        let start = m.cpu.time.ticks();
+        for (bytes, word) in m.ram[0x2000..0x2010].chunks_exact_mut(4).zip(new) {
+            bytes.copy_from_slice(&word.to_be_bytes());
+        }
+        transfer(m, 0x1000, 0x2000, 8, 15);
+        // Two eight-byte beats while halted. Check both edges of each
+        // beat, including the untouched delay slot immediately beyond.
+        for (tick, copied) in [(24, 0), (25, 8), (26, 8), (27, 16)] {
+            advance(m, start + tick, |rsp| {
+                assert_eq!(rsp.dma_active(), copied < 16);
+                assert_eq!(
+                    rsp.read_reg(PhysicalAddress(0x0404_0000)),
+                    Some(0x1000 + copied)
+                );
+                assert_eq!(
+                    rsp.read_reg(PhysicalAddress(0x0404_0004)),
+                    Some(0x2000 + copied)
+                );
+                let mut expected = old;
+                let words = (copied / 4) as usize;
+                expected[..words].copy_from_slice(&new[..words]);
+                for (i, word) in expected.into_iter().chain([PROGRAM[4]]).enumerate() {
+                    let addr = PhysicalAddress(0x0400_1000 + 4 * i as u32);
+                    assert_eq!(
+                        rsp.read_local_word(addr),
+                        Some(word),
+                        "beat +{tick}, word {i}"
+                    );
+                }
+            });
+        }
+    }
+
+    let mut m = stalled(&PROGRAM);
+    // Keep the CPU stalled and its timer out of the RSP windows.
+    m.cpu.time = GuestTime::from_ticks(0);
+    m.cop0.as_mut().unwrap().compare = 0;
+    m.cpu_stall.as_mut().unwrap().pending = 300;
+    assert!(m.rsp.as_mut().unwrap().write_reg(Rsp::SP_STATUS, 2));
+    m.enable_rsp_issue_stats();
+
+    // Each traversal adds r1 + r2 to DMEM. The overlapping entry keeps
+    // the previous r1, even on its first execution after DMA.
+    enter(&mut m, 0, 0x111, 1);
+    enter(&mut m, 4, 0x222, 2);
+    let second = [0x2401_0020, PROGRAM[1], 0x2442_0002, PROGRAM[3]];
+    replace(&mut m, PROGRAM[..4].try_into().unwrap(), second);
+    enter(&mut m, 4, 0x334, 3);
+    enter(&mut m, 0, 0x456, 4);
+    let saved = m.snapshot();
+
+    // Both entry instructions now stay identical. Only the second beat
+    // changes the contribution, from 0x122 to 0x124.
+    let mut third = second;
+    third[2] = 0x2442_0004;
+    replace(&mut m, second, third);
+    enter(&mut m, 0, 0x57a, 5);
+    enter(&mut m, 4, 0x69e, 6);
+    m.restore(&saved);
+    enter(&mut m, 0, 0x578, 5);
+    enter(&mut m, 4, 0x69a, 6);
+}
+
 #[test]
 fn retrying_an_unsupported_word_does_not_repeat_the_dma_beat() {
     let mut m = stalled(&[0; 32]);
