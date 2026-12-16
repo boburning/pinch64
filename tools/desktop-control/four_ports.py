@@ -36,12 +36,12 @@ DRIVERS = {
 def source_identity(root):
     """The checkout's commit and whether tracked files differ from it, or None."""
     def git(*command):
-        return subprocess.run(["git", "-C", str(root), *command], capture_output=True,
-                              text=True, check=True, timeout=30).stdout.strip()
+        return subprocess.run(["git", "--no-optional-locks", "-C", str(root), *command],
+                              capture_output=True, check=True, timeout=30).stdout.strip()
     try:
-        revision = git("rev-parse", "--verify", "HEAD^{commit}")
+        revision = git("rev-parse", "--verify", "HEAD^{commit}").decode("ascii")
         dirty = bool(git("status", "--porcelain", "--untracked-files=no"))
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, subprocess.SubprocessError, UnicodeDecodeError):
         return None
     return {"revision": revision, "dirty": dirty}
 

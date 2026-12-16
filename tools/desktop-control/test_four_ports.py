@@ -17,7 +17,7 @@ import tempfile
 import textwrap
 import time
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import four_ports
 
@@ -191,10 +191,14 @@ class FrozenDesktop(unittest.TestCase):
 
 
 class SourceIdentity(unittest.TestCase):
+    # Commands run from a Git hook inherit variables naming the outer repository.
+    @patch.dict(os.environ, {k: v for k, v in os.environ.items() if not k.startswith("GIT_")},
+                clear=True)
     def test_names_the_commit_and_tracked_changes(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            git = ["git", "-C", directory, "-c", "user.name=t", "-c", "user.email=t@t"]
+            git = ["git", "-C", directory, "-c", "user.name=t", "-c", "user.email=t@t",
+                   "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null"]
             subprocess.run([*git, "init", "-q"], check=True)
             (root / "tracked").write_text("a")
             subprocess.run([*git, "add", "tracked"], check=True)

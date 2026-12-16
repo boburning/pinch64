@@ -320,7 +320,9 @@ port 1 receives A, `[128,0,0,0]`. To reproduce, check out the report's
 `source.revision`, build it and run the report's `reproduce` command from
 the root in a POSIX shell. `source` names the commit of the checkout that
 holds the runner and whether its tracked files differ from it (`dirty`),
-or is null outside a Git checkout. Build the binaries from that checkout:
+or is null outside a Git checkout. Only a published commit with
+`dirty: false` can be rebuilt exactly; untracked files are not counted.
+Build the binaries from that checkout:
 `desktop_sha256` depends on the build path, so it identifies one build,
 not a revision.
 Use `--bin-dir PATH` for another Cargo output directory containing the
