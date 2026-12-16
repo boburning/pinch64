@@ -118,17 +118,7 @@ impl Machine {
                 // The operands were read before the deferred write. Finish
                 // with the usual writeback and delay-slot ordering below.
                 _ if alu => InstructionFlow::Sequential,
-                0x20
-                | 0x21
-                | 0x23..=0x25
-                | 0x27..=0x29
-                | 0x2b
-                | 0x31
-                | 0x35
-                | 0x37
-                | 0x39
-                | 0x3d
-                | 0x3f => {
+                0x20..=0x29 | 0x2b | 0x31 | 0x35 | 0x37 | 0x39 | 0x3d | 0x3f => {
                     if self.resident_transfer(word).is_none() {
                         break;
                     }
@@ -256,7 +246,8 @@ impl Machine {
         self.cached_data_line(address, physical, access).ok()
     }
 
-    /// Aligned scalar accesses in kernel mode never reverse lanes. The
+    /// Kernel transfers never reverse lanes. LWL and LWR check the
+    /// original address at byte width before selecting lanes. The
     /// live index and tag decide a hit even if chip selection has changed.
     /// A store bypassing the cache needs the current chip selection.
     fn resident_transfer(&mut self, word: u32) -> Option<()> {
@@ -296,11 +287,12 @@ impl Machine {
         // Capture the source before a fill borrows the whole machine.
         let full = cop0.full_fpr_width();
         let rt = (word as usize >> 16) & 31;
+        let prior = self.cpu.gpr[rt];
         let store = if access == Access::Store {
             let value = match fp {
                 Some(Cop1MemoryOp::StoreWord) => u64::from(self.cop1.read_word(rt, full)),
                 Some(Cop1MemoryOp::StoreDoubleword) => self.cop1.read_doubleword(rt, full),
-                _ => self.cpu.gpr[rt],
+                _ => prior,
             };
             Some(value.to_be_bytes())
         } else {
@@ -319,6 +311,7 @@ impl Machine {
             let value = match opcode {
                 0x20 => line.read::<1>(physical)[0] as i8 as i64 as u64,
                 0x21 => i16::from_be_bytes(line.read(physical)) as i64 as u64,
+                0x22 | 0x26 => Self::cached_merge_word(line, physical, opcode == 0x22, prior),
                 0x23 => sign_extend_word(u32::from_be_bytes(line.read(physical))),
                 0x24 => u64::from(line.read::<1>(physical)[0]),
                 0x25 => u64::from(u16::from_be_bytes(line.read(physical))),

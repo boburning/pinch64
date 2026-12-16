@@ -858,19 +858,8 @@ impl Memory<'_> {
                 }
             }
             0x22 | 0x26 => {
-                // Guard the original address first. The selected bytes stay
-                // within its aligned word, hence within this same cache line.
-                let (start, lanes) = Machine::merge_lanes(physical, 4, opcode == 0x22);
-                let mut bytes = value.to_be_bytes();
-                let loads_sign = lanes.start == 4;
-                bytes[lanes.clone()].copy_from_slice(line.read_bytes(start, lanes.len()));
                 stats.reads += 1;
-                let merged = u64::from_be_bytes(bytes);
-                if loads_sign {
-                    merged as i32 as i64 as u64
-                } else {
-                    merged
-                }
+                Machine::cached_merge_word(line, physical, opcode == 0x22, value)
             }
             0x23 | 0x27 | 0x31 => {
                 stats.reads += 1;

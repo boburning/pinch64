@@ -3470,6 +3470,27 @@ impl Machine {
         Ok((TranslatedAddress { physical, cached }, lanes))
     }
 
+    /// Translation and watches use the original byte address. Every selected
+    /// byte is in its aligned word and therefore in the same guarded line.
+    #[inline]
+    fn cached_merge_word(
+        line: &DataLine,
+        physical: PhysicalAddress,
+        left: bool,
+        prior: u64,
+    ) -> u64 {
+        let (start, lanes) = Self::merge_lanes(physical, 4, left);
+        let mut bytes = prior.to_be_bytes();
+        let loads_sign = lanes.start == 4;
+        bytes[lanes.clone()].copy_from_slice(line.read_bytes(start, lanes.len()));
+        let merged = u64::from_be_bytes(bytes);
+        if loads_sign {
+            sign_extend_word(merged as u32)
+        } else {
+            merged
+        }
+    }
+
     fn merge_lanes(
         physical: PhysicalAddress,
         width: usize,
