@@ -1059,6 +1059,16 @@ impl Dpc {
         std::mem::take(&mut self.capture)
     }
 
+    // A finished interval can linger until the next full device tick.
+    // A SyncFull due now can still be owed by an unfinished CPU store.
+    pub(crate) fn snapshot(&self, now: GuestTime) -> Self {
+        let mut saved = self.clone();
+        if saved.syncs.is_empty() {
+            saved.load_through = self.work_through(now.ticks()).unwrap_or(0);
+        }
+        saved
+    }
+
     /// Appends the DPC state to the cartridge fingerprint when it differs from
     /// reset. The output mode is included because it decides whether a later
     /// store completes or stops. The host capture is excluded.
@@ -1667,6 +1677,75 @@ pub(crate) fn fetch_doubleword(
 #[cfg(test)]
 mod tests {
     use super::{Dpc, GuestTime, counter_elapsed, rcp_counter_clock};
+
+    #[test]
+    fn completed_work_has_one_checkpoint_regardless_of_the_last_device_tick() {
+        use crate::{Machine, Snapshot, VirtualAddress};
+
+        for tick in [43, 44, 45] {
+            let mut m = Machine::new(VirtualAddress(0));
+            let mut dp = Dpc::default();
+            // A single NoOp occupies ticks through 44 without an interrupt.
+            assert!(dp.write(
+                4,
+                8,
+                GuestTime::from_ticks(40),
+                |_, _| Some([0; 8]),
+                super::Submitter::Rsp,
+                None
+            ));
+            assert_eq!(dp.load_through, 44);
+            m.dp = Some(dp);
+            m.cpu.time = GuestTime::from_ticks(tick);
+
+            // Grouped execution need not have advanced the DPC by now.
+            let digest = m.state_digest();
+            let bytes = m.snapshot_bytes();
+            assert!(bytes == m.snapshot().to_bytes());
+            assert_eq!(m.dp.as_ref().unwrap().load_through, 44);
+            m.dp.as_mut().unwrap().advance(m.cpu.time);
+            assert_eq!(m.state_digest(), digest);
+            assert!(m.snapshot_bytes() == bytes, "tick {tick}");
+
+            // A subsequent SyncFull still waits for any unfinished work,
+            // then occupies four clocks and drains for another 116.
+            m.restore_owned(Snapshot::from_bytes(&bytes, &m).unwrap());
+            let dp = m.dp.as_mut().unwrap();
+            assert!(dp.write(
+                4,
+                16,
+                m.cpu.time,
+                |_, _| Some(0x2900_0000_0000_0000u64.to_be_bytes()),
+                super::Submitter::Rsp,
+                None
+            ));
+            assert_eq!(dp.next_due(), Some(tick.max(44) + 120));
+        }
+    }
+
+    #[test]
+    fn a_checkpoint_keeps_a_sync_due_on_the_unfinished_cpu_tick() {
+        use crate::{Machine, Snapshot, VirtualAddress};
+
+        let mut m = Machine::new(VirtualAddress(0));
+        m.cpu.time = GuestTime::from_ticks(160);
+        m.dp = Some(Dpc {
+            output: super::RdpOutput::Host,
+            stage: super::OutputStage::Applied,
+            load_through: 160,
+            syncs: [160].into(),
+            ..Dpc::default()
+        });
+        let bytes = m.snapshot_bytes();
+        m.restore_owned(Snapshot::from_bytes(&bytes, &m).unwrap());
+        let dp = m.dp.as_mut().unwrap();
+        assert_eq!(dp.stage, super::OutputStage::Applied);
+        assert_eq!(dp.next_due(), Some(160));
+        assert!(!dp.interrupt_pending());
+        dp.advance(m.cpu.time);
+        assert!(dp.interrupt_pending());
+        assert_eq!(dp.next_due(), None);
+    }
 
     #[cfg(feature = "rdp-output-window")]
     #[test]

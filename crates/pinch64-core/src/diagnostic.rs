@@ -896,7 +896,7 @@ impl Machine {
             cartridge_ai: self.cartridge_ai.clone(),
             vi: self.vi.clone(),
             mi: self.mi,
-            dp: self.dp.clone(),
+            dp: self.dp.as_ref().map(|dp| dp.snapshot(self.cpu.time)),
             hidden_rdram: self
                 .hidden_rdram
                 .as_ref()

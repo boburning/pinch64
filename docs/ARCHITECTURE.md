@@ -4012,6 +4012,10 @@ future sync edges (BE u32), and each absolute deadline in order (BE u64).
 The decoder checks the budget, order and interval. A CPU store awaiting
 publication or its tick tail can still owe an edge at the current tick.
 PIPE_BUSY includes any pending sync.
+Snapshots also clear the end of finished work when the sync queue is
+empty. This gives the same checkpoint whether or not a device tick has
+cleared it yet. With a queued sync, the snapshot keeps the end even if
+the edge is due on the unfinished tick.
 When any RDP state command has been framed, `RDPS` and a zero byte precede
 the BE u32 mask of recorded slots and each recorded command doubleword
 (BE u64) in slot order. When TMEM is not all zero, `TMEM` and a zero byte
