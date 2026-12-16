@@ -266,6 +266,9 @@ Check both the stop and the array. Then omit the stop, add
 requests with and without `--roundtrip-after 1`. Check equal guest ticks,
 state, memory, field traces and total RSP issues. Repeat with
 `PINCH64_NATIVE_RSP=0` and `1` on a build with both native engines.
+Inspect `execution.native_retired` and `rsp_blocks.issued.generated`
+separately. With zero native CPU retirements, the native run checks
+CPU fallback even when the RSP executes compiled blocks.
 For timing, run the same image for 24 requests without tracing,
 round trips or counters on each build.
 
