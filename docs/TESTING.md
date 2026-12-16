@@ -374,8 +374,9 @@ For CPU timing in SP local memory, run
 Compare both banks with warmed instruction lines for the load tests.
 Keep the prefill loop off the tested instruction-cache indices. Check
 the 128-opcode fetch difference, dependent and spaced load differences,
-an event before dependent use, and a DMA beat between reads. Rerun
-the cold IPL3 stops below when changing local memory timing.
+an event before dependent use, a DMA beat between reads and a load
+while the RSP runs. Rerun the cold IPL3 stops below when changing local
+memory timing.
 
 For SP DMA start and row timing run
 `cargo test --locked -p pinch64-core --lib boot::tests::sp_dma_timing`

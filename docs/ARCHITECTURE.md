@@ -2046,7 +2046,7 @@ and [arithmetic, logical and shift pairs](https://github.com/thelemmy/nemu64-tes
 exercise the encoded fields. A match on both fields costs one tick in
 total. A load to GPR zero or a match only on rd costs none. This model
 is limited to supported encodings. Uncached data needs separate timing
-evidence, available below for idle SP local memory and RDRAM words.
+evidence, available below for SP local memory and RDRAM words.
 
 In COP0-enabled CPU profiles, LUI accepts an extra rs. MFHI and MFLO
 accept extra rs and rt fields, and MTHI and MTLO accept extra rt and rd
@@ -2272,7 +2272,7 @@ retires owes stall ticks for its accesses:
 | --- | ---: |
 | Base uncached fetch, load or unbuffered store | 38 |
 | Uncached fetch from idle SP DMEM or IMEM | 29 |
-| Uncached load from idle SP DMEM or IMEM | 27, plus one for immediate integer use |
+| Uncached load from SP DMEM or IMEM | 27, plus one for immediate integer use |
 | Uncached DPC word read | 21–22, plus one for immediate integer use |
 | Uncached VI, AI or SI register (SI_DRAM_ADDR, SI_STATUS) word read | 21–22, plus one for immediate integer use |
 | Uncached MI word read | 11, plus one for immediate integer use |
@@ -2302,13 +2302,32 @@ leaves 432–433 Count over 32 steps and 1,296–1,299 over 96 for a
 cached issuer. Both imply 27 extra clocks. The corresponding SP-issued
 intervals also include 432 and 1,296.
 
-Use that base for the local word port with the RSP halted and SP DMA
-idle at access. Reuse the cached-load interlock for immediate integer
-use when the consumer is a resident kernel instruction. Extending the
-LW result to other supported reads of that port, mirrors and other
-consumers is an inference. During RSP execution or SP DMA keep the base
-uncached cost without that interlock. The probes cover idle post-loader
-access. Contention and the full IPL3 sequence remain unqualified.
+Use that base for the local word port's loads. Reuse the cached-load
+interlock for immediate integer use when the consumer is a resident
+kernel instruction. Extending the LW result to other supported reads of
+that port, mirrors and other consumers is an inference. Loads keep the
+same cost while the RSP runs, and before a transfer's first beat or after
+it retires (BUSY clear). In the DSV5 CPU-local subset of
+[Accu64 ISD1](https://github.com/rcombs/Accu64/blob/165a09e81f4a26b0ef8cfff1f70ca0d927dbdf70/docs/qualification/contention.md#L34-L44), with the RSP running and an RSP-issued
+eight-byte read in flight, a KSEG1 DMEM LW followed by SYNC took 13–14
+Count more than a NOP at programmed taps before the beat (BUSY, old
+word) and after it (clear). The model gives 27 ticks, 13–14 Count. In
+the qualified no-DMA arm of #1040, with the RSP running, a DMEM load and
+a dependent instruction took 15–16 Count; one unqualified cold boot of
+that fixture recorded 38. The interlock while the RSP runs is
+inferred.
+
+From the beat until BUSY clears a load waits much longer, and the model
+does not charge that hold. The model clears BUSY at the last beat, so
+it has no such window. In ISD1 the tap whose load returned the beat's
+new word, with BUSY still set, took 27–28 Count more than the NOP. In
+[#1040](https://github.com/rcombs/Accu64/blob/165a09e81f4a26b0ef8cfff1f70ca0d927dbdf70/docs/qualification/rsp-dma.md#L1114-L1146) a DMEM load at the +128 Count checkpoint of an
+RSP-issued 2 KiB read took 132–133 Count, against 15–16 without DMA,
+and returned with BUSY clear. At the +2,048 checkpoint behind queued
+512-byte rows it took 25–67 Count more than without DMA.
+[#1043](https://github.com/rcombs/Accu64/blob/165a09e81f4a26b0ef8cfff1f70ca0d927dbdf70/docs/qualification/rsp-dma.md#L1060-L1081) gives 123–224 Count early in a single
+transfer. Fetches during RSP execution or SP DMA keep the base uncached
+cost without evidence. The full IPL3 sequence remains unqualified.
 
 [Accu64 #1531](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/qualification/rdp-commands.md#L3036-L3062)
 measured 26–27 CPU clocks for a warm
@@ -2939,9 +2958,9 @@ calibration. The CPU-primary [#1429 contrasts](https://github.com/rcombs/Accu64/
 fit 256 x 8 but put 32 x 64 above the model. Scanout contention (SBR1's
 first new word moves to gap 21 with live VI), the faster writes in
 #1038 and #1039, RDRAM layout and page seams, refresh, simultaneous
-local-memory access and bus arbitration remain unmodeled. While a
-transfer is active, including the wait before its first beat, CPU
-access to SP local memory keeps the base uncached cost.
+local-memory access and bus arbitration remain unmodeled. A CPU load
+of SP local memory that meets a moving transfer is not held (see the
+SP local memory costs after the uncached stall table).
 
 The CPU's word access to SP_SEMAPHORE and the RSP's MFC0/MTC0 for
 COP0 register 7 share one bit. A read returns the previous bit and
