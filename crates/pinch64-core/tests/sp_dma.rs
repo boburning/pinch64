@@ -336,7 +336,8 @@ fn cpu_and_rsp_writes_to_dma_status_mirrors_leave_the_active_and_queued_dma_inta
         0xad0b_0010, // release RSP HALT
     ]);
     let released = words.len() as u64;
-    // The queued one-beat transfer follows 19 ticks after the first beat.
+    // The queued one-beat transfer's beat follows 19 ticks after the first
+    // transfer's single row began.
     words.resize(first_finished + 5, 0);
     words.extend([
         0x8d54_0080, // RSP readback of FULL
@@ -400,7 +401,7 @@ fn absent_rdram_supplies_zero_without_aliasing_populated_rdram() {
         0x240b_0fff,
         0xad2b_0008, // the authenticated IPL3 clear geometry
     ];
-    // A 25-tick start and 512 beats of two ticks.
+    // A 25-tick start and 511 two-tick intervals.
     words.extend([0; 23 + 1023]);
     words.extend([
         0x8d2c_0018,

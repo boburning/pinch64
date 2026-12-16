@@ -48,10 +48,10 @@ fn release(program: &[u32], dmem: &[(u32, u32)], phase: u64) -> (u64, Machine) {
 
 #[test]
 fn the_rsp_sees_an_eight_byte_read_at_the_sbr1_gap() {
-    // Accu64 SBR1 and ISR1 with VI format disabled: after an adjacent
-    // DRAM_ADDR and RD_LEN, the RSP's DMEM load at gap 15 still returns
-    // the old word and at gap 16 the new one. Gap zero is the first
-    // instruction after RD_LEN.
+    // Accu64 SBR1 with VI format disabled: after an adjacent DRAM_ADDR
+    // and RD_LEN, the RSP's DMEM load at gap 15 still returns the old
+    // word and at gap 16 the new one. Gap zero is the first instruction
+    // after RD_LEN. The console targets DMEM 0xd00 as here.
     const OLD: u32 = 0x1111_1111;
     for phase in 0..6 {
         let observed = [15, 16].map(|gap| {
@@ -100,12 +100,14 @@ fn transfer(geometry: Option<(u32, u32)>, phase: u64) -> u64 {
 
 #[test]
 fn row_geometry_and_length_contrasts_match_the_console() {
-    // Contrasts in Count (two CPU ticks per Count). Accu64 fixed-address
-    // row geometry, release to IP2 for 2,048 bytes: 256 x 8 minus 1 x 2,048
-    // is +2,013..+2,355, 32 x 64 minus 1 x 2,048 is +6..+110, and 4 x 512
-    // overlaps 1 x 2,048. #1038 completes 122-125 rounds near +2,048 Count
-    // without DMA and 12 with two in-page 512-byte reads, so one read
-    // drained by its RSP adds 70-77 Count.
+    // Contrasts in Count (two CPU ticks per Count). Accu64 Cause-only
+    // fixed-address row geometry, release to IP2 for 2,048 bytes into
+    // IMEM (DMEM here; the model does not distinguish): 256 x 8 minus
+    // 1 x 2,048 is +2,013..+2,355, 32 x 64 minus 1 x 2,048 is +6..+110, and
+    // 4 x 512 overlaps 1 x 2,048 (the +-20 bound is ours). #1038's round
+    // counts (122-125 near +2,048 Count without DMA, 12 with two in-page
+    // 512-byte reads) put one drained read at 70-77 Count. Its totals
+    // give about 71.4, and the model about 77: a known gap.
     for phase in 0..6 {
         let one = transfer(Some((1, 2048)), phase);
         let count = |rows, bytes| (transfer(Some((rows, bytes)), phase) as i64 - one as i64) / 2;

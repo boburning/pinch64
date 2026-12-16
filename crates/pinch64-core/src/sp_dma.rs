@@ -11,14 +11,14 @@ const LENGTH_MASK: u32 = 0x0ff8;
 const COUNT_MASK: u32 = 0x000f_f000;
 const SKIP_MASK: u32 = 0xff80_0000;
 pub(crate) const BEAT_BYTES: u32 = 8;
-// Eight bytes per two CPU ticks within a row. With the start below, one
-// 512-byte read drained by the RSP matches Accu64 #1038's rounds. #1039's
-// BUSY polls end about nine RSP slots earlier. Contention is not modeled.
+// Eight bytes per two CPU ticks within a row. This fits Accu64's absolute
+// 1 x 2,048 row band. #1038's totals and #1039's BUSY polls point to a
+// faster beat (docs/ARCHITECTURE.md). Contention is not modeled.
 const BEAT_TICKS: u8 = 2;
-// Accu64 SBR1 and ISR1 with VI format disabled: the RSP's DMEM load
-// returns the first word of an eight-byte RD_LEN at gap 16, not 15, so
-// the first beat of a transfer started from idle lands 25 CPU ticks
-// after the length write.
+// Accu64 SBR1 with VI format disabled: the RSP's DMEM load returns the
+// first word of an eight-byte RD_LEN at gap 16, not 15, so the first beat
+// of a transfer started from idle lands 25 CPU ticks after the length
+// write. Calibrated for RSP-issued transfers only.
 const START_TICKS: u8 = 25;
 // Accu64 fixed-address row geometry: 256 rows of eight bytes take
 // 2,013–2,355 Count more than one 2,048-byte row, and 32 rows of 64 bytes

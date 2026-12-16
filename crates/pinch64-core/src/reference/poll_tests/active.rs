@@ -216,9 +216,14 @@ fn active_poll_caller_uses_the_visible_callee_across_sp_dma() {
         assert!(rsp.write_reg(PhysicalAddress(0x0404_0000), 0x80));
         assert!(rsp.write_reg(PhysicalAddress(0x0404_0004), 0x448));
         assert!(rsp.write_reg(PhysicalAddress(0x0404_000c), 7));
-        // Let the beat land and return to the loop head first. A poll
-        // inspection while the DMA is active defers the next one at this
-        // site past the request.
+        // Let the beat land and return to the loop head first. The loop
+        // polls SP_STATUS, so a lap sampled while DMA_BUSY was set makes
+        // the first inspection miss, which defers the next one at this
+        // site past the request. That path still matches stepping.
+        let (mut early, mut stepped) = (copy(&m), copy(&m));
+        let request = budget(40 * 9);
+        assert_eq!(early.run(request), stepped.run_integer_ir(request).run);
+        assert_eq!(early.state_digest(), stepped.state_digest());
         while m.rsp.as_ref().unwrap().dma_active() || m.cpu.pc != LOOP_PC {
             assert_eq!(m.run_integer_ir(budget(1)).run.retired, 1);
         }
