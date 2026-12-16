@@ -71,6 +71,20 @@ target_link_libraries(pinch64-ui
     PRIVATE "${rust_library}" ${native_libs}
 )
 
+# Keep the documented lint commands and report path. Qt derives all
+# three names from the target that owns the module.
+if(TARGET pinch64-ui_qmllint)
+    add_custom_target(pinch64_qmllint)
+    add_dependencies(pinch64_qmllint pinch64-ui_qmllint)
+    add_custom_target(pinch64_qmllint_json
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+                "${CMAKE_BINARY_DIR}/pinch64-ui_qmllint.json"
+                "${CMAKE_BINARY_DIR}/pinch64_qmllint.json"
+        VERBATIM
+    )
+    add_dependencies(pinch64_qmllint_json pinch64-ui_qmllint_json)
+endif()
+
 qt_add_executable(pinch64 WIN32 main.cpp)
 target_link_libraries(pinch64 PRIVATE pinch64-ui-plugin pinch64-ui)
 
