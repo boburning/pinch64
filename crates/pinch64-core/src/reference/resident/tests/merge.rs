@@ -87,7 +87,11 @@ fn paired_load_stops_between_lines_and_reads_the_live_second_line() {
             "resumed at {at}"
         );
     }
-    assert_eq!(m.run(budget(1)).retired, 1);
+    // Stop a real resident run after the first half, with the interlock
+    // still owed. The second load must use the data visible on resume.
+    assert_eq!(m.run_resident::<false>(&budget(1), 0).unwrap().retired, 1);
+    assert_eq!(m.cpu.gpr[9], 0xffff_ffff_c344_5678);
+    assert_eq!(m.cpu_stall.unwrap().pending, 1);
     let mut resumed = copy(&m);
     resumed.ram[0x2010..0x2012].copy_from_slice(&[0x88, 0x99]);
     let mut oracle = copy(&resumed);
@@ -178,10 +182,16 @@ fn aliased_base_zero_and_branch_slot_see_the_right_value() {
         for (branch, taken) in [(0x1000_0002, true), (0x5400_0002, false)] {
             let mut m = left_right(&[branch, op, 0x2403_1111, 0x2403_2222, 0]);
             let mut oracle = copy(&m);
-            for _ in 0..3 {
-                assert_eq!(m.run(budget(1)), oracle.run_integer_ir(budget(1)).run);
-                assert_eq!(m.state_digest(), oracle.state_digest());
-            }
+            // Start both instructions in a single resident run. Separate
+            // requests could step the branch and its slot ordinarily.
+            let run = m.run_resident::<false>(&budget(2), 0).unwrap();
+            assert_eq!(run.retired, 2);
+            assert_eq!(oracle.run_integer_ir(budget(2)).run.retired, 2);
+            assert_eq!(m.state_digest(), oracle.state_digest());
+            assert_eq!(m.cpu.gpr[3], if taken { 0 } else { 0x1111 });
+            assert_eq!(m.run(budget(1)), oracle.run_integer_ir(budget(1)).run);
+            assert_eq!(m.state_digest(), oracle.state_digest());
+            assert_eq!(m.cpu.gpr[3], 0x2222);
             assert_eq!(m.cpu.gpr[0], 0);
             assert_eq!(
                 m.cpu.gpr[8],
