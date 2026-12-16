@@ -55,6 +55,8 @@ mod hot_moves;
 mod hot_product;
 #[path = "native_tests/indexed.rs"]
 mod indexed;
+#[path = "native_tests/indirect_target.rs"]
+mod indirect_target;
 #[path = "native_tests/long_block.rs"]
 mod long_block;
 #[path = "poll_tests.rs"]

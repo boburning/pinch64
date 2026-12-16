@@ -22,7 +22,7 @@ use pinch64_native::block::{BlockLimit, CheckedArithmetic as NativeChecked, Comp
 // for thousands of visits over compiling many short-lived prefixes.
 // A miss or an exhausted budget always leaves stepping available.
 const SLOTS: usize = 8192;
-const HOT: u16 = 4096;
+pub(super) const HOT: u16 = 4096;
 const MAX_BLOCKS: usize = 256;
 const MAX_EMPTY_ENTRIES: u8 = 8;
 const RETRY_INTERVAL: u8 = 64;
