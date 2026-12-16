@@ -134,6 +134,17 @@ pub enum RefusalReason {
     Unsupported,
 }
 
+/// Candidates [`Rdp::new_refusing`] treats as failing. Bit i of each mask is
+/// the i-th candidate in preference order.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SelectionFaults {
+    /// Refused after the renderer is complete, on the unsupported-device path.
+    pub refuse: u32,
+    /// Refused on the failed-device-creation path.
+    pub fail_creation: u32,
+}
+
 /// The outcome of [`Rdp::new_refusing`].
 #[doc(hidden)]
 pub struct Selection {
@@ -216,7 +227,7 @@ impl fmt::Display for DeviceInfo {
 impl fmt::Display for RefusalReason {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            Self::Requested => "refused on request",
+            Self::Requested => "requested by caller",
             Self::DeviceCreation => "device creation failed",
             Self::Unsupported => "does not meet paraLLEl-RDP requirements",
         })
@@ -599,7 +610,7 @@ impl Rdp {
     ) -> Result<Self, RdpError> {
         let Selection {
             result, refused, ..
-        } = Self::selecting(rdram_bytes, alignment, device, 0);
+        } = Self::selecting(rdram_bytes, alignment, device, SelectionFaults::default());
         if result.is_err() {
             // On success the device info carries the refusals.
             for refused in &refused {
@@ -612,21 +623,19 @@ impl Rdp {
         result
     }
 
-    /// As [`Self::new`], refusing each candidate whose bit is set in
-    /// `refuse_mask` (bit i is the i-th device in preference order) after
-    /// its renderer is complete. Also returns every refused candidate,
-    /// whether or not a device was selected, and the selected device's
-    /// position in the Vulkan instance's enumeration.
+    /// As [`Self::new`], with `faults` marking candidates to treat as
+    /// failing. Also returns every refused candidate, whether or not a device
+    /// was selected, and the selected device's position in the Vulkan
+    /// instance's enumeration.
     #[doc(hidden)]
-    pub fn new_refusing(rdram_bytes: usize, refuse_mask: u32) -> Selection {
-        Self::selecting(rdram_bytes, RDRAM_ALIGNMENT, &RdpDevice::Own, refuse_mask)
+    pub fn new_refusing(rdram_bytes: usize, faults: SelectionFaults) -> Selection {
+        Self::selecting(rdram_bytes, RDRAM_ALIGNMENT, &RdpDevice::Own, faults)
     }
-
     fn selecting(
         rdram_bytes: usize,
         alignment: usize,
         device: &RdpDevice,
-        refuse_mask: u32,
+        faults: SelectionFaults,
     ) -> Selection {
         let mode = |name| HostUploadMode::from_override(std::env::var(name).as_deref());
         let mut refusals = ffi::Refusals::zeroed();
@@ -636,7 +645,7 @@ impl Rdp {
             mode("PINCH64_RDP_HOST_BLOCK"),
             mode("PINCH64_RDP_HOST_TILE"),
             device,
-            refuse_mask,
+            faults,
             &mut refusals,
         );
         Selection {
@@ -683,7 +692,7 @@ impl Rdp {
             host_block_mode,
             host_tile_mode,
             &RdpDevice::Own,
-            0,
+            SelectionFaults::default(),
             &mut ffi::Refusals::zeroed(),
         )
     }
@@ -694,7 +703,7 @@ impl Rdp {
         host_block_mode: HostUploadMode,
         host_tile_mode: HostUploadMode,
         device: &RdpDevice,
-        refuse_mask: u32,
+        faults: SelectionFaults,
         refusals: &mut ffi::Refusals,
     ) -> Result<Self, RdpError> {
         if rdram_bytes != RDRAM_BASE_BYTES && rdram_bytes != RDRAM_EXPANDED_BYTES {
@@ -714,7 +723,8 @@ impl Rdp {
                     rdram_bytes / HIDDEN_DIVISOR,
                     host_block_mode as u32,
                     host_tile_mode as u32,
-                    refuse_mask,
+                    faults.refuse,
+                    faults.fail_creation,
                     &mut raw,
                     &mut info,
                     refusals,

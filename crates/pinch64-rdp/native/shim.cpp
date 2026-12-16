@@ -396,7 +396,8 @@ int exhausted(bool created_any)
 }
 
 extern "C" int p64_rdp_create(void *rdram, size_t rdram_size, size_t rdram_alignment, size_t hidden_rdram_size,
-                              unsigned host_block_mode, unsigned host_tile_mode, uint32_t refuse_mask, p64_rdp **out,
+                              unsigned host_block_mode, unsigned host_tile_mode, uint32_t refuse_mask, uint32_t fail_creation_mask,
+                              p64_rdp **out,
                               p64_rdp_device_info *info, p64_rdp_refusals *refusals)
 {
 	if (!out || !info || !refusals || !valid_rdram(rdram, rdram_size, rdram_alignment))
@@ -411,8 +412,10 @@ extern "C" int p64_rdp_create(void *rdram, size_t rdram_size, size_t rdram_align
 			return P64_RDP_LOADER_UNAVAILABLE;
 
 		// Each attempt gets its own instance: a refused attempt tears down its
-		// processor, device and instance before the next one starts. An
-		// exception ends the search with its own status.
+		// processor, device and instance before the next one starts. Every
+		// instance is assumed to enumerate the same devices in the same order.
+		// If a later instance cannot be created, the search ends as if no
+		// candidate were left. An exception ends it with its own status.
 		bool created_any = false;
 		for (size_t index = 0;; index++)
 		{
@@ -425,7 +428,8 @@ extern "C" int p64_rdp_create(void *rdram, size_t rdram_size, size_t rdram_align
 				return exhausted(created_any);
 			// A copy: a refused attempt destroys the instance that owns its handle.
 			const Candidate candidate = gpus[index];
-			if (!rdp->owned_context->init_device(candidate.gpu, VK_NULL_HANDLE, nullptr, 0))
+			const auto masked = [index](uint32_t mask) { return index < 32 && (mask >> index & 1) != 0; };
+			if (masked(fail_creation_mask) || !rdp->owned_context->init_device(candidate.gpu, VK_NULL_HANDLE, nullptr, 0))
 			{
 				refuse(*refusals, candidate, P64_RDP_REFUSED_DEVICE_CREATION);
 				continue;
@@ -436,22 +440,22 @@ extern "C" int p64_rdp_create(void *rdram, size_t rdram_size, size_t rdram_align
 			const auto at = std::find(selected.begin(), selected.end(), rdp->owned_context->get_gpu());
 			const uint32_t selected_index = at == selected.end() ? UINT32_MAX : uint32_t(at - selected.begin());
 			rdp->device.set_context(*rdp->owned_context);
-			const int status = finish_create(std::move(rdp), rdram, rdram_size, rdram_alignment, hidden_rdram_size,
-			                                 host_block_mode, host_tile_mode, out, info);
-			if (status == P64_RDP_OK && index < 32 && (refuse_mask >> index & 1) != 0)
+			int status = finish_create(std::move(rdp), rdram, rdram_size, rdram_alignment, hidden_rdram_size,
+			                           host_block_mode, host_tile_mode, out, info);
+			uint32_t reason = P64_RDP_REFUSED_UNSUPPORTED;
+			if (status == P64_RDP_OK && masked(refuse_mask))
 			{
-				// Stand in for a device that fails the support check after the
-				// processor exists, so the refusal tears down a working renderer.
+				// Take the unsupported path below with a complete renderer.
 				p64_rdp_destroy(*out);
 				*out = nullptr;
-				refuse(*refusals, candidate, P64_RDP_REFUSED_BY_CALLER);
-				continue;
+				status = P64_RDP_DEVICE_UNSUPPORTED;
+				reason = P64_RDP_REFUSED_BY_CALLER;
 			}
 			if (status == P64_RDP_OK)
 				refusals->selected_index = selected_index;
 			if (status != P64_RDP_DEVICE_UNSUPPORTED)
 				return status;
-			refuse(*refusals, candidate, P64_RDP_REFUSED_UNSUPPORTED);
+			refuse(*refusals, candidate, reason);
 		}
 	}
 	catch (const std::bad_alloc &)

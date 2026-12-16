@@ -136,6 +136,7 @@ unsafe extern "C" {
         host_block_mode: u32,
         host_tile_mode: u32,
         refuse_mask: u32,
+        fail_creation_mask: u32,
         out: *mut *mut Rdp,
         info: *mut DeviceInfo,
         refusals: *mut Refusals,
