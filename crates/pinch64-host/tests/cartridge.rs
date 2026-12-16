@@ -1749,6 +1749,12 @@ mod rendered {
             move_to_cop0(&mut rsp, 0, 0x20); // SP_MEM_ADDR.
             move_to_cop0(&mut rsp, 1, dma); // SP_DRAM_ADDR.
             move_to_cop0(&mut rsp, 3, 15); // SP_WR_LEN, two eight-byte beats.
+            rsp.extend([
+                0x4006_2000, // Wait while SP_STATUS reports DMA_BUSY.
+                0x30c6_0004,
+                0x14c0_fffd,
+                0,
+            ]);
             submit(&mut rsp, BLEND_LIST, blend.len());
             submit(&mut rsp, LOAD_LIST, load.len());
             rsp.push(0x0000_000d); // BREAK.
@@ -1882,6 +1888,12 @@ mod rendered {
             move_to_cop0(&mut rsp, 0, 0x20); // SP_MEM_ADDR.
             move_to_cop0(&mut rsp, 1, dma); // SP_DRAM_ADDR.
             move_to_cop0(&mut rsp, 3, 7); // SP_WR_LEN, one eight-byte beat.
+            rsp.extend([
+                0x4006_2000, // Wait while SP_STATUS reports DMA_BUSY.
+                0x30c6_0004,
+                0x14c0_fffd,
+                0,
+            ]);
             submit(&mut rsp, BLEND_LIST, blend.len());
             rsp.push(0x0000_000d); // BREAK.
 
