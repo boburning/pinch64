@@ -307,7 +307,9 @@ fn doom_64_checks_the_entire_note_key_and_allocation() {
     let hex = "d3404a7e8ca9d20ba034651932e67aa90c6c475c5f4738f222cd1e3056df935f";
     let digest = std::array::from_fn(|i| u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).unwrap());
     let mount = |card: &Card| AutoPak::can_mount_card(digest, card);
-    let resume = |card: &Card| AutoPak::can_resume_card(digest, card);
+    use crate::PakStateCheck::{Allow, Refuse, RequireCheckedMount};
+    let check = |card: &Card| AutoPak::check_state_card(digest, card);
+    let resume = |card: &Card| check(card) != Refuse;
     let displace = |card: &Card| AutoPak::can_displace_card(digest, card);
     let add = |card: &mut Card, slot, pages: &[u8]| {
         note(card, slot, pages);
@@ -320,17 +322,17 @@ fn doom_64_checks_the_entire_note_key_and_allocation() {
     let mut card = empty_formatted();
     assert!(mount(&card));
     add(&mut card, 15, &[127, 5]);
-    assert!(mount(&card) && resume(&card));
+    assert!(mount(&card) && check(&card) == Allow);
     let original = card;
 
     // During creation the game marks the note written one field later.
     entry(&mut card, 15)[8] = 0;
-    assert!(!mount(&card) && resume(&card) && displace(&card));
+    assert!(!mount(&card) && check(&card) == RequireCheckedMount && displace(&card));
     entry(&mut card, 15)[5] ^= 1;
     assert!(!resume(&card) && !displace(&card));
     entry(&mut card, 15)[5] ^= 1;
     card[0x101] ^= 1;
-    assert!(!mount(&card) && resume(&card) && !displace(&card));
+    assert!(!mount(&card) && check(&card) == RequireCheckedMount && !displace(&card));
     // The backup can cover an interrupted checksum, but a one-bank card
     // has no bank 1 on either copy. Check this even in a pending entry.
     card[0x100 + 2 * 127] = 1;

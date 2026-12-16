@@ -284,6 +284,17 @@ pub enum AutoPak {
     OptionalRumble,
 }
 
+/// Structural requirement for restoring a checkpoint under Auto.
+/// The adapter still checks progress conflicts and note collisions.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PakStateCheck {
+    Allow,
+    /// An unfinished write is only safe to resume when the recording
+    /// session itself checked the card at insertion.
+    RequireCheckedMount,
+    Refuse,
+}
+
 // Free64Doom v0.23, FREEDOOM.z64, single-player Save Game.
 const FREE64DOOM_V023: [u8; 32] = [
     0x0c, 0x80, 0x36, 0xb2, 0x17, 0x62, 0x28, 0xe8, 0xa9, 0xfd, 0xfc, 0xed, 0x91, 0x87, 0x99, 0xb0,
@@ -373,13 +384,20 @@ impl AutoPak {
         Self::can_mount_card(sha256, card)
     }
 
-    /// A checkpoint may contain unfinished writes. Check the structure without
-    /// requiring the guest to have finished updating both allocation tables.
-    pub fn can_resume_card(sha256: [u8; 32], card: &[u8; CONTROLLER_PAK_BYTES]) -> bool {
+    /// A pending note can represent either a save in progress or a cold
+    /// launch with a previously interrupted card. See HARDWARE_RESEARCH.md.
+    pub fn check_state_card(sha256: [u8; 32], card: &[u8; CONTROLLER_PAK_BYTES]) -> PakStateCheck {
+        use PakStateCheck::{Allow, Refuse, RequireCheckedMount};
         match sha256 {
-            FREE64DOOM_V023 => crate::pak_space::resumable_card(card),
-            DOOM_64_US_REV0 => doom_64_card(card, true),
-            _ => true,
+            FREE64DOOM_V023 if !crate::pak_space::resumable_card(card) => Refuse,
+            DOOM_64_US_REV0 if !doom_64_card(card, false) => {
+                if doom_64_card(card, true) {
+                    RequireCheckedMount
+                } else {
+                    Refuse
+                }
+            }
+            _ => Allow,
         }
     }
 
