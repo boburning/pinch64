@@ -2607,6 +2607,13 @@ slot. Check that the run actually covered the prefix and stopped before
 an unavailable access. The fixed-seed mixed test repeats short requests
 near both ends of the guest clock range.
 
+For [cached LWL and LWR](../crates/pinch64-core/src/reference/resident/tests/merge.rs),
+check each byte offset against dirty data with a distinct upper register
+half. Only a load replacing bit 31 sign-extends the word. Stop between
+loads, change the second line or its translation and resume. Check the
+first result, the interlock and any fault at the original byte address.
+Require direct resident progress on hits and no progress on refusal.
+
 For a resident KSEG1 store, check all four widths, hidden bits, the
 distinct cached alias and the exact remaining store-buffer service
 after the fifth store. Cut inside the wait and resume from the
