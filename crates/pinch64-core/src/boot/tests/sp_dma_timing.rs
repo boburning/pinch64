@@ -248,7 +248,7 @@ fn a_cpu_dmem_load_waits_for_one_owner_during_a_dma_train() {
             let sample = |at, arm| observe(at, arm, offset, phase);
             let idle = |s: Sample, word| {
                 assert_eq!((s.before, s.after, s.word), (0, 0, word));
-                // Three clocks, 27 port clocks and the load-use clock.
+                // Three clocks, 27–28 port clocks and the load-use clock.
                 assert!((15..=16).contains(&s.count));
             };
             idle(sample(128, Arm::Idle), old);

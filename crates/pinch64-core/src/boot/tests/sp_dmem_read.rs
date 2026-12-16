@@ -135,6 +135,24 @@ fn read_the_last_word_when_the_first_owner_finishes() {
 }
 
 #[test]
+fn the_response_uses_the_grant_phase() {
+    // Seven beats put the last at +36. Request the word at +25
+    // (tick 71, short phase). Sample at tick 82 (long phase), with
+    // a dependent ADDIU next.
+    let mut m = ready(LW);
+    let start = m.cpu.time.ticks();
+    assert_eq!(start, 46);
+    m.cpu.gpr[8] -= 8;
+    m.ram[0x2034..0x2038].copy_from_slice(&0x4c31_62a0_u32.to_be_bytes());
+    transfer(&mut m, 0x2000, 0x400, 55, 8);
+    m.cpu_stall.as_mut().unwrap().pending = 25;
+    assert_eq!(run_probe(&mut m, 1).retired, 1);
+    assert_eq!(m.cpu.gpr[9], 0x4c31_62a0);
+    assert_eq!(m.cpu.time.ticks(), start + 37);
+    assert_eq!(pending_stall(&m), 28 + 1);
+}
+
+#[test]
 fn before_ownership_and_in_a_row_gap() {
     // Issue one clock before ownership, despite BUSY and FULL.
     let mut m = queued(LW);

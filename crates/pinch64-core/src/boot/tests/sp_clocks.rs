@@ -48,8 +48,11 @@ fn load_sample(bank: u32, count: u32, load: bool, spaced: bool) -> u64 {
     let mut body = step.repeat(count as usize);
     body.push(0);
     let mut program = vec![0; 48];
-    // Warm the entire body before the timed portion.
-    for (line, op) in program[..body.len().div_ceil(8)].iter_mut().enumerate() {
+    // Warm the same 37 lines even for the shorter arms. A different
+    // number of Fills could move the first LW to a different RCP phase,
+    // confounding the one-clock use contrast.
+    assert!(body.len() <= 37 * 8);
+    for (line, op) in program[..37].iter_mut().enumerate() {
         *op = 0xbdb4_00c0 + 32 * line as u32;
     }
     program.extend(&body);
@@ -160,12 +163,13 @@ fn loads_before_and_after_an_sp_dma_beat_cost_the_same_as_idle_loads() {
     assert_eq!(run_probe(&mut machine, 1).retired, 1);
     assert_eq!(machine.cpu.gpr[9], 0x1020_3040);
     assert!(machine.rsp.as_ref().unwrap().dma_active());
-    assert_eq!(pending_stall(&machine), 27);
+    // Issue at clock 46 (residue 1) and again at 75 (residue 0).
+    assert_eq!(pending_stall(&machine), 28);
     let sampled = machine.cpu.time.ticks();
     // The beat lands during the first load's stall, before the second load.
     assert_eq!(run_probe(&mut machine, 1).retired, 1);
     assert!(!machine.rsp.as_ref().unwrap().dma_active());
-    assert_eq!(machine.cpu.time.ticks(), sampled + 28);
+    assert_eq!(machine.cpu.time.ticks(), sampled + 29);
     assert_eq!(machine.cpu.gpr[10], 0x1122_3344);
     assert_eq!(pending_stall(&machine), 27);
 }
@@ -192,7 +196,7 @@ fn a_running_rsp_leaves_the_load_cost_and_its_interlock_unchanged() {
         assert_eq!(machine.cpu.gpr[10], 0x1020_3041);
         (pending, machine.cpu.time.ticks() - sampled)
     }
-    assert_eq!(sample(false), (27 + 1, 27 + 1 + 1));
+    assert_eq!(sample(false), (28 + 1, 28 + 1 + 1));
     assert_eq!(sample(true), sample(false));
 }
 
@@ -305,7 +309,7 @@ fn the_rsp_can_submit_again_in_the_tail_of_a_cpu_submission() {
 }
 
 #[test]
-fn narrow_loads_use_the_local_port_but_register_reads_and_stores_keep_the_base_cost() {
+fn narrow_loads_use_the_local_port_and_status_uses_the_register_port() {
     let mut machine = stall_probe(
         CACHED_CODE,
         &[
@@ -320,7 +324,9 @@ fn narrow_loads_use_the_local_port_but_register_reads_and_stores_keep_the_base_c
     machine.cpu.gpr[9] = 0xffff_ffff_a404_0000;
     install(&mut machine, DMEM + 0xa00, &[0x1234_fedc]);
     assert_eq!(run_probe(&mut machine, 1).retired, 1);
-    for stall in [27, 27, 38, 38] {
+    // Issue at clocks 45, 73, 102 and 141. The local SW retains
+    // its base cost. Only the halfword meets the slow read phase.
+    for stall in [27, 28, 38, 21] {
         assert_eq!(run_probe(&mut machine, 1).retired, 1);
         assert_eq!(pending_stall(&machine), stall);
     }
