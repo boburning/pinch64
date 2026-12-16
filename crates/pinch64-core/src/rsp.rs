@@ -502,34 +502,44 @@ impl Rsp {
         )
     }
 
-    /// At a due issue after DMA, run whole MFC0 r, SP_DMA_BUSY / BNE r,
-    /// zero, -2 / NOP laps. Return CPU ticks covered (including this one)
-    /// and issued words. The caller advances DMA through the remaining ticks.
+    /// At a due MFC0 of SP_DMA_BUSY, run whole laps that return to this
+    /// read with the same pipeline, branch state and issue phase. Return
+    /// CPU ticks covered (including this one) and issued words. The caller
+    /// advances DMA through the remaining ticks.
     #[inline]
     fn poll_dma_busy(&mut self, word: u32, ticks: u64) -> Option<(u64, u64)> {
-        // Read, two interlock clocks, branch, slot and taken-branch idle
-        // leave the PC and empty pipeline unchanged. Six RSP clocks fit
-        // exactly nine CPU ticks in either issue phase.
-        const LAP: u64 = 9;
         let r = (word >> 16) & 31;
-        if ticks < LAP
-            || r == 0
-            || self.single_step
-            || self.resume_pc.is_some()
-            || self.taken_slot
-            || !self.pipeline.is_idle()
-        {
+        if ticks < 6 || r == 0 || self.single_step || !self.pipeline.is_idle() {
             return None;
         }
-        let laps = ticks.min(self.dma.busy_with_stable_imem()) / LAP;
-        if laps == 0
-            || self.memory.instruction((self.pc + 4) & Self::PC_MASK) != 0x1400_fffe | (r << 21)
-            || self.memory.instruction((self.pc + 8) & Self::PC_MASK) != 0
-        {
-            return None;
-        }
+        let available = ticks.min(self.dma.busy_with_stable_imem());
+        let bne = 0x1400_0000 | (r << 21);
+        let covered = match (self.resume_pc, self.taken_slot) {
+            // Read, two interlock clocks, BNE back to the read, NOP slot
+            // and taken-branch idle. Six RSP clocks take nine CPU ticks.
+            (None, false)
+                if available >= 9
+                    && self.memory.instruction((self.pc + 4) & Self::PC_MASK) == bne | 0xfffe
+                    && self.memory.instruction((self.pc + 8) & Self::PC_MASK) == 0 =>
+            {
+                let laps = available / 9;
+                (laps * 9, laps * 3)
+            }
+            // Read in the slot, taken-branch idle, one interlock clock,
+            // then BNE back to itself. That leaves this same slot due.
+            // Check the saved target as well as the current IMEM word.
+            (Some(target), true)
+                if available >= 6
+                    && target == self.pc.wrapping_sub(4) & Self::PC_MASK
+                    && self.memory.instruction(target) == bne | 0xffff =>
+            {
+                let laps = available / 6;
+                (laps * 6, laps * 2)
+            }
+            _ => return None,
+        };
         self.write_register(r as usize, 1);
-        Some((laps * LAP, laps * 3))
+        Some(covered)
     }
 
     fn cpu_clock_instruction(

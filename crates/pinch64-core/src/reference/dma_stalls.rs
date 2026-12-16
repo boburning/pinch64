@@ -70,8 +70,32 @@ fn busy_poll_samples_the_last_queued_beat_in_both_issue_phases() {
     // Starting at 33 puts the first read at 35. The transfers end
     // at 60 and 79. The sixth read at 80 sees idle one tick
     // after the last beat, and SW follows at 89.
-    for (start, last, store) in [(31, 77, 86), (32, 78, 87), (33, 79, 89)] {
-        let mut m = stalled(&BUSY_LOOP);
+    check_queued_poll(&BUSY_LOOP, [(31, 77, 86), (32, 78, 87), (33, 79, 89)]);
+}
+
+const SLOT_POLL: [u32; 6] = [
+    0x2403_1234, // addiu r3, zero, 0x1234
+    0x1460_ffff, // bne r3, zero, -1
+    0x4003_3000, // mfc0 r3, SP_DMA_BUSY
+    0x2405_1234, // addiu r5, zero, 0x1234
+    0xac05_0100, // sw r5, 0x100(zero)
+    0x0000_000d, // break
+];
+
+#[test]
+fn slot_poll_samples_the_last_beat_then_executes_the_fallthrough_slot() {
+    // Starting at 31, the first taken slot is at 35. Idle at 36 and
+    // a wait at 38 put the next BNE at 39 and its slot at 41. Reads
+    // every six ticks see busy through 71, then idle at 77. The BNE
+    // at 81 falls through, so another MFC0 issues at 83. After ADDIU
+    // at 84 this two-back move delays SW from 86 to 87. The other
+    // phases see idle at 78 and 80, with final slots at 84 and 86.
+    check_queued_poll(&SLOT_POLL, [(31, 77, 87), (32, 78, 89), (33, 79, 90)]);
+}
+
+fn check_queued_poll(words: &[u32], cases: [(u64, u64, u64); 3]) {
+    for (start, last, store) in cases {
+        let mut m = stalled(words);
         m.cpu.time = GuestTime::from_ticks(start);
         m.ram[0x2000..0x2010].fill(0x5a);
         transfer(&mut m, 0x180, 0x2000, 8, 15);
@@ -101,6 +125,77 @@ fn busy_poll_samples_the_last_queued_beat_in_both_issue_phases() {
                 oracle.state_digest(),
                 "resumed from {at}"
             );
+        }
+    }
+}
+
+#[test]
+fn slot_poll_uses_only_whole_laps_in_the_remaining_window() {
+    let mut m = stalled(&SLOT_POLL);
+    transfer(&mut m, 0x180, 0x2000, 8, 7);
+    m.run_integer_ir(through(34));
+    let initial = m.snapshot();
+    // The slot is due at 35. Five ticks only admit the read. Six
+    // return to the slot with the same spacing, twelve do so twice.
+    for (limit, words, next_tick, spacing, pc) in
+        [(5, 1, 2, 2, 4), (6, 2, 7, 1, 8), (12, 4, 13, 1, 8)]
+    {
+        let mut guest = restore(&initial);
+        let (mut next, mut step) = Rsp::clock_offsets(guest.cpu.time);
+        let rsp = guest.rsp.as_mut().unwrap();
+        rsp.advance_dma(
+            &mut guest.ram,
+            None,
+            || unreachable!("first beat at 56"),
+            None,
+        );
+        assert_eq!(
+            rsp.issue_local(&mut next, &mut step, limit),
+            Some(Ok(words))
+        );
+        assert_eq!((next, step), (next_tick, spacing));
+        assert_eq!(rsp.status_or_pc(PhysicalAddress(0x0408_0000)), Some(pc));
+    }
+}
+
+#[test]
+fn slot_poll_needs_both_the_taken_target_and_the_live_branch() {
+    // Stop immediately after the branch at 33. Changing IMEM cannot
+    // change its decision, but does change the next fetch at PC 4.
+    for (setup, first, live, store) in [
+        (0, SLOT_POLL[1], SLOT_POLL[1], 39),           // not taken
+        (SLOT_POLL[0], 0x0800_0004, SLOT_POLL[1], 39), // J 0x10
+        (SLOT_POLL[0], SLOT_POLL[1], 0x1400_ffff, 44), // now BNE zero, zero
+    ] {
+        let mut m = stalled(&[
+            setup,
+            first,
+            SLOT_POLL[2],
+            0,
+            SLOT_POLL[3],
+            SLOT_POLL[4],
+            SLOT_POLL[5],
+        ]);
+        transfer(&mut m, 0x180, 0x2000, 8, 7);
+        m.run_integer_ir(through(33));
+        assert!(
+            m.rsp
+                .as_mut()
+                .unwrap()
+                .write_local_word(PhysicalAddress(0x0400_1004), live)
+        );
+        let initial = m.snapshot();
+        for (tick, expected) in [(store - 1, 0), (store, 0x1234), (50, 0x1234)] {
+            let mut m = restore(&initial);
+            let mut oracle = restore(&initial);
+            let req = through(tick);
+            assert_eq!(m.run(req), oracle.run_integer_ir(req).run);
+            let rsp = m.rsp.as_ref().unwrap();
+            assert_eq!(
+                rsp.read_local_word(PhysicalAddress(0x0400_0100)),
+                Some(expected)
+            );
+            assert_eq!(m.state_digest(), oracle.state_digest());
         }
     }
 }
@@ -237,7 +332,7 @@ fn busy_poll_records_every_written_halfword_and_audio_frame() {
 }
 
 #[test]
-fn busy_poll_needs_a_live_result_and_an_unbranched_read() {
+fn nop_slot_poll_needs_a_live_result_and_an_unbranched_read() {
     // The MFC0 at 33 either discards its result, so BNE falls through,
     // or runs in a jump slot, so BNE never executes. Both paths reach
     // SW at 38 while DMA is still busy.
@@ -287,23 +382,30 @@ fn single_step_stops_at_the_first_busy_read() {
 }
 
 #[test]
-fn imem_dma_can_replace_the_busy_poll_slot_on_its_issue_tick() {
-    let mut m = stalled(&BUSY_LOOP);
-    m.cop0.as_mut().unwrap().compare = 40;
-    m.ram[0x2000..0x2004].copy_from_slice(&u32::MAX.to_be_bytes());
-    transfer(&mut m, 0x1008, 0x2000, 8, 63);
-    let mut oracle = restore(&m.snapshot());
+fn imem_dma_can_replace_a_busy_poll_slot_or_its_branch() {
     // The read at 50 takes the branch at 54. Its slot is the first beat.
+    check_replaced_poll(&BUSY_LOOP, 8, u32::MAX, 56);
+    // Read in the slot at 53, then idle at 54. At 56 the replacement
+    // no longer reads r3, so it faults without the old branch's wait.
+    check_replaced_poll(&SLOT_POLL, 4, u32::MAX, 56);
+    // Malformed BGTZ with rs = r3 still has the wait before issue.
+    check_replaced_poll(&SLOT_POLL, 4, 0x1c63_ffff, 57);
+}
+
+fn check_replaced_poll(words: &[u32], pc: u16, word: u32, tick: u64) {
+    let mut m = stalled(words);
+    m.cop0.as_mut().unwrap().compare = 40;
+    let at = 0x2000 + usize::from(pc & 4);
+    m.ram[at..at + 4].copy_from_slice(&word.to_be_bytes());
+    transfer(&mut m, 0x1000 + (u32::from(pc) & !7), 0x2000, 8, 63);
+    let mut oracle = restore(&m.snapshot());
     let fault = RunReport {
         retired: 0,
-        exit: ExecutionExit::RspUnsupportedInstruction {
-            pc: 8,
-            word: u32::MAX,
-        },
+        exit: ExecutionExit::RspUnsupportedInstruction { pc, word },
     };
     assert_eq!(m.run(through(70)), fault);
     assert_eq!(oracle.run_integer_ir(through(70)).run, fault);
-    check_boundary(&m, 56, 80);
+    check_boundary(&m, tick, 80);
     assert!(m.rsp.as_ref().unwrap().cpu_clock_tick_pending());
     assert_eq!(m.state_digest(), oracle.state_digest());
 }
