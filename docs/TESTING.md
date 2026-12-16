@@ -1017,7 +1017,10 @@ cargo run --locked --release -p pinch64-headless --features rdp -- cartridge run
 
 The JSON form is `{"format": "pinch64-cartridge-run", "version": 2, ...}` with
 `pinch64_version`, `host` (`os`, `arch`), `cartridge_sha256`, `renderer` (device description or `null`),
-`requested_fields`, `fields[]` (`index`, `outcome`, `ticks`, `scanout`:
+`requested_fields`, `input` (`{"source": "script", "script_sha256"}` for
+`--input`, the SHA-256 of the script file, or `{"source": "neutral"}` for
+the default controller 1 with nothing held; headless has no host input),
+`fields[]` (`index`, `outcome`, `ticks`, `scanout`:
 `null` or `{capture_stage, width, height, rgb_sha256}`, `audio`: `null` or `{frames,
 clock_hz, clocks_per_sample, segments, pcm_sha256, incomplete}`), `audio` (`frames`,
 `pcm_sha256`, `incomplete` for the whole run), `halt` (`null` or `{kind,
