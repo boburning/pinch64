@@ -369,6 +369,45 @@ next useful action. Check recent branch, PR and CI activity before treating a
 claim as stale. Coordinate takeover in the issue, or continue an independent
 slice while ownership is uncertain.
 
+#### Check relationships before claiming work
+
+Read the child's acceptance criteria and parent scope. Check the parent's
+other children for overlap and the child's prerequisites for readiness.
+When a client omits relationships or cannot use GraphQL, use GitHub REST
+with the runner's existing access. For example, in a shell with GitHub CLI,
+replace the example numbers with the issue and its returned parent.
+
+```sh
+issues=repos/boburning/pinch64/issues
+gh api "$issues/1264/parent" --jq .html_url
+gh api --paginate "$issues/15/sub_issues" --jq '.[].html_url'
+gh api --paginate "$issues/1264/dependencies/blocked_by" --jq '.[] | [.html_url, .state, .state_reason]'
+gh api --paginate "$issues/1264/dependencies/blocking" --jq '.[].html_url'
+```
+
+`blocked_by` lists prerequisites. `blocking` lists downstream work. Follow
+the returned repository and issue number across repositories. Use all pages.
+A successful empty list differs from a failed or incomplete read. If a link
+is uncertain, check from the other end or ask a runner with access to verify
+it before relying on it. Check the needed outcome even for closed blockers,
+especially duplicates and work closed as not planned.
+
+#### Finish the claimed outcome
+
+Name the observable result and the check that will prove it in the claim.
+Use `Refs #…` while acceptance remains open. If verification must happen after
+merge, avoid automatic closure and request [Verification](#project-status-labels).
+Record the merged revision, environment and result against each criterion on
+the issue. For a remaining gap, identify the next check and the runner or
+hardware needed. Once satisfied, close the child as completed, confirm the
+close reason and recheck downstream work. Assess the parent's own criteria
+before closing it, even when every child has closed.
+
+If a write times out, reread the affected state before retrying. Confirm
+relationship edits from both ends. If access is missing, hand off the issue
+URL, evidence and exact pending action to a runner with access. Distinguish
+a requested change from a verified result.
+
 ### Project status labels
 
 The `Project status` workflow lets runners without Projects API access move an
