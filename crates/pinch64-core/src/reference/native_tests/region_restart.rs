@@ -2,9 +2,9 @@
 
 //! A restart retires loop-engine plans before a restored timeline runs.
 //! The restored state was saved as bytes with a different loop immediate
-//! and its loop line invalidated, so the next fetch sees the new word. The engine must compile a fresh
-//! plan from the restored words instead of finding and replacing the old
-//! one, and the run must match the reference.
+//! and its loop line invalidated, so the next fetch sees the new word. The
+//! engine must compile a fresh plan from the restored words instead of
+//! finding and replacing the old one, and the run must match the reference.
 
 use super::{FINISH_PC, LOOP_PC, NativeCpu, boot_loop, budget, check_finish, copy};
 use crate::{PhysicalAddress, RunRequest, Snapshot};
