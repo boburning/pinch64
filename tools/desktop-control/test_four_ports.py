@@ -190,5 +190,22 @@ class FrozenDesktop(unittest.TestCase):
         self.assertEqual(report["last_ack"], "hello")
 
 
+class SourceIdentity(unittest.TestCase):
+    def test_names_the_commit_and_tracked_changes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            git = ["git", "-C", directory, "-c", "user.name=t", "-c", "user.email=t@t"]
+            subprocess.run([*git, "init", "-q"], check=True)
+            (root / "tracked").write_text("a")
+            subprocess.run([*git, "add", "tracked"], check=True)
+            subprocess.run([*git, "commit", "-q", "-m", "c"], check=True)
+            head = subprocess.run([*git, "rev-parse", "HEAD"], check=True,
+                                  capture_output=True, text=True).stdout.strip()
+            (root / "untracked").write_text("b")
+            self.assertEqual(four_ports.source_identity(root), {"revision": head, "dirty": False})
+            (root / "tracked").write_text("c")
+            self.assertEqual(four_ports.source_identity(root), {"revision": head, "dirty": True})
+
+
 if __name__ == "__main__":
     unittest.main()
