@@ -651,6 +651,27 @@
           "evidence": [
             "https://github.com/boburning/pinch64/issues/39#issuecomment-7775388435"
           ]
+        },
+        {
+          "id": "oot-us-chests-windows-player",
+          "origin": "project",
+          "tested_at": "2026-12-16",
+          "build": "c5669de8cf1aa844449e434fc424e6cf81dba0b3",
+          "host": "Windows 11 x86-64, MSVC release, Ryzen 7 5700X, RX 9070 XT, Vulkan 1.4.359, driver 0x8001a0, imported RDRAM",
+          "adapter": "Installed Qt 6.12.1 player, D3D11, paraLLEl-RDP, default RSP setting, SDL disk audio",
+          "cpu": "reference",
+          "rdram_mib": 8,
+          "setup": "Create file A in a new profile. Auto memory and controllers, port 1 keyboard, no Pak. Sent keys to the player on a private desktop.",
+          "scenario": "Open two chests in Mido’s House and save. Quit, relaunch with the same profile, check the chests and open a third.",
+          "level": "Gameplay demonstrated",
+          "outcome": "passed",
+          "result": "File A reopened with six rupees and the same two chests empty. A blue rupee brought the balance to 11. The game confirmed the new save and the previous SRAM survived as a backup. Crossing the forest took about 10.25 seconds for 9.11 guest seconds with 20 short audio pulls missing 2,992 frames.",
+          "limits": "No reload at 11 rupees. The route included pauses and silent disk output. No physical input, audible sound or sustained speed check.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7779269345",
+            "https://github.com/boburning/pinch64/issues/370#issuecomment-7778392379",
+            "https://github.com/boburning/pinch64/issues/1264#issuecomment-7778407236"
+          ]
         }
       ]
     },
@@ -1674,6 +1695,28 @@
           "evidence": [
             "https://github.com/boburning/pinch64/issues/39#issuecomment-7775388435"
           ]
+        },
+        {
+          "id": "sm64-us-return-windows-player",
+          "origin": "project",
+          "tested_at": "2026-12-16",
+          "build": "c5669de8cf1aa844449e434fc424e6cf81dba0b3",
+          "host": "Windows 11 x86-64, MSVC release, Ryzen 7 5700X, RX 9070 XT, Vulkan 1.4.359, driver 0x8001a0, imported RDRAM",
+          "adapter": "Installed Qt 6.12.1 player, D3D11, paraLLEl-RDP, default RSP setting, SDL disk audio",
+          "cpu": "reference",
+          "rdram_mib": 8,
+          "setup": "Copy the 512-byte one-star EEPROM from the Windows player at 641d3f64 into an isolated profile. Auto memory and controllers, port 1 keyboard, no Pak. Sent keys to the player on a private desktop.",
+          "scenario": "Reopen file A, return to Bob-omb Battlefield and land a running long jump near the bridge.",
+          "level": "Gameplay demonstrated",
+          "outcome": "passed",
+          "result": "The game recognized one star and two coins. The long jump and regular jump had distinct poses. The EEPROM was unchanged at exit. The long jump through landing took about 3.11 seconds for 2.96 guest seconds with two short audio pulls missing 66 frames.",
+          "limits": "The star was earned on the earlier build. The route included pauses and silent disk output. No physical input, audible sound or sustained speed check.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7779269345",
+            "https://github.com/boburning/pinch64/issues/15#issuecomment-7778411736",
+            "https://github.com/boburning/pinch64/issues/1264#issuecomment-7778407236"
+          ],
+          "compared_with": "sm64-us-first-star-windows-player"
         }
       ]
     },
@@ -6363,6 +6406,26 @@
           "limits": "Unattended and unpaced with generic input. Picture correctness, audio quality, speed, controls, saving and gameplay remain unverified. A failure can be a silent screen these routes cannot leave.",
           "evidence": [
             "https://github.com/boburning/pinch64/issues/39#issuecomment-7775388435"
+          ]
+        },
+        {
+          "id": "mk64-us-luigi-raceway-windows-player",
+          "origin": "project",
+          "tested_at": "2026-12-16",
+          "build": "c5669de8cf1aa844449e434fc424e6cf81dba0b3",
+          "host": "Windows 11 x86-64, MSVC release, Ryzen 7 5700X, RX 9070 XT, Vulkan 1.4.359, driver 0x8001a0, imported RDRAM",
+          "adapter": "Installed Qt 6.12.1 player, D3D11, paraLLEl-RDP, default RSP setting, SDL disk audio",
+          "cpu": "reference",
+          "rdram_mib": 8,
+          "setup": "Start with an empty profile. Auto memory and controllers, port 1 keyboard, no Pak. Sent keys to the player on a private desktop.",
+          "scenario": "Start the 150 cc Mushroom Cup Grand Prix and drive through the opening pack on Luigi Raceway.",
+          "level": "Gameplay demonstrated",
+          "outcome": "passed",
+          "result": "On lap one the position changed from eighth at the lights to fourth on the grass by the wall, then back to eighth. The start fell behind with 12.94 guest seconds in about 14.85 seconds and 34 short audio pulls missing 7,521 frames.",
+          "limits": "Stopped before completing a lap. The route included pauses and silent disk output. No physical input, audible sound or sustained speed check.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7779269345",
+            "https://github.com/boburning/pinch64/issues/1264#issuecomment-7776006917"
           ]
         }
       ]
