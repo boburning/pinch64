@@ -1512,6 +1512,130 @@
             "https://github.com/boburning/pinch64/issues/13#issuecomment-7733638538"
           ],
           "compared_with": "sm64-us-first-star-libretro"
+        },
+        {
+          "id": "sm64-us-first-star-audio",
+          "origin": "project",
+          "tested_at": "2026-12-15",
+          "build": "70af246806a674dc51800156f878dab2a830c5b5",
+          "host": "Ubuntu 24.04 x86-64 on WSL2, Ryzen 7 5700X, Rust 1.100.1 release, Mesa 25.2.8 llvmpipe Vulkan 1.4.318, imported RDRAM",
+          "adapter": "Headless rdp with compiled RSP blocks and a private PCM observer before resampling",
+          "cpu": "Cranelift with reference fallback",
+          "rdram_mib": 8,
+          "setup": "Cold boot with erased EEPROM, Expansion Pak enabled and a scripted controller on port 1 without a Pak.",
+          "scenario": "Collect Behind Chain Chomp’s Gate and choose Save and Continue. Compare the pickup music and voice with Gopher64 1.2.4 and with a run that stops before the last jump.",
+          "level": "Gameplay demonstrated",
+          "outcome": "passed",
+          "result": "The pickup run produced 5,487,423 stereo frames over 10,312 requests. All 22 successive 160 ms windows from 0.48 to 4 seconds after pickup matched Gopher64 more closely than the control did. The control stayed at zero stars.",
+          "limits": "Exploratory comparison of mixed audio. Gopher64 rendered to disk on Windows and the passages were aligned separately. No hardware timing, listening or real-time claim.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/31#issuecomment-7753821658",
+            "https://github.com/boburning/pinch64/issues/40#issuecomment-7752313433"
+          ],
+          "compared_with": "sm64-us-first-star-native"
+        },
+        {
+          "id": "sm64-us-first-star-windows-retroarch",
+          "origin": "project",
+          "tested_at": "2026-12-15",
+          "build": "70af246806a674dc51800156f878dab2a830c5b5",
+          "host": "Windows 11 x86-64, Ryzen 7 5700X, Rust 1.100.1 release, MSVC 14.44, clang-cl 20.1.8, RX 9070 XT Vulkan",
+          "adapter": "Installed libretro core in RetroArch 1.22.2, frontend Vulkan, SDL2 dummy audio",
+          "cpu": "reference",
+          "rdram_mib": 8,
+          "setup": "Auto memory, default x64 RSP blocks, controller on port 1, no Pak and timed EEPROM. Start with an empty profile and use controller replays for gameplay and navigation.",
+          "scenario": "Earn Behind Chain Chomp’s Gate in file A. Save and Continue, reopen the ordinary save without auto-load, then return to Bob-omb Battlefield and compare an ordinary jump with a long jump.",
+          "level": "Gameplay demonstrated",
+          "outcome": "passed",
+          "result": "The 296,960-byte save matched the reference. File A showed one star on reopening. Changing just 14 Z samples changed the jump pose and displacement. Neither route changed the save.",
+          "limits": "Fresh options protected progress. An inherited disabled option could erase it on this build. No physical controller, speaker or speed claim.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/13#issuecomment-7752064710",
+            "https://github.com/boburning/pinch64/issues/41#issuecomment-7754308817"
+          ],
+          "compared_with": "sm64-us-first-star-libretro"
+        },
+        {
+          "id": "sm64-us-first-star-linux-retroarch",
+          "origin": "project",
+          "tested_at": "2026-12-15",
+          "build": "70af246806a674dc51800156f878dab2a830c5b5",
+          "host": "Ubuntu 24.04 x86-64 on WSL2, Ryzen 7 5700X, Rust 1.100.1 release, Mesa 25.2.8 llvmpipe Vulkan 1.4.318, GCC 13.3.0",
+          "adapter": "Installed libretro core in RetroArch 1.18.0 on Xvfb, frontend Vulkan, SDL2 dummy audio",
+          "cpu": "reference",
+          "rdram_mib": 8,
+          "setup": "Auto memory, default x64 RSP blocks, controller on port 1, no Pak and timed EEPROM. Start with an empty profile and use a controller replay for the star and jumps.",
+          "scenario": "Repeat the Windows first star, save and jump comparison. Open file A again in a fresh process with no movie or state file and enter play.",
+          "level": "Gameplay demonstrated",
+          "outcome": "passed",
+          "result": "The whole save matched Windows. The two jump poses differed. With live input, file A showed one star where the empty profile showed New. Play resumed outside the castle with the star.",
+          "limits": "Linux on WSL2 with software rendering. No native Linux device, physical controller, speaker or speed claim. Keep save protection enabled on this build.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/41#issuecomment-7754308817"
+          ],
+          "compared_with": "sm64-us-first-star-windows-retroarch"
+        },
+        {
+          "id": "sm64-us-first-star-inherited-rollback",
+          "origin": "project",
+          "tested_at": "2026-12-15",
+          "build": "70af246806a674dc51800156f878dab2a830c5b5",
+          "host": "Windows 11 x86-64, Ryzen 7 5700X, Rust 1.100.1 release, MSVC 14.44, clang-cl 20.1.8, RX 9070 XT Vulkan",
+          "adapter": "Installed libretro core in RetroArch 1.22.2, frontend Vulkan, SDL2 dummy audio",
+          "cpu": "reference",
+          "rdram_mib": 8,
+          "setup": "Use a copy of one-star progress with an inherited options file that still selects disabled. Leave auto-load on and use a zero-star state from the same build. Default RSP selection, Auto memory, no Pak.",
+          "scenario": "Keep the newer file A progress when starting the game with an older automatic state.",
+          "level": "Title/menu",
+          "outcome": "failed",
+          "result": "Auto-load replaced the earned star with the older progress. A separate reopen confirmed the loss. With fresh options the core refused the same load and kept the star.",
+          "limits": "Re-enabling protection cannot restore lost progress. The later build d5043258 treats inherited disabled settings as protected and requires explicit permission to roll back.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/13#issuecomment-7752064710",
+            "https://github.com/boburning/pinch64/issues/13#issuecomment-7753310746"
+          ],
+          "compared_with": "sm64-us-first-star-windows-retroarch"
+        },
+        {
+          "id": "sm64-us-first-star-windows-qt-attempt",
+          "origin": "project",
+          "tested_at": "2026-12-15",
+          "build": "70af246806a674dc51800156f878dab2a830c5b5",
+          "host": "Windows 11 x86-64, Ryzen 7 5700X, MSVC Release, RX 9070 XT Vulkan 1.4.359 with imported RDRAM",
+          "adapter": "Installed Qt 6.12.1 player, D3D11 presentation, SDL disk audio",
+          "cpu": "reference",
+          "rdram_mib": 8,
+          "setup": "Cold start in a fresh profile with Auto memory and default RSP selection. Send keyboard events directly to the player on a private desktop. Pause to collect input and timing diagnostics.",
+          "scenario": "Earn Behind Chain Chomp’s Gate in file A and save the star.",
+          "level": "Title/menu",
+          "outcome": "failed",
+          "result": "Reached the post in Bob-omb Battlefield several times. The attempt ended at Game Over before collecting the star. Near the cannon, 887 of 945 worker requests were late and 83 audio pulls came up short.",
+          "limits": "Input timing differed from the earlier successful route. Other work overlapped on one WSL CPU. This attempt leaves emulator correctness, audible output and save handling open.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/10#issuecomment-7753557296"
+          ],
+          "compared_with": "sm64-us-first-star-windows-player"
+        },
+        {
+          "id": "sm64-us-first-star-linux-player",
+          "origin": "project",
+          "tested_at": "2026-12-15",
+          "build": "70af246806a674dc51800156f878dab2a830c5b5",
+          "host": "Ubuntu 24.04 x86-64 on WSL2, Ryzen 7 5700X, Rust 1.100.1 and GCC 13.3 Release, Mesa 25.2.8 llvmpipe Vulkan and OpenGL",
+          "adapter": "Installed Qt 6.12.1 player on Xvfb, SDL disk audio",
+          "cpu": "reference",
+          "rdram_mib": 8,
+          "setup": "Auto memory and default RSP blocks. Separate profiles with copies of zero-star and one-star saves from the headless run. Send keyboard events on a private display. Wait for the title before pressing Start.",
+          "scenario": "Compare file A from a single-game ZIP. Reopen the raw cartridge with the one-star profile, enter play and jump outside the castle.",
+          "level": "Gameplay demonstrated",
+          "outcome": "passed",
+          "result": "File A showed New and one star respectively. The raw image opened the earned file. The jump and walk-only runs showed different poses. Both preserved all 512 save bytes.",
+          "limits": "Progress earned headlessly. One cold ZIP launch stayed black through the harness timeout on a busy CPU. A later cold run logged a 24-second shader compile. The return used a warmed cache. No speaker or real-time claim.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/41#issuecomment-7754899264",
+            "https://github.com/boburning/pinch64/issues/31#issuecomment-7753821658"
+          ],
+          "compared_with": "sm64-us-first-star-audio"
         }
       ]
     },
