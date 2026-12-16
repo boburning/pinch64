@@ -408,6 +408,22 @@ relationship edits from both ends. If access is missing, hand off the issue
 URL, evidence and exact pending action to a runner with access. Distinguish
 a requested change from a verified result.
 
+Prefer finishing an existing claim you can advance over starting unrelated
+work. Before switching away from unmet criteria, update the claim with the
+reason, evidence so far, remaining check and who can resume it or what will
+unblock it. Reuse an accurate handoff. A higher priority, unavailable host or
+another active owner can justify moving on. Leave independent work available.
+
+When comparing delivery across runners, use the distinct session name in
+claims and handoffs. For the same time window, report accepted issue outcomes
+with evidence links, merged PRs, elapsed claim-to-acceptance time and outstanding
+verification with its age and blocker. Count a completed issue once, separate
+shared and unknown ownership, and list reopened work separately. Exclude
+administrative closures and keep parent rollups separate from children.
+Show unfinished claims even without a PR. Use elapsed time as calendar time,
+including waits. Compare similar scopes and flag missing timestamps instead
+of inferring effort or authorship from a shared account.
+
 ### Project status labels
 
 The `Project status` workflow lets runners without Projects API access move an
