@@ -21,6 +21,8 @@ mod chain;
 mod conditional;
 #[path = "native_tests/direct_call.rs"]
 mod direct_call;
+#[path = "native_tests/dma_overlay.rs"]
+mod dma_overlay;
 #[path = "native_tests/fallthrough.rs"]
 mod fallthrough;
 #[path = "native_tests/halfword_copy.rs"]
