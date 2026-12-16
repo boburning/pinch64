@@ -1706,14 +1706,16 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
 #endif
     QVERIFY(pulls.value("low_at_step_start").toInteger(-1) >= 0);
     const auto pacing = session.value("worker_pacing").toObject();
-    QCOMPARE(pacing.size(), 7);
-    for (const auto *key : {"requests", "late_requests", "rebases", "max_late_ns", "work_ns",
+    QCOMPARE(pacing.size(), 8);
+    for (const auto *key : {"requests", "guest_ticks", "late_requests", "rebases", "max_late_ns",
+                           "work_ns",
                            "requested_wait_ns", "elapsed_wait_ns"}) {
         QVERIFY2(pacing.value(QLatin1StringView(key)).toInteger(-1) >= 0, key);
     }
     const auto requests = pacing.value("requests").toInteger();
     const auto lateRequests = pacing.value("late_requests").toInteger();
     QVERIFY(player.fields() > 0);
+    QCOMPARE(pacing.value("guest_ticks").toInteger(-1), qint64(player.guestTicks()));
     QVERIFY(qulonglong(requests) >= player.fields());
     QVERIFY(requests >= lateRequests);
     QVERIFY(lateRequests >= pacing.value("rebases").toInteger());
@@ -2731,6 +2733,9 @@ void Workflow::restartGame()
         const auto report = QJsonDocument::fromJson(player.diagnosticReport(window).toUtf8()).object();
         return report.value("session").toObject();
     };
+    const auto guestTicks = [](const QJsonObject &session) {
+        return session.value("worker_pacing").toObject().value("guest_ticks");
+    };
     const auto pausedSession = sessionDiagnostic();
     const auto pausedCpu = pausedSession.value("native_cpu");
     verifyNativeCpu(pausedCpu, true);
@@ -2740,6 +2745,7 @@ void Workflow::restartGame()
     QVERIFY(measured.value("sustained_over_budget").isBool());
     const auto pausedTicks = player.guestTicks();
     QVERIFY(pausedTicks > 0);
+    QCOMPARE(guestTicks(pausedSession).toInteger(-1), qint64(pausedTicks));
 
     auto *progress = item(window, "progressButton");
     auto *close = item(window, "closeProgressButton");
@@ -2788,6 +2794,7 @@ void Workflow::restartGame()
     QCOMPARE(player.pending(), PlayerModel::None);
     const auto restartedSession = sessionDiagnostic();
     QVERIFY(restartedSession.value("worker_window").isUndefined());
+    QCOMPARE(guestTicks(restartedSession).toInteger(-1), qint64(0));
     verifyNativeCpu(restartedSession.value("native_cpu"), false);
     QCOMPARE(player.guestTicks(), qulonglong(0));
     QCOMPARE(readSave(), expectedSave);
@@ -2805,7 +2812,9 @@ void Workflow::restartGame()
     QTRY_COMPARE(player.phase(), PlayerModel::Paused);
     const auto restartedTicks = player.guestTicks();
     QVERIFY(restartedTicks > 0);
-    const auto restartedCpu = sessionDiagnostic().value("native_cpu");
+    const auto continuedSession = sessionDiagnostic();
+    QCOMPARE(guestTicks(continuedSession).toInteger(-1), qint64(restartedTicks));
+    const auto restartedCpu = continuedSession.value("native_cpu");
     verifyNativeCpu(restartedCpu, true, true);
     press(progress);
     QTRY_VERIFY(visibleFocus(close));

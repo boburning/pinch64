@@ -970,6 +970,14 @@ shorten the wait and host scheduling can extend it. Paused idle time and
 opening a game are excluded. Totals last until the session ends. These
 worker deadlines do not measure display presentation or input latency.
 
+`worker_pacing.guest_ticks` is the guest clock at the report, at 93,750,000
+ticks per guest second. It does not advance while paused and can move back
+on restart or state load. For a paced play interval, take the difference
+between reports bracketing the same uninterrupted timeline and divide by
+93,750,000 and by independently measured active wall seconds.
+Bound the marker timing error and keep stalls inside the active window. Do not use
+request count, presented frames or the last worker window as a guest clock.
+
 For a paired run, set `PINCH64_INPUT_DIGEST=1` before opening the game.
 The diagnostic report then includes `session.input_sha256` for the
 effective four-port inputs sampled by the worker after mapping. It covers
