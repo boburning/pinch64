@@ -51,25 +51,28 @@ else()
     set(native_libs Threads::Threads ${CMAKE_DL_LIBS} m rt util)
 endif()
 
+# Qt names the qmldir resource by URI. Two copies in this CMake directory
+# collide even with separate output directories. Compile the module once
+# so the workflow exercises the same registered types and QML as the player.
 set_source_files_properties(Theme.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
-function(add_player_ui target output_path)
-    target_compile_features(${target} PRIVATE cxx_std_17)
-    target_include_directories(${target} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
-    add_dependencies(${target} pinch64-rust)
-    target_link_libraries(${target} PRIVATE "${rust_library}"
-        Qt6::Quick Qt6::QuickControls2 Qt6::Widgets ${native_libs}
-    )
-    qt_add_qml_module(${target}
-        URI Pinch64.Player
-        OUTPUT_DIRECTORY "${output_path}/Pinch64/Player"
-        QML_FILES Main.qml KeyboardDialog.qml GamepadDialog.qml ControllerDialog.qml PakDialog.qml
-                  PlayerButton.qml ProgressDialog.qml Theme.qml
-        SOURCES keyboard.cpp keyboard.h bridge.h player.cpp player.h confirmation_timer.h
-    )
-endfunction()
+qt_add_qml_module(pinch64-ui STATIC
+    URI Pinch64.Player
+    PLUGIN_TARGET pinch64-ui-plugin
+    OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/Pinch64/Player"
+    QML_FILES Main.qml KeyboardDialog.qml GamepadDialog.qml ControllerDialog.qml PakDialog.qml
+              PlayerButton.qml ProgressDialog.qml Theme.qml
+    SOURCES keyboard.cpp keyboard.h bridge.h player.cpp player.h confirmation_timer.h
+)
+target_compile_features(pinch64-ui PUBLIC cxx_std_17)
+target_include_directories(pinch64-ui PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+add_dependencies(pinch64-ui pinch64-rust)
+target_link_libraries(pinch64-ui
+    PUBLIC Qt6::Quick Qt6::QuickControls2 Qt6::Widgets
+    PRIVATE "${rust_library}" ${native_libs}
+)
 
 qt_add_executable(pinch64 WIN32 main.cpp)
-add_player_ui(pinch64 "${CMAKE_CURRENT_BINARY_DIR}")
+target_link_libraries(pinch64 PRIVATE pinch64-ui-plugin pinch64-ui)
 
 option(PINCH64_QT_TESTS "Build the native player workflow test" OFF)
 if(PINCH64_QT_TESTS)
@@ -93,12 +96,11 @@ if(PINCH64_QT_TESTS)
     )
     add_custom_target(player-fixture DEPENDS "${fixture}" "${alternate}" "${zip_fixture}")
     qt_add_executable(pinch64-workflow tests/workflow.cpp)
-    add_player_ui(pinch64-workflow "${CMAKE_CURRENT_BINARY_DIR}/tests")
     if(PINCH64_QT_NATIVE_CPU)
         target_compile_definitions(pinch64-workflow PRIVATE PINCH64_QT_NATIVE_CPU)
     endif()
     add_dependencies(pinch64-workflow player-fixture)
-    target_link_libraries(pinch64-workflow PRIVATE Qt6::Test)
+    target_link_libraries(pinch64-workflow PRIVATE pinch64-ui-plugin pinch64-ui Qt6::Test)
     add_test(NAME pinch64-workflow COMMAND pinch64-workflow)
     set_tests_properties(pinch64-workflow PROPERTIES
         ENVIRONMENT "PINCH64_QT_FIXTURE=${fixture};PINCH64_QT_ZIP_FIXTURE=${zip_fixture}"
