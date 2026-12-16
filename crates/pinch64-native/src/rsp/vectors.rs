@@ -38,6 +38,9 @@ pub enum VectorOp {
     /// VADD and VSUB consume the low VCO bits and clear all of VCO.
     Add,
     Subtract,
+    /// VADDC and VSUBC replace VCO and never saturate.
+    AddCarry,
+    SubtractCarry,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -73,9 +76,10 @@ pub(super) struct Vectors {
     written: [bool; 32],
     upper: Option<[Value; 2]>,
     low: Option<Value>,
-    /// The first sum reads VCO. Until the next host call it is known
-    /// zero and needs just one write back to this address.
-    clear_vco: Option<Value>,
+    /// Address to write back if a sum has changed VCO. Keep the low and
+    /// high flags as lane masks until a call or exit. No masks means clear.
+    vco: Option<Value>,
+    masks: Option<[Value; 2]>,
 }
 
 // Each checked offset spans one [u16; 8] or one 16-byte DMEM row.
@@ -189,25 +193,45 @@ impl Vectors {
         let left = self.read(b, vectors, vector.vs);
         let right = self.read(b, vectors, vector.vt);
         let right = route(b, right, vector.element);
+        let vco_address = |b: &mut FunctionBuilder<'_>| {
+            b.ins().load(
+                pointer,
+                MemFlagsData::trusted(),
+                frame,
+                offset_of!(Frame<()>, vco) as i32,
+            )
+        };
         let output = match vector.op {
             VectorOp::Product { kind, accumulate } => {
                 self.product(b, acc, left, right, kind, accumulate)
             }
             VectorOp::Add | VectorOp::Subtract => {
-                let carry = if self.clear_vco.is_some() {
-                    None
+                let carry = if self.vco.is_some() {
+                    self.masks.take().map(|[low, _]| low)
                 } else {
-                    let address = b.ins().load(
-                        pointer,
-                        MemFlagsData::trusted(),
-                        frame,
-                        offset_of!(Frame<()>, vco) as i32,
-                    );
-                    self.clear_vco = Some(address);
+                    let address = vco_address(b);
+                    self.vco = Some(address);
                     Some(carry_mask(b, address))
                 };
                 let (low, result) = sum(b, left, right, carry, vector.op == VectorOp::Subtract);
                 self.low = Some(low);
+                result
+            }
+            VectorOp::AddCarry | VectorOp::SubtractCarry => {
+                self.vco.get_or_insert_with(|| vco_address(b));
+                let (result, low, high) = if vector.op == VectorOp::AddCarry {
+                    let sum = b.ins().iadd(left, right);
+                    let carry = b.ins().icmp(IntCC::UnsignedLessThan, sum, left);
+                    let zero = b.ins().iconst(types::I16, 0);
+                    (sum, carry, b.ins().splat(types::I16X8, zero))
+                } else {
+                    let difference = b.ins().isub(left, right);
+                    let borrow = b.ins().icmp(IntCC::UnsignedLessThan, left, right);
+                    let nonzero = b.ins().icmp(IntCC::NotEqual, left, right);
+                    (difference, borrow, nonzero)
+                };
+                self.masks = Some([low, high]);
+                self.low = Some(result);
                 result
             }
         };
@@ -324,9 +348,15 @@ impl Vectors {
         let Some((vectors, acc)) = self.pointers else {
             return;
         };
-        if let Some(address) = self.clear_vco {
-            let zero = b.ins().iconst(types::I16, 0);
-            b.ins().store(MemFlagsData::trusted(), zero, address, 0);
+        if let Some(address) = self.vco {
+            let value = if let Some([low, high]) = self.masks {
+                // Each 0 or -1 narrows exactly. Byte i supplies VCO bit i.
+                let flags = b.ins().snarrow(low, high);
+                b.ins().vhigh_bits(types::I16, flags)
+            } else {
+                b.ins().iconst(types::I16, 0)
+            };
+            b.ins().store(MemFlagsData::trusted(), value, address, 0);
         }
         if let Some(upper) = self.upper {
             let high = upper.map(|x| b.ins().sshr_imm_u(x, 16));

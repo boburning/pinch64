@@ -989,6 +989,47 @@ mod tests {
     }
 
     #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn sums_consume_only_the_latest_low_flags_once() {
+        use VectorOp::{Add, AddCarry, Subtract, SubtractCarry};
+        let op = |op, vd, vs, vt| {
+            Operation::Vector(Vector {
+                op,
+                vd,
+                vs,
+                vt,
+                element: 15,
+            })
+        };
+        let code = CompiledBlock::compile(&[
+            op(SubtractCarry, 5, 1, 2), // borrow in 0, 5
+            op(Add, 6, 0, 0),
+            op(Add, 7, 6, 0), // must not add twice
+            op(SubtractCarry, 5, 1, 2),
+            op(AddCarry, 2, 1, 2), // replace both halves, carry in 2, 7
+            op(Subtract, 8, 3, 0),
+        ])
+        .unwrap();
+        let mut bank = Bank::new();
+        bank.vco = 0xffff;
+        bank.vectors[1] = [0, 1, 0xffff, 0x8000, 0x7fff, 0, 1, 0xffff];
+        bank.vectors[2][7] = 1;
+        bank.vectors[3] = [0x8000; 8];
+        code.run(&mut [0; 32], &mut bank, 0);
+        assert_eq!(bank.vectors[6], [1, 0, 0, 0, 0, 1, 0, 0]);
+        assert_eq!(bank.vectors[7], bank.vectors[6]);
+        assert_eq!(bank.vectors[2], [1, 2, 0, 0x8001, 0x8000, 1, 2, 0]);
+        assert_eq!(bank.vectors[8], [0x8000; 8]);
+        assert_eq!(
+            bank.accumulator[2],
+            [
+                0x8000, 0x8000, 0x7fff, 0x8000, 0x8000, 0x8000, 0x8000, 0x7fff,
+            ]
+        );
+        assert_eq!(bank.vco, 0);
+    }
+
+    #[cfg(target_arch = "x86_64")]
     struct Swap {
         banks: [Bank; 2],
         active: usize,

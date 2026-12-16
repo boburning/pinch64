@@ -67,7 +67,7 @@ pub struct RspBlockStats {
     pub promotions: u64,
     /// Generated VMUD, VMAD, VMULF and VMACF words, including discarded leads.
     pub product_words: u64,
-    /// Directly generated VADD and VSUB words, including discarded leads.
+    /// Generated VADD, VSUB, VADDC and VSUBC words, including discarded leads.
     pub sum_words: u64,
     /// Directly generated LWC2 and SWC2 words, including discarded leads.
     pub transfer_words: u64,
@@ -382,6 +382,8 @@ fn arithmetic(word: u32) -> Option<Vector> {
         0x07 | 0x0f => product(ProductKind::H),
         0x10 => VectorOp::Add,
         0x11 => VectorOp::Subtract,
+        0x14 => VectorOp::AddCarry,
+        0x15 => VectorOp::SubtractCarry,
         _ => return None,
     };
     Some(Vector {
@@ -432,7 +434,10 @@ impl Plan {
                 Word::Interpreted if promote && let Some(vector) = arithmetic(word) => {
                     match vector.op {
                         VectorOp::Product { .. } => products += 1,
-                        VectorOp::Add | VectorOp::Subtract => sums += 1,
+                        VectorOp::Add
+                        | VectorOp::Subtract
+                        | VectorOp::AddCarry
+                        | VectorOp::SubtractCarry => sums += 1,
                     }
                     operations.push(Operation::Vector(vector));
                 }
