@@ -1874,6 +1874,9 @@ guest work, including a prefix before a side exit. Compilation and immediate
 exits alone fail with status 1 and keep the report. Other requirements still
 apply. A pass permits ordinary fallback and establishes no minimum coverage
 fraction or speed. Omit the flag to measure fallback-only workloads.
+The SDL cartridge diagnostic accepts the same flag with `--engine native`. It
+judges the engine since the last reset, state load or restore when the run
+ends, fails a control `quit` and the exit status, and measures no interval.
 
 If CPU code publication fails, `cartridge boot` and `cartridge run` report
 the reason on standard error. Refusal can occur when allocating code or

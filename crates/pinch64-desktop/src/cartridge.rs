@@ -897,9 +897,6 @@ fn run_session(options: &Options, startup: &mut Startup) -> Result<(), String> {
     if use_native {
         return Err("--engine native requires a build with the native-cpu feature".into());
     }
-    if options.require_native_retirement && !use_native {
-        return Err("--require-native-retirement requires --engine native".into());
-    }
     #[cfg(feature = "native-cpu")]
     let mut native = use_native.then(pinch64_core::NativeCpu::default);
 

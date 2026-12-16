@@ -34,8 +34,8 @@ const TIMEOUT: Duration = Duration::from_secs(60);
 #[test]
 fn requiring_native_retirement_fails_a_fallback_only_session() {
     let dir = out_dir("desktop-require-native");
-    // The VI setup is straight-line uncached code and the idle loop is
-    // skipped, so the native engine never retires generated code.
+    // The VI setup runs once from a cold instruction cache and the idle loop
+    // is skipped, so the native engine never retires generated code.
     let fallback = rom([vi_ntsc(FB), vec![0x1000_ffff, 0]].concat());
     // A cached counting loop that the native engine compiles.
     let generated = probe_with_prefix(
@@ -87,8 +87,23 @@ fn requiring_native_retirement_fails_a_fallback_only_session() {
         }
     }
 
-    // Without native execution, the requirement is refused before any field.
-    for (engine, code) in [(&["--engine", "reference"][..], 1), (&[][..], 2)] {
+    // An unattended run fails the same way.
+    let rom = dir.join("frames.z64");
+    std::fs::write(&rom, &fallback).unwrap();
+    let mut command = Desktop::command(&dir, "frames");
+    command
+        .args(["--no-pacing", "--frames", "3"])
+        .args(required)
+        .arg(&rom);
+    let mut desktop = Desktop::spawn(&dir, "frames", &mut command, false);
+    let log = desktop.wait_for_status(1);
+    assert!(
+        log.contains("pinch64-desktop: --require-native-retirement: expected generated work"),
+        "{log}"
+    );
+
+    // Without native execution, the requirement is an invalid command line.
+    for engine in [&["--engine", "reference"][..], &[][..]] {
         let rom = dir.join("refused.z64");
         std::fs::write(&rom, &fallback).unwrap();
         let mut command = Desktop::command(&dir, "refused");
@@ -99,7 +114,7 @@ fn requiring_native_retirement_fails_a_fallback_only_session() {
             .arg("--require-native-retirement")
             .arg(&rom);
         let mut desktop = Desktop::spawn(&dir, "refused", &mut command, false);
-        let log = desktop.wait_for_exit(code);
+        let log = desktop.wait_for_exit(2);
         assert!(log.contains("--require-native-retirement"), "{log}");
     }
 }
