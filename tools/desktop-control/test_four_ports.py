@@ -17,7 +17,7 @@ import tempfile
 import textwrap
 import time
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import four_ports
 
@@ -188,6 +188,27 @@ class FrozenDesktop(unittest.TestCase):
         # Only the runner's cleanup can end this stand-in within the timeout.
         report = self.run_until_frozen("wrong-id")
         self.assertEqual(report["last_ack"], "hello")
+
+
+class SourceIdentity(unittest.TestCase):
+    # Commands run from a Git hook inherit variables naming the outer repository.
+    @patch.dict(os.environ, {k: v for k, v in os.environ.items() if not k.startswith("GIT_")},
+                clear=True)
+    def test_names_the_commit_and_tracked_changes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            git = ["git", "-C", directory, "-c", "user.name=t", "-c", "user.email=t@t",
+                   "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null"]
+            subprocess.run([*git, "init", "-q"], check=True)
+            (root / "tracked").write_text("a")
+            subprocess.run([*git, "add", "tracked"], check=True)
+            subprocess.run([*git, "commit", "-q", "-m", "c"], check=True)
+            head = subprocess.run([*git, "rev-parse", "HEAD"], check=True,
+                                  capture_output=True, text=True).stdout.strip()
+            (root / "untracked").write_text("b")
+            self.assertEqual(four_ports.source_identity(root), {"revision": head, "dirty": False})
+            (root / "tracked").write_text("c")
+            self.assertEqual(four_ports.source_identity(root), {"revision": head, "dirty": True})
 
 
 if __name__ == "__main__":
