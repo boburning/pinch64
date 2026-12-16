@@ -4,8 +4,10 @@
 //! the guest copies a new body from the cartridge onto a hot loop, then
 //! invalidates the instruction line before calling it. The DMA writes
 //! RDRAM only, so until the line is invalidated both engines must keep
-//! executing the old instructions (VR4300 manual 11.6: the instruction
-//! cache is not coherent with memory writes). Then B replaces A and A
+//! executing the old instructions: an instruction-cache hit keeps its
+//! instruction when DMA or other writes change RDRAM (NEC VR4300 manual
+//! §§11.2–11.3; libultra's osInvalICache page asks for the invalidation
+//! after DMA-ing code). Then B replaces A and A
 //! replaces B, each visible only after `CACHE Hit_Invalidate_I`.
 
 use super::{ExecutionExit, NativeCpu, VirtualAddress, boot_payload_at, budget, copy};
@@ -95,6 +97,8 @@ fn run(invalidate_b: bool) -> (u64, NativeCpu) {
     let report = machine.run_native(request, &mut native);
     assert_eq!(report.exit, ExecutionExit::ReachedPc);
     assert_eq!(report, reference.run(request));
+    // The running total names the first wrong phase before the digest.
+    assert_eq!(machine.cpu.gpr[11], reference.cpu.gpr[11]);
     assert_eq!(machine.state_digest(), reference.state_digest());
     (machine.cpu.gpr[11], native)
 }
@@ -104,9 +108,14 @@ fn a_dma_overlay_runs_only_after_its_instruction_line_is_invalidated() {
     let (total, native) = run(true);
     // Six passes per call: A, A (stale line after the DMA), B, then A.
     assert_eq!(total, 6 * (3 + 3 + 11 + 3));
+    // Each call enters the compiled loop once and runs its last five
+    // passes; the loop words change before the third and fourth calls.
     let stats = native.stats();
-    assert!(stats.retired > 0, "{stats:?}");
-    assert!(stats.changed_code > 0, "{stats:?}");
+    assert_eq!(
+        (stats.entries, stats.iterations, stats.changed_code),
+        (4, 20, 2),
+        "{stats:?}"
+    );
 }
 
 #[test]
@@ -115,5 +124,11 @@ fn a_dma_overlay_without_invalidation_keeps_the_old_instructions() {
     // the third call. The later invalidation then loads A over A.
     let (total, native) = run(false);
     assert_eq!(total, 6 * (3 + 3 + 3 + 3));
-    assert!(native.stats().retired > 0, "{:?}", native.stats());
+    // The compiled loop never sees B while A is resident.
+    let stats = native.stats();
+    assert_eq!(
+        (stats.entries, stats.iterations, stats.changed_code),
+        (4, 20, 0),
+        "{stats:?}"
+    );
 }
