@@ -1526,17 +1526,6 @@ ApplicationWindow {
                                     enabled: window.canOpen
                                     onClicked: window.setupFeedback = window.player.createCard()
                                 }
-                                HomeButton {
-                                    id: importSaveButton
-                                    objectName: "importSaveButton"
-                                    text: qsTr("Import cartridge save…")
-                                    Accessible.description: qsTr("Choose a completed copy or a previous cartridge save, then the matching game. Pinch64 asks before replacing a stored save.")
-                                    enabled: window.canOpen
-                                    onClicked: {
-                                        window.setupFeedback = ""
-                                        recoveryPicker.open()
-                                    }
-                                }
                                 Basic.Label {
                                     id: setupMessage
                                     objectName: "setupMessage"
@@ -1549,6 +1538,19 @@ ApplicationWindow {
                                     onTextChanged: if (setupMessage.text && window.home) {
                                         Accessible.announce(setupMessage.text, Accessible.Polite)
                                         Qt.callLater(window.revealScrollItem, homeView, setupMessage)
+                                    }
+                                }
+                                HomeButton {
+                                    id: importSaveButton
+                                    width: Math.min(implicitWidth, parent.width)
+                                    wrapMode: Text.Wrap
+                                    objectName: "importSaveButton"
+                                    text: qsTr("Import cartridge save…")
+                                    Accessible.description: qsTr("Choose a completed copy or a previous cartridge save, then the matching game. Pinch64 asks before replacing a stored save.")
+                                    enabled: window.canOpen
+                                    onClicked: {
+                                        window.setupFeedback = ""
+                                        recoveryPicker.open()
                                     }
                                 }
                                 HomeButton {

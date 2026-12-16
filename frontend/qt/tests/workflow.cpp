@@ -61,10 +61,11 @@ bool pickerReady(QQuickWindow *window, QObject *dialog, QWindow *previous = null
             || (focused && focused != window && focused != previous));
 }
 
-bool visibleFocus(QQuickItem *control)
+bool visibleFocus(QQuickItem *control, const QQuickItem *viewport = nullptr)
 {
     const auto *ring = control->findChild<QQuickItem *>(QStringLiteral("focusRing"));
-    return control->hasActiveFocus() && ring && ring->isVisible();
+    return control->hasActiveFocus() && ring && ring->isVisible()
+        && (!viewport || viewport->boundingRect().contains(ring->mapRectToItem(viewport, ring->boundingRect())));
 }
 
 qsizetype nonzeroAudioBytes(const QString &path)
@@ -3722,7 +3723,7 @@ void Workflow::createControllerCards()
     QVERIFY(viewport);
     const auto resultInView = [&](QQuickItem *button) {
         const auto clip = viewport->boundingRect();
-        return visibleFocus(button) && feedback->isVisible() && feedback->height() > 0
+        return visibleFocus(button, viewport) && feedback->isVisible() && feedback->height() > 0
             && clip.contains(button->mapRectToItem(viewport, button->boundingRect()))
             && clip.contains(feedback->mapRectToItem(viewport, feedback->boundingRect()));
     };
@@ -3758,6 +3759,11 @@ void Workflow::createControllerCards()
     QTRY_VERIFY(window->property("setupFeedback").toString().contains(QStringLiteral("No unused card")));
     QTRY_VERIFY(resultInView(create));
     QCOMPARE(paks.entryList({QStringLiteral("*.mpk")}, QDir::Files).size(), 4);
+    // With feedback visible the next action must still be reachable.
+    QTest::keyClick(window, Qt::Key_Tab);
+    QTRY_VERIFY(visibleFocus(importSave, viewport));
+    QTest::keyClick(window, Qt::Key_Backtab);
+    QTRY_VERIFY(resultInView(create));
     // All numbered slots are full. The default picker must still offer
     // verified history and restore it to the bound game, not a free slot.
     // Known release identity only. The card and owner are test fixtures.
@@ -3801,6 +3807,14 @@ void Workflow::createControllerCards()
     QTRY_VERIFY2(resultInView(importCard), qPrintable(QStringLiteral("viewport %1, action top %2, feedback bottom %3")
         .arg(viewport->height()).arg(importCard->mapToItem(viewport, QPointF()).y())
         .arg(feedback->mapRectToItem(viewport, feedback->boundingRect()).bottom())));
+    // Reflow the same result without relying on another focus change.
+    const auto narrowWidth = feedback->width();
+    window->resize(720, 480);
+    QTRY_VERIFY(feedback->width() > narrowWidth);
+    QTRY_VERIFY(resultInView(importCard));
+    window->resize(420, 400);
+    QTRY_COMPARE(feedback->width(), narrowWidth);
+    QTRY_VERIFY(resultInView(importCard));
     for (const auto &path : {active, retained}) {
         QFile file(path);
         QVERIFY(file.open(QIODevice::ReadOnly));
@@ -3821,7 +3835,7 @@ void Workflow::createControllerCards()
     auto *cancel = item(window, "cancelRecoveryButton");
     auto *replace = item(window, "replaceRecoveryButton");
     QVERIFY(restore && restorePicker && confirm && cancel && replace);
-    for (auto *action : {restore, importCard}) {
+    for (auto *action : {restore, importCard, importSave}) {
         QVERIFY(action->width() <= action->parentItem()->width());
         QVERIFY(action->height() >= action->property("implicitContentHeight").toReal());
     }
