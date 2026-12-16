@@ -10,9 +10,9 @@
 //! DITHER_FILTER_ENABLE is bit 16 and AA_MODE in bits 9:8 is 2 for
 //! "resample only" and 3 for REPLICATE. X_SCALE and Y_SCALE hold a 2.10 step
 //! in bits 11:0 and a 2.10 starting offset in bits 27:16. Modes 2 and 3 treat
-//! every pixel as fully covered, so the fixtures write partial coverage
-//! (32-bit alpha 0x80, bits 7:5 = 4; 16-bit coverage bit 0 clear) to check
-//! that no antialiasing filter runs.
+//! every pixel as fully covered. The fixtures alternate partial and full
+//! coverage by column, so an antialiasing filter, which blends a partly
+//! covered pixel with fully covered neighbors, would change their output.
 //!
 //! The page describes the resampler as bilinear without giving its rounding,
 //! and gamma as a square-root curve without giving its table. The arithmetic
@@ -33,9 +33,9 @@
 //! bilinear sampling, step and offset layout and the square-root shape rest
 //! on N64brew. Angrylion's fetch quirk changes the lower neighbors that the
 //! dither and AA filters read when fetching the next source line for a lerp,
-//! after two output lines sampled one source line. The resampling fixtures
-//! run neither filter, and replicate mode never fetches the next line, so the
-//! quirk is not observed here.
+//! on the second of two output lines that share a source line, when the next
+//! output line moves on. The resampling fixtures run neither filter, and
+//! replicate mode never uses the next line, so the quirk is not observed here.
 //!
 //! The canvas and its blanked edge columns follow `vi_scanout.rs`.
 
@@ -79,11 +79,14 @@ fn program_vi(rdp: &mut Rdp, control: u32, width: u32, x_scale: u32, y_scale: u3
     }
 }
 
-fn write_image(rdp: &mut Rdp, width: u32, alpha: u8, source: impl Fn(u32, u32) -> [u8; 3]) {
+/// Write a 32-bit image. With `partial`, even columns have partial coverage
+/// (alpha 0x80, bits 7:5 = 4) and odd columns full coverage.
+fn write_image(rdp: &mut Rdp, width: u32, partial: bool, source: impl Fn(u32, u32) -> [u8; 3]) {
     let mut bytes = Vec::with_capacity((width * LINES * 4) as usize);
     for y in 0..LINES {
         for x in 0..width {
             let [r, g, b] = source(x, y);
+            let alpha = if partial && x % 2 == 0 { 0x80 } else { 0xff };
             bytes.extend([r, g, b, alpha]);
         }
     }
@@ -143,7 +146,7 @@ fn resampling_interpolates_lines_then_pixels() {
         (320, 0x200, 0x100, 0x200, 0x0c0),
         (400, 0x27b, 0x41f, 0x1c7, 0x6e3),
     ] {
-        write_image(&mut rdp, width, 0x80, pattern);
+        write_image(&mut rdp, width, true, pattern);
         program_vi(
             &mut rdp,
             TYPE_32 | AA_RESAMPLE,
@@ -181,7 +184,7 @@ fn gamma_takes_the_square_root_of_each_channel() {
         let code = |shift: u32| ((x + y * 7 + shift) % 256) as u8;
         [code(0), code(85), code(170)]
     };
-    write_image(&mut rdp, width, 0xff, ramp);
+    write_image(&mut rdp, width, false, ramp);
     program_vi(
         &mut rdp,
         TYPE_32 | AA_REPLICATE | GAMMA,
@@ -203,9 +206,9 @@ fn write_image16(rdp: &mut Rdp, width: u32, source: impl Fn(u32, u32) -> [u8; 3]
     for y in 0..LINES {
         for x in 0..width {
             let [r, g, b] = source(x, y).map(u16::from);
-            // Coverage bit clear: modes 2 and 3 must still treat the
-            // pixel as fully covered.
-            bytes.extend((r << 11 | g << 6 | b << 1).to_be_bytes());
+            // Coverage bit clear on even columns (coverage 3 with the
+            // power-on hidden bits), set on odd columns (coverage 7).
+            bytes.extend((r << 11 | g << 6 | b << 1 | (x & 1) as u16).to_be_bytes());
         }
     }
     rdp.rdram().unwrap().write(FB as usize, &bytes).unwrap();
