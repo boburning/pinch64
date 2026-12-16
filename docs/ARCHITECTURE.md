@@ -2272,7 +2272,7 @@ retires owes stall ticks for its accesses:
 | --- | ---: |
 | Base uncached fetch, load or unbuffered store | 38 |
 | Uncached fetch from idle SP DMEM or IMEM | 29 |
-| Uncached load from SP DMEM or IMEM | 27, plus one for immediate integer use |
+| Uncached load from SP DMEM or IMEM | 27 after the port grant, plus one for immediate integer use |
 | Uncached DPC word read | 21–22, plus one for immediate integer use |
 | Uncached VI, AI or SI register (SI_DRAM_ADDR, SI_STATUS) word read | 21–22, plus one for immediate integer use |
 | Uncached MI word read | 11, plus one for immediate integer use |
@@ -2317,17 +2317,43 @@ a dependent instruction took 15–16 Count; one unqualified cold boot of
 that fixture recorded 38. The interlock while the RSP runs is
 inferred.
 
-From the beat until BUSY clears a load waits much longer, and the model
-does not charge that hold. The model clears BUSY at the last beat, so
-it has no such window. In ISD1 the tap whose load returned the beat's
-new word, with BUSY still set, took 27–28 Count more than the NOP. In
+During a moving transfer a CPU read can wait much longer. In
 [#1040](https://github.com/rcombs/Accu64/blob/165a09e81f4a26b0ef8cfff1f70ca0d927dbdf70/docs/qualification/rsp-dma.md#L1114-L1146) a DMEM load at the +128 Count checkpoint of an
 RSP-issued 2 KiB read took 132–133 Count, against 15–16 without DMA,
-and returned with BUSY clear. At the +2,048 checkpoint behind queued
-512-byte rows it took 25–67 Count more than without DMA.
-[#1043](https://github.com/rcombs/Accu64/blob/165a09e81f4a26b0ef8cfff1f70ca0d927dbdf70/docs/qualification/rsp-dma.md#L1060-L1081) gives 123–224 Count early in a single
-transfer. Fetches during RSP execution or SP DMA keep the base uncached
-cost without evidence. The full IPL3 sequence remains unqualified.
+and returned with BUSY clear for a single transfer. With a chain of 256
+512-byte successors it took just as long and returned with BUSY and FULL
+set. The [revised sampler](https://github.com/rcombs/Accu64/blob/165a09e81f4a26b0ef8cfff1f70ca0d927dbdf70/docs/qualification/rsp-dma.md#L1193-L1218)
+recorded 127–128 Count early and 74–92 for the chain at +2,048.
+In [DLG1](https://github.com/rcombs/Accu64/blob/165a09e81f4a26b0ef8cfff1f70ca0d927dbdf70/docs/qualification/rsp-dma.md#L1220-L1277)
+even a word outside the DMA destination waited. In
+[#1043](https://github.com/rcombs/Accu64/blob/165a09e81f4a26b0ef8cfff1f70ca0d927dbdf70/docs/qualification/rsp-dma.md#L1060-L1098)
+an overlapping read could return the primary payload before the queue drained.
+
+Model one owner at a time. After the first inbound DMEM beat, an
+uncached CPU data read of DMEM waits until that request's final beat,
+including gaps between rows. Sample the word before the successor's
+first beat. Charge the ordinary load cost and any use interlock once.
+The order within the handoff and the extension from RSP-issued RD_LEN
+and CPU LW to CPU-issued transfers and the other supported reads of
+that word port are inferences. Leave stores, IMEM and outbound DMA
+alone. Fetches during RSP execution or SP DMA keep the base uncached
+cost without evidence.
+
+Check translation, alignment and Watch before waiting. Save the fetched
+instruction and its fetch cost, since DMA can change even that word.
+Keep the PC, delay slot and operands live until the grant. Each waiting
+tick clocks timers, devices, DMA and the RSP as in a CPU stall. An event,
+draw or refused RSP tick can split the wait, including on the last beat.
+Resume the load ahead of interrupts and new dispatch. The destination
+changes only at retirement.
+
+`boot::tests::sp_dmem_read` checks data and order at individual cuts.
+`sp_dma_timing` uses a warm Count observer for the early and late contrasts.
+The [#1040 bands](https://github.com/rcombs/Accu64/blob/165a09e81f4a26b0ef8cfff1f70ca0d927dbdf70/src/rdp_end_extensions.c#L4470-L4489)
+are broad. Exact launch, STATUS and read timing remain open. In particular
+the model clears BUSY on the last beat, so it cannot reproduce ISD1's
+single-beat transition tap (new word and a 27–28 Count excess over the
+NOP near the BUSY sample). The full IPL3 sequence remains unqualified.
 
 [Accu64 #1531](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/qualification/rdp-commands.md#L3036-L3062)
 measured 26–27 CPU clocks for a warm
@@ -2966,8 +2992,9 @@ before any setup or row handoff. Two ticks per beat would leave about
 model's 1 x 2,048 transfer takes 484 ticks, about 242 Count, from the
 length write. In [#1039](https://github.com/rcombs/Accu64/blob/165a09e81f4a26b0ef8cfff1f70ca0d927dbdf70/docs/qualification/rsp-dma.md#L1279-L1300) an in-page read is about 64
 Count longer than the NOP arm from release to IP2, which points to a
-faster beat still. No test replicates #1039 or #1040, and the fixtures
-are not reconciled. The console's Cause-only read-arm release-to-IP2
+faster beat still. The load contrasts above do not reproduce either
+complete program or reconcile them. The console's Cause-only read-arm
+release-to-IP2
 band for 1 x 2,048 is 273–330 Count, but its values are first Cause
 samples at a 64-Count cadence, so 273 only bounds the IP2 edge from
 above. `boot::tests::sp_dma_timing` checks the SBR1 gap, the row
@@ -2978,10 +3005,8 @@ A CPU-issued transfer uses the same constants without its own
 calibration. The CPU-primary [#1429 contrasts](https://github.com/rcombs/Accu64/blob/165a09e81f4a26b0ef8cfff1f70ca0d927dbdf70/docs/qualification/rsp-dma.md#L588-L628)
 fit 256 x 8 but put 32 x 64 above the model. Scanout contention (SBR1's
 first new word moves to gap 21 with live VI), RDRAM layout and page
-seams, refresh, simultaneous
-local-memory access and bus arbitration remain unmodeled. A CPU load
-of SP local memory that meets a moving transfer is not held (see the
-SP local memory costs after the uncached stall table).
+seams, refresh and arbitration beyond the CPU DMEM read hold remain
+unmodeled (see the SP local memory costs after the uncached stall table).
 
 The CPU's word access to SP_SEMAPHORE and the RSP's MFC0/MTC0 for
 COP0 register 7 share one bit. A read returns the previous bit and

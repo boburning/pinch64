@@ -228,6 +228,9 @@ impl SnapshotState<Box<[u8]>> {
         }
         if let Some(stall) = self.cpu_stall
             && (stall.cop1_result.is_some_and(|fd| fd >= 32)
+                || stall
+                    .dmem_read
+                    .is_some_and(|read| stall.pending != 0 || self.rsp.is_none() || !read.valid())
                 || (stall.invalidated_fetch
                     && (self.cpu.delay_slot.is_some()
                         || stall.cop1_result.is_some()
@@ -1106,6 +1109,11 @@ impl Machine {
             }
             if stall.invalidated_fetch {
                 hash.update(b"IFWD\0");
+            }
+            if let Some(read) = stall.dmem_read {
+                hash.update(b"DMRD\0");
+                hash.update(read.instruction.to_be_bytes());
+                hash.update(read.fetch_cost.to_be_bytes());
             }
             let stores = self.store_buffer.remaining(self.cpu.time.ticks());
             if stores != [0; 4] {

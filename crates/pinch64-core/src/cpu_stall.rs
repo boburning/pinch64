@@ -450,11 +450,29 @@ impl StoreBuffer {
     }
 }
 
-/// Ticks owed by a retirement or timed exception delivery. No instruction
-/// issues and no interrupt is taken until they elapse. Timers, devices
-/// and the CPU-clocked RSP advance through them.
+/// An uncached data read has reached the DMEM port. Its instruction
+/// has already been fetched and may itself be overwritten by DMA.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct DmemRead {
+    pub(crate) instruction: u32,
+    pub(crate) fetch_cost: u32,
+}
+
+impl DmemRead {
+    pub(crate) fn valid(self) -> bool {
+        matches!(
+            self.instruction >> 26,
+            0x20 | 0x21 | 0x23..=0x25 | 0x27 | 0x31
+        ) && matches!(self.fetch_cost, 0 | UNCACHED_ACCESS | INSTRUCTION_LINE_FILL)
+    }
+}
+
+/// CPU pipeline state. No new instruction issues or interrupt is taken
+/// during a pending stall or held read. Timers, devices and the CPU-clocked
+/// RSP keep running.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct CpuStall {
+    /// Ticks owed by a retirement or timed exception delivery.
     pub(crate) pending: u32,
     /// Encoded fd from the immediately preceding retiring computation.
     pub(crate) cop1_result: Option<u8>,
@@ -464,6 +482,8 @@ pub(crate) struct CpuStall {
     /// The next instruction was fetched before Index Invalidate I retired.
     /// Its bytes remain in the invalid line until this instruction issues.
     pub(crate) invalidated_fetch: bool,
+    /// Waiting for a DMA owner, before retirement or destination write.
+    pub(crate) dmem_read: Option<DmemRead>,
 }
 
 impl CpuStall {
