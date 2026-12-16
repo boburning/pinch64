@@ -1706,14 +1706,16 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
 #endif
     QVERIFY(pulls.value("low_at_step_start").toInteger(-1) >= 0);
     const auto pacing = session.value("worker_pacing").toObject();
-    QCOMPARE(pacing.size(), 7);
-    for (const auto *key : {"requests", "late_requests", "rebases", "max_late_ns", "work_ns",
+    QCOMPARE(pacing.size(), 8);
+    for (const auto *key : {"requests", "guest_ticks", "late_requests", "rebases", "max_late_ns",
+                           "work_ns",
                            "requested_wait_ns", "elapsed_wait_ns"}) {
         QVERIFY2(pacing.value(QLatin1StringView(key)).toInteger(-1) >= 0, key);
     }
     const auto requests = pacing.value("requests").toInteger();
     const auto lateRequests = pacing.value("late_requests").toInteger();
     QVERIFY(player.fields() > 0);
+    QCOMPARE(pacing.value("guest_ticks").toInteger(-1), qint64(player.guestTicks()));
     QVERIFY(qulonglong(requests) >= player.fields());
     QVERIFY(requests >= lateRequests);
     QVERIFY(lateRequests >= pacing.value("rebases").toInteger());
