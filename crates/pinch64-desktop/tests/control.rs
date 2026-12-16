@@ -1523,6 +1523,7 @@ fn a_step_reports_why_it_stopped() {
         let shot = client.ok(request);
         assert_eq!(std::fs::read(archive).unwrap(), b"previous capture");
         assert_eq!(shot["image"], json!(image));
+        assert_eq!(shot["capture_stage"], "presented_window");
         assert_eq!(shot["timeline"], 0);
         // The middle of the picture is the guest's 5-bit red fill.
         let (_, _, [r, g, b]) = bmp_pixel(&std::fs::read(dir.join("draw.bmp")).unwrap(), 160, 120);
@@ -1640,6 +1641,14 @@ fn a_reset_restarts_the_guest_and_keeps_its_receipt_across_connections() {
     let observe = json!({ "op": "observe", "scanout_digest": true });
     let initial = client.ok(observe.clone());
     assert_eq!(initial.get("last_reset"), Some(&Value::Null));
+    assert_eq!(initial["scanout_capture_stage"], "renderer_scanout");
+    assert_eq!(initial["scanout_field"], Value::Null);
+    assert!(
+        client
+            .ok(json!({ "op": "observe" }))
+            .get("scanout_capture_stage")
+            .is_none()
+    );
 
     client.step(4);
     let before = client.ok(observe.clone());
@@ -1649,8 +1658,10 @@ fn a_reset_restarts_the_guest_and_keeps_its_receipt_across_connections() {
     assert_eq!(before["audio"]["guest"]["field"], 3);
     if cfg!(feature = "rdp") {
         assert!(before["scanout_digest"].is_string());
+        assert_eq!(before["scanout_field"], 3);
     } else {
         assert_eq!(before.get("scanout_digest"), Some(&Value::Null));
+        assert_eq!(before["scanout_field"], Value::Null);
     }
     let reset = json!({
         "op": "reset", "session": session, "timeline": hello["timeline"], "request": 42,

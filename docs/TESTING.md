@@ -726,7 +726,14 @@ With `--render`, paraLLEl-RDP renders guest RDP work on the first usable
 Vulkan device. The host can reuse identical progressive pixels for
 [synchronous readback](../crates/pinch64-host/src/render/readback.rs).
 The report names the device and gives each field's scanout size and the
-SHA-256 of its row-major RGB8 pixels (`rgb_sha256`). `--scanout` writes
+SHA-256 of its row-major RGB8 pixels (`rgb_sha256`). Its `capture_stage` is
+`renderer_scanout`: the renderer's VI output at the field start that ended
+that request, not scaled by the host. A `no_field` or `halted` request has
+a `null` scanout. Guest RDRAM bytes, such as the framebuffer, are hashed by
+`vi_memory` (per field, at `VI_ORIGIN`) and `memory[]` (after the last
+request), not by `scanout`. New stage values may be added; do not compare
+digests across stages or across reports that encode pixels differently.
+`--scanout` writes
 the last scanned-out field as a binary PPM
 whose pixel bytes are exactly those digest bytes. Use a writable directory
 and a writable destination if it exists. A failed write before replacement
@@ -1011,7 +1018,7 @@ cargo run --locked --release -p pinch64-headless --features rdp -- cartridge run
 The JSON form is `{"format": "pinch64-cartridge-run", "version": 2, ...}` with
 `pinch64_version`, `host` (`os`, `arch`), `cartridge_sha256`, `renderer` (device description or `null`),
 `requested_fields`, `fields[]` (`index`, `outcome`, `ticks`, `scanout`:
-`null` or `{width, height, rgb_sha256}`, `audio`: `null` or `{frames,
+`null` or `{capture_stage, width, height, rgb_sha256}`, `audio`: `null` or `{frames,
 clock_hz, clocks_per_sample, segments, pcm_sha256, incomplete}`), `audio` (`frames`,
 `pcm_sha256`, `incomplete` for the whole run), `halt` (`null` or `{kind,
 detail, pc, ticks}`; `ticks` is the guest time in nominal CPU ticks, memory

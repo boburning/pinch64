@@ -178,6 +178,7 @@ impl FieldRecord {
             "outcome": self.outcome,
             "ticks": self.ticks,
             "scanout": self.scanout.as_ref().map(|scanout| serde_json::json!({
+                "capture_stage": "renderer_scanout",
                 "width": scanout.width,
                 "height": scanout.height,
                 "rgb_sha256": scanout.rgb_sha256,
