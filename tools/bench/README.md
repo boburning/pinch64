@@ -1131,6 +1131,107 @@ profile-use-first, with a maximum absolute stock/stock difference of
 Paced retail audio and presentation remain separate qualification.
 [Native SDL measurement and executable hashes](https://github.com/boburning/pinch64/issues/10#issuecomment-7638695294)
 
+### Windows Qt player profile training and holdout
+
+Train the installed [Qt player](../../frontend/qt/README.md) separately.
+CMake runs Cargo with an explicit target and links the Rust static library
+into the C++ executable. For the instrumented arm, give the final MSVC link
+the profiling runtime from the same Rust toolchain with
+[`/DEFAULTLIB`](https://learn.microsoft.com/en-us/cpp/build/reference/defaultlib-specify-default-library?view=msvc-180). The stock and profile-use
+links need no extra library.
+
+Start in a fresh x64 Developer PowerShell with Ninja and the Qt SDK on
+`PATH`. Set `$QtSdk` to the SDK prefix. Use the submodule and Rust component
+from the [Windows PGO setup](#profile-guided-builds-on-windows).
+Use a short checkout path. SDL's nested MSBuild can exceed its path limit
+when writing tracking logs. This example keeps the experimental native CPU
+on across builds. Keep RSP selection, memory mode, graphics settings and
+the training sources fixed.
+
+```powershell
+$ErrorActionPreference = 'Stop'
+$target = 'x86_64-pc-windows-msvc'
+$profdata = Join-Path (rustc --print sysroot) "lib\rustlib\$target\bin\llvm-profdata.exe"
+$work = Join-Path (Resolve-Path .).Path ('target\pgo-' + [IO.Path]::GetRandomFileName())
+if (Test-Path $work) { throw 'Use a fresh Qt profile directory' }
+$raw = Join-Path $work 'raw'
+[IO.Directory]::CreateDirectory($raw) | Out-Null
+$env:RUSTFLAGS = $null
+$env:LLVM_PROFILE_FILE = $null
+$env:CMAKE_GENERATOR = $null
+$libdir = rustc --print target-libdir
+if ($LASTEXITCODE -ne 0) { throw 'Cannot locate the Rust target libraries' }
+$libs = @(Get-ChildItem -LiteralPath $libdir -Filter 'libprofiler_builtins-*.rlib')
+if ($libs.Count -ne 1) { throw 'Expected one Rust profiling runtime' }
+$runtime = $libs[0].FullName.Replace('\', '/')
+if ($runtime -match '\s') { throw 'Use a toolchain path without spaces for this link flag' }
+$merged = Join-Path $work 'qt.profdata'
+
+function Build-QtPgoArm([ValidateSet('stock', 'instrumented', 'optimized')] [string] $name) {
+    $build = Join-Path $work $name
+    $stage = Join-Path $work "install-$name"
+    if ((Test-Path $build) -or (Test-Path $stage)) { throw "Reused Qt arm $name" }
+    $flags = @('--cfg=pinch64_host_pgo_bench')
+    $link = @()
+    if ($name -eq 'instrumented') {
+        $flags += "-Cprofile-generate=$raw"
+        $link += "-DCMAKE_EXE_LINKER_FLAGS:STRING=/DEFAULTLIB:$runtime"
+    }
+    if ($name -eq 'optimized') {
+        if (!(Test-Path -LiteralPath $merged -PathType Leaf)) { throw 'Missing Qt profile' }
+        $flags += @("-Cprofile-use=$merged", '-Cllvm-args=-pgo-warn-missing-function')
+    }
+    $env:CARGO_ENCODED_RUSTFLAGS = [string]::Join([char]31, $flags)
+    cmake -S frontend/qt -B $build -G Ninja -DCMAKE_CXX_COMPILER=cl.exe `
+        -DCMAKE_BUILD_TYPE=Release "-DCMAKE_PREFIX_PATH=$QtSdk" -DPINCH64_QT_NATIVE_CPU=ON @link
+    if ($LASTEXITCODE -ne 0) { throw "Qt configure failed for $name" }
+    cmake --build $build --target pinch64 --parallel 2
+    if ($LASTEXITCODE -ne 0) { throw "Qt build failed for $name" }
+    cmake --install $build --config Release --prefix $stage
+    if ($LASTEXITCODE -ne 0) { throw "Qt install failed for $name" }
+}
+
+Build-QtPgoArm stock
+Build-QtPgoArm instrumented
+```
+
+Generate the authored cartridges with `tools/bench/roms.py`. Launch the
+instrumented install with a fresh `--profile` directory for each training
+input. Before each launch set `LLVM_PROFILE_FILE` to a distinct pattern
+such as `Join-Path $raw 'compute-%m-%p.profraw'`. Check that the game runs,
+quit normally and wait for the process to exit. Require a nonempty raw
+profile for each input. Keep failed launches and holdouts out of the merge.
+The [installed player experiment](https://github.com/boburning/pinch64/issues/10#issuecomment-7740909212)
+used compute, mapped, tone, idle, ring, weighted, rsp-compute and phases,
+plus the two libdragon training cartridges above.
+
+```powershell
+$env:LLVM_PROFILE_FILE = $null
+& $profdata merge -o $merged $raw
+if ($LASTEXITCODE -ne 0) { throw 'Qt profile merge failed' }
+foreach ($symbol in 'Machine10run_engine', 'Mixer7deliver', 'player3run') {
+    $active = & $profdata show "--function=$symbol" --counts --value-cutoff=1 $merged
+    if ($LASTEXITCODE -ne 0 -or !($active -like "*$symbol*")) {
+        throw "No live Qt training counts for $symbol"
+    }
+}
+Build-QtPgoArm optimized
+Get-FileHash $merged, (Join-Path $work 'install-stock\bin\pinch64.exe'),
+    (Join-Path $work 'install-optimized\bin\pinch64.exe')
+```
+
+The cutoff excludes functions with only zero counts. The native CPU
+runs through `Machine::run_engine`. Its reference entry point
+`Machine::run` can have all zero counts in this build. If a filter stops
+matching, inspect the merged names and confirm the exercised path.
+Investigate profile mismatches and record missing function coverage.
+Keep training files private and outside the installs.
+Compare the two staged players on withheld games, with isolated progress
+and matching effective settings. Use [worker pacing](../../frontend/qt/README.md#boundaries-and-qualification)
+and audio diagnostics across startup, sustained play and pause/resume.
+Check guest work, inputs and outputs separately. Equal wall time with
+different guest requests does not establish an equal-work speedup.
+
 ## Profile
 
 First build a release executable with source line information.
