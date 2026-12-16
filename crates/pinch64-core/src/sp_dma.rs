@@ -2,7 +2,7 @@
 
 use crate::dp::DmaSpan;
 use crate::rdp_footprint::Access;
-use crate::sp_memory::SpLocalMemory;
+use crate::sp_memory::{BANK_BYTES, SpLocalMemory};
 use sha2::{Digest, Sha256};
 
 const SP_ADDRESS_MASK: u16 = 0x1ff8;
@@ -178,9 +178,7 @@ impl SpDma {
 
     /// Ticks from a row's first beat to beat `beats`.
     fn since_first(beats: u32) -> u32 {
-        (0..beats)
-            .map(|beat| u32::from(Self::beat_interval(beat)))
-            .sum()
+        u32::from(BEAT_TICKS) * beats - beats / SHORT_INTERVAL_EVERY
     }
 
     /// Ticks from a row's last beat to the next row's first beat.
@@ -196,8 +194,8 @@ impl SpDma {
         self.active.is_some()
     }
 
-    /// Lower bound on busy ticks with stable IMEM, including the tick
-    /// just serviced. Stop before this row's last beat, even if queued.
+    /// Busy ticks with stable IMEM, including the tick just serviced.
+    /// Stop before this row's last beat, even if queued.
     pub(crate) fn busy_with_stable_imem(&self) -> u64 {
         let Some(active) = self.active else {
             return 0;
@@ -205,16 +203,64 @@ impl SpDma {
         if active.direction == Direction::ToSp && self.current.sp & 0x1000 != 0 {
             return 0;
         }
-        // LENGTH counts bytes remaining after the next beat. Each
-        // additional beat needs at least one tick, even at the short interval.
+        // LENGTH counts bytes remaining after the next beat. Count the
+        // short intervals from that beat's actual position within the row.
+        let last = active.row_length / BEAT_BYTES;
+        let next = last - (self.current.length & LENGTH_MASK) / BEAT_BYTES;
         u64::from(active.ticks_to_beat)
-            + u64::from((self.current.length & LENGTH_MASK) / BEAT_BYTES)
+            + u64::from(Self::since_first(last) - Self::since_first(next))
     }
 
     /// An uncached CPU data read waits for the current owner. A
     /// queued successor claims the port only on its own first beat.
     pub(crate) fn holds_dmem(&self) -> bool {
         self.active.is_some_and(|active| active.holds_dmem)
+    }
+
+    /// Advance a prefix of the ticks covered by an RSP busy poll, after
+    /// the current tick. Only busy reads can observe this interval.
+    /// Return elapsed ticks and any RDRAM write.
+    #[inline]
+    pub(crate) fn advance_poll(
+        &mut self,
+        ticks: u64,
+        memory: &mut SpLocalMemory,
+        dram: &mut [u8],
+        hidden: Option<&mut crate::hidden_rdram::HiddenRdram>,
+        layout: impl FnOnce() -> crate::ri::RdramMap,
+    ) -> (u64, Option<std::ops::Range<usize>>) {
+        debug_assert!(ticks < self.busy_with_stable_imem());
+        let active = self.active.as_mut().expect("busy poll");
+        let wait = ticks.min(u64::from(active.ticks_to_beat - 1));
+        active.ticks_to_beat -= wait as u8;
+        if wait == ticks {
+            return (wait, None);
+        }
+
+        // The first remaining tick transfers beat `next`. Beat i lands
+        // at ceil(i * 9/5) from the row's first beat, so through tick t
+        // the last beat that lands is floor(t * 5/9). Stay in this row.
+        const PERIOD: u32 = BEAT_TICKS as u32 * SHORT_INTERVAL_EVERY - 1;
+        let length = self.current.length & LENGTH_MASK;
+        let next = (active.row_length - length) / BEAT_BYTES;
+        let t = Self::since_first(next) + (ticks - wait - 1) as u32;
+        let end = t * SHORT_INTERVAL_EVERY / PERIOD + 1;
+        let bytes = (end - next) * BEAT_BYTES;
+        debug_assert!(bytes <= length);
+
+        // Keep bank wraps, IMEM, unmapped bytes and time-dependent RI
+        // reads on the per-beat path. No other service can change a
+        // stable decode during this poll.
+        if usize::from(self.current.sp) + bytes as usize > BANK_BYTES
+            || self.current.dram as usize + bytes as usize > dram.len()
+            || !layout().is_identity(dram.len())
+        {
+            return (wait, None);
+        }
+        active.ticks_to_beat = (Self::since_first(end) - t) as u8;
+        let linear = crate::ri::RdramMap::Linear(dram.len());
+        let written = self.transfer(memory, dram, hidden, linear, bytes);
+        (ticks, written.map(|start| start..start + bytes as usize))
     }
 
     /// Return the backing offset only for an actual eight-byte write to RDRAM.
@@ -244,15 +290,29 @@ impl SpDma {
         layout: crate::ri::RdramMap,
     ) -> Option<usize> {
         let active = self.active.as_mut().expect("beat after countdown");
+        let beat = (active.row_length - (self.current.length & LENGTH_MASK)) / BEAT_BYTES;
+        active.ticks_to_beat = Self::beat_interval(beat);
+        self.transfer(memory, dram, hidden, layout, BEAT_BYTES)
+    }
+
+    /// A single beat or a contiguous run strictly before the row's
+    /// last beat. The caller has set the next in-row deadline.
+    // Specialize the two callers: fixed eight-byte beats on ordinary
+    // ticks and a linear RDRAM mapping for covered polls.
+    #[inline(always)]
+    fn transfer(
+        &mut self,
+        memory: &mut SpLocalMemory,
+        dram: &mut [u8],
+        hidden: Option<&mut crate::hidden_rdram::HiddenRdram>,
+        layout: crate::ri::RdramMap,
+        bytes: u32,
+    ) -> Option<usize> {
+        let active = self.active.as_mut().expect("beat after countdown");
         active.holds_dmem = active.direction == Direction::ToSp && self.current.sp & 0x1000 == 0;
         let row_length = active.row_length;
-        let beat = (row_length - (self.current.length & LENGTH_MASK)) / BEAT_BYTES;
-        active.ticks_to_beat = Self::beat_interval(beat);
-        let sp = memory.dma_beat(self.current.sp);
-        let range = layout.range(
-            crate::PhysicalAddress(self.current.dram),
-            BEAT_BYTES as usize,
-        );
+        let sp = memory.dma_bytes(self.current.sp, bytes as usize);
+        let range = layout.range(crate::PhysicalAddress(self.current.dram), bytes as usize);
         let mut written = None;
         match (active.direction, range) {
             (Direction::ToSp, Some(range)) => layout.copy_read(dram, range, sp),
@@ -264,10 +324,10 @@ impl SpDma {
             }
             (Direction::ToRdram, None) => {}
         }
-        self.current.sp = (self.current.sp & 0x1000) | ((self.current.sp + 8) & 0x0ff8);
-        self.current.dram = (self.current.dram + BEAT_BYTES) & RDRAM_ADDRESS_MASK;
+        self.current.sp = (self.current.sp & 0x1000) | ((self.current.sp + bytes as u16) & 0x0ff8);
+        self.current.dram = (self.current.dram + bytes) & RDRAM_ADDRESS_MASK;
         if self.current.length & LENGTH_MASK != 0 {
-            self.current.length -= BEAT_BYTES;
+            self.current.length -= bytes;
         } else if self.current.length & COUNT_MASK != 0 {
             let skip = (self.current.length & SKIP_MASK) >> 20;
             self.current.dram = (self.current.dram + skip) & RDRAM_ADDRESS_MASK;

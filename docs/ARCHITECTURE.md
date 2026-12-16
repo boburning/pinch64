@@ -2882,9 +2882,19 @@ register, BNE of that register against zero back to the read, and
 a NOP slot. Start with an empty pipeline outside a branch slot and
 with single-step off. The read, two interlock cycles, branch, slot
 and taken-branch idle cycle take nine CPU ticks. Count three issues
-per lap. Fit whole laps before the current row's final beat and
-within the CPU window. Keep advancing DMA on each tick. Inbound
-IMEM transfers and partial laps use ordinary issue.
+per lap. Fit whole laps within the CPU window and strictly before
+the current row's final beat, accounting for the phase of the
+five-beat pattern. Inbound IMEM transfers and partial laps use
+ordinary issue.
+
+After the first tick of a poll, DMA can advance its countdown and
+transfer consecutive beats together when no other master can observe
+the intermediate bytes. Require a contiguous DMEM span and stable
+identity mapping over installed RDRAM. Keep the residual countdown,
+DMEM ownership, hidden bits and audio observations of every write.
+Use individual beats for bank wraps, IMEM, mapping exceptions and
+row transitions. The next RSP issue still sees its own tick's DMA
+first.
 
 On the timed CPU, reference execution and native fallback can
 [retire a run of resident instructions](../crates/pinch64-core/src/reference/resident.rs)

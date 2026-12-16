@@ -2,7 +2,7 @@
 
 use crate::PhysicalAddress;
 
-const BANK_BYTES: usize = 0x1000;
+pub(crate) const BANK_BYTES: usize = 0x1000;
 
 /// The two SP local-memory banks in guest byte order, with DMEM first.
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -139,11 +139,13 @@ impl SpLocalMemory {
             .expect("DMEM bank")
     }
 
-    pub(crate) fn dma_beat(&mut self, address: u16) -> &mut [u8] {
+    /// One or more consecutive eight-byte beats within one bank.
+    pub(crate) fn dma_bytes(&mut self, address: u16, bytes: usize) -> &mut [u8] {
         let offset = usize::from(address);
-        debug_assert!(offset.is_multiple_of(8), "an aligned SP DMA beat");
+        debug_assert!(offset.is_multiple_of(8) && bytes.is_multiple_of(8));
+        debug_assert!(offset % BANK_BYTES + bytes <= BANK_BYTES);
         self.touch(offset);
-        &mut self.banks[offset..offset + 8]
+        &mut self.banks[offset..offset + bytes]
     }
 
     /// The current IMEM content's generation.
@@ -179,13 +181,13 @@ mod tests {
         let start = memory.imem_generation();
         assert!(memory.write_word(PhysicalAddress(0x0400_0ffc), 1));
         memory.write_dmem(0, &[1]);
-        memory.dma_beat(0x0ff8).fill(2);
+        memory.dma_bytes(0x0ff8, 8).fill(2);
         assert_eq!(memory.imem_generation(), start, "DMEM only");
 
         assert!(memory.write_word(PhysicalAddress(0x0400_1000), 1));
         let written = memory.imem_generation();
         assert_ne!(written, start);
-        memory.dma_beat(0x1ff8).fill(2);
+        memory.dma_bytes(0x1ff8, 8).fill(2);
         let beat = memory.imem_generation();
         assert_ne!(beat, written);
 
