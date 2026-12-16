@@ -2903,8 +2903,10 @@ the earliest new word was also at gap 16, except gap 15 for the
 bracketing observer with SET_SIG3 (a STATUS write) three slots before
 the load, and old words still appeared as late as gap 22. ISD1 and DSV6
 use a different harness and saw it at gap 18 only for the bracketing
-observer with that STATUS write, and gap 19 otherwise. In ISD1 a NOP
-between DRAM_ADDR and RD_LEN moved both by two slots (gaps 20 and 21).
+observer with that STATUS write, and gap 19 otherwise with DRAM_ADDR
+adjacent or SET_SIG0 between (DSV6 matches ISD1's SET_SIG0 row). In
+ISD1 a NOP between DRAM_ADDR and RD_LEN moved both by two slots (gaps
+20 and 21).
 The model uses gap 16 and does not model the observer, STATUS-write or
 schedule effects.
 In the [fixed-address row geometry](https://github.com/rcombs/Accu64/blob/165a09e81f4a26b0ef8cfff1f70ca0d927dbdf70/docs/qualification/rsp-dma.md#L497-L552),
@@ -2918,9 +2920,12 @@ eight-byte row only weakly bounds the inferred successor rule.
 
 The beat rate is not settled. With two ticks per beat after the start,
 the model's 1 x 2,048 transfer takes about 268 Count from the length
-write, before the RSP's setup, polling and BREAK. That is consistent
-with the console's Cause-only read-arm 273–330 Count release-to-IP2
-band, but no test checks it. [#1038](https://github.com/rcombs/Accu64/blob/165a09e81f4a26b0ef8cfff1f70ca0d927dbdf70/docs/qualification/rsp-dma.md#L1355-L1391)
+write. The console's Cause-only read-arm release-to-IP2 band is 273–330
+Count, but its values are first Cause samples at a 64-Count cadence, so
+273 bounds the IP2 edge from above and leaves about 5 Count for the
+RSP's setup before the length write and its polling, BREAK and IP2
+after the transfer. The band does not rule out a faster beat, and no
+test checks it. [#1038](https://github.com/rcombs/Accu64/blob/165a09e81f4a26b0ef8cfff1f70ca0d927dbdf70/docs/qualification/rsp-dma.md#L1355-L1391)
 totals over 1,024 rounds give about 71.4 Count per drained 512-byte
 in-page read, against about 77 in the model, and its round counts allow
 70–77. In [#1039](https://github.com/rcombs/Accu64/blob/165a09e81f4a26b0ef8cfff1f70ca0d927dbdf70/docs/qualification/rsp-dma.md#L1279-L1300)
