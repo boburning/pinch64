@@ -2877,15 +2877,22 @@ Integer IR continues to step one CPU tick at a time.
 
 Inside that service or a cached CPU wait, the RSP can repeat a
 [busy poll](../crates/pinch64-core/src/rsp.rs) while its code and
-the busy bit are stable. Require MFC0 of SP_DMA_BUSY into a nonzero
-register, BNE of that register against zero back to the read, and
-a NOP slot. Start with an empty pipeline outside a branch slot and
-with single-step off. The read, two interlock cycles, branch, slot
-and taken-branch idle cycle take nine CPU ticks. Count three issues
-per lap. Fit whole laps within the CPU window and strictly before
-the current row's final beat, accounting for the phase of the
-five-beat pattern. Inbound IMEM transfers and partial laps use
-ordinary issue.
+the busy bit are stable. Start at MFC0 of SP_DMA_BUSY into a nonzero
+register with an empty pipeline and single-step off. Check the live
+IMEM words for BNE of that register against zero in one of two loops.
+
+- Outside a slot, BNE returns to the read and has a NOP slot.
+  The read, two interlock cycles, branch, slot and taken-branch idle
+  cycle take nine CPU ticks for three issues.
+- In a taken slot, the saved target must be the preceding word,
+  a BNE back to itself. The read, taken-branch idle cycle, one
+  interlock cycle and branch take six CPU ticks for two issues.
+  The same slot is then due with the same target.
+
+Fit whole laps within the CPU window and strictly before the current
+row's final beat, accounting for the phase of the five-beat pattern.
+Inbound IMEM transfers, partial laps and the fallthrough slot when
+the branch sees zero use ordinary issue.
 
 After the first tick of a poll, DMA can advance its countdown and
 transfer consecutive beats together when no other master can observe
