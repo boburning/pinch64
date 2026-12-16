@@ -52,6 +52,17 @@ python -I -B tools/package/qt.py --sdk "%QtSdk%" --out target\pc --tests
    bytes. Verify each delivered artifact independently. A successful
    extraction alone says nothing about reproducibility across toolchains.
 
+On Windows the recipe asks the PE linker for a content-derived stamp
+(`/Brepro`). The MSVC 14.44 compiler also needs `/d1trimfile` for the
+build, Cargo and SDK roots. This keeps source locations in SDL and the
+renderer relative while preserving the file names in diagnostics. The
+[CL variable](https://learn.microsoft.com/en-us/cpp/build/reference/cl-environment-variables)
+passes the options through nested builds and has a 1,024-character limit.
+These switches are toolset-specific. Check them again on compiler upgrades.
+The recipe checks the configured linker flags and rejects literal roots
+found in the staged executable before archiving it. Check the whole package
+for private data before distributing any files.
+
 ### Verify the installed player
 
 Extract the archive again to a new path outside the build. Move the build,

@@ -11,7 +11,7 @@ import tarfile
 import tempfile
 import unittest
 import zipfile
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from unittest.mock import patch
 
 import qt
@@ -45,6 +45,25 @@ class Candidate(unittest.TestCase):
     def package(self, work):
         with contextlib.redirect_stdout(io.StringIO()):
             return qt.pack(work, self.info.copy())
+
+    def test_windows_player_rejects_native_build_paths(self):
+        player = self.root / "player.exe"
+        roots = [
+            (PureWindowsPath("D:/new build"), "/pinch64"),
+            (PureWindowsPath("C:/users/builder/.cargo"), "/cargo"),
+            (PureWindowsPath("D:/sdk"), "/qt"),
+        ]
+        for source, encoding, label in [
+            (r"C:\Users\Builder\.cargo\registry\src\SDL\src\gpu.h", "utf-8", "/cargo"),
+            (r"d:\new build/src\renderer.cpp", "utf-16-le", "/pinch64"),
+            ("D:/SDK/include/header.h", "utf-8", "/qt"),
+        ]:
+            with self.subTest(label=label):
+                player.write_bytes(b"MZ\0" + source.encode(encoding) + b"\0\0")
+                with self.assertRaisesRegex(qt.Failure, label):
+                    qt.check_windows_paths(player, roots)
+        player.write_bytes(b"/cargo/registry/src/x.c\0src/renderer.cpp\0D:/sdk-extra/x.h")
+        qt.check_windows_paths(player, roots)
 
     def test_source_excludes_local_edits_and_extra_files(self):
         def git(*args):
@@ -119,6 +138,14 @@ class Candidate(unittest.TestCase):
             with self.assertRaisesRegex(PermissionError, "Layouts"):
                 self.package(work)
         self.assertEqual(list(work.glob("pinch64-*")), [])
+
+    def test_missing_qt_runtime_rejects_the_candidate(self):
+        work = self.stage("missing-runtime")
+        runtime = "bin/Qt6Core.dll" if qt.WINDOWS else "lib/libQt6Core.so.6"
+        (work / "stage" / runtime).unlink()
+        with self.assertRaisesRegex(qt.Failure, "Qt6Core"):
+            self.package(work)
+        self.assertFalse((work / "unpacked").exists())
 
     def test_missing_qml_rejects_the_candidate(self):
         work = self.stage("missing")
