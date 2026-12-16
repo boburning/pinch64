@@ -1866,7 +1866,7 @@ fn draw_then_rsp(deferral: bool, rsp: &[u32]) -> Machine {
         0x3e00_0000,
         0x0020_0000, // Z at 2 MiB
         0x2d00_0000,
-        0x0000_0010, // scissor ends at line 4
+        0x0004_0010, // scissor to (16, 4)
         0x2f30_0000,
         0x0000_0000, // fill mode
         0x3700_0000,
