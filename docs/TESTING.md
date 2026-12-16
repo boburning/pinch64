@@ -1466,14 +1466,28 @@ operation leaves both FCSR and destination unchanged until ordinary delivery.
 Check the restored exception PC, BD and handler wait. Bound a mixed-latency
 backedge by an event and verify both engines on the [dot workload](../tools/bench/README.md).
 
-For generated single-precision arithmetic, check both halfway directions,
+For accelerated single-precision arithmetic, check both halfway directions,
 an exponent carry and an enabled Inexact exception after a cached load.
 Double a negative zero product, store and reload it, then subtract it
 from itself. Require positive zero and the short operand latencies.
 The [ties workloads](../tools/bench/README.md) sample FCSR immediately
 after each halfway product and sum the excess of the rounded product over
-1.5. Compare nearest-even and toward-zero on the same inputs. Keep the
-ordinary APFloat path as a separate check of the numerical result.
+1.5. Compare nearest-even and toward-zero on the same inputs.
+
+The [resident arithmetic tests](../crates/pinch64-core/src/reference/resident/tests/arithmetic.rs)
+check both register modes, all four rounding directions, CU1 priority,
+an enabled trap in a slot and cuts through dependent operations. Compare
+against integer IR, which bypasses resident execution and uses ordinary
+APFloat arithmetic. A native run and a resident run can share the same
+numerical shortcut. Check widening, an exact double product and truncation
+against known bits and clocks. The [numerical tests](../crates/pinch64-core/src/cop1.rs)
+also bracket the product exponents and fixed-point limits. Include native
+CPU support to check compiled refusal before ordinary exception delivery.
+
+```sh
+cargo test --locked -p pinch64-core --lib -- cop1::tests reference::resident::tests::arithmetic
+cargo test --locked -p pinch64-core --features native-cpu --lib -- cop1::tests reference::resident::tests::arithmetic
+```
 
 The [COP1 doubleword cases](../crates/pinch64-core/src/reference/native_tests/hot_cop1_memory.rs)
 alternate full and paired register views after compilation. Check the

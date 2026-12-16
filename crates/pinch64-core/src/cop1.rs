@@ -52,7 +52,7 @@ impl Cop1Arithmetic {
         let old = cop1.fcsr;
         let result = match self {
             Self::Binary(op) => cop1.binary_operation::<true>(op, full),
-            Self::Unary(op) => op.execute(cop1, full),
+            Self::Unary(op) => op.compute::<true>(cop1, full),
             Self::Compare(op) => op.execute(cop1, full)?,
         };
         match result {
@@ -182,9 +182,13 @@ impl Cop1Unary {
         })
     }
 
+    pub(crate) fn execute(&self, cop1: &mut Cop1, full: bool) -> Computation {
+        self.compute::<false>(cop1, full)
+    }
+
     // Let the native callback keep the common register move inline.
     #[inline]
-    pub(crate) fn execute(&self, cop1: &mut Cop1, full: bool) -> Computation {
+    fn compute<const FAST: bool>(&self, cop1: &mut Cop1, full: bool) -> Computation {
         let destination = self.destination;
         let source = self.source;
         let exception = match self.operation {
@@ -199,7 +203,7 @@ impl Cop1Unary {
                 cop1.sign_operation(destination, source, full, single, negate)
             }
             UnaryOperation::ToFixed { single, function } => {
-                return cop1.convert_to_fixed(destination, source, full, single, function);
+                return cop1.convert_to_fixed::<FAST>(destination, source, full, single, function);
             }
             UnaryOperation::FromFixed { long, single } => {
                 return cop1.convert_from_fixed(destination, source, full, long, single);
@@ -207,9 +211,13 @@ impl Cop1Unary {
             UnaryOperation::ConvertPrecision {
                 source_single,
                 destination_single,
-            } => {
-                cop1.convert_precision(destination, source, full, source_single, destination_single)
-            }
+            } => cop1.convert_precision::<FAST>(
+                destination,
+                source,
+                full,
+                source_single,
+                destination_single,
+            ),
         };
         let clocks = self.operation.long_clocks();
         if exception {
@@ -466,6 +474,28 @@ impl BinaryOperation {
         Some(status.and(sign | (high + u64::from(up))))
     }
 
+    // Normal products of a power of two and a normal input, or
+    // two widened singles, need at most 53 or 48 significant bits.
+    fn exact_double_product(self, left: u64, right: u64) -> Option<StatusAnd<u64>> {
+        if !matches!(self, Self::Multiply) {
+            return None;
+        }
+        let a = (left >> 52) & 2047;
+        let b = (right >> 52) & 2047;
+        // Even normalization by one further bit must leave a finite
+        // normal result. Keep exceptional cases in the general path.
+        if !(1..2047).contains(&a) || !(1..2047).contains(&b) || !(1024..=3068).contains(&(a + b)) {
+            return None;
+        }
+        const FRACTION: u64 = (1 << 52) - 1;
+        const TAIL: u64 = (1 << (52 - 23)) - 1;
+        if left & FRACTION != 0 && right & FRACTION != 0 && (left | right) & TAIL != 0 {
+            return None;
+        }
+        let result = f64::from_bits(left) * f64::from_bits(right);
+        Some(Status::OK.and(result.to_bits()))
+    }
+
     fn round<F: Float>(self, left: F, right: F, mode: Round) -> StatusAnd<F> {
         match self {
             Self::Add => left.add_r(right, mode),
@@ -589,6 +619,16 @@ impl FloatFormat {
 }
 
 impl Cop1 {
+    /// The caller has checked CU1. The resident loop, unlike a compiled
+    /// callback, delivers a trap here and keeps its FCSR effects.
+    #[inline]
+    pub(crate) fn resident_arithmetic(&mut self, word: u32, full: bool) -> Option<Computation> {
+        if let Some(op) = Cop1Binary::decode(word) {
+            return Some(self.binary_operation::<true>(&op, full));
+        }
+        Cop1Unary::decode(word).map(|op| op.compute::<true>(self, full))
+    }
+
     pub(crate) const IMPLEMENTATION: u32 = 0x0a00;
     const FCSR_WRITABLE: u32 = 0x0183_ffff;
     const ENABLE_MASK: u32 = 0x1f;
@@ -784,8 +824,37 @@ impl Cop1 {
         Computation::Complete { clocks }
     }
 
+    // A valid input has magnitude below 2^53. Normalize both
+    // significands to bit 52, split at the binary point and
+    // leave all discarded bits in the Inexact decision.
+    fn truncated(bits: u64, magnitude: u64, single: bool) -> StatusAnd<i128> {
+        let (raw, bias) = if single {
+            (magnitude << 29, 127)
+        } else {
+            (magnitude, 1023)
+        };
+        let shift = (52 + bias) - (raw >> 52);
+        if shift > 52 {
+            return if magnitude == 0 {
+                Status::OK
+            } else {
+                Status::INEXACT
+            }
+            .and(0);
+        }
+        let mantissa = (raw & ((1 << 52) - 1)) | (1 << 52);
+        let integer = mantissa >> shift;
+        let status = if integer << shift == mantissa {
+            Status::OK
+        } else {
+            Status::INEXACT
+        };
+        let value = i128::from(integer);
+        status.and(if bits == magnitude { value } else { -value })
+    }
+
     /// Convert a floating-point operand to a signed word or long.
-    fn convert_to_fixed(
+    fn convert_to_fixed<const FAST: bool>(
         &mut self,
         destination: usize,
         source: usize,
@@ -825,7 +894,9 @@ impl Cop1 {
             };
         }
         let width = if long { 64 } else { 32 };
-        let result = if single {
+        let result = if FAST && round == Round::TowardZero {
+            Self::truncated(bits, magnitude, single)
+        } else if single {
             Single::from_bits(u128::from(bits)).to_i128_r(width, round, &mut false)
         } else {
             Double::from_bits(u128::from(bits)).to_i128_r(width, round, &mut false)
@@ -894,7 +965,7 @@ impl Cop1 {
 
     /// Convert between the guest single and double formats.
     #[must_use = "true means an enabled FPE was raised and the instruction must not retire"]
-    pub(crate) fn convert_precision(
+    fn convert_precision<const FAST: bool>(
         &mut self,
         destination: usize,
         source: usize,
@@ -925,6 +996,10 @@ impl Cop1 {
                     widened.value
                 },
             )
+        } else if FAST {
+            // Widen a normal, infinity or signed zero exactly. Exceptional
+            // inputs and invalid source formats have already been handled.
+            Status::OK.and(f64::from(f32::from_bits(bits as u32)).to_bits())
         } else {
             let converted: StatusAnd<Double> =
                 Single::from_bits(u128::from(bits)).convert_r(round, &mut false);
@@ -937,11 +1012,7 @@ impl Cop1 {
     /// Keep the binary computation out of the common callback for
     /// moves, unary operations and comparisons.
     #[inline(never)]
-    fn binary_operation<const GENERATED: bool>(
-        &mut self,
-        op: &Cop1Binary,
-        full: bool,
-    ) -> Computation {
+    fn binary_operation<const FAST: bool>(&mut self, op: &Cop1Binary, full: bool) -> Computation {
         let Cop1Binary {
             destination,
             left: fs,
@@ -960,10 +1031,15 @@ impl Cop1 {
         let round = self.rounding_mode();
         let result = if format.is_nan(left) || format.is_nan(right) {
             Status::INVALID_OP.and(format.default_nan())
-        } else if GENERATED
+        } else if FAST
             && single
             && round == Round::NearestTiesToEven
             && let Some(result) = operation.nearest_single(left as u32, right as u32)
+        {
+            result
+        } else if FAST
+            && !single
+            && let Some(result) = operation.exact_double_product(left, right)
         {
             result
         } else if single {
@@ -1057,10 +1133,105 @@ impl Cop1 {
     }
 }
 
-#[cfg(all(test, feature = "native-cpu"))]
+#[cfg(test)]
 mod tests {
     use super::BinaryOperation::*;
+    use super::{Computation, Cop1};
     use rustc_apfloat::Status;
+
+    #[test]
+    fn exact_products_only_use_normal_inputs_and_safe_exponents() {
+        const ONE: u64 = 0x3ff0_0000_0000_0000;
+        const LOW: u64 = 0x0010_0000_0000_0000;
+        const HIGH: u64 = 0x7fe0_0000_0000_0000;
+        // The low term in (1 + 2^-23)^2 is 2^-46, bit 6.
+        let wider = 0x3ff0_0000_2000_0000;
+        for (a, b, product) in [
+            (wider, wider, 0x3ff0_0000_4000_0040),
+            (LOW, ONE, LOW),
+            (ONE + 1, 0xc000_0000_0000_0000, 0xc000_0000_0000_0001),
+            // 1.5 * 1.5 carries into the largest normal exponent.
+            (
+                0x7fd8_0000_0000_0000,
+                0x3ff8_0000_0000_0000,
+                0x7fe2_0000_0000_0000,
+            ),
+        ] {
+            for (x, y) in [(a, b), (b, a)] {
+                assert_eq!(
+                    Multiply.exact_double_product(x, y),
+                    Some(Status::OK.and(product))
+                );
+            }
+        }
+        for (a, b) in [
+            (wider + 1, wider), // a discarded bit could change the answer
+            (LOW, ONE - 1),
+            (HIGH, ONE),
+            (0, ONE),
+            (LOW - 1, ONE),
+            (0x7ff0_0000_0000_0000, ONE),
+        ] {
+            assert_eq!(Multiply.exact_double_product(a, b), None);
+        }
+        assert_eq!(Add.exact_double_product(ONE, ONE), None);
+    }
+
+    #[test]
+    fn aliased_conversions_keep_signed_results_and_preserve_the_destination_on_a_trap() {
+        // Source and destination alias. TRUNC ignores RM. CVT uses it.
+        const WORD: u32 = 0x4620_108d; // trunc.w.d f2,f2
+        const LONG: u32 = 0x4620_1089; // trunc.l.d f2,f2
+        const SINGLE: u32 = 0x4600_108d; // trunc.w.s f2,f2
+        const CVT: u32 = 0x4620_10a4; // cvt.w.d f2,f2
+        const WIDEN: u32 = 0x4600_10a1; // cvt.d.s f2,f2
+        let x = 0xbffc_0000_0000_0000; // -1.75
+        for (op, input, mode, result, flags, clocks, trap) in [
+            (WORD, x, 3, 0xffff_ffff, 0x1004, 5, false),
+            (LONG, x, 0, u64::MAX, 0x1004, 5, false),
+            (CVT, x, 1, 0xffff_ffff, 0x1004, 5, false),
+            (CVT, x, 3, 0xffff_fffe, 0x1004, 5, false),
+            (SINGLE, 0xbf7f_ffff, 0, 0, 0x1004, 5, false),
+            (SINGLE, 0x8000_0000, 0, 0, 0, 5, false),
+            (WORD, 0xc1e0_0000_0000_0000, 0, 0x8000_0000, 0, 5, false),
+            (LONG, 0x433f_ffff_ffff_ffff, 0, (1 << 53) - 1, 0, 5, false),
+            (WORD, x, 0x80, x, 0x1000, 5, true),
+            (
+                LONG,
+                0x4340_0000_0000_0000,
+                0,
+                0x4340_0000_0000_0000,
+                0x20000,
+                2,
+                true,
+            ),
+            (SINGLE, 1, 0, 1, 0x20000, 2, true),
+            (WIDEN, 0x8000_0000, 2, 0x8000_0000_0000_0000, 0, 1, false),
+            (WIDEN, 0xff80_0000, 3, 0xfff0_0000_0000_0000, 0, 1, false),
+            (WIDEN, 0x0080_0000, 1, 0x3810_0000_0000_0000, 0, 1, false),
+        ] {
+            let mut cop1 = Cop1::default();
+            cop1.registers[2] = input;
+            cop1.fcsr = mode;
+            #[cfg(feature = "native-cpu")]
+            {
+                let mut compiled = cop1;
+                let callback = super::Cop1Arithmetic::Unary(super::Cop1Unary::decode(op).unwrap());
+                let retired = callback.try_retire(&mut compiled, true);
+                assert_eq!(retired, (!trap).then_some(clocks));
+                assert_eq!(compiled.registers[2], result);
+                // A compiled refusal must leave exception delivery to retry.
+                assert_eq!(compiled.fcsr, if trap { mode } else { mode | flags });
+            }
+            let outcome = match cop1.resident_arithmetic(op, true).unwrap() {
+                Computation::Complete { clocks } => (clocks, false),
+                Computation::Exception { clocks } => (clocks, true),
+            };
+            assert_eq!(outcome, (clocks, trap));
+            assert_eq!(cop1.registers[2], result);
+            assert_eq!(cop1.fcsr, mode | flags);
+        }
+    }
 
     #[test]
     fn nearest_single_rounds_halfway_to_even_and_keeps_the_inexact_flag() {

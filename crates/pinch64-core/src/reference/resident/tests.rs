@@ -2,6 +2,8 @@
 
 use super::*;
 
+mod arithmetic;
+
 const ENTRY: VirtualAddress = VirtualAddress(0xffff_ffff_8000_1000);
 const DATA: VirtualAddress = VirtualAddress(0xffff_ffff_8000_2000);
 const WORD: PhysicalAddress = PhysicalAddress(0x2000);
