@@ -2,6 +2,8 @@
 
 //! libretro-specific translation: RetroPad input and the fixed-size state buffer.
 
+use crate::sys;
+use core::ffi::CStr;
 use pinch64_core::ControllerState;
 use pinch64_host::Session;
 
@@ -36,20 +38,25 @@ pub struct RetroPad {
     pub right_y: i16,
 }
 
-/// RetroPad button index and the N64 controller bit it drives. The N64 word is
-/// `b0 << 8 | b1` from the joybus controller read (A B Z Start Up Down Left
-/// Right, then Reset - L R C-Up C-Down C-Left C-Right).
-pub const BUTTON_MAP: [(u32, u16, &str); 10] = [
-    (crate::sys::RETRO_DEVICE_ID_JOYPAD_B, 0x8000, "A"),
-    (crate::sys::RETRO_DEVICE_ID_JOYPAD_Y, 0x4000, "B"),
-    (crate::sys::RETRO_DEVICE_ID_JOYPAD_L2, 0x2000, "Z"),
-    (crate::sys::RETRO_DEVICE_ID_JOYPAD_START, 0x1000, "Start"),
-    (crate::sys::RETRO_DEVICE_ID_JOYPAD_UP, 0x0800, "D-Up"),
-    (crate::sys::RETRO_DEVICE_ID_JOYPAD_DOWN, 0x0400, "D-Down"),
-    (crate::sys::RETRO_DEVICE_ID_JOYPAD_LEFT, 0x0200, "D-Left"),
-    (crate::sys::RETRO_DEVICE_ID_JOYPAD_RIGHT, 0x0100, "D-Right"),
-    (crate::sys::RETRO_DEVICE_ID_JOYPAD_L, 0x0020, "L"),
-    (crate::sys::RETRO_DEVICE_ID_JOYPAD_R, 0x0010, "R"),
+/// RetroPad button index, N64 controller bit and frontend remap label.
+/// The Joybus button word is A B Z Start Up Down Left Right, then
+/// Reset - L R C-Up C-Down C-Left C-Right, most significant bit first.
+pub const BUTTON_MAP: [(u32, u16, &CStr); 14] = [
+    (sys::RETRO_DEVICE_ID_JOYPAD_B, 0x8000, c"A"),
+    (sys::RETRO_DEVICE_ID_JOYPAD_Y, 0x4000, c"B"),
+    (sys::RETRO_DEVICE_ID_JOYPAD_L2, 0x2000, c"Z"),
+    (sys::RETRO_DEVICE_ID_JOYPAD_START, 0x1000, c"Start"),
+    (sys::RETRO_DEVICE_ID_JOYPAD_UP, 0x0800, c"D-Pad Up"),
+    (sys::RETRO_DEVICE_ID_JOYPAD_DOWN, 0x0400, c"D-Pad Down"),
+    (sys::RETRO_DEVICE_ID_JOYPAD_LEFT, 0x0200, c"D-Pad Left"),
+    (sys::RETRO_DEVICE_ID_JOYPAD_RIGHT, 0x0100, c"D-Pad Right"),
+    (sys::RETRO_DEVICE_ID_JOYPAD_L, 0x0020, c"L"),
+    (sys::RETRO_DEVICE_ID_JOYPAD_R, 0x0010, c"R"),
+    // A stick alone cannot hold opposite C buttons together.
+    (sys::RETRO_DEVICE_ID_JOYPAD_X, 0x0002, c"C-Left"),
+    (sys::RETRO_DEVICE_ID_JOYPAD_A, 0x0001, c"C-Right"),
+    (sys::RETRO_DEVICE_ID_JOYPAD_R2, 0x0004, c"C-Down"),
+    (sys::RETRO_DEVICE_ID_JOYPAD_R3, 0x0008, c"C-Up"),
 ];
 
 /// Right-stick deflection beyond which a C button is pressed.
@@ -60,7 +67,7 @@ const C_THRESHOLD: i16 = 0x4000;
 /// The left stick maps linearly to the signed joybus byte: libretro's
 /// -32768..=32767 becomes -128..=127, and the Y axis is inverted because
 /// libretro reports down as positive while the N64 reports up as positive.
-/// The right stick presses the C buttons past half deflection.
+/// The right stick adds C button presses past half deflection.
 pub fn controller(pad: RetroPad) -> ControllerState {
     let mut buttons = BUTTON_MAP
         .iter()
@@ -98,8 +105,7 @@ mod tests {
         // The fixture's two samples: A + D-Up with stick (+32, -16), then
         // B + L + C-Right with stick (0, +127).
         let first = RetroPad {
-            buttons: (1 << crate::sys::RETRO_DEVICE_ID_JOYPAD_B)
-                | (1 << crate::sys::RETRO_DEVICE_ID_JOYPAD_UP),
+            buttons: (1 << sys::RETRO_DEVICE_ID_JOYPAD_B) | (1 << sys::RETRO_DEVICE_ID_JOYPAD_UP),
             left_x: 32 << 8,
             left_y: 16 << 8,
             ..RetroPad::default()
@@ -113,8 +119,7 @@ mod tests {
             }
         );
         let second = RetroPad {
-            buttons: (1 << crate::sys::RETRO_DEVICE_ID_JOYPAD_Y)
-                | (1 << crate::sys::RETRO_DEVICE_ID_JOYPAD_L),
+            buttons: (1 << sys::RETRO_DEVICE_ID_JOYPAD_Y) | (1 << sys::RETRO_DEVICE_ID_JOYPAD_L),
             left_y: i16::MIN,
             right_x: i16::MAX,
             ..RetroPad::default()
@@ -127,6 +132,24 @@ mod tests {
                 y: 127
             }
         );
+    }
+
+    #[test]
+    fn c_buttons_combine_with_the_right_stick() {
+        let mut pad = RetroPad {
+            buttons: (1 << sys::RETRO_DEVICE_ID_JOYPAD_X) | (1 << sys::RETRO_DEVICE_ID_JOYPAD_R2),
+            right_x: 0x4000,
+            right_y: -0x4000,
+            ..RetroPad::default()
+        };
+        // Half deflection is neutral. Beyond it the stick adds Right and Up
+        // without cancelling the Left and Down held on buttons.
+        assert_eq!(controller(pad).buttons, 0x0006);
+        pad.right_x += 1;
+        pad.right_y -= 1;
+        assert_eq!(controller(pad).buttons, 0x000f);
+        pad.buttons = 0;
+        assert_eq!(controller(pad).buttons, 0x0009);
     }
 
     #[test]
