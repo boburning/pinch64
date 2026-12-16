@@ -500,9 +500,72 @@ fn promote_only_matching_runs_and_replay_discarded_products() {
     assert_eq!(blocks.stats().interpreted, 2049);
 }
 
+#[test]
+fn a_sum_alone_in_a_jump_slot_consumes_vco_without_counting_a_scalar_call() {
+    let mut rsp = Rsp::default();
+    assert!(rsp.write_local_word(PhysicalAddress(0x0400_1000), 0x0800_0000)); // J 0
+    assert!(rsp.write_local_word(PhysicalAddress(0x0400_1004), 0x4be2_0891)); // VSUB v2, v1, v2[7]
+    rsp.enable_cpu_clock();
+    assert!(rsp.write_reg(PhysicalAddress(0x0404_0010), 1));
+    let mut blocks = enabled();
+    for _ in 1..2048 {
+        rsp.try_block(&mut blocks, 3).unwrap();
+    }
+    assert_eq!(blocks.stats().promotions, 0);
+    rsp.vector.write_scalar(1, 0, 0x8000);
+    rsp.vector.write_scalar(2, 14, 0x7fff);
+    rsp.vector.write_control(0, 0xff01);
+    rsp.vector.write_control(1, 0x5aa5);
+    rsp.vector.write_control(2, 0x65);
+    let mut ordinary = rsp.clone();
+    let time = GuestTime::from_ticks(0);
+    let mut single = Blocks::interpreter();
+    // At phase zero the next three RSP clocks fall at ticks 2, 3 and 5.
+    let expected = ordinary.run_local_clocks_mode::<false>(time, 5, &mut single);
+    assert_eq!(rsp.run_local_clocks(time, 5, &mut blocks), expected);
+    assert_eq!(digest(&rsp), digest(&ordinary));
+
+    // Lane 0 computes -65536, the rest -32767. The high VCO bits
+    // cannot supply a borrow. Destination aliases the broadcast source.
+    assert_eq!(rsp.vector.read_scalar(2, 0) as u16, 0x8000);
+    assert_eq!(rsp.vector.read_scalar(2, 2) as u16, 0x8001);
+    assert_eq!(rsp.vector.read_control(0), 0);
+    assert_eq!(rsp.vector.read_control(1), 0x5aa5);
+    assert_eq!(rsp.vector.read_control(2), 0x65);
+    assert!(rsp.vector.execute(0x4b40_001d)); // VSAR v0, ACC_LO
+    assert_eq!(rsp.vector.read_scalar(0, 0), 0);
+    assert_eq!(rsp.vector.read_scalar(0, 14) as u16, 0x8001);
+    let generated = u64::from(cfg!(target_arch = "x86_64"));
+    assert_eq!(blocks.stats().segment_calls, 0);
+    assert_eq!(blocks.stats().promotions, generated);
+    assert_eq!(blocks.stats().sum_words, generated);
+    assert_eq!(
+        blocks.issue_stats().unwrap(),
+        RspIssueStats {
+            generated,
+            helpers: 2048 - generated,
+            jumps: 2048,
+            outside: 0,
+        }
+    );
+}
+
 #[cfg(target_arch = "x86_64")]
 #[test]
 fn compare_hot_products_across_calls_and_dmem_wrap() {
+    // VMADL must reload the accumulator written by the VADDC handler.
+    compare_hot_arithmetic(false);
+}
+
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn compare_hot_sums_across_calls_and_products() {
+    // This time VMADL consumes the wrapping low slice of a generated sum.
+    compare_hot_arithmetic(true);
+}
+
+#[cfg(target_arch = "x86_64")]
+fn compare_hot_arithmetic(with_sums: bool) {
     let mut random = Random(0xcc03_bb41);
     let mut blocks = enabled();
     for selector in 0u32..16 {
@@ -512,7 +575,7 @@ fn compare_hot_products_across_calls_and_dmem_wrap() {
         let vector = |f: u32, d: u32, s: u32, t: u32| {
             0x4a00_0000 | selector << 21 | t << 16 | s << 11 | d << 6 | f
         };
-        let words = [
+        let mut words = vec![
             0x2405_0007, // ADDIU r5, r0, 7 makes the loop a block start
             vector(4, 0, 1, 2),
             vector(13, 1, 1, 0),
@@ -525,13 +588,25 @@ fn compare_hot_products_across_calls_and_dmem_wrap() {
             0x4883_1800, // MTC2 r3, v3[0]
             vector(7, 3, 3, 1),
             vector(0x14, 5, 2, 1), // VADDC writes low and flags
-            vector(12, 1, 3, 5),
+        ];
+        if with_sums {
+            words.push(vector(0x10, 5, 1, 5)); // VADD consumes carry
+        }
+        words.push(vector(12, 1, 3, 5)); // VMADL
+        if with_sums {
+            words.extend([
+                vector(0x15, 7, 2, 5), // VSUBC sets borrow and nonzero
+                vector(0x11, 6, 7, 1),
+                0x4b40_021d, // VSAR v8, ACC_LO observes the raw difference
+            ]);
+        }
+        words.extend([
             0x8c04_0ffe, // LW r4, 4094(r0)
             vector(6, 4, 1, 2),
             0x0800_0000, // J 0
             vector(5, 4, 4, 4),
-        ];
-        for (i, word) in words.into_iter().enumerate() {
+        ]);
+        for (i, &word) in words.iter().enumerate() {
             assert!(rsp.write_local_word(PhysicalAddress(0x0400_1000 + 4 * i as u32), word));
         }
         let mut raw = rsp.clone();
@@ -555,7 +630,14 @@ fn compare_hot_products_across_calls_and_dmem_wrap() {
         assert!(blocks.issue_stats().unwrap().generated > generated + 8);
         assert!(blocks.stats().transfer_words >= before.transfer_words + 2);
         assert!(blocks.stats().product_words >= before.product_words + 8);
-        assert_eq!(blocks.code[0].last().unwrap().plan.calls.len(), 3);
+        let calls = blocks.code[0].last().unwrap().plan.calls.len();
+        if with_sums {
+            assert!(blocks.stats().sum_words >= before.sum_words + 2);
+            assert_eq!(calls, 5); // Also VSUBC and VSAR
+        } else {
+            assert_eq!(blocks.stats().sum_words, before.sum_words);
+            assert_eq!(calls, 3); // MFC2, MTC2 and VADDC
+        }
     }
 }
 

@@ -46,9 +46,11 @@ RSP_HOST = frozenset((
     "enabled", "runs", "clocks", "segment_calls", "interpreted_words",
     "builds", "compiled", "flushes",
 ))
+RSP_VECTOR_COUNTS = frozenset(("product_words", "transfer_words", "sum_words"))
 RSP_SCHEMAS = (RSP_HOST, RSP_HOST | {"issued"},
                RSP_HOST | {"issued", "promotions", "product_words"},
-               RSP_HOST | {"issued", "promotions", "product_words", "transfer_words"})
+               RSP_HOST | {"issued", "promotions", "product_words", "transfer_words"},
+               RSP_HOST | {"issued", "promotions"} | RSP_VECTOR_COUNTS)
 RSP_ISSUES = frozenset(("generated", "helpers", "jumps", "outside"))
 
 
@@ -259,7 +261,7 @@ def rsp_evidence(report, requested, mode, require_segment):
         # Only the initial plan needs a new entry. A successful replacement
         # has run its old helpers and at least one generated vector word.
         promotions = stats.get("promotions", 0)
-        vectors = stats.get("product_words", 0) + stats.get("transfer_words", 0)
+        vectors = sum(stats.get(name, 0) for name in RSP_VECTOR_COUNTS)
         initial = stats["compiled"] - promotions
         # Each scalar call covers at least one word distinct from the vector work.
         host_min = calls + vectors
@@ -491,7 +493,7 @@ def main(argv=None, *, check_report=None):
                 available = issues is not None
                 if issue_reports.setdefault(digests[index], available) != available:
                     raise ValueError("rsp_blocks.issued availability changed between runs")
-                vector_keys = (execution["rsp_blocks"] or {}).keys() & {"product_words", "transfer_words"}
+                vector_keys = (execution["rsp_blocks"] or {}).keys() & RSP_VECTOR_COUNTS
                 if vector_reports.setdefault(digests[index], vector_keys) != vector_keys:
                     raise ValueError("RSP vector counter availability changed between runs")
                 if available:

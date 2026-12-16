@@ -1928,12 +1928,14 @@ Check that the guest reports agree after removing the optional top-level
   replacements included in `compiled`. Only the initial compilations
   (`compiled - promotions`) need distinct timing entries.
 - `product_words` counts VMUD and VMAD instructions executed directly
-  in generated code. `transfer_words` counts generated LBV, LSV, LLV,
-  LDV and their stores. Both include discarded leads. A
+  in generated code. `sum_words` counts generated VADD and VSUB.
+  `transfer_words` counts generated LBV, LSV, LLV, LDV and their stores.
+  All three include discarded leads. A
   [hot vector plan](EXECUTION_STRATEGY.md#rsp-block-compilation)
   can move committed words from `helpers` to `generated` without changing
   their sum, the scalar call count or the covered clocks. Check the
-  [fixed-point](../tools/bench/README.md#rsp-product-check) and
+  [fixed-point](../tools/bench/README.md#rsp-product-check),
+  [sum](../tools/bench/README.md#rsp-sum-check) and
   [transfer](../tools/bench/README.md#rsp-transfer-check) guests.
 
 Use `--require-rsp-segment` to enforce the scalar check in unattended runs.

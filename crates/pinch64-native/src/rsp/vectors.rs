@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! VMUD and VMAD on eight lanes. Keep the top 32 bits of each accumulator
+//! Eight-lane vector arithmetic. Keep the top 32 bits of each accumulator
 //! together, so the common high product and its signed clamp each operate on
 //! two i32x4 values. The low 16 bits form a separate i16x8 value.
 
@@ -27,10 +27,20 @@ pub enum ProductKind {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct Product {
-    pub kind: ProductKind,
+pub enum VectorOp {
     /// VMUD replaces the accumulator. VMAD adds to it.
-    pub accumulate: bool,
+    Product {
+        kind: ProductKind,
+        accumulate: bool,
+    },
+    /// VADD and VSUB consume the low VCO bits and clear all of VCO.
+    Add,
+    Subtract,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Vector {
+    pub op: VectorOp,
     pub vd: u8,
     pub vs: u8,
     pub vt: u8,
@@ -38,15 +48,15 @@ pub struct Product {
     pub element: u8,
 }
 
-impl Product {
+impl Vector {
     pub const SUPPORTED: bool = cfg!(target_arch = "x86_64");
 
     pub(super) fn validate(self) -> Result<(), String> {
         if !Self::SUPPORTED {
-            return Err("unsupported RSP product target".to_owned());
+            return Err("unsupported RSP vector arithmetic target".to_owned());
         }
         if self.vd >= 32 || self.vs >= 32 || self.vt >= 32 || self.element >= 16 {
-            return Err("invalid RSP product register or element".to_owned());
+            return Err("invalid RSP vector register or element".to_owned());
         }
         Ok(())
     }
@@ -61,6 +71,9 @@ pub(super) struct Vectors {
     written: [bool; 32],
     upper: Option<[Value; 2]>,
     low: Option<Value>,
+    /// The first sum reads VCO. Until the next host call it is known
+    /// zero and needs just one write back to this address.
+    clear_vco: Option<Value>,
 }
 
 // Each checked offset spans exactly one [u16; 8]. The row may start at
@@ -75,9 +88,8 @@ impl Vectors {
         b: &mut FunctionBuilder<'_>,
         pointer: types::Type,
         frame: Value,
-        op: Product,
+        vector: Vector,
     ) {
-        use ProductKind::*;
         let (vectors, acc) = *self.pointers.get_or_insert_with(|| {
             let mut address = |offset| {
                 b.ins()
@@ -95,10 +107,46 @@ impl Vectors {
             })
         };
         // Both sources precede the write, including VD == VT on a shuffle.
-        let left = read(op.vs);
-        let right = read(op.vt);
-        let right = route(b, right, op.element);
-        let old_low = if op.accumulate && op.kind != H {
+        let left = read(vector.vs);
+        let right = read(vector.vt);
+        let right = route(b, right, vector.element);
+        let output = match vector.op {
+            VectorOp::Product { kind, accumulate } => {
+                self.product(b, acc, left, right, kind, accumulate)
+            }
+            VectorOp::Add | VectorOp::Subtract => {
+                let carry = if self.clear_vco.is_some() {
+                    None
+                } else {
+                    let address = b.ins().load(
+                        pointer,
+                        MemFlagsData::trusted(),
+                        frame,
+                        offset_of!(Frame<()>, vco) as i32,
+                    );
+                    self.clear_vco = Some(address);
+                    Some(carry_mask(b, address))
+                };
+                let (low, result) = sum(b, left, right, carry, vector.op == VectorOp::Subtract);
+                self.low = Some(low);
+                result
+            }
+        };
+        self.registers[usize::from(vector.vd)] = Some(output);
+        self.written[usize::from(vector.vd)] = true;
+    }
+
+    fn product(
+        &mut self,
+        b: &mut FunctionBuilder<'_>,
+        acc: Value,
+        left: Value,
+        right: Value,
+        kind: ProductKind,
+        accumulate: bool,
+    ) -> Value {
+        use ProductKind::*;
+        let old_low = if accumulate && kind != H {
             Some(
                 self.low
                     .unwrap_or_else(|| b.ins().load(types::I16X8, row(), acc, 32)),
@@ -107,18 +155,18 @@ impl Vectors {
             None
         };
         let mut upper = std::array::from_fn(|half| {
-            let a = widen(b, left, half, matches!(op.kind, M | H));
-            let c = widen(b, right, half, matches!(op.kind, N | H));
+            let a = widen(b, left, half, matches!(kind, M | H));
+            let c = widen(b, right, half, matches!(kind, N | H));
             let product = b.ins().imul(a, c);
-            if op.kind == L {
+            if kind == L {
                 b.ins().ushr_imm_u(product, 16)
             } else {
                 product
             }
         });
-        if op.kind == H {
+        if kind == H {
             // VMADH leaves the low slice alone, even if it hasn't been loaded.
-            if !op.accumulate {
+            if !accumulate {
                 let zero = b.ins().iconst(types::I16, 0);
                 self.low = Some(b.ins().splat(types::I16X8, zero));
             }
@@ -135,29 +183,27 @@ impl Vectors {
             self.low = Some(low_bits(b, upper));
             upper = upper.map(|x| b.ins().sshr_imm_u(x, 16));
         }
-        if op.accumulate {
+        if accumulate {
             let old = self.upper.unwrap_or_else(|| load_upper(b, acc));
             // The upper 32 bits wrap, including at the 48-bit sign boundary.
             upper = std::array::from_fn(|i| b.ins().iadd(upper[i], old[i]));
         }
         self.upper = Some(upper);
-        let output = match op.kind {
+        match kind {
             M | H => b.ins().snarrow(upper[0], upper[1]),
             L | N => {
                 let low = self.low.expect("low product");
-                if op.accumulate {
+                if accumulate {
                     clamp_low(b, upper, low)
                 } else {
                     low
                 }
             }
-        };
-        self.registers[usize::from(op.vd)] = Some(output);
-        self.written[usize::from(op.vd)] = true;
+        }
     }
 
     /// A DMEM transfer observes one register. A partial load must preserve
-    /// its untouched bytes, and subsequent products must read the new row.
+    /// its untouched bytes, and later operands must read the new row.
     pub(super) fn before_transfer(&mut self, b: &mut FunctionBuilder<'_>, vector: u8, store: bool) {
         let i = usize::from(vector);
         if let Some((vectors, _)) = self.pointers {
@@ -181,12 +227,17 @@ impl Vectors {
         let Some((vectors, acc)) = self.pointers else {
             return;
         };
-        let upper = self.upper.expect("product accumulator");
-        let high = upper.map(|x| b.ins().sshr_imm_u(x, 16));
-        let high = b.ins().snarrow(high[0], high[1]);
-        let middle = low_bits(b, upper);
-        b.ins().store(row(), high, acc, 0);
-        b.ins().store(row(), middle, acc, 16);
+        if let Some(address) = self.clear_vco {
+            let zero = b.ins().iconst(types::I16, 0);
+            b.ins().store(MemFlagsData::trusted(), zero, address, 0);
+        }
+        if let Some(upper) = self.upper {
+            let high = upper.map(|x| b.ins().sshr_imm_u(x, 16));
+            let high = b.ins().snarrow(high[0], high[1]);
+            let middle = low_bits(b, upper);
+            b.ins().store(row(), high, acc, 0);
+            b.ins().store(row(), middle, acc, 16);
+        }
         if let Some(low) = self.low {
             b.ins().store(row(), low, acc, 32);
         }
@@ -195,6 +246,48 @@ impl Vectors {
         }
         *self = Self::default();
     }
+}
+
+/// A set low VCO bit becomes -1 in its own lane. Ignore bits 8..15.
+fn carry_mask(b: &mut FunctionBuilder<'_>, address: Value) -> Value {
+    let vco = b
+        .ins()
+        .load(types::I16, MemFlagsData::trusted(), address, 0);
+    let flags = b.ins().splat(types::I16X8, vco);
+    let bits = (0..8).flat_map(|i| (1u16 << i).to_le_bytes()).collect();
+    let bits = b.func.dfg.constants.insert(bits);
+    let mask = b.ins().vconst(types::I16X8, bits);
+    let selected = b.ins().band(flags, mask);
+    let zero = b.ins().iconst(types::I16, 0);
+    let zero = b.ins().splat(types::I16X8, zero);
+    b.ins().icmp(IntCC::NotEqual, selected, zero)
+}
+
+/// Return the wrapping low accumulator slice and the signed, clamped VD.
+/// Only saturate once. In a lane with carry, a + b + 1 = a - (!b)
+/// and a - b - 1 = a + (!b), even at the signed endpoints.
+fn sum(
+    b: &mut FunctionBuilder<'_>,
+    left: Value,
+    right: Value,
+    carry: Option<Value>,
+    subtract: bool,
+) -> (Value, Value) {
+    let (raw, plain) = if subtract {
+        (b.ins().isub(left, right), b.ins().ssub_sat(left, right))
+    } else {
+        (b.ins().iadd(left, right), b.ins().sadd_sat(left, right))
+    };
+    let Some(mask) = carry else {
+        return (raw, plain);
+    };
+    let complement = b.ins().bnot(right);
+    let (low, carried) = if subtract {
+        (b.ins().iadd(raw, mask), b.ins().sadd_sat(left, complement))
+    } else {
+        (b.ins().isub(raw, mask), b.ins().ssub_sat(left, complement))
+    };
+    (low, b.ins().bitselect(mask, carried, plain))
 }
 
 fn route(b: &mut FunctionBuilder<'_>, vt: Value, element: u8) -> Value {
