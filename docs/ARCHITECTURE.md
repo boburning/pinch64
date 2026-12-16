@@ -3877,6 +3877,12 @@ earlier envelopes and accepts trailing zero padding for libretro buffers. Its
 tag changes when that envelope or the
 continuation's meaning changes, which the core fingerprint does not cover.
 
+Libretro can [prefix that snapshot](../crates/pinch64-libretro/README.md#controller-pak-checks)
+when resuming a guest write requires knowing that its original session
+checked the card at insertion. This records the origin of that checkpoint.
+Only the receiving frontend chooses the current accessory and rollback
+policy. The host snapshot and authoritative guest state stay unchanged.
+
 The in-memory snapshot shares immutable ROM and copies the PI registers,
 pending transfer, MI mask and mode, RI registers, SP local memory, scalar and
 vector state, SP status and semaphore, any pending branch, execution clock, owed CPU stall ticks, SP DMA

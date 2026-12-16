@@ -70,14 +70,12 @@ pub fn new_controller_pak(serial: u64) -> crate::ControllerPak {
     card
 }
 
-/// Check the card format before automatically mounting it. The adapter still
-/// needs to verify the card's storage binding. See docs/HARDWARE_RESEARCH.md
-/// for Free64Doom's startup format behavior.
-pub fn can_auto_mount_controller_pak(card: &[u8; CONTROLLER_PAK_BYTES]) -> bool {
+pub(crate) fn mount_directory(card: &[u8; CONTROLLER_PAK_BYTES]) -> Option<[PakNote; 16]> {
     // libdragon verifies the ID inverse in widened arithmetic. Some standard
     // IDs pass the wrapping check but would be reformatted by Free64Doom.
     let checksum = u16::from_be_bytes([card[0x3c], card[0x3d]]);
-    checksum <= 0xfff2 && matches!(pak_directory(card).0, PakSpace::Formatted { .. })
+    let (space, notes) = pak_directory(card);
+    (checksum <= 0xfff2 && matches!(space, PakSpace::Formatted { .. })).then_some(notes)
 }
 
 fn valid_id(card: &[u8; CONTROLLER_PAK_BYTES]) -> bool {
@@ -115,6 +113,46 @@ pub(crate) fn directory_entries(card: &[u8; CONTROLLER_PAK_BYTES]) -> &[[u8; 32]
     card[0x300..0x500].as_chunks::<32>().0
 }
 
+pub(crate) fn matching_tables(card: &[u8; CONTROLLER_PAK_BYTES]) -> bool {
+    card[0x100..0x200] == card[0x200..0x300]
+}
+
+// A game can checkpoint between writing the two tables or after allocating
+// its note but before marking it written. Only that slot may still be pending.
+pub(crate) fn resume_directory(
+    card: &[u8; CONTROLLER_PAK_BYTES],
+    pending: Option<usize>,
+) -> Option<[PakNote; 16]> {
+    if !resumable_card(card) {
+        return None;
+    }
+    // An interrupted table write can leave one checksum invalid. With
+    // two valid but different allocations we cannot infer which is safe.
+    let first = &card[0x100..0x200];
+    let other = &card[0x200..0x300];
+    // The SDK sums both bytes of each link. Only on a one-bank card
+    // with zero bank bytes does the page checksum agree. Check even
+    // the copy we might discard. See HARDWARE_RESEARCH.md, Doom 64.
+    if [first, other].iter().any(|table| {
+        table[2 * FIRST_DATA..]
+            .iter()
+            .step_by(2)
+            .any(|&bank| bank != 0)
+    }) {
+        return None;
+    }
+    let table = if valid_table_checksum(first) {
+        if first != other && valid_table_checksum(other) {
+            return None;
+        }
+        first
+    } else {
+        other
+    };
+    let (space, notes) = inspect_directory(card, table, pending);
+    matches!(space, PakSpace::Formatted { .. }).then_some(notes)
+}
+
 /// Inspect the standard one-bank Controller Pak layout without mounting or
 /// repairing it. The notes are in physical slot order. Every slot is empty
 /// when the image is blank or the allocation cannot be validated.
@@ -130,10 +168,18 @@ pub fn pak_directory(card: &[u8; CONTROLLER_PAK_BYTES]) -> (PakSpace, [PakNote; 
         return (PakSpace::Blank, empty_notes);
     }
     let table = &card[0x100..0x200];
-    if !valid_id(card) || !valid_table_checksum(table) || table != &card[0x200..0x300] {
+    if !valid_id(card) || !valid_table_checksum(table) || !matching_tables(card) {
         return (PakSpace::Unknown, empty_notes);
     }
+    inspect_directory(card, table, None)
+}
 
+fn inspect_directory(
+    card: &[u8; CONTROLLER_PAK_BYTES],
+    table: &[u8],
+    pending: Option<usize>,
+) -> (PakSpace, [PakNote; 16]) {
+    let empty_notes = [PakNote::default(); 16];
     // Each data page must be either free or reachable from exactly one
     // directory entry. This also bounds the walk on arbitrary imported data.
     let next = |page: usize| u16::from_be_bytes([table[2 * page], table[2 * page + 1]]);
@@ -142,14 +188,15 @@ pub fn pak_directory(card: &[u8; CONTROLLER_PAK_BYTES]) -> (PakSpace, [PakNote; 
     let mut missing_game_code = false;
     let mut notes = empty_notes;
     let entries = directory_entries(card);
-    for (note, entry) in notes.iter_mut().zip(entries) {
+    for (index, (note, entry)) in notes.iter_mut().zip(entries).enumerate() {
         // libreultra osPfsDeleteFile clears the directory fields but
         // leaves reserved byte 9 alone (libdragon sets it to 3).
         if entry[..9] == [0; 9] && entry[10..] == [0; 22] {
             free_notes += 1;
             continue;
         }
-        if entry[4..6] == [0; 2] || entry[8] != 2 {
+        let creating = pending == Some(index) && entry[8] == 0;
+        if entry[4..6] == [0; 2] || (entry[8] != 2 && !creating) {
             return (PakSpace::Unknown, empty_notes);
         }
         if entry[..4] == [0; 4] {

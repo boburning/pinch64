@@ -646,8 +646,8 @@ fn auto_card_warning(
     digest: [u8; 32],
     card: &[u8; pinch64_core::CONTROLLER_PAK_BYTES],
 ) -> Option<&'static CStr> {
-    if !host::can_auto_mount_controller_pak(card) {
-        Some(c"Auto skipped an unverified Controller Pak. Back up your save. The game may format the card.")
+    if !host::AutoPak::can_mount_card(digest, card) {
+        Some(c"Auto skipped an unverified Controller Pak. Back up your save. The game may erase saves or format the card.")
     } else if host::AutoPak::has_save_note_collision(digest, card) {
         Some(c"Auto left the controller 1 Pak slot empty. Saving could replace another FREEDOOM note. Back up your save before selecting memory.")
     } else {
@@ -655,17 +655,41 @@ fn auto_card_warning(
     }
 }
 
-// A checkpoint may be partway through a multi-write save. The boot-time
-// format check would reject those intermediate allocation tables. Check
-// the directory for a destructive name match even during such a write.
+// With an unfinished note, the same card bytes can occur at cold startup
+// and in the middle of a save. Only a checked mount can rule out startup
+// with an already damaged card. Keep this distinction local to libretro.
+// As with the enclosing state, trust captures from this build's encoder.
+const AUTO_WRITE: &[u8] = b"pinch64/libretro/auto-pak-write/v1\0";
+
+fn auto_write_prefix(
+    checked_mount: bool,
+    digest: [u8; 32],
+    card: Option<&[u8; pinch64_core::CONTROLLER_PAK_BYTES]>,
+) -> &'static [u8] {
+    if checked_mount
+        && let Some(card) = card
+        && host::AutoPak::check_state_card(digest, card) == host::PakStateCheck::RequireCheckedMount
+    {
+        AUTO_WRITE
+    } else {
+        &[]
+    }
+}
+
 fn check_auto_state_card(
     digest: [u8; 32],
     card: &[u8; pinch64_core::CONTROLLER_PAK_BYTES],
+    checked_mount: bool,
 ) -> Result<(), StateRefusal> {
-    if host::AutoPak::risks_format_on_restore(digest, card) {
+    let usable = match host::AutoPak::check_state_card(digest, card) {
+        host::PakStateCheck::Allow => true,
+        host::PakStateCheck::RequireCheckedMount => checked_mount,
+        host::PakStateCheck::Refuse => false,
+    };
+    if !usable {
         return Err(StateRefusal {
-            detail: "Auto blocked a state with an unverified Controller Pak ID or no usable allocation table".into(),
-            notice: c"State not loaded. The game could format this Controller Pak. Back up your save before choosing memory and resetting.",
+            detail: "Auto blocked a state with an unverified Controller Pak ID, allocation or game note".into(),
+            notice: c"State not loaded. The game could erase saves or format this Controller Pak. Back up your save before choosing memory and resetting.",
         });
     }
     if host::AutoPak::has_save_note_collision(digest, card) {
@@ -868,10 +892,17 @@ impl Cartridge {
             .session
             .encoded_snapshot_parts()
             .ok_or("the renderer stopped or still has unfinished work")?;
+        let marker = auto_write_prefix(
+            self.auto_cards[0],
+            self.session.cartridge_sha256(),
+            self.session.controller_pak(),
+        );
         // The reported size stays binding even if the frontend supplies more.
-        if header.len() + machine.len() > self.state_size {
+        if marker.len() + header.len() + machine.len() > self.state_size {
             return Err("the state outgrew the size reported at load");
         }
+        let (tag, out) = out.split_at_mut(marker.len());
+        tag.write_copy_of_slice(marker);
         let (prefix, rest) = out.split_at_mut(header.len());
         prefix.write_copy_of_slice(&header);
         write_and_pad(rest, &machine);
@@ -888,7 +919,8 @@ impl Cartridge {
         if !self.attach_initial_renderer() {
             return Err(StateRefusal::other("the renderer is not ready"));
         }
-        let state = host::CartridgeSnapshot::from_bytes(input, &self.session)
+        let marked = input.strip_prefix(AUTO_WRITE);
+        let state = host::CartridgeSnapshot::from_bytes(marked.unwrap_or(input), &self.session)
             .map_err(StateRefusal::other)?;
         if self.protect_saves {
             // The frontend may copy its SRAM backup back immediately after
@@ -925,7 +957,7 @@ impl Cartridge {
         if self.auto_cards[0]
             && let Some(card) = state.controller_pak()
         {
-            check_auto_state_card(self.session.cartridge_sha256(), card)?;
+            check_auto_state_card(self.session.cartridge_sha256(), card, marked.is_some())?;
         }
         self.session
             .restore_owned(state)
@@ -1026,8 +1058,8 @@ impl Cartridge {
         });
     }
 
-    // Free64Doom can format an invalid Pak before the first player input
-    // or replace an unrelated note on a valid Pak during Save Game.
+    // Both games can change a damaged card before the first player input.
+    // Free64Doom can also replace another note during Save Game.
     // Validate the bytes that would actually be mounted, never just the
     // fresh placeholders published at retro_load_game.
     fn validate_auto_cards(&mut self, choices: &mut [PakChoice; PORTS]) {
@@ -3284,6 +3316,69 @@ mod tests {
     }
 
     #[test]
+    fn doom_64_guards_a_malformed_note_on_boot_and_restore() {
+        use PakChoice::{Empty, Memory, Rumble};
+        use PakRequest::{Auto, LegacyMemory, Manual};
+        let hex = "d3404a7e8ca9d20ba034651932e67aa90c6c475c5f4738f222cd1e3056df935f";
+        let digest =
+            std::array::from_fn(|i| u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).unwrap());
+        for request in [Auto, LegacyMemory] {
+            assert_eq!(
+                PakRequest::resolve([request, Auto, Auto, Auto], digest),
+                [Memory, Empty, Empty, Empty]
+            );
+            assert!(request.protects_card(digest));
+        }
+        for choice in [Memory, Empty, Rumble] {
+            let manual = Manual(choice);
+            assert_eq!(
+                PakRequest::resolve([manual, Auto, Auto, Auto], digest),
+                [choice, Empty, Empty, Empty]
+            );
+            assert!(!manual.protects_card(digest));
+        }
+
+        let mut card = fresh_card(0);
+        assert_eq!(auto_card_warning(digest, &card), None);
+        assert!(check_auto_state_card(digest, &card, false).is_ok());
+        // A well-formed directory with only one page under the game's key.
+        for table in [0x100, 0x200] {
+            card[table + 11] = 1;
+            card[table + 1] -= 2;
+        }
+        card[0x300..0x309].copy_from_slice(b"NDME5D\0\x05\x02");
+        card[0x310..0x317].copy_from_slice(&[0x1d, 0x28, 0x28, 0x26, 0x0f, 0x16, 0x14]);
+        assert!(auto_card_warning(digest, &card).is_some());
+        assert!(check_auto_state_card(digest, &card, false).is_err());
+        assert!(check_auto_state_card(digest, &card, true).is_err());
+        card[0x305] = b'X'; // Unrelated company.
+        assert_eq!(auto_card_warning(digest, &card), None);
+        assert!(check_auto_state_card(digest, &card, false).is_ok());
+
+        // A manual Memory state can start at boot with exactly the same
+        // card as a real checkpoint between allocation and first write.
+        card[0x305] = b'D';
+        card[0x308] = 0;
+        for table in [0x100, 0x200] {
+            card[table + 11] = 6;
+            card[table + 13] = 1;
+            card[table + 1] += 3;
+        }
+        assert!(auto_card_warning(digest, &card).is_some());
+        assert!(check_auto_state_card(digest, &card, false).is_err());
+        assert!(auto_write_prefix(false, digest, Some(&card)).is_empty());
+        assert_eq!(auto_write_prefix(true, digest, Some(&card)), AUTO_WRITE);
+        assert!(check_auto_state_card(digest, &card, true).is_ok());
+
+        card[0x308] = 2;
+        assert!(auto_write_prefix(true, digest, Some(&card)).is_empty());
+        assert!(check_auto_state_card(digest, &card, false).is_ok());
+        card[0x201] ^= 1;
+        assert!(check_auto_state_card(digest, &card, false).is_err());
+        assert!(check_auto_state_card(digest, &card, true).is_ok());
+    }
+
+    #[test]
     fn auto_distinguishes_a_note_collision_from_a_format_risk() {
         let digest = "0c8036b2176228e8a9fdfced918799b073c755ab5aa76b93dd056245c1c36fbe";
         let sha256 =
@@ -3301,22 +3396,22 @@ mod tests {
             auto_card_warning(sha256, card).unwrap().to_str().unwrap()
         };
         assert!(warning(&card).contains("FREEDOOM"));
-        assert!(check_auto_state_card([0; 32], &card).is_ok());
-        let refusal = check_auto_state_card(sha256, &card).unwrap_err();
+        assert!(check_auto_state_card([0; 32], &card, false).is_ok());
+        let refusal = check_auto_state_card(sha256, &card, false).unwrap_err();
         assert!(refusal.notice.to_bytes().starts_with(b"State not loaded"));
         card[0x318] = 0;
         card[0x300..0x304].copy_from_slice(b"\0\0\0A");
         assert_eq!(auto_card_warning(sha256, &card), None);
-        assert!(check_auto_state_card(sha256, &card).is_ok());
+        assert!(check_auto_state_card(sha256, &card, false).is_ok());
         card[0x101] ^= 1; // intermediate allocation table
-        assert!(check_auto_state_card(sha256, &card).is_ok());
+        assert!(check_auto_state_card(sha256, &card, false).is_ok());
         card[0x318] = 0x31;
-        assert!(check_auto_state_card(sha256, &card).is_err());
+        assert!(check_auto_state_card(sha256, &card, false).is_err());
         assert!(warning(&card).contains("format"));
         card[0x318] = 0;
         card[0x201] ^= 1;
-        assert!(check_auto_state_card([0; 32], &card).is_ok());
-        let refusal = check_auto_state_card(sha256, &card).unwrap_err();
+        assert!(check_auto_state_card([0; 32], &card, false).is_ok());
+        let refusal = check_auto_state_card(sha256, &card, false).unwrap_err();
         assert!(refusal.notice.to_str().unwrap().contains("format"));
     }
 

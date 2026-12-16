@@ -38,7 +38,7 @@ ApplicationWindow {
     readonly property string cardFormatWarning: player.cardRiskPort > 0
         ? (player.cardNoteRisk
            ? qsTr("Saving may replace another note whose name starts with FREEDOOM on Card %1 on controller %2.")
-           : qsTr("The game may format Card %1 on controller %2 and erase its existing saves."))
+           : qsTr("Can’t verify Card %1 on controller %2. The game may erase saves or format the card."))
             .arg(player.cards[player.cardRiskPort - 1]).arg(player.cardRiskPort)
         : ""
     readonly property bool primaryMissing: (player.missingGamepads & 1) !== 0

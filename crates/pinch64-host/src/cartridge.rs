@@ -284,10 +284,34 @@ pub enum AutoPak {
     OptionalRumble,
 }
 
+/// Structural requirement for restoring a checkpoint under Auto.
+/// The adapter still checks progress conflicts and note collisions.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PakStateCheck {
+    Allow,
+    /// An unfinished write is only safe to resume when the recording
+    /// session itself checked the card at insertion.
+    RequireCheckedMount,
+    Refuse,
+}
+
 // Free64Doom v0.23, FREEDOOM.z64, single-player Save Game.
 const FREE64DOOM_V023: [u8; 32] = [
     0x0c, 0x80, 0x36, 0xb2, 0x17, 0x62, 0x28, 0xe8, 0xa9, 0xfd, 0xfc, 0xed, 0x91, 0x87, 0x99, 0xb0,
     0x73, 0xc7, 0x55, 0xab, 0x5a, 0xa7, 0x6b, 0x93, 0xdd, 0x05, 0x62, 0x45, 0xc1, 0xc3, 0x6f, 0xbe,
+];
+
+// Doom 64, US revision 0 (NDME), single-player game note.
+const DOOM_64_US_REV0: [u8; 32] = [
+    0xd3, 0x40, 0x4a, 0x7e, 0x8c, 0xa9, 0xd2, 0x0b, 0xa0, 0x34, 0x65, 0x19, 0x32, 0xe6, 0x7a, 0xa9,
+    0x0c, 0x6c, 0x47, 0x5c, 0x5f, 0x47, 0x38, 0xf2, 0x22, 0xcd, 0x1e, 0x30, 0x56, 0xdf, 0x93, 0x5f,
+];
+
+const PORT_ONE_SAVE: [AutoPak; 4] = [
+    AutoPak::ControllerSave,
+    AutoPak::Empty,
+    AutoPak::Empty,
+    AutoPak::Empty,
 ];
 
 const PORT_ONE_RUMBLE: [AutoPak; 4] = [
@@ -300,15 +324,7 @@ const PORT_ONE_RUMBLE: [AutoPak; 4] = [
 // Offline controller accessory recommendations v1. Provenance, rights and
 // reproduction: HARDWARE_RESEARCH.md, "Controller accessory recommendations".
 const AUTO_PAKS_V1: &[([u8; 32], [AutoPak; 4])] = &[
-    (
-        FREE64DOOM_V023,
-        [
-            AutoPak::ControllerSave,
-            AutoPak::Empty,
-            AutoPak::Empty,
-            AutoPak::Empty,
-        ],
-    ),
+    (FREE64DOOM_V023, PORT_ONE_SAVE),
     (VOIDSTRIDER64_V06A, PORT_ONE_RUMBLE),
     (
         // Star Fox 64, US revision 1, single-player Corneria.
@@ -328,13 +344,18 @@ const AUTO_PAKS_V1: &[([u8; 32], [AutoPak; 4])] = &[
         ],
         [AutoPak::OptionalRumble; 4],
     ),
+    (DOOM_64_US_REV0, PORT_ONE_SAVE),
 ];
 
 impl AutoPak {
     /// Offline release label for an already verified dedicated card binding.
     /// A label never establishes ownership or selects an accessory.
     pub fn game_card_title(sha256: [u8; 32]) -> Option<&'static str> {
-        (sha256 == FREE64DOOM_V023).then_some("Free64Doom v0.23")
+        match sha256 {
+            FREE64DOOM_V023 => Some("Free64Doom v0.23"),
+            DOOM_64_US_REV0 => Some("Doom 64 (US revision 0)"),
+            _ => None,
+        }
     }
 
     /// Look up the recommendation for guest ports 1–4 by whole normalized
@@ -343,15 +364,46 @@ impl AutoPak {
         Self::lookup(sha256, AUTO_PAKS_V1)
     }
 
-    /// Refuse a checkpoint that could expose an automatic card to startup
-    /// formatting. This is narrower than checking a card for a fresh mount.
-    pub fn risks_format_on_restore(sha256: [u8; 32], card: &[u8; CONTROLLER_PAK_BYTES]) -> bool {
-        sha256 == FREE64DOOM_V023 && !crate::pak_space::resumable_card(card)
+    /// Check the card structure for this game at boot or insertion. The adapter
+    /// must also check ownership and shared-card note collisions.
+    pub fn can_mount_card(sha256: [u8; 32], card: &[u8; CONTROLLER_PAK_BYTES]) -> bool {
+        if sha256 == DOOM_64_US_REV0 {
+            return doom_64_card(card, false);
+        }
+        crate::pak_space::mount_directory(card).is_some()
+    }
+
+    /// Check the card being displaced during explicit whole-card recovery.
+    /// Doom 64 can leave a fully allocated note with its written flag clear.
+    /// Keep that image in history. The selected copy must independently pass
+    /// [Self::can_mount_card] and the adapter must verify both bindings.
+    pub fn can_displace_card(sha256: [u8; 32], card: &[u8; CONTROLLER_PAK_BYTES]) -> bool {
+        if sha256 == DOOM_64_US_REV0 {
+            return crate::pak_space::matching_tables(card) && doom_64_card(card, true);
+        }
+        Self::can_mount_card(sha256, card)
+    }
+
+    /// A pending note can represent either a save in progress or a cold
+    /// launch with a previously interrupted card. See HARDWARE_RESEARCH.md.
+    pub fn check_state_card(sha256: [u8; 32], card: &[u8; CONTROLLER_PAK_BYTES]) -> PakStateCheck {
+        use PakStateCheck::{Allow, Refuse, RequireCheckedMount};
+        match sha256 {
+            FREE64DOOM_V023 if !crate::pak_space::resumable_card(card) => Refuse,
+            DOOM_64_US_REV0 if !doom_64_card(card, false) => {
+                if doom_64_card(card, true) {
+                    RequireCheckedMount
+                } else {
+                    Refuse
+                }
+            }
+            _ => Allow,
+        }
     }
 
     /// Check for a different note the game could mistake for its own save.
     /// This checks directory bytes alone, even in a mid-save checkpoint.
-    /// Before mounting at boot, also check [crate::can_auto_mount_controller_pak].
+    /// Before mounting at boot, also check [Self::can_mount_card].
     pub fn has_save_note_collision(sha256: [u8; 32], card: &[u8; CONTROLLER_PAK_BYTES]) -> bool {
         // Free64Doom compares only the WAD stem before deleting the first
         // match. See HARDWARE_RESEARCH.md, Free64Doom v0.23. Check every
@@ -379,6 +431,31 @@ impl AutoPak {
         }
         [Self::Empty; 4]
     }
+}
+
+// The game looks up the complete note key and uses the allocation it finds,
+// even if it is short or duplicated. Keep unrelated notes available. See
+// HARDWARE_RESEARCH.md for the observed key and two-page save.
+fn doom_64_card(card: &[u8; CONTROLLER_PAK_BYTES], resuming: bool) -> bool {
+    const NAME: [u8; 16] = [
+        0x1d, 0x28, 0x28, 0x26, 0x0f, 0x16, 0x14, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    ];
+    let mut slots = crate::pak_space::directory_entries(card)
+        .iter()
+        .enumerate()
+        .filter(|(_, entry)| {
+            &entry[..6] == b"NDME5D" && entry[12..16] == [0; 4] && entry[16..] == NAME
+        });
+    let slot = slots.next().map(|(index, _)| index);
+    if slots.next().is_some() {
+        return false;
+    }
+    let directory = if resuming {
+        crate::pak_space::resume_directory(card, slot)
+    } else {
+        crate::pak_space::mount_directory(card)
+    };
+    directory.is_some_and(|notes| slot.is_none_or(|index| notes[index].blocks == 2))
 }
 
 impl std::error::Error for CartridgeLoadError {}
@@ -2010,7 +2087,7 @@ mod tests {
     fn save_note_prefix_is_specific_to_the_verified_release() {
         let mut card = crate::new_controller_pak(42);
         let collides = |card: &[u8; CONTROLLER_PAK_BYTES]| {
-            assert!(crate::can_auto_mount_controller_pak(card));
+            assert!(AutoPak::can_mount_card(FREE64DOOM_V023, card));
             AutoPak::has_save_note_collision(FREE64DOOM_V023, card)
         };
         assert!(!collides(&card));
@@ -2089,6 +2166,23 @@ mod tests {
         let digest = "b1b8475b0b3d7ee0f9f554f1818305d347ebb0e5453918c0801d7788bf7b1185";
         let sha256 = pak_digest(digest);
         assert_eq!(AutoPak::for_cartridge(sha256), [AutoPak::OptionalRumble; 4]);
+    }
+
+    #[test]
+    fn doom_64_us_revision_zero_saves_on_controller_one() {
+        let mut sha256 =
+            pak_digest("d3404a7e8ca9d20ba034651932e67aa90c6c475c5f4738f222cd1e3056df935f");
+        assert_eq!(
+            AutoPak::for_cartridge(sha256),
+            [
+                AutoPak::ControllerSave,
+                AutoPak::Empty,
+                AutoPak::Empty,
+                AutoPak::Empty,
+            ]
+        );
+        sha256[31] ^= 1;
+        assert_eq!(AutoPak::for_cartridge(sha256), [AutoPak::Empty; 4]);
     }
 
     #[test]
