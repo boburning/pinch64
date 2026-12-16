@@ -79,7 +79,8 @@ class Failure(Exception):
 def run(cmd, cwd=None, env=None):
     try:
         result = subprocess.run(
-            cmd, cwd=cwd, env=env, check=True, text=True, stdout=subprocess.PIPE
+            cmd, cwd=cwd, env=env, check=True, text=True, stdout=subprocess.PIPE,
+            encoding="utf-8" if cmd[0] in ("cargo", "rustc") else None,
         )
     except FileNotFoundError:
         raise Failure(f"{cmd[0]} is not installed") from None

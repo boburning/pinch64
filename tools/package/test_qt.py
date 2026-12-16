@@ -103,6 +103,23 @@ class Candidate(unittest.TestCase):
             self.assertNotIn("test.z64", z.namelist())
             self.assertIsNone(z.testzip())
 
+    def test_nested_scan_failure_prevents_completion(self):
+        work = self.stage("unreadable")
+        layouts = work / "stage/qml/QtQuick/Layouts"
+        layouts.mkdir()
+        (layouts / "qmldir").write_bytes(b"module QtQuick.Layouts")
+        scan = os.scandir
+
+        def unreadable(path):
+            if Path(path) == layouts:
+                raise PermissionError("Layouts")
+            return scan(path)
+
+        with patch.object(os, "scandir", unreadable):
+            with self.assertRaisesRegex(PermissionError, "Layouts"):
+                self.package(work)
+        self.assertEqual(list(work.glob("pinch64-*")), [])
+
     def test_missing_qml_rejects_the_candidate(self):
         work = self.stage("missing")
         (work / "stage/qml/QtQuick/Controls/Basic/qmldir").unlink()

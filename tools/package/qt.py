@@ -54,6 +54,9 @@ def build(repo, revision, sdk, work, tests):
     export(repo / RENDERER, renderer, source / RENDERER)
 
     env = build_variables(os.environ)
+    # Keep the job cap for the Cargo invocation nested inside the Ninja build.
+    if "CARGO_BUILD_JOBS" in os.environ:
+        env["CARGO_BUILD_JOBS"] = os.environ["CARGO_BUILD_JOBS"]
     env["SOURCE_DATE_EPOCH"] = str(epoch)
     # The SDK, generator and Release options come from this recipe.
     for key in ("CMAKE_TOOLCHAIN_FILE", "CMAKE_PROJECT_INCLUDE", "QT_HOST_PATH"):
@@ -202,12 +205,25 @@ def inventory_entry(path):
     return entry
 
 
+def installed_files(directory):
+    # glob/rglob can silently skip a directory on a scan error.
+    with os.scandir(directory) as entries:
+        paths = sorted(Path(entry.path) for entry in entries)
+    for path in paths:
+        attrs = path.lstat()
+        if getattr(attrs, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+            raise Failure(f"unexpected Windows link: {path}")
+        if stat.S_ISDIR(attrs.st_mode):
+            yield from installed_files(path)
+        else:
+            yield path, attrs.st_mode
+
+
 def inventory(stage):
     """Include link targets as well as regular file digests."""
     files = {}
-    for path in sorted(stage.rglob("*")):
+    for path, mode in installed_files(stage):
         name = path.relative_to(stage).as_posix()
-        mode = path.lstat().st_mode
         if stat.S_ISLNK(mode):
             target = os.readlink(path)
             if (
@@ -220,7 +236,7 @@ def inventory(stage):
             files[name] = {"link": target}
         elif stat.S_ISREG(mode):
             files[name] = inventory_entry(path)
-        elif not stat.S_ISDIR(mode):
+        else:
             raise Failure(f"unexpected file type: {name}")
     return files
 
