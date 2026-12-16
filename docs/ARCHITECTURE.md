@@ -2306,20 +2306,25 @@ Use that base for the local word port's loads. Reuse the cached-load
 interlock for immediate integer use when the consumer is a resident
 kernel instruction. Extending the LW result to other supported reads of
 that port, mirrors and other consumers is an inference. Loads keep the
-same cost while the RSP runs and while a transfer waits for its first
-beat or has finished. In the CPU-local subset of
+same cost while the RSP runs, and before a transfer's first beat or after
+it retires (BUSY clear). In the DSV5 CPU-local subset of
 [Accu64 ISD1](https://github.com/rcombs/Accu64/blob/165a09e81f4a26b0ef8cfff1f70ca0d927dbdf70/docs/qualification/contention.md#L34-L44), with the RSP running and an RSP-issued
 eight-byte read in flight, a KSEG1 DMEM LW followed by SYNC took 13–14
 Count more than a NOP at programmed taps before the beat (BUSY, old
-word) and after it (clear). The model gives 27 ticks, 13–14 Count. The
-interlock while the RSP runs is inferred.
+word) and after it (clear). The model gives 27 ticks, 13–14 Count. In
+the qualified no-DMA arm of #1040, with the RSP running, a DMEM load and
+a dependent instruction took 15–16 Count; one unqualified cold boot of
+that fixture recorded 38. The interlock while the RSP runs is
+inferred.
 
-A load while a transfer is moving data waits much longer, and the model
-does not charge that hold. In ISD1 the tap whose load returned the
-beat's new word took 27–28 Count more than the NOP. In
-[#1040](https://github.com/rcombs/Accu64/blob/165a09e81f4a26b0ef8cfff1f70ca0d927dbdf70/docs/qualification/rsp-dma.md#L1114-L1145) a DMEM load at +128 Count into an RSP-issued
-2 KiB read took 132–133 Count, against 15–16 without DMA, and returned
-with BUSY clear; behind queued 512-byte rows it took 25–67 Count more.
+From the beat until BUSY clears a load waits much longer, and the model
+does not charge that hold. The model clears BUSY at the last beat, so
+it has no such window. In ISD1 the tap whose load returned the beat's
+new word, with BUSY still set, took 27–28 Count more than the NOP. In
+[#1040](https://github.com/rcombs/Accu64/blob/165a09e81f4a26b0ef8cfff1f70ca0d927dbdf70/docs/qualification/rsp-dma.md#L1114-L1146) a DMEM load at the +128 Count checkpoint of an
+RSP-issued 2 KiB read took 132–133 Count, against 15–16 without DMA,
+and returned with BUSY clear. At the +2,048 checkpoint behind queued
+512-byte rows it took 25–67 Count more than without DMA.
 [#1043](https://github.com/rcombs/Accu64/blob/165a09e81f4a26b0ef8cfff1f70ca0d927dbdf70/docs/qualification/rsp-dma.md#L1060-L1081) gives 123–224 Count early in a single
 transfer. Fetches during RSP execution or SP DMA keep the base uncached
 cost without evidence. The full IPL3 sequence remains unqualified.

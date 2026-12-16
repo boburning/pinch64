@@ -143,10 +143,11 @@ fn an_idle_load_keeps_the_sample_across_an_event_and_restore() {
 }
 
 #[test]
-fn a_load_before_the_first_sp_dma_beat_costs_the_same_as_an_idle_load() {
-    // Accu64 ISD1: before the beat of an RSP-issued transfer, a CPU DMEM LW
-    // takes 13-14 Count more than a NOP, the idle #1492 cost. Here the
-    // transfer comes from the CPU with the RSP halted (inferred).
+fn loads_before_and_after_an_sp_dma_beat_cost_the_same_as_idle_loads() {
+    // Accu64 ISD1 (DSV5 subset): before the beat of an RSP-issued transfer
+    // and after BUSY clears, a CPU DMEM LW takes 13-14 Count more than a
+    // NOP, the idle #1492 cost. Here the transfer comes from the CPU with
+    // the RSP halted (inferred).
     let mut machine = stall_probe(CACHED_CODE, &[0, 0, 0x8d09_0000, 0x8d0a_0000, 0]);
     machine.cpu.gpr[8] = 0xffff_ffff_a400_0800;
     install(&mut machine, DMEM + 0x800, &[0x1020_3040]);
@@ -161,7 +162,9 @@ fn a_load_before_the_first_sp_dma_beat_costs_the_same_as_an_idle_load() {
     assert!(machine.rsp.as_ref().unwrap().dma_active());
     assert_eq!(pending_stall(&machine), 27);
     let sampled = machine.cpu.time.ticks();
+    // The beat lands during the first load's stall, before the second load.
     assert_eq!(run_probe(&mut machine, 1).retired, 1);
+    assert!(!machine.rsp.as_ref().unwrap().dma_active());
     assert_eq!(machine.cpu.time.ticks(), sampled + 28);
     assert_eq!(machine.cpu.gpr[10], 0x1122_3344);
     assert_eq!(pending_stall(&machine), 27);
@@ -169,7 +172,7 @@ fn a_load_before_the_first_sp_dma_beat_costs_the_same_as_an_idle_load() {
 
 #[test]
 fn a_running_rsp_leaves_the_load_cost_and_its_interlock_unchanged() {
-    // Accu64 DSV5 runs the RSP throughout its CPU taps. The load-use
+    // Accu64 ISD1 (DSV5 subset) runs the RSP throughout its CPU taps. The load-use
     // clock follows #1491's idle measurement (inferred while running).
     fn sample(release: bool) -> (u32, u64) {
         let mut machine = stall_probe(CACHED_CODE, &[0, 0, 0x8d09_0000, 0x252a_0001, 0]);
