@@ -7,8 +7,8 @@
 //! Accu64 8dd51ed7, docs/qualification/rdp-texture.md, closed scanout, CP0
 //! Count after END (1 Count = 2 ticks). LBI1 and LIA1 offer 128-command
 //! lists whose LoadBlock is the fourth command. CURRENT first moves at
-//! +11..48 and first reads at least START + 240 at +43..82 (+43..98 in
-//! LBI1). At +64 every arm reads exactly START + 240. The no-upload masks
+//! +11..48 and, in LIA1, first reads at least START + 240 at +43..79 or
+//! +43..82. At +64 every arm reads exactly START + 240. The no-upload masks
 //! go past +240 at +58..98. With a 16-bit upload CURRENT holds at +240
 //! until the upload ends, then refills at +1,090..1,131 (3,200 B RGBA16),
 //! +730..771 (2,048 B RGBA16), +418..458 (1,024 B IA16) and +732..792
@@ -23,12 +23,15 @@
 //! one has issued its doublewords and the command holding the last of
 //! them has started, as [`super::texture`] times commands. CURRENT never
 //! moves back, so the next fetch's doublewords and a new transfer's START
-//! show only after this fetch's last doubleword. Against those command times the
-//! brackets above admit a latency of 48..72 ticks with 2 ticks per
-//! doubleword (the +240 and SFR1 brackets bound the rate to 0.5..3.5).
+//! show only from the tick after this fetch's last doubleword. Against those command
+//! times the brackets above admit a latency of 48..68 ticks at 2 ticks per
+//! doubleword: the IA16 1,024-byte refill bounds it below, and SFR1's
+//! three-command list and the +64 cut above. Over that range the +240
+//! bracket and the +64 cut bound the rate to about 0.62..2.76 ticks.
 //! Not modeled: visible-scanout delays, command execution waiting for
-//! intake, and fetch-ahead while FREEZE holds a transfer. A fetch never
-//! joins doublewords from different DPC writes or transfers.
+//! intake, fetch-ahead while FREEZE holds a transfer, and FREEZE set after
+//! a fetch (CURRENT still runs through the intakes already scheduled). A
+//! fetch never joins doublewords from different DPC writes or transfers.
 
 use super::Dpc;
 
@@ -38,7 +41,9 @@ const BUFFER_DOUBLEWORDS: usize = 30;
 const LATENCY_TICKS: u64 = 56;
 /// CPU ticks between later doublewords of one fetch.
 const TICKS_PER_DOUBLEWORD: u64 = 2;
-/// Host budget: one intake per doubleword of the whole 24-bit range.
+/// Host budget in intakes. A write adds at most one per fetch, two per
+/// transfer it begins and a closing one, so a transfer through the whole
+/// 24-bit range fits from empty.
 const MAX_INTAKES: usize = (1 << 24) / 8;
 
 /// Doublewords that reach DPC_CURRENT one by one from `tick`. With none,
@@ -100,9 +105,12 @@ impl Dpc {
         self.retire_intakes(now);
         let mut added = Vec::new();
         let mut free = self.intake_free.max(now);
-        // CURRENT never moves back: a new transfer's START shows only after
-        // the doublewords fetched before it.
-        let mut shown = self.intakes.back().map_or(0, |last| last.last_arrival());
+        // CURRENT never moves back: a new transfer's START shows only a tick
+        // after the last doubleword fetched before it.
+        let mut shown = self
+            .intakes
+            .back()
+            .map_or(0, |last| last.last_arrival() + 1);
         let mut rest = fetched;
         while let Some(first) = rest.first() {
             let span = rest
@@ -126,7 +134,7 @@ impl Dpc {
                 doublewords: span as u32,
             };
             added.push(intake);
-            shown = intake.last_arrival();
+            shown = intake.last_arrival() + 1;
             // The next fetch waits for this one to finish and for the
             // command holding its last doubleword to start.
             let consumed = fetch.last().and_then(|last| last.consumed).unwrap_or(idle);
@@ -151,9 +159,10 @@ impl Dpc {
     }
 
     /// Whether the host budget holds the intakes of a fetch of
-    /// `doublewords`: at most two per doubleword, plus a closing one.
-    pub(super) fn intake_room(&self, doublewords: usize, now: u64) -> bool {
-        self.intakes.len() - self.retired(now) + 2 * doublewords < MAX_INTAKES
+    /// `doublewords` that begins `transfers` transfers.
+    pub(super) fn intake_room(&self, doublewords: usize, transfers: usize, now: u64) -> bool {
+        let added = doublewords.div_ceil(BUFFER_DOUBLEWORDS) + 2 * transfers + 1;
+        self.intakes.len() - self.retired(now) + added <= MAX_INTAKES
     }
 
     /// Whether CURRENT no longer changes after `now`.
@@ -264,18 +273,20 @@ mod tests {
         // LoadSync, LoadBlock, NoOps and a final FullSync, 128 commands.
         // Per upload: image header, texels, refill past +240 and terminal
         // CURRENT, in Count after END. `None` is the no-upload mask.
+        // LBI1 gives no +240 bracket of its own; its +64 cut applies.
         let arms = [
             (
                 Some((0x3d10_0000u32, 1600u64)),
+                [11, 64],
                 [1_090, 1_131],
                 [1_252, 1_360],
             ),
-            (Some((0x3d10_0000, 1024)), [730, 771], [868, 979]),
-            (Some((0x3d70_0000, 512)), [418, 458], [580, 690]),
-            (Some((0x3d70_0000, 1024)), [732, 792], [868, 978]),
-            (None, [58, 98], [0, u64::MAX / 2]),
+            (Some((0x3d10_0000, 1024)), [11, 64], [730, 771], [868, 979]),
+            (Some((0x3d70_0000, 512)), [43, 82], [418, 458], [580, 690]),
+            (Some((0x3d70_0000, 1024)), [43, 79], [732, 792], [868, 978]),
+            (None, [43, 82], [58, 98], [0, u64::MAX / 2]),
         ];
-        for (upload, refill, terminal) in arms {
+        for (upload, reaches_240, refill, terminal) in arms {
             let mut words = [0u64; 128];
             words[1] = 0x3570_0000_0700_0000;
             words[2] = 0x2600_0000_0000_0000;
@@ -288,7 +299,7 @@ mod tests {
             let arm = format!("{upload:x?}");
             assert!(within(first(&currents, |c| c > 0), [11, 48]), "{arm}");
             let full = first(&currents, |c| c >= 240);
-            assert!(within(full, [43, 82]), "{arm} {full}");
+            assert!(within(full, reaches_240), "{arm} {full}");
             assert_eq!(currents[128], 240, "{arm}");
             let refilled = first(&currents, |c| c > 240);
             assert!(within(refilled, refill), "{arm} {refilled}");
@@ -309,5 +320,131 @@ mod tests {
             assert!(within(done, [12, 36]), "{done}");
             assert_eq!(currents[0], 0);
         }
+    }
+
+    fn write(dpc: &mut Dpc, register: u32, value: u32, now: u64, words: &[u64]) -> bool {
+        dpc.write(
+            register,
+            value,
+            GuestTime::from_ticks(now),
+            |address, _| {
+                Some(
+                    words
+                        .get(address as usize / 8)
+                        .copied()
+                        .unwrap_or(0)
+                        .to_be_bytes(),
+                )
+            },
+            Submitter::Cpu,
+            None,
+        )
+    }
+
+    fn reads(dpc: &Dpc, ticks: std::ops::Range<u64>) -> Vec<u32> {
+        ticks
+            .map(|tick| dpc.read(8, GuestTime::from_ticks(tick)).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn a_later_transfer_shows_after_the_earlier_intake_and_never_moves_back() {
+        // 40 NoOps at 0, then a 2-NoOp transfer at 0x800 written at tick 10.
+        let words = vec![0; 0x900 / 8];
+        let mut dpc = Dpc::default();
+        assert!(write(&mut dpc, 0, 0, 0, &words));
+        assert!(write(&mut dpc, 4, 0x140, 0, &words));
+        assert!(write(&mut dpc, 0, 0x800, 10, &words));
+        assert!(write(&mut dpc, 4, 0x810, 10, &words));
+        let reads = reads(&dpc, 0..1_000);
+        let second = reads.iter().position(|&current| current >= 0x800).unwrap();
+        assert!(reads[..second].is_sorted());
+        assert_eq!(
+            reads[second - 1],
+            0x140,
+            "the first transfer completes first"
+        );
+        assert_eq!(reads[second], 0x800, "START shows before its fetch arrives");
+        assert!(reads[second..].is_sorted());
+        assert_eq!(reads.last(), Some(&0x810));
+        // The 40 commands start every 4 ticks, so the second, 10-doubleword
+        // fetch begins as command 29 starts at tick 116.
+        assert_eq!(first(&reads, |current| current > 0xf0), 116 + 56);
+    }
+
+    #[test]
+    fn a_transfer_promoted_by_unfreezing_shows_its_start() {
+        let words = vec![0; 0x3010 / 8];
+        let mut dpc = Dpc::default();
+        assert!(write(&mut dpc, 0xc, 1 << 3, 0, &words)); // SET_FREEZE
+        assert!(write(&mut dpc, 0, 0x1000, 0, &words));
+        assert!(write(&mut dpc, 4, 0x1010, 0, &words));
+        assert!(write(&mut dpc, 0, 0x3000, 0, &words));
+        assert!(write(&mut dpc, 4, 0x3008, 0, &words));
+        assert!(write(&mut dpc, 0xc, 1 << 2, 1_000, &words)); // CLR_FREEZE
+        let reads = reads(&dpc, 1_000..1_400);
+        assert!(reads.contains(&0x1010));
+        assert!(reads.contains(&0x3000));
+        assert_eq!(reads.last(), Some(&0x3008));
+        assert!(reads.is_sorted());
+    }
+
+    #[test]
+    fn the_digest_does_not_depend_on_when_intakes_retire() {
+        use sha2::Digest;
+        let digest = |dpc: &Dpc, now| {
+            let mut hash = sha2::Sha256::new();
+            dpc.hash_state(&mut hash, GuestTime::from_ticks(now));
+            hash.finalize()
+        };
+        let words = vec![0; 100];
+        let mut dpc = Dpc::default();
+        assert!(write(&mut dpc, 0, 0, 0, &words));
+        assert!(write(&mut dpc, 4, 0x320, 0, &words));
+        for now in [0, 60, 116, 200, 400, 1_000] {
+            let mut pruned = dpc.clone();
+            pruned.advance(GuestTime::from_ticks(now));
+            assert_eq!(digest(&pruned, now), digest(&dpc, now), "{now}");
+            assert_eq!(
+                pruned.read(8, GuestTime::from_ticks(now)),
+                dpc.read(8, GuestTime::from_ticks(now))
+            );
+        }
+        // Mid-intake the digest still changes as CURRENT moves.
+        assert_ne!(digest(&dpc, 60), digest(&dpc, 200));
+        assert!(!dpc.intake_idle(200));
+        assert!(dpc.intake_idle(1_000));
+    }
+
+    #[test]
+    fn restored_intakes_must_end_at_the_fetch_and_stay_ordered() {
+        let words = vec![0; 100];
+        let mut dpc = Dpc::default();
+        assert!(write(&mut dpc, 0, 0, 0, &words));
+        assert!(write(&mut dpc, 4, 0x320, 0, &words));
+        assert!(dpc.valid_intakes(0x320));
+        assert!(!dpc.valid_intakes(0x318));
+        let mut unordered = dpc.clone();
+        unordered.intakes.swap(1, 2);
+        assert!(!unordered.valid_intakes(0x320));
+    }
+
+    #[test]
+    fn a_transfer_through_the_whole_address_range_fits_the_budget() {
+        let mut dpc = Dpc::default();
+        let noop = |_, _| Some([0; 8]);
+        assert!(dpc.write(0, 0, GuestTime::from_ticks(0), noop, Submitter::Cpu, None));
+        assert!(dpc.write(
+            4,
+            0xff_fff8,
+            GuestTime::from_ticks(0),
+            noop,
+            Submitter::Cpu,
+            None
+        ));
+        assert_eq!(
+            dpc.read(8, GuestTime::from_ticks(u64::MAX / 2)),
+            Some(0xff_fff8)
+        );
     }
 }

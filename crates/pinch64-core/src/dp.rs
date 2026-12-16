@@ -804,7 +804,11 @@ impl Dpc {
         let Some(plan) = self.plan(&data, time) else {
             return false;
         };
-        if !self.intake_room(fetched.len(), time.ticks()) {
+        let transfers = fetched
+            .iter()
+            .filter(|doubleword| doubleword.begins)
+            .count();
+        if !self.intake_room(fetched.len(), transfers, time.ticks()) {
             return false;
         }
         // Each fetched doubleword is taken when its command starts.
