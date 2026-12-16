@@ -29,6 +29,8 @@ Each image is the repository's libdragon compatibility IPL3 fixture
 - folded.z64: sums a recurrence stored in an unconditional branch slot.
 - replacement.z64: alternates two instructions before a stable loop.
 - replacement-alias.z64: moves to a competing block at the same table index.
+- overlay.z64 and overlay-same.z64: copy the next slot by PI DMA before invalidation.
+- indirect.z64 and indirect-same.z64: vary destinations behind one JALR.
 - phases.z64: fills four bins from many sites, then repeatedly sums them.
 - ring.z64: follows a ring of cached nodes, updating their visit counts.
 - ring-unrolled.z64: visits the same sequence of nodes four at a time.
@@ -489,6 +491,17 @@ def folded():
     return code + [0] * 16
 
 
+def append_slot_loop(code, pc, step, data, total, count):
+    # A separate branch returns to the entry. Keep the changing slot
+    # in a CPU block with its own instruction checks.
+    entry = (pc - 0x400) // 4
+    assert len(code) <= entry - 2
+    code += [NOP] * (entry - 2 - len(code)) + [beq(0, 0, 1), NOP]
+    code += [lw(T0, 0, data), addiu(T0, T0, 1), andi(T1, T0, 12), addu(T2, data, T1),
+             sw(T0, 0, T2), lw(T3, 4, data), xor(T4, T0, T3), addiu(count, count, -1),
+             bne(count, 0, -11), addiu(total, total, step), jr(31), NOP]
+
+
 def replacement(*, alias=False):
     # Change only the last instruction of a hot block. The second guest
     # moves to a PC with the same folded word index as the first block.
@@ -528,15 +541,89 @@ def replacement(*, alias=False):
     code += call(steady, 16384) + [sw(total, 16, T7)]
     code += branch_back(code, start)
     for pc, step in [(hot, 1), (steady, 4)]:
-        # A separate branch returns to the entry. Keep the changing slot
-        # in a CPU block with its own instruction checks.
-        entry = (pc - 0x400) // 4
-        assert len(code) <= entry - 2
-        code += [NOP] * (entry - 2 - len(code)) + [beq(0, 0, 1), NOP]
-        code += [lw(T0, 0, data), addiu(T0, T0, 1), andi(T1, T0, 12), addu(T2, data, T1),
-                 sw(T0, 0, T2), lw(T3, 4, data), xor(T4, T0, T3), addiu(count, count, -1),
-                 bne(count, 0, -11), addiu(total, total, step), jr(31), NOP]
+        append_slot_loop(code, pc, step, data, total, count)
     return code + [NOP] * ((0x9100 - 0x400) // 4 - len(code))
+
+
+def overlay(*, same=False):
+    # The branch ends one page. Its slot and the following JR form a
+    # single aligned PI transfer at the start of the next page.
+    slot, source = 0x2000, 0x800
+    hot = slot - 9 * 4
+    uncached, cached, pi, dest, cart, total, count, status = range(16, 24)
+    data = 2
+    visits = 0x60123
+
+    def call(n):
+        return [lui(count, n >> 16), 0x0C000000 | (hot >> 2), ori(count, count, n)]
+
+    def replace(address):
+        # The IPL3 loads ROM offset 0x1000 at physical 0x400. Read
+        # directly from the original cartridge even on the return to A.
+        offset = 0x1000 + address - 0x400
+        return [ori(T0, 0, 2), sw(T0, 16, pi),  # acknowledge earlier completion
+                sw(dest, 0, pi), ori(T0, cart, offset), sw(T0, 4, pi),
+                ori(T0, 0, 7), sw(T0, 12, pi),  # eight bytes
+                lw(status, 16, pi), andi(status, status, 8), beq(status, 0, -3), NOP,
+                ori(T0, 0, 2), sw(T0, 16, pi), lw(T0, slot, uncached)]
+
+    code = program_vi() + [lui(T7, 0xA030), lui(data, 0x8020),
+                           lui(uncached, 0xA000), lui(cached, 0x8000),
+                           lui(pi, 0xA460), ori(dest, 0, slot), lui(cart, 0x1000),
+                           addiu(total, 0, 0)]
+    code += [sw(0, off, data) for off in range(0, 16, 4)]
+    for off, value in [(20, 64), (24, 18), (28, 7), (32, 3)]:  # PI domain 1
+        code += [ori(T0, 0, value), sw(T0, off, pi)]
+    code += call(visits) + [sw(total, 0, T7)]
+    for address, off in [(source, 4), (slot, 16)]:
+        code += replace(address) + [sw(T0, off, T7)]
+        code += call(1) + [sw(total, off + 4, T7)]  # still the old slot
+        code += [i_type(0x2F, cached, 0x10, slot)]  # Hit Invalidate I
+        code += call(visits) + [sw(total, off + 8, T7)]
+    code += [beq(0, 0, -1), NOP]
+    start = (source - 0x400) // 4
+    assert len(code) <= start
+    code += [NOP] * (start - len(code)) + [addiu(total, total, 1 if same else 2), jr(31)]
+    append_slot_loop(code, hot, 1, data, total, count)
+    return code + [NOP] * 16
+
+
+def indirect(*, same=False):
+    # All calls issue the same JALR. Keep code and the visit counts
+    # identical in the control, changing only the destination table.
+    output, left, target, stage, visits, weight, cell, data = range(8, 16)
+    value, total, slots, calls, returns, entry = range(16, 22)
+    table = 0x800
+    code = program_vi() + [lui(data, 0x8020), lui(output, 0xA030), lui(entry, 0x8000)]
+    code += [addiu(reg, 0, 0) for reg in (stage, total, slots, calls, returns)]
+    code += [sw(0, off, data) for off in range(0, 16, 4)]
+    code += [ori(entry, entry, table), addiu(left, 0, 4)]
+    again = len(code)
+    code += [lw(target, 0, entry), lw(visits, 4, entry), addiu(entry, entry, 8),
+             addiu(stage, stage, 1), r_type(target, 0, 31, 0, 9), addiu(calls, calls, 1),
+             sw(total, 0, output), addiu(left, left, -1)]
+    code += [bne(left, 0, again - len(code) - 1), addiu(output, output, 4)]
+    code += [sw(slots, 0, output), sw(calls, 4, output), sw(returns, 8, output)]
+    for off in range(0, 16, 4):
+        code += [lw(value, off, data), sw(value, off + 12, output)]
+    code += [beq(0, 0, -1), NOP]
+    start = (table - 0x400) // 4
+    assert len(code) <= start
+    code += [NOP] * (start - len(code))
+    a, b, c = 0x1FD0, 0x2FD0, 0x3FD0
+    for address, size in [(a, 20), (b, 19), (a, 18), (c, 18)]:
+        code += [0x80000000 | (a if same else address), 1 << size]
+    for address, delta in [(a, 5), (b, 9), (c, -13)]:
+        start = (address - 0x400) // 4
+        assert len(code) <= start
+        code += [NOP] * (start - len(code))
+        # The loop's backedge and its slot are on different pages.
+        code += [addiu(weight, 0, delta), NOP, beq(0, 0, 1), NOP,
+                 andi(cell, visits, 12), addu(cell, cell, data), lw(value, 0, cell),
+                 addu(value, value, weight), sw(value, 0, cell), addu(total, total, weight),
+                 addiu(visits, visits, -1), bne(visits, 0, -8), addu(slots, slots, stage),
+                 jr(31), addu(returns, returns, stage)]
+    return code + [NOP] * 16
 
 
 def phases():
@@ -861,6 +948,8 @@ def main():
                         ("folded", folded), ("phases", phases), ("ring", ring),
                         ("replacement", replacement),
                         ("replacement-alias", lambda: replacement(alias=True)),
+                        ("overlay", overlay), ("overlay-same", lambda: overlay(same=True)),
+                        ("indirect", indirect), ("indirect-same", lambda: indirect(same=True)),
                         ("ring-unrolled", lambda: ring(unrolled=True)),
                         ("ring-next", lambda: ring(slot_load=True)),
                         ("ring8", lambda: ring(1)), ("ring16", lambda: ring(2)),

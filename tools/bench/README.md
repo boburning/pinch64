@@ -40,6 +40,8 @@ by a small original guest that programs the VI before its main loop, so
 | `scale.z64` | Sums integers after scaling by 1.5 and truncating | GPR and COP1 moves, conversions, dependent arithmetic |
 | `folded.z64` | Sums successive integers and commits each one in a BEQ slot | Constant predicate, load interlock, cached slot store |
 | `replacement.z64`, `replacement-alias.z64` | Alternate two instructions at a hot PC, then run a stable loop | I-cache visibility, compilation capacity and index collisions |
+| `overlay.z64`, `overlay-same.z64` | Replace a branch slot by PI DMA, run once before invalidation and then restore the first image | Distinguish RAM contents from the visible instruction on the next page |
+| `indirect.z64`, `indirect-same.z64` | Make four calls from one JALR through a table | Withhold two destinations while keeping a one-target control |
 | `phases.z64` | Changes from many short-lived counting loops to a single repeated sum | Warmup, replacement, compilation cost and late native coverage |
 | `ring.z64` | Follows 64 cached node offsets, increments each visited count and reloads it into a running sum | Generated transfers with load-dependent addresses, store visibility and interlocks |
 | `ring-unrolled.z64` | Visit four successive nodes in a 31-word loop | Generated execution through the fourth visit and backedge |
@@ -326,6 +328,43 @@ for engine in reference native; do
     --until-memory 0x300000:00306184000000000000010226b50001 replacement.z64
   pinch64 cartridge run --fields 24 --engine "$engine" --format json \
     --until-memory 0x300000:00300181000000000000010026b50001 replacement-alias.z64
+done
+```
+
+For `overlay`, a loop ends in a BNE at physical `0x1ffc`. Its slot
+adds one to the total. After `n = 0x60123` visits, PI DMA copies eight
+bytes from cartridge offset `0x1400` to `0x2000`, replacing the slot
+with an add of two and preserving the following return. After PI
+completion the guest reads the word uncached and calls the loop once,
+then invalidates the I-cache line and calls it for another `n` visits.
+It repeats the sequence from cartridge offset `0x2c00` to restore the
+first slot. The seven output words are the first total, then for each
+transfer the word in RAM, the total after one visit with the old slot
+and the total after `n` visits with the new slot. The final total is
+`4n + 3`. The same transfers in `overlay-same` always copy the add of
+one and give `3n + 2`.
+
+For `indirect`, a single JALR visits A, B, A and C. The functions start
+at physical `0x1fd0`, `0x2fd0` and `0x3fd0`. Each has a loop branch
+and slot on opposite sides of a 4 KiB boundary. The four calls run
+`2^20`, `2^19`, `2^18` and `2^18` iterations. Each iteration adds
+the function's weight (5, 9 or −13) to a running total and to one
+of four bins. The result records each successive total, the sum of
+one-based call numbers over all loop slots, the call count and the sum
+of the call numbers on return. Bits 2 and 3 of the descending count
+select the bin, so the last four words each equal a quarter of the
+final total. In `indirect-same` all four pointers select A.
+
+```sh
+for engine in reference native; do
+  pinch64 cartridge run --fields 24 --engine "$engine" --format json \
+    --until-memory 0x300000:0006012326b50002000601240012036a26b500010012036c0018048f overlay.z64
+  pinch64 cartridge run --fields 24 --engine "$engine" --format json \
+    --until-memory 0x300000:0006012326b5000100060124000c024726b50001000c02480012036b overlay-same.z64
+  pinch64 cartridge run --fields 24 --engine "$engine" --format json \
+    --until-memory 0x300000:005000000098000000ac000000780000003c0000000000040000000a001e0000001e0000001e0000001e0000 indirect.z64
+  pinch64 cartridge run --fields 24 --engine "$engine" --format json \
+    --until-memory 0x300000:0050000000780000008c000000a00000003c0000000000040000000a00280000002800000028000000280000 indirect-same.z64
 done
 ```
 
@@ -642,6 +681,41 @@ must agree on `cpu_interval_total_retired`. The corresponding
 `null` for no retirements. Keep preparation cost and full-process wall
 time alongside the interval samples. Compiling less can slow a run when
 ordinary execution costs more than the saved work.
+
+### Check code visibility and withheld targets
+
+Check the four `overlay` and `indirect` markers above. Then run the
+full requests without an early memory stop. Use request 6 during the
+middle image for `overlay` and request 5 during A for `indirect`.
+Recheck the cut with a short run through that request if timing changes.
+For `overlay` expect only the first three words written. For `indirect`
+require loop progress before the first total appears. The control uses
+the same cut. A stop prevents new compilation while allowing already
+generated code to run.
+
+```sh
+exe="$comparison/candidate/pinch64"
+for image in overlay overlay-same indirect indirect-same; do
+  case "$image" in
+    overlay*) cut=6; bytes=28 ;;
+    indirect*) cut=5; bytes=44 ;;
+  esac
+  python3 -I tools/bench/bench.py --fields 24 --runs 2 --timeout 30 --format json \
+    --engine reference --engine native --engine native \
+    --cpu-interval none --cpu-interval "demand:$cut" --cpu-interval "stop:$cut" \
+    --arg=--memory --arg="0x300000:$bytes" --arg=--replay-trace \
+    "$comparison/$image.z64" "$exe" "$exe" "$exe" > "$comparison/$image-lifetime.json"
+done
+```
+
+Repeat with `--arg=--roundtrip-after --arg="$cut"` and separate output
+paths. Require the same guest results for each image, including ordered
+trace tokens and final memory. Compare the native intervals within each
+image. Check generated work actually ran and no new compilation occurred
+under `stop` after the cut. For a block spanning the changed slot, check
+`changed_code` against the identical-slot control. An aggregate count
+cannot identify which generation ran. A later compilation at the same
+address must not count as reuse of an earlier rejected block.
 
 ### Recover capacity after instruction changes
 
