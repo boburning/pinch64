@@ -11,7 +11,8 @@
 //! X_SCALE above the 0x200 REPLICATE erratum.
 //!
 //! The page does not document how 5-bit channels expand to 8 bits, so only the
-//! upper five output bits are asserted. The output canvas is upstream's
+//! upper five output bits are asserted. RGBA8888 in REPLICATE mode is
+//! compared exactly, as upstream presents it. The output canvas is upstream's
 //! presentation contract, not a guest observation: 640 pixels starting at
 //! horizontal position 108 (`VI_H_OFFSET_NTSC`), and one output line per two
 //! half-lines starting at half-line 34 (`VI_V_OFFSET_NTSC`) when not serrated.
@@ -98,6 +99,7 @@ fn expected5(color: u16) -> [u8; 3] {
 
 /// Compares the active window, less the unasserted edge columns, against
 /// `source(x, y)` and the canvas outside the window against black.
+#[track_caller]
 fn assert_scanout(scanout: &Scanout, source: impl Fn(u32, u32) -> u16) {
     assert_window(scanout, [H_START, H_END, V_START, V_END], 3, |x, y| {
         expected5(source(x, y))
@@ -108,6 +110,7 @@ fn assert_scanout(scanout: &Scanout, source: impl Fn(u32, u32) -> u16) {
 /// `[h_start, h_end, v_start, v_end]`, less its unasserted edge columns,
 /// against `expected(x, y)`, and everything outside it against black. Output
 /// channels are shifted right by `shift` before comparing.
+#[track_caller]
 fn assert_window(
     scanout: &Scanout,
     [h_start, h_end, v_start, v_end]: [u32; 4],
@@ -289,7 +292,8 @@ fn serrated_scanout_doubles_ntsc_height_and_tracks_field_phase() {
     assert_scanout(&rdp.scanout().unwrap(), pattern);
 }
 
-/// An RGBA8888 pattern with distinct bytes per column and row.
+/// An RGBA8888 pattern whose bytes vary by column (repeating every 256)
+/// and row.
 fn pattern32(x: u32, y: u32) -> [u8; 3] {
     [
         (x * 7 + y * 13) as u8,
@@ -300,11 +304,15 @@ fn pattern32(x: u32, y: u32) -> [u8; 3] {
 
 #[test]
 fn each_scanout_follows_the_vi_mode_programmed_for_it() {
-    // Each scanout reads only the registers set before it: changing the
-    // pixel size, framebuffer width, origin or active window between
-    // scanouts leaves nothing of the previous mode in the canvas.
+    // Each scanout reads only the registers set before it: after a change of
+    // pixel size, framebuffer width, origin or active window, the asserted
+    // canvas (all but each window's edge columns, upper five bits of 16-bit
+    // channels) shows only the new mode. Progressive REPLICATE modes only,
+    // with scales and timing unchanged.
     const FB32: u32 = 0x0020_0000;
-    const WIDTH32: u32 = 320;
+    // Wider than the window, and a byte stride (1408) unlike the 16-bit
+    // modes' (1280).
+    const WIDTH32: u32 = 352;
     let mut rdp = renderer();
     write_pattern(&mut rdp, 248);
     let mut bytes = Vec::new();
