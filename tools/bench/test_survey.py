@@ -412,31 +412,35 @@ class Survey(unittest.TestCase):
         self.assertEqual(record["observations"][0]["outcome"], "passed")
 
     def test_unobservable_vi_origin_excuses_only_its_own_exit(self):
-        problem = b"--vi-memory: field 4 at 0x00fffffe+0x4 is not observable guest memory\n"
         child = self.child
+        problem = "--vi-memory: field 4 at 0x00FFFFFE+0x4 is not observable guest memory"
+        log = "[INFO]: Found Vulkan GPU: private device"
 
         def unprobed(stderr, status=1):
             def run(*args, **kwargs):
                 result = child(*args, **kwargs)
                 report = json.loads(result.stdout)
-                report["fields"][3]["vi_memory"]["sha256"] = None
-                return subprocess.CompletedProcess(result.args, status,
-                                                   json.dumps(report).encode(), stderr)
+                report["fields"][3]["vi_memory"].update(physical="0x00FFFFFE", sha256=None)
+                return subprocess.CompletedProcess(result.args, status, json.dumps(report).encode(),
+                                                   "".join(f"{line}\n" for line in stderr).encode())
             return run
 
-        self.child = unprobed(problem)
+        self.child = unprobed([log, problem, log])
         (record,), _, _ = self.run_survey(self.easy)
         (seen,) = record["observations"]
         self.assertEqual((seen["outcome"], seen["level"]), ("passed", "Boots"))
+        self.assertIn("VI origin 0x00FFFFFE left RDRAM at request 4.", seen["result"])
         self.assertEqual(len(self.calls), 1)
 
-        for index, (stderr, status) in enumerate(((problem + b"private other problem\n", 1),
-                                                  (problem, 0))):
+        for index, (stderr, status) in enumerate((
+                ([log, problem, "--until-output: \"text\" did not appear"], 1),
+                ([log], 1), ([], 1), ([problem.replace("field 4", "field 5")], 1),
+                ([problem], 0))):
             shutil.rmtree(self.cache, ignore_errors=True)
             self.child = unprobed(stderr, status)
             (record,), _, _ = self.run_survey(self.easy, out=f"bad {index}.json")
             (seen,) = record["observations"]
-            self.assertEqual((seen["outcome"], seen["level"]), ("harness error", None))
+            self.assertEqual((seen["outcome"], seen["level"]), ("harness error", None), stderr)
             self.assertEqual(list(self.cache.iterdir()), [])
 
     def test_boot_refusal_is_a_settled_failure(self):

@@ -213,16 +213,25 @@ def attempt(args, rom, work, route):
         # observation on stderr. A reported guest halt has an expected nonzero exit.
         # So does a field whose VI origin leaves RDRAM: the CLI fails the run for its
         # missing digest, but only the registers are used here. Excuse that alone.
+        # The renderer also logs to stderr, so match the CLI's own problem lines.
         halted = report.get("halt") is not None
-        unprobed = any(row.get("vi_memory", {}).get("sha256", "") is None
-                       for row in report.get("fields") or ())
-        problems = result.stderr.decode("utf-8", "replace").splitlines()
-        if unprobed and not halted and not all(line.startswith("--vi-memory: field ")
-                                               for line in problems):
-            raise ValueError("unexpected problem beside an unobservable VI origin")
-        if result.returncode != int(halted or unprobed):
+        unprobed = next(((index, row["vi_memory"]) for index, row
+                         in enumerate(report.get("fields") or (), 1)
+                         if row.get("vi_memory", {}).get("sha256", "") is None), None)
+        excused = unprobed and not halted
+        if excused:
+            index, vi = unprobed
+            problem = (f"--vi-memory: field {index} at {vi['physical']}+{vi['length']:#x} "
+                       "is not observable guest memory")
+            lines = result.stderr.decode("utf-8", "replace").splitlines()
+            if problem not in lines or any(line.startswith("--") and line != problem
+                                           for line in lines):
+                raise ValueError("unexpected problem beside an unobservable VI origin")
+        if result.returncode != int(halted or unprobed is not None):
             raise ValueError("unexpected exit status for report")
         passed, detail = classify(report, args.fields)
+        if excused:
+            detail += f" VI origin {vi['physical']} left RDRAM at request {index}."
     except (ValueError, TypeError, KeyError, AttributeError, IndexError):
         return "harness error", f"No usable report (exit status {result.returncode}).", None
     return ("passed" if passed else "failed"), detail, report
