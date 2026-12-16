@@ -37,6 +37,16 @@ pub enum Comparison {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Logic {
+    And,
+    Nand,
+    Or,
+    Nor,
+    Xor,
+    Nxor,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum VectorOp {
     /// VMUD and VMULF replace the accumulator. VMAD and VMACF add to it.
     Product {
@@ -53,6 +63,12 @@ pub enum VectorOp {
     Compare(Comparison),
     /// VMRG reads low VCC, preserves both halves and clears VCO.
     Merge,
+    /// Write the bitwise result to VD and the low accumulator.
+    Logic(Logic),
+    /// VMOV writes one lane of VD and all eight lanes of the low accumulator.
+    Move,
+    /// VSAR reads one accumulator slice without changing the accumulator.
+    ReadAccumulator,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -269,8 +285,47 @@ impl Vectors {
                 self.low = Some(result);
                 result
             }
+            VectorOp::Logic(kind) => {
+                let value = match kind {
+                    Logic::And | Logic::Nand => b.ins().band(left, right),
+                    Logic::Or | Logic::Nor => b.ins().bor(left, right),
+                    Logic::Xor | Logic::Nxor => b.ins().bxor(left, right),
+                };
+                let result = match kind {
+                    Logic::And | Logic::Or | Logic::Xor => value,
+                    Logic::Nand | Logic::Nor | Logic::Nxor => b.ins().bnot(value),
+                };
+                self.low = Some(result);
+                result
+            }
+            VectorOp::Move => {
+                let lane = vector.vs & 7;
+                let destination = self.read(b, vectors, vector.vd);
+                let value = b.ins().extractlane(right, lane);
+                self.low = Some(right);
+                b.ins().insertlane(destination, value, lane)
+            }
+            VectorOp::ReadAccumulator => self.read_accumulator(b, acc, vector.element),
         };
         self.write(vector.vd, output);
+    }
+
+    fn read_accumulator(&self, b: &mut FunctionBuilder<'_>, acc: Value, element: u8) -> Value {
+        // A product can leave the top two slices in widened lanes while
+        // a later operation replaces only the low slice (or vice versa).
+        let pending = match element {
+            8 => self.upper.map(|upper| high_bits(b, upper)),
+            9 => self.upper.map(|upper| low_bits(b, upper)),
+            10 => self.low,
+            _ => {
+                let zero = b.ins().iconst(types::I16, 0);
+                return b.ins().splat(types::I16X8, zero);
+            }
+        };
+        pending.unwrap_or_else(|| {
+            b.ins()
+                .load(types::I16X8, row(), acc, 16 * i32::from(element - 8))
+        })
     }
 
     fn product(
@@ -399,8 +454,7 @@ impl Vectors {
             b.ins().store(MemFlagsData::trusted(), flags, address, 0);
         }
         if let Some(upper) = self.upper {
-            let high = upper.map(|x| b.ins().sshr_imm_u(x, 16));
-            let high = b.ins().snarrow(high[0], high[1]);
+            let high = high_bits(b, upper);
             let middle = low_bits(b, upper);
             b.ins().store(row(), high, acc, 0);
             b.ins().store(row(), middle, acc, 16);
@@ -554,6 +608,11 @@ fn load_upper(b: &mut FunctionBuilder<'_>, acc: Value) -> [Value; 2] {
 fn sign_extend_low(b: &mut FunctionBuilder<'_>, value: Value) -> Value {
     let shifted = b.ins().ishl_imm_u(value, 16);
     b.ins().sshr_imm_u(shifted, 16)
+}
+
+fn high_bits(b: &mut FunctionBuilder<'_>, words: [Value; 2]) -> Value {
+    let [lo, hi] = words.map(|x| b.ins().sshr_imm_u(x, 16));
+    b.ins().snarrow(lo, hi)
 }
 
 fn low_bits(b: &mut FunctionBuilder<'_>, words: [Value; 2]) -> Value {

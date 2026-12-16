@@ -2079,8 +2079,10 @@ Check that the guest reports agree after removing the optional top-level
 - `product_words` counts VMUD, VMAD, VMULF and VMACF executed directly
   in generated code. `sum_words` counts generated VADD, VSUB, VADDC
   and VSUBC. `select_words` counts generated VLT, VEQ, VNE, VGE and VMRG.
+  `logic_words` counts generated VAND, VNAND, VOR, VNOR, VXOR and VNXOR.
+  `move_words` counts generated VSAR and VMOV.
   `transfer_words` counts generated LBV, LSV, LLV, LDV, LQV and their stores.
-  All four include discarded leads. A
+  These counters include discarded leads. A
   [hot vector plan](EXECUTION_STRATEGY.md#rsp-block-compilation)
   can move committed words from `helpers` to `generated` without changing
   their sum, the scalar call count or the covered clocks. Check the
@@ -2088,6 +2090,7 @@ Check that the guest reports agree after removing the optional top-level
   [fractional](../tools/bench/README.md#rsp-fractional-product-check),
   [sum](../tools/bench/README.md#rsp-sum-check),
   [selection](../tools/bench/README.md#rsp-selection-check),
+  [logic and move](../tools/bench/README.md#rsp-logic-and-move-check),
   [transfer](../tools/bench/README.md#rsp-transfer-check) and
   [quad transfer](../tools/bench/README.md#rsp-quad-transfer-check) guests.
 

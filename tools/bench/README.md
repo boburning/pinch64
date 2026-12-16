@@ -61,6 +61,7 @@ by a small original guest that programs the VI before its main loop, so
 | `rsp-vector-entry.z64` | Same products with the loop decrement after the vector work | Repeated branches to vector code in local RSP windows |
 | `rsp-sums.z64` | VADD and VSUB with mixed carry and borrow | Signed saturation, raw accumulator results and cleared flags |
 | `rsp-select.z64` | All four comparisons, a dependent merge and a counted CPU loop | Equal-lane rules, signed extremes, flag publication and branch-slot results |
+| `rsp-logic.z64` | Six bitwise operations, accumulator reads and a lane move | Routed operands, all three slices, partial writes and a branch-slot read |
 | `rsp-fractional.z64` | VMULF and VMACF with a counted restart | Signed rounding, saturation and all three accumulator slices |
 | `rsp-transfers.z64` | Copy a changing count across the DMEM boundary while the CPU sums a series | Generated vector loads and stores, clipping, wrap and a branch slot |
 | `rsp-quad.z64` | Load from every DMEM alignment and store two rows while the CPU sums a series | LQV and SQV row limits, partial vector updates and a branch slot |
@@ -908,7 +909,7 @@ Use a headless build with `native-rsp`. Require the marker, matching
 guest reports and the SHA-256 of eight zero bytes for the two cleared
 flags (`af5570f5a1810b7af78caf4bc70a660f0df51e42baf91d4de5b2328de0e83dfc`).
 On x86-64 require positive `sum_words` when enabled. The surrounding
-CTC2, CFC2 and VSAR handlers exercise publication and reloads. Use
+CTC2 and CFC2 handlers exercise publication and reloads. Use
 `rsp-flag` to time consecutive VADD instructions without those calls.
 
 ### RSP selection check
@@ -946,6 +947,37 @@ With blocks on, require positive `select_words` on x86-64. Other hosts
 still run the selection handlers. Repeat with `--engine reference` and
 omit `--require-native-retirement`. To check continuation, replace the
 marker with `--roundtrip-after 1` and compare with an uninterrupted run.
+
+### RSP logic and move check
+
+`rsp-logic` repeats a vector loop 4,096 times. The CPU copies ten
+vectors in order to `0x300000`. Check them against the inputs in
+[`rsp_logic`](roms.py) and the [vector logic and move cases](../../crates/pinch64-core/tests/rsp_reference.rs).
+
+| Vector | Expected lanes |
+| --- | --- |
+| v3, v4 | VSAR reads the high and low halfwords of each signed 16 × 16 product from ACC_HI and ACC_MD after VMUDH. |
+| v5–v9 | AND, NAND, OR, NOR and XOR of each lane of v1 with `0405`. Lane 6 starts at `cc33` and yields `0401 fbfe cc37 33c8 c836` respectively. |
+| v10, v11 | Inverted XOR. VSAR saves the original in v11. VMOV changes only lane 5 of v10 from `3736` to `0405`. |
+| v12 | VSAR in the branch slot sees all of ACC_LO after VMOV, `0001 0001 0203 0203 0405 0405 0607 0607`. |
+
+The last word at offset 160 is the CPU sum of 1 through 4,096, `00800800`.
+
+```sh
+for rsp in 0 1; do
+  PINCH64_NATIVE_RSP=$rsp pinch64 cartridge run --engine native --fields 4 \
+    --require-native-retirement --format json --rsp-block-stats \
+    --until-memory 0x300000:ffffffffffdf00030156fefefec7007f \
+    --memory 0x300000:164 rsp-logic.z64
+done
+```
+
+Require the marker, matching guest reports and the SHA-256 of the 164
+bytes, `c002c1a0654bf1f574f4c42d108c5d5f8ef2b39a074f07520402f8d948b997f2`.
+On x86-64 require positive `logic_words` and `move_words` with blocks
+enabled. Other hosts continue through their core handlers. Repeat with
+`--engine reference` and omit `--require-native-retirement`. Replace the
+marker with `--roundtrip-after 1` to check continuation.
 
 ### RSP fractional product check
 
@@ -1065,11 +1097,11 @@ Without issue counts, including on older block reports, both measurements
 are `null`. Neither block clocks nor segment calls establish coverage.
 The comparator checks the cold cartridge clock limit and reserves host
 clocks for helpers and generated vector words, including discarded leads.
-A product, sum, selection or transfer can run without a scalar segment.
+Generated vector work can run without a scalar segment.
 Each direct J resolved by a block exit needs a committed slot. Older executables may
 have no vector counters. Subsequent formats added `promotions` with
-`product_words`, then `transfer_words`, then `sum_words`. The current
-format also includes `select_words` for VLT, VEQ, VNE, VGE and VMRG.
+`product_words`, then `transfer_words`, `sum_words` and `select_words`.
+The current format adds `logic_words` and `move_words` together.
 On builds predating generated VMULF and VMACF, `product_words` covers
 only VMUD and VMAD.
 Before generated VADDC and VSUBC, `sum_words` covers only VADD and VSUB.

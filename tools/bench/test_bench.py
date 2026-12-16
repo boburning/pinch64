@@ -414,14 +414,14 @@ class BenchmarkDiagnostics(unittest.TestCase):
             with self.subTest(change=change), self.assertRaisesRegex(ValueError, error):
                 bench.rsp_evidence({"rsp_blocks": dict(stats, **change)}, True, "on", False)
 
-    def test_sum_or_selection_can_promote_alone_in_a_jump_slot(self):
-        # J with VADD or VMRG in its slot. The final slot ran in generated code.
+    def test_vector_arithmetic_can_promote_alone_in_a_jump_slot(self):
+        # J with a vector operation in its slot. Only the final slot ran in generated code.
         stats = rsp_report()["rsp_blocks"]
         stats.update(builds=2, compiled=2, promotions=1, product_words=0, transfer_words=0,
                      runs=2048, clocks=6143, segment_calls=0, interpreted_words=2047)
         stats["issued"].update(generated=1, helpers=2047, jumps=2048, outside=0)
-        for counter in ("sum_words", "select_words"):
-            slot = dict(stats, sum_words=0)
+        for counter in ("sum_words", "select_words", "logic_words", "move_words"):
+            slot = dict(stats, sum_words=0, select_words=0, logic_words=0, move_words=0)
             slot[counter] = 1
             sample = bench.rsp_evidence({"rsp_blocks": slot}, True, "on", False)
             self.assertEqual(sample["rsp_total_issued"], 4096)
@@ -430,9 +430,11 @@ class BenchmarkDiagnostics(unittest.TestCase):
                     changed = {**slot, counter: value}
                     with self.assertRaisesRegex(ValueError, error):
                         bench.rsp_evidence({"rsp_blocks": changed}, True, "on", False)
-            del slot["transfer_words"]
-            with self.assertRaisesRegex(ValueError, "schema"):
-                bench.rsp_evidence({"rsp_blocks": slot}, True, "on", False)
+            for missing in ("transfer_words", "logic_words", "move_words"):
+                incomplete = slot.copy()
+                del incomplete[missing]
+                with self.subTest(missing=missing), self.assertRaisesRegex(ValueError, "schema"):
+                    bench.rsp_evidence({"rsp_blocks": incomplete}, True, "on", False)
 
     def test_vector_counters_can_differ_by_build_but_cannot_disappear(self):
         current = rsp_report()
@@ -444,7 +446,9 @@ class BenchmarkDiagnostics(unittest.TestCase):
         sums["rsp_blocks"].update(promotions=0, product_words=0, transfer_words=0, sum_words=0)
         selections = rsp_report()
         selections["rsp_blocks"].update(sums["rsp_blocks"], select_words=0)
-        reports = (rsp_report(), current, latest, sums, selections)
+        logic = rsp_report()
+        logic["rsp_blocks"].update(selections["rsp_blocks"], logic_words=0, move_words=0)
+        reports = (rsp_report(), current, latest, sums, selections, logic)
         for old, new in zip(reports, reports[1:]):
             result = self.run_comparison(old, new, options)
             self.assertEqual(result["completed_vi_fields"], 2)

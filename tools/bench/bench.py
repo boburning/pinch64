@@ -46,11 +46,15 @@ RSP_HOST = frozenset((
     "enabled", "runs", "clocks", "segment_calls", "interpreted_words",
     "builds", "compiled", "flushes",
 ))
-RSP_VECTOR_COUNTS = frozenset(("product_words", "transfer_words", "sum_words", "select_words"))
+RSP_VECTOR_COUNTS = frozenset((
+    "product_words", "transfer_words", "sum_words", "select_words", "logic_words", "move_words",
+))
 RSP_SCHEMAS = (RSP_HOST, RSP_HOST | {"issued"},
                RSP_HOST | {"issued", "promotions", "product_words"},
                RSP_HOST | {"issued", "promotions", "product_words", "transfer_words"},
                RSP_HOST | {"issued", "promotions", "product_words", "transfer_words", "sum_words"},
+               RSP_HOST | {"issued", "promotions", "product_words", "transfer_words", "sum_words",
+                           "select_words"},
                RSP_HOST | {"issued", "promotions"} | RSP_VECTOR_COUNTS)
 RSP_ISSUES = frozenset(("generated", "helpers", "jumps", "outside"))
 

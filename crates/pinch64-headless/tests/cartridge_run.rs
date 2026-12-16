@@ -314,6 +314,8 @@ fn rsp_block_stats_are_opt_in_and_report_generated_execution() {
             "product_words": 0,
             "sum_words": 0,
             "select_words": 0,
+            "logic_words": 0,
+            "move_words": 0,
             "transfer_words": 0,
             "segment_calls": 0,
             "interpreted_words": 0,
@@ -347,6 +349,8 @@ fn rsp_block_stats_are_opt_in_and_report_generated_execution() {
     assert_eq!(stats["product_words"], 0);
     assert_eq!(stats["sum_words"], 0);
     assert_eq!(stats["select_words"], 0);
+    assert_eq!(stats["logic_words"], 0);
+    assert_eq!(stats["move_words"], 0);
     assert_eq!(stats["transfer_words"], 0);
     assert_eq!(stats["flushes"], 0);
     let issued = &stats["issued"];

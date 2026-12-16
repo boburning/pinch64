@@ -7,8 +7,8 @@
 //! Scalar ALU work, DMEM loads and stores, branch decisions, links and
 //! register targets run as generated code. A direct J needs only the exit.
 //! Frequently reused code can also execute VMUD, VMAD, VMULF, VMACF, VADD,
-//! VSUB, VADDC, VSUBC, VLT, VEQ, VNE, VGE, VMRG and contiguous vector
-//! transfers directly.
+//! VSUB, VADDC, VSUBC, VLT, VEQ, VNE, VGE, VMRG, bitwise logic, VMOV,
+//! VSAR and contiguous vector transfers directly.
 //! The generated code calls the vector unit for the remaining vector work,
 //! COP2 moves, LWC2 and SWC2 in program order, with the same precomputed
 //! timing in both plans. Within a block, MFC0 from SP_STATUS reads the
@@ -29,7 +29,7 @@ use crate::rsp_pipeline::Pipeline;
 use crate::rsp_vector::VectorUnit;
 use crate::sp_memory::{ImemGeneration, SpLocalMemory};
 use pinch64_native::rsp::{
-    Alu, Banks, Comparison, CompiledBlock, Condition, Host, Operand, Operation, ProductKind,
+    Alu, Banks, Comparison, CompiledBlock, Condition, Host, Logic, Operand, Operation, ProductKind,
     Transfer, Vector, VectorOp, Width,
 };
 
@@ -72,6 +72,10 @@ pub struct RspBlockStats {
     pub sum_words: u64,
     /// Generated VLT, VEQ, VNE, VGE and VMRG words, including discarded leads.
     pub select_words: u64,
+    /// Generated VAND through VNXOR words, including discarded leads.
+    pub logic_words: u64,
+    /// Generated VMOV and VSAR words, including discarded leads.
+    pub move_words: u64,
     /// Directly generated LWC2 and SWC2 words, including discarded leads.
     pub transfer_words: u64,
     /// Words blocks ran through core handlers: vector work and COP2 moves.
@@ -216,11 +220,16 @@ struct Plan {
     // One guest word can emit several operations, or none.
     has_scalar: bool,
     generated: usize,
-    products: usize,
-    sums: usize,
-    selections: usize,
-    transfers: usize,
+    products: u8,
+    sums: u8,
+    selections: u8,
+    logic: u8,
+    moves: u8,
+    transfers: u8,
 }
+
+// Each counter covers disjoint words in one block, including a possible slot.
+const _: () = assert!(MAX_WORDS < u8::MAX as usize);
 
 struct Code {
     words: Box<[u32]>,
@@ -405,11 +414,19 @@ fn arithmetic(word: u32) -> Option<Vector> {
         0x11 => VectorOp::Subtract,
         0x14 => VectorOp::AddCarry,
         0x15 => VectorOp::SubtractCarry,
+        0x1d => VectorOp::ReadAccumulator,
         0x20 => VectorOp::Compare(Comparison::Less),
         0x21 => VectorOp::Compare(Comparison::Equal),
         0x22 => VectorOp::Compare(Comparison::NotEqual),
         0x23 => VectorOp::Compare(Comparison::GreaterOrEqual),
         0x27 => VectorOp::Merge,
+        0x28 => VectorOp::Logic(Logic::And),
+        0x29 => VectorOp::Logic(Logic::Nand),
+        0x2a => VectorOp::Logic(Logic::Or),
+        0x2b => VectorOp::Logic(Logic::Nor),
+        0x2c => VectorOp::Logic(Logic::Xor),
+        0x2d => VectorOp::Logic(Logic::Nxor),
+        0x33 => VectorOp::Move,
         _ => return None,
     };
     Some(Vector {
@@ -450,10 +467,12 @@ impl Plan {
         if self.has_scalar {
             stats.segment_calls += self.runs;
         }
-        stats.product_words += self.runs * self.products as u64;
-        stats.sum_words += self.runs * self.sums as u64;
-        stats.select_words += self.runs * self.selections as u64;
-        stats.transfer_words += self.runs * self.transfers as u64;
+        stats.product_words += self.runs * u64::from(self.products);
+        stats.sum_words += self.runs * u64::from(self.sums);
+        stats.select_words += self.runs * u64::from(self.selections);
+        stats.logic_words += self.runs * u64::from(self.logic);
+        stats.move_words += self.runs * u64::from(self.moves);
+        stats.transfer_words += self.runs * u64::from(self.transfers);
         stats.interpreted += self.runs * self.calls.len() as u64;
     }
 
@@ -464,6 +483,8 @@ impl Plan {
         let mut products = 0;
         let mut sums = 0;
         let mut selections = 0;
+        let mut logic = 0;
+        let mut moves = 0;
         let mut transfers = 0;
         let mut word_pc = pc;
         for &word in words {
@@ -481,6 +502,8 @@ impl Plan {
                         | VectorOp::AddCarry
                         | VectorOp::SubtractCarry => sums += 1,
                         VectorOp::Compare(_) | VectorOp::Merge => selections += 1,
+                        VectorOp::Logic(_) => logic += 1,
+                        VectorOp::Move | VectorOp::ReadAccumulator => moves += 1,
                     }
                     operations.push(Operation::Vector(vector));
                 }
@@ -520,10 +543,13 @@ impl Plan {
             calls,
             runs: 0,
             has_scalar: scalar > 0,
-            generated: scalar + products + sums + selections + transfers,
+            generated: scalar
+                + usize::from(products + sums + selections + logic + moves + transfers),
             products,
             sums,
             selections,
+            logic,
+            moves,
             transfers,
         })
     }

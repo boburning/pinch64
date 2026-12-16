@@ -18,7 +18,7 @@ use cranelift_module::{FuncId, Module};
 use super::{Allocation, host_module};
 
 mod vectors;
-pub use vectors::{Comparison, ProductKind, Vector, VectorOp};
+pub use vectors::{Comparison, Logic, ProductKind, Vector, VectorOp};
 
 const REGISTERS: usize = 32;
 const DMEM_BYTES: usize = 0x1000;
@@ -1159,6 +1159,81 @@ mod tests {
 
     #[cfg(target_arch = "x86_64")]
     #[test]
+    fn accumulator_reads_and_an_aliased_move_follow_a_bank_change() {
+        let mut host = Swap {
+            banks: [Bank::new(), Bank::new()],
+            active: 0,
+        };
+        let [first, second] = &mut host.banks;
+        first.vectors[1] = [0x8000, 0xffff, 0xf00f, 0xff, 0x5555, 0xcccc, 0xcc33, 0x1234];
+        first.vectors[2] = [1, 2, 3, 4, 0x0405, 6, 7, 8];
+        first.vco = 0x81a5;
+        first.vcc = 0x8103;
+        second.accumulator = [[0x1234; 8], [0x8000; 8], [0xabcd; 8]];
+        second.vectors[2] = [11, 12, 13, 14, 15, 16, 17, 18];
+        let vector = |op, vd, vs, vt, element| {
+            Operation::Vector(Vector {
+                op,
+                vd,
+                vs,
+                vt,
+                element,
+            })
+        };
+        let read = |vd, element| vector(VectorOp::ReadAccumulator, vd, 0, 0, element);
+        let multiply = VectorOp::Product {
+            kind: ProductKind::H,
+            accumulate: false,
+        };
+        let code = CompiledBlock::compile(&[
+            vector(multiply, 3, 1, 2, 8), // Signed product by one
+            read(3, 8),
+            read(4, 9),
+            vector(VectorOp::Logic(Logic::Nxor), 2, 1, 2, 12),
+            read(5, 10),
+            Operation::Call {
+                index: 0,
+                input: 0,
+                output: 0,
+            },
+            read(3, 8),
+            read(4, 9),
+            read(5, 10),
+            vector(VectorOp::Move, 2, 29, 2, 2),
+            read(6, 10),
+        ])
+        .unwrap();
+        code.run(&mut [0; 32], &mut host, 0);
+        let [first, second] = &host.banks;
+        assert_eq!(
+            first.vectors[3],
+            [0xffff, 0xffff, 0xffff, 0, 0, 0xffff, 0xffff, 0]
+        );
+        assert_eq!(first.vectors[4], first.vectors[1]);
+        assert_eq!(
+            first.vectors[5],
+            [
+                0x7bfa, 0x0405, 0x0bf5, 0xfb05, 0xaeaf, 0x3736, 0x37c9, 0xe9ce
+            ]
+        );
+        assert_eq!(first.vectors[2], first.vectors[5]);
+        assert_eq!(first.accumulator, first.vectors[3..=5]);
+        assert_eq!((first.vco, first.vcc), (0x81a5, 0x8103));
+        assert_eq!(
+            second.vectors[3..=5],
+            [[0x1234; 8], [0x8000; 8], [0xabcd; 8]]
+        );
+        // Selector 2 duplicates the even lanes. Only lane 29 & 7 changes in VD.
+        assert_eq!(second.vectors[2], [11, 12, 13, 14, 15, 15, 17, 18]);
+        assert_eq!(second.vectors[6], [11, 11, 13, 13, 15, 15, 17, 17]);
+        assert_eq!(
+            second.accumulator,
+            [[0x1234; 8], [0x8000; 8], second.vectors[6]]
+        );
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[test]
     fn products_publish_and_reload_both_lane_banks_at_a_call() {
         let mut host = Swap {
             banks: [Bank::new(), Bank::new()],
@@ -1244,6 +1319,14 @@ mod tests {
             VectorOp::Compare(Comparison::NotEqual),
             VectorOp::Compare(Comparison::GreaterOrEqual),
             VectorOp::Merge,
+            VectorOp::Logic(Logic::And),
+            VectorOp::Logic(Logic::Nand),
+            VectorOp::Logic(Logic::Or),
+            VectorOp::Logic(Logic::Nor),
+            VectorOp::Logic(Logic::Xor),
+            VectorOp::Logic(Logic::Nxor),
+            VectorOp::ReadAccumulator,
+            VectorOp::Move,
         ] {
             let mut context = module.make_context();
             let mut frontend = FunctionBuilderContext::new();

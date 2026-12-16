@@ -53,6 +53,7 @@ Each image is the repository's libdragon compatibility IPL3 fixture
 - rsp-vector-entry.z64: the same products with a vector word at the loop target.
 - rsp-sums.z64: signed sums with carry, saturation and raw accumulator slices.
 - rsp-select.z64: signed comparisons, flag ties and merge after comparison.
+- rsp-logic.z64: bitwise logic, accumulator slices and a single-lane move.
 - rsp-fractional.z64: signed fractional rounding, accumulation and saturation.
 - rsp-transfers.z64: cross the end of DMEM and update selected bytes of a vector.
 - rsp-quad.z64: vary LQV alignment, clip the load and wrap SQV in a branch slot.
@@ -948,6 +949,38 @@ def rsp_select():
     return repeat_rsp(code, output, work=cpu_sum(96))
 
 
+def rsp_logic():
+    # Lane 6 and the second operand match the vector logic reference case.
+    task = [0xC801200A, 0xC802200B,  # LQV v1, v2 from DMEM 160 and 176
+            addiu(T0, 0, 4096)]
+    loop = len(task)
+    task += [
+        addiu(T0, T0, -1),
+        0x4A0208C7,  # VMUDH v3, v1, v2
+        0x4B0000DD, 0x4B20011D,  # VSAR v3, ACC_HI and v4, ACC_MD
+        0x4B820968, 0x4B8209A9,  # VAND and VNAND v5, v6 with v2[4]
+        0x4B8209EA, 0x4B820A2B,  # VOR and VNOR v7, v8
+        0x4B820A6C, 0x4B820AAD,  # VXOR and VNXOR v9, v10
+        0x4B4002DD,  # VSAR v11, ACC_LO saves the original VNXOR result
+        0x4A42EAB3,  # VMOV v10[5], v2[4] with selector 2 and lane field 29
+    ]
+    task += [
+        bne(T0, 0, loop - len(task) - 1),
+        0x4B40031D,  # VSAR v12, ACC_LO in the slot
+    ]
+    for i in range(10):
+        task.append(0xE8002000 | (3 + i) << 16 | i)  # SQV v3..v12
+    task.append(0x0000000D)  # BREAK
+    code = program_vi() + load_rsp(task)
+    for i, pair in enumerate([0x8000FFFF, 0xF00F00FF, 0x5555CCCC, 0xCC331234,
+                              0x00010102, 0x02030304, 0x04050506, 0x06070708]):
+        code += store(T0, 160 + 4 * i, pair)
+    output = []
+    for offset in range(0, 160, 4):
+        output += [lw(T7, offset, T0), sw(T7, offset, T4)]
+    return repeat_rsp(code, output, work=cpu_sum(160))
+
+
 def rsp_fractional():
     # Same signed halfwords as vector_products_restore_all_accumulator_slices.
     task = [
@@ -1169,6 +1202,7 @@ def main():
                         ("rsp-vector-entry", lambda: rsp_products(vector_entry=True)),
                         ("rsp-sums", rsp_sums),
                         ("rsp-select", rsp_select),
+                        ("rsp-logic", rsp_logic),
                         ("rsp-fractional", rsp_fractional),
                         ("rsp-transfers", rsp_transfers),
                         ("rsp-quad", rsp_quad),
