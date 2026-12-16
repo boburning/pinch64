@@ -112,20 +112,22 @@ need qualification of the frontend's loader, device and queue ownership.
 Khronos CTS qualifies API behavior at a submitted scope.
 RDP/VI fixtures qualify emulation. [Vulkan Profiles](https://github.com/KhronosGroup/Vulkan-Profiles) · [Vulkan CTS 1.4.7.2](https://github.com/KhronosGroup/VK-GL-CTS/releases/tag/vulkan-cts-1.4.7.2)
 
-The current standalone Granite path scores enumerated devices by type
-after a Vulkan 1.1 threshold, before the shim initializes the RDP processor.
-If the selected
-device fails the RDP feature check, Pinch64 returns that failure without
-trying another candidate. A mixed-GPU machine can therefore report a renderer
-failure despite having a capable device. `GRANITE_VULKAN_DEVICE_INDEX` is a
-diagnostic override. When changing standalone device selection, check the
-decision with controlled capability inputs for an unsuitable preferred device,
-a usable alternate, and all candidates refused. Distinguish selected-device
-failure from absence of a capable device. Qualify actual multi-adapter and
-unusual alignment behavior where it applies to the claimed device envelope.
-Modeled cases establish the decision logic. Apply the existing native
-verification scope for product claims. Libretro tests frontend authority and
-negotiated refusal behavior separately.
+The standalone path tries enumerated devices in Granite's preference order:
+discrete, integrated, CPU, then other types and devices below Vulkan 1.1,
+keeping enumeration order within a type. Each candidate gets its own instance,
+device and RDP processor. A candidate whose device cannot be created or that
+fails the RDP feature check is torn down and recorded, and the next one is
+tried. The selected device's info lists the refused candidates. When every
+candidate is refused the error is `DeviceUnsupported`, and `NoDevice` means
+none was enumerated. `GRANITE_VULKAN_DEVICE_INDEX` makes the named device the
+only candidate, so a diagnostic override never silently falls back.
+`crates/pinch64-rdp/tests/device_selection.rs` checks the decision in CI with
+two lavapipe manifests and a doc-hidden refusal mask: the first device is kept
+when it passes, a refused preferred device moves selection to the next, and
+refusing every candidate reports each one. The refusal mask stands in for an
+unsupported device; an actual feature-check refusal and real multi-adapter
+outcomes still need hosts that have them. Libretro tests frontend authority
+and negotiated refusal behavior separately.
 
 Start Auto with a qualified device and native guest behavior. Evaluate
 the required profile per candidate, then choose tested optional fast paths

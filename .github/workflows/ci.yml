@@ -206,6 +206,21 @@ jobs:
             grep -qE "^scoped instance $slot destroyed after [1-9][0-9]* format queries$" \
               "$dispatch_dir/test.log"
           done
+      - name: Select past a refused Vulkan device
+        if: steps.scope.outputs.native != 'false'
+        shell: bash
+        run: |
+          # Two manifests for the same driver give the loader two devices.
+          icd_dir="$(mktemp -d)"
+          trap 'rm -rf "$icd_dir"' EXIT
+          icd="$(find /usr/share/vulkan/icd.d -name 'lvp_icd*.json' | head -n 1)"
+          cp "$icd" "$icd_dir/first.json"
+          cp "$icd" "$icd_dir/second.json"
+          VK_DRIVER_FILES="$icd_dir/first.json:$icd_dir/second.json" \
+            cargo test --locked -p pinch64-rdp --test device_selection -- --nocapture \
+            2>&1 | tee "$icd_dir/test.log"
+          # A missing second device skips the selection cases instead of failing them.
+          if grep -q '^skipped:' "$icd_dir/test.log"; then exit 1; fi
       - name: Run the host cartridge sessions with paraLLEl-RDP
         if: steps.scope.outputs.native != 'false'
         run: |

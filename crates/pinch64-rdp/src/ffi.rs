@@ -54,6 +54,40 @@ pub(crate) struct Image {
 
 pub(crate) type QueueLockFn = unsafe extern "C" fn(handle: *mut c_void);
 
+pub(crate) const REFUSED_BY_CALLER: u32 = 1;
+pub(crate) const REFUSED_DEVICE_CREATION: u32 = 2;
+// P64_RDP_REFUSED_UNSUPPORTED (3) is every other reason.
+pub(crate) const MAX_REFUSALS: usize = 8;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(crate) struct Refusal {
+    pub reason: u32,
+    pub reserved: u32,
+    pub device_name: [c_char; 256],
+}
+
+#[repr(C)]
+pub(crate) struct Refusals {
+    pub total: u32,
+    pub reserved: u32,
+    pub entries: [Refusal; MAX_REFUSALS],
+}
+
+impl Refusals {
+    pub(crate) fn zeroed() -> Self {
+        Self {
+            total: 0,
+            reserved: 0,
+            entries: [Refusal {
+                reason: 0,
+                reserved: 0,
+                device_name: [0; 256],
+            }; MAX_REFUSALS],
+        }
+    }
+}
+
 #[repr(C)]
 pub(crate) struct DeviceInfo {
     pub api_version: u32,
@@ -97,8 +131,10 @@ unsafe extern "C" {
         hidden_rdram_size: usize,
         host_block_mode: u32,
         host_tile_mode: u32,
+        refuse_mask: u32,
         out: *mut *mut Rdp,
         info: *mut DeviceInfo,
+        refusals: *mut Refusals,
     ) -> i32;
     pub(crate) fn p64_rdp_rebuild(
         rdp: *mut Rdp,
