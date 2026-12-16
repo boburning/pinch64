@@ -310,8 +310,8 @@ impl Machine {
         self.rsp_blocks.issue_stats()
     }
 
-    /// Inspect host RSP block work without advancing the guest. Disabling
-    /// blocks discards generated code but retains the counters.
+    /// Inspect host RSP block work without advancing the guest. This visits
+    /// the resident plans. Disabling blocks drops code and keeps the counts.
     #[cfg(feature = "native-rsp")]
     pub fn rsp_block_stats(&self) -> crate::RspBlockStats {
         self.rsp_blocks.stats()

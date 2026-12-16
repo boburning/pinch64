@@ -444,6 +444,35 @@ fn a_block_takes_the_interpreters_clocks_and_exit_pipeline() {
 }
 
 #[test]
+fn jump_targets_and_taken_slot_waits_survive_a_slot_overwrite() {
+    let mut blocks = enabled();
+    for (word, r1, target, wait) in [
+        (0x0800_0009, 0, 36, true),      // J 36
+        (0x0020_0008, 0x1027, 36, true), // JR r1
+        (0x0020_0008, 0x2b, 40, true),
+        (0x1420_0008, 1, 36, true), // BNE r1, zero
+        (0x1420_0008, 0, 8, false),
+    ] {
+        let mut rsp = Rsp::default();
+        assert!(rsp.write_local_word(PhysicalAddress(0x0400_1000), word));
+        // The delay slot overwrites the branch input or jump register.
+        assert!(rsp.write_local_word(PhysicalAddress(0x0400_1004), 0x2401_000c));
+        rsp.registers[1] = r1;
+        rsp.enable_cpu_clock();
+        assert!(rsp.write_reg(Rsp::SP_STATUS, 1));
+        let mut single = rsp.clone();
+        assert_eq!(rsp.try_block(&mut blocks, 2), Some(2));
+        single.cpu_clock_tick(&mut NoLocalDpc).unwrap();
+        single.cpu_clock_tick(&mut NoLocalDpc).unwrap();
+        assert_eq!(digest(&rsp), digest(&single));
+        assert_eq!((rsp.pc, rsp.registers[1]), (target, 12));
+        rsp.cpu_clock_tick(&mut NoLocalDpc).unwrap();
+        assert_eq!(rsp.pc, if wait { target } else { target + 4 });
+    }
+    assert_eq!((blocks.stats().compiled, blocks.stats().runs), (3, 5));
+}
+
+#[test]
 fn issues_count_words_even_when_a_jump_emits_zero_or_two_operations() {
     let mut rsp = Rsp::default();
     let mut blocks = enabled();
@@ -511,6 +540,11 @@ fn promote_only_matching_runs_and_replay_discarded_products() {
     assert_eq!(different.vector.read_scalar(0, 0), 1);
     assert_eq!(blocks.stats().compiled, 2);
     assert_eq!(blocks.issue_stats().unwrap().helpers, 2048);
+    let cold = blocks.stats();
+    assert_eq!(
+        (cold.runs, cold.interpreted, cold.product_words),
+        (2048, 2048, 0)
+    );
 
     let before = rsp.clone();
     blocks.save_lead_issues();
@@ -520,6 +554,15 @@ fn promote_only_matching_runs_and_replay_discarded_products() {
     assert_eq!(blocks.issue_stats().unwrap().generated, 1);
     blocks.discard_lead_issues();
     assert_eq!(blocks.issue_stats().unwrap().generated, 0);
+    let discarded = blocks.stats();
+    assert_eq!(
+        (
+            discarded.runs,
+            discarded.interpreted,
+            discarded.product_words
+        ),
+        (2049, 2048, 1)
+    );
 
     let mut replay = before;
     replay.try_block(&mut blocks, 3).unwrap();
@@ -546,6 +589,7 @@ fn promote_only_matching_runs_and_replay_discarded_products() {
     );
     blocks.set_enabled(false);
     blocks.set_enabled(true);
+    assert_eq!(blocks.stats(), stats);
     first.try_block(&mut blocks, 3).unwrap();
     assert_eq!(blocks.stats().interpreted, 2049);
 }
@@ -898,7 +942,13 @@ fn a_flush_recompiles_code_a_block_ran_before() {
     let mut again = rsp.clone();
     let clocks = rsp.try_block(&mut blocks, 100).expect("fits");
     assert_eq!((rsp.pc, rsp.registers[2]), (12, 11));
+    let first = blocks.stats();
+    assert_eq!(
+        (first.runs, first.segment_calls, first.clocks),
+        (1, 1, clocks)
+    );
     blocks.clear();
+    assert_eq!(blocks.stats(), first);
     assert_eq!(again.try_block(&mut blocks, 100), Some(clocks));
     assert_eq!(digest(&again), digest(&rsp));
     let stats = blocks.stats();

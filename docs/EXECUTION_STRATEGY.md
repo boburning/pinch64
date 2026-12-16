@@ -185,6 +185,9 @@ the differential and session tests. `PINCH64_NATIVE_RSP` set to exactly `0` or
   again, even if it reuses the same code. At build time the block runs the
   scalar pipeline model over its words from its entry pipeline. This
   gives its exact clock count and its exit pipeline for each branch outcome.
+  Cache the next PC for each outcome except a register jump, which
+  uses the target captured before the slot. Both entries for an
+  unconditional jump include the taken-slot wait.
   A block runs only when all its clocks fit in the window. Otherwise the
   interpreter clocks the words one at a time.
 - **Code lifetime.** The cache keys a block by entry PC, entry pipeline, the
@@ -199,6 +202,9 @@ the differential and session tests. `PINCH64_NATIVE_RSP` set to exactly `0` or
   with the exact PC and pipeline at the last block boundary.
   Pipeline variants share code, compiled the first time a block fits
   in a window. Past a fixed bound the cache drops all code.
+  Count runs per plan and add their host work to the totals before
+  replacement or eviction. Inspection includes all resident plans.
+  Committed issue counts still follow execution and lead rollback.
 - **Hot vector work.** The 2,048th run of the same code at the same PC
   can replace the handler plan with one that generates LBV, LSV, LLV,
   LDV and the corresponding stores directly. On x86-64 with SSSE3 and
