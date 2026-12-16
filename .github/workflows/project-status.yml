@@ -5,7 +5,11 @@ name: Project status
 # status owner. See docs/DEVELOPMENT.md#project-status-labels.
 on:
   issues:
-    types: [labeled, closed, reopened]
+    types: [opened, labeled, closed, reopened]
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [.github/workflows/project-status.yml, tools/ci/project_snapshot.py]
 
 permissions:
   issues: write
@@ -14,7 +18,7 @@ permissions:
 # replaces an older one and reads the live issue state. Unrelated labels use
 # unique groups so they cannot cancel a pending status run.
 concurrency:
-  group: project-status-${{ github.event.issue.number }}-${{ (github.event.action != 'labeled' || startsWith(github.event.label.name, 'status:')) && 'status' || github.run_id }}
+  group: project-status-${{ github.event.issue.number }}-${{ (github.event.action == 'closed' || github.event.action == 'reopened' || startsWith(github.event.label.name, 'status:')) && 'status' || github.run_id }}
   cancel-in-progress: false
 
 jobs:
@@ -23,7 +27,7 @@ jobs:
     # A closure can race with a status run that has already read a label the
     # issue no longer has, so even a label-free closure must reconcile. A
     # reopened card would otherwise keep Done.
-    if: github.event.action != 'labeled' || startsWith(github.event.label.name, 'status:')
+    if: github.event_name == 'issues' && (github.event.action == 'closed' || github.event.action == 'reopened' || startsWith(github.event.label.name, 'status:'))
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     # PROJECT_TOKEN lives in this environment, which only main may use, so
@@ -260,3 +264,45 @@ jobs:
 
           prune_labels
           echo "Set #${ISSUE_NUMBER} to '${option}' on Project ${PROJECT_NUMBER}." | tee -a "$GITHUB_STEP_SUMMARY"
+
+  snapshot:
+    name: Publish Project snapshot
+    needs: sync
+    if: >-
+      always() && !cancelled() && github.ref == 'refs/heads/main' &&
+      github.repository == 'boburning/pinch64' &&
+      (needs.sync.result == 'success' || github.event.action == 'opened' ||
+       github.event_name == 'workflow_dispatch' || github.event_name == 'push')
+    concurrency: project-snapshot-publisher
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: project-board
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Read public issue cards
+        env:
+          GH_TOKEN: ${{ secrets.PROJECT_TOKEN }}
+        run: python3 -I tools/ci/project_snapshot.py > "$RUNNER_TEMP/project.json"
+      - name: Publish only the snapshot on its own branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          ref=refs/heads/project-snapshot
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git config credential.helper '!gh auth git-credential'
+          remote="$(git ls-remote --refs origin "$ref")"
+          parents=()
+          if [[ -n "$remote" ]]; then
+            git fetch --no-tags --depth=1 origin "$ref"
+            parents=(-p "$(git rev-parse FETCH_HEAD)")
+          fi
+          blob="$(git hash-object -w "$RUNNER_TEMP/project.json")"
+          tree="$(printf '100644 blob %s\tproject.json\n' "$blob" | git mktree)"
+          commit="$(git commit-tree "$tree" "${parents[@]}" -m 'Refresh Project #3 snapshot')"
+          git push origin "$commit:$ref"

@@ -439,8 +439,8 @@ the newest remaining status label wins. Labels on pull requests have no effect.
 The Project owns status. To repeat a request whose label is already present,
 remove and re-add it. Backlog and Done have no labels.
 
-The remaining label is the last applied request, and it is the only status
-that runners without Project access can read. Keep it accurate: request moves
+The remaining label is the last applied request. For observed values without
+Project access, read the [Project snapshot](#project-snapshot). Keep labels accurate: request moves
 through labels even when you can edit the Project, and after a direct Project
 change, replace or remove the label in the same step. To check a request, read
 the issue's latest `Project status` run. Success logs the Status that the
@@ -453,6 +453,32 @@ Done when an issue closes; "Auto-close issue" closes an issue whose card is set 
 Done. No other native workflow should change Status. Done means closed. The
 close reason records the outcome: completed, not planned, or duplicate. Close the
 issue with the right reason; do not set Done, which closes it as completed.
+
+#### Project snapshot
+
+Read [project.json](https://github.com/boburning/pinch64/blob/project-snapshot/project.json)
+on the generated `project-snapshot` branch through a repository connector or with
+`gh api repos/boburning/pinch64/contents/project.json?ref=project-snapshot --jq .content | base64 -d`
+(quote the URL in shells that expand wildcards). Schema 1 maps issue numbers
+under `issues` to the observed single-select Status, Priority and Size. A null
+value means unset or unavailable. Only nonarchived public Pinch64 issue cards
+are included. A missing card gives no evidence of status. Check claims, dependencies,
+acceptance and recent changes on live issues and PRs before starting work.
+
+Compare UTC `read_started_at` with the last relevant change. A newer request,
+failed export or missing card leaves the current state unknown. An opening
+event can precede auto-add. Direct board changes do not trigger a refresh.
+After a board edit or when freshness matters, run **Project status** on
+`main` (`gh workflow run project-status.yml --ref main`) and check the new
+timestamp and values, or query the Project directly. If neither is available,
+report the snapshot time and uncertainty. Never infer a claim from the snapshot.
+
+Opening an issue, successful status reconciliation, changes to the exporter
+or workflow on main, and manual dispatch trigger a serialized full read.
+The read requires a public Project. A separate step publishes only the JSON
+with the workflow token. Failed reads leave the previous snapshot intact.
+Treat the branch as generated public history. Do not edit it or put private
+planning data in the exported fields.
 
 #### Project status workflow maintenance
 
