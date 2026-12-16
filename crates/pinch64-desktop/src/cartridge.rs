@@ -1446,6 +1446,15 @@ fn run_session(options: &Options, startup: &mut Startup) -> Result<(), String> {
     #[cfg(feature = "native-cpu")]
     if let Some(engine) = native.as_ref() {
         diagnostic!("Native CPU {}", control::native_execution(engine));
+        let stats = engine.stats();
+        if options.require_native_retirement
+            && (stats.retired == 0 || stats.entries <= stats.zero_retirement_entries)
+        {
+            failures.push(format!(
+                "--require-native-retirement: expected generated work, got {} native retirements in {} entries ({} with zero retirements)",
+                stats.retired, stats.entries, stats.zero_retirement_entries
+            ));
+        }
     }
     if let Some(request) = quit {
         drop(control);

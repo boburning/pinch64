@@ -27,6 +27,98 @@ use support::{bmp_pixel, rom, store, vi_ntsc};
 /// How long any one wait for the adapter may take.
 const TIMEOUT: Duration = Duration::from_secs(60);
 
+/// `--require-native-retirement` fails a native session whose guest work all
+/// fell back to the reference interpreter, at its quit and in its exit
+/// status, and passes one where generated code ran.
+#[cfg(feature = "native-cpu")]
+#[test]
+fn requiring_native_retirement_fails_a_fallback_only_session() {
+    let dir = out_dir("desktop-require-native");
+    // The VI setup runs once from a cold instruction cache and the idle loop
+    // is skipped, so the native engine never retires generated code.
+    let fallback = rom([vi_ntsc(FB), vec![0x1000_ffff, 0]].concat());
+    // A cached counting loop that the native engine compiles.
+    let generated = probe_with_prefix(
+        vec![
+            0x3c08_8030, // lui t0, $8030
+            0x2409_01f4, // addiu t1, zero, 500
+            0x8d0a_0000, // loop: lw t2, 0(t0)
+            0x254a_0001, // addiu t2, t2, 1
+            0xad0a_0000, // sw t2, 0(t0)
+            0x2529_ffff, // addiu t1, t1, -1
+            0x1520_fffb, // bne t1, zero, loop
+            0,           // delay slot
+        ],
+        false,
+        false,
+        0,
+    );
+    let required = ["--engine", "native", "--require-native-retirement"];
+    for (name, image, extra, passes) in [
+        ("fallback", &fallback, &required[..2], true),
+        ("fallback-required", &fallback, &required[..], false),
+        ("generated-required", &generated, &required[..], true),
+    ] {
+        let mut desktop = Desktop::launch(&dir, name, image, extra);
+        let (mut client, _) = desktop.client();
+        client.step(3);
+        let execution = client.ok(json!({"op":"observe"}))["execution"].clone();
+        assert_eq!(
+            execution["native_retired"].as_u64().unwrap() > 0,
+            name.starts_with("generated"),
+            "{name}: {execution}"
+        );
+        assert!(
+            execution["reference_retired"].as_u64().unwrap() > 0,
+            "{name}: {execution}"
+        );
+        let reply = client.call(json!({ "op": "quit" }));
+        assert_eq!(reply["ok"], passes, "{name}: {reply}");
+        let log = desktop.wait_for_exit(if passes { 0 } else { 1 });
+        if !passes {
+            let error = reply["error"].as_str().unwrap();
+            assert!(
+                error.starts_with(
+                    "--require-native-retirement: expected generated work, got 0 native retirements"
+                ),
+                "{reply}"
+            );
+            assert!(log.contains(error), "{log}");
+        }
+    }
+
+    // An unattended run fails the same way.
+    let rom = dir.join("frames.z64");
+    std::fs::write(&rom, &fallback).unwrap();
+    let mut command = Desktop::command(&dir, "frames");
+    command
+        .args(["--no-pacing", "--frames", "3"])
+        .args(required)
+        .arg(&rom);
+    let mut desktop = Desktop::spawn(&dir, "frames", &mut command, false);
+    let log = desktop.wait_for_status(1);
+    assert!(
+        log.contains("pinch64-desktop: --require-native-retirement: expected generated work"),
+        "{log}"
+    );
+
+    // Without native execution, the requirement is an invalid command line.
+    for engine in [&["--engine", "reference"][..], &[][..]] {
+        let rom = dir.join("refused.z64");
+        std::fs::write(&rom, &fallback).unwrap();
+        let mut command = Desktop::command(&dir, "refused");
+        command
+            .arg("--control")
+            .arg(dir.join("refused.control"))
+            .args(engine)
+            .arg("--require-native-retirement")
+            .arg(&rom);
+        let mut desktop = Desktop::spawn(&dir, "refused", &mut command, false);
+        let log = desktop.wait_for_exit(2);
+        assert!(log.contains("--require-native-retirement"), "{log}");
+    }
+}
+
 #[cfg(all(feature = "rdp", feature = "native-cpu"))]
 #[test]
 fn native_control_runs_generated_code_in_the_rendered_session() {
