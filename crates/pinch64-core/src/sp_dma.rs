@@ -11,11 +11,12 @@ const LENGTH_MASK: u32 = 0x0ff8;
 const COUNT_MASK: u32 = 0x000f_f000;
 const SKIP_MASK: u32 = 0xff80_0000;
 pub(crate) const BEAT_BYTES: u32 = 8;
-// Eight bytes per two CPU ticks within a row. Accu64's Cause-only 1 x 2,048
-// band leaves little room above it, and #1038's totals and #1039's BUSY
-// polls point to a faster beat (docs/ARCHITECTURE.md). Contention is not
-// modeled.
+// Five eight-byte beats per nine CPU ticks within a row: two ticks apart,
+// with every fifth interval one tick. Accu64 #1038's totals point to about
+// 1.8 ticks per beat, and #1040's queued chain to under about 1.91
+// (docs/ARCHITECTURE.md). Contention is not modeled.
 const BEAT_TICKS: u8 = 2;
+const SHORT_INTERVAL_EVERY: u32 = 5;
 // Accu64 SBR1 with VI format disabled: the RSP's DMEM load returns the
 // first word of an eight-byte RD_LEN at gap 16, not 15 (other observers,
 // schedules and harnesses see 15–21; docs/ARCHITECTURE.md), so the first
@@ -163,10 +164,25 @@ impl SpDma {
         });
     }
 
+    /// Ticks from beat `beat` of a row (counted from zero) to the next.
+    fn beat_interval(beat: u32) -> u8 {
+        if (beat + 1).is_multiple_of(SHORT_INTERVAL_EVERY) {
+            BEAT_TICKS - 1
+        } else {
+            BEAT_TICKS
+        }
+    }
+
+    /// Ticks from a row's first beat to beat `beats`.
+    fn since_first(beats: u32) -> u32 {
+        (0..beats)
+            .map(|beat| u32::from(Self::beat_interval(beat)))
+            .sum()
+    }
+
     /// Ticks from a row's last beat to the next row's first beat.
     fn next_row_ticks(row_length: u32) -> u8 {
-        let beats = row_length / BEAT_BYTES + 1;
-        let since_first = (beats - 1).saturating_mul(u32::from(BEAT_TICKS));
+        let since_first = Self::since_first(row_length / BEAT_BYTES);
         u32::from(ROW_TICKS)
             .saturating_sub(since_first)
             .max(u32::from(BEAT_TICKS)) as u8
@@ -191,7 +207,8 @@ impl SpDma {
             return None;
         }
         let row_length = active.row_length;
-        active.ticks_to_beat = BEAT_TICKS;
+        let beat = (row_length - (self.current.length & LENGTH_MASK)) / BEAT_BYTES;
+        active.ticks_to_beat = Self::beat_interval(beat);
         let sp = memory.dma_beat(self.current.sp);
         let range = layout.range(
             crate::PhysicalAddress(self.current.dram),
@@ -269,5 +286,25 @@ impl Registers {
         hash.update(self.sp.to_be_bytes());
         hash.update(self.dram.to_be_bytes());
         hash.update(self.length.to_be_bytes());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn beats_come_five_per_nine_ticks_and_rows_keep_their_cadence() {
+        let landed: Vec<u32> = (0..=10).map(SpDma::since_first).collect();
+        assert_eq!(landed, [0, 2, 4, 6, 8, 9, 11, 13, 15, 17, 18]);
+        // 63 intervals of a 512-byte row and 255 of a 2 KiB row.
+        assert_eq!(SpDma::since_first(63), 114);
+        assert_eq!(SpDma::since_first(255), 459);
+        for beats in 1..=10 {
+            let row_length = (beats - 1) * BEAT_BYTES;
+            let next = SpDma::since_first(beats - 1) + u32::from(SpDma::next_row_ticks(row_length));
+            assert_eq!(next, 19, "{beats} beats");
+        }
+        assert_eq!(SpDma::next_row_ticks(63 * BEAT_BYTES), 2);
     }
 }
