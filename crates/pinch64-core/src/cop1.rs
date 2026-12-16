@@ -1178,12 +1178,13 @@ mod tests {
     }
 
     #[test]
-    fn truncate_after_input_checks_preserves_the_raw_destination_on_a_trap() {
+    fn aliased_conversions_keep_signed_results_and_preserve_the_destination_on_a_trap() {
         // Source and destination alias. TRUNC ignores RM. CVT uses it.
         const WORD: u32 = 0x4620_108d; // trunc.w.d f2,f2
         const LONG: u32 = 0x4620_1089; // trunc.l.d f2,f2
         const SINGLE: u32 = 0x4600_108d; // trunc.w.s f2,f2
         const CVT: u32 = 0x4620_10a4; // cvt.w.d f2,f2
+        const WIDEN: u32 = 0x4600_10a1; // cvt.d.s f2,f2
         let x = 0xbffc_0000_0000_0000; // -1.75
         for (op, input, mode, result, flags, clocks, trap) in [
             (WORD, x, 3, 0xffff_ffff, 0x1004, 5, false),
@@ -1205,6 +1206,9 @@ mod tests {
                 true,
             ),
             (SINGLE, 1, 0, 1, 0x20000, 2, true),
+            (WIDEN, 0x8000_0000, 2, 0x8000_0000_0000_0000, 0, 1, false),
+            (WIDEN, 0xff80_0000, 3, 0xfff0_0000_0000_0000, 0, 1, false),
+            (WIDEN, 0x0080_0000, 1, 0x3810_0000_0000_0000, 0, 1, false),
         ] {
             let mut cop1 = Cop1::default();
             cop1.registers[2] = input;
