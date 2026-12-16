@@ -10,9 +10,10 @@
 //! DITHER_FILTER_ENABLE is bit 16 and AA_MODE in bits 9:8 is 2 for
 //! "resample only" and 3 for REPLICATE. X_SCALE and Y_SCALE hold a 2.10 step
 //! in bits 11:0 and a 2.10 starting offset in bits 27:16. Modes 2 and 3 treat
-//! every pixel as fully covered. The fixtures alternate partial and full
-//! coverage by column, so an antialiasing filter, which blends a partly
-//! covered pixel with fully covered neighbors, would change their output.
+//! every pixel as fully covered. The resampling and dither fixtures alternate
+//! partial and full coverage by column, so an antialiasing filter, which
+//! blends a partly covered pixel with fully covered neighbors, would change
+//! their output.
 //!
 //! The page describes the resampler as bilinear without giving its rounding,
 //! and gamma as a square-root curve without giving its table. The arithmetic
