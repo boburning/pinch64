@@ -275,6 +275,70 @@ fn a_cpu_status_write_after_a_poll_can_still_halt_before_a_projected_store() {
 
 #[cfg(feature = "native-rsp")]
 #[test]
+fn a_cpu_signal_replaces_the_status_in_a_discarded_block() {
+    let mut guest = with_program(
+        0,
+        1,
+        &[
+            0x4000_2000, // mfc0 zero, SP_STATUS, outside the block
+            0x2408_ffff, // addiu t0, zero, -1
+            0x4008_2000, // mfc0 t0, SP_STATUS
+            0xac08_0000, // sw t0, 0(zero)
+            0x0000_000d, // BREAK
+        ],
+    );
+    let word = PhysicalAddress(0x0400_0000);
+    assert!(guest.rsp.as_mut().unwrap().write_local_word(word, 1));
+    guest.enable_rsp_issue_stats();
+    guest.cpu.time = GuestTime::from_ticks(2);
+    guest.rsp_lead.open(true, None);
+    assert!(guest.start_rsp_lead());
+    assert_eq!(guest.rsp.as_ref().unwrap().read_local_word(word), Some(0));
+    assert_eq!(guest.rsp_block_stats().runs, 1);
+
+    // Only the read to r0 was due at tick two. A CPU write of SET_SIG7
+    // rolls the entire block back, including its dependent DMEM store.
+    guest
+        .write_uncached_word(
+            VirtualAddress(0xffff_ffff_a404_0010),
+            Rsp::SP_STATUS,
+            1 << 24,
+        )
+        .unwrap();
+    guest.rsp_lead.close();
+    assert_eq!(guest.rsp.as_ref().unwrap().read_local_word(word), Some(1));
+    assert_eq!(
+        guest.rsp_issue_stats(),
+        Some(crate::RspIssueStats {
+            outside: 1,
+            ..Default::default()
+        })
+    );
+
+    let mut control = Machine::new(ENTRY);
+    control.restore(&guest.snapshot());
+    let request = RunRequest {
+        instruction_budget: 3,
+        stop_at: None,
+        event_at: None,
+    };
+    assert_eq!(guest.run(request), control.run_integer_ir(request).run);
+    assert_eq!(guest.state_digest(), control.state_digest());
+    assert_eq!(
+        guest.rsp.as_ref().unwrap().read_local_word(word),
+        Some(0x4000)
+    );
+    assert_eq!(
+        (
+            guest.rsp_block_stats().compiled,
+            guest.rsp_block_stats().runs
+        ),
+        (1, 2)
+    );
+}
+
+#[cfg(feature = "native-rsp")]
+#[test]
 fn rsp_issue_counts_survive_restore_and_exclude_failed_leads_and_retries() {
     const BAD: u32 = 0xfc00_0000;
     let mut guest = with_program(0, 1, &[0, 0, 0, BAD]);

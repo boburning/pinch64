@@ -55,7 +55,7 @@ fn i_type(opcode: u32, rs: u32, rt: u32, immediate: u32) -> u32 {
 fn word(random: &mut Random, index: u32) -> u32 {
     let (rs, rt, rd) = (random.register(), random.register(), random.register());
     let small_offset = (random.below(17) as i32 - 8) as u32;
-    match random.below(52) {
+    match random.below(53) {
         0..=9 => {
             let function = random.pick(&[
                 0x00, 0x02, 0x03, 0x04, 0x06, 0x07, 0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27,
@@ -129,6 +129,7 @@ fn word(random: &mut Random, index: u32) -> u32 {
                 UNKNOWN
             }
         }
+        39 => 0x4000_2000 | rt << 16, // MFC0 rt, SP_STATUS
         40..=51 => vector_word(random),
         _ => 0, // NOP
     }
@@ -315,6 +316,55 @@ fn compiled_blocks_match_the_interpreter_on_many_seeds() {
         compare_cold_and_hot(seed, &mut blocks);
     }
     eprintln!("{:?}", blocks.stats());
+}
+
+#[test]
+fn status_in_a_branch_slot_samples_each_window_after_the_branch_decision() {
+    let mut rsp = Rsp::default();
+    for (index, word) in [
+        0x0022_0824, // AND r1, r1, r2
+        0x1420_fffe, // BNE r1, r0, 0
+        0x4001_2000, // MFC0 r1, SP_STATUS
+        BREAK,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert!(rsp.write_local_word(PhysicalAddress(0x0400_1000 + 4 * index as u32), word));
+    }
+    rsp.registers[1] = 0x80;
+    rsp.registers[2] = 0x80;
+    rsp.enable_cpu_clock();
+    assert!(rsp.write_reg(Rsp::SP_STATUS, 1));
+    let start = rsp.clone();
+    let mut blocks = enabled();
+
+    // First branch taken, status zero. The taken-slot idle clock and
+    // the remaining MFC0 interlock delay the next AND by two clocks.
+    // On reentry the branch falls through before its slot reads SIG0.
+    for (command, clocks, pc, status) in [(0, 3, 0, 0), (1 << 10, 5, 12, 0x80)] {
+        assert!(rsp.write_reg(Rsp::SP_STATUS, command));
+        let mut reference = rsp.clone();
+        assert_eq!(rsp.try_block(&mut blocks, clocks - 1), None);
+        assert_eq!(digest(&rsp), digest(&reference));
+        for _ in 0..clocks {
+            reference.cpu_clock_tick(&mut NoLocalDpc).unwrap();
+        }
+        assert_eq!(rsp.try_block(&mut blocks, clocks), Some(clocks));
+        assert_eq!((rsp.pc, rsp.registers[1]), (pc, status));
+        assert_eq!(digest(&rsp), digest(&reference));
+    }
+    assert_eq!((blocks.stats().compiled, blocks.stats().runs), (1, 2));
+
+    // Replacing only the slot must invalidate the cached plan. A status
+    // write, a semaphore or DPC read and a malformed move all stay out.
+    for slot in [0x4081_2000, 0x4001_3800, 0x4001_4000, 0x4001_2001] {
+        let mut different = start.clone();
+        assert!(different.write_local_word(PhysicalAddress(0x0400_1008), slot));
+        let before = digest(&different);
+        assert_eq!(different.try_block(&mut blocks, 100), None);
+        assert_eq!(digest(&different), before);
+    }
 }
 
 #[test]

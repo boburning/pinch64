@@ -62,6 +62,7 @@ by a small original guest that programs the VI before its main loop, so
 | `rsp-fractional.z64` | VMULF and VMACF with a counted restart | Signed rounding, saturation and all three accumulator slices |
 | `rsp-transfers.z64` | Copy a changing count across the DMEM boundary while the CPU sums a series | Generated vector loads and stores, clipping, wrap and a branch slot |
 | `rsp-status.z64` | Polls SP_STATUS until BREAK, reads the DMEM count and restarts the RSP | CPU status polls while the RSP runs a local task |
+| `rsp-signal.z64` | The RSP polls SP_STATUS while the CPU sums a series and changes signals | A status read in a branch slot and a CPU write between local windows |
 | `rsp-call.z64`, `rsp-call-live.z64` | Call a helper to read SP_STATUS, then test HALT in the caller | Status waits through calls and a control with work in the branch slot |
 | `rsp-flag.z64` | The same RSP loop while the CPU waits on a cached flag set by the VI handler | Branch, delay-slot load and interlock timing across interrupts |
 
@@ -593,6 +594,31 @@ the task. Check both words before comparing throughput.
 pinch64 cartridge run --fields 4 --until-memory 0x300000:0000040000000003 \
   --format json rsp-status.z64
 ```
+
+For `rsp-signal`, the CPU sets SIG0 before releasing the RSP. The RSP
+stores its first status word. Each BNE tests the masked previous sample
+before its delay slot reads SP_STATUS again. The CPU sums 1 through
+4,096, publishes the sum, then clears SIG0 and sets SIG1. The RSP leaves
+the loop, stores the last sample and breaks. Expect four big-endian words
+at `0x300000` in order.
+
+| First RSP read | Final RSP read | CPU read after BREAK | CPU sum |
+|---|---|---|---|
+| SIG0 (0x80) | SIG1 (0x100) | SIG1, BROKE and HALT (0x103) | 0x800800 |
+
+```sh
+for blocks in 0 1; do
+  PINCH64_NATIVE_RSP=$blocks pinch64 cartridge run --fields 4 --format json \
+    --rsp-block-stats --until-memory 0x300000:00000080000001000000010300800800 \
+    --memory 0x300000:16 rsp-signal.z64
+done
+```
+
+Build with `native-rsp`. Require the marker, equal guest reports and
+equal total RSP issues. Check that generated issues account for the
+polling loop with blocks enabled. With `native-cpu,native-rsp`, also
+repeat with `--engine native --require-native-retirement` to check that
+the CPU loop runs in generated code.
 
 The two `rsp-call` workloads run 4,096 increments per task. Each poll
 issues nine instructions including JAL, JR and their slots. The fourth
