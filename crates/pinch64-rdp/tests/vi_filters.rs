@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! VI resampling, gamma, dither and antialiasing filter fixtures executed by paraLLEl-RDP on
-//! a real Vulkan device, against arithmetic from a separately written software
-//! renderer.
+//! VI resampling, gamma, dither and antialiasing filter fixtures executed by
+//! paraLLEl-RDP on a real Vulkan device, against arithmetic from a separately
+//! written software renderer.
 //!
 //! Registers follow N64brew "Video Interface", revision 5791
 //! (<https://n64brew.dev/wiki/Video_Interface?oldid=5791>): VI_CTRL TYPE 3 is
@@ -35,7 +35,11 @@
 //! the runner-up maximum and minimum with `video_max_optimized`. That scan
 //! starts at the center, so when the center is the extreme the runner-up is
 //! the center itself. The channel becomes
-//! `c + (((min + max - 2c) * (7 - coverage) + 4) >> 3)`.
+//! `c + (((min + max - 2c) * (7 - coverage) + 4) >> 3)`. With 16-bit
+//! channels the spread is a multiple of 8, so the `+ 4` rounding is not
+//! observed; that needs 32-bit AA. AA modes 0 and 1 differ only in fetch
+//! policy, and both renderers decode them alike, so the fixture runs both
+//! but cannot tell them apart.
 //!
 //! paraLLEl-RDP's VI was written against angrylion and upstream's
 //! vi-conformance compares the two, so a match here shows Pinch64's build,
@@ -45,8 +49,10 @@
 //! on N64brew. Angrylion's fetch quirk changes the lower neighbors that the
 //! dither and AA filters read when fetching the next source line for a lerp,
 //! on the second of two output lines that share a source line, when the next
-//! output line moves on. The resampling fixtures run neither filter, and
-//! replicate mode never uses the next line, so the quirk is not observed here.
+//! output line moves on. The resampling fixtures run neither filter,
+//! replicate mode never uses the next line, and the antialiasing fixture
+//! steps one whole line with no fraction, so nothing is lerped and the quirk
+//! is not observed here.
 //!
 //! The canvas and its blanked edge columns follow `vi_scanout.rs`.
 
@@ -64,12 +70,16 @@ const V_START: u32 = 40;
 const V_END: u32 = 440;
 const TYPE_32: u32 = 3;
 const GAMMA: u32 = 1 << 3;
+// N64brew's "resample and AA, always fetch extra lines" and "... fetch extra
+// lines if needed".
+const AA_RESAMPLE_EXTRA_ALWAYS: u32 = 0;
+const AA_RESAMPLE_EXTRA: u32 = 1 << 8;
 const AA_RESAMPLE: u32 = 2 << 8;
 const AA_REPLICATE: u32 = 3 << 8;
 const LEFT_EDGE: u32 = 8;
 const RIGHT_EDGE: u32 = 7;
 // More lines than any fixture reads: at most line 201, the line below the
-// dither filter fixture's last line.
+// dither and antialiasing fixtures' last line.
 const LINES: u32 = 240;
 
 fn program_vi(rdp: &mut Rdp, control: u32, width: u32, x_scale: u32, y_scale: u32) {
@@ -297,8 +307,6 @@ fn the_dither_filter_moves_each_channel_toward_its_neighbors() {
     });
 }
 
-const AA_RESAMPLE_EXTRA: u32 = 1 << 8;
-
 /// Small hashed values for independent neighbor positions.
 fn hash(x: u32, y: u32, seed: u32) -> u32 {
     let h = x.wrapping_mul(0x9e37_79b1) ^ y.wrapping_mul(0x85eb_ca6b) ^ seed;
@@ -341,7 +349,7 @@ fn antialiasing_blends_partial_coverage_toward_full_neighbors() {
         let h = hash(x, y, 7) % 16;
         if h < 9 { 7 } else { h - 9 }
     };
-    for aa in [0, AA_RESAMPLE_EXTRA] {
+    for aa in [AA_RESAMPLE_EXTRA_ALWAYS, AA_RESAMPLE_EXTRA] {
         let mut rdp = renderer();
         let mut bytes = Vec::with_capacity((width * LINES * 2) as usize);
         let mut hidden = Vec::with_capacity((width * LINES) as usize);
