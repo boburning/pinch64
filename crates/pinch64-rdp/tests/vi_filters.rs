@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! VI resampling, gamma and dither filter fixtures executed by paraLLEl-RDP on
-//! a real Vulkan device, against arithmetic from a separately written software
-//! renderer.
+//! VI resampling, gamma, dither and antialiasing filter fixtures executed by
+//! paraLLEl-RDP on a real Vulkan device, against arithmetic from a separately
+//! written software renderer.
 //!
 //! Registers follow N64brew "Video Interface", revision 5791
 //! (<https://n64brew.dev/wiki/Video_Interface?oldid=5791>): VI_CTRL TYPE 3 is
@@ -27,6 +27,20 @@
 //! The dither filter (`vi/restore.c`) adds to the widened channel the sign of
 //! each of its eight neighbors' 5-bit difference from it.
 //!
+//! In AA modes 0 and 1 a pixel's coverage is its coverage bit (bit 0) over
+//! its two hidden bits. The antialiasing filter (`vi/video.c`,
+//! `video_filter16`) leaves full coverage (7) alone. Otherwise it takes the
+//! fully covered pixels among the upper-left, upper-right, two-left,
+//! two-right, lower-left and lower-right neighbors, adds the center, and finds
+//! the runner-up maximum and minimum with `video_max_optimized`. That scan
+//! starts at the center, so when the center is the extreme the runner-up is
+//! the center itself. The channel becomes
+//! `c + (((min + max - 2c) * (7 - coverage) + 4) >> 3)`. With 16-bit
+//! channels the spread is a multiple of 8, so the `+ 4` rounding is not
+//! observed; that needs 32-bit AA. AA modes 0 and 1 differ only in fetch
+//! policy, and both renderers decode them alike, so the fixture runs both
+//! but cannot tell them apart.
+//!
 //! paraLLEl-RDP's VI was written against angrylion and upstream's
 //! vi-conformance compares the two, so a match here shows Pinch64's build,
 //! register path and both RDRAM modes agree with that comparator. It is not
@@ -35,8 +49,10 @@
 //! on N64brew. Angrylion's fetch quirk changes the lower neighbors that the
 //! dither and AA filters read when fetching the next source line for a lerp,
 //! on the second of two output lines that share a source line, when the next
-//! output line moves on. The resampling fixtures run neither filter, and
-//! replicate mode never uses the next line, so the quirk is not observed here.
+//! output line moves on. The resampling fixtures run neither filter,
+//! replicate mode never uses the next line, and the antialiasing fixture
+//! steps one whole line with no fraction, so nothing is lerped and the quirk
+//! is not observed here.
 //!
 //! The canvas and its blanked edge columns follow `vi_scanout.rs`.
 
@@ -54,12 +70,16 @@ const V_START: u32 = 40;
 const V_END: u32 = 440;
 const TYPE_32: u32 = 3;
 const GAMMA: u32 = 1 << 3;
+// N64brew's "resample and AA, always fetch extra lines" and "... fetch extra
+// lines if needed".
+const AA_RESAMPLE_EXTRA_ALWAYS: u32 = 0;
+const AA_RESAMPLE_EXTRA: u32 = 1 << 8;
 const AA_RESAMPLE: u32 = 2 << 8;
 const AA_REPLICATE: u32 = 3 << 8;
 const LEFT_EDGE: u32 = 8;
 const RIGHT_EDGE: u32 = 7;
 // More lines than any fixture reads: at most line 201, the line below the
-// dither filter fixture's last line.
+// dither and antialiasing fixtures' last line.
 const LINES: u32 = 240;
 
 fn program_vi(rdp: &mut Rdp, control: u32, width: u32, x_scale: u32, y_scale: u32) {
@@ -285,4 +305,97 @@ fn the_dither_filter_moves_each_channel_toward_its_neighbors() {
             sum as u8
         })
     });
+}
+
+/// Small hashed values for independent neighbor positions.
+fn hash(x: u32, y: u32, seed: u32) -> u32 {
+    let h = x.wrapping_mul(0x9e37_79b1) ^ y.wrapping_mul(0x85eb_ca6b) ^ seed;
+    h.wrapping_mul(0xc2b2_ae35) >> 16
+}
+
+/// angrylion `video_max_optimized`: the runner-up maximum and minimum of
+/// `values`, scanned from the first, which is the center pixel.
+fn penultimate(values: &[u32]) -> (u32, u32) {
+    let (mut pos_max, mut pos_min) = (0, 0);
+    let (mut pen_max, mut pen_min) = (values[0], values[0]);
+    for i in 1..values.len() {
+        if values[i] > values[pos_max] {
+            pen_max = values[pos_max];
+            pos_max = i;
+        } else if values[i] < values[pos_min] {
+            pen_min = values[pos_min];
+            pos_min = i;
+        }
+    }
+    if pen_max != values[pos_max] {
+        for &v in &values[pos_max + 1..] {
+            pen_max = pen_max.max(v);
+        }
+    }
+    if pen_min != values[pos_min] {
+        for &v in &values[pos_min + 1..] {
+            pen_min = pen_min.min(v);
+        }
+    }
+    (pen_min, pen_max)
+}
+
+#[test]
+fn antialiasing_blends_partial_coverage_toward_full_neighbors() {
+    let width = 640;
+    let colour = |x: u32, y: u32| [0, 1, 2].map(|s| (hash(x, y, s) % 32) as u8);
+    // Mostly full coverage, so most pixels have several full neighbors.
+    let coverage = |x: u32, y: u32| {
+        let h = hash(x, y, 7) % 16;
+        if h < 9 { 7 } else { h - 9 }
+    };
+    for aa in [AA_RESAMPLE_EXTRA_ALWAYS, AA_RESAMPLE_EXTRA] {
+        let mut rdp = renderer();
+        let mut bytes = Vec::with_capacity((width * LINES * 2) as usize);
+        let mut hidden = Vec::with_capacity((width * LINES) as usize);
+        for y in 0..LINES {
+            for x in 0..width {
+                let [r, g, b] = colour(x, y).map(u16::from);
+                let cvg = coverage(x, y);
+                bytes.extend((r << 11 | g << 6 | b << 1 | (cvg >> 2) as u16).to_be_bytes());
+                hidden.push((cvg & 3) as u8);
+            }
+        }
+        rdp.rdram().unwrap().write(FB as usize, &bytes).unwrap();
+        rdp.write_hidden_rdram(FB as usize / 2, &hidden).unwrap();
+        program_vi(&mut rdp, TYPE_16 | aa, width, 0x400, 0x400);
+        // Start one line in, so the line above the first is known.
+        rdp.set_vi_register(ViRegister::Origin, FB + width * 2)
+            .unwrap();
+        let scanout = rdp.scanout().unwrap();
+        assert_window(&scanout, |x, line| {
+            let y = line + 1;
+            let centre = colour(x, y).map(|c| u32::from(c) << 3);
+            let cvg = coverage(x, y);
+            if cvg == 7 {
+                return centre.map(|c| c as u8);
+            }
+            let neighbors = [
+                (x - 1, y - 1),
+                (x + 1, y - 1),
+                (x - 2, y),
+                (x + 2, y),
+                (x - 1, y + 1),
+                (x + 1, y + 1),
+            ];
+            let full: Vec<_> = neighbors
+                .iter()
+                .filter(|&&(nx, ny)| coverage(nx, ny) == 7)
+                .map(|&(nx, ny)| colour(nx, ny))
+                .collect();
+            std::array::from_fn(|i| {
+                let mut values = vec![centre[i]];
+                values.extend(full.iter().map(|c| u32::from(c[i]) << 3));
+                let (pen_min, pen_max) = penultimate(&values);
+                let c = i64::from(centre[i]);
+                let spread = i64::from(pen_min) + i64::from(pen_max) - 2 * c;
+                (((spread * i64::from(7 - cvg) + 4) >> 3) + c) as u8
+            })
+        });
+    }
 }
