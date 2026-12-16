@@ -56,6 +56,11 @@ struct Options {
     /// native-cpu build and falls back to reference for uncovered work.
     #[arg(long, value_enum, requires = "cartridge")]
     engine: Option<CartridgeEngine>,
+    /// Fail the run at exit, and a control client's quit, unless generated
+    /// code retired guest instructions: a run that only fell back to the
+    /// reference interpreter is an error. Needs --engine native.
+    #[arg(long, requires = "engine")]
+    require_native_retirement: bool,
     /// The cartridge's save file: read at boot if it exists, and replaced
     /// whenever the guest's committed save changes. Without it a changed save
     /// is not kept.

@@ -154,6 +154,10 @@ instructions. A `side_exits` event can commit a prefix or return immediately.
 describe refused attempts, not guest instructions. The original `compile_failure`
 also appears in `fallback`. All
 `observe` replies report `guest_ticks` at the observed boundary.
+Add `--require-native-retirement` to make a run that only fell back fail:
+at exit, if the current engine retired no generated instructions, the quit
+reply is an error that names the option and the desktop exits with status 1,
+as `cartridge run --require-native-retirement` does in headless.
 
 | Concern | Behaviour |
 | --- | --- |
