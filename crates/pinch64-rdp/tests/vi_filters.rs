@@ -10,9 +10,9 @@
 //! DITHER_FILTER_ENABLE is bit 16 and AA_MODE in bits 9:8 is 2 for
 //! "resample only" and 3 for REPLICATE. X_SCALE and Y_SCALE hold a 2.10 step
 //! in bits 11:0 and a 2.10 starting offset in bits 27:16. Modes 2 and 3 treat
-//! every pixel as fully covered, so the resampling fixture writes partial
-//! coverage (alpha 0x80, bits 7:5 = 4) to check that no antialiasing filter
-//! runs.
+//! every pixel as fully covered, so the fixtures write partial coverage
+//! (32-bit alpha 0x80, bits 7:5 = 4; 16-bit coverage bit 0 clear) to check
+//! that no antialiasing filter runs.
 //!
 //! The page describes the resampler as bilinear without giving its rounding,
 //! and gamma as a square-root curve without giving its table. The arithmetic
@@ -31,9 +31,11 @@
 //! register path and both RDRAM modes agree with that comparator. It is not
 //! independent confirmation of the rounding or the gamma table; only the
 //! bilinear sampling, step and offset layout and the square-root shape rest
-//! on N64brew. Angrylion's fetch quirk swaps the dither filter's lower
-//! neighbors only when two output lines sample one source line. The dither
-//! filter fixture uses a whole-line step, so the quirk does not apply.
+//! on N64brew. Angrylion's fetch quirk changes the lower neighbors that the
+//! dither and AA filters read when fetching the next source line for a lerp,
+//! after two output lines sampled one source line. The resampling fixtures
+//! run neither filter, and replicate mode never fetches the next line, so the
+//! quirk is not observed here.
 //!
 //! The canvas and its blanked edge columns follow `vi_scanout.rs`.
 
@@ -55,8 +57,8 @@ const AA_RESAMPLE: u32 = 2 << 8;
 const AA_REPLICATE: u32 = 3 << 8;
 const LEFT_EDGE: u32 = 8;
 const RIGHT_EDGE: u32 = 7;
-// More lines than any fixture reads: the asserted window samples at most
-// line 100 and its next line.
+// More lines than any fixture reads: at most line 201, the line below the
+// dither filter fixture's last line.
 const LINES: u32 = 240;
 
 fn program_vi(rdp: &mut Rdp, control: u32, width: u32, x_scale: u32, y_scale: u32) {
@@ -201,7 +203,9 @@ fn write_image16(rdp: &mut Rdp, width: u32, source: impl Fn(u32, u32) -> [u8; 3]
     for y in 0..LINES {
         for x in 0..width {
             let [r, g, b] = source(x, y).map(u16::from);
-            bytes.extend((r << 11 | g << 6 | b << 1 | 1).to_be_bytes());
+            // Coverage bit clear: modes 2 and 3 must still treat the
+            // pixel as fully covered.
+            bytes.extend((r << 11 | g << 6 | b << 1).to_be_bytes());
         }
     }
     rdp.rdram().unwrap().write(FB as usize, &bytes).unwrap();
@@ -235,9 +239,13 @@ fn the_dither_filter_moves_each_channel_toward_its_neighbors() {
     let mut rdp = renderer();
     let width = 640;
     // Small differences between neighbors, as left by dithering, in both
-    // directions and with ties.
+    // directions and with ties. A hash keeps every neighbor position
+    // independent; a linear pattern repeats along some direction.
     let noise = |x: u32, y: u32| {
-        let wobble = |seed: u32| ((x * seed + y * (seed + 3)) % 3) as u8;
+        let wobble = |seed: u32| {
+            let h = x.wrapping_mul(0x9e37_79b1) ^ y.wrapping_mul(0x85eb_ca6b) ^ seed;
+            (h.wrapping_mul(0xc2b2_ae35) >> 29) as u8 % 3
+        };
         [12 + wobble(5), 20 + wobble(7), 3 + wobble(11)]
     };
     write_image16(&mut rdp, width, noise);
