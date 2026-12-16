@@ -158,7 +158,8 @@ none changes live. Observed memory modes: `Required` runs lavapipe both
 imported and with forced mirroring and logs the mode; the RX 9070 XT standalone path imports by
 default and passed the VI fixtures in both modes
 ([#30](https://github.com/boburning/pinch64/issues/30#issuecomment-7778533852)).
-The libretro path's observed mode on that host is not yet recorded.
+On that host the libretro core in RetroArch 1.22.2 also imports RDRAM
+([#8](https://github.com/boburning/pinch64/issues/8#issuecomment-7787031736)).
 
 Start Auto with a qualified device and native guest behavior. Evaluate
 the required profile per candidate, then choose tested optional fast paths
