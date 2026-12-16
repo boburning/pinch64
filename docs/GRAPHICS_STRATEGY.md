@@ -123,7 +123,8 @@ candidate's device was created and every candidate was refused, the error is
 enumerated or no candidate's device could be created, as before this search
 existed. Any other failure, or an exception, ends the search with its own
 status. `GRANITE_VULKAN_DEVICE_INDEX` makes the device it names the only
-candidate, so a diagnostic override never silently falls back.
+candidate, so a diagnostic override never silently falls back. As in
+Granite, an index outside the enumeration is ignored.
 `crates/pinch64-rdp/tests/device_selection.rs` checks the decision in CI with
 two lavapipe manifests and doc-hidden fault masks that send chosen candidates
 into paraLLEl-RDP's support check, after the processor is built, or into
@@ -137,18 +138,27 @@ failure, mixed device types and real multi-adapter outcomes still need hosts
 that have them. Libretro tests frontend authority
 and negotiated refusal behavior separately.
 
-The standalone renderer's controls and where they apply (#8):
+The renderer's controls and where they apply ([#8](https://github.com/boburning/pinch64/issues/8)).
+The device row applies to standalone renderers; on a libretro frontend's
+device the frontend chooses the device, and the other rows apply as written.
 
 | Control | Values | Applies |
-|---|---|---|
-| Device | Granite preference order, or `GRANITE_VULKAN_DEVICE_INDEX` | At creation. A snapshot restore keeps the device; a cold boot selects again. |
-| RDRAM memory path | Imported when the device offers host import within the caller's alignment, otherwise mirrored; `PARALLEL_RDP_ALLOW_EXTERNAL_HOST=0` forces mirroring | Each time a processor is built, at creation and rebuild. `DeviceInfo::rdram_imported` reports the result, which the desktop control session includes. |
-| Host texture uploads | `PINCH64_RDP_HOST_BLOCK` and `PINCH64_RDP_HOST_TILE`: unset is the device default, `1` host, `2` counted host, other values Vulkan | Each time a processor is built. |
-| Draw publication | `PINCH64_RDP_DEFER=0` publishes each submission; otherwise deferred | When the host renderer is created. |
+| --- | --- | --- |
+| Device | Granite preference order, or `GRANITE_VULKAN_DEVICE_INDEX` | At creation. Restoring a healthy renderer keeps the device; a cold boot, or recovery after a failed rebuild, selects again. |
+| RDRAM memory path | Imported when the device supports host import within the caller's alignment and the import maps the caller's pages, otherwise mirrored. A `PARALLEL_RDP_ALLOW_EXTERNAL_HOST` value that is not a positive number, such as `0`, forces mirroring. | Each time a processor is built, at creation and rebuild. `DeviceInfo::rdram_imported` reports the result, which the [desktop control protocol](../crates/pinch64-desktop/README.md#agent-control) and the Qt player's diagnostics (`guest_vulkan.rdram`) include. |
+| Host texture uploads | `PINCH64_RDP_HOST_BLOCK` and `PINCH64_RDP_HOST_TILE`: unset is the device default (host on the qualified Windows configuration, Vulkan otherwise; see [DEPENDENCIES](DEPENDENCIES.md#parallel-rdp-integration)), `1` host, `2` counted host, other values Vulkan | Each time a processor is built. |
+| Upstream shader and dispatch variables | `PARALLEL_RDP_UBERSHADER`, `PARALLEL_RDP_FORCE_SYNC_SHADER`, `PARALLEL_RDP_SUBGROUP`, `PARALLEL_RDP_SMALL_TYPES`, `PARALLEL_RDP_SINGLE_THREADED_COMMAND` (diagnostics; see [DEPENDENCIES](DEPENDENCIES.md#parallel-rdp-integration)) | Each time a processor is built. |
+| Draw publication | `PINCH64_RDP_DEFER=0` publishes each submission; otherwise deferred | Each time a host renderer is built: creation, cold boot and restore rebuild. |
 | Rendering scale | Native 1× only; no upscaling control exists | Fixed. |
-| VI output | Upstream default scanout options: all VI filters, no crop | Fixed; the guest's VI registers select the filters. |
+| VI output | Upstream default scanout options: all VI filters, no crop, upscale deinterlacing | Fixed; the guest's VI registers select the filters. |
 
-None of these changes live; a change needs a new renderer or a rebuild.
+Every control is fixed or launch-only: the environment rows come from the
+process environment, and the renderer samples them at the boundary shown, so
+none changes live. Observed memory modes: `Required` runs lavapipe both
+imported and with forced mirroring and logs the mode; the RX 9070 XT standalone path imports by
+default and passed the VI fixtures in both modes
+([#30](https://github.com/boburning/pinch64/issues/30#issuecomment-7778533852)).
+The libretro path's observed mode on that host is not yet recorded.
 
 Start Auto with a qualified device and native guest behavior. Evaluate
 the required profile per candidate, then choose tested optional fast paths
