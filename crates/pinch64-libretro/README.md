@@ -228,7 +228,9 @@ supply a valid Pak option. Keep a backup of the whole save file.
   the card if a note with that prefix has a longer name, an extension or
   different game or company codes. Identical metadata cannot prove ownership.
 * **Doom 64** uses a [two-page note](../../docs/HARDWARE_RESEARCH.md#doom-64-us-revision-0).
-  Auto skips a card with duplicate matches or an unexpected note size.
+  Auto skips a card with duplicate matches, an unexpected note size or
+  an unfinished note. If creation was interrupted, keep a copy of the
+  save file and restore a good backup before starting a new session.
   Choose **Yes** to create a note for a new game. Use the [C buttons](#c-buttons)
   to save after a level and to load a saved password.
 
@@ -238,8 +240,8 @@ refuses such a state even with **allow rollback** selected. It also
 refuses an unverified card ID or two bad allocation table checksums.
 A state captured during a save can still load with a usable table while
 the other copy has an invalid checksum. Doom 64 can resume the creation
-of its note before marking it written. If both table checksums pass but
-the allocations disagree, Auto refuses the Doom 64 state.
+of its note before marking it written. Auto refuses the Doom 64 state
+if either table refers to another bank or if two valid tables disagree.
 
 A successful live Pak swap is manual. To override Auto at boot,
 back up the save file and state, choose **memory** and reset before loading.

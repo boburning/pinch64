@@ -55,16 +55,26 @@ pub(super) fn named(profile: &Path, stem: &str) -> Option<(SavePaths, [u8; 32])>
     Some((paths, digest))
 }
 
-pub(super) fn can_recover(paths: &SavePaths, digest: [u8; 32], bytes: &[u8]) -> bool {
-    let Ok(card) = <&[u8; CONTROLLER_PAK_BYTES]>::try_from(bytes) else {
-        return false;
-    };
+fn bound_card<'a>(
+    paths: &SavePaths,
+    digest: [u8; 32],
+    bytes: &'a [u8],
+) -> Option<&'a [u8; CONTROLLER_PAK_BYTES]> {
+    let card = bytes.try_into().ok()?;
     let owner = paths.data.with_extension("owner");
     let expected = binding(digest, bytes);
-    fs::symlink_metadata(&owner).is_ok_and(|m| m.is_file())
+    (fs::symlink_metadata(&owner).is_ok_and(|m| m.is_file())
         && super::read_file(&owner, expected.len()).is_ok_and(|b| b == expected)
-        && AutoPak::can_mount_card(digest, card)
-        && !AutoPak::has_save_note_collision(digest, card)
+        && !AutoPak::has_save_note_collision(digest, card))
+    .then_some(card)
+}
+
+pub(super) fn can_recover(paths: &SavePaths, digest: [u8; 32], bytes: &[u8]) -> bool {
+    bound_card(paths, digest, bytes).is_some_and(|card| AutoPak::can_mount_card(digest, card))
+}
+
+pub(super) fn can_displace(paths: &SavePaths, digest: [u8; 32], bytes: &[u8]) -> bool {
+    bound_card(paths, digest, bytes).is_some_and(|card| AutoPak::can_displace_card(digest, card))
 }
 
 // Bind the complete normalized image identity and immutable card ID. Only

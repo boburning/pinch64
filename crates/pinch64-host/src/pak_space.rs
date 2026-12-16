@@ -113,6 +113,10 @@ pub(crate) fn directory_entries(card: &[u8; CONTROLLER_PAK_BYTES]) -> &[[u8; 32]
     card[0x300..0x500].as_chunks::<32>().0
 }
 
+pub(crate) fn matching_tables(card: &[u8; CONTROLLER_PAK_BYTES]) -> bool {
+    card[0x100..0x200] == card[0x200..0x300]
+}
+
 // A game can checkpoint between writing the two tables or after allocating
 // its note but before marking it written. Only that slot may still be pending.
 pub(crate) fn resume_directory(
@@ -126,6 +130,17 @@ pub(crate) fn resume_directory(
     // two valid but different allocations we cannot infer which is safe.
     let first = &card[0x100..0x200];
     let other = &card[0x200..0x300];
+    // The SDK sums both bytes of each link. Only on a one-bank card
+    // with zero bank bytes does the page checksum agree. Check even
+    // the copy we might discard. See HARDWARE_RESEARCH.md, Doom 64.
+    if [first, other].iter().any(|table| {
+        table[2 * FIRST_DATA..]
+            .iter()
+            .step_by(2)
+            .any(|&bank| bank != 0)
+    }) {
+        return None;
+    }
     let table = if valid_table_checksum(first) {
         if first != other && valid_table_checksum(other) {
             return None;
@@ -153,7 +168,7 @@ pub fn pak_directory(card: &[u8; CONTROLLER_PAK_BYTES]) -> (PakSpace, [PakNote; 
         return (PakSpace::Blank, empty_notes);
     }
     let table = &card[0x100..0x200];
-    if !valid_id(card) || !valid_table_checksum(table) || table != &card[0x200..0x300] {
+    if !valid_id(card) || !valid_table_checksum(table) || !matching_tables(card) {
         return (PakSpace::Unknown, empty_notes);
     }
     inspect_directory(card, table, None)

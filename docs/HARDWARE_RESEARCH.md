@@ -235,9 +235,17 @@ route.
   three-page chain and picked the first of two duplicates. Accept at most
   one match of the observed two-page size, including fragmented chains.
   During creation the key and allocation appeared on call 683 counting from
-  one. The guest set directory byte 8 to 2 on call 684. Only a checkpoint
-  can resume that pending entry with the flag still clear. Verify ownership
-  separately. No claim about password integrity, other revisions or rumble.
+  one. The guest set directory byte 8 to 2 on call 684. A [cold start from
+  call 683](https://github.com/boburning/pinch64/pull/1298#issuecomment-7768441095)
+  offered to create another note, then reported a bad Pak. Only resume
+  that entry with its in-flight game state. Qt can restore a verified copy
+  over it when both tables agree and the owner still matches.
+- **Allocation tables.** The [SDK checksum](https://github.com/n64decomp/libreultra/blob/1aca5c13ca041cef86f8dc194b727361dad9c09b/src/io/contpfs.c#L221-L266)
+  includes both bytes of each link from page 5 through 127. Verify zero
+  bank bytes in both copies even when resuming with one bad checksum.
+  Then summing page bytes alone gives the same result. Two different
+  checksummed tables are ambiguous. Verify ownership separately. No claim
+  about password integrity, other revisions or rumble.
 
 ## Pinch64 audit
 

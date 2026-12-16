@@ -595,9 +595,10 @@ pub(crate) fn recover_card(
             None
         };
         // The game digest and immutable card ID determine the exact .owner
-        // bytes. Neither version may change them or fail automatic mounting.
+        // bytes for both versions. An interrupted note can be displaced
+        // even when it cannot be mounted on the next cold start.
         if let Some(digest) = digest
-            && (stored.is_some_and(|bytes| !game_card::can_recover(paths, digest, bytes))
+            && (stored.is_some_and(|bytes| !game_card::can_displace(paths, digest, bytes))
                 || !game_card::can_recover(paths, digest, &selected))
         {
             return Err(RecoveryError::Invalid);

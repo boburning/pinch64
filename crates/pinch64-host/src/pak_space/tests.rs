@@ -308,6 +308,7 @@ fn doom_64_checks_the_entire_note_key_and_allocation() {
     let digest = std::array::from_fn(|i| u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).unwrap());
     let mount = |card: &Card| AutoPak::can_mount_card(digest, card);
     let resume = |card: &Card| AutoPak::can_resume_card(digest, card);
+    let displace = |card: &Card| AutoPak::can_displace_card(digest, card);
     let add = |card: &mut Card, slot, pages: &[u8]| {
         note(card, slot, pages);
         let dir = entry(card, slot);
@@ -324,10 +325,21 @@ fn doom_64_checks_the_entire_note_key_and_allocation() {
 
     // During creation the game marks the note written one field later.
     entry(&mut card, 15)[8] = 0;
-    assert!(!mount(&card) && resume(&card));
+    assert!(!mount(&card) && resume(&card) && displace(&card));
+    entry(&mut card, 15)[5] ^= 1;
+    assert!(!resume(&card) && !displace(&card));
+    entry(&mut card, 15)[5] ^= 1;
     card[0x101] ^= 1;
-    assert!(!mount(&card) && resume(&card));
+    assert!(!mount(&card) && resume(&card) && !displace(&card));
+    // The backup can cover an interrupted checksum, but a one-bank card
+    // has no bank 1 on either copy. Check this even in a pending entry.
+    card[0x100 + 2 * 127] = 1;
+    assert!(!resume(&card));
+    card[0x100 + 2 * 127] = 0;
     card[0x201] ^= 1;
+    assert!(!resume(&card));
+    card[0x101] ^= 1;
+    card[0x200 + 2 * 127] = 1;
     assert!(!resume(&card));
 
     // A manual checkpoint can carry two checksummed tables that disagree

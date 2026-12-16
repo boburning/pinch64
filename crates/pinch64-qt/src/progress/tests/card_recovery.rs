@@ -302,6 +302,64 @@ fn matching_names_outside_the_profile_and_aliased_files_are_not_choices() {
 }
 
 #[test]
+fn restore_the_last_good_card_after_doom_64_note_creation_is_interrupted() {
+    use crate::progress::game_card;
+    let root = scratch("interrupted-doom");
+    let profile = root.0.join("profile");
+    let game = root.0.join("image.z64");
+    fs::write(&game, cartridge_bytes(0)).unwrap();
+    let hex = "d3404a7e8ca9d20ba034651932e67aa90c6c475c5f4738f222cd1e3056df935f";
+    let (paths, digest) = game_card::named(&profile, hex).unwrap();
+    let (mut file, binding) = game_card::open(
+        game_card::named(&profile, hex).unwrap().0,
+        &profile,
+        &game,
+        digest,
+        Some(71),
+    )
+    .unwrap();
+    let ready = fs::read(&paths.data).unwrap();
+    let mut pending = ready.clone();
+    // Both tables have the chain 5 -> 6 -> end. The note's written
+    // flag is still clear at the end of the allocation field.
+    for table in [0x100, 0x200] {
+        pending[table + 11] = 6;
+        pending[table + 13] = 1;
+        pending[table + 1] += 1;
+    }
+    pending[0x300..0x308].copy_from_slice(b"NDME5D\0\x05");
+    pending[0x310..0x317].copy_from_slice(&[0x1d, 0x28, 0x28, 0x26, 0x0f, 0x16, 0x14]);
+    file.sync(Some(&pending)).unwrap();
+    drop(file);
+    assert!(matches!(
+        binding.reopen(&profile, &game),
+        Err(Problem::GameCardUnavailable)
+    ));
+
+    let source = previous(&paths, &ready);
+    let choice = prompt(&profile, &source);
+    assert_eq!(fs::read(&paths.data).unwrap(), pending);
+    let owner = paths.data.with_extension("owner");
+    let saved_owner = fs::read(&owner).unwrap();
+    fs::write(&owner, b"changed").unwrap();
+    let restore = || recover_card(&profile, &source, Some(&choice));
+    assert_eq!(restore(), Err(RecoveryError::Invalid));
+    assert_eq!(fs::read(&paths.data).unwrap(), pending);
+    fs::write(&owner, &saved_owner).unwrap();
+    restore().unwrap();
+    assert_eq!(fs::read(&paths.data).unwrap(), ready);
+    assert_eq!(fs::read(&source).unwrap(), ready);
+    let interrupted = previous(&paths, &pending);
+    assert_eq!(fs::read(&interrupted).unwrap(), pending);
+    assert_eq!(
+        recover_card(&profile, &interrupted, None),
+        Err(RecoveryError::Invalid)
+    );
+    assert_eq!(fs::read(&owner).unwrap(), saved_owner);
+    assert!(binding.reopen(&profile, &game).is_ok());
+}
+
+#[test]
 fn dedicated_restore_requires_mountable_cards_and_the_surviving_owner() {
     let root = scratch("restore-game-card");
     let profile = root.0.join("profile");

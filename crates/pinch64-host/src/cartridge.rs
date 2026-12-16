@@ -362,6 +362,17 @@ impl AutoPak {
         crate::pak_space::mount_directory(card).is_some()
     }
 
+    /// Check the card being displaced during explicit whole-card recovery.
+    /// Doom 64 can leave a fully allocated note with its written flag clear.
+    /// Keep that image in history. The selected copy must independently pass
+    /// [Self::can_mount_card] and the adapter must verify both bindings.
+    pub fn can_displace_card(sha256: [u8; 32], card: &[u8; CONTROLLER_PAK_BYTES]) -> bool {
+        if sha256 == DOOM_64_US_REV0 {
+            return crate::pak_space::matching_tables(card) && doom_64_card(card, true);
+        }
+        Self::can_mount_card(sha256, card)
+    }
+
     /// A checkpoint may contain unfinished writes. Check the structure without
     /// requiring the guest to have finished updating both allocation tables.
     pub fn can_resume_card(sha256: [u8; 32], card: &[u8; CONTROLLER_PAK_BYTES]) -> bool {

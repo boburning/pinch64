@@ -816,8 +816,14 @@ identifies it as incomplete. Pinch64 keeps the remaining bytes in the
 card’s history folder before replacing it. That short file cannot be
 mounted or selected as a whole card. Larger files still block restoration.
 
-For a dedicated game card, both versions must match the existing owner
-and pass the automatic mount checks. The player retains the selected copy
+For a dedicated game card, both versions must match the existing owner.
+Choose a copy that passes the automatic mount checks. If Doom 64 stopped
+after allocating its two-page note but before marking it written, you can
+restore an earlier copy over that unfinished card. Both allocation tables
+must still be intact and identical. You cannot start a game with the
+unfinished copy or select it for restoration.
+
+The player retains the selected copy
 in place and any displaced bytes in the card’s history folder. Later saves rotate
 that history. Controller assignments stay in place, even with all four
 slots full. If a writer is busy or either file changed, end other sessions
