@@ -395,15 +395,37 @@ class BenchmarkDiagnostics(unittest.TestCase):
             with self.subTest(key=key), self.assertRaisesRegex(ValueError, "schema"):
                 bench.rsp_evidence({"rsp_blocks": incomplete}, True, "on", False)
 
-    def test_product_counters_can_differ_by_build_but_cannot_disappear(self):
+    def test_transfer_promotion_counts_generated_work_without_scalar_or_products(self):
+        # One pair of transfers per run. One promoted run is discarded.
+        stats = rsp_report()["rsp_blocks"]
+        stats.update(builds=1, compiled=2, promotions=1, product_words=0, transfer_words=4,
+                     runs=2049, clocks=4098, segment_calls=0, interpreted_words=4094)
+        stats["issued"].update(generated=2, helpers=4094, jumps=0, outside=0)
+        sample = bench.rsp_evidence({"rsp_blocks": stats}, True, "on", False)
+        self.assertEqual(sample["rsp_total_issued"], 4096)
+        with self.assertRaisesRegex(ValueError, "segment did not run"):
+            bench.rsp_evidence({"rsp_blocks": stats}, True, "on", True)
+        for change, error in (
+            ({"transfer_words": False}, "integer"),
+            ({"transfer_words": 0}, "inconsistent"),
+            ({"product_words": 1}, "inconsistent"),  # Would exceed available clocks.
+            ({"issued": dict(stats["issued"], generated=5)}, "inconsistent"),
+        ):
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, error):
+                bench.rsp_evidence({"rsp_blocks": dict(stats, **change)}, True, "on", False)
+
+    def test_vector_counters_can_differ_by_build_but_cannot_disappear(self):
         current = rsp_report()
         current["rsp_blocks"].update(promotions=0, product_words=0)
         options = ("--arg=--rsp-block-stats",)
-        result = self.run_comparison(rsp_report(), current, options)
-        self.assertEqual(result["completed_vi_fields"], 2)
-        self.assertIn("availability changed", self.run_comparison(
-            current, rsp_report(), options, same_binary=True,
-        ))
+        latest = rsp_report()
+        latest["rsp_blocks"].update(promotions=0, product_words=0, transfer_words=0)
+        for old, new in ((rsp_report(), current), (current, latest)):
+            result = self.run_comparison(old, new, options)
+            self.assertEqual(result["completed_vi_fields"], 2)
+            self.assertIn("availability changed", self.run_comparison(
+                new, old, options, same_binary=True,
+            ))
 
     def test_unknown_malformed_and_inconsistent_rsp_counters_fail_closed(self):
         for changes, error in (

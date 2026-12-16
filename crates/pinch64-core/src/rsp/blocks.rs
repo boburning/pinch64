@@ -6,7 +6,8 @@
 //! local words, optionally ending with a branch or jump and its delay slot.
 //! Scalar ALU work, DMEM loads and stores, branch decisions, links and
 //! register targets run as generated code. A direct J needs only the exit.
-//! Frequently reused code can also execute VMUD and VMAD products directly.
+//! Frequently reused code can also execute VMUD and VMAD products and
+//! contiguous vector transfers directly.
 //! The generated code calls the vector unit for the remaining vector work,
 //! COP2 moves, LWC2 and SWC2 in program order, with the same precomputed
 //! timing in both plans. A block stops before COP0, BREAK or a refused word,
@@ -26,7 +27,8 @@ use crate::rsp_pipeline::Pipeline;
 use crate::rsp_vector::VectorUnit;
 use crate::sp_memory::{ImemGeneration, SpLocalMemory};
 use pinch64_native::rsp::{
-    Alu, Banks, CompiledBlock, Condition, Host, Operand, Operation, Product, ProductKind, Width,
+    Alu, Banks, CompiledBlock, Condition, Host, Operand, Operation, Product, ProductKind, Transfer,
+    Width,
 };
 
 /// Words a block may hold before it ends at the next word. A branch or
@@ -38,9 +40,9 @@ const MIN_WORDS: usize = 2;
 /// Before each build, discard every entry and all code once entries plus
 /// compiled code reach this many, to bound host memory.
 const MAX_ENTRIES: usize = 4096;
-/// Compile the larger product plan only on the 2,048th actual run of the
+/// Compile the larger vector plan only on the 2,048th actual run of the
 /// same code. A fit check that fails or a new timing entry alone costs none.
-const PRODUCT_RUNS: u16 = 2048;
+const PROMOTION_RUNS: u16 = 2048;
 
 /// Cumulative host work in local RSP windows, including any run-ahead.
 /// Neither block clocks nor segment calls measure guest retirement coverage.
@@ -64,6 +66,8 @@ pub struct RspBlockStats {
     pub promotions: u64,
     /// Directly generated VMUD and VMAD words, including discarded leads.
     pub product_words: u64,
+    /// Directly generated LWC2 and SWC2 words, including discarded leads.
+    pub transfer_words: u64,
     /// Words blocks ran through core handlers: vector work and COP2 moves.
     pub interpreted: u64,
     /// Times the cache was discarded at its size bound.
@@ -184,22 +188,23 @@ struct Plan {
     // One guest word can emit several operations, or none.
     scalar: usize,
     products: usize,
+    transfers: usize,
 }
 
 struct Code {
     words: Box<[u32]>,
     plan: Plan,
-    until_products: u16,
+    until_promotion: u16,
 }
 
 impl Code {
     /// Called only after checking IMEM and the clock window, with no live
     /// call into this code. Count host runs, including speculative leads.
     fn prepare(&mut self, pc: u16, stats: &mut RspBlockStats) -> &Plan {
-        if self.until_products != 0 {
-            self.until_products -= 1;
+        if self.until_promotion != 0 {
+            self.until_promotion -= 1;
             // Try just once. A refusal keeps the original callable plan.
-            if self.until_products == 0
+            if self.until_promotion == 0
                 && let Some(plan) = Plan::compile(pc, &self.words, true)
             {
                 self.plan = plan;
@@ -316,13 +321,12 @@ impl Blocks {
             return Some(found);
         }
         let plan = Plan::compile(pc, words, false)?;
-        let until_products = if Product::SUPPORTED
-            && plan
-                .calls
-                .iter()
-                .any(|call| matches!(call, Call::Compute(_, word) if product(*word).is_some()))
-        {
-            PRODUCT_RUNS
+        let until_promotion = if plan.calls.iter().any(|&call| match call {
+            Call::Compute(_, word) => product(word).is_some(),
+            Call::Transfer(word) => transfer(word).is_some(),
+            Call::Move(_) => false,
+        }) {
+            PROMOTION_RUNS
         } else {
             0
         };
@@ -331,14 +335,14 @@ impl Blocks {
         self.code[index].push(Code {
             words: words.into(),
             plan,
-            until_products,
+            until_promotion,
         });
         Some(self.code[index].len() - 1)
     }
 }
 
 fn product(word: u32) -> Option<Product> {
-    if !super::local_vector_runs::vector_compute(word) {
+    if !Product::SUPPORTED || !super::local_vector_runs::vector_compute(word) {
         return None;
     }
     let kind = match word & 63 {
@@ -358,12 +362,33 @@ fn product(word: u32) -> Option<Product> {
     })
 }
 
+/// LBV, LSV, LLV, LDV and their stores use a signed seven-bit
+/// displacement scaled by the number of bytes, even for a clipped load.
+fn transfer(word: u32) -> Option<Transfer> {
+    let opcode = word >> 26;
+    let kind = (word >> 11) & 31;
+    if !matches!(opcode, 0x32 | 0x3a) || kind > 3 {
+        return None;
+    }
+    let bytes = 1 << kind;
+    let displacement = ((word << 25) as i32 >> 25) as i16;
+    Some(Transfer {
+        base: ((word >> 21) & 31) as u8,
+        vector: ((word >> 16) & 31) as u8,
+        element: ((word >> 7) & 15) as u8,
+        offset: displacement * i16::from(bytes),
+        bytes,
+        store: opcode == 0x3a,
+    })
+}
+
 impl Plan {
-    fn compile(pc: u16, words: &[u32], lower_products: bool) -> Option<Self> {
+    fn compile(pc: u16, words: &[u32], promote: bool) -> Option<Self> {
         let mut calls = Vec::new();
         let mut operations = Vec::new();
         let mut scalar = 0;
         let mut products = 0;
+        let mut transfers = 0;
         let mut word_pc = pc;
         for &word in words {
             let before = operations.len();
@@ -372,9 +397,13 @@ impl Plan {
                     debug_assert!(operations.len() > before || word >> 26 == 2);
                     scalar += usize::from(operations.len() > before);
                 }
-                Word::Interpreted if lower_products && let Some(op) = product(word) => {
+                Word::Interpreted if promote && let Some(op) = product(word) => {
                     operations.push(Operation::Product(op));
                     products += 1;
+                }
+                Word::Interpreted if promote && let Some(op) = transfer(word) => {
+                    operations.push(Operation::Transfer(op));
+                    transfers += 1;
                 }
                 Word::Interpreted => {
                     let rs = ((word >> 21) & 31) as u8;
@@ -408,6 +437,7 @@ impl Plan {
             calls,
             scalar,
             products,
+            transfers,
         })
     }
 }
@@ -752,6 +782,7 @@ impl Rsp {
         let plan = blocks.code[index][code].prepare(self.pc, &mut blocks.stats);
         blocks.stats.segment_calls += u64::from(plan.scalar > 0);
         blocks.stats.product_words += plan.products as u64;
+        blocks.stats.transfer_words += plan.transfers as u64;
         blocks.stats.interpreted += plan.calls.len() as u64;
         let mut host = BlockHost {
             vector: &mut self.vector,
@@ -776,7 +807,7 @@ impl Rsp {
         self.publication_owed = false;
         if let Some(tracking) = &mut blocks.tracking {
             let issued = &mut tracking.counts;
-            let generated = plan.scalar + plan.products;
+            let generated = plan.scalar + plan.products + plan.transfers;
             issued.generated += generated as u64;
             issued.helpers += plan.calls.len() as u64;
             issued.jumps += (block.covered - generated - plan.calls.len()) as u64;

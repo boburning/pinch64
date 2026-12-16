@@ -54,6 +54,7 @@ by a small original guest that programs the VI before its main loop, so
 | `rsp.z64` | The tone guest while the RSP runs an endless loop of scalar, DMEM and vector instructions | An RSP that stays local through CPU memory stalls, the best case for clocking it in bulk |
 | `rsp-compute.z64` | The same RSP loop alongside the cached CPU compute loop | Generated CPU execution while the RSP runs local instructions |
 | `rsp-products.z64` | Four 16.16 products per lane and a counted restart | Generated integer vector work and accumulator writeback |
+| `rsp-transfers.z64` | Copy a changing count across the DMEM boundary while the CPU sums a series | Generated vector loads and stores, clipping, wrap and a branch slot |
 | `rsp-status.z64` | Polls SP_STATUS until BREAK, reads the DMEM count and restarts the RSP | CPU status polls while the RSP runs a local task |
 | `rsp-call.z64`, `rsp-call-live.z64` | Call a helper to read SP_STATUS, then test HALT in the caller | Status waits through calls and a control with work in the branch slot |
 | `rsp-flag.z64` | The same RSP loop while the CPU waits on a cached flag set by the VI handler | Branch, delay-slot load and interlock timing across interrupts |
@@ -694,6 +695,40 @@ the handler build to count the change in committed work. For paired timing,
 omit the marker and observer, use the same 18 fields in both builds
 and compare equal guest work with RSP blocks enabled.
 
+### RSP transfer check
+
+`rsp-transfers` increments a word at DMEM 0 to 4096. The last two
+doubleword loads start at 4092 and 0, so the vector holds
+`11223344 00001000 00001000 55667788` in guest byte order. The next
+load starts at element 13 and fits only the first three bytes of the
+count. Two more loads put `10 00` at elements 1 and 2 and `55` at
+element 9. The result is `11100044 00001000 00551000 55000010`.
+
+The stores copy eight bytes from element 12, four from 4, two from 15
+and one each from 6 and 9. The first and third wrap to element 0.
+The last store is in the branch delay slot. While the RSP runs, the CPU
+sums 1 through 4096 and writes the result (4096 × 4097 / 2 = `00800800`)
+to 0x300010. After BREAK the CPU copies the 16 bytes to RDRAM at
+0x300000 before restarting the task.
+
+```sh
+for rsp in 0 1; do
+  PINCH64_NATIVE_RSP=$rsp pinch64 cartridge run --fields 4 \
+    --format json --rsp-block-stats \
+    --until-memory 0x300000:5500001011100044000010001011105500800800 \
+    rsp-transfers.z64
+done
+```
+
+Build headless with `native-rsp`. Check the marker, equal guest reports
+and equal total issues with blocks off and on. In the enabled run require
+positive `promotions` and `transfer_words` and zero `product_words`.
+For a comparison with an older handler build, enable blocks in both
+and check the increase in `issued.generated` against the decrease in
+`issued.helpers`. To check both compilers, build with `native-cpu,native-rsp`,
+repeat with `--engine native --require-native-retirement` and check the
+same marker and guest results. Compare CPU and RSP counters separately.
+
 ### Compare RSP execution
 
 Stage a headless build with `--features native-rsp`. Repeat `--rsp-blocks`
@@ -722,10 +757,11 @@ divides `issued.generated` by that total. A zero denominator gives `null`.
 Without issue counts, including on older block reports, both measurements
 are `null`. Neither block clocks nor segment calls establish coverage.
 The comparator checks the cold cartridge clock limit and reserves host
-clocks for helpers and generated products, including discarded leads.
-A vector product can run without a scalar segment. Each direct J resolved
-by a block exit needs a committed slot. Older executables may omit both
-`promotions` and `product_words`. Their presence must remain consistent
+clocks for helpers and generated vector words, including discarded leads.
+A product or transfer can run without a scalar segment. Each direct J
+resolved by a block exit needs a committed slot. Older executables may
+omit `transfer_words` or all three vector counters (`promotions`,
+`product_words`, `transfer_words`). Their presence must remain consistent
 across runs of the same executable.
 Keep raw samples for helper and jump counts. This aggregate cannot identify
 IMEM variants, individual task costs or which instructions survived host

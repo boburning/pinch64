@@ -270,6 +270,16 @@ fn compare(seed: u64, blocks: &mut Blocks) {
     }
 }
 
+fn compare_cold_and_hot(seed: u64, blocks: &mut Blocks) {
+    compare(seed, blocks);
+    // Short random windows rarely reach the promotion threshold. Replay the
+    // same program and its restore points with eligible code one run away.
+    for code in blocks.code.iter_mut().flatten() {
+        code.until_promotion = code.until_promotion.min(1);
+    }
+    compare(seed, blocks);
+}
+
 fn enabled() -> Blocks {
     let mut blocks = Blocks::default();
     blocks.set_enabled(true);
@@ -283,10 +293,11 @@ fn compiled_blocks_match_the_interpreter_on_generated_microcode() {
     // must also be told apart by their IMEM words.
     let mut blocks = enabled();
     for seed in 0..300 {
-        compare(seed, &mut blocks);
+        compare_cold_and_hot(seed, &mut blocks);
     }
     let stats = blocks.stats();
     assert!(stats.compiled > 100, "{stats:?}");
+    assert!(stats.transfer_words > 0, "{stats:?}");
     assert!(stats.runs > 1000, "{stats:?}");
     assert!(stats.interpreted > 1000, "{stats:?}");
 }
@@ -301,7 +312,7 @@ fn compiled_blocks_match_the_interpreter_on_many_seeds() {
         .unwrap_or(20_000);
     let mut blocks = enabled();
     for seed in 0..seeds {
-        compare(seed, &mut blocks);
+        compare_cold_and_hot(seed, &mut blocks);
     }
     eprintln!("{:?}", blocks.stats());
 }
@@ -504,6 +515,8 @@ fn compare_hot_products_across_calls_and_dmem_wrap() {
             0x2405_0007, // ADDIU r5, r0, 7 makes the loop a block start
             vector(4, 0, 1, 2),
             vector(13, 1, 1, 0),
+            0xe801_187f, // SDV v1[0], -8(r0) reads the product
+            0xc801_0a7f, // LSV v1[4], -2(r0) replaces one lane for the next product
             0xac01_0ffe, // SW r1, 4094(r0)
             vector(14, 2, 0, 2),
             vector(15, 31, 2, 1),
@@ -528,16 +541,19 @@ fn compare_hot_products_across_calls_and_dmem_wrap() {
         assert!(super::may_start(words[0]));
         rsp.try_block(&mut blocks, 100).unwrap();
         let code = blocks.code[0].last_mut().unwrap();
-        assert_eq!(code.until_products, super::PRODUCT_RUNS - 1);
-        code.until_products = 1;
+        assert_eq!(code.until_promotion, super::PROMOTION_RUNS - 1);
+        code.until_promotion = 1;
         rsp.clone_from(&raw);
         let generated = blocks.issue_stats().unwrap().generated;
+        let before = blocks.stats();
         for limit in [27, 124, 21, 200] {
             let result = raw.run_local_clocks_mode::<false>(time, limit, &mut single);
             assert_eq!(rsp.run_local_clocks(time, limit, &mut blocks), result);
             assert_eq!(digest(&rsp), digest(&raw), "selector {selector}");
         }
         assert!(blocks.issue_stats().unwrap().generated > generated + 8);
+        assert!(blocks.stats().transfer_words >= before.transfer_words + 2);
+        assert!(blocks.stats().product_words >= before.product_words + 8);
         assert_eq!(blocks.code[0].last().unwrap().plan.calls.len(), 3);
     }
 }
@@ -720,6 +736,56 @@ fn a_plan_with_only_vector_transfers_counts_no_segment_call() {
     let stats = blocks.stats();
     assert_eq!((stats.compiled, stats.runs, stats.interpreted), (1, 2, 4));
     assert_eq!(stats.segment_calls, 0);
+}
+
+#[test]
+fn promoted_transfers_match_the_interpreter_at_every_element() {
+    let mut random = Random(0x44ab_7209);
+    let mut blocks = enabled();
+    for element in 0..16 {
+        let mut original = program(&mut random);
+        let mut words = Vec::new();
+        for kind in 0..4 {
+            let transfer = kind << 11 | element << 7;
+            // The load uses displacement -1. The store starts at r2, so
+            // successive operations at different widths can see prior writes.
+            words.push(i_type(0x32, 1, kind, transfer | 0x7f));
+            words.push(i_type(0x3a, 2, kind, transfer));
+        }
+        words.push(BREAK);
+        for (i, word) in words.into_iter().enumerate() {
+            assert!(original.write_local_word(PhysicalAddress(0x0400_1000 + 4 * i as u32), word));
+        }
+        let mut first = original.clone();
+        let clocks = first.try_block(&mut blocks, 100).unwrap();
+        blocks.code[0].last_mut().unwrap().until_promotion = 1;
+        for (load, store) in [(1, u32::MAX), (0x103, 0x80), (0xffe, 0xff9)] {
+            let mut rsp = original.clone();
+            rsp.registers[1] = load;
+            rsp.registers[2] = store;
+            rsp.memory
+                .write_dmem(load.wrapping_sub(8), &[1, 2, 3, 4, 5, 6, 7, 8]);
+            let mut reference = rsp.clone();
+            let before = blocks.stats();
+            assert_eq!(rsp.try_block(&mut blocks, clocks - 1), None);
+            assert_eq!(blocks.stats(), before);
+            assert_eq!(digest(&rsp), digest(&reference));
+            for _ in 0..clocks {
+                reference.cpu_clock_tick(&mut NoLocalDpc).unwrap();
+            }
+            assert_eq!(rsp.try_block(&mut blocks, clocks), Some(clocks));
+            assert_eq!(
+                digest(&rsp),
+                digest(&reference),
+                "element {element}, base {load}"
+            );
+            assert_eq!(blocks.stats().transfer_words - before.transfer_words, 8);
+            assert_eq!(blocks.stats().interpreted, before.interpreted);
+        }
+    }
+    assert_eq!(blocks.stats().segment_calls, 0);
+    assert_eq!(blocks.stats().promotions, 16);
+    assert_eq!(blocks.issue_stats().unwrap().generated, 16 * 3 * 8);
 }
 
 #[test]
