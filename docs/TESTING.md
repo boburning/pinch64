@@ -473,8 +473,11 @@ use [the `dma-rows` guest](../tools/bench/README.md#compare-builds).
 For SP_DMA_BUSY polling, stop and restore through the last queued
 beat in both RSP clock phases. Check a read on that beat and one
 just after it. Replace the delay slot by DMA on its issue tick,
-try single-step, and verify the stores after the loop. During a
-cached CPU wait compare a NOP slot with a live counter increment.
+try single-step, and verify the stores after the loop. For a longer
+row, cut at a short beat interval and resume with the remaining
+countdown. Check DMEM ownership, hidden halfwords and audio frame
+observations through the cut. During a cached CPU wait compare a
+NOP slot with a live counter increment.
 
 For the same DMA service during cached CPU waits run
 `cargo test --locked -p pinch64-core --lib reference::active_idle_tests`.

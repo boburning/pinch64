@@ -106,6 +106,137 @@ fn busy_poll_samples_the_last_queued_beat_in_both_issue_phases() {
 }
 
 #[test]
+fn busy_poll_preserves_the_beat_phase_and_dmem_ownership_at_a_cut() {
+    // The first beat lands at 56. Subsequent gaps are 2, 2, 2, 2, 1.
+    // Whole polls can end at 40, 49, 58, 67 and 76. Also cut halfway
+    // through a gap, at consecutive beats and at the end of the row.
+    let mut m = stalled(&BUSY_LOOP);
+    m.cop0.as_mut().unwrap().compare = 90;
+    let (beats, _) = m.ram[0x2000..0x2080].as_chunks_mut::<8>();
+    for (i, beat) in beats.iter_mut().enumerate() {
+        beat.fill(i as u8 + 1);
+    }
+    transfer(&mut m, 0x180, 0x2000, 8, 127);
+    let initial = m.snapshot();
+    for (at, beats) in [
+        (49, 0),
+        (55, 0),
+        (56, 1),
+        (57, 1),
+        (58, 2),
+        (64, 5),
+        (65, 6),
+        (67, 7),
+        (76, 12),
+        (82, 15),
+        (83, 16),
+    ] {
+        let mut candidate = restore(&initial);
+        let mut oracle = restore(&initial);
+        assert_eq!(
+            candidate.run(through(at)),
+            oracle.run_integer_ir(through(at)).run
+        );
+        check_boundary(&candidate, at, 180);
+        assert_eq!(candidate.state_digest(), oracle.state_digest(), "at {at}");
+        let rsp = candidate.rsp.as_mut().unwrap();
+        assert_eq!(rsp.dma_holds_dmem(), (56..83).contains(&at));
+        assert_eq!(
+            rsp.read_reg(PhysicalAddress(0x0404_0000)),
+            Some(0x180 + 8 * beats)
+        );
+        for i in 0..16 {
+            let expected = if i < beats { (i + 1) * 0x0101_0101 } else { 0 };
+            assert_eq!(
+                rsp.read_local_word(PhysicalAddress(0x0400_0180 + 8 * i)),
+                Some(expected),
+                "beat {i} at {at}"
+            );
+        }
+        let mut resumed = restore(&candidate.snapshot());
+        assert_eq!(
+            resumed.run(through(98)),
+            oracle.run_integer_ir(through(98)).run
+        );
+        assert_eq!(
+            resumed.state_digest(),
+            oracle.state_digest(),
+            "resumed from {at}"
+        );
+    }
+}
+
+#[test]
+fn busy_poll_keeps_both_sides_of_a_bank_wrap_or_a_partial_mapping() {
+    // Tick 58 completes a poll with exactly two beats. The second
+    // either wraps into DMEM or reads zero past the installed RAM.
+    for (sp, dram, second) in [
+        (0xff8, 0x2000, 0x3333_3333),
+        (0x180, Machine::M0_RAM_BYTES - 8, 0),
+    ] {
+        let mut m = stalled(&BUSY_LOOP);
+        m.cop0.as_mut().unwrap().compare = 90;
+        m.ram[0x2008..0x2010].fill(0x33);
+        m.ram[dram..dram + 8].fill(0x22);
+        let dest = PhysicalAddress(0x0400_0000 + ((sp + 8) & 0xfff));
+        assert!(m.rsp.as_mut().unwrap().write_local_word(dest, u32::MAX));
+        transfer(&mut m, sp, dram as u32, 8, 127);
+        let mut oracle = restore(&m.snapshot());
+        assert_eq!(m.run(through(58)), oracle.run_integer_ir(through(58)).run);
+        assert_eq!(m.state_digest(), oracle.state_digest());
+        let rsp = m.rsp.as_ref().unwrap();
+        assert_eq!(
+            rsp.read_local_word(PhysicalAddress(0x0400_0000 + sp)),
+            Some(0x2222_2222)
+        );
+        assert_eq!(rsp.read_local_word(dest), Some(second));
+    }
+}
+
+#[test]
+fn busy_poll_records_every_written_halfword_and_audio_frame() {
+    let mut m = stalled(&BUSY_LOOP);
+    m.cop0.as_mut().unwrap().compare = 90;
+    m.hidden_rdram = Some(crate::hidden_rdram::HiddenRdram::new(
+        vec![1; m.ram.len() / 2].into(),
+    ));
+    m.cartridge_ai = Some(Ai::cartridge(false));
+    m.enable_ai_activity();
+    m.ram[0x2000..0x2080].fill(0xaa);
+    // Each beat carries one silent stereo frame and one nonzero frame
+    // with both halfwords odd. Only twelve beats have landed at tick 76.
+    for i in 0..16 {
+        assert!(
+            m.rsp
+                .as_mut()
+                .unwrap()
+                .write_local_word(PhysicalAddress(0x0400_0184 + i * 8), 0x0001_0001)
+        );
+    }
+    transfer(&mut m, 0x180, 0x2000, 12, 127);
+    m.run(through(76));
+    check_boundary(&m, 76, 180);
+    assert_eq!(&m.ram[0x2000..0x2060], [0, 0, 0, 0, 0, 1, 0, 1].repeat(12));
+    assert_eq!(&m.ram[0x2060..0x2080], &[0xaa; 32]);
+    let hidden = m.hidden_rdram.as_ref().unwrap().values();
+    assert_eq!(&hidden[0x1000..0x1030], [0, 0, 3, 3].repeat(12));
+    assert_eq!(&hidden[0x1030..0x1040], &[1; 16]);
+
+    let layout = m.rdram_map();
+    let ai = m.cartridge_ai.as_mut().unwrap();
+    assert!(ai.write(0, 0x2000, 76, layout));
+    assert!(ai.write(4, 128, 76, layout));
+    m.ai_observer
+        .as_mut()
+        .unwrap()
+        .submitted(ai, layout, &m.ram);
+    let counts = m.take_ai_activity().unwrap();
+    assert_eq!(counts.submitted_frames, 32);
+    assert_eq!(counts.sp_silent_to_silent, 12);
+    assert_eq!(counts.sp_nonzero_to_nonzero, 12);
+}
+
+#[test]
 fn busy_poll_needs_a_live_result_and_an_unbranched_read() {
     // The MFC0 at 33 either discards its result, so BNE falls through,
     // or runs in a jump slot, so BNE never executes. Both paths reach
@@ -542,7 +673,13 @@ fn halted_and_running_transfer_stalls_are_admitted() {
 
 #[test]
 fn countdown_forgets_open_rows_and_beats_use_their_own_time() {
-    let mut guest = stalled(&[0; 32]);
+    check_read_times(&[0; 32], 23);
+    // A long row lets the busy poll cover both the 56 and 58 beats.
+    check_read_times(&BUSY_LOOP, 127);
+}
+
+fn check_read_times(words: &[u32], length: u32) {
+    let mut guest = stalled(words);
     guest.cop0.as_mut().unwrap().compare = 36;
     let ri = guest.ri.insert(Default::default());
     ri.enable_chip_routing();
@@ -558,7 +695,7 @@ fn countdown_forgets_open_rows_and_beats_use_their_own_time() {
         Some(crate::ri::RowAccess::Hit)
     );
     guest.ram[0x2000..0x2018].fill(0xff);
-    transfer(&mut guest, 0x800, 0x2000, 8, 23);
+    transfer(&mut guest, 0x800, 0x2000, 8, length);
     guest.device_deadlines = guest.next_device_deadlines();
     let mut oracle = restore(&guest.snapshot());
 

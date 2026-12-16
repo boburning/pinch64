@@ -1188,19 +1188,20 @@ impl Machine {
         }
         let rsp = self.rsp.as_mut().expect("active SP DMA");
         debug_assert!(rsp.dma_active() && !rsp.cpu_clock_tick_pending());
+        let layout = |time| {
+            self.ri
+                .as_ref()
+                .map_or(crate::ri::RdramMap::Linear(ram_bytes), |ri| {
+                    ri.memory_map(ram_bytes, time)
+                })
+        };
         while elapsed < ticks {
             elapsed += 1;
             let time = crate::GuestTime::from_ticks(now + elapsed);
             rsp.advance_dma(
                 &mut self.ram,
                 self.hidden_rdram.as_mut(),
-                || {
-                    self.ri
-                        .as_ref()
-                        .map_or(crate::ri::RdramMap::Linear(ram_bytes), |ri| {
-                            ri.memory_map(ram_bytes, time)
-                        })
-                },
+                || layout(time),
                 self.ai_observer.as_deref_mut(),
             );
             if !rsp.dma_active() {
@@ -1215,7 +1216,23 @@ impl Machine {
                     finish_rsp_tick = true;
                     break;
                 }
-                Some(Ok(words)) => issued += words,
+                Some(Ok(words)) => {
+                    issued += words;
+                    if words > 1 {
+                        // A whole poll includes this tick. Never consume
+                        // the tick of the next read or cross a request cut.
+                        debug_assert!(next - 1 <= ticks);
+                        elapsed += rsp.advance_poll_dma(
+                            next - elapsed - 1,
+                            Rdram {
+                                data: &mut self.ram,
+                                hidden: self.hidden_rdram.as_mut(),
+                            },
+                            || layout(time),
+                            self.ai_observer.as_deref_mut(),
+                        );
+                    }
+                }
                 Some(Err(exit)) => {
                     fault = Some(exit);
                     break;

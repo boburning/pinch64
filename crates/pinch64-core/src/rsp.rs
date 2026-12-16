@@ -392,6 +392,26 @@ impl Rsp {
         }
     }
 
+    /// Advance DMA over ticks already covered by a whole busy poll.
+    #[inline(never)]
+    pub(crate) fn advance_poll_dma(
+        &mut self,
+        ticks: u64,
+        ram: crate::hidden_rdram::Rdram<'_>,
+        layout: impl FnOnce() -> crate::ri::RdramMap,
+        observer: Option<&mut crate::ai_activity::AiObserver>,
+    ) -> u64 {
+        let (elapsed, writes) =
+            self.dma
+                .advance_poll(ticks, &mut self.memory, ram.data, ram.hidden, layout);
+        if let (Some(range), Some(observer)) = (writes, observer) {
+            for offset in range.step_by(crate::sp_dma::BEAT_BYTES as usize) {
+                observer.sp_write(offset, ram.data);
+            }
+        }
+        elapsed
+    }
+
     pub(crate) fn enable_cpu_clock(&mut self) {
         self.clock = ExecutionClock::CpuRetirement {
             tick_pending: false,
@@ -455,6 +475,7 @@ impl Rsp {
     /// Advance the next issue offset and spacing through at most `limit`
     /// CPU ticks from the start of the window. Return the issued count,
     /// or None if the caller needs ordinary service on this tick.
+    /// Only a busy poll issues more than one word.
     #[inline]
     pub(crate) fn issue_local(
         &mut self,
@@ -483,7 +504,7 @@ impl Rsp {
 
     /// At a due issue after DMA, run whole MFC0 r, SP_DMA_BUSY / BNE r,
     /// zero, -2 / NOP laps. Return CPU ticks covered (including this one)
-    /// and issued words. The caller still clocks every transfer tick.
+    /// and issued words. The caller advances DMA through the remaining ticks.
     #[inline]
     fn poll_dma_busy(&mut self, word: u32, ticks: u64) -> Option<(u64, u64)> {
         // Read, two interlock clocks, branch, slot and taken-branch idle
