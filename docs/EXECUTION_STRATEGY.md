@@ -211,7 +211,8 @@ the differential and session tests. `PINCH64_NATIVE_RSP` set to exactly `0` or
   little-endian AArch64, the plan can also generate LQV and SQV.
   On x86-64 the same plan
   can also generate VMUDL/M/N/H, VMADL/M/N/H, VMULF, VMACF, VADD, VSUB,
-  VADDC, VSUBC, VLT, VEQ, VNE, VGE and VMRG.
+  VADDC, VSUBC, VLT, VEQ, VNE, VGE, VMRG, VAND, VNAND, VOR, VNOR,
+  VXOR, VNXOR, VMOV and VSAR.
   Building larger code for seldom-used sequences can cost more than it saves.
   The threshold counts actual host runs, including discarded leads.
   Recompilation is synchronous after the usual IMEM and timing checks.
@@ -232,8 +233,13 @@ the differential and session tests. `PINCH64_NATIVE_RSP` set to exactly `0` or
   the selected values coincide. Keep the comparison mask for VMRG.
   A merge without a preceding comparison reads the low VCC byte and
   preserves both bytes. All five clear VCO and write the low accumulator.
-  Publish pending lane and flag results
-  before returning or calling a core handler. A transfer observes
+  Bitwise operations write the result to both the destination and the
+  low accumulator. VMOV replaces a single destination lane and all eight
+  low accumulator lanes. VSAR can read any pending slice, including the
+  upper slices of an earlier product after a new low write. These operations
+  preserve the flags and divider.
+  Publish pending lane and flag results before returning or calling a
+  core handler. A transfer observes
   earlier arithmetic and a partial load preserves untouched bytes. A load
   stops at the end of its vector and a store wraps within its source.
   Short transfers wrap DMEM addresses at 4 KiB. LQV and SQV stop at
@@ -245,6 +251,7 @@ the differential and session tests. `PINCH64_NATIVE_RSP` set to exactly `0` or
   [fractional](../tools/bench/README.md#rsp-fractional-product-check),
   [sum](../tools/bench/README.md#rsp-sum-check),
   [selection](../tools/bench/README.md#rsp-selection-check),
+  [logic and move](../tools/bench/README.md#rsp-logic-and-move-check),
   [transfer](../tools/bench/README.md#rsp-transfer-check) and
   [quad transfer](../tools/bench/README.md#rsp-quad-transfer-check) checks.
 - **Evidence.** A differential test runs generated scalar and vector

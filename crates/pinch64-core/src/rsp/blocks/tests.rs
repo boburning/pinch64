@@ -723,6 +723,63 @@ fn compare_forwards_ties_to_merge_and_publishes_vcc_in_the_slot() {
 }
 
 #[test]
+fn logic_and_a_move_publish_different_lanes_through_a_discarded_lead() {
+    let mut rsp = Rsp::default();
+    let words = [
+        0x4b82_08ac, // VXOR v2, v1, v2[4] overwrites the broadcast source
+        0x4b40_00dd, // VSAR v3, ACC_LO
+        0x4a42_e8b3, // VMOV v2[5], v2[4] with lane field 29
+        0x0800_0000, // J 0
+        0x4b40_011d, // VSAR v4, ACC_LO in the slot
+    ];
+    for (i, word) in words.into_iter().enumerate() {
+        assert!(rsp.write_local_word(PhysicalAddress(0x0400_1000 + 4 * i as u32), word));
+    }
+    rsp.enable_cpu_clock();
+    assert!(rsp.write_reg(PhysicalAddress(0x0404_0010), 1));
+    let mut blocks = enabled();
+    for _ in 1..2048 {
+        rsp.try_block(&mut blocks, 9).unwrap();
+    }
+    assert_eq!(blocks.stats().promotions, 0);
+    rsp.vector.write_scalar(1, 8, 0x1111);
+    rsp.vector.write_scalar(1, 10, 0x2222);
+    rsp.vector.write_scalar(1, 12, 0xcc33);
+    rsp.vector.write_scalar(2, 8, 0x0405);
+    rsp.vector.write_control(0, 0x81a5);
+    rsp.vector.write_control(1, 0x8103);
+    rsp.vector.write_control(2, 0x65);
+    let before = blocks.issue_stats().unwrap();
+    blocks.save_lead_issues();
+    let clocks = rsp.clone().try_block(&mut blocks, 9).unwrap();
+    blocks.discard_lead_issues();
+    assert_eq!(blocks.issue_stats(), Some(before));
+    let mut ordinary = rsp.clone();
+    assert_eq!(rsp.try_block(&mut blocks, clocks), Some(clocks));
+    for _ in 0..clocks {
+        ordinary.cpu_clock_tick(&mut NoLocalDpc).unwrap();
+    }
+    assert_eq!(digest(&rsp), digest(&ordinary));
+    // VMOV duplicates even lanes in ACC_LO but only replaces lane 5 in v2.
+    assert_eq!(rsp.vector.read_scalar(3, 10), 0x2627);
+    assert_eq!(rsp.vector.read_scalar(2, 10), 0x1514);
+    assert_eq!(rsp.vector.read_scalar(2, 14), 0x0405);
+    assert_eq!(rsp.vector.read_scalar(4, 10), 0x1514);
+    assert_eq!(rsp.vector.read_scalar(4, 14) as u16, 0xc836);
+    assert_eq!(rsp.vector.read_control(0) as u16, 0x81a5);
+    assert_eq!(rsp.vector.read_control(1) as u16, 0x8103);
+    assert_eq!(rsp.vector.read_control(2), 0x65);
+    let promoted = u64::from(cfg!(target_arch = "x86_64"));
+    let after = blocks.issue_stats().unwrap();
+    assert_eq!(after.generated - before.generated, 4 * promoted);
+    assert_eq!(after.helpers - before.helpers, 4 * (1 - promoted));
+    assert_eq!(blocks.stats().logic_words, 2 * promoted);
+    assert_eq!(blocks.stats().move_words, 6 * promoted);
+    assert_eq!(after.jumps - before.jumps, 1);
+    assert_eq!(blocks.stats().segment_calls, 0);
+}
+
+#[test]
 fn a_sum_alone_in_a_jump_slot_consumes_vco_without_counting_a_scalar_call() {
     let mut rsp = Rsp::default();
     assert!(rsp.write_local_word(PhysicalAddress(0x0400_1000), 0x0800_0000)); // J 0
@@ -804,6 +861,53 @@ fn fractional_accumulation_in_a_jump_slot_wraps_before_saturation() {
     let generated = u64::from(cfg!(target_arch = "x86_64")) * (65_535 - 2_047);
     assert_eq!(blocks.stats().product_words, generated);
     assert_eq!(blocks.issue_stats().unwrap().generated, generated);
+}
+
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn hot_logic_move_and_accumulator_selectors_match_single_issues() {
+    let mut random = Random(0xa1f0_181d);
+    let mut blocks = enabled();
+    for element in 0u32..16 {
+        let mut ordinary = program(&mut random);
+        let op = |function: u32, vd: u32, vs: u32, vt: u32| {
+            0x4a00_0000 | element << 21 | vt << 16 | vs << 11 | vd << 6 | function
+        };
+        let mut words = vec![
+            op(0x07, 3, 1, 2),  // VMUDH leaves high and middle pending
+            op(0x14, 4, 1, 2),  // VADDC replaces low and sets VCO
+            op(0x1d, 19, 7, 9), // VSAR, including selectors that must return zero
+        ];
+        for i in 0..6 {
+            words.push(op(0x28 + i, 5 + i, 1, 2));
+            words.push(0x4b40_001d | (13 + i) << 6); // Keep each low slice
+        }
+        words.extend([
+            op(0x32, 11, 0, 1),           // VRCPH starts a double-precision input
+            op(0x33, 2, 16 + element, 2), // VMOV aliases VT and leaves the divider alone
+            0x4b40_051d,                  // VSAR v20, ACC_LO
+            op(0x31, 12, 1, 1),           // VRCPL consumes the pending input
+            0x0800_0000,                  // J 0
+            op(0x1d, 21, 1, 2),           // VSAR after a core call
+        ]);
+        for (i, word) in words.into_iter().enumerate() {
+            assert!(ordinary.write_local_word(PhysicalAddress(0x0400_1000 + 4 * i as u32), word));
+        }
+        let clocks = ordinary.clone().try_block(&mut blocks, 64).unwrap();
+        blocks.code[0].last_mut().unwrap().until_promotion = 1;
+        let mut hot = ordinary.clone();
+        assert_eq!(hot.try_block(&mut blocks, clocks - 1), None);
+        let before = blocks.stats();
+        assert_eq!(hot.try_block(&mut blocks, clocks), Some(clocks));
+        for _ in 0..clocks {
+            ordinary.cpu_clock_tick(&mut NoLocalDpc).unwrap();
+        }
+        assert_eq!(digest(&hot), digest(&ordinary), "selector {element}");
+        let after = blocks.stats();
+        assert_eq!(after.logic_words - before.logic_words, 6);
+        assert_eq!(after.move_words - before.move_words, 10);
+        assert_eq!(after.interpreted - before.interpreted, 2);
+    }
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -897,7 +1001,8 @@ fn compare_hot_arithmetic(with_sums: bool) {
         let calls = blocks.code[0].last().unwrap().plan.calls.len();
         if with_sums {
             assert!(blocks.stats().sum_words >= before.sum_words + 4);
-            assert_eq!(calls, 5); // Also VSAR, VMACU and VMULU
+            assert!(blocks.stats().move_words > before.move_words);
+            assert_eq!(calls, 4); // MFC2, MTC2, VMACU and VMULU
         } else {
             assert_eq!(blocks.stats().sum_words, before.sum_words);
             assert_eq!(calls, 3); // MFC2, MTC2 and VABS
