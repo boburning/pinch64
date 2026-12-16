@@ -46,7 +46,35 @@ def inventory(root, relative, required=False):
     return found
 
 
+def heading_ids(path):
+    """Plain Markdown ATX headings used by local skill links, outside fences."""
+    seen = set()
+    fence = None
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if fence:
+            if re.fullmatch(r" {0,3}" + fence + r"[ \t]*", line):
+                fence = None
+            continue
+        marker = re.match(r" {0,3}(`{3,}|~{3,})", line)
+        if marker:
+            token = marker[1]
+            fence = token[0] + "{" + str(len(token)) + ",}"
+            continue
+        heading = re.match(r" {0,3}#{1,6}[ \t]+(.+)", line)
+        if heading:
+            title = re.sub(r"\s+#+$", "", heading[1].strip())
+            base = re.sub(r"[^\w -]", "", title.lower()).replace(" ", "-")
+            slug = base
+            suffix = 0
+            while slug in seen:
+                suffix += 1
+                slug = f"{base}-{suffix}"
+            seen.add(slug)
+    return seen
+
+
 def validate(root, files):
+    headings = {}
     names = set()
     for relative, data in files.items():
         if relative.name != "SKILL.md":
@@ -66,11 +94,18 @@ def validate(root, files):
         if "!`" in body:
             raise ValueError(f"{name}: dynamic shell injection is outside the instruction-only profile")
         for link in re.findall(r"\]\(([^\s)]+)\)", body):
-            if link.startswith(("https://", "http://", "#")):
+            if link.startswith(("https://", "http://")):
                 continue
-            target = (root / ".agents/skills" / relative.parent / link.split("#")[0]).resolve()
+            path, _, anchor = link.partition("#")
+            source = root / ".agents/skills" / relative
+            target = (source.parent / path if path else source).resolve()
             if not target.is_relative_to(root) or not target.is_file():
                 raise ValueError(f"{name}: missing or external local reference: {link}")
+            if anchor and target.suffix.lower() == ".md":
+                if target not in headings:
+                    headings[target] = heading_ids(target)
+                if anchor not in headings[target]:
+                    raise ValueError(f"{name}: missing local heading: {link}")
         names.add(name)
     record = json.loads((root / "tools/skills/provenance.json").read_text())
     if (not isinstance(record, dict) or record.get("version") != 1
