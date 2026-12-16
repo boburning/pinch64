@@ -106,8 +106,11 @@ fn row_geometry_and_length_contrasts_match_the_console() {
     // +2,013..+2,355 across queue and observer choices, Cause-only 32 x 64
     // minus 1 x 2,048 is +6..+110, and 4 x 512 overlaps 1 x 2,048 (the
     // +-20 bound is ours). #1038's totals over 1,024 rounds give about 71.4
-    // Count per drained 512-byte in-page read. Our BUSY poll ends on a
-    // three-slot lap, 4.5 ticks or about 2.25 Count, so allow 69-74.
+    // Count per drained 512-byte in-page read. Our BUSY poll lap is six RSP
+    // cycles (MFC0, a two-cycle interlock, BNE and its delay slot), nine
+    // ticks or 4.5 Count, so the read is quantized to laps. Allow one lap
+    // either side of 71.4. This rejects two ticks per beat (77) but not
+    // nearby rates; sp_dma.rs pins the beat schedule itself.
     for phase in 0..6 {
         let one = transfer(Some((1, 2048)), phase);
         let count = |rows, bytes| (transfer(Some((rows, bytes)), phase) as i64 - one as i64) / 2;
@@ -128,6 +131,6 @@ fn row_geometry_and_length_contrasts_match_the_console() {
             count(4, 512)
         );
         let read = (transfer(Some((1, 512)), phase) - transfer(None, phase)) / 2;
-        assert!((69..=74).contains(&read), "{at}: {read}");
+        assert!((67..=76).contains(&read), "{at}: {read}");
     }
 }

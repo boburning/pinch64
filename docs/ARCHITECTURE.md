@@ -2890,7 +2890,8 @@ both the CPU and RSP COP0 paths. Reprogramming a full queue remains uncovered.
 
 A transfer started from idle publishes its first eight-byte beat 25
 VR4300 ticks after the length write, counting the retirement tick of a
-CPU start store. Later beats of a row follow every two ticks. A row's
+CPU start store. Later beats of a row follow five per nine ticks (see
+below). A row's
 first beat comes at least 19 ticks after the previous row's first beat
 and two after its last. A queued successor follows the same rule, which
 is an inference. Cold-cartridge memory
@@ -2939,20 +2940,25 @@ eight-byte row only weakly bounds the inferred successor rule.
 
 Within a row the beats come two ticks apart, except that every fifth
 interval is one tick: five beats per nine ticks, about 1.8 ticks per
-beat. [#1038](https://github.com/rcombs/Accu64/blob/165a09e81f4a26b0ef8cfff1f70ca0d927dbdf70/docs/qualification/rsp-dma.md#L1355-L1391) totals over 1,024 rounds give about 71.4
-Count per drained 512-byte in-page read. Two ticks per beat gave about
-77, and the 1.75 ticks of a four-beat pattern gave 68 in the harness;
-the five-beat pattern gives 72–73. In [#1039](https://github.com/rcombs/Accu64/blob/165a09e81f4a26b0ef8cfff1f70ca0d927dbdf70/docs/qualification/rsp-dma.md#L1279-L1300) the RSP's
-BUSY polls end about nine instruction slots (three poll laps) earlier
-than two ticks per beat allowed. The five-beat pattern takes 12.6 ticks
-off a 64-beat read, about eight slots, but no test replicates #1039.
-The model's 1 x 2,048 transfer takes about 242 Count from the length
-write. The console's Cause-only read-arm release-to-IP2 band is 273–330
-Count, but its values are first Cause samples at a 64-Count cadence, so
-273 bounds the IP2 edge from above; no test checks it.
-`boot::tests::sp_dma_timing` checks the SBR1 gap, the row contrasts and
-the #1038 read at six CPU phases. The #1038 band, 69–74 Count, allows
-one three-slot BUSY poll lap around 71.4.
+beat. A 64-beat row saves 12 ticks over two ticks per beat.
+[#1038](https://github.com/rcombs/Accu64/blob/165a09e81f4a26b0ef8cfff1f70ca0d927dbdf70/docs/qualification/rsp-dma.md#L1355-L1391) totals over 1,024 rounds give about 71.4 Count
+per drained 512-byte in-page read. The test harness replicates that
+read, but its RSP BUSY poll lap is nine ticks (4.5 Count), so it only
+rejects rates more than one lap away: two ticks per beat gives 77, the
+five-beat pattern 72–73. [#1040](https://github.com/rcombs/Accu64/blob/165a09e81f4a26b0ef8cfff1f70ca0d927dbdf70/docs/qualification/rsp-dma.md#L1114-L1146) bounds the rate from
+the other side. Its load at the +128 Count checkpoint of a 2 KiB read
+saw BUSY clear within about 263 Count of the launch, so the transfer
+took at most about 1.93 ticks per beat; the model's 1 x 2,048 transfer
+takes 484 ticks, about 242 Count, from the length write. In
+[#1039](https://github.com/rcombs/Accu64/blob/165a09e81f4a26b0ef8cfff1f70ca0d927dbdf70/docs/qualification/rsp-dma.md#L1279-L1300) an in-page read is about 64 Count longer than
+the NOP arm from release to IP2, and its BUSY polls end earlier than the
+model allows. That points to a faster beat still, and the two fixtures
+are not reconciled. The console's Cause-only read-arm release-to-IP2
+band for 1 x 2,048 is 273–330 Count, but its values are first Cause
+samples at a 64-Count cadence, so 273 only bounds the IP2 edge from
+above. `boot::tests::sp_dma_timing` checks the SBR1 gap, the row
+contrasts and the #1038 read at six CPU phases, and `sp_dma`'s unit test
+pins the beat schedule.
 
 A CPU-issued transfer uses the same constants without its own
 calibration. The CPU-primary [#1429 contrasts](https://github.com/rcombs/Accu64/blob/165a09e81f4a26b0ef8cfff1f70ca0d927dbdf70/docs/qualification/rsp-dma.md#L588-L628)

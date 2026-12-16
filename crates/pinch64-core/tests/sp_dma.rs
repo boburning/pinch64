@@ -320,8 +320,8 @@ fn cpu_and_rsp_writes_to_dma_status_mirrors_leave_the_active_and_queued_dma_inta
         0x240b_003f,
         0xad0b_0008, // start 64 bytes RDRAM -> DMEM
     ]);
-    // A 25-tick start, then eight beats of two ticks.
-    let first_finished = words.len() - 1 + 25 + 14;
+    // A 25-tick start, then seven intervals: six of two ticks and one of one.
+    let first_finished = words.len() - 1 + 25 + 13;
     words.extend([
         0x240b_0010,
         0xad0b_0000,
@@ -401,7 +401,7 @@ fn absent_rdram_supplies_zero_without_aliasing_populated_rdram() {
         0x240b_0fff,
         0xad2b_0008, // the authenticated IPL3 clear geometry
     ];
-    // A 25-tick start and 511 two-tick intervals.
+    // At least a 25-tick start and 511 intervals of at most two ticks.
     words.extend([0; 23 + 1023]);
     words.extend([
         0x8d2c_0018,
