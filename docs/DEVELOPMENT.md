@@ -7,7 +7,7 @@ This guide owns setup and delivery. Start at the step you need.
 | Set up a checkout | [Headless smoke test](#bootstrap-and-build-inputs), [portable development](#portable-local-and-cloud-development), [renderer fixtures](#parallel-rdp-fixtures) |
 | Select, claim or resume work | [Work tracking](#work-tracking-and-integration), [claim and handoff](#claim-and-hand-off-a-slice), [recover interruption](#recover-interruption) |
 | Evaluate a change | [Evidence-first work](#evidence-first-work), [tradeoffs and authority](#resolving-tradeoffs), [instruction trust](#instruction-trust-and-policy-changes) |
-| Deliver a PR | [Independent review](#independent-review), [CI and guarded merge](#ci-and-merge-contract), [post-merge checks and cleanup](#complete-a-merged-pr) |
+| Deliver a PR | [Independent review](#independent-review), [wait for CI](#wait-for-ci), [guarded merge](#ci-and-merge-contract), [post-merge checks and cleanup](#complete-a-merged-pr) |
 
 [Architecture](ARCHITECTURE.md) owns machine and host contracts.
 [Testing](TESTING.md) owns qualification and evidence. The
@@ -974,12 +974,70 @@ worker outputs against the integrated candidate before using them as completion
 evidence.
 
 Run independent review and applicable CI concurrently on a stable candidate when
-practical. Use completion notifications and interruptible waits. Implementation
-owners can progress ready, unrelated work in isolated branches or worktrees while
-review and CI run. Keep active work within coordination and verification capacity.
-Reuse current context and evidence, recording tested inputs and reassessing
-affected interactions after integration. Avoid polling or repeating expensive
-checks when the result cannot change a decision.
+practical. Progress unrelated ready work in isolated branches or worktrees within
+coordination and verification capacity. Reuse current evidence, recording tested
+inputs and reassessing affected interactions after integration. Avoid repeating
+expensive checks when the result cannot change a decision.
+
+### Wait for CI
+
+The implementation owner acts on CI results. Use one interruptible wait per
+PR head. Reviewers and other runners reuse the owner's check evidence.
+Keep the wait in one blocking tool call or a background command that reliably
+wakes its owner on **both** success and failure. Give the outer call enough time,
+including for a client that normally yields early. Avoid model-driven sleep and
+status loops, repeated job listings alongside other work, and a second watch
+while the first is active. Client UI refreshes can continue independently.
+
+Run the [wait command](../tools/ci/wait_for_ci.py) from a trusted checkout
+with Python 3.9+ (`python` on Windows where appropriate). Supply full commit
+IDs. Before merge use the candidate that went to review. After confirming the
+squash, use its actual merge SHA. One main wait can cover several squashes.
+
+```sh
+python3 -I tools/ci/wait_for_ci.py --pr "$number" "$head"
+python3 -I tools/ci/wait_for_ci.py --main "$merge"
+```
+
+- **PR.** On success, finish the [merge checks](#ci-and-merge-contract)
+  promptly. Verify independent review, the current target, protections, threads,
+  selected work and applicable optional checks before the exact-head squash.
+  A wait never grants merge authority. An unrelated pending `main` push adds no
+  gate. A known integration failure still blocks dependent work.
+- **Main.** The command follows the squash's automatic push, or the current
+  tip for a group. A missing or canceled run can give way to a newer push.
+  A later push cannot hide a completed result on the watched commit.
+  Record the successful `Required` attempt and tested commit. A descendant
+  needs positive ancestry evidence for each supplied merge. A canceled run
+  verifies nothing. Coordinate one owner for overlapping waits when possible,
+  with explicit handoff in the existing PR. Pass additional squash SHAs after
+  `"$merge"` or check their ancestry against the reported commit. Keep each
+  PR's other checks and acceptance visible.
+- **Failure or interruption.** Use the reported run to diagnose failures.
+  Repair or revert broken integration and verify the combined source. On a
+  timeout, lost listener or takeover, [reconcile](#recover-interruption) the
+  PR, head, review and merge state. Rejoin a live wait or restart the applicable
+  command. Reassess a changed candidate. If blocked, leave the exact PR, SHA,
+  outstanding result and next action for a capable owner and confirm takeover.
+  A stopped command cannot wake a terminated session.
+
+With authenticated `gh` or `gh.exe` on PATH the command uses the existing
+GitHub.com access. It tries [Event Streams](https://docs.github.com/en/integrations/how-tos/using-github-event-streams)
+for pending PRs where supported. It reads current state on attach, reconnect,
+notifications and prolonged silence. When unavailable, and for `main`, the tool
+makes conditional Actions reads about once a minute. It rechecks a quiet PR
+separately every five minutes even if CI is unchanged. Without the CLI, or with
+`--public`, it uses public REST reads with the shared unauthenticated rate
+limit. Allow 30 minutes for PRs and 45 minutes for `main` by default
+(`--timeout` in seconds). The latter allows for two 20-minute jobs across
+a supersession and queue time. The tool closes its listener and removes
+only subscriptions it created. After a hard stop, check for a surviving
+process before restarting. GitHub expires subscriptions after 24 hours.
+Avoid deleting another runner's subscription.
+
+Runners limited to a connector can use an equivalent completion notification
+and fresh state checks or hand off to a runner with a working wait. Keep the
+claim active until the receiving owner acknowledges it.
 
 ### Complete a merged PR
 
