@@ -352,7 +352,10 @@ fn refresh_bank_and_addressed_ref_row_pause_and_resume_together() {
         0x240b_2000,
         0xad2b_0000, // set MI Upper
     ]);
-    words.resize(4100, 0);
+    // One word per tick. The VI_CONTROL store at tick 30 (video clock 15)
+    // starts line 0, so HSYNCs fall every 1024 clocks from clock 1039:
+    // ticks 2001, 3973, 5945, ... 47_357, 49_329.
+    words.resize(2100, 0);
     words.extend([
         0x8d02_0010, // first refresh
         0x8dc3_0014, // addressed REF_ROW
@@ -361,16 +364,16 @@ fn refresh_bank_and_addressed_ref_row_pause_and_resume_together() {
         0xad0c_0010,
     ]);
     let paused_at = words.len();
-    words.resize(6100, 0); // just past the first disabled HSYNC
+    words.resize(4100, 0); // just past the first disabled HSYNC
     words.extend([0x8d10_0010, 0x8dd1_0014]);
-    words.resize(48_100, 0); // hold through 22,000 Count
+    words.resize(46_100, 0); // hold through 22,000 Count
     words.extend([
         0x8d04_0010,
         0x8dc5_0014,
         0xad02_0010, // restore EN
     ]);
     // One horizontal period later. The beam continued during the hold.
-    words.resize(50_072, 0);
+    words.resize(48_072, 0);
     words.extend([0x8d06_0010, 0x8dc7_0014]);
     let mut machine = load(&words);
     let first = paused_at as u64;

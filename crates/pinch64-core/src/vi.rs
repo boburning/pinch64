@@ -187,18 +187,24 @@ impl Vi {
 
     /// A guest store at `tick`. Enabling a stopped VI starts a new field
     /// at the store: Accu64 #1233 (docs/qualification/timing-state.md, "VI
-    /// short restart", 165a09e8) stops an NTSC raster at line 64 for 0 to 4,096 Count.
-    /// After every hold, CURRENT next reads 2 one programmed line after the
-    /// enable (first or second edge 2,913..3,101 Count), and the field wraps
-    /// 783,485..783,632 Count after it. Not modeled: CURRENT keeps its
-    /// stopped value until that edge after short holds, and holds of
-    /// 256..2,752 Count add an edge to 0 within 108 Count of the enable.
+    /// short restart", 165a09e8) stopped an NTSC raster at CURRENT 128,
+    /// which is line 64, for 0 to 4,096 Count. After every hold, CURRENT
+    /// next read 2 one programmed line after the enable, and the field
+    /// wrapped 783,485..783,632 Count after it. Holds longer than 4,096
+    /// Count, including a VI that stayed off since reset, are inferred to
+    /// behave like the 4,096-Count arm.
+    ///
+    /// Line 0 keeps the field parity and leap counter, and the store does
+    /// not evaluate V_INTR or the field start for it. Not modeled: CURRENT
+    /// keeps its stopped value until the first edge after short holds, and
+    /// holds of 256..2,752 Count add an edge to 0 within 108 Count of the
+    /// enable.
     pub(crate) fn write_at(&mut self, register: usize, value: u32, tick: u64) {
         let stopped = !self.active();
         self.write(register, value);
         if register == 0 && stopped && self.active() {
             let now = m1::video_clocks_at(u128::from(tick), u128::from(self.clock_hz));
-            self.next_clock = now.try_into().unwrap_or(u64::MAX);
+            self.next_clock = now.try_into().expect("video clock fits in u64");
             self.vcounter = 0;
             self.reads = None;
             self.schedule(u64::from(self.h_sync & 0xfff) + 1);
@@ -479,7 +485,9 @@ impl crate::Machine {
         let mut retired = 0;
         loop {
             // Line starts are scheduled a line ahead, so stopping at each
-            // one observes every field start without a second clock.
+            // one observes every field start without a second clock. The
+            // one exception: enabling a blank VI with H_SYNC 0 moves the next
+            // start before `at`, and the request still ends at `at`.
             // Publication can preempt EventDue after VI already advanced.
             // Retry that boundary through the engine so any pending output
             // still takes precedence, even with no retirements left.
@@ -544,42 +552,51 @@ mod tests {
 
     #[test]
     fn enabling_a_stopped_vi_starts_a_field_at_the_store() {
-        // Count runs at half the CPU tick rate. Accu64 #1233 brackets,
-        // measured from the enable store: the edge to 2 at 2,913..3,101
-        // Count, the next at 5,898..6,063, and the wrap at 783,485..783,632.
-        for hold in [0, 128, 512, 5_504, 8_192] {
+        // Accu64 #1233 brackets in Count (half the CPU tick rate), measured
+        // from the enable store, per requested hold: the change to CURRENT 2,
+        // the change to 4 and the wrap to 0. The 256..2,752-Count arms add an
+        // edge to 0 first, so their change to 4 was never measured; the
+        // model's line period alone is checked there.
+        type Bracket = std::ops::RangeInclusive<u64>;
+        let arms: [(u64, Bracket, Option<Bracket>, Bracket); 7] = [
+            (0, 2_913..=3_086, Some(5_898..=6_063), 783_485..=783_632),
+            (64, 2_970..=3_086, Some(5_947..=6_063), 783_500..=783_630),
+            (256, 2_963..=3_101, None, 783_507..=783_630),
+            (768, 2_963..=3_101, None, 783_507..=783_630),
+            (1_536, 2_962..=3_101, None, 783_499..=783_630),
+            (2_752, 2_934..=3_100, None, 783_507..=783_630),
+            (4_096, 2_934..=3_085, Some(5_933..=6_062), 783_499..=783_630),
+        ];
+        let count = |ticks: u64| ticks / 2;
+        for (hold, to_2, to_4, to_0) in arms {
             let mut vi = ntsc();
             let mut edge = 0;
             while current(&vi) != 128 {
                 edge = next_change(&mut vi);
             }
-            // The fixture stops the raster just after it sees line 128.
+            // The fixture stops the raster just after it sees line 64.
             let stop = edge + 100;
             vi.advance(stop, false);
             vi.write_at(0, 0, stop);
-            let start = stop + hold;
+            assert_eq!(current(&vi), 128, "hold {hold}");
+            let start = stop + 2 * hold;
             vi.advance(start, false);
             vi.write_at(0, 0x3202, start);
             let first = next_change(&mut vi);
             assert_eq!(current(&vi), 2, "hold {hold}");
-            assert!(
-                (2 * 2_913..=2 * 3_101).contains(&(first - start)),
-                "hold {hold}"
-            );
+            assert!(to_2.contains(&count(first - start)), "hold {hold}");
             let second = next_change(&mut vi);
-            assert_eq!(current(&vi), 4);
-            assert!((2 * 5_898..=2 * 6_063).contains(&(second - start)));
+            assert_eq!(current(&vi), 4, "hold {hold}");
+            if let Some(to_4) = to_4 {
+                assert!(to_4.contains(&count(second - start)), "hold {hold}");
+            }
             let wrap = loop {
                 let tick = next_change(&mut vi);
                 if current(&vi) == 0 {
                     break tick;
                 }
             };
-            assert!(
-                (2 * 783_485..=2 * 783_632).contains(&(wrap - start)),
-                "{}",
-                wrap - start
-            );
+            assert!(to_0.contains(&count(wrap - start)), "hold {hold}");
         }
     }
 }

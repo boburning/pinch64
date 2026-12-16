@@ -1893,20 +1893,14 @@ fn vi_store_ticks(machine: &mut Machine, after: [VirtualAddress; 2]) -> [u64; 2]
     })
 }
 
-fn first_active_line(
-    [programmed, activated]: [u64; 2],
-    period: u64,
-    ticks: impl Fn(u64) -> u64,
-) -> u64 {
-    // H_SYNC applies to blank lines too, starting at the next edge.
-    let edge = (1..)
-        .map(|n| n * 0x800)
-        .find(|&clocks| ticks(clocks) >= programmed)
+fn first_active_line([_, activated]: [u64; 2], period: u64, ticks: impl Fn(u64) -> u64) -> u64 {
+    // The CTRL store issues one tick before it retires and starts line zero
+    // at the last video clock reached by then (Accu64 #1233).
+    let store = (0..)
+        .take_while(|&clocks| ticks(clocks) < activated)
+        .last()
         .unwrap();
-    (0..)
-        .map(|n| edge + n * period)
-        .find(|&clocks| ticks(clocks) >= activated)
-        .unwrap()
+    store + period
 }
 
 fn boot_field_submission(horizontal: u32, countdown: u16) -> (Machine, [u64; 2]) {

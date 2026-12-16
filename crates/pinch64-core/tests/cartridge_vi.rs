@@ -6,7 +6,8 @@
 //! (`ares/n64/vi/io.cpp` and `vi.cpp` at 99a40a48677075c4b6b120ef69c656fe48fbed98).
 //! The NTSC presets are libdragon's `vi_ntsc_p` and `vi_ntsc_i`
 //! (`src/vi.h` at e356bf3f56f7afbf7e5246329562f145965cfdfc). The initial blank
-//! interval is 0x800 video clocks. A programmed line lasts H_SYNC + 1 clocks,
+//! interval is 0x800 video clocks. Enabling a blank VI starts line 0 at the
+//! store (Accu64 #1233). A programmed line lasts H_SYNC + 1 clocks,
 //! except line 1, which uses the selected H_SYNC_LEAP value (0xc15 here).
 //! Guest time converts video clocks to CPU ticks by the ceiling of
 //! `clocks * 93,750,000 / 48,681,818`.
@@ -17,15 +18,17 @@ use pinch64_core::{
 };
 
 const ENTRY: VirtualAddress = VirtualAddress(0xffff_ffff_b000_1000);
-/// The first blank check (0x800 clocks) sees the type written at tick 24.
-const FIRST_LINE_CLOCK: u64 = 0x800;
+/// The CTRL store, issued at tick 23 and retired at 24 (video clock
+/// floor(23 * 48681818 / 93750000) = 11), starts line 0, which lasts
+/// H_SYNC + 1 = 3094 clocks.
+const FIRST_LINE_CLOCK: u64 = 11 + 3094;
 /// Lines 1 (3093 clocks) and 2..=262 plus 0 (3094 clocks each).
 const PROGRESSIVE_FIELD_CLOCKS: u64 = 3093 + 262 * 3094;
 /// Hand-computed ceilings of the conversion above.
-const FIRST_LINE_TICK: u64 = 3944;
-const FIRST_FIELD_START_TICK: u64 = 105_234;
-const SECOND_FIELD_START_TICK: u64 = 1_672_274;
-const SECOND_INTERRUPT_TICK: u64 = 1_570_984;
+const FIRST_LINE_TICK: u64 = 5980;
+const FIRST_FIELD_START_TICK: u64 = 107_270;
+const SECOND_FIELD_START_TICK: u64 = 1_674_310;
+const SECOND_INTERRUPT_TICK: u64 = 1_573_020;
 
 fn ticks(clocks: u64) -> u64 {
     (u128::from(clocks) * 93_750_000).div_ceil(48_681_818) as u64
@@ -148,7 +151,8 @@ fn registers_keep_their_field_widths_and_mirror_every_64_bytes() {
         0x8d02_000c, // lw v0, VI_V_INTR before any write
         0x2409_ffff, // addiu t1, zero, -1
     ];
-    for register in 0..14u32 {
+    // CTRL last: enabling the VI starts a line of the stored H_SYNC + 1.
+    for register in (1..14u32).chain([0]) {
         let offset = 4 * register;
         words.extend([
             0xad09_0000 | offset, // sw t1, register
@@ -170,7 +174,8 @@ fn registers_keep_their_field_widths_and_mirror_every_64_bytes() {
     assert_eq!(cpu.register(3), Some(0x00ff_ffff));
 
     // ares io.cpp field widths, plus libdragon's VI_CTRL dedither bit 16.
-    // A V_CURRENT store only acknowledges; the blank counter reads zero.
+    // A V_CURRENT store only acknowledges. The CTRL store starts line zero,
+    // which lasts 0x1000 clocks, so the counter still reads zero.
     let expected = [
         0x0001_ffff,
         0x00ff_ffff,
@@ -548,7 +553,8 @@ fn line_1_follows_the_five_step_leap_pattern() {
     words[9] = 0x3c09_0c20; // lui t1, $0c20 (H_SYNC_LEAP upper half)
     words.extend([0x1000_ffff, 0]); // idle
     let mut machine = load(&words);
-    let mut clocks = FIRST_LINE_CLOCK;
+    // The inserted word moves the CTRL store to tick 24, video clock 12.
+    let mut clocks = 12 + 3094;
     for field in 0..7 {
         let line_1 = if field % 5 == 4 { 0xc20 } else { 0xc15 };
         let report = machine.run_to_field(u64::MAX).unwrap();

@@ -4903,14 +4903,21 @@ line. Guest time zero is the clock origin. The initial interval is 0x800
 clocks. A blank VI (CTRL type 0) holds the vertical counter at zero but
 continues horizontal timing at H_SYNC + 1 for RI refresh. With a zero
 horizontal total while blank, retain the comparator's 0x800-clock check
-as a fallback for unprogrammed timing. A CTRL store that turns a blank VI
-on starts a field at the store: line zero begins there and lasts H_SYNC + 1.
+as a fallback for unprogrammed timing; it applies only while blank. A CTRL
+store that turns a blank VI on starts a field at the store: line zero
+begins there and lasts H_SYNC + 1, keeping the field parity and leap
+counter.
 [Accu64 #1233](https://github.com/rcombs/Accu64/blob/165a09e81f4a26b0ef8cfff1f70ca0d927dbdf70/docs/qualification/timing-state.md#vi-short-restart)
-stopped an NTSC raster at line 64 for 0 to 4,096 Count. After every hold,
-CURRENT next read 2 one programmed line after the enable, and the field
-wrapped 783,485–783,632 Count after it. Not modeled: after short holds
-CURRENT keeps its stopped value until that edge, and holds of 256–2,752
-Count add an edge to zero within 108 Count of the enable. An
+stopped an NTSC raster at CURRENT 128 (line 64) for 0 to 4,096 Count.
+After every hold, CURRENT next read 2 one programmed line after the
+enable, and the field wrapped 783,485–783,632 Count after it. Longer holds,
+including a VI that stayed off since reset, are inferred to match the
+4,096-Count arm. Not modeled: after short holds CURRENT keeps its stopped
+value until that edge, and holds of 256–2,752 Count add an edge to zero
+within 108 Count of the enable. With a zero H_SYNC, the enable moves the
+next line start earlier than the blank fallback had scheduled; a
+cartridge field request that already chose its stop then ends at the
+later tick, which affects host pacing only. An
 active line start increments the 9-bit line. When the half-line (line × 2 +
 field) exceeds V_SYNC, the line wraps to zero, the field toggles when V_SYNC is
 even, and the five-step leap counter advances. The line at half the V_VIDEO
