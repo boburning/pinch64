@@ -264,21 +264,50 @@ impl Rsp {
         )
     }
 
-    pub(crate) fn cpu_clock_tick(&mut self, dpc: &mut dyn DpcPort) -> Result<(), ExecutionExit> {
+    pub(crate) fn cpu_clock_tick(
+        &mut self,
+        dpc: &mut dyn DpcPort,
+        #[cfg(feature = "rsp-phase-probe")] mut sample: Option<crate::rsp_profile::ClockSample>,
+    ) -> Result<(), ExecutionExit> {
+        #[cfg(feature = "rsp-phase-probe")]
+        if let Some(sample) = &mut sample {
+            sample.mark(crate::rsp_profile::Mark::BusReady);
+        }
         // An interlock or a taken branch's idle cycle uses this tick.
-        if self
+        let waiting = self
             .pipeline
-            .wait(Operands::decode(self.memory.instruction(self.pc)))
-        {
+            .wait(Operands::decode(self.memory.instruction(self.pc)));
+        #[cfg(feature = "rsp-phase-probe")]
+        if let Some(sample) = &mut sample {
+            sample.mark(crate::rsp_profile::Mark::WaitDone);
+        }
+        if waiting {
             self.clock = ExecutionClock::CpuRetirement {
                 tick_pending: false,
             };
+            #[cfg(feature = "rsp-phase-probe")]
+            if let Some(sample) = sample {
+                sample.finish(crate::rsp_profile::ClockEnd::Stalled);
+            }
             return Ok(());
         }
-        let result = self.step(dpc);
+        let result = self.step(
+            dpc,
+            #[cfg(feature = "rsp-phase-probe")]
+            sample.as_mut(),
+        );
         self.clock = ExecutionClock::CpuRetirement {
             tick_pending: result.is_err(),
         };
+        #[cfg(feature = "rsp-phase-probe")]
+        if let Some(sample) = sample {
+            let outcome = if result.is_ok() {
+                crate::rsp_profile::ClockEnd::Retired
+            } else {
+                crate::rsp_profile::ClockEnd::Rejected
+            };
+            sample.finish(outcome);
+        }
         result
             .map(|_| ())
             .map_err(|UnsupportedInstruction { pc, word }| {
@@ -298,7 +327,11 @@ impl Rsp {
             };
         }
         for retired in 0..budget {
-            let step = self.step(dpc);
+            let step = self.step(
+                dpc,
+                #[cfg(feature = "rsp-phase-probe")]
+                None,
+            );
             if step.is_ok() && dpc.output_pending() {
                 return RspRunReport {
                     exit: RspExit::RdpOutputPending,
@@ -333,7 +366,13 @@ impl Rsp {
         }
     }
 
-    fn step(&mut self, dpc: &mut dyn DpcPort) -> Result<bool, UnsupportedInstruction> {
+    fn step(
+        &mut self,
+        dpc: &mut dyn DpcPort,
+        #[cfg(feature = "rsp-phase-probe")] mut sample: Option<
+            &mut crate::rsp_profile::ClockSample,
+        >,
+    ) -> Result<bool, UnsupportedInstruction> {
         let pc = self.pc;
         let word = self.memory.instruction(pc);
         let unsupported = UnsupportedInstruction { pc, word };
@@ -355,6 +394,10 @@ impl Rsp {
         let mut taken = false;
         let mut broke = false;
 
+        #[cfg(feature = "rsp-phase-probe")]
+        if let Some(sample) = &mut sample {
+            sample.mark(crate::rsp_profile::Mark::BeforeDispatch);
+        }
         match opcode {
             0 if word & 63 == 0x0d => broke = true,
             0 => {
@@ -563,12 +606,24 @@ impl Rsp {
             _ => return Err(unsupported),
         }
 
+        #[cfg(feature = "rsp-phase-probe")]
+        if let Some(sample) = &mut sample {
+            sample.dispatched(word);
+        }
         self.pc = self.resume_pc.unwrap_or(slot_pc);
         self.resume_pc = next_slot;
         let taken_slot = std::mem::replace(&mut self.taken_slot, taken);
         // The manual test driver counts instructions, not cycles.
         if !self.manually_clocked() {
+            #[cfg(feature = "rsp-phase-probe")]
+            if let Some(sample) = &mut sample {
+                sample.mark(crate::rsp_profile::Mark::BeforeIssue);
+            }
             self.pipeline.issue(Operands::decode(word), taken_slot);
+            #[cfg(feature = "rsp-phase-probe")]
+            if let Some(sample) = sample {
+                sample.mark(crate::rsp_profile::Mark::IssueDone);
+            }
         }
         self.halted |= self.single_step || broke;
         if self.halted {

@@ -129,6 +129,11 @@ impl SpDma {
         let Some(active) = &mut self.active else {
             return;
         };
+        #[cfg(feature = "rsp-phase-probe")]
+        let _sample = crate::rsp_profile::dma_start(
+            active.ticks_to_beat == 1,
+            matches!(active.direction, Direction::ToRdram),
+        );
         active.ticks_to_beat -= 1;
         if active.ticks_to_beat != 0 {
             return;

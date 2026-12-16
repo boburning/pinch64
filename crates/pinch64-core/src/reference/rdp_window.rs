@@ -91,16 +91,25 @@ impl Machine {
                 .rsp
                 .as_ref()
                 .is_some_and(|rsp| rsp.cpu_clock_tick_due(next_tick))
-                && let Some((rsp, bus)) = self.rsp_with_dpc()
-                && (rsp
-                    .cpu_clock_tick(&mut DrawDpc {
-                        bus,
-                        window: &mut window,
-                    })
-                    .is_err()
-                    || window.joined)
             {
-                break;
+                #[cfg(feature = "rsp-phase-probe")]
+                let sample =
+                    crate::rsp_profile::clock_start(crate::rsp_profile::ClockSource::DrawWindow);
+                if let Some((rsp, bus)) = self.rsp_with_dpc()
+                    && (rsp
+                        .cpu_clock_tick(
+                            &mut DrawDpc {
+                                bus,
+                                window: &mut window,
+                            },
+                            #[cfg(feature = "rsp-phase-probe")]
+                            sample,
+                        )
+                        .is_err()
+                        || window.joined)
+                {
+                    break;
+                }
             }
         }
         RdpDrawProgress {

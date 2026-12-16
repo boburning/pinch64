@@ -11,11 +11,66 @@
 #include "rdp_device.hpp"
 
 #include <algorithm>
+#include <array>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <mutex>
 #include <new>
 #include <vector>
+
+struct HostWaitTrace
+{
+	using Clock = std::chrono::steady_clock;
+
+	struct Interval
+	{
+		uint64_t count = 0;
+		uint64_t ns = 0;
+
+		void record(Clock::time_point started)
+		{
+			count++;
+			ns += std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - started).count();
+		}
+	};
+
+	bool enabled = std::getenv("PINCH64_RDP_WAIT_ATTRIBUTION") != nullptr;
+	uint64_t prefix_fields = []() {
+		const char *value = std::getenv("PINCH64_RDP_WAIT_PREFIX_VI");
+		return value ? std::strtoull(value, nullptr, 10) : 0;
+	}();
+	unsigned pending = 0;
+	uint64_t commands = 0;
+	uint64_t explicit_flushes = 0;
+	std::array<Interval, 4> waits{};
+	Interval scanout;
+
+	void enqueued(unsigned opcode)
+	{
+		if (!enabled)
+			return;
+		commands++;
+		if ((opcode >= 8 && opcode <= 15) || opcode == 0x24 || opcode == 0x25 || opcode == 0x36)
+			pending |= 1;
+		if (opcode == 0x30 || opcode == 0x33 || opcode == 0x34)
+			pending |= 2;
+	}
+
+	void report(const char *window) const
+	{
+		if (!enabled)
+			return;
+		auto n = [](uint64_t value) { return static_cast<unsigned long long>(value); };
+		std::fprintf(stderr,
+		             "RDP_HOST_WAIT window=%s vi=%llu scanout_ns=%llu commands=%llu explicit_flushes=%llu other_count=%llu other_ns=%llu draw_count=%llu draw_ns=%llu load_count=%llu load_ns=%llu mixed_count=%llu mixed_ns=%llu\n",
+		             window, n(scanout.count), n(scanout.ns), n(commands), n(explicit_flushes),
+		             n(waits[0].count), n(waits[0].ns), n(waits[1].count), n(waits[1].ns),
+		             n(waits[2].count), n(waits[2].ns), n(waits[3].count), n(waits[3].ns));
+	}
+};
 
 struct p64_rdp
 {
@@ -25,6 +80,7 @@ struct p64_rdp
 	size_t hidden_rdram_size = 0;
 	bool host_access = false;
 	bool processor_work_pending = false;
+	HostWaitTrace trace;
 
 	// Each mapping still performs its own host cache maintenance. Reuse only
 	// the completed processor wait while no operation can enqueue more work.
@@ -32,7 +88,13 @@ struct p64_rdp
 	{
 		if (processor_work_pending)
 		{
+			const auto started = trace.enabled ? HostWaitTrace::Clock::now() : HostWaitTrace::Clock::time_point{};
 			processor->idle();
+			if (trace.enabled)
+			{
+				trace.waits[trace.pending].record(started);
+				trace.pending = 0;
+			}
 			processor_work_pending = false;
 		}
 	}
@@ -134,6 +196,7 @@ extern "C" void p64_rdp_destroy(p64_rdp *rdp)
 			rdp->processor->idle();
 		rdp->processor.reset();
 		rdp->device.wait_idle();
+		rdp->trace.report("total");
 	}
 	catch (...)
 	{
@@ -153,6 +216,7 @@ extern "C" int p64_rdp_enqueue(p64_rdp *rdp, const uint32_t *words, unsigned num
 		// Enqueue can fail after handing off work to the processor.
 		rdp->processor_work_pending = true;
 		rdp->processor->enqueue_command(num_words, words);
+		rdp->trace.enqueued((words[0] >> 24) & 63);
 		return P64_RDP_OK;
 	}
 	catch (...)
@@ -169,6 +233,8 @@ extern "C" int p64_rdp_flush_commands(p64_rdp *rdp)
 	{
 		rdp->processor_work_pending = true;
 		rdp->processor->flush();
+		if (rdp->trace.enabled)
+			rdp->trace.explicit_flushes++;
 		return P64_RDP_OK;
 	}
 	catch (...)
@@ -337,6 +403,7 @@ extern "C" int p64_rdp_scanout(p64_rdp *rdp, uint8_t *out_rgba, size_t capacity,
 		unsigned w = 0, h = 0;
 		// Scanout and frame rotation can submit work, including on an error path.
 		rdp->processor_work_pending = true;
+		const auto started = rdp->trace.enabled ? HostWaitTrace::Clock::now() : HostWaitTrace::Clock::time_point{};
 		rdp->processor->scanout_sync(colors, w, h);
 		// Each scanout ends a Granite frame context. Apart from Device::wait_idle, which
 		// runs only at destruction, Granite recycles command pools and staging memory and
@@ -344,6 +411,13 @@ extern "C" int p64_rdp_scanout(p64_rdp *rdp, uint8_t *out_rgba, size_t capacity,
 		// Without this, every field's scanout and coherency resources stay live until
 		// destruction. RDP work submitted while no field starts still does not rotate.
 		rdp->processor->begin_frame_context();
+		if (rdp->trace.enabled)
+		{
+			rdp->trace.scanout.record(started);
+			rdp->trace.pending = 0;
+			if (rdp->trace.scanout.count == rdp->trace.prefix_fields)
+				rdp->trace.report("prefix");
+		}
 		*width = w;
 		*height = h;
 		size_t bytes = size_t(w) * h * sizeof(RDP::RGBA);

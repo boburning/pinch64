@@ -185,7 +185,15 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     let mut pcm = Sha256::new();
     let mut audio_frames = 0usize;
     let mut audio_incomplete = false;
+    #[cfg(feature = "rsp-phase-probe")]
+    let profile = rsp_profile_config(options.fields)?;
     for index in 0..options.fields {
+        #[cfg(feature = "rsp-phase-probe")]
+        if let Some((start, stride, seed)) = profile
+            && start == index
+        {
+            pinch64_core::rsp_profile::start(stride, seed);
+        }
         let run_reference = |session: &mut CartridgeSession| match &script {
             Some(script) => {
                 let field = u64::from(index);
@@ -273,6 +281,8 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             break;
         }
     }
+    #[cfg(feature = "rsp-phase-probe")]
+    pinch64_core::rsp_profile::report();
 
     // `None` marks a range that is not observable guest memory, such as one
     // outside RDRAM. The report still lists it, and the command fails.
@@ -523,6 +533,33 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     } else {
         ExitCode::SUCCESS
     })
+}
+
+#[cfg(feature = "rsp-phase-probe")]
+fn rsp_profile_config(fields: u32) -> Result<Option<(u32, u32, u64)>, String> {
+    fn number(name: &str) -> Result<Option<u64>, String> {
+        std::env::var_os(name)
+            .map(|value| {
+                value
+                    .to_str()
+                    .and_then(|number| number.parse().ok())
+                    .ok_or_else(|| format!("{name} must be a decimal integer"))
+            })
+            .transpose()
+    }
+
+    let Some(start) = number("PINCH64_RSP_PHASE_PROFILE_FROM")? else {
+        return Ok(None);
+    };
+    if start >= u64::from(fields) {
+        return Err("PINCH64_RSP_PHASE_PROFILE_FROM must precede the last field request".into());
+    }
+    let stride = number("PINCH64_RSP_PHASE_PROFILE_STRIDE")?.unwrap_or(1024);
+    if !(8..=65_536).contains(&stride) {
+        return Err("PINCH64_RSP_PHASE_PROFILE_STRIDE must be in 8..=65536".into());
+    }
+    let seed = number("PINCH64_RSP_PHASE_PROFILE_SEED")?.unwrap_or(1);
+    Ok(Some((start as u32, stride as u32, seed)))
 }
 
 /// The halt's kind, plus the machine stop or renderer error behind it.

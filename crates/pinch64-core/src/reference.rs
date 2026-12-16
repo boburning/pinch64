@@ -112,14 +112,22 @@ impl Machine {
                 .rsp
                 .as_ref()
                 .is_some_and(crate::rsp::Rsp::cpu_clock_tick_pending)
-                && let Some((rsp, mut dpc)) = self.rsp_with_dpc()
             {
-                if let Err(exit) = rsp.cpu_clock_tick(&mut dpc) {
-                    break exit;
-                }
-                // The retry may submit RDP work before another CPU instruction.
-                if self.rdp_output_pending() {
-                    continue;
+                #[cfg(feature = "rsp-phase-probe")]
+                let sample =
+                    crate::rsp_profile::clock_start(crate::rsp_profile::ClockSource::Retry);
+                if let Some((rsp, mut dpc)) = self.rsp_with_dpc() {
+                    if let Err(exit) = rsp.cpu_clock_tick(
+                        &mut dpc,
+                        #[cfg(feature = "rsp-phase-probe")]
+                        sample,
+                    ) {
+                        break exit;
+                    }
+                    // The retry may submit RDP work before another CPU instruction.
+                    if self.rdp_output_pending() {
+                        continue;
+                    }
                 }
             }
             if self.advance_cpu_stall() {
@@ -426,10 +434,17 @@ impl Machine {
             .rsp
             .as_ref()
             .is_some_and(|rsp| rsp.cpu_clock_tick_due(time))
-            && let Some((rsp, mut dpc)) = self.rsp_with_dpc()
         {
-            rsp.cpu_clock_tick(&mut dpc)?;
-            return Ok(true);
+            #[cfg(feature = "rsp-phase-probe")]
+            let sample = crate::rsp_profile::clock_start(crate::rsp_profile::ClockSource::Ordinary);
+            if let Some((rsp, mut dpc)) = self.rsp_with_dpc() {
+                rsp.cpu_clock_tick(
+                    &mut dpc,
+                    #[cfg(feature = "rsp-phase-probe")]
+                    sample,
+                )?;
+                return Ok(true);
+            }
         }
         Ok(false)
     }
