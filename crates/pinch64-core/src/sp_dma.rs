@@ -11,11 +11,12 @@ const LENGTH_MASK: u32 = 0x0ff8;
 const COUNT_MASK: u32 = 0x000f_f000;
 const SKIP_MASK: u32 = 0xff80_0000;
 pub(crate) const BEAT_BYTES: u32 = 8;
-// Eight bytes per two CPU ticks within a row. Accu64's Cause-only 1 x 2,048
-// band leaves little room above it, and #1038's totals and #1039's BUSY
-// polls point to a faster beat (docs/ARCHITECTURE.md). Contention is not
-// modeled.
+// Five eight-byte beats per nine CPU ticks within a row: two ticks apart,
+// with every fifth interval one tick. Accu64 #1038's totals and #1039's
+// BUSY polls point to about 1.8 ticks per beat (docs/ARCHITECTURE.md).
+// Contention is not modeled.
 const BEAT_TICKS: u8 = 2;
+const BEATS_PER_SHORT_INTERVAL: u32 = 5;
 // Accu64 SBR1 with VI format disabled: the RSP's DMEM load returns the
 // first word of an eight-byte RD_LEN at gap 16, not 15 (other observers,
 // schedules and harnesses see 15–21; docs/ARCHITECTURE.md), so the first
@@ -163,10 +164,19 @@ impl SpDma {
         });
     }
 
+    /// Ticks from beat `beat` of a row (counted from zero) to the next.
+    fn beat_interval(beat: u32) -> u8 {
+        if (beat + 1).is_multiple_of(BEATS_PER_SHORT_INTERVAL) {
+            BEAT_TICKS - 1
+        } else {
+            BEAT_TICKS
+        }
+    }
+
     /// Ticks from a row's last beat to the next row's first beat.
     fn next_row_ticks(row_length: u32) -> u8 {
-        let beats = row_length / BEAT_BYTES + 1;
-        let since_first = (beats - 1).saturating_mul(u32::from(BEAT_TICKS));
+        let intervals = row_length / BEAT_BYTES;
+        let since_first = intervals * u32::from(BEAT_TICKS) - intervals / BEATS_PER_SHORT_INTERVAL;
         u32::from(ROW_TICKS)
             .saturating_sub(since_first)
             .max(u32::from(BEAT_TICKS)) as u8
@@ -191,7 +201,8 @@ impl SpDma {
             return None;
         }
         let row_length = active.row_length;
-        active.ticks_to_beat = BEAT_TICKS;
+        let beat = (row_length - (self.current.length & LENGTH_MASK)) / BEAT_BYTES;
+        active.ticks_to_beat = Self::beat_interval(beat);
         let sp = memory.dma_beat(self.current.sp);
         let range = layout.range(
             crate::PhysicalAddress(self.current.dram),
