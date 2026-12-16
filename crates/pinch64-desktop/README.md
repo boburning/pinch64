@@ -444,7 +444,7 @@ step wait until it ends, so all of a step's fields see the same pad states.
 | `restore` | Load the specified checkpoint and start a new timeline. See below. |
 | `{"op":"observe"}` | The next `field`, `focus`, `halted` (the last halt, until reset or restore), the last presented `image` serial and `image_field`, each port's `device`, OS `path` (for an OS-level pad, its device node), owning `pad`, `sdl` state and `rumble`, whoever owns the pad (all `null` for an empty port), each of the client's pads' `requested` and `sdl` state, `audio` (see below) and `files` (see below). |
 | `{"op":"read_memory","address":A,"length":L}` | `L` (1–4096) bytes of guest physical memory at `A`, as hex, through the core's observation interface. |
-| `{"op":"screenshot","path":P}` | Saves the presented image as BMP at the absolute path `P`, replacing any file there, and reports its `image` serial and `image_field`. Refused before any image was presented. |
+| `{"op":"screenshot","path":P}` | Saves the presented image as BMP at the absolute path `P`, replacing any file there, and reports `"stage": "presented_window"` with its `image` serial and `image_field`. Refused before any image was presented. |
 | `{"op":"quit"}` | Ends the run and reports final `files` and any shutdown errors. |
 
 Successful `hello`, `observe`, `read_memory` and `screenshot` replies and each
@@ -482,7 +482,8 @@ file write. Immediately after restore, the machine can hold older bytes
 than the file on disk. Check `files` for write errors and conflicts.
 
 When `hello.scanout_digest` is true, `{"op":"observe","scanout_digest":true}`
-returns `scanout_digest` for the last completed request. It matches the
+returns `scanout_digest` for the last completed request, with
+`"scanout_stage": "renderer_scanout"`. It matches the
 third trace column before window scaling, for example `640x480:` followed
 by the lowercase SHA-256 of the row-major XRGB8888 pixels in little-endian
 order. JSON null corresponds to `-` or no completed request on this
@@ -490,6 +491,14 @@ timeline. A window can still show an older `image` when this value is null.
 Omission or false skips the hash and reply field. Request the state and
 scanout digests together to compare a restored boundary after the trace
 ends. You can include save digests in the same observation.
+
+Captures come from three stages. `read_memory` returns guest framebuffer
+bytes from RDRAM at the observed boundary. `scanout_digest` is the
+`renderer_scanout`: the renderer's VI output for the last completed request,
+before window scaling, and null when that request produced none. A
+`screenshot` is the `presented_window`: the window contents as last
+presented, scaled and letterboxed, from the field in its `image_field`, which
+can be older than the last request.
 
 Use matching builds, content, initial media, renderer and device. Compare
 corresponding guest boundaries across a restore using the receipt and guest

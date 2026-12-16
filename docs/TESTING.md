@@ -1011,7 +1011,9 @@ cargo run --locked --release -p pinch64-headless --features rdp -- cartridge run
 The JSON form is `{"format": "pinch64-cartridge-run", "version": 2, ...}` with
 `pinch64_version`, `host` (`os`, `arch`), `cartridge_sha256`, `renderer` (device description or `null`),
 `requested_fields`, `fields[]` (`index`, `outcome`, `ticks`, `scanout`:
-`null` or `{width, height, rgb_sha256}`, `audio`: `null` or `{frames,
+`null` or `{stage, width, height, rgb_sha256}`, where `stage` is
+`renderer_scanout`, the renderer's VI output produced by that request before
+any host scaling; guest framebuffer bytes are reported only by `memory[]`, `audio`: `null` or `{frames,
 clock_hz, clocks_per_sample, segments, pcm_sha256, incomplete}`), `audio` (`frames`,
 `pcm_sha256`, `incomplete` for the whole run), `halt` (`null` or `{kind,
 detail, pc, ticks}`; `ticks` is the guest time in nominal CPU ticks, memory

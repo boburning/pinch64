@@ -1546,6 +1546,7 @@ mod rendered {
         assert_eq!(fields.len(), 3);
         for (index, field) in fields.iter_mut().enumerate() {
             assert_eq!(field["outcome"], "field");
+            assert_eq!(field["scanout"]["stage"], "renderer_scanout");
             assert_eq!(field["scanout"]["width"], WIDTH);
             let draws = field.as_object_mut().unwrap().remove("rdp_draws").unwrap();
             let targets = if index == 0 {
