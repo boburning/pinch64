@@ -122,10 +122,10 @@ struct Timed {
     covered: usize,
     /// RSP clocks from entry through the last issue, the same on both paths.
     clocks: u64,
-    exit: Exit,
-    /// The next sequential PC: after the delay slot, or after the last word.
-    sequential_pc: u16,
-    /// Exit pipelines when the branch is not taken and when it is.
+    /// Indexed by the generated condition. Only conditional branches
+    /// distinguish the outcomes. Register jumps supply their PC at run time.
+    targets: [Option<u16>; 2],
+    /// Both entries for an unconditional jump include the taken-slot wait.
     pipelines: [Pipeline; 2],
     /// The position of its code in the PC slot's [`Blocks::code`], once
     /// compiled. Valid until [`Blocks::clear`], which drops this entry too.
@@ -212,8 +212,10 @@ impl Host for BlockHost<'_> {
 struct Plan {
     code: CompiledBlock,
     calls: Vec<Call>,
+    runs: u64,
     // One guest word can emit several operations, or none.
-    scalar: usize,
+    has_scalar: bool,
+    generated: usize,
     products: usize,
     sums: usize,
     selections: usize,
@@ -229,19 +231,27 @@ struct Code {
 impl Code {
     /// Called only after checking IMEM and the clock window, with no live
     /// call into this code. Count host runs, including speculative leads.
+    #[inline]
     fn prepare(&mut self, pc: u16, stats: &mut RspBlockStats) -> &Plan {
         if self.until_promotion != 0 {
             self.until_promotion -= 1;
-            // Try just once. A refusal keeps the original callable plan.
-            if self.until_promotion == 0
-                && let Some(plan) = Plan::compile(pc, &self.words, true)
-            {
-                self.plan = plan;
-                stats.compiled += 1;
-                stats.promotions += 1;
+            if self.until_promotion == 0 {
+                self.promote(pc, stats);
             }
         }
+        self.plan.runs += 1;
         &self.plan
+    }
+
+    // Try just once. A refusal keeps the original callable plan.
+    #[cold]
+    fn promote(&mut self, pc: u16, stats: &mut RspBlockStats) {
+        if let Some(plan) = Plan::compile(pc, &self.words, true) {
+            self.plan.add_work(stats);
+            self.plan = plan;
+            stats.compiled += 1;
+            stats.promotions += 1;
+        }
     }
 }
 
@@ -250,7 +260,9 @@ pub(crate) struct Blocks {
     entries: Vec<Vec<Entry>>,
     code: Vec<Vec<Code>>,
     count: usize,
-    stats: RspBlockStats,
+    // Live plans contribute their runs and word counts on inspection.
+    // Keep all other counters and the work of retired plans here.
+    totals: RspBlockStats,
     tracking: Option<Box<IssueTracking>>,
 }
 
@@ -263,7 +275,7 @@ impl Default for Blocks {
             code: Vec::new(),
             count: 0,
             tracking: None,
-            stats: RspBlockStats {
+            totals: RspBlockStats {
                 enabled: cfg!(test),
                 ..Default::default()
             },
@@ -273,10 +285,10 @@ impl Default for Blocks {
 
 impl Blocks {
     pub(crate) fn set_enabled(&mut self, enabled: bool) {
-        if self.stats.enabled == enabled {
+        if self.totals.enabled == enabled {
             return;
         }
-        self.stats.enabled = enabled;
+        self.totals.enabled = enabled;
         if !enabled {
             self.clear();
         }
@@ -318,10 +330,15 @@ impl Blocks {
     }
 
     pub(crate) fn stats(&self) -> RspBlockStats {
-        self.stats
+        let mut stats = self.totals;
+        for code in self.code.iter().flatten() {
+            code.plan.add_work(&mut stats);
+        }
+        stats
     }
 
     fn clear(&mut self) {
+        self.totals = self.stats();
         self.entries.clear();
         self.code.clear();
         self.count = 0;
@@ -330,7 +347,7 @@ impl Blocks {
     fn reserve(&mut self) {
         if self.count >= MAX_ENTRIES {
             self.clear();
-            self.stats.flushes += 1;
+            self.totals.flushes += 1;
         }
         if self.entries.is_empty() {
             let slots = usize::from(Rsp::PC_MASK >> 2) + 1;
@@ -359,7 +376,7 @@ impl Blocks {
         } else {
             0
         };
-        self.stats.compiled += 1;
+        self.totals.compiled += 1;
         self.count += 1;
         self.code[index].push(Code {
             words: words.into(),
@@ -425,6 +442,21 @@ fn transfer(word: u32) -> Option<Transfer> {
 }
 
 impl Plan {
+    // Every run executes all covered words. Count it once, then expand
+    // host work on inspection or before losing the plan. Committed issues
+    // still need to follow lead rollback in execution order.
+    fn add_work(&self, stats: &mut RspBlockStats) {
+        stats.runs += self.runs;
+        if self.has_scalar {
+            stats.segment_calls += self.runs;
+        }
+        stats.product_words += self.runs * self.products as u64;
+        stats.sum_words += self.runs * self.sums as u64;
+        stats.select_words += self.runs * self.selections as u64;
+        stats.transfer_words += self.runs * self.transfers as u64;
+        stats.interpreted += self.runs * self.calls.len() as u64;
+    }
+
     fn compile(pc: u16, words: &[u32], promote: bool) -> Option<Self> {
         let mut calls = Vec::new();
         let mut operations = Vec::new();
@@ -486,7 +518,9 @@ impl Plan {
         Some(Self {
             code,
             calls,
-            scalar,
+            runs: 0,
+            has_scalar: scalar > 0,
+            generated: scalar + products + sums + selections + transfers,
             products,
             sums,
             selections,
@@ -739,10 +773,16 @@ fn build(rsp: &Rsp, pipeline: &Pipeline) -> Entry {
         for &word in &words[..body] {
             clocks += issue(&mut exit_pipeline, word, false);
         }
+        let (targets, unconditional) = match exit {
+            Exit::Sequential => ([Some(pc); 2], false),
+            Exit::Branch(target) => ([Some(pc), Some(target)], false),
+            Exit::Jump(target) => ([Some(target); 2], true),
+            Exit::Register => ([None; 2], true),
+        };
         let mut pipelines = [exit_pipeline.clone(), exit_pipeline];
         if has_slot {
-            let [not_taken, taken] = &mut pipelines;
-            let slot_clocks = issue(not_taken, words[body], false);
+            let [otherwise, taken] = &mut pipelines;
+            let slot_clocks = issue(otherwise, words[body], unconditional);
             // A taken slot differs only in the idle clock after it.
             let taken_clocks = issue(taken, words[body], true);
             debug_assert_eq!(slot_clocks, taken_clocks);
@@ -751,8 +791,7 @@ fn build(rsp: &Rsp, pipeline: &Pipeline) -> Entry {
         Some(Timed {
             covered,
             clocks,
-            exit,
-            sequential_pc: pc,
+            targets,
             pipelines,
             code: None,
         })
@@ -781,7 +820,7 @@ impl Rsp {
     pub(super) fn try_block(&mut self, blocks: &mut Blocks, available: u64) -> Option<u64> {
         debug_assert!(self.resume_pc.is_none() && !self.taken_slot);
         debug_assert!(may_start(self.memory.instruction(self.pc)));
-        if !blocks.stats.enabled || available < MIN_WORDS as u64 {
+        if !blocks.totals.enabled || available < MIN_WORDS as u64 {
             return None;
         }
         let mut index = usize::from(self.pc >> 2);
@@ -804,7 +843,7 @@ impl Rsp {
             Some(position) => position,
             None => {
                 blocks.reserve();
-                blocks.stats.builds += 1;
+                blocks.totals.builds += 1;
                 blocks.entries[index].push(build(self, &self.pipeline));
                 blocks.entries[index].len() - 1
             }
@@ -847,40 +886,23 @@ impl Rsp {
         let status = u32::from(self.status());
         let mut pc = self.pc;
         let pipeline = loop {
-            let plan = blocks.code[index][code].prepare(pc, &mut blocks.stats);
-            blocks.stats.segment_calls += u64::from(plan.scalar > 0);
-            blocks.stats.product_words += plan.products as u64;
-            blocks.stats.sum_words += plan.sums as u64;
-            blocks.stats.select_words += plan.selections as u64;
-            blocks.stats.transfer_words += plan.transfers as u64;
-            blocks.stats.interpreted += plan.calls.len() as u64;
+            let plan = blocks.code[index][code].prepare(pc, &mut blocks.totals);
             let mut host = BlockHost {
                 vector: &mut self.vector,
                 memory: &mut self.memory,
                 calls: &plan.calls,
             };
             let outcome = plan.code.run(&mut self.registers, &mut host, status);
-            let taken = match block.exit {
-                Exit::Sequential => false,
-                Exit::Branch(_) => outcome.taken,
-                Exit::Jump(_) | Exit::Register => true,
-            };
-            pc = match block.exit {
-                _ if !taken => block.sequential_pc,
-                Exit::Branch(target) | Exit::Jump(target) => target,
-                _ => outcome.target as u16 & Self::PC_MASK,
-            };
+            let path = usize::from(outcome.taken);
+            pc = block.targets[path].unwrap_or(outcome.target as u16 & Self::PC_MASK);
             if let Some(tracking) = &mut blocks.tracking {
                 let issued = &mut tracking.counts;
-                let generated =
-                    plan.scalar + plan.products + plan.sums + plan.selections + plan.transfers;
-                issued.generated += generated as u64;
+                issued.generated += plan.generated as u64;
                 issued.helpers += plan.calls.len() as u64;
-                issued.jumps += (block.covered - generated - plan.calls.len()) as u64;
+                issued.jumps += (block.covered - plan.generated - plan.calls.len()) as u64;
             }
-            blocks.stats.runs += 1;
             elapsed += block.clocks;
-            let pipeline = &block.pipelines[usize::from(taken)];
+            let pipeline = &block.pipelines[path];
             let remaining = available - elapsed;
             if remaining < MIN_WORDS as u64 {
                 break pipeline;
@@ -898,7 +920,7 @@ impl Rsp {
         self.pc = pc;
         self.pipeline.clone_from(pipeline);
         self.publication_owed = false;
-        blocks.stats.clocks += elapsed;
+        blocks.totals.clocks += elapsed;
         Some(elapsed)
     }
 }
