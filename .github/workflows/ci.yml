@@ -230,9 +230,12 @@ jobs:
         # The scenes read back pixels, Z and hidden coverage after CPU and DMA writes.
         shell: bash
         run: |
-          scenes=(cargo test --locked -p pinch64-headless --features rdp,native-cpu --test cartridge_run -- scene coverage_restore --nocapture)
-          PARALLEL_RDP_ALLOW_EXTERNAL_HOST=0 "${scenes[@]}" 2>&1 | tee mirrored.log
-          grep -q "RDRAM mirrored" mirrored.log
+          # The filter selects the authored scene, the libdragon scene and CVR1.
+          scenes=(cargo test --locked -p pinch64-headless --features "rdp,native-cpu" --test cartridge_run -- scene coverage_restore --nocapture)
+          log="$RUNNER_TEMP/mirrored.log"
+          PARALLEL_RDP_ALLOW_EXTERNAL_HOST=0 "${scenes[@]}" 2>&1 | tee "$log"
+          test "$(grep -c "RDRAM mirrored" "$log")" -eq 3
+          if grep -q "RDRAM imported" "$log"; then exit 1; fi
           PINCH64_RDP_DEFER=0 "${scenes[@]}"
       - name: Show the effective SDL configuration
         if: steps.scope.outputs.native != 'false'

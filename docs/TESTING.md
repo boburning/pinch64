@@ -362,9 +362,10 @@ changed input or audio. Pair readback changes with a
 [CVR1 coverage control](https://github.com/rcombs/Accu64/blob/8dd51ed714a91d6433e3308465411640b1952449/docs/qualification/rdp-texture.md#L1636-L1675)
 where identical visible bytes can yield different later rendering.
 The ported CVR1 case runs with
-`cargo test --locked -p pinch64-headless --features rdp --test cartridge_run coverage_restore`. CI also runs it and
-the rendered scenes with `PARALLEL_RDP_ALLOW_EXTERNAL_HOST=0` (mirrored
-RDRAM) and with `PINCH64_RDP_DEFER=0` (immediate publication).
+`cargo test --locked -p pinch64-headless --features rdp --test cartridge_run coverage_restore`.
+CI also runs it and the rendered scenes with
+`PARALLEL_RDP_ALLOW_EXTERNAL_HOST=0` (mirrored RDRAM) and with
+`PINCH64_RDP_DEFER=0` (immediate publication).
 
 For CPU timing in SP local memory, run
 `cargo test --locked -p pinch64-core --features native-cpu --lib boot::tests::sp_clocks`.
