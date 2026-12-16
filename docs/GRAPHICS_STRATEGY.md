@@ -137,6 +137,19 @@ failure, mixed device types and real multi-adapter outcomes still need hosts
 that have them. Libretro tests frontend authority
 and negotiated refusal behavior separately.
 
+The standalone renderer's controls and where they apply (#8):
+
+| Control | Values | Applies |
+|---|---|---|
+| Device | Granite preference order, or `GRANITE_VULKAN_DEVICE_INDEX` | At creation. A snapshot restore keeps the device; a cold boot selects again. |
+| RDRAM memory path | Imported when the device offers host import within the caller's alignment, otherwise mirrored; `PARALLEL_RDP_ALLOW_EXTERNAL_HOST=0` forces mirroring | Each time a processor is built, at creation and rebuild. `DeviceInfo::rdram_imported` reports the result, which the desktop control session includes. |
+| Host texture uploads | `PINCH64_RDP_HOST_BLOCK` and `PINCH64_RDP_HOST_TILE`: unset is the device default, `1` host, `2` counted host, other values Vulkan | Each time a processor is built. |
+| Draw publication | `PINCH64_RDP_DEFER=0` publishes each submission; otherwise deferred | When the host renderer is created. |
+| Rendering scale | Native 1× only; no upscaling control exists | Fixed. |
+| VI output | Upstream default scanout options: all VI filters, no crop | Fixed; the guest's VI registers select the filters. |
+
+None of these changes live; a change needs a new renderer or a rebuild.
+
 Start Auto with a qualified device and native guest behavior. Evaluate
 the required profile per candidate, then choose tested optional fast paths
 and a compatible presenter. Keep the frontend's device choice authoritative
