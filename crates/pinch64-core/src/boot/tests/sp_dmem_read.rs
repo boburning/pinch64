@@ -328,6 +328,40 @@ fn a_watched_read_traps_before_requesting_the_port() {
     assert_eq!(busy_full(&mut m), 12);
 }
 
+#[test]
+fn a_refused_rsp_tick_is_retried_before_the_load() {
+    // Refuse an issue partway through the wait and on the last beat.
+    for (pc, tick) in [(19 * 4, 29), (25 * 4, 38)] {
+        let mut m = started(LW, false);
+        let start = m.cpu.time.ticks();
+        let sp = m.rsp.as_mut().unwrap();
+        for offset in (0..pc).step_by(4) {
+            assert!(sp.write_local_word(PhysicalAddress(DMEM + 0x1000 + offset), 0));
+        }
+        let fault = PhysicalAddress(DMEM + 0x1000 + pc);
+        assert!(sp.write_local_word(fault, u32::MAX));
+        assert!(sp.write_reg(PhysicalAddress(STATUS), 1));
+        let refused = RunReport {
+            exit: ExecutionExit::RspUnsupportedInstruction {
+                pc: pc as u16,
+                word: u32::MAX,
+            },
+            retired: 0,
+        };
+        assert_eq!(run_probe(&mut m, 1), refused);
+        assert_eq!(m.cpu.time.ticks(), start + tick);
+        assert_eq!(m.cpu.gpr[9], 17);
+        let stopped = m.state_digest();
+        m.restore(&crate::Snapshot::from_bytes(&m.snapshot_bytes(), &m).unwrap());
+        assert_eq!(run_probe(&mut m, 1), refused);
+        assert_eq!(m.state_digest(), stopped);
+        assert!(m.rsp.as_mut().unwrap().write_local_word(fault, 13)); // BREAK
+        assert_eq!(run_probe(&mut m, 1).retired, 1);
+        assert_eq!(m.cpu.gpr[9], 0xffff_ffff_89ab_cdef);
+        assert_eq!(m.cpu.time.ticks(), start + 39);
+    }
+}
+
 // A draw on the final DMA clock can leave the bus free while the
 // CPU still holds the fetched load. Publishing the draw comes first.
 #[cfg(feature = "rdp-output-window")]

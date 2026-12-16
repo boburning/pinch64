@@ -3818,8 +3818,10 @@ marker plus a zero byte precedes the programmed addresses and the visible
 address/length registers. The programmed and visible SP addresses are BE
 u16, and RDRAM addresses and the visible length are BE u32. A flag records
 whether a transfer is active and precedes direction, ticks to the next beat
-(one byte each), and the row length field (BE u32). Another flag indicates
-a queued request and precedes its direction and address/length registers.
+(one byte each), and the row length field (BE u32). While the active
+transfer holds the DMEM port, append `DMEM` and a zero byte. Another flag
+indicates a queued request and precedes its direction and address/length
+registers.
 The fingerprint omits the entire DMA extension at reset. It appends an
 `SPIR` marker plus a zero byte while an SP interrupt is pending.
 InterruptOnBreak is in the existing SP_STATUS field.
@@ -3931,6 +3933,10 @@ A pending instruction from an invalidated line appends `IFWD` and a
 zero. The cache digest already includes its bytes. The snapshot records
 the flag and requires a retained invalid line with the preceding Index
 Invalidate I and a same-line successor.
+An outstanding CPU DMEM read appends `DMRD`, a zero byte, then the
+fetched instruction and its accrued fetch stall in ticks (both BE u32).
+Snapshots preserve the same read through the last DMA beat until the
+CPU takes the grant.
 When any uncached RDRAM store service remains, append `STBF`, a zero
 and four one-byte remaining durations in half CPU clocks, oldest first.
 An expired entry contributes zero. Snapshots use the same four relative
