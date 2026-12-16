@@ -367,12 +367,14 @@ fn a_draw_refused_rsp_issue_counts_once_after_publication() {
 #[test]
 fn draw_admission_retains_dirty_pages_across_later_projection() {
     // WR_LEN at PClock 39 schedules the first beat 25 ticks later, at 64.
-    // DPC_END at 65 fetches the next rectangle after a second isolated
-    // local prefix. A beat into the color image stops the window at 63.
+    // The last three NOPs (65-68) issue after the beat as a second isolated
+    // local prefix, so the dirty page must survive that projection until
+    // DPC_END at 69 fetches the next rectangle. A beat into the color image
+    // stops the window at 63, before the beat.
     const DATA: [u8; 8] = [0xa1, 0xb2, 0xc3, 0xd4, 0x10, 0x20, 0x30, 0x40];
-    for (dma_at, expected_retired) in [(0x2010, 29), (0x3000, 27)] {
+    for (dma_at, expected_retired) in [(0x2010, 33), (0x3000, 27)] {
         let mut microcode = vec![0x2401_0007, 0x4081_1800, 0x2402_0030];
-        microcode.extend([0; 15]);
+        microcode.extend([0; 18]);
         microcode.push(0x4082_4800);
         let mut machine = setup(36, 0, &microcode);
         let rsp = machine.rsp.as_mut().unwrap();

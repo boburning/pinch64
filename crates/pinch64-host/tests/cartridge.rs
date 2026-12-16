@@ -1670,6 +1670,13 @@ mod rendered {
         }
     }
 
+    /// RSP loop that waits until the SP DMA mirror in COP0 $c6 reads clear.
+    const WAIT_FOR_SP_DMA: [u32; 3] = [
+        0x4006_3000, // MFC0 $6, SP_DMA_BUSY.
+        0x14c0_fffe, // BNE $6, $0, back to the MFC0.
+        0,
+    ];
+
     #[test]
     fn rsp_draws_preserve_framebuffer_and_dma_feedback() {
         const STRIDE: u32 = 32 * 2;
@@ -1749,12 +1756,7 @@ mod rendered {
             move_to_cop0(&mut rsp, 0, 0x20); // SP_MEM_ADDR.
             move_to_cop0(&mut rsp, 1, dma); // SP_DRAM_ADDR.
             move_to_cop0(&mut rsp, 3, 15); // SP_WR_LEN, two eight-byte beats.
-            rsp.extend([
-                0x4006_2000, // Wait while SP_STATUS reports DMA_BUSY.
-                0x30c6_0004,
-                0x14c0_fffd,
-                0,
-            ]);
+            rsp.extend(WAIT_FOR_SP_DMA);
             submit(&mut rsp, BLEND_LIST, blend.len());
             submit(&mut rsp, LOAD_LIST, load.len());
             rsp.push(0x0000_000d); // BREAK.
@@ -1888,12 +1890,7 @@ mod rendered {
             move_to_cop0(&mut rsp, 0, 0x20); // SP_MEM_ADDR.
             move_to_cop0(&mut rsp, 1, dma); // SP_DRAM_ADDR.
             move_to_cop0(&mut rsp, 3, 7); // SP_WR_LEN, one eight-byte beat.
-            rsp.extend([
-                0x4006_2000, // Wait while SP_STATUS reports DMA_BUSY.
-                0x30c6_0004,
-                0x14c0_fffd,
-                0,
-            ]);
+            rsp.extend(WAIT_FOR_SP_DMA);
             submit(&mut rsp, BLEND_LIST, blend.len());
             rsp.push(0x0000_000d); // BREAK.
 
