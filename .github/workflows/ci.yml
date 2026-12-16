@@ -119,9 +119,15 @@ jobs:
         # package): CMake and the development headers of its tested Ubuntu 24.04
         # build; SDL loads the libraries at run time. The Vulkan loader and Mesa
         # lavapipe run the paraLLEl-RDP fixtures.
+        shell: bash
         run: |
-          sudo apt-get update -q
-          sudo apt-get install --yes -q --no-install-recommends \
+          # Use the runner's signed Ubuntu sources and their mirror list.
+          # Other preinstalled feeds can fail even though we use none of them.
+          ubuntu=/etc/apt/sources.list.d/ubuntu.sources
+          test -s "$ubuntu"
+          apt=(sudo apt-get -o "Dir::Etc::SourceList=$ubuntu" -o Dir::Etc::SourceParts=-)
+          "${apt[@]}" update -q --error-on=any
+          "${apt[@]}" install --yes -q --no-install-recommends \
             libvulkan1 mesa-vulkan-drivers \
             cmake pkg-config \
             libasound2-dev libpulse-dev libpipewire-0.3-dev libjack-dev libsndio-dev \
