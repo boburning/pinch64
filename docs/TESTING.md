@@ -372,9 +372,9 @@ the cold IPL3 stops below when changing local memory timing.
 
 For SP DMA start and row timing run
 `cargo test --locked -p pinch64-core --lib boot::tests::sp_dma_timing`
-and `cargo test --locked -p pinch64-core --test sp_dma`. Replicate the
-console fixture's RSP program and observer, and compare contrasts
-rather than absolute release-to-interrupt times.
+and `cargo test --locked -p pinch64-core --test sp_dma`. Mirror the
+console fixture's RSP program and observer where the model distinguishes
+them, and prefer contrasts to absolute release-to-interrupt times.
 
 For DPC word reads run
 `cargo test --locked -p pinch64-core --lib dpc_reads` and

@@ -16,7 +16,8 @@ pub(crate) const BEAT_BYTES: u32 = 8;
 // faster beat (docs/ARCHITECTURE.md). Contention is not modeled.
 const BEAT_TICKS: u8 = 2;
 // Accu64 SBR1 with VI format disabled: the RSP's DMEM load returns the
-// first word of an eight-byte RD_LEN at gap 16, not 15, so the first beat
+// first word of an eight-byte RD_LEN at gap 16, not 15 (other harnesses
+// see 15–19; docs/ARCHITECTURE.md), so the first beat
 // of a transfer started from idle lands 25 CPU ticks after the length
 // write. Calibrated for RSP-issued transfers only.
 const START_TICKS: u8 = 25;

@@ -100,10 +100,11 @@ fn transfer(geometry: Option<(u32, u32)>, phase: u64) -> u64 {
 
 #[test]
 fn row_geometry_and_length_contrasts_match_the_console() {
-    // Contrasts in Count (two CPU ticks per Count). Accu64 Cause-only
-    // fixed-address row geometry, release to IP2 for 2,048 bytes into
-    // IMEM (DMEM here; the model does not distinguish): 256 x 8 minus
-    // 1 x 2,048 is +2,013..+2,355, 32 x 64 minus 1 x 2,048 is +6..+110, and
+    // Contrasts in Count (two CPU ticks per Count). Accu64 fixed-address
+    // row geometry, release to IP2 for 2,048 bytes into IMEM (DMEM here;
+    // the model does not distinguish): 256 x 8 minus 1 x 2,048 is
+    // +2,013..+2,355 across observers, Cause-only 32 x 64 minus 1 x 2,048
+    // is +6..+110, and
     // 4 x 512 overlaps 1 x 2,048 (the +-20 bound is ours). #1038's round
     // counts (122-125 near +2,048 Count without DMA, 12 with two in-page
     // 512-byte reads) put one drained read at 70-77 Count. Its totals

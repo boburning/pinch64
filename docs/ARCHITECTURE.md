@@ -2898,26 +2898,32 @@ The start and row cadence come from RSP-issued console captures with
 scanout off. In [Accu64 SBR1](https://github.com/rcombs/Accu64/blob/165a09e81f4a26b0ef8cfff1f70ca0d927dbdf70/docs/qualification/contention.md#L81-L160),
 an RSP DMEM load after an eight-byte RD_LEN returned the old word at
 gap 15 and the new word at gap 16 in every observer order. Gap zero is
-the first instruction after RD_LEN. ISR1 put the earliest new word at
-the same gap, with later old-word samples. ISD1 and DSV6, also with VI
-disabled but in another RDRAM layout, put it at gap 19. The model uses
-the earliest edge. The Cause-only [fixed-address row geometry](https://github.com/rcombs/Accu64/blob/165a09e81f4a26b0ef8cfff1f70ca0d927dbdf70/docs/qualification/rsp-dma.md#L497-L552)
-took 2,013–2,355 Count longer for 2,048 bytes as 256 eight-byte rows
-than as one row, and 6–110 Count longer as 32 rows of 64 bytes. Four
-512-byte rows overlapped one row. The model's 19-tick row cadence fits
-these contrasts. Its queued arm, with a 2 KiB read queued behind an
-eight-byte write, overlapped the read alone, which only weakly bounds
-the inferred successor rule.
+the first instruction after RD_LEN. In [ISR1](https://github.com/rcombs/Accu64/blob/165a09e81f4a26b0ef8cfff1f70ca0d927dbdf70/docs/qualification/contention.md#L5-L79)
+the earliest new word was also at gap 16, except gap 15 for the
+bracketing observer with SET_SIG3 three slots before the load. ISD1 and
+DSV6 use a different harness and RDRAM placement and saw it at gap 18
+with a STATUS write before the load and gap 19 otherwise. The model
+uses gap 16 and does not model the observer or STATUS-write effects.
+In the [fixed-address row geometry](https://github.com/rcombs/Accu64/blob/165a09e81f4a26b0ef8cfff1f70ca0d927dbdf70/docs/qualification/rsp-dma.md#L497-L552),
+2,048 bytes as 256 eight-byte rows took 2,013–2,355 Count longer than
+one row across queue and observer choices. With Cause-only sampling 32
+rows of 64 bytes took 6–110 Count longer. Four 512-byte rows overlapped
+one row. The model's 19-tick row cadence fits these contrasts. The
+fixture's queued arm, an eight-byte write queued behind the 2 KiB read,
+overlapped the read alone. One beat after a 256-beat row only weakly
+bounds the inferred successor rule.
 
-The beat rate is not settled. Two ticks per beat after the start fit
-the absolute 1 x 2,048 band of 273–330 Count. [#1038](https://github.com/rcombs/Accu64/blob/165a09e81f4a26b0ef8cfff1f70ca0d927dbdf70/docs/qualification/rsp-dma.md#L1355-L1391)
+The beat rate is not settled. With two ticks per beat after the start,
+the model's 1 x 2,048 transfer takes about 268 Count before the RSP's
+polling and BREAK, consistent with the console's absolute 273–330 Count
+release-to-IP2 band. [#1038](https://github.com/rcombs/Accu64/blob/165a09e81f4a26b0ef8cfff1f70ca0d927dbdf70/docs/qualification/rsp-dma.md#L1355-L1391)
 totals over 1,024 rounds give about 71.4 Count per drained 512-byte
 in-page read, against about 77 in the model, and its round counts allow
 70–77. In [#1039](https://github.com/rcombs/Accu64/blob/165a09e81f4a26b0ef8cfff1f70ca0d927dbdf70/docs/qualification/rsp-dma.md#L1279-L1300)
-the RSP saw a 512-byte read's BUSY clear 10–12 Count earlier than the
-model does. Both point to a faster beat, about 1.6–1.8 ticks.
-`boot::tests::sp_dma_timing` checks the SBR1 gap, the row contrasts and
-the coarse #1038 band at six CPU phases.
+the RSP's BUSY polls end about nine instruction slots (three poll laps)
+earlier than in the model. Both point to a faster beat, about 1.6–1.8
+ticks. `boot::tests::sp_dma_timing` checks the SBR1 gap, the row
+contrasts and the coarse #1038 band at six CPU phases.
 
 A CPU-issued transfer uses the same constants without its own
 calibration. The CPU-primary [#1429 contrasts](https://github.com/rcombs/Accu64/blob/165a09e81f4a26b0ef8cfff1f70ca0d927dbdf70/docs/qualification/rsp-dma.md#L588-L628)
