@@ -2081,7 +2081,8 @@ Check that the guest reports agree after removing the optional top-level
   and VSUBC. `select_words` counts generated VLT, VEQ, VNE, VGE and VMRG.
   `logic_words` counts generated VAND, VNAND, VOR, VNOR, VXOR and VNXOR.
   `move_words` counts generated VSAR and VMOV.
-  `transfer_words` counts generated LBV, LSV, LLV, LDV, LQV and their stores.
+  `transfer_words` counts generated LBV, LSV, LLV, LDV and LQV with
+  their corresponding stores, plus LPV and LUV.
   These counters include discarded leads. A
   [hot vector plan](EXECUTION_STRATEGY.md#rsp-block-compilation)
   can move committed words from `helpers` to `generated` without changing
@@ -2091,8 +2092,9 @@ Check that the guest reports agree after removing the optional top-level
   [sum](../tools/bench/README.md#rsp-sum-check),
   [selection](../tools/bench/README.md#rsp-selection-check),
   [logic and move](../tools/bench/README.md#rsp-logic-and-move-check),
-  [transfer](../tools/bench/README.md#rsp-transfer-check) and
-  [quad transfer](../tools/bench/README.md#rsp-quad-transfer-check) guests.
+  [transfer](../tools/bench/README.md#rsp-transfer-check),
+  [quad transfer](../tools/bench/README.md#rsp-quad-transfer-check) and
+  [packed load](../tools/bench/README.md#rsp-packed-load-check) guests.
 
 Use `--require-rsp-segment` to enforce the scalar check in unattended runs.
 It includes the RSP block report and exits with status 1 if no generated

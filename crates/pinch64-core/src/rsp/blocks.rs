@@ -30,7 +30,7 @@ use crate::rsp_vector::VectorUnit;
 use crate::sp_memory::{ImemGeneration, SpLocalMemory};
 use pinch64_native::rsp::{
     Alu, Banks, Comparison, CompiledBlock, Condition, Host, Logic, Operand, Operation, ProductKind,
-    Transfer, Vector, VectorOp, Width,
+    Transfer, TransferKind, Vector, VectorOp, Width,
 };
 
 /// Words a block may hold before it ends at the next word. A branch or
@@ -439,22 +439,31 @@ fn arithmetic(word: u32) -> Option<Vector> {
 }
 
 /// LBV through LQV and their stores scale a signed seven-bit displacement
-/// by the full width, even when the transfer stops before its last byte.
+/// by their full width. LPV and LUV always scale by eight.
 fn transfer(word: u32) -> Option<Transfer> {
-    let opcode = word >> 26;
-    let kind = (word >> 11) & 31;
-    if !matches!(opcode, 0x32 | 0x3a) || kind > 4 || (kind == 4 && !Transfer::supports_quad()) {
+    use TransferKind::*;
+    let subtype = (word >> 11) & 31;
+    let kind = match (word >> 26, subtype) {
+        (0x32, 0..=4) => Load(1 << subtype),
+        (0x3a, 0..=4) => Store(1 << subtype),
+        (0x32, 6) => Lpv,
+        (0x32, 7) => Luv,
+        _ => return None,
+    };
+    if !kind.supported() {
         return None;
     }
-    let bytes = 1 << kind;
+    let scale = match kind {
+        Load(bytes) | Store(bytes) => bytes,
+        Lpv | Luv => 8,
+    };
     let displacement = ((word << 25) as i32 >> 25) as i16;
     Some(Transfer {
         base: ((word >> 21) & 31) as u8,
         vector: ((word >> 16) & 31) as u8,
         element: ((word >> 7) & 15) as u8,
-        offset: displacement * i16::from(bytes),
-        bytes,
-        store: opcode == 0x3a,
+        offset: displacement * i16::from(scale),
+        kind,
     })
 }
 

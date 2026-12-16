@@ -57,6 +57,7 @@ Each image is the repository's libdragon compatibility IPL3 fixture
 - rsp-fractional.z64: signed fractional rounding, accumulation and saturation.
 - rsp-transfers.z64: cross the end of DMEM and update selected bytes of a vector.
 - rsp-quad.z64: vary LQV alignment, clip the load and wrap SQV in a branch slot.
+- rsp-packed.z64: rotate LPV and LUV across a load window and the end of DMEM.
 - rsp-status.z64: polls SP_STATUS for BREAK and restarts a counted RSP task.
 - rsp-signal.z64: the RSP polls SP_STATUS until the CPU changes signals.
 - rsp-call.z64: waits for BREAK through a function returning SP_STATUS.
@@ -1069,6 +1070,38 @@ def rsp_quad():
     return repeat_rsp(code, output, work=cpu_sum(32))
 
 
+def rsp_packed():
+    task = [addiu(T0, 0, 4096)]
+    loop = len(task)
+    task += [
+        addiu(T0, T0, -1),
+        addiu(T1, T0, 0x1B),
+        addiu(T2, T0, 3),
+        addiu(T3, T0, -3),
+        0xC9633000,  # LPV v3, 0(r11), starting at 0xffd on the last trip
+        0xC9043804,  # LUV v4, 32(r8)
+        0x4A04196C,  # VXOR v5, v3, v4
+        0xC9213301,  # LPV v1[6], 8(r9)
+    ]
+    task += [
+        bne(T0, 0, loop - len(task) - 1),
+        0xC94238FF,  # LUV v2[1], -8(r10) in the slot
+        0xE8012004,  # SQV v1..v5 into DMEM 64..143
+        0xE8022005, 0xE8032006, 0xE8042007, 0xE8052008,
+        0x0000000D,  # BREAK
+    ]
+    code = program_vi() + load_rsp(task)
+    for address, value in [
+        (32, 0x10203040), (36, 0x50607080), (40, 0x90A0B0C0), (44, 0xD0E0F0FF),
+        (4088, 0x55667788), (4092, 0x99AABBCC), (0, 0x11223344), (4, 0x55667788),
+    ]:
+        code += store(T0, address, value)
+    output = []
+    for offset in range(0, 80, 4):
+        output += [lw(T7, 64 + offset, T0), sw(T7, offset, T4)]
+    return repeat_rsp(code, output, work=cpu_sum(80))
+
+
 def rsp_products(*, vector_entry=False):
     # V1/V2 and V3/V4 hold the low/high halves of two sets of 16.16 numbers.
     task = [0xC8002000 | v << 16 | (v + 3) for v in range(1, 5)]  # LQV from DMEM 64..127
@@ -1206,6 +1239,7 @@ def main():
                         ("rsp-fractional", rsp_fractional),
                         ("rsp-transfers", rsp_transfers),
                         ("rsp-quad", rsp_quad),
+                        ("rsp-packed", rsp_packed),
                         ("rsp-status", rsp_status), ("rsp-signal", rsp_signal),
                         ("rsp-flag", rsp_flag),
                         ("rsp-call", rsp_call), ("rsp-call-live", lambda: rsp_call(live=True)),

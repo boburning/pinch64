@@ -3239,6 +3239,15 @@ stores wrapping the vector source selector. See
 [RSP CPU Core revision 5539](https://n64brew.dev/wiki/Reality_Signal_Processor/CPU_Core?oldid=5539)
 and the pinned paraLLEl-RSP comparison.
 
+LPV and LUV scale the signed displacement by eight. The source is a
+16-byte window beginning at the effective address rounded down to eight
+bytes. Start at the address within that window minus the vector element,
+wrapping within the window. Read eight consecutive bytes, wrapping DMEM
+itself at 4 KiB. Each byte replaces a whole lane after a left shift of
+eight bits for LPV or seven for LUV. See the pinned
+[load probes](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/rsp/op_vector_loads.rs#L456-L542)
+and the [packed transfer cases](../crates/pinch64-core/tests/rsp_reference.rs).
+
 #### PI and cartridge saves
 
 The cartridge profile also exposes the PI timing fields for domains 1 and 2.

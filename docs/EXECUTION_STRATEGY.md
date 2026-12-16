@@ -208,7 +208,7 @@ the differential and session tests. `PINCH64_NATIVE_RSP` set to exactly `0` or
 - **Hot vector work.** The 2,048th run of the same code at the same PC
   can replace the handler plan with one that generates LBV, LSV, LLV,
   LDV and the corresponding stores directly. On x86-64 with SSSE3 and
-  little-endian AArch64, the plan can also generate LQV and SQV.
+  little-endian AArch64, the plan can also generate LQV, SQV, LPV and LUV.
   On x86-64 the same plan
   can also generate VMUDL/M/N/H, VMADL/M/N/H, VMULF, VMACF, VADD, VSUB,
   VADDC, VSUBC, VLT, VEQ, VNE, VGE, VMRG, VAND, VNAND, VOR, VNOR,
@@ -240,10 +240,12 @@ the differential and session tests. `PINCH64_NATIVE_RSP` set to exactly `0` or
   preserve the flags and divider.
   Publish pending lane and flag results before returning or calling a
   core handler. A transfer observes
-  earlier arithmetic and a partial load preserves untouched bytes. A load
-  stops at the end of its vector and a store wraps within its source.
+  earlier arithmetic and a partial load preserves untouched bytes.
+  Contiguous loads stop at the vector end and stores wrap their source.
   Short transfers wrap DMEM addresses at 4 KiB. LQV and SQV stop at
   the end of the current 16-byte DMEM row, even on the last row.
+  LPV and LUV read two separately wrapped eight-byte halves, select
+  within the combined 16-byte window and replace the entire vector.
   If generated code can access any
   bank after a handler, every handler refreshes the bank
   pointers before returning. VCE and the divider stay with the core.
@@ -252,8 +254,9 @@ the differential and session tests. `PINCH64_NATIVE_RSP` set to exactly `0` or
   [sum](../tools/bench/README.md#rsp-sum-check),
   [selection](../tools/bench/README.md#rsp-selection-check),
   [logic and move](../tools/bench/README.md#rsp-logic-and-move-check),
-  [transfer](../tools/bench/README.md#rsp-transfer-check) and
-  [quad transfer](../tools/bench/README.md#rsp-quad-transfer-check) checks.
+  [transfer](../tools/bench/README.md#rsp-transfer-check),
+  [quad transfer](../tools/bench/README.md#rsp-quad-transfer-check) and
+  [packed load](../tools/bench/README.md#rsp-packed-load-check) checks.
 - **Evidence.** A differential test runs generated scalar and vector
   microcode through local windows of random phase and length. It replays
   each program with eligible plans one run from promotion. After every
