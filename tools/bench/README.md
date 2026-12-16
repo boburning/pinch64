@@ -59,6 +59,7 @@ by a small original guest that programs the VI before its main loop, so
 | `rsp-products.z64` | Four 16.16 products per lane and a counted restart | Generated integer vector work and accumulator writeback |
 | `rsp-vector-entry.z64` | Same products with the loop decrement after the vector work | Repeated branches to vector code in local RSP windows |
 | `rsp-sums.z64` | VADD and VSUB with mixed carry and borrow | Signed saturation, raw accumulator results and cleared flags |
+| `rsp-select.z64` | All four comparisons, a dependent merge and a counted CPU loop | Equal-lane rules, signed extremes, flag publication and branch-slot results |
 | `rsp-fractional.z64` | VMULF and VMACF with a counted restart | Signed rounding, saturation and all three accumulator slices |
 | `rsp-transfers.z64` | Copy a changing count across the DMEM boundary while the CPU sums a series | Generated vector loads and stores, clipping, wrap and a branch slot |
 | `rsp-quad.z64` | Load from every DMEM alignment and store two rows while the CPU sums a series | LQV and SQV row limits, partial vector updates and a branch slot |
@@ -893,6 +894,42 @@ On x86-64 require positive `sum_words` when enabled. The surrounding
 CTC2, CFC2 and VSAR handlers exercise publication and reloads. Use
 `rsp-flag` to time consecutive VADD instructions without those calls.
 
+### RSP selection check
+
+`rsp-select` uses the eight input pairs from the
+[comparison and merge case](../../crates/pinch64-core/tests/rsp_reference.rs).
+Lanes 0–3 tie with neither, low, high and both VCO bits set.
+Lanes 4–7 compare −32768 with 32767, the reverse pair, −1 with 0
+and 0 with −1. Read four VCC words at `0x300000`.
+
+| Instruction | Word | Lanes selecting VS |
+| --- | --- | --- |
+| VLT followed by VMRG | `00000058` | 3, 4, 6 |
+| VEQ | `00000003` | 0, 1 |
+| VNE after VEQ cleared VCO | `000000f0` | 4–7 |
+| VGE in the branch slot | `000000a7` | 0, 1, 2, 5, 7 |
+
+Five vectors follow in order. Check the signed minimum, the VMRG result
+(VS in lanes 3, 4 and 6 and zero elsewhere), VT, VS and the signed
+maximum. The final word at offset 96 is the CPU sum of 1 through 4,096,
+`00800800`.
+
+```sh
+for rsp in 0 1; do
+  PINCH64_NATIVE_RSP=$rsp pinch64 cartridge run --engine native --fields 4 \
+    --require-native-retirement --format json --rsp-block-stats \
+    --until-memory 0x300000:0000005800000003000000f0000000a7 \
+    --memory 0x300000:100 rsp-select.z64
+done
+```
+
+Require the marker and matching guest reports. The SHA-256 of those 100
+bytes is `35d77e4961c5e685af99aef3dbe5bf1fb2de5eecb2ce7910816d7298443bef02`.
+With blocks on, require positive `select_words` on x86-64. Other hosts
+still run the selection handlers. Repeat with `--engine reference` and
+omit `--require-native-retirement`. To check continuation, replace the
+marker with `--roundtrip-after 1` and compare with an uninterrupted run.
+
 ### RSP fractional product check
 
 `rsp-fractional` uses the eight input pairs from
@@ -1011,12 +1048,14 @@ Without issue counts, including on older block reports, both measurements
 are `null`. Neither block clocks nor segment calls establish coverage.
 The comparator checks the cold cartridge clock limit and reserves host
 clocks for helpers and generated vector words, including discarded leads.
-A product, sum or transfer can run without a scalar segment. Each direct J
-resolved by a block exit needs a committed slot. Older executables may
-report just `promotions` and `product_words`, those two plus `transfer_words`,
-or no vector counters. The current format also includes `sum_words`.
+A product, sum, selection or transfer can run without a scalar segment.
+Each direct J resolved by a block exit needs a committed slot. Older executables may
+have no vector counters. Subsequent formats added `promotions` with
+`product_words`, then `transfer_words`, then `sum_words`. The current
+format also includes `select_words` for VLT, VEQ, VNE, VGE and VMRG.
 On builds predating generated VMULF and VMACF, `product_words` covers
 only VMUD and VMAD.
+Before generated VADDC and VSUBC, `sum_words` covers only VADD and VSUB.
 The available counters must stay consistent across runs of the same executable.
 Keep raw samples for helper and jump counts. This aggregate cannot identify
 IMEM variants, individual task costs or which instructions survived host

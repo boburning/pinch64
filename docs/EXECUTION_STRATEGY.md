@@ -205,14 +205,14 @@ the differential and session tests. `PINCH64_NATIVE_RSP` set to exactly `0` or
   little-endian AArch64, the plan can also generate LQV and SQV.
   On x86-64 the same plan
   can also generate VMUDL/M/N/H, VMADL/M/N/H, VMULF, VMACF, VADD, VSUB,
-  VADDC and VSUBC.
+  VADDC, VSUBC, VLT, VEQ, VNE, VGE and VMRG.
   Building larger code for seldom-used sequences can cost more than it saves.
   The threshold counts actual host runs, including discarded leads.
   Recompilation is synchronous after the usual IMEM and timing checks.
   The old plan remains callable on failure, with no retry until eviction.
   Only one plan per key remains in the cache. No host code or counter is saved.
   Generated code borrows the scalar registers, DMEM, vector registers
-  and accumulator plus VCO for one call. VMULF rounds the doubled
+  and accumulator plus VCO and VCC for one call. VMULF rounds the doubled
   signed product. VMACF adds the doubled product without rounding.
   Both keep the raw 48-bit result and saturate only the signed destination.
   VMULU and VMACU still call the core. VADDC and VSUBC write the
@@ -220,7 +220,13 @@ the differential and session tests. `PINCH64_NATIVE_RSP` set to exactly `0` or
   borrow and the VSUBC nonzero bits as lane masks until VCO must be
   packed. VADD and VSUB consume the incoming low bits, keep the wrapping
   low slice, saturate the destination and clear VCO. A chain of sums
-  needs at most one flag read. Publish pending lane and flag results
+  needs at most one flag read. VLT and VGE return the signed minimum
+  and maximum. VEQ returns routed VT and VNE returns VS. Ties can
+  change the [condition bits](ARCHITECTURE.md#rsp-and-sp) even when
+  the selected values coincide. Keep the comparison mask for VMRG.
+  A merge without a preceding comparison reads the low VCC byte and
+  preserves both bytes. All five clear VCO and write the low accumulator.
+  Publish pending lane and flag results
   before returning or calling a core handler. A transfer observes
   earlier arithmetic and a partial load preserves untouched bytes. A load
   stops at the end of its vector and a store wraps within its source.
@@ -228,10 +234,11 @@ the differential and session tests. `PINCH64_NATIVE_RSP` set to exactly `0` or
   the end of the current 16-byte DMEM row, even on the last row.
   If generated code can access any
   bank after a handler, every handler refreshes the bank
-  pointers before returning. VCC, VCE and the divider stay with the core.
+  pointers before returning. VCE and the divider stay with the core.
   See the [fixed-point](../tools/bench/README.md#rsp-product-check),
   [fractional](../tools/bench/README.md#rsp-fractional-product-check),
   [sum](../tools/bench/README.md#rsp-sum-check),
+  [selection](../tools/bench/README.md#rsp-selection-check),
   [transfer](../tools/bench/README.md#rsp-transfer-check) and
   [quad transfer](../tools/bench/README.md#rsp-quad-transfer-check) checks.
 - **Evidence.** A differential test runs generated scalar and vector

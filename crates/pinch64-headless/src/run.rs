@@ -832,6 +832,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             "promotions": stats.promotions,
             "product_words": stats.product_words,
             "sum_words": stats.sum_words,
+            "select_words": stats.select_words,
             "transfer_words": stats.transfer_words,
             "flushes": stats.flushes,
             "issued": {

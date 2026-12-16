@@ -613,6 +613,72 @@ fn carry_producers_publish_both_flag_halves_across_a_call_and_a_taken_slot() {
 }
 
 #[test]
+fn compare_forwards_ties_to_merge_and_publishes_vcc_in_the_slot() {
+    // As in rsp_reference::vector_comparisons_use_vco_and_merge_replays_live_vcc,
+    // the first four lanes tie with neither, low, high and both VCO bits set.
+    let left = [5, 5, 5, 5, 0x8000, 0x7fff, 0xffff, 0];
+    let right = [5, 5, 5, 5, 0x7fff, 0x8000, 0, 0xffff];
+    for (function, flags, tail) in [
+        (0x20, 0x58, [0x8000, 0x8000, 0xffff, 0xffff]), // VLT
+        (0x21, 0x03, [0x7fff, 0x8000, 0, 0xffff]),      // VEQ
+        (0x22, 0xfc, [0x8000, 0x7fff, 0xffff, 0]),      // VNE
+        (0x23, 0xa7, [0x7fff, 0x7fff, 0, 0]),           // VGE
+    ] {
+        let mut rsp = Rsp::default();
+        let words = [
+            0x4a02_08c0 | function, // compare v3, v1, v2
+            0x4b02_20a7,            // VMRG v2, v4, v2[0]
+            0x0800_0000,            // J 0
+            0x4844_0800,            // CFC2 r4, VCC
+        ];
+        for (i, word) in words.into_iter().enumerate() {
+            assert!(rsp.write_local_word(PhysicalAddress(0x0400_1000 + 4 * i as u32), word));
+        }
+        rsp.enable_cpu_clock();
+        assert!(rsp.write_reg(PhysicalAddress(0x0404_0010), 1));
+        let mut blocks = enabled();
+        for _ in 1..2048 {
+            rsp.try_block(&mut blocks, 7).unwrap();
+        }
+        for lane in 0..8 {
+            rsp.vector.write_scalar(1, lane * 2, left[lane]);
+            rsp.vector.write_scalar(2, lane * 2, right[lane]);
+            rsp.vector.write_scalar(4, lane * 2, 0x1234);
+        }
+        rsp.vector.write_control(0, 0xfcfa);
+        rsp.vector.write_control(1, 0x81a5);
+        rsp.vector.write_control(2, 0x65);
+        let mut ordinary = rsp.clone();
+        let before = blocks.issue_stats().unwrap();
+        blocks.save_lead_issues();
+        let clocks = rsp.clone().try_block(&mut blocks, 7).unwrap();
+        blocks.discard_lead_issues();
+        assert_eq!(blocks.issue_stats(), Some(before));
+        assert_eq!(rsp.try_block(&mut blocks, clocks), Some(clocks));
+        for _ in 0..clocks {
+            ordinary.cpu_clock_tick(&mut NoLocalDpc).unwrap();
+        }
+        assert_eq!(digest(&rsp), digest(&ordinary));
+        assert_eq!(rsp.registers[4], flags);
+        assert_eq!(rsp.vector.read_control(0), 0);
+        assert_eq!(rsp.vector.read_control(1), flags);
+        assert_eq!(rsp.vector.read_control(2), 0x65);
+        assert!(rsp.vector.execute(0x4b40_001d)); // VSAR v0, ACC_LO
+        for (lane, value) in [5; 4].into_iter().chain(tail).enumerate() {
+            let selected = if flags & (1 << lane) != 0 { 0x1234 } else { 5 };
+            assert_eq!(rsp.vector.read_scalar(3, lane * 2) as u16, value);
+            assert_eq!(rsp.vector.read_scalar(2, lane * 2), selected);
+            assert_eq!(rsp.vector.read_scalar(0, lane * 2), selected);
+        }
+        let generated = if cfg!(target_arch = "x86_64") { 2 } else { 0 };
+        assert_eq!(blocks.stats().select_words, generated * 2); // includes discarded lead
+        let after = blocks.issue_stats().unwrap();
+        assert_eq!(after.generated - before.generated, generated);
+        assert_eq!(after.helpers - before.helpers, 3 - generated);
+    }
+}
+
+#[test]
 fn a_sum_alone_in_a_jump_slot_consumes_vco_without_counting_a_scalar_call() {
     let mut rsp = Rsp::default();
     assert!(rsp.write_local_word(PhysicalAddress(0x0400_1000), 0x0800_0000)); // J 0

@@ -7,7 +7,8 @@
 //! Scalar ALU work, DMEM loads and stores, branch decisions, links and
 //! register targets run as generated code. A direct J needs only the exit.
 //! Frequently reused code can also execute VMUD, VMAD, VMULF, VMACF, VADD,
-//! VSUB, VADDC, VSUBC and contiguous vector transfers directly.
+//! VSUB, VADDC, VSUBC, VLT, VEQ, VNE, VGE, VMRG and contiguous vector
+//! transfers directly.
 //! The generated code calls the vector unit for the remaining vector work,
 //! COP2 moves, LWC2 and SWC2 in program order, with the same precomputed
 //! timing in both plans. Within a block, MFC0 from SP_STATUS reads the
@@ -28,8 +29,8 @@ use crate::rsp_pipeline::Pipeline;
 use crate::rsp_vector::VectorUnit;
 use crate::sp_memory::{ImemGeneration, SpLocalMemory};
 use pinch64_native::rsp::{
-    Alu, Banks, CompiledBlock, Condition, Host, Operand, Operation, ProductKind, Transfer, Vector,
-    VectorOp, Width,
+    Alu, Banks, Comparison, CompiledBlock, Condition, Host, Operand, Operation, ProductKind,
+    Transfer, Vector, VectorOp, Width,
 };
 
 /// Words a block may hold before it ends at the next word. A branch or
@@ -69,6 +70,8 @@ pub struct RspBlockStats {
     pub product_words: u64,
     /// Generated VADD, VSUB, VADDC and VSUBC words, including discarded leads.
     pub sum_words: u64,
+    /// Generated VLT, VEQ, VNE, VGE and VMRG words, including discarded leads.
+    pub select_words: u64,
     /// Directly generated LWC2 and SWC2 words, including discarded leads.
     pub transfer_words: u64,
     /// Words blocks ran through core handlers: vector work and COP2 moves.
@@ -213,6 +216,7 @@ struct Plan {
     scalar: usize,
     products: usize,
     sums: usize,
+    selections: usize,
     transfers: usize,
 }
 
@@ -384,6 +388,11 @@ fn arithmetic(word: u32) -> Option<Vector> {
         0x11 => VectorOp::Subtract,
         0x14 => VectorOp::AddCarry,
         0x15 => VectorOp::SubtractCarry,
+        0x20 => VectorOp::Compare(Comparison::Less),
+        0x21 => VectorOp::Compare(Comparison::Equal),
+        0x22 => VectorOp::Compare(Comparison::NotEqual),
+        0x23 => VectorOp::Compare(Comparison::GreaterOrEqual),
+        0x27 => VectorOp::Merge,
         _ => return None,
     };
     Some(Vector {
@@ -422,6 +431,7 @@ impl Plan {
         let mut scalar = 0;
         let mut products = 0;
         let mut sums = 0;
+        let mut selections = 0;
         let mut transfers = 0;
         let mut word_pc = pc;
         for &word in words {
@@ -438,6 +448,7 @@ impl Plan {
                         | VectorOp::Subtract
                         | VectorOp::AddCarry
                         | VectorOp::SubtractCarry => sums += 1,
+                        VectorOp::Compare(_) | VectorOp::Merge => selections += 1,
                     }
                     operations.push(Operation::Vector(vector));
                 }
@@ -478,6 +489,7 @@ impl Plan {
             scalar,
             products,
             sums,
+            selections,
             transfers,
         })
     }
@@ -839,6 +851,7 @@ impl Rsp {
             blocks.stats.segment_calls += u64::from(plan.scalar > 0);
             blocks.stats.product_words += plan.products as u64;
             blocks.stats.sum_words += plan.sums as u64;
+            blocks.stats.select_words += plan.selections as u64;
             blocks.stats.transfer_words += plan.transfers as u64;
             blocks.stats.interpreted += plan.calls.len() as u64;
             let mut host = BlockHost {
@@ -859,7 +872,8 @@ impl Rsp {
             };
             if let Some(tracking) = &mut blocks.tracking {
                 let issued = &mut tracking.counts;
-                let generated = plan.scalar + plan.products + plan.sums + plan.transfers;
+                let generated =
+                    plan.scalar + plan.products + plan.sums + plan.selections + plan.transfers;
                 issued.generated += generated as u64;
                 issued.helpers += plan.calls.len() as u64;
                 issued.jumps += (block.covered - generated - plan.calls.len()) as u64;
