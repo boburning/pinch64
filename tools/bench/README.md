@@ -56,6 +56,7 @@ by a small original guest that programs the VI before its main loop, so
 | `rsp.z64` | The tone guest while the RSP runs an endless loop of scalar, DMEM and vector instructions | An RSP that stays local through CPU memory stalls, the best case for clocking it in bulk |
 | `rsp-compute.z64` | The same RSP loop alongside the cached CPU compute loop | Generated CPU execution while the RSP runs local instructions |
 | `rsp-products.z64` | Four 16.16 products per lane and a counted restart | Generated integer vector work and accumulator writeback |
+| `rsp-sums.z64` | VADD and VSUB with mixed carry and borrow | Signed saturation, raw accumulator results and cleared flags |
 | `rsp-transfers.z64` | Copy a changing count across the DMEM boundary while the CPU sums a series | Generated vector loads and stores, clipping, wrap and a branch slot |
 | `rsp-status.z64` | Polls SP_STATUS until BREAK, reads the DMEM count and restarts the RSP | CPU status polls while the RSP runs a local task |
 | `rsp-call.z64`, `rsp-call-live.z64` | Call a helper to read SP_STATUS, then test HALT in the caller | Status waits through calls and a control with work in the branch slot |
@@ -787,6 +788,31 @@ the handler build to count the change in committed work. For paired timing,
 omit the marker and observer, use the same 18 fields in both builds
 and compare equal guest work with RSP blocks enabled.
 
+### RSP sum check
+
+`rsp-sums` supplies VCO = `ffad` to each operation. Only lanes 0, 2, 3,
+5 and 7 receive a carry or borrow. Lane 0 adds 32767 + 0 + 1, giving
+`7fff` in the destination but `8000` in the low accumulator. Lane 3
+subtracts −32768 and a borrow from 32767, giving `7fff` and `fffe`.
+The CPU copies both VCO readbacks, then the eight lanes of each result
+in order of addition, its low slice, subtraction and its low slice.
+
+```sh
+for rsp in 0 1; do
+  PINCH64_NATIVE_RSP=$rsp pinch64 cartridge run --fields 4 \
+    --format json --rsp-block-stats --memory 0x300000:8 \
+    --until-memory 0x300008:7fff80018000000080007fff8000555680008001800000007fff80007fff55567ffe800080007fff800180007fffcf127ffe7fff8000fffe800180007fffcf12 \
+    rsp-sums.z64
+done
+```
+
+Use a headless build with `native-rsp`. Require the marker, matching
+guest reports and the SHA-256 of eight zero bytes for the two cleared
+flags (`af5570f5a1810b7af78caf4bc70a660f0df51e42baf91d4de5b2328de0e83dfc`).
+On x86-64 require positive `sum_words` when enabled. The surrounding
+CTC2, CFC2 and VSAR handlers exercise publication and reloads. Use
+`rsp-flag` to time consecutive VADD instructions without those calls.
+
 ### RSP transfer check
 
 `rsp-transfers` increments a word at DMEM 0 to 4096. The last two
@@ -850,11 +876,11 @@ Without issue counts, including on older block reports, both measurements
 are `null`. Neither block clocks nor segment calls establish coverage.
 The comparator checks the cold cartridge clock limit and reserves host
 clocks for helpers and generated vector words, including discarded leads.
-A product or transfer can run without a scalar segment. Each direct J
+A product, sum or transfer can run without a scalar segment. Each direct J
 resolved by a block exit needs a committed slot. Older executables may
-omit `transfer_words` or all three vector counters (`promotions`,
-`product_words`, `transfer_words`). Their presence must remain consistent
-across runs of the same executable.
+report just `promotions` and `product_words`, those two plus `transfer_words`,
+or no vector counters. The current format also includes `sum_words`.
+The available counters must stay consistent across runs of the same executable.
 Keep raw samples for helper and jump counts. This aggregate cannot identify
 IMEM variants, individual task costs or which instructions survived host
 compiler optimization.

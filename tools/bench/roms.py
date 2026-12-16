@@ -48,6 +48,7 @@ Each image is the repository's libdragon compatibility IPL3 fixture
   DMEM and vector instructions, so it runs through every CPU stall.
 - rsp-compute.z64: the same RSP work alongside the cached compute loop.
 - rsp-products.z64: four 16.16 products per lane with integer and fractional output.
+- rsp-sums.z64: signed sums with carry, saturation and raw accumulator slices.
 - rsp-transfers.z64: cross the end of DMEM and update selected bytes of a vector.
 - rsp-status.z64: polls SP_STATUS for BREAK and restarts a counted RSP task.
 - rsp-call.z64: waits for BREAK through a function returning SP_STATUS.
@@ -790,6 +791,38 @@ def rsp_call(*, live=False):
     return repeat_rsp(code, [lw(T6, 0, T0), sw(T6, 0, T4), sw(T1, 4, T4), sw(T7, 8, T4)], poll)
 
 
+def rsp_sums():
+    # Low VCO bits select lanes 0, 2, 3, 5 and 7. Set every high bit.
+    task = [0xC8012004, 0xC8022005,  # LQV v1, v2 from DMEM 64 and 80
+            addiu(T0, 0, 4096), ori(T1, 0, 0xFFAD)]
+    loop = len(task)
+    task += [
+        addiu(T0, T0, -1),
+        0x48C90000,  # CTC2 t1, VCO
+        0x4A0208D0,  # VADD v3, v1, v2
+        0x4B40011D,  # VSAR v4, ACC_LO
+        0x484A0000,  # CFC2 t2, VCO
+        0x48C90000,  # CTC2 t1, VCO
+    ]
+    task += [
+        bne(T0, 0, loop - len(task) - 1),
+        0x4A020951,  # VSUB v5, v1, v2 in the slot
+        0x4B40019D,  # VSAR v6, ACC_LO
+        0x484B0000,  # CFC2 t3, VCO
+        0xE8032000, 0xE8042001, 0xE8052002, 0xE8062003,  # SQV at DMEM 0..63
+        sw(T2, 96, 0), sw(T3, 100, 0),
+        0x0000000D,  # BREAK
+    ]
+    code = program_vi() + load_rsp(task)
+    for i, pair in enumerate([0x7FFF8000, 0x80007FFF, 0x80000000, 0xFFFF1234,
+                              0x00000001, 0xFFFF8000, 0xFFFF7FFF, 0x80004321]):
+        code += store(T0, 64 + 4 * i, pair)
+    output = []
+    for i, offset in enumerate([96, 100, *range(0, 64, 4)]):
+        output += [lw(T7, offset, T0), sw(T7, 4 * i, T4)]
+    return repeat_rsp(code, output)
+
+
 def rsp_transfers():
     # v1 sees a new count each trip. The first LDV crosses the DMEM end.
     # Offsets below count transfers, not bytes.
@@ -957,6 +990,7 @@ def main():
                         ("mapped", mapped), ("tone", tone), ("idle", idle),
                         ("rsp", rsp), ("rsp-compute", rsp_compute),
                         ("rsp-products", rsp_products),
+                        ("rsp-sums", rsp_sums),
                         ("rsp-transfers", rsp_transfers),
                         ("rsp-status", rsp_status), ("rsp-flag", rsp_flag),
                         ("rsp-call", rsp_call), ("rsp-call-live", lambda: rsp_call(live=True)),

@@ -17,8 +17,8 @@ use cranelift_module::{FuncId, Module};
 
 use super::{Allocation, host_module};
 
-mod products;
-pub use products::{Product, ProductKind};
+mod vectors;
+pub use vectors::{ProductKind, Vector, VectorOp};
 
 const REGISTERS: usize = 32;
 const DMEM_BYTES: usize = 0x1000;
@@ -130,8 +130,8 @@ pub enum Operation {
     /// Record the current value of a register as a jump target.
     /// The block's result holds its last target.
     Target { register: u8 },
-    /// Update eight vector lanes and their 48-bit accumulators.
-    Product(Product),
+    /// Update eight lanes, the affected accumulator slices and flags.
+    Vector(Vector),
     /// A load stops at the vector end. A store wraps within its source.
     Transfer(Transfer),
     /// Call [`Host::call`] with `index` and the value of `input`, then
@@ -146,6 +146,8 @@ pub struct Banks<'a> {
     pub vectors: &'a mut [[u16; 8]; 32],
     /// High, middle and low slices in that order.
     pub accumulator: &'a mut [[u16; 8]; 3],
+    /// Packed VCO. Bit i carries into lane i for lanes 0..8.
+    pub vco: &'a mut u16,
 }
 
 /// The state a compiled block borrows beyond the scalar registers.
@@ -164,6 +166,7 @@ struct Frame<H> {
     dmem: *mut u8,
     vectors: *mut [u16; 8],
     accumulator: *mut [u16; 8],
+    vco: *mut u16,
     host: *mut H,
 }
 
@@ -173,6 +176,7 @@ impl<H> Frame<H> {
             dmem: banks.dmem.as_mut_ptr(),
             vectors: banks.vectors.as_mut_ptr(),
             accumulator: banks.accumulator.as_mut_ptr(),
+            vco: banks.vco,
             host,
         }
     }
@@ -186,7 +190,7 @@ extern "C" fn call_host<H: Host, const REFRESH: bool>(
 ) -> u32 {
     // SAFETY: `CompiledBlock::run` passes a frame that lives for the whole
     // call and holds the only pointer to its host. Generated code holds no
-    // reference to the host itself. It publishes all lane writes before a
+    // reference to the host itself. It publishes lane and flag writes before a
     // call. If generated code can access any bank again, REFRESH is
     // set for the whole block and the code reloads from this frame.
     let frame = unsafe { &mut *frame };
@@ -262,7 +266,8 @@ impl CompiledBlock {
         // throughout the call. Every DMEM address is masked into the bank.
         // Register and lane indices were checked at compile time. Each
         // vector access fits a single eight-lane row and does not require
-        // SIMD alignment. At each call_host boundary generated code drops
+        // SIMD alignment. VCO accesses use one aligned u16.
+        // At each call_host boundary generated code drops
         // its bank pointers. The callback supplies fresh pointers whenever
         // the code can use them. None escapes this synchronous call.
         let result = unsafe {
@@ -350,8 +355,8 @@ fn define(
                 }
                 continue;
             }
-            Operation::Product(product) => {
-                product.validate()?;
+            Operation::Vector(op) => {
+                op.validate()?;
                 continue;
             }
             Operation::Call { input, output, .. } => {
@@ -422,7 +427,7 @@ fn define(
         dmem,
         pointer_type,
     };
-    let mut vectors = products::Vectors::default();
+    let mut vectors = vectors::Vectors::default();
     for &operation in operations {
         match operation {
             Operation::Decide {
@@ -441,8 +446,8 @@ fn define(
                 vectors.before_transfer(&mut emitter.builder, op.vector, op.store);
                 emitter.transfer(frame, op);
             }
-            Operation::Product(product) => {
-                vectors.emit(&mut emitter.builder, pointer_type, frame, product);
+            Operation::Vector(op) => {
+                vectors.emit(&mut emitter.builder, pointer_type, frame, op);
             }
             Operation::Call {
                 index,
@@ -460,7 +465,7 @@ fn define(
                 let result = emitter.builder.inst_results(inst)[0];
                 emitter.write(output, result);
                 if refresh_banks {
-                    // The host may have moved DMEM. Products load their
+                    // The host may have moved DMEM. Vectors load their
                     // own fresh pointers on first use after the flush.
                     let pointer =
                         emitter
@@ -606,7 +611,7 @@ impl Emitter<'_> {
             | Operation::Target { .. }
             | Operation::Call { .. }
             | Operation::Transfer(_)
-            | Operation::Product(_) => {
+            | Operation::Vector(_) => {
                 unreachable!("emitted by the block")
             }
         }
@@ -796,6 +801,7 @@ mod tests {
         dmem: Box<[u8; DMEM_BYTES]>,
         vectors: [[u16; 8]; 32],
         accumulator: [[u16; 8]; 3],
+        vco: u16,
         calls: Vec<(u32, u32)>,
         borrows: u32,
     }
@@ -806,6 +812,7 @@ mod tests {
                 dmem: Box::new([0; DMEM_BYTES]),
                 vectors: [[0; 8]; 32],
                 accumulator: [[0; 8]; 3],
+                vco: 0,
                 calls: Vec::new(),
                 borrows: 0,
             }
@@ -819,6 +826,7 @@ mod tests {
                 dmem: &mut self.dmem,
                 vectors: &mut self.vectors,
                 accumulator: &mut self.accumulator,
+                vco: &mut self.vco,
             }
         }
 
@@ -849,15 +857,14 @@ mod tests {
         for kind in [L, M, N, H] {
             for accumulate in [false, true] {
                 // Overwrite VS. Every accumulator slice is observable.
-                let op = Product {
-                    kind,
-                    accumulate,
+                let op = Vector {
+                    op: VectorOp::Product { kind, accumulate },
                     vd: 0,
                     vs: 0,
                     vt: 31,
                     element: 0,
                 };
-                let code = CompiledBlock::compile(&[Operation::Product(op)]).unwrap();
+                let code = CompiledBlock::compile(&[Operation::Vector(op)]).unwrap();
                 let mut bank = Bank::new();
                 bank.vectors[0] = left;
                 bank.vectors[31] = right;
@@ -893,20 +900,118 @@ mod tests {
 
     #[cfg(target_arch = "x86_64")]
     #[test]
+    fn sums_saturate_after_carry_and_keep_the_wrapping_low_slice() {
+        let left = [0x7fff, 0x8000, 0x8000, 0x7fff, 0, 0xffff, 0x8000, 0x7fff];
+        let right = [0, 1, 0xffff, 0x8000, 0x7fff, 0x8000, 0x8000, 0x7fff];
+        for op in [VectorOp::Add, VectorOp::Subtract] {
+            let code = CompiledBlock::compile(&[Operation::Vector(Vector {
+                op,
+                vd: 2,
+                vs: 1,
+                vt: 2,
+                element: 0,
+            })])
+            .unwrap();
+            let mut bank = Bank::new();
+            bank.vectors[1] = left;
+            for flags in 0..=255u16 {
+                bank.vectors[2] = right;
+                bank.vco = flags | (!flags << 8);
+                bank.accumulator = [[0x1234; 8], [0xabcd; 8], [0x5678; 8]];
+                code.run(&mut [0; 32], &mut bank);
+                assert_eq!(bank.vco, 0);
+                assert_eq!(bank.accumulator[0], [0x1234; 8]);
+                assert_eq!(bank.accumulator[1], [0xabcd; 8]);
+                for lane in 0..8 {
+                    let a = i32::from(left[lane] as i16);
+                    let b = i32::from(right[lane] as i16);
+                    let c = i32::from((flags >> lane) & 1);
+                    let wide = if op == VectorOp::Add {
+                        a + b + c
+                    } else {
+                        a - b - c
+                    };
+                    assert_eq!(
+                        bank.accumulator[2][lane], wide as u16,
+                        "{op:?} {flags:#x} lane {lane}"
+                    );
+                    assert_eq!(
+                        bank.vectors[2][lane],
+                        wide.clamp(-32768, 32767) as u16,
+                        "{op:?} {flags:#x} lane {lane}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    struct Swap {
+        banks: [Bank; 2],
+        active: usize,
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    impl Host for Swap {
+        fn banks(&mut self) -> Banks<'_> {
+            self.banks[self.active].banks()
+        }
+        fn call(&mut self, _: u32, _: u32) -> u32 {
+            self.active = 1;
+            0
+        }
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn carry_is_consumed_once_and_reloaded_from_the_new_bank() {
+        let mut host = Swap {
+            banks: [Bank::new(), Bank::new()],
+            active: 0,
+        };
+        host.banks[0].vectors[1] = [2; 8];
+        host.banks[0].vectors[2][7] = 3;
+        host.banks[0].vco = 0xff55;
+        host.banks[1].vectors[1] = [0x8000; 8];
+        host.banks[1].vectors[2][7] = 0x7fff;
+        host.banks[1].vco = 0xff80;
+        let add = Vector {
+            op: VectorOp::Add,
+            vd: 1,
+            vs: 1,
+            vt: 2,
+            element: 15,
+        };
+        let sub = Vector {
+            op: VectorOp::Subtract,
+            vd: 2,
+            ..add
+        };
+        let code = CompiledBlock::compile(&[
+            Operation::Vector(add),
+            Operation::Vector(sub),
+            Operation::Call {
+                index: 0,
+                input: 0,
+                output: 0,
+            },
+            Operation::Vector(sub),
+        ])
+        .unwrap();
+        code.run(&mut [0; 32], &mut host);
+        let [first, second] = &host.banks;
+        assert_eq!(first.vco, 0);
+        assert_eq!(first.vectors[1], [6, 5, 6, 5, 6, 5, 6, 5]);
+        assert_eq!(first.vectors[2], [3, 2, 3, 2, 3, 2, 3, 2]);
+        assert_eq!(first.accumulator[2], first.vectors[2]);
+        assert_eq!(second.vco, 0);
+        assert_eq!(second.vectors[2], [0x8000; 8]);
+        assert_eq!(second.accumulator[2], [1, 1, 1, 1, 1, 1, 1, 0]);
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[test]
     fn products_publish_and_reload_both_lane_banks_at_a_call() {
-        struct Swap {
-            banks: [Bank; 2],
-            active: usize,
-        }
-        impl Host for Swap {
-            fn banks(&mut self) -> Banks<'_> {
-                self.banks[self.active].banks()
-            }
-            fn call(&mut self, _: u32, _: u32) -> u32 {
-                self.active = 1;
-                0
-            }
-        }
         let mut host = Swap {
             banks: [Bank::new(), Bank::new()],
             active: 0,
@@ -916,23 +1021,28 @@ mod tests {
         host.banks[1].vectors[1] = [0xfffe; 8];
         host.banks[1].vectors[2] = [7; 8];
         host.banks[1].accumulator = [[0; 8], [1; 8], [0x1234; 8]];
-        let op = Product {
-            kind: ProductKind::H,
-            accumulate: false,
+        let op = Vector {
+            op: VectorOp::Product {
+                kind: ProductKind::H,
+                accumulate: false,
+            },
             vd: 1,
             vs: 1,
             vt: 2,
             element: 15,
         };
         let code = CompiledBlock::compile(&[
-            Operation::Product(op),
+            Operation::Vector(op),
             Operation::Call {
                 index: 0,
                 input: 0,
                 output: 0,
             },
-            Operation::Product(Product {
-                accumulate: true,
+            Operation::Vector(Vector {
+                op: VectorOp::Product {
+                    kind: ProductKind::H,
+                    accumulate: true,
+                },
                 ..op
             }),
         ])
@@ -949,7 +1059,7 @@ mod tests {
 
     #[cfg(target_arch = "x86_64")]
     #[test]
-    fn all_product_selectors_compile_without_libcalls_on_baseline_x64() {
+    fn all_arithmetic_selectors_compile_without_libcalls_on_baseline_x64() {
         use cranelift_codegen::settings::{self, Configurable};
         use cranelift_jit::JITBuilder;
         use cranelift_module::default_libcall_names;
@@ -966,40 +1076,47 @@ mod tests {
         let builder = JITBuilder::with_isa(isa, default_libcall_names());
         let mut allocation = Allocation(Some(JITModule::new(builder)));
         let module = allocation.0.as_mut().unwrap();
-        let mut context = module.make_context();
-        let mut frontend = FunctionBuilderContext::new();
-        let operations = std::array::from_fn::<_, 16, _>(|i| {
-            Operation::Product(Product {
-                kind: ProductKind::M,
-                accumulate: false,
-                vd: i as u8,
-                vs: 30,
-                vt: 31,
-                element: i as u8,
-            })
-        });
-        define(module, &mut context, &mut frontend, &operations).unwrap();
-        let relocs = context.compiled_code().unwrap().buffer.relocs();
-        assert!(relocs.is_empty(), "{relocs:?}");
+        let product = VectorOp::Product {
+            kind: ProductKind::M,
+            accumulate: false,
+        };
+        for op in [product, VectorOp::Add, VectorOp::Subtract] {
+            let mut context = module.make_context();
+            let mut frontend = FunctionBuilderContext::new();
+            let operations = std::array::from_fn::<_, 16, _>(|i| {
+                Operation::Vector(Vector {
+                    op,
+                    vd: i as u8,
+                    vs: 30,
+                    vt: 31,
+                    element: i as u8,
+                })
+            });
+            define(module, &mut context, &mut frontend, &operations).unwrap();
+            let relocs = context.compiled_code().unwrap().buffer.relocs();
+            assert!(relocs.is_empty(), "{op:?} {relocs:?}");
+        }
     }
 
     #[test]
-    fn reject_invalid_product_indices_before_emission() {
-        let op = Product {
-            kind: ProductKind::H,
-            accumulate: false,
+    fn reject_invalid_vector_indices_before_emission() {
+        let op = Vector {
+            op: VectorOp::Product {
+                kind: ProductKind::H,
+                accumulate: false,
+            },
             vd: 1,
             vs: 1,
             vt: 2,
             element: 0,
         };
         for invalid in [
-            Product { vd: 32, ..op },
-            Product { vs: 32, ..op },
-            Product { vt: 32, ..op },
-            Product { element: 16, ..op },
+            Vector { vd: 32, ..op },
+            Vector { vs: 32, ..op },
+            Vector { vt: 32, ..op },
+            Vector { element: 16, ..op },
         ] {
-            assert!(CompiledBlock::compile(&[Operation::Product(invalid)]).is_err());
+            assert!(CompiledBlock::compile(&[Operation::Vector(invalid)]).is_err());
         }
     }
 

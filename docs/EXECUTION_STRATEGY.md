@@ -192,21 +192,25 @@ the differential and session tests. `PINCH64_NATIVE_RSP` set to exactly `0` or
 - **Hot vector work.** The 2,048th run of the same code at the same PC
   can replace the handler plan with one that generates LBV, LSV, LLV,
   LDV and the corresponding stores directly. On x86-64 the same plan
-  can also generate VMUDL/M/N/H and VMADL/M/N/H. Building larger code
-  for seldom-used sequences can cost more than it saves. The threshold
+  can also generate VMUDL/M/N/H, VMADL/M/N/H, VADD and VSUB. Building
+  larger code for seldom-used sequences can cost more than it saves. The threshold
   counts actual host runs, including discarded leads. Recompilation
   is synchronous after the usual IMEM and timing checks. The old plan
   remains callable on failure, with no retry until eviction. Only one
   plan per key remains in the cache. No host code or counter is saved.
   Generated code borrows the scalar registers, DMEM, vector registers
-  and accumulator for one call. It writes back pending lane results
+  and accumulator plus VCO for one call. VADD and VSUB consume the
+  incoming carry or borrow per lane, keep the wrapping low slice and
+  saturate the destination. Both clear VCO, so another sum before the
+  next handler needs no flag read. Publish pending lane and flag results
   before returning or calling a core handler. A transfer observes
-  earlier products and a partial load preserves untouched bytes. A load
+  earlier arithmetic and a partial load preserves untouched bytes. A load
   stops at the end of its vector, a store wraps within its source and
   both wrap DMEM addresses at 4 KiB. If generated code can access any
   bank after a handler, every handler refreshes the bank
-  pointers before returning. Flags and divider state stay with the core.
-  See the [fixed-point](../tools/bench/README.md#rsp-product-check)
+  pointers before returning. VCC, VCE and the divider stay with the core.
+  See the [fixed-point](../tools/bench/README.md#rsp-product-check),
+  [sum](../tools/bench/README.md#rsp-sum-check)
   and [transfer](../tools/bench/README.md#rsp-transfer-check) checks.
 - **Evidence.** A differential test runs generated scalar and vector
   microcode through local windows of random phase and length. It replays

@@ -414,13 +414,30 @@ class BenchmarkDiagnostics(unittest.TestCase):
             with self.subTest(change=change), self.assertRaisesRegex(ValueError, error):
                 bench.rsp_evidence({"rsp_blocks": dict(stats, **change)}, True, "on", False)
 
+    def test_sum_can_promote_alone_in_a_jump_slot(self):
+        # J with VADD in its slot. The final slot ran in generated code.
+        stats = rsp_report()["rsp_blocks"]
+        stats.update(builds=2, compiled=2, promotions=1, product_words=0, transfer_words=0,
+                     sum_words=1, runs=2048, clocks=6143, segment_calls=0, interpreted_words=2047)
+        stats["issued"].update(generated=1, helpers=2047, jumps=2048, outside=0)
+        sample = bench.rsp_evidence({"rsp_blocks": stats}, True, "on", False)
+        self.assertEqual(sample["rsp_total_issued"], 4096)
+        for value, error in ((True, "integer"), (0, "inconsistent"), (4096, "inconsistent")):
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, error):
+                bench.rsp_evidence({"rsp_blocks": dict(stats, sum_words=value)}, True, "on", False)
+        del stats["transfer_words"]
+        with self.assertRaisesRegex(ValueError, "schema"):
+            bench.rsp_evidence({"rsp_blocks": stats}, True, "on", False)
+
     def test_vector_counters_can_differ_by_build_but_cannot_disappear(self):
         current = rsp_report()
         current["rsp_blocks"].update(promotions=0, product_words=0)
         options = ("--arg=--rsp-block-stats",)
         latest = rsp_report()
         latest["rsp_blocks"].update(promotions=0, product_words=0, transfer_words=0)
-        for old, new in ((rsp_report(), current), (current, latest)):
+        sums = rsp_report()
+        sums["rsp_blocks"].update(promotions=0, product_words=0, transfer_words=0, sum_words=0)
+        for old, new in ((rsp_report(), current), (current, latest), (latest, sums)):
             result = self.run_comparison(old, new, options)
             self.assertEqual(result["completed_vi_fields"], 2)
             self.assertIn("availability changed", self.run_comparison(

@@ -6,8 +6,8 @@
 //! local words, optionally ending with a branch or jump and its delay slot.
 //! Scalar ALU work, DMEM loads and stores, branch decisions, links and
 //! register targets run as generated code. A direct J needs only the exit.
-//! Frequently reused code can also execute VMUD and VMAD products and
-//! contiguous vector transfers directly.
+//! Frequently reused code can also execute VMUD and VMAD products, VADD,
+//! VSUB and contiguous vector transfers directly.
 //! The generated code calls the vector unit for the remaining vector work,
 //! COP2 moves, LWC2 and SWC2 in program order, with the same precomputed
 //! timing in both plans. A block stops before COP0, BREAK or a refused word,
@@ -27,8 +27,8 @@ use crate::rsp_pipeline::Pipeline;
 use crate::rsp_vector::VectorUnit;
 use crate::sp_memory::{ImemGeneration, SpLocalMemory};
 use pinch64_native::rsp::{
-    Alu, Banks, CompiledBlock, Condition, Host, Operand, Operation, Product, ProductKind, Transfer,
-    Width,
+    Alu, Banks, CompiledBlock, Condition, Host, Operand, Operation, ProductKind, Transfer, Vector,
+    VectorOp, Width,
 };
 
 /// Words a block may hold before it ends at the next word. A branch or
@@ -66,6 +66,8 @@ pub struct RspBlockStats {
     pub promotions: u64,
     /// Directly generated VMUD and VMAD words, including discarded leads.
     pub product_words: u64,
+    /// Directly generated VADD and VSUB words, including discarded leads.
+    pub sum_words: u64,
     /// Directly generated LWC2 and SWC2 words, including discarded leads.
     pub transfer_words: u64,
     /// Words blocks ran through core handlers: vector work and COP2 moves.
@@ -209,6 +211,7 @@ struct Plan {
     // One guest word can emit several operations, or none.
     scalar: usize,
     products: usize,
+    sums: usize,
     transfers: usize,
 }
 
@@ -343,7 +346,7 @@ impl Blocks {
         }
         let plan = Plan::compile(pc, words, false)?;
         let until_promotion = if plan.calls.iter().any(|&call| match call {
-            Call::Compute(_, word) => product(word).is_some(),
+            Call::Compute(_, word) => arithmetic(word).is_some(),
             Call::Transfer(word) => transfer(word).is_some(),
             Call::Move(_) => false,
         }) {
@@ -362,20 +365,25 @@ impl Blocks {
     }
 }
 
-fn product(word: u32) -> Option<Product> {
-    if !Product::SUPPORTED || !super::local_vector_runs::vector_compute(word) {
+fn arithmetic(word: u32) -> Option<Vector> {
+    if !Vector::SUPPORTED || !super::local_vector_runs::vector_compute(word) {
         return None;
     }
-    let kind = match word & 63 {
-        0x04 | 0x0c => ProductKind::L,
-        0x05 | 0x0d => ProductKind::M,
-        0x06 | 0x0e => ProductKind::N,
-        0x07 | 0x0f => ProductKind::H,
-        _ => return None,
-    };
-    Some(Product {
+    let product = |kind| VectorOp::Product {
         kind,
         accumulate: word & 8 != 0,
+    };
+    let op = match word & 63 {
+        0x04 | 0x0c => product(ProductKind::L),
+        0x05 | 0x0d => product(ProductKind::M),
+        0x06 | 0x0e => product(ProductKind::N),
+        0x07 | 0x0f => product(ProductKind::H),
+        0x10 => VectorOp::Add,
+        0x11 => VectorOp::Subtract,
+        _ => return None,
+    };
+    Some(Vector {
+        op,
         vd: ((word >> 6) & 31) as u8,
         vs: ((word >> 11) & 31) as u8,
         vt: ((word >> 16) & 31) as u8,
@@ -409,6 +417,7 @@ impl Plan {
         let mut operations = Vec::new();
         let mut scalar = 0;
         let mut products = 0;
+        let mut sums = 0;
         let mut transfers = 0;
         let mut word_pc = pc;
         for &word in words {
@@ -418,9 +427,12 @@ impl Plan {
                     debug_assert!(operations.len() > before || word >> 26 == 2);
                     scalar += usize::from(operations.len() > before);
                 }
-                Word::Interpreted if promote && let Some(op) = product(word) => {
-                    operations.push(Operation::Product(op));
-                    products += 1;
+                Word::Interpreted if promote && let Some(vector) = arithmetic(word) => {
+                    match vector.op {
+                        VectorOp::Product { .. } => products += 1,
+                        VectorOp::Add | VectorOp::Subtract => sums += 1,
+                    }
+                    operations.push(Operation::Vector(vector));
                 }
                 Word::Interpreted if promote && let Some(op) = transfer(word) => {
                     operations.push(Operation::Transfer(op));
@@ -458,6 +470,7 @@ impl Plan {
             calls,
             scalar,
             products,
+            sums,
             transfers,
         })
     }
@@ -813,6 +826,7 @@ impl Rsp {
             let plan = blocks.code[index][code].prepare(pc, &mut blocks.stats);
             blocks.stats.segment_calls += u64::from(plan.scalar > 0);
             blocks.stats.product_words += plan.products as u64;
+            blocks.stats.sum_words += plan.sums as u64;
             blocks.stats.transfer_words += plan.transfers as u64;
             blocks.stats.interpreted += plan.calls.len() as u64;
             let mut host = BlockHost {
@@ -833,7 +847,7 @@ impl Rsp {
             };
             if let Some(tracking) = &mut blocks.tracking {
                 let issued = &mut tracking.counts;
-                let generated = plan.scalar + plan.products + plan.transfers;
+                let generated = plan.scalar + plan.products + plan.sums + plan.transfers;
                 issued.generated += generated as u64;
                 issued.helpers += plan.calls.len() as u64;
                 issued.jumps += (block.covered - generated - plan.calls.len()) as u64;
