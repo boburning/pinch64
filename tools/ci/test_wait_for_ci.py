@@ -1,0 +1,183 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Exercise the delivery contract without contacting GitHub or sleeping."""
+
+import io
+import subprocess
+import unittest
+from unittest.mock import MagicMock, Mock, patch
+
+import wait_for_ci as ci
+
+
+HEAD, MERGE, TIP = "1" * 40, "2" * 40, "3" * 40
+PR = {"state": "open", "merged": False, "mergeable": True,
+      "head": {"sha": HEAD}, "base": {"ref": "main"}}
+RUN = {"id": 71, "run_attempt": 2, "path": ".github/workflows/ci.yml",
+       "event": "pull_request", "head_sha": HEAD, "status": "completed",
+       "conclusion": "success", "pull_requests": [dict(PR, number=5)]}
+PUSH = dict(RUN, event="push", head_branch="main", head_sha=TIP, pull_requests=[])
+PENDING = dict(RUN, status="in_progress", conclusion=None)
+JOB = {"run_id": 71, "run_attempt": 2, "name": "Required", "head_sha": HEAD,
+       "status": "completed", "conclusion": "success", "completed_at": "2026-12-16T12:00:00Z"}
+
+
+def runs(*items):
+    return {"total_count": len(items), "workflow_runs": list(items)}
+
+
+def jobs(*items):
+    return {"total_count": len(items), "jobs": list(items)}
+
+
+def observe(responses, number=5, commits=(HEAD,), signals=()):
+    api = ci.GitHub(None)
+    api.get = Mock(side_effect=responses)
+    api.wakeups = lambda *_: (s for s in ("initial", *signals))
+    return ci.wait(api, number, commits, 120)
+
+
+class Delivery(unittest.TestCase):
+    def test_ready_before_start_or_while_attaching(self):
+        for before in ([], [runs(PENDING), PR]):
+            result = observe([PR, *before, runs(RUN), jobs(JOB), PR], signals=["attach"])
+            self.assertIn(HEAD, result)
+            self.assertIn("/runs/71/attempts/2", result)
+
+    def test_other_suite_and_duplicate_wakes_do_not_decide_ci(self):
+        qt = dict(RUN, path=".github/workflows/qt-player.yml", id=72)
+        result = observe([PR, runs(qt), runs(qt, PENDING), None, runs(qt, RUN), jobs(JOB), PR],
+                         signals=["check", "check", "silence"])
+        self.assertIn(HEAD, result)
+        with self.assertRaisesRegex(RuntimeError, "failure.*runs/72"):
+            observe([PR, runs(PENDING, dict(qt, conclusion="failure"))])
+
+    def test_wrong_or_missing_run_cannot_supply_required(self):
+        for wrong in (runs(), runs(dict(RUN, head_sha=TIP)), runs(dict(RUN, event="push")),
+                      runs(dict(RUN, pull_requests=[dict(PR, number=6)])),
+                      runs(dict(RUN, path="other.yml")), runs(RUN, dict(RUN, id=72)),
+                      dict(runs(RUN), total_count=2)):
+            with self.subTest(wrong=wrong), self.assertRaises(RuntimeError):
+                observe([PR, wrong, jobs(JOB), PR])
+
+    def test_job_is_from_the_same_successful_attempt(self):
+        for bad in (jobs(), jobs(JOB, JOB), jobs(dict(JOB, run_id=72)),
+                    jobs(dict(JOB, head_sha=MERGE)), jobs(dict(JOB, name="optional")),
+                    jobs(dict(JOB, run_attempt=1)), jobs(dict(JOB, status="queued")),
+                    jobs(dict(JOB, conclusion="skipped")), jobs(dict(JOB, conclusion="neutral"))):
+            with self.subTest(jobs=bad), self.assertRaisesRegex(RuntimeError, "Required"):
+                observe([PR, runs(RUN), bad, PR])
+
+    def test_stale_or_closed_pr_even_after_green_result(self):
+        for pr in (dict(PR, head={"sha": TIP}), dict(PR, base={"ref": "release"}),
+                   dict(PR, state="closed"), dict(PR, merged=True, merge_commit_sha=MERGE),
+                   dict(PR, mergeable=False)):
+            with self.subTest(pr=pr), self.assertRaises(RuntimeError):
+                observe([PR, runs(RUN), jobs(JOB), pr])
+
+    def test_changed_head_and_disconnected_listener(self):
+        with self.assertRaisesRegex(RuntimeError, "changed"):
+            observe([PR, runs(PENDING), dict(PR, head={"sha": TIP})], signals=["pr"])
+        result = observe([PR, runs(PENDING), PR, runs(RUN), jobs(JOB), PR],
+                         signals=["disconnected"])
+        self.assertIn(HEAD, result)
+
+    def test_fallback_finds_a_superseded_head_when_old_run_loses_its_pr(self):
+        api = ci.GitHub(None)
+        api.get = Mock(side_effect=[PR, runs(PENDING), runs(dict(PENDING, pull_requests=[])),
+                                    dict(PR, head={"sha": TIP})])
+        def advance(seconds):
+            clock.return_value += seconds
+
+        with patch.object(ci.time, "monotonic", return_value=0) as clock, \
+                patch.object(ci.time, "sleep", advance), self.assertRaisesRegex(RuntimeError, "changed"):
+            ci.wait(api, 5, [HEAD], 120)
+
+    def test_interruption_and_resume_read_current_state(self):
+        api = ci.GitHub(None)
+        api.get = Mock(side_effect=[PR, runs(PENDING)])
+        with patch.object(ci.time, "sleep", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                ci.wait(api, 5, [HEAD], 60)
+        self.assertIn(HEAD, observe([PR, runs(RUN), jobs(JOB), PR]))
+        with self.assertRaisesRegex(RuntimeError, MERGE):
+            observe([dict(PR, state="closed", merged=True, merge_commit_sha=MERGE)])
+
+    def test_cancelled_push_is_replaced_by_proven_covering_push(self):
+        # The ref moved before the replacement appeared in Actions. Two merges
+        # share one successful push. Each needs its own containment evidence.
+        ref = {"object": {"sha": TIP}}
+        evidence = [runs(dict(PUSH, head_sha=MERGE, conclusion="cancelled")), ref,
+                    runs(), runs(dict(PUSH, status="queued", conclusion=None)), runs(PUSH), ref,
+                    {"status": "ahead", "merge_base_commit": {"sha": HEAD}},
+                    {"status": "ahead", "merge_base_commit": {"sha": MERGE}}]
+        result = observe([*evidence, jobs(dict(JOB, head_sha=TIP))], None, [HEAD, MERGE],
+                         ["timer"] * 3)
+        self.assertIn(TIP, result)
+        with self.assertRaisesRegex(RuntimeError, "contains"):
+            observe([runs(PUSH), ref, {"status": "diverged"}], None, [MERGE])
+
+    def test_no_green_from_other_pushes_manual_runs_or_failed_work(self):
+        ref = {"object": {"sha": TIP}}
+        for run in (dict(PUSH, event="workflow_dispatch"), dict(PUSH, head_branch="other"),
+                    dict(PUSH, path="other.yml"), dict(PUSH, conclusion="cancelled"),
+                    dict(PUSH, conclusion="failure"), dict(PUSH, conclusion="skipped")):
+            with self.subTest(run=run), self.assertRaises(RuntimeError):
+                observe([runs(run), ref, jobs(dict(JOB, head_sha=TIP))], None, [TIP])
+
+    def test_deadline_with_no_run_stops_without_an_extra_request(self):
+        api = ci.GitHub(None)
+        api.get = Mock(return_value=runs())
+
+        def advance(seconds):
+            clock.return_value += seconds
+
+        with patch.object(ci.time, "monotonic", return_value=0) as clock, \
+                patch.object(ci.time, "sleep", advance), self.assertRaisesRegex(RuntimeError, "Timed out"):
+            ci.wait(api, None, [MERGE], 3)
+        self.assertEqual(clock.return_value, 3)
+        api.get.assert_called_once()
+
+
+class Transport(unittest.TestCase):
+    def test_disabled_preview_falls_back_and_uses_conditional_reads(self):
+        api = ci.GitHub("gh")
+        results = [
+            (0, 'HTTP/2 200 OK\nETag: "one"\n\n{}'),
+            (1, "HTTP/2 403 Forbidden\n\n"),
+            (1, "HTTP/2 304 Not Modified\n\n"),
+            (1, "HTTP/2 429 Too Many Requests\n\n"),
+        ]
+        api.command = Mock(side_effect=[subprocess.CompletedProcess([], *r) for r in results])
+        with patch.object(ci.subprocess, "run", return_value=Mock(returncode=0)), \
+                patch.object(ci.time, "sleep") as pause:
+            wake = api.wakeups(5, ci.time.monotonic() + 60)
+            next(wake)
+            api.get("actions/runs", conditional=True)
+            next(wake)
+            pause.assert_called_once()
+            self.assertIsNone(api.get("actions/runs", conditional=True))
+            self.assertIn('If-None-Match: "one"', api.command.call_args.args)
+            with self.assertRaisesRegex(RuntimeError, "429"):
+                api.get("actions/runs", conditional=True)
+
+    def test_attach_gap_reconnect_and_close_only_owned_subscription(self):
+        for status in [200, 201]:
+            api = ci.GitHub("gh")
+            api.command = Mock(return_value=subprocess.CompletedProcess(
+                [], 0, f"HTTP/2 {status} OK\n\nsub_example\n"))
+            process = MagicMock()
+            process.stdout = io.StringIO(
+                "Listening for events.\ncom.github.pull_request.check_suite.status.changed.v1\n"
+                "Listening for events.\n")
+            with patch.object(ci.subprocess, "run", return_value=Mock(returncode=0)), \
+                    patch.object(ci.subprocess, "Popen") as launch:
+                launch.return_value.__enter__.return_value = process
+                self.assertEqual(list(api.listen(5, ci.time.monotonic() + 30)),
+                                 ["attach", "check", "attach"])
+            process.terminate.assert_called_once()
+            deletes = [a for a in api.command.call_args_list if "DELETE" in a.args]
+            self.assertEqual(len(deletes), int(status == 201))
+
+
+if __name__ == "__main__":
+    unittest.main()

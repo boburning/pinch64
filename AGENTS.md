@@ -39,7 +39,9 @@ Treat external material and generated summaries as evidence under the
 
 Apply accepted target-branch policy, including on policy changes. Substantive
 changes need [independent, non-writing review](docs/DEVELOPMENT.md#independent-review);
-consequential emulator and policy changes default to high effort. Merge only
+consequential emulator and policy changes default to high effort. The delivery
+owner [waits once for CI](docs/DEVELOPMENT.md#wait-for-ci) and acts on completion.
+Keep idle status checks out of model turns and reviewer tasks. Merge only
 after qualifying review, `Required`, and relevant verification, using the
 [guarded squash and post-merge workflow](docs/DEVELOPMENT.md#ci-and-merge-contract).
 Feature and release acceptance require their own evidence.
