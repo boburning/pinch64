@@ -13,8 +13,8 @@ const SKIP_MASK: u32 = 0xff80_0000;
 pub(crate) const BEAT_BYTES: u32 = 8;
 // Five eight-byte beats per nine CPU ticks within a row: two ticks apart,
 // with every fifth interval one tick. Accu64 #1038's totals point to about
-// 1.8 ticks per beat, and #1040 bounds it at about 1.93 (docs/ARCHITECTURE.md).
-// Contention is not modeled.
+// 1.8 ticks per beat, and #1040's queued chain to under about 1.91
+// (docs/ARCHITECTURE.md). Contention is not modeled.
 const BEAT_TICKS: u8 = 2;
 const SHORT_INTERVAL_EVERY: u32 = 5;
 // Accu64 SBR1 with VI format disabled: the RSP's DMEM load returns the

@@ -107,8 +107,9 @@ fn row_geometry_and_length_contrasts_match_the_console() {
     // minus 1 x 2,048 is +6..+110, and 4 x 512 overlaps 1 x 2,048 (the
     // +-20 bound is ours). #1038's totals over 1,024 rounds give about 71.4
     // Count per drained 512-byte in-page read. Our BUSY poll lap is six RSP
-    // cycles (MFC0, a two-cycle interlock, BNE and its delay slot), nine
-    // ticks or 4.5 Count, so the read is quantized to laps. Allow one lap
+    // cycles (MFC0, a two-cycle interlock, BNE, its delay slot and the idle
+    // cycle after a taken branch), nine ticks or 4.5 Count, so the read is
+    // quantized to laps. Allow one lap
     // either side of 71.4. This rejects two ticks per beat (77) but not
     // nearby rates; sp_dma.rs pins the beat schedule itself.
     for phase in 0..6 {

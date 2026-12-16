@@ -401,7 +401,7 @@ fn absent_rdram_supplies_zero_without_aliasing_populated_rdram() {
         0x240b_0fff,
         0xad2b_0008, // the authenticated IPL3 clear geometry
     ];
-    // At least a 25-tick start and 511 intervals of at most two ticks.
+    // Padding covers a 25-tick start and 511 intervals of at most two ticks.
     words.extend([0; 23 + 1023]);
     words.extend([
         0x8d2c_0018,

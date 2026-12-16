@@ -2891,10 +2891,9 @@ both the CPU and RSP COP0 paths. Reprogramming a full queue remains uncovered.
 A transfer started from idle publishes its first eight-byte beat 25
 VR4300 ticks after the length write, counting the retirement tick of a
 CPU start store. Later beats of a row follow five per nine ticks (see
-below). A row's
-first beat comes at least 19 ticks after the previous row's first beat
-and two after its last. A queued successor follows the same rule, which
-is an inference. Cold-cartridge memory
+below). A row's first beat comes at least 19 ticks after the previous
+row's first beat and two after its last. A queued successor follows the
+same rule, which is an inference. Cold-cartridge memory
 stall ticks also advance DMA without retiring an instruction. Each beat
 uses physical RDRAM and becomes visible after any CPU instruction's
 effects on that tick. SP DMA follows PI DMA when both are due on the same
@@ -2946,13 +2945,17 @@ per drained 512-byte in-page read. The test harness replicates that
 read, but its RSP BUSY poll lap is nine ticks (4.5 Count), so it only
 rejects rates more than one lap away: two ticks per beat gives 77, the
 five-beat pattern 72–73. [#1040](https://github.com/rcombs/Accu64/blob/165a09e81f4a26b0ef8cfff1f70ca0d927dbdf70/docs/qualification/rsp-dma.md#L1114-L1146) bounds the rate from
-the other side. Its load at the +128 Count checkpoint of a 2 KiB read
-saw BUSY clear within about 263 Count of the launch, so the transfer
-took at most about 1.93 ticks per beat; the model's 1 x 2,048 transfer
-takes 484 ticks, about 242 Count, from the length write. In
-[#1039](https://github.com/rcombs/Accu64/blob/165a09e81f4a26b0ef8cfff1f70ca0d927dbdf70/docs/qualification/rsp-dma.md#L1279-L1300) an in-page read is about 64 Count longer than
-the NOP arm from release to IP2, and its BUSY polls end earlier than the
-model allows. That points to a faster beat still, and the two fixtures
+the other side. At its +2,048 checkpoint the chained arm still had 223
+of 256 successors to offer when its load bracket closed, at most +2,152
+Count from the pre-release launch Count. The RSP offers a successor only
+when FULL clears, so the 2 KiB primary and 31 512-byte successors, 2,240
+beats, had finished within 4,304 ticks: under about 1.91 ticks per beat,
+before any setup or row handoff. Two ticks per beat would leave about
+225 successors to offer there; the five-beat pattern leaves 222–223. The
+model's 1 x 2,048 transfer takes 484 ticks, about 242 Count, from the
+length write. In [#1039](https://github.com/rcombs/Accu64/blob/165a09e81f4a26b0ef8cfff1f70ca0d927dbdf70/docs/qualification/rsp-dma.md#L1279-L1300) an in-page read is about 64
+Count longer than the NOP arm from release to IP2, which points to a
+faster beat still. No test replicates #1039 or #1040, and the fixtures
 are not reconciled. The console's Cause-only read-arm release-to-IP2
 band for 1 x 2,048 is 273–330 Count, but its values are first Cause
 samples at a 64-Count cadence, so 273 only bounds the IP2 edge from
