@@ -186,7 +186,10 @@ pub enum RdpOutput {
     Host,
 }
 
-/// RDRAM bytes a renderer wrote, at a physical address, in guest byte order.
+/// RDRAM data to publish at a physical address, in guest byte order.
+/// A renderer can include untouched bytes between changes only if their
+/// values match backing storage at the point this copy takes effect.
+/// Hidden RDRAM values are published separately.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RdpWrite<'a> {
     pub address: u32,

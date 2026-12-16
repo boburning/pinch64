@@ -5138,8 +5138,8 @@ it brings RDRAM up to date again, sets the 14 VI registers and keeps
 paraLLEl-RDP's scanout as the session frame. The renderer holds all of RDRAM
 (4 MiB, or 8 MiB with the Expansion Pak, whose renderer must be created with
 that size) but does not receive all of it each time (#428). It keeps a mirror
-of its own RDRAM and hidden RDRAM and sends only the bytes that differ from
-the machine. It compares only the pages the machine reports as written since
+of its own RDRAM and hidden RDRAM. To update the renderer before drawing,
+it compares only the pages the machine reports as written since
 the previous update (`Machine::take_rdram_writes_for_rdp`, described with
 hidden RDRAM above), so comparing costs about as much as the pages the guest
 wrote.
@@ -5169,6 +5169,13 @@ the first and last rows intersecting the signed primitive bounds clipped to
 the scissor. Addresses wrap at the active RDRAM size. The
 [write tracker](../crates/pinch64-host/src/render.rs) owns the exact bounds;
 debug builds compare whole RDRAM and hidden RDRAM to detect escaped writes.
+
+To publish data, the host can send the first through last changed byte
+of each target together when unfiltered input still matches raw storage
+throughout that span. This preserves every unchanged gap. The machine
+copies the data without deriving hidden bits or recording another upload.
+If storage may differ, return separate runs of changed bytes so a newer
+write in a gap survives. Hidden values have their own changed runs.
 
 Low chip current can make an RDRAM read differ from the stored byte.
 If such a byte lies inside a possible write span and readback equals the
