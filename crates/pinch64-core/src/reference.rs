@@ -1452,7 +1452,17 @@ impl Machine {
 
     // MIPS IV Instruction Set, rev. 3.2, Appendix A. Evaluate any fallible
     // operand checks and memory access before writing the destination.
+    #[inline(always)]
     fn execute(&mut self, instruction: u32) -> Result<InstructionFlow, ExecutionExit> {
+        if register_alu(&mut self.cpu.gpr, instruction, self.cop0.is_some()) {
+            Ok(InstructionFlow::Sequential)
+        } else {
+            self.execute_remaining(instruction)
+        }
+    }
+
+    // Called only after register_alu declines the word without effects.
+    fn execute_remaining(&mut self, instruction: u32) -> Result<InstructionFlow, ExecutionExit> {
         let opcode = instruction >> 26;
         let rs = ((instruction >> 21) & 31) as usize;
         let rt = ((instruction >> 16) & 31) as usize;
@@ -1525,17 +1535,6 @@ impl Machine {
                 let value = CheckedArithmetic::WordAdd.evaluate(base, signed as u64);
                 return Ok(self.write_arithmetic_result(rt, value));
             }
-            0x09 if self.cop0.is_some() || word_operand(base).is_some() => {
-                sign_extend_word((base as u32).wrapping_add_signed(i32::from(immediate as i16)))
-            }
-            0x0a => u64::from((base as i64) < signed),
-            0x0b => u64::from(base < signed as u64),
-            0x0c => base & u64::from(immediate),
-            0x0d => base | u64::from(immediate),
-            0x0e => base ^ u64::from(immediate),
-            // VR4300 LUI matches the immediate-only ares model even when
-            // rs participates in a load interlock. See the CPU clock notes.
-            0x0f if rs == 0 || self.cop0.is_some() => sign_extend_word(u32::from(immediate) << 16),
             0x10 => return self.cop0_instruction(instruction, rt, unsupported),
             0x11 | 0x31 | 0x35 | 0x39 | 0x3d => {
                 let cop0 = self.cop0.as_ref().ok_or(unsupported)?;
@@ -2126,7 +2125,6 @@ impl Machine {
         let rd = ((instruction >> 11) & 31) as usize;
         let shift = (instruction >> 6) & 31;
         let funct = instruction & 63;
-        let word_count = (left & 31) as u32;
         let unsupported = ExecutionExit::UnsupportedInstruction { word: instruction };
         if matches!(
             funct,
@@ -2138,19 +2136,7 @@ impl Machine {
         {
             return Ok(Self::reserved_instruction(instruction));
         }
-        if self.cop0.is_none() && matches!(funct, 2 | 3 | 6 | 7) && word_operand(right).is_none() {
-            // Preserve the portable diagnostic's original input boundary.
-            return Err(unsupported);
-        }
         let value = match funct {
-            0 if rs == 0 || self.cop0.is_some() => sign_extend_word((right as u32) << shift),
-            2 if rs == 0 || self.cop0.is_some() => sign_extend_word((right as u32) >> shift),
-            3 if rs == 0 || self.cop0.is_some() => {
-                sign_extend_word(((right as i64) >> shift) as u32)
-            }
-            0x04 if shift == 0 => sign_extend_word((right as u32) << word_count),
-            0x06 if shift == 0 => sign_extend_word((right as u32) >> word_count),
-            0x07 if shift == 0 => sign_extend_word(((right as i64) >> word_count) as u32),
             0x08 if instruction & 0x001f_ffc0 == 0 => {
                 return self.jump(VirtualAddress(left), None, unsupported);
             }
@@ -2176,21 +2162,6 @@ impl Machine {
                     CheckedArithmetic::decode_special(funct).expect("decoded checked arithmetic");
                 return Ok(self.write_arithmetic_result(rd, operation.evaluate(left, right)));
             }
-            0x21 if shift == 0
-                && (self.cop0.is_some()
-                    || (word_operand(left).is_some() && word_operand(right).is_some())) =>
-            {
-                sign_extend_word((left as u32).wrapping_add(right as u32))
-            }
-            0x23 if shift == 0 && self.cop0.is_some() => {
-                sign_extend_word((left as u32).wrapping_sub(right as u32))
-            }
-            0x24 if shift == 0 => left & right,
-            0x25 if shift == 0 => left | right,
-            0x26 if shift == 0 => left ^ right,
-            0x27 if shift == 0 => !(left | right),
-            0x2a if shift == 0 => u64::from((left as i64) < (right as i64)),
-            0x2b if shift == 0 => u64::from(left < right),
             0x2d if shift == 0 && self.cop0.is_some() => left.wrapping_add(right),
             0x2f if shift == 0 && self.cop0.is_some() => left.wrapping_sub(right),
             0x30..=0x34 | 0x36 if self.cop0.is_some() => {
@@ -2454,9 +2425,7 @@ impl Machine {
     }
 
     fn write_register(&mut self, index: usize, value: u64) {
-        if index != 0 {
-            self.cpu.gpr[index] = value;
-        }
+        write_gpr(&mut self.cpu.gpr, index, value);
     }
 
     fn computation_exception(&mut self, clocks: u32) -> InstructionFlow {
@@ -4281,4 +4250,75 @@ fn sign_extend_word(word: u32) -> u64 {
 fn word_operand(value: u64) -> Option<u32> {
     let word = value as u32;
     (sign_extend_word(word) == value).then_some(word)
+}
+
+/// Execute one sequential instruction whose only possible effect is a
+/// GPR write. No PC or time dependency, fault, new wait or deferred work.
+/// A refusal leaves all operands intact for the rest of the interpreter.
+#[inline(always)]
+fn register_alu(gpr: &mut [u64; 32], word: u32, vr4300: bool) -> bool {
+    let op = word >> 26;
+    let rs = ((word >> 21) & 31) as usize;
+    let rt = ((word >> 16) & 31) as usize;
+    let mut destination = rt;
+    let left = gpr[rs];
+    let immediate = word as u16;
+    let signed = i64::from(immediate as i16);
+    let result = match op {
+        0x09 if vr4300 || word_operand(left).is_some() => {
+            sign_extend_word((left as u32).wrapping_add_signed(i32::from(immediate as i16)))
+        }
+        0x0a => u64::from((left as i64) < signed),
+        0x0b => u64::from(left < signed as u64),
+        0x0c => left & u64::from(immediate),
+        0x0d => left | u64::from(immediate),
+        0x0e => left ^ u64::from(immediate),
+        // VR4300 LUI matches the immediate-only ares model even when
+        // rs participates in a load interlock. See the CPU clock notes.
+        0x0f if vr4300 || rs == 0 => sign_extend_word(u32::from(immediate) << 16),
+        0 => {
+            destination = ((word >> 11) & 31) as usize;
+            let shift = (word >> 6) & 31;
+            let right = gpr[rt];
+            let funct = word & 63;
+            let word_count = (left & 31) as u32;
+            // Preserve the portable diagnostic's original input boundary.
+            if !vr4300 && matches!(funct, 2 | 3 | 6 | 7) && word_operand(right).is_none() {
+                return false;
+            }
+            // SRA and SRAV shift the full source before sign-extending
+            // the low word. SRL and SRLV discard the upper bits first.
+            match funct {
+                0 if vr4300 || rs == 0 => sign_extend_word((right as u32) << shift),
+                2 if vr4300 || rs == 0 => sign_extend_word((right as u32) >> shift),
+                3 if vr4300 || rs == 0 => sign_extend_word(((right as i64) >> shift) as u32),
+                _ if shift != 0 => return false,
+                0x04 => sign_extend_word((right as u32) << word_count),
+                0x06 => sign_extend_word((right as u32) >> word_count),
+                0x07 => sign_extend_word(((right as i64) >> word_count) as u32),
+                0x21 if vr4300
+                    || (word_operand(left).is_some() && word_operand(right).is_some()) =>
+                {
+                    sign_extend_word((left as u32).wrapping_add(right as u32))
+                }
+                0x23 if vr4300 => sign_extend_word((left as u32).wrapping_sub(right as u32)),
+                0x24 => left & right,
+                0x25 => left | right,
+                0x26 => left ^ right,
+                0x27 => !(left | right),
+                0x2a => u64::from((left as i64) < (right as i64)),
+                0x2b => u64::from(left < right),
+                _ => return false,
+            }
+        }
+        _ => return false,
+    };
+    write_gpr(gpr, destination, result);
+    true
+}
+
+fn write_gpr(gpr: &mut [u64; 32], rd: usize, value: u64) {
+    if rd != 0 {
+        gpr[rd] = value;
+    }
 }
