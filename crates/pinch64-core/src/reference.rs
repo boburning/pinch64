@@ -209,8 +209,10 @@ impl Machine {
             }
             if !INTEGER_IR && self.idle_hint && self.cpu.delay_slot.is_none() {
                 self.idle_hint = false;
+                let diag_pc = self.cpu.pc.0;
                 if self.rsp_or_dma_active() {
                     let (count, exit) = self.retire_active_rsp_idle(&request, retired);
+                    crate::pdiag::skip(diag_pc, "active_rsp_idle", count);
                     retired += count;
                     if let Some(exit) = exit {
                         break exit;
@@ -220,6 +222,7 @@ impl Machine {
                     }
                 } else {
                     let skipped = self.skip_idle_loop(&request, retired);
+                    crate::pdiag::skip(diag_pc, "idle_loop", skipped);
                     if skipped != 0 {
                         retired += skipped;
                         // A NOP prefix may end at a stop or inside the loop.
@@ -309,6 +312,7 @@ impl Machine {
             .ok_or(ExecutionExit::RetirementExhausted)?;
         let pc = self.cpu.pc;
         let (instruction, replaced_line) = self.fetch_instruction(pc)?;
+        crate::pdiag::step(pc.0, instruction, &self.cpu.gpr);
         let prior_slot = self.cpu.delay_slot;
         let count_writeback = self.cpu_stall.and_then(|stall| stall.count_writeback);
         let next_pc = VirtualAddress(pc.0.wrapping_add(4));
@@ -2572,7 +2576,9 @@ impl Machine {
             let line = self.cached_data_line(address, physical, access)?;
             return Ok(u32::from_be_bytes(line.read(physical)));
         }
-        self.read_uncached_word(address, physical, access)
+        let value = self.read_uncached_word(address, physical, access);
+        if let Ok(v) = &value { crate::pdiag::mmio_value(physical.0, *v); }
+        value
     }
 
     fn record_unacknowledged(&mut self) {
@@ -2602,6 +2608,7 @@ impl Machine {
             layout.copy_read(&self.ram, range, &mut bytes);
             return Ok(u32::from_be_bytes(bytes));
         }
+        if access == Access::Load { crate::pdiag::mmio(physical.0, self.cpu.pc.0); }
         // Register reads borrow SI, AI, VI and PI immutably, so they cannot
         // move the device deadline. The RI and RSP changes on these paths do
         // not feed `next_device_deadline`.

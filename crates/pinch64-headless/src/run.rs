@@ -466,7 +466,9 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     let mut pcm = Sha256::new();
     let mut audio_frames = 0usize;
     let mut audio_incomplete = false;
+    let diag_from: Option<u32> = std::env::var("P64_DIAG_FROM_FIELD").ok().and_then(|v| v.parse().ok());
     for index in 0..options.fields {
+        if diag_from == Some(index) { eprintln!("p64-diag enable at field index {index}"); pinch64_core::pdiag::enable(); }
         let poll_start = options
             .controller_polls
             .then(|| session.machine().observe_cpu().time.ticks());
@@ -586,6 +588,26 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         });
         if halt.is_some() || found_output {
             break;
+        }
+    }
+    if diag_from.is_some() {
+        eprintln!("p64-diag final pc={:#x}", session.machine().observe_cpu().pc.0);
+        pinch64_core::pdiag::dump();
+        let cpu = session.machine().observe_cpu();
+        let regs: Vec<String> = (0..32u8).map(|i| format!("r{i}={:#x}", cpu.register(i).unwrap_or(0))).collect();
+        eprintln!("p64-diag final regs {}", regs.join(" "));
+        let mut wanted: Vec<u64> = Vec::new();
+        for pc in pinch64_core::pdiag::top_pcs(40) {
+            for a in [Some(pc), pinch64_core::pdiag::ra_of(pc)].into_iter().flatten() {
+                if !wanted.iter().any(|w| w.abs_diff(a) < 0x40) { wanted.push(a); }
+            }
+        }
+        for pc in wanted {
+            let base = ((pc as u32) & 0x1fff_fffc).saturating_sub(0x80);
+            let words: Vec<String> = (0..64u32)
+                .map(|i| session.machine().observe_word(PhysicalAddress(base + i * 4)).map_or("????????".to_owned(), |w| format!("{w:08x}")))
+                .collect();
+            eprintln!("p64-code top={pc:#x} base={base:#x} {}", words.join(" "));
         }
     }
 
