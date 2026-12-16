@@ -3383,7 +3383,7 @@ impl Machine {
         if let Some(vi) = self.vi.as_mut()
             && let Some(register) = crate::vi::Vi::register(physical)
         {
-            vi.write(register, value);
+            vi.write_at(register, value, self.cpu.time.ticks());
             return Ok(());
         }
         if let Some(si) = self.cartridge_si.as_mut() {

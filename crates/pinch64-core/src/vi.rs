@@ -185,6 +185,26 @@ impl Vi {
         std::array::from_fn(|register| self.read(register))
     }
 
+    /// A guest store at `tick`. Enabling a stopped VI starts a new field
+    /// at the store: Accu64 #1233 (docs/qualification/timing-state.md, "VI
+    /// short restart") stops an NTSC raster at line 64 for 0 to 4,096 Count.
+    /// After every hold, CURRENT next reads 2 one programmed line after the
+    /// enable (first or second edge 2,913..3,101 Count), and the field wraps
+    /// 783,485..783,632 Count after it. Not modeled: CURRENT keeps its
+    /// stopped value until that edge after short holds, and holds of
+    /// 256..2,752 Count add an edge to 0 within 108 Count of the enable.
+    pub(crate) fn write_at(&mut self, register: usize, value: u32, tick: u64) {
+        let stopped = !self.active();
+        self.write(register, value);
+        if register == 0 && stopped && self.active() {
+            let now = m1::video_clocks_at(u128::from(tick), u128::from(self.clock_hz));
+            self.next_clock = now.try_into().unwrap_or(u64::MAX);
+            self.vcounter = 0;
+            self.reads = None;
+            self.schedule(u64::from(self.h_sync & 0xfff) + 1);
+        }
+    }
+
     pub(crate) fn write(&mut self, register: usize, value: u32) {
         const PAIR_10: u32 = 0x03ff_03ff;
         const PAIR_12: u32 = 0x0fff_0fff;
@@ -489,6 +509,77 @@ impl crate::Machine {
                 exit: report.exit,
                 retired,
             });
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The NTSC raster of Accu64 #1232/#1233 with both windows empty.
+    fn ntsc() -> Vi {
+        let mut vi = Vi::cartridge(false);
+        for (register, value) in [(6, 525), (7, 3093), (8, 0x0c15_0c15), (0, 0x3202)] {
+            vi.write_at(register, value, 0);
+        }
+        vi
+    }
+
+    fn current(vi: &Vi) -> u32 {
+        vi.read(4) & !1
+    }
+
+    /// Advances line by line until CURRENT changes and returns that tick.
+    fn next_change(vi: &mut Vi) -> u64 {
+        let before = current(vi);
+        loop {
+            let tick = vi.next_line_tick();
+            vi.advance(tick, false);
+            if current(vi) != before {
+                return tick;
+            }
+        }
+    }
+
+    #[test]
+    fn enabling_a_stopped_vi_starts_a_field_at_the_store() {
+        // Count runs at half the CPU tick rate. Accu64 #1233 brackets,
+        // measured from the enable store: the edge to 2 at 2,913..3,101
+        // Count, the next at 5,898..6,063, and the wrap at 783,485..783,632.
+        for hold in [0, 128, 512, 5_504, 8_192] {
+            let mut vi = ntsc();
+            let mut edge = 0;
+            while current(&vi) != 128 {
+                edge = next_change(&mut vi);
+            }
+            // The fixture stops the raster just after it sees line 128.
+            let stop = edge + 100;
+            vi.advance(stop, false);
+            vi.write_at(0, 0, stop);
+            let start = stop + hold;
+            vi.advance(start, false);
+            vi.write_at(0, 0x3202, start);
+            let first = next_change(&mut vi);
+            assert_eq!(current(&vi), 2, "hold {hold}");
+            assert!(
+                (2 * 2_913..=2 * 3_101).contains(&(first - start)),
+                "hold {hold}"
+            );
+            let second = next_change(&mut vi);
+            assert_eq!(current(&vi), 4);
+            assert!((2 * 5_898..=2 * 6_063).contains(&(second - start)));
+            let wrap = loop {
+                let tick = next_change(&mut vi);
+                if current(&vi) == 0 {
+                    break tick;
+                }
+            };
+            assert!(
+                (2 * 783_485..=2 * 783_632).contains(&(wrap - start)),
+                "{}",
+                wrap - start
+            );
         }
     }
 }

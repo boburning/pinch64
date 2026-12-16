@@ -32,6 +32,12 @@ pub(crate) fn cpu_ticks_at(video_clocks: u128, clock_hz: u128) -> u128 {
     (video_clocks * CPU_HZ).div_ceil(clock_hz)
 }
 
+/// The last video clock reached by CPU tick `ticks`, the inverse of
+/// [`cpu_ticks_at`].
+pub(crate) fn video_clocks_at(ticks: u128, clock_hz: u128) -> u128 {
+    ticks * clock_hz / CPU_HZ
+}
+
 #[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Devices {
     vi: vi::Vi,

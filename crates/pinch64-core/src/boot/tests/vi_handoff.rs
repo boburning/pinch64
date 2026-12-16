@@ -33,11 +33,12 @@ fn the_first_guest_reads_inherit_the_stopped_vi() {
 
 #[test]
 fn enabling_video_before_programming_sync_uses_the_inherited_line_period() {
-    // With V_SYNC still zero, each active line wraps. The first blank
-    // check at 2048 video clocks sees CTRL enabled. The next line starts
-    // at 4096 clocks, or 2049 if the guest explicitly selected H_SYNC=0.
-    // Convert cumulative video clocks with ceil(clocks * 93750000 / 48681818).
-    for (write, second) in [(0, 7888), (0xad00_001c, 3946)] {
+    // The VI has been off since reset, so enabling it starts a field at the
+    // CTRL store (Accu64 #1233). The store retires at tick 90, video clock
+    // floor(90 * 48681818 / 93750000) = 46. With V_SYNC still zero, each
+    // active line wraps, and lines take the inherited H_SYNC 0x7ff + 1 =
+    // 2048 clocks. Convert with ceil(clocks * 93750000 / 48681818).
+    for (write, first_edge, second) in [(0, 4033, 7977)] {
         let mut machine = handoff_with_probe(&[
             0x3c08_a440, // t0 = VI
             write,       // nop or sw zero, H_SYNC
@@ -61,7 +62,7 @@ fn enabling_video_before_programming_sync_uses_the_inherited_line_period() {
         assert_eq!(
             first.exit,
             ExecutionExit::EventDue {
-                at: GuestTime::from_ticks(3944)
+                at: GuestTime::from_ticks(first_edge)
             }
         );
         assert_eq!(machine.video_registers().unwrap()[4], 1);
