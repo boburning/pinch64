@@ -441,6 +441,14 @@ and a renderer write observed by the next beat. Exercise both active
 and halted transfers. For a sustained comparison on both CPU engines,
 use [the `dma-rows` guest](../tools/bench/README.md#compare-builds).
 
+For the same DMA service during cached CPU waits run
+`cargo test --locked -p pinch64-core --lib reference::active_idle_tests`.
+Have a queued transfer patch the next RSP instruction as a cached flag
+load retires. Check fault retry after restore, the pending load stall,
+interrupt entry and the last beat against stepped execution. Compare
+[`dma-idle` and `dma-rows`](../tools/bench/README.md#compare-builds)
+to separate idle-loop work from the cost of stalled transfers.
+
 For DPC word reads run
 `cargo test --locked -p pinch64-core --lib dpc_reads` and
 `cargo test --locked -p pinch64-core --test dpc_counters --test dp_registers`.

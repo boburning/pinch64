@@ -253,6 +253,88 @@ fn cached_idle_pair_is_admitted_up_to_the_next_count_match() {
     assert_eq!(candidate.state_digest(), control.state_digest());
 }
 
+fn flag_wait_with_queued_patch(word: u32) -> Machine {
+    let mut m = flag_wait(0x1440_ffff, 1, &[0; 32]); // bne v0, zero, .
+    // Starting at tick 30, write zeros over the flag in RDRAM at 55.
+    // The D-cache still supplies one. The queued read's first beat at
+    // 74 replaces the 29th RSP instruction just as it issues at PC 0x70.
+    m.ram[0x3000..0x3004].copy_from_slice(&word.to_be_bytes());
+    let rsp = m.rsp.as_mut().unwrap();
+    for (offset, value) in [
+        (0, 0),
+        (4, 0x2000),
+        (12, 7),
+        (0, 0x1070),
+        (4, 0x3000),
+        (8, 15),
+    ] {
+        assert!(rsp.write_reg(PhysicalAddress(0x0404_0000 + offset), value));
+    }
+    m
+}
+
+#[test]
+fn idle_dma_fault_keeps_both_the_load_interlock_and_the_unissued_word() {
+    let mut candidate = flag_wait_with_queued_patch(u32::MAX);
+    let [mut control, _] = variants(&candidate.snapshot());
+    for retired in [30, 0] {
+        let expected = RunReport {
+            exit: ExecutionExit::RspUnsupportedInstruction {
+                pc: 0x70,
+                word: u32::MAX,
+            },
+            retired,
+        };
+        assert_eq!(run_unbatched(&mut control, request(100)), expected);
+        assert_eq!(run(&mut candidate, 100), expected);
+        assert_eq!(candidate.cpu.time.ticks(), 74);
+        assert_eq!(candidate.cpu.pc, BRANCH);
+        assert_eq!(candidate.cpu_stall.unwrap().pending, 1);
+        assert_eq!(candidate.cpu.gpr[2], 1);
+        assert_eq!(candidate.observe_word(PhysicalAddress(0x2000)), Some(0));
+        let rsp = candidate.rsp.as_ref().unwrap();
+        assert!(rsp.cpu_clock_tick_pending() && rsp.dma_active());
+        assert_eq!(candidate.state_digest(), control.state_digest());
+        [candidate, _] = variants(&candidate.snapshot());
+    }
+    for m in [&mut candidate, &mut control] {
+        let rsp = m.rsp.as_mut().unwrap();
+        assert!(rsp.write_local_word(PhysicalAddress(0x0400_1070), 0));
+    }
+    // Retry at 74, clear the interlock at 75 and retire a branch at
+    // 76 as the final beat arrives.
+    assert_eq!(
+        run(&mut candidate, 1),
+        run_unbatched(&mut control, request(1))
+    );
+    assert_eq!(candidate.cpu.time.ticks(), 76);
+    assert_eq!(candidate.cpu.pc, SLOT);
+    assert!(!candidate.rsp.as_ref().unwrap().dma_active());
+    assert_eq!(candidate.state_digest(), control.state_digest());
+}
+
+#[test]
+fn idle_dma_break_waits_for_the_load_interlock_before_interrupt_entry() {
+    let mut m = flag_wait_with_queued_patch(0x0000_000d); // break
+    let mi = m.mi.get_or_insert_with(Default::default);
+    assert!(mi.write_word(PhysicalAddress(0x0430_000c), 2)); // Unmask SP.
+    m.cop0.as_mut().unwrap().status = 0x0401;
+    start_rsp(&mut m, 0x100); // Set interrupt on BREAK.
+    let [mut control, mut candidate] = variants(&m.snapshot());
+    let expected = RunReport {
+        exit: ExecutionExit::InterruptDelivered,
+        retired: 30,
+    };
+    assert_eq!(run_unbatched(&mut control, request(100)), expected);
+    assert_eq!(run(&mut candidate, 100), expected);
+    assert_eq!(candidate.cpu.time.ticks(), 75);
+    assert_eq!(candidate.cop0.as_ref().unwrap().epc, BRANCH);
+    assert_eq!(candidate.cpu_stall.unwrap().pending, 0);
+    let rsp = candidate.rsp.as_ref().unwrap();
+    assert!(rsp.interrupt_pending() && rsp.dma_active());
+    assert_eq!(candidate.state_digest(), control.state_digest());
+}
+
 #[test]
 fn active_idle_resumes_odd_budget_and_live_dma_from_a_snapshot() {
     let mut machine = setup(0, &[IDLE_BRANCH, 0]);
@@ -827,6 +909,19 @@ fn rsp_upload_shortens_an_already_admitted_idle_window() {
         );
     }
     start_rsp(&mut machine, 0);
+    check_upload_deadline(&machine);
+
+    // Repeat during a transfer outside the XBUS commands and texture.
+    // DPC_END must end the DMA window before its original limit, even
+    // though the first beat is still one tick away.
+    let rsp = machine.rsp.as_mut().unwrap();
+    for (offset, value) in [(0, 0x800), (4, 0x4000), (12, 0x7ff)] {
+        assert!(rsp.write_reg(PhysicalAddress(0x0404_0000 + offset), value));
+    }
+    check_upload_deadline(&machine);
+}
+
+fn check_upload_deadline(machine: &Machine) {
     let [mut control, mut candidate] = variants(&machine.snapshot());
     control.set_rdp_deferral(true);
     candidate.set_rdp_deferral(true);

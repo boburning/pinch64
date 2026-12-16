@@ -27,6 +27,7 @@ by a small original guest that programs the VI before its main loop, so
 | `palette.z64` | Expands 1,024 indices through a four-word palette | Resident byte and word lookups, uncached halfword output in a branch slot |
 | `posted.z64` | Writes 8,192 seven-word records to uncached RAM | Consecutive SW, store-buffer admission and continued execution after a generated exit |
 | `dma-rows.z64` | Queues an SP DMA read and write across the end of DMEM | CPU stalls during SP DMA and a running RSP |
+| `dma-idle.z64` | The same transfers during a cached CPU wait for an SP interrupt | DMA, flag loads and interrupt entry |
 | `clock.z64` | Subtracts consecutive Count samples and masks Status | Live COP0 reads, immediate ALU interlocks and repeated passes |
 | `enable.z64` | Counts enabled iterations before and after toggling Status.IE | COP0 writes, dependent reads and waits across repeated passes |
 | `deadline.z64` | Polls idle SP registers and memory until a Count deadline | Whole iterations, interlocks and a changing cached timestamp |
@@ -274,6 +275,22 @@ state, memory, field traces and total RSP issues. Repeat with
 Inspect `execution.native_retired` and `rsp_blocks.issued.generated`
 separately. With zero native CPU retirements, the native run checks
 CPU fallback even when the RSP executes compiled blocks.
+
+For `dma-idle`, require the same 1,024 bytes and sum. The CPU waits in
+a self-branch with a cached load in its delay slot. The SP interrupt
+handler writes the low seven bits of SP_STATUS to that flag, then
+acknowledges the interrupt. Expect the CPU to publish `0x43` (HALT, BROKE
+and interrupt on BREAK, with DMA busy and full clear) beside the sum.
+Clearing the interrupt-on-BREAK command in the generator
+should leave both result words zero and exhaust the request budget.
+
+```sh
+pinch64 cartridge run --fields 4 --format json --memory 0x300000:1024 \
+  --until-memory 0x300400:0000082000000043 dma-idle.z64
+```
+
+Repeat the sustained and restore checks above with
+`--memory 0x300400:8`. Keep `dma-rows` as the stalled CPU control.
 For timing, run the same image for 24 requests without tracing,
 round trips or counters on each build.
 

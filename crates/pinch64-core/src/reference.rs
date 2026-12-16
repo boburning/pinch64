@@ -1139,7 +1139,7 @@ impl Machine {
             debug_assert!(!self.rsp_lead.ahead_of(now));
             let rsp = self.rsp.as_mut().expect("checked active RSP or DMA");
             if rsp.dma_active() {
-                self.service_dma_stall(ticks)?;
+                self.service_sp_dma(ticks, None)?;
                 return Ok(true);
             }
             if !rsp.local_clock_ready() {
@@ -1164,12 +1164,16 @@ impl Machine {
         exit.map_or(Ok(true), Err)
     }
 
-    /// The CPU cannot issue yet. Advance DMA before the RSP, including
-    /// on a tick that replaces the instruction at its PC. A transfer can
-    /// end mid-stall. Service that tick normally and check the new state
-    /// before grouping any further ticks.
+    /// The CPU is stalled or in an admitted cached idle loop. Advance DMA
+    /// before RSP issue, including on a tick that replaces the word at its
+    /// PC. Finish the last beat or a nonlocal issue on the ordinary path.
+    /// Return whether the caller needs to check for external RSP effects.
     #[inline(never)]
-    fn service_dma_stall(&mut self, ticks: u64) -> Result<(), ExecutionExit> {
+    fn service_sp_dma(
+        &mut self,
+        ticks: u64,
+        idle: Option<(IdleLoop, u64)>,
+    ) -> Result<bool, ExecutionExit> {
         let now = self.cpu.time.ticks();
         let mut tick = now;
         let mut issued = 0;
@@ -1219,17 +1223,21 @@ impl Machine {
         }
         // Publish the serviced prefix even on an error. These ticks each
         // ran the transfer clock, so none count as skipped stall ticks.
-        self.cpu.time = crate::GuestTime::from_ticks(tick);
-        self.cpu_stall.as_mut().expect("entered stalled").pending -= (tick - now) as u32;
+        if let Some((idle, elapsed)) = idle {
+            idle.advance_cpu(self, elapsed, tick - now);
+        } else {
+            self.cpu.time = crate::GuestTime::from_ticks(tick);
+            self.cpu_stall.as_mut().expect("entered stalled").pending -= (tick - now) as u32;
+        }
         self.rsp_blocks.record_outside(issued);
         debug_assert!(!self.any_device_due(self.cpu.time));
         if let Some(exit) = fault {
             return Err(self.rsp_exit(exit));
         }
         if finish_rsp_tick {
-            self.advance_rsp_clock()?;
+            return self.advance_rsp_clock();
         }
-        Ok(())
+        Ok(false)
     }
 
     fn rsp_or_dma_active(&self) -> bool {
@@ -1458,15 +1466,24 @@ impl Machine {
                 }
             }
 
-            elapsed += 1;
-            let retirement = idle.set_phase(self, elapsed);
-            let time = crate::GuestTime::from_ticks(now.ticks() + elapsed);
-            self.cpu.time = time;
-            self.advance_tick(time, retirement);
+            let issue = if ticks - elapsed >= 2
+                && self.rsp.as_ref().is_some_and(crate::rsp::Rsp::dma_active)
+            {
+                let issue = self.service_sp_dma(ticks - elapsed, Some((idle, elapsed)));
+                elapsed = self.cpu.time.ticks() - now.ticks();
+                issue
+            } else {
+                elapsed += 1;
+                let retirement = idle.set_phase(self, elapsed);
+                let time = crate::GuestTime::from_ticks(now.ticks() + elapsed);
+                self.cpu.time = time;
+                self.advance_tick(time, retirement);
+                self.advance_rsp_clock()
+            };
             // RSP issue can assert an IRQ or schedule an earlier DP edge,
             // even when the renderer needs no immediate publication. End
             // this window before projecting past a newly scheduled device.
-            match self.advance_rsp_clock() {
+            match issue {
                 Err(exit) => return (idle.retired(elapsed), Some(exit)),
                 Ok(true)
                     if self.device_deadlines.next < limit
