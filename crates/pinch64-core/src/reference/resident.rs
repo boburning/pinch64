@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Retire CPU instructions between externally visible ticks. The interpreter
-//! still sees each issue time and each live instruction. Data transfers
-//! can hit a resident line, fill from installed RAM or post a RAM store.
+//! checks each live instruction and sets issue time before any operation
+//! that can observe it. Data transfers can hit a resident line, fill from
+//! installed RAM or post a RAM store.
 //! With the interrupt gate unchanged and no device or timer due, only
 //! Random needs a batched update. Count is derived from guest time.
 
@@ -74,19 +75,49 @@ impl Machine {
             let Some(physical) = self.resident_physical(pc, Access::Fetch) else {
                 break;
             };
-            let Some(word) = self
+            let Some(line) = self
                 .icache
                 .as_ref()
-                .and_then(|cache| cache.read(pc, physical))
+                .and_then(|cache| cache.line_bytes(pc, physical))
             else {
                 break;
             };
+            let word = InstructionCache::instruction(line, physical);
             self.stall_accrued = 0;
             let slot = self.cpu.delay_slot;
             let op = word >> 26;
             self.cpu.time = GuestTime::from_ticks(now.ticks() + elapsed);
             let writeback = self.cpu_stall.expect("timed CPU").count_writeback;
+            let alu = register_alu(&mut self.cpu.gpr, word, true);
+            if alu && slot.is_none() && writeback.is_none() {
+                // Only the first issue can consume a prior COP1 result. No
+                // operation in this group can create a new one or owe a wait.
+                self.cpu_stall.as_mut().expect("timed CPU").retire(word, 0);
+
+                // A live I-cache line cannot cross a translation boundary.
+                // Check the next line afresh, even for sequential code.
+                let offset = physical.0 as usize & (LINE_BYTES - 1);
+                let words = ((LINE_BYTES - offset) / 4) as u64;
+                let limit = words.min(budget - count).min(room - elapsed);
+                let mut n = 1;
+                while n < limit {
+                    let address = PhysicalAddress(physical.0 + 4 * n as u32);
+                    let next = InstructionCache::instruction(line, address);
+                    if !register_alu(&mut self.cpu.gpr, next, true) {
+                        break;
+                    }
+                    n += 1;
+                }
+                self.cpu.pc = VirtualAddress(pc.0.wrapping_add(4 * n));
+                count += n;
+                elapsed += n;
+                continue;
+            }
+
             let flow = match op {
+                // The operands were read before the deferred write. Finish
+                // with the usual writeback and delay-slot ordering below.
+                _ if alu => InstructionFlow::Sequential,
                 0x20
                 | 0x21
                 | 0x23..=0x25
@@ -118,7 +149,7 @@ impl Machine {
                     {
                         break;
                     }
-                    let Ok(flow) = self.execute(word) else {
+                    let Ok(flow) = self.execute_remaining(word) else {
                         break;
                     };
                     flow
