@@ -163,6 +163,10 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         )?),
         None => None,
     };
+    #[cfg(feature = "cpu-stall-probe")]
+    let stall_profile_from = cpu_stall_profile_from(options.fields)?;
+    #[cfg(feature = "cpu-stall-probe")]
+    let mut stall_profile_tick = None;
     let initial_save = session.save().map(sha256_hex);
     let device = if options.render {
         Some(attach_renderer(
@@ -193,6 +197,11 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             }
             None => session.run_field(ControllerState::default()),
         };
+        #[cfg(feature = "cpu-stall-probe")]
+        if stall_profile_from == Some(index) {
+            stall_profile_tick = Some(session.machine().observe_cpu().time.ticks());
+            pinch64_core::cpu_stall_profile::start();
+        }
         #[cfg(feature = "native-cpu")]
         let outcome = if let Some(cpu) = &mut native {
             let field = u64::from(index);
@@ -342,6 +351,20 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         let (kind, detail) = describe_halt(halt);
         (kind, detail, hex64(cpu.pc.0), cpu.time.ticks())
     });
+    #[cfg(feature = "cpu-stall-probe")]
+    if let (Some(from_request), Some(start_tick), Some(counts)) = (
+        stall_profile_from,
+        stall_profile_tick,
+        pinch64_core::cpu_stall_profile::finish(),
+    ) {
+        report_cpu_stall_profile(
+            from_request,
+            fields.len(),
+            start_tick,
+            cpu.time.ticks(),
+            counts,
+        );
+    }
     match options.format {
         Format::Text => {
             println!("Cartridge SHA-256 {cartridge_sha256}");
@@ -673,4 +696,51 @@ fn write_ppm(path: &Path, scanout: &Scanout) -> Result<(), String> {
     write!(file, "P6\n{} {}\n255\n", scanout.width, scanout.height).map_err(error)?;
     file.write_all(&scanout.rgb).map_err(error)?;
     file.sync_all().map_err(error)
+}
+
+#[cfg(feature = "cpu-stall-probe")]
+fn cpu_stall_profile_from(fields: u32) -> Result<Option<u32>, String> {
+    const NAME: &str = "PINCH64_CPU_STALL_PROFILE_FROM";
+    let Some(value) = std::env::var_os(NAME) else {
+        return Ok(None);
+    };
+    value
+        .to_str()
+        .and_then(|value| value.parse::<u32>().ok())
+        .filter(|&from| from < fields)
+        .map(Some)
+        .ok_or_else(|| format!("{NAME} must name a request index below --fields"))
+}
+
+#[cfg(feature = "cpu-stall-probe")]
+fn report_cpu_stall_profile(
+    from_request: u32,
+    requests: usize,
+    start_tick: u64,
+    end_tick: u64,
+    counts: pinch64_core::cpu_stall_profile::Counts,
+) {
+    let report = serde_json::json!({
+        "from_request": from_request,
+        "completed_requests": requests,
+        "guest_ticks": end_tick - start_tick,
+        "ordinary_ticks": counts.ordinary_ticks,
+        "pending_draw_ticks": counts.pending_draw_ticks,
+        "rsp_only_ticks": counts.rsp_only_ticks,
+        "dma_only_ticks": counts.dma_only_ticks,
+        "rsp_and_dma_ticks": counts.rsp_and_dma_ticks,
+        "unknown_deadline_ticks": counts.unknown_deadline_ticks,
+        "deadline_next_ticks": counts.deadline_next_ticks,
+        "count_matches_next": counts.count_matches_next,
+        "device_deadlines_next": counts.device_deadlines_next,
+        "request_events_next": counts.request_events_next,
+        "single_tick_prefixes": counts.single_tick_prefixes,
+        "bulk_windows": counts.bulk_windows,
+        "bulk_ticks": counts.bulk_ticks,
+        "planned_bulk_ticks": counts.planned_bulk_ticks,
+        "shortest_bulk_window": counts.shortest_bulk_window,
+        "longest_bulk_window": counts.longest_bulk_window,
+        "avoidable_loop_passes": counts.bulk_ticks - counts.bulk_windows,
+    });
+    eprintln!("CPU_STALL_PROFILE {report}");
 }

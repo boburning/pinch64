@@ -12,6 +12,9 @@ mod cartridge;
 mod cop0;
 mod cop1;
 mod cpu_stall;
+#[cfg(feature = "cpu-stall-probe")]
+#[doc(hidden)]
+pub mod cpu_stall_profile;
 mod dcache;
 mod diagnostic;
 mod dp;

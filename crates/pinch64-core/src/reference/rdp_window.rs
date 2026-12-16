@@ -47,6 +47,9 @@ impl Machine {
             joined: false,
         };
         let mut retired = 0;
+        #[cfg(feature = "cpu-stall-probe")]
+        let stall_profile = crate::cpu_stall_profile::is_active()
+            .then_some(crate::cpu_stall_profile::Source::PendingDraw);
         // The scheduler yields even when a guest never submits another draw.
         const WINDOW_TICKS: u64 = 1024;
         for _ in 0..WINDOW_TICKS {
@@ -73,7 +76,10 @@ impl Machine {
                     }
                 }
             }
-            if !self.advance_cpu_stall() {
+            if !self.advance_cpu_stall(
+                #[cfg(feature = "cpu-stall-probe")]
+                stall_profile,
+            ) {
                 if !self.can_step_with_draw_pending() {
                     break;
                 }

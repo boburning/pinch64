@@ -84,6 +84,9 @@ impl Machine {
         let mut observed_edge = None;
         let mut retired = 0;
         let mut ir_retired = 0;
+        #[cfg(feature = "cpu-stall-probe")]
+        let stall_profile = crate::cpu_stall_profile::is_active()
+            .then_some(crate::cpu_stall_profile::Source::Ordinary(request.event_at));
         // The host may have changed devices between requests, and a restore
         // or an integer IR request may have left a stale idle hint.
         self.reschedule_devices();
@@ -122,7 +125,10 @@ impl Machine {
                     continue;
                 }
             }
-            if self.advance_cpu_stall() {
+            if self.advance_cpu_stall(
+                #[cfg(feature = "cpu-stall-probe")]
+                stall_profile,
+            ) {
                 if let Err(exit) = self.advance_rsp_clock() {
                     break exit;
                 }
@@ -407,11 +413,20 @@ impl Machine {
 
     /// A stall tick issues no instruction or interrupt and still clocks the
     /// timers and DMA. The caller checks the boundary and clocks the RSP.
-    fn advance_cpu_stall(&mut self) -> bool {
+    fn advance_cpu_stall(
+        &mut self,
+        #[cfg(feature = "cpu-stall-probe")] profile: Option<crate::cpu_stall_profile::Source>,
+    ) -> bool {
         let Some(stall) = self.cpu_stall.as_mut().filter(|stall| stall.pending > 0) else {
             return false;
         };
+        #[cfg(feature = "cpu-stall-probe")]
+        let pending = stall.pending;
         stall.pending -= 1;
+        #[cfg(feature = "cpu-stall-probe")]
+        if let Some(source) = profile {
+            crate::cpu_stall_profile::observe(self, pending, source);
+        }
         let time = self.cpu.time.checked_next().expect("checked the next tick");
         self.cpu.time = time;
         self.advance_tick(time, false);

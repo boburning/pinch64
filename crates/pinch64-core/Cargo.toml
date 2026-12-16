@@ -6,6 +6,7 @@ license.workspace = true
 publish.workspace = true
 
 [features]
+cpu-stall-probe = []
 native-cpu = ["dep:pinch64-native"]
 rdp-output-window = []
 
