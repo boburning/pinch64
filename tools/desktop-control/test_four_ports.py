@@ -31,7 +31,7 @@ class FieldEvidence(unittest.TestCase):
         }
 
     def report(self):
-        return {"rom_sha256": "probe", "expected": [four_ports.PRESSED],
+        return {"rom_sha256": "probe", "expected": [four_ports.PRESSED, four_ports.NEUTRAL],
                 "fields": [], "mismatches": []}
 
     def test_missing_capability_stops_before_input(self):
@@ -52,32 +52,45 @@ class FieldEvidence(unittest.TestCase):
                     peer.set.assert_not_called()
                     peer.step.assert_not_called()
 
-    def test_input_without_save_digests_requires_current_polls(self):
-        # The four guest replies are A, Start, B and D-up. Even identical
-        # bytes from another field cannot confirm this step.
-        polls = [{"guest_ticks": 5, "bytes": [b, 0, 0, 0]} for b in (128, 16, 64, 8)]
-        pads = {f"p{i}": {"port": i, "sdl": {"buttons": [button]}}
-                for i, button in enumerate(("south", "start", "west", "dpad_up"), 1)}
-        ports = [{"buttons": b, "x": 0, "y": 0}
-                 for b in ("0x8000", "0x1000", "0x4000", "0x0800")]
+    def input_peer(self, final_poll_field):
+        # Four pads press A, Start, B and D-up, then release together.
+        steps, observations = [], []
+        for index, high in enumerate(((128, 16, 64, 8), (0, 0, 0, 0))):
+            polls = [{"guest_ticks": 10 * index + 5, "bytes": [b, 0, 0, 0]} for b in high]
+            pads = {f"p{i}": {"port": i, "sdl": {"buttons": [] if index else [button]}}
+                    for i, button in enumerate(("south", "start", "west", "dpad_up"), 1)}
+            ports = [{"buttons": f"0x{b:02x}00", "x": 0, "y": 0} for b in high]
+            steps.append({
+                "stop": "fields", "ran": 1, "next_field": index + 1,
+                "fields": [{"field": index, "timeline": 0, "outcome": "field", "halt": None,
+                            "pads": pads, "ports": ports, "polls": polls}],
+            })
+            observations.append({
+                "session": "s", "timeline": 0, "field": index + 1, "guest_ticks": 10 * (index + 1),
+                "last_polls": {"field": index, "ports": polls},
+            })
+        observations[-1]["last_polls"]["field"] = final_poll_field
+
+        def observe(op, **fields):
+            self.assertEqual(op, "observe")
+            self.assertFalse(fields.get("save_digests"))
+            return observations.pop(0)
+
         peer = Mock(spec=four_ports.Session, hello=self.hello)
         peer.attach.side_effect = lambda pad, port: port
-        peer.step.return_value = {
-            "stop": "fields", "ran": 1, "next_field": 1,
-            "fields": [{"field": 0, "timeline": 0, "outcome": "field", "halt": None,
-                        "pads": pads, "ports": ports, "polls": polls}],
-        }
-        observation = {"session": "s", "timeline": 0, "field": 1, "guest_ticks": 10,
-                       "last_polls": {"field": 0, "ports": polls}}
-        peer.call.return_value = observation
-        report = self.report()
-        four_ports.exercise(peer, report, None)
-        self.assertEqual(report["mismatches"], [])
-        self.assertEqual(len(report["fields"]), 1)
+        peer.step.side_effect = steps
+        peer.call.side_effect = observe
+        return peer
 
-        observation["last_polls"]["field"] = 1
+    def test_input_without_save_digests_requires_current_polls(self):
+        report = self.report()
+        four_ports.exercise(self.input_peer(final_poll_field=1), report, None)
+        self.assertEqual(report["mismatches"], [])
+        self.assertEqual(len(report["fields"]), 2)
+
+        # The release bytes and clock still match. Only the field is stale.
         with self.assertRaises(four_ports.ControlError):
-            four_ports.exercise(peer, self.report(), None)
+            four_ports.exercise(self.input_peer(final_poll_field=0), self.report(), None)
 
 
 STAND_IN = textwrap.dedent("""\
