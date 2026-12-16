@@ -16,6 +16,8 @@
 //! presentation contract, not a guest observation: 640 pixels starting at
 //! horizontal position 108 (`VI_H_OFFSET_NTSC`), and one output line per two
 //! half-lines starting at half-line 34 (`VI_V_OFFSET_NTSC`) when not serrated.
+//! The PAL fixture uses libdragon's PAL timing and upstream's 288-line PAL
+//! canvas, described there.
 //!
 //! The page states that the screen "remains blanked for several pixels" after
 //! H_START while the VI loads values for filtering, even in REPLICATE mode, but not
@@ -40,6 +42,20 @@ const V_END: u32 = 440; // 400 half-lines: 200 active lines
 const TYPE_16: u32 = 2;
 const SERRATE: u32 = 1 << 6;
 const AA_REPLICATE: u32 = 3 << 8;
+/// Upstream's progressive output canvas: size, and the horizontal position
+/// and half-line where it starts (`VI_H_OFFSET_*`, `VI_V_OFFSET_*`).
+struct Canvas {
+    width: u32,
+    height: u32,
+    h_offset: u32,
+    v_offset: u32,
+}
+const NTSC: Canvas = Canvas {
+    width: 640,
+    height: 240,
+    h_offset: CANVAS_H,
+    v_offset: CANVAS_V,
+};
 // Undocumented upstream edge blanking inside an unclamped active window.
 const LEFT_EDGE: u32 = 8;
 const RIGHT_EDGE: u32 = 7;
@@ -101,31 +117,36 @@ fn expected5(color: u16) -> [u8; 3] {
 /// `source(x, y)` and the canvas outside the window against black.
 #[track_caller]
 fn assert_scanout(scanout: &Scanout, source: impl Fn(u32, u32) -> u16) {
-    assert_window(scanout, [H_START, H_END, V_START, V_END], 3, |x, y| {
-        expected5(source(x, y))
-    });
+    assert_window(
+        scanout,
+        &NTSC,
+        [H_START, H_END, V_START, V_END],
+        3,
+        |x, y| expected5(source(x, y)),
+    );
 }
 
-/// Compares a progressive canvas: the active window given as
+/// Compares a progressive `canvas`: the active window given as
 /// `[h_start, h_end, v_start, v_end]`, less its unasserted edge columns,
 /// against `expected(x, y)`, and everything outside it against black. Output
 /// channels are shifted right by `shift` before comparing.
 #[track_caller]
 fn assert_window(
     scanout: &Scanout,
+    canvas: &Canvas,
     [h_start, h_end, v_start, v_end]: [u32; 4],
     shift: u8,
     expected: impl Fn(u32, u32) -> [u8; 3],
 ) {
-    assert_eq!(scanout.rgba.len(), 640 * 240);
     assert_eq!(
         (scanout.width, scanout.height),
-        (640, 240),
-        "upstream NTSC progressive canvas"
+        (canvas.width, canvas.height),
+        "upstream progressive canvas"
     );
-    let first_row = (v_start - CANVAS_V) / 2;
+    assert_eq!(scanout.rgba.len(), (canvas.width * canvas.height) as usize);
+    let first_row = (v_start - canvas.v_offset) / 2;
     let rows = (v_end - v_start) / 2;
-    let first_column = h_start - CANVAS_H;
+    let first_column = h_start - canvas.h_offset;
     let last_column = first_column + (h_end - h_start);
     let mut mismatches = Vec::new();
     for y in 0..scanout.height {
@@ -305,16 +326,17 @@ fn pattern32(x: u32, y: u32) -> [u8; 3] {
 #[test]
 fn each_scanout_follows_the_vi_mode_programmed_for_it() {
     // Each scanout reads only the registers set before it: after a change of
-    // pixel size, framebuffer width, origin or active window, the asserted
-    // canvas (all but each window's edge columns, upper five bits of 16-bit
-    // channels) shows only the new mode. Progressive REPLICATE modes only,
-    // with scales and timing unchanged.
+    // pixel size, framebuffer width, origin, active window or scale, the
+    // asserted canvas (all but each window's edge columns, upper five bits of
+    // 16-bit channels) shows only the new mode. Progressive REPLICATE modes
+    // only, with timing unchanged; the scale steps are whole, so no
+    // resampling filter applies.
     const FB32: u32 = 0x0020_0000;
     // Wider than the window, and a byte stride (1408) unlike the 16-bit
     // modes' (1280).
     const WIDTH32: u32 = 352;
     let mut rdp = renderer();
-    write_pattern(&mut rdp, 248);
+    write_pattern(&mut rdp, 400);
     let mut bytes = Vec::new();
     for y in 0..120 {
         for x in 0..WIDTH32 {
@@ -327,7 +349,7 @@ fn each_scanout_follows_the_vi_mode_programmed_for_it() {
     let shifted = 8 * FB_WIDTH * 2;
 
     program_vi(&mut rdp, TYPE_16 | AA_REPLICATE);
-    assert_window(&rdp.scanout().unwrap(), full, 3, |x, y| {
+    assert_window(&rdp.scanout().unwrap(), &NTSC, full, 3, |x, y| {
         expected5(pattern(x, y))
     });
 
@@ -342,7 +364,7 @@ fn each_scanout_follows_the_vi_mode_programmed_for_it() {
     ] {
         rdp.set_vi_register(register, value).unwrap();
     }
-    assert_window(&rdp.scanout().unwrap(), narrow, 0, pattern32);
+    assert_window(&rdp.scanout().unwrap(), &NTSC, narrow, 0, pattern32);
 
     // Back to 16-bit with an inset window, then the full window from an
     // origin eight lines further on.
@@ -356,15 +378,31 @@ fn each_scanout_follows_the_vi_mode_programmed_for_it() {
     ] {
         rdp.set_vi_register(register, value).unwrap();
     }
-    assert_window(&rdp.scanout().unwrap(), inset, 3, |x, y| {
+    assert_window(&rdp.scanout().unwrap(), &NTSC, inset, 3, |x, y| {
         expected5(pattern(x, y))
     });
 
     program_vi(&mut rdp, TYPE_16 | AA_REPLICATE);
     rdp.set_vi_register(ViRegister::Origin, FB + shifted)
         .unwrap();
-    assert_window(&rdp.scanout().unwrap(), full, 3, |x, y| {
+    assert_window(&rdp.scanout().unwrap(), &NTSC, full, 3, |x, y| {
         expected5(pattern(x, y + 8))
+    });
+
+    // Double X_SCALE and Y_SCALE to 2.0: output pixel (x, y) samples framebuffer
+    // pixel 2x of line 2y without filtering in REPLICATE, running on into
+    // the following line past column 319. Then restore one-to-one.
+    rdp.set_vi_register(ViRegister::Origin, FB).unwrap();
+    rdp.set_vi_register(ViRegister::XScale, 0x800).unwrap();
+    rdp.set_vi_register(ViRegister::YScale, 0x800).unwrap();
+    assert_window(&rdp.scanout().unwrap(), &NTSC, full, 3, |x, y| {
+        let index = 2 * y * FB_WIDTH + 2 * x;
+        expected5(pattern(index % FB_WIDTH, index / FB_WIDTH))
+    });
+    rdp.set_vi_register(ViRegister::XScale, 0x400).unwrap();
+    rdp.set_vi_register(ViRegister::YScale, 0x400).unwrap();
+    assert_window(&rdp.scanout().unwrap(), &NTSC, full, 3, |x, y| {
+        expected5(pattern(x, y))
     });
 }
 
@@ -415,6 +453,49 @@ fn interlaced_fields_from_alternate_lines_weave_in_order() {
             "field {field}: framebuffer row r must be canvas row r + {offset}"
         );
     }
+}
+
+#[test]
+fn pal_timing_moves_the_canvas_and_ntsc_timing_restores_it() {
+    // libdragon e356bf3 `vi_pal_p` (`vi.h`): BURST 0x0404233a, V_SYNC 625,
+    // H_SYNC 0x150c69, LEAP 0x0c6f0c6e, H_VIDEO 128..768, V_VIDEO 95..569,
+    // V_BURST 0x0009026b. Upstream reads only V_SYNC and the window of
+    // these: it treats V_SYNC above 550 as PAL and then presents a 288-line
+    // canvas starting at horizontal position 128 and half-line 44
+    // (`VI_*_OFFSET_PAL`, `VI_V_RES_PAL`), rounding the odd V_START down to a
+    // whole line. That canvas and rounding are its presentation contract;
+    // the fixture checks that the PAL window lands inside it where the
+    // registers and that contract place it, and that switching V_SYNC and
+    // the window back restores the NTSC canvas.
+    const PAL: Canvas = Canvas {
+        width: 640,
+        height: 288,
+        h_offset: 128,
+        v_offset: 44,
+    };
+    let mut rdp = renderer();
+    write_pattern(&mut rdp, 248);
+    program_vi(&mut rdp, TYPE_16 | AA_REPLICATE);
+    assert_scanout(&rdp.scanout().unwrap(), pattern);
+
+    let window = [128, 768, 95, 569];
+    for (register, value) in [
+        (ViRegister::Burst, 0x0404_233a),
+        (ViRegister::VTotal, 625),
+        (ViRegister::HTotal, 0x0015_0c69),
+        (ViRegister::HTotalLeap, 0x0c6f_0c6e),
+        (ViRegister::HVideo, window[0] << 16 | window[1]),
+        (ViRegister::VVideo, window[2] << 16 | window[3]),
+        (ViRegister::VBurst, 0x0009_026b),
+    ] {
+        rdp.set_vi_register(register, value).unwrap();
+    }
+    assert_window(&rdp.scanout().unwrap(), &PAL, window, 3, |x, y| {
+        expected5(pattern(x, y))
+    });
+
+    program_vi(&mut rdp, TYPE_16 | AA_REPLICATE);
+    assert_scanout(&rdp.scanout().unwrap(), pattern);
 }
 
 #[test]
