@@ -19,17 +19,16 @@
 
 /// The pipeline-relevant operands of one RSP instruction word.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub(crate) struct Operands {
+struct Operands {
     /// GPRs the instruction reads, as a bit mask.
     reads: u32,
-    /// GPRs it writes late, without bypass, as a bit mask.
-    late_writes: u32,
-    load: bool,
+    /// What this issue leaves in the scalar pipeline.
+    stage: Stage,
     store: bool,
 }
 
 impl Operands {
-    pub(crate) fn decode(word: u32) -> Self {
+    fn decode(word: u32) -> Self {
         Self::decode_mode::<true>(word)
     }
 
@@ -39,14 +38,13 @@ impl Operands {
         } else {
             0
         };
-        let rt = 1 << ((word >> 16) & 31);
-        let read_rt = if READ_SOURCES { rt } else { 0 };
+        let rt = ((word >> 16) & 31) as u8;
+        let read_rt = if READ_SOURCES { 1 << rt } else { 0 };
         let none = Self::default();
         let reads = |reads| Self { reads, ..none };
-        let moves = |reads, late_writes| Self {
+        let moves = |reads, destination| Self {
             reads,
-            late_writes,
-            load: true,
+            stage: Stage::load_to(destination),
             store: true,
         };
         match word >> 26 {
@@ -65,8 +63,7 @@ impl Operands {
             },
             0x20..=0x27 => Self {
                 reads: rs,
-                late_writes: rt,
-                load: true,
+                stage: Stage::load_to(rt),
                 store: false,
             },
             0x28..=0x2b => Self {
@@ -77,7 +74,7 @@ impl Operands {
             // LWV (subtype 0x0a) retires without a transfer and has no operands.
             0x32 if !matches!((word >> 11) & 31, 0x0a | 0x0c..) => Self {
                 reads: rs,
-                load: true,
+                stage: Stage::load_to(0),
                 ..none
             },
             0x3a => Self {
@@ -87,31 +84,56 @@ impl Operands {
             },
             _ => none,
         }
-        .without_zero()
-    }
-
-    fn without_zero(mut self) -> Self {
-        self.late_writes &= !1;
-        self
     }
 }
 
+/// Only loads and coprocessor moves leave a hazard. Each can write
+/// at most one late GPR. A zero destination retains just the load.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
-struct Stage(u32);
+struct Stage(u8);
 
 impl Stage {
-    // Register zero never receives a late result, so its bit is free for
-    // the load interlock, including a load that discards its result.
-    fn new(operands: Operands) -> Self {
-        Self(operands.late_writes | u32::from(operands.load))
+    fn load_to(register: u8) -> Self {
+        // Bit 5 marks a load even if the five-bit GPR number is zero.
+        Self(32 | register)
     }
 
     fn load(self) -> bool {
-        self.0 & 1 != 0
+        self.0 != 0
+    }
+
+    fn destination(self) -> u8 {
+        self.0 & 31
     }
 
     fn late_writes(self) -> u32 {
-        self.0 & !1
+        (1 << self.destination()) & !1
+    }
+}
+
+/// A stall advances at most two stages. Its first clock is consumed
+/// immediately, so at most one idle clock can remain. A taken slot
+/// also leaves one idle clock, without paying the next interlock.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+enum Pending {
+    #[default]
+    Ready,
+    Idle,
+    Paid,
+    PaidIdle,
+}
+
+impl Pending {
+    fn owes_idle(self) -> bool {
+        matches!(self, Self::Idle | Self::PaidIdle)
+    }
+
+    fn paid(self) -> bool {
+        matches!(self, Self::Paid | Self::PaidIdle)
+    }
+
+    fn after_idle(self) -> Self {
+        if self.paid() { Self::Paid } else { Self::Ready }
     }
 }
 
@@ -119,60 +141,65 @@ impl Stage {
 #[derive(Clone, Debug, Default, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Pipeline {
     previous: [Stage; 3],
-    /// Idle cycles still to elapse before the next issue.
-    idle: u8,
-    /// The interlock for the instruction at the current PC has elapsed.
-    interlock_paid: bool,
+    pending: Pending,
 }
 
 impl Pipeline {
+    /// Compare all three stages and the pending clock at each block
+    /// entry in a single word. This key stays in the local block cache.
+    #[cfg(feature = "native-rsp")]
+    pub(crate) fn key(&self) -> u32 {
+        let Self {
+            previous: [first, second, third],
+            pending,
+        } = self;
+        u32::from_ne_bytes([*pending as u8, first.0, second.0, third.0])
+    }
+
     fn advance(previous: &mut [Stage; 3], stage: Stage) {
         *previous = [stage, previous[0], previous[1]];
     }
 
-    /// Cycles `operands` waits before it can issue, given the history.
-    fn interlock_with(previous: &mut [Stage; 3], operands: Operands) -> u8 {
-        let mut cycles = if operands.reads & previous[0].late_writes() != 0 {
+    /// Two idle clocks clear both hazards. After one, the newest
+    /// stage has become the two-back load that can still delay a store.
+    fn interlock_with(&self, operands: Operands) -> u8 {
+        let [newest, older, _] = self.previous;
+        if operands.reads & newest.late_writes() != 0 {
             2
-        } else if operands.reads & previous[1].late_writes() != 0 {
-            1
+        } else if operands.reads & older.late_writes() != 0 || (operands.store && older.load()) {
+            1 + u8::from(operands.store && newest.load())
         } else {
             0
-        };
-        for _ in 0..cycles {
-            Self::advance(previous, Stage::default());
         }
-        if operands.store {
-            while previous[1].load() {
-                Self::advance(previous, Stage::default());
-                cycles += 1;
-            }
-        }
-        cycles
     }
 
     /// Prepare one CPU-clocked issue. Idle cycles and a paid interlock
     /// survive a refused instruction, but issue history changes only on
     /// success. A retry uses the live IMEM word to rebuild that history.
     pub(crate) fn prepare(&mut self, word: u32, taken_slot: bool) -> Option<Self> {
-        if self.idle > 0 {
-            self.idle -= 1;
+        if self.pending.owes_idle() {
+            self.pending = self.pending.after_idle();
             return None;
         }
         let mut previous = self.previous;
-        let paid = std::mem::replace(&mut self.interlock_paid, true);
-        let stage = if previous[0].late_writes() == 0 && previous[1] == Stage::default() {
+        let paid = std::mem::replace(&mut self.pending, Pending::Paid).paid();
+        let stage = if previous[0].destination() == 0 && !previous[1].load() {
             // Neither recent stage can cause a register wait. The two-back
             // stage has no load to delay a store. Keep the new load and late write.
-            Stage::new(Operands::decode_mode::<false>(word))
+            Operands::decode_mode::<false>(word).stage
         } else {
             let operands = Operands::decode(word);
-            let cycles = Self::interlock_with(&mut previous, operands);
+            let cycles = self.interlock_with(operands);
             if !paid && cycles > 0 {
-                self.idle = cycles - 1;
+                if cycles == 2 {
+                    self.pending = Pending::PaidIdle;
+                }
                 return None;
             }
-            Stage::new(operands)
+            for _ in 0..cycles {
+                Self::advance(&mut previous, Stage::default());
+            }
+            operands.stage
         };
         Self::advance(&mut previous, stage);
         if taken_slot {
@@ -180,13 +207,16 @@ impl Pipeline {
         }
         Some(Self {
             previous,
-            idle: u8::from(taken_slot),
-            interlock_paid: false,
+            pending: if taken_slot {
+                Pending::Idle
+            } else {
+                Pending::Ready
+            },
         })
     }
 
     pub(crate) fn empty_issues_ready(&self) -> bool {
-        self.idle == 0
+        !self.pending.owes_idle()
     }
 
     pub(crate) fn commit_empty_issues(&mut self, issued: u64) {
@@ -203,17 +233,21 @@ impl Pipeline {
                 Self::advance(&mut self.previous, Stage::default());
             }
         }
-        self.interlock_paid = false;
+        self.pending = Pending::Ready;
     }
 
     /// Halting drops idle cycles that would elapse while halted.
     pub(crate) fn halt(&mut self) {
-        self.idle = 0;
+        self.pending = self.pending.after_idle();
     }
 
     /// A new PC holds a new instruction, whose interlock is still due.
     pub(crate) fn restart(&mut self) {
-        self.interlock_paid = false;
+        self.pending = if self.pending.owes_idle() {
+            Pending::Idle
+        } else {
+            Pending::Ready
+        };
     }
 
     pub(crate) fn is_idle(&self) -> bool {
@@ -225,7 +259,10 @@ impl Pipeline {
             output.extend([u8::from(stage.load())]);
             output.extend(stage.late_writes().to_be_bytes());
         }
-        output.extend([self.idle, u8::from(self.interlock_paid)]);
+        output.extend([
+            u8::from(self.pending.owes_idle()),
+            u8::from(self.pending.paid()),
+        ]);
     }
 }
 
@@ -268,41 +305,114 @@ mod tests {
     }
 
     #[test]
+    fn both_loads_can_delay_a_store_even_when_one_discards_its_result() {
+        // The first wait moves the second load into the store's way.
+        assert_eq!(waits(&[LW_1, LW_ZERO, SW_2]), [0, 0, 2]);
+        assert_eq!(waits(&[LW_1, LW_ZERO, 0xac01_0000]), [0, 0, 2]); // sw $1
+        assert_eq!(waits(&[LW_1, LW_ZERO, ADDU_1]), [0, 0, 1]);
+    }
+
+    #[test]
+    fn digest_keeps_all_three_loads_and_the_high_register_bit() {
+        let mut pipeline = Pipeline::default();
+        for word in [0x8c1f_0000, LW_ZERO, LW_1] {
+            assert_eq!(issue(&mut pipeline, word, false), 0);
+        }
+        assert!(pipeline.prepare(ADDU_1, false).is_none());
+        let mut bytes = Vec::new();
+        pipeline.encode(&mut bytes);
+        assert_eq!(
+            bytes,
+            [
+                1, 0, 0, 0, 2, // lw $1
+                1, 0, 0, 0, 0, // lw $0
+                1, 0x80, 0, 0, 0, // lw $31
+                1, 1, // one idle clock left, interlock already charged
+            ]
+        );
+    }
+
+    #[test]
+    fn restoring_a_partial_wait_keeps_the_idle_clock_and_the_paid_interlock_separate() {
+        let mut pipeline = Pipeline::default();
+        assert_eq!(issue(&mut pipeline, LW_1, false), 0);
+        assert!(pipeline.prepare(ADDU_1, false).is_none());
+        let bytes = postcard::to_allocvec(&pipeline).unwrap();
+        let mut restored: Pipeline = postcard::from_bytes(&bytes).unwrap();
+        let mut halted = restored.clone();
+        let mut restarted = restored.clone();
+        halted.halt();
+        restarted.restart();
+        assert_eq!(issue(&mut halted, ADDU_1, false), 0);
+        assert_eq!(issue(&mut restarted, ADDU_1, false), 3);
+        assert_eq!(issue(&mut restored, ADDU_1, false), 1);
+    }
+
+    #[cfg(feature = "native-rsp")]
+    #[test]
+    fn block_entries_distinguish_each_stage_and_pending_clock() {
+        let mut keys = std::collections::HashSet::new();
+        assert!(keys.insert(Pipeline::default().key()));
+        // Move one load through all three ages. Even the oldest stage
+        // is visible when the guest stops at the entry.
+        for register in 0..32 {
+            let mut pipeline = Pipeline::default();
+            issue(&mut pipeline, LW_ZERO | (register << 16), false);
+            for _ in 0..3 {
+                assert!(keys.insert(pipeline.key()));
+                issue(&mut pipeline, NOP, false);
+            }
+        }
+        let mut pipeline = Pipeline::default();
+        issue(&mut pipeline, LW_1, false);
+        assert!(pipeline.prepare(ADDU_1, false).is_none());
+        assert!(keys.insert(pipeline.key()));
+        let mut restarted = pipeline.clone();
+        restarted.restart();
+        assert!(keys.insert(restarted.key()));
+        pipeline.halt();
+        assert!(keys.insert(pipeline.key()));
+    }
+
+    #[test]
     fn operands_follow_the_pinned_ares_table() {
-        let op = |reads: u32, late_writes: u32, load, store| Operands {
-            reads,
-            late_writes,
-            load,
-            store,
-        };
         let (r1, r2, r3) = (1 << 1, 1 << 2, 1 << 3);
         for (word, expected) in [
-            (0x0002_1840, op(r2, 0, false, false)),      // sll $3, $2, 1
-            (0x0062_0821, op(r2 | r3, 0, false, false)), // addu $1, $3, $2
-            (0x0020_0008, op(r1, 0, false, false)),      // jr $1
-            (0x0020_1809, op(r1, 0, false, false)),      // jalr $3, $1
-            (0x0000_000d, op(0, 0, false, false)),       // break
-            (0x0c00_0010, op(0, 0, false, false)),       // jal
-            (0x1022_0004, op(r1 | r2, 0, false, false)), // beq $1, $2
-            (0x0420_0004, op(r1, 0, false, false)),      // bltz $1
-            (0x3c01_1234, op(0, 0, false, false)),       // lui $1
-            (0x2422_0001, op(r1, 0, false, false)),      // addiu $2, $1, 1
-            (0x8c22_0000, op(r1, r2, true, false)),      // lw $2, 0($1)
-            (0x9022_0000, op(r1, r2, true, false)),      // lbu $2, 0($1)
-            (0xa022_0000, op(r1 | r2, 0, false, true)),  // sb $2, 0($1)
-            (0x4002_2000, op(0, r2, true, true)),        // mfc0 $2, $c4
-            (0x4082_2000, op(r2, 0, true, true)),        // mtc0 $2, $c4
-            (0x4802_0800, op(0, r2, true, true)),        // mfc2 $2, $v1[0]
-            (0x4842_0800, op(0, r2, true, true)),        // cfc2 $2, $vcc
-            (0x4882_0800, op(r2, 0, true, true)),        // mtc2 $2, $v1[0]
-            (0x48c2_0800, op(r2, 0, true, true)),        // ctc2 $2, $vcc
-            (0x4a00_0010, op(0, 0, false, false)),       // vadd
-            (0xc821_2000, op(r1, 0, true, false)),       // lqv $v1, 0($1)
-            (0xc821_5000, op(0, 0, false, false)),       // lwv retires as a no-op
-            (0xe821_2000, op(r1, 0, false, true)),       // sqv $v1, 0($1)
-            (0x8c00_0000, op(1, 0, true, false)),        // lw $0, 0($0): r0 never late
+            (0x0002_1840, (r2, 0, false, false)),      // sll $3, $2, 1
+            (0x0062_0821, (r2 | r3, 0, false, false)), // addu $1, $3, $2
+            (0x0020_0008, (r1, 0, false, false)),      // jr $1
+            (0x0020_1809, (r1, 0, false, false)),      // jalr $3, $1
+            (0x0000_000d, (0, 0, false, false)),       // break
+            (0x0c00_0010, (0, 0, false, false)),       // jal
+            (0x1022_0004, (r1 | r2, 0, false, false)), // beq $1, $2
+            (0x0420_0004, (r1, 0, false, false)),      // bltz $1
+            (0x3c01_1234, (0, 0, false, false)),       // lui $1
+            (0x2422_0001, (r1, 0, false, false)),      // addiu $2, $1, 1
+            (0x8c22_0000, (r1, r2, true, false)),      // lw $2, 0($1)
+            (0x9022_0000, (r1, r2, true, false)),      // lbu $2, 0($1)
+            (0xa022_0000, (r1 | r2, 0, false, true)),  // sb $2, 0($1)
+            (0x4002_2000, (0, r2, true, true)),        // mfc0 $2, $c4
+            (0x4082_2000, (r2, 0, true, true)),        // mtc0 $2, $c4
+            (0x4802_0800, (0, r2, true, true)),        // mfc2 $2, $v1[0]
+            (0x4842_0800, (0, r2, true, true)),        // cfc2 $2, $vcc
+            (0x4882_0800, (r2, 0, true, true)),        // mtc2 $2, $v1[0]
+            (0x48c2_0800, (r2, 0, true, true)),        // ctc2 $2, $vcc
+            (0x4a00_0010, (0, 0, false, false)),       // vadd
+            (0xc821_2000, (r1, 0, true, false)),       // lqv $v1, 0($1)
+            (0xc821_5000, (0, 0, false, false)),       // lwv retires as a no-op
+            (0xe821_2000, (r1, 0, false, true)),       // sqv $v1, 0($1)
+            (0x8c00_0000, (1, 0, true, false)),        // lw $0, 0($0): r0 never late
         ] {
-            assert_eq!(Operands::decode(word), expected, "{word:#010x}");
+            let Operands {
+                reads,
+                stage,
+                store,
+            } = Operands::decode(word);
+            assert_eq!(
+                (reads, stage.late_writes(), stage.load(), store),
+                expected,
+                "{word:#010x}"
+            );
         }
     }
 
