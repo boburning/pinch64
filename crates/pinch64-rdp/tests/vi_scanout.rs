@@ -373,11 +373,15 @@ fn interlaced_fields_from_alternate_lines_weave_in_order() {
     // libdragon e356bf3 (`display.c`, `__display_callback`) drives 480-line
     // interlaced output this way: SERRATE, Y_SCALE 0x800 (`VI_Y_SCALE_SET(480)`
     // in `vi.h`), and each field's origin one framebuffer line further on
-    // when V_CURRENT bit 0 reads clear. Each field fetches every other
-    // framebuffer line. Together the two fields must put framebuffer row r on
-    // serrated canvas row r + (V_START - 34) in both fields, so the weave
-    // keeps the framebuffer's row order. The rows between, which the
-    // deinterlace pass interpolates, are left to
+    // when V_CURRENT bit 0 reads clear. Its handler runs at V_INTR 2, before
+    // V_START, so the bit it reads is the field it programs. Each field
+    // fetches every other framebuffer line. If libdragon's 480i output is
+    // right on hardware, the two fields together must put framebuffer row r
+    // on serrated canvas row r + (V_START - 34) (V_START even) in both
+    // fields, so the weave keeps the framebuffer's row order. angrylion
+    // (`lowerfield`) also shows the bit-clear field lower; ares's software
+    // fallback instead weaves without an origin shift. The rows between,
+    // which the deinterlace pass interpolates, are left to
     // `deinterlaced_rows_round_halves_up`.
     let mut rdp = renderer();
     write_pattern(&mut rdp, 480);
@@ -385,8 +389,9 @@ fn interlaced_fields_from_alternate_lines_weave_in_order() {
     rdp.set_vi_register(ViRegister::YScale, 0x800).unwrap();
     let first_column = H_START - CANVAS_H;
     let columns = first_column + LEFT_EDGE..first_column + (H_END - H_START) - RIGHT_EDGE;
-    // A serrated canvas row is one half-line, counted from VI_V_OFFSET_NTSC.
-    let offset = V_START - CANVAS_V;
+    // A serrated canvas row is one half-line, counted from VI_V_OFFSET_NTSC;
+    // upstream rounds the start down to a whole line.
+    let offset = 2 * ((V_START - CANVAS_V) / 2);
     // The active window holds (V_END - V_START) / 2 lines per field.
     let field_lines = (V_END - V_START) / 2;
     for field in [0, 1] {
