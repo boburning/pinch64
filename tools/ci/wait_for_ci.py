@@ -21,6 +21,7 @@ WEB = f"https://github.com/{REPO}"
 CI = ".github/workflows/ci.yml"
 EVENTS = ("check_suite.status.changed", "head.changed", "state.changed", "merge_conflict")
 SHA = re.compile("[0-9a-f]{40}")
+PR_REFRESH = 300  # seconds, independent of whether the Actions list changed
 
 
 class GitHub:
@@ -130,7 +131,7 @@ class GitHub:
                         yield msg
                         # A completion hint can beat the Actions list update.
                         # Otherwise guard against a lost event on a quiet stream.
-                        delay = 15 if msg == "check" else 300
+                        delay = 15 if msg == "check" else PR_REFRESH
                 finally:
                     listener.terminate()
                     try:
@@ -246,14 +247,19 @@ def required(api, run):
 def wait(api, number, commits, timeout):
     start = time.monotonic()
     end = start + timeout
+    refresh = start
     with contextlib.closing(api.wakeups(number, end)) as wakeups:
         for reason in wakeups:
-            if time.monotonic() >= end:
+            now = time.monotonic()
+            if now >= end:
                 break
             if number:
-                if reason in ("initial", "attach", "pr", "disconnected"):
+                # Even a still-associated, unchanged run can belong to a PR
+                # that has since moved, closed or become conflicting.
+                if now >= refresh or reason in ("attach", "pr", "disconnected", "silence"):
                     check_pr(api, number, commits[0])
-                run = pr_run(api, number, commits[0], time.monotonic() - start)
+                    refresh = now + PR_REFRESH
+                run = pr_run(api, number, commits[0], now - start)
             else:
                 run = main_run(api, commits)
             if run:
@@ -285,7 +291,8 @@ def main():
         print(wait(api, args.pr, args.commits, args.timeout))
     except (RuntimeError, OSError, subprocess.SubprocessError, ValueError, KeyError,
             TypeError, KeyboardInterrupt) as error:
-        print(f"Unverified. {error or 'Interrupted'}\nInspect {target} for {' '.join(args.commits)}",
+        reason = "Interrupted" if isinstance(error, KeyboardInterrupt) else str(error)
+        print(f"Unverified. {reason}\nInspect {target} for {' '.join(args.commits)}",
               file=sys.stderr)
         return 1
     finally:

@@ -1022,8 +1022,9 @@ python3 -I tools/ci/wait_for_ci.py --main "$merge"
 With authenticated `gh` or `gh.exe` on PATH the command uses the existing
 GitHub.com access. It tries [Event Streams](https://docs.github.com/en/integrations/how-tos/using-github-event-streams)
 for pending PRs where supported. It reads current state on attach, reconnect,
-notifications and prolonged silence. When unavailable, and for main, the tool
-makes conditional Actions reads about once a minute. Without the CLI, or with
+notifications and prolonged silence. When unavailable, and for `main`, the tool
+makes conditional Actions reads about once a minute. It rechecks a quiet PR
+separately every five minutes even if CI is unchanged. Without the CLI, or with
 `--public`, it uses public REST reads with the shared unauthenticated rate
 limit. The default wait budget is 30 minutes (`--timeout` in seconds). The
 tool closes its listener and removes only subscriptions it created. After a

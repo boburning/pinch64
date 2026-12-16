@@ -36,6 +36,16 @@ def observe(responses, number=5, commits=(HEAD,), signals=()):
     return ci.wait(api, number, commits, 120)
 
 
+class Clock:
+    now = 0
+
+    def monotonic(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+
 class Delivery(unittest.TestCase):
     def test_ready_before_start_or_while_attaching(self):
         for before in ([], [runs(PENDING), PR]):
@@ -45,7 +55,7 @@ class Delivery(unittest.TestCase):
 
     def test_other_suite_and_duplicate_wakes_do_not_decide_ci(self):
         qt = dict(RUN, path=".github/workflows/qt-player.yml", id=72)
-        result = observe([PR, runs(qt), runs(qt, PENDING), None, runs(qt, RUN), jobs(JOB), PR],
+        result = observe([PR, runs(qt), runs(qt, PENDING), None, PR, runs(qt, RUN), jobs(JOB), PR],
                          signals=["check", "check", "silence"])
         self.assertIn(HEAD, result)
         with self.assertRaisesRegex(RuntimeError, "failure.*runs/72"):
@@ -85,12 +95,31 @@ class Delivery(unittest.TestCase):
         api = ci.GitHub(None)
         api.get = Mock(side_effect=[PR, runs(PENDING), runs(dict(PENDING, pull_requests=[])),
                                     dict(PR, head={"sha": TIP})])
-        def advance(seconds):
-            clock.return_value += seconds
-
-        with patch.object(ci.time, "monotonic", return_value=0) as clock, \
-                patch.object(ci.time, "sleep", advance), self.assertRaisesRegex(RuntimeError, "changed"):
+        with patch.object(ci, "time", Clock()), self.assertRaisesRegex(RuntimeError, "changed"):
             ci.wait(api, 5, [HEAD], 120)
+
+    def test_pr_can_change_without_an_actions_update_or_event(self):
+        for stream in [False, True]:
+            clock = Clock()
+            api = ci.GitHub("gh" if stream else None)
+
+            def quiet(number, end):
+                yield "attach"
+                while clock.now < end:
+                    clock.sleep(300)
+                    yield "silence"
+
+            def github(path, conditional=False):
+                if path == "pulls/5":
+                    return PR if not clock.now else dict(PR, mergeable=False)
+                return runs(PENDING) if not clock.now else None  # HTTP 304
+
+            api.get = github
+            api.listen = quiet
+            with self.subTest(stream=stream), patch.object(ci, "time", clock):
+                with self.assertRaisesRegex(RuntimeError, "conflicting"):
+                    ci.wait(api, 5, [HEAD], 1800)
+                self.assertLessEqual(clock.now, 300)
 
     def test_interruption_and_resume_read_current_state(self):
         api = ci.GitHub(None)
@@ -128,17 +157,23 @@ class Delivery(unittest.TestCase):
         api = ci.GitHub(None)
         api.get = Mock(return_value=runs())
 
-        def advance(seconds):
-            clock.return_value += seconds
-
-        with patch.object(ci.time, "monotonic", return_value=0) as clock, \
-                patch.object(ci.time, "sleep", advance), self.assertRaisesRegex(RuntimeError, "Timed out"):
+        clock = Clock()
+        with patch.object(ci, "time", clock), self.assertRaisesRegex(RuntimeError, "Timed out"):
             ci.wait(api, None, [MERGE], 3)
-        self.assertEqual(clock.return_value, 3)
+        self.assertEqual(clock.now, 3)
         api.get.assert_called_once()
 
 
 class Transport(unittest.TestCase):
+    def test_interrupted_command_identifies_the_unfinished_candidate(self):
+        with patch.object(ci.sys, "argv", ["wait_for_ci.py", "--pr", "5", HEAD]), \
+                patch.object(ci, "wait", side_effect=KeyboardInterrupt), \
+                patch.object(ci.sys, "stderr", io.StringIO()) as error:
+            self.assertNotEqual(ci.main(), 0)
+        self.assertIn("Interrupted", error.getvalue())
+        self.assertIn("/pull/5", error.getvalue())
+        self.assertIn(HEAD, error.getvalue())
+
     def test_disabled_preview_falls_back_and_uses_conditional_reads(self):
         api = ci.GitHub("gh")
         results = [
