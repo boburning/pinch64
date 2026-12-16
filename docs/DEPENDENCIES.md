@@ -499,6 +499,11 @@ execution.
   four linked objects that file lacks. The README lists the linked
   components, the exact build and the expectations. Tests use the
   checked-in ROM, so the MIPS toolchain is needed only to rebuild it.
+- [`libdragon-rdp-coverage`](../crates/pinch64-headless/tests/fixtures/libdragon-rdp-coverage/README.md)
+  commits a 128 KiB ROM built the same way. Its guest sequence and console
+  matrix are ported from Accu64 `8dd51ed` (MIT), whose license text is kept
+  beside it. Its linked libraries are a subset of the scene ROM's and use
+  the same notices.
 - The repository contains no proprietary ROMs, Nintendo IPL/BIOS, SDK,
   or game-derived content.
 
