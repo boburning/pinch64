@@ -333,7 +333,9 @@ verification, and merge details in the PR record. Update acceptance in the ownin
 issue and link the record if a PR cross-reference does not already point to it.
 Use the [documentation index](README.md) to find the owner of changed behavior.
 Update that document when a public command, architectural contract, support
-claim or required check changes. Check affected links and examples during
+claim or required check changes. When a change invalidates a repository
+[skill](SKILLS.md#authoring-and-maintenance), correct the affected workflow
+alongside its source. Check affected links and examples during
 review, and record runtime evidence in the owning PR or issue with its host,
 workload and limits. Keep historical evidence tied to its original inputs.
 
