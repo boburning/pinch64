@@ -269,6 +269,7 @@ QString PlayerModel::diagnosticReport(QQuickWindow *window) const
         const auto &pacing = m_view.pacingHealth;
         session.insert(QStringLiteral("worker_pacing"), QJsonObject{
             {QStringLiteral("requests"), qint64(pacing.requests)},
+            {QStringLiteral("guest_ticks"), qint64(m_view.guestTicks)},
             {QStringLiteral("late_requests"), qint64(pacing.lateRequests)},
             {QStringLiteral("rebases"), qint64(pacing.rebases)},
             {QStringLiteral("max_late_ns"), qint64(pacing.maxLateNs)},
