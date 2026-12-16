@@ -385,10 +385,11 @@ fn active_idle_yields_at_rsp_draw_publication() {
     assert_eq!(candidate.cpu.time.ticks(), 54);
     assert_eq!(expected.retired, 24);
     assert_eq!(candidate.state_digest(), control.state_digest());
-    // The draw and the SyncFull each take four ticks after DPC_END.
+    // The draw and the SyncFull each take four ticks after DPC_END, and
+    // the SyncFull's drain 116 more.
     let dp = candidate.dp.as_ref().unwrap();
     assert!(!dp.interrupt_pending());
-    assert_eq!(dp.next_due(), Some(62));
+    assert_eq!(dp.next_due(), Some(178));
     let capture = candidate.take_rdp_commands().unwrap();
     assert!(!capture.incomplete);
     assert_eq!(capture.commands, commands.map(Box::<[u32]>::from));
@@ -830,15 +831,15 @@ fn rsp_upload_shortens_an_already_admitted_idle_window() {
     control.set_rdp_deferral(true);
     candidate.set_rdp_deferral(true);
     // 24 ticks through the RSP move, four commands at four ticks each,
-    // then 112 ticks of upload service.
+    // 112 ticks of upload service and the SyncFull's 116-tick drain.
     let expected = RunReport {
         exit: ExecutionExit::InterruptDelivered,
-        retired: 152,
+        retired: 268,
     };
     assert_eq!(run_unbatched(&mut control, request(500)), expected);
     assert_eq!(run(&mut candidate, 500), expected);
     for m in [&mut control, &mut candidate] {
-        assert_eq!(m.cpu.time.ticks(), 182);
+        assert_eq!(m.cpu.time.ticks(), 298);
         assert!(m.dp.as_ref().unwrap().interrupt_pending());
         assert!(m.publish_rdp_output());
         m.complete_rdp(&[]).unwrap();

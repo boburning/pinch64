@@ -616,6 +616,7 @@ fn sync_full_reaches_cause_ip2_only_through_the_mi_mask() {
     p.commands(T0, 0x0400, &[SYNC_FULL]);
     p.store(T1, 0x00, 0x0400);
     p.store(T1, 0x04, 0x0408);
+    p.wait_for_dp();
     let masked = p.cause();
     p.store(T2, 0x0c, 2 << 10); // MI_MASK set DP
     let unmasked = p.cause();
@@ -1118,8 +1119,9 @@ fn a_host_rendered_submission_holds_the_guest_until_its_writes_apply() {
     p.store(T1, 0x04, 0x1018);
     let submitted = p.words.len();
     let pixel = p.lw(T0, 0x2000);
-    // The three commands occupy the DPC for 12 ticks after the store.
-    p.words.extend([0; 12]);
+    // The three commands occupy the DPC for 12 ticks after the store, and
+    // the SyncFull drains for 116 more.
+    p.words.extend([0; 128]);
     let intr = p.lw(T2, 0x08);
 
     let mut machine = p.machine();
@@ -1265,7 +1267,8 @@ fn the_dp_interrupt_of_a_pending_submission_waits_for_its_completion() {
     p.store(T1, 0x00, 0x1000);
     p.store(T1, 0x04, 0x1018);
     let submitted = p.words.len() as u64;
-    // Wait here: the three commands occupy the DPC for 12 ticks.
+    // Wait here: the three commands occupy the DPC for 12 ticks and the
+    // SyncFull drains for 116 more.
     p.words.extend([0x1000_ffff, 0]); // beq zero, zero, self
 
     let mut machine = p.machine();
@@ -1301,7 +1304,7 @@ fn the_dp_interrupt_of_a_pending_submission_waits_for_its_completion() {
     assert!(!machine.set_controller(held));
     assert!(!machine.set_extra_controller(1, Some(held)));
     assert!(!machine.set_extra_pak(1, Some(Accessory::RumblePak)));
-    let delivered = run_once(&mut machine, 100);
+    let delivered = run_once(&mut machine, 1000);
     assert_eq!(delivered.exit, ExecutionExit::InterruptDelivered);
     assert!(delivered.retired > 0, "{delivered:?}");
 }
@@ -1553,19 +1556,24 @@ fn full_sync_waits_only_for_preceding_work_across_stores_and_restore() {
     let split = p.words.len();
 
     // In this no-stall profile, the END sample starts service. Each command
-    // takes 4 ticks and the two 128-byte blocks the nominal 112 ticks each
-    // more, including time elapsed between stores. The first SyncFull is
-    // due at +128 and the duplicate at +132; check both sides of the first
-    // and acknowledge after the duplicate. The last is due at +252.
-    p.words.resize(start + 127, 0);
+    // takes 4 ticks, the two 128-byte blocks the nominal 112 ticks each more
+    // and each SyncFull a 116-tick drain, including time elapsed between
+    // stores. The first SyncFull is due at +244 and the duplicate at +364;
+    // check both sides of each, acknowledging in between. The last is due
+    // at +600.
+    p.words.resize(start + 243, 0);
     let before = p.lw(T2, 8);
     let first = p.lw(T2, 8);
     let running = p.lw(T1, 12);
-    p.words.resize(start + 133, 0);
+    p.words.resize(start + 250, 0);
     p.store(T2, 0, 0x800);
     p.store(T1, 12, 1 << 7); // Clear PIPE counter while still running.
     let cleared_at = p.words.len() - 1;
-    p.words.resize(start + 251, 0);
+    p.words.resize(start + 363, 0);
+    let before_duplicate = p.lw(T2, 8);
+    let duplicate = p.lw(T2, 8);
+    p.store(T2, 0, 0x800);
+    p.words.resize(start + 599, 0);
     let between = p.lw(T2, 8);
     let second = p.lw(T2, 8);
     let done = p.lw(T1, 12);
@@ -1606,6 +1614,8 @@ fn full_sync_waits_only_for_preceding_work_across_stores_and_restore() {
         (before, 0),
         (first, 0x20),
         (running, STATUS_RUNNING),
+        (before_duplicate, 0),
+        (duplicate, 0x20),
         (between, 0),
         (second, 0x20),
         (done, STATUS_CBUF_READY),
@@ -1613,7 +1623,7 @@ fn full_sync_waits_only_for_preceding_work_across_stores_and_restore() {
     ] {
         assert_eq!(reg(&machine, register), expected, "r{register}");
     }
-    let clocks = ((start + 252) * 2 / 3) - (cleared_at * 2 / 3);
+    let clocks = ((start + 600) * 2 / 3) - (cleared_at * 2 / 3);
     assert_eq!(reg(&machine, elapsed), clocks as u32);
     assert_eq!(reg(&machine, stopped), clocks as u32);
 }

@@ -9,21 +9,33 @@ use super::{
     Dpc, GuestTime, OutputStage, SYNC_FULL, accesses_rdram, framed_headers, rcp_counter_clock,
 };
 
-// Host budget in distinct future edges. Even a full 24-bit address
-// space of alternating 8-byte uploads and SyncFulls fits from empty.
+// Host budget in distinct future edges. Every framed SyncFull takes one,
+// so a single transfer of SyncFulls through the whole 24-bit range of
+// END - START fits from empty, at 16 MiB of host memory at worst.
 // Draining the host capture does not discard any outstanding event.
-const MAX_PENDING_SYNCS: usize = (1 << 24) / 16;
+const MAX_PENDING_SYNCS: usize = (1 << 24) / 8;
 
-/// Guest CPU ticks each framed command occupies the DPC, uploads included,
-/// before any upload service. Accu64 8dd51ed7 LBI1, LIA1 and LBC1
-/// (docs/qualification/rdp-texture.md): 128-command lists whose upload arms
-/// end at raw MI.DP +1,252..1,357 Count (3,200-byte RGBA16), +867..972
-/// (2,048-byte RGBA16) and +579..684 (1,024-byte IA16) after END. Less
-/// each [`upload_ticks`] estimate, they bound this cost to 3.8..4.9 ticks.
-/// Their no-upload masks refill past 240 bytes at +58..98 Count, as 30
-/// commands at 4 ticks would. Drawing commands' raster time and fetch
-/// latency are not modeled, so this is a lower bound for them.
+/// Guest CPU ticks each framed command occupies the DPC before any upload
+/// service. Accu64 8dd51ed7 docs/qualification/rdp-texture.md, closed
+/// scanout: LBI1 and LIA1 lists of 128 commands with one upload raise raw
+/// MI.DP 1,252..1,357 Count (3,200-byte RGBA16), 867..972 (2,048-byte
+/// RGBA16), 579..684 (1,024-byte IA16) and 964..1,069 (2,048-byte IA16)
+/// after END. Less each [`upload_ticks`] estimate, they leave 616..632
+/// ticks for 128 commands and [`SYNC_DRAIN_TICKS`] together. With the
+/// drain bracket below, that is 3.9..4.1 ticks per command. LBC1's mask
+/// lists refill past 240 bytes at +58..98 Count, as 30 commands at 4
+/// ticks would. Drawing commands' raster time is not modeled, so this
+/// is a lower bound for them.
 const COMMAND_TICKS: u64 = 4;
+
+/// Further guest CPU ticks before a SyncFull completes, over its command
+/// time. Accu64 8dd51ed7 rdp-texture.md, VI stopped: SFR1 raises raw MI.DP
+/// +54..76 Count after END for a bare FullSync and for NoOp, NoOp,
+/// FullSync, and RFO1 +57..80 for a FullSync from a CPU END. With the
+/// LBI1 and LIA1 arms at 4 ticks per command, these bound the drain to
+/// 110..120 ticks. Use 58 Count. The extra delay SFR1 shows after
+/// LoadSync or PipeSync is not modeled. Later commands wait for the drain.
+const SYNC_DRAIN_TICKS: u64 = 116;
 
 /// Accu64 8dd51ed7, docs/qualification/rdp-texture.md, #1128. Across 16
 /// LoadBlocks the 128 to 2048 byte contrast gives about five CPU ticks
@@ -97,6 +109,7 @@ impl Dpc {
                 }
                 // Every command takes time, so each SyncFull has its own edge.
                 SYNC_FULL => {
+                    plan.through = plan.through.checked_add(SYNC_DRAIN_TICKS)?;
                     if self.syncs.len() + plan.syncs.len() >= MAX_PENDING_SYNCS {
                         return None;
                     }
@@ -122,7 +135,8 @@ impl Dpc {
 
     pub(crate) fn valid_completion(&self, now: u64) -> bool {
         let Some(&first) = self.syncs.front() else {
-            return true;
+            // Work still running past its last SyncFull keeps the pipe open.
+            return self.load_through <= now || self.pipe_open;
         };
         // A CPU store held for publication still owes its device tick.
         let tail_owed = matches!(
@@ -157,7 +171,7 @@ impl Dpc {
                 self.pipe_origin = 0;
             }
         }
-        if self.syncs.is_empty() && time.ticks() >= self.load_through {
+        if time.ticks() >= self.load_through {
             self.load_through = 0;
         }
     }
@@ -190,22 +204,26 @@ mod tests {
                 None,
             )
         };
-        assert!(!write(&mut dpc, u64::MAX - 1));
+        // The first SyncFull fits; the upload's service overflows.
+        assert!(!write(&mut dpc, u64::MAX - 200));
         assert!(!dpc.interrupt_pending());
         assert_eq!(dpc.next_due(), None);
         assert!(!dpc.pipe_busy());
         assert!(!dpc.output_pending());
         assert_eq!(dpc.cursor.current, 0);
         assert!(dpc.take_capture().commands.is_empty());
-        // Four commands at 4 ticks each, and 112 ticks of upload service.
+        // Four commands at 4 ticks each, a 116-tick drain at each SyncFull,
+        // and 112 ticks of upload service.
         assert!(write(&mut dpc, 0));
         assert!(!dpc.interrupt_pending());
-        dpc.advance(GuestTime::from_ticks(4));
+        dpc.advance(GuestTime::from_ticks(119));
+        assert!(!dpc.interrupt_pending());
+        dpc.advance(GuestTime::from_ticks(120));
         assert!(dpc.interrupt_pending());
         dpc.clear_interrupt();
-        dpc.advance(GuestTime::from_ticks(127));
+        dpc.advance(GuestTime::from_ticks(359));
         assert!(!dpc.interrupt_pending());
-        dpc.advance(GuestTime::from_ticks(128));
+        dpc.advance(GuestTime::from_ticks(360));
         assert!(dpc.interrupt_pending());
     }
 
@@ -259,7 +277,10 @@ mod tests {
         assert!(dpc.plan(&[sync], now).is_none());
         dpc.advance(GuestTime::from_ticks(1));
         let plan = dpc.plan(&[image, block, sync], GuestTime::from_ticks(1));
-        assert_eq!(plan.unwrap().syncs, [MAX_PENDING_SYNCS as u64 + 12 + 112]);
+        assert_eq!(
+            plan.unwrap().syncs,
+            [MAX_PENDING_SYNCS as u64 + 12 + 112 + 116]
+        );
     }
 
     #[test]

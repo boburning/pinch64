@@ -17,19 +17,16 @@ use pinch64_core::{
 const ENTRY: u64 = 0xffff_ffff_b000_1000;
 const LOADER_WORDS: u64 = 20;
 const BEFORE_READBACK: u64 = ENTRY + 4 * LOADER_WORDS;
-/// CPU loads of DMEM words 0 and 4 into a0 and a1 and, after the few ticks
-/// that a short command list occupies the DPC, MI_INTR into a2.
-const READBACK: [u32; 12] = [
+/// CPU loads of DMEM words 0 and 4 into a0 and a1 and, after the time that
+/// a short command list and its SyncFull drain occupy the DPC (at most 128
+/// ticks), MI_INTR into a2.
+const READBACK: [u32; 8] = [
     0x8de4_0000,
     0x8de5_0004,
     0x3c18_a430,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
+    0x2419_002d, // addiu t9, zero, 45
+    0x2739_ffff, // wait: addiu t9, t9, -1 (three ticks per pass)
+    0x1720_fffe, // bne t9, zero, wait
     0,
     0x8f06_0008,
 ];

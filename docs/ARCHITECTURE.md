@@ -3447,9 +3447,10 @@ selects SP DMEM, with wrapping offsets, instead of RDRAM; RDRAM reads use
 the RI chip map. Command fetch runs to END in the register write that
 allows it. Each framed command then occupies the DPC for four guest CPU
 ticks after the later of its issue and the preceding command's end, before
-any texture upload service. SYNC_FULL raises MI source 5 when its own
-command time ends, so never at the END store itself. PIPE_BUSY and START_GCLK span from the
-start of a transfer, including an empty one, through SYNC_FULL completion.
+any texture upload service. SYNC_FULL drains for 116 more ticks and raises
+MI source 5 when that ends, never at the END store itself. Later commands
+wait for the drain. PIPE_BUSY and START_GCLK span from the start of a
+transfer, including an empty one, through SYNC_FULL completion.
 CBUF_READY reads 1. As in ares, this extrapolates to the power-on state
 because the pinned cases show the bit only from a transfer's start on.
 TMEM_BUSY, CMD_BUSY and DMA_BUSY read 0. The model does not resolve
@@ -3505,8 +3506,8 @@ Fetch latency, raster time and counter accuracy during unqualified
 fetch progress remain outside this model. See [RDP interface rev. 5765](https://n64brew.dev/wiki/Reality_Display_Processor/Interface?oldid=5765).
 
 **Texture uploads and completion.** On a 16-bit Set Texture Image,
-LoadBlock and LoadTile add guest CPU clocks after their own command time. The CPU samples before retirement, the RSP at
-its shared tick. LoadBlock has one row of integral S coordinates. LoadTile
+LoadBlock and LoadTile add guest CPU clocks after their own command time.
+The CPU samples before retirement, the RSP at its shared tick. LoadBlock has one row of integral S coordinates. LoadTile
 uses the integral parts of the S and T endpoints. Each span is inclusive.
 Skip the timing estimate for reversed extents, transfers larger than TMEM
 after row padding, other image sizes and TLUTs. Command framing, renderer
@@ -3536,26 +3537,34 @@ MI.DP over a matched no-load list.
   traffic, format-specific anomalies and active FREEZE stalls remain
   unqualified. FREEZE still holds fetch only.
 
-The fixed command time comes from [Accu64 LBI1, LIA1 and
-LBC1](https://github.com/rcombs/Accu64/blob/8dd51ed714a91d6433e3308465411640b1952449/docs/qualification/rdp-texture.md).
-Each list holds 128 commands: Set Texture Image, LoadSync, one upload, NoOps
-and a final SyncFull. Raw MI.DP follows END by 1,252–1,357 Count for a
-3,200-byte RGBA16 LoadBlock, 867–972 for 2,048 bytes and 579–684 for a
-1,024-byte IA16 block. Less the upload estimate above, these allow 3.8–4.9
-ticks per command. Their no-upload masks refill past 240 bytes at 58–98
-Count, as 30 commands at four ticks would. A 2,048-byte IA16 block ends
-later than this model allows, and drawing commands' raster time and fetch
-latency are not modeled, so the command time is a lower bound for them.
-DPC_CURRENT and the per-unit busy bits do not yet follow this progress.
+The command time and drain come from [Accu64
+8dd51ed](https://github.com/rcombs/Accu64/blob/8dd51ed714a91d6433e3308465411640b1952449/docs/qualification/rdp-texture.md).
+LBI1 and LIA1 lists hold 128 commands: Set Texture Image, LoadSync, one
+upload, NoOps and a final SyncFull. With scanout closed, raw MI.DP follows
+END by 1,252–1,357 Count for a 3,200-byte RGBA16 LoadBlock, 867–972 for
+2,048 bytes, 579–684 for a 1,024-byte IA16 block and 964–1,069 for a
+2,048-byte IA16 block. Less the upload estimate above, all four leave
+616–632 ticks for the commands and the drain. With VI stopped, SFR1 raises
+raw MI.DP 54–76 Count after END for a bare FullSync and for NoOp, NoOp,
+FullSync, and RFO1 57–80 Count for a FullSync from a CPU END. At four
+ticks per command these bound the drain to 110–120 ticks, and the drain
+bracket bounds the command time to 3.9–4.1 ticks. Pinch64 uses a 58-Count
+drain. LBC1's no-upload masks refill past 240 bytes at 58–98 Count, as 30
+commands at four ticks would; its upload-minus-mask brackets check the
+upload estimate only. Visible scanout adds about 190 Count to the upload
+lists, and SFR1 shows further delay after LoadSync or PipeSync; neither is
+modeled. Drawing commands' raster time is not modeled either, so the
+command time is a lower bound for them. DPC_CURRENT and the per-unit busy
+bits do not yet follow this progress.
 
 A SYNC_FULL records the work through that command. Later commands cannot
 postpone its interrupt. Each SyncFull has its own edge, and ClearDP only
 acknowledges the asserted source. A later transfer or partial command keeps
 the pipe active when an earlier sync completes. The shared device deadline
 bounds CPU execution, stalls and idle advances. An RSP submission can bring
-it forward during an idle window. The DPC budgets up to 2^20 distinct
-future edges, enough for alternating load and sync doublewords throughout
-the 24-bit command address space. A write exceeding this host budget or
+it forward during an idle window. The DPC budgets up to 2^21 distinct
+future edges, enough for one transfer of SyncFulls through the whole 24-bit
+END − START range. A write exceeding this host budget or
 representable guest time stops as unsupported before any transfer effect.
 
 A command whose remaining doublewords lie beyond DPC_END waits for a later

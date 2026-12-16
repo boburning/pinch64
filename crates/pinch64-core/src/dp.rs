@@ -22,7 +22,7 @@
 //! Command fetch runs to END within the register write that allows it.
 //! Each framed command then takes a fixed command time, and 16-bit texture
 //! uploads their service, after the work before it. SyncFull raises MI.DP
-//! when its own time ends (see [`texture`]). PIPE_BUSY and
+//! after its own time and a fixed drain (see [`texture`]). PIPE_BUSY and
 //! START_GCLK span from the start of a transfer, even an empty one, until
 //! SyncFull completes. CBUF_READY reads 1. Per-command and DMA activity
 //! bits (TMEM_BUSY, CMD_BUSY, DMA_BUSY) still read 0. The upload estimate
