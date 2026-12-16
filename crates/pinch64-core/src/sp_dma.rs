@@ -16,14 +16,14 @@ pub(crate) const BEAT_BYTES: u32 = 8;
 // faster beat (docs/ARCHITECTURE.md). Contention is not modeled.
 const BEAT_TICKS: u8 = 2;
 // Accu64 SBR1 with VI format disabled: the RSP's DMEM load returns the
-// first word of an eight-byte RD_LEN at gap 16, not 15 (other harnesses
-// see 15–19; docs/ARCHITECTURE.md), so the first beat
-// of a transfer started from idle lands 25 CPU ticks after the length
-// write. Calibrated for RSP-issued transfers only.
+// first word of an eight-byte RD_LEN at gap 16, not 15 (other observers
+// and harnesses see 15–21; docs/ARCHITECTURE.md), so the first beat of a
+// transfer started from idle lands 25 CPU ticks after the length write.
+// Calibrated for RSP-issued transfers only.
 const START_TICKS: u8 = 25;
 // Accu64 fixed-address row geometry: 256 rows of eight bytes take
 // 2,013–2,355 Count more than one 2,048-byte row, and 32 rows of 64 bytes
-// 6–110 more. A row's first beat follows the previous row's first beat by
+// 6–110 more with Cause-only sampling. A row's first beat follows the previous row's first beat by
 // at least 19 CPU ticks. A queued successor follows its predecessor the
 // same way (inferred).
 const ROW_TICKS: u8 = 19;
