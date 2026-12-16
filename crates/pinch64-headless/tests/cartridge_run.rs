@@ -1405,6 +1405,33 @@ mod rendered {
         (width, height, &bytes[header_end..])
     }
 
+    /// `--render` without a usable Vulkan device fails before running and
+    /// reports an error, never a field.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn render_without_a_vulkan_device_fails_without_fields() {
+        let scratch = Scratch::new("render-no-vulkan");
+        let rom = scratch.file("rect.z64", &rectangle_image());
+        // The Vulkan loader reads only these manifests, and none exists.
+        let missing = scratch.file("missing-icd.json", b"");
+        std::fs::remove_file(&missing).unwrap();
+        let (output, json) = run_json_with(
+            Command::new(env!("CARGO_BIN_EXE_pinch64"))
+                .env("VK_ICD_FILENAMES", &missing)
+                .env("VK_DRIVER_FILES", &missing),
+            &rom,
+            &["--render", "--fields", "3"],
+        );
+        assert_eq!(output.status.code(), Some(1));
+        assert_eq!(json["outcome"], "error", "{json}");
+        assert!(json.get("fields").is_none(), "{json}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("--render: no usable Vulkan device"),
+            "{stderr}"
+        );
+    }
+
     #[cfg(feature = "native-cpu")]
     #[test]
     fn native_cartridge_fields_preserve_rendered_output_and_guest_memory() {
