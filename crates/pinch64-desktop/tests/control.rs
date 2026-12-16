@@ -1458,6 +1458,53 @@ fn a_step_reports_why_it_stopped() {
     assert!(log.contains("detached 1 virtual pad(s) (frames)"), "{log}");
 }
 
+/// An `rdp` build that finds no Vulkan device says so instead of passing:
+/// `renderer` is `unavailable`, a drawing guest halts at its first RDP
+/// command and no image is ever available to capture. Linux only: elsewhere
+/// Granite can open a driver directly (MoltenVK on macOS), which ignores the
+/// loader variables.
+#[cfg(all(feature = "rdp", target_os = "linux"))]
+#[test]
+fn an_rdp_build_without_a_vulkan_device_reports_an_unavailable_renderer() {
+    let dir = out_dir("desktop-control-no-vulkan");
+    let rom = dir.join("draw.z64");
+    std::fs::write(&rom, probe(true, false)).unwrap();
+    let mut command = Desktop::command(&dir, "draw");
+    // With these set, the loader searches no other driver manifests.
+    let missing = dir.join("missing-icd.json");
+    command
+        .env_remove("GRANITE_VULKAN_LIBRARY")
+        .env_remove("VK_ADD_DRIVER_FILES")
+        .env("VK_ICD_FILENAMES", &missing)
+        .env("VK_DRIVER_FILES", &missing)
+        .arg("--control")
+        .arg(dir.join("draw.control"))
+        .arg("--no-pacing")
+        .arg(&rom);
+    let mut desktop = Desktop::spawn(&dir, "draw", &mut command, false);
+    desktop.info = Desktop::wait_for_control(&mut desktop);
+    let (mut client, hello) = desktop.client();
+    assert_eq!(
+        hello["renderer"],
+        json!({ "status": "unavailable" }),
+        "{hello}"
+    );
+    let step = client.ok(json!({ "op": "step", "fields": 5 }));
+    assert_eq!(step["stop"], "halted", "{step}");
+    let last = step["fields"].as_array().unwrap().last().unwrap().clone();
+    assert_eq!(last["outcome"], "halted", "{last}");
+    assert!(last["halt"].as_str().is_some(), "{last}");
+    let observed = client.ok(json!({ "op": "observe" }));
+    assert_eq!(observed["renderer"], json!({ "status": "unavailable" }));
+    assert_eq!(observed["halted"], last["halt"]);
+    assert_eq!(observed["image"], Value::Null);
+    let shot = client.error(json!({ "op": "screenshot", "path": dir.join("draw.bmp") }));
+    assert!(shot.contains("no image"), "{shot}");
+    assert!(!dir.join("draw.bmp").exists());
+    let log = desktop.quit(&mut client);
+    assert!(log.contains("no RDP renderer"), "{log}");
+}
+
 /// AI_DACRATE for the audio guest: 48,681,818 / 1523 ≈ 31.96 kHz.
 const DACRATE: u32 = 1522;
 /// Guest PCM frames the audio guest plays once.
