@@ -25,6 +25,8 @@ use crate::{
 };
 use std::ops::Range;
 
+#[cfg(all(test, feature = "active-rsp-idle-fast"))]
+mod active_idle_tests;
 #[cfg(feature = "native-cpu")]
 pub(crate) mod native;
 
@@ -39,15 +41,23 @@ enum InstructionFlow {
     },
 }
 
+const IDLE_BRANCH: u32 = 0x1000_ffff; // beq $zero, $zero, .
+
 impl Machine {
     /// Execute covered instructions until the first requested stop or fault.
     pub fn run(&mut self, request: RunRequest) -> RunReport {
-        self.run_engine::<false, false>(
-            request,
-            #[cfg(feature = "native-cpu")]
-            None,
-        )
-        .run
+        let report = self
+            .run_engine::<false, false>(
+                request,
+                #[cfg(feature = "native-cpu")]
+                None,
+            )
+            .run;
+        #[cfg(feature = "active-rsp-idle-probe")]
+        {
+            self.idle_probe_retired += report.retired;
+        }
+        report
     }
 
     /// Run a request using integer IR where covered and reference execution otherwise.
@@ -151,7 +161,24 @@ impl Machine {
             }
             if !INTEGER_IR && self.idle_hint && self.cpu.delay_slot.is_none() {
                 self.idle_hint = false;
-                retired += self.skip_idle_loop(&request, retired);
+                #[cfg(not(feature = "active-rsp-idle-fast"))]
+                let active_idle = false;
+                #[cfg(feature = "active-rsp-idle-fast")]
+                let active_idle = self.idle_fast_enabled && self.rsp_or_dma_active();
+                #[cfg(feature = "active-rsp-idle-fast")]
+                if active_idle {
+                    let (count, exit) = self.retire_active_rsp_idle(&request, retired);
+                    retired += count;
+                    if let Some(exit) = exit {
+                        break exit;
+                    }
+                    if count != 0 {
+                        continue;
+                    }
+                }
+                if !active_idle {
+                    retired += self.skip_idle_loop(&request, retired);
+                }
             }
             #[cfg(feature = "native-cpu")]
             if NATIVE
@@ -381,6 +408,20 @@ impl Machine {
                 return Err(exit);
             }
         };
+        #[cfg(feature = "active-rsp-idle-probe")]
+        if !INTEGER_IR && replaced_line.is_none() {
+            let branch_pc = self.cpu.pc;
+            match (instruction, prior_slot) {
+                (IDLE_BRANCH, None) => self.record_idle_probe(branch_pc, 0),
+                (0, Some(slot))
+                    if slot.resume_pc == slot.branch_pc
+                        && branch_pc.0 == slot.branch_pc.0.wrapping_add(4) =>
+                {
+                    self.record_idle_probe(slot.branch_pc, 1);
+                }
+                _ => {}
+            }
+        }
         self.cpu.pc = pc;
         self.cpu.delay_slot = delay_slot;
         self.cpu.time = time;
@@ -395,7 +436,7 @@ impl Machine {
 
     /// Clocks a CPU-clocked RSP for the tick at the current time. Its DPC moves
     /// can submit RDP commands, which the next loop iteration holds for.
-    fn advance_rsp_clock(&mut self) -> Result<(), ExecutionExit> {
+    fn advance_rsp_clock(&mut self) -> Result<bool, ExecutionExit> {
         let time = self.cpu.time;
         if self
             .rsp
@@ -403,9 +444,10 @@ impl Machine {
             .is_some_and(|rsp| rsp.cpu_clock_tick_due(time))
             && let Some((rsp, mut dpc)) = self.rsp_with_dpc()
         {
-            return rsp.cpu_clock_tick(&mut dpc);
+            rsp.cpu_clock_tick(&mut dpc)?;
+            return Ok(true);
         }
-        Ok(())
+        Ok(false)
     }
 
     /// Advances timers, devices and DMA to `time` after the instruction there,
@@ -507,7 +549,6 @@ impl Machine {
     #[cold]
     #[inline(never)]
     fn skip_idle_loop(&mut self, request: &RunRequest, retired_in_request: u64) -> u64 {
-        const IDLE_BRANCH: u32 = 0x1000_ffff; // beq $zero, $zero, .
         let pc = self.cpu.pc;
         let now = self.cpu.time;
         // Recomputed after the latest full tick; zero means not yet known.
@@ -518,32 +559,14 @@ impl Machine {
             || request
                 .stop_at
                 .is_some_and(|stop| stop == pc || stop == VirtualAddress(pc.0.wrapping_add(4)))
-            || self
-                .rsp
-                .as_ref()
-                .is_some_and(|rsp| !rsp.cpu_clock_idle() || rsp.dma_active())
+            || self.rsp_or_dma_active()
         {
             return 0;
         }
         let Some(cop0) = self.cop0.as_ref() else {
             return 0;
         };
-        // Both words must be valid instruction-cache hits at cached kernel
-        // addresses whose fetch translation succeeds without side effects,
-        // so fetching them changes no state. Kernel mode also rules out
-        // reverse endianness, so `memory_lane` leaves the address as is.
-        if cop0.address_mode().0 != OperatingMode::Kernel || !pc.0.is_multiple_of(4) {
-            return 0;
-        }
-        debug_assert!(!cop0.reverse_endian());
-        let Some(icache) = self.icache.as_ref() else {
-            return 0;
-        };
-        let word = |address: VirtualAddress| {
-            let physical = Self::cached_kernel_physical(cop0, address, Access::Fetch)?;
-            icache.read(address, physical)
-        };
-        if word(pc) != Some(IDLE_BRANCH) || word(VirtualAddress(pc.0.wrapping_add(4))) != Some(0) {
+        if !self.cached_idle_loop(cop0, pc) {
             return 0;
         }
         // The first tick at which something other than time can change.
@@ -572,6 +595,120 @@ impl Machine {
             "a device became due inside a skipped idle loop"
         );
         ticks
+    }
+
+    fn rsp_or_dma_active(&self) -> bool {
+        self.rsp
+            .as_ref()
+            .is_some_and(|rsp| !rsp.cpu_clock_idle() || rsp.dma_active())
+    }
+
+    /// Both fetches are side-effect-free hits for the current kernel mapping.
+    /// RSP and DMA can change backing RDRAM without modifying either line.
+    fn cached_idle_loop(&self, cop0: &Cop0, pc: VirtualAddress) -> bool {
+        if cop0.address_mode().0 != OperatingMode::Kernel || !pc.0.is_multiple_of(4) {
+            return false;
+        }
+        debug_assert!(!cop0.reverse_endian());
+        let Some(icache) = self.icache.as_ref() else {
+            return false;
+        };
+        let word = |address: VirtualAddress| {
+            let physical = Self::cached_kernel_physical(cop0, address, Access::Fetch)?;
+            icache.read(address, physical)
+        };
+        word(pc) == Some(IDLE_BRANCH) && word(VirtualAddress(pc.0.wrapping_add(4))) == Some(0)
+    }
+
+    /// Retire the two idle CPU instructions without fetching or decoding them.
+    /// Device and RSP ticks still run at every ordinary retirement boundary.
+    #[cfg(feature = "active-rsp-idle-fast")]
+    #[inline(never)]
+    fn retire_active_rsp_idle(
+        &mut self,
+        request: &RunRequest,
+        retired_in_request: u64,
+    ) -> (u64, Option<ExecutionExit>) {
+        let branch = self.cpu.pc;
+        let slot = VirtualAddress(branch.0.wrapping_add(4));
+        if self.devices.is_some()
+            || request
+                .stop_at
+                .is_some_and(|stop| stop == branch || stop == slot)
+        {
+            return (0, None);
+        }
+        let Some(cop0) = self.cop0.as_ref() else {
+            return (0, None);
+        };
+        if !self.cached_idle_loop(cop0, branch) {
+            return (0, None);
+        }
+        let now = self.cpu.time;
+        let rcp_interrupt_observable = cop0.rcp_interrupt_observable();
+        let mut limit = self.device_deadline.min(cop0.next_timer_tick(now));
+        if let Some(at) = request.event_at {
+            limit = limit.min(at.ticks());
+        }
+        // Let the outer loop own the next device, timer and request boundary.
+        let ticks = limit
+            .saturating_sub(now.ticks())
+            .saturating_sub(1)
+            .min(request.instruction_budget - retired_in_request)
+            .min(4096);
+        if ticks == 0 {
+            return (0, None);
+        }
+
+        let delay_slot = DelaySlot {
+            branch_pc: branch,
+            resume_pc: branch,
+        };
+        let mut retired = 0;
+        let mut exit = None;
+        self.stall_accrued = 0;
+        for tick in 1..=ticks {
+            let retire_branch = tick % 2 == 1;
+            self.cpu.pc = if retire_branch { slot } else { branch };
+            self.cpu.delay_slot = retire_branch.then_some(delay_slot);
+            let time = crate::GuestTime::from_ticks(now.ticks() + tick);
+            self.cpu.time = time;
+            self.advance_tick(time, true);
+            retired += 1;
+            match self.advance_rsp_clock() {
+                Err(reason) => {
+                    exit = Some(reason);
+                    break;
+                }
+                Ok(true)
+                    if self.rdp_output_pending()
+                        || rcp_interrupt_observable && self.rcp_interrupt_requested() =>
+                {
+                    break;
+                }
+                Ok(_) => {}
+            }
+            if !self.rsp_or_dma_active() {
+                break;
+            }
+        }
+        self.idle_hint = true;
+        self.idle_fast_retired += retired;
+        (retired, exit)
+    }
+
+    #[cfg(feature = "active-rsp-idle-probe")]
+    fn record_idle_probe(&mut self, branch: VirtualAddress, phase: usize) {
+        let Some(cop0) = self.cop0.as_ref() else {
+            return;
+        };
+        if !self.cached_idle_loop(cop0, branch) {
+            return;
+        }
+        let activity = self.rsp.as_ref().map_or(0, |rsp| {
+            usize::from(!rsp.cpu_clock_idle()) | (usize::from(rsp.dma_active()) << 1)
+        });
+        self.idle_probe_phases[activity][phase] += 1;
     }
 
     /// Resolve a cached address in kernel mode without guest side effects.

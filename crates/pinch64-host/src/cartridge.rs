@@ -625,6 +625,11 @@ impl CartridgeSession {
         &self.machine
     }
 
+    #[cfg(feature = "active-rsp-idle-fast")]
+    pub fn enable_active_rsp_idle(&mut self) {
+        self.machine.enable_active_rsp_idle();
+    }
+
     fn renderer_attached(&self) -> bool {
         #[cfg(feature = "rdp")]
         {

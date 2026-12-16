@@ -143,6 +143,14 @@ pub struct Machine {
     /// Host-side attribution, not guest state: ticks the reference retired
     /// by skipping idle loops instead of interpreting them.
     pub(crate) idle_ticks_skipped: u64,
+    #[cfg(feature = "active-rsp-idle-probe")]
+    pub(crate) idle_probe_retired: u64,
+    #[cfg(feature = "active-rsp-idle-probe")]
+    pub(crate) idle_probe_phases: [[u64; 2]; 4],
+    #[cfg(feature = "active-rsp-idle-fast")]
+    pub(crate) idle_fast_enabled: bool,
+    #[cfg(feature = "active-rsp-idle-fast")]
+    pub(crate) idle_fast_retired: u64,
 }
 
 /// A summary: the CPU boundary and which profile parts are present, without
@@ -203,6 +211,14 @@ impl Machine {
             device_deadline: 0,
             idle_hint: false,
             idle_ticks_skipped: 0,
+            #[cfg(feature = "active-rsp-idle-probe")]
+            idle_probe_retired: 0,
+            #[cfg(feature = "active-rsp-idle-probe")]
+            idle_probe_phases: [[0; 2]; 4],
+            #[cfg(feature = "active-rsp-idle-fast")]
+            idle_fast_enabled: false,
+            #[cfg(feature = "active-rsp-idle-fast")]
+            idle_fast_retired: 0,
         }
     }
 
@@ -211,6 +227,24 @@ impl Machine {
     /// state, so snapshots, restores and digests ignore it.
     pub fn idle_ticks_skipped(&self) -> u64 {
         self.idle_ticks_skipped
+    }
+
+    /// Scratch counters for successful reference retirements. Each row
+    /// contains exact cached idle branch and delay-slot counts, respectively.
+    /// Rows are ordered by RSP/DMA activity: neither, RSP only, DMA only, both.
+    #[cfg(feature = "active-rsp-idle-probe")]
+    pub fn active_idle_probe(&self) -> (u64, [[u64; 2]; 4]) {
+        (self.idle_probe_retired, self.idle_probe_phases)
+    }
+
+    #[cfg(feature = "active-rsp-idle-fast")]
+    pub fn enable_active_rsp_idle(&mut self) {
+        self.idle_fast_enabled = true;
+    }
+
+    #[cfg(feature = "active-rsp-idle-fast")]
+    pub fn active_rsp_idle_retired(&self) -> u64 {
+        self.idle_fast_retired
     }
 
     /// The CPU's explicit fields at the current instruction boundary.

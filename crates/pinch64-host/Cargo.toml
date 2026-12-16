@@ -16,4 +16,5 @@ pinch64-rdp = { path = "../pinch64-rdp", optional = true }
 
 [features]
 native-cpu = ["pinch64-core/native-cpu"]
+active-rsp-idle-fast = ["pinch64-core/active-rsp-idle-fast"]
 rdp = ["dep:pinch64-rdp"]

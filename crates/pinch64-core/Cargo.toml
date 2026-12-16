@@ -7,6 +7,8 @@ publish.workspace = true
 
 [features]
 native-cpu = ["dep:pinch64-native"]
+active-rsp-idle-probe = []
+active-rsp-idle-fast = []
 
 [dependencies]
 pinch64-native = { path = "../pinch64-native", optional = true }

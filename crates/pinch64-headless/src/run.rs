@@ -175,6 +175,30 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
 
     #[cfg(feature = "native-cpu")]
     let mut native = options.native_cpu.then(pinch64_core::NativeCpu::default);
+    #[cfg(all(feature = "active-rsp-idle-probe", feature = "native-cpu"))]
+    if native.is_some() {
+        return Err(String::from(
+            "The active idle probe measures only reference execution",
+        ));
+    }
+    #[cfg(any(feature = "active-rsp-idle-probe", feature = "active-rsp-idle-fast"))]
+    let steady_after = match std::env::var("PINCH64_ACTIVE_IDLE_STEADY_AFTER") {
+        Ok(value) => Some(
+            value
+                .parse::<u32>()
+                .ok()
+                .filter(|&requests| requests > 0 && requests < options.fields)
+                .ok_or(
+                    "PINCH64_ACTIVE_IDLE_STEADY_AFTER must be inside the requested field range",
+                )?,
+        ),
+        Err(std::env::VarError::NotPresent) => None,
+        Err(error) => return Err(error.to_string()),
+    };
+    #[cfg(feature = "active-rsp-idle-fast")]
+    if std::env::var_os("PINCH64_ACTIVE_RSP_IDLE").is_some() {
+        session.enable_active_rsp_idle();
+    }
     let mut fields = Vec::new();
     let mut halt = None;
     // Each field keeps only its digest; the latest image is kept for --scanout.
@@ -185,6 +209,10 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     let mut pcm = Sha256::new();
     let mut audio_frames = 0usize;
     let mut audio_incomplete = false;
+    #[cfg(feature = "active-rsp-idle-fast")]
+    let started = std::time::Instant::now();
+    #[cfg(feature = "active-rsp-idle-fast")]
+    let mut steady_start = None;
     for index in 0..options.fields {
         let run_reference = |session: &mut CartridgeSession| match &script {
             Some(script) => {
@@ -269,9 +297,34 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             scanout: digest,
             audio,
         });
+        #[cfg(feature = "active-rsp-idle-probe")]
+        if steady_after == Some(index + 1) {
+            report_active_idle_probe(&session, "prefix", fields.len());
+        }
+        #[cfg(feature = "active-rsp-idle-fast")]
+        if steady_after == Some(index + 1) {
+            steady_start = Some((
+                std::time::Instant::now(),
+                session.machine().active_rsp_idle_retired(),
+            ));
+        }
         if halt.is_some() || found_output {
             break;
         }
+    }
+    #[cfg(feature = "active-rsp-idle-probe")]
+    report_active_idle_probe(&session, "total", fields.len());
+    #[cfg(feature = "active-rsp-idle-fast")]
+    {
+        let finished = std::time::Instant::now();
+        let retired = session.machine().active_rsp_idle_retired();
+        let stats = serde_json::json!({
+            "seconds": (finished - started).as_secs_f64(),
+            "fast_retired": retired,
+            "steady_seconds": steady_start.map(|(at, _)| (finished - at).as_secs_f64()),
+            "steady_fast_retired": steady_start.map(|(_, prefix)| retired - prefix),
+        });
+        eprintln!("ACTIVE_RSP_IDLE_FAST {stats}");
     }
 
     // `None` marks a range that is not observable guest memory, such as one
@@ -523,6 +576,26 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     } else {
         ExitCode::SUCCESS
     })
+}
+
+#[cfg(feature = "active-rsp-idle-probe")]
+fn report_active_idle_probe(session: &CartridgeSession, window: &str, requests: usize) {
+    let machine = session.machine();
+    let (retired, [neither, rsp_only, dma_only, both]) = machine.active_idle_probe();
+    let stats = serde_json::json!({
+        "window": window,
+        "requests": requests,
+        "ticks": machine.observe_cpu().time.ticks(),
+        "retired": retired,
+        "idle_ticks_skipped": machine.idle_ticks_skipped(),
+        "cached_idle_branch_and_slot": {
+            "neither": neither,
+            "rsp_only": rsp_only,
+            "dma_only": dma_only,
+            "both": both,
+        },
+    });
+    eprintln!("ACTIVE_IDLE_STATS {stats}");
 }
 
 /// The halt's kind, plus the machine stop or renderer error behind it.
