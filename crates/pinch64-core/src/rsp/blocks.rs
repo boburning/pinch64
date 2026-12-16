@@ -8,9 +8,9 @@
 //! register targets run as generated code. A direct J needs only the exit.
 //! Frequently reused code can also execute VMUD, VMAD, VMULF, VMACF, VADD,
 //! VSUB, VADDC, VSUBC, VLT, VEQ, VNE, VGE, VMRG, bitwise logic, VMOV,
-//! VSAR and contiguous vector transfers directly.
-//! The generated code calls the vector unit for the remaining vector work,
-//! COP2 moves, LWC2 and SWC2 in program order, with the same precomputed
+//! VSAR, contiguous vector transfers, LPV and LUV directly.
+//! The generated code calls the vector unit for COP2 moves and the remaining
+//! vector arithmetic and transfers in program order, with the same precomputed
 //! timing in both plans. Within a block, MFC0 from SP_STATUS reads the
 //! local chain's status input. Other COP0 operations, BREAK and refused
 //! words stay in the interpreter. The block keeps the IMEM words it was built
@@ -137,7 +137,7 @@ struct Timed {
 }
 
 struct Entry {
-    pipeline: Pipeline,
+    pipeline_key: u32,
     /// The covered words, then any words that stopped the block.
     words: Box<[u32]>,
     /// The IMEM generation at which IMEM last held the words.
@@ -156,7 +156,7 @@ impl Entry {
         pipeline: &Pipeline,
         available: u64,
     ) -> Option<(&Timed, usize)> {
-        if self.held != generation || self.pipeline != *pipeline {
+        if self.held != generation || self.pipeline_key != pipeline.key() {
             return None;
         }
         let block = self.block.as_ref()?;
@@ -832,7 +832,7 @@ fn build(rsp: &Rsp, pipeline: &Pipeline) -> Entry {
         })
     };
     Entry {
-        pipeline: pipeline.clone(),
+        pipeline_key: pipeline.key(),
         words: words.into_boxed_slice(),
         held: rsp.memory.imem_generation(),
         block,
@@ -862,7 +862,7 @@ impl Rsp {
         let generation = self.memory.imem_generation();
         let found = blocks.entries.get_mut(index).and_then(|entries| {
             entries.iter_mut().position(|entry| {
-                if entry.pipeline != self.pipeline {
+                if entry.pipeline_key != self.pipeline.key() {
                     return false;
                 }
                 if entry.held != generation {
