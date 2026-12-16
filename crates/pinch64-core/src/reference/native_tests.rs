@@ -3556,21 +3556,22 @@ fn scheduled_dp_completion_bounds_generated_work_during_an_rsp_lead() {
     let start = machine.cpu.time;
     assert!(machine.set_rdp_output(crate::RdpOutput::Host));
     let commands = [
-        0x3d10_0000_0000_3000u64, // RGBA16
-        0x3510_0000_0700_0000,    // tile 7
-        0x3300_0000_0703_f400,    // 128 bytes
+        0u64, // NoOps
+        0,
+        0,
+        0,
+        0,
         0x2900_0000_0000_0000,
     ];
     assert!(machine.dp.as_mut().unwrap().write(
         4,
-        32,
+        48,
         start,
         |address, _| Some(commands[address as usize / 8].to_be_bytes()),
         crate::dp::Submitter::Rsp,
         None
     ));
     machine.take_rdp_commands();
-    machine.complete_rdp(&[]).unwrap();
     machine.cop0.as_mut().unwrap().status = 0x0401;
     let mi = machine.mi.as_mut().unwrap();
     assert!(mi.write_word(PhysicalAddress(0x0430_000c), 0x0800));
@@ -3580,26 +3581,27 @@ fn scheduled_dp_completion_bounds_generated_work_during_an_rsp_lead() {
     assert!(rsp.write_reg(PhysicalAddress(0x0408_0000), 0));
     assert!(rsp.write_reg(PhysicalAddress(0x0404_0010), 0x008d));
 
-    // The modeled 112-tick upload permits exactly sixteen six-instruction
-    // iterations with one load interlock each. The 17th LW must not issue.
+    // Six commands at four ticks each and the SyncFull's 116-tick drain
+    // permit exactly twenty six-instruction iterations with one load
+    // interlock each. The 21st LW must not issue.
     let mut ir = copy(&machine);
     let mut engine = NativeCpu::default();
     let expected = RunReport {
         exit: ExecutionExit::InterruptDelivered,
-        retired: 96,
+        retired: 120,
     };
     assert_eq!(ir.run_integer_ir(budget(200)).run, expected);
     assert_eq!(machine.run_native(budget(200), &mut engine), expected);
     assert!(engine.stats().retired > 0);
     assert!(machine.rsp_lead.has_led());
     assert!(machine.dp.as_ref().unwrap().interrupt_pending());
-    assert_eq!(machine.cpu.time.ticks(), start.ticks() + 112);
+    assert_eq!(machine.cpu.time.ticks(), start.ticks() + 140);
     assert_eq!(machine.cop0.as_ref().unwrap().epc, LOOP_PC);
     check_prefix(
         &machine,
         VirtualAddress(0xffff_ffff_8000_0180),
-        13,
-        0x8000_002b,
+        5,
+        0x8000_0037,
     );
     assert_eq!(machine.state_digest(), ir.state_digest());
 }

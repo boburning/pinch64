@@ -17,8 +17,19 @@ use pinch64_core::{
 const ENTRY: u64 = 0xffff_ffff_b000_1000;
 const LOADER_WORDS: u64 = 20;
 const BEFORE_READBACK: u64 = ENTRY + 4 * LOADER_WORDS;
-/// CPU loads of DMEM words 0 and 4 into a0 and a1 and MI_INTR into a2.
-const READBACK: [u32; 4] = [0x8de4_0000, 0x8de5_0004, 0x3c18_a430, 0x8f06_0008];
+/// CPU loads of DMEM words 0 and 4 into a0 and a1 and, after the time that
+/// a short command list and its SyncFull drain occupy the DPC (at most 128
+/// ticks), MI_INTR into a2.
+const READBACK: [u32; 8] = [
+    0x8de4_0000,
+    0x8de5_0004,
+    0x3c18_a430,
+    0x2419_002d, // addiu t9, zero, 45
+    0x2739_ffff, // wait: addiu t9, t9, -1 (three ticks per pass)
+    0x1720_fffe, // bne t9, zero, wait
+    0,
+    0x8f06_0008,
+];
 const DONE: u64 = BEFORE_READBACK + 4 * READBACK.len() as u64;
 
 fn mtc0(rt: u32, register: u32) -> u32 {
@@ -164,8 +175,8 @@ fn the_rsp_submits_an_xbus_list_through_its_dpc_registers() {
     assert_eq!(cpu.register(4), Some(0x110), "CURRENT equals END");
     assert_eq!(
         cpu.register(5),
-        Some(0x81),
-        "only CBUF_READY and XBUS remain after SYNC_FULL"
+        Some(0xa9),
+        "the two commands still occupy the DPC: PIPE_BUSY and START_GCLK"
     );
     assert_eq!(cpu.register(6).unwrap() & 1 << 5, 1 << 5, "MI DP");
 }

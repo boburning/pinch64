@@ -20,8 +20,9 @@
 //! PIPE_BUSY and START_GCLK, and SYNC_FULL leaves CBUF_READY alone.
 //!
 //! Command fetch runs to END within the register write that allows it.
-//! SyncFull raises MI.DP at that boundary unless earlier 16-bit texture
-//! uploads still have service outstanding (see [`texture`]). PIPE_BUSY and
+//! Each framed command then takes a fixed command time, and 16-bit texture
+//! uploads their service, after the work before it. SyncFull raises MI.DP
+//! after its own time and a fixed drain (see [`texture`]). PIPE_BUSY and
 //! START_GCLK span from the start of a transfer, even an empty one, until
 //! SyncFull completes. CBUF_READY reads 1. Per-command and DMA activity
 //! bits (TMEM_BUSY, CMD_BUSY, DMA_BUSY) still read 0. The upload estimate
@@ -500,7 +501,7 @@ pub(crate) struct Dpc {
     flush: bool,
     /// A transfer has started or a word arrived since the last framed SyncFull.
     pipe_open: bool,
-    /// End of the most recent outstanding texture upload, in CPU ticks.
+    /// End of the outstanding command work, uploads included, in CPU ticks.
     load_through: u64,
     /// Distinct future SyncFull deadlines in guest order.
     syncs: std::collections::VecDeque<u64>,
@@ -891,7 +892,6 @@ impl Dpc {
         self.flush = flush;
         self.load_through = plan.through;
         self.syncs.extend(plan.syncs);
-        self.interrupt |= plan.interrupt;
         for bytes in data {
             self.receive(bytes);
         }
@@ -1062,7 +1062,7 @@ impl Dpc {
     /// Appends the DPC state to the cartridge fingerprint when it differs from
     /// reset. The output mode is included because it decides whether a later
     /// store completes or stops. The host capture is excluded.
-    pub(crate) fn hash_state(&self, hash: &mut sha2::Sha256) {
+    pub(crate) fn hash_state(&self, hash: &mut sha2::Sha256, now: GuestTime) {
         use sha2::Digest;
         let c = &self.cursor;
         let host = self.output == RdpOutput::Host;
@@ -1116,9 +1116,11 @@ impl Dpc {
                 hash.update(count.to_be_bytes());
             }
         }
-        if self.load_through != 0 {
+        // Work that ended by now is the same state whenever it was cleared.
+        let through = self.work_through(now.ticks());
+        if through.is_some() || !self.syncs.is_empty() {
             hash.update(b"DPLD\0");
-            hash.update(self.load_through.to_be_bytes());
+            hash.update(through.unwrap_or(0).to_be_bytes());
             hash.update((self.syncs.len() as u32).to_be_bytes());
             for due in &self.syncs {
                 hash.update(due.to_be_bytes());
@@ -1744,7 +1746,7 @@ mod tests {
     fn digest(dpc: &Dpc) -> Vec<u8> {
         use sha2::Digest;
         let mut hash = sha2::Sha256::new();
-        dpc.hash_state(&mut hash);
+        dpc.hash_state(&mut hash, GuestTime::from_ticks(0));
         hash.finalize().to_vec()
     }
 

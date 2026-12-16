@@ -1065,7 +1065,7 @@ impl Machine {
             ri.hash_state(&mut hash);
         }
         if let Some(dp) = &self.dp {
-            dp.hash_state(&mut hash);
+            dp.hash_state(&mut hash, self.cpu.time);
         }
         if let Some(hidden) = &self.hidden_rdram {
             hash.update(b"HRDR\0");
