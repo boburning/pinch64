@@ -1528,6 +1528,56 @@ read. Use a missed-action control to establish an input-dependent objective.
 This checks the headless cartridge session. Installed Qt and real RetroArch
 still need separate play, exit and resume observations.
 
+### Probe one archived Super Mario 64 opening
+
+Use [sm64_m64.py](sm64_m64.py) for the optional [#38 experiment](https://github.com/boburning/pinch64/issues/38).
+Use a local copy of the [archived US 120-star M64](https://github.com/TimeTravelPenguin/SM64TASArchive/blob/cac7c52668ffe0c1f18488e03836cf4d7fb9c4ac/Full%20Game/120%20Stars/01h20m41s52ms/120%20Stars%20(U).m64)
+or fetch [that file alone](https://raw.githubusercontent.com/TimeTravelPenguin/SM64TASArchive/cac7c52668ffe0c1f18488e03836cf4d7fb9c4ac/Full%20Game/120%20Stars/01h20m41s52ms/120%20Stars%20(U).m64) once.
+See the [2012 submission and credits](https://tasvideos.org/3772S).
+The pin identifies the archive copy. Keep the movie, scripts, reports, images
+and game outside Git. The offline check needs only Python and the movie.
+
+```sh
+python3 -I -B tools/bench/sm64_m64.py "$movie"
+```
+
+For a private experiment, use a fresh directory `$work`, an authorized US
+cartridge `$rom` (big-endian DAT 0717) and a renderer-enabled build. Pick a
+short window in advance. This example uses 384 field requests, the reference
+engine, 4 MiB and blank EEPROM. Stop on any command failure.
+
+```sh
+pinch64 cartridge run --render --controller-polls --input-digest --fields 384 \
+  --format json "$rom" > "$work/seed.json"
+python3 -I -B tools/bench/sm64_m64.py "$movie" --seed "$work/seed.json" \
+  --write "$work/scripts"
+pinch64 cartridge run --render --controller-polls --input-digest --fields 384 \
+  --input "$work/scripts/opening.txt" --scanout "$work/opening.ppm" \
+  --format json "$rom" > "$work/opening.json"
+python3 -I -B tools/bench/sm64_m64.py "$movie" --seed "$work/seed.json" \
+  --replay "$work/opening.json"
+pinch64 cartridge run --render --controller-polls --input-digest --fields 384 \
+  --input "$work/scripts/without-start.txt" --scanout "$work/control.ppm" \
+  --format json "$rom" > "$work/control.json"
+python3 -I -B tools/bench/sm64_m64.py "$movie" --seed "$work/seed.json" \
+  --replay "$work/opening.json" --control "$work/control.json"
+```
+
+[M64 samples](https://tasvideos.org/EmulatorResources/Mupen/M64) follow
+controller reads. A neutral run only proposes their mapping to requests.
+Freeze that seed and the reported counts and script hashes before comparing
+builds. A request with no poll offers the next sample without consuming it.
+Two polls must agree. Partial replies, hidden middle replies, a window missing
+Start (sample 117, zero-based) or going beyond 2,048 samples stop the probe.
+Preserve a mismatch. Never retime a candidate to make it pass.
+
+The check covers offered inputs, observed replies and positive poll counts.
+The control withholds Start alone and must match poll timing through that
+read. Later control polling can differ. Check the last scanout's freshness
+and inspect the actual scene independently, for example file select versus
+the title screen. Repeat with the same scripts before reusing the result.
+Input agreement alone establishes neither gameplay progress nor movie sync.
+
 ### Resume a headless comparison
 
 Use two stable executable copies and a trusted, private local directory
