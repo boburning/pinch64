@@ -1385,9 +1385,9 @@ struct Frontend {
     reported_halt: bool,
     /// Show only the latest ordinary refusal on the next video-enabled run.
     state_notice: Option<&'static CStr>,
-    /// The refusal already reported for loads refused before every run
-    /// since, as while a frontend's rewind is held against protected
-    /// progress. The same refusal again reports nothing new.
+    /// The ordinary refusal last reported while a load has been refused
+    /// before every run since, as while a frontend's rewind is held against
+    /// protected progress. The same refusal again is not reported.
     refusal_streak: Option<&'static CStr>,
     /// A state load was refused since the last run.
     refused_since_run: bool,
@@ -2838,15 +2838,6 @@ pub unsafe extern "C" fn retro_unserialize(data: *const c_void, size: usize) -> 
             true
         }
         Err(error) => {
-            // A frontend's rewind loads a state before every run while it
-            // is held. Report a refusal it repeats once, not every frame.
-            {
-                let mut state = frontend();
-                if state.refusal_streak == Some(error.notice) {
-                    return false;
-                }
-                state.refusal_streak = Some(error.notice);
-            }
             let environment = callbacks().environment;
             if let Some(query) = environment {
                 let mut context = sys::retro_savestate_context_RETRO_SAVESTATE_CONTEXT_NORMAL;
@@ -2860,7 +2851,15 @@ pub unsafe extern "C" fn retro_unserialize(data: *const c_void, size: usize) -> 
                 };
                 if !known || context == sys::retro_savestate_context_RETRO_SAVESTATE_CONTEXT_NORMAL
                 {
-                    frontend().state_notice = Some(error.notice);
+                    // A frontend's rewind loads a state before every run
+                    // while it is held, as an ordinary load. Report a
+                    // refusal it repeats once, not every frame.
+                    let mut state = frontend();
+                    if state.refusal_streak == Some(error.notice) {
+                        return false;
+                    }
+                    state.refusal_streak = Some(error.notice);
+                    state.state_notice = Some(error.notice);
                 }
             }
             warn_text(&format!(

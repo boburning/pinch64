@@ -420,8 +420,10 @@ them as ordinary loads:
 - Under the default protection, rewind cannot go back past the guest's last
   save write. RetroArch keeps playing forward while rewind is held. The
   protection notice appears once per held rewind, not on every refused frame.
-- A session with a cartridge clock, or a Transfer Pak cartridge with an MBC3
-  timer, refuses every older state (see above), so it cannot rewind at all.
+- A session with a running cartridge clock, or a Transfer Pak cartridge with
+  a running MBC3 timer, refuses every older state (see above), so it cannot
+  rewind at all. RetroArch still plays its reversed rewind audio while the
+  game runs forward, and drops the refused history it popped.
 - "Allow rollback" lifts both limits and rolls progress back with the
   state.
 RetroArch wraps this core's buffer in a `RASTATE` `MEM ` block.

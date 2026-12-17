@@ -2617,6 +2617,14 @@ fn rewinding_steps_back_one_state_at_a_time_until_a_save_write() {
                 assert!(!unserialize(state));
                 core.run(1);
                 assert_protection_notice("save");
+                // A refused run-ahead load warns no one and starts no streak.
+                core.run(1);
+                *STATE_CONTEXT.lock().unwrap() = Some(1);
+                assert!(!unserialize(state));
+                *STATE_CONTEXT.lock().unwrap() = Some(0);
+                assert!(!unserialize(state));
+                core.run(1);
+                assert_protection_notice("save");
                 break;
             }
             assert!(unserialize(state), "step {step}");
