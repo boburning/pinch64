@@ -2122,6 +2122,18 @@ gave +40. The OR and SUBU pair in the cache controls below also exposes
 the two samples. Applying this distinction to other interlocked integer
 operations is inferred. DMFC0 still supplies one value.
 
+An immediate SW of the MFC0 Count result to a resident data line also
+owes one extra clock. In the [CTR1 sequential body](https://github.com/rcombs/Accu64/blob/8099593ea067c76bcd0ee2c6c8698fc68bd07abf/src/fixture_count_target_refill.S#L136-L162)
+the [hot SW](https://github.com/rcombs/Accu64/blob/8099593ea067c76bcd0ee2c6c8698fc68bd07abf/src/count_target_refill.c#L172-L179)
+and register copy have the same [warm checks](https://github.com/rcombs/Accu64/blob/8099593ea067c76bcd0ee2c6c8698fc68bd07abf/src/count_target_refill.c#L245-L260)
+on [both Count halves](https://github.com/rcombs/Accu64/blob/8099593ea067c76bcd0ee2c6c8698fc68bd07abf/docs/qualification/cpu.md#L2560-L2580).
+Relative to the last pre-stamp the store sees +1 Count. The later copy
+sees +1 or +2, one below the closing stamp at +2 or +3. With a fixed
+issue cost these two closing deltas put the stamps five clocks apart.
+Model the wait before SW and retain the later value after it. Require
+an independent base and an aligned, unwatched cached hit. A miss, an
+uncached target or a different transfer keeps its previous timing.
+
 Model the retained change at retirement of the immediate consumer.
 The pending register survives stops, stalls and snapshots, and blocks
 native entry until ordinary execution handles the consumer. A pipeline
@@ -2910,7 +2922,8 @@ overwrite the sampled register and the branch slot must replace the
 difference with a constant. This leaves no delayed Count writeback.
 
 One dirty cached word may change. An independent MFC0 Count can feed
-a single SW before its destination is overwritten. Reject any other
+a single SW after a gap and before its destination is overwritten.
+Leave an adjacent SW of the sample to ordinary issue. Reject any other
 use of the sample, any surviving sample or any other access to the word
 on the path, even before the store. That earlier access could see the
 previous iteration's write. Recompute the final stored value at the

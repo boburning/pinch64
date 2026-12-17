@@ -34,13 +34,107 @@ fn crossing(jump: Option<usize>, gap: usize, store: bool, cold: bool, phase: u64
 }
 
 #[test]
+fn hot_store_consumes_the_first_count_and_preserves_the_later_one() {
+    // Accu64 CTR1, warm sequential HOT_STORE. Deltas from the last
+    // pre-stamp in each Count half, independent of our stall constants.
+    let code = [
+        0x400a_4800, // mfc0 t2, Count
+        0,
+        READ,
+        0xad09_0000, // sw t1, 0(t0)
+        0x400c_4800, // mfc0 t4, Count
+        0,
+        0,
+        0x0120_5825, // or t3, t1, zero
+    ];
+    for (phase, retained, closing) in [(0, 1, 2), (1, 2, 3)] {
+        let mut m = warm(&code);
+        m.cpu.time = GuestTime::from_ticks(phase);
+        m.advance_tick(m.cpu.time, false);
+        let mut ir = copy(&m);
+        let request = budget(code.len() as u64);
+        let report = m.run(request);
+        assert_eq!(report.retired, request.instruction_budget);
+        let line = m.dcache.as_ref().unwrap().hit(DATA, WORD).unwrap();
+        let stored = u64::from(u32::from_be_bytes(line.read(WORD)));
+        let before = m.cpu.gpr[10];
+        assert_eq!(stored, before + 1);
+        assert_eq!(m.cpu.gpr[11], before + retained);
+        assert_eq!(m.cpu.gpr[12], before + closing);
+        assert_eq!(ir.run_integer_ir(request).run, report);
+        assert_eq!(ir.state_digest(), m.state_digest());
+    }
+}
+
+#[test]
+fn store_lookahead_requires_a_hot_independent_address_and_count_data() {
+    for (read, store, watch) in [
+        (0x4009_6000, 0xad09_0000, 0), // Status
+        (0x4029_4800, 0xad09_0000, 0), // DMFC0 Count
+        (0x4000_4800, 0xad00_0000, 0), // zero
+        (READ, 0xad0a_0000, 0),        // unrelated SW
+        (READ, 0xad2a_0000, 0),        // Count as base
+        (READ, 0xad29_0000, 0),        // Count as base and data
+        (READ, 0xfd09_0000, 0),        // SD
+        (READ, 0xad09_0010, 0),        // nonresident line
+        (READ, 0xad09_0002, 0),        // unaligned
+        (READ, 0xad09_0000, 0x2001),   // watched
+    ] {
+        let mut m = warm(&[read, store]);
+        // Even a base computed from Count would point to the hot line.
+        let cop0 = m.cop0.as_mut().unwrap();
+        cop0.count_offset = DATA.0 as u32;
+        cop0.watch_lo = watch;
+        m.cpu.time = GuestTime::from_ticks(1);
+        m.advance_tick(m.cpu.time, false);
+        assert_eq!(m.run(budget(1)).retired, 1);
+        let stall = m.cpu_stall.unwrap();
+        assert_eq!(stall.pending, 0, "{read:x} {store:x} {watch:x}");
+        assert_eq!(stall.count_writeback, None);
+        assert!(m.dcache.as_ref().unwrap().hit(DATA, WORD).is_some());
+    }
+}
+
+#[test]
+fn a_hot_store_waits_across_events_and_serialized_restore() {
+    for cut in [2, 3] {
+        let mut m = warm(&[READ, 0xad09_0000, 0]); // sw t1, 0(t0)
+        m.cpu.time = GuestTime::from_ticks(1);
+        m.cop0.as_mut().unwrap().count_offset = u32::MAX;
+        m.advance_tick(m.cpu.time, false);
+        let mut ir = copy(&m);
+        assert_eq!(ir.run_integer_ir(budget(2)).run.retired, 2);
+        let at = GuestTime::from_ticks(cut);
+        let part = m.run(RunRequest {
+            event_at: Some(at),
+            ..budget(2)
+        });
+        assert_eq!(part.exit, ExecutionExit::EventDue { at });
+        assert_eq!(part.retired, 1);
+        assert_eq!(m.cpu.gpr[9], u64::MAX);
+        let stall = m.cpu_stall.unwrap();
+        assert_eq!(u64::from(stall.pending), 3 - cut);
+        assert_eq!(stall.count_writeback, Some(9));
+        let saved = crate::Snapshot::from_bytes(&m.snapshot_bytes(), &m).unwrap();
+        let mut restored = Machine::new(ENTRY);
+        restored.restore(&saved);
+        assert_eq!(restored.run(budget(1)).retired, 1);
+        let line = restored.dcache.as_ref().unwrap().hit(DATA, WORD).unwrap();
+        assert_eq!(line.read::<4>(WORD), [0xff; 4]);
+        assert_eq!(restored.cpu.gpr[9], 0);
+        assert_eq!(restored.cpu.time.ticks(), 4);
+        assert_eq!(restored.state_digest(), ir.state_digest());
+    }
+}
+
+#[test]
 fn cold_successor_delays_both_count_samples() {
     // Accu64 UCP1 and CTR1. The enclosing penalty is already in
     // the first consumer, including a jump to the middle of a line.
     // Keep the existing 44-clock model separate from the placement.
     for jump in [None, Some(16), Some(20)] {
         for phase in [0, 1] {
-            for (gap, store) in [(0, false), (1, false), (3, false), (0, true)] {
+            for (gap, store) in [(0, false), (1, false), (3, false), (0, true), (1, true)] {
                 for cold in [false, true] {
                     let mut m = crossing(jump, gap, store, cold, phase);
                     let mut ir = copy(&m);
@@ -54,7 +148,7 @@ fn cold_successor_delays_both_count_samples() {
                         m.cpu.gpr[10]
                     };
                     let sample = phase + 7 + if cold { 44 } else { 0 };
-                    let interlock = u64::from(!store && gap == 0);
+                    let interlock = u64::from(gap == 0);
                     let closing = sample + 2 + gap as u64 + interlock;
                     assert_eq!(early, sample / 2, "{jump:?} {gap} {store} {cold} {phase}");
                     assert_eq!(m.cpu.gpr[11], (sample + interlock) / 2);

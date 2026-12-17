@@ -78,7 +78,7 @@ impl Machine {
         let count = self.cop0.as_ref()?.read_word(9, self.cpu.time, false)?;
         gpr[reg] = super::super::sign_extend_word(count);
         let next = self.cached_kernel_instruction(VirtualAddress(pc.0 + 4))?;
-        if cpu_stall::GprRead::Cop0.interlocks(next, reg) {
+        if cpu_stall::GprRead::Count.interlocks(next, reg) {
             // SUBU overwrites the same register. A surviving destination
             // could instead owe a phase-dependent Count writeback.
             let ticks = self.poll_deadline(pc, reg, gpr, count)?;

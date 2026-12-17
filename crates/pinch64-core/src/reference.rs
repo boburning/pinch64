@@ -714,7 +714,7 @@ impl Machine {
         self.cpu.delay_slot = delay_slot;
         if let Some(stall) = self.cpu_stall.as_mut() {
             if let Some(register) = count_writeback {
-                // The ALU has read the earlier operand. Only schedule this
+                // The consumer has read the earlier operand. Only schedule this
                 // for consumers that leave the MFC0 destination intact.
                 let value = &mut self.cpu.gpr[usize::from(register)];
                 *value = sign_extend_word((*value as u32).wrapping_add(1));
@@ -1955,15 +1955,17 @@ impl Machine {
         if load >> 26 != 0x23 || cpu_stall::GprRead::Load.interlocks(store, rt) {
             return false;
         }
-        let Some((address, physical)) = self.cached_transfer_target(store) else {
-            return false;
-        };
-        !dcache::DataCache::same_index(demand, address)
-            && !ri::in_register_aperture(physical)
-            && self
-                .dcache
-                .as_ref()
-                .is_some_and(|d| d.hit(address, physical).is_some())
+        self.resident_store_address(store)
+            .is_some_and(|address| !dcache::DataCache::same_index(demand, address))
+    }
+
+    fn resident_store_address(&self, store: u32) -> Option<VirtualAddress> {
+        let (address, physical) = self.cached_transfer_target(store)?;
+        if ri::in_register_aperture(physical) {
+            return None;
+        }
+        self.dcache.as_ref()?.hit(address, physical)?;
+        Some(address)
     }
 
     fn charge_store_interlock(&mut self) {
@@ -2105,19 +2107,24 @@ impl Machine {
                     .map(sign_extend_word)
             }
             .ok_or(unsupported)?;
-            let count_advances = !transfer.doubleword
-                && transfer.register == 9
-                && cop0.ticks_until_count(time, 1) == 1;
+            let count = !transfer.doubleword && transfer.register == 9;
+            let count_advances = count && cop0.ticks_until_count(time, 1) == 1;
+            let source = if count {
+                cpu_stall::GprRead::Count
+            } else {
+                cpu_stall::GprRead::Cop0
+            };
             self.write_register(gpr, value);
-            if let Some(word) = self.interlocked_consumer(cpu_stall::GprRead::Cop0, gpr) {
+            if let Some(word) = self.interlocked_consumer(source, gpr)
+                && (word >> 26 != 0x2b || self.resident_store_address(word).is_some())
+            {
                 self.charge_stall(cpu_stall::READ_INTERLOCK);
-                // Accu64 #1361. The immediate ALU sees the issue sample,
-                // but a surviving MFC0 destination reflects the next tick.
-                // Register ALU operations write rd and immediates write rt.
-                let output = if word >> 26 == 0 {
-                    word >> 11
-                } else {
-                    word >> 16
+                // Accu64 #1361 and CTR1. The immediate consumer sees the
+                // issue sample. A surviving Count reflects the next tick.
+                let output = match word >> 26 {
+                    0 => word >> 11, // rd
+                    0x2b => 0,       // SW reads rt without replacing it
+                    _ => word >> 16, // rt
                 } & 31;
                 if count_advances && output != gpr as u32 {
                     self.cpu_stall.as_mut().expect("timed read").count_writeback = Some(gpr as u8);
