@@ -302,7 +302,7 @@ class Sbom(unittest.TestCase):
     ]
     NATIVES = [
         {"type": "library", "bom-ref": "native:a", "name": "a", "version": "1"},
-        {"type": "library", "bom-ref": "native:b", "name": "b", "version": "1", "scope": "excluded"},
+        {"type": "library", "bom-ref": "native:b", "name": "b", "version": "1"},
     ]
 
     def bom(self, linked=LINKED):
@@ -334,8 +334,12 @@ class Sbom(unittest.TestCase):
         self.assertNotIn("hashes", apfloat)
         names = [c["name"] for c in bom["components"]]
         self.assertEqual(names, ["log", "rustc_apfloat", "a", "b", "Rust standard library"])
-        self.assertNotIn("native:b", bom["dependencies"][0]["dependsOn"])
-        self.assertIn("native:a", bom["dependencies"][0]["dependsOn"])
+        self.assertEqual(
+            bom["dependencies"][0]["dependsOn"],
+            [c["bom-ref"] for c in bom["components"]],
+        )
+        std = bom["components"][-1]
+        self.assertEqual((std["version"], std["description"]), ("1.100.1", "rustc 1.100.1"))
 
     def test_refuses_a_crate_without_a_license_expression(self):
         with self.assertRaises(package_inputs.Failure):
@@ -345,30 +349,54 @@ class Sbom(unittest.TestCase):
         self.assertEqual(self.bom()["serialNumber"], self.bom()["serialNumber"])
         self.assertNotEqual(self.bom()["serialNumber"], self.bom(self.LINKED[1:])["serialNumber"])
 
+    def checkout(self, root, bank=b"spirv", volk="350"):
+        source = Path(root)
+        header = source / "third_party/parallel-rdp-standalone/vulkan-headers/include/vulkan"
+        header.mkdir(parents=True)
+        (header / "vulkan_core.h").write_text(
+            "#define VK_HEADER_VERSION 278\n"
+            "#define VK_HEADER_VERSION_COMPLETE VK_MAKE_API_VERSION(0, 1, 3, VK_HEADER_VERSION)\n"
+        )
+        native = source / "crates/pinch64-rdp/native/volk"
+        native.mkdir(parents=True)
+        (native / "volk.h").write_text(f"#define VOLK_HEADER_VERSION {volk}\n")
+        generated = source / "crates/pinch64-rdp/generated"
+        generated.mkdir(parents=True)
+        (generated / "README.md").write_text(
+            f"Granite's `slangmosh` at\n`{'1' * 40}` from paraLLEl-RDP\n`{'2' * 40}` with x.\n"
+            f"SHA-256 is `{hashlib.sha256(b'spirv').hexdigest()}`.\n"
+        )
+        (generated / "slangmosh.hpp").write_bytes(bank)
+        return source
+
     def test_native_components_come_from_the_checkout(self):
         with tempfile.TemporaryDirectory() as tmp:
-            source = Path(tmp)
-            header = source / "third_party/parallel-rdp-standalone/vulkan-headers/include/vulkan"
-            header.mkdir(parents=True)
-            (header / "vulkan_core.h").write_text(
-                "#define VK_HEADER_VERSION 278\n"
-                "#define VK_HEADER_VERSION_COMPLETE VK_MAKE_API_VERSION(0, 1, 3, VK_HEADER_VERSION)\n"
-            )
-            bank = source / "crates/pinch64-rdp/generated"
-            bank.mkdir(parents=True)
-            (bank / "README.md").write_text(
-                f"Granite's `slangmosh` at\n`{'1' * 40}` from paraLLEl-RDP\n`{'2' * 40}` with"
-            )
-            (bank / "slangmosh.hpp").write_bytes(b"spirv")
-            natives = {c["name"]: c for c in package_inputs.native_components(source, "3" * 40)}
+            natives = package_inputs.native_components(self.checkout(tmp), "3" * 40)
+        natives = {c["name"]: c for c in natives}
+        self.assertEqual(
+            sorted(natives),
+            ["Granite", "Volk", "Vulkan-Headers", "paraLLEl-RDP shader bank", "parallel-rdp-standalone"],
+        )
         self.assertEqual(natives["Vulkan-Headers"]["version"], "1.3.278")
-        self.assertEqual(natives["paraLLEl-RDP"]["version"], "3" * 40)
+        self.assertEqual(natives["Volk"]["version"], "vulkan-sdk-1.4.350.0")
+        self.assertEqual(natives["parallel-rdp-standalone"]["version"], "3" * 40)
+        self.assertIn("2" * 40, natives["parallel-rdp-standalone"]["description"])
+        self.assertEqual(natives["Granite"]["version"], "1" * 40)
         bank = natives["paraLLEl-RDP shader bank"]
         self.assertEqual(bank["version"], "2" * 40)
-        self.assertIn("1" * 40, bank["description"])
         self.assertEqual(bank["hashes"][0]["content"], hashlib.sha256(b"spirv").hexdigest())
-        self.assertNotIn("scope", bank)
-        self.assertEqual(natives["SPIRV-Tools"]["scope"], "excluded")
+        self.assertTrue(all(c["externalReferences"][0]["type"] == "vcs" for c in natives.values()))
+
+    def test_native_components_refuse_stale_records(self):
+        for args in ({"bank": b"regenerated"}, {"volk": "351"}):
+            with self.subTest(args), tempfile.TemporaryDirectory() as tmp:
+                with self.assertRaises(package_inputs.Failure):
+                    package_inputs.native_components(self.checkout(tmp, **args), "3" * 40)
+        with tempfile.TemporaryDirectory() as tmp:
+            source = self.checkout(tmp)
+            (source / "crates/pinch64-rdp/generated/README.md").write_text("reworded")
+            with self.assertRaises(package_inputs.Failure):
+                package_inputs.native_components(source, "3" * 40)
 
 
 class RegistryDir(unittest.TestCase):

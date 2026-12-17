@@ -224,8 +224,9 @@ def spdx_expression(license_):
 
 def native_components(source, module_commit):
     """CycloneDX components for the native sources built into the renderer,
-    read from the checkout at `source`."""
-    patched = "Built with Pinch64's patches from crates/pinch64-rdp/native."
+    read from the checkout at `source`. Fails if a record no longer matches
+    the files it describes."""
+    patched = "Pinch64 applies the patches in crates/pinch64-rdp/native at build time."
     header = (
         source / "third_party/parallel-rdp-standalone/vulkan-headers/include/vulkan/vulkan_core.h"
     ).read_text()
@@ -234,45 +235,61 @@ def native_components(source, module_commit):
         header,
     )
     patch = re.search(r"#define VK_HEADER_VERSION (\d+)", header)
-    bank = source / "crates/pinch64-rdp/generated"
-    inputs = re.search(
-        r"slangmosh` at\s+`([0-9a-f]{40})` from paraLLEl-RDP\s+`([0-9a-f]{40})`",
-        (bank / "README.md").read_text(),
+    volk = re.search(
+        r"#define VOLK_HEADER_VERSION (\d+)",
+        (source / "crates/pinch64-rdp/native/volk/volk.h").read_text(),
     )
-    if not (complete and patch and inputs):
-        raise Failure("could not read the Vulkan header version or the shader bank's inputs")
-    granite, shaders = inputs.groups()
+    bank = source / "crates/pinch64-rdp/generated"
+    record = (bank / "README.md").read_text()
+    inputs = re.search(
+        r"slangmosh` at\s+`([0-9a-f]{40})` from paraLLEl-RDP\s+`([0-9a-f]{40})`", record
+    )
+    recorded = re.search(r"SHA-256 is `([0-9a-f]{64})`", record)
+    if not (complete and patch and volk and inputs and recorded):
+        raise Failure("could not read a native version or the shader bank record")
+    granite, upstream = inputs.groups()
+    bank_sha256 = hashlib.sha256((bank / "slangmosh.hpp").read_bytes()).hexdigest()
+    if bank_sha256 != recorded[1]:
+        raise Failure("crates/pinch64-rdp/generated/README.md does not record the current bank")
+    volk_version = next(version for name, version, *_ in NATIVE if name == "Volk")
+    if not volk_version.endswith(f".{volk[1]}.0"):
+        raise Failure(f"Volk {volk_version} does not match VOLK_HEADER_VERSION {volk[1]}")
 
-    def component(ref, name, version, license_, **extra):
+    def component(ref, name, version, license_, url, **extra):
         return {
             "type": "library",
             "bom-ref": f"native:{ref}",
             "name": name,
             "version": version,
             "licenses": [{"expression": license_}],
+            "externalReferences": [{"type": "vcs", "url": url}],
             **extra,
         }
 
     return [
-        component("parallel-rdp", "paraLLEl-RDP", module_commit, "MIT",
-                  description=f"paraLLEl-RDP standalone export. {patched}"),
-        component("granite", "Granite", f"paraLLEl-RDP export {module_commit}", "MIT",
-                  description=f"The Granite files in the paraLLEl-RDP export. {patched}"),
-        component("vulkan-headers", "Vulkan-Headers",
-                  f"{complete[1]}.{complete[2]}.{patch[1]}", "Apache-2.0",
-                  copyright="Copyright The Khronos Group Inc."),
-        component("volk", "Volk", "vulkan-sdk-1.4.350.0", "MIT"),
         component(
-            "shader-bank", "paraLLEl-RDP shader bank", shaders, "MIT",
-            hashes=[{"alg": "SHA-256",
-                     "content": hashlib.sha256((bank / "slangmosh.hpp").read_bytes()).hexdigest()}],
-            description=f"SPIR-V compiled by Granite's slangmosh at {granite} from paraLLEl-RDP's "
-            "shaders with Granite's include files and the patches in "
-            "crates/pinch64-rdp/generated.",
+            "parallel-rdp-standalone", "parallel-rdp-standalone", module_commit, "MIT",
+            "https://github.com/Themaister/parallel-rdp-standalone",
+            description=f"Export of paraLLEl-RDP {upstream}. {patched}",
         ),
         component(
-            "spirv-tools", "SPIRV-Tools", f"Granite {granite}", "Apache-2.0", scope="excluded",
-            description="Optimized the shader bank at generation time. No code is linked.",
+            "granite", "Granite", granite, "MIT", "https://github.com/Themaister/Granite",
+            description=f"The Granite files in parallel-rdp-standalone {module_commit}. {patched}",
+        ),
+        component(
+            "vulkan-headers", "Vulkan-Headers", f"{complete[1]}.{complete[2]}.{patch[1]}",
+            "Apache-2.0", "https://github.com/KhronosGroup/Vulkan-Headers",
+            copyright="Copyright The Khronos Group Inc.",
+        ),
+        component("volk", "Volk", volk_version, "MIT", "https://github.com/zeux/volk"),
+        component(
+            "shader-bank", "paraLLEl-RDP shader bank", upstream, "MIT",
+            "https://github.com/Themaister/parallel-rdp",
+            hashes=[{"alg": "SHA-256", "content": bank_sha256}],
+            description=f"SPIR-V that Granite's slangmosh at {granite} generated from "
+            "paraLLEl-RDP's shaders and Granite's include files, with the patches and "
+            "the generation record in crates/pinch64-rdp/generated. Its build tools "
+            "contribute no code.",
         ),
     ]
 
@@ -305,7 +322,8 @@ def cyclonedx(name, commit, file_name, file_sha256, linked, checksums, natives, 
             "type": "library",
             "bom-ref": "rust-std",
             "name": "Rust standard library",
-            "version": rustc,
+            "version": rustc.split()[1] if rustc.startswith("rustc ") else rustc,
+            "description": rustc,
             # Several licenses cover the parts linked in; the package carries them.
             "licenses": [
                 {"license": {"name": "See licenses/rust-std/COPYRIGHT-library.html"}}
@@ -337,7 +355,7 @@ def cyclonedx(name, commit, file_name, file_sha256, linked, checksums, natives, 
         "dependencies": [
             {
                 "ref": file_name,
-                "dependsOn": [c["bom-ref"] for c in components if c.get("scope") != "excluded"],
+                "dependsOn": [c["bom-ref"] for c in components],
             }
         ],
     }

@@ -205,14 +205,17 @@ does not run a game, initialize Vulkan or check the frontend's save path.
      is the core with its SHA-256 and commit. Its components are:
      - the same linked crates, with package URLs, SPDX license expressions
        and the SHA-256 of each `.crate` archive from `Cargo.lock`;
-     - paraLLEl-RDP, Granite, Vulkan-Headers and Volk, noting the build's
-       patches;
+     - parallel-rdp-standalone, Granite, Vulkan-Headers and Volk, at their
+       exact versions, noting the patches applied to the first two;
      - the shader bank, with its SHA-256 and the paraLLEl-RDP and Granite
-       commits it was generated from;
-     - SPIRV-Tools, with scope `excluded`, because it optimized the bank but
-       contributes no code;
+       commits it was generated from. Its generation tools, such as
+       SPIRV-Tools, are not listed because they contribute no code;
      - the Rust standard library, whose license entry points to
        `licenses/rust-std/`.
+
+     The script fails if the shader bank's SHA-256 differs from its record in
+     `crates/pinch64-rdp/generated/README.md`, or if Volk's recorded version
+     differs from its header.
 
      The dependency graph is flat, because everything is linked into one
      file. The timestamp is the commit time, and the serial number is
