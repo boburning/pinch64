@@ -2210,7 +2210,30 @@ boundaries and snapshots preserve adjacency. The extra clock delays the
 next issue under this model. See NEC §7.5.6, Figure 7-9 and the
 [pinned adjacent pairs](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/timing/mod.rs#L11360-L12592).
 This does not model physical pipeline visibility, extra FR=0 alias
-dependencies, load hazards, condition forwarding or faulting consumers.
+dependencies, condition forwarding or general faulting consumers.
+
+A cached LWC1 has a separate one-clock interlock. Charge it at the
+load for the following resident instruction in kernel mode. Inspect
+the actual successor of a delay slot without fetching. Compare the
+encoded FPR, including register zero. Count a match only once.
+
+* [CLS1](https://github.com/rcombs/Accu64/blob/6a09a8d557ec492ae14854cdc2965377d8167a75/docs/qualification/cpu.md#L1739-L1779)
+  found 15–17 more Count for two adjacent loads to the same FPR
+  over 32 iterations and 47–49 for four. Distinct FPRs and a load
+  followed by an independent SWC1 were within one Count.
+* [DTI1](https://github.com/rcombs/Accu64/blob/6a09a8d557ec492ae14854cdc2965377d8167a75/docs/qualification/cpu.md#L1800-L1829)
+  saves 16 Count by spacing a matching MFC1 in 32 resident records.
+* [CLA1](https://github.com/rcombs/Accu64/blob/6a09a8d557ec492ae14854cdc2965377d8167a75/docs/qualification/cpu.md#L1937-L1963)
+  adds 32 Count in 64 iterations when ADD.S or MUL.S uses the last
+  loaded operand. Model either input symmetrically. The probe varies
+  the left input.
+
+The wait is additional to a miss. Native blocks account for internal
+pairs and leave the last load's wait pending if its successor did
+not retire. The timing of the split, effects on a refused successor
+and generalization across register modes are inferred. Other transfer
+widths, operations and uncached producers retain their prior timing.
+This does not resolve cold triple spacing or scanout contention.
 
 On cartridge, integer overflow, taken trap instructions, misaligned loads
 and load TLB misses deliver synchronously without retiring. The first
@@ -2541,6 +2564,25 @@ adds 128 clocks hot and only a few clocks cold. A row change **and**
 replacement of a valid clean line retains the 41-clock estimate. The
 interleaved timing does not reproduce the measured means for the
 8 KiB conflicts in nemu64-test.
+
+[Accu64 IRB1](https://github.com/rcombs/Accu64/blob/6a09a8d557ec492ae14854cdc2965377d8167a75/docs/qualification/cpu.md#L2339-L2369)
+compares a register copy with an immediate independent SW and reload
+after LW. One more backedge NOP keeps the register loop within one
+Count of the warm spill loop. After subtracting each warm control,
+removing the spill saves 46–49 Count when only the first load misses,
+versus a difference of −1…+2 Count when only the last misses. Across
+32 records the first result implies about three CPU clocks per miss.
+
+Charge those three clocks with a clean RDRAM LW refill, including an
+invalid index, when the next resident instruction is an independent
+SW hitting a different data-cache index. Inspect the selected successor
+after a delay slot. Require both instructions in the kernel I-cache
+and the store aligned, cached and unwatched. Do not fetch, write or
+deliver a future fault. The ordinary SW-to-load interlock still applies.
+The exact split between instructions and extension beyond the measured
+schedule are inferred. [DTI1](https://github.com/rcombs/Accu64/blob/6a09a8d557ec492ae14854cdc2965377d8167a75/docs/qualification/cpu.md#L1812-L1829)
+shows that scanout can reduce the spacing effect. The model has no
+corresponding overlap with a display fetch.
 
 A store that allocates a line also reads the row. In [Accu64 #1490](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/qualification/memory.md#L340-L384)
 an isolated byte store with a clean victim adds 45 CPU clocks both with

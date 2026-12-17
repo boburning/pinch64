@@ -405,8 +405,10 @@ mod tests {
     mod dirty_refill;
     mod dpc_reads;
     mod index_writeback;
+    mod lwc1;
     mod rcp_reads;
     mod refill;
+    mod refill_spill;
     mod sp_clocks;
     mod sp_dma_timing;
     mod sp_dmem_read;

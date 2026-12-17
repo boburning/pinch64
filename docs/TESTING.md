@@ -529,6 +529,21 @@ from bytes and refusal before retirement. The isolated Load Miss
 cases in nemu64-test separately exercise 8 KiB conflicts with VI on
 and off. The nominal model does not qualify refresh-induced tails.
 
+For the [IRB1 spill comparison](https://github.com/rcombs/Accu64/blob/6a09a8d557ec492ae14854cdc2965377d8167a75/docs/qualification/cpu.md#L2339-L2369),
+pair each arm with its own resident control. Sweep both Count half
+phases and all three CPU positions relative to the RCP. Change only
+the first word offset and the number of NOPs on a taken backedge.
+Check the first-only miss saving and offset against the console bands.
+Move the spill one instruction later as a model control. This must
+remove the extra cost on a first miss and have no effect on a last
+miss. For the last-only register-minus-spill contrast, sum two runs
+three CPU clocks apart. That retains the same RCP phase and cancels
+half-Count rounding. Compare this sum in CPU clocks with twice the
+console band. Individual unpaired samples can still fall below the
+matched console band. Keep that bound open.
+Exercise a delay slot, a cut inside the stall, byte restore and a
+native exit into a cold line.
+
 The same filter covers dirty refills. Compare both directions of the
 [bank placement test](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/qualification/memory.md#L5-L28)
 at one, eight and 64 lines. Verify the A/B comparison with only the
@@ -1556,6 +1571,16 @@ transfer must leave the exact four wait clocks pending. Resume from a
 snapshot through ordinary execution. The [direct call tests](../crates/pinch64-core/src/reference/native_tests/direct_call.rs)
 also square the newly written link in the slot. Check the independently
 derived weight and address totals in the [weighted workload](../tools/bench/README.md).
+
+Run the [cached LWC1 timing cases](../crates/pinch64-core/src/boot/tests/lwc1.rs)
+with `cargo test --locked -p pinch64-core --features native-cpu --lib -- lwc1 hot_cop1`.
+Check the resident CLS1, DTI1 and CLA1 contrasts at both Count half
+phases. For CLA1 also compare the load-only and spaced absolute times.
+Use the destination, consumer fields and cache path as negative controls.
+Cut a cold slot load after the fill and restore its pending wait.
+Check a generated block's consecutive loads and MFC1, the outstanding
+wait on a refused multiply and the separate wait from a slot into the
+next lap.
 
 The [COP1 block tests](../crates/pinch64-core/src/reference/native_tests/hot_cop1.rs)
 change CU1, FR and rounding mode after compilation. Check the raw paired

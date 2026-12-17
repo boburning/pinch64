@@ -18,7 +18,8 @@ pub(crate) const DIVIDE_DOUBLEWORD: u32 = 69 - 1;
 /// probes, even for read-only Random. Count has its own divider timing.
 pub(crate) const COP0_WRITE: u32 = 2 - 1;
 
-/// One extra clock for an immediate GPR dependency after MFC0/DMFC0,
+/// A cached LWC1 pair matched by `lwc1_interlocks` or an immediate
+/// GPR dependency after MFC0/DMFC0,
 /// an integer load from cache or SP local memory, or an RCP register or idle
 /// RDRAM word load.
 /// NEC 4.6.5 places it beyond a D-cache miss.
@@ -27,6 +28,10 @@ pub(crate) const READ_INTERLOCK: u32 = 1;
 /// NEC §4.6.7. A cached store still uses the data array during WB,
 /// even after a miss. An adjacent data access waits for that port.
 pub(crate) const DATA_CACHE_BUSY: u32 = 1;
+
+/// Accu64 IRB1: removing the adjacent independent SW from 32 clean
+/// LW misses saves 46–49 Count after subtracting the warm controls.
+pub(crate) const REFILL_BEFORE_STORE: u32 = 3;
 
 /// Alignment required before the successor can use the data cache.
 /// Left/right merges translate the original byte, even when unaligned.
@@ -43,6 +48,22 @@ pub(crate) fn data_transfer(opcode: u32) -> Option<(crate::Access, u64)> {
         0x3c | 0x3d | 0x3f => (Store, 8),
         _ => return None,
     })
+}
+
+/// Adjacent to a cached LWC1, compare the encoded FPR fields. Accu64
+/// CLS1 measures same-destination LWC1, DTI1 a read by MFC1 and CLA1
+/// the last load before ADD.S or MUL.S. FPR zero is a real register.
+pub(crate) fn lwc1_interlocks(word: u32, register: usize) -> bool {
+    let ft = (word as usize >> 16) & 31;
+    let fs = (word as usize >> 11) & 31;
+    if word >> 26 == 0x31 {
+        ft == register
+    } else if word & 0xffe0_07ff == 0x4400_0000 {
+        fs == register
+    } else {
+        matches!(word & 0xffe0_003f, 0x4600_0000 | 0x4600_0002)
+            && (fs == register || ft == register)
+    }
 }
 
 pub(crate) enum GprRead {

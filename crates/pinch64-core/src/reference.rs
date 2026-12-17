@@ -1882,32 +1882,63 @@ impl Machine {
             .filter(|&word| source.interlocks(word, gpr))
     }
 
-    /// Look only through a resident instruction and a successful cached
-    /// translation. No data access, exception delivery or TLB side effects.
-    fn store_interlock(&self, pc: VirtualAddress) -> u32 {
-        let Some(word) = self.cached_kernel_instruction(pc) else {
-            return 0;
-        };
+    /// Look through a resident instruction without a data access, exception
+    /// delivery or TLB side effects.
+    fn cached_transfer_target(&self, word: u32) -> Option<(VirtualAddress, PhysicalAddress)> {
         let opcode = word >> 26;
-        let Some((access, alignment)) = cpu_stall::data_transfer(opcode) else {
-            return 0;
-        };
-        let cop0 = self.cop0.as_ref().expect("kernel instruction");
+        let (access, alignment) = cpu_stall::data_transfer(opcode)?;
+        let cop0 = self.cop0.as_ref()?;
         if (Cop1MemoryOp::decode(opcode).is_some() && !cop0.cop1_usable())
             || (matches!(opcode, 0x38 | 0x3c) && !cop0.ll_bit)
         {
-            return 0;
+            return None;
         }
         let base = self.cpu.gpr[(word as usize >> 21) & 31];
         let address = VirtualAddress(base.wrapping_add_signed(i64::from(word as i16)));
-        if address.0.is_multiple_of(alignment)
-            && Self::cached_kernel_physical(cop0, address, access)
-                .is_some_and(|physical| !cop0.watch_matches(physical, access))
+        if !address.0.is_multiple_of(alignment) {
+            return None;
+        }
+        let physical = Self::cached_kernel_physical(cop0, address, access)?;
+        (!cop0.watch_matches(physical, access)).then_some((address, physical))
+    }
+
+    fn store_interlock(&self, pc: VirtualAddress) -> u32 {
+        if self
+            .cached_kernel_instruction(pc)
+            .and_then(|word| self.cached_transfer_target(word))
+            .is_some()
         {
             cpu_stall::DATA_CACHE_BUSY
         } else {
             0
         }
+    }
+
+    /// The Accu64 IRB1 spill is an independent SW to another resident
+    /// line. A line at the same index would be gone after this fill.
+    fn refill_before_store(&self, demand: VirtualAddress) -> bool {
+        let Some(store) = self.cached_kernel_instruction(self.successor_pc()) else {
+            return false;
+        };
+        if store >> 26 != 0x2b {
+            return false;
+        }
+        let Some(load) = self.cached_kernel_instruction(self.cpu.pc) else {
+            return false;
+        };
+        let rt = (load as usize >> 16) & 31;
+        if load >> 26 != 0x23 || cpu_stall::GprRead::Load.interlocks(store, rt) {
+            return false;
+        }
+        let Some((address, physical)) = self.cached_transfer_target(store) else {
+            return false;
+        };
+        !dcache::DataCache::same_index(demand, address)
+            && !ri::in_register_aperture(physical)
+            && self
+                .dcache
+                .as_ref()
+                .is_some_and(|d| d.hit(address, physical).is_some())
     }
 
     fn charge_store_interlock(&mut self) {
@@ -2258,6 +2289,18 @@ impl Machine {
         })
     }
 
+    fn finish_lwc1(&mut self, ft: usize, full: bool, value: u32, cached: bool) {
+        self.cop1.write_word(ft, full, value);
+        if cached
+            && self.cpu_stall.is_some()
+            && self
+                .cached_kernel_instruction(self.successor_pc())
+                .is_some_and(|word| cpu_stall::lwc1_interlocks(word, ft))
+        {
+            self.stall_accrued += cpu_stall::READ_INTERLOCK;
+        }
+    }
+
     fn execute_cop1_memory(
         &mut self,
         operation: Cop1MemoryOp,
@@ -2275,8 +2318,9 @@ impl Machine {
                 if self.wait_for_dmem(&mapped) {
                     return Ok(InstructionFlow::WaitForDmem);
                 }
+                let cached = mapped.cached;
                 let word = self.read_word(address, mapped)?;
-                self.cop1.write_word(ft, full, word);
+                self.finish_lwc1(ft, full, word, cached);
             }
             Cop1MemoryOp::LoadDoubleword => {
                 let mapped = self.data_address(address, 8, Access::Load)?;
@@ -4126,6 +4170,8 @@ impl Machine {
         } else {
             None
         };
+        let before_store =
+            access == Access::Load && self.cpu_stall.is_some() && self.refill_before_store(address);
         let cache = self.dcache.get_or_insert_with(dcache::DataCache::allocate);
         let result = cache
             .line(
@@ -4157,6 +4203,7 @@ impl Machine {
                     } else {
                         let visible = self.vi.as_ref().is_some_and(crate::vi::Vi::picture_line);
                         cpu_stall::load_fill(admission, wait, row, replacing, visible)
+                            + u32::from(before_store) * cpu_stall::REFILL_BEFORE_STORE
                     }
                 }
                 LineService::DirtyRdramFill { victim } if let Some(ri) = &mut self.ri => {

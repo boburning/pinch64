@@ -299,7 +299,7 @@ impl Machine {
             Producer::CachedStore => self.store_interlock(self.cpu.pc),
             Producer::WordProduct => cpu_stall::MULTIPLY_WORD,
             Producer::Cop0Write => cpu_stall::COP0_WRITE,
-            Producer::Load(_) | Producer::Cop0(_) => self
+            Producer::Load(_) | Producer::Lwc1(_) | Producer::Cop0(_) => self
                 .cached_kernel_instruction(self.cpu.pc)
                 .map_or(0, |word| producer.internal_wait(word)),
         };
