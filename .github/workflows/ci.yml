@@ -167,7 +167,7 @@ jobs:
         if: steps.scope.outputs.native != 'false'
         run: |
           cargo clippy --locked -p pinch64-headless -p pinch64-core -p pinch64-desktop --features pinch64-headless/native-cpu,pinch64-desktop/native-cpu,pinch64-desktop/rdp --all-targets -- -D warnings
-          cargo test --locked -p pinch64-core --features native-cpu --lib reference::native::tests
+          cargo test --locked -p pinch64-core --features native-cpu --lib --test cartridge_ipl3
       - name: Lint and execute the core without native RSP blocks and headless with them
         if: steps.scope.outputs.native != 'false'
         # The player frontends enable native-rsp by default, so the workspace
