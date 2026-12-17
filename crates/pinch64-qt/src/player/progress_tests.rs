@@ -162,3 +162,67 @@ fn an_ordinary_exit_waits_for_guest_programming_without_advancing_it() {
     expected[..SECTOR_BYTES].fill(0xff);
     assert_eq!(active.session.save(), Some(expected.as_slice()));
 }
+
+#[test]
+fn a_damaged_title_binding_refuses_a_card_before_opening_any_media() {
+    // A title file this build cannot read may hold a binding to another
+    // card, for example after an update. A choice that would mount a
+    // profile card stops before progress opens; other choices still play.
+    let scratch = Scratch::new("damaged-binding");
+    let profile = &scratch.0;
+    let bytes = guest::rom(guest::vi_ntsc(0x2000));
+    let game = profile.join("game.z64");
+    fs::write(&game, &bytes).unwrap();
+    let digest = CartridgeImage::from_bytes(bytes.clone()).unwrap().sha256();
+    let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+    let ports = profile.join(format!("ports-{hex}.bin"));
+    let damaged = b"P64PRT\xffunreadable".to_vec();
+    fs::write(&ports, &damaged).unwrap();
+    let refusal = GamePorts::load(profile, digest).unwrap_err();
+    assert_eq!(refusal.kind(), std::io::ErrorKind::InvalidData);
+    let listing = || {
+        let mut names: Vec<_> = fs::read_dir(profile)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        names.sort();
+        names
+    };
+    let before = listing();
+    let open = |pak: PakChoice| {
+        let request = OpenGame {
+            card_serial: 42,
+            start_paused: true,
+            eeprom_mode: EepromMode::Timed,
+            recovery: None,
+            game: game.clone(),
+            profile: profile.clone(),
+            expansion: None,
+            presence: [Presence::Auto; gamepad::PORTS],
+            session_ports: 0,
+            session_paks: 0,
+            // Only port 1 asks for the pak, so exactly one card is at stake.
+            requested_paks: [
+                PakPreference::Manual(pak),
+                PakPreference::Manual(PakChoice::NoPak),
+                PakPreference::Manual(PakChoice::NoPak),
+                PakPreference::Manual(PakChoice::NoPak),
+            ],
+        };
+        let image = CartridgeImage::from_bytes(bytes.clone()).unwrap();
+        let plan = LaunchHardware::for_play(&image, None, false);
+        Active::open(image, &request, plan).map(|(_, ports)| ports)
+    };
+    for pak in [PakChoice::Controller, PakChoice::GameCard] {
+        assert!(matches!(open(pak), Err(Problem::UnreadableCardBinding)));
+        assert_eq!(listing(), before);
+        assert_eq!(fs::read(&ports).unwrap(), damaged);
+    }
+    // No card is at stake with a Rumble Pak, so the binding does not stop
+    // the launch. Whether it then plays depends on the host renderer.
+    assert!(!matches!(
+        open(PakChoice::Rumble),
+        Err(Problem::UnreadableCardBinding)
+    ));
+    assert_eq!(fs::read(&ports).unwrap(), damaged);
+}

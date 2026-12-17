@@ -3033,6 +3033,73 @@ mod tests {
     }
 
     #[test]
+    fn an_auto_table_update_changes_only_ports_that_resolve_to_auto() {
+        // An update ships a different AutoPak table for the same exact
+        // image. Stored title and profile choices are unchanged inputs.
+        use PakChoice::{Controller, GameCard, NoPak, Rumble};
+        use PakPreference::{Auto, Manual};
+        let resolve = |saved: [Option<u8>; 4], presence, automatic: [PakChoice; 4]| {
+            let saved = GamePorts {
+                presence,
+                paks: saved,
+            };
+            let home = [Manual(NoPak), Auto, Auto, Auto];
+            let ports =
+                LaunchPorts::resolve([Presence::Auto; 4], 0, home, 0, Some(saved), automatic);
+            (ports.paks.map(|pak| pak as u32), ports.assigned)
+        };
+        let codes = |paks: [PakChoice; 4]| paks.map(|pak| pak as u32);
+        // Port 1 saved Auto, port 2 explicit Rumble, port 3 profile card 2,
+        // port 4 inherits the profile's Auto.
+        let saved = [
+            Some(GamePorts::AUTO_PAK),
+            Some(2),
+            GamePorts::card_code(1),
+            None,
+        ];
+        let open = [None; 4];
+        let card = [None, None, Some(1), None];
+        let (old, new) = ([NoPak; 4], [GameCard, GameCard, GameCard, Rumble]);
+        assert_eq!(
+            resolve(saved, open, old),
+            (codes([NoPak, Rumble, Controller, NoPak]), card)
+        );
+        assert_eq!(
+            resolve(saved, open, new),
+            (codes([GameCard, Rumble, Controller, Rumble]), card)
+        );
+
+        // An explicitly empty port keeps no Pak under either table.
+        let empty = [None, None, None, Some(Presence::Empty)];
+        assert_eq!(
+            resolve(saved, empty, old),
+            (codes([NoPak, Rumble, Controller, NoPak]), card)
+        );
+        assert_eq!(
+            resolve(saved, empty, new),
+            (codes([GameCard, Rumble, Controller, NoPak]), card)
+        );
+
+        // Returning port 2 to Auto, or clearing it to inherit the profile's
+        // Auto, takes the new table. Port 1 cleared inherits explicit No Pak.
+        let returned = [
+            None,
+            Some(GamePorts::AUTO_PAK),
+            GamePorts::card_code(1),
+            None,
+        ];
+        assert_eq!(
+            resolve(returned, open, new),
+            (codes([NoPak, GameCard, Controller, Rumble]), card)
+        );
+        let cleared = [None, None, GamePorts::card_code(1), None];
+        assert_eq!(
+            resolve(cleared, open, new),
+            (codes([NoPak, GameCard, Controller, Rumble]), card)
+        );
+    }
+
+    #[test]
     fn presence_preserves_sources_and_reserved_seats() {
         use Presence::{Auto, Connected, Empty};
         let neutral = ControllerState::default();
