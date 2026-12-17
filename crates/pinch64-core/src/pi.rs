@@ -498,6 +498,22 @@ impl Pi {
         })
     }
 
+    /// The cartridge-to-RDRAM request a `PI_WR_LEN` write would make
+    /// while the PI is idle, for an observer. It does not start one.
+    pub(crate) fn requested_cartridge_load(
+        &self,
+        physical: PhysicalAddress,
+        word: u32,
+        at: GuestTime,
+    ) -> Option<crate::CartridgeLoad> {
+        (Self::offset(physical) == Some(0x0c) && self.dma_idle()).then_some(crate::CartridgeLoad {
+            at,
+            cartridge: self.cart,
+            dram: self.dram,
+            length: (word & 0x00ff_ffff) + 1,
+        })
+    }
+
     pub(crate) fn dma_idle(&self) -> bool {
         self.pending.is_none()
     }

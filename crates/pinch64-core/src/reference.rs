@@ -3045,6 +3045,9 @@ impl Machine {
                 let range = self.instruction_line_range(address, physical, Access::Load)?;
                 let mut data = [0; LINE_BYTES];
                 layout.copy_read(&self.ram, range, &mut data);
+                if let Some(observer) = self.code_observer.as_mut() {
+                    observer.filled(self.cpu.time, physical, data);
+                }
                 self.icache
                     .get_or_insert_with(Box::default)
                     .fill(address, physical, data);
@@ -3261,6 +3264,9 @@ impl Machine {
         let mut data = [0; LINE_BYTES];
         self.rdram_map().copy_read(&self.ram, range, &mut data);
         let word = InstructionCache::instruction(&data, physical);
+        if let Some(observer) = self.code_observer.as_mut() {
+            observer.filled(self.cpu.time, physical, data);
+        }
         let previous = self
             .icache
             .get_or_insert_with(Box::default)
@@ -3539,6 +3545,13 @@ impl Machine {
             return Ok(());
         }
         let layout = self.rdram_map();
+        let load = if self.code_observer.is_some() {
+            self.pi
+                .as_ref()
+                .and_then(|pi| pi.requested_cartridge_load(physical, value, self.cpu.time))
+        } else {
+            None
+        };
         if let (Some(pi), Some(cartridge)) = (self.pi.as_mut(), self.cartridge.as_deref())
             && pi.write_word(
                 physical,
@@ -3553,6 +3566,12 @@ impl Machine {
                 },
             )
         {
+            // Only a write that started a transfer leaves the PI busy.
+            if let Some(load) = load.filter(|_| self.pi.as_ref().is_some_and(|pi| !pi.dma_idle()))
+                && let Some(observer) = self.code_observer.as_mut()
+            {
+                observer.loaded(load);
+            }
             return Ok(());
         }
         if let Some(pi) = self.pi.as_mut().filter(|pi| pi.dma_idle())

@@ -11,6 +11,8 @@ mod ai_activity;
 pub use ai_activity::AiActivity;
 mod boot;
 mod cartridge;
+mod code_record;
+pub use code_record::{CartridgeLoad, CodeLine, CodeRecord};
 mod cop0;
 mod cop1;
 mod cpu_stall;

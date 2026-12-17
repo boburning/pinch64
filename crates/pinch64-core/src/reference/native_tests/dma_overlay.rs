@@ -236,3 +236,110 @@ fn a_dma_overlay_without_invalidation_keeps_the_old_block() {
     assert_eq!(stats.changed_code, 0, "{stats:?}");
     assert!(stats.reads > CALLS, "{stats:?}");
 }
+
+/// Big-endian bytes of an instruction line, as RDRAM holds them.
+fn line_bytes(words: [u32; 8]) -> [u8; 32] {
+    let bytes: Vec<u8> = words.into_iter().flat_map(u32::to_be_bytes).collect();
+    bytes.try_into().unwrap()
+}
+
+#[test]
+fn the_code_record_names_both_overlay_loads_and_each_version_of_the_line() {
+    for (payload, a, b) in [
+        (payload(true), A, B),
+        (block_payload(true), leaf(3), leaf(11)),
+    ] {
+        let mut plain = boot_payload_at(&payload, MAIN);
+        let mut reference = copy(&plain);
+        let mut native = copy(&plain);
+        reference.enable_code_record();
+        native.enable_code_record();
+        let request = RunRequest {
+            stop_at: Some(FINISH),
+            ..budget(1_000_000)
+        };
+        let report = plain.run(request);
+        assert_eq!(report.exit, ExecutionExit::ReachedPc);
+        assert_eq!(reference.run(request), report);
+        assert_eq!(
+            native.run_native(request, &mut NativeCpu::default()),
+            report
+        );
+        // Observation changes nothing the guest or the digest can see.
+        assert_eq!(reference.state_digest(), plain.state_digest());
+        assert_eq!(native.state_digest(), plain.state_digest());
+
+        let record = reference.take_code_record().unwrap();
+        // Generated code runs only from filled lines, so both engines
+        // fetch the same lines at the same guest times.
+        assert_eq!(native.take_code_record().unwrap(), record);
+        assert_eq!(record.dropped, 0);
+        // The DMA routine writes PI_DRAM_ADDR 0x420, PI_CART_ADDR a0 and
+        // PI_WR_LEN 31: B first, then A back.
+        let loads: Vec<_> = record
+            .loads
+            .iter()
+            .map(|load| (load.cartridge, load.dram, load.length))
+            .collect();
+        assert_eq!(loads, [(0x1000_1120, 0x420, 32), (0x1000_1100, 0x420, 32)]);
+        // A fills first, B only after the invalidation that follows its
+        // load. A's return is the same bytes, so it is not repeated.
+        let overlaid: Vec<_> = record
+            .lines
+            .iter()
+            .filter(|line| line.physical.0 == 0x420)
+            .collect();
+        assert_eq!(
+            overlaid.iter().map(|line| line.bytes).collect::<Vec<_>>(),
+            [line_bytes(a), line_bytes(b)]
+        );
+        assert!(overlaid[0].at < record.loads[0].at);
+        assert!(record.loads[0].at < overlaid[1].at);
+        assert!(overlaid[1].at < record.loads[1].at);
+        // Every fetched line is reported once, aligned, with its bytes.
+        for line in &record.lines {
+            assert_eq!(line.physical.0 % 32, 0);
+        }
+        // A drained record starts empty.
+        assert_eq!(reference.take_code_record(), Some(Default::default()));
+        assert_eq!(plain.take_code_record(), None);
+    }
+}
+
+#[test]
+fn the_code_record_ignores_a_length_write_while_the_pi_is_busy() {
+    // Start one transfer, then write PI_WR_LEN again before it finishes.
+    // The second write starts nothing, so only the first is a load.
+    let program = [
+        0x3c0c_a460, // lui t4, $a460 (PI)
+        0x240d_0420, // addiu t5, zero, $0420
+        0xad8d_0000, // sw t5, PI_DRAM_ADDR
+        0x3c04_1000, // lui a0, $1000
+        0x3484_1120, // ori a0, a0, $1120
+        0xad84_0004, // sw a0, PI_CART_ADDR
+        0x240d_001f, // addiu t5, zero, 31
+        0xad8d_000c, // sw t5, PI_WR_LEN: starts a transfer
+        0xad8d_000c, // sw t5, PI_WR_LEN: the PI is still busy
+        0x8d8e_0010, // poll: lw t6, PI_STATUS
+        0x31ce_0003, // andi t6, t6, 3
+        0x15c0_fffd, // bne t6, zero, poll
+        0,
+        0x1000_ffff, // finish: b finish
+        0,
+    ];
+    let start = VirtualAddress(0xffff_ffff_8000_0400);
+    let mut machine = boot_payload_at(&overlays(program.to_vec(), A, B), start);
+    machine.enable_code_record();
+    let report = machine.run(RunRequest {
+        stop_at: Some(VirtualAddress(0xffff_ffff_8000_0434)),
+        ..budget(100_000)
+    });
+    assert_eq!(report.exit, ExecutionExit::ReachedPc);
+    let record = machine.take_code_record().unwrap();
+    let loads: Vec<_> = record
+        .loads
+        .iter()
+        .map(|load| (load.cartridge, load.dram, load.length))
+        .collect();
+    assert_eq!(loads, [(0x1000_1120, 0x420, 32)]);
+}
