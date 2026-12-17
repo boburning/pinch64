@@ -119,12 +119,13 @@ def test_date(value, where):
         timestamp(value, where)
 
 
-# Player-facing labels, in the order the page presents them. Each label is a
+# Player-facing labels, in the order the page presents them. A finished game
+# that is also Playable shows as Playable, so Played to the end follows it. Each label is a
 # promise to a player; the evidence levels in docs/TESTING.md stay unchanged.
 LABELS = {
-    "played-to-end": ("Played to the end", "Someone finished the game in Pinch64 on the platform shown.", "flag", "good"),
     "playable": ("Playable", "A full session on default settings ran at full speed with sound, and progress saved and resumed.", "check", "good"),
     "playable-with-setting": ("Playable with a setting", "Like Playable, once you change the setting listed under Before you start.", "sliders", "tune"),
+    "played-to-end": ("Played to the end", "Someone finished the game in Pinch64 on the platform shown.", "flag", "good"),
     "early-test": ("Early test only", "Only limited checks are recorded. Open a title for the result.", "flask", "early"),
     "known-problem": ("Known problem", "Someone found a specific problem. Read what it is before you start.", "alert", "warn"),
     "doesnt-start": ("Doesn’t start", "It did not reach play on the platform shown.", "cross", "bad"),
@@ -199,14 +200,15 @@ def derive_platform_label(game, platform, known):
                                     for item in game.get("before_you_start", [])):
             fail(f"{game['id']} must cite {identifier} for the setting under before_you_start")
     if platform.get("problem"):
-        failures = [item for item in cited if item["outcome"] != "passed"]
+        failures = [item for item in cited if item["outcome"] == "failed"]
         if not failures:
             fail(f"{game['id']} marks a problem on {name} without citing a failed observation")
-        if qualifying:
-            dated = lambda item: tested_on(item["tested_at"]) if item.get("tested_at") else None
-            newest = [dated(item) for item in qualifying]
-            if None in newest or not any(dated(item) and dated(item) >= max(newest) for item in failures):
-                fail(f"{game['id']} marks a problem on {name} older than its newest qualifying record; judge it again")
+        for item in qualifying:
+            if not item.get("tested_at"):
+                fail(f"{game['id']} marks a problem on {name}, so {item['id']} needs tested_at")
+        if qualifying and not any(item.get("tested_at") and not any(tested_before(item, newer) for newer in qualifying)
+                                  for item in failures):
+            fail(f"{game['id']} marks a problem on {name} older than its newest qualifying record; judge it again")
         return "known-problem"
     playable = [item for item in qualifying if item["level"] == "Playable"]
     if any(item["default_settings"] for item in playable):
@@ -215,7 +217,7 @@ def derive_platform_label(game, platform, known):
         return "playable-with-setting"
     if qualifying:
         return "played-to-end"
-    if all(item["outcome"] != "passed" and item["level"] == "Boots" for item in cited):
+    if all(item["outcome"] == "failed" and item["level"] == "Boots" for item in cited):
         return "doesnt-start"
     return "early-test"
 
@@ -521,9 +523,9 @@ SPRITE = (
     + "</defs></svg>"
 )
 COUNT_PHRASES = {
-    "played-to-end": ("was played to the end", "were played to the end"),
     "playable": ("is Playable", "are Playable"),
     "playable-with-setting": ("is Playable with a setting", "are Playable with a setting"),
+    "played-to-end": ("was played to the end", "were played to the end"),
     "early-test": ("has only early checks", "have only early checks"),
     "known-problem": ("has a known problem", "have a known problem"),
     "doesnt-start": ("doesn’t start", "don’t start"),
@@ -545,6 +547,14 @@ def fold(value):
 
 def slug(value):
     return fold(value).replace(" ", "-") or "title"
+
+
+def tested_before(earlier, later):
+    """Compare test times, using the clock only when both records have one."""
+    first, second = earlier["tested_at"], later["tested_at"]
+    if "T" in first and "T" in second:
+        return timestamp(first, "tested_at") < timestamp(second, "tested_at")
+    return tested_on(first) < tested_on(second)
 
 
 def tested_on(value):

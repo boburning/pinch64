@@ -290,6 +290,13 @@ class PlayerView(unittest.TestCase):
             data["revisions"][0]["observations"][0]["level"] = level
             with self.subTest(level=level):
                 self.assertEqual(build.validate_inventory(data)["games"][0]["label"], label)
+        data = summarized("doesnt-start")
+        data["revisions"][0]["observations"][0]["outcome"] = "harness error"
+        self.assertEqual(build.validate_inventory(data)["games"][0]["label"], "early-test")
+        data = summarized("known-problem")
+        data["revisions"][0]["observations"][0]["outcome"] = "skipped"
+        with self.assertRaisesRegex(ValueError, "without citing a failed observation"):
+            build.validate_inventory(data)
 
     def test_a_problem_flag_must_be_newer_than_a_good_result(self):
         data = summarized("playable")
@@ -299,8 +306,21 @@ class PlayerView(unittest.TestCase):
         platform.update(problem=True, sources=["case-before", "case-after"])
         with self.assertRaisesRegex(ValueError, "judge it again"):
             build.validate_inventory(copy.deepcopy(data))
-        data["revisions"][0]["observations"][0]["tested_at"] = "2026-12-12"
-        self.assertEqual(build.validate_inventory(data)["games"][0]["label"], "known-problem")
+        for failure, good, result in (
+                ("2026-12-12", "2026-12-10", "known-problem"),
+                ("2026-12-10T09:00:00Z", "2026-12-10T17:00:00Z", "judge it again"),
+                ("2026-12-10", "2026-12-10T17:00:00Z", "known-problem"),
+                (None, "2026-12-10", "judge it again"),
+                ("2026-12-12", None, "needs tested_at")):
+            case = copy.deepcopy(data)
+            case["revisions"][0]["observations"][0]["tested_at"] = failure
+            case["revisions"][1]["observations"][0]["tested_at"] = good
+            with self.subTest(failure=failure, good=good):
+                if result == "known-problem":
+                    self.assertEqual(build.validate_inventory(case)["games"][0]["label"], result)
+                else:
+                    with self.assertRaisesRegex(ValueError, result):
+                        build.validate_inventory(case)
 
     def test_a_good_result_needs_the_summary_to_cite_it(self):
         data = summarized("playable")
