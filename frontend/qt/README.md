@@ -169,9 +169,13 @@ To run the focused native workflow test, configure with
 libdragon IPL3 fixture with Pinch64-authored guest code, the real renderer and
 normal QML controls. It checks the rendered response to a guest button,
 focus and accessible actions, fullscreen and hide/show, save failure and
-retry, and non-silent PCM delivery into SDL's disk sink. Linux also checks
-for continued PCM while the Qt thread is blocked. On Windows the disk sink
-holds an exclusive write handle, so the test reads the samples after close.
+retry, and non-silent PCM delivery into SDL's disk sink. The audio recovery
+test starts with an absent output directory, checks the warning and keyboard
+focus, then creates the directory during Pause. The warning must clear with
+no guest fields advanced and non-silent PCM must reach the sink after Resume.
+Linux also checks for continued PCM while the Qt thread is blocked. On
+Windows the disk sink holds an exclusive write handle, so the test reads
+the samples after close.
 The test uses an isolated save profile. The optional
 [Qt player workflow](../../.github/workflows/qt-player.yml) runs it offscreen
 with lavapipe on the hosted Ubuntu runner when the player or the crates it
@@ -275,8 +279,12 @@ conversion and a bounded queue, and SDL's device callback consumes it without
 a Qt timer. Playback stays available through Pause and closes when the game
 returns successfully or fails to open. The next game opens the current default
 device. The first guest field waits for that initial open attempt to finish.
-If the audio service is unavailable, play begins without sound and the player retries
-SDL audio initialization once per second while the game stays open.
+If the output is unavailable, play can begin without sound. The windowed
+status and the pause menu (also in fullscreen) suggest checking the system's
+default output. The notice clears when the device opens. This can happen
+while paused and does not confirm what a listener hears.
+Once SDL's desktop services are running, the player retries failed audio
+initialization once per second while the game stays open.
 If a callback write fails or SDL reports loss of the last playback
 endpoint, the player drops queued PCM and checks for a usable output once
 per second while the game stays open. SDL handles migration between live

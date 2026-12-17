@@ -1626,7 +1626,9 @@ impl Player {
         if identifying {
             view.moving_gamepad_sticks = self.moving_gamepad_sticks;
         }
-        view.audio_unavailable = playing && !self.exchange.audio.available();
+        // The device stays open and can recover while the game is paused.
+        view.audio_unavailable =
+            (playing || phase == Phase::Paused) && !self.exchange.audio.available();
         receive(&view);
         drop(frame);
         drop(menu_commands);
