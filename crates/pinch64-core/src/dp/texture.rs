@@ -135,7 +135,7 @@ impl Dpc {
                     if let Some(cost) = upload_ticks(image, header) {
                         let start = plan.through;
                         plan.through = plan.through.checked_add(cost)?;
-                        plan.uploads.extend(super::tmem::busy(start..plan.through));
+                        super::tmem::plan_window(&mut plan.uploads, start..plan.through)?;
                     }
                 }
                 _ => {}

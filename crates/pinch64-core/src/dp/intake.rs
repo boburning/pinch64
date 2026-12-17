@@ -58,7 +58,7 @@
 //! this definition cannot produce: together with the two-upload `0E8` the
 //! console's bit looks closer to buffer occupancy.
 
-use super::Dpc;
+use super::{Dpc, command, texture};
 
 /// Doublewords the DPC takes into its command buffer at a time.
 const BUFFER_DOUBLEWORDS: usize = 30;
@@ -110,6 +110,15 @@ pub(super) struct Fetched {
     pub(super) consumed: Option<u64>,
 }
 
+/// Only new effects. No existing intakes are copied or retired during
+/// planning, including when a later observation cannot be represented.
+pub(super) struct Schedule {
+    added: Vec<Intake>,
+    free: u64,
+    used: u8,
+    cmd: Option<command::Busy>,
+}
+
 impl Dpc {
     /// The address DPC_CURRENT reports at tick `now`.
     pub(super) fn reported_current(&self, now: u64) -> u32 {
@@ -120,45 +129,43 @@ impl Dpc {
         }
     }
 
-    /// Schedules what CURRENT reports for a write's fetch at `now`. `idle`
-    /// stands in for the start of a command not framed yet. `cursor` is
-    /// the address the fetch left, which CURRENT reports at the end.
-    /// [`Self::intake_room`] must have allowed the fetch. If commands were
-    /// framed, returns when the first fetched doubleword and the last one
-    /// of a framed command reach CURRENT.
-    pub(super) fn schedule_intake(
-        &mut self,
+    /// Plan CURRENT and CMD_BUSY for a write's fetch at `now`. `cursor`
+    /// is the address the fetch left, which CURRENT reports at the end.
+    /// [`Self::intake_room`] must have allowed the fetch.
+    pub(super) fn plan_intake(
+        &self,
         fetched: &[Fetched],
         now: u64,
-        idle: u64,
+        work: &texture::Transfer,
         cursor: u32,
-    ) -> Option<(u64, u64)> {
-        self.retire_intakes(now);
+    ) -> Option<Schedule> {
         let mut added = Vec::new();
         let mut free = self.intake_free.max(now);
-        // CURRENT never moves back: a new transfer's START shows only a tick
-        // after the last doubleword fetched before it.
-        let mut shown = self
+        let mut used = if self.intake_free > now {
+            self.intake_used
+        } else {
+            0
+        };
+        // Only advance past the last arrival when another address really
+        // needs to be shown. The last tick itself is a valid arrival.
+        let mut last = self
             .intakes
             .back()
-            .map_or(0, |last| last.last_arrival() + 1);
+            .map(|i| i.last_arrival())
+            .filter(|&tick| tick > now);
+        let next = |last: Option<u64>| last.map_or(Some(0), |tick| tick.checked_add(1));
         let (mut first_arrival, mut framed_arrival) = (None, None);
         let mut rest = fetched;
         while let Some(first) = rest.first() {
             // Only an extension of a completed fetch can use the slack.
             // An END offered while CURRENT trails it still queues a new
             // group, as in the two-upload control below.
-            let used = if !first.begins
-                && self.intakes.is_empty()
-                && added.is_empty()
-                && self.intake_used != 0
-            {
+            if !first.begins && last.is_none() && used != 0 {
                 free = now;
-                usize::from(self.intake_used)
             } else {
-                0
-            };
-            let room = BUFFER_DOUBLEWORDS - used;
+                used = 0;
+            }
+            let room = BUFFER_DOUBLEWORDS - usize::from(used);
             let span = rest
                 .iter()
                 .take(room)
@@ -167,30 +174,36 @@ impl Dpc {
                 .map_or(rest.len().min(room), |at| at + 1);
             let (fetch, later) = rest.split_at(span);
             if first.begins {
-                shown = shown.max(free);
+                let shown = next(last)?.max(free);
                 added.push(Intake {
                     tick: shown,
                     first: first.address,
                     doublewords: 0,
                 });
-                shown += 1;
+                last = Some(shown);
             }
             let intake = Intake {
-                tick: (free + LATENCY_TICKS).max(shown),
+                tick: free.checked_add(LATENCY_TICKS)?.max(next(last)?),
                 first: first.address,
                 doublewords: span as u32,
             };
             added.push(intake);
-            shown = intake.last_arrival() + 1;
+            let arrival = intake.tick.checked_add(intake.span())?;
+            last = Some(arrival);
             first_arrival.get_or_insert(intake.tick);
             if let Some(at) = fetch.iter().rposition(|word| word.consumed.is_some()) {
+                // The full span has just been checked.
                 framed_arrival = Some(intake.tick + TICKS_PER_DOUBLEWORD * at as u64);
             }
-            let consumed = fetch.last().and_then(|last| last.consumed).unwrap_or(idle);
-            free = consumed.max(free + TICKS_PER_DOUBLEWORD * span as u64);
+            // An unframed command waits at least until earlier work ends.
+            let consumed = fetch
+                .last()
+                .and_then(|word| word.consumed)
+                .unwrap_or(work.through);
+            free = consumed.max(free.checked_add(TICKS_PER_DOUBLEWORD * span as u64)?);
             // No extension can use this group if it drains before arrival.
-            self.intake_used = if span < room && intake.last_arrival() < consumed {
-                (used + span) as u8
+            used = if span < room && arrival < consumed {
+                used + span as u8
             } else {
                 0
             };
@@ -203,15 +216,32 @@ impl Dpc {
             .map_or(self.shown_current, |intake| intake.end());
         if end != cursor {
             added.push(Intake {
-                tick: free.max(shown),
+                tick: free.max(next(last)?),
                 first: cursor,
                 doublewords: 0,
             });
         }
-        debug_assert!(self.intakes.len() + added.len() <= MAX_INTAKES);
-        self.intakes.extend(added);
-        self.intake_free = free;
-        first_arrival.zip(framed_arrival)
+        let cmd = match first_arrival.zip(framed_arrival) {
+            Some((first, framed)) => Some(command::busy(first, framed, work.cmd_through)?),
+            None => None,
+        };
+        Some(Schedule {
+            added,
+            free,
+            used,
+            cmd,
+        })
+    }
+
+    pub(super) fn commit_intake(&mut self, schedule: Schedule, now: u64) {
+        self.retire_intakes(now);
+        debug_assert!(self.intakes.len() + schedule.added.len() <= MAX_INTAKES);
+        self.intakes.extend(schedule.added);
+        self.intake_free = schedule.free;
+        self.intake_used = schedule.used;
+        if let Some(cmd) = schedule.cmd {
+            self.extend_cmd(cmd);
+        }
     }
 
     /// The first fetched doubleword that has not reached CURRENT by `now`.
@@ -230,7 +260,7 @@ impl Dpc {
     /// none is pending or the pending one has begun.
     pub(super) fn cbuf_ready(&self, now: u64) -> bool {
         self.pending_intake(now)
-            .is_none_or(|intake| intake.tick <= now + LATENCY_TICKS)
+            .is_none_or(|intake| intake.tick.saturating_sub(now) <= LATENCY_TICKS)
     }
 
     /// Whether the host budget holds the intakes of a fetch of
@@ -447,6 +477,66 @@ mod tests {
         ticks
             .map(|tick| dpc.read(8, GuestTime::from_ticks(tick)).unwrap())
             .collect()
+    }
+
+    #[test]
+    fn a_late_refill_and_its_busy_tail_must_fit_before_committing() {
+        let mut words = [0; 31];
+        words[0] = 0x2700_0000_0000_0000;
+        // The commands finish after 75 + 30*4 = 195 ticks. Word 30
+        // starts at +187, so word 31 arrives at +243 and CMD_BUSY ends
+        // at +247. Check both sides of those limits.
+        for left in [200, 242, 243, 246, 247] {
+            let now = u64::MAX - left;
+            let mut dp = Dpc::default();
+            assert!(write(&mut dp, 0, 0, now, &words));
+            let accepted = write(&mut dp, 4, 248, now, &words);
+            if left < 247 {
+                assert!(!accepted, "{left} ticks left");
+                assert!(dp.cursor.start_pending);
+                assert_eq!(dp.cursor.end, 0);
+                assert_eq!(dp.cursor.current, 0);
+                assert!(!dp.pipe_busy());
+                assert!(dp.take_capture().commands.is_empty());
+                assert!(dp.intake_idle(now) && dp.cmd_idle(now));
+                assert_eq!(dp.work_through(now), None);
+            } else {
+                assert!(accepted);
+                let pending = GuestTime::from_ticks(u64::MAX - 30);
+                let saved = dp.snapshot(pending);
+                assert!(saved.valid_completion(pending.ticks()));
+                // Word 31's fetch has begun but it has not arrived.
+                assert_eq!(saved.read(8, pending), Some(240));
+                assert_eq!(saved.read(12, pending).unwrap() & 0x180, 0x180);
+                assert_eq!(saved.read(8, GuestTime::from_ticks(now + 243)), Some(248));
+                assert!(saved.cmd_busy(u64::MAX - 1));
+                assert!(!saved.cmd_busy(u64::MAX));
+            }
+        }
+    }
+
+    #[test]
+    fn a_late_texture_window_cannot_disappear_at_the_time_limit() {
+        // The 128-byte load finishes at +120 but TMEM_BUSY runs to +209.
+        let words = [0x3d10_0000_0000_1000, 0x3300_0000_0703_f400];
+        for left in [208, 209] {
+            let now = u64::MAX - left;
+            let mut dp = Dpc {
+                output: RdpOutput::Host,
+                ..Dpc::default()
+            };
+            assert!(write(&mut dp, 0, 0, now, &words));
+            if left == 208 {
+                assert!(!write(&mut dp, 4, 16, now, &words));
+                assert!(dp.cursor.start_pending);
+                assert!(!dp.output_pending() && !dp.pipe_busy());
+                assert!(dp.take_capture().commands.is_empty());
+            } else {
+                assert!(write(&mut dp, 4, 16, now, &words));
+                assert!(dp.tmem_busy(u64::MAX - 1));
+                assert!(!dp.tmem_busy(u64::MAX));
+            }
+        }
     }
 
     #[test]

@@ -845,6 +845,12 @@ impl Dpc {
                 doubleword.consumed = Some(start);
             }
         }
+        // A late refill or the CMD_BUSY tail may exceed guest time even
+        // when the commands themselves finish in time. Check before any
+        // publication decision or guest-visible change.
+        let Some(intake) = self.plan_intake(&fetched, time.ticks(), &plan, cursor.current) else {
+            return false;
+        };
         let rdram_access = plan.rdram_access;
         if rdram_access && self.output == RdpOutput::Unavailable {
             return false;
@@ -953,13 +959,10 @@ impl Dpc {
         self.xbus = xbus;
         self.freeze = freeze;
         self.flush = flush;
-        let arrivals = self.schedule_intake(&fetched, time.ticks(), plan.through, cursor.current);
+        self.commit_intake(intake, time.ticks());
         // Even an empty or frozen new transfer ends the preceding group.
         if starts && transfers == 0 {
             self.intake_used = 0;
-        }
-        if let Some((first, framed)) = arrivals {
-            self.extend_cmd(command::busy(first, framed, plan.cmd_through));
         }
         self.load_through = plan.through;
         self.syncs.extend(plan.syncs);

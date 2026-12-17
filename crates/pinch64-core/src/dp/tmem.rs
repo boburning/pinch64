@@ -63,15 +63,16 @@ fn rcp(tick: u64) -> u32 {
     rcp_counter_clock(GuestTime::from_ticks(tick))
 }
 
-/// The TMEM_BUSY interval of an upload whose service spans `service`.
-/// Loads whose service is at most RISE_TICKS - FALL_TICKS (a LoadBlock of
-/// 40 bytes or less), or past the end of guest time, get none.
-pub(super) fn busy(service: std::ops::Range<u64>) -> Option<Busy> {
-    let busy = Busy {
-        rise: service.start.checked_add(RISE_TICKS)?,
-        fall: service.end.checked_add(FALL_TICKS)?,
-    };
-    (busy.rise < busy.fall).then_some(busy)
+/// A short upload (a LoadBlock of 40 bytes or less) has no window.
+/// Any nonempty window must fit in guest time along with the upload.
+pub(super) fn plan_window(uploads: &mut Vec<Busy>, service: std::ops::Range<u64>) -> Option<()> {
+    if service.end - service.start > RISE_TICKS - FALL_TICKS {
+        uploads.push(Busy {
+            rise: service.start.checked_add(RISE_TICKS)?,
+            fall: service.end.checked_add(FALL_TICKS)?,
+        });
+    }
+    Some(())
 }
 
 impl Dpc {

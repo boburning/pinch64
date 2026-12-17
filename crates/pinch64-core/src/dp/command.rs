@@ -44,11 +44,11 @@ pub(super) struct Busy {
 /// The CMD_BUSY interval of a write whose first fetched doubleword arrives
 /// at `first`, whose last framed command issues by `issued` and whose last
 /// framed doubleword arrives at `framed`.
-pub(super) fn busy(first: u64, framed: u64, issued: u64) -> Busy {
-    Busy {
+pub(super) fn busy(first: u64, framed: u64, issued: u64) -> Option<Busy> {
+    Some(Busy {
         rise: first,
-        fall: issued.max(framed.saturating_add(COMMAND_TICKS)),
-    }
+        fall: issued.max(framed.checked_add(COMMAND_TICKS)?),
+    })
 }
 
 impl Dpc {
@@ -206,8 +206,8 @@ mod tests {
             assert_eq!(busy_ticks(&dpc, 0..300), expected, "{later}");
         }
         let mut dpc = host();
-        dpc.extend_cmd(busy(10, 20, 0));
-        dpc.extend_cmd(busy(24, 30, 0));
+        dpc.extend_cmd(busy(10, 20, 0).unwrap());
+        dpc.extend_cmd(busy(24, 30, 0).unwrap());
         assert_eq!(busy_ticks(&dpc, 0..100), (10..34).collect::<Vec<_>>());
     }
 
@@ -225,15 +225,15 @@ mod tests {
             ..Dpc::default()
         };
         let mut busy = open.clone();
-        busy.extend_cmd(super::busy(40, 56, 0));
+        busy.extend_cmd(super::busy(40, 56, 0).unwrap());
         let mut later = open.clone();
-        later.extend_cmd(super::busy(45, 56, 0));
+        later.extend_cmd(super::busy(45, 56, 0).unwrap());
         // A pending or running interval reaches the digest; a passed rise
         // is the same state, and a finished interval leaves no trace.
         assert_ne!(digest(&busy, 30), digest(&open, 30));
         assert_ne!(digest(&busy, 30), digest(&later, 30));
         let mut longer = open.clone();
-        longer.extend_cmd(super::busy(40, 58, 0));
+        longer.extend_cmd(super::busy(40, 58, 0).unwrap());
         assert_ne!(digest(&busy, 50), digest(&longer, 50));
         assert_eq!(digest(&busy, 50), digest(&later, 50));
         assert_ne!(digest(&busy, 59), digest(&open, 59));
@@ -247,7 +247,7 @@ mod tests {
         assert_eq!(busy.snapshot(GuestTime::from_ticks(59)).cmd, busy.cmd);
         // A reset DPC with a pending interval is not in its reset state.
         let mut reset = Dpc::default();
-        reset.extend_cmd(super::busy(40, 56, 0));
+        reset.extend_cmd(super::busy(40, 56, 0).unwrap());
         assert_ne!(digest(&reset, 59), digest(&Dpc::default(), 59));
         // Restore checks: nonempty, ordered and separated intervals.
         let restored = |intervals: &[[u64; 2]]| Dpc {
@@ -275,8 +275,8 @@ mod tests {
             pipe_open: true,
             ..Dpc::default()
         };
-        dpc.extend_cmd(busy(10, 16, 0));
-        dpc.extend_cmd(busy(40, 56, 0));
+        dpc.extend_cmd(busy(10, 16, 0).unwrap());
+        dpc.extend_cmd(busy(40, 56, 0).unwrap());
         assert!(dpc.valid_cmd());
         for now in [16, 20, 30, 45, 56, 60] {
             let mut retired = dpc.clone();
