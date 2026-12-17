@@ -17,7 +17,7 @@ use cranelift_module::{Module, ModuleError, default_libcall_names};
 pub mod block;
 pub mod rsp;
 
-/// Only a failed publication rules out further CPU compilation on this engine.
+/// Only a failed publication rules out further compilation on this engine.
 /// Rejection during validation or lowering is specific to the attempted plan.
 #[derive(Debug, Eq, PartialEq)]
 pub enum CompileError {

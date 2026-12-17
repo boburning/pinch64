@@ -15,7 +15,7 @@ use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use cranelift_jit::JITModule;
 use cranelift_module::{FuncId, Module};
 
-use super::{Allocation, host_module};
+use super::{Allocation, CompileError, finish_code, host_module};
 
 mod vectors;
 pub use vectors::{Comparison, Logic, ProductKind, Vector, VectorOp};
@@ -303,22 +303,13 @@ pub struct CompiledBlock {
 }
 
 impl CompiledBlock {
-    pub fn compile(operations: &[Operation]) -> Result<Self, String> {
+    pub fn compile(operations: &[Operation]) -> Result<Self, CompileError> {
         let mut allocation = host_module()?;
         let module = allocation.0.as_mut().expect("new module");
         let mut context = module.make_context();
         let mut frontend = FunctionBuilderContext::new();
-        let (id, refresh_banks) = define(module, &mut context, &mut frontend, operations)?;
-        let code_bytes = context
-            .compiled_code()
-            .expect("defined function")
-            .code_buffer()
-            .len();
-        module.clear_context(&mut context);
-        module
-            .finalize_definitions()
-            .map_err(|error| error.to_string())?;
-        let address = module.get_finalized_function(id);
+        let (id, refresh_banks) = lower(module, &mut context, &mut frontend, operations)?;
+        let (address, code_bytes) = finish_code(module, id, &mut context)?;
         // SAFETY: This finalized function has exactly the Entry signature
         // using the native platform ABI. Allocation owns it for all calls.
         let entry = unsafe { std::mem::transmute::<*const u8, Entry>(address) };
@@ -377,9 +368,9 @@ impl CompiledBlock {
     }
 }
 
-/// Define the function and report whether its callbacks must refresh
+/// Lower the function and report whether its callbacks must refresh
 /// the frame. The same decision governs the generated reloads.
-fn define(
+fn lower(
     module: &mut JITModule,
     context: &mut Context,
     frontend: &mut FunctionBuilderContext,
@@ -635,9 +626,6 @@ fn define(
     builder.ins().return_(&[result]);
     builder.seal_all_blocks();
     builder.finalize(target);
-    module
-        .define_function(id, context)
-        .map_err(|error| error.to_string())?;
     Ok((id, refresh_banks))
 }
 
@@ -1546,7 +1534,8 @@ mod tests {
                     element: i as u8,
                 })
             });
-            define(module, &mut context, &mut frontend, &operations).unwrap();
+            let (id, _) = lower(module, &mut context, &mut frontend, &operations).unwrap();
+            module.define_function(id, &mut context).unwrap();
             let relocs = context.compiled_code().unwrap().buffer.relocs();
             assert!(relocs.is_empty(), "{op:?} {relocs:?}");
         }
@@ -1576,7 +1565,10 @@ mod tests {
 
     #[test]
     fn status_is_a_live_input_across_host_calls() {
-        assert!(CompiledBlock::compile(&[Operation::ReadStatus { output: 32 }]).is_err());
+        assert!(matches!(
+            CompiledBlock::compile(&[Operation::ReadStatus { output: 32 }]),
+            Err(CompileError::Code(_))
+        ));
         let block = CompiledBlock::compile(&[
             Operation::ReadStatus { output: 31 },
             Operation::Call {
