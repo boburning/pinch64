@@ -865,23 +865,31 @@ agrees on source ordering for these two forms.
 In the full CPU profile, a J, JAL, JR, JALR or non-likely relative branch
 in a taken transfer's delay slot uses the outer target as its own delay
 slot. That first outer-target word runs, then a taken inner transfer
-redirects; an untaken inner branch continues one word past it. A relative
-inner branch counts its displacement from the outer target, and an inner
-link names the outer target plus four. [Accu64 row 2320](https://github.com/rcombs/Accu64/blob/165a09e81f4a26b0ef8cfff1f70ca0d927dbdf70/src/cpu_flow_semantics.c)
+redirects. A relative inner branch counts its displacement from the outer
+target, and an inner link names the outer target plus four.
+[Accu64 row 2320](https://github.com/rcombs/Accu64/blob/165a09e81f4a26b0ef8cfff1f70ca0d927dbdf70/src/cpu_flow_semantics.c)
 checks this on silicon ([qualification](https://github.com/rcombs/Accu64/blob/165a09e81f4a26b0ef8cfff1f70ca0d927dbdf70/docs/qualification/nemu-completion.md)):
 J, JAL, JR and JALR outers crossed with J, JAL, JR, JALR, taken BEQ and
 untaken BNE inners, with a wrong-base marker for the relative branch.
+Rows 2323 and 2324 there also expect a JR in a JR's slot to redirect
+across mapped pages, although their source comment still calls it ignored.
 The [pinned Nemu J, JAL, JR, JALR](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/jumps/j_and_jal.rs)
 and [BEQ and BGEZAL probes](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/jumps/conditionals.rs)
-agree, including the untaken BEQ and BGEZAL of #391. Their chained
-layouts cannot tell this from an ignored inner jump, which Pinch64
-modeled before. The displaced word runs with the inner transfer as its
-pending branch. EPC and BD for an exception there are unmeasured, so a
-fault or watch match stops with an unsupported exit, and an interrupt
-waits for the next instruction. Likely inner branches, a direct inner
-jump whose outer target lies in another 256 MiB region, and jumps after
-an untaken outer stay unsupported. The pending record cannot tell an
-untaken outer from a taken one whose target is the next word.
+agree, including the untaken BEQ and BGEZAL of #391; their taken BGEZAL
+fixes the displacement base at the outer target. The chained Nemu layouts
+cannot tell this from an ignored inner jump, which Pinch64 modeled before.
+An untaken inner branch continues one word past the outer target. That
+is inferred: in both sources the lexical successor slides into the same
+markers. BC1T and BC1F share the conditional path without direct evidence.
+
+The displaced word runs with the inner transfer as its pending branch.
+EPC and BD for an exception there are unmeasured, so a fault or watch
+match stops with an unsupported exit before its fetch fill shows, and an
+interrupt waits for the next instruction. Likely inner branches, a third
+transfer in a displaced slot, a J or JAL whose outer target lies in
+another 256 MiB region than the next PC, and jumps after an untaken outer
+stay unsupported. The pending record cannot tell an untaken outer from a
+taken one whose target is the next word.
 
 A non-likely relative branch can also execute in a full-profile delay slot
 when the prior branch's recorded successor is the sequential next PC.

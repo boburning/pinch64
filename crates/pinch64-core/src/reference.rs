@@ -214,7 +214,9 @@ impl Machine {
             // A newly unmasked request leaves one ordinary successor.
             // Keep it out of every batch, including a jump's resume PC.
             let deferred = self.cpu_stall.is_some_and(|s| s.interrupt_delay);
-            let may_batch = !INTEGER_IR && !deferred;
+            // A displaced slot word also holds a ready interrupt back.
+            let displaced = self.displaced_slot();
+            let may_batch = !INTEGER_IR && !deferred && !displaced;
             // Evaluating every RCP source is costly; skip it when COP0 would
             // ignore the line anyway.
             let rcp_interrupt = self
@@ -226,7 +228,6 @@ impl Machine {
                 } else {
                     self.cached_rcp_interrupt_requested()
                 };
-            let displaced = self.displaced_slot();
             if let Some(cop0) = self.cop0.as_mut()
                 && !deferred
                 && !displaced
@@ -343,15 +344,11 @@ impl Machine {
                     }
                 }
                 Err(exit) => {
-                    let displaced = self.displaced_slot();
                     let (ExecutionExit::AddressError { address, access }, Some(cop0)) =
                         (exit, self.cop0.as_mut())
                     else {
                         break exit;
                     };
-                    if displaced {
-                        break ExecutionExit::UnsupportedAddress { address, access };
-                    }
                     cop0.enter_address_error(&self.cpu, address, access);
                     self.cpu.pc = cop0.general_vector();
                     self.flush_cpu_pipeline();
@@ -515,6 +512,7 @@ impl Machine {
                 IntegerEffect::Jump { target, link } => self.jump(
                     target,
                     link,
+                    matches!(instruction >> 26, 0x02 | 0x03),
                     ExecutionExit::UnsupportedInstruction { word: instruction },
                 ),
                 IntegerEffect::Branch {
@@ -616,6 +614,19 @@ impl Machine {
         } else {
             self.execute(instruction)
         };
+        // EPC and BD are unmeasured in a displaced slot. Stop there before
+        // the fetch's cache fill or RDRAM row change becomes visible.
+        let flow = match flow {
+            Ok(InstructionFlow::GeneralException { .. }) if self.displaced_slot() => {
+                Err(ExecutionExit::UnsupportedInstruction { word: instruction })
+            }
+            Err(ExecutionExit::AddressError { address, access })
+                if self.cop0.is_some() && self.displaced_slot() =>
+            {
+                Err(ExecutionExit::UnsupportedAddress { address, access })
+            }
+            flow => flow,
+        };
         if matches!(
             flow,
             Err(ExecutionExit::UnsupportedInstruction { .. }
@@ -684,9 +695,6 @@ impl Machine {
                 // instruction. Charge its clock without fetching or retiring it.
                 self.charge_stall(1);
                 (target, None)
-            }
-            InstructionFlow::GeneralException { .. } if self.displaced_slot() => {
-                return Err(ExecutionExit::UnsupportedInstruction { word: instruction });
             }
             InstructionFlow::GeneralException {
                 code,
@@ -1729,7 +1737,7 @@ impl Machine {
             }
             0x02 | 0x03 => {
                 let target = direct_jump_target(self.cpu.pc, instruction & 0x03ff_ffff);
-                return self.jump(target, (opcode == 0x03).then_some(31), unsupported);
+                return self.jump(target, (opcode == 0x03).then_some(31), true, unsupported);
             }
             0x04 => return self.conditional_branch(base == target, false, signed, unsupported),
             0x05 => return self.conditional_branch(base != target, false, signed, unsupported),
@@ -2459,10 +2467,10 @@ impl Machine {
         }
         let value = match funct {
             0x08 if instruction & 0x001f_ffc0 == 0 => {
-                return self.jump(VirtualAddress(left), None, unsupported);
+                return self.jump(VirtualAddress(left), None, false, unsupported);
             }
             0x09 if instruction & 0x001f_07c0 == 0 && (rs != rd || self.cop0.is_some()) => {
-                return self.jump(VirtualAddress(left), Some(rd), unsupported);
+                return self.jump(VirtualAddress(left), Some(rd), false, unsupported);
             }
             0x0c if self.cop0.is_some() => {
                 return Ok(Self::software_exception(SoftwareException::Syscall));
@@ -2631,13 +2639,13 @@ impl Machine {
         &mut self,
         target: VirtualAddress,
         link: Option<usize>,
+        direct: bool,
         unsupported: ExecutionExit,
     ) -> Result<InstructionFlow, ExecutionExit> {
         let slot_address = self.slot_address();
-        // A J or JAL target keeps the high bits of the next PC rather
-        // than of the outer target. Leave a nested one that crosses a
-        // 256 MiB region unsupported.
-        if (slot_address ^ self.cpu.pc.0.wrapping_add(4)) >> 28 != 0 {
+        // Which address supplies a nested J or JAL's region bits is
+        // unmeasured. Stop when the outer target and the next PC differ.
+        if direct && (slot_address ^ self.cpu.pc.0.wrapping_add(4)) >> 28 != 0 {
             return Err(unsupported);
         }
         let slot = self.delay_slot(target.0, false, true, unsupported)?;
@@ -2649,8 +2657,8 @@ impl Machine {
 
     /// The address of the delay slot a transfer at PC would own. In a
     /// taken transfer's slot it is that transfer's target: Accu64 165a09e
-    /// rows 2320–2322 (docs/qualification/nemu-completion.md, silicon
-    /// controls) show a taken inner jump or branch executing the first
+    /// row 2320 (docs/qualification/nemu-completion.md, silicon controls)
+    /// shows a taken inner jump or branch executing the first
     /// outer-target instruction before redirecting, a relative inner
     /// branch taking the outer target as its PC base and an inner link
     /// naming the outer target plus four.
@@ -2677,10 +2685,12 @@ impl Machine {
         unsupported: ExecutionExit,
     ) -> Result<DelaySlot, ExecutionExit> {
         // A transfer in an untaken branch's slot owns the next word as its
-        // slot. A jump there, and a likely branch in either kind of live
-        // slot, stay unsupported: no evidence covers them.
+        // slot. A jump there, a likely branch in either kind of live slot
+        // and a third transfer in a displaced slot stay unsupported: no
+        // evidence covers them.
         if let Some(prior) = self.cpu.delay_slot
             && (self.cop0.is_none()
+                || self.displaced_slot()
                 || if prior.resume_pc.0 == self.cpu.pc.0.wrapping_add(4) {
                     !allow_sequential_chain
                 } else {
@@ -4183,8 +4193,11 @@ impl Machine {
         self.access_address(address, width, access)
             .inspect_err(|exit| {
                 let timed = match exit {
+                    // A displaced slot stops instead of delivering.
                     ExecutionExit::AddressError { .. } => {
-                        self.cop0.is_some() && !address.0.is_multiple_of(width as u64)
+                        self.cop0.is_some()
+                            && !address.0.is_multiple_of(width as u64)
+                            && !self.displaced_slot()
                     }
                     ExecutionExit::TlbFaultDelivered {
                         fault: TlbFault::Miss,
