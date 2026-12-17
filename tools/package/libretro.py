@@ -670,27 +670,32 @@ def finish(source, library, env, commit, module_commit, epoch, work, out_dir):
     return out, digest, manifest, symbols
 
 
-def first_difference(first, second):
-    """Where two zips first differ, with the printable text around it, to
-    find the build path or other input that leaked."""
+def first_difference(first, second, regions=6):
+    """Where two zips' entries differ, with the printable text around the
+    first few differing regions, to find the input that leaked."""
     with zipfile.ZipFile(first) as a, zipfile.ZipFile(second) as b:
         if a.namelist() != b.namelist():
             return f"entries {a.namelist()} and {b.namelist()}"
+        found = []
         for name in a.namelist():
             x, y = a.read(name), b.read(name)
             if x == y:
                 continue
-            at = next((i for i, (p, q) in enumerate(zip(x, y)) if p != q), min(len(x), len(y)))
+            found.append(f"{name} ({len(x)} and {len(y)} bytes)")
+            at, shown = 0, 0
+            while shown < regions:
+                at = next((i for i in range(at, min(len(x), len(y))) if x[i] != y[i]), None)
+                if at is None:
+                    break
 
-            def text(data):
-                window = data[max(0, at - 64):at + 64]
-                return "".join(chr(c) if 32 <= c < 127 else "." for c in window)
+                def text(data):
+                    window = data[max(0, at - 48):at + 48]
+                    return "".join(chr(c) if 32 <= c < 127 else "." for c in window)
 
-            return (
-                f"{name} ({len(x)} and {len(y)} bytes) first differs at {at}: "
-                f"{text(x)!r} / {text(y)!r}"
-            )
-    return "no entry differs"
+                found.append(f"  at {at}: {text(x)!r} / {text(y)!r}")
+                shown += 1
+                at += 128
+        return "\n".join(found) or "no entry differs"
 
 
 def report(out, digest, manifest):
@@ -761,7 +766,12 @@ def main():
                     repo, commit, epoch, other / "elsewhere/b", other / "out"
                 )
             if second != digest:
-                raise Failure(f"not reproducible: second build sha256 {second}")
+                raise Failure(
+                    f"not reproducible: second build sha256 {second}; "
+                    + first_difference(out, other / "out" / out.name)
+                    + "; symbols: "
+                    + first_difference(symbols[0], second_symbols[0])
+                )
             if second_symbols[1] != symbols[1]:
                 raise Failure(
                     f"not reproducible: second symbols sha256 {second_symbols[1]}; "
