@@ -357,7 +357,7 @@
       "kind": "retail",
       "label": "early-test",
       "summary": "Flew the opening of Corneria in Expert mode. The rest of the game is untried.",
-      "answer": "Too early to count on. The opening of one mission flies correctly on Linux. Finishing a mission, versus mode, saving, speed and sound are unchecked.",
+      "answer": "Too early to count on. The opening of one mission flies as expected on Linux. Finishing a mission, versus mode, saving, speed and sound are unchecked.",
       "sources": [
         "star-fox-64-us-expert-native",
         "star-fox-64-us-expert"
@@ -583,8 +583,8 @@
       "title": "N64brew Game Jam 2024",
       "kind": "homebrew",
       "label": "known-problem",
-      "summary": "Four players can join and score in one minigame, but with default save timing the next launch opens a crash-recovery prompt.",
-      "answer": "Fine for one sitting, with a catch. Four players joined and scored in 64Beats, in an automated Linux run and in RetroArch. With default save timing the game acts as if it crashed when you come back, and choosing Yes at that prompt led to an error screen in testing. Turning on buffered save writes avoided this.",
+      "summary": "Four players can join one minigame and two at a time scored, but with default save timing the next launch opens a crash-recovery prompt.",
+      "answer": "Fine for one sitting, with a catch. Four players joined 64Beats and two at a time scored, in an automated Linux run and in RetroArch. With default save timing the game acts as if it crashed when you come back, and choosing Yes at that prompt led to an error screen in testing. Turning on buffered save writes avoided this.",
       "sources": [
         "jam-64beats-four-players",
         "jam-64beats-retroarch",
