@@ -872,6 +872,26 @@ against the identical-slot control. An aggregate count cannot identify
 which generation ran. A later compilation at the same address must not
 count as reuse of an earlier rejected block.
 
+### Classify where fetched code came from
+
+`cartridge run --code-record FILE` lists the instruction-cache lines a run
+fetched and the cartridge loads before them
+([TESTING.md](../../docs/TESTING.md)). `code_origin.py` compares that
+record with the image that was run and prints counts only:
+
+```sh
+target/release/pinch64 cartridge run --render --fields 1200 \
+  --code-record "$work/code.jsonl" IMAGE.z64
+python3 -I tools/bench/code_origin.py "$work/code.jsonl" IMAGE.z64
+```
+
+A line is `loaded_verbatim` when the latest earlier load covering it copied
+the same bytes from the image, `loaded_then_changed` when that load's bytes
+were rewritten before the fetch, `image_elsewhere` when no load covers it but
+its bytes are in the image, and `not_in_image` otherwise. Loads from outside
+the image and partial coverage count as no load. The record holds game code,
+so keep it with other private inputs; the counts can be published.
+
 ### Recover capacity after instruction changes
 
 Check the two `replacement` markers above first. Then measure requests
