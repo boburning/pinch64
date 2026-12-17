@@ -18,45 +18,26 @@ SHARED_TEXTS = {
     "wasmtime-internal-core": "cranelift-codegen",
     "wasmtime-internal-jit-icache-coherence": "cranelift-codegen",
 }
-# Native renderer sources compiled into both packages, with the notices that cover them.
-NATIVE = [
-    # (component, version, license, notice in the checkout, name in the package)
-    (
-        "paraLLEl-RDP",
-        "export",
-        "MIT",
-        "crates/pinch64-rdp/generated/LICENSE-parallel-rdp",
-        "parallel-rdp.txt",
-    ),
-    (
-        "Granite",
-        "export",
-        "MIT",
-        "crates/pinch64-rdp/generated/LICENSE-Granite",
-        "granite.txt",
-    ),
-    (
-        "Vulkan-Headers (Copyright The Khronos Group Inc.)",
-        "export",
-        "Apache-2.0",
-        "crates/pinch64-rdp/generated/LICENSE-SPIRV-Tools",
-        "apache-2.0.txt",
-    ),
-    (
-        "Shader bank built with SPIRV-Tools (build tool only, no code linked)",
-        "see crates/pinch64-rdp/generated",
-        "Apache-2.0",
-        "crates/pinch64-rdp/generated/LICENSE-SPIRV-Tools",
-        "apache-2.0.txt",
-    ),
-    (
-        "Volk",
-        "vulkan-sdk-1.4.350.0",
-        "MIT",
-        "crates/pinch64-rdp/native/volk/LICENSE.md",
-        "volk.txt",
-    ),
-]
+# Notice texts for the native components of `native_components`, by bom-ref:
+# (notice in the checkout, name in the package's licenses/native/).
+NOTICES = {
+    "native:parallel-rdp-standalone": [
+        ("crates/pinch64-rdp/generated/LICENSE-parallel-rdp", "parallel-rdp.txt")
+    ],
+    "native:granite": [("crates/pinch64-rdp/generated/LICENSE-Granite", "granite.txt")],
+    # The generic Apache-2.0 text, kept beside the shader bank record.
+    "native:vulkan-headers": [
+        ("crates/pinch64-rdp/generated/LICENSE-SPIRV-Tools", "apache-2.0.txt")
+    ],
+    "native:volk": [("crates/pinch64-rdp/native/volk/LICENSE.md", "volk.txt")],
+    # Generated from paraLLEl-RDP's shaders and Granite's include files.
+    "native:shader-bank": [
+        ("crates/pinch64-rdp/generated/LICENSE-parallel-rdp", "parallel-rdp.txt"),
+        ("crates/pinch64-rdp/generated/LICENSE-Granite", "granite.txt"),
+    ],
+}
+# The Volk release in crates/pinch64-rdp/native/volk, checked against its header.
+VOLK_VERSION = "vulkan-sdk-1.4.350.0"
 LICENSE_FILE = re.compile(
     r"^(licen[cs]e|copying|notice|unlicense|copyright)", re.IGNORECASE
 )
@@ -171,18 +152,22 @@ def collect(source, env, module_commit, linked, notices, put):
             or "none in crate"
         )
         notices.append(f"| {name} (Rust crate) | {version} | {license_} | {listed} |")
-    # The Vulkan headers and the shader tool share one Apache text.
-    native = {}
-    for component, version, license_, path, name in NATIVE:
-        if name not in native:
-            put(f"licenses/native/{name}", (source / path).read_bytes())
-            native[name] = path
-        elif native[name] != path:
-            raise Failure(f"different notice sources for {name}")
-        if version == "export":
-            version = f"paraLLEl-RDP export {module_commit[:12]}"
+    written = {}
+    for component in native_components(source, module_commit):
+        if component["bom-ref"] not in NOTICES or len(component["licenses"]) != 1:
+            raise Failure(f"record the notice texts of {component['name']}")
+        texts = []
+        for path, name in NOTICES[component["bom-ref"]]:
+            if name not in written:
+                put(f"licenses/native/{name}", (source / path).read_bytes())
+                written[name] = path
+            elif written[name] != path:
+                raise Failure(f"licenses/native/{name} has two different sources")
+            texts.append(f"`licenses/native/{name}`")
+        (license_,) = component["licenses"]
         notices.append(
-            f"| {component} | {version} | {license_} | `licenses/native/{name}` |"
+            f"| {component['name']} | {component['version']} | "
+            f"{license_['expression']} | {', '.join(texts)} |"
         )
     rustc = tool_version(["rustc", "--version"], source, env)
     sysroot = Path(run(["rustc", "--print", "sysroot"], cwd=source, env=env).strip())
@@ -227,9 +212,8 @@ def native_components(source, module_commit):
     read from the checkout at `source`. Fails if a record no longer matches
     the files it describes."""
     patched = "Pinch64 applies the patches in crates/pinch64-rdp/native at build time."
-    header = (
-        source / "third_party/parallel-rdp-standalone/vulkan-headers/include/vulkan/vulkan_core.h"
-    ).read_text()
+    export = source / "third_party/parallel-rdp-standalone"
+    header = (export / "vulkan-headers/include/vulkan/vulkan_core.h").read_text(encoding="utf-8")
     complete = re.search(
         r"#define VK_HEADER_VERSION_COMPLETE VK_MAKE_API_VERSION\(0, (\d+), (\d+), VK_HEADER_VERSION\)",
         header,
@@ -237,10 +221,10 @@ def native_components(source, module_commit):
     patch = re.search(r"#define VK_HEADER_VERSION (\d+)", header)
     volk = re.search(
         r"#define VOLK_HEADER_VERSION (\d+)",
-        (source / "crates/pinch64-rdp/native/volk/volk.h").read_text(),
+        (source / "crates/pinch64-rdp/native/volk/volk.h").read_text(encoding="utf-8"),
     )
     bank = source / "crates/pinch64-rdp/generated"
-    record = (bank / "README.md").read_text()
+    record = (bank / "README.md").read_text(encoding="utf-8")
     inputs = re.search(
         r"slangmosh` at\s+`([0-9a-f]{40})` from paraLLEl-RDP\s+`([0-9a-f]{40})`", record
     )
@@ -251,9 +235,13 @@ def native_components(source, module_commit):
     bank_sha256 = hashlib.sha256((bank / "slangmosh.hpp").read_bytes()).hexdigest()
     if bank_sha256 != recorded[1]:
         raise Failure("crates/pinch64-rdp/generated/README.md does not record the current bank")
-    volk_version = next(version for name, version, *_ in NATIVE if name == "Volk")
-    if not volk_version.endswith(f".{volk[1]}.0"):
-        raise Failure(f"Volk {volk_version} does not match VOLK_HEADER_VERSION {volk[1]}")
+    if not VOLK_VERSION.endswith(f".{volk[1]}.0"):
+        raise Failure(f"Volk {VOLK_VERSION} does not match VOLK_HEADER_VERSION {volk[1]}")
+    exported = (export / "COMMIT").read_text(encoding="utf-8").strip()
+    if exported != upstream:
+        raise Failure(
+            f"the export is paraLLEl-RDP {exported}, but the shader bank record names {upstream}"
+        )
 
     def component(ref, name, version, license_, url, **extra):
         return {
@@ -281,7 +269,7 @@ def native_components(source, module_commit):
             "Apache-2.0", "https://github.com/KhronosGroup/Vulkan-Headers",
             copyright="Copyright The Khronos Group Inc.",
         ),
-        component("volk", "Volk", volk_version, "MIT", "https://github.com/zeux/volk"),
+        component("volk", "Volk", VOLK_VERSION, "MIT", "https://github.com/zeux/volk"),
         component(
             "shader-bank", "paraLLEl-RDP shader bank", upstream, "MIT",
             "https://github.com/Themaister/parallel-rdp",

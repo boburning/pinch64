@@ -208,6 +208,11 @@ def notices(work, sdk, info, env):
     ):
         put("licenses/SDL/" + name, (root / name).read_bytes())
     rows.append(f"| SDL | {sdl['version']} | Zlib, yuv2rgb BSD-3-Clause, HIDAPI GPL-3.0 | licenses/SDL/ |")
+    rows.append(
+        "\nThe renderer build applies the patches in crates/pinch64-rdp/native. The shader"
+        " bank's patches, including the SPIRV-Tools optimizer patch it was generated with,"
+        " are in crates/pinch64-rdp/generated."
+    )
     if not WINDOWS:
         rows.append("\nThe Linux build applies the PulseAudio and PipeWire patches in crates/pinch64-sdl.")
 
