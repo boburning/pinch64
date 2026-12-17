@@ -389,6 +389,8 @@ impl Rsp {
         self.dma.due_beat()
     }
 
+    // Keep the common countdown inside the tick loop, even in larger RSP builds.
+    #[inline]
     pub(crate) fn advance_dma(
         &mut self,
         dram: &mut [u8],
