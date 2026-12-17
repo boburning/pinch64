@@ -2002,6 +2002,28 @@ mod tests {
     }
 
     #[test]
+    fn load_reads_wrap_with_both_images() {
+        // RGBA32 color, 64 pixels wide and 4 lines tall, reaches 1,024
+        // bytes. Its base sits 512 bytes below the end of RDRAM, so the
+        // reach continues from address 0. Depth starts at 0x1000.
+        let images = PassImages {
+            color: (RDRAM - 512) as u32 | 2,
+            width: 64,
+            format: PassFormat::Rgba32,
+            depth: 0x1000,
+        };
+        let may_read = |address: u64, bytes| images.may_read((address, bytes), 4, RDRAM);
+        assert!(may_read(0x1f8, 8));
+        assert!(!may_read(0x200, 8));
+        assert!(may_read(RDRAM as u64 - 8, 8));
+        assert!(!may_read(RDRAM as u64 - 520, 8));
+        // A read address above the RDRAM size aliases the depth image.
+        assert!(may_read(2 * RDRAM as u64 + 0x1000 + 504, 8));
+        assert!(!may_read(0x1200, 8));
+        assert!(may_read(0x1000 - 8, 16));
+    }
+
+    #[test]
     fn a_far_load_cannot_hide_a_later_load_of_the_own_draw() {
         // Earlier uploads fill paraLLEl-RDP's TMEM upload queue, so a far
         // load in the second submission ends a merged pass before a load
