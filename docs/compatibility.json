@@ -624,6 +624,8 @@
           "body": "With default timing, each launch after playing opened a crash-recovery prompt. With buffered writes on while the save was written, the next launch reached the title. The option is off by default.",
           "sources": [
             "jam-restart",
+            "jam-recovery-choice",
+            "jam-restart-timed",
             "jam-restart-buffered"
           ]
         },
