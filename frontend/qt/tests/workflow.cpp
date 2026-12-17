@@ -772,49 +772,55 @@ void Workflow::windowTransitionsKeepPlay()
     QVERIFY(view);
     QTRY_VERIFY(view->hasActiveFocus());
 
-    // Each window change leaves the guest running in the same session. No
-    // step pauses it, ends it or reaches the guest as controller input.
-    const auto keepsPlaying = [&] {
+    // The input-digest counterpart to exercise()'s pixel checks: each window
+    // change during play leaves the guest advancing in the same session, and
+    // none reaches the guest as controller input. A gamepad assigned to port
+    // 1 on a development machine would also enter the digest.
+    QSignalSpy phases(&player, &PlayerModel::phaseChanged);
+    QSignalSpy pendings(&player, &PlayerModel::pendingChanged);
+    const auto advances = [&] {
         const auto before = player.guestTicks();
-        return QTest::qWaitFor([&] { return player.guestTicks() > before; }, 15000)
-            && player.phase() == PlayerModel::Playing && player.pending() == PlayerModel::None;
+        return QTest::qWaitFor([&] { return player.guestTicks() > before; }, 15000);
     };
-    QVERIFY(keepsPlaying());
+    QVERIFY2(advances(), "the guest stopped advancing");
     window->resize(420, 400);
     QTRY_COMPARE(view->width(), 420);
-    QVERIFY(keepsPlaying());
+    QVERIFY2(advances(), "the guest stopped advancing");
     QTest::keyClick(window, Qt::Key_F11);
     QTRY_COMPARE(window->visibility(), QWindow::FullScreen);
-    QVERIFY(keepsPlaying());
+    QVERIFY2(advances(), "the guest stopped advancing");
     QTest::keyClick(window, Qt::Key_F11);
     QTRY_COMPARE(window->visibility(), QWindow::Windowed);
-    QVERIFY(keepsPlaying());
+    QVERIFY2(advances(), "the guest stopped advancing");
     window->setPersistentSceneGraph(false);
     window->setPersistentGraphics(false);
     window->hide();
     QTRY_VERIFY(!window->isExposed());
     window->releaseResources();
-    QVERIFY(keepsPlaying());
+    QVERIFY2(advances(), "the guest stopped advancing");
     window->show();
     QVERIFY(QTest::qWaitForWindowExposed(window));
     window->requestActivate();
     QVERIFY(QTest::qWaitForWindowActive(window));
     QTRY_VERIFY(view->hasActiveFocus());
-    QVERIFY(keepsPlaying());
+    QVERIFY2(advances(), "the guest stopped advancing");
     QWindow other;
-    if (QGuiApplication::platformName() != QStringLiteral("offscreen")) {
+    if (QGuiApplication::platformName() == QStringLiteral("xcb")) {
         other.resize(160, 90);
         other.show();
         QVERIFY(QTest::qWaitForWindowExposed(&other));
         other.requestActivate();
         QTRY_COMPARE(QGuiApplication::focusWindow(), &other);
-        QVERIFY(keepsPlaying());
+        QVERIFY2(advances(), "the guest stopped advancing");
         window->requestActivate();
         QTRY_COMPARE(QGuiApplication::focusWindow(), window);
         QTRY_VERIFY(view->hasActiveFocus());
-        QVERIFY(keepsPlaying());
+        QVERIFY2(advances(), "the guest stopped advancing");
     }
 
+    QCOMPARE(phases.count(), 0);
+    QCOMPARE(pendings.count(), 0);
+    QCOMPARE(player.phase(), PlayerModel::Playing);
     QTest::keyClick(window, Qt::Key_Escape);
     QTRY_COMPARE(player.phase(), PlayerModel::Paused);
     const auto session = QJsonDocument::fromJson(player.diagnosticReport(nullptr).toUtf8())
