@@ -941,7 +941,7 @@ lines are not included. The command also prints the machine state digest.
 `--code-record FILE` writes the run's observed code as JSON lines, ordered by
 guest ticks: each `load` names a cartridge-to-RDRAM PI DMA (`cartridge`,
 `dram`, `length`) and each `line` is an instruction-cache fill (`physical`
-32-byte line and its `bytes`), once per distinct content. Addresses use the
+32-byte line and its `bytes`), once per distinct content (with `--code-stores`, once per distinct content and attribution). Addresses use the
 same `0x` hex as `memory[]`; bytes are lowercase hex. The command refuses an
 existing file before the first request. Uncached KSEG1 fetches and lines
 already cached when recording starts are not listed. `dropped` counts
@@ -953,9 +953,12 @@ classifies its lines against the image. Add `--code-stores` to also track CPU
 stores from boot: each `line` then has `stores`, eight entries, one per word,
 holding the PC (low 32 bits, `0x` hex) of the CPU store that wrote the word as
 fetched, or `null` when no tracked store wrote all four of its bytes with that
-value (DMA, RSP and cached-at-boot data, or a word changed since). The run
-stays on the stepped CPU path, so it is slower; see
-[`Machine::enable_code_store_record`](../crates/pinch64-core/src/code_record.rs).
+value: data written by DMA, the RSP or before recording began, a word changed
+since, and the cases the
+[core notes](../crates/pinch64-core/src/code_record.rs) name (addresses past
+RDRAM, chip aliases, MI Repeat). A later identical write or a restore can
+leave an older attribution. The run stays on the stepped CPU path, so it is
+slower, and native retirement cannot be required with it.
 
 For a scripted gameplay objective with a known RAM witness, add
 `--until-memory PHYSICAL:HEX`. For example, if the scenario's independently
@@ -1258,7 +1261,7 @@ the board's committed bytes at boot and after the last request), `eeprom_activit
 `save_written`, `paks` when accessories are mounted, `is_viewer` with
 `--is-viewer` and `sd_card` (`written_sectors`, `sha256` of the image with
 them applied, and `written` when export was requested) with `--sd-card`,
-and `code_record` (`lines`, `loads`, `dropped`, `written`) with `--code-record`.
+and `code_record` (`lines`, `loads`, `dropped`, `written`, `stores`) with `--code-record`.
 Opt-in native runs include the
 [`execution` counters](#opt-in-cranelift-cpu-diagnostic). Consumers ignore
 unknown fields. Removing or changing one needs a new version. Version 2 replaced version 1's per-field and halt

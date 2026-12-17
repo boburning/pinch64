@@ -224,6 +224,10 @@ enum CartridgeAction {
         /// Also track CPU stores from boot and give each recorded line's
         /// words the PC of the store that wrote them. The run stays on the
         /// stepped CPU path, so it is slower.
+        #[cfg_attr(
+            feature = "native-cpu",
+            arg(conflicts_with = "require_native_retirement")
+        )]
         #[arg(long, requires = "code_record")]
         code_stores: bool,
         /// Replay this per-field controller script, in the desktop's

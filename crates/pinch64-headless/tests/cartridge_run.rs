@@ -3359,7 +3359,8 @@ fn the_code_record_names_the_boot_load_and_the_lines_that_ran() {
         lines
             .iter()
             .all(|line| hex_u32(&line["physical"]).is_multiple_of(32)
-                && line["bytes"].as_str().unwrap().len() == 64)
+                && line["bytes"].as_str().unwrap().len() == 64
+                && line.get("stores").is_none())
     );
     assert_eq!(
         json["code_record"],
@@ -3368,6 +3369,7 @@ fn the_code_record_names_the_boot_load_and_the_lines_that_ran() {
             "loads": loads.len(),
             "dropped": 0,
             "written": true,
+            "stores": false,
         })
     );
     #[cfg(unix)]
@@ -3407,6 +3409,7 @@ fn code_stores_name_the_cpu_store_behind_built_code_and_none_for_loaded_code() {
         ],
     );
     assert!(output.status.success(), "{json}");
+    assert_eq!(json["code_record"]["stores"], true);
     let lines: Vec<Value> = std::fs::read_to_string(&record)
         .unwrap()
         .lines()

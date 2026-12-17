@@ -1131,6 +1131,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                     "loads": record.loads.len(),
                     "dropped": record.dropped,
                     "written": written,
+                    "stores": options.code_stores,
                 });
             }
             if let Some(sha256) = input_sha256 {
