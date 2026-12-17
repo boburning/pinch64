@@ -28,7 +28,6 @@ mod input;
 mod pacing;
 mod pak_space;
 mod ports;
-mod quality;
 #[cfg(feature = "rdp")]
 mod render;
 pub mod script;
@@ -56,7 +55,6 @@ pub use pinch64_rdp::{
     RetainedImage, ScanoutImage,
 };
 pub use ports::PortPresence;
-pub use quality::{QUALIFIED_SCALES, QualityReason, QualityStatus, SpeedLimit};
 #[cfg(feature = "rdp")]
 pub use render::{RenderError, Renderer};
 #[cfg(any(target_os = "linux", windows))]

@@ -321,16 +321,15 @@ QString PlayerModel::diagnosticReport(QQuickWindow *window) const
                 {QStringLiteral("sustained_over_budget"), m_view.sustainedOverBudget},
             });
         }
-        if (m_view.qualityScale != 0) {
-            session.insert(QStringLiteral("picture_quality"), QJsonObject{
-                {QStringLiteral("mode"), QStringLiteral("auto")},
-                {QStringLiteral("effective_scale"), qint64(m_view.qualityScale)},
-                {QStringLiteral("reason"), m_view.qualityReason == 1
-                    ? QStringLiteral("only_qualified_setting") : QStringLiteral("unknown")},
-                {QStringLiteral("limit"), m_view.speedLimit == 1
-                    ? QJsonValue(QStringLiteral("emulation_worker")) : QJsonValue(QJsonValue::Null)},
-            });
-        }
+        // Native 1x is the only qualified scale and nothing changes live
+        // (docs/GRAPHICS_STRATEGY.md), so no setting can relieve pressure.
+        session.insert(QStringLiteral("picture_quality"), QJsonObject{
+            {QStringLiteral("mode"), QStringLiteral("fixed")},
+            {QStringLiteral("scale"), 1},
+            {QStringLiteral("reason"), QStringLiteral("only_qualified_setting")},
+            {QStringLiteral("limit"), m_view.sustainedOverBudget
+                ? QJsonValue(QStringLiteral("no_picture_setting_helps")) : QJsonValue(QJsonValue::Null)},
+        });
         session.insert(QStringLiteral("active_paks"), accessories(installedPaks()));
         session.insert(QStringLiteral("expansion_conflict"), expansionConflict());
         session.insert(QStringLiteral("active_memory_mib"), expansionActive() ? 8 : 4);
@@ -1396,7 +1395,7 @@ void PlayerModel::poll(bool serviceIo)
     if (recoverySourceCleared || m_view.recovery != old.recovery
         || (m_cardRecovery && m_view.pending != old.pending)
         || m_view.problem != old.problem || m_view.audioUnavailable != old.audioUnavailable
-        || m_view.speedLimit != old.speedLimit
+        || m_view.sustainedOverBudget != old.sustainedOverBudget
         || std::memcmp(m_view.saveDigest, old.saveDigest, sizeof m_view.saveDigest) != 0
         || m_view.bufferedEeprom != old.bufferedEeprom
         || eepromWriteRejected() != (old.eepromWritesBusy != 0)

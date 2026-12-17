@@ -155,9 +155,6 @@ struct PinchView {
     std::uint64_t windowGuestNs;
     std::uint64_t windowWorkNs;
     bool sustainedOverBudget;
-    std::uint32_t qualityScale;
-    std::uint32_t qualityReason;
-    std::uint32_t speedLimit;
     PinchVulkanDevice vulkan;
     bool frameChanged;
     bool pauseOnDisconnect;

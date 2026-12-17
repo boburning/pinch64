@@ -1670,7 +1670,7 @@ ApplicationWindow {
         ? qsTr("This game requires the Expansion Pak. End the session, choose Auto in Game setup and reopen the game.") : ""
 
     readonly property string speedLimitNote:
-        qsTr("Running below full speed: this computer can’t keep up with the emulator here. No setting change would help.")
+        qsTr("Running below full speed. Pinch64 has no picture setting that would help.")
 
     footer: Label {
         objectName: "playStatus"
@@ -1811,8 +1811,10 @@ ApplicationWindow {
                 Label {
                     objectName: "pictureQuality"
                     Layout.fillWidth: true
-                    text: qsTr("Picture: native resolution · Auto, the only available setting")
-                        + (window.player.speedLimited ? "\n" + window.speedLimitNote : "")
+                    text: qsTr("Picture: native resolution, the only available setting")
+                        + (window.player.speedLimited
+                            ? "\n" + qsTr("Before pausing, the game was running below full speed. Pinch64 has no picture setting that would help.")
+                            : "")
                     color: Theme.secondary
                     wrapMode: Text.WordWrap
                     Accessible.role: Accessible.Paragraph

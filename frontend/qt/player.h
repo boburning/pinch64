@@ -198,8 +198,9 @@ public:
     void setPauseOnDisconnect(bool enabled);
     void setRequestedMemoryMiB(int requested);
     bool audioUnavailable() const { return m_view.audioUnavailable; }
-    // Sustained emulation pressure that no qualified setting can relieve.
-    bool speedLimited() const { return m_view.speedLimit != 0; }
+    // Native rendering is fixed, so no picture setting can relieve
+    // sustained worker pressure.
+    bool speedLimited() const { return m_view.sustainedOverBudget; }
     qulonglong fields() const { return m_view.fields; }
     qulonglong guestTicks() const { return m_view.guestTicks; }
     const QImage &frame() const { return m_frame; }
