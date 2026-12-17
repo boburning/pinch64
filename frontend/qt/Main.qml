@@ -63,21 +63,26 @@ ApplicationWindow {
         down: pressed || heldEnter !== 0
         onActiveFocusChanged: if (!activeFocus) heldEnter = 0
         onEnabledChanged: if (!enabled) heldEnter = 0
+        function releaseEnter(key: int) {
+            if (heldEnter === key) {
+                heldEnter = 0
+                click()
+            }
+        }
         Keys.onPressed: event => {
             if (event.key !== Qt.Key_Return && event.key !== Qt.Key_Enter)
                 return
             event.accepted = true
-            if (!event.isAutoRepeat && (event.modifiers === Qt.NoModifier || event.modifiers === Qt.KeypadModifier))
+            if (!event.isAutoRepeat && actionButton.activeFocus
+                    && (event.modifiers === Qt.NoModifier || event.modifiers === Qt.KeypadModifier))
                 actionButton.heldEnter = event.key
         }
         Keys.onReleased: event => {
             if (event.key !== Qt.Key_Return && event.key !== Qt.Key_Enter)
                 return
             event.accepted = true
-            if (!event.isAutoRepeat && actionButton.heldEnter === event.key) {
-                actionButton.heldEnter = 0
-                actionButton.click()
-            }
+            if (!event.isAutoRepeat)
+                actionButton.releaseEnter(event.key)
         }
     }
 
@@ -1633,6 +1638,7 @@ ApplicationWindow {
             readonly property ActionButton focusedAction: window.activeFocusItem as ActionButton
             onFocusedActionChanged: if (focusedAction) guardMenuEnter(focusedAction)
             onCancelMenuEnter: if (focusedAction) focusedAction.heldEnter = 0
+            onFinishMenuEnter: key => { if (focusedAction) focusedAction.releaseEnter(key) }
             Accessible.name: qsTr("Gameplay")
             Accessible.role: Accessible.Pane
             TapHandler { onTapped: gameView.forceActiveFocus(Qt.MouseFocusReason) }

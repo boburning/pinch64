@@ -188,6 +188,18 @@ and leaves destruction/recreation evidence to the native scene graph.
 The workflow uses Qt Quick's in-process picker for synthetic accept and
 cancel actions. Exercise the packaged platform picker through native UI.
 
+Offscreen key events cannot exercise the X11 keymap. Check the installed
+player on an isolated X11 display with both Return and keypad Enter.
+
+* Hold the key on **Resume game** past several repeats. Stay paused until
+  release, then resume once. Repeat with a brief switch to another window
+  and back while holding the key. This time release must leave play paused.
+* With repeat off and **Game setup** focused, suspend just the test player
+  in a debugger. Use XTest to tap the key, wait 100 ms, then hold it down
+  again. Resume event delivery. The first tap must have opened the panel
+  while the second key is still down. Release to close it. Repeat with
+  Ctrl held for the second press. This time the panel must stay open.
+
 For a development comparison with the reference CPU, configure a second
 build tree with `-DPINCH64_QT_NATIVE_CPU=ON -DPINCH64_QT_TESTS=ON`. Build
 and run the same workflow in that tree. This enables the experimental

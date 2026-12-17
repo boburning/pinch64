@@ -332,6 +332,7 @@ signals:
     void playerChanged();
     void windowFocusChanged();
     void cancelMenuEnter();
+    void finishMenuEnter(int key);
 
 protected:
     QSGNode *updatePaintNode(QSGNode *old, UpdatePaintNodeData *) override;
