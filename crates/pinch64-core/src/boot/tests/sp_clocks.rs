@@ -48,8 +48,11 @@ fn load_sample(bank: u32, count: u32, load: bool, spaced: bool) -> u64 {
     let mut body = step.repeat(count as usize);
     body.push(0);
     let mut program = vec![0; 48];
-    // Warm the entire body before the timed portion.
-    for (line, op) in program[..body.len().div_ceil(8)].iter_mut().enumerate() {
+    // Warm the same 37 lines even for the shorter arms. A different
+    // number of Fills could move the first LW to a different RCP phase,
+    // confounding the one-clock use contrast.
+    assert!(body.len() <= 37 * 8);
+    for (line, op) in program[..37].iter_mut().enumerate() {
         *op = 0xbdb4_00c0 + 32 * line as u32;
     }
     program.extend(&body);
@@ -143,7 +146,11 @@ fn an_idle_load_keeps_the_sample_across_an_event_and_restore() {
 }
 
 #[test]
-fn a_load_during_sp_dma_keeps_its_cost_as_the_dma_completes() {
+fn loads_before_and_after_an_sp_dma_beat_cost_the_same_as_idle_loads() {
+    // Accu64 ISD1 (DSV5 subset): before the beat of an RSP-issued transfer
+    // and after BUSY clears, a CPU DMEM LW takes 13-14 Count more than a
+    // NOP, the idle #1492 cost. Here the transfer comes from the CPU with
+    // the RSP halted (inferred).
     let mut machine = stall_probe(CACHED_CODE, &[0, 0, 0x8d09_0000, 0x8d0a_0000, 0]);
     machine.cpu.gpr[8] = 0xffff_ffff_a400_0800;
     install(&mut machine, DMEM + 0x800, &[0x1020_3040]);
@@ -155,12 +162,42 @@ fn a_load_during_sp_dma_keeps_its_cost_as_the_dma_completes() {
     assert!(sp.write_reg(PhysicalAddress(0x0404_0008), 7)); // one beat
     assert_eq!(run_probe(&mut machine, 1).retired, 1);
     assert_eq!(machine.cpu.gpr[9], 0x1020_3040);
-    assert_eq!(pending_stall(&machine), 38);
+    assert!(machine.rsp.as_ref().unwrap().dma_active());
+    // Issue at clock 46 (residue 1) and again at 75 (residue 0).
+    assert_eq!(pending_stall(&machine), 28);
     let sampled = machine.cpu.time.ticks();
+    // The beat lands during the first load's stall, before the second load.
     assert_eq!(run_probe(&mut machine, 1).retired, 1);
-    assert_eq!(machine.cpu.time.ticks(), sampled + 39);
+    assert!(!machine.rsp.as_ref().unwrap().dma_active());
+    assert_eq!(machine.cpu.time.ticks(), sampled + 29);
     assert_eq!(machine.cpu.gpr[10], 0x1122_3344);
     assert_eq!(pending_stall(&machine), 27);
+}
+
+#[test]
+fn a_running_rsp_leaves_the_load_cost_and_its_interlock_unchanged() {
+    // Accu64 ISD1 (DSV5 subset) runs the RSP throughout its CPU taps. The load-use
+    // clock follows #1491's idle measurement (inferred while running).
+    fn sample(release: bool) -> (u32, u64) {
+        let mut machine = stall_probe(CACHED_CODE, &[0, 0, 0x8d09_0000, 0x252a_0001, 0]);
+        machine.cpu.gpr[8] = 0xffff_ffff_a400_0800;
+        install(&mut machine, DMEM + 0x800, &[0x1020_3040]);
+        install(&mut machine, IMEM, &[0x1000_ffff, 0]); // b .
+        assert_eq!(run_probe(&mut machine, 2).retired, 2);
+        if release {
+            let sp = machine.rsp.as_mut().unwrap();
+            assert!(sp.write_reg(PhysicalAddress(0x0404_0010), 1)); // clear HALT
+        }
+        assert_eq!(run_probe(&mut machine, 1).retired, 1);
+        assert_eq!(machine.rsp.as_ref().unwrap().cpu_clock_active(), release);
+        let pending = pending_stall(&machine);
+        let sampled = machine.cpu.time.ticks();
+        assert_eq!(run_probe(&mut machine, 1).retired, 1);
+        assert_eq!(machine.cpu.gpr[10], 0x1020_3041);
+        (pending, machine.cpu.time.ticks() - sampled)
+    }
+    assert_eq!(sample(false), (28 + 1, 28 + 1 + 1));
+    assert_eq!(sample(true), sample(false));
 }
 
 #[test]
@@ -272,7 +309,7 @@ fn the_rsp_can_submit_again_in_the_tail_of_a_cpu_submission() {
 }
 
 #[test]
-fn narrow_loads_use_the_local_port_but_register_reads_and_stores_keep_the_base_cost() {
+fn narrow_loads_use_the_local_port_and_status_uses_the_register_port() {
     let mut machine = stall_probe(
         CACHED_CODE,
         &[
@@ -287,7 +324,9 @@ fn narrow_loads_use_the_local_port_but_register_reads_and_stores_keep_the_base_c
     machine.cpu.gpr[9] = 0xffff_ffff_a404_0000;
     install(&mut machine, DMEM + 0xa00, &[0x1234_fedc]);
     assert_eq!(run_probe(&mut machine, 1).retired, 1);
-    for stall in [27, 27, 38, 38] {
+    // Issue at clocks 45, 73, 102 and 141. The local SW retains
+    // its base cost. Only the halfword meets the slow read phase.
+    for stall in [27, 28, 38, 21] {
         assert_eq!(run_probe(&mut machine, 1).retired, 1);
         assert_eq!(pending_stall(&machine), stall);
     }

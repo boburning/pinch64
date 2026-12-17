@@ -55,7 +55,7 @@ fn i_type(opcode: u32, rs: u32, rt: u32, immediate: u32) -> u32 {
 fn word(random: &mut Random, index: u32) -> u32 {
     let (rs, rt, rd) = (random.register(), random.register(), random.register());
     let small_offset = (random.below(17) as i32 - 8) as u32;
-    match random.below(52) {
+    match random.below(53) {
         0..=9 => {
             let function = random.pick(&[
                 0x00, 0x02, 0x03, 0x04, 0x06, 0x07, 0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27,
@@ -129,6 +129,7 @@ fn word(random: &mut Random, index: u32) -> u32 {
                 UNKNOWN
             }
         }
+        39 => 0x4000_2000 | rt << 16, // MFC0 rt, SP_STATUS
         40..=51 => vector_word(random),
         _ => 0, // NOP
     }
@@ -214,7 +215,7 @@ fn compare(seed: u64, blocks: &mut Blocks) {
     let mut single = Blocks::interpreter();
     single.enable_issue_stats();
     let total = |s: RspIssueStats| s.generated + s.helpers + s.jumps + s.outside;
-    let start = total(blocks.issue_stats().unwrap());
+    let start = blocks.issue_stats().unwrap();
     for window in 0..40 {
         match random.below(12) {
             // Restore an earlier state, as a lead does, with its own IMEM.
@@ -249,9 +250,14 @@ fn compare(seed: u64, blocks: &mut Blocks) {
         let result = candidate.run_local_clocks(time, limit, blocks);
         assert_eq!(result, expected, "seed {seed}, window {window}");
         assert_eq!(
-            total(blocks.issue_stats().unwrap()) - start,
+            total(blocks.issue_stats().unwrap()) - total(start),
             single.issue_stats().unwrap().outside,
             "local issues at seed {seed}, window {window}"
+        );
+        assert_eq!(
+            blocks.issue_stats().unwrap().pairs - start.pairs,
+            single.issue_stats().unwrap().pairs,
+            "local pairs at seed {seed}, window {window}"
         );
         assert_eq!(
             digest(&candidate),
@@ -270,6 +276,16 @@ fn compare(seed: u64, blocks: &mut Blocks) {
     }
 }
 
+fn compare_cold_and_hot(seed: u64, blocks: &mut Blocks) {
+    compare(seed, blocks);
+    // Short random windows rarely reach the promotion threshold. Replay the
+    // same program and its restore points with eligible code one run away.
+    for code in blocks.code.iter_mut().flatten() {
+        code.until_promotion = code.until_promotion.min(1);
+    }
+    compare(seed, blocks);
+}
+
 fn enabled() -> Blocks {
     let mut blocks = Blocks::default();
     blocks.set_enabled(true);
@@ -283,10 +299,11 @@ fn compiled_blocks_match_the_interpreter_on_generated_microcode() {
     // must also be told apart by their IMEM words.
     let mut blocks = enabled();
     for seed in 0..300 {
-        compare(seed, &mut blocks);
+        compare_cold_and_hot(seed, &mut blocks);
     }
     let stats = blocks.stats();
     assert!(stats.compiled > 100, "{stats:?}");
+    assert!(stats.transfer_words > 0, "{stats:?}");
     assert!(stats.runs > 1000, "{stats:?}");
     assert!(stats.interpreted > 1000, "{stats:?}");
 }
@@ -301,9 +318,58 @@ fn compiled_blocks_match_the_interpreter_on_many_seeds() {
         .unwrap_or(20_000);
     let mut blocks = enabled();
     for seed in 0..seeds {
-        compare(seed, &mut blocks);
+        compare_cold_and_hot(seed, &mut blocks);
     }
     eprintln!("{:?}", blocks.stats());
+}
+
+#[test]
+fn status_in_a_branch_slot_samples_each_window_after_the_branch_decision() {
+    let mut rsp = Rsp::default();
+    for (index, word) in [
+        0x0022_0824, // AND r1, r1, r2
+        0x1420_fffe, // BNE r1, r0, 0
+        0x4001_2000, // MFC0 r1, SP_STATUS
+        BREAK,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert!(rsp.write_local_word(PhysicalAddress(0x0400_1000 + 4 * index as u32), word));
+    }
+    rsp.registers[1] = 0x80;
+    rsp.registers[2] = 0x80;
+    rsp.enable_cpu_clock();
+    assert!(rsp.write_reg(Rsp::SP_STATUS, 1));
+    let start = rsp.clone();
+    let mut blocks = enabled();
+
+    // First branch taken, status zero. The taken-slot idle clock and
+    // the remaining MFC0 interlock delay the next AND by two clocks.
+    // On reentry the branch falls through before its slot reads SIG0.
+    for (command, clocks, pc, status) in [(0, 3, 0, 0), (1 << 10, 5, 12, 0x80)] {
+        assert!(rsp.write_reg(Rsp::SP_STATUS, command));
+        let mut reference = rsp.clone();
+        assert_eq!(rsp.try_block(&mut blocks, clocks - 1), None);
+        assert_eq!(digest(&rsp), digest(&reference));
+        for _ in 0..clocks {
+            reference.cpu_clock_tick(&mut NoLocalDpc).unwrap();
+        }
+        assert_eq!(rsp.try_block(&mut blocks, clocks), Some(clocks));
+        assert_eq!((rsp.pc, rsp.registers[1]), (pc, status));
+        assert_eq!(digest(&rsp), digest(&reference));
+    }
+    assert_eq!((blocks.stats().compiled, blocks.stats().runs), (1, 2));
+
+    // Replacing only the slot must invalidate the cached plan. A status
+    // write, a semaphore or DPC read and a malformed move all stay out.
+    for slot in [0x4081_2000, 0x4001_3800, 0x4001_4000, 0x4001_2001] {
+        let mut different = start.clone();
+        assert!(different.write_local_word(PhysicalAddress(0x0400_1008), slot));
+        let before = digest(&different);
+        assert_eq!(different.try_block(&mut blocks, 100), None);
+        assert_eq!(digest(&different), before);
+    }
 }
 
 #[test]
@@ -383,6 +449,35 @@ fn a_block_takes_the_interpreters_clocks_and_exit_pipeline() {
 }
 
 #[test]
+fn jump_targets_and_taken_slot_waits_survive_a_slot_overwrite() {
+    let mut blocks = enabled();
+    for (word, r1, target, wait) in [
+        (0x0800_0009, 0, 36, true),      // J 36
+        (0x0020_0008, 0x1027, 36, true), // JR r1
+        (0x0020_0008, 0x2b, 40, true),
+        (0x1420_0008, 1, 36, true), // BNE r1, zero
+        (0x1420_0008, 0, 8, false),
+    ] {
+        let mut rsp = Rsp::default();
+        assert!(rsp.write_local_word(PhysicalAddress(0x0400_1000), word));
+        // The delay slot overwrites the branch input or jump register.
+        assert!(rsp.write_local_word(PhysicalAddress(0x0400_1004), 0x2401_000c));
+        rsp.registers[1] = r1;
+        rsp.enable_cpu_clock();
+        assert!(rsp.write_reg(Rsp::SP_STATUS, 1));
+        let mut single = rsp.clone();
+        assert_eq!(rsp.try_block(&mut blocks, 2), Some(2));
+        single.cpu_clock_tick(&mut NoLocalDpc).unwrap();
+        single.cpu_clock_tick(&mut NoLocalDpc).unwrap();
+        assert_eq!(digest(&rsp), digest(&single));
+        assert_eq!((rsp.pc, rsp.registers[1]), (target, 12));
+        rsp.cpu_clock_tick(&mut NoLocalDpc).unwrap();
+        assert_eq!(rsp.pc, if wait { target } else { target + 4 });
+    }
+    assert_eq!((blocks.stats().compiled, blocks.stats().runs), (3, 5));
+}
+
+#[test]
 fn issues_count_words_even_when_a_jump_emits_zero_or_two_operations() {
     let mut rsp = Rsp::default();
     let mut blocks = enabled();
@@ -414,7 +509,8 @@ fn issues_count_words_even_when_a_jump_emits_zero_or_two_operations() {
             generated: 3,
             helpers: 1,
             jumps: 1,
-            outside: 0
+            outside: 0,
+            pairs: 0,
         }
     );
 }
@@ -434,8 +530,9 @@ fn promote_only_matching_runs_and_replay_discarded_products() {
     let mut blocks = enabled();
 
     // Count both entry pipelines, including the one with a taken-slot wait.
+    // Allow one jump and slot, plus at most the initial idle clock.
     for _ in 1..2048 {
-        rsp.try_block(&mut blocks, 8).unwrap();
+        rsp.try_block(&mut blocks, 3).unwrap();
     }
     assert_eq!(rsp.vector.read_scalar(0, 0), 2047);
     assert_eq!(blocks.stats().compiled, 1);
@@ -445,25 +542,39 @@ fn promote_only_matching_runs_and_replay_discarded_products() {
     // A different slot at the same PC has its own cold plan.
     let mut different = rsp.clone();
     assert!(different.write_local_word(slot, 0x4a02_0807)); // VMUDH
-    different.try_block(&mut blocks, 8).unwrap();
+    different.try_block(&mut blocks, 3).unwrap();
     assert_eq!(different.vector.read_scalar(0, 0), 1);
     assert_eq!(blocks.stats().compiled, 2);
     assert_eq!(blocks.issue_stats().unwrap().helpers, 2048);
+    let cold = blocks.stats();
+    assert_eq!(
+        (cold.runs, cold.interpreted, cold.product_words),
+        (2048, 2048, 0)
+    );
 
     let before = rsp.clone();
     blocks.save_lead_issues();
-    rsp.try_block(&mut blocks, 8).unwrap();
+    rsp.try_block(&mut blocks, 3).unwrap();
     assert_eq!(rsp.vector.read_scalar(0, 0), 2048);
     assert_eq!(blocks.stats().compiled, 3);
     assert_eq!(blocks.issue_stats().unwrap().generated, 1);
     blocks.discard_lead_issues();
     assert_eq!(blocks.issue_stats().unwrap().generated, 0);
+    let discarded = blocks.stats();
+    assert_eq!(
+        (
+            discarded.runs,
+            discarded.interpreted,
+            discarded.product_words
+        ),
+        (2049, 2048, 1)
+    );
 
     let mut replay = before;
-    replay.try_block(&mut blocks, 8).unwrap();
+    replay.try_block(&mut blocks, 3).unwrap();
     assert_eq!(digest(&replay), digest(&rsp));
     let mut first = initial;
-    first.try_block(&mut blocks, 8).unwrap();
+    first.try_block(&mut blocks, 3).unwrap();
     assert_eq!(first.vector.read_scalar(0, 0), 1);
     let stats = blocks.stats();
     assert_eq!(
@@ -472,6 +583,7 @@ fn promote_only_matching_runs_and_replay_discarded_products() {
     );
     // Three host products include the discarded one. Only two committed.
     assert_eq!((stats.promotions, stats.product_words), (1, 3));
+    assert_eq!(stats.block_words, 2051 * 2); // jump and slot, including the discarded run
     assert_eq!(stats.segment_calls, 0);
     assert_eq!(
         blocks.issue_stats(),
@@ -480,17 +592,457 @@ fn promote_only_matching_runs_and_replay_discarded_products() {
             helpers: 2048,
             jumps: 2050,
             outside: 0,
+            pairs: 0,
         })
     );
     blocks.set_enabled(false);
     blocks.set_enabled(true);
-    first.try_block(&mut blocks, 8).unwrap();
+    assert_eq!(blocks.stats(), stats);
+    first.try_block(&mut blocks, 3).unwrap();
     assert_eq!(blocks.stats().interpreted, 2049);
+}
+
+#[test]
+fn carry_producers_publish_both_flag_halves_to_a_read_and_a_taken_slot() {
+    let mut rsp = Rsp::default();
+    let words = [
+        0x4a02_08d5, // VSUBC v3, v1, v2
+        0x4844_0000, // CFC2 r4, VCO
+        0x0800_0000, // J 0
+        0x4a02_0894, // VADDC v2, v1, v2
+    ];
+    for (i, word) in words.into_iter().enumerate() {
+        assert!(rsp.write_local_word(PhysicalAddress(0x0400_1000 + 4 * i as u32), word));
+    }
+    rsp.enable_cpu_clock();
+    assert!(rsp.write_reg(PhysicalAddress(0x0404_0010), 1));
+    let mut blocks = enabled();
+    for _ in 1..2048 {
+        rsp.try_block(&mut blocks, 7).unwrap();
+    }
+    // Extend the rsp_reference carry case to require both top flag bits.
+    let left = [0xffff, 0, 0x7fff, 0x8000, 0x8000, 0x7fff, 1, 0x1234];
+    let right = [1, 1, 1, 1, 0x8000, 0x7fff, 0xffff, 0xffff];
+    for lane in 0..8 {
+        rsp.vector.write_scalar(1, lane * 2, left[lane]);
+        rsp.vector.write_scalar(2, lane * 2, right[lane]);
+    }
+    rsp.vector.write_control(0, 0xffff);
+    rsp.vector.write_control(1, 0x5aa5);
+    rsp.vector.write_control(2, 0x65);
+    let mut replay = rsp.clone();
+    let mut ordinary = rsp.clone();
+    let before = blocks.issue_stats().unwrap();
+    blocks.save_lead_issues();
+    let clocks = rsp.try_block(&mut blocks, 7).unwrap();
+    blocks.discard_lead_issues();
+    assert_eq!(blocks.issue_stats(), Some(before));
+    assert_eq!(replay.try_block(&mut blocks, clocks), Some(clocks));
+    for _ in 0..clocks {
+        ordinary.cpu_clock_tick(&mut NoLocalDpc).unwrap();
+    }
+    assert_eq!(digest(&rsp), digest(&ordinary));
+    assert_eq!(digest(&replay), digest(&ordinary));
+
+    // Lanes 1, 6 and 7 borrow. Only 4 and 5 compare equal.
+    assert_eq!(rsp.registers[4], 0xffff_cfc2);
+    assert_eq!(rsp.vector.read_control(0), 0x00d1); // carry in 0, 4, 6, 7
+    assert_eq!(rsp.vector.read_control(1), 0x5aa5);
+    assert_eq!(rsp.vector.read_control(2), 0x65);
+    let difference = [0xfffe, 0xffff, 0x7ffe, 0x7fff, 0, 0, 2, 0x1235];
+    let sum = [0, 1, 0x8000, 0x8001, 0, 0xfffe, 0, 0x1233];
+    assert!(rsp.vector.execute(0x4b40_001d)); // VSAR v0, ACC_LO
+    for lane in 0..8 {
+        assert_eq!(rsp.vector.read_scalar(3, lane * 2) as u16, difference[lane]);
+        assert_eq!(rsp.vector.read_scalar(2, lane * 2) as u16, sum[lane]);
+        assert_eq!(rsp.vector.read_scalar(0, lane * 2) as u16, sum[lane]);
+    }
+    let generated = if cfg!(target_arch = "x86_64") { 2 } else { 0 };
+    assert_eq!(blocks.stats().sum_words, generated * 2); // includes discarded lead
+    let committed = blocks.issue_stats().unwrap();
+    let read = u64::from(super::VectorByte::SUPPORTED);
+    assert_eq!(blocks.stats().move_words, 2 * read);
+    assert_eq!(committed.generated - before.generated, generated + read);
+    assert_eq!(committed.helpers - before.helpers, 3 - generated - read);
+}
+
+#[test]
+fn compare_forwards_ties_to_merge_and_publishes_vcc_in_the_slot() {
+    // As in rsp_reference::vector_comparisons_use_vco_and_merge_replays_live_vcc,
+    // the first four lanes tie with neither, low, high and both VCO bits set.
+    let left = [5, 5, 5, 5, 0x8000, 0x7fff, 0xffff, 0];
+    let right = [5, 5, 5, 5, 0x7fff, 0x8000, 0, 0xffff];
+    for (function, flags, tail) in [
+        (0x20, 0x58, [0x8000, 0x8000, 0xffff, 0xffff]), // VLT
+        (0x21, 0x03, [0x7fff, 0x8000, 0, 0xffff]),      // VEQ
+        (0x22, 0xfc, [0x8000, 0x7fff, 0xffff, 0]),      // VNE
+        (0x23, 0xa7, [0x7fff, 0x7fff, 0, 0]),           // VGE
+    ] {
+        let mut rsp = Rsp::default();
+        let words = [
+            0x4a02_08c0 | function, // compare v3, v1, v2
+            0x4b02_20a7,            // VMRG v2, v4, v2[0]
+            0x0800_0000,            // J 0
+            0x4844_0800,            // CFC2 r4, VCC
+        ];
+        for (i, word) in words.into_iter().enumerate() {
+            assert!(rsp.write_local_word(PhysicalAddress(0x0400_1000 + 4 * i as u32), word));
+        }
+        rsp.enable_cpu_clock();
+        assert!(rsp.write_reg(PhysicalAddress(0x0404_0010), 1));
+        let mut blocks = enabled();
+        for _ in 1..2048 {
+            rsp.try_block(&mut blocks, 7).unwrap();
+        }
+        for lane in 0..8 {
+            rsp.vector.write_scalar(1, lane * 2, left[lane]);
+            rsp.vector.write_scalar(2, lane * 2, right[lane]);
+            rsp.vector.write_scalar(4, lane * 2, 0x1234);
+        }
+        rsp.vector.write_control(0, 0xfcfa);
+        rsp.vector.write_control(1, 0x81a5);
+        rsp.vector.write_control(2, 0x65);
+        let mut ordinary = rsp.clone();
+        let before = blocks.issue_stats().unwrap();
+        blocks.save_lead_issues();
+        let clocks = rsp.clone().try_block(&mut blocks, 7).unwrap();
+        blocks.discard_lead_issues();
+        assert_eq!(blocks.issue_stats(), Some(before));
+        assert_eq!(rsp.try_block(&mut blocks, clocks), Some(clocks));
+        for _ in 0..clocks {
+            ordinary.cpu_clock_tick(&mut NoLocalDpc).unwrap();
+        }
+        assert_eq!(digest(&rsp), digest(&ordinary));
+        assert_eq!(rsp.registers[4], flags);
+        assert_eq!(rsp.vector.read_control(0), 0);
+        assert_eq!(rsp.vector.read_control(1), flags);
+        assert_eq!(rsp.vector.read_control(2), 0x65);
+        assert!(rsp.vector.execute(0x4b40_001d)); // VSAR v0, ACC_LO
+        for (lane, value) in [5; 4].into_iter().chain(tail).enumerate() {
+            let selected = if flags & (1 << lane) != 0 { 0x1234 } else { 5 };
+            assert_eq!(rsp.vector.read_scalar(3, lane * 2) as u16, value);
+            assert_eq!(rsp.vector.read_scalar(2, lane * 2), selected);
+            assert_eq!(rsp.vector.read_scalar(0, lane * 2), selected);
+        }
+        let generated = if cfg!(target_arch = "x86_64") { 2 } else { 0 };
+        assert_eq!(blocks.stats().select_words, generated * 2); // includes discarded lead
+        let after = blocks.issue_stats().unwrap();
+        let read = u64::from(super::VectorByte::SUPPORTED);
+        assert_eq!(blocks.stats().move_words, 2 * read);
+        assert_eq!(after.generated - before.generated, generated + read);
+        assert_eq!(after.helpers - before.helpers, 3 - generated - read);
+    }
+}
+
+#[test]
+fn logic_and_a_move_publish_different_lanes_through_a_discarded_lead() {
+    let mut rsp = Rsp::default();
+    let words = [
+        0x4b82_08ac, // VXOR v2, v1, v2[4] overwrites the broadcast source
+        0x4b40_00dd, // VSAR v3, ACC_LO
+        0x4a42_e8b3, // VMOV v2[5], v2[4] with lane field 29
+        0x0800_0000, // J 0
+        0x4b40_011d, // VSAR v4, ACC_LO in the slot
+    ];
+    for (i, word) in words.into_iter().enumerate() {
+        assert!(rsp.write_local_word(PhysicalAddress(0x0400_1000 + 4 * i as u32), word));
+    }
+    rsp.enable_cpu_clock();
+    assert!(rsp.write_reg(PhysicalAddress(0x0404_0010), 1));
+    let mut blocks = enabled();
+    for _ in 1..2048 {
+        rsp.try_block(&mut blocks, 9).unwrap();
+    }
+    assert_eq!(blocks.stats().promotions, 0);
+    rsp.vector.write_scalar(1, 8, 0x1111);
+    rsp.vector.write_scalar(1, 10, 0x2222);
+    rsp.vector.write_scalar(1, 12, 0xcc33);
+    rsp.vector.write_scalar(2, 8, 0x0405);
+    rsp.vector.write_control(0, 0x81a5);
+    rsp.vector.write_control(1, 0x8103);
+    rsp.vector.write_control(2, 0x65);
+    let before = blocks.issue_stats().unwrap();
+    blocks.save_lead_issues();
+    let clocks = rsp.clone().try_block(&mut blocks, 9).unwrap();
+    blocks.discard_lead_issues();
+    assert_eq!(blocks.issue_stats(), Some(before));
+    let mut ordinary = rsp.clone();
+    assert_eq!(rsp.try_block(&mut blocks, clocks), Some(clocks));
+    for _ in 0..clocks {
+        ordinary.cpu_clock_tick(&mut NoLocalDpc).unwrap();
+    }
+    assert_eq!(digest(&rsp), digest(&ordinary));
+    // VMOV duplicates even lanes in ACC_LO but only replaces lane 5 in v2.
+    assert_eq!(rsp.vector.read_scalar(3, 10), 0x2627);
+    assert_eq!(rsp.vector.read_scalar(2, 10), 0x1514);
+    assert_eq!(rsp.vector.read_scalar(2, 14), 0x0405);
+    assert_eq!(rsp.vector.read_scalar(4, 10), 0x1514);
+    assert_eq!(rsp.vector.read_scalar(4, 14) as u16, 0xc836);
+    assert_eq!(rsp.vector.read_control(0) as u16, 0x81a5);
+    assert_eq!(rsp.vector.read_control(1) as u16, 0x8103);
+    assert_eq!(rsp.vector.read_control(2), 0x65);
+    let promoted = u64::from(cfg!(target_arch = "x86_64"));
+    let after = blocks.issue_stats().unwrap();
+    assert_eq!(after.generated - before.generated, 4 * promoted);
+    assert_eq!(after.helpers - before.helpers, 4 * (1 - promoted));
+    assert_eq!(blocks.stats().logic_words, 2 * promoted);
+    assert_eq!(blocks.stats().move_words, 6 * promoted);
+    assert_eq!(after.jumps - before.jumps, 1);
+    assert_eq!(blocks.stats().segment_calls, 0);
+}
+
+#[test]
+fn a_sum_alone_in_a_jump_slot_consumes_vco_without_counting_a_scalar_call() {
+    let mut rsp = Rsp::default();
+    assert!(rsp.write_local_word(PhysicalAddress(0x0400_1000), 0x0800_0000)); // J 0
+    assert!(rsp.write_local_word(PhysicalAddress(0x0400_1004), 0x4be2_0891)); // VSUB v2, v1, v2[7]
+    rsp.enable_cpu_clock();
+    assert!(rsp.write_reg(PhysicalAddress(0x0404_0010), 1));
+    let mut blocks = enabled();
+    // From the second lap, VSUB waits one clock for its own v2.
+    for _ in 1..2048 {
+        rsp.try_block(&mut blocks, 4).unwrap();
+    }
+    assert_eq!(blocks.stats().promotions, 0);
+    rsp.vector.write_scalar(1, 0, 0x8000);
+    rsp.vector.write_scalar(2, 14, 0x7fff);
+    rsp.vector.write_control(0, 0xff01);
+    rsp.vector.write_control(1, 0x5aa5);
+    rsp.vector.write_control(2, 0x65);
+    let mut ordinary = rsp.clone();
+    let time = GuestTime::from_ticks(0);
+    let mut single = Blocks::interpreter();
+    // At phase zero the next four RSP clocks fall at ticks 2, 3, 5 and 6.
+    let expected = ordinary.run_local_clocks_mode::<false>(time, 6, &mut single);
+    assert_eq!(rsp.run_local_clocks(time, 6, &mut blocks), expected);
+    assert_eq!(digest(&rsp), digest(&ordinary));
+
+    // Lane 0 computes -65536, the rest -32767. The high VCO bits
+    // cannot supply a borrow. Destination aliases the broadcast source.
+    assert_eq!(rsp.vector.read_scalar(2, 0) as u16, 0x8000);
+    assert_eq!(rsp.vector.read_scalar(2, 2) as u16, 0x8001);
+    assert_eq!(rsp.vector.read_control(0), 0);
+    assert_eq!(rsp.vector.read_control(1), 0x5aa5);
+    assert_eq!(rsp.vector.read_control(2), 0x65);
+    assert!(rsp.vector.execute(0x4b40_001d)); // VSAR v0, ACC_LO
+    assert_eq!(rsp.vector.read_scalar(0, 0), 0);
+    assert_eq!(rsp.vector.read_scalar(0, 14) as u16, 0x8001);
+    let generated = u64::from(cfg!(target_arch = "x86_64"));
+    assert_eq!(blocks.stats().segment_calls, 0);
+    assert_eq!(blocks.stats().promotions, generated);
+    assert_eq!(blocks.stats().sum_words, generated);
+    assert_eq!(
+        blocks.issue_stats().unwrap(),
+        RspIssueStats {
+            generated,
+            helpers: 2048 - generated,
+            jumps: 2048,
+            outside: 0,
+            pairs: 0,
+        }
+    );
+}
+
+#[test]
+fn fractional_accumulation_in_a_jump_slot_wraps_before_saturation() {
+    // As in fractional_accumulate_wraps_at_48_bits_before_saturating.
+    // VMULF produces +2^31 + 0x8000. The last of 65,535 VMACFs crosses
+    // the 48-bit sign boundary. No clipping of the accumulator itself.
+    let mut rsp = Rsp::default();
+    assert!(rsp.write_local_word(PhysicalAddress(0x0400_1000), 0x0800_0000)); // J 0
+    assert!(rsp.write_local_word(PhysicalAddress(0x0400_1004), 0x4a01_0888)); // VMACF v2, v1, v1
+    rsp.vector.write_scalar(1, 0, 0x8000);
+    rsp.vector.write_control(0, 0xff01);
+    rsp.vector.write_control(1, 0x5aa5);
+    rsp.vector.write_control(2, 0x65);
+    assert!(rsp.vector.execute(0x4a01_0880)); // VMULF v2, v1, v1
+    rsp.enable_cpu_clock();
+    assert!(rsp.write_reg(PhysicalAddress(0x0404_0010), 1));
+    let mut blocks = enabled();
+    for _ in 1..65_535 {
+        rsp.try_block(&mut blocks, 3).unwrap();
+    }
+    assert_eq!(rsp.vector.read_scalar(2, 0), 0x7fff);
+    rsp.try_block(&mut blocks, 3).unwrap();
+    assert_eq!(rsp.vector.read_scalar(2, 0) as u16, 0x8000);
+    for (row, expected) in [(8, 0x8000), (9, 0), (10, 0x8000)] {
+        assert!(rsp.vector.execute(0x4a00_00dd | row << 21)); // VSAR v3
+        assert_eq!(rsp.vector.read_scalar(3, 0) as u16, expected);
+    }
+    assert_eq!(rsp.vector.read_control(0) as u16, 0xff01);
+    assert_eq!(rsp.vector.read_control(1), 0x5aa5);
+    assert_eq!(rsp.vector.read_control(2), 0x65);
+    let generated = u64::from(cfg!(target_arch = "x86_64")) * (65_535 - 2_047);
+    assert_eq!(blocks.stats().product_words, generated);
+    assert_eq!(blocks.issue_stats().unwrap().generated, generated);
+}
+
+#[test]
+fn control_reads_alone_promote_and_preserve_aliases_and_interlocks() {
+    let mut random = Random(0x4840_00ff);
+    let mut blocks = enabled();
+    let supported = super::VectorByte::SUPPORTED;
+    for index in 0..32 {
+        let mut ordinary = program(&mut random);
+        ordinary.vector.write_control(0, 0x8103);
+        ordinary.vector.write_control(1, 0x7efa);
+        ordinary.vector.write_control(2, 0x85);
+        let control = index << 11 | (index & 15) << 7;
+        let words = [
+            0x4843_0000 | control, // CFC2 r3
+            0x2464_0001,           // ADDIU r4, r3, 1
+            0x4840_0000 | control, // CFC2 r0
+            0x0800_0000,           // J 0
+            0x4845_0000 | control, // CFC2 r5 in the slot
+        ];
+        for (i, word) in words.into_iter().enumerate() {
+            assert!(ordinary.write_local_word(PhysicalAddress(0x0400_1000 + 4 * i as u32), word));
+        }
+        let clocks = ordinary.clone().try_block(&mut blocks, 32).unwrap();
+        let code = blocks.code[0].last_mut().unwrap();
+        assert_eq!(code.until_promotion != 0, supported);
+        code.until_promotion = code.until_promotion.min(1);
+        let mut hot = ordinary.clone();
+        let before = blocks.stats();
+        assert_eq!(hot.try_block(&mut blocks, clocks - 1), None);
+        assert_eq!(blocks.stats(), before);
+        assert_eq!(hot.try_block(&mut blocks, clocks), Some(clocks));
+        for _ in 0..clocks {
+            ordinary.cpu_clock_tick(&mut NoLocalDpc).unwrap();
+        }
+        assert_eq!(digest(&hot), digest(&ordinary), "control {index}");
+        let flags = [0xffff_8103, 0x7efa, 0x85, 0x85][index as usize % 4];
+        assert_eq!(hot.registers[0], 0);
+        assert_eq!(hot.registers[3..6], [flags, flags + 1, flags]);
+        let after = blocks.stats();
+        let generated = if supported { 3 } else { 0 };
+        assert_eq!(after.move_words - before.move_words, generated);
+        assert_eq!(after.interpreted - before.interpreted, 3 - generated);
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn clipping_forwards_both_flag_halves_and_preserves_the_taken_slot() {
+    let mut random = Random(0x2425_2627);
+    let mut blocks = enabled();
+    for element in 0u32..16 {
+        let op = |function: u32, vd: u32, vs: u32, vt: u32| {
+            0x4a00_0000 | element << 21 | vt << 16 | vs << 11 | vd << 6 | function
+        };
+        let words = [
+            op(0x07, 15, 1, 2), // VMUDH leaves the upper slices pending
+            op(0x24, 3, 3, 4),  // VCL consumes three independent initial flags
+            0x4841_0800,        // CFC2 r1, VCC
+            op(0x25, 2, 1, 2),  // VCH aliases routed VT
+            0x4842_0000,        // CFC2 r2, VCO
+            0x4843_0800,        // CFC2 r3, VCC
+            0x4844_f880,        // CFC2 r4, VCE alias
+            op(0x24, 5, 6, 7),  // VCL still consumes the VCH flags
+            0x4845_0000,
+            0x4846_0800,
+            0x4847_1000,
+            op(0x27, 8, 9, 10), // VMRG consumes low VCC
+            op(0x26, 11, 1, 4), // VCR
+            0x4b40_031d,        // VSAR v12, ACC_LO
+            0x4848_0800,
+            op(0x24, 13, 1, 4), // VCL with cleared VCO and VCE
+            0x48c8_1000,        // CTC2 writes VCE in the core
+            0x4849_1880,        // CFC2 r9, VCE alias
+            0x0800_0000,
+            op(0x25, 14, 4, 4), // VCH publishes new flags in the jump slot
+        ];
+        for _ in 0..8 {
+            let mut ordinary = program(&mut random);
+            for flag in 0..3 {
+                ordinary.vector.write_control(flag, random.next() as u32);
+            }
+            for (i, word) in words.into_iter().enumerate() {
+                assert!(
+                    ordinary.write_local_word(PhysicalAddress(0x0400_1000 + 4 * i as u32), word)
+                );
+            }
+            let clocks = ordinary.clone().try_block(&mut blocks, 64).unwrap();
+            let code = blocks.code[0].last_mut().unwrap();
+            code.until_promotion = code.until_promotion.min(1);
+            let before = blocks.stats();
+            let mut hot = ordinary.clone();
+            assert_eq!(hot.try_block(&mut blocks, clocks), Some(clocks));
+            for _ in 0..clocks {
+                ordinary.cpu_clock_tick(&mut NoLocalDpc).unwrap();
+            }
+            assert_eq!(digest(&hot), digest(&ordinary), "selector {element}");
+            let after = blocks.stats();
+            assert_eq!(after.select_words - before.select_words, 7);
+            assert_eq!(after.move_words - before.move_words, 10);
+            assert_eq!(after.interpreted - before.interpreted, 1);
+        }
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn hot_logic_move_and_accumulator_selectors_match_single_issues() {
+    let mut random = Random(0xa1f0_181d);
+    let mut blocks = enabled();
+    for element in 0u32..16 {
+        let mut ordinary = program(&mut random);
+        let op = |function: u32, vd: u32, vs: u32, vt: u32| {
+            0x4a00_0000 | element << 21 | vt << 16 | vs << 11 | vd << 6 | function
+        };
+        let mut words = vec![
+            op(0x07, 3, 1, 2),  // VMUDH leaves high and middle pending
+            op(0x14, 4, 1, 2),  // VADDC replaces low and sets VCO
+            op(0x1d, 19, 7, 9), // VSAR, including selectors that must return zero
+        ];
+        for i in 0..6 {
+            words.push(op(0x28 + i, 5 + i, 1, 2));
+            words.push(0x4b40_001d | (13 + i) << 6); // Keep each low slice
+        }
+        words.extend([
+            op(0x32, 11, 0, 1),           // VRCPH starts a double-precision input
+            op(0x33, 2, 16 + element, 2), // VMOV aliases VT and leaves the divider alone
+            0x4b40_051d,                  // VSAR v20, ACC_LO
+            op(0x31, 12, 1, 1),           // VRCPL consumes the pending input
+            0x0800_0000,                  // J 0
+            op(0x1d, 21, 1, 2),           // VSAR after a core call
+        ]);
+        for (i, word) in words.into_iter().enumerate() {
+            assert!(ordinary.write_local_word(PhysicalAddress(0x0400_1000 + 4 * i as u32), word));
+        }
+        let clocks = ordinary.clone().try_block(&mut blocks, 64).unwrap();
+        blocks.code[0].last_mut().unwrap().until_promotion = 1;
+        let mut hot = ordinary.clone();
+        assert_eq!(hot.try_block(&mut blocks, clocks - 1), None);
+        let before = blocks.stats();
+        assert_eq!(hot.try_block(&mut blocks, clocks), Some(clocks));
+        for _ in 0..clocks {
+            ordinary.cpu_clock_tick(&mut NoLocalDpc).unwrap();
+        }
+        assert_eq!(digest(&hot), digest(&ordinary), "selector {element}");
+        let after = blocks.stats();
+        assert_eq!(after.logic_words - before.logic_words, 6);
+        assert_eq!(after.move_words - before.move_words, 10);
+        assert_eq!(after.interpreted - before.interpreted, 2);
+    }
 }
 
 #[cfg(target_arch = "x86_64")]
 #[test]
 fn compare_hot_products_across_calls_and_dmem_wrap() {
+    // VMADL must reload the accumulator written by the VABS handler.
+    compare_hot_arithmetic(false);
+}
+
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn compare_hot_sums_across_calls_and_products() {
+    // This time VMADL consumes the wrapping low slice of a generated sum.
+    compare_hot_arithmetic(true);
+}
+
+#[cfg(target_arch = "x86_64")]
+fn compare_hot_arithmetic(with_sums: bool) {
     let mut random = Random(0xcc03_bb41);
     let mut blocks = enabled();
     for selector in 0u32..16 {
@@ -500,24 +1052,46 @@ fn compare_hot_products_across_calls_and_dmem_wrap() {
         let vector = |f: u32, d: u32, s: u32, t: u32| {
             0x4a00_0000 | selector << 21 | t << 16 | s << 11 | d << 6 | f
         };
-        let words = [
+        let mut words = vec![
             0x2405_0007, // ADDIU r5, r0, 7 makes the loop a block start
             vector(4, 0, 1, 2),
             vector(13, 1, 1, 0),
+            0xe801_187f, // SDV v1[0], -8(r0) reads the product
+            0xc801_0a7f, // LSV v1[4], -2(r0) replaces one lane for the next product
             0xac01_0ffe, // SW r1, 4094(r0)
             vector(14, 2, 0, 2),
             vector(15, 31, 2, 1),
             0x4803_f800, // MFC2 r3, v31[0]
             0x4883_1800, // MTC2 r3, v3[0]
             vector(7, 3, 3, 1),
-            vector(0x14, 5, 2, 1), // VADDC writes low and flags
-            vector(12, 1, 3, 5),
+        ];
+        if with_sums {
+            words.push(vector(0x14, 5, 2, 1)); // VADDC writes low and flags
+            words.push(vector(0x10, 5, 1, 5)); // VADD consumes carry
+        } else {
+            words.push(vector(0x13, 5, 2, 1)); // VABS replaces low in the core
+        }
+        words.push(vector(12, 1, 3, 5)); // VMADL
+        if with_sums {
+            words.extend([
+                vector(0x15, 7, 2, 5), // VSUBC sets borrow and nonzero
+                vector(0x11, 6, 7, 1),
+                0x4b40_021d,           // VSAR v8, ACC_LO observes the raw difference
+                vector(8, 9, 1, 6),    // VMACF consumes that low slice
+                vector(0, 10, 31, 10), // VMULF overwrites the shuffled source
+                vector(8, 11, 10, 31),
+                vector(9, 12, 10, 1),  // VMACU reads the generated accumulator
+                vector(8, 12, 2, 12),  // VMACF reloads the helper result
+                vector(1, 13, 12, 31), // VMULU stays with the core too
+            ]);
+        }
+        words.extend([
             0x8c04_0ffe, // LW r4, 4094(r0)
             vector(6, 4, 1, 2),
             0x0800_0000, // J 0
             vector(5, 4, 4, 4),
-        ];
-        for (i, word) in words.into_iter().enumerate() {
+        ]);
+        for (i, &word) in words.iter().enumerate() {
             assert!(rsp.write_local_word(PhysicalAddress(0x0400_1000 + 4 * i as u32), word));
         }
         let mut raw = rsp.clone();
@@ -528,18 +1102,91 @@ fn compare_hot_products_across_calls_and_dmem_wrap() {
         assert!(super::may_start(words[0]));
         rsp.try_block(&mut blocks, 100).unwrap();
         let code = blocks.code[0].last_mut().unwrap();
-        assert_eq!(code.until_products, super::PRODUCT_RUNS - 1);
-        code.until_products = 1;
+        assert_eq!(code.until_promotion, super::PROMOTION_RUNS - 1);
+        code.until_promotion = 1;
         rsp.clone_from(&raw);
         let generated = blocks.issue_stats().unwrap().generated;
+        let before = blocks.stats();
         for limit in [27, 124, 21, 200] {
             let result = raw.run_local_clocks_mode::<false>(time, limit, &mut single);
             assert_eq!(rsp.run_local_clocks(time, limit, &mut blocks), result);
             assert_eq!(digest(&rsp), digest(&raw), "selector {selector}");
         }
         assert!(blocks.issue_stats().unwrap().generated > generated + 8);
-        assert_eq!(blocks.code[0].last().unwrap().plan.calls.len(), 3);
+        assert!(blocks.stats().transfer_words >= before.transfer_words + 2);
+        assert!(blocks.stats().product_words >= before.product_words + 8);
+        let calls = blocks.code[0].last().unwrap().plan.calls.len();
+        assert!(blocks.stats().move_words >= before.move_words + 2);
+        if with_sums {
+            assert!(blocks.stats().sum_words >= before.sum_words + 4);
+            assert_eq!(calls, 2); // VMACU and VMULU
+        } else {
+            assert_eq!(blocks.stats().sum_words, before.sum_words);
+            assert_eq!(calls, 1); // VABS
+        }
     }
+}
+
+#[test]
+fn only_publication_failure_stops_compilation_and_survives_cache_clear() {
+    use pinch64_native::CompileError;
+
+    let start = loaded(&[ADDIU_4, ADDIU_4, ADDIU_4, BREAK], 0);
+    let mut blocks = enabled();
+    // The first window builds a timing entry but is too short to compile it.
+    assert_eq!(start.clone().try_block(&mut blocks, 2), None);
+    assert_eq!(blocks.stats().builds, 1);
+    blocks
+        .compilation
+        .attempt(|| Err(CompileError::Code("plan".into())));
+    assert_eq!(blocks.publication_failure(), None);
+    blocks
+        .compilation
+        .attempt(|| Err(CompileError::Publication("denied".into())));
+    blocks.compilation.attempt(|| panic!("retried publication"));
+    assert_eq!(blocks.publication_failure(), Some("denied"));
+    let after = same_window(&start, &mut blocks, 0, 12);
+    assert_eq!(after.registers[4], 3);
+    assert_eq!(blocks.stats().compiled, 0);
+    blocks.set_enabled(false);
+    blocks.set_enabled(true);
+    same_window(&start, &mut blocks, 0, 12);
+    assert_eq!(blocks.publication_failure(), Some("denied"));
+    assert_eq!((blocks.stats().builds, blocks.stats().runs), (1, 0));
+    let mut fresh = enabled();
+    same_window(&start, &mut fresh, 0, 12);
+    assert_eq!(fresh.stats().compiled, 1);
+}
+
+#[test]
+fn stopped_compilation_keeps_guarded_code_without_promoting_it() {
+    let store = i_type(0x3a, 1, 3, 0x7f); // SBV v3[0], -1(r1)
+    let mut start = loaded(&[0x2421_0001, 0x0800_0000, store], 0);
+    start.vector.write_scalar(3, 0, 0x5ac0);
+    let mut blocks = enabled();
+    start.clone().try_block(&mut blocks, 4).unwrap();
+    let code = &mut blocks.code[0][0];
+    assert!(code.until_promotion > 0);
+    code.until_promotion = 1;
+    blocks
+        .compilation
+        .attempt(|| Err(pinch64_native::CompileError::Publication("denied".into())));
+
+    // Replaced IMEM must still miss, even at the same PC.
+    let mut changed = start.clone();
+    assert!(changed.write_local_word(PhysicalAddress(0x0400_1000), ADDIU_4));
+    assert_eq!(changed.try_block(&mut blocks, 4), None);
+    assert_eq!(blocks.stats().builds, 1);
+    let mut reference = start.clone();
+    let clocks = start.try_block(&mut blocks, 4).unwrap();
+    for _ in 0..clocks {
+        reference.cpu_clock_tick(&mut NoLocalDpc).unwrap();
+    }
+    assert_eq!(digest(&start), digest(&reference));
+    assert_eq!(start.memory.read_dmem::<1>(0), [0x5a]);
+    let stats = blocks.stats();
+    assert_eq!((stats.compiled, stats.runs, stats.promotions), (1, 2, 0));
+    assert_eq!(stats.interpreted, 2);
 }
 
 #[test]
@@ -579,7 +1226,13 @@ fn a_flush_recompiles_code_a_block_ran_before() {
     let mut again = rsp.clone();
     let clocks = rsp.try_block(&mut blocks, 100).expect("fits");
     assert_eq!((rsp.pc, rsp.registers[2]), (12, 11));
+    let first = blocks.stats();
+    assert_eq!(
+        (first.runs, first.segment_calls, first.clocks),
+        (1, 1, clocks)
+    );
     blocks.clear();
+    assert_eq!(blocks.stats(), first);
     assert_eq!(again.try_block(&mut blocks, 100), Some(clocks));
     assert_eq!(digest(&again), digest(&rsp));
     let stats = blocks.stats();
@@ -603,7 +1256,7 @@ fn entry_pipelines_share_code_compiled_on_first_fit() {
     let mut idle = rsp.clone();
     idle.pc = 4;
     let mut waiting = rsp.clone();
-    assert_eq!(waiting.cpu_clock_tick(&mut NoLocalDpc), Ok(true));
+    assert_eq!(waiting.cpu_clock_tick(&mut NoLocalDpc), Ok(1));
     assert_eq!(waiting.pc, 4);
     assert_ne!(waiting.pipeline, idle.pipeline);
 
@@ -622,6 +1275,228 @@ fn entry_pipelines_share_code_compiled_on_first_fit() {
     blocks.set_enabled(false);
     assert!(!blocks.stats().enabled);
     assert_eq!(blocks.stats().segment_calls, 2);
+}
+
+#[test]
+fn returning_blocks_check_the_entry_pipeline_and_stopping_word() {
+    let mut idle = Rsp::default();
+    for (index, word) in [
+        0x8c01_0000, // lw r1, 0(r0)
+        0x0021_1021, // addu r2, r1, r1
+        0x2443_0001, // addiu r3, r2, 1
+        0x2464_ffff, // addiu r4, r3, -1
+        BREAK,
+        BREAK,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let address = PhysicalAddress(0x0400_1000 + 4 * index as u32);
+        assert!(idle.write_local_word(address, word));
+    }
+    assert!(idle.write_local_word(PhysicalAddress(0x0400_0000), 7));
+    idle.enable_cpu_clock();
+    assert!(idle.write_reg(PhysicalAddress(0x0404_0010), 1));
+    let mut waiting = idle.clone();
+    assert_eq!(waiting.cpu_clock_tick(&mut NoLocalDpc), Ok(1));
+    idle.pc = 4;
+    idle.registers[1] = 7;
+
+    // Same PC and prefix. The load adds two interlock clocks. Replacing
+    // just the stopping BREAK adds one issue instead (addiu r5, r4, 9).
+    let mut longer = idle.clone();
+    assert!(longer.write_local_word(PhysicalAddress(0x0400_1010), 0x2485_0009));
+    let mut blocks = enabled();
+    for (start, clocks, r5) in [
+        (&idle, 3, 0),
+        (&waiting, 5, 0),
+        (&longer, 4, 23),
+        (&waiting, 5, 0),
+        (&idle, 3, 0),
+        (&longer, 4, 23),
+    ] {
+        let mut candidate = start.clone();
+        assert_eq!(candidate.try_block(&mut blocks, clocks - 1), None);
+        assert_eq!(digest(&candidate), digest(start));
+        let mut reference = start.clone();
+        for _ in 0..clocks {
+            reference.cpu_clock_tick(&mut NoLocalDpc).unwrap();
+        }
+        assert_eq!(candidate.try_block(&mut blocks, clocks), Some(clocks));
+        assert_eq!(candidate.registers[2..6], [14, 15, 14, r5]);
+        assert_eq!(digest(&candidate), digest(&reference));
+    }
+    assert_eq!(blocks.stats().builds, 3);
+    assert_eq!(blocks.stats().compiled, 2);
+}
+
+#[test]
+fn ready_successors_require_the_same_imem_and_a_complete_clock_window() {
+    let mut rsp = Rsp::default();
+    for (index, word) in [
+        0x2421_0001, // ADDIU r1, r1, 1
+        0x0800_0004, // J 16
+        0x2442_0001, // ADDIU r2, r2, 1
+        BREAK,
+        0x2463_0001, // ADDIU r3, r3, 1
+        0x0800_0000, // J 0
+        0x2484_0001, // ADDIU r4, r4, 1
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let address = PhysicalAddress(0x0400_1000 + 4 * index as u32);
+        assert!(rsp.write_local_word(address, word));
+    }
+    rsp.enable_cpu_clock();
+    assert!(rsp.write_reg(PhysicalAddress(0x0404_0010), 1));
+    let mut blocks = enabled();
+    // A direct start at 16 pays no idle clock. Reaching it from the
+    // jump at 4 must miss that cached timing even with time for both.
+    let mut direct = rsp.clone();
+    direct.pc = 16;
+    assert_eq!(direct.try_block(&mut blocks, 3), Some(3));
+    assert_eq!(rsp.try_block(&mut blocks, 7), Some(3));
+    assert_eq!((rsp.pc, rsp.registers[3]), (16, 0));
+    // Each subsequent block inherits one idle clock from a taken slot.
+    for _ in 0..3 {
+        assert_eq!(rsp.try_block(&mut blocks, 4), Some(4));
+    }
+    assert_eq!(rsp.pc, 0);
+    for (budget, used) in [(4, 4), (7, 4), (8, 8), (11, 8), (12, 12)] {
+        let mut candidate = rsp.clone();
+        let mut reference = rsp.clone();
+        let before = blocks.stats();
+        assert_eq!(candidate.try_block(&mut blocks, budget), Some(used));
+        for _ in 0..used {
+            reference.cpu_clock_tick(&mut NoLocalDpc).unwrap();
+        }
+        assert_eq!(digest(&candidate), digest(&reference));
+        assert_eq!(blocks.stats().runs - before.runs, used / 4);
+        assert_eq!(blocks.stats().clocks - before.clocks, used);
+    }
+
+    // Only the second jump's slot changes. Rechecking the first jump
+    // cannot authorize the old slot. Its replacement must run next.
+    assert!(rsp.write_local_word(PhysicalAddress(0x0400_1018), 0x2484_0007));
+    assert_eq!(rsp.try_block(&mut blocks, 8), Some(4));
+    assert_eq!((rsp.pc, rsp.registers[4]), (16, 2));
+    assert_eq!(rsp.try_block(&mut blocks, 4), Some(4));
+    assert_eq!((rsp.pc, rsp.registers[4]), (0, 9));
+}
+
+#[test]
+fn vector_targets_follow_blocks_only_in_the_same_local_window() {
+    let mut rsp = Rsp::default();
+    for (pc, word) in [
+        (0xff4, 0x0800_03ff), // J 0xffc
+        (0xff8, 0x2401_0007), // ADDIU r1, r0, 7
+        (0xffc, VMUDH),       // v3 = v1 * v2
+        (0, 0x4a01_18d0),     // VADD v3, v3, v1
+        (4, 0x4a01_18d0),     // VADD v3, v3, v1
+        (8, 0x4a00_0037),     // VNOP, which pairs with BREAK
+        (12, BREAK),
+    ] {
+        assert!(rsp.write_local_word(PhysicalAddress(0x0400_1000 + pc), word));
+    }
+    rsp.pc = 0xff4;
+    rsp.vector.write_scalar(1, 0, 3);
+    rsp.vector.write_scalar(2, 0, 4);
+    rsp.enable_cpu_clock();
+    assert!(rsp.write_reg(PhysicalAddress(0x0404_0010), 1));
+
+    let mut blocks = enabled();
+    let mut check = |start: &Rsp, windows: &[u64], pc, value, helpers| {
+        let mut raw = start.clone();
+        let mut candidate = start.clone();
+        let before = blocks.issue_stats().unwrap();
+        let mut ticks = 0;
+        for &limit in windows {
+            let now = GuestTime::from_ticks(ticks);
+            let expected =
+                raw.run_local_clocks_mode::<false>(now, limit, &mut Blocks::interpreter());
+            assert_eq!(
+                candidate.run_local_clocks(now, limit, &mut blocks),
+                expected
+            );
+            assert_eq!(digest(&candidate), digest(&raw));
+            ticks += limit;
+        }
+        assert_eq!((candidate.pc, candidate.registers[1]), (pc, 7));
+        assert_eq!(candidate.vector.read_scalar(3, 0), value);
+        assert_eq!(
+            blocks.issue_stats().unwrap().helpers - before.helpers,
+            helpers
+        );
+    };
+
+    // Jump, slot, idle, then three products/sums at ticks 6, 12 and 18:
+    // each sum waits three clocks for v3. The new window after the slot
+    // still owes the idle clock, but its vector run stays outside blocks
+    // even with the target already cached.
+    check(&rsp, &[18], 8, 18, 3);
+    check(&rsp, &[3, 15], 8, 18, 0);
+    check(&rsp, &[17], 4, 15, 0);
+    check(&rsp, &[18], 8, 18, 3);
+
+    // An interpreted SP move breaks the chain within the same window.
+    // The two vector words after it still fit, but start outside blocks.
+    // The move at the odd-word jump target issues alone at tick 6. The
+    // first sum follows at 8, and the second waits for v3 until 14.
+    let mut after_move = rsp.clone();
+    assert!(after_move.write_local_word(PhysicalAddress(0x0400_1ffc), MTC0_SEMAPHORE));
+    after_move.semaphore = true;
+    check(&after_move, &[13], 4, 3, 0);
+    check(&after_move, &[14], 8, 6, 0);
+
+    // Only the last word after the wrap changes to VSUB v3, v3, v1.
+    assert!(rsp.write_local_word(PhysicalAddress(0x0400_1004), 0x4a01_18d1));
+    check(&rsp, &[18], 8, 12, 3);
+}
+
+#[test]
+fn a_promoted_successor_survives_a_discarded_lead() {
+    let mut rsp = Rsp::default();
+    // Advance the byte pointer, jump back, store in the slot.
+    let store = i_type(0x3a, 1, 3, 0x7f); // SBV v3[0], -1(r1)
+    for (index, word) in [0x2421_0001, 0x0800_0000, store].into_iter().enumerate() {
+        let address = PhysicalAddress(0x0400_1000 + 4 * index as u32);
+        assert!(rsp.write_local_word(address, word));
+    }
+    rsp.vector.write_scalar(3, 0, 0x5ac0);
+    rsp.enable_cpu_clock();
+    assert!(rsp.write_reg(PhysicalAddress(0x0404_0010), 1));
+    let mut blocks = enabled();
+    for _ in 0..2046 {
+        rsp.try_block(&mut blocks, 4).unwrap();
+    }
+    // The second of three iterations promotes the store. All start
+    // with one idle clock from the preceding taken slot.
+    let before = rsp.clone();
+    let issued = blocks.issue_stats().unwrap();
+    blocks.save_lead_issues();
+    assert_eq!(rsp.try_block(&mut blocks, 12), Some(12));
+    assert_eq!(rsp.memory.read_dmem::<4>(2046), [0x5a, 0x5a, 0x5a, 0]);
+    assert_eq!(blocks.stats().transfer_words, 2);
+    let lead = blocks.issue_stats().unwrap();
+    assert_eq!(lead.generated - issued.generated, 5);
+    assert_eq!(lead.helpers - issued.helpers, 1);
+
+    blocks.discard_lead_issues();
+    assert_eq!(blocks.issue_stats(), Some(issued));
+    let mut replay = before.clone();
+    assert_eq!(replay.try_block(&mut blocks, 12), Some(12));
+    let mut reference = before;
+    for _ in 0..12 {
+        reference.cpu_clock_tick(&mut NoLocalDpc).unwrap();
+    }
+    assert_eq!(digest(&rsp), digest(&reference));
+    assert_eq!(digest(&replay), digest(&reference));
+    assert_eq!(blocks.stats().transfer_words, 5);
+    let committed = blocks.issue_stats().unwrap();
+    assert_eq!(committed.generated - issued.generated, 6);
+    assert_eq!(committed.helpers, issued.helpers);
+    assert_eq!(committed.jumps - issued.jumps, 3);
 }
 
 #[test]
@@ -723,6 +1598,171 @@ fn a_plan_with_only_vector_transfers_counts_no_segment_call() {
 }
 
 #[test]
+fn promoted_transfers_match_the_interpreter_at_every_element() {
+    let mut random = Random(0x44ab_7209);
+    let mut blocks = enabled();
+    for element in 0..16 {
+        let mut original = program(&mut random);
+        let mut words = Vec::new();
+        for kind in 0..4 {
+            let transfer = kind << 11 | element << 7;
+            // The load uses displacement -1. The store starts at r2, so
+            // successive operations at different widths can see prior writes.
+            words.push(i_type(0x32, 1, kind, transfer | 0x7f));
+            words.push(i_type(0x3a, 2, kind, transfer));
+        }
+        words.push(BREAK);
+        for (i, word) in words.into_iter().enumerate() {
+            assert!(original.write_local_word(PhysicalAddress(0x0400_1000 + 4 * i as u32), word));
+        }
+        let mut first = original.clone();
+        let clocks = first.try_block(&mut blocks, 100).unwrap();
+        blocks.code[0].last_mut().unwrap().until_promotion = 1;
+        for (load, store) in [(1, u32::MAX), (0x103, 0x80), (0xffe, 0xff9)] {
+            let mut rsp = original.clone();
+            rsp.registers[1] = load;
+            rsp.registers[2] = store;
+            rsp.memory
+                .write_dmem(load.wrapping_sub(8), &[1, 2, 3, 4, 5, 6, 7, 8]);
+            let mut reference = rsp.clone();
+            let before = blocks.stats();
+            assert_eq!(rsp.try_block(&mut blocks, clocks - 1), None);
+            assert_eq!(blocks.stats(), before);
+            assert_eq!(digest(&rsp), digest(&reference));
+            for _ in 0..clocks {
+                reference.cpu_clock_tick(&mut NoLocalDpc).unwrap();
+            }
+            assert_eq!(rsp.try_block(&mut blocks, clocks), Some(clocks));
+            assert_eq!(
+                digest(&rsp),
+                digest(&reference),
+                "element {element}, base {load}"
+            );
+            assert_eq!(blocks.stats().transfer_words - before.transfer_words, 8);
+            assert_eq!(blocks.stats().interpreted, before.interpreted);
+        }
+    }
+    assert_eq!(blocks.stats().segment_calls, 0);
+    assert_eq!(blocks.stats().promotions, 16);
+    assert_eq!(blocks.issue_stats().unwrap().generated, 16 * 3 * 8);
+}
+
+#[test]
+fn scalar_moves_alone_promote_and_keep_the_load_interlock_and_slot() {
+    let mut random = Random(0x0415_a1be);
+    let mut blocks = enabled();
+    let supported = super::VectorByte::SUPPORTED;
+    for element in 0..16 {
+        let mut ordinary = program(&mut random);
+        let at = element << 7;
+        let words = [
+            0x4803_f800 | at, // MFC2 r3, v31
+            0x4883_1000 | at, // MTC2 r3, v2 uses the load
+            0x4880_1800 | at, // MTC2 r0, v3
+            0x4800_f800 | at, // MFC2 r0, v31
+            0x0800_0000,      // J 0
+            0x4804_1000 | at, // MFC2 r4, v2 in the slot
+        ];
+        for (i, word) in words.into_iter().enumerate() {
+            assert!(ordinary.write_local_word(PhysicalAddress(0x0400_1000 + 4 * i as u32), word));
+        }
+        let clocks = ordinary.clone().try_block(&mut blocks, 64).unwrap();
+        let code = blocks.code[0].last_mut().unwrap();
+        assert_eq!(code.until_promotion != 0, supported);
+        if supported {
+            code.until_promotion = 1;
+        }
+        let mut hot = ordinary.clone();
+        let before = blocks.stats();
+        assert_eq!(hot.try_block(&mut blocks, clocks - 1), None);
+        assert_eq!(blocks.stats(), before);
+        assert_eq!(hot.try_block(&mut blocks, clocks), Some(clocks));
+        for _ in 0..clocks {
+            ordinary.cpu_clock_tick(&mut NoLocalDpc).unwrap();
+        }
+        assert_eq!(digest(&hot), digest(&ordinary), "element {element}");
+        let after = blocks.stats();
+        assert_eq!(
+            after.move_words - before.move_words,
+            if supported { 5 } else { 0 }
+        );
+        assert_eq!(
+            after.interpreted - before.interpreted,
+            if supported { 0 } else { 5 }
+        );
+        assert_eq!(after.segment_calls, 0);
+    }
+}
+
+#[test]
+fn shuffled_transfers_use_the_live_address_and_preserve_the_rest_of_the_banks() {
+    // Use negative and positive displacements. Keep both load results
+    // in the digest by using distinct destinations.
+    check_shuffled_transfers(0xc83f_207f, 0xe85f_2001); // LQV v31,-16(r1) and SQV v31,16(r2)
+    check_shuffled_transfers(0xc83f_287f, 0xc85e_2801); // LRV v31,-16(r1) and LRV v30,16(r2)
+    check_shuffled_transfers(0xc83f_307f, 0xc85e_3801); // LPV v31,-8(r1) and LUV v30,8(r2)
+}
+
+fn check_shuffled_transfers(load: u32, slot: u32) {
+    let mut random = Random(0xe010_aafe);
+    let mut blocks = enabled();
+    let supported = super::TransferKind::Load(16).supported();
+    for element in 0..16 {
+        let mut original = program(&mut random);
+        let words = [
+            load | element << 7,
+            0x0800_0004,
+            slot | element << 7,
+            UNKNOWN,
+            BREAK,
+        ];
+        for (i, word) in words.into_iter().enumerate() {
+            assert!(original.write_local_word(PhysicalAddress(0x0400_1000 + 4 * i as u32), word));
+        }
+        original.memory.write_dmem(0xff0, b"0123456789ABCDEF");
+        original.memory.write_dmem(0, b"abcdefghijklmnop");
+        let before = blocks.issue_stats().unwrap();
+        let clocks = original.clone().try_block(&mut blocks, 100).unwrap();
+        let cold = blocks.issue_stats().unwrap();
+        assert_eq!(cold.helpers - before.helpers, 2);
+        // Use the same promoted code with every byte offset, including
+        // both kinds of wrap in the scalar address calculation.
+        let code = blocks.code[0].last_mut().unwrap();
+        assert_eq!(code.until_promotion != 0, supported);
+        if supported {
+            code.until_promotion = 1;
+        }
+        for offset in 0..16 {
+            let mut rsp = original.clone();
+            rsp.registers[1] = offset;
+            rsp.registers[2] = u32::MAX - offset;
+            let mut reference = rsp.clone();
+            let before = blocks.stats();
+            assert_eq!(rsp.try_block(&mut blocks, clocks - 1), None);
+            assert_eq!(blocks.stats(), before);
+            assert_eq!(digest(&rsp), digest(&reference));
+            for _ in 0..clocks {
+                reference.cpu_clock_tick(&mut NoLocalDpc).unwrap();
+            }
+            assert_eq!(rsp.try_block(&mut blocks, clocks), Some(clocks));
+            assert_eq!(
+                digest(&rsp),
+                digest(&reference),
+                "load {load:08x}, element {element}, offset {offset}"
+            );
+        }
+        let hot = blocks.issue_stats().unwrap();
+        assert_eq!(hot.jumps - cold.jumps, 16);
+        assert_eq!(
+            hot.generated - cold.generated,
+            if supported { 32 } else { 0 }
+        );
+        assert_eq!(hot.helpers - cold.helpers, if supported { 0 } else { 32 });
+    }
+    assert_eq!(blocks.stats().segment_calls, 0);
+}
+
+#[test]
 fn a_restored_imem_runs_its_own_block() {
     let mut rsp = Rsp::default();
     for (index, word) in [0x2401_0001, 0x2402_0002, BREAK].into_iter().enumerate() {
@@ -741,4 +1781,172 @@ fn a_restored_imem_runs_its_own_block() {
     assert_eq!(rsp.try_block(&mut blocks, 100), Some(2));
     assert_eq!(rsp.registers[1..3], [1, 2]);
     assert_eq!(blocks.stats().builds, 2);
+}
+
+/// Load `words` from IMEM 0 and start at `pc` on the CPU clock.
+fn loaded(words: &[u32], pc: u16) -> Rsp {
+    let mut rsp = Rsp::default();
+    for (index, &word) in words.iter().enumerate() {
+        let address = PhysicalAddress(0x0400_1000 + 4 * index as u32);
+        assert!(rsp.write_local_word(address, word));
+    }
+    rsp.pc = pc;
+    rsp.enable_cpu_clock();
+    assert!(rsp.write_reg(PhysicalAddress(0x0404_0010), 1));
+    rsp
+}
+
+/// Run one local window from `start` with `blocks` and without, and
+/// require the same result and state.
+fn same_window(start: &Rsp, blocks: &mut Blocks, ticks: u64, limit: u64) -> Rsp {
+    let mut raw = start.clone();
+    let mut candidate = start.clone();
+    let time = GuestTime::from_ticks(ticks);
+    let expected = raw.run_local_clocks_mode::<false>(time, limit, &mut Blocks::interpreter());
+    assert_eq!(candidate.run_local_clocks(time, limit, blocks), expected);
+    assert_eq!(
+        digest(&candidate),
+        digest(&raw),
+        "phase {ticks}, limit {limit}"
+    );
+    candidate
+}
+
+const ADDIU_4: u32 = 0x2484_0001; // addiu r4, r4, 1
+
+#[test]
+fn discarded_pairs_keep_host_words_but_no_guest_issues() {
+    // Both words issue at once. BREAK stays outside this block.
+    let start = loaded(&[ADDIU_4, 0x4a02_096c, BREAK], 0); // vxor v5, v1, v2
+    let mut blocks = enabled();
+    blocks.save_lead_issues();
+    assert_eq!(start.clone().try_block(&mut blocks, 2), Some(1));
+    assert_eq!(blocks.issue_stats().unwrap().pairs, 1);
+    blocks.discard_lead_issues();
+    assert_eq!(blocks.issue_stats(), Some(RspIssueStats::default()));
+    let replay = same_window(&start, &mut blocks, 0, 3);
+    assert_eq!((replay.pc, replay.registers[4]), (8, 1));
+    let host = blocks.stats();
+    assert_eq!((host.runs, host.clocks, host.block_words), (2, 2, 4));
+    let guest = blocks.issue_stats().unwrap();
+    assert_eq!((guest.generated, guest.helpers, guest.pairs), (1, 1, 1));
+}
+
+#[test]
+fn a_full_block_leaves_out_a_last_word_that_pairs_after_it() {
+    // Words 45 and 46 pair inside the block. Word 47, the last a block
+    // can hold, pairs with word 48 outside it.
+    let mut words = vec![ADDIU_4; 46];
+    words.extend([0x4a02_096c, 0x4a04_19ac, ADDIU_4, BREAK]); // vxor v5; vxor v6
+    let start = loaded(&words, 0);
+    let mut blocks = enabled();
+    // Tick 71 gives exactly 47 clocks. The first block covers 47 words in
+    // 46 clocks, leaving just one clock for the second pair outside blocks.
+    let end = same_window(&start, &mut blocks, 0, 71);
+    assert_eq!(end.pc, 49 * 4);
+    let host = blocks.stats();
+    assert_eq!((host.clocks, host.block_words), (46, 47));
+    let issued = blocks.issue_stats().unwrap();
+    assert_eq!((issued.pairs, issued.outside), (2, 2));
+    for ticks in 0..3 {
+        for limit in 66..=72 {
+            same_window(&start, &mut blocks, ticks, limit);
+        }
+        let before = blocks.issue_stats().unwrap();
+        let rsp = same_window(&start, &mut blocks, ticks, 200);
+        let after = blocks.issue_stats().unwrap();
+        assert_eq!(after.pairs - before.pairs, 2);
+        // With room for a successor the second pair can also run in a block.
+        assert_eq!(after.outside - before.outside, 0);
+        assert_eq!(rsp.registers[4], 47);
+        assert_eq!(rsp.pc, 49 * 4);
+    }
+    assert!(blocks.stats().runs > 0);
+}
+
+#[test]
+fn two_paths_to_the_same_pc_keep_distinct_exit_pipelines() {
+    let words = [
+        BREAK,
+        0x1440_0001, // 4: bne r2, r0, 12 (the fall-through PC too)
+        0x4881_f800, // 8: mtc2 r1, v31[0]
+        0x4a00_f96c, // 12: vxor v5, v31, v0
+        ADDIU_4,
+        BREAK,
+    ];
+    let mut start = loaded(&words, 4);
+    start.registers[1] = 0x1234;
+    let mut blocks = enabled();
+    // Fall-through waits three clocks for v31, then issues the pair.
+    // Taken uses one of those clocks as the slot's idle, but the odd-word
+    // target must issue alone, so ADDIU takes a fifth clock.
+    for (r2, clocks) in [(0, 4), (1, 5), (0, 4)] {
+        start.registers[2] = r2;
+        let mut split = start.clone();
+        // No successor yet, or the other path's timing is first.
+        assert_eq!(split.try_block(&mut blocks, 7), Some(2));
+        assert_eq!(split.pc, 12);
+        let mut reference = start.clone();
+        for _ in 0..2 {
+            assert_eq!(reference.cpu_clock_tick(&mut NoLocalDpc), Ok(1));
+        }
+        assert_eq!(digest(&split), digest(&reference));
+        assert_eq!(split.try_block(&mut blocks, clocks), Some(clocks));
+
+        let mut short = start.clone();
+        assert_eq!(short.try_block(&mut blocks, 2 + clocks - 1), Some(2));
+        assert_eq!(digest(&short), digest(&reference));
+        let mut chained = start.clone();
+        assert_eq!(chained.try_block(&mut blocks, 2 + clocks), Some(2 + clocks));
+        for _ in 0..clocks {
+            reference.cpu_clock_tick(&mut NoLocalDpc).unwrap();
+        }
+        assert_eq!((chained.pc, chained.registers[4]), (20, 1));
+        assert_eq!(digest(&chained), digest(&reference));
+        assert_eq!(digest(&split), digest(&reference));
+    }
+}
+
+#[test]
+fn a_block_entry_tells_apart_pending_vector_writes() {
+    let words = [
+        VMUDH,       // 0: v3, paired with the next word
+        ADDIU_4,     // 4
+        ADDIU_4,     // 8: a block starts here
+        0x4a01_19d0, // 12: vadd v7, v3, v1, waits for v3 after VMUDH
+        ADDIU_4,     // 16
+        BREAK,       // 20
+    ];
+    let mut blocks = enabled();
+    // Build and run the block at 8 from an empty pipeline first.
+    let direct = same_window(&loaded(&words, 8), &mut blocks, 0, 40);
+    assert_eq!(direct.pc, 20);
+    let runs = blocks.stats().runs;
+    assert!(runs > 0);
+    // Reaching 8 after VMUDH must not reuse that entry's timing.
+    let after_vmudh = same_window(&loaded(&words, 0), &mut blocks, 0, 40);
+    assert_eq!(after_vmudh.pc, 20);
+    assert!(blocks.stats().runs > runs);
+}
+
+#[test]
+fn a_block_entry_tells_apart_the_issue_after_a_break() {
+    // An ADDIU and VXOR pair from an empty pipeline. The NOPs clear the
+    // history, so after BREAK only the single issue tells the entries
+    // apart: the same entry would issue the ADDIU alone.
+    let words = [ADDIU_4, 0x4a02_096c, ADDIU_4, 0, 0, BREAK]; // vxor v5, v1, v2
+    let mut blocks = enabled();
+    let first = same_window(&loaded(&words, 0), &mut blocks, 0, 40);
+    assert_eq!(first.pc, 20);
+    let runs = blocks.stats().runs;
+    assert!(runs > 0);
+    let mut restarted = first;
+    while !restarted.halted {
+        restarted.cpu_clock_tick(&mut NoLocalDpc).unwrap();
+    }
+    assert!(restarted.write_reg(PhysicalAddress(0x0408_0000), 0));
+    assert!(restarted.write_reg(PhysicalAddress(0x0404_0010), 1));
+    let second = same_window(&restarted, &mut blocks, 0, 40);
+    assert_eq!(second.pc, 20);
+    assert_eq!(second.registers[4], 4);
 }

@@ -20,6 +20,7 @@
 //! formatted, empty card and takes the frontend's bytes when a file is loaded.
 
 use pinch64_libretro::retro;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{c_char, c_int, c_uint, c_void};
 use std::sync::{Mutex, MutexGuard};
 
@@ -635,13 +636,18 @@ const DEVICE_NONE: c_uint = 0;
 const DEVICE_JOYPAD: c_uint = 1;
 const DEVICE_ANALOG: c_uint = 5;
 const ANALOG_LEFT: c_uint = 0;
+const ANALOG_RIGHT: c_uint = 1;
 const ANALOG_X: c_uint = 0;
 const ANALOG_Y: c_uint = 1;
 const REGION_NTSC: c_uint = 0;
 const REGION_PAL: c_uint = 1;
 const JOYPAD_B: c_uint = 0;
 const JOYPAD_START: c_uint = 3;
+const JOYPAD_A: c_uint = 8;
+const JOYPAD_X: c_uint = 9;
 const JOYPAD_L: c_uint = 10;
+const JOYPAD_R2: c_uint = 13;
+const JOYPAD_R3: c_uint = 15;
 
 /// `struct retro_controller_description` and `retro_controller_info`.
 #[repr(C)]
@@ -656,9 +662,9 @@ struct ControllerInfo {
     num_types: c_uint,
 }
 
-/// The ports the core described inputs for.
-static DESCRIBED_PORTS: Mutex<std::collections::BTreeSet<c_uint>> =
-    Mutex::new(std::collections::BTreeSet::new());
+/// Frontend remap labels by libretro (port, device, index, id).
+type InputNames = BTreeMap<(c_uint, c_uint, c_uint, c_uint), std::ffi::CString>;
+static INPUT_NAMES: Mutex<InputNames> = Mutex::new(BTreeMap::new());
 
 /// `struct retro_input_descriptor` from libretro.h.
 #[repr(C)]
@@ -915,14 +921,18 @@ unsafe extern "C" fn environment(command: c_uint, data: *mut c_void) -> bool {
         }
         ENVIRONMENT_SET_INPUT_DESCRIPTORS => {
             let mut descriptor = data.cast::<InputDescriptor>();
-            // SAFETY: the core passes an array of `retro_input_descriptor`
-            // ending in a null description, alive for the call.
+            let mut names = InputNames::new();
+            // SAFETY: the core passes a terminated array of descriptors with
+            // NUL-terminated labels. Copy them while the callback is active.
             unsafe {
                 while !(*descriptor).description.is_null() {
-                    DESCRIBED_PORTS.lock().unwrap().insert((*descriptor).port);
+                    let d = &*descriptor;
+                    let name = std::ffi::CStr::from_ptr(d.description);
+                    names.insert((d.port, d.device, d.index, d.id), name.to_owned());
                     descriptor = descriptor.add(1);
                 }
             }
+            *INPUT_NAMES.lock().unwrap() = names;
             true
         }
         ENVIRONMENT_SET_CONTROLLER_INFO => {
@@ -1129,7 +1139,7 @@ impl Core {
         RUMBLE.lock().unwrap().clear();
         DECLARED.lock().unwrap().clear();
         PORT_TYPES.lock().unwrap().clear();
-        DESCRIBED_PORTS.lock().unwrap().clear();
+        INPUT_NAMES.lock().unwrap().clear();
         *READ_PORTS.lock().unwrap() = [false; 4];
         // SAFETY: the callbacks keep libretro's signatures.
         unsafe {
@@ -1690,7 +1700,7 @@ fn replacing_the_environment_supersedes_unfinished_registrations() {
 #[test]
 fn load_uses_the_replacement_environment_for_eeprom_and_save_protection() {
     // Only the second callback supplies buffering. Only the final one
-    // supplies protection. Neither option can come from a retired callback.
+    // supplies the save policy. Neither option can come from a retired callback.
     unsafe extern "C" fn first(command: c_uint, data: *mut c_void) -> bool {
         if command == ENVIRONMENT_GET_VARIABLE {
             // SAFETY: the core passes a variable with a NUL-terminated key.
@@ -1727,21 +1737,23 @@ fn load_uses_the_replacement_environment_for_eeprom_and_save_protection() {
     }
 
     let rom = eeprom_programmer(&[10, 1, 5, 1, 1, 2, 3, 4, 5, 6, 7, 8]);
-    let mut core = Core::load(&rom).unwrap();
-    // SAFETY: still holding the initialized core's turn between loads.
-    unsafe {
-        retro_unload_game();
-        retro_set_environment(Some(first));
+    for (policy, accepted) in [(c"enabled", false), (c"allow rollback", true)] {
+        let mut core = Core::load(&rom).unwrap();
+        // SAFETY: still holding the initialized core's turn between loads.
+        unsafe {
+            retro_unload_game();
+            retro_set_environment(Some(first));
+        }
+        *PROTECT_OPTION.lock().unwrap() = Some(policy);
+        assert!(core.load_content(None, &rom));
+        core.save_ram()[..16].fill(0x5a);
+        let before = serialize();
+        core.run(RUNS);
+        assert_eq!(core.save_ram()[..8], EEPROM_BLOCK);
+        assert_eq!(core.save_ram()[8..16], [1, 2, 3, 4, 5, 6, 7, 8]);
+        assert_eq!(unserialize(&before), accepted, "{policy:?}");
+        assert!(unserialize(&serialize()), "matching progress can resume");
     }
-    *PROTECT_OPTION.lock().unwrap() = Some(c"enabled");
-    assert!(core.load_content(None, &rom));
-    core.save_ram()[..16].fill(0x5a);
-    let before = serialize();
-    core.run(RUNS);
-    assert_eq!(core.save_ram()[..8], EEPROM_BLOCK);
-    assert_eq!(core.save_ram()[8..16], [1, 2, 3, 4, 5, 6, 7, 8]);
-    assert!(!unserialize(&before), "keep the new progress");
-    assert!(unserialize(&serialize()), "matching progress can resume");
 }
 
 #[test]
@@ -2231,6 +2243,11 @@ fn declined_video_keeps_drawing_and_restores_the_rendered_frame() {
     assert_eq!([r >> 3, g >> 3, b >> 3], [31, 0, 0], "{centre:#010x}");
 }
 
+// Like the other option setters, use only while holding the core's turn.
+fn allow_rollback() {
+    *PROTECT_OPTION.lock().unwrap() = Some(c"allow rollback");
+}
+
 /// Save a state into a buffer of the reported size.
 fn serialize() -> Vec<u8> {
     // SAFETY: content is loaded; the buffer is writable for its size.
@@ -2305,8 +2322,9 @@ fn assert_protection_notice(reason: &str) {
     assert_eq!(notices.len(), 1);
     assert_eq!(notices[0].details, Some((2, 1, 0)));
     let text = &notices[0].text;
-    assert!(text.contains("State not loaded"), "{text}");
-    assert!(text.contains(reason), "{text}");
+    let first_line = text.lines().next().unwrap();
+    assert!(first_line.contains("No load"), "{text}");
+    assert!(first_line.contains(&format!("({reason})")), "{text}");
 }
 
 #[test]
@@ -2355,7 +2373,7 @@ fn refused_states_warn_once_on_visible_play() {
 #[test]
 fn states_before_first_run_capture_frontend_sram_without_consuming_it() {
     let rom = counter();
-    let mut core = Core::load(&rom).unwrap();
+    let mut core = Core::load_with(&rom, allow_rollback).unwrap();
     core.set_first_word(41);
     core.save_ram()[PAK_COUNTER] = 55;
     let before = serialize();
@@ -2373,7 +2391,7 @@ fn states_before_first_run_capture_frontend_sram_without_consuming_it() {
     assert_eq!(core.save_ram()[PAK_COUNTER], 55);
 
     drop(core);
-    let mut fresh = Core::load(&rom).unwrap();
+    let mut fresh = Core::load_with(&rom, allow_rollback).unwrap();
     fresh.set_first_word(23);
     fresh.reset();
     let reset = serialize();
@@ -2423,7 +2441,7 @@ fn a_cartridge_state_replays_the_same_fields_and_save() {
         audio: true,
         replay: true,
     });
-    let mut core = Core::load(&rom).unwrap();
+    let mut core = Core::load_with(&rom, allow_rollback).unwrap();
     // SAFETY: content is loaded.
     let size = unsafe { retro_serialize_size() };
     assert!(size > 4 << 20, "RDRAM alone is 4 MiB: {size}");
@@ -2466,7 +2484,7 @@ fn a_cartridge_state_replays_the_same_fields_and_save() {
     // Before the first run of a new load, the frontend's save file must not
     // replace the restored machine.
     drop(core);
-    let mut fresh = Core::load(&rom).unwrap();
+    let mut fresh = Core::load_with(&rom, allow_rollback).unwrap();
     fresh.set_first_word(41);
     assert!(unserialize(&state));
     assert_eq!(record(&fresh, RUNS), expected);
@@ -2474,7 +2492,7 @@ fn a_cartridge_state_replays_the_same_fields_and_save() {
 
     // Another cartridge refuses it.
     drop(fresh);
-    let _other = Core::load(&counter()).unwrap();
+    let _other = Core::load_with(&counter(), allow_rollback).unwrap();
     assert!(!unserialize(&state));
 }
 
@@ -2538,6 +2556,59 @@ const ON: (c_uint, c_uint, u16) = (0, RUMBLE_STRONG, u16::MAX);
 const OFF: (c_uint, c_uint, u16) = (0, RUMBLE_STRONG, 0);
 
 #[test]
+fn only_explicit_rollback_can_replace_newer_progress_on_state_load() {
+    let rom = counter();
+    let mut source = Core::load(&rom).unwrap();
+    source.set_first_word(41);
+    let older = serialize();
+    // SET_VARIABLES advertises the first value as the frontend default.
+    let advertised = {
+        let options = DECLARED.lock().unwrap();
+        let (_, text) = options
+            .iter()
+            .find(|(key, _)| key == "pinch64_protect_saves")
+            .unwrap();
+        match text.split_once("; ").unwrap().1.split('|').next().unwrap() {
+            "enabled" => c"enabled",
+            "allow rollback" => c"allow rollback",
+            other => panic!("unknown save protection value {other}"),
+        }
+    };
+    drop(source);
+
+    for (choice, accepted, result) in [
+        (Some(advertised), false, 71),
+        // Earlier versions advertised disabled first. A frontend could
+        // persist it without the player ever touching the option.
+        (Some(c"disabled"), false, 71),
+        (None, false, 71),
+        (Some(c"allow rollback!"), false, 71),
+        (Some(c"allow rollback"), true, 42),
+    ] {
+        let mut core = Core::load_with(&rom, || {
+            *PROTECT_OPTION.lock().unwrap() = choice;
+        })
+        .unwrap();
+        core.set_first_word(70);
+        let newer = core.save_ram().to_vec();
+        // A live option edit does not change the decision for this load.
+        *PROTECT_OPTION.lock().unwrap() = Some(if accepted {
+            c"enabled"
+        } else {
+            c"allow rollback"
+        });
+        // RetroArch's Block SRAM Overwrite puts the backup back before
+        // retro_run. The next guest run can publish a different value.
+        assert_eq!(unserialize(&older), accepted, "{choice:?}");
+        assert!(core.save_ram() == newer, "published before a run");
+        core.save_ram().copy_from_slice(&newer);
+        core.run(RUNS);
+        assert_eq!(core.first_word(), result, "{choice:?}");
+        assert!(unserialize(&serialize()), "matching progress can resume");
+    }
+}
+
+#[test]
 fn protected_state_loads_check_the_board_and_each_mounted_pak() {
     let rom = counter();
     let load = || {
@@ -2559,7 +2630,7 @@ fn protected_state_loads_check_the_board_and_each_mounted_pak() {
     target.0.set_first_word(70);
     assert!(!unserialize(&state));
     target.0.run(RUNS);
-    assert_protection_notice("cartridge or Controller Pak");
+    assert_protection_notice("save");
     assert_eq!(target.0.first_word(), 71);
     assert!(!unserialize(&state));
     assert!(unserialize(&serialize()), "matching progress can resume");
@@ -2574,7 +2645,7 @@ fn protected_state_loads_check_the_board_and_each_mounted_pak() {
         let before = target.0.save_ram()[offset];
         assert!(!unserialize(&state), "port {}", port + 1);
         target.0.run(RUNS);
-        assert_protection_notice("cartridge or Controller Pak");
+        assert_protection_notice("Pak");
         assert_eq!(target.0.save_ram()[offset], before);
     }
 }
@@ -2608,7 +2679,14 @@ fn reset_keeps_restored_controller_paks_until_the_next_run() {
     let rom = pak_counter();
     let cards = [Some(c"memory"); 4];
     for (case, reinsert) in [("removed", false), ("reinserted", true)] {
-        let mut core = load_with_paks(cards, &rom);
+        let mut core = PakCore(
+            Core::load_with(&rom, || {
+                allow_rollback();
+                *PAK_OPTION.lock().unwrap() = cards;
+                *OFFER_RUMBLE.lock().unwrap() = true;
+            })
+            .unwrap(),
+        );
         let mut restored = core.0.save_ram().to_vec();
         for (port, pak) in restored[PAKS].chunks_exact_mut(PAK.len()).enumerate() {
             pak.fill(0x20 + port as u8);
@@ -2692,7 +2770,7 @@ fn the_expansion_pak_option_follows_the_four_controller_pak_options() {
             ),
             (
                 "pinch64_protect_saves".to_owned(),
-                "Protect saves from state loads (reload game); disabled|enabled".to_owned()
+                "Protect saves from state loads (reload game); enabled|allow rollback".to_owned()
             ),
             (
                 "pinch64_homebrew_eeprom".to_owned(),
@@ -3431,8 +3509,34 @@ fn the_core_offers_a_controller_and_none_in_each_port() {
             vec![controller, none],
         ]
     );
-    let described = DESCRIBED_PORTS.lock().unwrap().clone();
-    assert_eq!(described.into_iter().collect::<Vec<_>>(), [0, 1, 2, 3]);
+    let ports: BTreeSet<_> = INPUT_NAMES
+        .lock()
+        .unwrap()
+        .keys()
+        .map(|key| key.0)
+        .collect();
+    assert_eq!(ports, BTreeSet::from([0, 1, 2, 3]));
+}
+
+#[test]
+fn the_frontend_can_remap_each_c_button_on_every_port() {
+    let _core = Core::load(&port_poller()).unwrap();
+    let names = INPUT_NAMES.lock().unwrap().clone();
+    for port in 0..4 {
+        for (id, expected) in [
+            (JOYPAD_X, c"C-Left"),
+            (JOYPAD_A, c"C-Right"),
+            (JOYPAD_R2, c"C-Down"),
+            (JOYPAD_R3, c"C-Up"),
+        ] {
+            let key = (port, DEVICE_JOYPAD, 0, id);
+            assert_eq!(names.get(&key).map(|s| s.as_c_str()), Some(expected));
+        }
+        for (axis, expected) in [(ANALOG_X, c"C Buttons X"), (ANALOG_Y, c"C Buttons Y")] {
+            let key = (port, DEVICE_ANALOG, ANALOG_RIGHT, axis);
+            assert_eq!(names.get(&key).map(|s| s.as_c_str()), Some(expected));
+        }
+    }
 }
 
 #[test]
@@ -3531,6 +3635,32 @@ fn each_connected_port_reads_its_own_frontend_pad() {
             0xff, 1, 4, 1, 0x10, 0, 0, 0, // port 2
             0xff, 1, 0x84, 1, 0xff, 0xff, 0xff, 0xff, // port 3: none, buffer kept
             0xff, 1, 4, 1, 0, 0x20, 0, 0, // port 4: L
+        ]
+    );
+}
+
+#[test]
+fn a_controller_can_hold_opposite_c_buttons() {
+    // RetroPad IDs from libretro.h. Press both horizontal buttons for a
+    // Controller Pak load, both vertical buttons and two distinct diagonals.
+    let mut core = Core::load_with(&port_poller(), || {
+        *HELD.lock().unwrap() = [
+            (1 << JOYPAD_X) | (1 << JOYPAD_A),
+            (1 << JOYPAD_R2) | (1 << JOYPAD_R3),
+            (1 << JOYPAD_B) | (1 << JOYPAD_X) | (1 << JOYPAD_R3),
+            (1 << JOYPAD_L) | (1 << JOYPAD_A) | (1 << JOYPAD_R2),
+        ];
+    })
+    .unwrap();
+    core.run(RUNS);
+    // Joybus replies in the guest's SRAM. The C nibble is U, D, L, R.
+    assert_eq!(
+        polled(&mut core),
+        [
+            0xff, 1, 4, 1, 0, 3, 0, 0, // C-Left + C-Right
+            0xff, 1, 4, 1, 0, 12, 0, 0, // C-Up + C-Down
+            0xff, 1, 4, 1, 0x80, 10, 0, 0, // A + C-Up + C-Left
+            0xff, 1, 4, 1, 0, 0x25, 0, 0, // L + C-Down + C-Right
         ]
     );
 }
@@ -4282,20 +4412,21 @@ fn progress_protection_refuses_a_transfer_pak_state_before_first_run() {
     // A refused restore still lets the first run adopt the frontend's file.
     protected.game_boy_save()[0] = 18;
     protected.run(RUNS);
-    assert_protection_notice("Game Boy");
+    assert_protection_notice("GB save");
     assert_eq!(protected.save_ram(), n64_save);
     let save = protected.game_boy_save();
     assert_eq!(save[0], 19);
     assert_eq!(save[clock.clone()], newer_clock);
     drop(protected);
 
-    let mut default = Core::load_transfer_pak(&n64, &game_boy).unwrap();
-    default.save_ram().copy_from_slice(&n64_save);
-    default.game_boy_save().copy_from_slice(&game_boy_save);
+    let mut rollback =
+        Core::load_transfer_pak_with_protection(&n64, &game_boy, Some(c"allow rollback")).unwrap();
+    rollback.save_ram().copy_from_slice(&n64_save);
+    rollback.game_boy_save().copy_from_slice(&game_boy_save);
     assert!(unserialize(&state));
-    default.run(RUNS);
-    assert_eq!(default.save_ram(), n64_save);
-    let save = default.game_boy_save();
+    rollback.run(RUNS);
+    assert_eq!(rollback.save_ram(), n64_save);
+    let save = rollback.game_boy_save();
     assert_eq!(save[0], 6);
     assert_eq!(save[clock], older_clock);
 }
@@ -4616,7 +4747,7 @@ fn a_state_brings_back_its_clock_unless_save_protection_refuses_it() {
         ..stopped
     };
     let other_file = pinch64_host::cartridge_clock::file(&other, unix_now());
-    let mut target = Core::load(&clock_cartridge()).unwrap();
+    let mut target = Core::load_with(&clock_cartridge(), allow_rollback).unwrap();
     target.clock_memory().copy_from_slice(&other_file);
     assert!(unserialize(&state));
     target.run(1);
@@ -4644,7 +4775,7 @@ fn a_state_brings_back_its_clock_unless_save_protection_refuses_it() {
     assert!(take_state_notices().is_empty());
     *AUDIO_VIDEO_ENABLE.lock().unwrap() = None;
     protected.run(2);
-    assert_protection_notice("cartridge clock");
+    assert_protection_notice("clock");
     for speculative in 1..=4 {
         *STATE_CONTEXT.lock().unwrap() = Some(speculative);
         assert!(!unserialize(&boot_state));

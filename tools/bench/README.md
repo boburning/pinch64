@@ -26,6 +26,8 @@ by a small original guest that programs the VI before its main loop, so
 | `weighted.z64` | Multiplies packed node values by 16 to recover the next address and weight | MULTU, dependent MFLO and MFHI, both sums, cached pointer chasing |
 | `palette.z64` | Expands 1,024 indices through a four-word palette | Resident byte and word lookups, uncached halfword output in a branch slot |
 | `posted.z64` | Writes 8,192 seven-word records to uncached RAM | Consecutive SW, store-buffer admission and continued execution after a generated exit |
+| `dma-rows.z64` | Queues an SP DMA read and write across the end of DMEM | CPU stalls during SP DMA and a running RSP |
+| `dma-idle.z64` | The same transfers during a cached CPU wait for an SP interrupt | DMA, flag loads and interrupt entry |
 | `clock.z64` | Subtracts consecutive Count samples and masks Status | Live COP0 reads, immediate ALU interlocks and repeated passes |
 | `enable.z64` | Counts enabled iterations before and after toggling Status.IE | COP0 writes, dependent reads and waits across repeated passes |
 | `deadline.z64` | Polls idle SP registers and memory until a Count deadline | Whole iterations, interlocks and a changing cached timestamp |
@@ -39,6 +41,9 @@ by a small original guest that programs the VI before its main loop, so
 | `ties.z64`, `ties-zero.z64` | Sum the excess of a halfway product over 1.5 | Nearest-even and toward-zero rounding, CFC1, exact subtraction and addition |
 | `scale.z64` | Sums integers after scaling by 1.5 and truncating | GPR and COP1 moves, conversions, dependent arithmetic |
 | `folded.z64` | Sums successive integers and commits each one in a BEQ slot | Constant predicate, load interlock, cached slot store |
+| `replacement.z64`, `replacement-alias.z64` | Alternate two instructions at a hot PC, then run a stable loop | I-cache visibility, compilation capacity and index collisions |
+| `overlay.z64`, `overlay-same.z64` | Replace a branch slot by PI DMA, run once before invalidation and then restore the first image | Distinguish RAM contents from the visible instruction on the next page |
+| `indirect.z64`, `indirect-same.z64` | Make four calls from one JALR through a table | Withhold two destinations while keeping a one-target control |
 | `phases.z64` | Changes from many short-lived counting loops to a single repeated sum | Warmup, replacement, compilation cost and late native coverage |
 | `ring.z64` | Follows 64 cached node offsets, increments each visited count and reloads it into a running sum | Generated transfers with load-dependent addresses, store visibility and interlocks |
 | `ring-unrolled.z64` | Visit four successive nodes in a 31-word loop | Generated execution through the fourth visit and backedge |
@@ -53,7 +58,19 @@ by a small original guest that programs the VI before its main loop, so
 | `rsp.z64` | The tone guest while the RSP runs an endless loop of scalar, DMEM and vector instructions | An RSP that stays local through CPU memory stalls, the best case for clocking it in bulk |
 | `rsp-compute.z64` | The same RSP loop alongside the cached CPU compute loop | Generated CPU execution while the RSP runs local instructions |
 | `rsp-products.z64` | Four 16.16 products per lane and a counted restart | Generated integer vector work and accumulator writeback |
+| `rsp-vector-entry.z64` | Same products with the loop decrement after the vector work | Repeated branches to vector code in local RSP windows |
+| `rsp-sums.z64` | VADD and VSUB with mixed carry and borrow | Signed saturation, raw accumulator results and cleared flags |
+| `rsp-select.z64` | All four comparisons, a dependent merge and a counted CPU loop | Equal-lane rules, signed extremes, flag publication and branch-slot results |
+| `rsp-clip.z64` | Three clipping operations with flag reads between them | Extended equality, signed readback and a one's-complement limit in the branch slot |
+| `rsp-logic.z64` | Six bitwise operations, accumulator reads and a lane move | Routed operands, all three slices, partial writes and a branch-slot read |
+| `rsp-fractional.z64` | VMULF and VMACF with a counted restart | Signed rounding, saturation and all three accumulator slices |
+| `rsp-transfers.z64` | Copy a changing count across the DMEM boundary while the CPU sums a series | Generated vector loads and stores, clipping, wrap and a branch slot |
+| `rsp-quad.z64` | Load from every DMEM alignment and store two rows while the CPU sums a series | LQV and SQV row limits, partial vector updates and a branch slot |
+| `rsp-bytes.z64` | Read the tail of a partially loaded vector and pass it through scalar registers | LRV, odd elements, sign extension, end-byte wrap and truncation |
+| `rsp-packed.z64` | Read four packed vectors on each trip around DMEM and combine two of them | LPV and LUV window wrap, lane shifts and a branch slot |
 | `rsp-status.z64` | Polls SP_STATUS until BREAK, reads the DMEM count and restarts the RSP | CPU status polls while the RSP runs a local task |
+| `rsp-signal.z64` | The RSP polls SP_STATUS while the CPU sums a series and changes signals | A status read in a branch slot and a CPU write between local windows |
+| `rsp-call.z64`, `rsp-call-live.z64` | Call a helper to read SP_STATUS, then test HALT in the caller | Status waits through calls and a control with work in the branch slot |
 | `rsp-flag.z64` | The same RSP loop while the CPU waits on a cached flag set by the VI handler | Branch, delay-slot load and interlock timing across interrupts |
 
 They need no ROM, BIOS or network, so any contributor or CI job can
@@ -104,9 +121,12 @@ python3 -I tools/bench/bench.py --runs 4 "$comparison/compute.z64" \
 ```
 
 `bench.py` rotates build order each round and uses the best wall time for
-each build. It counts completed VI fields and compares guest ticks per
-wall second to the nominal guest clock. Guest ticks include stalls and
-idle advancement. A request that ends without a field counts only
+each build. Treat that rate as a ceiling. For a performance decision,
+compare paired rounds and report the median difference and spread
+alongside unchanged repeats. It counts completed VI fields and
+compares guest ticks per wall second to the nominal guest clock.
+Guest ticks include stalls and idle advancement.
+A request that ends without a field counts only
 toward the request total. This measures unpaced execution from boot.
 Presentation cadence and sustained gameplay need separate measurements.
 
@@ -237,6 +257,50 @@ for engine in reference native; do
 done
 ```
 
+For `dma-rows`, the CPU alternates cached loads 8 KiB apart while the
+SP reads 16 rows into DMEM from offset 0xF80 and writes them back from
+the same offset. Each row holds eight big-endian words. Row `r` starts at
+source word `12*r` and destination word `16*r`. For `r` and `j` from 0 to 15,
+expect word `16*r+j` at 0x300000 to be `0x12340000 + 12*r + j` if `j < 8`,
+and `0x76543210` otherwise. The 1,024 bytes have SHA-256
+`382f46348b66ca6ae7a243f9d7804807cca6e60d3d8e72225ebf4b568fc45f44`.
+The RSP writes 64 × 65 / 2 at DMEM 0x800, outside the wrapped transfer.
+The CPU publishes this sum after both DMA and the RSP stop.
+
+```sh
+for engine in reference native; do
+  pinch64 cartridge run --fields 4 --engine "$engine" --format json \
+    --memory 0x300000:1024 --until-memory 0x300400:00000820 dma-rows.z64
+done
+```
+
+Check both the stop and the array. Then omit the stop, add
+`--memory 0x300400:4 --replay-trace --rsp-block-stats` and compare three
+requests with and without `--roundtrip-after 1`. Check equal guest ticks,
+state, memory, field traces and total RSP issues. Repeat with
+`PINCH64_NATIVE_RSP=0` and `1` on a build with both native engines.
+Inspect `execution.native_retired` and `rsp_blocks.issued.generated`
+separately. With zero native CPU retirements, the native run checks
+CPU fallback even when the RSP executes compiled blocks.
+
+For `dma-idle`, require the same 1,024 bytes and sum. The CPU waits in
+a self-branch with a cached load in its delay slot. The SP interrupt
+handler writes the low seven bits of SP_STATUS to that flag, then
+acknowledges the interrupt. Expect the CPU to publish `0x43` (HALT, BROKE
+and interrupt on BREAK, with DMA busy and full clear) beside the sum.
+Clearing the interrupt-on-BREAK command in the generator
+should leave both result words zero and exhaust the request budget.
+
+```sh
+pinch64 cartridge run --fields 4 --format json --memory 0x300000:1024 \
+  --until-memory 0x300400:0000082000000043 dma-idle.z64
+```
+
+Repeat the sustained and restore checks above with
+`--memory 0x300400:8`. Keep `dma-rows` as the stalled CPU control.
+For timing, run the same image for 24 requests without tracing,
+round trips or counters on each build.
+
 For `clock`, eight instructions including the branch slot and two
 interlocks take ten clocks. Count advances once per two clocks, so the
 last two samples differ by five even across wrap. Status has IM0 set
@@ -263,20 +327,31 @@ for engine in reference native; do
 done
 ```
 
-For `deadline`, count from the timestamp MFC0 through the instruction
-before the expiry sample. Seven issues in the helper, two on return and
-twelve in the next lap incur five interlocks (two local loads, one
-cached store, one cached load and one Count read). Add two 38-clock
-register waits and two 27-clock local waits. The total is 156 clocks,
-or 78 Count increments on either phase. The adjacent result is
+For `deadline`, start a warm lap at the ADDIU. SP_STATUS issues at +1.
+Let `e` be 1 if the lap starts at tick residue 0 modulo 3 and 0 otherwise.
+The register waits are 21 + `e` for SP_STATUS and 38 for SP_PC. DMEM
+and IMEM issue at +64 + `e` and +94 + `e`, both short (27). There are
+six interlocks from SP_STATUS, both local loads, the Count read before
+SUBU, a cached store and a cached load. With 27 issues the lap takes
+146 + `e` clocks. Within two laps the start reaches residue 0 and stays
+there.
+
+From the timestamp MFC0 to the expiry MFC0 count seven issues in the
+helper, two on return and twelve in the next lap. All six interlocks
+and all four waits fall in this interval. The age is
+`21 + 6 + 22 + 38 + 27 + 27 = 141` clocks. Depending on the opening
+half, this gives 70 or 71 Count increments. The adjacent result is
 `((3 + HALT) ^ PC ^ DMEM ^ IMEM) << 2`,
-with inputs 1, 4, 0x56 and 0x4b. Check the pair on both engines, then
-omit the stop for timing. Skipped issues count as reference work.
+with inputs 1, 4, 0x56 and 0x4b. Check both ages on each engine in
+separate runs. The stops sample memory at request boundaries. Omit
+them for timing. Skipped issues count as reference work.
 
 ```sh
 for engine in reference native; do
-  pinch64 cartridge run --fields 4 --engine "$engine" --format json \
-    --until-memory 0x300000:0000004e00000074 deadline.z64
+  for age in 00000046 00000047; do
+    pinch64 cartridge run --fields 4 --engine "$engine" --format json \
+      --until-memory "0x300000:${age}00000074" deadline.z64 || exit 1
+  done
 done
 ```
 
@@ -306,6 +381,60 @@ as well as the two results before timing without the stop.
 for engine in reference native; do
   pinch64 cartridge run --fields 4 --engine "$engine" --format json \
     --until-memory 0x300000:0000200002001000 folded.z64
+done
+```
+
+For `replacement`, each phase adds one or two in a branch slot on 8,192
+visits. An uncached store switches the instruction in RAM. One more
+visit must still see the old slot before a hit invalidate. That increment
+plus the new immediate must equal three. A final visit after the last
+invalidation adds one. The first four words record the sum
+(`phases / 2 × 3 × 8193 + 1`), accumulated error bits, phase count and
+last instruction in RAM. The two cases run 258 and 256 phases.
+
+```sh
+for engine in reference native; do
+  pinch64 cartridge run --fields 24 --engine "$engine" --format json \
+    --until-memory 0x300000:00306184000000000000010226b50001 replacement.z64
+  pinch64 cartridge run --fields 24 --engine "$engine" --format json \
+    --until-memory 0x300000:00300181000000000000010026b50001 replacement-alias.z64
+done
+```
+
+For `overlay`, a loop ends in a BNE at physical `0x1ffc`. Its slot
+adds one to the total. After `n = 0x60123` visits, PI DMA copies eight
+bytes from cartridge offset `0x1400` to `0x2000`, replacing the slot
+with an add of two and preserving the following return. After PI
+completion the guest reads the word uncached and calls the loop once,
+then invalidates the I-cache line and calls it for another `n` visits.
+It repeats the sequence from cartridge offset `0x2c00` to restore the
+first slot. The seven output words are the first total, then for each
+transfer the word in RAM, the total after one visit with the old slot
+and the total after `n` visits with the new slot. The final total is
+`4n + 3`. The same transfers in `overlay-same` always copy the add of
+one and give `3n + 2`.
+
+For `indirect`, a single JALR visits A, B, A and C. The functions start
+at physical `0x1fd0`, `0x2fd0` and `0x3fd0`. Each has a loop branch
+and slot on opposite sides of a 4 KiB boundary. The four calls run
+`2^20`, `2^19`, `2^18` and `2^18` iterations. Each iteration adds
+the function's weight (5, 9 or −13) to a running total and to one
+of four bins. The result records each successive total, the sum of
+one-based call numbers over all loop slots, the call count and the sum
+of the call numbers on return. Bits 2 and 3 of the descending count
+select the bin, so the last four words each equal a quarter of the
+final total. In `indirect-same` all four pointers select A.
+
+```sh
+for engine in reference native; do
+  pinch64 cartridge run --fields 24 --engine "$engine" --format json \
+    --until-memory 0x300000:0006012326b50002000601240012036a26b500010012036c0018048f overlay.z64
+  pinch64 cartridge run --fields 24 --engine "$engine" --format json \
+    --until-memory 0x300000:0006012326b5000100060124000c024726b50001000c02480012036b overlay-same.z64
+  pinch64 cartridge run --fields 24 --engine "$engine" --format json \
+    --until-memory 0x300000:005000000098000000ac000000780000003c0000000000040000000a001e0000001e0000001e0000001e0000 indirect.z64
+  pinch64 cartridge run --fields 24 --engine "$engine" --format json \
+    --until-memory 0x300000:0050000000780000008c000000a00000003c0000000000040000000a00280000002800000028000000280000 indirect-same.z64
 done
 ```
 
@@ -492,6 +621,51 @@ pinch64 cartridge run --fields 4 --until-memory 0x300000:0000040000000003 \
   --format json rsp-status.z64
 ```
 
+For `rsp-signal`, the CPU sets SIG0 before releasing the RSP. The RSP
+stores its first status word. Each BNE tests the masked previous sample
+before its delay slot reads SP_STATUS again. The CPU sums 1 through
+4,096, publishes the sum, then clears SIG0 and sets SIG1. The RSP leaves
+the loop, stores the last sample and breaks. Expect four big-endian words
+at `0x300000` in order.
+
+| First RSP read | Final RSP read | CPU read after BREAK | CPU sum |
+|---|---|---|---|
+| SIG0 (0x80) | SIG1 (0x100) | SIG1, BROKE and HALT (0x103) | 0x800800 |
+
+```sh
+for blocks in 0 1; do
+  PINCH64_NATIVE_RSP=$blocks pinch64 cartridge run --fields 4 --format json \
+    --rsp-block-stats --until-memory 0x300000:00000080000001000000010300800800 \
+    --memory 0x300000:16 rsp-signal.z64
+done
+```
+
+Build with `native-rsp`. Require the marker, equal guest reports and
+equal total RSP issues. Check that generated issues account for the
+polling loop with blocks enabled. With `native-cpu,native-rsp`, also
+repeat with `--engine native --require-native-retirement` to check that
+the CPU loop runs in generated code.
+
+The two `rsp-call` workloads run 4,096 increments per task. Each poll
+issues nine instructions including JAL, JR and their slots. The fourth
+instruction reads SP_STATUS and costs another 21–22 clocks. The next
+JR is independent, so a warm lap takes 30–31 clocks. The caller copies
+the count, the final status and a running call counter to `0x300000`.
+Check the first two words and compare all twelve bytes across engines
+and builds with the same guest timing. A timing change can move the
+last call relative to BREAK. The counter stays zero in `rsp-call`. In
+`rsp-call-live` the branch slot increments it on every call, including
+the one that sees HALT. Dropping even a taken slot changes this result.
+
+```sh
+for image in rsp-call rsp-call-live; do
+  for engine in reference native; do
+    pinch64 cartridge run --fields 4 --engine "$engine" --memory 0x300000:12 \
+      --until-memory 0x300000:0000100000000003 --format json "$image.z64"
+  done
+done
+```
+
 For `rsp-flag`, compare the digest of three big-endian words with
 `--memory 0x300000:12`. The first two count timer and VI interrupts as
 in `idle`. The third counts returns from the wait after the VI handler
@@ -605,6 +779,83 @@ must agree on `cpu_interval_total_retired`. The corresponding
 time alongside the interval samples. Compiling less can slow a run when
 ordinary execution costs more than the saved work.
 
+### Check code visibility and withheld targets
+
+Check the four `overlay` and `indirect` markers above. Then run the
+full requests without an early memory stop. Use request 6 during the
+middle image for `overlay` and request 5 during A for `indirect`.
+Recheck the cut with a short run through that request if timing changes.
+For `overlay` expect only the first three words written. For `indirect`
+require loop progress before the first total appears. The control uses
+the same cut. A stop prevents new compilation while allowing already
+generated code to run.
+
+```sh
+exe="$comparison/candidate/pinch64"
+for image in overlay overlay-same indirect indirect-same; do
+  case "$image" in
+    overlay*) cut=6; bytes=28 ;;
+    indirect*) cut=5; bytes=44 ;;
+  esac
+  python3 -I tools/bench/bench.py --fields 24 --runs 2 --timeout 30 --format json \
+    --engine reference --engine native --engine native \
+    --cpu-interval none --cpu-interval "demand:$cut" --cpu-interval "stop:$cut" \
+    --arg=--memory --arg="0x300000:$bytes" --arg=--replay-trace \
+    "$comparison/$image.z64" "$exe" "$exe" "$exe" > "$comparison/$image-lifetime.json"
+done
+```
+
+Repeat with `--arg=--roundtrip-after --arg="$cut"` and separate output
+paths. The runner compares guest reports within each invocation. Its
+summaries omit the individual guest observations.
+
+For the uninterrupted versus restored check, keep both raw reports
+locally. Inside the same loop, after setting `cut` and `bytes`, run
+
+```sh
+"$exe" cartridge run --engine native --fields 24 --format json \
+  --replay-trace --memory "0x300000:$bytes" "$comparison/$image.z64" \
+  > "$comparison/$image-continuous.json"
+"$exe" cartridge run --engine native --fields 24 --format json \
+  --replay-trace --memory "0x300000:$bytes" --roundtrip-after "$cut" \
+  "$comparison/$image.z64" > "$comparison/$image-restored.json"
+```
+
+Require a successful restore at the requested boundary. Separate the
+`roundtrip` and `execution` records before comparing the rest, including
+each ordered trace token, final state digest and memory hash.
+
+Compare the native intervals within each image. Check generated work
+actually ran and no new compilation occurred under `stop` after the
+cut. For a block spanning the changed slot, check `changed_code`
+against the identical-slot control. An aggregate count cannot identify
+which generation ran. A later compilation at the same address must not
+count as reuse of an earlier rejected block.
+
+### Recover capacity after instruction changes
+
+Check the two `replacement` markers above first. Then measure requests
+23 through 43, including the end of a Count wait and the new loop.
+The loop increments a register by four per visit and publishes the
+running total every 16,384 visits at `0x300010`. Its low PC bits are
+`0x9044` in `replacement` or `0x9004` in `replacement-alias`. The latter
+shares the folded block index of the original PC at `0x1000`.
+
+```sh
+for image in replacement replacement-alias; do
+  python3 -I tools/bench/bench.py --fields 43 --runs 4 --timeout 30 --format json \
+    --engine native --engine native --cpu-interval demand:22 --cpu-interval stop:22 \
+    --arg=--memory=0x300000:20 "$comparison/$image.z64" "$exe" "$exe" \
+    > "$comparison/$image.json"
+done
+```
+
+Compare the interval's compiler calls, useful native retirements and
+elapsed time. Check total retirements, guest clocks and the memory digest.
+The stopped engine cannot compile the new loop. Repeat with two demand
+arms across revisions and with `--arg=--roundtrip-after=22`. Keep the
+cost of the initial replacements separate from steady execution.
+
 ### RSP product check
 
 `rsp-products` sums four 16.16 products in each of eight lanes. The
@@ -614,24 +865,322 @@ so the four products sum to 4.5 times the input without rounding. After
 `6, −11, 14, −21, 1155, −578, 32767, −32768` and the eight raw low
 slices. For example, −2.25 × 4.5 is −10.125, which splits into −11 and
 `0xe000`. The CPU copies both vectors to RDRAM and restarts the task.
+`rsp-vector-entry` moves the independent counter decrement from the
+start of the loop to just before BNE. Both versions execute the same
+multiply-adds, but the branch now targets VMUDL.
+
+```sh
+for image in rsp-products rsp-vector-entry; do
+  for rsp in 0 1; do
+    PINCH64_NATIVE_RSP=$rsp pinch64 cartridge run --engine native --fields 4 \
+      --format json --rsp-block-stats \
+      --until-memory 0x300000:0006fff5000effeb0483fdbe7fff8000c000e0001000c0006000e0000000e000 \
+      "$image.z64"
+  done
+done
+```
+
+Use a headless build with `native-cpu,native-rsp`. For each image,
+require the marker and matching guest reports with blocks off and on.
+These short runs can reach the marker with zero native CPU retirements.
+Check RSP execution separately in `rsp_blocks`.
+An immediate successor can enter a vector block even when the first
+word is VMUDL. A new local window or a failed block attempt leaves
+vector starts on the ordinary path, including vector batching.
+On x86-64 check for a positive `promotions` count and more than 800,000
+`product_words` in each enabled run. Compare `issued.generated` with
+the handler build to count the change in committed work. For paired timing,
+omit the marker and observer, use the same 18 fields in both builds
+and compare equal guest work with RSP blocks enabled.
+
+### RSP sum check
+
+`rsp-sums` supplies VCO = `ffad` to each operation. Only lanes 0, 2, 3,
+5 and 7 receive a carry or borrow. Lane 0 adds 32767 + 0 + 1, giving
+`7fff` in the destination but `8000` in the low accumulator. Lane 3
+subtracts −32768 and a borrow from 32767, giving `7fff` and `fffe`.
+The CPU copies both VCO readbacks, then the eight lanes of each result
+in order of addition, its low slice, subtraction and its low slice.
+
+```sh
+for rsp in 0 1; do
+  PINCH64_NATIVE_RSP=$rsp pinch64 cartridge run --fields 4 \
+    --format json --rsp-block-stats --memory 0x300000:8 \
+    --until-memory 0x300008:7fff80018000000080007fff8000555680008001800000007fff80007fff55567ffe800080007fff800180007fffcf127ffe7fff8000fffe800180007fffcf12 \
+    rsp-sums.z64
+done
+```
+
+Use a headless build with `native-rsp`. Require the marker, matching
+guest reports and the SHA-256 of eight zero bytes for the two cleared
+flags (`af5570f5a1810b7af78caf4bc70a660f0df51e42baf91d4de5b2328de0e83dfc`).
+On x86-64 require positive `sum_words` when enabled. The surrounding
+CTC2 writes and CFC2 reads exercise reloads and forwarding. Use
+`rsp-flag` to time consecutive VADD instructions without those moves.
+
+### RSP selection check
+
+`rsp-select` uses the eight input pairs from the
+[comparison and merge case](../../crates/pinch64-core/tests/rsp_reference.rs).
+Lanes 0–3 tie with neither, low, high and both VCO bits set.
+Lanes 4–7 compare −32768 with 32767, the reverse pair, −1 with 0
+and 0 with −1. Read four VCC words at `0x300000`.
+
+| Instruction | Word | Lanes selecting VS |
+| --- | --- | --- |
+| VLT followed by VMRG | `00000058` | 3, 4, 6 |
+| VEQ | `00000003` | 0, 1 |
+| VNE after VEQ cleared VCO | `000000f0` | 4–7 |
+| VGE in the branch slot | `000000a7` | 0, 1, 2, 5, 7 |
+
+Five vectors follow in order. Check the signed minimum, the VMRG result
+(VS in lanes 3, 4 and 6 and zero elsewhere), VT, VS and the signed
+maximum. The final word at offset 96 is the CPU sum of 1 through 4,096,
+`00800800`.
 
 ```sh
 for rsp in 0 1; do
   PINCH64_NATIVE_RSP=$rsp pinch64 cartridge run --engine native --fields 4 \
-    --format json --rsp-block-stats \
-    --until-memory 0x300000:0006fff5000effeb0483fdbe7fff8000c000e0001000c0006000e0000000e000 \
-    rsp-products.z64
+    --require-native-retirement --format json --rsp-block-stats \
+    --until-memory 0x300000:0000005800000003000000f0000000a7 \
+    --memory 0x300000:100 rsp-select.z64
 done
 ```
 
-Use a headless build with `native-cpu,native-rsp`. Require the marker
-and matching guest reports in both arms. The decrement starts the loop
-so the product sequence is eligible for a compiled block. On x86-64
-check for a positive `promotions` count and more than 800,000
-`product_words` in the enabled run. Compare `issued.generated` with
-the handler build to count the change in committed work. For paired timing,
-omit the marker and observer, use the same 18 fields in both builds
-and compare equal guest work with RSP blocks enabled.
+Require the marker and matching guest reports. The SHA-256 of those 100
+bytes is `35d77e4961c5e685af99aef3dbe5bf1fb2de5eecb2ce7910816d7298443bef02`.
+With blocks on, require positive `select_words` on x86-64. Other hosts
+still run the selection handlers. Repeat with `--engine reference` and
+omit `--require-native-retirement`. To check continuation, replace the
+marker with `--roundtrip-after 1` and compare with an uninterrupted run.
+
+### RSP clipping check
+
+`rsp-clip` uses the mixed-sign inputs from the
+[RSP reference restore case](../../crates/pinch64-core/tests/rsp_reference.rs).
+The [pinned clip cases](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/rsp/op_vector_arithmetic.rs#L1548-L1712)
+and [control reads](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/rsp/op_cfc2_ctc2.rs)
+give the following checks. VCH marks lanes 0, 2 and 3 in VCE because
+their opposite-sign sum is −1. VCL consumes those flags after three
+CFC2 reads. VCR in the branch slot uses one's complement.
+
+At `0x300000` expect four vectors followed by eight words in guest byte order.
+
+| Offset | Source | Value |
+| ---: | --- | --- |
+| 0 | VCH | `00010001 80008001 ffff4000 8000fffe` |
+| 16 | VCL | `ffff0001 ffffffff 0000ffff ffff0001` |
+| 32 | VCR | `00000001 7fff8000 ffff4000 8000fffe` |
+| 48 | VSAR of ACC_LO | Same as VCR |
+| 64 | VCO, VCC and VCE after VCH | `0000701f ffff87cf 0000000d` |
+| 76 | VCC, VCE and VCO after VCL | `000007c5 00000000 00000000` |
+| 88 | VCC after VCR | `ffff87cd` |
+| 92 | CPU sum of 1 through 4,096 | `00800800` |
+
+```sh
+for rsp in 0 1; do
+  PINCH64_NATIVE_RSP=$rsp pinch64 cartridge run --engine native --fields 4 \
+    --require-native-retirement --format json --rsp-block-stats \
+    --until-memory 0x300000:0001000180008001ffff40008000fffe \
+    --memory 0x300000:96 rsp-clip.z64
+done
+```
+
+Require the marker, matching guest observations and SHA-256
+`470cfcb262e8a55b6698fb9c27fdb6f02ddccd97d4d0de963995c7ab06a15c41`
+for the 96 bytes. With blocks enabled, the hot loop has six CFC2 reads
+per three clips. Check positive `move_words` and twice as many moves as
+`select_words` on x86-64. Little-endian AArch64 generates the reads
+and uses the core for all three clips. Repeat with `--engine reference`
+and omit `--require-native-retirement`. For continuation replace the
+marker with `--roundtrip-after 1`.
+
+### RSP logic and move check
+
+`rsp-logic` repeats a vector loop 4,096 times. The CPU copies ten
+vectors in order to `0x300000`. Check them against the inputs in
+[`rsp_logic`](roms.py) and the [vector logic and move cases](../../crates/pinch64-core/tests/rsp_reference.rs).
+
+| Vector | Expected lanes |
+| --- | --- |
+| v3, v4 | VSAR reads the high and low halfwords of each signed 16 × 16 product from ACC_HI and ACC_MD after VMUDH. |
+| v5–v9 | AND, NAND, OR, NOR and XOR of each lane of v1 with `0405`. Lane 6 starts at `cc33` and yields `0401 fbfe cc37 33c8 c836` respectively. |
+| v10, v11 | Inverted XOR. VSAR saves the original in v11. VMOV changes only lane 5 of v10 from `3736` to `0405`. |
+| v12 | VSAR in the branch slot sees all of ACC_LO after VMOV, `0001 0001 0203 0203 0405 0405 0607 0607`. |
+
+The last word at offset 160 is the CPU sum of 1 through 4,096, `00800800`.
+
+```sh
+for rsp in 0 1; do
+  PINCH64_NATIVE_RSP=$rsp pinch64 cartridge run --engine native --fields 4 \
+    --require-native-retirement --format json --rsp-block-stats \
+    --until-memory 0x300000:ffffffffffdf00030156fefefec7007f \
+    --memory 0x300000:164 rsp-logic.z64
+done
+```
+
+Require the marker, matching guest reports and the SHA-256 of the 164
+bytes, `c002c1a0654bf1f574f4c42d108c5d5f8ef2b39a074f07520402f8d948b997f2`.
+On x86-64 require positive `logic_words` and `move_words` with blocks
+enabled. Other hosts continue through their core handlers. Repeat with
+`--engine reference` and omit `--require-native-retirement`. Replace the
+marker with `--roundtrip-after 1` to check continuation.
+
+### RSP fractional product check
+
+`rsp-fractional` uses the eight input pairs from
+[`vector_products_restore_all_accumulator_slices`](../../crates/pinch64-core/tests/rsp_reference.rs).
+In each of 4,096 iterations VMULF sets the accumulator to `2ab + 32768`
+for signed halfwords `a` and `b`. VMACF in the branch slot adds `2ab`
+without rounding again. Each destination takes the signed, saturated
+integer part after division by 65,536 rounded down. For example,
+−32768 × −32768 gives `7fff` both times, but the accumulator changes
+from `0000:8000:8000` to `0001:0000:8000`.
+
+The CPU copies the two destinations and the high, middle and low slices
+to RDRAM. Use a headless build with `native-rsp`.
+
+```sh
+for rsp in 0 1; do
+  PINCH64_NATIVE_RSP=$rsp pinch64 cartridge run --fields 4 \
+    --format json --rsp-block-stats --memory 0x300000:16 \
+    --until-memory 0x300010:7fff80000001ffffffff7fff000140000001ffff0000ffffffff000000000000000000020001fffffffffffc0001400080008000800080007ffc800400008000 \
+    rsp-fractional.z64
+done
+```
+
+Require the marker, equal guest observations and the SHA-256 of VMULF's
+`7fff800100010000ffff7ffe00002000`
+(`0341eaaa49bad9f3ab712b1ec58b42a4f44f378efe0c3071e6714e719af6941a`).
+These are the loop's only products. On x86-64 require positive
+`promotions` and `product_words` with blocks enabled.
+
+### RSP transfer check
+
+`rsp-transfers` increments a word at DMEM 0 to 4096. The last two
+doubleword loads start at 4092 and 0, so the vector holds
+`11223344 00001000 00001000 55667788` in guest byte order. The next
+load starts at element 13 and fits only the first three bytes of the
+count. Two more loads put `10 00` at elements 1 and 2 and `55` at
+element 9. The result is `11100044 00001000 00551000 55000010`.
+
+The stores copy eight bytes from element 12, four from 4, two from 15
+and one each from 6 and 9. The first and third wrap to element 0.
+The last store is in the branch delay slot. While the RSP runs, the CPU
+sums 1 through 4096 and writes the result (4096 × 4097 / 2 = `00800800`)
+to 0x300010. After BREAK the CPU copies the 16 bytes to RDRAM at
+0x300000 before restarting the task.
+
+```sh
+for rsp in 0 1; do
+  PINCH64_NATIVE_RSP=$rsp pinch64 cartridge run --fields 4 \
+    --format json --rsp-block-stats \
+    --until-memory 0x300000:5500001011100044000010001011105500800800 \
+    rsp-transfers.z64
+done
+```
+
+Build headless with `native-rsp`. Check the marker, equal guest reports
+and equal total issues with blocks off and on. In the enabled run require
+positive `promotions` and `transfer_words` and zero `product_words`.
+For a comparison with an older handler build, enable blocks in both
+and check the increase in `issued.generated` against the decrease in
+`issued.helpers`. To check both compilers, build with `native-cpu,native-rsp`,
+repeat with `--engine native --require-native-retirement` and check the
+same marker and guest results. Compare CPU and RSP counters separately.
+
+### RSP quad transfer check
+
+`rsp-quad` increments a word at DMEM 4080 to 4096. On the last trip LQV
+loads the final row (`00001000 11223344 55667788 99aabbcc`). A load from
+address 5 at element 14 fits only `d1 d2` in the vector. The next load
+starts at 4096 − 3 and copies `aa bb cc` to elements 4 through 6 before
+the row ends. An aligned SQV writes the result at address 16.
+
+The SQV in the delay slot starts at address 37 and wraps from element 15
+to 0. It preserves `80 81 82 83 84` and writes the next eleven bytes
+(`aa d1 d2 00 00 10 00 aa bb cc 44`). The CPU copies the two rows to
+0x300000 after BREAK. The word at 0x300020 is the sum of 1 through 4096.
+
+```sh
+for rsp in 0 1; do
+  PINCH64_NATIVE_RSP=$rsp pinch64 cartridge run --fields 4 \
+    --format json --rsp-block-stats \
+    --until-memory 0x300000:00001000aabbcc445566778899aad1d28081828384aad1d200001000aabbcc4400800800 \
+    rsp-quad.z64
+done
+```
+
+Use the [transfer check](#rsp-transfer-check) comparisons. With native
+RSP blocks enabled, expect generated quad transfers on x86-64 with SSSE3
+and little-endian AArch64. Other hosts can run these through handlers.
+
+### RSP vector byte check
+
+`rsp-bytes` combines the [LRV and scalar move cases](../../crates/pinch64-core/tests/rsp_reference.rs).
+Both vectors start with bytes `a0` through `af`. LRV reads from DMEM 16
+through a varying endpoint. The last trip replaces the tail of v1 with
+bytes `10` through `17`. A read across the join at byte 7 feeds a write
+to v2 at byte 3. Two more writes to v2 put `7e12` at the start and only
+the high byte of `81a5` at the end. The read at byte 15 wraps to byte 0.
+
+| Offset from `0x300000` | Expected bytes | Origin |
+| --- | --- | --- |
+| 0 | `a0a1 a2a3 a4a5 a6a7 1011 1213 1415 1617` | v1 |
+| 16 | `7e12 a2a7 10a5 a6a7 a8a9 aaab acad ae81` | v2 |
+| 32 | `ffffa710 ffff817e 00007e12 00001617` | MFC2 at v1[7], v2[15], v2[0] and v1[14] in the slot |
+| 48 | `00800800` | CPU sum of 1 through 4,096 |
+
+```sh
+for rsp in 0 1; do
+  PINCH64_NATIVE_RSP=$rsp pinch64 cartridge run --engine native --fields 4 \
+    --require-native-retirement --format json --rsp-block-stats \
+    --until-memory 0x300000:a0a1a2a3a4a5a6a71011121314151617 \
+    --memory 0x300000:52 rsp-bytes.z64
+done
+```
+
+Require the marker, matching guest observations and the SHA-256 of the
+52 bytes, `097fd550fb49540ef69471ed774bce4a9f860396a2fca497939e041313a06a88`.
+With blocks on, the hot loop has seven scalar moves per LRV. On x86-64
+with SSSE3 or little-endian AArch64, check positive `transfer_words`
+and seven times as many `move_words`. Without SSSE3 on x86-64 only
+the moves can run directly in that loop. Repeat with `--engine reference`
+and omit `--require-native-retirement`. For continuation replace the
+marker with `--roundtrip-after 1`.
+
+### RSP packed load check
+
+`rsp-packed` visits all 4,096 DMEM addresses. On the last trip, LPV
+into v1 and the LUV in the delay slot repeat the
+[packed transfer cases](../../crates/pinch64-core/tests/rsp_reference.rs).
+The CPU copies v1 through v5 to `0x300000` after BREAK.
+
+| Vector | Final input | Lane result |
+| --- | --- | --- |
+| v1 | Element 6 at address 35 wraps from 47 to 32 | `e000 f000 ff00 1000 2000 3000 4000 5000` |
+| v2 | Element 1 at address 4091 reads six bytes then two from address zero | `3b80 4400 4c80 5500 5d80 6600 0880 1100` |
+| v3 | LPV starting at 4093 | `aa00 bb00 cc00 1100 2200 3300 4400 5500` |
+| v4 | LUV starting at 32 | `0800 1000 1800 2000 2800 3000 3800 4000` |
+| v5 | v3 XOR v4 | `a200 ab00 d400 3100 0a00 0300 7c00 1500` |
+
+At offset 80 the CPU writes the sum of 1 through 4,096, `00800800`.
+
+```sh
+for rsp in 0 1; do
+  PINCH64_NATIVE_RSP=$rsp pinch64 cartridge run --engine native --fields 4 \
+    --require-native-retirement --format json --rsp-block-stats \
+    --until-memory 0x300000:e000f000ff0010002000300040005000 \
+    --memory 0x300000:84 rsp-packed.z64
+done
+```
+
+Require the marker, matching guest observations and the SHA-256 of the
+84 bytes, `5df52ac0b3a95cc5391944d71fb13d54864181b5b3fb86b3dd99a484e768a002`.
+With blocks enabled on x86-64 with SSSE3 or little-endian AArch64,
+expect positive `transfer_words`. Only the packed loads are in the hot
+loop. Repeat with `--engine reference` and omit `--require-native-retirement`.
+Replace the marker with `--roundtrip-after 1` to check continuation.
 
 ### Compare RSP execution
 
@@ -660,12 +1209,27 @@ All available totals must match across builds and rounds. The JSON field
 divides `issued.generated` by that total. A zero denominator gives `null`.
 Without issue counts, including on older block reports, both measurements
 are `null`. Neither block clocks nor segment calls establish coverage.
-The comparator checks the cold cartridge clock limit and reserves host
-clocks for helpers and generated products, including discarded leads.
-A vector product can run without a scalar segment. Each direct J resolved
-by a block exit needs a committed slot. Older executables may omit both
-`promotions` and `product_words`. Their presence must remain consistent
-across runs of the same executable.
+The comparator checks the cold cartridge clock limit using issued words
+minus `issue_pairs`. Pair counts must match wherever reported, even with
+blocks disabled. Host work must fit in `block_words`, including helpers,
+generated vector words and discarded leads. At most two words fit per
+block clock. A pair cannot cross a block boundary or include a delay slot.
+Generated vector work can run without a scalar segment.
+Each direct J resolved by a block exit needs a committed slot. Older executables may
+have no vector counters. Subsequent formats added `promotions` with
+`product_words`, then `transfer_words`, `sum_words` and `select_words`.
+Next came `logic_words` and `move_words` together. The current format adds
+`block_words` and `issue_pairs` together. Reports without these counts
+retain the one-word-per-clock checks. A dual-issue build without pair
+accounting can fail these checks even with matching guest results. Rerun
+with both counters to verify that work.
+On builds predating generated VMULF and VMACF, `product_words` covers
+only VMUD and VMAD.
+Before generated VADDC and VSUBC, `sum_words` covers only VADD and VSUB.
+Before generated MFC2 and MTC2, `move_words` covers only VSAR and VMOV.
+Before generated clipping and CFC2, `select_words` excludes VCL, VCH
+and VCR and `move_words` excludes CFC2.
+The available counters must stay consistent across runs of the same executable.
 Keep raw samples for helper and jump counts. This aggregate cannot identify
 IMEM variants, individual task costs or which instructions survived host
 compiler optimization.
@@ -682,12 +1246,13 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass
 
 This flag applies to that PowerShell process. Cooperating launchers use the
 same Windows named mutex across checkouts. A lease request fails immediately
-by default. Use `-WaitSeconds` to wait for an active batch to finish.
+by default. Leave that default for autonomous runs. Reserve `-WaitSeconds`
+for a deliberate bounded wait.
 [Windows named mutexes](https://learn.microsoft.com/en-us/dotnet/standard/threading/mutexes)
 
 ```powershell
 . .\tools\bench\windows-lease.ps1
-Invoke-Pinch64Benchmark -WaitSeconds 120 -Run {
+Invoke-Pinch64Benchmark -Run {
     $ErrorActionPreference = 'Stop'
     $python = Get-Command python.exe -CommandType Application -TotalCount 1 -ErrorAction Stop
     & $python.Source tools/bench/bench.py --runs 4 $rom $stock $candidate
@@ -700,6 +1265,14 @@ inside the block and wait for its child processes to finish there. After
 acquiring the lease, check that the host is idle before collecting timings.
 This check also covers programs outside the lease and any surviving child
 after a launcher failure.
+
+If the lease or host is busy, defer timing and continue independent work.
+Avoid polling or stacking retries. Record the decision being tested, source
+and staged binary digests, input, settings, host requirements and rerun
+command in the existing handoff. Keep private details local. Reuse a pending
+batch only for equivalent questions and inputs. Recheck identity and idle
+conditions when capacity returns. A failed run or mismatched observation
+needs investigation and cannot be classified as contention.
 
 ## Reproduce player and regression results
 
@@ -797,6 +1370,69 @@ Use a fresh directory after an external runtime or driver change, for
 independent verification, or if a checkpoint is damaged. Skips do not
 launch the programs or recheck the actual device. No wall times are reused.
 Keep stderr private because a failing child can report paths or inputs.
+
+### Survey a private collection
+
+`survey.py` writes one [inventory](../../docs/compatibility.json) record
+per image without a person watching. Use it for retail cartridge images
+the project owner holds, under the
+[publication rule](../../docs/TESTING.md#compatibility-evidence-levels).
+It needs a build with `rdp` and a Vulkan device. Each image cold boots with
+an erased save. Port 1 rests, then presses Start and A in turn. If that
+route fails, a second cold boot adds an empty formatted Controller Pak and
+varied D-pad, stick and button presses.
+
+A route passes on continued activity with sound. In the last sixth of the
+run (at most 600 requests), the renderer must accept RDP draws in two
+requests, or the scanout must show three different pictures on fields
+without VI gamma dither. That dither adds fresh noise to every field, so
+its scanout digests differ even on a frozen picture. A still interlaced
+picture alternates between two scanouts. The second half must also
+have non-zero audio. A halt, no picture, or a run of requests without a
+field after input begins fails the route. That run is a thirtieth of the
+requests, at most 120.
+
+```sh
+python3 -I tools/bench/survey.py run --cache "$survey/records" --out "$survey/records.json" \
+  --build "$(git rev-parse HEAD)" --host "$host" --renderer "$device" --timeout 900 \
+  --expansion-pak --jobs 4 "$survey/pinch64" "$collection"/*.z64
+python3 -I tools/bench/survey.py merge --evidence "$issue_comment_url" \
+  docs/compatibility.json "$survey/records.json"
+```
+
+Take `$device` from the same preflight as a rendered comparison. It is
+appended to `$host` in each record. Use a stable executable copy built from
+the named commit and unset `PINCH64_` variables. A shell without glob
+expansion needs each image named. The default is 3,600 requests per route.
+Run again with the same arguments after an interruption. A pass on either
+route is reusable. A failure is reusable only if both routes failed
+conclusively. Without a pass, any timeout or unusable report leaves the
+image pending for retry. Use a fresh cache directory to repeat settled runs.
+`--out` must be a new file.
+
+A record holds the header title, revision, region, canonical big-endian
+SHA-256, selected save board and outcome. It never holds a file name, path,
+picture or sound. The same image in another byte order is one record. A pass
+claims Boots only. It does not show that the picture is correct or that it
+left a menu. A failure can be a silent screen the routes cannot leave, so
+inspect it before treating it as a defect. An image refused at boot is a
+failure. A timeout or unusable report is recorded without a level.
+The headless command fails a run when a field's VI origin leaves RDRAM,
+because it cannot digest those bytes. The survey reads only the VI
+registers, so it accepts that failure when it is the only one reported. A file
+that could not be surveyed exits nonzero.
+
+Report the run on its owning issue first, then pass that comment to
+`merge` as the evidence link of every added observation. `merge` adds
+passed and failed records only. It matches an image by SHA-256 alone and
+never changes an existing title or observation. A new entry is labelled a
+privately held retail image. To join a curated or public entry, give that
+entry its SHA-256 first. An observation ID covers one image, build and
+memory size. Reimporting an identical observation adds nothing. If that
+ID names different data or evidence, the merge stops before writing.
+Check the conflicting records and give a distinct observation its own
+stable ID before retrying. Review the diff, then build the [site](../site/README.md)
+to validate the inventory.
 
 ## Fixed-work RDPQ comparison
 
@@ -1015,6 +1651,216 @@ profile-use-first, with a maximum absolute stock/stock difference of
 Paced retail audio and presentation remain separate qualification.
 [Native SDL measurement and executable hashes](https://github.com/boburning/pinch64/issues/10#issuecomment-7638695294)
 
+### Windows Qt player profile training and holdout
+
+Train the installed [Qt player](../../frontend/qt/README.md) separately.
+CMake runs Cargo with an explicit target and links the Rust static library
+into the C++ executable. For the instrumented arm, give the final MSVC link
+the profiling runtime from the same Rust toolchain with
+[`/DEFAULTLIB`](https://learn.microsoft.com/en-us/cpp/build/reference/defaultlib-specify-default-library?view=msvc-180). The stock and profile-use
+links need no extra library.
+
+Start in a fresh x64 Developer PowerShell with Ninja and the Qt SDK on
+`PATH`. Set `$QtSdk` to the SDK prefix. Use the submodule and Rust component
+from the [Windows PGO setup](#profile-guided-builds-on-windows).
+Use a short checkout path. SDL's nested MSBuild can exceed its path limit
+when writing tracking logs. This example keeps the experimental native CPU
+on across builds. Current x64 Qt builds run compiled RSP blocks by default.
+To reproduce the earlier experiment's interpreted RSP, set
+`$env:PINCH64_NATIVE_RSP = '0'` before training and holdouts. Keep the
+chosen RSP mode, memory mode, graphics settings and training inputs fixed.
+
+```powershell
+$ErrorActionPreference = 'Stop'
+$target = 'x86_64-pc-windows-msvc'
+$profdata = Join-Path (rustc --print sysroot) "lib\rustlib\$target\bin\llvm-profdata.exe"
+$work = Join-Path (Resolve-Path .).Path ('target\pgo-' + [IO.Path]::GetRandomFileName())
+if (Test-Path $work) { throw 'Use a fresh Qt profile directory' }
+$raw = Join-Path $work 'raw'
+[IO.Directory]::CreateDirectory($raw) | Out-Null
+$env:RUSTFLAGS = $null
+$env:LLVM_PROFILE_FILE = $null
+$env:CMAKE_GENERATOR = $null
+$libdir = rustc --print target-libdir
+if ($LASTEXITCODE -ne 0) { throw 'Cannot locate the Rust target libraries' }
+$libs = @(Get-ChildItem -LiteralPath $libdir -Filter 'libprofiler_builtins-*.rlib')
+if ($libs.Count -ne 1) { throw 'Expected one Rust profiling runtime' }
+$runtime = $libs[0].FullName.Replace('\', '/')
+if ($runtime -match '\s') { throw 'Use a toolchain path without spaces for this link flag' }
+$merged = Join-Path $work 'qt.profdata'
+
+function Build-QtPgoArm([ValidateSet('stock', 'instrumented', 'optimized')] [string] $name) {
+    $build = Join-Path $work $name
+    $stage = Join-Path $work "install-$name"
+    if ((Test-Path $build) -or (Test-Path $stage)) { throw "Reused Qt arm $name" }
+    $flags = @('--cfg=pinch64_host_pgo_bench')
+    $link = @()
+    if ($name -eq 'instrumented') {
+        $flags += "-Cprofile-generate=$raw"
+        $link += "-DCMAKE_EXE_LINKER_FLAGS:STRING=/DEFAULTLIB:$runtime"
+    }
+    if ($name -eq 'optimized') {
+        if (!(Test-Path -LiteralPath $merged -PathType Leaf)) { throw 'Missing Qt profile' }
+        $flags += @("-Cprofile-use=$merged", '-Cllvm-args=-pgo-warn-missing-function')
+    }
+    $env:CARGO_ENCODED_RUSTFLAGS = [string]::Join([char]31, $flags)
+    cmake -S frontend/qt -B $build -G Ninja -DCMAKE_CXX_COMPILER=cl.exe `
+        -DCMAKE_BUILD_TYPE=Release "-DCMAKE_PREFIX_PATH=$QtSdk" -DPINCH64_QT_NATIVE_CPU=ON @link
+    if ($LASTEXITCODE -ne 0) { throw "Qt configure failed for $name" }
+    cmake --build $build --target pinch64 --parallel 2
+    if ($LASTEXITCODE -ne 0) { throw "Qt build failed for $name" }
+    cmake --install $build --config Release --prefix $stage
+    if ($LASTEXITCODE -ne 0) { throw "Qt install failed for $name" }
+}
+
+Build-QtPgoArm stock
+Build-QtPgoArm instrumented
+```
+
+Generate the authored cartridges with `tools/bench/roms.py`. Launch the
+instrumented install with a fresh `--profile` directory for each training
+input. Before each launch set `LLVM_PROFILE_FILE` to a distinct pattern
+such as `Join-Path $raw 'compute-%m-%p.profraw'`. Check that the game runs,
+quit normally and wait for the process to exit. Require a nonempty raw
+profile for each input. Keep failed launches and holdouts out of the merge.
+The [installed player experiment](https://github.com/boburning/pinch64/issues/10#issuecomment-7740909212)
+used compute, mapped, tone, idle, ring, weighted, rsp-compute and phases,
+plus the two libdragon training cartridges above.
+
+```powershell
+$env:LLVM_PROFILE_FILE = $null
+& $profdata merge -o $merged $raw
+if ($LASTEXITCODE -ne 0) { throw 'Qt profile merge failed' }
+foreach ($symbol in 'Machine10run_engine', 'Mixer7deliver', 'player3run') {
+    $active = & $profdata show "--function=$symbol" --counts --value-cutoff=1 $merged
+    if ($LASTEXITCODE -ne 0 -or !($active -like "*$symbol*")) {
+        throw "No live Qt training counts for $symbol"
+    }
+}
+Build-QtPgoArm optimized
+Get-FileHash $merged, (Join-Path $work 'install-stock\bin\pinch64.exe'),
+    (Join-Path $work 'install-optimized\bin\pinch64.exe')
+```
+
+The cutoff excludes functions with only zero counts. The native CPU
+runs through `Machine::run_engine`. Its reference entry point
+`Machine::run` can have all zero counts in this build. If a filter stops
+matching, inspect the merged names and confirm the exercised path.
+Investigate profile mismatches and record missing function coverage.
+Keep training files private and outside the installs.
+Compare the two staged players on withheld games, with isolated progress
+and matching effective settings. Use [worker pacing](../../frontend/qt/README.md#boundaries-and-qualification)
+and audio diagnostics across startup, sustained play and pause/resume.
+Check guest work, inputs and outputs separately. Equal wall time with
+different guest requests does not establish an equal-work speedup.
+
+## Profile-guided Qt builds on Linux
+
+Use a clean Bash session at the repository root on x86-64 GNU/Linux with
+Ninja, the [Qt build prerequisites](../../frontend/qt/README.md#build-and-stage)
+and `QtSdk` set to the SDK prefix. Use paths without spaces. Run both blocks
+in order in that shell. This trains the Rust code in the installed player
+with the reference CPU and compiled RSP.
+
+The [Qt build](../../frontend/qt/CMakeLists.txt) passes an explicit Cargo
+target, then links the Rust static library with the C++ driver. Only the
+instrumented build needs the Rust toolchain's profiling runtime. Request
+`__llvm_profile_runtime` at the final ELF link and place its archive
+**after** the Rust library so the linker can resolve the instrumentation.
+
+```bash
+set -euo pipefail
+umask 077
+git submodule update --init third_party/parallel-rdp-standalone
+rustup component add llvm-tools-preview
+unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS LLVM_PROFILE_FILE
+libdir=$(rustc --print target-libdir)
+profdata="$libdir/../bin/llvm-profdata"
+"$profdata" --version
+runtime=("$libdir"/libprofiler_builtins-*.rlib)
+[[ ${#runtime[@]} == 1 && -f ${runtime[0]} ]]
+[[ $PWD != *[[:space:]]* && $libdir != *[[:space:]]* ]]
+mkdir -p target
+work=$(mktemp -d "$PWD/target/qt-pgo.XXXXXXXX")
+echo "$work"
+mkdir "$work/raw"
+merged="$work/qt.profdata"
+
+build_qt_pgo() (
+    build="$work/build-$1"
+    stage="$work/install-$1"
+    [[ ! -e $build && ! -e $stage ]]
+    export RUSTFLAGS=--cfg=pinch64_host_pgo_bench
+    link=()
+    case "$1" in
+        stock) ;;
+        instrumented)
+            RUSTFLAGS+=" -Cprofile-generate=$work/raw"
+            link+=(-DCMAKE_EXE_LINKER_FLAGS:STRING=-Wl,-u,__llvm_profile_runtime
+                   "-DCMAKE_CXX_STANDARD_LIBRARIES:STRING=${runtime[0]}") ;;
+        optimized)
+            RUSTFLAGS+=" -Cprofile-use=$merged"
+            RUSTFLAGS+=' -Cllvm-args=-pgo-warn-missing-function' ;;
+        *) exit 1 ;;
+    esac
+    cmake -S frontend/qt -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_PREFIX_PATH="$QtSdk" -DCMAKE_INSTALL_PREFIX="$stage" \
+        -DPINCH64_QT_NATIVE_CPU=OFF "${link[@]}"
+    cmake --build "$build" --target pinch64 --parallel 2
+    cmake --install "$build" --config Release
+)
+build_qt_pgo stock
+build_qt_pgo instrumented
+```
+
+Use the eight [authored cartridges](#cartridges) below. For each launch
+check that the player enters play, let it run in the foreground and close
+it normally. Stop on any failed launch or profiling warning. Restart with
+a fresh directory to exclude partial or stale profiles.
+
+```bash
+python3 tools/bench/roms.py "$work/train"
+export PINCH64_NATIVE_RSP=1
+player="$work/install-instrumented/bin/pinch64"
+profiles=()
+check_counts() {
+    local symbol live
+    for symbol in "${@:2}"; do
+        live=$("$profdata" show --counts --value-cutoff=1 --function="$symbol" "$1")
+        if [[ $live != *"$symbol"* ]]; then
+            echo "No live counts for $symbol in $1" >&2
+            exit 1
+        fi
+    done
+}
+for name in compute mapped tone idle ring weighted rsp-compute phases; do
+    mkdir "$work/profile-$name"
+    LLVM_PROFILE_FILE="$work/raw/$name-%m-%p.profraw" \
+        "$player" --profile "$work/profile-$name" "$work/train/$name.z64"
+    raw=("$work/raw/$name-"*.profraw)
+    [[ ${#raw[@]} == 1 && -s ${raw[0]} ]]
+    check_counts "${raw[0]}" Machine3run player3run
+    profiles+=("${raw[0]}")
+done
+"$profdata" merge --failure-mode=any -o "$merged" "${profiles[@]}"
+check_counts "$merged" Machine3run Mixer7deliver player3run
+build_qt_pgo optimized
+sha256sum "$merged" "$work"/install-{stock,optimized}/bin/pinch64
+```
+
+The cutoff excludes all-zero records. If names change, inspect the
+profile and verify which paths ran. Resolve any profile mismatches. For a
+missing function warning, check whether its object actually contributes
+to the executable. Repeating the final link with `-Wl,-Map=player.map`
+lists the selected archive members.
+
+Keep profiles local. Leave the training directory out of both installs.
+Compare the stock and optimized players on separate inputs with fresh
+profiles and the same settings. Apply the
+[Qt holdout checks](#windows-qt-player-profile-training-and-holdout)
+to startup, sustained play and pause/resume. Close the dedicated shell
+before returning to ordinary builds.
+
 ## Profile
 
 First build a release executable with source line information.
@@ -1069,3 +1915,38 @@ rights. On Linux a non-root user needs `kernel.perf_event_paranoid` of 1 or lowe
 for example `echo 1 | sudo tee /proc/sys/kernel/perf_event_paranoid` until the
 next boot. Keep profiles of retail cartridges on the machine that ran them.
 They hold guest code addresses and timings for that title.
+
+## Private test inputs
+
+For authorized Linux development sessions only, set `PINCH64_LIBRARY_HOST`
+to the approved hostname without a scheme or path. Restrict the environment's
+HTTPS secrets to that exact host. Codex supplies `PINCH64_CF_CLIENT_ID` and
+`PINCH64_CF_CLIENT_SECRET` through network secret substitution. Claude injects
+both Cloudflare Access headers in the proxy, so leave those variables unset.
+Never put raw credentials in a command, Git or a log. Use trusted checkouts only.
+
+Use Python 3.11+ and, for 7z only, a maintained `7zz` or `7z` on PATH.
+Start with a non-game file. The helper prints the prepared local path.
+
+```sh
+python3 -I tools/bench/private_library.py get pinch64-testing/health.txt
+python3 -I tools/bench/private_library.py list 'roms/n64/'
+python3 -I tools/bench/private_library.py get 'EXACT RELATIVE CATALOG PATH'
+python3 -I tools/bench/private_library.py --offline get 'EXACT RELATIVE CATALOG PATH'
+```
+
+Online commands refresh the private `pinch64-testing/catalog.json` mapping
+of relative file paths to lowercase SHA-256 digests. The library owner must
+refresh the catalog when files change. This checks transfer and cache integrity
+against the authenticated origin. It cannot independently establish provenance.
+Use a trusted library and keep listings, paths, hashes, saves and runs private.
+For reproducible runs record the revision and input digest in private evidence.
+
+The owner-only `~/.cache/pinch64/private-library` holds the catalog, verified
+sources and regenerated working files. Delete it to clear private inputs before
+sharing a runner or image. Copy writable test data into an isolated session
+before use. Fetching again replaces the working file. Offline mode uses the
+last catalog and rechecks cached sources. Remove a corrupt source and retry
+online. Inputs and decoded outputs are each limited to 128 MiB. Use raw files
+or single-file ZIP or 7z archives. The helper never launches the emulator.
+Public tests use synthetic inputs and require no network or private library.

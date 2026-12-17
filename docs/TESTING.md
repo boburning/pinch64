@@ -42,6 +42,35 @@ experimental scope for uncertain host paths. Repair or contain known
 correctness or data-safety defects. Record pending host checks, then continue
 independent PC work against the accepted behavior.
 
+### Verify a change on another host
+
+Start at the [smallest useful boundary](#choose-the-smallest-useful-boundary).
+A CPU or RSP semantic change usually needs no second host. Use software
+Vulkan for reproducible renderer checks and the affected native driver for
+device claims. For memory visibility, exercise the relevant imported and
+mirrored paths with the same guest inputs. Check [actual selection](GRAPHICS_STRATEGY.md#capability-and-automatic-selection)
+after creation or rebuild, since a request can fall back.
+
+Use an available trusted local launcher or a separate native checkout.
+Resolve a ref once and record the commit and submodule pins. For working
+changes, explicitly select the on-disk overlay, including tracked edits,
+deletions and intended new source files. Exclude private content, credentials
+and build products. Verify the exported file manifest against the source
+and target. Isolate Cargo final and intermediate directories, CMake outputs
+and writable profiles between worktrees. A pinned control cannot verify an edit.
+
+Record the executable digest, target, build options, command, input and
+observed completion. Check that the intended test ran and record the actual
+device, driver and RDRAM mode for rendered runs. For a backend comparison,
+validate each expected backend separately and preserve all comparable guest
+observations. Keep the ordinary build comparator strict.
+
+Use the affected Qt or SDL path for interaction claims and the installed
+artifact for packaging. For [game compatibility](#compatibility-evidence-levels),
+use an authorized route with isolated saves. Offscreen output and captured
+PCM leave physical delivery and [player experience](#player-experience-measurement-and-release-budgets)
+open. Record missing checks with the owning issue.
+
 ## Optional Android development on the PC
 
 The owner approved documenting this optional route on December 7, 2026. Android
@@ -150,6 +179,29 @@ behavior when practical, then verify the fix. A setup failure does not demonstra
 that an assertion works. Preserve a reproducible diagnostic or input and describe
 the affected contract. Unknown or unsupported behavior must not silently report
 success.
+
+### Check the changed and preserved behavior
+
+Turn the [intended change](DEVELOPMENT.md#specify-the-change) into a concrete
+scenario at the smallest useful boundary. For a repair, pair the regression
+case with an unaffected case that rules out an overbroad fix. For example,
+refusing a conflicting state protects progress only if the same valid state
+can still load with explicit permission where rollback is supported. Check
+the resulting progress after cold reopen in each arm.
+
+When a rule holds across many inputs, vary the relevant boundaries with a
+directed sweep or bounded property test. Keep independently derived expected
+results and retain useful counterexamples. For example, the
+[VI stall test](../crates/pinch64-core/src/boot.rs)
+(`a_vi_line_becomes_visible_on_its_due_tick_during_a_cpu_stall`) derives the
+modeled deadline independently, checks the ticks before, at and after it
+without retirement, then compares restored continuation across the deadline.
+This checks scheduling under the model. Hardware calibration is separate.
+
+For a changed interface, check the provider's observable response, the
+consumer's handling of success and relevant failures, and the real exchange.
+A stand-in can isolate one side. Record missing integration evidence against
+the affected criterion. Reuse existing cases at their demonstrated scope.
 
 ## Validation integrity
 
@@ -328,8 +380,12 @@ keeps stepping throughout. `tools/desktop-control/test_four_ports.py` runs
 the four-port runner against a stand-in that hangs before or after
 readiness, or answers out of turn. A hung run is `timed_out` and keeps its
 startup report and last acknowledgment. Either way the runner kills and
-reaps only its own child. Unavailable required
-capabilities cannot pass; qualified cold-start replay remains useful without
+reaps only its own child. Run
+`python3 -I -B -m unittest discover -s tools/desktop-control` to check
+supervision and the four-port caller's response to missing capabilities.
+Pair these caller checks with the [real SDL runs](../crates/pinch64-desktop/README.md#reproduce-a-save-across-cold-launches)
+for integration evidence. Unavailable required capabilities cannot pass.
+Qualified cold-start replay remains useful without
 renderer checkpoints. Broader platform, physical-device and sustained checks
 retain their existing cadence and acceptance owners. No universal PR matrix
 or new mandatory service follows from this roadmap.
@@ -361,14 +417,110 @@ continuation and intermediate game output. A matching final frame can hide
 changed input or audio. Pair readback changes with a
 [CVR1 coverage control](https://github.com/rcombs/Accu64/blob/8dd51ed714a91d6433e3308465411640b1952449/docs/qualification/rdp-texture.md#L1636-L1675)
 where identical visible bytes can yield different later rendering.
+For publication, separate two changes by a gap. Check matching and
+newer storage in that gap, and the ambiguous filtered read with the
+same output. Verify that unchanged edges remain outside the writes.
+The ported CVR1 case runs with
+`cargo test --locked -p pinch64-headless --features rdp --test cartridge_run coverage_restore`.
+CI also runs it and the rendered scenes with
+`PARALLEL_RDP_ALLOW_EXTERNAL_HOST=0` (mirrored RDRAM) and with
+`PINCH64_RDP_DEFER=0` (immediate publication). CI also runs the host's
+rendered sessions (`rendered::`), its `render::` publication and readback
+tests, and its restore and frontend-device tests with mirrored RDRAM.
+The default pinch64-rdp and host steps must report imported RDRAM, and
+the default host step must report no mirroring.
+
+For fill service, run `cargo test --locked -p pinch64-core --lib dp::`
+and `cargo test --locked -p pinch64-headless --features rdp,native-cpu --test cartridge_run restore_between_terminal_current`.
+Check [raw DP and terminal CURRENT](https://github.com/rcombs/Accu64/blob/3aba06e2173b5bddb12b716178bccd17b81b027b/docs/qualification/rdp-raster.md#rdp-rectangle-fill-completion-cost)
+separately. Vary draw count at equal area, stride at equal shape, PipeSync
+without draws and the pacing of END writes. The authored cartridge checks
+that the full framebuffer is already readable at a checkpoint with the
+interrupt still pending delivery. Compare the guest's before and after
+samples and the complete continuation on a fresh renderer. The native
+run must retire generated work between device reads. The choice of field
+boundary in this cartridge is specific to the emulator's boot and VI timing.
+
+For [instruction refills before MFC0 Count](ARCHITECTURE.md#cartridge-cpu-timing), run
+`cargo test --locked -p pinch64-core --features native-cpu,rdp-output-window --lib -- count_refill a_count_sample_waits_for_publication`.
+Compare warm and cold entry at both Count phases. Test sequential
+crossings and delay slots targeting the first word and interior of a
+line. Check the first register or hot store, the delayed copy and the
+closing sample separately. Preserve the opening and closing instruction
+lines **and their successors** in unrelated warm timing controls.
+Cut during each fill, restore between engines and check deferred RDP
+publication. For independent console qualification vary a single cold
+line with the read immediately before it, at its start and later in it.
+Sweep Compare across the refill and record Cause, EPC, destination and
+entry Count. Keep timing placement, absolute service cost and interrupt
+acceptance separate.
 
 For CPU timing in SP local memory, run
 `cargo test --locked -p pinch64-core --features native-cpu --lib boot::tests::sp_clocks`.
 Compare both banks with warmed instruction lines for the load tests.
 Keep the prefill loop off the tested instruction-cache indices. Check
 the 128-opcode fetch difference, dependent and spaced load differences,
-an event before dependent use, and a DMA beat between reads. Rerun
-the cold IPL3 stops below when changing local memory timing.
+an event before dependent use, a DMA beat between reads and a load
+while the RSP runs. Rerun the cold IPL3 stops below when changing local
+memory timing.
+
+For CPU reads of SP_STATUS, SP_DMA_BUSY, DMEM and IMEM, run
+`cargo test --locked -p pinch64-core --lib boot::tests::sp_read_phase`.
+Use Count stamps with both opening halves and three RCP phases. Check
+the common slow phase, including through paired and 32-load local
+chains, against register-only controls. Change the Count origin. Check
+SP_STATUS before and through use with the RSP stopped and running.
+Run `boot::tests::sp_dmem_read` for a held load requested on a short
+phase and granted on a long phase.
+
+For SP_STATUS commands run
+`cargo test --locked -p pinch64-core --lib -- sp_status_command timed_poll`
+and `cargo test --locked -p pinch64-core --test cartridge_ipl3`.
+The [warm CPU probes](../crates/pinch64-core/src/boot/tests/sp_status_command.rs)
+separate the store and readback brackets using the RSB1 spacings,
+no-store and no-load controls. They also cover the dependent RSD1
+read, RPE1's early DMEM markers and its 28-NOP BREAK contrast with
+and without interrupts. The six restore cuts and the read on the
+first DMA beat check the inferred timing model. The cartridge case
+checks the interrupt PC and exact ERET resumption after release.
+
+For SP DMA start and row timing run
+`cargo test --locked -p pinch64-core --lib boot::tests::sp_dma_timing`
+and `cargo test --locked -p pinch64-core --test sp_dma`. Mirror the
+console fixture's RSP program and observer where the model distinguishes
+them, and prefer contrasts to absolute release-to-interrupt times.
+
+For CPU stalls during SP DMA run
+`cargo test --locked -p pinch64-core --lib reference::dma_stalls`.
+The [stall tests](../crates/pinch64-core/src/reference/dma_stalls.rs)
+compare against integer IR at every tick of a wait. Have the first beat
+replace the instruction due on that tick, both at Compare and before it.
+Check queued writes, retry, single-step halt, RI history, read timestamps
+and a renderer write observed by the next beat. Exercise both active
+and halted transfers. For a sustained comparison on both CPU engines,
+use [the `dma-rows` guest](../tools/bench/README.md#compare-builds).
+
+For SP_DMA_BUSY polling, stop and restore through the last queued
+beat in both RSP clock phases. Check a read on that beat and one
+just after it, both with a NOP slot and with the read in the slot
+of a branch to itself. In the latter case check that the last slot
+executes after the branch falls through. Change the branch after it
+issues to distinguish its saved target from the next fetch. Replace
+the delay slot by DMA on its issue tick, try single-step, and verify
+the stores after the loop.
+
+For a longer row, cut at a short beat interval and resume with the
+remaining countdown. Check DMEM ownership, hidden halfwords and audio
+frame observations through the cut. During a cached CPU wait compare
+a NOP slot with a live counter increment.
+
+For the same DMA service during cached CPU waits run
+`cargo test --locked -p pinch64-core --lib reference::active_idle_tests`.
+Have a queued transfer patch the next RSP instruction as a cached flag
+load retires. Check fault retry after restore, the pending load stall,
+interrupt entry and the last beat against stepped execution. Compare
+[`dma-idle` and `dma-rows`](../tools/bench/README.md#compare-builds)
+to separate idle-loop work from the cost of stalled transfers.
 
 For DPC word reads run
 `cargo test --locked -p pinch64-core --lib dpc_reads` and
@@ -403,6 +555,21 @@ Check bank independence, competing transfers, a long-gap continuation
 from bytes and refusal before retirement. The isolated Load Miss
 cases in nemu64-test separately exercise 8 KiB conflicts with VI on
 and off. The nominal model does not qualify refresh-induced tails.
+
+For the [IRB1 spill comparison](https://github.com/rcombs/Accu64/blob/6a09a8d557ec492ae14854cdc2965377d8167a75/docs/qualification/cpu.md#L2339-L2369),
+pair each arm with its own resident control. Sweep both Count half
+phases and all three CPU positions relative to the RCP. Change only
+the first word offset and the number of NOPs on a taken backedge.
+Check the first-only miss saving and offset against the console bands.
+Move the spill one instruction later as a model control. This must
+remove the extra cost on a first miss and have no effect on a last
+miss. For the last-only register-minus-spill contrast, sum two runs
+three CPU clocks apart. That retains the same RCP phase and cancels
+half-Count rounding. Compare this sum in CPU clocks with twice the
+console band. Individual unpaired samples can still fall below the
+matched console band. Keep that bound open.
+Exercise a delay slot, a cut inside the stall, byte restore and a
+native exit into a cold line.
 
 The same filter covers dirty refills. Compare both directions of the
 [bank placement test](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/qualification/memory.md#L5-L28)
@@ -624,7 +791,8 @@ cargo test --locked -p pinch64-core --test cartridge_ipl3 \
 unless `--save` supplies its contents.
 It then makes a declared number of VI field requests. By default controller 1
 is connected with no buttons held and ports 2–4 are empty. `--input SCRIPT`
-replays a per-field controller script for ports 1–4 instead. The format is the
+replays a per-field controller script for ports 1–4 instead. JSON `input`
+names which applies; headless never reads host controllers. The format is the
 desktop's `--input` format ([desktop README](../crates/pinch64-desktop/README.md#automation)),
 parsed by the shared `pinch64_host::script`. Field `N` of the script is request
 `N`, counted from 0. A run refuses a script whose `program` line names another
@@ -702,7 +870,14 @@ With `--render`, paraLLEl-RDP renders guest RDP work on the first usable
 Vulkan device. The host can reuse identical progressive pixels for
 [synchronous readback](../crates/pinch64-host/src/render/readback.rs).
 The report names the device and gives each field's scanout size and the
-SHA-256 of its row-major RGB8 pixels (`rgb_sha256`). `--scanout` writes
+SHA-256 of its row-major RGB8 pixels (`rgb_sha256`). Its `capture_stage` is
+`renderer_scanout`: the renderer's VI output at the field start that ended
+that request, not scaled by the host. A `no_field` or `halted` request has
+a `null` scanout. Guest RDRAM bytes, such as the framebuffer, are hashed by
+`vi_memory` (per field, at `VI_ORIGIN`) and `memory[]` (after the last
+request), not by `scanout`. New stage values may be added; do not compare
+digests across stages or across reports that encode pixels differently.
+`--scanout` writes
 the last scanned-out field as a binary PPM
 whose pixel bytes are exactly those digest bytes. Use a writable directory
 and a writable destination if it exists. A failed write before replacement
@@ -888,6 +1063,15 @@ round trips that made RDP output visible to the guest (one RDRAM sync,
 readback and wait each). Compare it with `PINCH64_RDP_DEFER=0` to see how
 many submissions deferred publication batched.
 
+For same-page dependencies, draw up to an integral scissor edge and place
+CPU data at the start of the following row. Check the first conflicting
+access, then extend the scissor one quarter-line to include that row.
+Exercise SP DMA before and after submission in both directions. In
+`pinch64-host`'s rendered cartridge tests, compare the clipped fills, CPU
+texels, hidden bits and TMEM with both memory modes and with immediate
+publication. A same-page texture load still separates submissions even
+when the CPU data lies just outside both draws.
+
 For depth dependencies, submit draws with Z comparison and update off
 while DMA crosses the bound depth image. Keep the color result and all
 guest observations under immediate and deferred publication. Exercise
@@ -986,8 +1170,13 @@ cargo run --locked --release -p pinch64-headless --features rdp -- cartridge run
 
 The JSON form is `{"format": "pinch64-cartridge-run", "version": 2, ...}` with
 `pinch64_version`, `host` (`os`, `arch`), `cartridge_sha256`, `renderer` (device description or `null`),
-`requested_fields`, `fields[]` (`index`, `outcome`, `ticks`, `scanout`:
-`null` or `{width, height, rgb_sha256}`, `audio`: `null` or `{frames,
+`requested_fields`, `input` (`source`: `script` with `--input`, plus
+`script_sha256`, the SHA-256 of the script file's bytes including comments
+and `program`/`start`/`end` lines; or `default` for controller 1 connected
+with nothing held and ports 2–4 empty. `input_sha256` (`--input-digest`)
+instead hashes the states delivered; more `source` values may be added),
+`fields[]` (`index`, `outcome`, `ticks`, `scanout`:
+`null` or `{capture_stage, width, height, rgb_sha256}`, `audio`: `null` or `{frames,
 clock_hz, clocks_per_sample, segments, pcm_sha256, incomplete}`), `audio` (`frames`,
 `pcm_sha256`, `incomplete` for the whole run), `halt` (`null` or `{kind,
 detail, pc, ticks}`; `ticks` is the guest time in nominal CPU ticks, memory
@@ -1362,12 +1551,35 @@ ordinary execution and restore it between issue and writeback. The
 [`clock` workload](../tools/bench/README.md) publishes the expected
 Count interval and Status mask.
 
+Run `cargo test --locked -p pinch64-core --lib count_refill::` and
+repeat with `--features native-cpu`. For the [CTR1 hot word store](https://github.com/rcombs/Accu64/blob/8099593ea067c76bcd0ee2c6c8698fc68bd07abf/src/count_target_refill.c#L245-L260)
+check the stored word, later copy and closing stamp in both Count halves.
+Cut on each side of the wait and restore across wrap. Check a gap and a
+miss separately. Verify the load after SW uses the retained base for its
+port wait. Repeat mode must still refuse the store without delaying the
+read. The native COP0 and timed poll tests must decline the adjacent
+store before they can lose the pending register update.
+
 Use `enable` to check both Status sums across repeated IE changes.
 Verify a full-width source in the write latch and reject changes to
 masks, mode or register layout before either effect. Assert the exact
 exit before exposing a pending software, RCP or timer interrupt, then
-check delivery after the ordinary write and wait. Exercise an annulled
-slot, a refused slot and a snapshot with a write clock outstanding.
+check delivery after the ordinary write, wait and one successor. Exercise
+an annulled slot, a refused slot and a snapshot with a write clock
+outstanding.
+
+Run `cargo test --locked -p pinch64-core --lib unmask::` and repeat with
+`--features native-cpu`. Compare the [pending MI.SP control](https://github.com/rcombs/Accu64/blob/3aba06e2173b5bddb12b716178bccd17b81b027b/docs/qualification/rsp-execution.md#L2205-L2250)
+at a warm line boundary with the long-pending ERET return. For MTC0
+Cause, clear the software request immediately and after one NOP. Check
+the marker, exception PC and BD, including a branch before interrupt
+entry. Cut at each tick and restore during a cold Count refill and a
+held DMEM load (`boot::tests::sp_dmem_read`). For a backedge that unmasks
+SP in the slot, let the RSP withdraw its request while the target LW
+waits. Compare the uninterrupted native and single-step runs. The LW
+must retire once even if its result makes the same lookup eligible for
+native execution. Keep the separate case of Compare becoming pending
+during the write stall.
 
 Test a working-set change after the budget fills. A productive block must
 survive a second-chance scan. A guard that retires nothing must not pin it.
@@ -1410,6 +1622,16 @@ snapshot through ordinary execution. The [direct call tests](../crates/pinch64-c
 also square the newly written link in the slot. Check the independently
 derived weight and address totals in the [weighted workload](../tools/bench/README.md).
 
+Run the [cached LWC1 timing cases](../crates/pinch64-core/src/boot/tests/lwc1.rs)
+with `cargo test --locked -p pinch64-core --features native-cpu --lib -- lwc1 hot_cop1`.
+Check the resident CLS1, DTI1 and CLA1 contrasts at both Count half
+phases. For CLA1 also compare the load-only and spaced absolute times.
+Use the destination, consumer fields and cache path as negative controls.
+Cut a cold slot load after the fill and restore its pending wait.
+Check a generated block's consecutive loads and MFC1, the outstanding
+wait on a refused multiply and the separate wait from a slot into the
+next lap.
+
 The [COP1 block tests](../crates/pinch64-core/src/reference/native_tests/hot_cop1.rs)
 change CU1, FR and rounding mode after compilation. Check the raw paired
 register halves, dirty word, Inexact cause and flag, and a dependent ADD
@@ -1420,14 +1642,28 @@ operation leaves both FCSR and destination unchanged until ordinary delivery.
 Check the restored exception PC, BD and handler wait. Bound a mixed-latency
 backedge by an event and verify both engines on the [dot workload](../tools/bench/README.md).
 
-For generated single-precision arithmetic, check both halfway directions,
+For accelerated single-precision arithmetic, check both halfway directions,
 an exponent carry and an enabled Inexact exception after a cached load.
 Double a negative zero product, store and reload it, then subtract it
 from itself. Require positive zero and the short operand latencies.
 The [ties workloads](../tools/bench/README.md) sample FCSR immediately
 after each halfway product and sum the excess of the rounded product over
-1.5. Compare nearest-even and toward-zero on the same inputs. Keep the
-ordinary APFloat path as a separate check of the numerical result.
+1.5. Compare nearest-even and toward-zero on the same inputs.
+
+The [resident arithmetic tests](../crates/pinch64-core/src/reference/resident/tests/arithmetic.rs)
+check both register modes, all four rounding directions, CU1 priority,
+an enabled trap in a slot and cuts through dependent operations. Compare
+against integer IR, which bypasses resident execution and uses ordinary
+APFloat arithmetic. A native run and a resident run can share the same
+numerical shortcut. Check widening, an exact double product and truncation
+against known bits and clocks. The [numerical tests](../crates/pinch64-core/src/cop1.rs)
+also bracket the product exponents and fixed-point limits. Include native
+CPU support to check compiled refusal before ordinary exception delivery.
+
+```sh
+cargo test --locked -p pinch64-core --lib -- cop1::tests reference::resident::tests::arithmetic
+cargo test --locked -p pinch64-core --features native-cpu --lib -- cop1::tests reference::resident::tests::arithmetic
+```
 
 The [COP1 doubleword cases](../crates/pinch64-core/src/reference/native_tests/hot_cop1_memory.rs)
 alternate full and paired register views after compilation. Check the
@@ -1580,7 +1816,8 @@ Check both outcomes of a likely branch and stop with the annul clock owed.
 A call can mask and restore interrupts if Status and the full COP0 write
 latch return to their entry values. A pending Compare inside the masked
 interval must stop batching and reach the exception after interrupts are
-restored. Refuse even a temporary enable beyond the entry mask, including
+restored and the following store has retired. Refuse even a temporary
+enable beyond the entry mask, including
 when the call would otherwise restore all state.
 
 Run the `timed_poll` tests with and without `native-cpu`. Count the
@@ -1588,7 +1825,9 @@ idle SP register and local reads separately. Check the last dirty
 timestamp through Count wrap on alternating clock phases and confirm
 the backing RAM is untouched. Compare a deadline just before, at and
 after a whole iteration with single-instruction requests. Stop during
-an SP_STATUS wait, restore and reach expiry. Require refusal for an
+an SP_STATUS wait, restore and reach expiry. Include a path with
+different lap lengths and verify the stored sample against the
+actual start of the final lap. Require refusal for an
 overlapping load on either side of the timestamp, a watched SP word,
 a semaphore read, a running RSP or active SP DMA. The
 [`deadline` workload](../tools/bench/README.md) checks the age of the
@@ -1816,6 +2055,26 @@ and refusal if the return address can change. For up to four live cached
 inputs, reject even a pre-call change to a load base. Count the caller
 through the call slot on early exits from the leaf.
 
+The [HI/LO tests](../crates/pinch64-core/tests/reference_hi_lo.rs)
+exercise signed DIV with full-width operands. Run
+`cargo test --locked -p pinch64-core --test reference_hi_lo`. The random
+sweep regenerates inputs offline with the [CC0 generator](https://github.com/Thar0/N64-IntegerMulDiv-Test/blob/ba98a31ff5491be866a94b69230589d235464b5e/src/test_main.c#L8-L10)
+from seeds 2 and 65521, advancing both before each DIV. Check the four
+big-endian doublewords RS, RT, LO and HI per row against the SHA-256
+of the random portion of Thar0's [hardware recording](https://github.com/Thar0/N64-CPU-Tests/tree/fca9f40600f3bad680235b55d5a6ada486094418)
+([CC BY-SA 4.0](https://github.com/Thar0/N64-CPU-Tests/blob/fca9f40600f3bad680235b55d5a6ada486094418/LICENSE.txt)).
+To verify the expectation independently, hash `div_data.bin` from
+`0x803c0` through EOF (final image at `0x80080` plus 26 directed rows
+of 32 bytes). No download is needed to run the test.
+
+For a directed console check, hold RT at `0xffffffe800000030` and vary RS
+over 31, 32 and 33. The last quotient decision is 32 units from a repeat
+boundary. Capture both full registers for each pair. The first pair is
+covered. The other two remain unresolved. Preserve the pre-DIV state on
+refusal. A generated leaf may use its narrower lowering only with a proven
+sign-extended divisor. Compare a signed load with a full-register copy
+and resume in another engine partway through the wait.
+
 A signed word divide updates HI and LO and
 occupies 37 clocks in a warm cartridge loop. Count a delay from an
 immediately preceding load of the divisor separately. Check a deadline inside the
@@ -1850,6 +2109,9 @@ guest work, including a prefix before a side exit. Compilation and immediate
 exits alone fail with status 1 and keep the report. Other requirements still
 apply. A pass permits ordinary fallback and establishes no minimum coverage
 fraction or speed. Omit the flag to measure fallback-only workloads.
+The SDL cartridge diagnostic accepts the same flag with `--engine native`. It
+judges the engine since the last reset, state load or restore when the run
+ends, fails a control `quit` and the exit status, and measures no interval.
 
 If CPU code publication fails, `cartridge boot` and `cartridge run` report
 the reason on standard error. Refusal can occur when allocating code or
@@ -1904,29 +2166,62 @@ on x86-64. Compare separate processes with
 Check that the guest reports agree after removing the optional top-level
 `rsp_blocks` object. Text mode prints the same object after `RSP blocks`.
 
+If code allocation or finalization returns an error, `cartridge run`
+reports the first RSP publication failure on standard error even without
+statistics. To check this separately from CPU compilation, use the default
+CPU and repeat a positive `rsp-compute` run with executable memory denied
+to that child from launch. Expect one diagnostic, zero compiled plans,
+all issues outside blocks and the same guest report as with blocks off.
+Ordinary playback can continue. `--require-rsp-segment` must still fail
+without generated scalar work. This check does not cover provider panics
+during instruction-cache synchronization.
+
 - `enabled` reports the runtime switch. Require positive `segment_calls`
   to establish that generated RSP scalar code ran. A block run makes at
   most one such call. A block of only vector words still runs them from
   generated code but counts no scalar call.
+  A generated MFC0 from SP_STATUS counts as a scalar operation. Check
+  the [`rsp-signal` guest](../tools/bench/README.md#compare-builds) for
+  a live status change across windows and the
+  [lead tests](../crates/pinch64-core/src/reference/rsp_lead_tests.rs)
+  for a CPU signal that invalidates a projected read and store.
 - `runs` and `clocks` count block executions and the RSP clocks covered,
-  including pipeline waits. `interpreted_words` counts words handled by
-  the vector unit or interpreter **inside** those runs.
+  including pipeline waits. `block_words` counts all words in those runs,
+  including direct jumps, delay slots and discarded leads. An issue pair
+  contributes two words in one clock. `interpreted_words` counts words
+  handled by the vector unit or interpreter **inside** those runs.
 - `builds` counts timing entries including refusals, `compiled` counts
   successful compilations shared across pipeline variants, and
   `flushes` counts cache size resets. `promotions` counts successful
   replacements included in `compiled`. Only the initial compilations
   (`compiled - promotions`) need distinct timing entries.
-- `product_words` counts VMUD and VMAD instructions executed directly
-  in generated code, including discarded leads. On x86-64 a hot
-  [integer product plan](EXECUTION_STRATEGY.md#rsp-block-compilation)
-  can move words from `helpers` to `generated` without changing their
-  sum, the scalar call count or the covered clocks. Check the
-  [fixed-point guest](../tools/bench/README.md#rsp-product-check).
+- `product_words` counts VMUD, VMAD, VMULF and VMACF executed directly
+  in generated code. `sum_words` counts generated VADD, VSUB, VADDC
+  and VSUBC. `select_words` counts generated VLT, VEQ, VNE, VGE, VCL, VCH,
+  VCR and VMRG.
+  `logic_words` counts generated VAND, VNAND, VOR, VNOR, VXOR and VNXOR.
+  `move_words` counts generated VSAR, VMOV, MFC2, MTC2 and CFC2.
+  `transfer_words` counts generated LBV, LSV, LLV, LDV and LQV with
+  their corresponding stores, plus LRV, LPV and LUV.
+  These counters include discarded leads. A
+  [hot vector plan](EXECUTION_STRATEGY.md#rsp-block-compilation)
+  can move committed words from `helpers` to `generated` without changing
+  their sum, the scalar call count or the covered clocks. Check the
+  [fixed-point](../tools/bench/README.md#rsp-product-check),
+  [fractional](../tools/bench/README.md#rsp-fractional-product-check),
+  [sum](../tools/bench/README.md#rsp-sum-check),
+  [selection](../tools/bench/README.md#rsp-selection-check),
+  [clipping](../tools/bench/README.md#rsp-clipping-check),
+  [logic and move](../tools/bench/README.md#rsp-logic-and-move-check),
+  [transfer](../tools/bench/README.md#rsp-transfer-check),
+  [quad transfer](../tools/bench/README.md#rsp-quad-transfer-check),
+  [vector byte](../tools/bench/README.md#rsp-vector-byte-check) and
+  [packed load](../tools/bench/README.md#rsp-packed-load-check) guests.
 
 Use `--require-rsp-segment` to enforce the scalar check in unattended runs.
 It includes the RSP block report and exits with status 1 if no generated
-scalar segment ran, even if a block ran only generated products or calls
-to handlers. The option leaves the runtime switch unchanged.
+scalar segment ran, even if a block ran only generated vector operations
+or calls to handlers. The option leaves the runtime switch unchanged.
 A successful call anywhere in the run satisfies this RSP requirement.
 Use the separate CPU requirement when both engines must execute generated
 code. Other completion checks still apply.
@@ -1947,9 +2242,19 @@ the running totals. Manual RSP stepping lies outside this interval.
 | `jumps` | Direct J resolved by the block exit alone. Its slot counts separately. |
 | `outside` | All other issues, including ordinary local vector batches and external moves. |
 
-With RSP blocks disabled every word is outside. Check the headless
+The separate `rsp_blocks.issue_pairs` counts completed dual issues across
+all four categories. Both words enter `issued` on success, including when
+the second word had to retry. A discarded lead contributes no pairs.
+Subtract `issue_pairs` from total issued words to get the number of clocks
+that issued instructions. A two-word SP DMA poll in a branch and its slot
+uses different clocks and contributes no pair.
+
+With RSP blocks disabled every word is outside and pairs still count.
+Check the headless
 scalar fixture's 260 issues (two initial words, 64 trips of four, store
-and BREAK) and vector fixture's 33 (16 transfer pairs and BREAK). The
+and BREAK), the mixed fixture's 35 issues (16 ADDIU and VXOR pairs plus
+initialization, store and BREAK) and the vector fixture's 33 (16 loads,
+16 stores and BREAK). The
 [lead tests](../crates/pinch64-core/src/reference/rsp_lead_tests.rs)
 discard completed blocks after one CPU-visible instruction and check
 repeated faults and restores. Enable `native-rsp,rdp-output-window` together
@@ -2086,8 +2391,13 @@ shipped compatibility inventory. Record build and toolchain, image revision and
 region, effective guest options and accessories, host/driver/frontend, intended
 scenario and evidence link. Preserve exact identity in the local record for
 private game assets. Publish cleared metadata and aggregate observations,
-without distributing ROMs, firmware, save files or proprietary captures. Use
-the inventory to explain compatibility. Unknown images retain generic launch.
+without distributing ROMs, firmware, save files or proprietary captures. For
+a retail cartridge image the project owner holds, cleared metadata can include
+the header title, revision, region, canonical big-endian SHA-256, selected
+save board and the outcome of an automated run. Local file names and paths
+stay private. [Survey a collection](../tools/bench/README.md#survey-a-private-collection)
+for such records, which establish Boots at most. Use the inventory to explain
+compatibility. Unknown images retain generic launch.
 
 The [compatibility inventory](compatibility.json) groups project observations
 by content revision. Version 1 uses stable observation IDs. `compared_with`
@@ -2105,7 +2415,9 @@ optional `edition_note`. Each claim lists `sources`: observation IDs of that
 game. Boots, Title/menu and Gameplay demonstrated present as Early test only.
 Playable needs this table's Playable level on the named platform and edition.
 It covers one player unless more are listed and does not promise the ending.
-Write or update the summary in the change that adds its observations. The
+For revisions with only automated survey records, the site generates a
+limited description of the check. For other revisions, write or update the
+summary in the same change. Player judgments require human review. The
 [public view](../tools/site/README.md#sources-and-evidence) shows the labels.
 
 Keep the release inventory in this one versioned, machine-readable source. Record
@@ -2170,6 +2482,19 @@ evidence for the resulting guest behavior.
 | Progress and transitions | With existing cartridge and Pak data, test startup, refusal of incompatible binding, host reconnect, a qualified manual swap and a failure during its preconditions or commit. Compare the last durable bytes and unchanged unaffected ports. Test pending SI and insertion ordering, independent media/writers where applicable, and a reset-only change. Show older state restore, rejection of incompatible configuration/media, and clear recovery without partial replacement. |
 | Determinism and updates | Compare startup and continuation across reference and actually selected recompiled paths using identical effective settings and guest inputs. Replay qualified topology events and compare canonical device state and committed effects. Catalog updates leave active sessions stable and compatible states usable. Exercise older defaults with existing progress. Participating multiplayer modes reject mismatched effective topology or media and agree on accepted changes. Rewind/runahead/rollback qualification checks for speculative saves and duplicate output, or records why the path stays restricted. |
 | Shipped paths and ownership | Exercise clean offline startup, player-facing conflict/recovery, per-port overrides and adoption of Auto on standalone and a real supported libretro frontend. On standalone, set profile Rumble Pak and an exact-content port-2 Empty override, save port-2 Auto, then cold-relaunch. Compare the result with the resolver's default and with separately clearing the override to inherit. Check the other three ports and durable card bytes. Verify matching effective settings produce matching guest observations, including when host output capabilities differ. Cover refused or unsupported device negotiation and stable serialization with frontend-owned saves. Android tests lifecycle and permission loss under its own host qualification. |
+
+For the pre-boot choices, compare [inspection](REFERENCE_DIAGNOSTICS.md#cartridge-image-inspection)
+with `pinch64-core`'s `cartridge_ipl3` tests. The destination cases check
+the handoff register and video clock across byte orders. The FlashRAM
+guests check both silicon IDs, including the unknown-model fallback, then
+read progress after cold restart. Check raw and ZIP aliases of two
+authored payloads that share a header with the command below. They must
+keep distinct identities and the same inferred board. This check opens
+no writable saves.
+
+```sh
+cargo test --locked -p pinch64-host --features archive-content same_header_and_board
+```
 
 Choose a representative retail case for each meaningful mechanism, such as a
 verified Pak save workflow, required expanded memory, or a matched revision
@@ -2476,6 +2801,8 @@ development resources, not published minimum specifications or measured results.
 | Host or candidate | Development role | Qualification boundary |
 | --- | --- | --- |
 | Owner's PC | Current hardware-specific gameplay, graphics, input/audio and performance reference; also a development host | Routine work may use applicable local/cloud evidence without PC access; qualify this PC's actual OS/backend configurations for claims about it. |
+| Windows 10 PC with a GeForce GT 1030 | Optional NVIDIA and lower-end desktop tests | Identify the CPU, driver and card memory type (DDR4 or GDDR5) before interpreting results. |
+| ThinkPad T480 | Optional laptop and integrated graphics tests | Confirm the installed CPU, active GPU and driver. |
 | Owned Steam Deck | Optional future handheld/Linux comparison | No mandatory run, benchmark floor, milestone dependency, or release gate. |
 | Owner-reported Xiaomi "9T/K20 Pro" | Available for optional Android testing | Exact model/variant and installed environment remain to be confirmed; no native, renderer, or performance qualification is claimed. |
 | Owned Xiaomi Redmi Note 7 | Available for optional Android testing | Installed environment and capabilities remain unverified; no required run, minimum performance, or supported-device claim. |
@@ -2530,6 +2857,20 @@ clock of an RSP lead, an invalidated instruction, and a fault in a branch
 slot. Check that the run actually covered the prefix and stopped before
 an unavailable access. The fixed-seed mixed test repeats short requests
 near both ends of the guest clock range.
+
+For [taken branches](../crates/pinch64-core/src/reference/resident/tests/backedges.rs),
+check that a register loop crosses both taken slots in one reference run.
+Compare each budget and event cut with integer IR. A load in the slot
+can still owe its consumer a clock on the next lap. Require a return to
+dispatch for an idle hint, a possible store loop or any native slot.
+Check the store itself with `cached_store_loop` as described above.
+
+For [cached LWL and LWR](../crates/pinch64-core/src/reference/resident/tests/merge.rs),
+check each byte offset against dirty data with a distinct upper register
+half. Only a load replacing bit 31 sign-extends the word. Stop between
+loads, change the second line or its translation and resume. Check the
+first result, the interlock and any fault at the original byte address.
+Require direct resident progress on hits and no progress on refusal.
 
 For a resident KSEG1 store, check all four widths, hidden bits, the
 distinct cached alias and the exact remaining store-buffer service
@@ -2615,27 +2956,50 @@ host classes. Qualify sustained thermal/power behavior for an Android release an
 frontend ownership/missing metrics for libretro. Do not add long thermal tests to
 every PR or reduce guest accuracy/timing to reach an arbitrary performance target.
 
+### External performance comparisons
+
+Use matched Pinch64 builds for routine regression checks and optimization
+decisions. Reuse [#40](https://github.com/boburning/pinch64/issues/40)
+within the scope of the recorded evidence. Collect fresh external timings only when
+an engineering or qualification decision needs them. Identify what
+different outcomes would change, choose the smallest relevant workload
+and stop when the question is answered or the limits are clear. An
+architecture change alone does not trigger a rerun. There is no recurring
+comparison suite, parity threshold or per-PR external benchmark.
+
+For a speed claim, match guest start and end markers, actual rendering and
+audio work, settings and pacing. Pin revisions and separate cold and warm
+results. Prefer timing the same interval inside each process. Account for
+presentation, readback and observation costs. Alternate runs with unchanged
+copies of the same binary as controls. Report mismatches or unresolved
+variation and withhold the affected speed claim. Similar task counts cannot
+establish equal output or correct console timing. Keep default player
+journeys separate.
+
 ### Player experience measurement and release budgets
 
 M4-04 establishes the measurement points and yields paced baselines. M5-03
-matches relevant current comparator builds and measures both the default journey
-and technically comparable settings. M5-04 records the proposed host/workload
-budgets and rationale in its qualification evidence before applying the release
-gates. Identify host, build, driver, frontend, content revision, settings,
-cache state, measurement tool and repeat variability. Include a cheap normal
+supplies [relevant comparisons](#external-performance-comparisons).
+M5-04 records the proposed host/workload budgets and rationale in its
+qualification evidence before applying the release gates. Identify host,
+build, driver, frontend, content revision, settings, cache state, measurement
+tool and repeat variability. Include a cheap normal
 case, the highest-risk representative cases, and a sustained run long enough
 to observe the behavior under test. Pick the duration from warm-up, drift,
 commit or thermal behavior. Record missing observations and scope the claim
 accordingly.
 
-Use two comparisons when changing execution defaults.
+Use two Pinch64 comparisons when changing execution defaults.
 
 - **Cost for equivalent work.** Match starting progress, guest-sampled input,
   device modes, renderer, cache state and output. Change one engine at a
   time and test combinations when they interact. Verify actual generated
   work, refusals and fallback. Alternate run order and retain timing without
   tracing. Compare guest seconds per active wall second and CPU time per
-  guest second. Controller pressure thresholds cannot certify 1×.
+  guest second. Report elapsed time saved on the affected interval against
+  unchanged repeats. Keep overlapping waits separate. Fewer host instructions,
+  more native work or a smaller queue alone cannot establish a speedup.
+  Controller pressure thresholds cannot certify 1×.
 - **Delivered experience.** Let the real player pick up input naturally.
   Count late or missed samples and record the actual audio and presentation
   endpoints. Keep event-to-swap separate from physical button-to-display.
@@ -2648,7 +3012,7 @@ Use two comparisons when changing execution defaults.
 | Emulated speed and native timing | Compare guest time advanced per wall time at 1× and check interrupt/DMA order, VI cadence, audio sample timing and gameplay markers against independent expectations. Preserve console slowdown and irregular native output. Track guest fields, distinct game frames when observable, and host-presented frames separately. |
 | Frame pacing and stutter | Timestamp delivery/actual presentation when available. Report frame interval distribution, missed deadlines and burst length with CPU/RSP, pipeline compilation, transfers, GPU waits and intentional waiting separated. Exercise fullscreen/windowed or relevant fixed/variable refresh modes when claimed, including a game with irregular cadence. Use intended presentation cadence and matched baselines to choose tolerances. |
 | Audio continuity and A/V sync | Measure guest PCM and AI progress before resampling. During normal paced output record host underruns, gaps, queue occupancy, resampler behavior and A/V marker offset over time. No accumulating drift at steady pace. Check bounded buffering and recovery after a representative host stall or audio-device change. Record phase resets and paused/speculative intervals separately. |
-| End-to-end input latency | Measure from a physical button or controlled event to visible output with a timestamped capture or suitable instrument. Use traces to attribute poll, guest observation, queue and display delay. Report distribution, controller transport, display mode and whether the measurement excluded physical stages. Choose the budget from console/game latency, matched competitors and the measured stability margin. |
+| End-to-end input latency | Measure from a physical button or controlled event to visible output with a timestamped capture or suitable instrument. Use traces to attribute poll, guest observation, queue and display delay. Report distribution, controller transport, display mode and whether the measurement excluded physical stages. Choose the budget from console/game latency, relevant existing comparisons and the measured stability margin. |
 | Sustained resource use | Record CPU/RSP cost, GPU utilization/waits, peak and steady memory, allocation/bandwidth pressure, code/pipeline cache growth and first-use cost. Compare Auto, fixed native and relevant optimized backends under identical workloads. Exercise a representative host slowdown and recovery. On later qualified ARM64/Android devices, add native execution, sustained clocks, thermals and power. |
 | Saves and restore | Interrupt a commit at applicable boundaries, including replacement and reopen. Verify the previously committed progress or the complete new commit as defined by the policy, with usable recovery and a single writer. Replay from a selected checkpoint and compare continuation including pending transfers, render and audio. Try invalid states and failed imports while a session and durable saves are present. |
 | Diagnostics and usability | Ask a fresh evaluator to complete the clean workflow and identify a next step from a representative unreadable image, unsupported host capability or unwritable save location. Record completed steps, interventions and confused or blocked decisions. Verify that copied diagnostics identify build/path category, backend and relevant state without including private paths or game/save bytes by default. |

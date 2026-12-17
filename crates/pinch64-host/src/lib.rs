@@ -37,15 +37,13 @@ pub use audio::{OUTPUT_RATE, QueueSteering, Resampler};
 pub use cartridge::{
     Accessory, AutoPak, CARTRIDGE_FIELD_BUDGET, CartridgeField, CartridgeLoadError,
     CartridgeSession, CartridgeSnapshot, ControllerPak, ExpansionPakUse, GUEST_TICKS_PER_SECOND,
-    Halt, LaunchHardware, RestoreError,
+    Halt, LaunchHardware, LaunchPlan, PakStateCheck, RestoreError,
 };
 #[cfg(feature = "rdp")]
 pub use draws::{DrawTarget, RdpDraws};
 pub use input::{StickTravel, gameplay_input};
 pub use pacing::{PaceDecision, Pacer, WorkBudget, pace_for};
-pub use pak_space::{
-    PakNote, PakSpace, can_auto_mount_controller_pak, new_controller_pak, pak_directory,
-};
+pub use pak_space::{PakNote, PakSpace, new_controller_pak, pak_directory};
 pub use pinch64_core::{
     CONTROLLER_PAK_BYTES, GameBoyCartridge, GameBoyCartridgeError, GameBoyClock, GameBoyMapper,
 };

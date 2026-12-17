@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Retire CPU instructions between externally visible ticks. The interpreter
-//! still sees each issue time and each live instruction. Data transfers
-//! can hit a resident line, fill from installed RAM or post a RAM store.
+//! checks each live instruction and sets issue time before any operation
+//! that can observe it. Data transfers can hit a resident line, fill from
+//! installed RAM or post a RAM store.
 //! With the interrupt gate unchanged and no device or timer due, only
 //! Random needs a batched update. Count is derived from guest time.
 
@@ -74,30 +75,50 @@ impl Machine {
             let Some(physical) = self.resident_physical(pc, Access::Fetch) else {
                 break;
             };
-            let Some(word) = self
+            let Some(line) = self
                 .icache
                 .as_ref()
-                .and_then(|cache| cache.read(pc, physical))
+                .and_then(|cache| cache.line_bytes(pc, physical))
             else {
                 break;
             };
+            let word = InstructionCache::instruction(line, physical);
             self.stall_accrued = 0;
             let slot = self.cpu.delay_slot;
             let op = word >> 26;
             self.cpu.time = GuestTime::from_ticks(now.ticks() + elapsed);
             let writeback = self.cpu_stall.expect("timed CPU").count_writeback;
+            let alu = register_alu(&mut self.cpu.gpr, word, true);
+            if alu && slot.is_none() && writeback.is_none() {
+                // Only the first issue can consume a prior COP1 result. No
+                // operation in this group can create a new one or owe a wait.
+                self.cpu_stall.as_mut().expect("timed CPU").retire(word, 0);
+
+                // A live I-cache line cannot cross a translation boundary.
+                // Check the next line afresh, even for sequential code.
+                let offset = physical.0 as usize & (LINE_BYTES - 1);
+                let words = ((LINE_BYTES - offset) / 4) as u64;
+                let limit = words.min(budget - count).min(room - elapsed);
+                let mut n = 1;
+                while n < limit {
+                    let address = PhysicalAddress(physical.0 + 4 * n as u32);
+                    let next = InstructionCache::instruction(line, address);
+                    if !register_alu(&mut self.cpu.gpr, next, true) {
+                        break;
+                    }
+                    n += 1;
+                }
+                self.cpu.pc = VirtualAddress(pc.0.wrapping_add(4 * n));
+                count += n;
+                elapsed += n;
+                continue;
+            }
+
             let flow = match op {
-                0x20
-                | 0x21
-                | 0x23..=0x25
-                | 0x27..=0x29
-                | 0x2b
-                | 0x31
-                | 0x35
-                | 0x37
-                | 0x39
-                | 0x3d
-                | 0x3f => {
+                // The operands were read before the deferred write. Finish
+                // with the usual writeback and delay-slot ordering below.
+                _ if alu => InstructionFlow::Sequential,
+                0x20..=0x29 | 0x2b | 0x31 | 0x35 | 0x37 | 0x39 | 0x3d | 0x3f => {
                     if self.resident_transfer(word).is_none() {
                         break;
                     }
@@ -107,8 +128,12 @@ impl Machine {
                 // to MFC0 Count and Status. No continuing issue can read
                 // Random, change the interrupt gate or move a deadline.
                 0..=0x11 | 0x14..=0x19 => {
-                    if op == 0x10 && !matches!(word & 0xffe0_ffff, 0x4000_4800 | 0x4000_6000) {
-                        break;
+                    if op == 0x10 {
+                        match word & 0xffe0_ffff {
+                            0x4000_4800 if self.count_refill_target().is_none() => {}
+                            0x4000_6000 => {}
+                            _ => break,
+                        }
                     }
                     // Leave a branch in a delay slot to ordinary stepping.
                     if slot.is_some()
@@ -118,10 +143,20 @@ impl Machine {
                     {
                         break;
                     }
-                    let Ok(flow) = self.execute(word) else {
-                        break;
-                    };
-                    flow
+                    // Only S and D arithmetic can use an exact shortcut.
+                    // Keep transfers on their existing decode path.
+                    if word & 0xffc0_0000 == 0x4600_0000
+                        && let Some(cop0) = self.cop0.as_ref().filter(|cop0| cop0.cop1_usable())
+                        && let Some(result) =
+                            self.cop1.resident_arithmetic(word, cop0.full_fpr_width())
+                    {
+                        self.finish_computation(result)
+                    } else {
+                        let Ok(flow) = self.execute_remaining(word) else {
+                            break;
+                        };
+                        flow
+                    }
                 }
                 _ => break,
             };
@@ -133,10 +168,10 @@ impl Machine {
             }
             count += 1;
             elapsed += 1;
-            // Preserve idle and backedge probes. The native engine also
-            // probes after a slot or a multi-clock stall.
+            // Only idle and store-loop probes need a slot boundary in
+            // reference execution. Native dispatch sees every slot.
             if let Some(slot) = slot
-                && (NATIVE || self.idle_hint || slot.resume_pc.0 < slot.branch_pc.0)
+                && (NATIVE || self.idle_hint || self.store_loop_path(slot, word).is_some())
             {
                 completed_slot = Ok(Some(slot));
                 break;
@@ -215,7 +250,8 @@ impl Machine {
         self.cached_data_line(address, physical, access).ok()
     }
 
-    /// Aligned scalar accesses in kernel mode never reverse lanes. The
+    /// Kernel transfers never reverse lanes. LWL and LWR check the
+    /// original address at byte width before selecting lanes. The
     /// live index and tag decide a hit even if chip selection has changed.
     /// A store bypassing the cache needs the current chip selection.
     fn resident_transfer(&mut self, word: u32) -> Option<()> {
@@ -255,11 +291,12 @@ impl Machine {
         // Capture the source before a fill borrows the whole machine.
         let full = cop0.full_fpr_width();
         let rt = (word as usize >> 16) & 31;
+        let prior = self.cpu.gpr[rt];
         let store = if access == Access::Store {
             let value = match fp {
                 Some(Cop1MemoryOp::StoreWord) => u64::from(self.cop1.read_word(rt, full)),
                 Some(Cop1MemoryOp::StoreDoubleword) => self.cop1.read_doubleword(rt, full),
-                _ => self.cpu.gpr[rt],
+                _ => prior,
             };
             Some(value.to_be_bytes())
         } else {
@@ -278,6 +315,7 @@ impl Machine {
             let value = match opcode {
                 0x20 => line.read::<1>(physical)[0] as i8 as i64 as u64,
                 0x21 => i16::from_be_bytes(line.read(physical)) as i64 as u64,
+                0x22 | 0x26 => Self::cached_merge_word(line, physical, opcode == 0x22, prior),
                 0x23 => sign_extend_word(u32::from_be_bytes(line.read(physical))),
                 0x24 => u64::from(line.read::<1>(physical)[0]),
                 0x25 => u64::from(u16::from_be_bytes(line.read(physical))),
@@ -286,7 +324,7 @@ impl Machine {
                 _ => unreachable!("decoded scalar load"),
             };
             match fp {
-                Some(Cop1MemoryOp::LoadWord) => self.cop1.write_word(rt, full, value as u32),
+                Some(Cop1MemoryOp::LoadWord) => self.finish_lwc1(rt, full, value as u32, true),
                 Some(Cop1MemoryOp::LoadDoubleword) => self.cop1.write_doubleword(rt, full, value),
                 _ => {
                     self.charge_load_interlock(rt);

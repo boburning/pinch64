@@ -110,7 +110,6 @@ impl DataCache {
         (address.0 as usize / LINE_BYTES) & (LINE_COUNT - 1)
     }
 
-    #[cfg(feature = "native-cpu")]
     pub(crate) fn same_index(a: VirtualAddress, b: VirtualAddress) -> bool {
         Self::index(a) == Self::index(b)
     }

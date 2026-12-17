@@ -55,12 +55,57 @@ struct p64_rdp_device_info
 	char driver_info[256];
 };
 
+enum p64_rdp_refusal_reason
+{
+	// The caller asked to skip this candidate (diagnostics and tests).
+	P64_RDP_REFUSED_BY_CALLER = 1,
+	// Granite could not create a device on it.
+	P64_RDP_REFUSED_DEVICE_CREATION = 2,
+	// The device lacks features paraLLEl-RDP requires.
+	P64_RDP_REFUSED_UNSUPPORTED = 3
+};
+
+#define P64_RDP_MAX_REFUSALS 8
+
+struct p64_rdp_refusal
+{
+	uint32_t reason;
+	// The candidate's position in the instance's physical device enumeration.
+	uint32_t enumeration_index;
+	char device_name[256];
+};
+
+// Candidates refused before a device was selected, in the order tried. `total`
+// counts every refusal; only the first P64_RDP_MAX_REFUSALS are described.
+// `selected_index` is the selected device's position in the enumeration, read
+// back from the created context, or UINT32_MAX when none was selected.
+struct p64_rdp_refusals
+{
+	uint32_t total;
+	uint32_t selected_index;
+	struct p64_rdp_refusal entries[P64_RDP_MAX_REFUSALS];
+};
+
 // `rdram` must stay valid, unmoved and otherwise unaccessed except between
 // p64_rdp_begin_host_access and p64_rdp_end_host_access until p64_rdp_destroy.
 // `rdram_size` must be a power of two; the allocation must cover it rounded up
 // to `rdram_alignment`, and `rdram` must be aligned to it.
+//
+// Candidates are tried in Granite's preference order (discrete, integrated,
+// CPU, other; enumeration order within a type) until one creates a device
+// that meets paraLLEl-RDP's requirements. GRANITE_VULKAN_DEVICE_INDEX, when
+// it names an enumerated device, makes that device the only candidate. For
+// diagnostics and tests, bit i of `refuse_mask` fails the i-th candidate's
+// paraLLEl-RDP support check, after its processor is built, and bit i of
+// `fail_creation_mask` fails its device creation. With no candidate left,
+// the status is P64_RDP_DEVICE_UNSUPPORTED when some device was created and
+// then refused, and P64_RDP_NO_DEVICE otherwise. Any other failure, or an
+// exception, ends the search with its own status. After the argument checks,
+// `refusals` is filled whatever the status, and `*out` is null unless the
+// status is P64_RDP_OK.
 int p64_rdp_create(void *rdram, size_t rdram_size, size_t rdram_alignment, size_t hidden_rdram_size,
-                   unsigned host_block_mode, unsigned host_tile_mode, p64_rdp **out, struct p64_rdp_device_info *info);
+                   unsigned host_block_mode, unsigned host_tile_mode, uint32_t refuse_mask, uint32_t fail_creation_mask,
+                   p64_rdp **out, struct p64_rdp_device_info *info, struct p64_rdp_refusals *refusals);
 // Retire the processor, zero the same caller-owned RDRAM allocation, and
 // initialize a fresh processor on the existing Vulkan context and device, so
 // compiled pipelines survive. The caller must own the handle exclusively and

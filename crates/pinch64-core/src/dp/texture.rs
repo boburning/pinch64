@@ -1,18 +1,49 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Incremental guest time to raw MI.DP for ordinary 16-bit texture uploads.
-//! Command fetch and RDRAM publication still happen at the submitting write.
+//! Incremental guest time to raw MI.DP: issue, PipeSync, fill rectangles,
+//! ordinary 16-bit texture uploads and the SyncFull drain. Command fetch
+//! and RDRAM publication still happen at the submitting write.
 //! Keep this estimate separate from both host work and DPC_TMEM, which
 //! measures a different interval on hardware.
 
 use super::{
-    Dpc, GuestTime, OutputStage, SYNC_FULL, accesses_rdram, framed_headers, rcp_counter_clock,
+    Dpc, GuestTime, OutputStage, SYNC_FULL, accesses_rdram, fill, framed_headers, rcp_counter_clock,
 };
 
-// Host budget in distinct future edges. Even a full 24-bit address
-// space of alternating 8-byte uploads and SyncFulls fits from empty.
+// Host budget in distinct future edges. Every framed SyncFull takes one,
+// so a single transfer of SyncFulls through the whole 24-bit range of
+// END - START fits from empty, at 16 MiB of host memory at worst.
 // Draining the host capture does not discard any outstanding event.
-const MAX_PENDING_SYNCS: usize = (1 << 24) / 16;
+const MAX_PENDING_SYNCS: usize = (1 << 24) / 8;
+
+/// Guest CPU ticks each framed command occupies the DPC before additional
+/// service. Accu64 8dd51ed7 docs/qualification/rdp-texture.md, closed
+/// scanout: LBI1 and LIA1 lists of 128 commands with one upload raise raw
+/// MI.DP 1,252..1,357 Count (3,200-byte RGBA16), 867..972 (2,048-byte
+/// RGBA16), 579..684 (1,024-byte IA16) and 964..1,069 (2,048-byte IA16)
+/// after END. Less each [`upload_ticks`] estimate, they leave 616..632
+/// ticks for 128 commands and [`SYNC_DRAIN_TICKS`] together. Jointly with
+/// the SyncFull brackets below, that allows 3.71..4.08 ticks per command,
+/// and 4 is the only whole value. In LBI1 the no-upload LBC1 and LBL1
+/// masks refill past 240 bytes at +58..98 Count, as 30 commands at 4
+/// ticks would. For unmodeled draws this is only a lower bound.
+pub(super) const COMMAND_TICKS: u64 = 4;
+
+/// N64Research ac4def44, rdp_timing_005 cases 405 and 418. For both
+/// RDRAM and XBUS, 256 PipeSyncs add 12,800 RCP clocks to BUFBUSY over
+/// the empty list. At 3:2 that is 75 CPU clocks each, including issue.
+const PIPE_SYNC_EXTRA: u64 = 75 - COMMAND_TICKS;
+
+/// Further guest CPU ticks before a SyncFull completes, over its command
+/// time. Accu64 8dd51ed7 rdp-texture.md, VI stopped: SFR1 raises raw MI.DP
+/// +54..76 Count after END for a bare FullSync and for NoOp, NoOp,
+/// FullSync, and RFO1 +57..80 for a FullSync from a CPU END. With the
+/// LBI1 and LIA1 arms at 4 ticks per command, these bound the drain to
+/// 110..120 ticks. Use 58 Count. Later commands wait for the drain.
+/// Not modeled: the extra delay SFR1 shows after LoadSync,
+/// TMS1's 512-byte arm (+246..268 Count, 6..28 later than this model),
+/// and the much larger shortfall of #1408's lists of 16 LoadSyncs.
+const SYNC_DRAIN_TICKS: u64 = 116;
 
 /// Accu64 8dd51ed7, docs/qualification/rdp-texture.md, #1128. Across 16
 /// LoadBlocks the 128 to 2048 byte contrast gives about five CPU ticks
@@ -24,8 +55,9 @@ const MAX_PENDING_SYNCS: usize = (1 << 24) / 16;
 /// doublewords. N64Research ac4def44 v3, NTSC VI-off cases 390..397:
 /// LoadTile minus LoadBlock adds about 9 ticks per extra long row.
 /// The 8x8 residual gives 27 ticks for each extra 64-byte block that
-/// separate row transfers need. Assume aligned rows and no contention.
-fn upload_ticks(image: u32, [high, low]: [u32; 2]) -> Option<u64> {
+/// separate row transfers need. Assume aligned rows and no contention
+/// beyond [`scanout_ticks`].
+fn upload_ticks(image: u32, [high, low]: [u32; 2], scanout: bool) -> Option<u64> {
     if image >> 19 & 3 != 2 {
         return None;
     }
@@ -48,22 +80,68 @@ fn upload_ticks(image: u32, [high, low]: [u32; 2]) -> Option<u64> {
         return None;
     }
     let extra_blocks = row_words.div_ceil(8) * rows - words.div_ceil(8);
+    let contention = if scanout { scanout_ticks(words) } else { 0 };
     Some(u64::from(
-        32 + 5 * words + 9 * (rows - 1) + 27 * extra_blocks,
+        32 + 5 * words + 9 * (rows - 1) + 27 * extra_blocks + contention,
     ))
+}
+
+/// Further upload service while the VI scans a picture line: 7/8 tick for
+/// each doubleword past the first 56. Accu64 165a09e,
+/// docs/qualification/rdp-texture.md, width-one 16-bit LoadBlocks launched
+/// at halfline 192 on a 320-wide RGBA16 NTSC plane, visible (H_START
+/// `0x006C02EC`) minus closed. DPC_TMEM in RCP clocks (1.5 CPU ticks
+/// each): LBL1 +190..202 for 3,200 bytes and +106..118 for 2,048, inside
+/// LBC1's +178..206 and +92..138; LPO1's single 2,048-byte grade bands
+/// are 800..860 closed and 900..1,024 visible. LIA1's visible 1,024-byte
+/// TMEM_BUSY clear (+418..497 Count) needs at least 59 ticks there. At
+/// 7/8 these allow thresholds of 53..60 doublewords; the model adds 301,
+/// 175 and 63 ticks for 400, 256 and 128. The DPC_TMEM fit uses
+/// contrasts only; the LIA1 bound compares the visible clear with the
+/// model's closed fall (777 ticks, inside LIA1's closed +386..433 Count).
+/// The closed 3,200-byte DPC_TMEM is already 16..26 above LBC1's, and the
+/// visible one 13..45.
+///
+/// Residuals. The model's command intake and NoOp tail take no
+/// contention, so in the visible LBI1 and LIA1 arms the later refill
+/// (up to 21 Count), terminal CURRENT (5) and raw MI.DP (4) read early.
+/// Repeated loads take less: rdp-raster.md MTV2 and MTE1 run 16 such
+/// 2 KiB loads per list, and opening scanout adds +1,270..1,660 and
+/// +1,068..1,480 DPC_TMEM where the model adds 1,867. No per-upload
+/// cost fits both a lone and a repeated load. MTV2 also adds +546..1,316
+/// more when the scan plane shares the texture's 1 MiB group, which the
+/// model ignores. The whole upload takes the line state at
+/// the write; one that starts later or crosses into or out of the
+/// picture is not split. 32-bit and other-width VI modes, interlace,
+/// PAL, IA16 beyond LIA1 and LoadTile use the same cost unmeasured.
+fn scanout_ticks(words: u32) -> u32 {
+    words.saturating_sub(56) * 7 / 8
 }
 
 /// Only new effects. Discarded if any check on the transfer fails.
 #[derive(Default)]
 pub(super) struct Transfer {
     pub(super) rdram_access: bool,
-    pub(super) interrupt: bool,
     pub(super) through: u64,
+    /// When the last framed command has issued, before its additional
+    /// service or SyncFull drain. Zero without commands.
+    pub(super) cmd_through: u64,
     pub(super) syncs: Vec<u64>,
+    /// When each framed command starts, in order.
+    pub(super) starts: Vec<u64>,
+    /// TMEM_BUSY for each modeled upload, in order.
+    pub(super) uploads: Vec<super::tmem::Busy>,
 }
 
 impl Dpc {
-    pub(super) fn plan(&self, data: &[[u8; 8]], time: GuestTime) -> Option<Transfer> {
+    /// Times `data`'s commands from `time`. With `scanout`, uploads take the
+    /// [`scanout_ticks`] contention too.
+    pub(super) fn plan(
+        &self,
+        data: &[[u8; 8]],
+        time: GuestTime,
+        scanout: bool,
+    ) -> Option<Transfer> {
         let mut plan = Transfer {
             through: self.load_through,
             ..Transfer::default()
@@ -72,44 +150,70 @@ impl Dpc {
             return Some(plan);
         }
         let mut image = self.state.register(0x3d).map_or(0, |header| header[0]);
-        let mut last = self.syncs.back().copied();
+        let mut color = self.state.register(0x3f).unwrap_or_default();
+        let mut modes = self.state.register(0x2f).unwrap_or_default();
+        let mut scissor = self.state.register(0x2d).unwrap_or_default();
         for header in framed_headers(&self.partial, data) {
             let opcode = header[0] >> 24 & 63;
             plan.rdram_access |= accesses_rdram(opcode);
+            // Each command waits for the work before it, then takes its own
+            // issue cost and any additional service.
+            plan.through = plan.through.max(time.ticks());
+            plan.starts.push(plan.through);
+            plan.through = plan.through.checked_add(COMMAND_TICKS)?;
+            plan.cmd_through = plan.through;
             match opcode {
+                0x27 => plan.through = plan.through.checked_add(PIPE_SYNC_EXTRA)?,
+                0x2d => scissor = header,
+                0x2f => modes = header,
+                0x36 => {
+                    let cost = fill::extra_ticks(header, color, modes, scissor);
+                    plan.through = plan.through.checked_add(cost)?;
+                }
+                0x3f => color = header,
                 0x3d => image = header[0],
                 0x33 | 0x34 => {
-                    if let Some(cost) = upload_ticks(image, header) {
-                        plan.through = plan.through.max(time.ticks()).checked_add(cost)?;
+                    if let Some(cost) = upload_ticks(image, header, scanout) {
+                        let start = plan.through;
+                        plan.through = plan.through.checked_add(cost)?;
+                        super::tmem::plan_window(&mut plan.uploads, start..plan.through)?;
                     }
-                }
-                SYNC_FULL if plan.through == 0 => plan.interrupt = true,
-                SYNC_FULL if last != Some(plan.through) => {
-                    if self.syncs.len() + plan.syncs.len() >= MAX_PENDING_SYNCS {
-                        return None;
-                    }
-                    plan.syncs.push(plan.through);
-                    last = Some(plan.through);
                 }
                 _ => {}
+            }
+            // Every command takes time, so each SyncFull has its own edge.
+            if opcode == SYNC_FULL {
+                plan.through = plan.through.checked_add(SYNC_DRAIN_TICKS)?;
+                if self.syncs.len() + plan.syncs.len() >= MAX_PENDING_SYNCS {
+                    return None;
+                }
+                plan.syncs.push(plan.through);
             }
         }
         Some(plan)
     }
 
+    /// The next guest-visible edge. Only a SyncFull raises MI.DP and closes
+    /// the pipe, so the end of other outstanding work needs no event.
     pub(crate) fn next_due(&self) -> Option<u64> {
-        self.syncs
-            .front()
-            .copied()
-            .or_else(|| (self.load_through != 0).then_some(self.load_through))
+        self.syncs.front().copied()
+    }
+
+    /// Outstanding work that still delays later commands at `now`. An end at
+    /// or before `now` no longer matters, whenever `advance` clears it.
+    pub(super) fn work_through(&self, now: u64) -> Option<u64> {
+        (self.load_through > now).then_some(self.load_through)
     }
 
     pub(crate) fn valid_completion(&self, now: u64) -> bool {
-        if self.load_through == 0 {
-            return self.syncs.is_empty();
+        if !self.valid_intakes(now) || !self.valid_tmem() || !self.valid_cmd() {
+            return false;
         }
+        let Some(&first) = self.syncs.front() else {
+            // Work still running past its last SyncFull keeps the pipe open.
+            return self.load_through <= now || self.pipe_open;
+        };
         // A CPU store held for publication still owes its device tick.
-        let first = self.next_due().expect("outstanding load");
         let tail_owed = matches!(
             self.stage,
             OutputStage::Pending { tail_owed: true } | OutputStage::Applied
@@ -121,11 +225,14 @@ impl Dpc {
             && self
                 .syncs
                 .back()
-                .is_none_or(|&last| last <= self.load_through)
+                .is_some_and(|&last| last <= self.load_through)
             && (self.pipe_open || self.syncs.back() == Some(&self.load_through))
     }
 
     pub(crate) fn advance(&mut self, time: GuestTime) {
+        self.retire_intakes(time.ticks());
+        self.retire_tmem(time.ticks());
+        self.retire_cmd(time.ticks());
         if self.load_through == 0 {
             return;
         }
@@ -151,7 +258,7 @@ impl Dpc {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::dp::{RdpOutput, Submitter};
+    use crate::dp::{RdpOutput, Source, Submitter};
 
     #[test]
     fn a_rejected_upload_cannot_publish_an_earlier_sync_or_change_the_cursor() {
@@ -171,21 +278,30 @@ mod tests {
                 32,
                 GuestTime::from_ticks(now),
                 |address, _| Some(words[address as usize / 8].to_be_bytes()),
-                Submitter::Cpu,
+                Submitter::Cpu.into(),
                 None,
             )
         };
-        assert!(!write(&mut dpc, u64::MAX - 1));
+        // The first SyncFull fits; the upload's service overflows.
+        assert!(!write(&mut dpc, u64::MAX - 200));
         assert!(!dpc.interrupt_pending());
         assert_eq!(dpc.next_due(), None);
         assert!(!dpc.pipe_busy());
         assert!(!dpc.output_pending());
         assert_eq!(dpc.cursor.current, 0);
         assert!(dpc.take_capture().commands.is_empty());
+        // Four commands at 4 ticks each, a 116-tick drain at each SyncFull,
+        // and 112 ticks of upload service.
         assert!(write(&mut dpc, 0));
+        assert!(!dpc.interrupt_pending());
+        dpc.advance(GuestTime::from_ticks(119));
+        assert!(!dpc.interrupt_pending());
+        dpc.advance(GuestTime::from_ticks(120));
         assert!(dpc.interrupt_pending());
         dpc.clear_interrupt();
-        dpc.advance(GuestTime::from_ticks(112));
+        dpc.advance(GuestTime::from_ticks(359));
+        assert!(!dpc.interrupt_pending());
+        dpc.advance(GuestTime::from_ticks(360));
         assert!(dpc.interrupt_pending());
     }
 
@@ -216,7 +332,7 @@ mod tests {
     }
 
     #[test]
-    fn pending_edges_must_fit_and_be_strictly_ordered_inside_the_upload_interval() {
+    fn pending_edges_must_fit_and_be_strictly_ordered_inside_the_work_interval() {
         let mut dpc = Dpc {
             load_through: 200,
             syncs: [100, 200].into(),
@@ -235,12 +351,208 @@ mod tests {
         let image = 0x3d10_0000_0000_1000u64.to_be_bytes();
         let block = 0x3300_0000_0703_f400u64.to_be_bytes();
         let now = GuestTime::from_ticks(0);
-        assert!(dpc.plan(&[sync], now).is_some()); // same edge
-        assert!(dpc.plan(&[image, block, sync], now).is_none());
+        assert!(dpc.plan(&[image, block], now, false).is_some()); // no new edge
+        assert!(dpc.plan(&[sync], now, false).is_none());
         dpc.advance(GuestTime::from_ticks(1));
-        assert!(
-            dpc.plan(&[image, block, sync], GuestTime::from_ticks(1))
-                .is_some()
+        let plan = dpc.plan(&[image, block, sync], GuestTime::from_ticks(1), false);
+        assert_eq!(
+            plan.unwrap().syncs,
+            [MAX_PENDING_SYNCS as u64 + 12 + 112 + 116]
         );
+    }
+
+    #[test]
+    fn finished_work_hashes_the_same_whenever_it_was_cleared() {
+        use sha2::Digest;
+        let digest = |dpc: &Dpc, now| {
+            let mut hash = sha2::Sha256::new();
+            dpc.hash_state(&mut hash, GuestTime::from_ticks(now));
+            hash.finalize()
+        };
+        let stale = Dpc {
+            load_through: 50,
+            pipe_open: true,
+            ..Dpc::default()
+        };
+        let mut cleared = stale.clone();
+        cleared.advance(GuestTime::from_ticks(50));
+        assert_eq!(cleared.load_through, 0);
+        assert_ne!(digest(&stale, 49), digest(&cleared, 49));
+        assert_eq!(digest(&stale, 50), digest(&cleared, 50));
+        assert!(stale.valid_completion(60));
+        assert!(stale.valid_completion(49), "the pipe is still open");
+        let closed = Dpc {
+            load_through: 50,
+            ..Dpc::default()
+        };
+        assert!(!closed.valid_completion(49));
+        assert!(closed.valid_completion(50));
+        assert!(Dpc::default().valid_completion(60));
+    }
+
+    /// LBI1 and LIA1 (Accu64 rdp-texture.md): image, tile, LoadSync and the
+    /// upload as the first four of 128 commands, NoOps, a final FullSync.
+    /// Returns TMEM_BUSY's fall, CURRENT's refill past +240, terminal
+    /// CURRENT and the FullSync's edge, in ticks after END.
+    fn lbi1(image: u64, texels: u64, scanout: bool) -> [u64; 4] {
+        let mut words = [0u64; 128];
+        words[..4].copy_from_slice(&[
+            image << 32 | 0x10_0000,
+            0x3570_0000_0700_0000,
+            0x2600_0000_0000_0000,
+            0x3300_0000_0700_0000 | (texels - 1) << 12 | 0x103,
+        ]);
+        words[127] = 0x2900_0000_0000_0000;
+        let mut dpc = Dpc {
+            output: RdpOutput::Host,
+            ..Dpc::default()
+        };
+        let fetch = |address: u32, _| Some(words[address as usize / 8].to_be_bytes());
+        let time = GuestTime::from_ticks(0);
+        assert!(dpc.write(
+            0,
+            0,
+            time,
+            fetch,
+            Source {
+                submitter: Submitter::Cpu,
+                scanout
+            },
+            None
+        ));
+        assert!(dpc.write(
+            4,
+            1024,
+            time,
+            fetch,
+            Source {
+                submitter: Submitter::Cpu,
+                scanout
+            },
+            None
+        ));
+        let current = |tick| dpc.read(8, GuestTime::from_ticks(tick)).unwrap();
+        let fall = (200..4_000).find(|&t| !dpc.tmem_busy(t)).unwrap();
+        let refill = (0..4_000).find(|&t| current(t) > 240).unwrap();
+        let terminal = (0..4_000).find(|&t| current(t) == 1024).unwrap();
+        [fall, refill, terminal, dpc.next_due().unwrap()]
+    }
+
+    fn within(tick: u64, [low, high]: [u64; 2]) -> bool {
+        (2 * low..=2 * high).contains(&tick)
+    }
+
+    #[test]
+    fn visible_uploads_follow_the_lbi1_and_lia1_brackets() {
+        // Visible arms, Count after END: TMEM_BUSY clear, refill past
+        // +240, terminal CURRENT and raw MI.DP. The model's intake and
+        // NoOp tail take no contention, so some later edges read early
+        // by the documented amounts (Count).
+        let arms = [
+            (
+                0x3d10_0000,
+                1_600,
+                [
+                    [1_171, 1_362],
+                    [1_235, 1_345],
+                    [1_444, 1_555],
+                    [1_443, 1_548],
+                ],
+                [0, 0, 5, 0],
+            ),
+            (
+                0x3d10_0000,
+                1_024,
+                [[738, 832], [850, 911], [964, 1_074], [1_061, 1_166]],
+                [0, 21, 0, 4],
+            ),
+            (
+                0x3d70_0000,
+                512,
+                [[418, 497], [468, 529], [579, 786], [675, 781]],
+                [0, 15, 0, 0],
+            ),
+            (
+                0x3d70_0000,
+                1_024,
+                [[771, 850], [826, 914], [965, 1_172], [1_061, 1_164]],
+                [0, 0, 0, 4],
+            ),
+        ];
+        for (image, texels, brackets, early) in arms {
+            let closed = lbi1(image, texels, false);
+            let visible = lbi1(image, texels, true);
+            for edge in 0..4 {
+                let [low, high] = brackets[edge];
+                let tick = visible[edge];
+                assert!(
+                    within(tick, [low - early[edge], high])
+                        && (early[edge] == 0 || !within(tick, [low, high])),
+                    "{texels} edge {edge}: {tick}"
+                );
+                // The whole list moves by the upload's extension.
+                let extension = 7 * (texels / 4 - 56) / 8;
+                assert_eq!(
+                    visible[edge] - closed[edge],
+                    extension,
+                    "{texels} edge {edge}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn visible_scanout_adds_the_lbl1_and_lbc1_dpc_tmem_contrast() {
+        // SetTextureImage, LoadSync and a width-one RGBA16 LoadBlock, NoOps
+        // and a FullSync. Visible minus closed DPC_TMEM, RCP clocks: LBL1
+        // +190..202 (3,200 bytes) and +106..118 (2,048), inside LBC1's
+        // +178..206 and +92..138. LPO1's single 2,048-byte grade bands
+        // are 800..860 closed and 900..1,024 visible.
+        let settled = |texels: u64, scanout| {
+            let mut words = [0u64; 128];
+            words[..4].copy_from_slice(&[
+                0x3d10_0000_0010_0000,
+                0x3510_0000_0700_0000,
+                0x2600_0000_0000_0000,
+                0x3300_0000_0700_0000 | (texels - 1) << 12 | 0x103,
+            ]);
+            words[127] = 0x2900_0000_0000_0000;
+            let mut dpc = Dpc {
+                output: RdpOutput::Host,
+                ..Dpc::default()
+            };
+            let fetch = |address: u32, _| Some(words[address as usize / 8].to_be_bytes());
+            let time = GuestTime::from_ticks(0);
+            assert!(dpc.write(
+                0,
+                0,
+                time,
+                fetch,
+                Source {
+                    submitter: Submitter::Cpu,
+                    scanout
+                },
+                None
+            ));
+            assert!(dpc.write(
+                4,
+                1024,
+                time,
+                fetch,
+                Source {
+                    submitter: Submitter::Cpu,
+                    scanout
+                },
+                None
+            ));
+            dpc.advance(GuestTime::from_ticks(10_000));
+            dpc.tmem_counter(10_000)
+        };
+        for (texels, contrast) in [(1_600, 190..=202), (1_024, 106..=118)] {
+            let added = settled(texels, true) - settled(texels, false);
+            assert!(contrast.contains(&added), "{texels}: {added}");
+        }
+        assert!((800..=860).contains(&settled(1_024, false)));
+        assert!((900..=1_024).contains(&settled(1_024, true)));
     }
 }

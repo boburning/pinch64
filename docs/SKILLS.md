@@ -32,6 +32,11 @@ task demonstrates a gap that these workflows and normal model judgment do not co
 
 ## Discovery and invocation
 
+A personal skill can locate an optional host launcher and explain local
+setup. Keep paths and SDK choices there. The repository workflows own
+[what to verify](TESTING.md#verify-a-change-on-another-host) regardless of
+which launcher is available. Use distinct names to avoid shadowing them.
+
 Canonical source is `.agents/skills/<name>/`. Generated ordinary-file copies in
 `.claude/skills/<name>/` expose the same bytes to Claude. Edit only canonical
 files; the check below rejects drift. No runtime generator, global install,
@@ -88,6 +93,12 @@ paths. It does not fetch or reverify the upstream source digest, invoke
 a model or prove useful activation. The check validates this library's small
 profile, not every feature of the Agent Skills specification.
 
+Link directly to the owning section and to any named repository tool using
+relative Markdown links. The offline check verifies files and plain Markdown
+headings (including same-file fragments). It cannot verify command behavior.
+Keep changing flags, capabilities and status in their owners. Describe how to
+choose the tool and interpret the evidence.
+
 Keep only standard `name` and `description` frontmatter, with a plain matching
 name and a JSON-quoted single-line description (valid YAML). Keep workflow bodies
 short and link authoritative documentation. The current profile permits only
@@ -135,6 +146,12 @@ Report tokens and timing only when observed. A small exploratory sample has no
 statistical confidence, and instruction size is not measured token savings.
 Use the existing issue for unavailable environments rather than adding a hosted
 evaluation platform or paid service.
+
+Recheck affected examples when a real failure exposes misleading advice,
+discovery behavior changes, or a new model or tool may make guidance redundant.
+Capture recurring failures as small public regressions. Check that the name
+alone identifies the task and the description distinguishes close alternatives.
+Compare activation before renaming a skill. See the [provider probes](../tools/skills/evals/README.md#complete-native-provider-qualification).
 
 Use the committed [task prompts, criteria and results](../tools/skills/evals/README.md)
 for the next comparison. Review individual utility during normal use: narrow or

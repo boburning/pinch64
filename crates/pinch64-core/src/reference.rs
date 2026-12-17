@@ -34,6 +34,8 @@ mod count_wait_tests;
 #[cfg(test)]
 mod count_write_tests;
 #[cfg(test)]
+mod dma_stalls;
+#[cfg(test)]
 mod fp_tests;
 mod idle;
 #[cfg(test)]
@@ -68,6 +70,8 @@ pub(crate) use rsp_lead::RspLead;
 
 enum InstructionFlow {
     Sequential,
+    DeferInterrupt,
+    WaitForDmem,
     Delayed(DelaySlot),
     Redirect(VirtualAddress),
     GeneralException {
@@ -75,6 +79,11 @@ enum InstructionFlow {
         coprocessor_error: u32,
         exit: ExecutionExit,
     },
+}
+
+enum Step {
+    Retired { used_ir: bool },
+    Waiting,
 }
 
 #[derive(Default)]
@@ -183,9 +192,29 @@ impl Machine {
                 }
                 continue;
             }
+            // A DMEM transaction in progress precedes interrupt delivery
+            // and every new instruction, including native and idle entry.
+            if let Some(read) = self.cpu_stall.and_then(|stall| stall.dmem_read) {
+                match self.service_dmem_read::<INTEGER_IR>(read) {
+                    Ok(Step::Waiting) => {}
+                    Ok(Step::Retired { used_ir }) => {
+                        retired += 1;
+                        ir_retired += u64::from(used_ir);
+                    }
+                    Err(exit) => break exit,
+                }
+                if let Err(exit) = self.advance_rsp_clock() {
+                    break exit;
+                }
+                continue;
+            }
             if self.cop0.as_ref().is_some_and(Cop0::tlb_shut_down) {
                 break ExecutionExit::TlbShutdown;
             }
+            // A newly unmasked request leaves one ordinary successor.
+            // Keep it out of every batch, including a jump's resume PC.
+            let deferred = self.cpu_stall.is_some_and(|s| s.interrupt_delay);
+            let may_batch = !INTEGER_IR && !deferred;
             // Evaluating every RCP source is costly; skip it when COP0 would
             // ignore the line anyway.
             let rcp_interrupt = self
@@ -198,6 +227,7 @@ impl Machine {
                     self.cached_rcp_interrupt_requested()
                 };
             if let Some(cop0) = self.cop0.as_mut()
+                && !deferred
                 && cop0.interrupt_ready(rcp_interrupt)
             {
                 cop0.set_coprocessor_error(0);
@@ -207,8 +237,8 @@ impl Machine {
                 break ExecutionExit::InterruptDelivered;
             }
             #[cfg(feature = "native-cpu")]
-            let try_block = NATIVE && std::mem::take(&mut block_start);
-            if !INTEGER_IR && idle_probes.take_hint(self) {
+            let try_block = NATIVE && std::mem::take(&mut block_start) && may_batch;
+            if may_batch && idle_probes.take_hint(self) {
                 // A leading RSP has already clocked a bounded window for
                 // a status poll. Self-branches keep their projection path.
                 if self.rsp_or_dma_active()
@@ -236,9 +266,12 @@ impl Machine {
                     }
                 }
             }
+            // Consume the edge even when its target must step. A DMEM
+            // wait can retire that target later, outside the step below.
+            let batch_edge = observed_edge.take().filter(|_| may_batch);
             #[cfg(feature = "native-cpu")]
             if NATIVE
-                && let Some(edge) = observed_edge.take()
+                && let Some(edge) = batch_edge
                 && let Some((count, next_edge)) = self.run_native_region(
                     &request,
                     retired,
@@ -267,7 +300,7 @@ impl Machine {
                 continue;
             }
             if !NATIVE
-                && let Some(edge) = observed_edge.take()
+                && let Some(edge) = batch_edge
                 && let Some(count) =
                     self.run_store_loop(&request, retired, edge, &mut store_loop_cache)
             {
@@ -276,7 +309,7 @@ impl Machine {
             }
             // Integer IR keeps the single-step path. Give an observed
             // backedge and the native engine first choice of the work.
-            if !INTEGER_IR && let Some(run) = self.run_resident::<NATIVE>(&request, retired) {
+            if may_batch && let Some(run) = self.run_resident::<NATIVE>(&request, retired) {
                 retired += run.retired;
                 let completed = match run.completed_slot {
                     Ok(slot) => slot,
@@ -290,8 +323,9 @@ impl Machine {
                 continue;
             }
             let prior_slot = self.cpu.delay_slot;
-            match self.step::<INTEGER_IR, false>() {
-                Ok(used_ir) => {
+            match self.step::<INTEGER_IR, false>(None) {
+                Ok(Step::Waiting) => continue,
+                Ok(Step::Retired { used_ir }) => {
                     retired += 1;
                     ir_retired += u64::from(used_ir);
                     #[cfg(feature = "native-cpu")]
@@ -387,12 +421,36 @@ impl Machine {
             stall.cop1_result = None;
             stall.count_writeback = None;
             stall.invalidated_fetch = false;
+            stall.interrupt_delay = false;
+            stall.dmem_read = None;
         }
+    }
+
+    /// A held load has passed translation, alignment and watch checks.
+    /// The CPU cannot change its operands or mapping during the wait.
+    /// On the grant tick use ordinary load and retirement semantics, even
+    /// if this request uses a different engine than the issuing one.
+    #[cold]
+    fn service_dmem_read<const INTEGER_IR: bool>(
+        &mut self,
+        read: cpu_stall::DmemRead,
+    ) -> Result<Step, ExecutionExit> {
+        if self
+            .rsp
+            .as_ref()
+            .is_some_and(crate::rsp::Rsp::dma_holds_dmem)
+        {
+            self.advance_wait_tick();
+            return Ok(Step::Waiting);
+        }
+        self.cpu_stall.as_mut().expect("held load").dmem_read = None;
+        self.step::<INTEGER_IR, false>(Some(read))
     }
 
     fn step<const INTEGER_IR: bool, const DRAW_PENDING: bool>(
         &mut self,
-    ) -> Result<bool, ExecutionExit> {
+        read: Option<cpu_stall::DmemRead>,
+    ) -> Result<Step, ExecutionExit> {
         self.stall_accrued = 0;
         let time = self
             .cpu
@@ -401,7 +459,15 @@ impl Machine {
             .ok_or(ExecutionExit::RetirementExhausted)?;
         let pc = self.cpu.pc;
         let prefetched = self.cpu_stall.is_some_and(|stall| stall.invalidated_fetch);
-        let fetch = if prefetched {
+        // The held instruction might have been overwritten during DMA.
+        // Its original fetch latency is still due at retirement.
+        let fetch = if let Some(read) = read {
+            self.stall_accrued = read.fetch_cost;
+            Fetch {
+                word: read.instruction,
+                ..Fetch::default()
+            }
+        } else if prefetched {
             Fetch {
                 word: self
                     .icache
@@ -414,6 +480,14 @@ impl Machine {
             self.fetch_instruction(pc)?
         };
         let instruction = fetch.word;
+        if instruction & 0xffe0_ffff == 0x4000_4800
+            && !prefetched
+            && self.cpu_stall.is_some()
+            && self.cached_kseg0(pc)
+            && self.wait_for_count_refill(fetch.replaced_line.is_some())?
+        {
+            return Ok(Step::Waiting);
+        }
         let count_writeback = self.cpu_stall.and_then(|stall| stall.count_writeback);
         let mut used_ir = false;
         let flow = if INTEGER_IR && let Some(op) = IntegerOp::lower(instruction, self.cop0.as_ref())
@@ -454,12 +528,7 @@ impl Machine {
                     address,
                     width,
                     unsigned,
-                } => self
-                    .load_integer_value(address, width, unsigned, output)
-                    .map(|value| {
-                        self.write_register(output, value);
-                        InstructionFlow::Sequential
-                    }),
+                } => self.execute_integer_load(address, width, unsigned, output),
                 IntegerEffect::Store {
                     value,
                     address,
@@ -557,12 +626,22 @@ impl Machine {
                 self.ri.as_mut().expect("RI at fetch").restore_read_row(row);
             }
         }
-        self.finish_instruction(instruction, flow?, count_writeback, prefetched)?;
+        let flow = flow?;
+        if matches!(flow, InstructionFlow::WaitForDmem) {
+            let read = cpu_stall::DmemRead {
+                instruction,
+                fetch_cost: self.stall_accrued,
+            };
+            debug_assert!(read.valid());
+            self.cpu_stall.as_mut().expect("timed load").dmem_read = Some(read);
+            return Ok(Step::Waiting);
+        }
+        self.finish_instruction(instruction, flow, count_writeback, prefetched)?;
         self.cpu.time = time;
         if DRAW_PENDING || !self.rdp_output_pending() {
             self.advance_tick(time, true);
         }
-        Ok(used_ir)
+        Ok(Step::Retired { used_ir })
     }
 
     /// Apply flow or deliver the exception before charging a retirement.
@@ -578,13 +657,16 @@ impl Machine {
     ) -> Result<(), ExecutionExit> {
         let next_pc = VirtualAddress(self.cpu.pc.0.wrapping_add(4));
         let (pc, delay_slot) = match flow {
-            InstructionFlow::Sequential => match self.cpu.delay_slot {
-                Some(slot) => {
-                    self.completed_slot_hint(slot, instruction);
-                    (slot.resume_pc, None)
+            InstructionFlow::WaitForDmem => unreachable!("held load cannot retire"),
+            InstructionFlow::Sequential | InstructionFlow::DeferInterrupt => {
+                match self.cpu.delay_slot {
+                    Some(slot) => {
+                        self.completed_slot_hint(slot, instruction);
+                        (slot.resume_pc, None)
+                    }
+                    None => (next_pc, None),
                 }
-                None => (next_pc, None),
-            },
+            }
             InstructionFlow::Delayed(slot) => (next_pc, Some(slot)),
             InstructionFlow::Redirect(target) => {
                 // ERET and an untaken likely branch discard the sequential
@@ -632,16 +714,17 @@ impl Machine {
         self.cpu.delay_slot = delay_slot;
         if let Some(stall) = self.cpu_stall.as_mut() {
             if let Some(register) = count_writeback {
-                // The ALU has read the earlier operand. Only schedule this
+                // The consumer has read the earlier operand. Only schedule this
                 // for consumers that leave the MFC0 destination intact.
                 let value = &mut self.cpu.gpr[usize::from(register)];
-                *value = sign_extend_word((*value as u32).wrapping_add(1));
+                *value = next_count_sample(*value);
                 stall.count_writeback = None;
             }
             // Refused operations and publication retries keep the word.
             if prefetched {
                 stall.invalidated_fetch = false;
             }
+            stall.interrupt_delay = matches!(flow, InstructionFlow::DeferInterrupt);
             stall.retire(instruction, self.stall_accrued);
         }
         Ok(())
@@ -654,10 +737,14 @@ impl Machine {
             return false;
         };
         stall.pending -= 1;
+        self.advance_wait_tick();
+        true
+    }
+
+    fn advance_wait_tick(&mut self) {
         let time = self.cpu.time.checked_next().expect("checked the next tick");
         self.cpu.time = time;
         self.advance_tick(time, false);
-        true
     }
 
     /// Clocks a CPU-clocked RSP for the tick at the current time. Its DPC moves
@@ -694,7 +781,7 @@ impl Machine {
         let issued = rsp
             .cpu_clock_tick(&mut dpc)
             .map_err(|exit| self.rsp_exit(exit))?;
-        self.rsp_blocks.record_outside(u64::from(issued));
+        self.rsp_blocks.record_tick(issued);
         Ok(())
     }
 
@@ -710,38 +797,44 @@ impl Machine {
                 !self.any_device_due(time),
                 "a device became due before its scheduled deadline at {time:?}"
             );
-            // Keep the device service frame off ordinary cartridge ticks.
-            if self.devices.is_none() && !self.rsp.as_ref().is_some_and(|rsp| rsp.dma_active()) {
-                return;
+            // Diagnostic devices keep the deadline at zero.
+            debug_assert!(self.devices.is_none());
+            if self.rsp.as_ref().is_some_and(crate::rsp::Rsp::dma_active) {
+                self.advance_sp_transfer(self.cpu.time);
             }
+            return;
         }
         self.advance_devices(time);
+    }
+
+    /// SP can be active between scheduled device ticks. Even a countdown
+    /// tick makes the RI read history unknown, just as on a full device tick.
+    #[inline]
+    fn advance_sp_transfer(&mut self, time: crate::GuestTime) {
+        let ram_bytes = self.ram.len();
+        let rsp = self.rsp.as_mut().expect("active SP DMA");
+        debug_assert!(rsp.dma_active());
+        rsp.advance_dma(
+            &mut self.ram,
+            self.hidden_rdram.as_mut(),
+            || {
+                self.ri
+                    .as_ref()
+                    .map_or(crate::ri::RdramMap::Linear(ram_bytes), |ri| {
+                        ri.memory_map(ram_bytes, time)
+                    })
+            },
+            self.ai_observer.as_deref_mut(),
+        );
+        if let Some(ri) = &mut self.ri {
+            ri.forget_read_rows();
+        }
     }
 
     #[inline(never)]
     fn advance_devices(&mut self, time: crate::GuestTime) {
         if let Some(devices) = self.devices.as_mut() {
             devices.advance(time, &mut self.ram);
-        }
-        if time.ticks() < self.device_deadlines.next {
-            if let Some(rsp) = self.rsp.as_mut().filter(|rsp| rsp.dma_active()) {
-                let layout = self
-                    .ri
-                    .as_ref()
-                    .map_or(crate::ri::RdramMap::Linear(self.ram.len()), |ri| {
-                        ri.memory_map(self.ram.len(), self.cpu.time)
-                    });
-                rsp.advance_dma(
-                    &mut self.ram,
-                    self.hidden_rdram.as_mut(),
-                    layout,
-                    self.ai_observer.as_deref_mut(),
-                );
-                if let Some(ri) = &mut self.ri {
-                    ri.forget_read_rows();
-                }
-            }
-            return;
         }
         // Most ticks change no device. Each `due` check is exact, so skipping
         // an advance that is not due, and the RI decode only those need,
@@ -801,7 +894,7 @@ impl Machine {
             rsp.advance_dma(
                 &mut self.ram,
                 self.hidden_rdram.as_mut(),
-                layout(),
+                layout,
                 self.ai_observer.as_deref_mut(),
             );
         }
@@ -920,7 +1013,8 @@ impl Machine {
         let room = limit.saturating_sub(now.ticks() + 1);
         let available = room.min(budget_left);
         let mut stalls = 0;
-        let (ticks, advance_pc) = if let Some(width) = self.fixed_status_poll_len(cop0, request) {
+        let (ticks, advance_pc) = if let Some(fixed) = self.fixed_status_poll_len(cop0, request) {
+            let (width, port) = fixed;
             // The uncached LW interlocks the CPU. A local RSP lead
             // covers elapsed clocks, including the load's stall.
             let room = if leading {
@@ -928,17 +1022,34 @@ impl Machine {
             } else {
                 room
             };
-            let cost = u64::from(cpu_stall::UNCACHED_ACCESS);
-            let iterations = (room / (width + cost)).min(budget_left / width);
-            stalls = iterations * cost;
+            let most = budget_left / width;
+            let mut iterations = 0;
+            if let Some(port) = port {
+                // The register service depends on the RCP phase at each
+                // LW, and the test consumes the result immediately.
+                let mut elapsed = 0;
+                while iterations < most {
+                    let cost = u64::from(
+                        port.word_read(now.ticks() + elapsed) + cpu_stall::READ_INTERLOCK,
+                    );
+                    if elapsed + width + cost > room {
+                        break;
+                    }
+                    elapsed += width + cost;
+                    stalls += cost;
+                    iterations += 1;
+                }
+            } else {
+                let cost = u64::from(cpu_stall::UNCACHED_ACCESS);
+                iterations = (room / (width + cost)).min(most);
+                stalls = iterations * cost;
+            }
             (iterations * width, false)
-        } else if leading {
-            return 0;
-        } else if let Some(idle) = self.cached_idle_loop(cop0, pc) {
+        } else if !leading && let Some(idle) = self.cached_idle_loop(cop0, pc) {
             let iterations = (room / idle.period()).min(budget_left / 2);
             stalls = iterations * (idle.period() - 2);
             (iterations * 2, false)
-        } else if let Some(until) = self.count_wait_span(cop0, request) {
+        } else if !leading && let Some(until) = self.count_wait_span(cop0, request) {
             // SUBU immediately consumes MFC0. Direct diagnostics have no
             // stall clock and continue to take five ticks per iteration.
             let cost = if self.cpu_stall.is_some() {
@@ -953,6 +1064,8 @@ impl Machine {
             let (issued, waits) = poll.repeat(self);
             stalls = waits;
             (issued, false)
+        } else if leading {
+            return 0;
         } else {
             (self.cached_nop_prefix(cop0, request, available), true)
         };
@@ -1005,15 +1118,11 @@ impl Machine {
         count
     }
 
-    /// Passes owed stall ticks at once while each would change nothing but
-    /// time and a local RSP: no device is due before the deadline, Count
-    /// does not reach Compare, the request's event is not passed and the RSP
-    /// moves no DMA. A running RSP clocks its local instructions through the
-    /// window, as `project_idle_rsp_clocks` does for idle loops. Nonlocal
-    /// COP0 moves and BREAK stop it before their tick. Returns whether any
-    /// ticks passed, or the exit of a local RSP fault, which keeps that RSP
-    /// tick owed. The loop steps the limiting tick itself and may skip again
-    /// after it.
+    /// Service an interval of CPU debt before Compare or another device
+    /// is due, at most through the requested event. With active SP DMA
+    /// step each beat and RSP issue in order. Otherwise advance a local
+    /// RSP prefix as for idle loops, stopping before nonlocal operations.
+    /// A failed RSP instruction keeps its issue tick owed.
     fn skip_stall_ticks(
         &mut self,
         request: &RunRequest,
@@ -1026,15 +1135,6 @@ impl Machine {
         }
         let local_rsp = self.rsp_or_dma_active();
         let leading = self.rsp_lead.ahead_of(self.cpu.time);
-        if local_rsp
-            && !leading
-            && !self
-                .rsp
-                .as_ref()
-                .is_some_and(crate::rsp::Rsp::local_clock_ready)
-        {
-            return Ok(false);
-        }
         let now = self.cpu.time;
         // Stall ticks leave Random, so only the timer limits COP0.
         let mut limit = self.device_deadlines.next.min(
@@ -1058,7 +1158,14 @@ impl Machine {
             ticks = ticks.min(self.rsp_lead.through() - now.ticks());
         } else if local_rsp {
             debug_assert!(!self.rsp_lead.ahead_of(now));
-            let rsp = self.rsp.as_mut().expect("checked a local RSP");
+            let rsp = self.rsp.as_mut().expect("checked active RSP or DMA");
+            if rsp.dma_active() {
+                self.service_sp_dma(ticks, None)?;
+                return Ok(true);
+            }
+            if !rsp.local_clock_ready() {
+                return Ok(false);
+            }
             (ticks, exit) = rsp.run_local_clocks(now, ticks, &mut self.rsp_blocks);
             if ticks == 0 {
                 debug_assert!(exit.is_none(), "a local RSP fault consumes its tick");
@@ -1076,6 +1183,104 @@ impl Machine {
             "a device became due inside skipped stall ticks"
         );
         exit.map_or(Ok(true), Err)
+    }
+
+    /// The CPU is stalled or in an admitted cached idle loop. Advance DMA
+    /// before RSP issue, including on a tick that replaces the word at its
+    /// PC. Finish the last beat or a nonlocal issue on the ordinary path.
+    /// Return whether the caller needs to check for external RSP effects.
+    #[inline(never)]
+    fn service_sp_dma(
+        &mut self,
+        ticks: u64,
+        idle: Option<(IdleLoop, u64)>,
+    ) -> Result<bool, ExecutionExit> {
+        let now = self.cpu.time.ticks();
+        let mut elapsed = 0;
+        let (mut next, mut step) = crate::rsp::Rsp::clock_offsets(self.cpu.time);
+        let mut issued = 0;
+        let mut pairs = 0;
+        let mut finish_rsp_tick = false;
+        let mut fault = None;
+        let ram_bytes = self.ram.len();
+        // No CPU or other device can establish a new row in this window.
+        // Clearing once has the same effect as clearing on every DMA tick.
+        if let Some(ri) = &mut self.ri {
+            ri.forget_read_rows();
+        }
+        let rsp = self.rsp.as_mut().expect("active SP DMA");
+        debug_assert!(rsp.dma_active() && !rsp.cpu_clock_tick_pending());
+        let layout = |time| {
+            self.ri
+                .as_ref()
+                .map_or(crate::ri::RdramMap::Linear(ram_bytes), |ri| {
+                    ri.memory_map(ram_bytes, time)
+                })
+        };
+        while elapsed < ticks {
+            elapsed += 1;
+            let time = crate::GuestTime::from_ticks(now + elapsed);
+            rsp.advance_dma(
+                &mut self.ram,
+                self.hidden_rdram.as_mut(),
+                || layout(time),
+                self.ai_observer.as_deref_mut(),
+            );
+            if !rsp.dma_active() {
+                finish_rsp_tick = true;
+                break;
+            }
+            if elapsed != next || !rsp.cpu_clock_active() {
+                continue;
+            }
+            match rsp.issue_local(&mut next, &mut step, ticks) {
+                None => {
+                    finish_rsp_tick = true;
+                    break;
+                }
+                Some(Ok(issue)) => {
+                    issued += issue.words;
+                    if issue.poll {
+                        // A whole poll includes this tick. Never consume
+                        // the tick of the next read or cross a request cut.
+                        debug_assert!(next - 1 <= ticks);
+                        elapsed += rsp.advance_poll_dma(
+                            next - elapsed - 1,
+                            Rdram {
+                                data: &mut self.ram,
+                                hidden: self.hidden_rdram.as_mut(),
+                            },
+                            || layout(time),
+                            self.ai_observer.as_deref_mut(),
+                        );
+                    } else {
+                        // A two-word busy-poll lap uses separate clocks.
+                        pairs += u64::from(issue.words == 2);
+                    }
+                }
+                Some(Err(exit)) => {
+                    fault = Some(exit);
+                    break;
+                }
+            }
+        }
+        // Publish the serviced prefix even on an error. These ticks each
+        // ran the transfer clock, so none count as skipped stall ticks.
+        if let Some((idle, prior)) = idle {
+            idle.advance_cpu(self, prior, elapsed);
+        } else {
+            self.cpu.time = crate::GuestTime::from_ticks(now + elapsed);
+            self.cpu_stall.as_mut().expect("entered stalled").pending -= elapsed as u32;
+        }
+        self.rsp_blocks.record_outside(issued, pairs);
+        debug_assert!(!self.any_device_due(self.cpu.time));
+        if let Some(exit) = fault {
+            return Err(self.rsp_exit(exit));
+        }
+        if finish_rsp_tick {
+            return self.advance_rsp_clock();
+        }
+        Ok(false)
     }
 
     fn rsp_or_dma_active(&self) -> bool {
@@ -1137,7 +1342,11 @@ impl Machine {
     /// These registers are side-effect free and stay constant until
     /// the scheduled device deadline. Require the whole register file to
     /// be unchanged after each iteration, including the delay-slot load.
-    fn fixed_status_poll_len(&self, cop0: &Cop0, request: &RunRequest) -> Option<u64> {
+    fn fixed_status_poll_len(
+        &self,
+        cop0: &Cop0,
+        request: &RunRequest,
+    ) -> Option<(u64, Option<cpu_stall::RcpReadPort>)> {
         let pc = self.cpu.pc;
         if self.cpu_stall.is_none()
             || cop0.address_mode().0 != OperatingMode::Kernel
@@ -1179,7 +1388,7 @@ impl Machine {
                 && word(8) == Some(0)
                 && (status as i32) < 0
                 && sign_extend_word(status) == self.cpu.gpr[r as usize])
-                .then_some(3);
+                .then_some((3, self.rcp_register_word(PhysicalAddress(0x0450_000c), 4)));
         }
         if word(8) != Some(0x1400_fffd | r << 21) {
             return None;
@@ -1193,7 +1402,7 @@ impl Machine {
                     let result = vi.read(4) ^ (test & 0xffff);
                     result != 0 && u64::from(result) == self.cpu.gpr[r as usize]
                 }))
-            .then_some(4);
+            .then_some((4, self.rcp_register_word(PhysicalAddress(0x0440_0010), 4)));
         }
         if test != 0x3000_0003 | operands {
             return None;
@@ -1235,7 +1444,7 @@ impl Machine {
             }
             _ => false,
         }
-        .then_some(4)
+        .then_some((4, physical.and_then(|p| self.rcp_register_word(p, 4))))
     }
 
     /// Retire the two idle CPU instructions without fetching or decoding them.
@@ -1300,15 +1509,24 @@ impl Machine {
                 }
             }
 
-            elapsed += 1;
-            let retirement = idle.set_phase(self, elapsed);
-            let time = crate::GuestTime::from_ticks(now.ticks() + elapsed);
-            self.cpu.time = time;
-            self.advance_tick(time, retirement);
+            let issue = if ticks - elapsed >= 2
+                && self.rsp.as_ref().is_some_and(crate::rsp::Rsp::dma_active)
+            {
+                let issue = self.service_sp_dma(ticks - elapsed, Some((idle, elapsed)));
+                elapsed = self.cpu.time.ticks() - now.ticks();
+                issue
+            } else {
+                elapsed += 1;
+                let retirement = idle.set_phase(self, elapsed);
+                let time = crate::GuestTime::from_ticks(now.ticks() + elapsed);
+                self.cpu.time = time;
+                self.advance_tick(time, retirement);
+                self.advance_rsp_clock()
+            };
             // RSP issue can assert an IRQ or schedule an earlier DP edge,
             // even when the renderer needs no immediate publication. End
             // this window before projecting past a newly scheduled device.
-            match self.advance_rsp_clock() {
+            match issue {
                 Err(exit) => return (idle.retired(elapsed), Some(exit)),
                 Ok(true)
                     if self.device_deadlines.next < limit
@@ -1384,7 +1602,7 @@ impl Machine {
         if address.kseg1_physical().is_some()
             || cop0.address_mode().1
             || cop0.error_level()
-            || address.0 != address.0 as i32 as i64 as u64
+            || !address.is_sign_extended_32()
         {
             return None;
         }
@@ -1428,7 +1646,17 @@ impl Machine {
 
     // MIPS IV Instruction Set, rev. 3.2, Appendix A. Evaluate any fallible
     // operand checks and memory access before writing the destination.
+    #[inline(always)]
     fn execute(&mut self, instruction: u32) -> Result<InstructionFlow, ExecutionExit> {
+        if register_alu(&mut self.cpu.gpr, instruction, self.cop0.is_some()) {
+            Ok(InstructionFlow::Sequential)
+        } else {
+            self.execute_remaining(instruction)
+        }
+    }
+
+    // Called only after register_alu declines the word without effects.
+    fn execute_remaining(&mut self, instruction: u32) -> Result<InstructionFlow, ExecutionExit> {
         let opcode = instruction >> 26;
         let rs = ((instruction >> 21) & 31) as usize;
         let rt = ((instruction >> 16) & 31) as usize;
@@ -1501,17 +1729,6 @@ impl Machine {
                 let value = CheckedArithmetic::WordAdd.evaluate(base, signed as u64);
                 return Ok(self.write_arithmetic_result(rt, value));
             }
-            0x09 if self.cop0.is_some() || word_operand(base).is_some() => {
-                sign_extend_word((base as u32).wrapping_add_signed(i32::from(immediate as i16)))
-            }
-            0x0a => u64::from((base as i64) < signed),
-            0x0b => u64::from(base < signed as u64),
-            0x0c => base & u64::from(immediate),
-            0x0d => base | u64::from(immediate),
-            0x0e => base ^ u64::from(immediate),
-            // VR4300 LUI matches the immediate-only ares model even when
-            // rs participates in a load interlock. See the CPU clock notes.
-            0x0f if rs == 0 || self.cop0.is_some() => sign_extend_word(u32::from(immediate) << 16),
             0x10 => return self.cop0_instruction(instruction, rt, unsupported),
             0x11 | 0x31 | 0x35 | 0x39 | 0x3d => {
                 let cop0 = self.cop0.as_ref().ok_or(unsupported)?;
@@ -1557,12 +1774,16 @@ impl Machine {
                 let transfer = MergeTransfer::decode(opcode).expect("decoded merge instruction");
                 return self.execute_merge(address, rt, transfer);
             }
-            0x20 | 0x24 => self.load_integer_value(address, DataWidth::Byte, opcode == 0x24, rt)?,
-            0x21 | 0x25 => {
-                self.load_integer_value(address, DataWidth::Halfword, opcode == 0x25, rt)?
+            0x20 | 0x24 => {
+                return self.execute_integer_load(address, DataWidth::Byte, opcode == 0x24, rt);
             }
-            0x23 | 0x27 => self.load_integer_value(address, DataWidth::Word, opcode == 0x27, rt)?,
-            0x37 => self.load_integer_value(address, DataWidth::Doubleword, false, rt)?,
+            0x21 | 0x25 => {
+                return self.execute_integer_load(address, DataWidth::Halfword, opcode == 0x25, rt);
+            }
+            0x23 | 0x27 => {
+                return self.execute_integer_load(address, DataWidth::Word, opcode == 0x27, rt);
+            }
+            0x37 => return self.execute_integer_load(address, DataWidth::Doubleword, false, rt),
             0x28 | 0x29 | 0x2b | 0x3f => {
                 let width = DataWidth::store(opcode).expect("decoded store");
                 self.store_integer_value(address, width, target)?;
@@ -1686,32 +1907,74 @@ impl Machine {
             .filter(|&word| source.interlocks(word, gpr))
     }
 
-    /// Look only through a resident instruction and a successful cached
-    /// translation. No data access, exception delivery or TLB side effects.
-    fn store_interlock(&self, pc: VirtualAddress) -> u32 {
-        let Some(word) = self.cached_kernel_instruction(pc) else {
-            return 0;
-        };
+    /// Look through a resident instruction without a data access, exception
+    /// delivery or TLB side effects.
+    fn cached_transfer_target(&self, word: u32) -> Option<(VirtualAddress, PhysicalAddress)> {
         let opcode = word >> 26;
-        let Some((access, alignment)) = cpu_stall::data_transfer(opcode) else {
-            return 0;
-        };
-        let cop0 = self.cop0.as_ref().expect("kernel instruction");
+        let (access, alignment) = cpu_stall::data_transfer(opcode)?;
+        let cop0 = self.cop0.as_ref()?;
         if (Cop1MemoryOp::decode(opcode).is_some() && !cop0.cop1_usable())
             || (matches!(opcode, 0x38 | 0x3c) && !cop0.ll_bit)
         {
-            return 0;
+            return None;
         }
-        let base = self.cpu.gpr[(word as usize >> 21) & 31];
+        let rs = (word as usize >> 21) & 31;
+        let mut base = self.cpu.gpr[rs];
+        // SW still consumes the issue sample. The next data access
+        // follows its retirement, including any pending Count update.
+        if self
+            .cpu_stall
+            .is_some_and(|stall| stall.count_writeback == Some(rs as u8))
+        {
+            base = next_count_sample(base);
+        }
         let address = VirtualAddress(base.wrapping_add_signed(i64::from(word as i16)));
-        if address.0.is_multiple_of(alignment)
-            && Self::cached_kernel_physical(cop0, address, access)
-                .is_some_and(|physical| !cop0.watch_matches(physical, access))
+        if !address.0.is_multiple_of(alignment) {
+            return None;
+        }
+        let physical = Self::cached_kernel_physical(cop0, address, access)?;
+        (!cop0.watch_matches(physical, access)).then_some((address, physical))
+    }
+
+    fn store_interlock(&self, pc: VirtualAddress) -> u32 {
+        if self
+            .cached_kernel_instruction(pc)
+            .and_then(|word| self.cached_transfer_target(word))
+            .is_some()
         {
             cpu_stall::DATA_CACHE_BUSY
         } else {
             0
         }
+    }
+
+    /// The Accu64 IRB1 spill is an independent SW to another resident
+    /// line. A line at the same index would be gone after this fill.
+    fn refill_before_store(&self, demand: VirtualAddress) -> bool {
+        let Some(store) = self.cached_kernel_instruction(self.successor_pc()) else {
+            return false;
+        };
+        if store >> 26 != 0x2b {
+            return false;
+        }
+        let Some(load) = self.cached_kernel_instruction(self.cpu.pc) else {
+            return false;
+        };
+        let rt = (load as usize >> 16) & 31;
+        if load >> 26 != 0x23 || cpu_stall::GprRead::Load.interlocks(store, rt) {
+            return false;
+        }
+        self.resident_store_address(store)
+            .is_some_and(|address| !dcache::DataCache::same_index(demand, address))
+    }
+
+    fn resident_store_address(&self, store: u32) -> Option<VirtualAddress> {
+        let (address, physical) = self.cached_transfer_target(store)?;
+        if self.mi_repeat_active() || ri::in_register_aperture(physical) {
+            return None;
+        }
+        self.dcache.as_ref()?.hit(address, physical)?;
+        Some(address)
     }
 
     fn charge_store_interlock(&mut self) {
@@ -1768,6 +2031,41 @@ impl Machine {
         self.icache.as_ref()?.read(pc, physical)
     }
 
+    /// UCP1 and CTR1 put a cold successor's service in the Count value
+    /// itself. Restrict lookahead to an aligned, direct, cached RAM fetch
+    /// that can leave the current instruction resident for a retry.
+    fn count_refill_target(&self) -> Option<VirtualAddress> {
+        let next = self.successor_pc();
+        if !self.cpu.pc.is_kseg0()
+            || InstructionCache::same_index(self.cpu.pc, next)
+            || !next.0.is_multiple_of(4)
+            || !next.is_kseg0()
+            || self.cached_kernel_instruction(next).is_some()
+        {
+            return None;
+        }
+        let physical = next.direct_physical(true)?;
+        self.instruction_line_range(next, physical, Access::Fetch)
+            .ok()?;
+        Some(next)
+    }
+
+    /// Service the read's own miss first (NEC §§4.6.3 and 4.6.9).
+    /// A successor miss uses the same publication barrier and fill. In
+    /// either case keep PC, slot, Random and destination unchanged. The
+    /// live lines and remaining wait suffice to resume in any engine.
+    fn wait_for_count_refill(&mut self, missed: bool) -> Result<bool, ExecutionExit> {
+        if !missed {
+            let Some(target) = self.count_refill_target() else {
+                return Ok(false);
+            };
+            self.fetch_instruction(target)?;
+        }
+        debug_assert_eq!(self.stall_accrued, cpu_stall::INSTRUCTION_LINE_FILL);
+        self.cpu_stall.as_mut().expect("timed Count").pending = self.stall_accrued;
+        Ok(true)
+    }
+
     fn execute_cop0_move(
         &mut self,
         instruction: u32,
@@ -1775,7 +2073,10 @@ impl Machine {
         transfer: Cop0Move,
     ) -> Result<InstructionFlow, ExecutionExit> {
         let unsupported = ExecutionExit::UnsupportedInstruction { word: instruction };
-        let rcp_interrupt = !transfer.write && self.rcp_interrupt_requested();
+        let affects_interrupts =
+            transfer.write && matches!(transfer.register, 12 | 13) && self.cpu_stall.is_some();
+        let rcp_interrupt =
+            (!transfer.write || affects_interrupts) && self.rcp_interrupt_requested();
         let cop0 = self.cop0.as_mut().ok_or(unsupported)?;
         let time = self.cpu.time;
         if transfer.doubleword && cop0.restrict_doubleword_operations() {
@@ -1783,6 +2084,7 @@ impl Machine {
         }
         if transfer.write {
             let source = self.cpu.gpr[gpr];
+            let can_unmask = affects_interrupts && !cop0.interrupt_ready(rcp_interrupt);
             let cartridge_count = transfer.register == 9 && self.cpu_stall.is_some();
             let accepted = if cartridge_count {
                 cop0.write_cartridge_count(source as u32, time);
@@ -1796,8 +2098,15 @@ impl Machine {
                 return Err(unsupported);
             }
             cop0.write_latch = source;
+            // SYE1 (pending MI.SP) and nemu64-test's software interrupt
+            // hazards. A second write that leaves the same request enabled
+            // must not grant another instruction.
+            let defer = can_unmask && cop0.interrupt_ready(rcp_interrupt);
             if !cartridge_count {
                 self.charge_stall(cpu_stall::COP0_WRITE);
+            }
+            if defer {
+                return Ok(InstructionFlow::DeferInterrupt);
             }
         } else {
             let value = if transfer.doubleword {
@@ -1807,19 +2116,24 @@ impl Machine {
                     .map(sign_extend_word)
             }
             .ok_or(unsupported)?;
-            let count_advances = !transfer.doubleword
-                && transfer.register == 9
-                && cop0.ticks_until_count(time, 1) == 1;
+            let count = !transfer.doubleword && transfer.register == 9;
+            let count_advances = count && cop0.ticks_until_count(time, 1) == 1;
+            let source = if count {
+                cpu_stall::GprRead::Count
+            } else {
+                cpu_stall::GprRead::Cop0
+            };
             self.write_register(gpr, value);
-            if let Some(word) = self.interlocked_consumer(cpu_stall::GprRead::Cop0, gpr) {
+            if let Some(word) = self.interlocked_consumer(source, gpr)
+                && (word >> 26 != 0x2b || self.resident_store_address(word).is_some())
+            {
                 self.charge_stall(cpu_stall::READ_INTERLOCK);
-                // Accu64 #1361. The immediate ALU sees the issue sample,
-                // but a surviving MFC0 destination reflects the next tick.
-                // Register ALU operations write rd and immediates write rt.
-                let output = if word >> 26 == 0 {
-                    word >> 11
-                } else {
-                    word >> 16
+                // Accu64 #1361 and CTR1. The immediate consumer sees the
+                // issue sample. A surviving Count reflects the next tick.
+                let output = match word >> 26 {
+                    0 => word >> 11, // rd
+                    0x2b => 0,       // SW reads rt without replacing it
+                    _ => word >> 16, // rt
                 } & 31;
                 if count_advances && output != gpr as u32 {
                     self.cpu_stall.as_mut().expect("timed read").count_writeback = Some(gpr as u8);
@@ -2062,6 +2376,18 @@ impl Machine {
         })
     }
 
+    fn finish_lwc1(&mut self, ft: usize, full: bool, value: u32, cached: bool) {
+        self.cop1.write_word(ft, full, value);
+        if cached
+            && self.cpu_stall.is_some()
+            && self
+                .cached_kernel_instruction(self.successor_pc())
+                .is_some_and(|word| cpu_stall::lwc1_interlocks(word, ft))
+        {
+            self.stall_accrued += cpu_stall::READ_INTERLOCK;
+        }
+    }
+
     fn execute_cop1_memory(
         &mut self,
         operation: Cop1MemoryOp,
@@ -2076,8 +2402,12 @@ impl Machine {
         match operation {
             Cop1MemoryOp::LoadWord => {
                 let mapped = self.data_address(address, 4, Access::Load)?;
+                if self.wait_for_dmem(&mapped) {
+                    return Ok(InstructionFlow::WaitForDmem);
+                }
+                let cached = mapped.cached;
                 let word = self.read_word(address, mapped)?;
-                self.cop1.write_word(ft, full, word);
+                self.finish_lwc1(ft, full, word, cached);
             }
             Cop1MemoryOp::LoadDoubleword => {
                 let mapped = self.data_address(address, 8, Access::Load)?;
@@ -2102,7 +2432,6 @@ impl Machine {
         let rd = ((instruction >> 11) & 31) as usize;
         let shift = (instruction >> 6) & 31;
         let funct = instruction & 63;
-        let word_count = (left & 31) as u32;
         let unsupported = ExecutionExit::UnsupportedInstruction { word: instruction };
         if matches!(
             funct,
@@ -2114,19 +2443,7 @@ impl Machine {
         {
             return Ok(Self::reserved_instruction(instruction));
         }
-        if self.cop0.is_none() && matches!(funct, 2 | 3 | 6 | 7) && word_operand(right).is_none() {
-            // Preserve the portable diagnostic's original input boundary.
-            return Err(unsupported);
-        }
         let value = match funct {
-            0 if rs == 0 || self.cop0.is_some() => sign_extend_word((right as u32) << shift),
-            2 if rs == 0 || self.cop0.is_some() => sign_extend_word((right as u32) >> shift),
-            3 if rs == 0 || self.cop0.is_some() => {
-                sign_extend_word(((right as i64) >> shift) as u32)
-            }
-            0x04 if shift == 0 => sign_extend_word((right as u32) << word_count),
-            0x06 if shift == 0 => sign_extend_word((right as u32) >> word_count),
-            0x07 if shift == 0 => sign_extend_word(((right as i64) >> word_count) as u32),
             0x08 if instruction & 0x001f_ffc0 == 0 => {
                 return self.jump(VirtualAddress(left), None, unsupported);
             }
@@ -2152,21 +2469,6 @@ impl Machine {
                     CheckedArithmetic::decode_special(funct).expect("decoded checked arithmetic");
                 return Ok(self.write_arithmetic_result(rd, operation.evaluate(left, right)));
             }
-            0x21 if shift == 0
-                && (self.cop0.is_some()
-                    || (word_operand(left).is_some() && word_operand(right).is_some())) =>
-            {
-                sign_extend_word((left as u32).wrapping_add(right as u32))
-            }
-            0x23 if shift == 0 && self.cop0.is_some() => {
-                sign_extend_word((left as u32).wrapping_sub(right as u32))
-            }
-            0x24 if shift == 0 => left & right,
-            0x25 if shift == 0 => left | right,
-            0x26 if shift == 0 => left ^ right,
-            0x27 if shift == 0 => !(left | right),
-            0x2a if shift == 0 => u64::from((left as i64) < (right as i64)),
-            0x2b if shift == 0 => u64::from(left < right),
             0x2d if shift == 0 && self.cop0.is_some() => left.wrapping_add(right),
             0x2f if shift == 0 && self.cop0.is_some() => left.wrapping_sub(right),
             0x30..=0x34 | 0x36 if self.cop0.is_some() => {
@@ -2216,15 +2518,11 @@ impl Machine {
                 self.charge_stall(cpu_stall::MULTIPLY_DOUBLEWORD);
             }
             HiLoOperation::Divide { word, signed } => {
-                let (dividend, divisor) = match (word, signed) {
-                    (true, true) => {
-                        let divisor = word_operand(right).ok_or(unsupported)?;
-                        (sign_extend_word(left as u32), sign_extend_word(divisor))
-                    }
-                    (true, false) => (u64::from(left as u32), u64::from(right as u32)),
-                    _ => (left, right),
+                let (quotient, remainder) = match (word, signed) {
+                    (true, true) => divide_signed_word(left as i32, right).ok_or(unsupported)?,
+                    (true, false) => divide(u64::from(left as u32), u64::from(right as u32), false),
+                    (false, _) => divide(left, right, signed),
                 };
-                let (quotient, remainder) = divide(dividend, divisor, signed);
                 if word {
                     self.hi_lo.lo = sign_extend_word(quotient as u32);
                     self.hi_lo.hi = sign_extend_word(remainder as u32);
@@ -2260,9 +2558,16 @@ impl Machine {
             }
             0 => instruction == 0 || instruction >> 26 == 0x23,
             12 => instruction == 0,
-            // Look for a short caller returning straight to its branch.
-            // An immediate argument alone also matches hot arithmetic loops.
-            16..=88 => instruction >> 26 == 0 && self.cpu.gpr[31] == slot.branch_pc.0,
+            // A short caller usually returns straight to its branch.
+            // During a local RSP lead also try callers that test the
+            // returned status before branching. The link is only a hint.
+            16..=88 => {
+                let link = self.cpu.gpr[31];
+                instruction >> 26 == 0
+                    && (link == slot.branch_pc.0
+                        || (slot.resume_pc.0..slot.branch_pc.0).contains(&link)
+                            && self.rsp_lead.ahead_of(self.cpu.time))
+            }
             // A long poll can end with a register move as well
             // as a NOP. SPECIAL leaves no Count or FPR forwarding.
             92..=504 => instruction >> 26 == 0,
@@ -2355,13 +2660,24 @@ impl Machine {
         })
     }
 
-    fn load_integer_value(
+    fn wait_for_dmem(&self, mapped: &TranslatedAddress) -> bool {
+        !mapped.cached
+            && SpLocalMemory::in_cpu_aperture(mapped.physical)
+            && mapped.physical.0 & 0x1000 == 0
+            && self.cpu_stall.is_some()
+            && self
+                .rsp
+                .as_ref()
+                .is_some_and(crate::rsp::Rsp::dma_holds_dmem)
+    }
+
+    fn execute_integer_load(
         &mut self,
         address: VirtualAddress,
         width: DataWidth,
         unsigned: bool,
         output: usize,
-    ) -> Result<u64, ExecutionExit> {
+    ) -> Result<InstructionFlow, ExecutionExit> {
         let bytes = match width {
             DataWidth::Byte => 1,
             DataWidth::Halfword => 2,
@@ -2369,6 +2685,12 @@ impl Machine {
             DataWidth::Doubleword => 8,
         };
         let mapped = self.data_address(address, bytes, Access::Load)?;
+        if bytes <= 4
+            && self.wait_for_dmem(&mapped)
+            && (bytes == 4 || self.uses_rcp_word_lanes(mapped.physical))
+        {
+            return Ok(InstructionFlow::WaitForDmem);
+        }
         let cached = mapped.cached;
         let physical = mapped.physical;
         let value = match width {
@@ -2400,12 +2722,13 @@ impl Machine {
         };
         if cached
             || self.idle_rdram_word(physical, bytes)
-            || self.dpc_word(physical, bytes)
-            || (SpLocalMemory::in_cpu_aperture(physical) && !self.rsp_or_dma_active())
+            || self.rcp_register_word(physical, bytes).is_some()
+            || SpLocalMemory::in_cpu_aperture(physical)
         {
             self.charge_load_interlock(output);
         }
-        Ok(value)
+        self.write_register(output, value);
+        Ok(InstructionFlow::Sequential)
     }
 
     fn store_integer_value(
@@ -2423,9 +2746,7 @@ impl Machine {
     }
 
     fn write_register(&mut self, index: usize, value: u64) {
-        if index != 0 {
-            self.cpu.gpr[index] = value;
-        }
+        write_gpr(&mut self.cpu.gpr, index, value);
     }
 
     fn computation_exception(&mut self, clocks: u32) -> InstructionFlow {
@@ -2996,12 +3317,14 @@ impl Machine {
             .as_ref()
             .and_then(|rsp| rsp.read_local_word(physical))
         {
-            self.charge_stall(if self.rsp_or_dma_active() {
+            // Charge the base read only once the port grants the load.
+            // Fetches have no measured data-port hold.
+            self.charge_stall(if access == Access::Load {
+                cpu_stall::RcpReadPort::SpLocal.word_read(self.cpu.time.ticks())
+            } else if self.rsp_or_dma_active() {
                 cpu_stall::UNCACHED_ACCESS
-            } else if access == Access::Fetch {
-                cpu_stall::SP_LOCAL_FETCH
             } else {
-                cpu_stall::SP_LOCAL_LOAD
+                cpu_stall::SP_LOCAL_FETCH
             });
             return Ok(value);
         }
@@ -3095,9 +3418,28 @@ impl Machine {
         physical: PhysicalAddress,
         value: u32,
     ) -> Result<(), ExecutionExit> {
+        self.write_uncached_lanes(address, physical, value, 4)
+    }
+
+    fn write_uncached_lanes(
+        &mut self,
+        address: VirtualAddress,
+        physical: PhysicalAddress,
+        value: u32,
+        width: usize,
+    ) -> Result<(), ExecutionExit> {
+        use crate::rsp::Rsp;
         self.catch_up_rsp_lead_before(physical, true);
         let access = Access::Store;
-        self.charge_stall(cpu_stall::UNCACHED_ACCESS);
+        // Narrow and doubleword stores also drive a word on SysAD.
+        // The measured short command is a CPU word store only.
+        let posted = width == 4
+            && self.cpu_stall.is_some()
+            && self.rsp.is_some()
+            && Rsp::register_address(physical) == Some(Rsp::SP_STATUS);
+        if !posted {
+            self.charge_stall(cpu_stall::UNCACHED_ACCESS);
+        }
         if self.rdp_output_deferred() {
             self.publish_before_register_write(physical, value)?;
         }
@@ -3114,6 +3456,9 @@ impl Machine {
         if let Some(rsp) = self.rsp.as_mut()
             && (rsp.write_local_word(physical, value) || rsp.write_reg(physical, value))
         {
+            if posted {
+                self.sp_status_write.post(self.cpu.time.ticks());
+            }
             return Ok(());
         }
         let layout = self.rdram_map();
@@ -3166,13 +3511,17 @@ impl Machine {
             let fetch = |address: u32, xbus: bool| {
                 crate::dp::fetch_doubleword(address, xbus, dmem, ram, layout)
             };
+            let scanout = self.vi.as_ref().is_some_and(crate::vi::Vi::picture_line);
             let dp = self.dp.as_mut().expect("checked");
             if dp.write(
                 register,
                 value,
                 self.cpu.time,
                 fetch,
-                crate::dp::Submitter::Cpu,
+                crate::dp::Source {
+                    submitter: crate::dp::Submitter::Cpu,
+                    scanout,
+                },
                 deferral.as_ref(),
             ) {
                 return Ok(());
@@ -3200,7 +3549,7 @@ impl Machine {
         if let Some(vi) = self.vi.as_mut()
             && let Some(register) = crate::vi::Vi::register(physical)
         {
-            vi.write(register, value);
+            vi.write_at(register, value, self.cpu.time.ticks());
             return Ok(());
         }
         if let Some(si) = self.cartridge_si.as_mut() {
@@ -3285,6 +3634,27 @@ impl Machine {
         }
         let (physical, lanes) = Self::merge_lanes(physical, width, left);
         Ok((TranslatedAddress { physical, cached }, lanes))
+    }
+
+    /// Translation and watches use the original byte address. Every selected
+    /// byte is in its aligned word and therefore in the same guarded line.
+    #[inline]
+    fn cached_merge_word(
+        line: &DataLine,
+        physical: PhysicalAddress,
+        left: bool,
+        prior: u64,
+    ) -> u64 {
+        let (start, lanes) = Self::merge_lanes(physical, 4, left);
+        let mut bytes = prior.to_be_bytes();
+        let loads_sign = lanes.start == 4;
+        bytes[lanes.clone()].copy_from_slice(line.read_bytes(start, lanes.len()));
+        let merged = u64::from_be_bytes(bytes);
+        if loads_sign {
+            sign_extend_word(merged as u32)
+        } else {
+            merged
+        }
     }
 
     fn merge_lanes(
@@ -3509,7 +3879,12 @@ impl Machine {
             && (cartridge_pio || self.uses_rcp_word_lanes(mapped.physical))
         {
             // The RCP accepts the upper word placed on SysAD first.
-            return self.write_uncached_word(address, mapped.physical, (value >> 32) as u32);
+            return self.write_uncached_lanes(
+                address,
+                mapped.physical,
+                (value >> 32) as u32,
+                WIDTH,
+            );
         }
         if matches!(WIDTH, 1 | 2)
             && !mapped.cached
@@ -3524,7 +3899,7 @@ impl Machine {
             let lane = (mapped.physical.0 & 3) as usize;
             // SysAD shifts the full low GPR word into its lane.
             let word = (value as u32) << (8 * (4 - WIDTH - lane));
-            return self.write_uncached_word(address, aligned, word);
+            return self.write_uncached_lanes(address, aligned, word, WIDTH);
         }
         self.write_scalar_ram::<WIDTH>(address, mapped, value)
     }
@@ -3882,6 +4257,8 @@ impl Machine {
         } else {
             None
         };
+        let before_store =
+            access == Access::Load && self.cpu_stall.is_some() && self.refill_before_store(address);
         let cache = self.dcache.get_or_insert_with(dcache::DataCache::allocate);
         let result = cache
             .line(
@@ -3913,6 +4290,7 @@ impl Machine {
                     } else {
                         let visible = self.vi.as_ref().is_some_and(crate::vi::Vi::picture_line);
                         cpu_stall::load_fill(admission, wait, row, replacing, visible)
+                            + u32::from(before_store) * cpu_stall::REFILL_BEFORE_STORE
                     }
                 }
                 LineService::DirtyRdramFill { victim } if let Some(ri) = &mut self.ri => {
@@ -4008,8 +4386,13 @@ impl Machine {
             && !mapped.cached
             && (width != 4 || self.rdram_range(mapped.physical, width).is_none())
         {
-            if self.dpc_word(mapped.physical, width) {
-                self.charge_stall(cpu_stall::dpc_word_read(self.cpu.time.ticks()));
+            if let Some(port) = self.rcp_register_word(mapped.physical, width) {
+                let now = self.cpu.time.ticks();
+                self.charge_stall(if port == cpu_stall::RcpReadPort::SpStatus {
+                    self.sp_status_write.readback(now)
+                } else {
+                    port.word_read(now)
+                });
             } else {
                 self.charge_base_read(mapped.physical);
             }
@@ -4017,8 +4400,48 @@ impl Machine {
         Ok(mapped)
     }
 
-    fn dpc_word(&self, physical: PhysicalAddress, width: usize) -> bool {
-        width == 4 && self.dp.is_some() && crate::dp::Dpc::register(physical.0).is_some()
+    /// Warm service for the measured register ports, including mirrors.
+    fn rcp_register_word(
+        &self,
+        physical: PhysicalAddress,
+        width: usize,
+    ) -> Option<cpu_stall::RcpReadPort> {
+        use crate::rsp::Rsp;
+        use cpu_stall::RcpReadPort;
+        if width != 4 {
+            return None;
+        }
+        if self.rsp.is_some() {
+            match Rsp::register_address(physical) {
+                Some(Rsp::SP_STATUS) => return Some(RcpReadPort::SpStatus),
+                Some(Rsp::SP_DMA_BUSY) => return Some(RcpReadPort::SpDmaBusy),
+                _ => {}
+            }
+        }
+        if self.dp.is_some() && crate::dp::Dpc::register(physical.0).is_some() {
+            Some(RcpReadPort::Dpc)
+        } else if self
+            .mi
+            .as_ref()
+            .is_some_and(|mi| mi.read_word(physical, 0).is_some())
+        {
+            Some(RcpReadPort::Mips)
+        } else if self.vi.is_some() && crate::vi::Vi::register(physical).is_some()
+            || self
+                .cartridge_ai
+                .as_ref()
+                .is_some_and(|ai| Ai::register(physical).and_then(|r| ai.read(r)).is_some())
+        {
+            Some(RcpReadPort::VideoOrAudio)
+        } else if self
+            .cartridge_si
+            .as_ref()
+            .is_some_and(|si| Si::register(physical).and_then(|r| si.read(r)).is_some())
+        {
+            Some(RcpReadPort::Serial)
+        } else {
+            None
+        }
     }
 
     fn idle_rdram_word(&self, physical: PhysicalAddress, width: usize) -> bool {
@@ -4124,7 +4547,7 @@ impl Machine {
                 cached: false,
             });
         }
-        if !extended && address.0 != address.0 as i32 as i64 as u64 {
+        if !extended && !address.is_sign_extended_32() {
             return Err(ExecutionExit::AddressError { address, access });
         }
         if mode != OperatingMode::Kernel {
@@ -4196,6 +4619,49 @@ fn divide(dividend: u64, divisor: u64, signed: bool) -> (u64, u64) {
     }
 }
 
+fn divide_signed_word(dividend: i32, divisor: u64) -> Option<(u64, u64)> {
+    // Thar0's VR4300 probe (ba98a31f) uses the full signed divisor
+    // when its word and doubleword signs agree.
+    let negative = (divisor as i32).is_negative();
+    if negative == (divisor as i64).is_negative() {
+        return Some(divide(i64::from(dividend) as u64, divisor, true));
+    }
+
+    // Inferred from Thar0's div_data.bin (fca9f406). See the signed
+    // DIV contract in ARCHITECTURE.md for the interval and its limits.
+    // The leading magnitude bit is zero. Each next digit alternates
+    // unless the signed trial product falls in the repeat interval.
+    const UNIT: u128 = 1 << 64;
+    const START: u128 = 13 * UNIT;
+    let width = u128::from((divisor as i64).unsigned_abs());
+    let magnitude = UNIT - width; // negate according to bit 31
+    let end = START + width;
+    let mut quotient = 0u32;
+    for bit in (0..31).rev() {
+        let last = quotient & 1;
+        let trial = u128::from(2 * quotient + 1) * magnitude;
+        let position = if last == 0 {
+            trial
+        } else {
+            trial.wrapping_neg()
+        } & (16 * UNIT - 1);
+
+        // The recordings do not distinguish whether incoming dividend
+        // bits shift either boundary. Refuse before changing HI or LO.
+        let incoming = u128::from(dividend.unsigned_abs() >> bit);
+        if position.abs_diff(START) <= incoming || position.abs_diff(end) <= incoming {
+            return None;
+        }
+        let repeat = (START..end).contains(&position);
+        quotient = (quotient << 1) | (last ^ u32::from(!repeat));
+    }
+    if dividend.is_negative() != negative {
+        quotient = quotient.wrapping_neg();
+    }
+    let remainder = (dividend as u32).wrapping_sub((divisor as u32).wrapping_mul(quotient));
+    Some((u64::from(quotient), u64::from(remainder)))
+}
+
 fn word_product(left: u64, right: u64, signed: bool) -> [u64; 2] {
     let product = if signed {
         // The VR4300 uses full RS and a signed 35-bit RT.
@@ -4214,7 +4680,82 @@ fn sign_extend_word(word: u32) -> u64 {
     word as i32 as i64 as u64
 }
 
+fn next_count_sample(value: u64) -> u64 {
+    sign_extend_word((value as u32).wrapping_add(1))
+}
+
 fn word_operand(value: u64) -> Option<u32> {
     let word = value as u32;
     (sign_extend_word(word) == value).then_some(word)
+}
+
+/// Execute one sequential instruction whose only possible effect is a
+/// GPR write. No PC or time dependency, fault, new wait or deferred work.
+/// A refusal leaves all operands intact for the rest of the interpreter.
+#[inline(always)]
+fn register_alu(gpr: &mut [u64; 32], word: u32, vr4300: bool) -> bool {
+    let op = word >> 26;
+    let rs = ((word >> 21) & 31) as usize;
+    let rt = ((word >> 16) & 31) as usize;
+    let mut destination = rt;
+    let left = gpr[rs];
+    let immediate = word as u16;
+    let signed = i64::from(immediate as i16);
+    let result = match op {
+        0x09 if vr4300 || word_operand(left).is_some() => {
+            sign_extend_word((left as u32).wrapping_add_signed(i32::from(immediate as i16)))
+        }
+        0x0a => u64::from((left as i64) < signed),
+        0x0b => u64::from(left < signed as u64),
+        0x0c => left & u64::from(immediate),
+        0x0d => left | u64::from(immediate),
+        0x0e => left ^ u64::from(immediate),
+        // VR4300 LUI matches the immediate-only ares model even when
+        // rs participates in a load interlock. See the CPU clock notes.
+        0x0f if vr4300 || rs == 0 => sign_extend_word(u32::from(immediate) << 16),
+        0 => {
+            destination = ((word >> 11) & 31) as usize;
+            let shift = (word >> 6) & 31;
+            let right = gpr[rt];
+            let funct = word & 63;
+            let word_count = (left & 31) as u32;
+            // Preserve the portable diagnostic's original input boundary.
+            if !vr4300 && matches!(funct, 2 | 3 | 6 | 7) && word_operand(right).is_none() {
+                return false;
+            }
+            // SRA and SRAV shift the full source before sign-extending
+            // the low word. SRL and SRLV discard the upper bits first.
+            match funct {
+                0 if vr4300 || rs == 0 => sign_extend_word((right as u32) << shift),
+                2 if vr4300 || rs == 0 => sign_extend_word((right as u32) >> shift),
+                3 if vr4300 || rs == 0 => sign_extend_word(((right as i64) >> shift) as u32),
+                _ if shift != 0 => return false,
+                0x04 => sign_extend_word((right as u32) << word_count),
+                0x06 => sign_extend_word((right as u32) >> word_count),
+                0x07 => sign_extend_word(((right as i64) >> word_count) as u32),
+                0x21 if vr4300
+                    || (word_operand(left).is_some() && word_operand(right).is_some()) =>
+                {
+                    sign_extend_word((left as u32).wrapping_add(right as u32))
+                }
+                0x23 if vr4300 => sign_extend_word((left as u32).wrapping_sub(right as u32)),
+                0x24 => left & right,
+                0x25 => left | right,
+                0x26 => left ^ right,
+                0x27 => !(left | right),
+                0x2a => u64::from((left as i64) < (right as i64)),
+                0x2b => u64::from(left < right),
+                _ => return false,
+            }
+        }
+        _ => return false,
+    };
+    write_gpr(gpr, destination, result);
+    true
+}
+
+fn write_gpr(gpr: &mut [u64; 32], rd: usize, value: u64) {
+    if rd != 0 {
+        gpr[rd] = value;
+    }
 }

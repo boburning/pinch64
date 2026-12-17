@@ -178,6 +178,7 @@ impl FieldRecord {
             "outcome": self.outcome,
             "ticks": self.ticks,
             "scanout": self.scanout.as_ref().map(|scanout| serde_json::json!({
+                "capture_stage": "renderer_scanout",
                 "width": scanout.width,
                 "height": scanout.height,
                 "rgb_sha256": scanout.rgb_sha256,
@@ -468,7 +469,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                 options.hardware,
                 options.sd_card.is_some(),
             )
-            .map(|(script, clock)| {
+            .map(|(script, clock, sha256)| {
                 // A recorded clock replaces the default before any field.
                 if let Some(clock) = clock {
                     assert!(
@@ -476,12 +477,13 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                         "a booted session with a clock accepts a whole-second state"
                     );
                 }
-                script
+                (script, sha256)
             })
             .inspect_err(|_| options.format.startup_failure(StartupStage::Input))?,
         ),
         None => None,
     };
+    let (script, script_sha256) = script.unzip();
     let initial_save = session.save().map(sha256_hex);
     let device = if options.render {
         Some(
@@ -709,6 +711,10 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     });
     #[cfg(feature = "native-cpu")]
     crate::report_publication_failure(native.as_ref());
+    #[cfg(feature = "native-rsp")]
+    if let Some(reason) = session.machine().rsp_publication_failure() {
+        eprintln!("native RSP compilation stopped after code publication failed ({reason})");
+    }
     #[cfg(feature = "native-cpu")]
     if options.require_native_retirement {
         let stats = native.as_ref().expect("native engine required").stats();
@@ -823,12 +829,19 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             "enabled": stats.enabled,
             "runs": stats.runs,
             "clocks": stats.clocks,
+            "block_words": stats.block_words,
+            "issue_pairs": issued.pairs,
             "segment_calls": stats.segment_calls,
             "interpreted_words": stats.interpreted,
             "builds": stats.builds,
             "compiled": stats.compiled,
             "promotions": stats.promotions,
             "product_words": stats.product_words,
+            "sum_words": stats.sum_words,
+            "select_words": stats.select_words,
+            "logic_words": stats.logic_words,
+            "move_words": stats.move_words,
+            "transfer_words": stats.transfer_words,
             "flushes": stats.flushes,
             "issued": {
                 "generated": issued.generated,
@@ -1028,6 +1041,10 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                 "cartridge_sha256": cartridge_sha256,
                 "renderer": device,
                 "requested_fields": options.fields,
+                "input": match script_sha256 {
+                    Some(sha256) => serde_json::json!({"source": "script", "script_sha256": sha256}),
+                    None => serde_json::json!({"source": "default"}),
+                },
                 "fields": fields.iter().enumerate().map(|(index, field)| field.json(index)).collect::<Vec<_>>(),
                 "audio": {
                     "frames": audio_frames,
@@ -1206,9 +1223,10 @@ fn load_script(
     fields: u32,
     hardware: LaunchHardware,
     sd_card: bool,
-) -> Result<(Script, Option<pinch64_core::CartridgeClock>), String> {
+) -> Result<(Script, Option<pinch64_core::CartridgeClock>, String), String> {
     let bytes = crate::case::read_bounded(path, INPUT_READ_LIMIT, "input script")
         .map_err(|error| error.to_string())?;
+    let sha256 = sha256_hex(&bytes);
     let text = String::from_utf8(bytes)
         .map_err(|_| format!("{}: the input script is not UTF-8", path.display()))?;
     let script = Script::parse(&text).map_err(|error| format!("{}: {error}", path.display()))?;
@@ -1237,7 +1255,7 @@ fn load_script(
             path.display()
         ));
     }
-    Ok((script, clock))
+    Ok((script, clock, sha256))
 }
 
 /// Largest save board: 128 KiB of FlashRAM or linear SRAM.

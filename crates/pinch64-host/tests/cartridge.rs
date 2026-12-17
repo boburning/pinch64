@@ -461,10 +461,10 @@ fn byte_swapped_dump_has_the_same_identity() {
 fn fields_follow_the_ntsc_video_clock() {
     let video = Guest::default().video();
     let after_h_sync = video.code.iter().position(|&op| op == 0xad09_001c).unwrap() + 1;
-    check_ntsc_field_clock(video, after_h_sync);
+    check_ntsc_field_clock(video);
 
-    // Allow multiple blank line starts between H_SYNC and CTRL,
-    // independent of the IPL3's alignment to the first horizontal edge.
+    // Several blank lines between H_SYNC and CTRL leave the result relative
+    // to the CTRL store, whatever the free-running blank phase was.
     let mut delayed = Guest::default().video();
     delayed.code.splice(
         after_h_sync..after_h_sync,
@@ -475,41 +475,34 @@ fn fields_follow_the_ntsc_video_clock() {
             0,
         ],
     );
-    check_ntsc_field_clock(delayed, after_h_sync);
+    check_ntsc_field_clock(delayed);
 }
 
-fn check_ntsc_field_clock(guest: Guest, after_h_sync: usize) {
+fn check_ntsc_field_clock(guest: Guest) {
     // Ceiling conversion from 48,681,818 Hz video clocks to 93.75 MHz ticks.
     let ticks = |clocks: u64| (clocks * 93_750_000).div_ceil(48_681_818);
-    // Measure only the two CPU store ticks on a copy of the boot state.
+    // Measure only the CTRL store's tick on a copy of the boot state.
     // The actual host session runs uninterrupted from the handoff.
     let after_ctrl = guest.code.len();
     let mut session = guest.idle().boot();
     let mut probe = Machine::new(VirtualAddress(0));
     probe.restore_owned(session.machine().snapshot());
-    let mut remaining = CARTRIDGE_FIELD_BUDGET;
-    let [programmed, activated] = [after_h_sync, after_ctrl].map(|word| {
-        let pc = 0xffff_ffff_8000_0000 + u64::from(SEGMENT) + 4 * word as u64;
-        let stop = probe.run(RunRequest {
-            stop_at: Some(VirtualAddress(pc)),
-            instruction_budget: remaining,
-            event_at: None,
-        });
-        assert_eq!(stop.exit, ExecutionExit::ReachedPc);
-        remaining -= stop.retired;
-        probe.observe_cpu().time.ticks()
+    let pc = 0xffff_ffff_8000_0000 + u64::from(SEGMENT) + 4 * after_ctrl as u64;
+    let stop = probe.run(RunRequest {
+        stop_at: Some(VirtualAddress(pc)),
+        instruction_budget: CARTRIDGE_FIELD_BUDGET,
+        event_at: None,
     });
-    // H_SYNC changes the length of lines starting at the next blank
-    // check. CTRL starts line 1 on the first eligible edge, which may
-    // be that same check. The in-progress interval keeps its old length.
-    let edge = (1..)
-        .map(|n| n * 0x800)
-        .find(|&clocks| ticks(clocks) >= programmed)
+    assert_eq!(stop.exit, ExecutionExit::ReachedPc);
+    let activated = probe.observe_cpu().time.ticks();
+    // CTRL enables the blank VI in the tick before `activated`, at the
+    // last video clock whose tick precedes it. That starts line 0, which
+    // lasts H_SYNC + 1 = 3094 clocks (Accu64 #1233).
+    let store = (0..)
+        .take_while(|&clocks| ticks(clocks) < activated)
+        .last()
         .unwrap();
-    let line_one = (edge..)
-        .step_by(3094)
-        .find(|&clocks| ticks(clocks) >= activated)
-        .unwrap();
+    let line_one = store + 3094;
     // Line 1 uses H_SYNC_LEAP. Half-line 37 selects line 18.
     const TO_IMAGE: u64 = 3093 + 16 * 3094;
     const FIELD: u64 = 3093 + 262 * 3094;
@@ -1497,6 +1490,85 @@ mod rendered {
     }
 
     #[test]
+    fn cpu_texels_just_past_a_clipped_fill_survive_the_next_draw() {
+        // Each image uses a single 64-byte row. The rectangles extend
+        // into row 1, but the scissor ends at 1.0. Put CPU texels just
+        // beyond the first image and use the same page for a second fill.
+        let fill = |address, color| {
+            vec![
+                0x3f10_001f,
+                address, // RGBA16, width 32
+                0x2d00_0000,
+                0x0008_0004, // Scissor to (32, 1)
+                0x2f30_0000,
+                0, // Fill cycle
+                0x3700_0000,
+                color,
+                0x3607_c004,
+                0, // Fill (0, 0) through (31, 1)
+            ]
+        };
+        let load = vec![
+            0x2700_0000,
+            0, // SyncPipe
+            0x3d10_0003,
+            FB + 64, // RGBA16, width 4
+            0x3510_0200,
+            0, // One word per line
+            0x3400_0000,
+            0x0000_c000, // Load Tile, texels 0 through 3
+        ];
+        let mut guest = Guest::default().video();
+        for (offset, list) in [
+            (0, fill(FB, 0xf801_f801)),
+            (0x40, fill(FB + 128, 0x07c0_07c0)),
+            (0x80, load),
+        ] {
+            let address = RDP_LIST + offset;
+            guest.code.push(0x3c08_a410); // lui t0, DPC
+            guest.code.extend(store(0, address));
+            guest.code.extend(store(4, address + 4 * list.len() as u32));
+            guest.data.push((address, list));
+            if offset == 0 {
+                guest.code.push(0x3c08_a010); // lui t0, uncached FB
+                guest.code.extend(store(64, 0x003f_07c0));
+                guest.code.extend(store(68, 0xf801_ffff));
+            }
+        }
+
+        let mut session = guest.idle().boot();
+        assert!(session.attach_renderer(Renderer::new().unwrap()));
+        session.enable_rdp_draws();
+        assert_eq!(
+            session.run_field(ControllerState::default()),
+            CartridgeField::Field
+        );
+        let machine = session.machine();
+        let pixels = [0x00, 0x3f, 0x07, 0xc0, 0xf8, 0x01, 0xff, 0xff];
+        for (offset, color) in [(0, [0xf8, 1]), (128, [7, 0xc0])] {
+            assert_eq!(
+                machine.observe_bytes(PhysicalAddress(FB + offset), 64),
+                Some(color.repeat(32).as_slice())
+            );
+        }
+        assert_eq!(
+            machine.observe_bytes(PhysicalAddress(FB + 64), 8),
+            Some(pixels.as_slice())
+        );
+        assert_eq!(machine.rdp_state().unwrap().tmem[..8], pixels);
+        let mut hidden = [9; 4];
+        assert!(machine.read_hidden_rdram_for_rdp(FB + 64, &mut hidden));
+        assert_eq!(hidden, [3, 0, 3, 3]);
+        // The two draws can share a publication, but the same-page
+        // texture load must wait even though it reads only the gap.
+        let immediate = std::env::var_os("PINCH64_RDP_DEFER").is_some_and(|v| v == "0");
+        assert_eq!(
+            session.take_rdp_draws().unwrap().publications,
+            if immediate { 3 } else { 2 }
+        );
+    }
+
+    #[test]
     fn a_cpu_write_under_disabled_depth_reaches_the_next_texture_load() {
         // The fill binds no Z image. At its power-on address (zero), a
         // 640x240 depth plane would span both command lists and the texels.
@@ -1670,6 +1742,13 @@ mod rendered {
         }
     }
 
+    /// RSP loop that waits until the SP DMA mirror in COP0 $c6 reads clear.
+    const WAIT_FOR_SP_DMA: [u32; 3] = [
+        0x4006_3000, // MFC0 $6, SP_DMA_BUSY.
+        0x14c0_fffe, // BNE $6, $0, back to the MFC0.
+        0,
+    ];
+
     #[test]
     fn rsp_draws_preserve_framebuffer_and_dma_feedback() {
         const STRIDE: u32 = 32 * 2;
@@ -1749,6 +1828,7 @@ mod rendered {
             move_to_cop0(&mut rsp, 0, 0x20); // SP_MEM_ADDR.
             move_to_cop0(&mut rsp, 1, dma); // SP_DRAM_ADDR.
             move_to_cop0(&mut rsp, 3, 15); // SP_WR_LEN, two eight-byte beats.
+            rsp.extend(WAIT_FOR_SP_DMA);
             submit(&mut rsp, BLEND_LIST, blend.len());
             submit(&mut rsp, LOAD_LIST, load.len());
             rsp.push(0x0000_000d); // BREAK.
@@ -1782,9 +1862,23 @@ mod rendered {
             let renderer = Renderer::new().unwrap();
             eprintln!("paraLLEl-RDP device: {}", renderer.rdp().device());
             assert!(session.attach_renderer(renderer));
+            session.enable_rdp_draws();
             assert_eq!(
                 session.run_field(ControllerState::default()),
                 CartridgeField::Field
+            );
+            // Deferred, the fill stays unpublished across the SP DMA, which
+            // is outside every pending footprint in both arms. All three
+            // submissions share a publication unless the load reads a page
+            // the blend writes (the load source follows the DMA). Immediate,
+            // a load never joins a draw window, and a DMA into the blend's
+            // page keeps the blend out of the fill's window.
+            let immediate = std::env::var_os("PINCH64_RDP_DEFER").is_some_and(|v| v == "0");
+            let separate = dma != FB + 0x6000;
+            assert_eq!(
+                session.take_rdp_draws().unwrap().publications,
+                1 + u64::from(immediate) + u64::from(separate),
+                "publications with the DMA at {dma:#x}"
             );
             let machine = session.machine();
             let pixel = |row: u32, x: u32| {
@@ -1882,6 +1976,7 @@ mod rendered {
             move_to_cop0(&mut rsp, 0, 0x20); // SP_MEM_ADDR.
             move_to_cop0(&mut rsp, 1, dma); // SP_DRAM_ADDR.
             move_to_cop0(&mut rsp, 3, 7); // SP_WR_LEN, one eight-byte beat.
+            rsp.extend(WAIT_FOR_SP_DMA);
             submit(&mut rsp, BLEND_LIST, blend.len());
             rsp.push(0x0000_000d); // BREAK.
 
@@ -2183,7 +2278,6 @@ mod rendered {
         };
         field(&mut session);
         field(&mut session);
-        let second = session.snapshot().unwrap().to_bytes();
         field(&mut session);
         let previous = session.frame().unwrap().clone();
         let snapshot = session.snapshot().unwrap();
@@ -2216,17 +2310,23 @@ mod rendered {
 
         // A write interrupted between the new header and an old, intact
         // machine of the same length must not mix two different VI fields.
-        // The idle loop can stop on its branch or in its delay slot.
-        // Only the latter serializes two additional guest addresses.
-        let fourth = session.snapshot().unwrap().to_bytes();
-        let (old, new) = [(&bytes, &fourth), (&second, &bytes), (&second, &fourth)]
-            .into_iter()
-            .find(|(old, new)| old.len() == new.len())
-            .expect("two same-size checkpoints across three idle fields");
+        // Even with the same delay-slot state, variable-width machine
+        // fields can change size. Look for an actual match to field three
+        // over at most two five-field VI leap patterns.
+        let old = &bytes;
+        let new = (4..=13)
+            .map(|number| {
+                if number > 4 {
+                    field(&mut session);
+                }
+                session.snapshot().unwrap().to_bytes()
+            })
+            .find(|new| new.len() == old.len())
+            .expect("a later idle checkpoint the same size as field three");
         assert_ne!(&old[36..40], &new[36..40]);
         assert_ne!(old.last_chunk::<4>(), new.last_chunk::<4>());
         CartridgeSnapshot::from_bytes(old, &session).unwrap();
-        CartridgeSnapshot::from_bytes(new, &session).unwrap();
+        CartridgeSnapshot::from_bytes(&new, &session).unwrap();
         let mut torn = new[..84].to_vec();
         torn.extend_from_slice(&old[84..]);
         assert_eq!(
@@ -2891,22 +2991,28 @@ mod rendered {
         run(&mut session);
     }
 
+    /// Nine 1 MiB transfers of zero (No Op) commands exceed the core's
+    /// capture budget of 2^20 doublewords before the fill's submission, so
+    /// the renderer cannot complete it and the submission stays pending.
+    fn pending_capture() -> Guest {
+        Guest::default()
+            .video()
+            .tap(|code| {
+                code.push(0x3c08_a410); // lui t0, DPC
+                code.push(0x340b_0009); // ori t3, zero, 9
+                code.extend(store(0x00, 0x0020_0000)); // loop: DPC_START
+                code.extend(store(0x04, 0x0030_0000)); // DPC_END
+                code.push(0x256b_ffff); // addiu t3, t3, -1
+                code.push(0x1560_fff8); // bne t3, zero, loop
+                code.push(0);
+            })
+            .fill_red()
+            .idle()
+    }
+
     #[test]
     fn a_session_halted_with_a_submission_pending_offers_no_state() {
-        // Nine 1 MiB transfers of zero (No Op) commands exceed the core's
-        // capture budget of 2^20 doublewords before the fill's submission, so
-        // the renderer cannot complete it and the submission stays pending.
-        let mut guest = Guest::default().video().tap(|code| {
-            code.push(0x3c08_a410); // lui t0, DPC
-            code.push(0x340b_0009); // ori t3, zero, 9
-            code.extend(store(0x00, 0x0020_0000)); // loop: DPC_START
-            code.extend(store(0x04, 0x0030_0000)); // DPC_END
-            code.push(0x256b_ffff); // addiu t3, t3, -1
-            code.push(0x1560_fff8); // bne t3, zero, loop
-            code.push(0);
-        });
-        guest = guest.fill_red().idle();
-        let mut session = guest.boot();
+        let mut session = pending_capture().boot();
         assert!(session.attach_renderer(Renderer::new().unwrap()));
         assert_eq!(
             session.run_field(ControllerState::default()),
@@ -2915,6 +3021,48 @@ mod rendered {
         assert!(session.machine().rdp_output_pending());
         assert!(session.snapshot().is_none());
         assert!(session.encoded_snapshot_parts().is_none());
+    }
+
+    #[test]
+    fn restoring_over_a_pending_submission_discards_it() {
+        let mut session = pending_capture().boot();
+        assert!(session.attach_renderer(Renderer::new().unwrap()));
+        session.enable_rdp_draws();
+        let checkpoint = session.snapshot().unwrap();
+        let start = session.machine().state_digest();
+        let fb = |session: &CartridgeSession| {
+            session
+                .machine()
+                .observe_bytes(PhysicalAddress(FB), 2)
+                .map(<[u8]>::to_vec)
+        };
+        // RDRAM is unmapped until the boot code configures RI.
+        let at_boot = fb(&session);
+
+        let halted = CartridgeField::Halted(Halt::Render(RenderError::IncompleteCapture));
+        assert_eq!(session.run_field(ControllerState::default()), halted);
+        assert!(session.machine().rdp_output_pending());
+        let pending = session.machine().state_digest();
+        let unfilled = fb(&session);
+        assert!(unfilled.is_some());
+        assert_ne!(unfilled.as_deref(), Some([0xf8, 0x01].as_slice()));
+
+        // Neither the fill nor the pending state reaches the restored
+        // machine, whose digest covers RAM and the DPC output stage. The
+        // halted renderer is replaced, so its draw counts are gone.
+        assert_eq!(session.restore(&checkpoint), Ok(()));
+        assert_eq!(session.halted(), None);
+        assert!(!session.machine().rdp_output_pending());
+        assert_eq!(session.machine().state_digest(), start);
+        assert_eq!(fb(&session), at_boot);
+        assert!(session.take_rdp_draws().is_none());
+        assert!(session.snapshot().is_some());
+
+        // The rebuilt renderer replays the same capture from the checkpoint.
+        assert_eq!(session.run_field(ControllerState::default()), halted);
+        assert!(session.machine().rdp_output_pending());
+        assert_eq!(session.machine().state_digest(), pending);
+        assert_eq!(fb(&session), unfilled);
     }
 
     #[test]
@@ -2936,6 +3084,290 @@ mod rendered {
         );
         assert_eq!(session.machine().state_digest(), first);
         assert_eq!(session.frame(), Some(&frame));
+    }
+
+    /// Poll MI_INTR.DP, then clear the DP interrupt through MI_MODE, so that
+    /// the next wait observes a later fill. Keep the VI off in these DMA
+    /// tests until the copies finish. A field start during a fill can
+    /// publish the deferred pixels before the DMA gets to observe them.
+    const WAIT_FOR_DP: [u32; 7] = [
+        0x3c08_a430, // lui t0, MI
+        0x8d09_0008, // poll MI_INTR.DP
+        0x3129_0020,
+        0x1120_fffd,
+        0,
+        0x3409_0800, // MI_MODE: clear the DP interrupt
+        0xad09_0000,
+    ];
+
+    #[test]
+    fn pi_dma_is_the_first_observer_of_a_fill() {
+        // Each PI transfer follows its own fill and DP interrupt, with no
+        // CPU load of the framebuffer between. PI_RD_LEN copies the first
+        // eight fill bytes to SRAM; after a second fill, PI_WR_LEN copies
+        // eight cartridge bytes over the next eight.
+        const SOURCE: u32 = SRAM_RECORD;
+        // The IPL3 copies cartridge 0x1000 onward to SEGMENT.
+        const SOURCE_PI: u32 = 0x1000_1000 + SOURCE - SEGMENT;
+        let pi_copy = |dram: u32, cart: u32, length_register: u32| {
+            [
+                0x3c08_a460,              // lui t0, PI
+                0x3c09_0000 | cart >> 16, // t1 = cartridge address
+                0x3529_0000 | cart & 0xffff,
+                0x3c0a_0000 | dram >> 16, // t2 = RDRAM address
+                0x354a_0000 | dram & 0xffff,
+                0xad0a_0000, // PI_DRAM_ADDR
+                0xad09_0004, // PI_CART_ADDR
+                0x340b_0007, // eight bytes minus one
+                0xad0b_0000 | length_register,
+                0x8d0c_0010, // poll PI_STATUS.DMA_BUSY
+                0x318c_0001,
+                0x1580_fffd,
+                0,
+                0x340c_0002,
+                0xad0c_0010, // clear the PI interrupt
+            ]
+        };
+        let submit = Guest::default().fill(0xf801_07c0).code;
+        let mut guest = Guest::default().fill(0xf801_07c0);
+        guest.save_code = Some(SRAM_32K);
+        guest.code.extend(WAIT_FOR_DP);
+        guest.code.extend(pi_copy(FB, 0x0800_0000, 0x08)); // PI_RD_LEN: RDRAM to SRAM
+        guest.code.extend(&submit);
+        guest.code.extend(WAIT_FOR_DP);
+        guest.code.extend(pi_copy(FB + 8, SOURCE_PI, 0x0c)); // PI_WR_LEN: cartridge to RDRAM
+        guest.data.push((SOURCE, vec![0x1023_4567, 0x89ab_cdef]));
+        let mut session = guest.video().idle().boot();
+        assert!(session.attach_renderer(Renderer::new().unwrap()));
+        assert_eq!(
+            session.run_field(ControllerState::default()),
+            CartridgeField::Field
+        );
+
+        let fill = [0xf8, 0x01, 0x07, 0xc0, 0xf8, 0x01, 0x07, 0xc0];
+        assert_eq!(session.save().unwrap()[..8], fill);
+        let record = [0x10, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef];
+        let machine = session.machine();
+        assert_eq!(
+            machine.observe_bytes(PhysicalAddress(FB), 16),
+            Some([fill, record].concat().as_slice())
+        );
+        // The fill gives each pixel both hidden bits of its alpha (3, 0).
+        // The DMA bytes follow ares' PI DMA (comparator evidence, ares
+        // 99a40a4 `n64/pi/dma.cpp` `write<Byte>`, `n64/rdram/hidden.hpp`):
+        // an even byte clears the high bit and an odd byte sets the low bit
+        // to its LSB, which is 1 for every odd record byte.
+        let mut hidden = [9; 8];
+        assert!(machine.read_hidden_rdram_for_rdp(FB, &mut hidden));
+        assert_eq!(hidden, [3, 0, 3, 0, 1, 1, 1, 1]);
+    }
+
+    #[test]
+    fn si_dma_is_the_first_observer_of_a_fill() {
+        // Each SI transfer follows its own fill and DP interrupt, with no
+        // CPU load of the framebuffer between. SI_PIF_AD_WR64B copies the
+        // first 64 bytes of a fill to PIF RAM; after a second fill in
+        // another color, SI_PIF_AD_RD64B copies them back over the next 64.
+        // The first color ends in a zero byte, so PIF RAM holds no command
+        // bits and the PIF returns the block unchanged.
+        const FIRST: u32 = 0x5a3c_9600;
+        const SECOND: u32 = 0xf801_07c0;
+        let si_copy = |dram: u32, register: u32| {
+            [
+                0x3c08_a480,              // lui t0, SI
+                0x3c09_0000 | dram >> 16, // t1 = RDRAM address
+                0x3529_0000 | dram & 0xffff,
+                0xad09_0000, // SI_DRAM_ADDR
+                0x3c0a_1fc0, // t2 = PIF RAM
+                0x354a_07c0,
+                0xad0a_0000 | register,
+                0x8d09_0018, // poll SI busy bits
+                0x3129_0003,
+                0x1520_fffd,
+                0,
+                0xad00_0018, // acknowledge SI
+            ]
+        };
+        let submit = Guest::default().fill(FIRST).code;
+        let mut guest = Guest::default().fill(FIRST);
+        guest.code.extend(WAIT_FOR_DP);
+        guest.code.extend(si_copy(FB, 0x10)); // SI_PIF_AD_WR64B: RDRAM to PIF RAM
+        guest.code.push(0x3c08_a000); // lui t0, uncached RDRAM
+        guest.code.extend(store(RDP_LIST + 28, SECOND)); // word 7 of `fill`'s list: SET_FILL_COLOR data
+        guest.code.extend(&submit);
+        guest.code.extend(WAIT_FOR_DP);
+        guest.code.extend(si_copy(FB + 64, 0x04)); // SI_PIF_AD_RD64B: PIF RAM to RDRAM
+        let mut session = guest.video().idle().boot();
+        assert!(session.attach_renderer(Renderer::new().unwrap()));
+        assert_eq!(
+            session.run_field(ControllerState::default()),
+            CartridgeField::Field
+        );
+
+        let words = |color: u32| color.to_be_bytes().repeat(16);
+        assert_eq!(
+            session.machine().observe_bytes(PhysicalAddress(FB), 192),
+            Some(
+                [words(SECOND), words(FIRST), words(SECOND)]
+                    .concat()
+                    .as_slice()
+            )
+        );
+    }
+
+    #[test]
+    fn ai_dma_is_the_first_observer_of_a_fill() {
+        // The AI's only buffer follows a fill and its DP interrupt, with no
+        // CPU load of the framebuffer between, and plays the fill: each
+        // frame is the color's two pixels as left and right samples.
+        const COLOR: u32 = 0x1234_8765;
+        const FRAMES: u32 = 100;
+        let mut guest = Guest::default().fill(COLOR);
+        guest.code.extend(WAIT_FOR_DP);
+        guest.code.push(0x3c08_a450); // lui t0, AI
+        for (offset, value) in [
+            (0x10, PCM_DACRATE),
+            (0x14, 15),
+            (0x08, 1), // AI_CONTROL: DMA on
+            (0x00, FB),
+            (0x04, 4 * FRAMES),
+        ] {
+            guest.code.extend(store(offset, value));
+        }
+        guest.code.extend([
+            // An empty FIFO interrupts on submission. Wait for AI_LEN
+            // to reach zero after the last sample before enabling video.
+            0x8d09_0004, // lw t1, AI_LEN(t0)
+            0x1520_fffe, // bnez t1, poll
+            0,
+        ]);
+        let mut session = guest.video().idle().boot();
+        assert!(session.attach_renderer(Renderer::new().unwrap()));
+        let played: Vec<[i16; 2]> = pcm_fields(&mut session, 2)
+            .into_iter()
+            .flatten()
+            .flat_map(|batch| batch.samples)
+            .collect();
+        assert_eq!(played, vec![[0x1234, 0x8765_u16 as i16]; FRAMES as usize]);
+    }
+
+    #[test]
+    fn a_playing_ai_buffer_reads_a_fill_over_its_unread_frames() {
+        // The AI starts a silent buffer at the framebuffer, then a fill
+        // covers it while it plays. The guest records AI_LEN right after
+        // the DP interrupt: every frame after that point (AI_LEN rounds up
+        // to eight bytes, so possibly one more) plays the fill. The fill
+        // joins no deferred output while the AI's unread frames overlap it.
+        const COLOR: u32 = 0x1234_8765;
+        const FRAMES: u32 = 1000;
+        let mut guest = Guest::default();
+        guest.code.push(0x3c08_a450); // lui t0, AI
+        for (offset, value) in [
+            (0x10, PCM_DACRATE),
+            (0x14, 15),
+            (0x08, 1), // AI_CONTROL: DMA on
+            (0x00, FB),
+            (0x04, 4 * FRAMES),
+        ] {
+            guest.code.extend(store(offset, value));
+        }
+        let mut guest = guest.fill(COLOR);
+        guest.code.extend(WAIT_FOR_DP);
+        guest.code.extend([
+            0x3c08_a450,         // lui t0, AI
+            0x8d09_0004,         // lw t1, AI_LEN(t0)
+            0x3c0a_a000,         // t2 = uncached RDRAM
+            0xad49_0000 | REPLY, // sw t1, REPLY(t2)
+            // Wait for the buffer to end before enabling video, as
+            // `ai_dma_is_the_first_observer_of_a_fill` does.
+            0x8d09_0004, // poll: lw t1, AI_LEN(t0)
+            0x1520_fffe, // bnez t1, poll
+            0,
+        ]);
+        let mut session = guest.video().idle().boot();
+        assert!(session.attach_renderer(Renderer::new().unwrap()));
+        let played: Vec<[i16; 2]> = pcm_fields(&mut session, 2)
+            .into_iter()
+            .flatten()
+            .flat_map(|batch| batch.samples)
+            .collect();
+        assert_eq!(played.len(), FRAMES as usize);
+        let remaining = session
+            .machine()
+            .observe_bytes(PhysicalAddress(REPLY), 4)
+            .map(|bytes| u32::from_be_bytes(bytes.try_into().unwrap()) / 4)
+            .unwrap();
+        // Frames read between the submission and the interrupt may hold
+        // either value; the rest must not see RAM from before the fill.
+        let read = (FRAMES - remaining) as usize;
+        assert!(read > 0, "the buffer started before the fill completed");
+        assert!(
+            remaining > 0,
+            "the buffer was still playing at the interrupt"
+        );
+        assert_eq!(
+            played[read..],
+            vec![[0x1234, 0x8765_u16 as i16]; FRAMES as usize - read]
+        );
+    }
+
+    #[test]
+    fn a_queued_ai_buffer_reads_a_fill_that_completes_before_it_starts() {
+        // A silent buffer plays elsewhere while a second one waits in the
+        // AI's queue at the framebuffer. A fill covers the queued buffer and
+        // completes while the first still plays, so the whole queued buffer
+        // plays the fill. The fill joins no deferred output while the
+        // queued buffer overlaps it.
+        const COLOR: u32 = 0x1234_8765;
+        const ACTIVE: u32 = 0x4000;
+        const ACTIVE_FRAMES: u32 = 200;
+        const QUEUED_FRAMES: u32 = 100;
+        let mut guest = Guest::default();
+        guest.code.push(0x3c08_a450); // lui t0, AI
+        for (offset, value) in [
+            (0x10, PCM_DACRATE),
+            (0x14, 15),
+            (0x08, 1), // AI_CONTROL: DMA on
+            (0x00, ACTIVE),
+            (0x04, 4 * ACTIVE_FRAMES),
+            (0x00, FB),
+            (0x04, 4 * QUEUED_FRAMES),
+        ] {
+            guest.code.extend(store(offset, value));
+        }
+        let mut guest = guest.fill(COLOR);
+        guest.code.extend(WAIT_FOR_DP);
+        guest.code.extend([
+            0x3c08_a450,         // lui t0, AI
+            0x8d09_0004,         // lw t1, AI_LEN(t0)
+            0x3c0a_a000,         // t2 = uncached RDRAM
+            0xad49_0000 | REPLY, // sw t1, REPLY(t2)
+            // Wait for both buffers to end before enabling video.
+            0x8d09_0004, // poll: lw t1, AI_LEN(t0)
+            0x1520_fffe, // bnez t1, poll
+            0,
+        ]);
+        let mut session = guest.video().idle().boot();
+        assert!(session.attach_renderer(Renderer::new().unwrap()));
+        let played: Vec<[i16; 2]> = pcm_fields(&mut session, 2)
+            .into_iter()
+            .flatten()
+            .flat_map(|batch| batch.samples)
+            .collect();
+        // AI_LEN still counted the first buffer at the interrupt: more
+        // frames than the queued buffer holds.
+        let remaining = session
+            .machine()
+            .observe_bytes(PhysicalAddress(REPLY), 4)
+            .map(|bytes| u32::from_be_bytes(bytes.try_into().unwrap()) / 4)
+            .unwrap();
+        assert!(
+            (QUEUED_FRAMES + 1..ACTIVE_FRAMES).contains(&remaining),
+            "{remaining} frames left"
+        );
+        let silent = vec![[0, 0]; ACTIVE_FRAMES as usize];
+        let fill = vec![[0x1234, 0x8765_u16 as i16]; QUEUED_FRAMES as usize];
+        assert_eq!(played, [silent, fill].concat());
     }
 }
 

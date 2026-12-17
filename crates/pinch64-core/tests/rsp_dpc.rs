@@ -17,8 +17,19 @@ use pinch64_core::{
 const ENTRY: u64 = 0xffff_ffff_b000_1000;
 const LOADER_WORDS: u64 = 20;
 const BEFORE_READBACK: u64 = ENTRY + 4 * LOADER_WORDS;
-/// CPU loads of DMEM words 0 and 4 into a0 and a1 and MI_INTR into a2.
-const READBACK: [u32; 4] = [0x8de4_0000, 0x8de5_0004, 0x3c18_a430, 0x8f06_0008];
+/// CPU loads of DMEM words 0 and 4 into a0 and a1 and, after the time that
+/// a short command list and its SyncFull drain occupy the DPC (at most 128
+/// ticks), MI_INTR into a2.
+const READBACK: [u32; 8] = [
+    0x8de4_0000,
+    0x8de5_0004,
+    0x3c18_a430,
+    0x2419_002d, // addiu t9, zero, 45
+    0x2739_ffff, // wait: addiu t9, t9, -1 (three ticks per pass)
+    0x1720_fffe, // bne t9, zero, wait
+    0,
+    0x8f06_0008,
+];
 const DONE: u64 = BEFORE_READBACK + 4 * READBACK.len() as u64;
 
 fn mtc0(rt: u32, register: u32) -> u32 {
@@ -161,11 +172,13 @@ fn the_rsp_submits_an_xbus_list_through_its_dpc_registers() {
     );
     assert_eq!(run_cpu(&mut machine, DONE).exit, ExecutionExit::ReachedPc);
     let cpu = machine.observe_cpu();
-    assert_eq!(cpu.register(4), Some(0x110), "CURRENT equals END");
+    // The fetch reaches CURRENT 56 ticks after it begins (dp/intake.rs), so
+    // the MFC0 right after END still reads START.
+    assert_eq!(cpu.register(4), Some(0x100), "CURRENT still at START");
     assert_eq!(
         cpu.register(5),
-        Some(0x81),
-        "only CBUF_READY and XBUS remain after SYNC_FULL"
+        Some(0x1a9),
+        "the fetch is in flight: DMA_BUSY, CBUF_READY, PIPE_BUSY and START_GCLK"
     );
     assert_eq!(cpu.register(6).unwrap() & 1 << 5, 1 << 5, "MI DP");
 }
@@ -356,5 +369,5 @@ fn an_rsp_submitted_fill_needs_a_renderer_and_holds_until_completion() {
     );
     assert_eq!(machine.observe_cpu().time, before);
     assert_eq!(run_cpu(&mut machine, DONE).exit, ExecutionExit::ReachedPc);
-    assert_eq!(machine.observe_cpu().register(4), Some(0x110));
+    assert_eq!(machine.observe_cpu().register(4), Some(0x100));
 }

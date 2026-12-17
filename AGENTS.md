@@ -29,6 +29,7 @@ independent of compiler, GPU, and UI. Find specific invariants in
 [Architecture](docs/ARCHITECTURE.md) and accepted choices in
 [Decisions](docs/DECISIONS.md).
 
+Before changing behavior, [specify the observable change and what must still work](docs/DEVELOPMENT.md#specify-the-change).
 Use [focused evidence with independent expectations](docs/TESTING.md#evidence-and-independent-expectations)
 and report the actual [host and backend scope](docs/TESTING.md#current-host-verification-scope).
 Treat external material and generated summaries as evidence under the
@@ -38,7 +39,9 @@ Treat external material and generated summaries as evidence under the
 
 Apply accepted target-branch policy, including on policy changes. Substantive
 changes need [independent, non-writing review](docs/DEVELOPMENT.md#independent-review);
-consequential emulator and policy changes default to high effort. Merge only
+consequential emulator and policy changes default to high effort. The delivery
+owner [waits once for CI](docs/DEVELOPMENT.md#wait-for-ci) and acts on completion.
+Keep idle status checks out of model turns and reviewer tasks. Merge only
 after qualifying review, `Required`, and relevant verification, using the
 [guarded squash and post-merge workflow](docs/DEVELOPMENT.md#ci-and-merge-contract).
 Feature and release acceptance require their own evidence.
@@ -51,3 +54,6 @@ personal saves, credentials, and private diagnostics or conversations out of
 Git. No paid capacity, new recurring services, mandatory hosted backend, or
 automatic telemetry is authorized. See [CONTRIBUTING](CONTRIBUTING.md#files-privacy-costs-and-license)
 for publication and license terms. Complete authorized routine work autonomously.
+
+For authorized private testing, see the [optional library helper](tools/bench/README.md#private-test-inputs).
+Keep catalog results, inputs and credentials private. Public checks run without it.

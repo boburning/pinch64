@@ -61,10 +61,11 @@ bool pickerReady(QQuickWindow *window, QObject *dialog, QWindow *previous = null
             || (focused && focused != window && focused != previous));
 }
 
-bool visibleFocus(QQuickItem *control)
+bool visibleFocus(QQuickItem *control, const QQuickItem *viewport = nullptr)
 {
     const auto *ring = control->findChild<QQuickItem *>(QStringLiteral("focusRing"));
-    return control->hasActiveFocus() && ring && ring->isVisible();
+    return control->hasActiveFocus() && ring && ring->isVisible()
+        && (!viewport || viewport->boundingRect().contains(ring->mapRectToItem(viewport, ring->boundingRect())));
 }
 
 qsizetype nonzeroAudioBytes(const QString &path)
@@ -92,6 +93,62 @@ void press(QQuickItem *button)
     auto *action = accessible->actionInterface();
     QVERIFY(action && action->actionNames().contains(QAccessibleActionInterface::pressAction()));
     action->doAction(QAccessibleActionInterface::pressAction());
+}
+
+void pickerClosed(QQuickWindow *window, QObject *dialog)
+{
+    QTRY_VERIFY(!dialog->property("visible").toBool());
+    if (QGuiApplication::platformName() == QStringLiteral("offscreen"))
+        window->requestActivate();
+    QTRY_COMPARE(QGuiApplication::focusWindow(), window);
+}
+
+void verifySetupFocus(QQuickWindow *window, QQuickItem *button)
+{
+    auto *view = item(window, "homeView");
+    QVERIFY(view);
+    // Offscreen can give the button transient focus before the queued
+    // restoration runs. Sending Space then can lose its release.
+    QTRY_VERIFY(!window->property("focusRestorePending").toBool() && visibleFocus(button));
+    QTRY_VERIFY(view->boundingRect().contains(button->mapRectToItem(view, button->boundingRect())));
+}
+
+void cancelSetupPicker(QQuickWindow *window, QObject *picker, QQuickItem *button)
+{
+    press(button);
+    QTRY_VERIFY(pickerReady(window, picker));
+    if (QGuiApplication::platformName() == QStringLiteral("xcb"))
+        QTest::keyClick(QGuiApplication::focusWindow(), Qt::Key_Escape);
+    else
+        QVERIFY(QMetaObject::invokeMethod(picker, "reject"));
+    pickerClosed(window, picker);
+    verifySetupFocus(window, button);
+}
+
+// Retry from the keyboard after cancelling both the picker and a ZIP choice.
+// A retry that falls back to ordinary Open can write saves before Pause.
+void retrySetupOpen(QQuickWindow *window, QQuickItem *button, const QUrl &file)
+{
+    auto *picker = window->findChild<QObject *>(QStringLiteral("gamePicker"));
+    auto *games = item(window, "archiveGames");
+    QVERIFY(picker && games);
+    cancelSetupPicker(window, picker, button);
+
+    const auto archive = QUrl::fromLocalFile(QString::fromLocal8Bit(qgetenv("PINCH64_QT_ZIP_FIXTURE")));
+    QVERIFY(picker->setProperty("selectedFile", archive));
+    QTest::keyClick(window, Qt::Key_Space);
+    QTRY_VERIFY(pickerReady(window, picker));
+    QVERIFY(QMetaObject::invokeMethod(picker, "accept"));
+    pickerClosed(window, picker);
+    QTRY_VERIFY(games->hasActiveFocus());
+    QTest::keyClick(window, Qt::Key_Escape);
+    verifySetupFocus(window, button);
+
+    QVERIFY(picker->setProperty("selectedFile", file));
+    QTest::keyClick(window, Qt::Key_Space);
+    QTRY_VERIFY(pickerReady(window, picker));
+    QVERIFY(QMetaObject::invokeMethod(picker, "accept"));
+    pickerClosed(window, picker);
 }
 
 void verifyRecoveryDescriptions(QQuickWindow *window, QQuickItem *cancel, QQuickItem *replace,
@@ -365,7 +422,7 @@ void Workflow::compactCardConfirmation()
     auto *resume = item(window, "resumeAtCardRiskButton");
     QVERIFY(dialog && warning && stay && resume);
     QVERIFY(warning->setProperty("text", QStringLiteral(
-        "The game may format Card 1 on controller 1 and erase its existing saves.")));
+        "Can’t verify Card 1 on controller 1. The game may erase saves or format the card.")));
     QVERIFY(QMetaObject::invokeMethod(dialog, "open"));
     QTRY_VERIFY(visibleFocus(stay));
     QVERIFY(!resume->isEnabled());
@@ -1650,14 +1707,16 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
 #endif
     QVERIFY(pulls.value("low_at_step_start").toInteger(-1) >= 0);
     const auto pacing = session.value("worker_pacing").toObject();
-    QCOMPARE(pacing.size(), 7);
-    for (const auto *key : {"requests", "late_requests", "rebases", "max_late_ns", "work_ns",
+    QCOMPARE(pacing.size(), 8);
+    for (const auto *key : {"requests", "guest_ticks", "late_requests", "rebases", "max_late_ns",
+                           "work_ns",
                            "requested_wait_ns", "elapsed_wait_ns"}) {
         QVERIFY2(pacing.value(QLatin1StringView(key)).toInteger(-1) >= 0, key);
     }
     const auto requests = pacing.value("requests").toInteger();
     const auto lateRequests = pacing.value("late_requests").toInteger();
     QVERIFY(player.fields() > 0);
+    QCOMPARE(pacing.value("guest_ticks").toInteger(-1), qint64(player.guestTicks()));
     QVERIFY(qulonglong(requests) >= player.fields());
     QVERIFY(requests >= lateRequests);
     QVERIFY(lateRequests >= pacing.value("rebases").toInteger());
@@ -2475,22 +2534,11 @@ void Workflow::openPausedAndCopySaves()
     auto *pakFeedback = item(window, "pakFeedback");
     QVERIFY(openPaused && picker && games && copyButton && copyPicker && resume && view
         && paksButton && closePaks && pakFeedback);
-    const bool xcb = QGuiApplication::platformName() == QStringLiteral("xcb");
-    const auto pickerClosed = [window](QObject *dialog) {
-        QTRY_VERIFY(!dialog->property("visible").toBool());
-        if (QGuiApplication::platformName() == QStringLiteral("offscreen"))
-            window->requestActivate();
-        QTRY_COMPARE(QGuiApplication::focusWindow(), window);
-    };
 
     QSignalSpy phaseChanges(&player, &PlayerModel::phaseChanged);
     press(item(window, "gameSetupButton"));
     QTRY_VERIFY(openPaused->isVisible());
-    QVERIFY(picker->setProperty("selectedFile", archive));
-    press(openPaused);
-    QTRY_VERIFY(pickerReady(window, picker));
-    QVERIFY(QMetaObject::invokeMethod(picker, "accept"));
-    pickerClosed(picker);
+    retrySetupOpen(window, openPaused, archive);
     QTRY_COMPARE(player.pending(), PlayerModel::Choosing);
     QTRY_VERIFY(games->hasActiveFocus());
     QCOMPARE(player.archiveGames(), (QStringList{QStringLiteral("alternate.z64"), QStringLiteral("fill-input.z64")}));
@@ -2559,7 +2607,7 @@ void Workflow::openPausedAndCopySaves()
     QTRY_VERIFY(pickerReady(window, copyPicker));
     QVERIFY(copyPicker->setProperty("selectedFolder", QUrl::fromLocalFile(recovery.path())));
     QVERIFY(QMetaObject::invokeMethod(copyPicker, "accept"));
-    pickerClosed(copyPicker);
+    pickerClosed(window, copyPicker);
     QTRY_VERIFY(player.copyFeedback().contains(QStringLiteral("Pinch64-copy-1")));
     QTRY_VERIFY(visibleFocus(copyButton));
     QCOMPARE(player.pending(), PlayerModel::None);
@@ -2595,21 +2643,23 @@ void Workflow::openPausedAndCopySaves()
     QVERIFY(player.clearControllerOverrides());
 
     // Dismissing a paused picker must allow the next ordinary open to play.
-    press(openPaused);
-    QTRY_VERIFY(pickerReady(window, picker));
-    if (xcb)
-        QTest::keyClick(QGuiApplication::focusWindow(), Qt::Key_Escape);
-    else
-        QVERIFY(QMetaObject::invokeMethod(picker, "reject"));
-    pickerClosed(picker);
+    cancelSetupPicker(window, picker, openPaused);
     QCOMPARE(player.phase(), PlayerModel::Home);
     QCOMPARE(player.pending(), PlayerModel::None);
 
+    // A new request from outside the picker has no setup button to return to.
+    auto *open = item(window, "openGameButton");
+    QVERIFY(open);
+    player.openGame(archive);
+    QTRY_VERIFY(games->hasActiveFocus());
+    QTest::keyClick(window, Qt::Key_Escape);
+    QTRY_VERIFY(visibleFocus(open));
+
     QVERIFY(picker->setProperty("selectedFile", fixture));
-    press(item(window, "openGameButton"));
+    press(open);
     QTRY_VERIFY(pickerReady(window, picker));
     QVERIFY(QMetaObject::invokeMethod(picker, "accept"));
-    pickerClosed(picker);
+    pickerClosed(window, picker);
     QTRY_COMPARE_WITH_TIMEOUT(player.phase(), PlayerModel::Playing, 15000);
     QTRY_VERIFY_WITH_TIMEOUT(player.fields() > 0, 15000);
     // The raw image shares the ZIP member's choice from the first guest write.
@@ -2684,6 +2734,9 @@ void Workflow::restartGame()
         const auto report = QJsonDocument::fromJson(player.diagnosticReport(window).toUtf8()).object();
         return report.value("session").toObject();
     };
+    const auto guestTicks = [](const QJsonObject &session) {
+        return session.value("worker_pacing").toObject().value("guest_ticks");
+    };
     const auto pausedSession = sessionDiagnostic();
     const auto pausedCpu = pausedSession.value("native_cpu");
     verifyNativeCpu(pausedCpu, true);
@@ -2693,6 +2746,7 @@ void Workflow::restartGame()
     QVERIFY(measured.value("sustained_over_budget").isBool());
     const auto pausedTicks = player.guestTicks();
     QVERIFY(pausedTicks > 0);
+    QCOMPARE(guestTicks(pausedSession).toInteger(-1), qint64(pausedTicks));
 
     auto *progress = item(window, "progressButton");
     auto *close = item(window, "closeProgressButton");
@@ -2741,6 +2795,7 @@ void Workflow::restartGame()
     QCOMPARE(player.pending(), PlayerModel::None);
     const auto restartedSession = sessionDiagnostic();
     QVERIFY(restartedSession.value("worker_window").isUndefined());
+    QCOMPARE(guestTicks(restartedSession).toInteger(-1), qint64(0));
     verifyNativeCpu(restartedSession.value("native_cpu"), false);
     QCOMPARE(player.guestTicks(), qulonglong(0));
     QCOMPARE(readSave(), expectedSave);
@@ -2758,7 +2813,9 @@ void Workflow::restartGame()
     QTRY_COMPARE(player.phase(), PlayerModel::Paused);
     const auto restartedTicks = player.guestTicks();
     QVERIFY(restartedTicks > 0);
-    const auto restartedCpu = sessionDiagnostic().value("native_cpu");
+    const auto continuedSession = sessionDiagnostic();
+    QCOMPARE(guestTicks(continuedSession).toInteger(-1), qint64(restartedTicks));
+    const auto restartedCpu = continuedSession.value("native_cpu");
     verifyNativeCpu(restartedCpu, true, true);
     press(progress);
     QTRY_VERIFY(visibleFocus(close));
@@ -3027,16 +3084,13 @@ void Workflow::rejectedEepromWrite()
         press(button);
         QTRY_VERIFY(pickerReady(window, picker));
         QVERIFY(QMetaObject::invokeMethod(picker, "accept"));
-        QTRY_VERIFY(!picker->property("visible").toBool());
-        if (QGuiApplication::platformName() == QStringLiteral("offscreen"))
-            window->requestActivate();
-        QTRY_COMPARE(QGuiApplication::focusWindow(), window);
+        pickerClosed(window, picker);
     };
 
     press(item(window, "gameSetupButton"));
     auto *openBuffered = item(window, "openBufferedButton");
     QTRY_VERIFY(openBuffered && openBuffered->isVisible());
-    pickGame(openBuffered, game);
+    retrySetupOpen(window, openBuffered, game);
     QTRY_COMPARE_WITH_TIMEOUT(player.phase(), PlayerModel::Paused, 15000);
     QTRY_VERIFY(visibleFocus(resume));
     QCOMPARE(player.guestTicks(), qulonglong(0));
@@ -3104,6 +3158,11 @@ void Workflow::rejectedEepromWrite()
     QTRY_VERIFY(visibleFocus(open) && error->isVisible() && error->height() > 0);
     QTRY_VERIFY(view->boundingRect().contains(open->mapRectToItem(view, open->boundingRect())));
     QTRY_VERIFY(view->boundingRect().contains(error->mapRectToItem(view, error->boundingRect())));
+
+    // The old error must not redirect a cancelled retry to ordinary Open.
+    cancelSetupPicker(window, picker, openBuffered);
+    QCOMPARE(player.pending(), PlayerModel::None);
+    QVERIFY(refusedPhases.isEmpty() && player.problem().contains(QStringLiteral("EEPROM")));
 }
 
 void Workflow::closeWithExternallyEditedProgress_data()
@@ -3664,7 +3723,7 @@ void Workflow::createControllerCards()
     QVERIFY(viewport);
     const auto resultInView = [&](QQuickItem *button) {
         const auto clip = viewport->boundingRect();
-        return visibleFocus(button) && feedback->isVisible() && feedback->height() > 0
+        return visibleFocus(button, viewport) && feedback->isVisible() && feedback->height() > 0
             && clip.contains(button->mapRectToItem(viewport, button->boundingRect()))
             && clip.contains(feedback->mapRectToItem(viewport, feedback->boundingRect()));
     };
@@ -3700,6 +3759,11 @@ void Workflow::createControllerCards()
     QTRY_VERIFY(window->property("setupFeedback").toString().contains(QStringLiteral("No unused card")));
     QTRY_VERIFY(resultInView(create));
     QCOMPARE(paks.entryList({QStringLiteral("*.mpk")}, QDir::Files).size(), 4);
+    // With feedback visible the next action must still be reachable.
+    QTest::keyClick(window, Qt::Key_Tab);
+    QTRY_VERIFY(visibleFocus(importSave, viewport));
+    QTest::keyClick(window, Qt::Key_Backtab);
+    QTRY_VERIFY(resultInView(create));
     // All numbered slots are full. The default picker must still offer
     // verified history and restore it to the bound game, not a free slot.
     // Known release identity only. The card and owner are test fixtures.
@@ -3743,6 +3807,14 @@ void Workflow::createControllerCards()
     QTRY_VERIFY2(resultInView(importCard), qPrintable(QStringLiteral("viewport %1, action top %2, feedback bottom %3")
         .arg(viewport->height()).arg(importCard->mapToItem(viewport, QPointF()).y())
         .arg(feedback->mapRectToItem(viewport, feedback->boundingRect()).bottom())));
+    // Reflow the same result without relying on another focus change.
+    const auto narrowWidth = feedback->width();
+    window->resize(720, 480);
+    QTRY_VERIFY(feedback->width() > narrowWidth);
+    QTRY_VERIFY(resultInView(importCard));
+    window->resize(420, 400);
+    QTRY_COMPARE(feedback->width(), narrowWidth);
+    QTRY_VERIFY(resultInView(importCard));
     for (const auto &path : {active, retained}) {
         QFile file(path);
         QVERIFY(file.open(QIODevice::ReadOnly));
@@ -3763,7 +3835,7 @@ void Workflow::createControllerCards()
     auto *cancel = item(window, "cancelRecoveryButton");
     auto *replace = item(window, "replaceRecoveryButton");
     QVERIFY(restore && restorePicker && confirm && cancel && replace);
-    for (auto *action : {restore, importCard}) {
+    for (auto *action : {restore, importCard, importSave}) {
         QVERIFY(action->width() <= action->parentItem()->width());
         QVERIFY(action->height() >= action->property("implicitContentHeight").toReal());
     }

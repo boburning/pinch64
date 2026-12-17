@@ -7,7 +7,7 @@ This guide owns setup and delivery. Start at the step you need.
 | Set up a checkout | [Headless smoke test](#bootstrap-and-build-inputs), [portable development](#portable-local-and-cloud-development), [renderer fixtures](#parallel-rdp-fixtures) |
 | Select, claim or resume work | [Work tracking](#work-tracking-and-integration), [claim and handoff](#claim-and-hand-off-a-slice), [recover interruption](#recover-interruption) |
 | Evaluate a change | [Evidence-first work](#evidence-first-work), [tradeoffs and authority](#resolving-tradeoffs), [instruction trust](#instruction-trust-and-policy-changes) |
-| Deliver a PR | [Independent review](#independent-review), [CI and guarded merge](#ci-and-merge-contract), [post-merge checks and cleanup](#complete-a-merged-pr) |
+| Deliver a PR | [Independent review](#independent-review), [wait for CI](#wait-for-ci), [guarded merge](#ci-and-merge-contract), [post-merge checks and cleanup](#complete-a-merged-pr) |
 
 [Architecture](ARCHITECTURE.md) owns machine and host contracts.
 [Testing](TESTING.md) owns qualification and evidence. The
@@ -333,7 +333,9 @@ verification, and merge details in the PR record. Update acceptance in the ownin
 issue and link the record if a PR cross-reference does not already point to it.
 Use the [documentation index](README.md) to find the owner of changed behavior.
 Update that document when a public command, architectural contract, support
-claim or required check changes. Check affected links and examples during
+claim or required check changes. When a change invalidates a repository
+[skill](SKILLS.md#authoring-and-maintenance), correct the affected workflow
+alongside its source. Check affected links and examples during
 review, and record runtime evidence in the owning PR or issue with its host,
 workload and limits. Keep historical evidence tied to its original inputs.
 
@@ -361,11 +363,71 @@ the accepted behavior and record the remaining gap on its owning issue.
 
 For a long-lived parent, coordinate one editor for a short **Current work**
 section in its body. Link live claims and PRs, the latest evidence relevant to
-acceptance and outstanding blockers. Keep earlier evidence in its existing
-threads. On pause or handoff, update the claim or PR with the candidate and the
-next useful action. Check recent branch, PR and CI activity before treating a
-claim as stale. Coordinate takeover in the issue, or continue an independent
-slice while ownership is uncertain.
+acceptance and outstanding blockers. When several deliveries share one checkbox,
+name each affected criterion and link its evidence and remaining check here.
+Keep earlier evidence in its existing threads. On pause or handoff, update
+the claim or PR with the candidate and the next useful action. Check recent
+branch, PR and CI activity before treating a claim as stale. Coordinate
+takeover in the issue, or continue an independent slice while ownership is
+uncertain.
+
+#### Check relationships before claiming work
+
+Read the child's acceptance criteria and parent scope. Check the parent's
+other children for overlap and the child's prerequisites for readiness.
+When a client omits relationships or cannot use GraphQL, use GitHub REST
+with the runner's existing access. For example, in a shell with GitHub CLI,
+replace the example numbers with the issue and its returned parent.
+
+```sh
+issues=repos/boburning/pinch64/issues
+gh api "$issues/1264/parent" --jq .html_url
+gh api --paginate "$issues/15/sub_issues" --jq '.[].html_url'
+gh api --paginate "$issues/1264/dependencies/blocked_by" --jq '.[] | [.html_url, .state, .state_reason]'
+gh api --paginate "$issues/1264/dependencies/blocking" --jq '.[].html_url'
+```
+
+`blocked_by` lists prerequisites. `blocking` lists downstream work. Follow
+the returned repository and issue number across repositories. Use all pages.
+A successful empty list differs from a failed or incomplete read. If a link
+is uncertain, check from the other end or ask a runner with access to verify
+it before relying on it. Check the needed outcome even for closed blockers,
+especially duplicates and work closed as not planned.
+
+#### Finish the claimed outcome
+
+Name the observable result and the check that will prove it in the claim.
+Use `Refs #…` while acceptance remains open. If verification must happen after
+merge, avoid automatic closure and request [Verification](#project-status-labels).
+Record the merged revision, environment and result against each criterion on
+the issue. Distinguish demonstrated, partial, unverified and contradicted
+outcomes in plain language. Reuse results while their assumptions hold.
+Recheck affected evidence when the contract, inputs or implementation change.
+For a remaining gap, identify the next check and the runner or
+hardware needed. Once satisfied, close the child as completed, confirm the
+close reason and recheck downstream work. Assess the parent's own criteria
+before closing it, even when every child has closed.
+
+If a write times out, reread the affected state before retrying. Confirm
+relationship edits from both ends. If access is missing, hand off the issue
+URL, evidence and exact pending action to a runner with access. Distinguish
+a requested change from a verified result.
+
+Prefer finishing an existing claim you can advance over starting unrelated
+work. Before switching away from unmet criteria, update the claim with the
+reason, evidence so far, remaining check and who can resume it or what will
+unblock it. Reuse an accurate handoff. A higher priority, unavailable host or
+another active owner can justify moving on. Leave independent work available.
+
+When comparing delivery across runners, use the distinct session name in
+claims and handoffs. For the same time window, report accepted issue outcomes
+with evidence links, merged PRs, elapsed claim-to-acceptance time and outstanding
+verification with its age and blocker. Count a completed issue once, separate
+shared and unknown ownership, and list reopened work separately. Exclude
+administrative closures and keep parent rollups separate from children.
+Show unfinished claims even without a PR. Use elapsed time as calendar time,
+including waits. Compare similar scopes and flag missing timestamps instead
+of inferring effort or authorship from a shared account.
 
 ### Project status labels
 
@@ -377,20 +439,46 @@ the newest remaining status label wins. Labels on pull requests have no effect.
 The Project owns status. To repeat a request whose label is already present,
 remove and re-add it. Backlog and Done have no labels.
 
-The remaining label is the last applied request, and it is the only status
-that runners without Project access can read. Keep it accurate: request moves
+The remaining label is the last applied request. For observed values without
+Project access, read the [Project snapshot](#project-snapshot). Request moves
 through labels even when you can edit the Project, and after a direct Project
 change, replace or remove the label in the same step. To check a request, read
-the issue's latest `Project status` run. Success logs the Status that the
-Project holds; a failed run leaves the label in place and needs a re-run or a
-repair. Ignore the issue's native status (the REST `status` field): Pinch64 does
-not use it, and it does not follow the Project.
+the `Sync Project status` job in the issue's latest relevant run. Check its
+read-back for the applied Status. If only `Publish Project snapshot` failed,
+refresh the snapshot without repeating the move. Ignore the native REST
+`status` field, which is independent of the Project.
 
 Project #3's own workflows add new issues with the default Backlog Status and set
 Done when an issue closes; "Auto-close issue" closes an issue whose card is set to
 Done. No other native workflow should change Status. Done means closed. The
 close reason records the outcome: completed, not planned, or duplicate. Close the
 issue with the right reason; do not set Done, which closes it as completed.
+
+#### Project snapshot
+
+Read [project.json](https://github.com/boburning/pinch64/blob/project-snapshot/project.json)
+on the generated `project-snapshot` branch through a repository connector or with
+`gh api 'repos/boburning/pinch64/contents/project.json?ref=project-snapshot' --jq .content | base64 -d`.
+Schema 1 maps issue numbers
+under `issues` to the observed single-select Status, Priority and Size. A null
+value means unset or unavailable. Only nonarchived public Pinch64 issue cards
+are included. A missing card gives no evidence of status. Check claims, dependencies,
+acceptance and recent changes on live issues and PRs before starting work.
+
+Compare UTC `read_started_at` with the last relevant change. A newer request,
+failed export or missing card leaves the current state unknown. An opening
+event can precede auto-add. Direct board changes do not trigger a refresh.
+After a board edit or when freshness matters, run **Project status** on
+`main` (`gh workflow run project-status.yml --ref main`) and check the new
+timestamp and values, or query the Project directly. If neither is available,
+report the snapshot time and uncertainty. Never infer a claim from the snapshot.
+
+Opening an issue, successful status reconciliation, changes to the exporter
+or workflow on main, and manual dispatch trigger a serialized full read.
+The read requires a public Project. A separate step publishes only the JSON
+with the workflow token. Failed reads leave the previous snapshot intact.
+Treat the branch as generated public history. Do not edit it or put private
+planning data in the exported fields.
 
 #### Project status workflow maintenance
 
@@ -415,9 +503,9 @@ only the `project` scope; GitHub Apps and the workflow's own token cannot write 
 a user-owned Project. The owner accepted a token without an expiry date (#52)
 to avoid scheduled manual rotation. Its only scope is `project` and only `main`
 workflows can read it, but a leaked copy stays valid until revoked. Do not store
-it as a repository secret, broaden its scopes, or reuse it elsewhere. Each run
-reports the token's scopes and expiry from response headers and warns about extra
-scopes. If a replacement token has an expiry, the run also warns within 14 days of
+it as a repository secret, broaden its scopes, or reuse it elsewhere.
+The `Sync Project status` job reports the token's scopes and expiry from
+response headers and warns about extra scopes. If a replacement token has an expiry, the run also warns within 14 days of
 it, and the owner replaces the token before then. Revoke and replace the token if
 it may have leaked.
 
@@ -485,12 +573,40 @@ has labels.
 
 ## Evidence-first work
 
-Before a behavioral change, identify the accepted outcome, affected owner/contracts,
-scope exclusions, and evidence that would distinguish success from a plausible but
-incorrect implementation. Use the existing issue/PR; a small change needs only a
-short explanation. Identify the source of expected behavior before deriving tests
-from new code. An illustrative API in the plan or a model's recollection does not
-establish an implemented capability or a hardware requirement.
+### Specify the change
+
+Before a behavioral change, start with the affected [contract](README.md#find-the-affected-subsystem)
+and its checks. In the existing issue or PR identify the owner, scope,
+exclusions, observable outcome and a check that would catch a plausible
+wrong result. Link existing answers. A sentence can suffice for a small
+change. Routine edits need no separate specification.
+
+- **Feature.** Describe the starting conditions, action and expected
+  response, including failure or recovery where relevant.
+- **Repair.** Contrast the observed defect with the independently expected
+  result. Name adjacent behavior that must survive and exercise it too.
+- **Shared interface.** Settle the [observable obligations](ARCHITECTURE.md#shared-interfaces)
+  before either side relies on a new assumption. Independent work can proceed
+  against the same agreed version.
+- **Experiment.** State the hypothesis, protected behavior, comparison and
+  what would change the decision or end the trial. A supported decision to
+  stop can finish the investigation. Performance or release claims still
+  need their own evidence under [tradeoffs](#resolving-tradeoffs).
+
+Keep accepted behavior in its versioned subsystem guide and
+[executable checks](TESTING.md#check-the-changed-and-preserved-behavior).
+Keep proposals, temporary plans and delivery evidence in the issue or PR.
+If a discovery changes only the approach, revise the plan. If it challenges
+intent, explain the evidence and proposed change against the original
+requirement, apply [decision authority](#resolving-tradeoffs) and reconcile
+the accepted change with its guide, affected checks and issue criteria.
+Preserve lasting rationale in the owning guide or decision record.
+
+### Establish the expectation
+
+Identify the source of expected behavior before deriving tests from new code.
+An illustrative API in the plan or a model's recollection does not establish
+an implemented capability or a hardware requirement.
 
 For consequential original engineering, check the relevant established solutions
 and the project's previous experiments before choosing an approach. Follow the
@@ -650,7 +766,10 @@ criteria, exact candidate and base, diff, relevant contracts and decisions,
 available checks and their results, and known gaps. Keep the packet proportional
 and let the reviewer inspect further source. Link durable source and results
 directly so the reviewer can inspect them without the implementation transcript.
-Examine the actual changes and evidence. Look for concrete defects, counterexamples,
+Compare each claimed outcome and preservation requirement with the accepted
+contract, actual diff and evidence. Challenge any change of intent or lost
+scenario. Separate defects in the proposed delivery from wider acceptance
+still open on the issue. Look for concrete defects, counterexamples,
 and unsupported assumptions, and independently derive consequential expected results.
 Question abstractions without a current consumer, and check that superseded
 paths and duplicate documentation are removed where compatibility permits.
@@ -664,12 +783,19 @@ assessment, and required hardware or runtime evidence must stand on its own.
 **Repair and reassessment.** Resolve material correctness, safety, compatibility,
 data-loss, architectural, acceptance, and maintainability findings before merge,
 by repair or evidence that addresses the concern. Preferences, cosmetic changes,
-speculative enhancements, and unrelated opportunities are advisory. Reassess the
-repair delta and affected interactions on the new candidate at the required effort,
-with the same reviewer where practical. Broaden reassessment when a change
-invalidates earlier findings or assumptions. Preserve valid review for
-demonstrably harmless amendments and record why it still applies. Continue review
-while material questions or changed boundaries need assessment.
+speculative enhancements, and unrelated opportunities are advisory.
+
+Judge amendments by their effect on behavior, contracts, verification and
+acceptance. An optional suggestion can lead to a material change. For example,
+changing which results pass a check is material even if the reviewer called
+the suggestion a nit.
+
+Have an independent reviewer reassess material changes and affected interactions
+on the new candidate at the required effort. Use the same reviewer where practical.
+Broaden reassessment when a change invalidates earlier findings or assumptions.
+Preserve valid review for demonstrably harmless amendments and record why it
+still applies. Continue review while material questions or changed boundaries
+need assessment.
 
 **PR record.** Record the accepted policy base, exact reviewed candidate and
 target base, reviewer identity/model, requested native effort, reported effective
@@ -685,13 +811,20 @@ commands, inputs and check selection. `Required` runs on a standard hosted runne
 for PRs, `main` pushes, weekly advisory rechecks, and manual dispatch. It checks
 repository and workflow hygiene, the conformance result parser, formatting, lint,
 build, tests, and dependency policy. On PRs, the [check selector](../tools/ci/select_checks.py)
-can omit native package setup and Rust lint/build/test execution only when the
-complete tested merge diff adds or edits regular Markdown under `docs/` or the
-root `README.md`, `CONTRIBUTING.md`, or `SECURITY.md`. Whitespace, Python tool
-checks, workflow lint, Rust formatting and dependency/advisory policy still run.
+can omit native package setup and Rust lint/build/test execution only for two
+kinds of complete tested merge diff.
+
+- Only additions or edits to regular Markdown under `docs/` or the root
+  `README.md`, `CONTRIBUTING.md`, or `SECURITY.md`.
+- A modification of the existing regular `docs/compatibility.json` alone.
+  The [site tests](../tools/site/test_build.py) validate and render the live
+  inventory. Mixing an inventory edit with any other change runs full CI.
+
+Whitespace, Python tool checks, workflow lint, Rust formatting and
+dependency/advisory policy still run on both paths.
 Unknown inputs, deletions, renames, nonregular files, an unexpected checkout or
 an unavailable diff select the full path. A new build or fixture consumer of an
-allowlisted document must remove that input from the allowlist. All `main`,
+allowlisted file must remove that input from the allowlist. All `main`,
 scheduled and manual runs retain the full integration baseline. This selection
 does not change independent review or feature acceptance.
 
@@ -881,12 +1014,70 @@ worker outputs against the integrated candidate before using them as completion
 evidence.
 
 Run independent review and applicable CI concurrently on a stable candidate when
-practical. Use completion notifications and interruptible waits. Implementation
-owners can progress ready, unrelated work in isolated branches or worktrees while
-review and CI run. Keep active work within coordination and verification capacity.
-Reuse current context and evidence, recording tested inputs and reassessing
-affected interactions after integration. Avoid polling or repeating expensive
-checks when the result cannot change a decision.
+practical. Progress unrelated ready work in isolated branches or worktrees within
+coordination and verification capacity. Reuse current evidence, recording tested
+inputs and reassessing affected interactions after integration. Avoid repeating
+expensive checks when the result cannot change a decision.
+
+### Wait for CI
+
+The implementation owner acts on CI results. Use one interruptible wait per
+PR head. Reviewers and other runners reuse the owner's check evidence.
+Keep the wait in one blocking tool call or a background command that reliably
+wakes its owner on **both** success and failure. Give the outer call enough time,
+including for a client that normally yields early. Avoid model-driven sleep and
+status loops, repeated job listings alongside other work, and a second watch
+while the first is active. Client UI refreshes can continue independently.
+
+Run the [wait command](../tools/ci/wait_for_ci.py) from a trusted checkout
+with Python 3.9+ (`python` on Windows where appropriate). Supply full commit
+IDs. Before merge use the candidate that went to review. After confirming the
+squash, use its actual merge SHA. One main wait can cover several squashes.
+
+```sh
+python3 -I tools/ci/wait_for_ci.py --pr "$number" "$head"
+python3 -I tools/ci/wait_for_ci.py --main "$merge"
+```
+
+- **PR.** On success, finish the [merge checks](#ci-and-merge-contract)
+  promptly. Verify independent review, the current target, protections, threads,
+  selected work and applicable optional checks before the exact-head squash.
+  A wait never grants merge authority. An unrelated pending `main` push adds no
+  gate. A known integration failure still blocks dependent work.
+- **Main.** The command follows the squash's automatic push, or the current
+  tip for a group. A missing or canceled run can give way to a newer push.
+  A later push cannot hide a completed result on the watched commit.
+  Record the successful `Required` attempt and tested commit. A descendant
+  needs positive ancestry evidence for each supplied merge. A canceled run
+  verifies nothing. Coordinate one owner for overlapping waits when possible,
+  with explicit handoff in the existing PR. Pass additional squash SHAs after
+  `"$merge"` or check their ancestry against the reported commit. Keep each
+  PR's other checks and acceptance visible.
+- **Failure or interruption.** Use the reported run to diagnose failures.
+  Repair or revert broken integration and verify the combined source. On a
+  timeout, lost listener or takeover, [reconcile](#recover-interruption) the
+  PR, head, review and merge state. Rejoin a live wait or restart the applicable
+  command. Reassess a changed candidate. If blocked, leave the exact PR, SHA,
+  outstanding result and next action for a capable owner and confirm takeover.
+  A stopped command cannot wake a terminated session.
+
+With authenticated `gh` or `gh.exe` on PATH the command uses the existing
+GitHub.com access. It tries [Event Streams](https://docs.github.com/en/integrations/how-tos/using-github-event-streams)
+for pending PRs where supported. It reads current state on attach, reconnect,
+notifications and prolonged silence. When unavailable, and for `main`, the tool
+makes conditional Actions reads about once a minute. It rechecks a quiet PR
+separately every five minutes even if CI is unchanged. Without the CLI, or with
+`--public`, it uses public REST reads with the shared unauthenticated rate
+limit. Allow 30 minutes for PRs and 45 minutes for `main` by default
+(`--timeout` in seconds). The latter allows for two 20-minute jobs across
+a supersession and queue time. The tool closes its listener and removes
+only subscriptions it created. After a hard stop, check for a surviving
+process before restarting. GitHub expires subscriptions after 24 hours.
+Avoid deleting another runner's subscription.
+
+Runners limited to a connector can use an equivalent completion notification
+and fresh state checks or hand off to a runner with a working wait. Keep the
+claim active until the receiving owner acknowledges it.
 
 ### Complete a merged PR
 

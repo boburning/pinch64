@@ -112,20 +112,99 @@ need qualification of the frontend's loader, device and queue ownership.
 Khronos CTS qualifies API behavior at a submitted scope.
 RDP/VI fixtures qualify emulation. [Vulkan Profiles](https://github.com/KhronosGroup/Vulkan-Profiles) · [Vulkan CTS 1.4.7.2](https://github.com/KhronosGroup/VK-GL-CTS/releases/tag/vulkan-cts-1.4.7.2)
 
-The current standalone Granite path scores enumerated devices by type
-after a Vulkan 1.1 threshold, before the shim initializes the RDP processor.
-If the selected
-device fails the RDP feature check, Pinch64 returns that failure without
-trying another candidate. A mixed-GPU machine can therefore report a renderer
-failure despite having a capable device. `GRANITE_VULKAN_DEVICE_INDEX` is a
-diagnostic override. When changing standalone device selection, check the
-decision with controlled capability inputs for an unsuitable preferred device,
-a usable alternate, and all candidates refused. Distinguish selected-device
-failure from absence of a capable device. Qualify actual multi-adapter and
-unusual alignment behavior where it applies to the claimed device envelope.
-Modeled cases establish the decision logic. Apply the existing native
-verification scope for product claims. Libretro tests frontend authority and
-negotiated refusal behavior separately.
+The standalone path tries enumerated devices in Granite's preference order:
+discrete, integrated, CPU, then other types and devices below Vulkan 1.1,
+keeping enumeration order within a type. Each candidate gets its own instance,
+device and RDP processor. A candidate whose device cannot be created or that
+fails the RDP feature check is torn down and recorded, and the next one is
+tried. The selected device's info lists the refused candidates. When some
+candidate's device was created and every candidate was refused, the error is
+`DeviceUnsupported`. `NoDevice` means no instance could be created, none was
+enumerated or no candidate's device could be created, as before this search
+existed. Any other failure, or an exception, ends the search with its own
+status. `GRANITE_VULKAN_DEVICE_INDEX` makes the device it names the only
+candidate, so a diagnostic override never silently falls back. As in
+Granite, an index outside the enumeration is ignored.
+`crates/pinch64-rdp/tests/device_selection.rs` checks the decision in CI with
+two lavapipe manifests and doc-hidden fault masks that send chosen candidates
+into paraLLEl-RDP's support check, after the processor is built, or into
+device creation. The tests follow candidates by
+enumeration index read back from the selected device: the first device is
+kept when it passes, a refused or uncreatable preferred device moves
+selection to the next, refusing every candidate reports each one, the
+status rule above holds, and the override allows no fallback. The masks
+stand in for real failures; an actual feature-check refusal or creation
+failure, mixed device types and real multi-adapter outcomes still need hosts
+that have them. Libretro tests frontend authority
+and negotiated refusal behavior separately.
+
+The renderer's controls and where they apply ([#8](https://github.com/boburning/pinch64/issues/8)).
+The device row applies to standalone renderers; on a libretro frontend's
+device the frontend chooses the device, and the other rows apply as written.
+
+| Control | Values | Applies |
+| --- | --- | --- |
+| Device | Granite preference order, or `GRANITE_VULKAN_DEVICE_INDEX` | At creation. Restoring a healthy renderer keeps the device; a cold boot, or recovery after a failed rebuild, selects again. |
+| RDRAM memory path | Imported when the device supports host import within the caller's alignment and the import maps the caller's pages, otherwise mirrored. A `PARALLEL_RDP_ALLOW_EXTERNAL_HOST` value that is not a positive number, such as `0`, forces mirroring. | Each time a processor is built, at creation and rebuild. `DeviceInfo::rdram_imported` reports the result, which the [desktop control protocol](../crates/pinch64-desktop/README.md#agent-control) and the Qt player's diagnostics (`guest_vulkan.rdram`) include. |
+| Host texture uploads | `PINCH64_RDP_HOST_BLOCK` and `PINCH64_RDP_HOST_TILE`: unset is the device default (host on the qualified Windows configuration, Vulkan otherwise; see [DEPENDENCIES](DEPENDENCIES.md#parallel-rdp-integration)), `1` host, `2` counted host, other values Vulkan | Each time a processor is built. |
+| Upstream shader and dispatch variables | `PARALLEL_RDP_UBERSHADER`, `PARALLEL_RDP_FORCE_SYNC_SHADER`, `PARALLEL_RDP_SUBGROUP`, `PARALLEL_RDP_SMALL_TYPES`, `PARALLEL_RDP_SINGLE_THREADED_COMMAND` (diagnostics; see [DEPENDENCIES](DEPENDENCIES.md#parallel-rdp-integration)) | Each time a processor is built. |
+| Draw publication | `PINCH64_RDP_DEFER=0` publishes each submission; otherwise deferred | Each time a host renderer is built: creation, cold boot and restore rebuild. |
+| Rendering scale | Native 1× only; no upscaling control exists | Fixed. |
+| VI output | Upstream default scanout options: all VI filters, no crop, upscale deinterlacing | Fixed; the guest's VI registers select the filters. |
+
+Every control is fixed or launch-only: the environment rows come from the
+process environment, and the renderer samples them at the boundary shown, so
+none changes live. Observed memory modes: `Required` runs lavapipe both
+imported and with forced mirroring and logs the mode; the RX 9070 XT standalone path imports by
+default and passed the VI fixtures in both modes
+([#30](https://github.com/boburning/pinch64/issues/30#issuecomment-7778533852)).
+On that host the libretro core in RetroArch 1.22.2 also imports RDRAM
+([#8](https://github.com/boburning/pinch64/issues/8#issuecomment-7787031736)).
+
+#### Device capability record
+
+This record derives from the pinned paraLLEl-RDP renderer
+([`init_caps`](https://github.com/Themaister/parallel-rdp/blob/1cecd042b2619bc505c12bfdc713808386f2b54d/parallel-rdp/rdp_renderer.cpp)),
+the shim's frontend context and the reflection of all 37 modules in the
+committed [shader bank](../crates/pinch64-rdp/generated/README.md) (SHA-256
+`d3e99b8c…`). The observed paths come from two hosts. Lavapipe is Mesa
+25.2.8 (LLVM 20.1.2), the Ubuntu 24.04 package version that `Required`
+installed when this was measured.
+The owner's RX 9070 XT runs AMD's proprietary driver 26.11.2 (LLPC) and
+Vulkan 1.4.359 on Windows. Each path follows from the pinned selection code
+and that device's reported properties. paraLLEl-RDP logs its arithmetic
+choice on lavapipe. Its own startup lines were not captured on the Radeon.
+The selection there is derived, not logged.
+
+| Requirement | Class | Source of the need | Lavapipe | RX 9070 XT |
+| --- | --- | --- | --- | --- |
+| Vulkan 1.1 device | Required | Granite context | 1.4.318 | 1.4.359 |
+| `storageBuffer8BitAccess`, `storageBuffer16BitAccess` | Required; the only features the support check tests | Every RDP compute module | Yes | Yes |
+| 16 storage buffers per compute stage, 17 with `PARALLEL_RDP_UBERSHADER` | Required; not tested before pipeline creation. The Vulkan minimum is 4 | Reflection: `rasterizer` 16, `depth_blend` 15, `ubershader` 17 | 1,000,000 | 2³²−1 |
+| Three descriptor sets and push constants of 48 bytes or less | Required; within every Vulkan device's minimum limits | Reflection | Met | Met |
+| Compute workgroups: 64 invocations for RDP passes at native scale, 128 (16×8) for VI's `extract_vram` | Required; within the Vulkan minimum of 128 | Reflection; `DefaultWorkgroupSize`, 8×8 tiles | Met (1,024) | Met (1,024) |
+| 256-invocation workgroups (`IncoherentPageSize / 4`) for `masked_rdram_resolve` and `clear_write_mask` | Required on the mirror path only; **above** the Vulkan minimum of 128 for invocations and for `maxComputeWorkGroupSize[0]`, and not tested before use | Mirrored, non-coherent RDRAM | Met (1,024), forced-mirror run passes | Met (1,024 × 1,024 × 1,024) |
+| Uniform texel buffers of `R8_UINT`, `R16G16B16A16_UINT` and `R32G32B32A32_SINT`, up to 32,768 elements. Storage, sampled and attachment images of `R8G8B8A8_UINT`. Sampled, filtered, blit and attachment images of `R8G8B8A8_UNORM`, with an sRGB view | Required; Vulkan's mandatory format support covers each use | Blender divider and gamma lookup tables, span setup, VI passes | Met | Met |
+| One queue family with graphics and compute | Required for VI drawing. With a frontend's surface, Granite skips graphics families that cannot present to it. The libretro shim returns this queue to the frontend as both render and presentation queue | Shim and Granite context | One family, one queue | Family 0 (8 queues, present) |
+| A compute queue outside the graphics family, and a transfer queue | Optional. RDP compute and VI's VRAM fetch record on Granite's async-compute queue: a compute-only family when one exists, otherwise another or the same queue of the graphics family. Transfer falls back to a spare compute-only queue, then to that compute queue | Granite queue selection | Shares the single queue | Compute family 1, transfer family 2 |
+| `shaderInt8` and `shaderInt16` small arithmetic | Optional. The tested equivalent is the 32-bit path. paraLLEl-RDP turns it off on the AMD proprietary and open-source drivers, RADV, NVIDIA, Intel Windows and Qualcomm drivers unless `PARALLEL_RDP_SMALL_TYPES` forces it | `SMALL_TYPES` variants | **On** (logged) | **Off**: the AMD proprietary driver is listed, although it reports both features |
+| Subgroup tile binning | Optional. The tested equivalent is the 32-lane binning variant. It needs basic, vote, ballot and arithmetic operations in compute, `computeFullSubgroups`, a subgroup size of 64 or less, and a size range that Granite can pin to between 32 and that size (or a required size for compute) | `SUBGROUP` variants of `tile_binning_combined` | **Off**: fixed subgroup size 8 | **On** (derived): sizes 32–64, full subgroups |
+| Subgroup depth blend | Optional, and only with super-sampled readback | `SUBGROUP` variants of `depth_blend` and `ubershader` | Off at native scale | Off at native scale |
+| Host import of RDRAM | Optional. The tested equivalent is the upstream mirror | `VK_EXT_external_memory_host` within the caller's alignment | 4 KiB alignment, imported; forced-mirror run also passes | 4 KiB alignment, imported (standalone and RetroArch) |
+
+Each optional choice that native scale can reach is exercised in both
+states by the two hosts, and each host passes the same RDP and VI fixtures.
+Lavapipe in `Required` and the Radeon in
+[#30](https://github.com/boburning/pinch64/issues/30#issuecomment-7778533852)
+together cover small arithmetic on and off, subgroup and 32-lane binning,
+one shared queue and separate compute and transfer families, and import and
+mirror. Untested cases stay unclaimed: small arithmetic with subgroup
+binning, the diagnostic ubershader (never run), super-sampled depth blend
+(unreachable at 1×) and any other driver. The support check does not refuse
+a device below 16 storage buffers per stage, or one that cannot run the
+mirror path's 256-invocation workgroups; such a device would be used outside its limits at pipeline
+creation. No measured device is near either limit, and no unsupported-device
+result has been observed.
 
 Start Auto with a qualified device and native guest behavior. Evaluate
 the required profile per candidate, then choose tested optional fast paths
@@ -284,10 +363,8 @@ whether an identified CPU or Apple gap earns a scoped prototype. Product
 support, a second shipping backend and changes to default fidelity need
 separate evidence and owner approval.
 
-**Next slice.** Prepare the required/optional capability record for [#8](https://github.com/boburning/pinch64/issues/8)
-from the pinned context, shader bank and shim, then verify it using the same
-authored native-effect/VI case through the ordinary and forced-mirror Vulkan
-paths. Report selected device, enabled path, exact effects and initialization
-or presentation failure at its actual boundary. Keep [#9](https://github.com/boburning/pinch64/issues/9)
+**Next slice.** The [device capability record](#device-capability-record)
+lists the required and optional capabilities and the paths observed on each
+measured host. Keep [#9](https://github.com/boburning/pinch64/issues/9)
 and [#10](https://github.com/boburning/pinch64/issues/10) advancing on renderer
 correctness and measured transfer costs.

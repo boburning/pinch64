@@ -61,8 +61,8 @@ fn native_hot_cop1_reads_live_register_mode_and_prices_the_actual_operands() {
     // reads the lower half in MUL.S. Only the second multiply has a
     // power-of-two input. f4 always holds 2.5.
     for (full, product, sum, clocks) in [
-        (true, 0x4070_0000_u32, 0x40f0_0000_u32, 16), // 1.5 * 2.5 = 3.75
-        (false, 0x40a0_0000, 0x4120_0000, 13),        // 2 * 2.5 = 5
+        (true, 0x4070_0000_u32, 0x40f0_0000_u32, 17), // 1.5 * 2.5 = 3.75
+        (false, 0x40a0_0000, 0x4120_0000, 14),        // 2 * 2.5 = 5
     ] {
         let (mut machine, mut engine) = warm();
         if !full {
@@ -78,8 +78,8 @@ fn native_hot_cop1_reads_live_register_mode_and_prices_the_actual_operands() {
             machine.run_native_block(&budget(8), 0, &mut engine),
             Some((8, None))
         );
-        // 8 retirements, 4 or 1 for MUL, 2 for ADD plus a single
-        // dependency on f6, and 1 between the cached store and load.
+        // 8 retirements, 4 or 1 for MUL, 2 for ADD, 1 each for
+        // LWC1 to MUL via f4 and MUL to ADD via f6, and 1 for SWC1 to LWC1.
         assert_eq!(machine.cpu.time.ticks(), start + clocks);
         assert_eq!(machine.cpu.pc, VirtualAddress(LOOP_PC.0 + 32));
         assert_eq!(machine.cpu.gpr[8], 8193);
@@ -121,7 +121,7 @@ fn native_hot_cop1_repays_the_last_result_before_a_watched_store() {
         machine.run_native_block(&budget(8), 0, &mut engine),
         Some((4, None))
     );
-    assert_eq!(machine.cpu.time.ticks(), start + 5);
+    assert_eq!(machine.cpu.time.ticks(), start + 6);
     assert_eq!(machine.cpu.pc, VirtualAddress(LOOP_PC.0 + 16));
     assert_eq!(machine.cop1.read_word(8, true), 0x4120_0000);
     assert_eq!(machine.cpu_stall.unwrap().pending, 3);
@@ -159,6 +159,8 @@ fn native_hot_cop1_retries_an_exception_with_the_old_fcsr_and_destination() {
         Some((2, None))
     );
     assert_eq!(machine.cpu.time.ticks(), start + 2);
+    // The refused multiply has not consumed the load's wait.
+    assert_eq!(machine.cpu_stall.unwrap().pending, 1);
     assert_eq!(machine.cpu.pc, VirtualAddress(LOOP_PC.0 + 8));
     assert_eq!(machine.cop1.fcsr(), 0x1004);
     assert_eq!(machine.cop1.read_doubleword(6, true), 0x1234_5678_9abc_def0);
@@ -214,7 +216,7 @@ fn native_hot_cop1_rounds_a_halfway_product_and_retries_enabled_inexact() {
             assert_eq!(machine.state_digest(), reference.state_digest());
         } else {
             // The later exact add and subtract clear Cause but leave Inexact sticky.
-            assert_eq!(machine.cpu.time.ticks(), start + 16);
+            assert_eq!(machine.cpu.time.ticks(), start + 17);
             assert_eq!(machine.cop1.read_doubleword(6, true), expected);
             assert_eq!(machine.cop1.read_doubleword(12, true), expected);
             assert_eq!(machine.cop1.fcsr(), original | 4);
@@ -238,8 +240,8 @@ fn native_hot_cop1_forwards_negative_zero_and_subtracts_it_from_itself() {
     );
     assert_eq!(engine.stats().retired - before, 8);
     // A zero makes both the product and its doubled sum short.
-    // Charge one dependency and the cached store-to-load interlock.
-    assert_eq!(machine.cpu.time.ticks(), start + 12);
+    // Count both FPR dependencies and the store-to-load interlock.
+    assert_eq!(machine.cpu.time.ticks(), start + 13);
     assert_eq!(machine.cpu_stall.unwrap().pending, 1);
     assert_eq!(machine.cop1.read_doubleword(6, true), 0x8000_0000);
     assert_eq!(machine.cop1.read_word(10, true), 0x8000_0000);
@@ -285,10 +287,78 @@ fn native_hot_cop1_rechecks_usability_and_reserves_the_elapsed_clocks() {
         } else {
             assert_eq!(report.exit, ExecutionExit::EventDue { at });
             assert_eq!(report.retired, 4);
-            assert_eq!(machine.cpu_stall.unwrap().pending, 2);
+            // ADD has just issued after the f4 and multiply waits.
+            assert_eq!(machine.cpu_stall.unwrap().pending, 3);
             assert_eq!(machine.cpu_stall.unwrap().cop1_result, Some(8));
         }
         assert_eq!(report, reference.run(request));
+        assert_eq!(machine.state_digest(), reference.state_digest());
+    }
+}
+
+#[test]
+fn native_hot_cop1_prices_consecutive_lwc1s_and_the_selected_slot_successor() {
+    let mut machine = boot_payload_at(
+        &[
+            0x3c02_8000,
+            0x3442_0000 | BASE,
+            0x8c40_0000, // lw zero,0(v0)
+            0,
+            0,
+            0,
+            0,
+            0,
+            0xc442_0000, // lwc1 f2,0(v0)
+            0xc442_0004, // lwc1 f2,4(v0)
+            0x4403_1000, // mfc1 v1,f2
+            0x24e7_0001, // addiu a3,a3,1
+            0x1465_fffb, // bne v1,a1,loop
+            0xc442_0000, // lwc1 f2,0(v0) before next lap
+        ],
+        VirtualAddress(LOOP_PC.0 - 32),
+    );
+    machine
+        .record_test_write(PhysicalAddress(BASE + 3), 17)
+        .unwrap();
+    machine
+        .record_test_write(PhysicalAddress(BASE + 7), 42)
+        .unwrap();
+    machine.cop0.as_mut().unwrap().status = CU1 | FR;
+    assert_eq!(machine.run(budget(8)).retired, 8);
+    let mut engine = NativeCpu::default();
+    machine.cpu.gpr[5] = 0;
+    let n = 6 * 8192;
+    assert_eq!(machine.run_native(budget(n), &mut engine).retired, n);
+    assert_eq!(machine.cpu.pc, LOOP_PC);
+    super::finish_backedge_wait(&mut machine, 1);
+    let hot = machine.snapshot();
+    for taken in [true, false] {
+        machine.restore(&hot);
+        machine.device_deadlines = machine.next_device_deadlines();
+        machine.cpu.gpr[5] = if taken { 0 } else { 42 };
+        let mut reference = copy(&machine);
+        let before = engine.stats().retired;
+        let start = machine.cpu.time.ticks();
+        assert_eq!(
+            machine.run_native_block(&budget(6), 0, &mut engine),
+            Some((
+                6,
+                Some(super::DelaySlot {
+                    branch_pc: VirtualAddress(LOOP_PC.0 + 16),
+                    resume_pc: if taken {
+                        LOOP_PC
+                    } else {
+                        VirtualAddress(LOOP_PC.0 + 24)
+                    },
+                })
+            ))
+        );
+        assert_eq!(engine.stats().retired - before, 6);
+        assert_eq!(machine.cpu.time.ticks() - start, 8); // two internal waits
+        assert_eq!(machine.cpu_stall.unwrap().pending, u32::from(taken));
+        assert_eq!(machine.cpu.gpr[3], 42);
+        assert_eq!(machine.cop1.read_word(2, true), 17);
+        assert_eq!(reference.run(budget(6)).retired, 6);
         assert_eq!(machine.state_digest(), reference.state_digest());
     }
 }
@@ -341,7 +411,7 @@ fn native_hot_cop1_backedge_accounts_for_mixed_latencies_and_the_final_slot() {
     let before = engine.stats();
     // Two passes would reach the event. Only one can run here.
     let limit = RunRequest {
-        event_at: Some(GuestTime::from_ticks(start + 31)),
+        event_at: Some(GuestTime::from_ticks(start + 33)),
         ..budget(36)
     };
     let again = super::DelaySlot {
@@ -352,7 +422,7 @@ fn native_hot_cop1_backedge_accounts_for_mixed_latencies_and_the_final_slot() {
         warm.run_native_block(&limit, 0, &mut engine),
         Some((9, Some(again)))
     );
-    assert_eq!(warm.cpu.time.ticks(), start + 17);
+    assert_eq!(warm.cpu.time.ticks(), start + 18);
     assert_eq!(reference.run(budget(9)).retired, 9);
     assert_eq!(warm.state_digest(), reference.state_digest());
     let exit = super::DelaySlot {
@@ -363,9 +433,9 @@ fn native_hot_cop1_backedge_accounts_for_mixed_latencies_and_the_final_slot() {
         warm.run_native_block(&budget(36), 0, &mut engine),
         Some((18, Some(exit)))
     );
-    // Nine instructions, a dependent ADD, one store/load interlock
-    // and four or one extra MUL clocks give 17, 14 and 17 ticks.
-    assert_eq!(warm.cpu.time.ticks(), start + 48);
+    // Nine issues, one load wait, three for the dependent ADD,
+    // one for SWC1 to LWC1 and four or one for MUL give 18, 15, 18.
+    assert_eq!(warm.cpu.time.ticks(), start + 51);
     assert_eq!(warm.cop1.read_word(6, true), 0x470c_0c80); // 35,852.5
     assert_eq!(warm.cpu.gpr[10], 0xffff_ffff_8000_2804);
     assert_eq!(warm.cpu.gpr[11], 0);

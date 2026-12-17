@@ -154,6 +154,13 @@ instructions. A `side_exits` event can commit a prefix or return immediately.
 describe refused attempts, not guest instructions. The original `compile_failure`
 also appears in `fallback`. All
 `observe` replies report `guest_ticks` at the observed boundary.
+Add `--require-native-retirement` to make a run that only fell back fail,
+as `cartridge run --require-native-retirement` does in headless. However the
+run ends (`--frames`, the end of a replay, closing the window or a control
+`quit`), if the engine retired no generated instructions since the last
+reset, state load or restore, the desktop exits with status 1 and a control
+`quit` reply is an error that names the option. Without `--engine native`
+the option is an invalid command line.
 
 | Concern | Behaviour |
 | --- | --- |
@@ -309,8 +316,15 @@ python3 -B tools/desktop-control/four_ports.py --mismatch
 
 The first case should pass (exit 0). The second should fail (exit 1) with
 one mismatch at `fields[0].polls[0].bytes`. It expects B, `[64,0,0,0]`, while
-port 1 receives A, `[128,0,0,0]`. To reproduce, build the same revision
-and run the report's `reproduce` command from the root in a POSIX shell.
+port 1 receives A, `[128,0,0,0]`. To reproduce, check out the report's
+`source.revision`, build it and run the report's `reproduce` command from
+the root in a POSIX shell. `source` names the commit of the checkout that
+holds the runner and whether its tracked files differ from it (`dirty`),
+or is null outside a Git checkout. Only a published commit with
+`dirty: false` can be rebuilt exactly; untracked files are not counted.
+Build the binaries from that checkout:
+`desktop_sha256` depends on the build path, so it identifies one build,
+not a revision.
 Use `--bin-dir PATH` for another Cargo output directory containing the
 desktop and its `examples` directory.
 
@@ -351,8 +365,8 @@ python3 -B tools/desktop-control/four_ports.py --cold-return --mismatch
 
 The first command should pass (exit 0). The second should fail (exit 1)
 with a single mismatch at `launches[1].progress.after_quit.word`.
-It deliberately expects 2 where the guest wrote 1. Rebuild the same
-revision in a fresh checkout and use the report’s `reproduce` command
+It deliberately expects 2 where the guest wrote 1. Rebuild the report’s
+`source.revision` in a fresh checkout and use the report’s `reproduce` command
 to check the failure independently.
 
 `four-port-probe --count-sram` runs the desktop persistence tests’
@@ -437,7 +451,7 @@ step wait until it ends, so all of a step's fields see the same pad states.
 | `restore` | Load the specified checkpoint and start a new timeline. See below. |
 | `{"op":"observe"}` | The next `field`, `focus`, `halted` (the last halt, until reset or restore), the last presented `image` serial and `image_field`, each port's `device`, OS `path` (for an OS-level pad, its device node), owning `pad`, `sdl` state and `rumble`, whoever owns the pad (all `null` for an empty port), each of the client's pads' `requested` and `sdl` state, `audio` (see below) and `files` (see below). |
 | `{"op":"read_memory","address":A,"length":L}` | `L` (1–4096) bytes of guest physical memory at `A`, as hex, through the core's observation interface. |
-| `{"op":"screenshot","path":P}` | Saves the presented image as BMP at the absolute path `P`, replacing any file there, and reports its `image` serial and `image_field`. Refused before any image was presented. |
+| `{"op":"screenshot","path":P}` | Saves the presented image as BMP at the absolute path `P`, replacing any file there, and reports `"capture_stage": "presented_window"` with its `image` serial and `image_field`. Refused before any image was presented. |
 | `{"op":"quit"}` | Ends the run and reports final `files` and any shutdown errors. |
 
 Successful `hello`, `observe`, `read_memory` and `screenshot` replies and each
@@ -475,7 +489,9 @@ file write. Immediately after restore, the machine can hold older bytes
 than the file on disk. Check `files` for write errors and conflicts.
 
 When `hello.scanout_digest` is true, `{"op":"observe","scanout_digest":true}`
-returns `scanout_digest` for the last completed request. It matches the
+returns `scanout_digest` for the last completed request, with
+`"scanout_capture_stage": "renderer_scanout"` and `scanout_field`, the field
+it scanned out (`field - 1`, or null with the digest). It matches the
 third trace column before window scaling, for example `640x480:` followed
 by the lowercase SHA-256 of the row-major XRGB8888 pixels in little-endian
 order. JSON null corresponds to `-` or no completed request on this
@@ -488,6 +504,17 @@ Use matching builds, content, initial media, renderer and device. Compare
 corresponding guest boundaries across a restore using the receipt and guest
 ticks, since the field counter keeps advancing. A matching digest alone
 does not establish renderer continuation, delivered PCM or durable files.
+
+Images come from three stages. `read_memory` over the framebuffer returns
+the guest's bytes in RDRAM at the current request boundary, before any VI
+processing (dirty CPU cache lines excluded). `scanout_digest` is the
+`renderer_scanout`: the renderer's VI output for the last completed request,
+before window scaling, and null when that request produced none. A
+`screenshot` reports `"capture_stage": "presented_window"`: the image in
+`image_field` drawn into the window at its current size, scaled and
+letterboxed, so a resize after the last present changes the BMP's size. That
+image can be older than the last request. New stage values may be added; do
+not compare digests across stages.
 
 **Check the backend before stepping**
 
@@ -837,7 +864,8 @@ What each kind of evidence shows:
 | --- | --- | --- |
 | Control replies (`pads.*.sdl`, `ports`) with the client's SDL virtual pads | Host-controller input through SDL: discovery, port assignment, mapping and polling | The OS device path and physical pads |
 | `--record` under `--control` | The mapped N64 input per field, which `--input` replays to the same `--trace` | Host input: a replay bypasses SDL pads |
-| `read_memory`, `--trace`, `screenshot` | What the guest read and did | — |
+| `read_memory`, `--trace`, `scanout_digest` | What the guest read and did: RDRAM bytes, and the renderer's scanout before window scaling | Window presentation |
+| `screenshot` (`presented_window`) | The presented image drawn into the window | Unscaled guest pixels; what the display or compositor showed |
 | Step and `observe` `audio` | Guest PCM per request, and delivery into the SDL output stream | What the device played; real-time audio health under SDL's `dummy` or `disk` drivers or without pacing |
 | [`tools/virtual-gamepad`](../../tools/virtual-gamepad/README.md) (Linux uinput) | The OS-visible device path: `verify` for controller 1 and rumble, `ports` for four pads through a `--control` session | Other frontends such as RetroArch, other OSes |
 

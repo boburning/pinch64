@@ -1,6 +1,7 @@
 //! Nominal VR4300 pipeline stalls for cold cartridge execution.
 //!
-//! Each cost is the ticks owed after the instruction's own tick.
+//! Costs are in addition to the instruction's own tick. Usually paid
+//! after retirement, instruction refills can also delay a Count read.
 //! Base memory costs are the pinned CEN64 VR4300 model's interlock constants
 //! (`cycles_to_stall`); see the architecture guide's CPU clock section for
 //! their provenance and status.
@@ -18,14 +19,20 @@ pub(crate) const DIVIDE_DOUBLEWORD: u32 = 69 - 1;
 /// probes, even for read-only Random. Count has its own divider timing.
 pub(crate) const COP0_WRITE: u32 = 2 - 1;
 
-/// One extra clock for an immediate GPR dependency after MFC0/DMFC0,
-/// an integer load from cache or idle SP, or a DPC or idle RDRAM word load.
+/// A cached LWC1 pair matched by `lwc1_interlocks` or an immediate
+/// GPR dependency after MFC0/DMFC0,
+/// an integer load from cache or SP local memory, or an RCP register or idle
+/// RDRAM word load.
 /// NEC 4.6.5 places it beyond a D-cache miss.
 pub(crate) const READ_INTERLOCK: u32 = 1;
 
 /// NEC §4.6.7. A cached store still uses the data array during WB,
 /// even after a miss. An adjacent data access waits for that port.
 pub(crate) const DATA_CACHE_BUSY: u32 = 1;
+
+/// Accu64 IRB1: removing the adjacent independent SW from 32 clean
+/// LW misses saves 46–49 Count after subtracting the warm controls.
+pub(crate) const REFILL_BEFORE_STORE: u32 = 3;
 
 /// Alignment required before the successor can use the data cache.
 /// Left/right merges translate the original byte, even when unaligned.
@@ -44,9 +51,27 @@ pub(crate) fn data_transfer(opcode: u32) -> Option<(crate::Access, u64)> {
     })
 }
 
+/// Adjacent to a cached LWC1, compare the encoded FPR fields. Accu64
+/// CLS1 measures same-destination LWC1, DTI1 a read by MFC1 and CLA1
+/// the last load before ADD.S or MUL.S. FPR zero is a real register.
+pub(crate) fn lwc1_interlocks(word: u32, register: usize) -> bool {
+    let ft = (word as usize >> 16) & 31;
+    let fs = (word as usize >> 11) & 31;
+    if word >> 26 == 0x31 {
+        ft == register
+    } else if word & 0xffe0_07ff == 0x4400_0000 {
+        fs == register
+    } else {
+        matches!(word & 0xffe0_003f, 0x4600_0000 | 0x4600_0002)
+            && (fs == register || ft == register)
+    }
+}
+
 pub(crate) enum GprRead {
     Load,
     Cop0,
+    /// Word read of Count. CTR1 also covers SW as a consumer.
+    Count,
 }
 
 impl GprRead {
@@ -58,7 +83,6 @@ impl GprRead {
         if register == 0 || (rs != register && rt != register) {
             return false;
         }
-        // Only the integer ALU family is qualified after COP0 reads.
         // Extending the load rule to MFC0 Count followed by BEQ moves
         // the polling loop out of phase in Compare (signalling 2).
         let load = matches!(self, Self::Load);
@@ -77,6 +101,9 @@ impl GprRead {
             },
             8..=14 | 0x18 | 0x19 => true,
             0x0f => rs == 0 || load, // LUI: extra rs is measured only after a load.
+            // The address is independent. Ordinary issue also checks the
+            // data hit. Projections must decline the potential writeback.
+            0x2b if matches!(self, Self::Count) => rt == register && rs != register,
             _ if !load => false,
             // REGIMM. Of the link branches only BGEZAL accepts RA as rs.
             1 => match rt {
@@ -121,9 +148,6 @@ pub(crate) const UNCACHED_ACCESS: u32 = 38;
 /// Accu64 #1491: 128 additional opcodes in idle SP memory cost about
 /// 1,920 Count. Include one issue tick per instruction.
 pub(crate) const SP_LOCAL_FETCH: u32 = 30 - 1;
-/// Accu64 #1492: 32 spaced LW add 432 Count over arithmetic.
-/// An immediate consumer adds a further clock in #1491.
-pub(crate) const SP_LOCAL_LOAD: u32 = 27;
 /// Settled PIF RAM word load. Accu64's warmed probes take about
 /// 1,000 Count at two CPU ticks per Count, including the issue tick.
 pub(crate) const PIF_RAM_LOAD: u32 = 2_000 - 1;
@@ -146,10 +170,89 @@ fn rcp_service_ticks(now: u64, rcp_clocks: u32) -> u32 {
     ((admission + rcp_clocks) * 3).div_ceil(2) - phase
 }
 
-/// Accu64 #1531. A dependent DPC_CURRENT read adds 22–23 CPU
-/// clocks over a register copy. Allow one for the load interlock.
-pub(crate) fn dpc_word_read(now: u64) -> u32 {
-    rcp_service_ticks(now, 14)
+/// The warm uncached word read service of an RCP port.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RcpReadPort {
+    /// Accu64 SPR1: isolated SP_STATUS and SP_DMA_BUSY reads take
+    /// 26, 26 and 27 CPU clocks including four issues and a use wait.
+    SpStatus,
+    SpDmaBusy,
+    /// SPR1: the same bracket takes 32, 32 and 33 in DMEM and IMEM.
+    SpLocal,
+    /// Accu64 #1531. A dependent DPC_CURRENT read adds 22–23 CPU
+    /// clocks over a register copy. Allow one for the load interlock.
+    Dpc,
+    /// Accu64 #1400 and #1401. One VI_CURRENT, VI_WIDTH, AI_LEN or
+    /// AI_STATUS read adds 10–12 Count over an ALU instruction (median
+    /// bands; single samples reach 13).
+    VideoOrAudio,
+    /// Accu64 #559 v1. An SI_STATUS read with a dependent OR takes
+    /// 12–15 Count between MFC0 stamps, idle or behind a posted PIF
+    /// write. In that bracket a DPC read took 12–13 (RDO1; 12–15 in
+    /// unscored pilots), and this service gives 12–13.
+    Serial,
+    /// Accu64 #1400. One MI_VERSION read adds 5–6 Count and two add
+    /// 11–12. With the DPC edge rounding no whole number of RCP clocks
+    /// fits both at every phase. A fixed 11 CPU clocks does, and is the
+    /// only fixed cost that gives both observed one-read values.
+    Mips,
+}
+
+impl RcpReadPort {
+    /// Extra CPU clocks beyond issue, without the load interlock.
+    pub(crate) fn word_read(self, now: u64) -> u32 {
+        match self {
+            Self::Dpc | Self::VideoOrAudio | Self::Serial | Self::SpStatus | Self::SpDmaBusy => {
+                rcp_service_ticks(now, 14)
+            }
+            Self::SpLocal => rcp_service_ticks(now, 18),
+            Self::Mips => 11,
+        }
+    }
+}
+
+/// A CPU word command has already updated SP_STATUS. Only a nearby
+/// read of that register must wait before starting its usual service.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct SpStatusWrite {
+    at: u64,
+    clocks: u8,
+}
+
+impl SpStatusWrite {
+    // Accu64 RSB1: an LW three clocks after SW adds about two Count.
+    // With a return branch and slot it adds about one, and one more
+    // independent instruction puts it back in the isolated window.
+    const SERVICE: u8 = 6;
+
+    pub(crate) fn post(&mut self, now: u64) {
+        self.at = now;
+        self.clocks = Self::SERVICE;
+    }
+
+    pub(crate) fn remaining(self, now: u64) -> u8 {
+        u64::from(self.clocks).saturating_sub(now - self.at) as u8
+    }
+
+    pub(crate) fn readback(self, now: u64) -> u32 {
+        let wait = u32::from(self.remaining(now));
+        // Only the phase is needed. Do not wrap the guest clock.
+        wait + RcpReadPort::SpStatus.word_read(now % 3 + u64::from(wait))
+    }
+
+    pub(crate) fn valid(clocks: u8, now: u64, timed_sp: bool) -> bool {
+        // The store's issue tick has already elapsed at any cut.
+        clocks == 0
+            || timed_sp && clocks < Self::SERVICE && now >= u64::from(Self::SERVICE - clocks)
+    }
+
+    pub(crate) fn restore(at: u64, clocks: u8) -> Self {
+        if clocks == 0 {
+            Self::default()
+        } else {
+            Self { at, clocks }
+        }
+    }
 }
 
 const ROW_HIT_RCP: u32 = 22;
@@ -423,11 +526,29 @@ impl StoreBuffer {
     }
 }
 
-/// Ticks owed by a retirement or timed exception delivery. No instruction
-/// issues and no interrupt is taken until they elapse. Timers, devices
-/// and the CPU-clocked RSP advance through them.
+/// An uncached data read has reached the DMEM port. Its instruction
+/// has already been fetched and may itself be overwritten by DMA.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct DmemRead {
+    pub(crate) instruction: u32,
+    pub(crate) fetch_cost: u32,
+}
+
+impl DmemRead {
+    pub(crate) fn valid(self) -> bool {
+        matches!(
+            self.instruction >> 26,
+            0x20 | 0x21 | 0x23..=0x25 | 0x27 | 0x31
+        ) && matches!(self.fetch_cost, 0 | UNCACHED_ACCESS | INSTRUCTION_LINE_FILL)
+    }
+}
+
+/// CPU pipeline state. No new instruction issues or interrupt is taken
+/// during a pending stall or held read. Timers, devices and the CPU-clocked
+/// RSP keep running.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct CpuStall {
+    /// Ticks owed by retirement, a Count refill or timed exception delivery.
     pub(crate) pending: u32,
     /// Encoded fd from the immediately preceding retiring computation.
     pub(crate) cop1_result: Option<u8>,
@@ -437,6 +558,11 @@ pub(crate) struct CpuStall {
     /// The next instruction was fetched before Index Invalidate I retired.
     /// Its bytes remain in the invalid line until this instruction issues.
     pub(crate) invalidated_fetch: bool,
+    /// A COP0 write exposed a pending interrupt. Issue one instruction
+    /// before testing the live lines again, even after a request cut.
+    pub(crate) interrupt_delay: bool,
+    /// Waiting for a DMA owner, before retirement or destination write.
+    pub(crate) dmem_read: Option<DmemRead>,
 }
 
 impl CpuStall {

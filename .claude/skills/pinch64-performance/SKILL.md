@@ -7,7 +7,8 @@ description: "Investigate a measured Pinch64 slowdown or proposed speedup, inclu
 
 Use [measurement contracts](../../../docs/TESTING.md#measurement-and-control-evidence)
 and the existing [benchmark tools](../../../tools/bench/README.md#compare-builds).
-Start with the claimed workload and cost; avoid an unrelated profiling survey.
+Keep profiling focused on the claimed workload and cost. On a shared PC, follow the
+[lease and deferral guidance](../../../tools/bench/README.md#coordinate-a-shared-windows-benchmark-host).
 
 1. Verify the artifacts before interpreting timing. Record source revisions,
    build options, executable and input digests, host/backend/driver and relevant
@@ -20,9 +21,10 @@ Start with the claimed workload and cost; avoid an unrelated profiling survey.
    fields and presented frames. Check actual native work/fallback before making
    a JIT claim. Do not convert a headless rate into gameplay FPS or host latency.
 3. Run an affected public control with matching correctness observations.
-   `tools/bench/bench.py` rotates run order, checks full comparable reports and
-   fingerprints binaries. Use its JSON samples and a workload-appropriate host
-   timeout. It compares same-engine reports literally; for reference/native
+   Use the [benchmark harness](../../../tools/bench/bench.py) for same-engine
+   comparisons. Check how the harness orders runs and compares outputs.
+   Inspect binary fingerprints and timing samples in its JSON. Set a
+   workload-appropriate host timeout. For reference/native
    comparisons use the [native diagnostic](../../../docs/TESTING.md#opt-in-cranelift-cpu-diagnostic),
    preserving guest comparisons while identifying engine-specific counters.
 4. Separate profiling from timing. Use the smallest trace/profile that can

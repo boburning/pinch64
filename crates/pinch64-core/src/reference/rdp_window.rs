@@ -111,7 +111,8 @@ impl Machine {
                 if !self.can_step_with_draw_pending() {
                     break;
                 }
-                self.step::<false, true>().expect("qualified CPU step");
+                let step = self.step::<false, true>(None).expect("qualified CPU step");
+                debug_assert!(matches!(step, super::Step::Retired { .. }));
                 retired += 1;
             }
             elapsed += 1;
@@ -130,7 +131,7 @@ impl Machine {
                     bus,
                     window: &mut window,
                 }) {
-                    Ok(issued) => self.rsp_blocks.record_outside(u64::from(issued)),
+                    Ok(issued) => self.rsp_blocks.record_tick(issued),
                     Err(_) => break,
                 }
                 if window.joined {
@@ -208,7 +209,8 @@ impl Machine {
                     && !transfer.doubleword
                     && matches!(transfer.register, 9 | 12) =>
             {
-                true
+                // A Count read needing a refill may observe the pending draw.
+                transfer.register != 9 || self.count_refill_target().is_none()
             }
             Some(IntegerOp(Action::MoveCop0 { gpr, transfer }))
                 if transfer.write && !transfer.doubleword && transfer.register == 12 =>

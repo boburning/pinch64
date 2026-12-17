@@ -1043,6 +1043,9 @@ impl Control {
                     reply["scanout_digest"] = json!(view.scanout.map(|(width, height, pixels)| {
                         pinch64_host::trace_video(width, height, pixels)
                     }));
+                    reply["scanout_capture_stage"] = json!("renderer_scanout");
+                    // The last completed request ran the field before the next one.
+                    reply["scanout_field"] = json!(view.scanout.is_some().then(|| view.field - 1));
                 }
                 if save_digests {
                     reply["save_digests"] = mounted_save_digests(view.session);
@@ -1079,6 +1082,7 @@ impl Control {
                 Some(image) => (view.screenshot)(&path).map(|()| {
                     json!({
                         "path": path,
+                        "capture_stage": "presented_window",
                         "image": image.serial,
                         "image_field": image.field,
                         "timeline": view.timeline,

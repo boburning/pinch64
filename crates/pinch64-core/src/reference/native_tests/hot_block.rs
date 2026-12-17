@@ -59,7 +59,7 @@ fn native_hot_block_uses_a_loaded_index_and_observes_its_own_store() {
     assert!(stats.retired >= 7 && stats.writes > 0, "{stats:?}");
 }
 
-fn warm() -> (Machine, NativeCpu) {
+pub(super) fn warm() -> (Machine, NativeCpu) {
     let mut machine = boot();
     let mut engine = NativeCpu::default();
     let run = machine.run_native(budget(9 * 8192), &mut engine);
@@ -403,6 +403,13 @@ fn native_hot_block_stops_before_a_watched_store() {
 #[test]
 fn native_hot_block_preserves_the_first_miss_and_respects_instruction_visibility() {
     let (mut machine, mut engine) = warm();
+    // IPL3 can put a VI line inside the three passes below. Cross
+    // a nearby line first, keeping the same PC and resident lines.
+    // Five nine-word passes with three interlocks each take 60 ticks.
+    if machine.vi.as_ref().unwrap().next_line_tick() <= machine.cpu.time.ticks() + 60 {
+        assert_eq!(machine.run(budget(45)).retired, 45);
+        assert_eq!(machine.cpu.pc, LOOP_PC);
+    }
     let prior = engine.stats();
     let original = machine.cpu.gpr[2];
     for address in [

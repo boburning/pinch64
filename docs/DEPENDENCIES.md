@@ -491,6 +491,19 @@ execution.
   no ROM. It holds an original runner, a narrow MIT patch to the pinned
   nemu64-test source and the per-test results the ROM printed. The README
   records the patch's reason, owner and removal condition.
+- [`libdragon-rdp-scene`](../crates/pinch64-headless/tests/fixtures/libdragon-rdp-scene/README.md)
+  commits a 160 KiB homebrew ROM built from original GPL-3.0-or-later source
+  with libdragon `e356bf3` (Unlicense) and its toolchain package (GCC 16.2.0,
+  newlib 4.4.0.20231231). It links newlib `libc`/`libm` objects, so newlib's
+  `COPYING.NEWLIB` is kept beside it unchanged, with the verbatim notices of
+  four linked objects that file lacks. The README lists the linked
+  components, the exact build and the expectations. Tests use the
+  checked-in ROM, so the MIPS toolchain is needed only to rebuild it.
+- [`libdragon-rdp-coverage`](../crates/pinch64-headless/tests/fixtures/libdragon-rdp-coverage/README.md)
+  commits a 128 KiB ROM built the same way. Its guest sequence and console
+  matrix are ported from Accu64 `8dd51ed` (MIT), whose license text is kept
+  beside it. Its linked libraries are a subset of the scene ROM's and use
+  the same notices.
 - The repository contains no proprietary ROMs, Nintendo IPL/BIOS, SDK,
   or game-derived content.
 
@@ -824,7 +837,26 @@ commit when pinned). The submodule checkout stays at the export's pinned tree.
   a combiner that reads TEXEL1, the next pixel's texel keeps the current
   pixel's LOD tile, where angrylion uses the next pixel's. Upscaled rendering
   is untested. A survey of owned retail images found 1-cycle LOD in 10 of 108.
-  The patch grows the shader bank by under 2%. The
+  The patch grows the shader bank by under 2%. The MIT
+  [unanswered RDRAM patch](../crates/pinch64-rdp/generated/vi-unanswered-rdram.patch)
+  ([#39](https://github.com/boburning/pinch64/issues/39)) applies last.
+  Upstream's `extract_vram.comp` masks each VI fetch address with the
+  installed RDRAM size, so a frame above the end shows a mirror of
+  installed memory. The VI fetch address is 24 bits, and no chip answers
+  above the installed RDRAM, which reads zero, as for an uncached CPU load
+  ([RI revision 5302](https://n64brew.dev/wiki/RDRAM_Interface?oldid=5302)).
+  angrylion-rdp-plus's `rdram_read_idx16` and `rdram_read_idx32` mask to 24
+  bits and return zero above the installed size, with zero coverage. The
+  patch does the same for color and hidden coverage. Filter neighbors past
+  the end read zero too: the line below a frame that ends at the top of RDRAM
+  changes with the dither or antialiasing filter. The shader assumes the
+  installed chips start at zero, as after the standard IPL3 configuration,
+  rather than following the RI's chip selection. Upscaled extraction applies
+  the same test to the native address but is untested. MLB Featuring Ken
+  Griffey Jr. points VI_ORIGIN up to 16 MiB for a few fields during a
+  transition, where hardware is inferred to show black; no console capture
+  confirms it. RDP accesses keep upstream's mask. Remove the patch if
+  upstream reads zero there. The
   [generated bank record](../crates/pinch64-rdp/generated/README.md) gives
   the current hash. `build.rs` stages the export's `parallel-rdp/` files in
   `OUT_DIR` with the committed bank, because upstream includes it relative
@@ -853,6 +885,7 @@ commit when pinned). The submodule checkout stays at the export's pinned tree.
   git -C parallel-rdp apply --whitespace=error-all "$Pinch64ShaderInputs/cycle1-texel1.patch"
   git -C parallel-rdp apply --whitespace=error-all "$Pinch64ShaderInputs/vi-deinterlace-rounding.patch"
   git -C parallel-rdp apply --whitespace=error-all "$Pinch64ShaderInputs/one-cycle-lod.patch"
+  git -C parallel-rdp apply --whitespace=error-all "$Pinch64ShaderInputs/vi-unanswered-rdram.patch"
   git -C parallel-rdp/Granite/third_party/spirv-tools apply --whitespace=error-all \
     "$Pinch64ShaderInputs/spirv-tools-storage-only-constants.patch"
   cmake -S parallel-rdp -B build -DCMAKE_BUILD_TYPE=Release \
@@ -1548,8 +1581,9 @@ reliability, performance, maintenance, or development benefits. Keep routine PRs
 moving between substantial feature slices. Handle them in the existing PR without
 a separate issue or owner decision. When deferring, record the concrete blocker,
 next evidence needed, and when to revisit it in that PR or the existing owning
-issue. Recheck deferred work as part of triage. An alert that Renovate cannot fix
-still needs assessment and a repair path. When alert access is unavailable, record
+issue. Recheck deferred work on new evidence, including advisories. Before
+closing a deferred bot PR, check what future versions that would suppress and
+how to restore it from the dashboard. When alert access is unavailable, record
 the coverage gap and use available CI, dashboard, and upstream advisory evidence.
 
 ### Automation coverage
@@ -1577,17 +1611,43 @@ resolved native source, AGP/Gradle/JDK/SDK/NDK, and the AndroidX coroutines runt
 with its JVM test dependency. Keep unrelated actions and tooling independently
 reviewable. Routine proposals run throughout the week with three open PRs, one
 new PR per hour, and a three-day minimum for releases with usable timestamps in
-the configured datasources. The time gate does not cover gitlink updates or the
-transitive packages chosen by lockfile regeneration. Keep weekly Monday Cargo
-lockfile maintenance, the monthly validator window, and conflict-driven rebases.
+the configured datasources. Gitlinks are outside this rule. Only Cargo gets
+Monday lockfile maintenance. Keep ordinary Gradle and wrapper updates, the
+monthly validator window and conflict-driven rebases.
 
-Dependabot vulnerability alerts and the dependency graph supply Renovate's
-security PRs. Leave Dependabot update PRs off. Renovate's vulnerability path skips
-ordinary scheduling, release-age and rate limits, and unattended bot automerge
-stays off for every update. The weekly Cargo policy check also assesses advisories
-against unchanged locks. For GitHub Actions verify each full commit SHA against
-the intended upstream repository and release, and inspect material changes to
-permissions, code execution, runtime, cache, and provenance.
+Compatible ranges let Cargo change direct as well as transitive versions without
+a manifest edit. Renovate's experimental [Cargo synchronization](https://docs.renovatebot.com/key-concepts/minimum-release-age/#cargo)
+requests the same three days during routine updates and maintenance. Verify
+the actual Cargo version (1.100 or newer) and newly selected registry versions
+against publication times at resolution when qualifying the hosted behavior
+or if enforcement is uncertain. Missing timestamps do not establish age.
+For manual routine changes, check new selections directly or set the delay
+for one command. Prefer a targeted update when possible. Preview a full
+refresh in a POSIX shell with
+
+```sh
+CARGO_REGISTRY_GLOBAL_MIN_PUBLISH_AGE="3 days" \
+  CARGO_RESOLVER_INCOMPATIBLE_PUBLISH_AGE=deny cargo update --dry-run
+```
+
+A [locked build](https://doc.rust-lang.org/cargo/reference/resolver.html#publish-age)
+can retain a recent fix while a full refresh unlocks it and proposes a downgrade
+or fails to resolve. Reject regressions. Keep the fixed lock and defer routine
+regeneration until the fix is eligible. Preserve required safe version bounds.
+
+Keep Dependabot vulnerability and malware alerts on, Dependabot update PRs off
+and Renovate automerge off. The weekly Cargo policy check also covers unchanged
+locks. Renovate's vulnerability path bypasses ordinary schedules, age and rate
+limits. Inspect the whole repair, including companion updates. Local Cargo
+settings can still apply. Act immediately on applicable alerts even without a
+bot PR. Trace affected copies and parents, repair through a parent if needed,
+or contain an unpatched dependency. Verify the resolved paths and reconcile
+the alert after integration. Follow [private reporting](../SECURITY.md) for
+suspected vulnerabilities.
+
+For GitHub Actions verify each full commit SHA against the intended upstream
+repository and release. Check direct and nested action advisories separately
+and inspect changes to permissions, execution, runtime, cache and provenance.
 
 Review OS-managed packages, Android SDK/NDK and documented cargo-ndk/JDK inputs,
 regeneration toolchains, copied headers, and local patches with the integrations

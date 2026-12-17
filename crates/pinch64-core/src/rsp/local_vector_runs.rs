@@ -1,11 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use super::Rsp;
-
-pub(super) fn vector_compute(word: u32) -> bool {
-    // COP2 with the vector-compute bit set has empty scalar pipeline operands.
-    word >> 25 == 0x25
-}
+use crate::rsp_pipeline::vector_compute;
 
 fn sequential_pc(pc: u16) -> u16 {
     pc.wrapping_add(4) & Rsp::PC_MASK
@@ -14,6 +10,8 @@ fn sequential_pc(pc: u16) -> u16 {
 impl Rsp {
     /// Return the number of successful issues and the next live word for the
     /// raw driver, or `None` when every due clock fits inside the vector run.
+    /// Each word waits for the vector registers it reads. The run leaves a
+    /// word that would pair with a following scalar word to the raw driver.
     pub(super) fn try_local_vector_run(
         &mut self,
         first: u32,
@@ -32,34 +30,35 @@ impl Rsp {
         }
 
         let available = super::clocks_until(limit, *next, *step);
+        let mut clocks = 0;
         let mut issued = 0;
-        let mut pc = self.pc;
-        let mut fallback = None;
-        for word in [first, second, third] {
-            if !self.vector.execute(word) {
-                fallback = Some(word);
-                break;
+        let mut word = first;
+        let fallback = loop {
+            if clocks == available {
+                break None;
             }
+            let following = self.memory.instruction(sequential_pc(self.pc));
+            if !vector_compute(word)
+                || (!vector_compute(following)
+                    && self.pipeline.pair(word, self.pc, Some(following)).is_some())
+            {
+                break Some(word);
+            }
+            // Keep the advanced history only if this issue fits and succeeds.
+            let mut issued_pipeline = self.pipeline;
+            let cost = issued_pipeline.issue_vector(word);
+            if clocks + cost > available || !self.vector.execute(word) {
+                // A refused vector word has made no changes. Leave its
+                // clocks and the canonical refusal/retry to the raw driver.
+                break Some(word);
+            }
+            self.pipeline = issued_pipeline;
+            clocks += cost;
             issued += 1;
-            pc = sequential_pc(pc);
-        }
-        if fallback.is_none() {
-            while issued < available {
-                let word = self.memory.instruction(pc);
-                if !vector_compute(word) || !self.vector.execute(word) {
-                    fallback = Some(word);
-                    break;
-                }
-                issued += 1;
-                pc = sequential_pc(pc);
-            }
-        }
-
-        // A refused vector word has made no changes. Leave its clock and
-        // the canonical refusal/retry to the raw driver.
-        self.pipeline.commit_empty_issues(issued);
-        self.pc = pc;
-        super::advance_clocks(next, step, issued);
+            self.pc = sequential_pc(self.pc);
+            word = following;
+        };
+        super::advance_clocks(next, step, clocks);
         (issued, fallback)
     }
 }

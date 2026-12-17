@@ -167,14 +167,32 @@ the differential and session tests. `PINCH64_NATIVE_RSP` set to exactly `0` or
   work, DMEM loads and stores, branch decisions, links and register
   targets run as generated code. A plain J needs only the block exit.
   The first plan calls the core for vector compute, LWC2, SWC2 and COP2
-  moves, passing or receiving live scalar values. A block that starts
-  with vector compute is left to the existing vector runs. A block stops
-  before COP0, BREAK, a refused word or a branch whose delay slot it
-  cannot carry. The interpreter runs that word.
+  moves, passing or receiving live scalar values. Vector compute can
+  start a block immediately after another block in the same local
+  window. This covers loops that jump back to vector work. At a new
+  window or after falling back to the interpreter, vector runs keep
+  their batching path so short windows do not compile many overlapping
+  suffixes. A vector run charges each word's vector-register wait and
+  stops before a word that would pair with the scalar word after it.
+  COP0 cannot start a block. Inside one, including its delay slot, a
+  canonical MFC0 from SP_STATUS reads a scalar input to generated
+  code. A block stops before other COP0 moves, BREAK, a refused word or a
+  branch whose delay slot it cannot carry. The interpreter runs that word.
 - **Timing.** Blocks run only in local windows (`Rsp::run_local_clocks`),
-  where the CPU and devices cannot observe the RSP. At build time the block
-  runs the scalar pipeline model over its words from its entry pipeline. This
-  gives its exact clock count and its exit pipeline for each branch outcome.
+  where the CPU and devices cannot observe intermediate changes. The
+  [local window](../crates/pinch64-core/src/reference/rsp_lead.rs) excludes
+  active DMA and single step and ends before a status change. Sample
+  SP_STATUS once at entry to a chain of blocks. A CPU write during a lead
+  discards future issues before applying the write. The next chain samples
+  again, even if it reuses the same code. At build time the block runs the
+  RSP pipeline model over its words from its entry pipeline, pairing
+  words as ordinary issue does. This gives its exact clock count and its
+  exit pipeline for each branch outcome. The block also keeps the word
+  after a sequential exit, which decides whether its last word pairs. A
+  block never ends inside a pair.
+  Cache the next PC for each outcome except a register jump, which
+  uses the target captured before the slot. Both entries for an
+  unconditional jump include the taken-slot wait.
   A block runs only when all its clocks fit in the window. Otherwise the
   interpreter clocks the words one at a time.
 - **Code lifetime.** The cache keys a block by entry PC, entry pipeline, the
@@ -182,27 +200,91 @@ the differential and session tests. `PINCH64_NATIVE_RSP` set to exactly `0` or
   the blocks of each program. A block runs only while IMEM still holds those
   words. Every IMEM write, IMEM DMA beat and restore gives SP memory a new
   generation, so an entry compares its words again only after IMEM may have
-  changed.
+  changed. Within one local window the runner can follow the most
+  recently matched entry at the next PC directly. Its IMEM generation
+  and entry pipeline must still match, its code must be ready and its
+  entire clock cost must fit. Otherwise the local clock loop resumes
+  with the exact PC and pipeline at the last block boundary.
   Pipeline variants share code, compiled the first time a block fits
   in a window. Past a fixed bound the cache drops all code.
-- **Integer products.** On x86-64 the 2,048th run of the same code at
-  the same PC can replace the handler plan with one that generates
-  VMUDL/M/N/H and VMADL/M/N/H directly. Building larger code for
-  seldom-used sequences can cost more than it saves. The threshold
-  counts actual host runs, including discarded leads. Recompilation
-  is synchronous after the usual IMEM and timing checks. The old plan
-  remains callable on failure, with no retry until eviction. Only one
-  plan per key remains in the cache. No host code or counter is saved.
+  Count runs per plan and add their host work to the totals before
+  replacement or eviction. Inspection includes all resident plans.
+  Committed issue counts still follow execution and lead rollback.
+- **Hot vector work.** The 2,048th run of the same code at the same PC
+  can replace the handler plan with one that generates LBV, LSV, LLV,
+  LDV and the corresponding stores directly. On x86-64 with SSSE3 and
+  little-endian AArch64, the plan can also generate LQV, SQV, LRV, LPV and LUV.
+  MFC2 and MTC2 can use live lanes on x86-64 even without SSSE3 and on
+  little-endian AArch64. Both targets can also generate CFC2. CTC2
+  still calls the core.
+  On x86-64 the same plan
+  can also generate VMUDL/M/N/H, VMADL/M/N/H, VMULF, VMACF, VADD, VSUB,
+  VADDC, VSUBC, VLT, VEQ, VNE, VGE, VCL, VCH, VCR, VMRG, VAND, VNAND, VOR, VNOR,
+  VXOR, VNXOR, VMOV and VSAR.
+  Building larger code for seldom-used sequences can cost more than it saves.
+  The threshold counts actual host runs, including discarded leads.
+  Recompilation is synchronous after the usual IMEM and timing checks.
+  A rejected promotion leaves the original plan callable. A lowering
+  error affects only that plan. If the host refuses code allocation or
+  finalization, the machine stops building new RSP entries and promoting
+  plans. Existing entries still require matching IMEM, pipeline and clock
+  budget. The interpreter handles misses. Clearing the cache or restoring
+  guest state leaves [the refusal](TESTING.md#rsp-issue-attribution) in effect.
+  Only one plan per key remains in the cache. No host code or counter is saved.
   Generated code borrows the scalar registers, DMEM, vector registers
-  and accumulator for one call. It writes back pending lane results
-  before returning or calling a core handler. If generated code can
-  access any bank after a handler, every handler refreshes the bank
-  pointers before returning. Flags and divider state stay with the core.
-  See the [fixed-point check](../tools/bench/README.md#rsp-product-check).
+  and accumulator plus VCO, VCC and VCE for one call. VMULF rounds the doubled
+  signed product. VMACF adds the doubled product without rounding.
+  Both keep the raw 48-bit result and saturate only the signed destination.
+  VMULU and VMACU still call the core. VADDC and VSUBC write the
+  wrapping result to the destination and low slice. Keep carry or
+  borrow and the VSUBC nonzero bits as lane masks until VCO must be
+  packed. VADD and VSUB consume the incoming low bits, keep the wrapping
+  low slice, saturate the destination and clear VCO. A chain of sums
+  needs at most one flag read. VLT and VGE return the signed minimum
+  and maximum. VEQ returns routed VT and VNE returns VS. Ties can
+  change the [condition bits](ARCHITECTURE.md#rsp-and-sp) even when
+  the selected values coincide. All four clear VCO and write the low
+  accumulator. VMRG reads the low VCC byte, preserves both bytes, clears
+  VCO and writes the low accumulator.
+  VCH can forward five masks to VCL, one per flag byte. VCL updates at
+  most one VCC bit per lane, keeping the other half. VCR sets both halves
+  with a one's-complement limit. CFC2 packs pending flags without
+  consuming them. Only VCO and VCC can yield a negative scalar value.
+  Bitwise operations write the result to both the destination and the
+  low accumulator. VMOV replaces a single destination lane and all eight
+  low accumulator lanes. VSAR can read any pending slice, including the
+  upper slices of an earlier product after a new low write. These operations
+  preserve the flags and divider.
+  Publish pending lane and flag results before returning or calling a
+  core handler. A transfer observes
+  earlier arithmetic and a partial load preserves untouched bytes.
+  Contiguous loads stop at the vector end and stores wrap their source.
+  Short transfers wrap DMEM addresses at 4 KiB. LQV and SQV stop at
+  the end of the current 16-byte DMEM row, even on the last row.
+  LRV reads from the start of that row into the end of the vector.
+  The destination starts at byte `16 + element - (address & 15)`.
+  A start of 16 or more changes nothing. MFC2 reads a signed halfword
+  and wraps its second byte. MTC2 writes only one byte at element 15.
+  LPV and LUV read two separately wrapped eight-byte halves, select
+  within the combined 16-byte window and replace the entire vector.
+  If generated code can access any
+  bank after a handler, every handler refreshes the bank
+  pointers before returning. The divider stays with the core.
+  See the [fixed-point](../tools/bench/README.md#rsp-product-check),
+  [fractional](../tools/bench/README.md#rsp-fractional-product-check),
+  [sum](../tools/bench/README.md#rsp-sum-check),
+  [selection](../tools/bench/README.md#rsp-selection-check),
+  [clipping](../tools/bench/README.md#rsp-clipping-check),
+  [logic and move](../tools/bench/README.md#rsp-logic-and-move-check),
+  [transfer](../tools/bench/README.md#rsp-transfer-check),
+  [quad transfer](../tools/bench/README.md#rsp-quad-transfer-check),
+  [vector byte](../tools/bench/README.md#rsp-vector-byte-check) and
+  [packed load](../tools/bench/README.md#rsp-packed-load-check) checks.
 - **Evidence.** A differential test runs generated scalar and vector
-  microcode through local windows of random phase and length. After every
-  window it compares the hashed RSP state and successful issue count with
-  the single-word interpreter. The [benchmark](../tools/bench/README.md#compare-rsp-execution)
+  microcode through local windows of random phase and length. It replays
+  each program with eligible plans one run from promotion. After every
+  window it compares the hashed RSP state and successful issue count
+  with the single-word interpreter. The [benchmark](../tools/bench/README.md#compare-rsp-execution)
   separates executed host work from the RSP words that survived local
   run-ahead. On Windows x86-64, blocks made retail gameplay 9–14% faster
   with identical digests
@@ -213,6 +295,42 @@ the differential and session tests. `PINCH64_NATIVE_RSP` set to exactly `0` or
   most of the #39 retail set
   ([#1140](https://github.com/boburning/pinch64/pull/1140)). Other host
   architectures need their own retail evidence before their default changes.
+
+### Execution across boundaries
+
+Use the [gameplay priorities](IMPLEMENTATION_PLAN.md#gameplay-efficiency)
+to select an expensive transition. Keep the existing machine, timing rules
+and ordinary continuation in every trial.
+
+**CPU and RSP scheduling.** Both the [resident CPU path](../crates/pinch64-core/src/reference/resident.rs)
+and [native entry](../crates/pinch64-core/src/reference/native.rs) can
+refuse work during SP DMA or when the RSP is active without a lead. Measure
+time spent stepping after each refusal, useful window lengths and replay
+after an early observation. Separate projected idle work from instructions
+actually stepped. If the cost is material, test independent cached arithmetic
+or whole iterations of an invariant poll up to the next event. Preserve
+each DMA beat before a due RSP fetch, including a write that changes the
+next instruction. Stop on an uncertain dependency. Compare intermediate
+interrupts, interlocks, publication, faults and restored retries with
+stepped execution and independently timed cases.
+
+**CPU regions.** Use recurring exits to select a hot path across blocks.
+Compare direct links or a larger trace with the same compiler and guards.
+Test whether keeping registers live across an edge and guarding common
+memory accesses saves more than validation and state reconstruction cost.
+A changed instruction view, unknown target, exception or deadline must
+return the exact completed prefix. Include first-use compilation, code
+size and invalidation in the [transfer trial](#decisions-unresolved-questions-and-next-result).
+
+**RSP regions.** [Ready blocks already chain](../crates/pinch64-core/src/rsp/blocks.rs).
+If returning to the host between them is expensive, test compiling a hot
+pair or loop together. Use observed microcode to select it. Measure SIMD
+shuffles, helper calls and vector, flag and accumulator traffic across
+edges. Keep live values only while the instruction memory and pipeline
+checks hold and the next segment fits the clock budget. Exercise a short
+window, changed IMEM, an interrupted lead and unfamiliar microcode. Compare
+state and committed issues against single stepping. Keep the portable path
+available for every unsupported case.
 
 ## Pinch64 architectural assessment
 
@@ -278,12 +396,23 @@ wrap or enter guest hashes or snapshot bytes. An absent or different
 identity requires the ordinary word checks. No identity can waive live
 mode, timing, register or data guards.
 
-At capacity, misses fall back to stepping. Periodically a miss starts a
-bounded second-chance scan. A block that retired work since its previous
-inspection gets another turn. Evict at most one cold resident between
-calls, returning its capacity. Failed plans and invalidation on a
-changed instruction keep their charges to bound repeated attempts. No
-other block holds a link to the released code. Compilation counters include
+The block cache charges a slot for each compilation attempt while retries
+are possible. Failed plans keep their charges. An instruction mismatch
+discards the block immediately but defers returning the slot. Otherwise
+changing a single hot word could keep triggering compilation at the
+warmup rate even after filling the cache.
+
+Misses denied by capacity or by a resident at the same table index
+share one counter. Every 65,536 denials can return at most one slot.
+At capacity, return a discarded block's charge first. If none remain,
+inspect at most one lap for a cold resident. With spare capacity, scan
+only for residents that have blocked a competing PC since their last
+inspection. This covers alternating collisions that always end a counter
+cycle at the same index.
+A block that retired work since its last inspection gets another turn.
+Checking a competing resident when returning a discarded charge counts
+as an inspection. All these misses still fall back to stepping. No other
+block holds a link to released code, and compilation counters include
 code that has since left the cache.
 
 On reset or a successful state load in the same cartridge session, the

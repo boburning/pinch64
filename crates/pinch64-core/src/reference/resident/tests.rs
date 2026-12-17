@@ -2,6 +2,12 @@
 
 use super::*;
 
+mod arithmetic;
+mod backedges;
+mod count_refill;
+mod merge;
+mod unmask;
+
 const ENTRY: VirtualAddress = VirtualAddress(0xffff_ffff_8000_1000);
 const DATA: VirtualAddress = VirtualAddress(0xffff_ffff_8000_2000);
 const WORD: PhysicalAddress = PhysicalAddress(0x2000);
@@ -34,6 +40,96 @@ fn copy(m: &Machine) -> Machine {
     let mut other = Machine::new(ENTRY);
     other.restore(&m.snapshot());
     other
+}
+
+#[test]
+fn dependent_register_writes_stop_at_each_budget_and_event_cut() {
+    let words = [
+        0x3c09_7fff, // lui t1, 0x7fff
+        0x3529_ffff, // ori t1, t1, 0xffff
+        0x2529_0001, // addiu t1, t1, 1 (wrap and sign-extend)
+        0x0009_4882, // srl t1, t1, 2 (discard the sign extension)
+        0x0129_4821, // addu t1, t1, t1
+        0x0129_4827, // nor t1, t1, t1
+        0x2d29_ffff, // sltiu t1, t1, -1
+        0x0129_0021, // addu zero, t1, t1
+        0x0129_4821, // addu t1, t1, t1 (new line)
+    ];
+    let expected = [
+        0x7fff_0000,
+        0x7fff_ffff,
+        0xffff_ffff_8000_0000,
+        0x2000_0000,
+        0x4000_0000,
+        0xffff_ffff_bfff_ffff,
+        1,
+        1,
+        2,
+    ];
+    let start = || {
+        let mut guest = warm(&words);
+        // An earlier COP1 result cannot stay live past the first integer issue.
+        guest.cpu_stall.as_mut().unwrap().cop1_result = Some(9);
+        guest
+    };
+    let mut control = start();
+    for (i, value) in expected.into_iter().enumerate() {
+        let n = i as u64 + 1;
+        assert_eq!(control.run_integer_ir(budget(1)).run.retired, 1);
+        for at_event in [false, true] {
+            // With only one tick of room, ordinary stepping owns the cut.
+            if n == 1 && at_event {
+                continue;
+            }
+            let mut guest = start();
+            let request = RunRequest {
+                event_at: at_event.then(|| GuestTime::from_ticks(n + 1)),
+                ..budget(if at_event { 20 } else { n + 3 })
+            };
+            let run = guest.run_resident::<false>(&request, 3).unwrap();
+            assert_eq!(run.retired, n);
+            assert_eq!(run.completed_slot, Ok(None));
+            assert_eq!(guest.cpu.time.ticks(), n);
+            assert_eq!(guest.cpu.pc.0, ENTRY.0 + 4 * n);
+            assert_eq!(guest.cpu.gpr[0], 0);
+            assert_eq!(guest.cpu.gpr[9], value);
+            assert_eq!(guest.cpu_stall.unwrap().cop1_result, None);
+            assert_eq!(guest.state_digest(), control.state_digest());
+        }
+    }
+}
+
+#[test]
+fn count_consumer_and_branch_slot_end_their_own_instructions() {
+    let mut guest = warm(&[
+        0,
+        0x4009_4800, // mfc0 t1, Count
+        0x0120_5021, // addu t2, t1, zero (sees the earlier sample)
+        0x012a_5821, // addu t3, t1, t2 (sees the completed writeback)
+        0x156a_0002, // bne t3, t2, +2
+        0x256b_0005, // addiu t3, t3, 5 (slot)
+        0x240b_0063, // skipped
+        0x256b_0002, // addiu t3, t3, 2
+    ]);
+    let mut control = copy(&guest);
+    let run = guest.run_resident::<true>(&budget(8), 0).unwrap();
+    assert_eq!(run.retired, 6);
+    let slot = run.completed_slot.unwrap().unwrap();
+    assert_eq!(slot.branch_pc.0, ENTRY.0 + 16);
+    assert_eq!(slot.resume_pc.0, ENTRY.0 + 28);
+    assert_eq!(guest.cpu.pc, slot.resume_pc);
+    assert_eq!(guest.cpu.time.ticks(), 7);
+    assert_eq!(&guest.cpu.gpr[9..=11], &[1, 0, 6]);
+    assert_eq!(control.run_integer_ir(budget(6)).run.retired, 6);
+    assert_eq!(guest.state_digest(), control.state_digest());
+
+    let mut restored = copy(&guest);
+    assert_eq!(
+        restored.run(budget(1)),
+        control.run_integer_ir(budget(1)).run
+    );
+    assert_eq!(restored.cpu.gpr[11], 8);
+    assert_eq!(restored.state_digest(), control.state_digest());
 }
 
 #[test]
@@ -490,7 +586,7 @@ fn an_annul_at_the_end_of_a_local_lead_precedes_break() {
     guest.cpu.time = GuestTime::from_ticks(1);
     let mut control = copy(&guest);
     guest.rsp_lead.open(true, None);
-    guest.step::<false, false>().unwrap();
+    guest.step::<false, false>(None).unwrap();
     assert!(guest.advance_rsp_clock().unwrap());
     assert_eq!(guest.rsp_lead.through(), 7);
     let run = guest.run_resident::<false>(&budget(5), 1).unwrap();

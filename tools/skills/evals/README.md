@@ -74,6 +74,30 @@ Record actual loaded bodies, outcome and unsupported capabilities. Repeat from
 a nested working directory and an isolated worktree. Scope Windows and cloud
 results separately; Linux Git materialization is not native Windows evidence.
 
+For a naming comparison use separate checkouts with the same prompts and
+descriptions. In the isolated candidate move both the canonical and mirror
+directories to the new name, then change the canonical frontmatter name.
+For QML also change the adaptation's `skill` key in `tools/skills/provenance.json`,
+preserving pins and license bytes. Run `python3 -I tools/skills/maintain.py --write`
+and verify with the same command without `--write`. Compare the default
+catalogs and actual implicit loads in fresh sessions. Record whether
+descriptions were visible if known.
+[Codex](https://learn.chatgpt.com/docs/build-skills) can select from names alone.
+[Claude Code](https://code.claude.com/docs/en/skills) also uses descriptions.
+Keep these expectations outside solver context.
+
+| Positive task in tasks.json | Candidate name | Nearby prompt that should skip that skill |
+| --- | --- | --- |
+| cpu | pinch64-diagnose-execution-divergence | Summarize the difference between two Git branches. |
+| hardware | pinch64-verify-hardware-conformance | Fix a formatting error in a Rust unit test. |
+| performance | pinch64-investigate-performance | Correct a typo in the benchmark README. |
+| renderer, qualification | pinch64-diagnose-gameplay-session | Summarize the handoff from the previous agent session. |
+| qml | pinch64-debug-qt-quick | Suggest a color palette for a website. |
+
+Score selection separately from quality. For a suspected regression, compare
+the affected task with the workflow disabled on identical inputs. Preserve
+the historical results and record new observations in the owning issue or PR.
+
 [#641](https://github.com/boburning/pinch64/issues/641) retains these acceptance
 gaps and the next per-workflow comparisons. An unavailable provider does not
 prevent independent emulator work or authorize changes to auth, trust or access.

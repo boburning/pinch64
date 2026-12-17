@@ -6,6 +6,8 @@ name: Qt player
 on:
   push:
     branches: [main]
+    # Build and check only. Tag pushes do not use GitHub's path filter.
+    tags: ["qt-candidate-*"]
     paths:
       - ".github/workflows/qt-player.yml"
       - "frontend/qt/**"
@@ -54,6 +56,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
+      QT_CANDIDATE: ${{ github.event_name == 'workflow_dispatch' || github.ref_type == 'tag' }}
       # Qt's open-source online repository build of 6.12.1 for Linux x86-64. Each
       # archive is checked against the SHA-256 below before extraction.
       QT_VERSION: "6.12.1"
@@ -127,9 +130,15 @@ jobs:
       - name: Install native build and Vulkan runtime packages
         # Keep in sync with the package list in ci.yml (SDL build and
         # paraLLEl-RDP runtime).
+        shell: bash
         run: |
-          sudo apt-get update -q
-          sudo apt-get install --yes -q --no-install-recommends \
+          # Use the runner's signed Ubuntu sources and their mirror list.
+          # Other preinstalled feeds can fail even though we use none of them.
+          ubuntu=/etc/apt/sources.list.d/ubuntu.sources
+          test -s "$ubuntu"
+          apt=(sudo apt-get -o "Dir::Etc::SourceList=$ubuntu" -o Dir::Etc::SourceParts=-)
+          "${apt[@]}" update -q --error-on=any
+          "${apt[@]}" install --yes -q --no-install-recommends \
             libvulkan1 mesa-vulkan-drivers \
             cmake pkg-config \
             libasound2-dev libpulse-dev libpipewire-0.3-dev libjack-dev libsndio-dev \
@@ -142,6 +151,7 @@ jobs:
       - name: Install the pinned Rust toolchain
         run: rustup toolchain install --no-self-update
       - name: Restore the Cargo dependency cache
+        if: env.QT_CANDIDATE != 'true'
         # CMake builds the Rust adapter in its own target directory. Only main
         # saves the cache.
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -149,14 +159,38 @@ jobs:
           workspaces: ". -> target/qt/rust"
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Configure the player and its workflow test
+        if: env.QT_CANDIDATE != 'true'
         run: >-
           cmake -S frontend/qt -B target/qt
           -DCMAKE_PREFIX_PATH="$QT_SDK"
           -DCMAKE_BUILD_TYPE=Release
           -DPINCH64_QT_TESTS=ON
       - name: Build the player and its workflow test
+        if: env.QT_CANDIDATE != 'true'
         run: cmake --build target/qt --parallel
+      - name: Build a fresh Linux candidate and verify its archive
+        if: env.QT_CANDIDATE == 'true'
+        env:
+          CMAKE_BUILD_PARALLEL_LEVEL: "3"
+          CARGO_BUILD_JOBS: "3"
+        run: |
+          sudo apt-get -o Dir::Etc::SourceList=/etc/apt/sources.list.d/ubuntu.sources \
+            -o Dir::Etc::SourceParts=- install --yes -q --no-install-recommends \
+            xvfb xauth libx11-xcb1 libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 \
+            libxcb-keysyms1 libxcb-randr0 libxcb-shape0 libxcb-sync1 libxcb-xfixes0
+          python3 -I -B tools/package/qt.py --sdk "$QT_SDK" --tests --out "$RUNNER_TEMP/player"
+          echo "QT_TEST_DIR=$RUNNER_TEMP/player/build" >> "$GITHUB_ENV"
       - name: Run the native player workflow offscreen
         env:
           QT_QPA_PLATFORM: offscreen
-        run: ctest --test-dir target/qt --output-on-failure
+        run: ctest --test-dir "${QT_TEST_DIR:-target/qt}" --no-tests=error --output-on-failure
+      - name: Load the extracted player and XCB plugin without the SDK
+        if: env.QT_CANDIDATE == 'true'
+        run: |
+          mv "$QT_SDK" "$RUNNER_TEMP/sdk-away"
+          cd "$RUNNER_TEMP"
+          mv player/build build-away
+          mv player/stage stage-away
+          unset LD_LIBRARY_PATH QT_PLUGIN_PATH QML_IMPORT_PATH QML2_IMPORT_PATH
+          QT_QPA_PLATFORM=xcb xvfb-run -a player/unpacked/bin/pinch64 --help > help.txt
+          grep -F -- '--profile' help.txt

@@ -11,10 +11,13 @@
 //! X_SCALE above the 0x200 REPLICATE erratum.
 //!
 //! The page does not document how 5-bit channels expand to 8 bits, so only the
-//! upper five output bits are asserted. The output canvas is upstream's
+//! upper five output bits are asserted. RGBA8888 in REPLICATE mode is
+//! compared exactly, as upstream presents it. The output canvas is upstream's
 //! presentation contract, not a guest observation: 640 pixels starting at
 //! horizontal position 108 (`VI_H_OFFSET_NTSC`), and one output line per two
 //! half-lines starting at half-line 34 (`VI_V_OFFSET_NTSC`) when not serrated.
+//! The PAL fixture uses libdragon's PAL timing and upstream's 288-line PAL
+//! canvas, described there.
 //!
 //! The page states that the screen "remains blanked for several pixels" after
 //! H_START while the VI loads values for filtering, even in REPLICATE mode, but not
@@ -39,6 +42,20 @@ const V_END: u32 = 440; // 400 half-lines: 200 active lines
 const TYPE_16: u32 = 2;
 const SERRATE: u32 = 1 << 6;
 const AA_REPLICATE: u32 = 3 << 8;
+/// Upstream's progressive output canvas: size, and the horizontal position
+/// and half-line where it starts (`VI_H_OFFSET_*`, `VI_V_OFFSET_*`).
+struct Canvas {
+    width: u32,
+    height: u32,
+    h_offset: u32,
+    v_offset: u32,
+}
+const NTSC: Canvas = Canvas {
+    width: 640,
+    height: 240,
+    h_offset: CANVAS_H,
+    v_offset: CANVAS_V,
+};
 // Undocumented upstream edge blanking inside an unclamped active window.
 const LEFT_EDGE: u32 = 8;
 const RIGHT_EDGE: u32 = 7;
@@ -98,21 +115,44 @@ fn expected5(color: u16) -> [u8; 3] {
 
 /// Compares the active window, less the unasserted edge columns, against
 /// `source(x, y)` and the canvas outside the window against black.
+#[track_caller]
 fn assert_scanout(scanout: &Scanout, source: impl Fn(u32, u32) -> u16) {
-    assert_eq!(scanout.rgba.len(), 640 * 240);
+    assert_window(
+        scanout,
+        &NTSC,
+        [H_START, H_END, V_START, V_END],
+        3,
+        |x, y| expected5(source(x, y)),
+    );
+}
+
+/// Compares a progressive `canvas`: the active window given as
+/// `[h_start, h_end, v_start, v_end]`, less its unasserted edge columns,
+/// against `expected(x, y)`, and everything outside it against black. Output
+/// channels are shifted right by `shift` before comparing.
+#[track_caller]
+fn assert_window(
+    scanout: &Scanout,
+    canvas: &Canvas,
+    [h_start, h_end, v_start, v_end]: [u32; 4],
+    shift: u8,
+    expected: impl Fn(u32, u32) -> [u8; 3],
+) {
     assert_eq!(
         (scanout.width, scanout.height),
-        (640, 240),
-        "upstream NTSC progressive canvas"
+        (canvas.width, canvas.height),
+        "upstream progressive canvas"
     );
-    let first_row = (V_START - CANVAS_V) / 2;
-    let rows = (V_END - V_START) / 2;
-    let first_column = H_START - CANVAS_H;
+    assert_eq!(scanout.rgba.len(), (canvas.width * canvas.height) as usize);
+    let first_row = (v_start - canvas.v_offset) / 2;
+    let rows = (v_end - v_start) / 2;
+    let first_column = h_start - canvas.h_offset;
+    let last_column = first_column + (h_end - h_start);
     let mut mismatches = Vec::new();
     for y in 0..scanout.height {
         for x in 0..scanout.width {
-            let actual = channels5(scanout.pixel(x, y));
-            let last_column = first_column + (H_END - H_START);
+            let pixel = scanout.pixel(x, y);
+            let actual = [pixel[0] >> shift, pixel[1] >> shift, pixel[2] >> shift];
             let in_rows = (first_row..first_row + rows).contains(&y);
             if in_rows
                 && ((first_column..first_column + LEFT_EDGE).contains(&x)
@@ -122,7 +162,7 @@ fn assert_scanout(scanout: &Scanout, source: impl Fn(u32, u32) -> u16) {
             }
             let active = in_rows && (first_column..last_column).contains(&x);
             let expected = if active {
-                expected5(source(x - first_column, y - first_row))
+                expected(x - first_column, y - first_row)
             } else {
                 [0; 3]
             };
@@ -171,6 +211,8 @@ fn wide_scanout_refreshes_every_page_even_when_the_range_wraps() {
         // At 'rows', the pinned VI's padded fetch covers exactly all
         // 1024-byte pages once rounded, despite being shorter than RAM.
         // One row either way gives a partial wrap and more than a lap.
+        // Past the end of RAM no chip answers, so the fetch reads zero
+        // there rather than the low bytes the range wraps onto.
         for (height, red) in [(rows - 1, 17), (rows, 85), (rows + 1, 153)] {
             let y = height - 4;
             let after_wrap = origin + (y * step * pitch + 9) * 4 - size as u32;
@@ -182,7 +224,50 @@ fn wide_scanout_refreshes_every_page_even_when_the_range_wraps() {
             rdp.set_vi_register(ViRegister::VVideo, window).unwrap();
             let scanout = rdp.scanout().unwrap();
             assert_eq!(scanout.pixel(8, 32), [red, 0, 0, 255], "{size}, {height}");
-            assert_eq!(scanout.pixel(9, y), [0, red, 0, 255], "{size}, {height}");
+            assert_eq!(scanout.pixel(9, y), [0, 0, 0, 255], "{size}, {height}");
+        }
+    }
+}
+
+/// The VI fetch address is 24 bits wide, and no chip answers above the
+/// installed RDRAM, so those pixels read zero (N64brew "RDRAM Interface",
+/// revision 5302, "Accesses outside of mapped RDRAM chips";
+/// angrylion-rdp-plus `rdram_read_idx16`). A frame that runs off the end
+/// turns black there instead of showing the start of RAM, and one that
+/// starts above the end is black throughout.
+#[test]
+fn scanout_above_installed_rdram_reads_zero() {
+    use pinch64_rdp::{RDRAM_BASE_BYTES, RDRAM_EXPANDED_BYTES};
+
+    const LINES: u32 = 200;
+    const KEPT: u32 = 120;
+    let line_bytes = FB_WIDTH * 2;
+    for size in [RDRAM_BASE_BYTES, RDRAM_EXPANDED_BYTES] {
+        let end = size as u32;
+        let mut rdp = Rdp::new(size).unwrap();
+        // Fill all of RAM so any mirrored fetch would show color.
+        let at = |pixel: u32| pattern(pixel % FB_WIDTH, pixel / FB_WIDTH % 240);
+        let bytes: Vec<u8> = (0..end / 2)
+            .flat_map(|pixel| at(pixel).to_be_bytes())
+            .collect();
+        rdp.rdram().unwrap().write(0, &bytes).unwrap();
+        program_vi(&mut rdp, TYPE_16 | AA_REPLICATE);
+
+        let straddle = end - KEPT * line_bytes;
+        rdp.set_vi_register(ViRegister::Origin, straddle).unwrap();
+        assert_scanout(&rdp.scanout().unwrap(), |x, y| {
+            if y < KEPT {
+                at(straddle / 2 + y * FB_WIDTH + x)
+            } else {
+                0
+            }
+        });
+
+        // A whole frame above the end, and a 24-bit origin whose low bits
+        // name installed memory, both read nothing.
+        for origin in [end + 0x1_0000, 0x00ff_0000 - LINES * line_bytes] {
+            rdp.set_vi_register(ViRegister::Origin, origin).unwrap();
+            assert_scanout(&rdp.scanout().unwrap(), |_, _| 0);
         }
     }
 }
@@ -270,6 +355,191 @@ fn serrated_scanout_doubles_ntsc_height_and_tracks_field_phase() {
 
     rdp.set_vi_register(ViRegister::Control, progressive)
         .unwrap();
+    assert_scanout(&rdp.scanout().unwrap(), pattern);
+}
+
+/// An RGBA8888 pattern whose bytes vary by column (repeating every 256)
+/// and row.
+fn pattern32(x: u32, y: u32) -> [u8; 3] {
+    [
+        (x * 7 + y * 13) as u8,
+        (x * 3 + y * 101) as u8,
+        (x * 29 + y * 5) as u8,
+    ]
+}
+
+#[test]
+fn each_scanout_follows_the_vi_mode_programmed_for_it() {
+    // Each scanout reads only the registers set before it: after a change of
+    // pixel size, framebuffer width, origin, active window or scale, the
+    // asserted canvas (all but each window's edge columns, upper five bits of
+    // 16-bit channels) shows only the new mode. Progressive REPLICATE modes
+    // only, with timing unchanged; the scale steps are whole, so no
+    // resampling filter applies.
+    const FB32: u32 = 0x0020_0000;
+    // Wider than the window, and a byte stride (1408) unlike the 16-bit
+    // modes' (1280).
+    const WIDTH32: u32 = 352;
+    let mut rdp = renderer();
+    write_pattern(&mut rdp, 400);
+    let mut bytes = Vec::new();
+    for y in 0..120 {
+        for x in 0..WIDTH32 {
+            bytes.extend(pattern32(x, y));
+            bytes.push(255);
+        }
+    }
+    rdp.rdram().unwrap().write(FB32 as usize, &bytes).unwrap();
+    let full = [H_START, H_END, V_START, V_END];
+    let shifted = 8 * FB_WIDTH * 2;
+
+    program_vi(&mut rdp, TYPE_16 | AA_REPLICATE);
+    assert_window(&rdp.scanout().unwrap(), &NTSC, full, 3, |x, y| {
+        expected5(pattern(x, y))
+    });
+
+    // 32-bit, half the width, a narrower and shorter window elsewhere.
+    let narrow = [H_START + 100, H_START + 420, 60, 300];
+    for (register, value) in [
+        (ViRegister::Control, 3 | AA_REPLICATE),
+        (ViRegister::Origin, FB32),
+        (ViRegister::Width, WIDTH32),
+        (ViRegister::HVideo, narrow[0] << 16 | narrow[1]),
+        (ViRegister::VVideo, narrow[2] << 16 | narrow[3]),
+    ] {
+        rdp.set_vi_register(register, value).unwrap();
+    }
+    assert_window(&rdp.scanout().unwrap(), &NTSC, narrow, 0, pattern32);
+
+    // Back to 16-bit with an inset window, then the full window from an
+    // origin eight lines further on.
+    let inset = [H_START + 40, H_END - 40, 100, 400];
+    for (register, value) in [
+        (ViRegister::Control, TYPE_16 | AA_REPLICATE),
+        (ViRegister::Origin, FB),
+        (ViRegister::Width, FB_WIDTH),
+        (ViRegister::HVideo, inset[0] << 16 | inset[1]),
+        (ViRegister::VVideo, inset[2] << 16 | inset[3]),
+    ] {
+        rdp.set_vi_register(register, value).unwrap();
+    }
+    assert_window(&rdp.scanout().unwrap(), &NTSC, inset, 3, |x, y| {
+        expected5(pattern(x, y))
+    });
+
+    program_vi(&mut rdp, TYPE_16 | AA_REPLICATE);
+    rdp.set_vi_register(ViRegister::Origin, FB + shifted)
+        .unwrap();
+    assert_window(&rdp.scanout().unwrap(), &NTSC, full, 3, |x, y| {
+        expected5(pattern(x, y + 8))
+    });
+
+    // Double X_SCALE and Y_SCALE to 2.0: output pixel (x, y) samples framebuffer
+    // pixel 2x of line 2y without filtering in REPLICATE, running on into
+    // the following line past column 319. Then restore one-to-one.
+    rdp.set_vi_register(ViRegister::Origin, FB).unwrap();
+    rdp.set_vi_register(ViRegister::XScale, 0x800).unwrap();
+    rdp.set_vi_register(ViRegister::YScale, 0x800).unwrap();
+    assert_window(&rdp.scanout().unwrap(), &NTSC, full, 3, |x, y| {
+        let index = 2 * y * FB_WIDTH + 2 * x;
+        expected5(pattern(index % FB_WIDTH, index / FB_WIDTH))
+    });
+    rdp.set_vi_register(ViRegister::XScale, 0x400).unwrap();
+    rdp.set_vi_register(ViRegister::YScale, 0x400).unwrap();
+    assert_window(&rdp.scanout().unwrap(), &NTSC, full, 3, |x, y| {
+        expected5(pattern(x, y))
+    });
+}
+
+#[test]
+fn interlaced_fields_from_alternate_lines_weave_in_order() {
+    // libdragon e356bf3 (`display.c`, `__display_callback`) drives 480-line
+    // interlaced output this way: SERRATE, Y_SCALE 0x800 (`VI_Y_SCALE_SET(480)`
+    // in `vi.h`), and each field's origin one framebuffer line further on
+    // when V_CURRENT bit 0 reads clear. Its handler runs at V_INTR 2, before
+    // V_START, so the bit it reads is the field it programs. Each field
+    // fetches every other framebuffer line. If libdragon's 480i output is
+    // right on hardware, the two fields together must put framebuffer row r
+    // on serrated canvas row r + (V_START - 34) (V_START even) in both
+    // fields, so the weave keeps the framebuffer's row order. angrylion
+    // (`lowerfield`) also shows the bit-clear field lower; ares's software
+    // fallback instead weaves without an origin shift. The rows between,
+    // which the deinterlace pass interpolates, are left to
+    // `deinterlaced_rows_round_halves_up`.
+    let mut rdp = renderer();
+    write_pattern(&mut rdp, 480);
+    program_vi(&mut rdp, TYPE_16 | AA_REPLICATE | SERRATE);
+    rdp.set_vi_register(ViRegister::YScale, 0x800).unwrap();
+    let first_column = H_START - CANVAS_H;
+    let columns = first_column + LEFT_EDGE..first_column + (H_END - H_START) - RIGHT_EDGE;
+    // A serrated canvas row is one half-line, counted from VI_V_OFFSET_NTSC;
+    // upstream rounds the start down to a whole line.
+    let offset = 2 * ((V_START - CANVAS_V) / 2);
+    // The active window holds (V_END - V_START) / 2 lines per field.
+    let field_lines = (V_END - V_START) / 2;
+    for field in [0, 1] {
+        let parity = 1 - field;
+        let origin = FB + parity * FB_WIDTH * 2;
+        rdp.set_vi_register(ViRegister::Origin, origin).unwrap();
+        rdp.set_vi_register(ViRegister::VCurrent, field).unwrap();
+        let scanout = rdp.scanout().unwrap();
+        assert_eq!((scanout.width, scanout.height), (640, 480));
+        let mut mismatches = 0;
+        for line in 0..field_lines {
+            let source = 2 * line + parity;
+            for x in columns.clone() {
+                let expected = expected5(pattern(x - first_column, source));
+                let actual = channels5(scanout.pixel(x, source + offset));
+                mismatches += usize::from(actual != expected);
+            }
+        }
+        assert_eq!(
+            mismatches, 0,
+            "field {field}: framebuffer row r must be canvas row r + {offset}"
+        );
+    }
+}
+
+#[test]
+fn pal_timing_moves_the_canvas_and_ntsc_timing_restores_it() {
+    // libdragon e356bf3 `vi_pal_p` (`vi.h`): BURST 0x0404233a, V_SYNC 625,
+    // H_SYNC 0x150c69, LEAP 0x0c6f0c6e, H_VIDEO 128..768, V_VIDEO 95..569,
+    // V_BURST 0x0009026b. Upstream reads only V_SYNC and the window of
+    // these: it treats V_SYNC above 550 as PAL and then presents a 288-line
+    // canvas starting at horizontal position 128 and half-line 44
+    // (`VI_*_OFFSET_PAL`, `VI_V_RES_PAL`), rounding the odd V_START down to a
+    // whole line. That canvas and rounding are its presentation contract;
+    // the fixture checks that the PAL window lands inside it where the
+    // registers and that contract place it, and that switching V_SYNC and
+    // the window back restores the NTSC canvas.
+    const PAL: Canvas = Canvas {
+        width: 640,
+        height: 288,
+        h_offset: 128,
+        v_offset: 44,
+    };
+    let mut rdp = renderer();
+    write_pattern(&mut rdp, 248);
+    program_vi(&mut rdp, TYPE_16 | AA_REPLICATE);
+    assert_scanout(&rdp.scanout().unwrap(), pattern);
+
+    let window = [128, 768, 95, 569];
+    for (register, value) in [
+        (ViRegister::Burst, 0x0404_233a),
+        (ViRegister::VTotal, 625),
+        (ViRegister::HTotal, 0x0015_0c69),
+        (ViRegister::HTotalLeap, 0x0c6f_0c6e),
+        (ViRegister::HVideo, window[0] << 16 | window[1]),
+        (ViRegister::VVideo, window[2] << 16 | window[3]),
+        (ViRegister::VBurst, 0x0009_026b),
+    ] {
+        rdp.set_vi_register(register, value).unwrap();
+    }
+    assert_window(&rdp.scanout().unwrap(), &PAL, window, 3, |x, y| {
+        expected5(pattern(x, y))
+    });
+
+    program_vi(&mut rdp, TYPE_16 | AA_REPLICATE);
     assert_scanout(&rdp.scanout().unwrap(), pattern);
 }
 

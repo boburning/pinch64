@@ -43,10 +43,7 @@ use core::mem::MaybeUninit;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use pinch64_core::{
-    AudioBatch, CartridgeClock, CartridgeImage, EepromMode, SaveDevice, SaveSource, VideoError,
-    VideoFrame,
-};
+use pinch64_core::{AudioBatch, CartridgeClock, CartridgeImage, VideoError, VideoFrame};
 
 use crate::retro::{self, RetroPad};
 use crate::save::{self, FrontendMemory, SaveMemory};
@@ -116,7 +113,7 @@ const OPTIONS: [(&CStr, &CStr); PORTS + 4] = [
     ),
     (
         PROTECT_SAVES,
-        c"Protect saves from state loads (reload game); disabled|enabled",
+        c"Protect saves from state loads (reload game); enabled|allow rollback",
     ),
     (
         HOMEBREW_EEPROM,
@@ -649,8 +646,8 @@ fn auto_card_warning(
     digest: [u8; 32],
     card: &[u8; pinch64_core::CONTROLLER_PAK_BYTES],
 ) -> Option<&'static CStr> {
-    if !host::can_auto_mount_controller_pak(card) {
-        Some(c"Auto skipped an unverified Controller Pak. Back up your save. The game may format the card.")
+    if !host::AutoPak::can_mount_card(digest, card) {
+        Some(c"Auto skipped an unverified Controller Pak. Back up your save. The game may erase saves or format the card.")
     } else if host::AutoPak::has_save_note_collision(digest, card) {
         Some(c"Auto left the controller 1 Pak slot empty. Saving could replace another FREEDOOM note. Back up your save before selecting memory.")
     } else {
@@ -658,17 +655,41 @@ fn auto_card_warning(
     }
 }
 
-// A checkpoint may be partway through a multi-write save. The boot-time
-// format check would reject those intermediate allocation tables. Check
-// the directory for a destructive name match even during such a write.
+// With an unfinished note, the same card bytes can occur at cold startup
+// and in the middle of a save. Only a checked mount can rule out startup
+// with an already damaged card. Keep this distinction local to libretro.
+// As with the enclosing state, trust captures from this build's encoder.
+const AUTO_WRITE: &[u8] = b"pinch64/libretro/auto-pak-write/v1\0";
+
+fn auto_write_prefix(
+    checked_mount: bool,
+    digest: [u8; 32],
+    card: Option<&[u8; pinch64_core::CONTROLLER_PAK_BYTES]>,
+) -> &'static [u8] {
+    if checked_mount
+        && let Some(card) = card
+        && host::AutoPak::check_state_card(digest, card) == host::PakStateCheck::RequireCheckedMount
+    {
+        AUTO_WRITE
+    } else {
+        &[]
+    }
+}
+
 fn check_auto_state_card(
     digest: [u8; 32],
     card: &[u8; pinch64_core::CONTROLLER_PAK_BYTES],
+    checked_mount: bool,
 ) -> Result<(), StateRefusal> {
-    if host::AutoPak::risks_format_on_restore(digest, card) {
+    let usable = match host::AutoPak::check_state_card(digest, card) {
+        host::PakStateCheck::Allow => true,
+        host::PakStateCheck::RequireCheckedMount => checked_mount,
+        host::PakStateCheck::Refuse => false,
+    };
+    if !usable {
         return Err(StateRefusal {
-            detail: "Auto blocked a state with an unverified Controller Pak ID or no usable allocation table".into(),
-            notice: c"State not loaded. The game could format this Controller Pak. Back up your save before choosing memory and resetting.",
+            detail: "Auto blocked a state with an unverified Controller Pak ID, allocation or game note".into(),
+            notice: c"State not loaded. The game could erase saves or format this Controller Pak. Back up your save before choosing memory and resetting.",
         });
     }
     if host::AutoPak::has_save_note_collision(digest, card) {
@@ -871,10 +892,17 @@ impl Cartridge {
             .session
             .encoded_snapshot_parts()
             .ok_or("the renderer stopped or still has unfinished work")?;
+        let marker = auto_write_prefix(
+            self.auto_cards[0],
+            self.session.cartridge_sha256(),
+            self.session.controller_pak(),
+        );
         // The reported size stays binding even if the frontend supplies more.
-        if header.len() + machine.len() > self.state_size {
+        if marker.len() + header.len() + machine.len() > self.state_size {
             return Err("the state outgrew the size reported at load");
         }
+        let (tag, out) = out.split_at_mut(marker.len());
+        tag.write_copy_of_slice(marker);
         let (prefix, rest) = out.split_at_mut(header.len());
         prefix.write_copy_of_slice(&header);
         write_and_pad(rest, &machine);
@@ -891,29 +919,36 @@ impl Cartridge {
         if !self.attach_initial_renderer() {
             return Err(StateRefusal::other("the renderer is not ready"));
         }
-        let state = host::CartridgeSnapshot::from_bytes(input, &self.session)
+        let marked = input.strip_prefix(AUTO_WRITE);
+        let state = host::CartridgeSnapshot::from_bytes(marked.unwrap_or(input), &self.session)
             .map_err(StateRefusal::other)?;
         if self.protect_saves {
             // The frontend may copy its SRAM backup back immediately after
             // unserialize. We publish at retro_run, so refuse conflicts here.
-            if !state.matches_save(&self.session) || !state.matches_controller_paks(&self.session) {
+            // A plain RetroArch overlay may show only the first line.
+            // Include both the refusal and the affected save there.
+            if !state.matches_save(&self.session) {
                 return Err(StateRefusal {
-                    detail:
-                        "save protection blocked a change to cartridge or Controller Pak progress"
-                            .into(),
-                    notice: c"State not loaded. Protecting cartridge or Controller Pak progress.",
+                    detail: "save protection blocked a change to cartridge progress".into(),
+                    notice: c"No load (save)\nProgress protected.",
+                });
+            }
+            if !state.matches_controller_paks(&self.session) {
+                return Err(StateRefusal {
+                    detail: "save protection blocked a change to Controller Pak progress".into(),
+                    notice: c"No load (Pak)\nProgress protected.",
                 });
             }
             if !state.matches_transfer_pak_saves(&self.session) {
                 return Err(StateRefusal {
                     detail: "save protection blocked a change to Game Boy progress".into(),
-                    notice: c"State not loaded. Protecting Game Boy progress.",
+                    notice: c"No load (GB save)\nProgress protected.",
                 });
             }
             if !state.matches_cartridge_clock(&self.session) {
                 return Err(StateRefusal {
                     detail: "save protection blocked a change to the cartridge clock".into(),
-                    notice: c"State not loaded. Protecting the cartridge clock.",
+                    notice: c"No load (clock)\nProgress protected.",
                 });
             }
         }
@@ -922,7 +957,7 @@ impl Cartridge {
         if self.auto_cards[0]
             && let Some(card) = state.controller_pak()
         {
-            check_auto_state_card(self.session.cartridge_sha256(), card)?;
+            check_auto_state_card(self.session.cartridge_sha256(), card, marked.is_some())?;
         }
         self.session
             .restore_owned(state)
@@ -1023,8 +1058,8 @@ impl Cartridge {
         });
     }
 
-    // Free64Doom can format an invalid Pak before the first player input
-    // or replace an unrelated note on a valid Pak during Save Game.
+    // Both games can change a damaged card before the first player input.
+    // Free64Doom can also replace another note during Save Game.
     // Validate the bytes that would actually be mounted, never just the
     // fresh placeholders published at retro_load_game.
     fn validate_auto_cards(&mut self, choices: &mut [PakChoice; PORTS]) {
@@ -2504,7 +2539,6 @@ const SIZE_REFUSED: &CStr =
     c"Pinch64: the frontend refused a larger maximum frame size; larger frames are not presented\n";
 
 /// Log at info level with both locks released, as in [`warn_text`].
-#[cfg(any(feature = "rdp", feature = "native-cpu"))]
 pub(crate) fn info_text(message: &str) {
     let log = callbacks().log;
     if let Ok(message) = std::ffi::CString::new(message) {
@@ -2836,58 +2870,11 @@ pub unsafe extern "C" fn retro_load_game(game: *const sys::retro_game_info) -> b
     load(program, path, None)
 }
 
-/// Resolve before boot and defer any conflict notice until the frontend
-/// can query the loaded content from the message callback.
-fn launch_hardware(
-    image: &CartridgeImage,
-    requested: Option<bool>,
-    buffer_homebrew_eeprom: bool,
-) -> (LaunchHardware, bool) {
-    let (hardware, usage) = LaunchHardware::for_play(image, requested, buffer_homebrew_eeprom);
-    let selection = match requested {
-        None => "auto",
-        Some(true) => "enabled",
-        Some(false) => "disabled",
-    };
-    let mib = if hardware.expansion_pak { 8 } else { 4 };
-    let source = if usage == host::ExpansionPakUse::VerifiedRequired {
-        "exact revision"
-    } else {
-        "declaration"
-    };
-    if let Ok(line) = std::ffi::CString::new(format!(
-        "Pinch64: Expansion Pak {selection}, {source} {usage:?}, booting with {mib} MiB RDRAM\n"
-    )) {
-        let logger = callbacks().log;
-        log_line(logger, sys::retro_log_level::RETRO_LOG_INFO, &line);
-    }
-    let conflict = usage.required() && !hardware.expansion_pak;
-    (hardware, conflict)
-}
-
-fn save_board_line(image: &CartridgeImage, mode: EepromMode) -> std::ffi::CString {
-    let Some(board) = image.save_board() else {
-        return c"Pinch64: cartridge save board unresolved\n".to_owned();
-    };
-    let device = match board.device {
-        SaveDevice::Eeprom => "EEPROM",
-        SaveDevice::Sram => "SRAM",
-        SaveDevice::FlashRam => "FlashRAM",
-    };
-    let source = match board.source {
-        SaveSource::Homebrew => "homebrew declaration",
-        SaveSource::HeaderHint => "header hint",
-    };
-    let writes = match (board.device, mode) {
-        (SaveDevice::Eeprom, EepromMode::Timed) => ", timed writes",
-        (SaveDevice::Eeprom, EepromMode::Buffered) => ", buffered writes",
-        _ => "",
-    };
-    std::ffi::CString::new(format!(
-        "Pinch64: cartridge save board {device}, {} bytes ({source}){writes}\n",
-        board.bytes
-    ))
-    .expect("save board report uses only fixed labels and the byte count")
+fn save_board_line(plan: host::LaunchPlan) -> String {
+    format!(
+        "Pinch64: cartridge save board {}\n",
+        plan.save_board_description()
+    )
 }
 
 /// Load `program`, a cartridge image or a direct-load program, with
@@ -2961,6 +2948,7 @@ fn load(program: &[u8], path: Option<&CStr>, game_boy: Option<&[u8]>) -> bool {
     callbacks().rumble = rumble.set_rumble_state.filter(|_| offered);
     let mut resolved_paks = None;
     let missing_expansion;
+    let mut save_board_report = None;
     let content = if cartridge {
         let requests = std::array::from_fn(PakRequest::current);
         let requested = option(EXPANSION_PAK, |value| match value {
@@ -2994,11 +2982,25 @@ fn load(program: &[u8], path: Option<&CStr>, game_boy: Option<&[u8]>) -> bool {
                 .map(|game_boy| Accessory::TransferPak(Some(game_boy.mount()))),
         };
         let buffer_homebrew_eeprom = option(HOMEBREW_EEPROM, |v| v == b"buffered").unwrap_or(false);
-        let (hardware, conflict) = launch_hardware(&image, requested, buffer_homebrew_eeprom);
-        missing_expansion = conflict;
-        CartridgeSession::boot_image(image, None, hardware, accessory)
+        let plan = LaunchHardware::for_play(&image, requested, buffer_homebrew_eeprom);
+        // Defer the board report and conflict notice until the frontend
+        // can query the loaded content from the callback.
+        missing_expansion = plan.expansion_use.required() && !plan.hardware.expansion_pak;
+        if logger.is_some() {
+            info_text(&format!(
+                "Pinch64: {}, television {}\n",
+                plan.memory_description(),
+                plan.television_description()
+            ));
+            save_board_report = Some(save_board_line(plan));
+        }
+        CartridgeSession::boot_image(image, None, plan.hardware, accessory)
             .map(|session| {
-                let protect_saves = option(PROTECT_SAVES, |v| v == b"enabled").unwrap_or(false);
+                // A frontend can persist the old default of "disabled" without
+                // the player ever choosing it. Require an explicit opt-in before
+                // a state load can replace progress, even on an upgrade.
+                let protect_saves =
+                    option(PROTECT_SAVES, |v| v != b"allow rollback").unwrap_or(true);
                 let mut cartridge =
                     Box::new(Cartridge::new(session, choice, game_boy, protect_saves));
                 cartridge.stick_deadzone = StickDeadZone::current();
@@ -3023,21 +3025,14 @@ fn load(program: &[u8], path: Option<&CStr>, game_boy: Option<&[u8]>) -> bool {
         Ok(content) => {
             // Direct-load programs pass guest PCM unresampled, announcing its
             // rate once audio arrives; cartridges use one fixed rate.
-            let (pal, rate, extended_sram, save_board_report, stick_deadzone) = match &content {
-                Content::Cartridge(cart) => {
-                    let machine = cart.session.machine();
-                    let report = logger
-                        .and_then(|_| machine.cartridge_image())
-                        .map(|image| save_board_line(image, cart.session.hardware().eeprom_mode));
-                    (
-                        machine.uses_pal_video_clock(),
-                        Some(CARTRIDGE_SAMPLE_RATE),
-                        cart.save_memory.has_extended_sram(),
-                        report,
-                        Some(cart.stick_deadzone),
-                    )
-                }
-                Content::Program(_) => (false, None, false, None, None),
+            let (pal, rate, extended_sram, cartridge_options) = match &content {
+                Content::Cartridge(cart) => (
+                    cart.session.machine().uses_pal_video_clock(),
+                    Some(CARTRIDGE_SAMPLE_RATE),
+                    cart.save_memory.has_extended_sram(),
+                    Some((cart.stick_deadzone, cart.protect_saves)),
+                ),
+                Content::Program(_) => (false, None, false, None),
             };
             let mut state = frontend();
             ANNOUNCED_FPS.store(0, Ordering::Relaxed);
@@ -3062,10 +3057,15 @@ fn load(program: &[u8], path: Option<&CStr>, game_boy: Option<&[u8]>) -> bool {
                 PakRequest::report(requests, choices, [false; PORTS]);
             }
             if let Some(report) = save_board_report {
-                log_line(logger, sys::retro_log_level::RETRO_LOG_INFO, &report);
+                info_text(&report);
             }
-            if let Some(choice) = stick_deadzone {
-                choice.report();
+            if let Some((stick_deadzone, protect_saves)) = cartridge_options {
+                stick_deadzone.report();
+                info_text(if protect_saves {
+                    "Pinch64: state loads protect saves\n"
+                } else {
+                    "Pinch64: state loads can roll back saves\n"
+                });
             }
             // Both the launch logs and the warning can replace or clear
             // the environment. Never call a retired frontend callback.
@@ -3087,46 +3087,29 @@ fn load(program: &[u8], path: Option<&CStr>, game_boy: Option<&[u8]>) -> bool {
 }
 
 fn describe_inputs(environment: unsafe extern "C" fn(c_uint, *mut c_void) -> bool) {
-    const NAMES: [&CStr; 14] = [
-        c"A",
-        c"B",
-        c"Z",
-        c"Start",
-        c"D-Pad Up",
-        c"D-Pad Down",
-        c"D-Pad Left",
-        c"D-Pad Right",
-        c"L",
-        c"R",
-        c"Stick X",
-        c"Stick Y",
-        c"C Buttons X",
-        c"C Buttons Y",
-    ];
     let joypad = retro::BUTTON_MAP
-        .iter()
-        .zip(NAMES)
-        .map(|((id, _, _), name)| (sys::RETRO_DEVICE_JOYPAD, 0, *id, name));
+        .into_iter()
+        .map(|(id, _, name)| (sys::RETRO_DEVICE_JOYPAD, 0, id, name));
     let analog = [
         (
             sys::RETRO_DEVICE_INDEX_ANALOG_LEFT,
             sys::RETRO_DEVICE_ID_ANALOG_X,
-            NAMES[10],
+            c"Stick X",
         ),
         (
             sys::RETRO_DEVICE_INDEX_ANALOG_LEFT,
             sys::RETRO_DEVICE_ID_ANALOG_Y,
-            NAMES[11],
+            c"Stick Y",
         ),
         (
             sys::RETRO_DEVICE_INDEX_ANALOG_RIGHT,
             sys::RETRO_DEVICE_ID_ANALOG_X,
-            NAMES[12],
+            c"C Buttons X",
         ),
         (
             sys::RETRO_DEVICE_INDEX_ANALOG_RIGHT,
             sys::RETRO_DEVICE_ID_ANALOG_Y,
-            NAMES[13],
+            c"C Buttons Y",
         ),
     ]
     .map(|(index, id, name)| (sys::RETRO_DEVICE_ANALOG, index, id, name));
@@ -3333,6 +3316,69 @@ mod tests {
     }
 
     #[test]
+    fn doom_64_guards_a_malformed_note_on_boot_and_restore() {
+        use PakChoice::{Empty, Memory, Rumble};
+        use PakRequest::{Auto, LegacyMemory, Manual};
+        let hex = "d3404a7e8ca9d20ba034651932e67aa90c6c475c5f4738f222cd1e3056df935f";
+        let digest =
+            std::array::from_fn(|i| u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).unwrap());
+        for request in [Auto, LegacyMemory] {
+            assert_eq!(
+                PakRequest::resolve([request, Auto, Auto, Auto], digest),
+                [Memory, Empty, Empty, Empty]
+            );
+            assert!(request.protects_card(digest));
+        }
+        for choice in [Memory, Empty, Rumble] {
+            let manual = Manual(choice);
+            assert_eq!(
+                PakRequest::resolve([manual, Auto, Auto, Auto], digest),
+                [choice, Empty, Empty, Empty]
+            );
+            assert!(!manual.protects_card(digest));
+        }
+
+        let mut card = fresh_card(0);
+        assert_eq!(auto_card_warning(digest, &card), None);
+        assert!(check_auto_state_card(digest, &card, false).is_ok());
+        // A well-formed directory with only one page under the game's key.
+        for table in [0x100, 0x200] {
+            card[table + 11] = 1;
+            card[table + 1] -= 2;
+        }
+        card[0x300..0x309].copy_from_slice(b"NDME5D\0\x05\x02");
+        card[0x310..0x317].copy_from_slice(&[0x1d, 0x28, 0x28, 0x26, 0x0f, 0x16, 0x14]);
+        assert!(auto_card_warning(digest, &card).is_some());
+        assert!(check_auto_state_card(digest, &card, false).is_err());
+        assert!(check_auto_state_card(digest, &card, true).is_err());
+        card[0x305] = b'X'; // Unrelated company.
+        assert_eq!(auto_card_warning(digest, &card), None);
+        assert!(check_auto_state_card(digest, &card, false).is_ok());
+
+        // A manual Memory state can start at boot with exactly the same
+        // card as a real checkpoint between allocation and first write.
+        card[0x305] = b'D';
+        card[0x308] = 0;
+        for table in [0x100, 0x200] {
+            card[table + 11] = 6;
+            card[table + 13] = 1;
+            card[table + 1] += 3;
+        }
+        assert!(auto_card_warning(digest, &card).is_some());
+        assert!(check_auto_state_card(digest, &card, false).is_err());
+        assert!(auto_write_prefix(false, digest, Some(&card)).is_empty());
+        assert_eq!(auto_write_prefix(true, digest, Some(&card)), AUTO_WRITE);
+        assert!(check_auto_state_card(digest, &card, true).is_ok());
+
+        card[0x308] = 2;
+        assert!(auto_write_prefix(true, digest, Some(&card)).is_empty());
+        assert!(check_auto_state_card(digest, &card, false).is_ok());
+        card[0x201] ^= 1;
+        assert!(check_auto_state_card(digest, &card, false).is_err());
+        assert!(check_auto_state_card(digest, &card, true).is_ok());
+    }
+
+    #[test]
     fn auto_distinguishes_a_note_collision_from_a_format_risk() {
         let digest = "0c8036b2176228e8a9fdfced918799b073c755ab5aa76b93dd056245c1c36fbe";
         let sha256 =
@@ -3350,22 +3396,22 @@ mod tests {
             auto_card_warning(sha256, card).unwrap().to_str().unwrap()
         };
         assert!(warning(&card).contains("FREEDOOM"));
-        assert!(check_auto_state_card([0; 32], &card).is_ok());
-        let refusal = check_auto_state_card(sha256, &card).unwrap_err();
+        assert!(check_auto_state_card([0; 32], &card, false).is_ok());
+        let refusal = check_auto_state_card(sha256, &card, false).unwrap_err();
         assert!(refusal.notice.to_bytes().starts_with(b"State not loaded"));
         card[0x318] = 0;
         card[0x300..0x304].copy_from_slice(b"\0\0\0A");
         assert_eq!(auto_card_warning(sha256, &card), None);
-        assert!(check_auto_state_card(sha256, &card).is_ok());
+        assert!(check_auto_state_card(sha256, &card, false).is_ok());
         card[0x101] ^= 1; // intermediate allocation table
-        assert!(check_auto_state_card(sha256, &card).is_ok());
+        assert!(check_auto_state_card(sha256, &card, false).is_ok());
         card[0x318] = 0x31;
-        assert!(check_auto_state_card(sha256, &card).is_err());
+        assert!(check_auto_state_card(sha256, &card, false).is_err());
         assert!(warning(&card).contains("format"));
         card[0x318] = 0;
         card[0x201] ^= 1;
-        assert!(check_auto_state_card([0; 32], &card).is_ok());
-        let refusal = check_auto_state_card(sha256, &card).unwrap_err();
+        assert!(check_auto_state_card([0; 32], &card, false).is_ok());
+        let refusal = check_auto_state_card(sha256, &card, false).unwrap_err();
         assert!(refusal.notice.to_str().unwrap().contains("format"));
     }
 
@@ -3544,28 +3590,36 @@ mod tests {
         for (header, expected) in [
             (
                 *b"NEDE\x50",
-                c"Pinch64: cartridge save board FlashRAM, 131072 bytes (homebrew declaration)\n",
+                "Pinch64: cartridge save board FlashRAM, 131072 bytes (homebrew declaration), Matsushita fallback\n",
+            ),
+            (
+                *b"NMQE\0",
+                "Pinch64: cartridge save board FlashRAM, 131072 bytes (header hint), Matsushita fallback\n",
+            ),
+            (
+                *b"NZSJ\0",
+                "Pinch64: cartridge save board FlashRAM, 131072 bytes (header hint), MX29L1100\n",
             ),
             (
                 *b"NEDE\x60",
-                c"Pinch64: cartridge save board SRAM, 131072 bytes (homebrew declaration)\n",
+                "Pinch64: cartridge save board SRAM, 131072 bytes (homebrew declaration)\n",
             ),
             (
                 *b"NSME\x00",
-                c"Pinch64: cartridge save board EEPROM, 512 bytes (header hint), timed writes\n",
+                "Pinch64: cartridge save board EEPROM, 512 bytes (header hint), timed writes\n",
             ),
             (
                 *b"NEDE\x20",
-                c"Pinch64: cartridge save board EEPROM, 2048 bytes (homebrew declaration), buffered writes\n",
+                "Pinch64: cartridge save board EEPROM, 2048 bytes (homebrew declaration), buffered writes\n",
             ),
-            (*b"NQQE\x00", c"Pinch64: cartridge save board unresolved\n"),
+            (*b"NQQE\x00", "Pinch64: cartridge save board unresolved\n"),
         ] {
             let mut bytes = vec![0; pinch64_core::CARTRIDGE_ROM_MIN_BYTES];
             bytes[..4].copy_from_slice(&CartridgeImage::Z64_SIGNATURE);
             bytes[0x3b..0x40].copy_from_slice(&header);
             let image = CartridgeImage::from_bytes(bytes).unwrap();
-            let (hardware, _) = LaunchHardware::for_play(&image, None, true);
-            assert_eq!(save_board_line(&image, hardware.eeprom_mode).as_c_str(), expected);
+            let plan = LaunchHardware::for_play(&image, None, true);
+            assert_eq!(save_board_line(plan), expected);
         }
     }
 

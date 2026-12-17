@@ -21,9 +21,13 @@
     "enabled": true,
     "labels": ["dependencies"]
   },
-  "lockFileMaintenance": {
-    "enabled": true,
-    "schedule": ["before 6am on monday"]
+  "cargo": {
+    "lockFileMaintenance": {
+      "enabled": true,
+      "schedule": ["before 6am on monday"]
+    },
+    "minimumReleaseAgePackageManagerSync": true,
+    "minimumReleaseAgePackageManager": "3 days"
   },
   "prConcurrentLimit": 3,
   "prHourlyLimit": 1,

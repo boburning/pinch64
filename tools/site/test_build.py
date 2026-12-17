@@ -55,6 +55,19 @@ def summarized(label="early-test", platforms=None):
         "before_you_start": [{"kind": "setting", "title": "Turn it on", "body": "Off by default.", "sources": ["case-before"]}],
         "platforms": platforms or [{"name": "Linux", "label": label, "note": "Automated run.", "sources": ["case-after"]}],
     }]
+    if label in ("playable", "playable-with-setting", "played-to-end"):
+        game = data["games"][0]
+        item = second["observations"][0]
+        item.update(result="Scenario passed.", platform="Linux", adapter="Qt", level="Playable", limits="One session.",
+                    default_settings=label == "playable")
+        game["saving"] = answer("works")
+        game["before_you_start"] = []
+        if label == "playable-with-setting":
+            game["before_you_start"] = [{"kind": "setting", "title": "Set memory",
+                                         "body": "Select 8 MiB.", "sources": ["case-after"]}]
+        if label == "played-to-end":
+            item["level"] = "Verified through completion"
+            game["ending"] = answer("reached")
     return data
 
 
@@ -105,7 +118,11 @@ class Evidence(unittest.TestCase):
         data = build.validate_inventory(build.read_json(build.ROOT / "docs/compatibility.json"))
         source = build.render_compatibility(data)
         for entry in build.player_entries(data):
-            self.assertTrue(entry["summarized"], entry["title"])
+            if not entry["summarized"]:
+                self.assertTrue(entry["sources"], entry["title"])
+                self.assertTrue(all(key.startswith("survey-") for key in entry["sources"]), entry["title"])
+                self.assertEqual(entry["label"], "early-test")
+                self.assertIn("automated", entry["summary"])
             start = source.index(f'id="{entry["anchor"]}"')
             game = source[start:source.index("</li>", source.index('class="game-permalink"', start))]
             for identifier in entry["sources"]:
@@ -153,6 +170,18 @@ class Evidence(unittest.TestCase):
         self.assertIn('<time datetime="2026-12-10">2026-12-10</time>', source)
         self.assertNotIn(WHEN, source)
 
+    def test_reached_level_is_distinct_from_scenario_outcome(self):
+        data = inventory()
+        observations = data["revisions"][0]["observations"]
+        source = build.render_compatibility(build.validate_inventory(data))
+        self.assertIn("Recorded level · Title/menu", source)
+        self.assertIn("Scenario failed", source)
+        self.assertNotIn("Highest level", source)
+        observations.append(dict(observation("boot", "passed"), level="Boots"))
+        source = build.render_compatibility(build.validate_inventory(data))
+        self.assertIn("across all revisions · <strong>Boots</strong>", source)
+        self.assertIn("Scenario passed", source)
+
     def test_bad_evidence_and_broken_ids_refuse_publication(self):
         for url in ("javascript:alert(1)", "http://example.com/evidence", "https://user:secret@example.com/", "https://example.com/\nother"):
             with self.subTest(url=url):
@@ -183,8 +212,8 @@ class PlayerView(unittest.TestCase):
         source = build.render_compatibility(build.validate_inventory(data))
         self.assertIn(build.UNSUMMARIZED, source)
         self.assertIn('id="observation-case-before"', source)
-        # A record with only failed observations is not presented as an early success.
-        self.assertIn('data-label="known-problem"', source)
+        self.assertIn('data-label="early-test"', source)
+        self.assertNotIn('data-label="known-problem"', source)
         self.assertIn("No game has earned Playable yet.", build.render_compatibility_summary(data))
 
     def test_every_label_shows_a_word_an_icon_and_its_promise(self):
@@ -207,11 +236,60 @@ class PlayerView(unittest.TestCase):
 
     def test_verdict_is_derived_from_labels(self):
         self.assertIn("No game has earned Playable yet.", build.render_compatibility_summary(summarized("playable-with-setting")))
-        for label in ("playable", "played-to-end"):
-            with self.subTest(label=label):
-                summary = build.render_compatibility_summary(summarized(label))
-                self.assertIn("1 title has earned Playable or better.", summary)
-                self.assertNotIn("No game has earned Playable", summary)
+        self.assertIn("No game has earned Playable yet.", build.render_compatibility_summary(summarized("played-to-end")))
+        self.assertIn("1 entry has earned Playable.", build.render_compatibility_summary(summarized("playable")))
+
+    def test_a_label_edit_cannot_promote_an_early_test(self):
+        data = build.read_json(build.ROOT / "docs/compatibility.json")
+        mario = next(game for game in data["games"] if game["id"] == "super-mario-64")
+        mario["label"] = "playable-with-setting"
+        next(p for p in mario["platforms"] if p["name"] == "Windows")["label"] = mario["label"]
+        with self.assertRaisesRegex(ValueError, "no qualifying observation"):
+            build.validate_inventory(data)
+
+    def test_completion_badge_needs_evidence_even_under_early_test(self):
+        data = summarized("early-test")
+        data["games"][0]["ending"]["state"] = "reached"
+        with self.assertRaisesRegex(ValueError, "verified completion"):
+            build.validate_inventory(data)
+
+    def test_unrelated_survey_does_not_refresh_a_summary(self):
+        data = summarized()
+        items = data["revisions"][1]["observations"]
+        items[0]["tested_at"] = "2026-12-14"
+        items.append(dict(observation("survey-newer"), tested_at="2026-12-16"))
+        self.assertEqual(build.player_entries(data)[0]["last_checked"].isoformat(), "2026-12-14")
+
+    def test_header_aliases_and_unicode(self):
+        self.assertEqual(build.fold("日本語"), "日本語")
+        for header, title in build.SEARCH_ALIASES.items():
+            data = inventory()
+            data["revisions"][0]["title"] = header
+            self.assertIn(build.fold(title), build.search_text(build.player_entries(data)[0]))
+            with self.assertRaisesRegex(ValueError, "recorded result"):
+                build.validate_not_tried({"version": 1, "titles": [{"title": title}]}, data)
+
+    def test_qualification_needs_a_matching_record(self):
+        for change in (dict(platform="Windows"), dict(level="Boots"), dict(outcome="failed"),
+                       dict(default_settings=False), dict(evidence=[]), dict(adapter="headless rdp")):
+            data = summarized("playable")
+            data["revisions"][1]["observations"][0].update(change)
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, "no qualifying observation"):
+                build.validate_inventory(data)
+        data = summarized("playable-with-setting")
+        data["games"][0]["before_you_start"][0]["sources"] = ["case-before"]
+        with self.assertRaisesRegex(ValueError, "no qualifying observation"):
+            build.validate_inventory(data)
+
+    def test_survey_failure_is_not_a_diagnosis(self):
+        data = inventory()
+        data["revisions"][0].update(title="MARIOKART64", observations=[dict(observation("survey-example"), level=None)])
+        entry, = build.player_entries(build.validate_inventory(data))
+        self.assertEqual(entry["label"], "early-test")
+        self.assertEqual(entry["sources"], ["survey-example"])
+        self.assertIn("automated", entry["summary"])
+        with self.assertRaisesRegex(ValueError, "recorded result"):
+            build.validate_not_tried({"version": 1, "titles": [{"title": "Mario Kart 64"}]}, data)
 
     def test_editions_group_into_one_game_with_every_observation(self):
         data = build.validate_inventory(summarized())

@@ -36,7 +36,16 @@ qualification. Website enhancements add no beta prerequisite.
   the end, the last dated check and the platforms tried. It opens to the plain
   answer, setup, platform and edition results, and every observation. The
   opening sentence states from the labels whether any game is Playable.
-  A revision without a summary still appears, with its observations.
+  Unattended surveys get a limited description and links to their records.
+  Other entries need a reviewed summary. The platform filter uses only
+  named platform results and keeps the other platforms visible for context.
+- Playable requires a passed Playable observation with a build, evidence,
+  host and interactive adapter. Set its `platform` to the displayed platform
+  and `default_settings` to true for defaults or false for an explicit
+  setting. Cite that same ID for the players, save and any required setting.
+  Cite a passed Verified through completion observation for an ending.
+  An ending does not establish playable speed. Review the referenced
+  session, sound, edition and limits before publishing.
 - `site/not-tried.json` lists well-known titles without a record. They appear
   under Not tried yet, which means unknown, not broken. The generator refuses
   a listed title that has a record. Remove a title in the change that adds it

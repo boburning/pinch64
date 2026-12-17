@@ -39,7 +39,9 @@ const STATUS_FREEZE: u32 = 1 << 1;
 const STATUS_FLUSH: u32 = 1 << 2;
 const STATUS_START_GCLK: u32 = 1 << 3;
 const STATUS_PIPE_BUSY: u32 = 1 << 5;
+const STATUS_CMD_BUSY: u32 = 1 << 6;
 const STATUS_CBUF_READY: u32 = 1 << 7;
+const STATUS_DMA_BUSY: u32 = 1 << 8;
 /// A started transfer before SYNC_FULL (nemu64-test StatusFlagsDuringRun).
 const STATUS_RUNNING: u32 = STATUS_CBUF_READY | STATUS_PIPE_BUSY | STATUS_START_GCLK;
 const STATUS_END_PENDING: u32 = 1 << 9;
@@ -104,6 +106,17 @@ impl Program {
         rt as u8
     }
 
+    /// Poll MI_INTR until the DP interrupt is raised. Each command occupies
+    /// the DPC for a few ticks, so a SyncFull's interrupt follows its store.
+    fn wait_for_dp(&mut self) {
+        self.words.extend([
+            0x8c00_0000 | T2 << 21 | T3 << 16 | 0x08, // loop: lw t3, MI_INTR
+            0x3000_0020 | T3 << 21 | T3 << 16,        // andi t3, t3, DP
+            0x1000_fffd | T3 << 21,                   // beq t3, zero, loop
+            0,
+        ]);
+    }
+
     /// mfc0 into the next result register from Cause.
     fn cause(&mut self) -> u8 {
         let rt = self.next_result;
@@ -154,15 +167,21 @@ fn run(machine: &mut Machine, budget: usize) -> RunReport {
     }
 }
 
+/// Run to the end of `program`, through any polling loops it contains.
 fn retire_all(machine: &mut Machine, program: &Program) {
-    let budget = program.words.len();
-    assert_eq!(
-        run(machine, budget),
-        RunReport {
-            exit: ExecutionExit::BudgetExhausted,
-            retired: budget as u64
+    let end = VirtualAddress(ENTRY.0 + 4 * program.words.len() as u64);
+    loop {
+        let report = machine.run(RunRequest {
+            stop_at: Some(end),
+            instruction_budget: 100_000,
+            event_at: None,
+        });
+        match report.exit {
+            ExecutionExit::RdpOutputPending => machine.complete_rdp(&[]).unwrap(),
+            ExecutionExit::ReachedPc => return,
+            exit => panic!("{exit:?} after {} instructions", report.retired),
         }
-    );
+    }
 }
 
 fn reg(machine: &Machine, register: u8) -> u32 {
@@ -196,6 +215,7 @@ fn end_write_runs_the_pending_transfer_and_sync_full_raises_dp() {
     let pending_status = p.lw(T1, 0x0c);
     let pending_current = p.lw(T1, 0x08);
     p.store(T1, 0x04, 0x1028); // DPC_END: five doublewords
+    p.wait_for_dp();
     let start = p.lw(T1, 0x00);
     let end = p.lw(T1, 0x04);
     let current = p.lw(T1, 0x08);
@@ -259,10 +279,16 @@ fn a_command_crossing_end_waits_for_an_incremental_end_and_survives_restore() {
     for _ in 0..2 {
         let remaining = p.words.len() - split;
         assert_eq!(run(&mut machine, remaining).retired, remaining as u64);
-        assert_eq!(reg(&machine, current), 0x2008);
-        assert_eq!(reg(&machine, status), STATUS_RUNNING);
-        assert_eq!(reg(&machine, resumed), 0x2010);
-        assert_eq!(reg(&machine, resumed_status), STATUS_RUNNING);
+        // Fetched doublewords reach CURRENT 56 ticks after a fetch begins
+        // (dp/intake.rs), so both reads still see START, with the fetch
+        // in flight.
+        assert_eq!(reg(&machine, current), 0x2000);
+        assert_eq!(reg(&machine, status), STATUS_RUNNING | STATUS_DMA_BUSY);
+        assert_eq!(reg(&machine, resumed), 0x2000);
+        assert_eq!(
+            reg(&machine, resumed_status),
+            STATUS_RUNNING | STATUS_DMA_BUSY
+        );
         assert_eq!(
             machine.take_rdp_commands().unwrap().commands,
             vec![command(&TEXTURE_RECTANGLE)]
@@ -287,6 +313,7 @@ fn freeze_defers_the_fetch_of_a_transfer_that_end_still_starts() {
     let frozen_end = p.lw(T1, 0x04);
     let frozen_intr = p.lw(T2, 0x08);
     p.store(T1, 0x0c, 1 << 2); // CLR_FREEZE
+    p.wait_for_dp();
     let status = p.lw(T1, 0x0c);
     let current = p.lw(T1, 0x08);
     let intr = p.lw(T2, 0x08);
@@ -355,6 +382,7 @@ fn reads_report_a_frozen_transfer_without_fetch_progress() {
     p.store(T1, 0x00, 0x3010); // a second START waits behind the hold
     let pending = p.lw(T1, 0x0c);
     p.store(T1, 0x0c, 1 << 2); // CLR_FREEZE
+    p.wait_for_dp();
     let released = p.lw(T1, 0x0c);
     let current = p.lw(T1, 0x08);
 
@@ -440,6 +468,7 @@ fn writes_that_depend_on_frozen_fetch_progress_stop_before_effects() {
     accepted.store(T1, 0x04, 0x2010); // the waiting END, extended
     accepted.store(T1, 0x04, 0x2010); // and rewritten unchanged
     accepted.store(T1, 0x0c, 1 << 2); // CLR_FREEZE
+    accepted.wait_for_dp();
     let status = accepted.lw(T1, 0x0c);
     let current = accepted.lw(T1, 0x08);
     let mut machine = accepted.machine();
@@ -553,6 +582,7 @@ fn flush_is_a_status_flag_that_its_write_bits_set_and_clear() {
     let cleared = p.lw(T1, 0x0c);
     p.store(T1, 0x00, 0x1000);
     p.store(T1, 0x04, 0x1008);
+    p.wait_for_dp();
     let ran = p.lw(T1, 0x0c);
     let current = p.lw(T1, 0x08);
 
@@ -576,6 +606,7 @@ fn xbus_fetches_commands_from_dmem() {
     p.store(T1, 0x0c, 1 << 1); // SET_XBUS
     p.store(T1, 0x00, 0x0100);
     p.store(T1, 0x04, 0x0110);
+    p.wait_for_dp();
     let status = p.lw(T1, 0x0c);
 
     let mut machine = p.machine();
@@ -593,6 +624,7 @@ fn sync_full_reaches_cause_ip2_only_through_the_mi_mask() {
     p.commands(T0, 0x0400, &[SYNC_FULL]);
     p.store(T1, 0x00, 0x0400);
     p.store(T1, 0x04, 0x0408);
+    p.wait_for_dp();
     let masked = p.cause();
     p.store(T2, 0x0c, 2 << 10); // MI_MASK set DP
     let unmasked = p.cause();
@@ -711,6 +743,7 @@ fn an_empty_transfer_started_under_freeze_reads_as_running() {
     let current = p.lw(T1, 0x08);
     p.store(T1, 0x00, 0x2000);
     p.store(T1, 0x04, 0x2008);
+    p.wait_for_dp();
     let after_status = p.lw(T1, 0x0c);
     let after_current = p.lw(T1, 0x08);
 
@@ -739,6 +772,7 @@ fn a_pending_transfer_follows_a_frozen_incremental_one() {
     let frozen_start = p.lw(T1, 0x00);
     let frozen_end = p.lw(T1, 0x04);
     p.store(T1, 0x0c, 1 << 2); // CLR_FREEZE
+    p.wait_for_dp();
     let status = p.lw(T1, 0x0c);
     let current = p.lw(T1, 0x08);
 
@@ -790,6 +824,7 @@ fn without_a_renderer_an_rdram_command_stops_its_transfer_before_effects() {
     state.commands(T0, 0x1000, &[SET_FILL_COLOR, SYNC_FULL]);
     state.store(T1, 0x00, 0x1000);
     state.store(T1, 0x04, 0x1010);
+    state.wait_for_dp();
     let status = state.lw(T1, 0x0c);
     let mut machine = state.unrendered_machine();
     retire_all(&mut machine, &state);
@@ -1092,6 +1127,9 @@ fn a_host_rendered_submission_holds_the_guest_until_its_writes_apply() {
     p.store(T1, 0x04, 0x1018);
     let submitted = p.words.len();
     let pixel = p.lw(T0, 0x2000);
+    // The three commands occupy the DPC for 12 ticks after the store, and
+    // the SyncFull drains for 116 more.
+    p.words.extend([0; 128]);
     let intr = p.lw(T2, 0x08);
 
     let mut machine = p.machine();
@@ -1237,7 +1275,9 @@ fn the_dp_interrupt_of_a_pending_submission_waits_for_its_completion() {
     p.store(T1, 0x00, 0x1000);
     p.store(T1, 0x04, 0x1018);
     let submitted = p.words.len() as u64;
-    p.words.push(0); // nop, never reached before the interrupt
+    // Wait here: the three commands occupy the DPC for 12 ticks and the
+    // SyncFull drains for 116 more.
+    p.words.extend([0x1000_ffff, 0]); // beq zero, zero, self
 
     let mut machine = p.machine();
     let mut unrendered = p.unrendered_machine();
@@ -1272,20 +1312,17 @@ fn the_dp_interrupt_of_a_pending_submission_waits_for_its_completion() {
     assert!(!machine.set_controller(held));
     assert!(!machine.set_extra_controller(1, Some(held)));
     assert!(!machine.set_extra_pak(1, Some(Accessory::RumblePak)));
-    assert_eq!(
-        run_once(&mut machine, p.words.len()),
-        RunReport {
-            exit: ExecutionExit::InterruptDelivered,
-            retired: 0,
-        }
-    );
+    let delivered = run_once(&mut machine, 1000);
+    assert_eq!(delivered.exit, ExecutionExit::InterruptDelivered);
+    assert!(delivered.retired > 0, "{delivered:?}");
 }
 
 #[test]
 fn the_renderer_sees_rdram_as_the_store_left_it_before_same_tick_dma() {
-    // The model's SP DMA from DMEM to RDRAM writes an 8-byte beat every second
-    // tick after it starts (sp_dma.rs). With the END store one tick after the
-    // start a beat falls in the store's tick; one nop later it does not. In both
+    // The model's SP DMA from DMEM to RDRAM writes its first 8-byte beat 25
+    // ticks after it starts and then one every second tick (sp_dma.rs). With
+    // the END store 24 ticks after the start a beat falls in the store's tick;
+    // one nop later it does not. In both
     // phases the renderer must read RDRAM as it was before the store's tick, and
     // the deferred rest of the tick must run exactly once, leaving RDRAM as an
     // unrendered submission of the same length would, at the store's tick and
@@ -1315,7 +1352,7 @@ fn the_renderer_sees_rdram_as_the_store_left_it_before_same_tick_dma() {
         assert!(machine.read_rdram_for_rdp(TARGET, &mut bytes));
         bytes
     };
-    for (pad, beat_at_the_store) in [(0, true), (1, false)] {
+    for (pad, beat_at_the_store) in [(23, true), (24, false)] {
         let rendered = program(FILL_RECTANGLE, pad);
         let mut machine = rendered.machine();
         let before_store = rendered.words.len() - 1 - TRAILING_NOPS;
@@ -1519,24 +1556,32 @@ fn full_sync_waits_only_for_preceding_work_across_stores_and_restore() {
     p.store(T1, 0, 0x1000);
     p.store(T1, 4, 0x1018);
     let start = p.words.len() - 1;
-    // Subsequent END finishes the first task and submits a second. The
-    // duplicate SyncFull has no extra work. Acknowledge before either edge.
+    // Subsequent END finishes the first task and submits a second.
+    // Acknowledge before any edge.
     p.store(T1, 4, 0x1038);
     let cursor = p.lw(T1, 8);
     p.store(T2, 0, 0x800);
     let split = p.words.len();
 
-    // In this no-stall profile, the END sample starts service. The two
-    // 128-byte blocks use the nominal 112 ticks each, including time
-    // elapsed between stores. Check both sides of each edge.
-    p.words.resize(start + 111, 0);
+    // In this no-stall profile, the END sample starts service. Each command
+    // takes 4 ticks, the two 128-byte blocks the nominal 112 ticks each more
+    // and each SyncFull a 116-tick drain, including time elapsed between
+    // stores. The first SyncFull is due at +244 and the duplicate at +364;
+    // check both sides of each, acknowledging in between. The last is due
+    // at +600.
+    p.words.resize(start + 243, 0);
     let before = p.lw(T2, 8);
     let first = p.lw(T2, 8);
     let running = p.lw(T1, 12);
+    p.words.resize(start + 250, 0);
     p.store(T2, 0, 0x800);
     p.store(T1, 12, 1 << 7); // Clear PIPE counter while still running.
     let cleared_at = p.words.len() - 1;
-    p.words.resize(start + 223, 0);
+    p.words.resize(start + 363, 0);
+    let before_duplicate = p.lw(T2, 8);
+    let duplicate = p.lw(T2, 8);
+    p.store(T2, 0, 0x800);
+    p.words.resize(start + 599, 0);
     let between = p.lw(T2, 8);
     let second = p.lw(T2, 8);
     let done = p.lw(T1, 12);
@@ -1573,10 +1618,14 @@ fn full_sync_waits_only_for_preceding_work_across_stores_and_restore() {
     );
     assert_eq!(machine.state_digest(), restored.state_digest());
     for (register, expected) in [
-        (cursor, 0x1038),
+        // Read a few ticks after END: the first fetch has not reached CURRENT.
+        (cursor, 0x1000),
         (before, 0),
         (first, 0x20),
-        (running, STATUS_RUNNING),
+        // The later commands are still pending.
+        (running, STATUS_RUNNING | STATUS_CMD_BUSY),
+        (before_duplicate, 0),
+        (duplicate, 0x20),
         (between, 0),
         (second, 0x20),
         (done, STATUS_CBUF_READY),
@@ -1584,7 +1633,7 @@ fn full_sync_waits_only_for_preceding_work_across_stores_and_restore() {
     ] {
         assert_eq!(reg(&machine, register), expected, "r{register}");
     }
-    let clocks = ((start + 224) * 2 / 3) - (cleared_at * 2 / 3);
+    let clocks = ((start + 600) * 2 / 3) - (cleared_at * 2 / 3);
     assert_eq!(reg(&machine, elapsed), clocks as u32);
     assert_eq!(reg(&machine, stopped), clocks as u32);
 }

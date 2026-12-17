@@ -11,6 +11,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import libretro
+import package_inputs
 
 
 class ParseTree(unittest.TestCase):
@@ -37,7 +38,7 @@ class ParseTree(unittest.TestCase):
             "\n"
         )
         self.assertEqual(
-            libretro.parse_tree(tree, self.PACKAGES),
+            package_inputs.parse_tree(tree, self.PACKAGES),
             [
                 (
                     ("log", "0.4.29"),
@@ -68,9 +69,9 @@ class SharedTexts(unittest.TestCase):
                 (("cranelift-codegen", "0.138.1"), ("x", codegen, False)),
             ]
             self.assertEqual(
-                libretro.shared_texts("cranelift-bitset", linked), [codegen / "LICENSE"]
+                package_inputs.shared_texts("cranelift-bitset", linked), [codegen / "LICENSE"]
             )
-            self.assertEqual(libretro.shared_texts("log", linked), [])
+            self.assertEqual(package_inputs.shared_texts("log", linked), [])
 
 
 class ParseFloor(unittest.TestCase):

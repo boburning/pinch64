@@ -45,6 +45,12 @@
               <option value="">Every result</option>
             </select>
           </div>
+          <div class="status-field">
+            <label for="platform-filter">Platform</label>
+            <select id="platform-filter" aria-controls="compatibility-records">
+              <option value="">All platforms</option>
+            </select>
+          </div>
           <button id="clear-filters" class="button secondary" type="button" disabled>Clear</button>
         </form>
         <p id="filter-summary" class="filter-summary" role="status" aria-live="polite" aria-atomic="true" hidden></p>
@@ -54,7 +60,7 @@
         </div>
         <div id="filter-empty" class="filter-empty" hidden>
           <h2 id="filter-empty-heading">No recorded result</h2>
-          <p id="filter-empty-text">Nobody has recorded trying this in Pinch64 yet. That means unknown, not broken: it may work, and nobody has looked.</p>
+          <p id="filter-empty-text">Try another spelling or a shorter title. A missing result means unknown, not broken.</p>
           <p class="filter-empty-actions">
             <button id="empty-clear-filters" class="button secondary" type="button">Show every result</button>
             <a href="https://github.com/boburning/pinch64/issues/new?template=bug_report.yml">Report what happened if you try it</a>

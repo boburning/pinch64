@@ -77,8 +77,8 @@ fn setup_pair(start: u64, pair: [u32; 2], microcode: &[u32]) -> Machine {
         let words = commands.get(address as usize / 8)?;
         Some(std::array::from_fn(|i| words[i / 4].to_be_bytes()[i % 4]))
     };
-    assert!(dpc.write(0, 0, machine.cpu.time, fetch, Submitter::Rsp, None));
-    assert!(dpc.write(4, 40, machine.cpu.time, fetch, Submitter::Rsp, None));
+    assert!(dpc.write(0, 0, machine.cpu.time, fetch, Submitter::Rsp.into(), None));
+    assert!(dpc.write(4, 40, machine.cpu.time, fetch, Submitter::Rsp.into(), None));
     assert!(machine.can_extend_pending_draw());
     machine
 }
@@ -338,16 +338,39 @@ fn the_first_cop0_and_break_ticks_use_the_guarded_path() {
 #[cfg(feature = "native-rsp")]
 #[test]
 fn a_draw_refused_rsp_issue_counts_once_after_publication() {
-    // At ticks 39 and 41 the local pair issues. DPC_CLOCK at 42 needs
+    // At ticks 39 and 41 the local prefix issues. DPC_CLOCK at 42 needs
     // publication. The next CPU tick (43) has no new RSP clock.
-    let mut guest = setup(38, 0, &[0x2401_0007, 0xac01_0000, 0x4002_6000, 0]);
+    check_refused_clock(&[0x2401_0007, 0xac01_0000, 0x4002_6000, 0], (2, 0), (3, 0));
+    // SW and VXOR issue together at 41. The next VXOR shares the refused
+    // clock with DPC_CLOCK. Neither word counts until that read succeeds.
+    check_refused_clock(
+        &[
+            0x2401_0007,
+            0xac01_0000,
+            0x4a02_096c,
+            0x4a04_19ac,
+            0x4002_6000,
+            0,
+        ],
+        (3, 1),
+        (5, 2),
+    );
+}
+
+#[cfg(feature = "native-rsp")]
+fn check_refused_clock(words: &[u32], before: (u64, u64), after: (u64, u64)) {
+    let mut guest = setup(38, 0, words);
+    let counts = |m: &Machine| {
+        let issues = m.rsp_issue_stats().unwrap();
+        (issues.outside, issues.pairs)
+    };
     guest.set_native_rsp(false);
     guest.enable_rsp_issue_stats();
     guest.take_rdp_commands().unwrap();
     let progress = guest.advance_pending_draw(5, &[FRAMEBUFFER], |_, _| unreachable!());
     assert_eq!(progress.retired, 4);
     assert_eq!(guest.cpu.time.ticks(), 42);
-    assert_eq!(guest.rsp_issue_stats().unwrap().outside, 2);
+    assert_eq!(counts(&guest), before);
     assert!(guest.rsp.as_ref().unwrap().cpu_clock_tick_pending());
     guest
         .complete_rdp(&[RdpWrite {
@@ -357,24 +380,26 @@ fn a_draw_refused_rsp_issue_counts_once_after_publication() {
         .unwrap();
     assert_eq!(guest.run(cpu_request(0)).retired, 0);
     assert_eq!(guest.cpu.time.ticks(), 42);
-    assert_eq!(guest.rsp_issue_stats().unwrap().outside, 2);
+    assert_eq!(counts(&guest), before);
     assert_eq!(guest.run(cpu_request(1)).retired, 1);
     assert_eq!(guest.cpu.time.ticks(), 43);
     assert!(!guest.rsp.as_ref().unwrap().cpu_clock_tick_pending());
-    assert_eq!(guest.rsp_issue_stats().unwrap().outside, 3);
+    assert_eq!(counts(&guest), after);
 }
 
 #[test]
 fn draw_admission_retains_dirty_pages_across_later_projection() {
-    // WR_LEN at PClock 39 schedules a beat at 41. DPC_END at 47 fetches
-    // the next rectangle after a second isolated local prefix.
+    // WR_LEN at PClock 39 schedules the first beat 25 ticks later, at 64.
+    // The last three NOPs (65-68) issue after the beat as a second isolated
+    // local prefix, so the dirty page must survive that projection until
+    // DPC_END at 69 fetches the next rectangle. A beat into the color image
+    // stops the window at 63, before the beat.
     const DATA: [u8; 8] = [0xa1, 0xb2, 0xc3, 0xd4, 0x10, 0x20, 0x30, 0x40];
-    for (dma_at, expected_retired) in [(0x2010, 11), (0x3000, 4)] {
-        let mut machine = setup(
-            36,
-            0,
-            &[0x2401_0007, 0x4081_1800, 0x2402_0030, 0, 0, 0, 0x4082_4800],
-        );
+    for (dma_at, expected_retired) in [(0x2010, 33), (0x3000, 27)] {
+        let mut microcode = vec![0x2401_0007, 0x4081_1800, 0x2402_0030];
+        microcode.extend([0; 18]);
+        microcode.push(0x4082_4800);
+        let mut machine = setup(36, 0, &microcode);
         let rsp = machine.rsp.as_mut().unwrap();
         assert!(rsp.write_reg(PhysicalAddress(0x0404_0000), 0));
         assert!(rsp.write_reg(PhysicalAddress(0x0404_0004), dma_at));
@@ -393,9 +418,9 @@ fn draw_admission_retains_dirty_pages_across_later_projection() {
                 true
             };
             let progress = if index == 0 {
-                end.advance_pending_draw_mode::<false>(20, targets, admit)
+                end.advance_pending_draw_mode::<false>(40, targets, admit)
             } else {
-                end.advance_pending_draw(20, targets, admit)
+                end.advance_pending_draw(40, targets, admit)
             };
             assert_eq!(progress.retired, expected_retired);
             assert_eq!(end.cpu.time.ticks(), 36 + expected_retired);
@@ -433,5 +458,37 @@ fn projected_branch_consumes_a_prior_fpr_dependency() {
     });
     for end in advance(machine, 8, 7) {
         assert_eq!(end.cpu_stall.unwrap().cop1_result, None);
+    }
+}
+
+#[test]
+fn a_count_sample_waits_for_publication_before_an_instruction_refill() {
+    let target = VirtualAddress(BRANCH.0 + 32);
+    let mut machine = setup(1, 0, &[0; 8]);
+    machine.cpu_stall = Some(Default::default());
+    machine.cpu.pc = VirtualAddress(BRANCH.0 + 28);
+    let mut bytes = [0_u8; 32];
+    bytes[28..].copy_from_slice(&0x4009_4800_u32.to_be_bytes());
+    machine
+        .icache
+        .as_mut()
+        .unwrap()
+        .fill(BRANCH, PhysicalAddress(0x1000), bytes);
+    machine.cpu.gpr[9] = 0xaaaa;
+    let hit = machine.snapshot();
+    let mut warm = Machine::new(BRANCH);
+    warm.restore(&hit);
+    warm.icache
+        .as_mut()
+        .unwrap()
+        .fill(target, PhysicalAddress(0x1020), [0; 32]);
+    for cold in advance(machine, 2, 0) {
+        assert_eq!(cold.cpu.time.ticks(), 1);
+        assert_eq!(cold.cpu.gpr[9], 0xaaaa);
+        assert_eq!(cold.cached_kernel_instruction(target), None);
+    }
+    for ready in advance(warm, 2, 1) {
+        assert_eq!(ready.cpu.time.ticks(), 2);
+        assert_eq!(ready.cpu.gpr[9], 0);
     }
 }

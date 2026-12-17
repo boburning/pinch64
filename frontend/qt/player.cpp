@@ -269,6 +269,7 @@ QString PlayerModel::diagnosticReport(QQuickWindow *window) const
         const auto &pacing = m_view.pacingHealth;
         session.insert(QStringLiteral("worker_pacing"), QJsonObject{
             {QStringLiteral("requests"), qint64(pacing.requests)},
+            {QStringLiteral("guest_ticks"), qint64(m_view.guestTicks)},
             {QStringLiteral("late_requests"), qint64(pacing.lateRequests)},
             {QStringLiteral("rebases"), qint64(pacing.rebases)},
             {QStringLiteral("max_late_ns"), qint64(pacing.maxLateNs)},
@@ -527,7 +528,8 @@ QString PlayerModel::sessionProblem() const
     if (m_view.problem == GameCardUnavailable)
         return tr("This game’s card couldn’t be used safely. It may be missing, damaged, or in use. "
                   "End any other session using it or check the original card in the profile. "
-                  "If the card is missing, use Restore previous card to select a recovery file from its .mpk.previous folder. "
+                  "If the card is missing or note creation was interrupted, use Restore previous card "
+                  "to select an earlier copy from its .mpk.previous folder. "
                   "Choose No accessory in Game setup to play without this card. "
                   "To use saves from a numbered card, choose Open paused with No accessory and insert that card in Paks.");
     if (stateResult() == RestartFailed)

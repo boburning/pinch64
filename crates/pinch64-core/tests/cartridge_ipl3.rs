@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use pinch64_core::{
-    CartridgeImage, EepromMode, ExecutionExit, GuestTime, Ipl3BootError, Machine, PhysicalAddress,
-    RdpOutput, RunReport, RunRequest, Snapshot, SnapshotError, VirtualAddress,
+    BootTelevision, CartridgeImage, EepromMode, ExecutionExit, FlashModel, GuestTime,
+    Ipl3BootError, Machine, PhysicalAddress, RdpOutput, RunReport, RunRequest, SaveDevice,
+    SaveSource, Snapshot, SnapshotError, VirtualAddress,
 };
 
 const LIBDRAGON: &[u8; 4096] = include_bytes!("fixtures/libdragon-ipl3-compat.z64");
@@ -821,12 +822,21 @@ fn production_ipl3_replays_pcm_generated_by_the_rsp_and_consumed_by_ai() {
 
 #[test]
 fn production_ipl3_guest_reads_programmed_flashram_after_cold_restart() {
-    check_flashram_cold_restart(
-        b"\0EDE\x50",
-        0x9180,
-        0x1111_8001_0032_00f1,
-        [0x0001_0001, 0x0001_0001, 0x0084_0084],
-    );
+    // The ED declaration names a board, not a chip. The pinned ares
+    // table lists NMQ as Flash with an unknown model. Both use Pinch64's
+    // Matsushita fallback, with different evidence for the board.
+    for (header, source) in [
+        (b"\0EDE\x50", SaveSource::Homebrew),
+        (b"NMQE\0", SaveSource::HeaderHint),
+    ] {
+        check_flashram_cold_restart(
+            header,
+            (FlashModel::Matsushita, source),
+            0x9180,
+            0x1111_8001_0032_00f1,
+            [0x0001_0001, 0x0001_0001, 0x0084_0084],
+        );
+    }
 }
 
 #[test]
@@ -837,6 +847,7 @@ fn production_ipl3_guest_reads_programmed_mx29l1100_after_cold_restart() {
     // The pinned ares flash.cpp returns the last halfword read before A5.
     check_flashram_cold_restart(
         b"NZSJ\0",
+        (FlashModel::Mx29l1100, SaveSource::HeaderHint),
         0x48c0,
         0x1111_8001_00c2_001e,
         [0xcdef_000d, 0x000d_000d, 0x008c_008c],
@@ -845,6 +856,7 @@ fn production_ipl3_guest_reads_programmed_mx29l1100_after_cold_restart() {
 
 fn check_flashram_cold_restart(
     header: &[u8; 5],
+    (model, source): (FlashModel, SaveSource),
     array_pi_offset: u32,
     silicon_id: u64,
     [first_busy, busy, ready]: [u64; 3],
@@ -962,6 +974,10 @@ fn check_flashram_cold_restart(
     };
 
     let cartridge = CartridgeImage::from_bytes(rom.clone()).unwrap();
+    let board = cartridge.save_board().unwrap();
+    assert_eq!(board.device, SaveDevice::FlashRam(model));
+    assert_eq!(board.source, source);
+    assert_eq!(board.bytes, 131072);
     let mut first = Machine::start_cartridge_ipl3(cartridge).unwrap();
     assert_eq!(first.observe_cpu().pc, IPL3_ENTRY);
     assert!(!first.cartridge_save_busy());
@@ -1314,16 +1330,18 @@ fn pal_cic_7101_authenticates_the_shared_ipl3_and_hands_off_pal_television_type(
 fn declared_destination_selects_the_qualified_ipl3_console_profile() {
     // ROM Header rev. 5943 and the pinned ares country mapping. Ordinary
     // image revision bits do not act as homebrew region-free flags.
-    for (id, destination, flags, television) in [
-        (*b"SM", b'P', 2, 0), // Europe PAL, normal ROM revision
-        (*b"SM", b'W', 0, 0), // Scandinavia PAL
-        (*b"SM", b'E', 0, 1), // North America NTSC
-        (*b"SM", b'J', 0, 1), // Japan NTSC
-        (*b"ED", b'P', 2, 1), // explicitly region-free, default profile
-        (*b"ED", b'P', 0, 0), // homebrew can request PAL
-        (*b"ED", 0, 0, 1),    // no specified region
-        (*b"SM", 0xab, 0, 1), // unknown destination retains the fallback
-    ] {
+    use BootTelevision::{NtscDefault, NtscRegionFree, PalDestination};
+    let pal = b"DFHILPSUWXYZ"
+        .iter()
+        .map(|&destination| (*b"SM", destination, 2, PalDestination, 0));
+    for (id, destination, flags, profile, television) in pal.chain([
+        (*b"SM", b'E', 0, NtscDefault, 1),
+        (*b"SM", b'J', 0, NtscDefault, 1),
+        (*b"ED", b'P', 2, NtscRegionFree, 1),
+        (*b"ED", b'P', 0, PalDestination, 0),
+        (*b"ED", 0, 0, NtscDefault, 1),
+        (*b"SM", 0xab, 0, NtscDefault, 1),
+    ]) {
         for unit in [1, 2, 4] {
             let mut bytes = LIBDRAGON.to_vec();
             bytes[0x3c..0x3e].copy_from_slice(&id);
@@ -1333,11 +1351,13 @@ fn declared_destination_selects_the_qualified_ipl3_console_profile() {
                 chunk.reverse();
             }
             let image = CartridgeImage::from_bytes(bytes).unwrap();
+            assert_eq!(image.boot_television(), profile);
             let machine = Machine::start_cartridge_ipl3(image).unwrap();
             let cpu = machine.observe_cpu();
             assert_eq!(cpu.pc, IPL3_ENTRY);
             assert_eq!(cpu.time.ticks(), 0);
             assert_eq!(cpu.register(20), Some(television));
+            assert_eq!(machine.uses_pal_video_clock(), television == 0);
             assert_eq!(cpu.register(22), Some(0x3f));
         }
     }
@@ -1421,11 +1441,13 @@ fn production_ipl3_dispatches_the_cpu_clocked_rsp_interrupt_and_replays_eret() {
         ExecutionExit::ReachedPc
     );
     let released = live.observe_cpu().time.ticks();
-    // The release is an uncached store, so 38 stall ticks follow its
-    // retirement. The RSP runs its three instructions inside them, and the
-    // CPU takes the interrupt before its first wait instruction.
-    let intervening = 0;
-    let completed = GuestTime::from_ticks(released + 38);
+    // The posted release retires on an RSP tick. The ADDIU issues on
+    // that tick, SW on the next and BREAK three CPU clocks after release
+    // (RSP phases 2, 0, 2). Three ADDIUs fit in the CPU's warm line.
+    assert_eq!(released % 3, 2);
+    assert_eq!(wait.0 & 31, 20);
+    let intervening = 3;
+    let completed = GuestTime::from_ticks(released + 3);
     let restart = VirtualAddress(wait.0 + 4 * intervening);
     let to_completion = RunRequest {
         stop_at: None,
@@ -1755,11 +1777,62 @@ fn a_refused_rsp_move_precedes_a_reached_boundary() {
     assert_eq!(deferred.state_digest(), immediate.state_digest());
 }
 
-/// Boot a guest that draws into page 0x10_0000 and then has the CPU-clocked
-/// RSP start an SP DMA reading that page. Without `boundary`, run until the
-/// first publication stop and return its time. Then run to `boundary` (or to
-/// that time), publishing at each stop, and expect the request to end there.
-fn refused_move_boundary(deferral: bool, boundary: Option<GuestTime>) -> (Machine, GuestTime) {
+/// The first RSP list is on the same page just past the four 32-byte
+/// rows. Its NoOp can join the draw. The second list reads the last
+/// doubleword of the fourth row and must fetch it only after publication.
+#[test]
+fn rsp_command_fetch_waits_at_the_last_drawn_doubleword() {
+    let rsp = [
+        0x3c01_0010, // lui r1, 0x10
+        0x2422_0080, // r2 = image + 128
+        0x2423_0088, // r3 = image + 136
+        0x2424_0078, // r4 = image + 120
+        0x4082_4000, // mtc0 r2, DPC_START
+        0x4083_4800, // mtc0 r3, DPC_END
+        0x4084_4000, // mtc0 r4, DPC_START
+        0x4082_4800, // mtc0 r2, DPC_END
+        0x0000_000d, // break
+    ];
+    let request = |event_at| RunRequest {
+        stop_at: None,
+        instruction_budget: 20_000_000,
+        event_at,
+    };
+    let mut deferred = draw_then_rsp(true, &rsp);
+    let mut immediate = draw_then_rsp(false, &rsp);
+    for machine in [&mut deferred, &mut immediate] {
+        assert_eq!(
+            machine.run(request(None)).exit,
+            ExecutionExit::RdpOutputPending
+        );
+    }
+    let cut = deferred.observe_cpu().time;
+    let mut draw = deferred.take_rdp_commands().unwrap();
+    assert_eq!(draw.commands.pop().unwrap().as_ref(), [0, 0]);
+    assert_eq!(
+        draw.commands,
+        immediate.take_rdp_commands().unwrap().commands
+    );
+    for machine in [&mut deferred, &mut immediate] {
+        // The fill color repeated twice also encodes a Set Fog Color.
+        machine
+            .complete_rdp(&[pinch64_core::RdpWrite {
+                address: 0x10_0078,
+                bytes: &[0xf8, 1, 0xf8, 1, 0xf8, 1, 0xf8, 1],
+            }])
+            .unwrap();
+        assert_eq!(
+            machine.run(request(Some(cut))).exit,
+            ExecutionExit::EventDue { at: cut }
+        );
+        let capture = machine.take_rdp_commands().unwrap();
+        assert_eq!(capture.commands.last().unwrap().as_ref(), [0xf801_f801; 2]);
+    }
+    assert_eq!(deferred.state_digest(), immediate.state_digest());
+}
+
+/// Draw into 0x10_0000 and release the CPU-clocked RSP.
+fn draw_then_rsp(deferral: bool, rsp: &[u32]) -> Machine {
     const T1: u32 = 9; // SP IMEM
     const T2: u32 = 10; // SP registers
     const T3: u32 = 11; // SP_PC
@@ -1781,8 +1854,9 @@ fn refused_move_boundary(deferral: bool, boundary: Option<GuestTime>) -> (Machin
             0xac00_0000 | base << 21 | T4 << 16 | offset,
         ]);
     };
-    store(T1, 0x1000, 0x4080_1000); // mtc0 zero, SP_RD_LEN
-    store(T1, 0x1004, 0x0000_000d); // break
+    for (i, &word) in rsp.iter().enumerate() {
+        store(T1, 0x1000 + 4 * i as u32, word);
+    }
     store(T3, 0, 0); // SP_PC
     store(T2, 0, 0); // SP_MEM_ADDR
     store(T2, 4, 0x10_0000); // SP_DRAM_ADDR: the drawn pixels
@@ -1792,7 +1866,7 @@ fn refused_move_boundary(deferral: bool, boundary: Option<GuestTime>) -> (Machin
         0x3e00_0000,
         0x0020_0000, // Z at 2 MiB
         0x2d00_0000,
-        0x0000_0010, // scissor through line 4
+        0x0004_0010, // scissor to (16, 4)
         0x2f30_0000,
         0x0000_0000, // fill mode
         0x3700_0000,
@@ -1816,6 +1890,21 @@ fn refused_move_boundary(deferral: bool, boundary: Option<GuestTime>) -> (Machin
     .unwrap();
     assert!(machine.set_rdp_output(RdpOutput::Host));
     machine.set_rdp_deferral(deferral);
+    machine
+}
+
+/// Start an SP DMA reading the drawn image. Without `boundary`, run until
+/// the first publication stop and return its time. Then run to `boundary`
+/// (or to that time), publishing at each stop, and expect the request to
+/// end there.
+fn refused_move_boundary(deferral: bool, boundary: Option<GuestTime>) -> (Machine, GuestTime) {
+    let mut machine = draw_then_rsp(
+        deferral,
+        &[
+            0x4080_1000, // mtc0 zero, SP_RD_LEN
+            0x0000_000d, // break
+        ],
+    );
     let publish = |machine: &mut Machine| {
         assert!(!machine.take_rdp_commands().unwrap().incomplete);
         machine.complete_rdp(&[]).unwrap();
@@ -1871,20 +1960,14 @@ fn vi_store_ticks(machine: &mut Machine, after: [VirtualAddress; 2]) -> [u64; 2]
     })
 }
 
-fn first_active_line(
-    [programmed, activated]: [u64; 2],
-    period: u64,
-    ticks: impl Fn(u64) -> u64,
-) -> u64 {
-    // H_SYNC applies to blank lines too, starting at the next edge.
-    let edge = (1..)
-        .map(|n| n * 0x800)
-        .find(|&clocks| ticks(clocks) >= programmed)
+fn first_active_line([_, activated]: [u64; 2], period: u64, ticks: impl Fn(u64) -> u64) -> u64 {
+    // The CTRL store issues one tick before it retires and starts line zero
+    // at the last video clock reached by then (Accu64 #1233).
+    let store = (0..)
+        .take_while(|&clocks| ticks(clocks) < activated)
+        .last()
         .unwrap();
-    (0..)
-        .map(|n| edge + n * period)
-        .find(|&clocks| ticks(clocks) >= activated)
-        .unwrap()
+    store + period
 }
 
 fn boot_field_submission(horizontal: u32, countdown: u16) -> (Machine, [u64; 2]) {
@@ -2904,7 +2987,7 @@ fn production_ipl3_pif_load_waits_after_the_posted_store_goes_idle() {
         0x3529_07c0, // PIF RAM
         0x3c0a_0000 | (TAG >> 16),
         0x354a_0000 | (TAG & 0xffff),
-        0x340b_06c9, // countdown of 1,738 branch and delay-slot pairs
+        0x340b_06de, // countdown of 1,759 branch and delay-slot pairs
         0,           // finish warming the WR4B and LW instruction line
         0xad2a_0000, // WR4B
         0x1560_ffff, // bnez t3, countdown
@@ -2940,9 +3023,11 @@ fn production_ipl3_pif_load_waits_after_the_posted_store_goes_idle() {
     restored.restore(&checkpoint);
     for current in [&mut machine, &mut restored] {
         run_to(current, 16);
-        // LW issue is one tick before retirement, at the observed
+        // LW issue is one tick before retirement, inside the observed
         // +1,795..1,797 Count opening (two CPU ticks per Count).
-        assert_eq!(current.observe_cpu().time.ticks(), store_issue + 3593 + 1);
+        // Boot DMA timing sets the CPU phase here, so allow the window.
+        let issue = current.observe_cpu().time.ticks() - 1 - store_issue;
+        assert!((3_590..3_596).contains(&issue), "{issue}");
         run_to(current, 17);
         let cpu = current.observe_cpu();
         assert_eq!(cpu.register(18), Some(u64::from(TAG)));

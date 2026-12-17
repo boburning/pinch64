@@ -6,6 +6,7 @@
   const form = document.getElementById("compatibility-filters");
   const search = document.getElementById("game-search");
   const status = document.getElementById("status-filter");
+  const platform = document.getElementById("platform-filter");
   const clear = document.getElementById("clear-filters");
   const emptyClear = document.getElementById("empty-clear-filters");
   const summary = document.getElementById("filter-summary");
@@ -14,16 +15,18 @@
   const emptyText = document.getElementById("filter-empty-text");
   const groups = [...document.querySelectorAll(".label-group")].map((element) => ({
     element,
+    heading: element.querySelector(".group-head"),
     label: element.dataset.label,
     name: element.dataset.name,
     games: [...element.querySelectorAll(".game")].map((game) => ({
       element: game,
       searchText: game.dataset.search || "",
+      platforms: new Map(Object.entries(JSON.parse(game.dataset.platforms || "{}"))),
     })),
   }));
   const total = groups.reduce((sum, group) => sum + group.games.length, 0);
 
-  if (!form || !search || !status || !clear || !emptyClear || !summary || !empty || !emptyHeading || !emptyText || !total) return;
+  if (!form || !search || !status || !platform || !clear || !emptyClear || !summary || !empty || !emptyHeading || !emptyText || !total) return;
 
   // Match the generator's folding: case, accents and punctuation do not matter.
   const fold = (value) => value.normalize("NFKD").replace(/\p{M}/gu, "").replace(/[’']/gu, "")
@@ -33,9 +36,12 @@
   for (const group of groups) {
     const option = document.createElement("option");
     option.value = group.label;
-    option.textContent = `${group.name} (${group.games.length})`;
+    option.textContent = group.name;
     status.append(option);
   }
+
+  const names = new Set(groups.flatMap(group => group.games.flatMap(game => [...game.platforms.keys()])));
+  for (const name of [...names].sort()) platform.add(new Option(name, name));
 
   const update = () => {
     const terms = fold(search.value);
@@ -44,25 +50,33 @@
     for (const group of groups) {
       let shown = 0;
       for (const game of group.games) {
-        const matches = (!label || group.label === label) && terms.every((term) => game.searchText.includes(term));
+        const result = platform.value ? game.platforms.get(platform.value) : group.label;
+        const matches = Boolean(result) && (!label || result === label)
+          && terms.every(term => game.searchText.includes(term));
         game.element.hidden = !matches;
         if (matches) shown += 1;
       }
       group.element.hidden = shown === 0;
+      group.heading.hidden = Boolean(platform.value);
+      if (platform.value) group.element.removeAttribute("aria-labelledby");
+      else group.element.setAttribute("aria-labelledby", "label-" + group.label + "-heading");
+      group.heading.querySelector(".group-count").textContent = count(shown, "entry", "entries");
       visible += shown;
     }
-    const filtered = Boolean(search.value.trim() || label);
+    const filtered = Boolean(search.value.trim() || label || platform.value);
     clear.disabled = !filtered;
     empty.hidden = visible > 0;
     if (!visible) {
       const query = search.value.trim();
-      const within = label ? groups.find((group) => group.label === label)?.name : "";
+      const within = [label && groups.find(group => group.label === label)?.name, platform.value]
+        .filter(Boolean).join(" · ");
       emptyHeading.textContent = query ? `No recorded result for “${query}”${within ? ` under ${within}` : ""}` : `Nothing under ${within}`;
       emptyText.textContent = within
-        ? "Try every result instead. A title missing from this list has not been tried: that means unknown, not broken."
-        : "Nobody has recorded trying this in Pinch64 yet. That means unknown, not broken: it may work, and nobody has looked.";
+        ? "Clear the filters to see other results. A missing result means unknown, not broken."
+        : "Try another spelling or a shorter title. A missing result means unknown, not broken.";
     }
-    summary.textContent = filtered ? `Showing ${visible} of ${count(total, "title", "titles")}.` : "";
+    summary.textContent = filtered ? `Showing ${visible} of ${count(total, "entry", "entries")}.` : "";
+    if (platform.value) summary.textContent += " Filtering named platform results. Each row retains all platforms.";
   };
 
   const reset = () => {
@@ -106,6 +120,7 @@
     }
   });
   status.addEventListener("change", update);
+  platform.addEventListener("change", update);
   clear.addEventListener("click", clearAndFocus);
   emptyClear.addEventListener("click", clearAndFocus);
   document.addEventListener("keydown", (event) => {

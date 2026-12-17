@@ -10,6 +10,10 @@ pub struct VirtualAddress(pub u64);
 impl VirtualAddress {
     const KSEG0_START: u64 = 0xffff_ffff_8000_0000;
 
+    pub(crate) fn is_sign_extended_32(self) -> bool {
+        self.0 == self.0 as i32 as i64 as u64
+    }
+
     /// Translate a sign-extended 32-bit KSEG1 address in kernel mode.
     pub fn kseg1_physical(self) -> Option<PhysicalAddress> {
         const KSEG1_START: u64 = 0xffff_ffff_a000_0000;
@@ -169,6 +173,7 @@ pub struct Machine {
     pub(crate) store_buffer: crate::cpu_stall::StoreBuffer,
     pub(crate) dirty_refill: crate::cpu_stall::DirtyRefill,
     pub(crate) index_writeback: crate::cpu_stall::IndexWriteback,
+    pub(crate) sp_status_write: crate::cpu_stall::SpStatusWrite,
     /// Stall ticks the instruction being executed has incurred so far.
     /// Scratch within one step: committed to `cpu_stall` only when the
     /// instruction retires, so it is never encoded.
@@ -259,6 +264,7 @@ impl Machine {
             store_buffer: crate::cpu_stall::StoreBuffer::default(),
             dirty_refill: crate::cpu_stall::DirtyRefill::default(),
             index_writeback: crate::cpu_stall::IndexWriteback::default(),
+            sp_status_write: crate::cpu_stall::SpStatusWrite::default(),
             stall_accrued: 0,
             device_deadlines: DeviceDeadlines::default(),
             scheduled_device_interrupts: None,
@@ -295,6 +301,13 @@ impl Machine {
         self.rsp_blocks.set_enabled(enabled);
     }
 
+    /// First returned code publication error that stopped new RSP compilations
+    /// on this machine. Existing plans still run under their usual guards.
+    #[cfg(feature = "native-rsp")]
+    pub fn rsp_publication_failure(&self) -> Option<&str> {
+        self.rsp_blocks.publication_failure()
+    }
+
     /// Track successful CPU-clocked RSP issues from here. Guest restores
     /// preserve the accumulated counts and do not turn tracking on or off.
     #[cfg(feature = "native-rsp")]
@@ -308,8 +321,8 @@ impl Machine {
         self.rsp_blocks.issue_stats()
     }
 
-    /// Inspect host RSP block work without advancing the guest. Disabling
-    /// blocks discards generated code but retains the counters.
+    /// Inspect host RSP block work without advancing the guest. This visits
+    /// the resident plans. Disabling blocks drops code and keeps the counts.
     #[cfg(feature = "native-rsp")]
     pub fn rsp_block_stats(&self) -> crate::RspBlockStats {
         self.rsp_blocks.stats()

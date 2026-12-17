@@ -20,6 +20,7 @@ fn warm(words: [u32; 7]) -> (Machine, NativeCpu) {
     payload.extend(words);
     let mut machine = boot_payload(&payload);
     machine.cpu.gpr[15] = 8195;
+    machine.cpu.gpr[14] = 0xffff_ffff_8000_2000;
     machine.cpu.gpr[12] = 0;
     machine.cop0.as_mut().unwrap().status = 1 << 29; // CU1
     assert!(!machine.cop1.write_fcsr(0));
@@ -160,6 +161,25 @@ fn a_surviving_count_destination_keeps_the_ordinary_two_samples_across_restore()
     assert_eq!(restored.cpu.time.ticks(), now + 3);
     assert_eq!(reference.run_integer_ir(budget(2)).run.retired, 2);
     assert_eq!(restored.state_digest(), reference.state_digest());
+}
+
+#[test]
+fn an_immediate_sw_of_count_cannot_retire_as_an_ordinary_native_store() {
+    let mut words = LOOP;
+    words[1] = 0xadc8_0000; // sw t0, 0(t6)
+    let (mut machine, mut engine) = warm(words);
+    let now = machine.cpu.time.ticks();
+    let cop0 = machine.cop0.as_mut().unwrap();
+    cop0.count_origin = now - 1;
+    cop0.count_offset = 0x7fff_ffff;
+    cop0.compare = 0x9000_0000;
+    let mut reference = copy(&machine);
+    assert_eq!(machine.run_native_block(&budget(21), 0, &mut engine), None);
+    assert_eq!(machine.run_native(budget(2), &mut engine).retired, 2);
+    assert_eq!(machine.cpu.gpr[8], 0xffff_ffff_8000_0000);
+    assert_eq!(machine.cpu.time.ticks(), now + 3);
+    assert_eq!(reference.run_integer_ir(budget(2)).run.retired, 2);
+    assert_eq!(machine.state_digest(), reference.state_digest());
 }
 
 #[test]
@@ -335,11 +355,14 @@ fn status_slot_leaves_its_wait_at_the_deadline_even_for_zero() {
 }
 
 #[test]
-fn enabling_a_pending_line_exits_before_the_write_and_interrupts_after_the_wait() {
+fn enabling_a_pending_line_exits_before_the_write_and_interrupts_after_one_marker() {
     use crate::{ExecutionExit, PhysicalAddress, RunReport, rsp::Rsp};
-    let (warm_machine, mut engine) = warm(TOGGLE);
+    let mut words = TOGGLE;
+    words[3] = 0x340a_0001; // ori t2, zero, 1
+    let (warm_machine, mut engine) = warm(words);
     for mask in [0x0100, 0x0400, 0x8000] {
         let mut machine = copy(&warm_machine);
+        machine.cpu.gpr[10] = 0;
         let cop0 = machine.cop0.as_mut().unwrap();
         cop0.status = mask;
         cop0.write_latch = 0xfeed_cafe_1234_5678;
@@ -381,13 +404,14 @@ fn enabling_a_pending_line_exits_before_the_write_and_interrupts_after_the_wait(
         assert_eq!(machine.state_digest(), reference.state_digest());
         let expected = RunReport {
             exit: ExecutionExit::InterruptDelivered,
-            retired: 1,
+            retired: 2,
         };
         assert_eq!(machine.run_native(budget(19), &mut engine), expected);
         assert_eq!(reference.run_integer_ir(budget(19)).run, expected);
-        assert_eq!(machine.cpu.time.ticks(), start + 5);
+        assert_eq!(machine.cpu.time.ticks(), start + 6);
+        assert_eq!(machine.cpu.gpr[10], 1);
         let cop0 = machine.cop0.as_ref().unwrap();
-        assert_eq!(cop0.epc, VirtualAddress(LOOP_PC.0 + 12));
+        assert_eq!(cop0.epc, VirtualAddress(LOOP_PC.0 + 16));
         assert_eq!(cop0.write_latch, u64::from(mask | 1));
         assert_eq!(machine.state_digest(), reference.state_digest());
     }
@@ -459,13 +483,13 @@ fn a_likely_branch_annuls_or_retries_the_status_write_in_its_own_slot() {
             assert_eq!(machine.cpu.delay_slot.unwrap().resume_pc, LOOP_PC);
             let expected = RunReport {
                 exit: ExecutionExit::InterruptDelivered,
-                retired: 1,
+                retired: 2,
             };
-            assert_eq!(machine.run_native(budget(2), &mut engine), expected);
-            assert_eq!(reference.run_integer_ir(budget(2)).run, expected);
+            assert_eq!(machine.run_native(budget(3), &mut engine), expected);
+            assert_eq!(reference.run_integer_ir(budget(3)).run, expected);
             let cop0 = machine.cop0.as_ref().unwrap();
             assert_eq!(cop0.write_latch, 0x101);
-            assert_eq!(cop0.epc, LOOP_PC);
+            assert_eq!(cop0.epc, VirtualAddress(LOOP_PC.0 + 4));
             assert_eq!(cop0.cause & (1 << 31), 0);
             assert_eq!(machine.state_digest(), reference.state_digest());
         }

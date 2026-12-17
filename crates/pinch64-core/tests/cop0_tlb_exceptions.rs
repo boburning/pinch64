@@ -74,6 +74,38 @@ fn overlapping_entries(program: &mut Vec<u32>, second_asid: u32) {
     ]);
 }
 
+#[test]
+fn probe_after_a_misaligned_fetch_uses_the_fault_page_and_current_asid() {
+    // Exercise the inferred fetch tag with TLBP, including an invalid odd half.
+    for (asid, index) in [(9, 0), (10, 1)] {
+        let mut program = Vec::new();
+        overlapping_entries(&mut program, 10);
+        mtc0(&mut program, 0, 12);
+        mtc0(&mut program, 10, 0xe060_0000 | asid);
+        program.extend([
+            0x2484_0002, // addiu a0, a0, 2
+            0x0080_0008, // jr a0
+            0,
+        ]);
+        let retired = program.len() as u64;
+        let handler = [0x4200_0008, 0, 0, 0, 0x4002_0000]; // tlbp, then mfc0 v0, Index
+        let mut machine = load(&program, &[], &handler);
+        assert_eq!(
+            run(&mut machine, None, retired + 1),
+            RunReport {
+                exit: ExecutionExit::AddressErrorDelivered {
+                    address: VirtualAddress(0x0020_1236),
+                    access: Access::Fetch,
+                },
+                retired,
+            }
+        );
+        assert_eq!(machine.observe_cpu().pc, VirtualAddress(GENERAL));
+        assert_eq!(run(&mut machine, None, 5).retired, 5);
+        assert_eq!(machine.observe_cpu().register(2), Some(index));
+    }
+}
+
 fn expect_shutdown(machine: &mut Machine, fault_pc: u64, budget: u64) {
     assert_eq!(
         run(machine, None, budget),

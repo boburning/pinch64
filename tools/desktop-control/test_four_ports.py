@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The four-port runner as a supervisor of a desktop that stops responding.
+"""Four-port capability negotiation, field observations and supervision.
 
 A stand-in desktop follows the startup and control protocol in
 crates/pinch64-desktop/README.md ("Agent control") up to a chosen point
@@ -17,8 +17,81 @@ import tempfile
 import textwrap
 import time
 import unittest
+from unittest.mock import Mock, patch
 
 import four_ports
+
+
+class FieldEvidence(unittest.TestCase):
+    def setUp(self):
+        self.hello = {
+            "protocol": 1, "session": "s", "timeline": 0, "field": 0,
+            "engine": "reference", "renderer": None, "cartridge": "probe",
+            "controller_polls": True, "quit_completion": True,
+        }
+
+    def report(self):
+        return {"rom_sha256": "probe", "expected": [four_ports.PRESSED, four_ports.NEUTRAL],
+                "fields": [], "mismatches": []}
+
+    def test_missing_capability_stops_before_input(self):
+        for capability in ("controller_polls", "quit_completion", "save_digests"):
+            save = Path("unused.sav") if capability == "save_digests" else None
+            for absent in (True, False):
+                with self.subTest(capability=capability, absent=absent):
+                    hello = self.hello.copy()
+                    if absent:
+                        hello.pop(capability, None)
+                    else:
+                        hello[capability] = False
+                    peer = Mock(spec=four_ports.Session, hello=hello)
+                    with self.assertRaises(four_ports.Incomplete) as caught:
+                        four_ports.exercise(peer, self.report(), save)
+                    self.assertEqual(caught.exception.outcome, "unsupported")
+                    peer.attach.assert_not_called()
+                    peer.set.assert_not_called()
+                    peer.step.assert_not_called()
+
+    def input_peer(self, final_poll_field):
+        # Four pads press A, Start, B and D-up, then release together.
+        steps, observations = [], []
+        for index, high in enumerate(((128, 16, 64, 8), (0, 0, 0, 0))):
+            polls = [{"guest_ticks": 10 * index + 5, "bytes": [b, 0, 0, 0]} for b in high]
+            pads = {f"p{i}": {"port": i, "sdl": {"buttons": [] if index else [button]}}
+                    for i, button in enumerate(("south", "start", "west", "dpad_up"), 1)}
+            ports = [{"buttons": f"0x{b:02x}00", "x": 0, "y": 0} for b in high]
+            steps.append({
+                "stop": "fields", "ran": 1, "next_field": index + 1,
+                "fields": [{"field": index, "timeline": 0, "outcome": "field", "halt": None,
+                            "pads": pads, "ports": ports, "polls": polls}],
+            })
+            observations.append({
+                "session": "s", "timeline": 0, "field": index + 1, "guest_ticks": 10 * (index + 1),
+                "last_polls": {"field": index, "ports": polls},
+            })
+        observations[-1]["last_polls"]["field"] = final_poll_field
+
+        def observe(op, **fields):
+            self.assertEqual(op, "observe")
+            self.assertFalse(fields.get("save_digests"))
+            return observations.pop(0)
+
+        peer = Mock(spec=four_ports.Session, hello=self.hello)
+        peer.attach.side_effect = lambda pad, port: port
+        peer.step.side_effect = steps
+        peer.call.side_effect = observe
+        return peer
+
+    def test_input_without_save_digests_requires_current_polls(self):
+        report = self.report()
+        four_ports.exercise(self.input_peer(final_poll_field=1), report, None)
+        self.assertEqual(report["mismatches"], [])
+        self.assertEqual(len(report["fields"]), 2)
+
+        # The release bytes and clock still match. Only the field is stale.
+        with self.assertRaises(four_ports.ControlError):
+            four_ports.exercise(self.input_peer(final_poll_field=0), self.report(), None)
+
 
 STAND_IN = textwrap.dedent("""\
     import json, os, socket, sys, time
@@ -115,6 +188,27 @@ class FrozenDesktop(unittest.TestCase):
         # Only the runner's cleanup can end this stand-in within the timeout.
         report = self.run_until_frozen("wrong-id")
         self.assertEqual(report["last_ack"], "hello")
+
+
+class SourceIdentity(unittest.TestCase):
+    # Commands run from a Git hook inherit variables naming the outer repository.
+    @patch.dict(os.environ, {k: v for k, v in os.environ.items() if not k.startswith("GIT_")},
+                clear=True)
+    def test_names_the_commit_and_tracked_changes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            git = ["git", "-C", directory, "-c", "user.name=t", "-c", "user.email=t@t",
+                   "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null"]
+            subprocess.run([*git, "init", "-q"], check=True)
+            (root / "tracked").write_text("a")
+            subprocess.run([*git, "add", "tracked"], check=True)
+            subprocess.run([*git, "commit", "-q", "-m", "c"], check=True)
+            head = subprocess.run([*git, "rev-parse", "HEAD"], check=True,
+                                  capture_output=True, text=True).stdout.strip()
+            (root / "untracked").write_text("b")
+            self.assertEqual(four_ports.source_identity(root), {"revision": head, "dirty": False})
+            (root / "tracked").write_text("c")
+            self.assertEqual(four_ports.source_identity(root), {"revision": head, "dirty": True})
 
 
 if __name__ == "__main__":

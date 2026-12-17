@@ -1,13 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use crate::{
-    ExecutionExit, GuestTime, PhysicalAddress, rsp_pipeline::Pipeline, rsp_vector::VectorUnit,
-    sp_dma::SpDma, sp_memory::SpLocalMemory,
+    ExecutionExit, GuestTime, PhysicalAddress,
+    rsp_pipeline::{Pipeline, vector_compute},
+    rsp_vector::VectorUnit,
+    sp_dma::SpDma,
+    sp_memory::SpLocalMemory,
 };
 use sha2::{Digest, Sha256};
 
 #[cfg(feature = "native-rsp")]
 mod blocks;
+#[cfg(test)]
+mod issue_timing_tests;
 mod local_vector_runs;
 
 #[cfg(feature = "native-rsp")]
@@ -22,9 +27,17 @@ pub(crate) struct Blocks;
 
 #[cfg(not(feature = "native-rsp"))]
 impl Blocks {
-    pub(crate) fn record_outside(&mut self, _: u64) {}
+    pub(crate) fn record_outside(&mut self, _: u64, _: u64) {}
     pub(crate) fn save_lead_issues(&mut self) {}
     pub(crate) fn discard_lead_issues(&mut self) {}
+}
+
+impl Blocks {
+    /// One completed clock, including both words on a successful pair retry.
+    #[inline]
+    pub(crate) fn record_tick(&mut self, words: u64) {
+        self.record_outside(words, u64::from(words == 2));
+    }
 }
 
 #[cfg(all(test, not(feature = "native-rsp")))]
@@ -112,6 +125,15 @@ enum ExecutionClock {
 struct UnsupportedInstruction {
     pc: u16,
     word: u32,
+}
+
+/// What one local issue covered.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct LocalIssue {
+    /// Words issued: two for a pair, or every word of a busy poll's laps.
+    pub(crate) words: u64,
+    /// Whole busy-poll laps, whose remaining ticks the caller advances DMA through.
+    pub(crate) poll: bool,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -218,6 +240,7 @@ impl Rsp {
     const STEP_COMMANDS: u32 = 0x60;
     const SP_REGISTER_BASE: u32 = 0x0404_0000;
     pub(crate) const SP_STATUS: PhysicalAddress = PhysicalAddress(0x0404_0010);
+    pub(crate) const SP_DMA_BUSY: PhysicalAddress = PhysicalAddress(0x0404_0018);
     const SP_SEMAPHORE: PhysicalAddress = PhysicalAddress(0x0404_001c);
     const SP_PC: PhysicalAddress = PhysicalAddress(0x0408_0000);
 
@@ -352,6 +375,10 @@ impl Rsp {
         self.dma.active()
     }
 
+    pub(crate) fn dma_holds_dmem(&self) -> bool {
+        self.dma.holds_dmem()
+    }
+
     /// RDRAM the active and queued SP DMA may still access.
     pub(crate) fn dma_spans(&self) -> [Option<crate::dp::DmaSpan>; 2] {
         self.dma.rdram_spans()
@@ -373,11 +400,13 @@ impl Rsp {
         self.dma.due_beat()
     }
 
+    // Keep the common countdown inside the tick loop, even in larger RSP builds.
+    #[inline]
     pub(crate) fn advance_dma(
         &mut self,
         dram: &mut [u8],
         hidden: Option<&mut crate::hidden_rdram::HiddenRdram>,
-        layout: crate::ri::RdramMap,
+        layout: impl FnOnce() -> crate::ri::RdramMap,
         observer: Option<&mut crate::ai_activity::AiObserver>,
     ) {
         if let Some(offset) = self.dma.advance(&mut self.memory, dram, hidden, layout)
@@ -385,6 +414,26 @@ impl Rsp {
         {
             observer.sp_write(offset, dram);
         }
+    }
+
+    /// Advance DMA over ticks already covered by a whole busy poll.
+    #[inline(never)]
+    pub(crate) fn advance_poll_dma(
+        &mut self,
+        ticks: u64,
+        ram: crate::hidden_rdram::Rdram<'_>,
+        layout: impl FnOnce() -> crate::ri::RdramMap,
+        observer: Option<&mut crate::ai_activity::AiObserver>,
+    ) -> u64 {
+        let (elapsed, writes) =
+            self.dma
+                .advance_poll(ticks, &mut self.memory, ram.data, ram.hidden, layout);
+        if let (Some(range), Some(observer)) = (writes, observer) {
+            for offset in range.step_by(crate::sp_dma::BEAT_BYTES as usize) {
+                observer.sp_write(offset, ram.data);
+            }
+        }
+        elapsed
     }
 
     pub(crate) fn enable_cpu_clock(&mut self) {
@@ -400,6 +449,16 @@ impl Rsp {
     pub(crate) fn cpu_clock_phase(time: GuestTime) -> bool {
         // Two RSP ticks per three nominal CPU clocks, rounded down.
         time.ticks() % 3 != 1
+    }
+
+    /// Offset of the next RSP clock after `now` and distance to the one
+    /// after it. Distances alternate between one and two CPU ticks.
+    pub(crate) fn clock_offsets(now: GuestTime) -> (u64, u64) {
+        match now.ticks() % 3 {
+            0 => (2, 1),
+            1 => (1, 1),
+            _ => (1, 2),
+        }
     }
 
     /// Whether CPU retirement can clock the RSP at no tick: it is halted or
@@ -428,27 +487,117 @@ impl Rsp {
         self.publication_owed
     }
 
-    /// True for an accepted instruction, false for a pipeline wait.
+    /// The words this tick issued: none for a pipeline wait, two for a pair.
+    /// The retry of a refused second word also counts the pair's first.
     // Keep IMEM fetch out of the CPU loop when the RSP is inactive.
     #[inline(never)]
-    pub(crate) fn cpu_clock_tick(&mut self, dpc: &mut dyn DpcPort) -> Result<bool, ExecutionExit> {
+    pub(crate) fn cpu_clock_tick(&mut self, dpc: &mut dyn DpcPort) -> Result<u64, ExecutionExit> {
         self.cpu_clock_instruction(self.memory.instruction(self.pc), dpc)
+    }
+
+    /// Issue the word visible *after* this tick's DMA. Even an otherwise
+    /// local instruction cannot be read ahead while IMEM may change.
+    /// Advance the next issue offset and spacing through at most `limit`
+    /// CPU ticks from the start of the window. Return the issued words,
+    /// or None if the caller needs ordinary service on this tick.
+    #[inline]
+    pub(crate) fn issue_local(
+        &mut self,
+        next: &mut u64,
+        step: &mut u64,
+        limit: u64,
+    ) -> Option<Result<LocalIssue, ExecutionExit>> {
+        let word = self.memory.instruction(self.pc);
+        if !self.local_issue(word) {
+            return None;
+        }
+        // MFC0 r, SP_DMA_BUSY with only the destination unspecified.
+        if word & 0xffe0_ffff == 0x4000_3000
+            && let Some((span, words)) = self.poll_dma_busy(word, limit - *next + 1)
+        {
+            // A whole lap always returns to the same issue phase.
+            *next += span;
+            return Some(Ok(LocalIssue { words, poll: true }));
+        }
+        advance_clocks(next, step, 1);
+        Some(
+            self.cpu_clock_instruction(word, &mut NoLocalDpc)
+                .map(|words| LocalIssue { words, poll: false }),
+        )
+    }
+
+    /// At a due MFC0 of SP_DMA_BUSY, run whole laps that return to this
+    /// read with the same pipeline, branch state and issue phase. Return
+    /// CPU ticks covered (including this one) and issued words. The caller
+    /// advances DMA through the remaining ticks.
+    #[inline]
+    fn poll_dma_busy(&mut self, word: u32, ticks: u64) -> Option<(u64, u64)> {
+        let r = (word >> 16) & 31;
+        if ticks < 6 || r == 0 || self.single_step || !self.pipeline.settled() {
+            return None;
+        }
+        let available = ticks.min(self.dma.busy_with_stable_imem());
+        let bne = 0x1400_0000 | (r << 21);
+        let covered = match (self.resume_pc, self.taken_slot) {
+            // Read, two interlock clocks, BNE back to the read, NOP slot
+            // and taken-branch idle. Six RSP clocks take nine CPU ticks.
+            (None, false)
+                if available >= 9
+                    && self.memory.instruction((self.pc + 4) & Self::PC_MASK) == bne | 0xfffe
+                    && self.memory.instruction((self.pc + 8) & Self::PC_MASK) == 0 =>
+            {
+                let laps = available / 9;
+                (laps * 9, laps * 3)
+            }
+            // Read in the slot, taken-branch idle, one interlock clock,
+            // then BNE back to itself. That leaves this same slot due.
+            // Check the saved target as well as the current IMEM word.
+            (Some(target), true)
+                if available >= 6
+                    && target == self.pc.wrapping_sub(4) & Self::PC_MASK
+                    && self.memory.instruction(target) == bne | 0xffff =>
+            {
+                let laps = available / 6;
+                (laps * 6, laps * 2)
+            }
+            _ => return None,
+        };
+        // A lap ends at the read outside a slot after the taken slot, or
+        // at the read in the slot after the branch.
+        self.pipeline.settle_after(!self.taken_slot);
+        self.write_register(r as usize, 1);
+        Some(covered)
     }
 
     fn cpu_clock_instruction(
         &mut self,
         word: u32,
         dpc: &mut dyn DpcPort,
-    ) -> Result<bool, ExecutionExit> {
+    ) -> Result<u64, ExecutionExit> {
         // An interlock or a taken branch's idle cycle uses this tick.
         self.publication_owed = false;
-        let Some(mut issued) = self.pipeline.prepare(word, self.taken_slot) else {
+        let next = self.pair_candidate();
+        // A refused second word left its committed first word uncounted.
+        let mut words = 1 + u64::from(self.pipeline.owes_second());
+        let Some(mut issued) = self.pipeline.prepare(word, self.pc, next, self.taken_slot) else {
             self.clock = ExecutionClock::CpuRetirement {
                 tick_pending: false,
             };
-            return Ok(false);
+            return Ok(0);
         };
-        let result = self.step(word, dpc);
+        let mut result = self.step(word, dpc);
+        if result.is_ok() && issued.owes_second() {
+            // The pair's second word issues in this tick. Commit the first,
+            // so that a refused second word is all a retry repeats.
+            self.pipeline = issued;
+            let second = self.memory.instruction(self.pc);
+            issued = self
+                .pipeline
+                .prepare(second, self.pc, None, false)
+                .expect("an owed second word issues at once");
+            words = 2;
+            result = self.step(second, dpc);
+        }
         if result.is_ok() {
             if self.halted {
                 issued.halt();
@@ -459,7 +608,7 @@ impl Rsp {
             tick_pending: result.is_err(),
         };
         result
-            .map(|_| true)
+            .map(|_| words)
             .map_err(|UnsupportedInstruction { pc, word }| {
                 ExecutionExit::RspUnsupportedInstruction { pc, word }
             })
@@ -477,8 +626,8 @@ impl Rsp {
             && !self.dma_active()
     }
 
-    /// No DMA is active during a local slice. SP register reads, DMA
-    /// address setup and semaphore effects all stay inside the saved RSP.
+    /// SP register reads, DMA address setup and semaphore effects
+    /// stay inside the RSP. This says nothing about future fetches.
     /// Length writes start DMA, and status writes can signal or halt.
     /// Leave those, DPC moves, malformed COP0 moves and BREAK to a full tick.
     fn local_word(word: u32) -> bool {
@@ -493,9 +642,29 @@ impl Rsp {
         }
     }
 
+    /// The word after the PC when the word at the PC may pair with it:
+    /// not in a delay slot or single-step.
+    fn pair_candidate(&self) -> Option<u32> {
+        (self.resume_pc.is_none() && !self.single_step)
+            .then(|| self.memory.instruction((self.pc + 4) & Self::PC_MASK))
+    }
+
+    /// Whether `word` at the PC, with any word paired with it, is local.
+    #[inline]
+    fn local_issue(&self, word: u32) -> bool {
+        // A local scalar can only pair with a VU computation, which is
+        // always local. A VU computation may pair with a non-local SU.
+        if !vector_compute(word) {
+            return Self::local_word(word);
+        }
+        self.pair_candidate().is_none_or(|next| {
+            Self::local_word(next) || self.pipeline.pair(word, self.pc, Some(next)).is_none()
+        })
+    }
+
     /// Whether [`Self::run_local_clocks`] would clock the next issue.
     pub(crate) fn next_issue_local(&self) -> bool {
-        self.local_clock_ready() && Self::local_word(self.memory.instruction(self.pc))
+        self.local_clock_ready() && self.local_issue(self.memory.instruction(self.pc))
     }
 
     /// Advance the local prefix of an idle or stalled CPU window. The caller
@@ -518,39 +687,48 @@ impl Rsp {
         blocks: &mut Blocks,
     ) -> (u64, Option<ExecutionExit>) {
         debug_assert!(self.local_clock_ready());
-        let first_phase = (now.ticks() % 3 + 1) % 3;
-        let mut next = if first_phase == 1 { 2 } else { 1 };
-        let mut step = if first_phase == 0 { 2 } else { 1 };
+        let (mut next, mut step) = Self::clock_offsets(now);
+        #[cfg(feature = "native-rsp")]
+        let mut follows_block = false;
         while next <= limit {
             let mut word = self.memory.instruction(self.pc);
             #[cfg(feature = "native-rsp")]
-            if blocks::may_start(word) && self.resume_pc.is_none() && !self.taken_slot {
-                let available = clocks_until(limit, next, step);
-                if let Some(clocks) = self.try_block(blocks, available) {
+            {
+                // A block exit is a useful entry point for a vector loop.
+                // Leave other vector starts to batching so short windows
+                // don't fill the cache with suffixes of the same loop.
+                if blocks::may_start(word)
+                    && (follows_block || !vector_compute(word))
+                    && self.resume_pc.is_none()
+                    && !self.taken_slot
+                    && let Some(clocks) = self.try_block(blocks, clocks_until(limit, next, step))
+                {
                     advance_clocks(&mut next, &mut step, clocks);
+                    follows_block = true;
                     continue;
                 }
+                follows_block = false;
             }
             if BATCH_VECTORS
-                && local_vector_runs::vector_compute(word)
+                && vector_compute(word)
                 && limit - next >= 3
                 && self.resume_pc.is_none()
                 && !self.taken_slot
-                && self.pipeline.empty_issues_ready()
+                && self.pipeline.issue_ready()
             {
                 let (issued, fallback) =
                     self.try_local_vector_run(word, &mut next, &mut step, limit);
-                blocks.record_outside(issued);
+                blocks.record_outside(issued, 0);
                 let Some(fallback) = fallback else {
                     break;
                 };
                 word = fallback;
             }
-            if !Self::local_word(word) {
+            if !self.local_issue(word) {
                 return (next - 1, None);
             }
             match self.cpu_clock_instruction(word, &mut NoLocalDpc) {
-                Ok(issued) => blocks.record_outside(u64::from(issued)),
+                Ok(issued) => blocks.record_tick(issued),
                 Err(exit) => return (next, Some(exit)),
             }
             next += step;

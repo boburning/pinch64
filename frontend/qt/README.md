@@ -31,6 +31,8 @@ cmake --build target/qt --config Release --parallel
 cmake --install target/qt --config Release --prefix "$PWD/target/qt-stage"
 ```
 
+For a committed install with a file inventory, use the
+[standalone player candidate](../../tools/package/README.md#standalone-player-candidate).
 Give each checkout its own CMake build and stage directories. CMake selects
 the native Rust target and keeps its Cargo intermediates and archive in the
 configured build tree.
@@ -84,9 +86,11 @@ has two buttons. Cycle the connection through Auto, Connected, Empty
 and Use profile. Cycle the accessory through No Pak, Controller Pak,
 Rumble Pak, Auto and Use profile. **Auto** shows the recommendation for
 that port. It selects a Rumble Pak on port 1 for VoidStrider64 v0.6a
-and on all four ports for Driving Strikers 64 release_103. These
+and Star Fox 64 (US revision 1). It selects Rumble Paks on all four
+ports for Driving Strikers 64 release_103. These
 [recommendations](../../docs/HARDWARE_RESEARCH.md#controller-accessory-recommendations)
-match exact releases. Free64Doom v0.23 gets its own save card on port 1.
+match exact releases. Free64Doom v0.23 and Doom 64 (US revision 0)
+each get a separate save card on port 1.
 A per-game Auto choice leaves other slots empty even if the profile
 supplies a card. The card file stays intact. Choose Controller Pak for a
 game that stores progress on a card and Rumble Pak for a different game.
@@ -189,10 +193,11 @@ Ordinary builds leave the option off. Set it explicitly to `OFF` when
 reusing a configured tree for the reference CPU.
 
 The [Windows Qt check](../../.github/workflows/windows-qt.yml) runs on
-changes to that workflow or via `gh workflow run windows-qt.yml --ref main`.
+changes to that workflow or its packaging inputs, on `qt-candidate-*` tags,
+or via `gh workflow run windows-qt.yml --ref main`.
 It builds with MSVC and runs the keyboard, unsupported setup, card creation
-and cartridge-as-card refusal tests. It then moves the SDK and build tree
-aside and starts the installed player with an isolated profile. It checks
+and cartridge-as-card refusal tests. It then moves the SDK, build and stage
+aside and starts the player from the extracted ZIP with an isolated profile. It checks
 the Home window, the loaded Qt Core, Quick and Windows platform DLL paths
 and a clean close. This uses software Qt Quick on Windows Server 2025.
 Gameplay with Vulkan, native file pickers, physical devices and release
@@ -545,8 +550,8 @@ its motor and the gamepad supports vibration. Pause, focus loss and End
 session stop vibration. Each numbered card is shared across games
 within the profile and has one writer at a time.
 
-**Free64Doom v0.23** saves on controller 1. With that controller available
-and its accessory on **Auto**, open the verified game and use Save Game.
+**Free64Doom v0.23** and **Doom 64 (US revision 0)** save on controller 1.
+With that controller available and its accessory on **Auto**, open the game.
 The player creates a formatted card for this game on first use and opens
 the same card on later launches. Pause shows **This game’s card**. It
 uses none of the four numbered slots. After removal, use **Paks → Insert
@@ -554,18 +559,33 @@ this game’s card** on controller 1 to reconnect the original card without
 losing your temporary state. A saved manual assignment still takes
 precedence over the profile default.
 
+In **Doom 64**, start a new game and choose **Yes** to create a two-page
+note. Save a password after finishing a level. To load a saved password,
+choose **Options → Password**, select the entry and press **C-Left** and
+**C-Right** together (**J** and **L** on the default keyboard). On a gamepad,
+use **Gamepad controls…** in Pause to assign the two directions to separate
+buttons. The same pair saves to the highlighted slot after a level.
+
+Auto checks the card before play because Doom 64
+can change a damaged card before asking for input. It also checks for
+duplicate Doom 64 notes or a matching note with an unexpected size.
+The [exact note key](../../docs/HARDWARE_RESEARCH.md#doom-64-us-revision-0)
+allows unrelated notes to coexist. A full card can still load a save.
+
+In **Free64Doom**, use **Save Game**.
+
 **Already saved on a numbered card?** Auto does not search or migrate
 those saves. Choose **Open paused… → Paks…**, remove the current Pak
 from controller 1 and insert your dedicated numbered card before resuming.
-Avoid using a card shared with other games. At startup the game can format
+Avoid using a card shared with other games. At startup Free64Doom can format
 a card it considers invalid, even if it contains data. Saving can replace
 the first note whose name begins with `FREEDOOM`, including longer names.
 [Startup code](https://github.com/RetroGamer02/free64doom/blob/v0.23/src/i_main.c#L64-L79) · [Save observations](../../docs/HARDWARE_RESEARCH.md#free64doom-v023)
 
 If a numbered card on controller 1 contains data and fails the startup
-checks for this release, the player pauses before the game runs. It also
-pauses if a note starts with `FREEDOOM` but has a longer name, an extension
-or a different game or company code. The player checks all such notes
+checks for either release, the player pauses before the game runs. In
+Free64Doom it also pauses if a note starts with `FREEDOOM` but has a longer
+name, an extension or a different game or company code. The player checks all such notes
 because it cannot tell which ones the game will read. Both warnings apply to saved
 defaults. Choose **Copy saves…** for a backup, then
 **Paks… → Remove Pak** to play without that card. To proceed with the
@@ -785,7 +805,8 @@ If that card is busy, Restore stops without using another slot.
 
 Review the card and both paths. For a verified dedicated card, the player
 shows the game and release when it recognizes the exact image digest
-(currently Free64Doom v0.23). Other dedicated cards show **Game card**.
+(currently Free64Doom v0.23 and Doom 64 US revision 0). Other dedicated
+cards show **Game card**.
 A numbered card can hold several games and is identified by slot.
 **Cancel** leaves the card untouched.
 **Restore whole card** replaces every game’s data on the card. A numbered
@@ -795,8 +816,14 @@ identifies it as incomplete. Pinch64 keeps the remaining bytes in the
 card’s history folder before replacing it. That short file cannot be
 mounted or selected as a whole card. Larger files still block restoration.
 
-For a dedicated game card, both versions must match the existing owner
-and pass the automatic mount checks. The player retains the selected copy
+For a dedicated game card, both versions must match the existing owner.
+Choose a copy that passes the automatic mount checks. If Doom 64 stopped
+after allocating its two-page note but before marking it written, you can
+restore an earlier copy over that unfinished card. Both allocation tables
+must still be intact and identical. You cannot start a game with the
+unfinished copy or select it for restoration.
+
+The player retains the selected copy
 in place and any displaced bytes in the card’s history folder. Later saves rotate
 that history. Controller assignments stay in place, even with all four
 slots full. If a writer is busy or either file changed, end other sessions
@@ -966,6 +993,14 @@ actual time spent waiting for a command or the next step. A command can
 shorten the wait and host scheduling can extend it. Paused idle time and
 opening a game are excluded. Totals last until the session ends. These
 worker deadlines do not measure display presentation or input latency.
+
+`worker_pacing.guest_ticks` is the guest clock at the report, at 93,750,000
+ticks per guest second. It does not advance while paused and can move back
+on restart or state load. For a paced play interval, take the difference
+between reports bracketing the same uninterrupted timeline and divide by
+93,750,000 and by independently measured active wall seconds.
+Bound the marker timing error and keep stalls inside the active window. Do not use
+request count, presented frames or the last worker window as a guest clock.
 
 For a paired run, set `PINCH64_INPUT_DIGEST=1` before opening the game.
 The diagnostic report then includes `session.input_sha256` for the

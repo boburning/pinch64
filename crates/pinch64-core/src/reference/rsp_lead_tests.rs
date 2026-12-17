@@ -205,10 +205,10 @@ fn a_poll_samples_before_break_on_the_same_tick() {
     .into_iter()
     .flat_map(u32::to_be_bytes)
     .collect();
-    let mut task = [0; 57];
+    let mut task = [0; 37];
     task[0] = 0x3408_0400; // ori t0, zero, SET_SIG0
-    task[55] = 0x4088_2000; // mtc0 t0, SP_STATUS at tick 84
-    task[56] = 0x0000_000d; // BREAK at tick 86
+    task[35] = 0x4088_2000; // mtc0 t0, SP_STATUS at tick 54
+    task[36] = 0x0000_000d; // BREAK at tick 56
     let mut guest = scheduled(&program, &task);
     guest.cpu.time = GuestTime::from_ticks(1);
     guest.cpu.gpr[8] = 0xffff_ffff_a404_0000;
@@ -216,10 +216,11 @@ fn a_poll_samples_before_break_on_the_same_tick() {
     let mut control = Machine::new(ENTRY);
     control.restore(&guest.snapshot());
 
-    // Four retirements and 38 stall clocks per lap. The first three
-    // samples retire at ticks 2, 44 (inside a lead) and 86. The third
-    // sees SIG0 alone. HALT and BROKE reach the fourth at tick 128.
-    for (budget, tick, sample) in [(9, 86, 0x80), (4, 128, 0x83)] {
+    // Four retirements, a long read (22) and immediate use (1) keep
+    // each LW at residue 1. The first three samples retire at ticks 2,
+    // 29 (inside a lead) and 56. The third sees SIG0 alone. HALT and
+    // BROKE reach the fourth at tick 83.
+    for (budget, tick, sample) in [(9, 56, 0x80), (4, 83, 0x83)] {
         let request = RunRequest {
             instruction_budget: budget,
             stop_at: None,
@@ -230,7 +231,7 @@ fn a_poll_samples_before_break_on_the_same_tick() {
         assert_eq!(result.retired, budget);
         assert_eq!(guest.cpu.time.ticks(), tick);
         assert_eq!(guest.cpu.gpr[9], sample);
-        assert_eq!(guest.cpu_stall.unwrap().pending, 38);
+        assert_eq!(guest.cpu_stall.unwrap().pending, 22 + 1);
         assert_eq!(guest.state_digest(), control.state_digest());
     }
     assert!(guest.rsp_lead.has_led());
@@ -270,6 +271,70 @@ fn a_cpu_status_write_after_a_poll_can_still_halt_before_a_projected_store() {
     assert_eq!(rsp.read_reg(Rsp::SP_STATUS), Some(1));
     assert_eq!(rsp.read_reg(PhysicalAddress(0x0408_0000)), Some(4));
     assert_eq!(rsp.read_local_word(PhysicalAddress(0x0400_0000)), Some(0));
+}
+
+#[cfg(feature = "native-rsp")]
+#[test]
+fn a_cpu_signal_replaces_the_status_in_a_discarded_block() {
+    let mut guest = with_program(
+        0,
+        1,
+        &[
+            0x4000_2000, // mfc0 zero, SP_STATUS, outside the block
+            0x2408_ffff, // addiu t0, zero, -1
+            0x4008_2000, // mfc0 t0, SP_STATUS
+            0xac08_0000, // sw t0, 0(zero)
+            0x0000_000d, // BREAK
+        ],
+    );
+    let word = PhysicalAddress(0x0400_0000);
+    assert!(guest.rsp.as_mut().unwrap().write_local_word(word, 1));
+    guest.enable_rsp_issue_stats();
+    guest.cpu.time = GuestTime::from_ticks(2);
+    guest.rsp_lead.open(true, None);
+    assert!(guest.start_rsp_lead());
+    assert_eq!(guest.rsp.as_ref().unwrap().read_local_word(word), Some(0));
+    assert_eq!(guest.rsp_block_stats().runs, 1);
+
+    // Only the read to r0 was due at tick two. A CPU write of SET_SIG7
+    // rolls the entire block back, including its dependent DMEM store.
+    guest
+        .write_uncached_word(
+            VirtualAddress(0xffff_ffff_a404_0010),
+            Rsp::SP_STATUS,
+            1 << 24,
+        )
+        .unwrap();
+    guest.rsp_lead.close();
+    assert_eq!(guest.rsp.as_ref().unwrap().read_local_word(word), Some(1));
+    assert_eq!(
+        guest.rsp_issue_stats(),
+        Some(crate::RspIssueStats {
+            outside: 1,
+            ..Default::default()
+        })
+    );
+
+    let mut control = Machine::new(ENTRY);
+    control.restore(&guest.snapshot());
+    let request = RunRequest {
+        instruction_budget: 3,
+        stop_at: None,
+        event_at: None,
+    };
+    assert_eq!(guest.run(request), control.run_integer_ir(request).run);
+    assert_eq!(guest.state_digest(), control.state_digest());
+    assert_eq!(
+        guest.rsp.as_ref().unwrap().read_local_word(word),
+        Some(0x4000)
+    );
+    assert_eq!(
+        (
+            guest.rsp_block_stats().compiled,
+            guest.rsp_block_stats().runs
+        ),
+        (1, 2)
+    );
 }
 
 #[cfg(feature = "native-rsp")]

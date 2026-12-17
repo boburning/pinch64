@@ -261,13 +261,7 @@ impl Machine {
         accessory: Option<Accessory>,
         eeprom_mode: EepromMode,
     ) -> Result<Self, Ipl3BootError> {
-        let header = cartridge.header();
-        let region_free = header.game_code[1..3] == *b"ED" && header.version & 2 != 0;
-        let pal_destination = matches!(
-            header.game_code[3],
-            b'D' | b'F' | b'H' | b'I' | b'L' | b'P' | b'S' | b'U' | b'W' | b'X' | b'Y' | b'Z'
-        );
-        let television_type = u64::from(region_free || !pal_destination);
+        let television_type = u64::from(!cartridge.boot_television().is_pal());
         let cic = CartridgeCic::identify(&cartridge).ok_or(Ipl3BootError::ChecksumMismatch {
             actual: cartridge.ipl2_checksum(CIC_6102_7101_SEED),
         })?;
@@ -411,8 +405,15 @@ mod tests {
     mod dirty_refill;
     mod dpc_reads;
     mod index_writeback;
+    mod lwc1;
+    mod rcp_reads;
     mod refill;
+    mod refill_spill;
     mod sp_clocks;
+    mod sp_dma_timing;
+    mod sp_dmem_read;
+    mod sp_read_phase;
+    mod sp_status_command;
     mod store_buffer;
     mod store_busy;
     mod vi_handoff;
@@ -1582,8 +1583,8 @@ mod tests {
     fn refused_division_neither_retires_nor_stalls() {
         let word = 0x014b_001a; // div zero, t2, t3
         let mut machine = stall_probe(CACHED_CODE, &[0, word]);
-        machine.cpu.gpr[10] = 21;
-        machine.cpu.gpr[11] = 0x1_0000_0000; // unsupported non-word divisor
+        machine.cpu.gpr[10] = 32;
+        machine.cpu.gpr[11] = 0xffff_ffe8_0000_0030; // unresolved final quotient digit
         let before = machine.cpu.time.ticks();
         let report = run_probe(&mut machine, 2);
         assert_eq!(report.exit, ExecutionExit::UnsupportedInstruction { word });
@@ -1783,8 +1784,9 @@ mod tests {
     #[test]
     fn instruction_index_invalidate_matches_accu64_sweeps() {
         // Accu64 #1524. Keep the four-instruction loop and both Count
-        // reads on line zero. Only the last sweep also invalidates
-        // that line. ADDIU is already fetched. BNEZ pays the demand miss.
+        // reads plus the closing read's successor on line zero. Only
+        // the last sweep also invalidates that line. ADDIU is already
+        // fetched. BNEZ pays the demand miss.
         for (op, first, expected) in [
             (0x0100_5025, 0x4020, [1022, 1023]), // or t2, t0, zero (control)
             (0xbd00_0000, 0x4020, [2300, 2300]), // cache Index Invalidate I, 0(t0)
@@ -1794,8 +1796,7 @@ mod tests {
                 let mut samples = [0; 2];
                 for (skip, sample) in samples.iter_mut().enumerate() {
                     let program = [
-                        0,
-                        0,           // warm the line, vary the Count phase
+                        0,           // vary the Count phase
                         0x400e_4800, // mfc0 t6, Count
                         op,
                         0x2529_ffff, // addiu t1, t1, -1
@@ -1815,7 +1816,7 @@ mod tests {
                             valid,
                         );
                     }
-                    let budget = 4 * 511 + 4 - skip as u64;
+                    let budget = 4 * 511 + 3 - skip as u64;
                     assert_eq!(run_probe(&mut machine, budget).retired, budget);
                     assert_eq!(machine.cpu.gpr[8], CACHED_CODE + first + 511 * 32);
                     *sample = machine.cpu.gpr[15].wrapping_sub(machine.cpu.gpr[14]) as u32;
@@ -2375,6 +2376,7 @@ mod tests {
                 program.push(access | (index * 16));
             }
             program.push(0xbd74_0820); // cache Fill I, $820(t3) warms the timed loop
+            program.push(0xbd74_0840); // also warm the closing Count's successor
             program.resize(0x820 / 4, 0);
             // Skip one final NOP after setup. Changing the phase before the
             // fills instead can be absorbed by their RCP admission times.
@@ -2513,7 +2515,7 @@ mod tests {
                     0xae4c_0000
                 }, // lw zero / sw t4, 0(s2)
                 0xbdb4_0020, // cache Fill I, 32(t5)
-                0,
+                0xbdb4_0040, // warm the successor of the closing Count
                 0x15c0_0002, // bnez t6, Count start (shift phase after fills)
                 0,
                 0,
@@ -2919,9 +2921,9 @@ mod tests {
             let mut restored = Machine::new(VirtualAddress(0));
             restored.restore(&machine.snapshot());
 
-            // The first DMA beat needs two CPU ticks, including the load's
-            // retirement. Its second tick is part of the still-owed stall.
-            let at = crate::GuestTime::from_ticks(start + 2);
+            // The first DMA beat lands 25 CPU ticks after WR_LEN, counting
+            // the load's retirement, inside the still-owed stall.
+            let at = crate::GuestTime::from_ticks(start + 25);
             assert_eq!(
                 run(
                     &mut machine,
@@ -2938,7 +2940,7 @@ mod tests {
             assert_eq!(machine.cpu.time, at);
             assert_eq!(machine.cpu.pc, VirtualAddress(UNCACHED_CODE + 4));
             assert_eq!(machine.cpu.register(3), Some(0));
-            assert_eq!(pending_stall(&machine), 68);
+            assert_eq!(pending_stall(&machine), 45);
             assert_eq!(machine.ram[target.clone()], after);
             assert!(!machine.rsp.as_ref().unwrap().dma_active());
 

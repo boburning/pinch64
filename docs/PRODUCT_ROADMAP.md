@@ -19,12 +19,36 @@ still apply, including accessible controls, local multiplayer and recovery.
 | --- | --- |
 | Protect progress first | Resolve ambiguous media ownership, older states that can undo newer saves and unsafe upgrades before widening defaults. Players must be able to recover their cartridge and Pak progress. |
 | Prove ordinary play | Start package, compatibility and sustained trials together. Follow the first failure from Open to the next session. A guest timing error that changes input, sound or rendering can outrank another speed improvement. |
-| Improve execution in parallel | Identify what costs the player time on that journey. Compare a specific change with current defaults, then test the unchanged improvement on an unfamiliar engine. Keep the ordinary path available. |
+| Improve execution in parallel | Follow [the time lost during play](IMPLEMENTATION_PLAN.md#gameplay-efficiency). Favor changes that help several games or make a larger improvement possible. Test the unchanged candidate on an unfamiliar engine and retain ordinary execution. |
 | Expand after evidence | Qualify fixed native resolution and startup choices first. Spend on higher scales, live changes, shared images or additional platforms when they solve a measured problem and can preserve progress and guest behavior. |
 
-A qualified single path can inform a separately scoped preview. It cannot
-stand in for the combined PC beta. Use the [delivery sequence](#delivery-sequence)
-for longer-term player features and research.
+The first preview starts with the standalone player. On the
+[installed Windows routes](https://github.com/boburning/pinch64/issues/1264#issuecomment-7790917686),
+all three games slowed down and ran short of audio in demanding sections.
+Recheck those sections with real playback after changes to
+[execution and timing](IMPLEMENTATION_PLAN.md#gameplay-efficiency).
+Keep [save, quit, reopen and play on](TESTING.md#ordinary-save-recovery-journey)
+separate from restoring a snapshot. The [preview criteria](IMPLEMENTATION_PLAN.md#december-15-audit-follow-through)
+and the combined PC beta retain their own scope. See the
+[delivery sequence](#delivery-sequence) for longer-term work.
+
+## Full-speed hardware goals
+
+Aim for accurate, full-speed N64 play on increasingly modest PCs, including
+systems with integrated graphics, and on handhelds and eventually mobile
+devices. Intel N100-class hardware is a long-term aspiration.
+
+Preserve console timing, including original slowdown. Seek enough headroom
+for smooth play, responsive controls, reliable audio and optional enhancements.
+Use measured bottlenecks and compatibility reports to choose representative
+workloads and guide optimization. Base [hardware requirements](https://github.com/boburning/pinch64/issues/15)
+on [sustained play](TESTING.md#player-experience-measurement-and-release-budgets)
+with the installed player.
+
+Compare Pinch64 builds to see how changes affect CPU time per guest second,
+memory use, stalls and handheld power consumption. Measure [spare capacity](IMPLEMENTATION_PLAN.md#december-15-audit-follow-through)
+separately from paced play. Use [external comparisons](TESTING.md#external-performance-comparisons)
+only when they can inform a specific decision.
 
 ## Shared execution direction — December 10, 2026
 
@@ -48,9 +72,11 @@ symbols or a prepared port. The Windows/Linux beta scope stays unchanged.
 
 The [execution experiments](IMPLEMENTATION_PLAN.md#execution-research-priorities)
 ask whether a new scene can start smoothly while the player keeps control.
-Measure stalls and sound interruptions on the first visit and on replay.
-Background compilation and learned hints remain optional. Unknown code must
-still run through the ordinary path wherever that path supports it.
+Measure stalls and sound interruptions on first visit and replay against
+the current player defaults. Test native CPU execution separately from
+RSP improvements. Background compilation and learned hints remain optional.
+Keep ordinary execution available for unknown or changed code and when
+the host refuses compilation.
 
 M6-02 now has three independently claimable stages: an equivalent native routine
 (E17), an early authored timer/message/yield service with translated callbacks
@@ -284,7 +310,7 @@ host and distribution evidence for their actual use.
 | D. AV | D07–D09, D22 and M3/M4 cover correctness, clocks, runtime limits and performance. Adopt predictable presentation and device recovery within existing scope. Stage richer output in M6-20. | Start from a measured native/filtered baseline with correct display geometry. Consider capture stage, aspect options, platform presentation and display simulation independently. Native memory effects, stable cadence, latency and first-use cost control acceptance. |
 | E. Deterministic tools | M1/M2 diagnostics, M4-07 restore experiment and multiplayer share engine state. Adopt a versioned, opt-in input movie and verifier in M6-21 after shared checkpoints qualify. | Portable-within-scope start identity, all guest input events, first divergence, isolated effects and explicit build/compatibility scope. Add frame advance and overlays before editor, scripting or hardware replay. Treat community acceptance separately. |
 | F. Developer experience | M2/M5 already have headless tests, IS-Viewer, a source-assisted investigation loop and independently authored cases. Adopt a supported homebrew recipe and investigate an existing debugger frontend in M6-22. | Start with one redistributable libdragon fixture and a deterministic headless failure/reproduction. Qualify symbol provenance/overlays and actual CPU debugging semantics before offering a debugger integration. RSP/RDP tooling follows proven demand. |
-| G. Compatibility | M5-02 owns the machine-readable inventory and evidence levels. [#1106](https://github.com/boburning/pinch64/pull/1106) delivered its generated public view. | Keep scenario/build/backend history and published limitations. Tie release summaries to their qualified observations and export minimal fields deliberately. A later moderated intake can nominate new cases; user reports carry their own provenance and do not raise evidence levels. |
+| G. Compatibility | M5-02 owns the machine-readable inventory and evidence levels. [#1106](https://github.com/boburning/pinch64/pull/1106) delivered its generated public view. | Keep scenario/build/backend history and published limitations. The [unattended survey](../tools/bench/README.md#survey-a-private-collection) can add title-level records, at Boots at most, for retail images the owner holds. Tie release summaries to their qualified observations and export minimal fields deliberately. A later moderated intake can nominate new cases; user reports carry their own provenance and do not raise evidence levels. |
 | H. Trust | D02/D21, bounded diagnostic cases, dependency policy and private reporting are in place. Extend them through existing owners. | Set bounds before allocation and filesystem authority at open/commit. Verify failed inputs preserve active state and the last durable commit. Use focused format/property tests and optional local fuzzing when input surfaces warrant it. |
 | I. Distribution | M5-05 owns packaging and recovery. Adopt a small canonical release channel and verifiable build identity there. | Qualify a portable Windows package, one Linux package and separate libretro artifact only within the release's tested envelope. Verify updates and rollback/recovery with existing saves. Add channels after support and maintenance evidence, and keep Android qualification independent. |
 | J. Integration | M4-09 owns standalone, M4-06 libretro, M5-05 shipped artifact behavior. Adopt a thin documented launch contract, then one M6-24 external pilot. | Validate argument passing, storage ownership, exit/focus return, paths and actionable failures. Publish a small versioned capability result only when a real consumer needs it. |

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Select native checks only after proving a PR changes documentation alone."""
+"""Run native checks unless a PR changes only prose or the site inventory."""
 
 import os
 import subprocess
@@ -25,6 +25,10 @@ def documentation_only(raw_diff: bytes) -> bool:
             (b":000000", b"100644", b"A"),
         ):
             return False
+        # The site tests always validate and render the checked-out inventory.
+        # Even a prose edit alongside this file requires the full native suite.
+        if path == b"docs/compatibility.json":
+            return len(records) == 2 and status == b"M"
         # These files are prose, not compiled/fixture inputs. A new consumer
         # must remove its input from this allowlist before using it as data.
         if path not in (b"README.md", b"CONTRIBUTING.md", b"SECURITY.md") and not (

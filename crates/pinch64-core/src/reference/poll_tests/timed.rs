@@ -5,10 +5,11 @@ use crate::rsp::Rsp;
 
 const COUNT: u32 = 0xffff_ffc0;
 const WORDS: u64 = 30;
-// 13 caller and 17 callee issues. Two register reads cost 38 extra
-// clocks each, the two local reads cost 27 each. Each local result
-// and the first Count sample have an immediate consumer.
-const PERIOD: u64 = WORDS + 2 * 38 + 2 * 27 + 3;
+// At residue 1 the STATUS, PC, DMEM and IMEM loads issue at lap
+// offsets 1, 23, 62 and 99. Only IMEM meets the long return phase.
+// Each local result and the first Count sample have an immediate
+// consumer. The full 147-clock lap preserves the opening phase.
+const PERIOD: u64 = WORDS + 21 + 38 + 27 + 28 + 3;
 // All the waits and 13 issues have passed at the second MFC0.
 const SAMPLE: u64 = 13 + PERIOD - WORDS;
 
@@ -63,6 +64,9 @@ fn warm(p: [u32; 33]) -> Machine {
     assert_eq!(m.run_integer_ir(budget(WORDS)).run.retired, WORDS);
     assert_eq!(m.cpu.pc, LOOP_PC);
     assert_eq!(m.cpu_stall.unwrap().pending, 0);
+    // Start the warmed test at a fixed RCP phase, independent of the
+    // cold cache fills. The Count write also starts a new divider.
+    m.cpu.time = GuestTime::from_ticks(1024);
     let cop0 = m.cop0.as_mut().unwrap();
     cop0.write_cartridge_count(COUNT, m.cpu.time);
     assert!(cop0.write_word(11, 0x7000_0000, m.cpu.time));
@@ -178,12 +182,55 @@ fn timed_poll_keeps_only_the_final_count_in_the_dirty_line() {
 }
 
 #[test]
+fn timed_poll_keeps_a_first_long_read_outside_the_repeating_pair() {
+    let mut p = program();
+    p[2] = 0x314a_0003; // andi t2, t2, 3 immediately after SP_STATUS
+    let mut before = warm(p);
+    // Start two ticks after writing Count, at residue 0. Four
+    // interlocks and three short reads give 109 ticks. The first
+    // status read is long, then the IMEM read is long every other
+    // lap starting on lap two. The final stamp precedes the end of
+    // its lap by 17 issues without any further stalls.
+    const START: u64 = 1026;
+    before.cpu.time = GuestTime::from_ticks(START);
+    let pair = 110 + 109;
+    for (limit, laps, elapsed) in [
+        (110 + pair, 2, 220),
+        (110 + pair + 1, 3, 110 + pair),
+        (220 + 7 * pair, 15, 110 + 7 * pair),
+        (220 + 7 * pair + 1, 16, 220 + 7 * pair),
+    ] {
+        let mut m = copy(&before);
+        m.device_deadlines = m.next_device_deadlines();
+        let request = RunRequest {
+            event_at: Some(GuestTime::from_ticks(START + limit)),
+            ..budget(10_000)
+        };
+        assert_eq!(m.skip_idle_loop(&request, 0), laps * WORDS);
+        assert_eq!(m.cpu.time.ticks(), START + elapsed);
+        let mut expected = ORIGINAL;
+        expected[..4].copy_from_slice(
+            &COUNT
+                .wrapping_add(((elapsed - 17) / 2) as u32)
+                .to_be_bytes(),
+        );
+        check_dirty(&m, &expected);
+        let mut stepped = copy(&before);
+        assert_eq!(
+            stepped.run_integer_ir(budget(laps * WORDS)).run.retired,
+            laps * WORDS
+        );
+        assert_eq!(m.state_digest(), stepped.state_digest());
+    }
+}
+
+#[test]
 fn timed_poll_resumes_inside_a_status_wait_before_expiry() {
     let mut initial = warm(program());
     let start = initial.cpu.time.ticks();
     // The first Count sample in iteration 14 occurs after 5 issues,
     // two register waits, one DMEM wait and the ANDI interlock.
-    let due = 13 * PERIOD + 5 + 2 * 38 + 27 + 1;
+    let due = 13 * PERIOD + 5 + 21 + 38 + 27 + 1;
     initial.cpu.gpr[17] = u64::from(COUNT.wrapping_add(((due - 2) / 2) as u32));
     let at = GuestTime::from_ticks(start + 11 * PERIOD + 12);
     let req = RunRequest {
@@ -194,7 +241,7 @@ fn timed_poll_resumes_inside_a_status_wait_before_expiry() {
     let expected = stepped.run_integer_ir(req).run;
     assert_eq!(expected.exit, ExecutionExit::EventDue { at });
     assert_eq!(expected.retired, 11 * WORDS + 2);
-    assert_eq!(stepped.cpu_stall.unwrap().pending, 28);
+    assert_eq!(stepped.cpu_stall.unwrap().pending, 11);
     for native in [false, true] {
         let mut m = copy(&initial);
         let outcome = if native {
@@ -234,7 +281,7 @@ fn timed_poll_bounds_the_skip_even_when_the_request_runs_past_expiry() {
         }
         check_stamp(&m, laps);
         assert_eq!(m.state_digest(), scalar.state_digest());
-        // The sample 109 clocks into lap five sees the expired deadline.
+        // The sample 92 clocks into lap five sees the expired deadline.
         let rest = budget((4 - laps) * WORDS + 10);
         assert_eq!(m.run(rest), scalar.run_integer_ir(rest).run);
         assert_eq!(m.cpu.pc, VirtualAddress(LOOP_PC.0 + 14 * 4));
@@ -269,6 +316,12 @@ fn timed_poll_rejects_escaping_samples_and_overlapping_accesses() {
         }
         check_refusal(&mut m, case);
     }
+    // Without the intervening load the SW would owe a Count interlock
+    // before s3 is overwritten. The ordinary timed poll has a gap.
+    let mut adjacent = program();
+    adjacent[19] = adjacent[20];
+    adjacent[20] = 0;
+    check_refusal(&mut warm(adjacent), "immediate SW of Count");
     let mut m = warm(program());
     m.dcache = None;
     m.cached_data_line(ADDRESS, DATA, crate::Access::Load)
@@ -279,6 +332,21 @@ fn timed_poll_rejects_escaping_samples_and_overlapping_accesses() {
         m.cpu.gpr[17] = u64::from(COUNT.wrapping_add(delta));
         check_refusal(&mut m, "no full period before expiry");
     }
+}
+
+#[test]
+fn timed_poll_leaves_a_recent_status_write_to_ordinary_execution() {
+    let mut m = warm(program());
+    m.sp_status_write.post(m.cpu.time.ticks() - 1);
+    check_refusal(&mut m, "first status read has extra service");
+    let mut stepped = copy(&m);
+    assert_eq!(m.run(budget(WORDS)).retired, WORDS);
+    m.device_deadlines = m.next_device_deadlines();
+    let skipped = m.skip_idle_loop(&budget(500), 0);
+    assert!(skipped >= WORDS);
+    let n = WORDS + skipped;
+    assert_eq!(stepped.run_integer_ir(budget(n)).run.retired, n);
+    assert_eq!(m.state_digest(), stepped.state_digest());
 }
 
 #[test]
@@ -303,4 +371,39 @@ fn timed_poll_requires_idle_unwatched_side_effect_free_sp_reads() {
         assert!(m.rsp_or_dma_active());
         assert!(m.cached_poll_cost(&budget(500), 500).is_none());
     }
+}
+
+#[test]
+fn active_poll_caller_checks_count_expiry_and_commits_only_the_last_stamp() {
+    let mut p = program();
+    p[2] = 0x8d6c_0010; // lw t4, SP_STATUS(t3)
+    p[3] = 0;
+    p[16..18].fill(0);
+    let mut m = warm(p);
+    assert!(m.rsp.as_mut().unwrap().write_reg(Rsp::SP_STATUS, 5));
+    // Both status reads add 21 clocks on lap one, but on lap two
+    // the second costs 22. With the Count interlock the laps alternate
+    // between 73 and 74 clocks. The deadline hits the first sample
+    // of lap nine, after Count wraps.
+    let pair = 73 + 74;
+    let due = 4 * pair + 5 + 2 * 21;
+    m.cpu.gpr[17] = u64::from(COUNT.wrapping_add(((due - 2) / 2) as u32));
+    let now = m.cpu.time.ticks();
+    let request = RunRequest {
+        event_at: Some(GuestTime::from_ticks(now + 4 * pair + 10 + 2 * 21 + 1)),
+        ..budget(2000)
+    };
+    let mut stepped = copy(&m);
+    let expected = stepped.run_integer_ir(request).run;
+    assert_eq!(expected.retired, 8 * WORDS + 10);
+    check_run(&mut m, request, expected);
+    assert_eq!(m.idle_ticks_skipped(), 7 * WORDS);
+    assert_eq!(m.cpu.pc, VirtualAddress(LOOP_PC.0 + 14 * 4));
+    assert_eq!(m.cpu.gpr[9], 0);
+    let sample = 3 * pair + 73 + 13 + 21 + 22 + 1;
+    let value = COUNT.wrapping_add(((sample - 2) / 2) as u32);
+    let mut bytes = ORIGINAL;
+    bytes[..4].copy_from_slice(&value.to_be_bytes());
+    check_dirty(&m, &bytes);
+    assert_eq!(m.state_digest(), stepped.state_digest());
 }

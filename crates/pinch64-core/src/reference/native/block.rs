@@ -22,7 +22,7 @@ use pinch64_native::block::{BlockLimit, CheckedArithmetic as NativeChecked, Comp
 // for thousands of visits over compiling many short-lived prefixes.
 // A miss or an exhausted budget always leaves stepping available.
 const SLOTS: usize = 8192;
-const HOT: u16 = 4096;
+pub(super) const HOT: u16 = 4096;
 const MAX_BLOCKS: usize = 256;
 const MAX_EMPTY_ENTRIES: u8 = 8;
 const RETRY_INTERVAL: u8 = 64;
@@ -34,9 +34,11 @@ const MAX_WORDS: usize = 32;
 #[derive(Default)]
 pub(super) struct Cache {
     sites: Vec<Site>,
-    // Each compilation costs one slot. Only eviction of a cold resident
-    // refunds it. Failure and changing code still consume the budget.
+    // Each attempt costs one slot. Failed plans keep their charges.
+    // Discarded blocks are a subset of charges, released only under
+    // pressure so that changing code cannot force immediate retries.
     charges: usize,
+    invalidated: usize,
     hand: usize,
     denied: u16,
 }
@@ -55,6 +57,9 @@ struct Site {
     misses: u8,
     pause: u8,
     recently_used: bool,
+    // With spare capacity, only inspect indices where a resident
+    // actually prevented another PC from warming.
+    contended: bool,
     // The eviction sweep clears recently_used. Keep restart eligibility
     // separate so a sweep cannot erase useful work on this timeline.
     productive: bool,
@@ -158,13 +163,30 @@ impl Cache {
     }
 
     #[cold]
-    fn reclaim_one(&mut self) {
-        // One lap at most. A block that actually retired work gets
-        // another chance. Zero-progress entries do not pin code.
+    fn reclaim_one(&mut self, index: usize) {
+        let full = self.charges == MAX_BLOCKS;
+        // Spend a discarded block's charge before evicting a resident.
+        if full && self.invalidated != 0 {
+            // If a different PC also blocks this index, count this
+            // inspection as its chance. Further hits renew it.
+            let site = &mut self.sites[index];
+            site.contended = false;
+            site.recently_used = false;
+            self.invalidated -= 1;
+            self.charges -= 1;
+            return;
+        }
+        // One lap at most. Inspect competing indices in turn, since
+        // the final denial can always belong to the same hot resident.
         for _ in 0..SLOTS {
             let site = &mut self.sites[self.hand];
             self.hand = (self.hand + 1) % SLOTS;
-            if site.block.is_none() || std::mem::take(&mut site.recently_used) {
+            if site.block.is_none() || (!full && !site.contended) {
+                continue;
+            }
+            site.contended = false;
+            // Only work that retired earns another chance.
+            if std::mem::take(&mut site.recently_used) {
                 continue;
             }
             // Between calls with exclusive access to the engine. No
@@ -217,19 +239,20 @@ impl Cache {
         if compilation_stopped {
             return None;
         }
-        if self.charges == MAX_BLOCKS {
-            // Limit churn to one eviction per full counter cycle,
-            // even when several working sets compete for space.
+        let full = self.charges == MAX_BLOCKS;
+        if full || self.sites[index].block.is_some() {
+            if !full {
+                self.sites[index].contended = true;
+            }
+            // One shared counter for both limits. Return at most one
+            // slot per cycle, even when several working sets compete.
             self.denied = self.denied.wrapping_add(1);
             if self.denied == 0 {
-                self.reclaim_one();
+                self.reclaim_one(index);
             }
             return None;
         }
         let site = &mut self.sites[index];
-        if site.block.is_some() {
-            return None;
-        }
         if site.pc != pc.0 {
             // During warmup let each alias cancel one visit instead
             // of erasing the whole count. Never transfer the count to
@@ -340,7 +363,8 @@ fn decode(
             displacement,
         } => {
             let producer = match operation {
-                Cop1MemoryOp::LoadWord | Cop1MemoryOp::LoadDoubleword => None,
+                Cop1MemoryOp::LoadWord => Some(Producer::Lwc1(register)),
+                Cop1MemoryOp::LoadDoubleword => None,
                 Cop1MemoryOp::StoreWord | Cop1MemoryOp::StoreDoubleword => {
                     Some(Producer::CachedStore)
                 }
@@ -729,7 +753,7 @@ fn discover(
     // pending in the source register. Only take that pair when the ALU
     // overwrites it. Keep other pairs on the ordinary writeback path.
     if let Some(reg) = count_register
-        && cpu_stall::GprRead::Cop0.interlocks(words[1], reg)
+        && cpu_stall::GprRead::Count.interlocks(words[1], reg)
         && !matches!(steps[1], Step::Write { output, .. } if output == reg)
     {
         return None;
@@ -835,19 +859,8 @@ impl Memory<'_> {
                 }
             }
             0x22 | 0x26 => {
-                // Guard the original address first. The selected bytes stay
-                // within its aligned word, hence within this same cache line.
-                let (start, lanes) = Machine::merge_lanes(physical, 4, opcode == 0x22);
-                let mut bytes = value.to_be_bytes();
-                let loads_sign = lanes.start == 4;
-                bytes[lanes.clone()].copy_from_slice(line.read_bytes(start, lanes.len()));
                 stats.reads += 1;
-                let merged = u64::from_be_bytes(bytes);
-                if loads_sign {
-                    merged as i32 as i64 as u64
-                } else {
-                    merged
-                }
+                Machine::cached_merge_word(line, physical, opcode == 0x22, value)
             }
             0x23 | 0x27 | 0x31 => {
                 stats.reads += 1;
@@ -1029,6 +1042,7 @@ impl Machine {
             if live[..count] != block.words[..count] {
                 stats.changed_code += 1;
                 *site = Site::default();
+                cache.invalidated += 1;
                 return None;
             }
             if count == full {

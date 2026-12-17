@@ -7,9 +7,9 @@
 //! Writing DPC_START latches a pending start; further writes while it is pending
 //! are ignored. Writing DPC_END either extends the current or last transfer (no
 //! start pending), starts the pending transfer (none running, even under FREEZE),
-//! or marks the end pending behind the running one. DPC_CURRENT follows the fetch
-//! and equals DPC_END once a transfer finishes. FREEZE suspends the DMA without
-//! blocking register writes. Command lengths follow N64brew "Reality Display
+//! or marks the end pending behind the running one. DPC_CURRENT follows the
+//! command intake in guest time ([`intake`]) and reaches DPC_END after it.
+//! FREEZE suspends the DMA without blocking register writes. Command lengths follow N64brew "Reality Display
 //! Processor/Commands", revision 5947, as in the `pinch64-rdp` fixtures.
 //!
 //! The pinned nemu64-test RDP cases
@@ -19,13 +19,16 @@
 //! END_VALID stays clear, CURRENT = START), a started transfer reads CBUF_READY,
 //! PIPE_BUSY and START_GCLK, and SYNC_FULL leaves CBUF_READY alone.
 //!
-//! Command fetch runs to END within the register write that allows it.
-//! SyncFull raises MI.DP at that boundary unless earlier 16-bit texture
-//! uploads still have service outstanding (see [`texture`]). PIPE_BUSY and
+//! Command fetch runs to END within the register write that allows it;
+//! only the address DPC_CURRENT reports trails it.
+//! Commands issue in sequence. PipeSync, ordinary fill-cycle rectangles
+//! ([`fill`]) and 16-bit texture uploads take additional time. SyncFull
+//! raises MI.DP after its own time and a fixed drain (see [`texture`]). PIPE_BUSY and
 //! START_GCLK span from the start of a transfer, even an empty one, until
-//! SyncFull completes. CBUF_READY reads 1. Per-command and DMA activity
-//! bits (TMEM_BUSY, CMD_BUSY, DMA_BUSY) still read 0. The upload estimate
-//! models completion only.
+//! SyncFull completes. TMEM_BUSY and DPC_TMEM follow a window around each
+//! modeled 16-bit upload (see [`tmem`]). DMA_BUSY and CBUF_READY follow
+//! the command intake (see [`intake`]), and CMD_BUSY each write's commands
+//! from their first arrival until the last has issued (see [`command`]).
 //!
 //! FLUSH is a status flag set and cleared by its write bits. Its effects
 //! are unqualified, so it may be set or kept only while the DPC is idle
@@ -41,9 +44,12 @@
 //! or DMA writes into held command memory (RDRAM, or DMEM under XBUS) are not
 //! checked: they reach the later fetch, which hardware may have made earlier.
 //! Under such a hold DPC_CURRENT reads the first unfetched address and
-//! DPC_STATUS reads FREEZE, the pending bits, CBUF_READY and PIPE_BUSY and
-//! START_GCLK as modeled (set from a transfer's start until SYNC_FULL), with
-//! CMD_BUSY, DMA_BUSY and TMEM_BUSY clear. The pinned ares RDP
+//! DPC_STATUS reads FREEZE, the pending bits, and PIPE_BUSY and START_GCLK
+//! as modeled (set from a transfer's start until SYNC_FULL). CMD_BUSY,
+//! DMA_BUSY and TMEM_BUSY are set, and CBUF_READY clear, only for work
+//! scheduled before the hold, which FREEZE does not stop, unlike the upload
+//! in Accu64 TFR1. Accu64 #1144 reads CMD_BUSY set (`062`, `0E2`) for a
+//! frozen END-only offer that hardware fetched while frozen. The pinned ares RDP
 //! (<https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/rdp/io.cpp>)
 //! likewise fetches nothing while frozen, so its CURRENT stays put and it reports
 //! DMA_BUSY and the buffer-busy bit clear. It agrees only because it models no
@@ -54,8 +60,8 @@
 //! CBUF_READY also reads 1 before any transfer; the pinned
 //! cases show it only from a transfer's start on, so that value is extrapolated
 //! (as in ares). CLOCK runs at the nominal RCP ratio. The PIPE_BUSY counter
-//! measures the modeled active interval. CMD_BUSY and TMEM_BUSY counters read
-//! zero. CPU word stores to CLOCK are ignored. Writes to DPC_CURRENT or
+//! measures the modeled active interval. The CMD_BUSY counter reads zero.
+//! DPC_STATUS bit 6 clears DPC_TMEM. CPU word stores to CLOCK are ignored. Writes to DPC_CURRENT or
 //! other counters, RSP writes to CLOCK,
 //! simultaneous set/clear requests, and an END below CURRENT (incremental) or below
 //! START (new transfer) have no qualified behavior and stop as unsupported
@@ -80,12 +86,15 @@
 //!
 //! Deferred publication: when the reference engine passes a [`Deferral`], the
 //! store instead retires as if the output were already applied, and the DPC
-//! records a conservative page footprint of it ([`RdpFootprint`]). The guest
-//! keeps running until an access would observe or overwrite those pages; that
-//! access makes the output pending and retries after the host publishes. The
-//! observable order is the same as above; only the host round trip moves.
+//! records a conservative memory footprint ([`RdpFootprint`]). At the first
+//! conflict the access makes the output pending and retries after the host
+//! publishes. Guest observations stay in the same order.
 
+mod command;
+mod fill;
+mod intake;
 mod texture;
+mod tmem;
 
 use crate::GuestTime;
 use crate::rdp_footprint::{Access, ImageRegisters, RdpFootprint};
@@ -97,6 +106,7 @@ const CAPTURE_DOUBLEWORDS: usize = 1 << 20;
 const ADDRESS_MASK: u32 = 0x00ff_fff8;
 const SYNC_FULL: u32 = 0x29;
 const COUNTER_MASK: u32 = 0x00ff_ffff;
+const CLEAR_TMEM_COUNTER: u32 = 1 << 6;
 const CLEAR_PIPE_COUNTER: u32 = 1 << 7;
 const CLEAR_CLOCK: u32 = 1 << 9;
 
@@ -184,7 +194,10 @@ pub enum RdpOutput {
     Host,
 }
 
-/// RDRAM bytes a renderer wrote, at a physical address, in guest byte order.
+/// RDRAM data to publish at a physical address, in guest byte order.
+/// A renderer can include untouched bytes between changes only if their
+/// values match backing storage at the point this copy takes effect.
+/// Hidden RDRAM values are published separately.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RdpWrite<'a> {
     pub address: u32,
@@ -500,10 +513,24 @@ pub(crate) struct Dpc {
     flush: bool,
     /// A transfer has started or a word arrived since the last framed SyncFull.
     pipe_open: bool,
-    /// End of the most recent outstanding texture upload, in CPU ticks.
+    /// End of the outstanding command work, uploads included, in CPU ticks.
     load_through: u64,
+    /// CMD_BUSY intervals that have not ended yet, in order.
+    cmd: std::collections::VecDeque<command::Busy>,
     /// Distinct future SyncFull deadlines in guest order.
     syncs: std::collections::VecDeque<u64>,
+    /// DPC_CURRENT before the first of `intakes` shows.
+    shown_current: u32,
+    /// Fetched doublewords still on their way to DPC_CURRENT, in order.
+    intakes: std::collections::VecDeque<intake::Intake>,
+    /// The earliest tick a fresh command buffer group may begin.
+    intake_free: u64,
+    /// Doublewords in a partial group that an END extension can still fill.
+    intake_used: u8,
+    /// TMEM_BUSY intervals that have not ended yet, in order.
+    tmem: std::collections::VecDeque<tmem::Busy>,
+    /// DPC_TMEM from intervals already folded out of `tmem`.
+    tmem_accumulated: u32,
     clock_origin: u32,
     pipe_origin: u32,
     pipe_accumulated: u32,
@@ -516,7 +543,7 @@ pub(crate) struct Dpc {
     stage: OutputStage,
     state: RdpState,
     /// While [`OutputStage::Deferred`], or pending after a deferral was
-    /// considered: the pages the unpublished commands may touch. Host
+    /// considered: the RDRAM the unpublished commands may touch. Host
     /// bookkeeping that the digest leaves out.
     footprint: RdpFootprint,
     /// A deferred submission must be published before a refused access retries.
@@ -572,6 +599,25 @@ pub(crate) enum Submitter {
     Rsp,
 }
 
+/// Who wrote a DPC register, and what the VI was doing then.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Source {
+    pub(crate) submitter: Submitter,
+    /// The VI scans a picture line ([`crate::vi::Vi::picture_line`]).
+    pub(crate) scanout: bool,
+}
+
+/// A write with scanout closed.
+#[cfg(test)]
+impl From<Submitter> for Source {
+    fn from(submitter: Submitter) -> Self {
+        Self {
+            submitter,
+            scanout: false,
+        }
+    }
+}
+
 impl Dpc {
     /// Whether the command fetch reads DMEM.
     pub(crate) fn xbus(&self) -> bool {
@@ -612,10 +658,11 @@ impl Dpc {
         match register {
             0x00 => Some(cursor.start),
             0x04 => Some(cursor.end),
-            0x08 if !unknown => Some(cursor.current),
-            0x0c if !unknown => Some(self.status()),
+            0x08 if !unknown => Some(self.reported_current(time.ticks())),
+            0x0c if !unknown => Some(self.status(time.ticks())),
             0x10 => Some(counter_elapsed(rcp_counter_clock(time), self.clock_origin)),
-            0x14 | 0x1c => Some(0), // No per-command or TMEM activity model.
+            0x14 => Some(0), // The CMD_BUSY counter is not modeled.
+            0x1c => Some(self.tmem_counter(time.ticks())),
             0x18 => Some(self.pipe_counter(rcp_counter_clock(time))),
             _ => None,
         }
@@ -634,14 +681,16 @@ impl Dpc {
         (self.pipe_accumulated + active) & COUNTER_MASK
     }
 
-    fn status(&self) -> u32 {
-        const CBUF_READY: u32 = 1 << 7;
+    fn status(&self, now: u64) -> u32 {
         u32::from(self.xbus)
             | u32::from(self.freeze) << 1
             | u32::from(self.flush) << 2
             | u32::from(self.pipe_busy()) << 3 // START_GCLK
+            | u32::from(self.tmem_busy(now)) << 4
             | u32::from(self.pipe_busy()) << 5
-            | CBUF_READY
+            | u32::from(self.cmd_busy(now)) << 6
+            | u32::from(self.cbuf_ready(now)) << 7
+            | u32::from(self.dma_busy(now)) << 8
             | u32::from(self.cursor.end_pending) << 9
             | u32::from(self.cursor.start_pending) << 10
     }
@@ -656,7 +705,7 @@ impl Dpc {
         value: u32,
         time: GuestTime,
         fetch: impl FnMut(u32, bool) -> Option<[u8; 8]>,
-        submitter: Submitter,
+        source: Source,
         deferral: Option<&Deferral>,
     ) -> bool {
         self.write_with_window(
@@ -664,7 +713,7 @@ impl Dpc {
             value,
             time,
             fetch,
-            submitter,
+            source,
             Completion::Store(deferral),
         )
     }
@@ -675,11 +724,14 @@ impl Dpc {
         value: u32,
         time: GuestTime,
         mut fetch: impl FnMut(u32, bool) -> Option<[u8; 8]>,
-        submitter: Submitter,
+        source: Source,
         completion: Completion<'_, '_>,
     ) -> bool {
+        let Source { submitter, scanout } = source;
         let mut cursor = self.cursor;
         let (mut xbus, mut freeze, mut flush) = (self.xbus, self.freeze, self.flush);
+        // The next fetched doubleword begins a transfer.
+        let mut begins = false;
         // FREEZE holds a transfer whose fetch-ahead is not qualified: a write whose
         // outcome depends on how far hardware fetched stops.
         let held = freeze && cursor.current < cursor.run_end;
@@ -718,6 +770,7 @@ impl Dpc {
                     cursor.run_end = cursor.end;
                     cursor.start_pending = false;
                     cursor.end_pending = false;
+                    begins = true;
                 }
             }
             0x0c => {
@@ -758,9 +811,18 @@ impl Dpc {
         // The planned cursor also carries any pending transfer it promoted, even
         // one that fetches nothing.
         let mut data = Vec::new();
+        let mut fetched = Vec::new();
         let deferred = self.stage == OutputStage::Deferred;
         if !freeze {
-            while let Some(address) = cursor.next() {
+            loop {
+                let pending = cursor.start_pending;
+                let Some(address) = cursor.next() else { break };
+                let promoted = pending && !cursor.start_pending;
+                fetched.push(intake::Fetched {
+                    address,
+                    begins: std::mem::take(&mut begins) || promoted,
+                    consumed: None,
+                });
                 // Deferred commands may write the command memory: publish them
                 // before this fetch reads it.
                 let fetched = address as usize..address as usize + 8;
@@ -781,7 +843,32 @@ impl Dpc {
             return false;
         }
         let starts = self.cursor.start_pending && !cursor.start_pending;
-        let Some(plan) = self.plan(&data, time) else {
+        let Some(plan) = self.plan(&data, time, scanout) else {
+            return false;
+        };
+        let transfers = fetched
+            .iter()
+            .filter(|doubleword| doubleword.begins)
+            .count();
+        if !self.intake_room(fetched.len(), transfers, time.ticks())
+            || !self.tmem_room(plan.uploads.len())
+            || !(plan.starts.is_empty() || self.cmd_room())
+        {
+            return false;
+        }
+        // Each fetched doubleword is taken when its command starts.
+        let mut owed = self.partial.len() / 2;
+        let mut taken = fetched.iter_mut();
+        for (header, &start) in framed_headers(&self.partial, &data).zip(&plan.starts) {
+            let doublewords = command_doublewords(header[0] >> 24 & 63) - std::mem::take(&mut owed);
+            for doubleword in taken.by_ref().take(doublewords) {
+                doubleword.consumed = Some(start);
+            }
+        }
+        // A late refill or the CMD_BUSY tail may exceed guest time even
+        // when the commands themselves finish in time. Check before any
+        // publication decision or guest-visible change.
+        let Some(intake) = self.plan_intake(&fetched, time.ticks(), &plan, cursor.current) else {
             return false;
         };
         let rdram_access = plan.rdram_access;
@@ -806,7 +893,7 @@ impl Dpc {
             #[cfg(not(feature = "rdp-output-window"))]
             Completion::Never(_) => None,
         };
-        // The pages every unpublished command may touch once this write's
+        // The RDRAM every unpublished command may touch once this write's
         // commands join them, while deferral is available.
         let footprint = deferral
             .filter(|_| rdram_access || deferred)
@@ -878,6 +965,9 @@ impl Dpc {
         let pipe_before = self.pipe_busy();
         let pipe_total = self.pipe_counter(now);
         let clear_pipe_counter = register == 0x0c && value & CLEAR_PIPE_COUNTER != 0;
+        if register == 0x0c && value & CLEAR_TMEM_COUNTER != 0 {
+            self.clear_tmem_counter(time.ticks());
+        }
         if register == 0x0c && value & CLEAR_CLOCK != 0 {
             self.clock_origin = now;
         }
@@ -889,9 +979,14 @@ impl Dpc {
         self.xbus = xbus;
         self.freeze = freeze;
         self.flush = flush;
+        self.commit_intake(intake, time.ticks());
+        // Even an empty or frozen new transfer ends the preceding group.
+        if starts && transfers == 0 {
+            self.intake_used = 0;
+        }
         self.load_through = plan.through;
         self.syncs.extend(plan.syncs);
-        self.interrupt |= plan.interrupt;
+        self.tmem.extend(plan.uploads);
         for bytes in data {
             self.receive(bytes);
         }
@@ -1059,10 +1154,22 @@ impl Dpc {
         std::mem::take(&mut self.capture)
     }
 
+    // A finished interval can linger until the next full device tick.
+    // A SyncFull due now can still be owed by an unfinished CPU store.
+    pub(crate) fn snapshot(&self, now: GuestTime) -> Self {
+        let mut saved = self.clone();
+        saved.retire_intakes(now.ticks());
+        if saved.syncs.is_empty() {
+            saved.load_through = self.work_through(now.ticks()).unwrap_or(0);
+        }
+        saved.retire_cmd(now.ticks());
+        saved
+    }
+
     /// Appends the DPC state to the cartridge fingerprint when it differs from
     /// reset. The output mode is included because it decides whether a later
     /// store completes or stops. The host capture is excluded.
-    pub(crate) fn hash_state(&self, hash: &mut sha2::Sha256) {
+    pub(crate) fn hash_state(&self, hash: &mut sha2::Sha256, now: GuestTime) {
         use sha2::Digest;
         let c = &self.cursor;
         let host = self.output == RdpOutput::Host;
@@ -1078,6 +1185,10 @@ impl Dpc {
             && self.stage == OutputStage::Idle
             && counters == [0; 3]
             && self.state.is_power_on()
+            && self.intake_idle(now.ticks())
+            && self.tmem_idle(now.ticks())
+            && self.tmem_counter(now.ticks()) == 0
+            && self.cmd_idle(now.ticks())
         {
             return;
         }
@@ -1116,14 +1227,19 @@ impl Dpc {
                 hash.update(count.to_be_bytes());
             }
         }
-        if self.load_through != 0 {
+        // Work that ended by now is the same state whenever it was cleared.
+        let through = self.work_through(now.ticks());
+        if through.is_some() || !self.syncs.is_empty() {
             hash.update(b"DPLD\0");
-            hash.update(self.load_through.to_be_bytes());
+            hash.update(through.unwrap_or(0).to_be_bytes());
             hash.update((self.syncs.len() as u32).to_be_bytes());
             for due in &self.syncs {
                 hash.update(due.to_be_bytes());
             }
         }
+        self.hash_cmd(hash, now.ticks());
+        self.hash_intakes(hash, now.ticks());
+        self.hash_tmem(hash, now.ticks());
         self.state.hash(hash);
     }
 }
@@ -1164,6 +1280,14 @@ impl crate::Machine {
     /// continuation. CPU submissions first publish before paying their tick tail.
     #[cfg(feature = "rdp-output-window")]
     pub fn can_extend_pending_draw(&self) -> bool {
+        // A transfer can finish on the tick that submitted this draw.
+        // Use ordinary issue for a latched read or interrupt successor.
+        if self
+            .cpu_stall
+            .is_some_and(|stall| stall.dmem_read.is_some() || stall.interrupt_delay)
+        {
+            return false;
+        }
         // The caller must present this field before running the next tick.
         if self
             .vi
@@ -1384,6 +1508,10 @@ impl crate::Machine {
                 ram: &self.ram,
                 ri: self.ri.as_ref(),
                 time: self.cpu.time,
+                source: Source {
+                    submitter: Submitter::Rsp,
+                    scanout: self.vi.as_ref().is_some_and(crate::vi::Vi::picture_line),
+                },
                 devices: self.rdp_defer_active.then_some(DeviceDma {
                     pi: self.pi.as_ref(),
                     si: self.cartridge_si.as_ref(),
@@ -1511,6 +1639,8 @@ pub(crate) struct DpcBus<'a> {
     ram: &'a [u8],
     ri: Option<&'a crate::ri::RdramInterface>,
     time: GuestTime,
+    /// The RSP, and whether the VI scans a picture line at `time`.
+    source: Source,
     /// Present while RDP output may be deferred.
     devices: Option<DeviceDma<'a>>,
 }
@@ -1551,7 +1681,7 @@ impl crate::rsp::DpcPort for DpcBus<'_> {
             value,
             self.time,
             fetch,
-            Submitter::Rsp,
+            self.source,
             deferral.as_ref(),
         );
         if accepted && let Some(due) = dp.next_due() {
@@ -1622,7 +1752,7 @@ impl crate::rsp::DpcPort for DrawDpc<'_, '_, '_> {
             value,
             self.bus.time,
             fetch,
-            Submitter::Rsp,
+            self.bus.source,
             Completion::Window(self.window),
         )
     }
@@ -1657,6 +1787,75 @@ pub(crate) fn fetch_doubleword(
 #[cfg(test)]
 mod tests {
     use super::{Dpc, GuestTime, counter_elapsed, rcp_counter_clock};
+
+    #[test]
+    fn completed_work_has_one_checkpoint_regardless_of_the_last_device_tick() {
+        use crate::{Machine, Snapshot, VirtualAddress};
+
+        for tick in [43, 44, 45] {
+            let mut m = Machine::new(VirtualAddress(0));
+            let mut dp = Dpc::default();
+            // A single NoOp occupies ticks through 44 without an interrupt.
+            assert!(dp.write(
+                4,
+                8,
+                GuestTime::from_ticks(40),
+                |_, _| Some([0; 8]),
+                super::Submitter::Rsp.into(),
+                None
+            ));
+            assert_eq!(dp.load_through, 44);
+            m.dp = Some(dp);
+            m.cpu.time = GuestTime::from_ticks(tick);
+
+            // Grouped execution need not have advanced the DPC by now.
+            let digest = m.state_digest();
+            let bytes = m.snapshot_bytes();
+            assert!(bytes == m.snapshot().to_bytes());
+            assert_eq!(m.dp.as_ref().unwrap().load_through, 44);
+            m.dp.as_mut().unwrap().advance(m.cpu.time);
+            assert_eq!(m.state_digest(), digest);
+            assert!(m.snapshot_bytes() == bytes, "tick {tick}");
+
+            // A subsequent SyncFull still waits for any unfinished work,
+            // then occupies four clocks and drains for another 116.
+            m.restore_owned(Snapshot::from_bytes(&bytes, &m).unwrap());
+            let dp = m.dp.as_mut().unwrap();
+            assert!(dp.write(
+                4,
+                16,
+                m.cpu.time,
+                |_, _| Some(0x2900_0000_0000_0000u64.to_be_bytes()),
+                super::Submitter::Rsp.into(),
+                None
+            ));
+            assert_eq!(dp.next_due(), Some(tick.max(44) + 120));
+        }
+    }
+
+    #[test]
+    fn a_checkpoint_keeps_a_sync_due_on_the_unfinished_cpu_tick() {
+        use crate::{Machine, Snapshot, VirtualAddress};
+
+        let mut m = Machine::new(VirtualAddress(0));
+        m.cpu.time = GuestTime::from_ticks(160);
+        m.dp = Some(Dpc {
+            output: super::RdpOutput::Host,
+            stage: super::OutputStage::Applied,
+            load_through: 160,
+            syncs: [160].into(),
+            ..Dpc::default()
+        });
+        let bytes = m.snapshot_bytes();
+        m.restore_owned(Snapshot::from_bytes(&bytes, &m).unwrap());
+        let dp = m.dp.as_mut().unwrap();
+        assert_eq!(dp.stage, super::OutputStage::Applied);
+        assert_eq!(dp.next_due(), Some(160));
+        assert!(!dp.interrupt_pending());
+        dp.advance(m.cpu.time);
+        assert!(dp.interrupt_pending());
+        assert_eq!(dp.next_due(), None);
+    }
 
     #[cfg(feature = "rdp-output-window")]
     #[test]
@@ -1704,7 +1903,7 @@ mod tests {
                 address,
                 GuestTime::from_ticks(9),
                 fetch,
-                Submitter::Rsp,
+                Submitter::Rsp.into(),
                 super::Completion::Window(window),
             )
         };
@@ -1736,7 +1935,7 @@ mod tests {
     fn digest(dpc: &Dpc) -> Vec<u8> {
         use sha2::Digest;
         let mut hash = sha2::Sha256::new();
-        dpc.hash_state(&mut hash);
+        dpc.hash_state(&mut hash, GuestTime::from_ticks(0));
         hash.finalize().to_vec()
     }
 
@@ -1819,7 +2018,7 @@ mod capture_capacity_witness {
                 value,
                 GuestTime::from_ticks(10),
                 fetch,
-                Submitter::Rsp,
+                Submitter::Rsp.into(),
                 defer,
             )
         };

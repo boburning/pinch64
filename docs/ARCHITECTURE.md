@@ -92,6 +92,22 @@ supported target or runtime check and a qualified baseline. Use the
 [portable development workflow](DEVELOPMENT.md#portable-local-and-cloud-development)
 without speculative abstractions for every future host.
 
+### Shared interfaces
+
+Give each shared behavior one authoritative definition under its
+[owner](#ownership). Agree with affected consumers on inputs, observable
+outputs and side effects, relevant ordering, failures and compatibility.
+Reference the same guide section or versioned format on both sides. Keep
+internal representations and tuning choices local. When the agreement
+changes, identify affected callers and persisted data and how they remain
+usable, migrate or fail explicitly.
+
+For example, the [desktop control protocol](../crates/pinch64-desktop/README.md#agent-control)
+owns the capabilities advertised at startup. The four-port diagnostic decides
+which it needs. Ordinary input observation can run without save digests,
+while a cold return requires them. [Verify both sides](TESTING.md#check-the-changed-and-preserved-behavior)
+at the boundary they share.
+
 ## Standalone UI and presentation
 
 D13 selects Qt Quick/QML for the product interface. The [frontend plan](FRONTEND.md)
@@ -445,15 +461,25 @@ errors update Context and XContext with the failed address's page
 fields and preserve the configured PTE bases, including on nested
 entry. These effects follow the [pinned VR4300 probes](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/address_error_exception/mod.rs)
 and are corroborated by [ares](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cpu/memory.cpp).
-NEC §6.4.7 leaves the Context and EntryHi VPN fields undefined. For an
-address error in 64-bit addressing mode, the reference records the fault
-address's region and VPN2 in EntryHi and preserves ASID. The
+
+NEC §6.4.7 leaves the Context and EntryHi VPN fields undefined. Pinch64
+records the fault address's region and VPN2 in EntryHi and preserves ASID
+for address errors in 64-bit mode and for sign-extended addresses in
+32-bit mode. A failed 32-bit sign-extension check leaves EntryHi unchanged.
+TLB faults update EntryHi in both modes as specified. The
 [pinned VR4300 64-bit load probe](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/tlb64/exceptions.rs)
-checks the tag with ASID zero. The pinned ares comparator above also
-shares address capture across access directions and preserves ASID.
-The reference retains the existing 32-bit address-error behavior until
-there is equivalent VR4300 EntryHi evidence. TLB faults update EntryHi in
-both modes as specified.
+checks the tag with ASID zero.
+
+With [32-bit addressing](https://github.com/rcombs/Accu64/blob/8099593ea067c76bcd0ee2c6c8698fc68bd07abf/src/jr_sc_ip2.c#L301-L322),
+[Accu64 JSI1](https://github.com/rcombs/Accu64/blob/8099593ea067c76bcd0ee2c6c8698fc68bd07abf/docs/qualification/cpu.md#L1591-L1608)
+faults on SC at `0420a0e2` in a JR delay slot. In both EXL states
+the [handler's MFC0](https://github.com/rcombs/Accu64/blob/8099593ea067c76bcd0ee2c6c8698fc68bd07abf/src/jr_sc_ip2_program.S#L125-L136)
+reads `0420a09c` after a [seed of `0051e09c`](https://github.com/rcombs/Accu64/blob/8099593ea067c76bcd0ee2c6c8698fc68bd07abf/src/jr_sc_ip2.c#L154-L172).
+An existing EXL preserves the earlier EPC and BD while the tag changes.
+Using the full tag across fetch, load and store errors is an inference
+from the two probes and [shared capture in ares](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cpu/memory.cpp#L208-L236).
+The upper bits in 32-bit mode and the malformed-address case still need
+direct hardware checks.
 
 ErrorEPC initially reads zero in the direct profiles. MTC0 and DMTC0
 write the full register. MFC0 sign-extends its low word and DMFC0 reads
@@ -504,12 +530,36 @@ defines the operand and result widths. A zero low-word divisor produces
 an all-ones LO and a sign-extended dividend in HI, including when the
 divisor's upper word is nonzero. The pinned VR4300 probes measure division
 by zero, and pinned ares corroborates the case where only the low word
-of the divisor is zero. Signed DIV uses the signed low word of the dividend
-with a sign-extended divisor. NEC U10504EJ7V0UM00 p. 416 and the pinned
-ares comparator agree on the dividend width. Noncanonical divisors
-remain outside the covered profile.
+of the divisor is zero.
 [Pinned VR4300 division cases](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/arithmetic/div.rs#L143-L179) ·
 [Pinned ares division](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cpu/interpreter-ipu.cpp#L304-L326)
+
+Signed DIV takes the signed low word of RS (NEC U10504EJ7V0UM00 p. 416).
+If RT bits 31 and 63 agree, use the **entire signed RT**, including for
+the zero test. The [earlier 35-bit description](https://n64brew.dev/wiki/VR4300?oldid=5486#Sign_extension_bugs)
+differs from [Thar0's later hardware comparator](https://github.com/Thar0/N64-IntegerMulDiv-Test/blob/ba98a31ff5491be866a94b69230589d235464b5e/src/test_main.c#L63-L79)
+and the [recorded results](https://github.com/Thar0/N64-CPU-Tests/blob/fca9f40600f3bad680235b55d5a6ada486094418/div_data.bin).
+
+When those bits differ, [measured quotients](https://github.com/Thar0/N64-IntegerMulDiv-Test/blob/ba98a31ff5491be866a94b69230589d235464b5e/README.md#L37-L63)
+often alternate bits in magnitude. Some digits repeat. The following
+behavioral rule is inferred from the recording. It makes no claim about
+the physical divider circuit.
+
+* Let `U = 2^64`, `D = abs(signed64(RT))` and `m = U - D`. This takes
+  the divisor magnitude using bit 31 as the sign. Start the quotient
+  magnitude with a leading zero.
+* For each remaining bit from 30 down to 0, let `v` be the prefix so far
+  and `b` its last bit. The odd multiplier `2v + 1` tests the midpoint
+  between the two possible extensions. Reduce
+  `(-1)^b (2v + 1) m` modulo `16U`. Repeat `b` in the interval
+  `[13U, 13U + D)`. Otherwise append the opposite bit.
+* The recording cannot resolve the effect of incoming dividend bits at
+  either endpoint. At bit `i`, if the distance to either endpoint is at
+  most `abs(signed32(RS)) >> i`, stop as unsupported before retirement,
+  HI/LO writes or divide waits. This covers either direction of a shift
+  by the dividend prefix.
+* Negate the magnitude when the operands' **word** signs differ.
+  The low word of `RS - RT × LO` supplies HI. Sign-extend both words.
 
 SYSCALL, BREAK and taken integer conditional traps deliver Cause.Sys,
 Cause.Bp or Cause.Tr through the same general vector in reference execution
@@ -747,7 +797,8 @@ uses SW to dirty a line and a conflicting SWL to trigger writeback.
 
 DIV, DIVU, DDIV and DDIVU put the quotient in LO and the remainder in HI
 at retirement. Both word results sign-extend, including for DIVU. Signed
-division truncates toward zero. Minimum signed dividend divided by -1
+division truncates toward zero except for the disagreeing DIV sign bits
+described above. Minimum signed dividend divided by -1
 returns the original dividend as quotient and zero remainder. For a zero
 divisor, the remainder is the dividend and the quotient is all ones
 except for a negative signed dividend, which gives 1. These edge cases
@@ -784,8 +835,31 @@ Compare. An interrupt level alone preserves CE. This follows the
 [pinned software interrupt cases](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/exception_instructions/mod.rs#L345)
 and [Compare signaling probe](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cop0/compare.rs#L35-L61).
 Executable bootstrap
-vectors require the supplied diagnostic ROM described below. Pipeline
-timing and simultaneous hardware exceptions remain outside this profile.
+vectors require the supplied diagnostic ROM described below. Direct tests
+keep this boundary. Simultaneous hardware exceptions remain outside this
+profile.
+
+**Interrupt recognition after a COP0 write.** On the cartridge clock,
+when a Status or Cause write changes interrupt eligibility from false to
+true, let one instruction issue after the write stall. Retest the live
+lines after its retirement and stalls. The register write is visible
+throughout. A clear can cancel delivery, a second write that keeps the
+request enabled cannot extend the delay, and a branch leaves a pending
+slot for normal EPC and BD processing. A caller stop, refusal, Count
+refill or held read preserves the delay. A synchronous exception clears
+it. An interrupt first asserted by a device or Compare during the stall
+retains the usual boundary.
+
+In [Accu64 SYE1](https://github.com/rcombs/Accu64/blob/3aba06e2173b5bddb12b716178bccd17b81b027b/docs/qualification/rsp-execution.md#L2205-L2250),
+both NTSC boots with MI.SP already pending retire the [first marker](https://github.com/rcombs/Accu64/blob/3aba06e2173b5bddb12b716178bccd17b81b027b/src/fixture_sp_yield_eret.S#L229-L253)
+after MTC0 Status enables IE. EPC points at the second marker with BD
+clear. Across ERET with the two longest handler tails, EPC points to the
+first return instruction. Keep ERET separate. The [Nemu software hazards](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/exception_instructions/mod.rs#L614-L749)
+expect an immediate MTC0 Cause clear to beat delivery and one intervening
+NOP to put the clear at EPC. Applying the same rule to DMTC0, timer
+unmasking, other lines and different successor instructions is inferred
+from the shared gate ([NEC U10504EJ7V0UMJ1](https://datasheets.chipdb.org/NEC/Vr-Series/Vr43xx/U10504EJ7V0UMJ1.pdf) §§6.3 and 14, Tables 19-1 and 19-2).
+Near-edge assertion and the internal sampling stage remain unqualified.
 
 The VR4300 reference accepts JALR when the source and link register
 are the same, and BGEZAL when it uses RA as the condition source. JALR
@@ -1348,8 +1422,10 @@ guests boot through normal boot on the redistributable libdragon IPL3s and
 read committed saves after a cold restart: SRAM on the compatibility IPL3
 (`check_sram_cold_restart`, all three sizes), EEPROM and both FlashRAM IDs
 on the production IPL3 (`check_eeprom_cold_restart`,
-`check_flashram_cold_restart`). The MX29L1100 case uses a retail table
-header, so one retail-table board is covered too.
+`check_flashram_cold_restart`). The guest reads the silicon ID, polls the
+chip and reads the page at its model-specific address. This covers ED
+FlashRAM, the retail table's unknown-model fallback (NMQ), and MX29L1100
+(NZS). The headers are test inputs, not verified retail revisions.
 
 On the owner's 416 private images (Windows, `ac1193d`, 4 MiB, no input,
 900 rendered fields, aggregates only), 413 passed CIC identification:
@@ -1383,21 +1459,27 @@ All of these work before a machine starts.
 
 - `pinch64-core`: `CartridgeImage::check_layout` and `from_bytes`
   (format and identity), `CartridgeCic::identify` (CIC family),
-  `CartridgeImage::save_board` (device, capacity, and whether the ED
-  header or the retail table chose it),
+  `CartridgeImage::boot_television` (PAL destination, region-free ED or
+  NTSC default), `CartridgeImage::save_board` (device, capacity, FlashRAM
+  model where applicable, and ED declaration or retail header hint),
   `CartridgeImage::supports_buffered_eeprom` and
-  `CartridgeImage::has_joybus_clock`.
-- `pinch64-host`: `ExpansionPakUse::for_image` and `AutoPak::for_cartridge`
-  (Expansion Pak evidence and per-port controller accessory recommendations), and `LaunchHardware::for_play`, which resolves
-  memory and EEPROM mode for `CartridgeSession::boot_with_hardware` and
-  related entries.
+  `CartridgeImage::has_joybus_clock`. These use the normal boot rules.
+  The [pinned table](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/mia/medium/nintendo-64.cpp#L292-L749)
+  names MX29L1100 for eight IDs and leaves twelve models unknown.
+  Matsushita is a fallback for those twelve and ED-declared FlashRAM.
+- `pinch64-host`: Qt and libretro call `LaunchHardware::for_play` before
+  opening progress. The `LaunchPlan` keeps the memory request, evidence
+  (`ExpansionPakUse`) and effective hardware separate, and reports the
+  television profile, save board and Joybus clock. Only the effective
+  `LaunchHardware` goes to the session with that image. The core still
+  derives and applies its own image settings. `AutoPak::for_cartridge`
+  supplies per-port accessory recommendations separately.
 
-A known CIC does not guarantee a boot: `Ipl3BootError` can still refuse a
-save size or mode, and a session reports `CartridgeLoadError`. No API
-reports the television type or the FlashRAM model (`save_board` gives
-`SaveDevice::FlashRam` only) before boot. The rule above reads
-`CartridgeImage::header`. Exposing these, rather than copying the rules, is
-M4-01 work.
+The [read-only inspector](REFERENCE_DIAGNOSTICS.md#cartridge-image-inspection)
+shows the plan with player defaults. A known CIC does not guarantee a boot.
+`Ipl3BootError` can still refuse a save size or mode, and a session reports
+`CartridgeLoadError`. Neither a board hint nor an exact memory requirement
+authorizes opening any save file.
 
 ### Direct cartridge execution test
 
@@ -1961,15 +2043,18 @@ ticks of each group of three. The ratio follows the [VR4300's 93.75 MHz
 PClock](https://n64brew.dev/wiki/VR4300?oldid=5928) and [RSP's 62.5 MHz
 clock](https://n64brew.dev/wiki/Reality_Signal_Processor?oldid=4813). A guest
 tick is one nominal PClock. A CPU retirement takes one tick, the CPU stalls
-below add ticks in which nothing retires, and at most one RSP instruction
-issues per tick. CPU accesses and the existing device advances,
-including SP DMA, precede the RSP tick. HALT suppresses issue without changing
+below add ticks in which nothing retires, and at most one RSP issue,
+a single instruction or a scalar/vector pair, falls on each tick. CPU
+accesses and the existing device advances, including SP DMA, precede the
+RSP tick. HALT suppresses issue without changing
 the phase. BREAK or self-halt settles RSP state before the next CPU boundary.
 If the RSP instruction is unsupported, the CPU retirement remains committed.
 The run reports the IMEM PC and word and preserves the pending tick for
 retry before another CPU instruction or interrupt. Request stops are checked
 before retry. The direct cartridge test driver continues to use an independent
 budget.
+
+#### Cartridge CPU timing
 
 An untaken branch-likely on cold cartridge redirects to PC + 8 and owes
 one tick for the annulled slot. The slot has no fetch, effects or retirement.
@@ -2005,11 +2090,36 @@ immediate destination in rt, is an inference from the [integer load
 pairs](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/timing/mod.rs#L8996-L9043).
 
 The read retires with its value and a pending stall. In a delay slot the
-comparison uses the branch's resume PC. Inspection requires a live I-cache
-hit through the cached kernel translation and never performs a fetch.
-This covers KSEG0 and valid cached 32-bit kernel TLB mappings. Other fetch
-paths, I-cache misses and the precise interrupt edge remain unqualified.
+comparison uses the branch's resume PC. Interlock inspection requires a
+live I-cache hit through the cached kernel translation. This covers KSEG0
+and valid cached 32-bit kernel TLB mappings. The Count refill below can
+make a successor resident before this inspection.
 Direct diagnostics keep their retirement clock.
+
+**Instruction refills before MFC0 Count.** The cached successor can delay
+the sample itself. In [Accu64 UCP1](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/qualification/memory-map.md#L630-L659)
+invalidating only the next line adds 21–27 Count to entry. The immediate
+and later copies stay within one Count. [CTR1](https://github.com/rcombs/Accu64/blob/251c9d0ddf0528dcdeddd867e2eda8e861765c07/docs/qualification/cpu.md#L2479-L2514)
+also places the refill in both copies for a Count read in a jump slot,
+including jumps into the middle of a line and a hot store as the first
+consumer. The closing interval is unchanged. Keep the 44-clock instruction
+fill from Accu64 ID 39. This models the placement but falls 3–4 Count
+short of CTR1's 25–26 Count contrast.
+
+On the cartridge clock, service a cached KSEG0 MFC0 Count's own miss
+first. This part is inferred from [NEC U10504EJ7V0UMJ1](https://datasheets.chipdb.org/NEC/Vr-Series/Vr43xx/U10504EJ7V0UMJ1.pdf)
+§§4.6.3, 4.6.9 and 6.3.3. A miss stalls RF before the CP0 read in DC,
+while Count keeps advancing. For a resident read, also service a miss on
+the sequential successor or the delay slot's resume PC if it is aligned,
+in cached KSEG0 RAM and at a different cache index. Use the ordinary
+publication check and line fill. Do not speculate through the TLB,
+evict the read itself or retry an invalidated prefetched word.
+
+For each such refill, keep the filled line and the remaining stall ticks.
+Retry at the same PC with the slot, Random and destination intact.
+Check interrupts again before issue. The precise interrupt edge and
+saved EPC are model choices pending console evidence. Other fetch
+paths and DMFC0 retain their existing timing.
 
 For MFC0 Count, the immediate integer consumer sees the issue sample.
 If the divider advances at the next tick and the consumer leaves the
@@ -2021,6 +2131,20 @@ half one the final subtraction saw +39 Count and the retained register
 gave +40. The OR and SUBU pair in the cache controls below also exposes
 the two samples. Applying this distinction to other interlocked integer
 operations is inferred. DMFC0 still supplies one value.
+
+An immediate SW of the MFC0 Count result to a resident data line also
+owes one extra clock. In the [CTR1 sequential body](https://github.com/rcombs/Accu64/blob/8099593ea067c76bcd0ee2c6c8698fc68bd07abf/src/fixture_count_target_refill.S#L136-L162)
+the [hot SW](https://github.com/rcombs/Accu64/blob/8099593ea067c76bcd0ee2c6c8698fc68bd07abf/src/count_target_refill.c#L172-L179)
+and register copy have the same [warm checks](https://github.com/rcombs/Accu64/blob/8099593ea067c76bcd0ee2c6c8698fc68bd07abf/src/count_target_refill.c#L245-L260)
+on [both Count halves](https://github.com/rcombs/Accu64/blob/8099593ea067c76bcd0ee2c6c8698fc68bd07abf/docs/qualification/cpu.md#L2560-L2580).
+Relative to the last pre-stamp the store sees +1 Count. The later copy
+sees +1 or +2, one below the closing stamp at +2 or +3. With a fixed
+issue cost these two closing deltas put the stamps five clocks apart.
+Model the wait before SW and retain the later value after it. Require
+an independent base and an aligned, unwatched cached hit outside MI
+Repeat. The store uses the earlier sample even if the next transfer
+uses the later value as its base for the data port check. A miss, an
+uncached target or a different transfer keeps its previous timing.
 
 Model the retained change at retirement of the immediate consumer.
 The pending register survives stops, stalls and snapshots, and blocks
@@ -2038,7 +2162,8 @@ and [arithmetic, logical and shift pairs](https://github.com/thelemmy/nemu64-tes
 exercise the encoded fields. A match on both fields costs one tick in
 total. A load to GPR zero or a match only on rd costs none. This model
 is limited to supported encodings. Uncached data needs separate timing
-evidence, available below for idle SP local memory and RDRAM words.
+evidence, available below for SP local memory, selected register ports
+and RDRAM words.
 
 In COP0-enabled CPU profiles, LUI accepts an extra rs. MFHI and MFLO
 accept extra rs and rt fields, and MTHI and MTLO accept extra rt and rd
@@ -2185,7 +2310,30 @@ boundaries and snapshots preserve adjacency. The extra clock delays the
 next issue under this model. See NEC §7.5.6, Figure 7-9 and the
 [pinned adjacent pairs](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/timing/mod.rs#L11360-L12592).
 This does not model physical pipeline visibility, extra FR=0 alias
-dependencies, load hazards, condition forwarding or faulting consumers.
+dependencies, condition forwarding or general faulting consumers.
+
+A cached LWC1 has a separate one-clock interlock. Charge it at the
+load for the following resident instruction in kernel mode. Inspect
+the actual successor of a delay slot without fetching. Compare the
+encoded FPR, including register zero. Count a match only once.
+
+* [CLS1](https://github.com/rcombs/Accu64/blob/6a09a8d557ec492ae14854cdc2965377d8167a75/docs/qualification/cpu.md#L1739-L1779)
+  found 15–17 more Count for two adjacent loads to the same FPR
+  over 32 iterations and 47–49 for four. Distinct FPRs and a load
+  followed by an independent SWC1 were within one Count.
+* [DTI1](https://github.com/rcombs/Accu64/blob/6a09a8d557ec492ae14854cdc2965377d8167a75/docs/qualification/cpu.md#L1800-L1829)
+  saves 16 Count by spacing a matching MFC1 in 32 resident records.
+* [CLA1](https://github.com/rcombs/Accu64/blob/6a09a8d557ec492ae14854cdc2965377d8167a75/docs/qualification/cpu.md#L1937-L1963)
+  adds 32 Count in 64 iterations when ADD.S or MUL.S uses the last
+  loaded operand. Model either input symmetrically. The probe varies
+  the left input.
+
+The wait is additional to a miss. Native blocks account for internal
+pairs and leave the last load's wait pending if its successor did
+not retire. The timing of the split, effects on a refused successor
+and generalization across register modes are inferred. Other transfer
+widths, operations and uncached producers retain their prior timing.
+This does not resolve cold triple spacing or scanout contention.
 
 On cartridge, integer overflow, taken trap instructions, misaligned loads
 and load TLB misses deliver synchronously without retiring. The first
@@ -2264,8 +2412,12 @@ retires owes stall ticks for its accesses:
 | --- | ---: |
 | Base uncached fetch, load or unbuffered store | 38 |
 | Uncached fetch from idle SP DMEM or IMEM | 29 |
-| Uncached load from idle SP DMEM or IMEM | 27, plus one for immediate integer use |
+| Uncached load from SP DMEM or IMEM | 27–28 after the port grant, plus one for immediate integer use |
+| Uncached SP_STATUS word store | Posted, no extra issue wait |
+| Uncached SP_STATUS or SP_DMA_BUSY word read | 21–22, plus any SP_STATUS readback delay on that register only and one for immediate integer use |
 | Uncached DPC word read | 21–22, plus one for immediate integer use |
+| Uncached VI, AI or SI register (SI_DRAM_ADDR, SI_STATUS) word read | 21–22, plus one for immediate integer use |
+| Uncached MI word read | 11, plus one for immediate integer use |
 | Uncached LW, LWU or LWC1 from installed RDRAM without pending store service | 39 on a known row change, 31 otherwise, plus any integer load interlock |
 | Uncached store to installed RDRAM | Wait for a free slot |
 | Instruction-cache line fill on a fetch miss | 44 |
@@ -2292,13 +2444,121 @@ leaves 432–433 Count over 32 steps and 1,296–1,299 over 96 for a
 cached issuer. Both imply 27 extra clocks. The corresponding SP-issued
 intervals also include 432 and 1,296.
 
-Use that base for the local word port with the RSP halted and SP DMA
-idle at access. Reuse the cached-load interlock for immediate integer
-use when the consumer is a resident kernel instruction. Extending the
-LW result to other supported reads of that port, mirrors and other
-consumers is an inference. During RSP execution or SP DMA keep the base
-uncached cost without that interlock. The probes cover idle post-loader
-access. Contention and the full IPL3 sequence remain unqualified.
+[Accu64 SPR1](https://github.com/rcombs/Accu64/blob/165a09e81f4a26b0ef8cfff1f70ca0d927dbdf70/docs/qualification/landing.md#L3745-L3771)
+separates the six combinations of Count half and RCP phase on two
+console runs. The [isolated LW](https://github.com/rcombs/Accu64/blob/165a09e81f4a26b0ef8cfff1f70ca0d927dbdf70/src/fixture_sp_read_phase.S#L63-L114)
+and dependent XOR take 26 CPU clocks for SP_STATUS or SP_DMA_BUSY
+and 32 for DMEM or IMEM. One in three openings adds a clock at all
+four addresses. The slow phase moves relative to Count after writes.
+The [paired and 32-load local chains](https://github.com/rcombs/Accu64/blob/165a09e81f4a26b0ef8cfff1f70ca0d927dbdf70/src/sp_read_phase.c#L148-L210)
+take 62 or 63 and 962 or 963 clocks respectively, against 8 and 98
+with arithmetic. The long-chain comparison uses phase minima.
+
+Allow four issues and one immediate use clock in the isolated bracket.
+This leaves 14 RCP clocks for the two registers and 18 for local RAM.
+Use the DPC edge convention at issue or at grant for a held load. In
+the chains the next LW issues 30 clocks later after a short response.
+A long response takes it to a short phase after 31 clocks, so the
+extra clock occurs at most once. In [RSD1](https://github.com/rcombs/Accu64/blob/165a09e81f4a26b0ef8cfff1f70ca0d927dbdf70/docs/qualification/rsp-execution.md#L1808-L1839)
+SP_STATUS took 11–12 Count before use and 12–13 through a dependent,
+independent or one-slot delayed ANDI. `boot::tests::sp_read_phase`
+checks both probes with warm code and a guest Count observer.
+
+Reuse the cached-load interlock for immediate integer use when the
+consumer is a resident kernel instruction. The absolute phase against
+other devices, mirrors, other supported local reads, other word loads
+of the two registers and other consumers are inferences. Keep sampling
+the registers at issue. The exact sample point and contention with
+scanout remain open. Other SP registers keep the base uncached wait.
+
+An uncached CPU word store to SP_STATUS acts at issue and can overlap
+the next CPU instructions. In [Accu64 RSB1](https://github.com/rcombs/Accu64/blob/165a09e81f4a26b0ef8cfff1f70ca0d927dbdf70/docs/qualification/rsp-execution.md#L1853-L1899)
+the opening MFC0, NOP, SW and SYNC take two Count, including when an
+ALU instruction replaces the store. A [HALT release](https://github.com/rcombs/Accu64/blob/165a09e81f4a26b0ef8cfff1f70ca0d927dbdf70/docs/qualification/rsp-execution.md#L486-L495)
+between Count reads with only SYNC takes one or two Count.
+
+Allow the next SP_STATUS word read to start its usual service no
+earlier than six CPU clocks after the most recent such store. Include
+commands that leave the bits unchanged. Use the RCP admission phase
+at that later clock. In the [warm routes](https://github.com/rcombs/Accu64/blob/165a09e81f4a26b0ef8cfff1f70ca0d927dbdf70/src/fixture_rsp_vector_dma.S#L587-L616)
+the direct LW follows SW by three clocks, or five with the branch and
+slot on return from a detour. The extra waits of three and one put
+the MFC0/LW interval at 26–27 and 24–25 clocks, matching 13–14 and
+12–13 Count. One more independent instruction restores the isolated
+11–12 Count. This delay changes response timing only. It does not
+defer the register update or resample its value.
+
+Those are absolute return windows. On the direct route the model
+adds exactly three clocks over a no-store control starting at the
+same phase, or one to two Count. The hardware comparison against
+the corresponding controls reaches an extra three Count. The model
+does not reproduce that full range.
+
+Mirrors use the same port. Narrow and doubleword stores retain the
+base wait. SP_DMA_BUSY reads and RSP MTC0 commands do not participate.
+The window between the measured spacings, consecutive commands and
+the extension to cold code or other word commands are model choices.
+The [one-shot observations](https://github.com/rcombs/Accu64/blob/165a09e81f4a26b0ef8cfff1f70ca0d927dbdf70/docs/qualification/rsp-execution.md#L1996-L2023)
+constrain which DMEM stores and BREAK effects are visible. They leave
+the internal release and forced HALT edges unresolved.
+
+The [HFP1 spacing sweep](https://github.com/rcombs/Accu64/blob/165a09e81f4a26b0ef8cfff1f70ca0d927dbdf70/docs/qualification/rsp-execution.md#L2042-L2077)
+still distinguishes the model from hardware. The warm path from
+release to forced HALT takes 6–21 CPU clocks. Its endpoints differ
+by ten RSP ticks, so a linear worker with one store every two ticks
+would complete five more stores at the last cut. Hardware reports
+only three between the extremes (3–6). A constant shift of the
+HALT edge cannot account for that spread.
+
+Local loads keep the same cost while the RSP runs, and before a
+transfer's first beat or after it retires (BUSY clear). In the DSV5
+CPU-local subset of
+[Accu64 ISD1](https://github.com/rcombs/Accu64/blob/165a09e81f4a26b0ef8cfff1f70ca0d927dbdf70/docs/qualification/contention.md#L34-L44), with the RSP running and an RSP-issued
+eight-byte read in flight, a KSEG1 DMEM LW followed by SYNC took 13–14
+Count more than a NOP at programmed taps before the beat (BUSY, old
+word) and after it (clear). The model gives 27–28 ticks, 13–14 Count. In
+the qualified no-DMA arm of #1040, with the RSP running, a DMEM load and
+a dependent instruction took 15–16 Count; one unqualified cold boot of
+that fixture recorded 38. The interlock while the RSP runs is
+inferred.
+
+During a moving transfer a CPU read can wait much longer. In
+[#1040](https://github.com/rcombs/Accu64/blob/165a09e81f4a26b0ef8cfff1f70ca0d927dbdf70/docs/qualification/rsp-dma.md#L1114-L1146) a DMEM load at the +128 Count checkpoint of an
+RSP-issued 2 KiB read took 132–133 Count, against 15–16 without DMA,
+and returned with BUSY clear for a single transfer. With a chain of 256
+512-byte successors it took just as long and returned with BUSY and FULL
+set. The [revised sampler](https://github.com/rcombs/Accu64/blob/165a09e81f4a26b0ef8cfff1f70ca0d927dbdf70/docs/qualification/rsp-dma.md#L1193-L1218)
+recorded 127–128 Count early and 74–92 for the chain at +2,048.
+In [DLG1](https://github.com/rcombs/Accu64/blob/165a09e81f4a26b0ef8cfff1f70ca0d927dbdf70/docs/qualification/rsp-dma.md#L1220-L1277)
+even a word outside the DMA destination waited. In
+[#1043](https://github.com/rcombs/Accu64/blob/165a09e81f4a26b0ef8cfff1f70ca0d927dbdf70/docs/qualification/rsp-dma.md#L1060-L1098)
+an overlapping read could return the primary payload before the queue drained.
+
+Model one owner at a time. After the first inbound DMEM beat, an
+uncached CPU data read of DMEM waits until that request's final beat,
+including gaps between rows. Sample the word before the successor's
+first beat. Charge the ordinary load cost and any use interlock once.
+The order within the handoff and the extension from RSP-issued RD_LEN
+and CPU LW to CPU-issued transfers and the other supported reads of
+that word port are inferences. Leave stores, IMEM and outbound DMA
+alone. Fetches during RSP execution or SP DMA keep the base uncached
+cost without evidence.
+
+Check translation, alignment and Watch before waiting. Save the fetched
+instruction and its fetch cost, since DMA can change even that word.
+Keep the PC, delay slot and operands live until the grant. Each waiting
+tick clocks timers, devices, DMA and the RSP as in a CPU stall. An event,
+draw or refused RSP tick can split the wait, including on the last beat.
+Resume the load ahead of interrupts and new dispatch. The destination
+changes only at retirement.
+
+`boot::tests::sp_dmem_read` checks data and order at individual cuts.
+`sp_dma_timing` uses a warm Count observer for the early and late contrasts.
+The [#1040 bands](https://github.com/rcombs/Accu64/blob/165a09e81f4a26b0ef8cfff1f70ca0d927dbdf70/src/rdp_end_extensions.c#L4470-L4489)
+are broad. Exact launch, STATUS and read timing remain open. In particular
+the model clears BUSY on the last beat, so it cannot reproduce ISD1's
+single-beat transition tap (new word and a 27–28 Count excess over the
+NOP near the BUSY sample). The full IPL3 sequence remains unqualified.
 
 [Accu64 #1531](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/qualification/rdp-commands.md#L3036-L3062)
 measured 26–27 CPU clocks for a warm
@@ -2315,6 +2575,45 @@ phase, counter registers, mirrors and other word loads are inferred.
 Keep sampling at issue. The measurements leave the sample offset
 within LW open. Active SP DMA can extend the observed window to
 31 clocks. That contention remains unmodeled.
+
+[Accu64 #1400](https://github.com/rcombs/Accu64/blob/187ab6bcfa9510d634246ff8f3a8b407c425f6f1/docs/qualification/timing-state.md#L5-L63)
+contrasted warm VI and MI reads with matched ALU arms on two NTSC
+boots, with scanout off or the aperture closed. Two producer slots
+precede a middle Count read, two NOPs and an ADDU of both slots. With
+the format off, one VI_CURRENT or VI_WIDTH read in either slot added
+a median 10–12 Count, up to 13 in single samples, and two added 21–22. One MI_VERSION read added 5–6 and two
+added 11–12. Moving the ADDU next to the reads added 0–1, and 0–2 in
+one VI_WIDTH cell. [Accu64 #1401](https://github.com/rcombs/Accu64/blob/187ab6bcfa9510d634246ff8f3a8b407c425f6f1/docs/qualification/ai.md#L298-L329)
+stamped Count after the producer. One AI_LEN or AI_STATUS read added
+10–11 Count, with one 13-Count sample.
+[Accu64 #559 v1](https://github.com/rcombs/Accu64/blob/165a09e81f4a26b0ef8cfff1f70ca0d927dbdf70/docs/qualification/si.md#L437-L471)
+bracketed warm SI_STATUS reads between MFC0 stamps with a dependent
+OR. They took 12–15 Count across the sweep, and −1 to +2 Count more
+behind a posted PIF write than idle. Accu64 RDO1 measured a DPC read
+in the same bracket at 12–13 Count, 12–15 in unscored pilots. The
+model gives 12–13 there, the low part of the SI band.
+
+VI, AI and SI reads use the DPC service of 14 RCP clocks with the same edge
+rounding. No whole number of RCP clocks with that rounding fits both
+MI bands at every phase. Seven gives two reads 10 Count at one phase,
+and eight gives one read 7. MI reads take a fixed 11 CPU clocks, the
+only fixed cost that gives both observed one-read values. Neither 11
+nor 12 reproduces the observed two-read 12. Each read adds the load
+interlock for an immediate consumer. `boot::tests::rcp_reads` checks
+the slot, pair and adjacent contrasts on that schedule at all six CPU
+and Count phases. The fixed VI_CURRENT and AI_STATUS poll skips
+charge each iteration the phase-dependent cost that stepping would,
+and so does the SI_STATUS poll skip.
+
+Extending the result to the other VI and AI registers, SI_DRAM_ADDR,
+SI reads during an SI DMA, mirrors, the other MI registers, LWU and LWC1 is an inference. LL, LWL
+and LWR keep the base cost. AI reads cost the same while a buffer
+plays, as #1401 found in its enabled-active arm. Reads coincident with
+an AI RDRAM fetch were not targeted. Visible scanout and SP DMA
+contention, the SI posted-write difference and the individual longer
+reads in the captures remain unmodeled. PI register reads keep the
+base cost. Pinch64 cites no capture of their read service, so the RCP
+service is not extended to them by analogy.
 
 The [Accu64 #1524 console runs](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/qualification/cpu.md#L1319-L1365)
 measured 2,300 Count for a [warm loop](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/cpu.md#L395-L424)
@@ -2365,6 +2664,25 @@ adds 128 clocks hot and only a few clocks cold. A row change **and**
 replacement of a valid clean line retains the 41-clock estimate. The
 interleaved timing does not reproduce the measured means for the
 8 KiB conflicts in nemu64-test.
+
+[Accu64 IRB1](https://github.com/rcombs/Accu64/blob/6a09a8d557ec492ae14854cdc2965377d8167a75/docs/qualification/cpu.md#L2339-L2369)
+compares a register copy with an immediate independent SW and reload
+after LW. One more backedge NOP keeps the register loop within one
+Count of the warm spill loop. After subtracting each warm control,
+removing the spill saves 46–49 Count when only the first load misses,
+versus a difference of −1…+2 Count when only the last misses. Across
+32 records the first result implies about three CPU clocks per miss.
+
+Charge those three clocks with a clean RDRAM LW refill, including an
+invalid index, when the next resident instruction is an independent
+SW hitting a different data-cache index. Inspect the selected successor
+after a delay slot. Require both instructions in the kernel I-cache
+and the store aligned, cached and unwatched. Do not fetch, write or
+deliver a future fault. The ordinary SW-to-load interlock still applies.
+The exact split between instructions and extension beyond the measured
+schedule are inferred. [DTI1](https://github.com/rcombs/Accu64/blob/6a09a8d557ec492ae14854cdc2965377d8167a75/docs/qualification/cpu.md#L1812-L1829)
+shows that scanout can reduce the spacing effect. The model has no
+corresponding overlap with a display fetch.
 
 A store that allocates a line also reads the row. In [Accu64 #1490](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/qualification/memory.md#L340-L384)
 an isolated byte store with a clean victim adds 45 CPU clocks both with
@@ -2551,12 +2869,15 @@ step normally to charge the extra load interlock. A loop waiting for
 VI_CURRENT to equal an immediate can advance under the same conditions
 with an uncached word load, XORI, branch on nonzero and NOP. The next
 VI line always bounds that wait, including when interrupts are masked.
-Each iteration advances time by 42 ticks and Random by four retirements.
+Each iteration advances time by 26 or 27 ticks, from four issue ticks,
+the VI read service at its phase and the XORI interlock, and Random by
+four retirements.
 
 A full AI FIFO can hold a cached kernel loop at the uncached AI_STATUS
 load, BLTZ and NOP. The complete sign-extended word must match the
-destination register. Each iteration advances time by 41 ticks and
-Random by three retirements. The next audio sample bounds the wait.
+destination register. Each iteration advances time by 25 or 26 ticks,
+from three issue ticks, the AI read service at its phase and the BLTZ
+interlock, and Random by three retirements. The next audio sample bounds the wait.
 
 These status waits require an idle RSP and no SP DMA, or a local RSP
 lead that already covers all elapsed ticks including stalls. A load
@@ -2582,15 +2903,28 @@ only if the path returns to its entry with the same registers, Status,
 COP0 write latch and resident data, including dirty bits. Simulate
 overlapping stack accesses on copies of the lines. With the RSP and SP
 DMA idle and no local lead, aligned KSEG1 LW can also read SP_STATUS,
-SP_PC, DMEM and IMEM. The register waits and the shorter local waits
-retain their different load interlocks. Exclude side effects such as
-the semaphore read.
+SP_PC, DMEM and IMEM. SP_PC retains its base wait. For SP_STATUS and
+the local loads, track load interlocks and compute the issue clock
+of each read for all three possible starting phases. Whole iterations
+can differ in length. When a phase repeats, the sequence of costs
+repeats too. Decline a loop that reads SP_STATUS while a recent CPU
+command could still delay the first read. Skip only complete iterations.
+Use the final iteration's start and phase for a stored timestamp.
+Exclude side effects such as the semaphore read.
+
+While the RSP has already clocked a run of local instructions, the
+same proof can cover shorter loops too. Require at least one aligned,
+unwatched KSEG1 LW of SP_STATUS and decline all other uncached reads.
+No local tick changes that register. Stop by the last clock covered by
+the lead, including all CPU stalls. The next RSP issue could be BREAK,
+a status write or a DMA start. An instruction that needs SP memory or
+the RSP PC still takes the ordinary path with replay.
 
 A short caller may start with an immediate argument and return from a
-JAL directly to the loop branch. The link suggests when to inspect the
-body. If a caller fails the check, the same request may defer a retry
-at that PC. Ordinary execution continues. Each successful skip needs a
-fresh proof.
+JAL directly to the loop branch, or test the result first during a
+local lead. The link suggests when to inspect the body. If a caller
+fails the check, the same request may defer a retry at that PC.
+Ordinary execution continues. Each successful skip needs a fresh proof.
 
 On the timed CPU, a Count sample can bound this proof. For
 `SUBU r, deadline, r` followed by `BLEZ r`, the signed word difference
@@ -2600,7 +2934,8 @@ overwrite the sampled register and the branch slot must replace the
 difference with a constant. This leaves no delayed Count writeback.
 
 One dirty cached word may change. An independent MFC0 Count can feed
-a single SW before its destination is overwritten. Reject any other
+a single SW after a gap and before its destination is overwritten.
+Leave an adjacent SW of the sample to ordinary issue. Reject any other
 use of the sample, any surviving sample or any other access to the word
 on the path, even before the store. That earlier access could see the
 previous iteration's write. Recompute the final stored value at the
@@ -2661,16 +2996,57 @@ libultra boots that call `osContInit` before `osCreateViManager` need guest
 time past 500 ms at that check, which one tick per retirement does not
 reach.
 
-The access is made at the instruction's own tick, which retires it as
-before. The stall ticks follow before the next instruction issues: Count,
-devices, DMA and the CPU-clocked RSP advance through them, Random does not,
-and no interrupt is taken until they end. A request can stop between stall
+Most accesses occur at retirement and stall the next issue.
+Instruction refills before MFC0 Count can delay the read itself.
+Count, devices, DMA and the CPU-clocked RSP
+advance through stall ticks. Random stays fixed and interrupts wait
+until service ends. A request can stop between stall
 ticks, and the owed count is guest state. An instruction that faults or
 stops before effects incurs no memory stall. An instruction-cache line
 filled for an instruction that then takes an exception stays filled, uncharged.
 CACHE operations outside the table add no stall of their own. A failed
 SC that makes no access charges nothing. Run budgets and reports count
 retirements, not stall ticks. Other profiles keep one tick per retirement.
+
+While the CPU owes [stall ticks](../crates/pinch64-core/src/reference.rs)
+and SP DMA is active, reference execution and native fallback can
+service the transfer through a request event, strictly before the
+next device or Compare deadline. Every CPU tick still advances DMA
+before any due RSP issue. Only beats need the current RDRAM mapping.
+Even a countdown tick invalidates RI read history. A local issue
+fetches its word after DMA, so it sees an IMEM write on the same tick.
+Return to ordinary RSP service for a nonlocal word or the last beat.
+A failed RSP issue remains owed without repeating the DMA tick.
+Integer IR continues to step one CPU tick at a time.
+
+Inside that service or a cached CPU wait, the RSP can repeat a
+[busy poll](../crates/pinch64-core/src/rsp.rs) while its code and
+the busy bit are stable. Start at MFC0 of SP_DMA_BUSY into a nonzero
+register with no history, wait or owed word in the pipeline and
+single-step off. A lap sets the flag its last issue leaves. Check the live
+IMEM words for BNE of that register against zero in one of two loops.
+
+- Outside a slot, BNE returns to the read and has a NOP slot.
+  The read, two interlock cycles, branch, slot and taken-branch idle
+  cycle take nine CPU ticks for three issues.
+- In a taken slot, the saved target must be the preceding word,
+  a BNE back to itself. The read, taken-branch idle cycle, one
+  interlock cycle and branch take six CPU ticks for two issues.
+  The same slot is then due with the same target.
+
+Fit whole laps within the CPU window and strictly before the current
+row's final beat, accounting for the phase of the five-beat pattern.
+Inbound IMEM transfers, partial laps and the fallthrough slot when
+the branch sees zero use ordinary issue.
+
+After the first tick of a poll, DMA can advance its countdown and
+transfer consecutive beats together when no other master can observe
+the intermediate bytes. Require a contiguous DMEM span and stable
+identity mapping over installed RDRAM. Keep the residual countdown,
+DMEM ownership, hidden bits and audio observations of every write.
+Use individual beats for bank wraps, IMEM, mapping exceptions and
+row transitions. The next RSP issue still sees its own tick's DMA
+first.
 
 On the timed CPU, reference execution and native fallback can
 [retire a run of resident instructions](../crates/pinch64-core/src/reference/resident.rs)
@@ -2722,6 +3098,7 @@ memory and RSP state. They include MFC0 from SP registers 0–7, including
 the semaphore test and set, and MTC0 to the two DMA address registers and
 the semaphore. Length writes start DMA and status writes can halt or
 signal, so both require a full tick, as do all DPC moves and BREAK.
+A local word that pairs with one of these also waits for that full tick.
 
 A CPU read of SP_STATUS, including through a mirror, sees the same bits
 throughout a lead. No local issue can change HALT, BROKE, DMA state,
@@ -2740,27 +3117,69 @@ registers. Active SP DMA still prevents entry. Ordinary stepping handles
 the next external RSP issue, including BREAK and any resulting interrupt.
 Integer IR stays in lockstep as the oracle for this equivalence.
 
-Under the CPU clock, scalar-unit interlocks use RSP ticks without issuing:
+Under the CPU clock, an RSP tick issues one instruction or a pair, and
+pipeline waits use ticks without issuing:
 
+- A scalar-unit (SU) instruction and a vector-unit (VU) instruction at
+  the next PC issue together, in either order, when the second neither
+  reads nor writes a vector register or vector control flag that the
+  first writes. SU covers scalar work, loads, stores, LWC2/SWC2 and the
+  COP0/COP2 moves. For pairing, CFC2 and CTC2 use the low two bits of
+  the encoded control index. Indices 2 and 3 both access VCE, but only
+  index 2 conflicts with the VCE mask of VCH, VCL or VCR. This follows
+  the pinned [ares operand table](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/rsp/decoder.cpp#L25-L27).
+  The console timing checks below do not distinguish those indices.
+  Two false conflicts also prevent pairing. VNOP cannot follow an MTC2
+  or LTV that writes the register in VNOP's VD field in the same tick.
+  VMOV and all VRCP and VRSQ variants cannot follow a write to the
+  register in their VS field in the same tick.
+  A branch, jump or BREAK never starts a pair, but can complete
+  one, and the next issue is alone: a delay slot, or after BREAK the
+  first issue of the next task, even across a halt or a new SP_PC. So
+  is the first issue after a taken slot when its PC is an odd word.
 - A result from a scalar load, MFC0, MFC2 or CFC2 delays an instruction
   that reads it by two ticks when it issues in the next cycle, and by
   one tick when it issues one cycle later. Interlock and idle cycles
   count as cycles. ALU results and links bypass.
-- A store, a vector store or a COP0/COP2 move waits while the instruction
+- A vector register written by an issue delays a read of it, including
+  by a vector store or MFC2, by three, two or one ticks in the next three
+  cycles. Vector control flags and the accumulator add no wait.
+- A store, a vector store or a COP0/COP2 move waits while the issue
   two stages back was a load or a COP0/COP2 move.
 - The delay slot of a taken branch is followed by one idle tick.
 
-The interlock elapses before the dependent instruction issues. Idle ticks
-are dropped when the RSP halts, and a new SP_PC restarts the check. The
-issue history, the idle count and the taken-slot flag are guest state:
-when any of them is set, the digest appends `SPPL`, a zero, three stages
-of a load flag and a 32-bit late-write mask, the idle count, the
-interlock-paid flag and the taken-slot flag, with big-endian masks.
+The waits apply in that order to the whole issue and elapse before it.
+The pair's first instruction executes first. If the second is refused,
+the first stays committed and the retry issues only the second, in the
+same tick. Single-step issues one instruction. Idle ticks and an owed
+second instruction are dropped when the RSP halts, and a new SP_PC
+restarts the wait. The issue history, the idle count, the wait-paid,
+owed-second, after-taken-slot and after-branch flags, and the
+taken-slot flag are guest state: when any of them is set, the digest
+appends `SPPL`, a zero, three stages of a load flag, a 32-bit late GPR
+mask and a 32-bit vector-write mask, then the idle count and the five
+flags in that order, with big-endian masks.
 The manual test driver counts instructions and keeps no history. These
 rules follow the
-pinned ares [pipeline](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/rsp/rsp.hpp#L163-L261),
-[operand table](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/rsp/decoder.cpp) and
-[branch epilogue](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/rsp/rsp.cpp#L49-L104).
+pinned ares [pairing check and pipeline](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/rsp/rsp.hpp#L154-L261),
+[operand table](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/rsp/decoder.cpp),
+[issue loop and branch epilogue](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/rsp/rsp.cpp#L49-L104).
+Ares runs the second instruction of a pair after a self-halting MTC0
+as well. Pinch64 follows it. Pinch64 charges a wait before the issue,
+where ares charges it after, so the waiting instruction's effects reach
+the CPU up to three RSP clocks later than in ares. Total clocks are the
+same, and no console evidence separates the two.
+
+Accu64 RVI1 console captures confirm the pairing and vector waits. Its
+twelve [resident loop bodies](https://github.com/rcombs/Accu64/blob/2546d50423723e879ed77f3d6879a3136830b1e9/src/fixture_rsp_vector_issue.S)
+run 512 times before a SIG0 write. The [signed differences](https://github.com/rcombs/Accu64/blob/2546d50423723e879ed77f3d6879a3136830b1e9/docs/qualification/rsp-execution.md#resident-vector-issue-and-local-dependencies)
+put a mixed scalar/vector body about eight clocks per iteration ahead
+of a scalar body, a dependent VMADN/VMADH body 24 behind an
+independent one, and an LQV used by the next word four behind a spaced
+use. Reversed orders take the same time.
+`rsp::issue_timing_tests` runs the same worker and bodies on the CPU
+clock and checks each difference against the console interval. It also
+checks that local windows with blocks reach the same state.
 
 They matter for the X105 IPL3. Its RSP stage waits for the CPU to
 release SP_SEMAPHORE after the 1 MiB game-code PI DMA, giving up after
@@ -2770,11 +3189,7 @@ four without them. The four-cycle loop gives up before the modeled DMA
 completes, and the game later finds the RDRAM words that the stage
 should have written missing. See the
 [N64-IPL decomp](https://github.com/decompals/N64-IPL/blob/928f59089c18a95cbffa59938a18fa6032c5d78c/src/ipl3.s).
-Vector-register dependencies, dual issue and simultaneous bus
-arbitration need separate timing evidence. Because the model only adds
-cycles, vector-heavy microcode runs longer than the pinned ares model
-where ares would dual-issue, and shorter where ares would stall on a
-vector register.
+Simultaneous bus arbitration needs separate timing evidence.
 
 Both CPUs can set and acknowledge the latched SP interrupt with
 SP_STATUS and control InterruptOnBreak. BREAK sets the interrupt only
@@ -2809,8 +3224,12 @@ registers expose active and queued state. Writes to the read-only DMA_FULL
 and DMA_BUSY mirrors retire without changing the transfer or queue on
 both the CPU and RSP COP0 paths. Reprogramming a full queue remains uncovered.
 
-The reference publishes one eight-byte DMA beat per two VR4300 ticks,
-counting the retirement tick of a CPU start store. Cold-cartridge memory
+A transfer started from idle publishes its first eight-byte beat 25
+VR4300 ticks after the length write, counting the retirement tick of a
+CPU start store. Later beats of a row follow five per nine ticks (see
+below). A row's first beat comes at least 19 ticks after the previous
+row's first beat and two after its last. A queued successor follows the
+same rule, which is an inference. Cold-cartridge memory
 stall ticks also advance DMA without retiring an instruction. Each beat
 uses physical RDRAM and becomes visible after any CPU instruction's
 effects on that tick. SP DMA follows PI DMA when both are due on the same
@@ -2828,9 +3247,65 @@ exercise alignment, row counts and bank wrap through completion. The
 provides a register and transfer comparison and publishes whole rows at
 its own scheduling boundaries. The pinned paraLLEl-RSP integration
 helper clips bank-crossing lengths and completes DMA synchronously, so
-it cannot provide the timed guest transfer. The reference cadence, queue
-handover, simultaneous local-memory access and bus arbitration have no
-cycle-accurate qualification.
+it cannot provide the timed guest transfer.
+
+The start and row cadence come from RSP-issued console captures with
+scanout off. In [Accu64 SBR1](https://github.com/rcombs/Accu64/blob/165a09e81f4a26b0ef8cfff1f70ca0d927dbdf70/docs/qualification/contention.md#L81-L160),
+an RSP DMEM load after an eight-byte RD_LEN returned the old word at
+gap 15 and the new word at gap 16 in every observer order. Gap zero is
+the first instruction after RD_LEN. In [ISR1](https://github.com/rcombs/Accu64/blob/165a09e81f4a26b0ef8cfff1f70ca0d927dbdf70/docs/qualification/contention.md#L5-L79)
+the earliest new word was also at gap 16, except gap 15 for the
+bracketing observer with SET_SIG3 (a STATUS write) three slots before
+the load, and old words still appeared as late as gap 22. ISD1 and DSV6
+use a different harness and saw it at gap 18 only for the bracketing
+observer with that STATUS write, and gap 19 otherwise with DRAM_ADDR
+adjacent or SET_SIG0 between (DSV6 matches ISD1's SET_SIG0 row). In
+ISD1 a NOP between DRAM_ADDR and RD_LEN moved both by two slots (gaps
+20 and 21).
+The model uses gap 16 and does not model the observer, STATUS-write or
+schedule effects.
+In the [fixed-address row geometry](https://github.com/rcombs/Accu64/blob/165a09e81f4a26b0ef8cfff1f70ca0d927dbdf70/docs/qualification/rsp-dma.md#L497-L552),
+2,048 bytes as 256 eight-byte rows took 2,013–2,355 Count longer than
+one row across queue and observer choices. With Cause-only sampling 32
+rows of 64 bytes took 6–110 Count longer. Four 512-byte rows overlapped
+one row. The model's 19-tick row cadence fits these contrasts. The
+fixture's queued arm, an eight-byte write queued behind the 2 KiB read,
+overlapped the read alone. One trailing beat after 256 x 8's last
+eight-byte row only weakly bounds the inferred successor rule.
+
+Within a row the beats come two ticks apart, except that every fifth
+interval is one tick: five beats per nine ticks, about 1.8 ticks per
+beat. A 64-beat row saves 12 ticks over two ticks per beat.
+[#1038](https://github.com/rcombs/Accu64/blob/165a09e81f4a26b0ef8cfff1f70ca0d927dbdf70/docs/qualification/rsp-dma.md#L1355-L1391) totals over 1,024 rounds give about 71.4 Count
+per drained 512-byte in-page read. The test harness replicates that
+read, but its RSP BUSY poll lap is nine ticks (4.5 Count), so it only
+rejects rates more than one lap away: two ticks per beat gives 77, the
+five-beat pattern 72–73. [#1040](https://github.com/rcombs/Accu64/blob/165a09e81f4a26b0ef8cfff1f70ca0d927dbdf70/docs/qualification/rsp-dma.md#L1114-L1146) bounds the rate from
+the other side. At its +2,048 checkpoint the chained arm still had 223
+of 256 successors to offer when its load bracket closed, at most +2,152
+Count from the pre-release launch Count. The RSP offers a successor only
+when FULL clears, so the 2 KiB primary and 31 512-byte successors, 2,240
+beats, had finished within 4,304 ticks: under about 1.91 ticks per beat,
+before any setup or row handoff. Two ticks per beat would leave about
+225 successors to offer there; the five-beat pattern leaves 222–223. The
+model's 1 x 2,048 transfer takes 484 ticks, about 242 Count, from the
+length write. In [#1039](https://github.com/rcombs/Accu64/blob/165a09e81f4a26b0ef8cfff1f70ca0d927dbdf70/docs/qualification/rsp-dma.md#L1279-L1300) an in-page read is about 64
+Count longer than the NOP arm from release to IP2, which points to a
+faster beat still. The load contrasts above do not reproduce either
+complete program or reconcile them. The console's Cause-only read-arm
+release-to-IP2
+band for 1 x 2,048 is 273–330 Count, but its values are first Cause
+samples at a 64-Count cadence, so 273 only bounds the IP2 edge from
+above. `boot::tests::sp_dma_timing` checks the SBR1 gap, the row
+contrasts and the #1038 read at six CPU phases, and `sp_dma`'s unit test
+pins the beat schedule.
+
+A CPU-issued transfer uses the same constants without its own
+calibration. The CPU-primary [#1429 contrasts](https://github.com/rcombs/Accu64/blob/165a09e81f4a26b0ef8cfff1f70ca0d927dbdf70/docs/qualification/rsp-dma.md#L588-L628)
+fit 256 x 8 but put 32 x 64 above the model. Scanout contention (SBR1's
+first new word moves to gap 21 with live VI), RDRAM layout and page
+seams, refresh and arbitration beyond the CPU DMEM read hold remain
+unmodeled (see the SP local memory costs after the uncached stall table).
 
 The CPU's word access to SP_SEMAPHORE and the RSP's MFC0/MTC0 for
 COP0 register 7 share one bit. A read returns the previous bit and
@@ -2964,6 +3439,15 @@ aligned 16-byte block, with loads truncating at the vector end and
 stores wrapping the vector source selector. See
 [RSP CPU Core revision 5539](https://n64brew.dev/wiki/Reality_Signal_Processor/CPU_Core?oldid=5539)
 and the pinned paraLLEl-RSP comparison.
+
+LPV and LUV scale the signed displacement by eight. The source is a
+16-byte window beginning at the effective address rounded down to eight
+bytes. Start at the address within that window minus the vector element,
+wrapping within the window. Read eight consecutive bytes, wrapping DMEM
+itself at 4 KiB. Each byte replaces a whole lane after a left shift of
+eight bits for LPV or seven for LUV. See the pinned
+[load probes](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/rsp/op_vector_loads.rs#L456-L542)
+and the [packed transfer cases](../crates/pinch64-core/tests/rsp_reference.rs).
 
 #### PI and cartridge saves
 
@@ -3261,7 +3745,7 @@ The cartridge profile connects the RDP command interface (DPC) at
 START_PENDING; a DPC_START written while START_PENDING is ignored. DPC_END
 starts the pending transfer when none runs, even under FREEZE, marks
 END_PENDING while one runs, and otherwise extends the last transfer.
-DPC_CURRENT equals DPC_END after a transfer. DPC_STATUS writes set or clear
+DPC_CURRENT reaches DPC_END after a transfer's command intake (below). DPC_STATUS writes set or clear
 XBUS, FREEZE and FLUSH. The [pinned nemu64-test RDP
 cases](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/rdp/mod.rs)
 settle what the interface page leaves open: the ignored second START, END
@@ -3269,22 +3753,31 @@ under FREEZE clearing START_PENDING without setting END_PENDING, and the
 status words of a started transfer and of one finished by SYNC_FULL. XBUS
 selects SP DMEM, with wrapping offsets, instead of RDRAM; RDRAM reads use
 the RI chip map. Command fetch runs to END in the register write that
-allows it. SYNC_FULL raises MI source 5 on completion of preceding modeled
-work, immediately if none remains. PIPE_BUSY and START_GCLK span from the
-start of a transfer, including an empty one, through SYNC_FULL completion.
-CBUF_READY reads 1. As in ares, this extrapolates to the power-on state
-because the pinned cases show the bit only from a transfer's start on.
-TMEM_BUSY, CMD_BUSY and DMA_BUSY read 0. The model does not resolve
-individual command stages.
+allows it. Each framed command takes four guest CPU ticks to issue after
+the preceding work finishes. PipeSync, fill-cycle rectangles and texture
+uploads can add service. SYNC_FULL drains for 116 more ticks and raises
+MI source 5 when that ends, never at the END store itself. Later commands
+wait for the drain. PIPE_BUSY and START_GCLK span from the start of a
+transfer, including an empty one, through SYNC_FULL completion.
+CBUF_READY reads 1 when idle. As in ares, this extrapolates to the
+power-on state because the pinned cases show the bit only from a
+transfer's start on. TMEM_BUSY follows a window around each modeled 16-bit
+upload, and DMA_BUSY, CBUF_READY and CMD_BUSY follow the intake and the
+command times (below). The model does not resolve other individual
+command stages.
 FREEZE defers fetches for a started transfer or frozen extension until it
 clears. PIPE_BUSY and START_GCLK during FREEZE extrapolate from the
 unfrozen observations in the pinned cases. While FREEZE holds
 unfetched commands, hardware may fetch ahead, and how far is unqualified.
 Reads there, from the CPU and from RSP `$c10`/`$c11`, report this model,
 which fetches nothing while frozen: DPC_CURRENT is the first unfetched
-address, and DPC_STATUS reads FREEZE, the pending bits, CBUF_READY, and
+address, and DPC_STATUS reads FREEZE, the pending bits, and
 PIPE_BUSY and START_GCLK as modeled (set from a transfer's start until
-SYNC_FULL), with TMEM_BUSY, CMD_BUSY and DMA_BUSY clear. The
+SYNC_FULL), with CMD_BUSY, DMA_BUSY and TMEM_BUSY set, and CBUF_READY
+clear, only for work scheduled before the hold, which FREEZE does not
+stop (unlike the upload in Accu64 TFR1). Accu64 #1144 reads CMD_BUSY set
+(`062`, `0E2`) for a frozen END-only offer that hardware fetched while
+frozen. The
 [pinned ares RDP](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/rdp/io.cpp)
 also fetches nothing while frozen and reports CURRENT unchanged and DMA_BUSY
 and its buffer-busy bit clear. It sets PIPE_BUSY and START_GCLK only on
@@ -3313,9 +3806,10 @@ bit 9 sets its origin to the current sampled clock. The CPU samples before
 retiring its access, and the RSP samples the current shared guest time.
 DPC_PIPE_BUSY counts nominal RCP cycles with the modeled PIPE_BUSY status
 set, up to SYNC_FULL. Its clear at status bit 7 zeros the accumulated count
-while keeping the active interval. DPC_CMD_BUSY and DPC_TMEM_BUSY read zero
-because the upload-to-interrupt estimate cannot locate the activity
-intervals of those units. Their status clears leave the values at zero.
+while keeping the active interval. DPC_TMEM counts nominal RCP cycles with
+TMEM_BUSY set, and status bit 6 restarts it from zero, also inside a busy
+window. DPC_CMD_BUSY reads zero: no counter evidence fixes it against the
+modeled CMD_BUSY interval, and its status clear leaves it at zero.
 The RSP reads these same counters through COP0 registers 13–15 at the
 shared guest time. CPU word stores to DPC_CLOCK retire without changing
 the clock origin or starting a transfer. The pinned
@@ -3323,17 +3817,16 @@ the clock origin or starting a transfer. The pinned
 writes an earlier value and accepts a 24-bit clock delta from 0 to 100.
 It uses the CPU bus. RSP COP0 writes to CLOCK remain unsupported.
 Counter state survives restore and depends only on guest time.
-Fetch latency, raster time and counter accuracy during unqualified
+General memory contention, raster timing and counter accuracy during unqualified
 fetch progress remain outside this model. See [RDP interface rev. 5765](https://n64brew.dev/wiki/Reality_Display_Processor/Interface?oldid=5765).
 
-**Texture uploads and completion.** On a 16-bit Set Texture Image,
-LoadBlock and LoadTile add guest CPU clocks to the later of the issue tick
-and the last upload deadline. The CPU samples before retirement, the RSP at
-its shared tick. LoadBlock has one row of integral S coordinates. LoadTile
-uses the integral parts of the S and T endpoints. Each span is inclusive.
-Skip the timing estimate for reversed extents, transfers larger than TMEM
-after row padding, other image sizes and TLUTs. Command framing, renderer
-work and memory effects still apply.
+**Texture uploads and completion.** On a 16-bit Set Texture Image, LoadBlock
+and LoadTile add guest CPU clocks after their own command time. The CPU
+samples before retirement, the RSP at its shared tick. LoadBlock has one row
+of integral S coordinates. LoadTile uses the integral parts of the S and T
+endpoints. Each span is inclusive. Skip the timing estimate for reversed
+extents, transfers larger than TMEM after row padding, other image sizes and
+TLUTs. Command framing, renderer work and memory effects still apply.
 
 For a row of `w` doublewords (four texels per word, rounded up) and `h`
 rows, use `32 + 5*w*h + 9*(h-1) + 27*extra` ticks. Here `extra` counts the
@@ -3359,15 +3852,188 @@ MI.DP over a matched no-load list.
   traffic, format-specific anomalies and active FREEZE stalls remain
   unqualified. FREEZE still holds fetch only.
 
+The command time and drain come from [Accu64
+8dd51ed](https://github.com/rcombs/Accu64/blob/8dd51ed714a91d6433e3308465411640b1952449/docs/qualification/rdp-texture.md).
+LBI1 and LIA1 lists hold 128 commands: Set Texture Image, LoadSync, one
+upload, NoOps and a final SyncFull. With scanout closed, raw MI.DP follows
+END by 1,252–1,357 Count for a 3,200-byte RGBA16 LoadBlock, 867–972 for
+2,048 bytes, 579–684 for a 1,024-byte IA16 block and 964–1,069 for a
+2,048-byte IA16 block. Less the upload estimate above, all four leave
+616–632 ticks for the commands and the drain. With VI stopped, SFR1 raises
+raw MI.DP 54–76 Count after END for a bare FullSync and for NoOp, NoOp,
+FullSync, and RFO1 57–80 Count for a FullSync from a CPU END. At four ticks
+per command these bound the drain to 110–120 ticks. Solved jointly, the
+brackets allow 3.71–4.08 ticks per command, so four is the only whole value.
+Pinch64 uses a 58-Count drain. In LBI1 the no-upload LBC1 and LBL1 masks
+refill past 240 bytes at 58–98 Count, as 30 commands at four ticks would;
+LBC1's upload-minus-mask brackets check the upload estimate only. While
+the VI scans a picture line at the write, a 16-bit upload takes 7/8 tick
+more for each doubleword past the first 56. Accu64's visible-minus-closed
+DPC_TMEM contrasts for lone loads bound this: LBL1 +190–202 RCP clocks for
+3,200 bytes and +106–118 for 2,048, inside LBC1's +178–206 and +92–138,
+with LPO1's 2,048-byte grade bands at 800–860 closed and 900–1,024
+visible, and LIA1's visible 1,024-byte TMEM_BUSY clear at +418–497 Count.
+Thresholds of 53–60 fit; the DPC_TMEM fit uses contrasts only, and the
+model's absolute values sit 13–45 above LBC1's. The command intake and NoOp
+tail take no contention, so in the visible LBI1 and LIA1 arms the refill
+reads up to 21 Count early, terminal CURRENT 5 and raw MI.DP 4. Repeated
+loads take less: visible scanout adds +1,068–1,660 DPC_TMEM to MTV2's and
+MTE1's lists of 16 2 KiB loads where the model adds 1,867; no per-upload cost
+fits both. MTV2 adds 546–1,316 more when the scan plane shares the
+texture's 1 MiB group, which the model ignores. Each upload takes the line
+state at the write and is not split when it starts later or crosses into
+or out of the picture. Other VI widths and formats, interlace, PAL, LoadTile
+and most IA16 loads take the same cost without evidence. Not modeled: the
+further delay SFR1 shows after LoadSync; TMS1's 512-byte arm,
+6–28 Count later than the model; and the much larger shortfall
+of #1408's lists of 16 LoadSyncs.
+
+TMEM_BUSY is set from 150 ticks after a modeled 16-bit upload's service
+begins until 89 ticks after it ends. TMS1 (LoadSync, LoadBlock, FullSync)
+raises it 77–109 Count after END and clears it 95–133 Count (128 bytes)
+and 208–241 Count (512 bytes) after END; a NoOp leaves it clear and
+DPC_TMEM unchanged. In LBI1 and LIA1 it is clear at +64 (set at +96 in
+LBI1),
+rises 66–130 Count after END and falls 978–1,072, 651–752, 386–433 and
+484–737 Count after END. Against the upload estimate these brackets allow
+a 150–176-tick rise delay and an 84–96-tick fall delay. TMS1's counter
+cuts (19 at +92–93 Count, 161 at the 512-byte +197–198 cut; the model reads
+17–19 and 157–159) hold the rise near 150, and the settled increments (34
+or 36 for 128 bytes, 190 or 192 for 512) place the fall 61 ticks before the
+rise plus the service. The estimate's five ticks per doubleword leaves the
+512-byte count 2–4 RCP cycles high. Visible scanout lengthens the service
+as above, and the window with it. Not modeled: the
+source page phase (LIA1's +160 cut reads 109–112 for 1,024 bytes and 89–90
+for 2,048, the model 103 for both); back-to-back 2 KiB uploads, which read
+the bit clear 989–1,005 Count after the second END while the model falls
+at +1,041. Accu64 #1405's lone 512-byte load reads the bit clear
+(`0A0`) before the +96 arm's append. Pinch64 sets it at +122.5 Count.
+The exact read time is unqualified. The model also omits active
+FREEZE stalls (TFR1 delays an upload frozen early and leaves a running
+one stuck busy with the counter growing) and other upload types. Loads whose
+modeled service is 61 ticks or less (a LoadBlock of 40 bytes or less) get
+no window. A status
+bit 6 clear inside a window restarts the count there, extrapolated from
+the pipe counter.
+
+**Fill-cycle rectangles and PipeSync.** A PipeSync occupies 75 CPU ticks
+including issue. On both RDRAM and XBUS the
+[NTSC measurements](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/1_parallel_fix/4_rdp_timing_v3/hardware/rdp_timing_005.txt#L420-L434)
+give 12,800 extra BUFBUSY clocks for 256 PipeSyncs. At the nominal
+3:2 clock ratio this predicts +284 Count for eight PipeSyncs replacing
+NoOps. All six stopped [FPS1 contrasts](https://github.com/rcombs/Accu64/blob/3aba06e2173b5bddb12b716178bccd17b81b027b/docs/qualification/graphics-scheduling.md#rgba16-fill-pipesync-overlap)
+include that value, even with no draws. SFR1's PipeSync, NoOp, SyncFull
+takes 99.5 Count here and 92–114 on hardware.
+
+Estimate the service of whole-pixel RGBA16 and RGBA32 fills without
+interlace, depth access or image reads, using the state at the command.
+Intersect the [inclusive rectangle](https://ultra64.ca/files/documentation/online-manuals/man/n64man/gdp/gDPFillRectangle.html)
+with the [exclusive scissor limit](https://ultra64.ca/files/documentation/online-manuals/man/n64man/gdp/gDPSetScissor.html).
+Empty or reversed spans and other draws retain only issue time. This
+changes completion and work queued behind the command. The renderer
+still receives the original list and publishes at the submitting write.
+
+- The [peak fill rate](https://ultra64.ca/files/documentation/online-manuals/man/n64man/gdp/gDPSetCycleType.html)
+  is one doubleword per RCP clock. For an unloaded 320×240 RGBA16
+  rectangle [FEG1](https://github.com/rcombs/Accu64/blob/3aba06e2173b5bddb12b716178bccd17b81b027b/docs/qualification/graphics-scheduling.md#rgba16-fill-geometry-and-render-stride)
+  gives 265,576–265,604 Count from END to raw MI.DP for eight draws
+  with VI stopped. From the midpoint remove nine PipeSyncs, twelve
+  other issues and the 116-tick drain. That gives 66,293 ticks per
+  rectangle including issue, rounded to the nearest tick.
+- Each row takes 1.5 ticks per doubleword touched plus
+  `66293/2400 - 12` per 64-byte block. The clear above spans 2,400
+  blocks of eight words. Respect the color address, stride and
+  clipped origin, as block alignment matters for narrow writes
+  ([prior model](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/0002-n64-model-RDP-execution-time-so-frame-pacing-matches.patch#L1300-L1314),
+  [wide-span measurements](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/v44_ntsc_001.txt)).
+  Between rows add ten ticks per 2 KiB skipped, in proportion to
+  bytes up to one page. FEG1's 64×64 stride change from 64 to
+  320 skips 512 bytes per gap, 126 pages in eight draws. The measured
+  584–662 Count difference gives 9.27–10.51 CPU ticks per page.
+- Short rows have a floor of 20 ticks (16-bit) or 22 (32-bit),
+  plus 2.5 per further doubleword in the first block and the block
+  cost for each additional block. [Cases 3, 7 and 14](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/1_parallel_fix/4_rdp_timing_v3/hardware/rdp_timing_005.txt#L16-L31)
+  give about 37.8 ticks per 32-pixel RGBA16 row and 19.6 and 22.4
+  per one-pixel row after subtracting the empty-list median.
+  Accumulate fractions and round once per rectangle.
+
+These estimates do not model bank or page state, overlap, active VI
+traffic or timing differences within the accepted fill modes.
+[FMS1](https://github.com/rcombs/Accu64/blob/3aba06e2173b5bddb12b716178bccd17b81b027b/docs/qualification/graphics-scheduling.md#rgba16-fill-mode-and-scissor)
+has scissor and additivity contrasts consistent with zero at closed
+scanout, but changing OtherModes adds 58–136 Count to the train and
+visible scanout costs about 10,000 more. Neither delay is included.
+
+**Status and command intake.** DMA_BUSY is set while fetched doublewords
+have not reached DPC_CURRENT, also while their fetch waits for the
+command buffer (intake below).
+CBUF_READY is clear only while such a fetch has not begun, so it reads 1
+when idle and through a fetch's latency. Each DPC write that frames
+commands sets CMD_BUSY from the arrival of its first fetched doubleword
+until the later of the last framed command's issue (its four command
+ticks) and four ticks after its last doubleword arrives; an interval
+that reaches the previous one extends it. The last command's additional
+service and a final SYNC_FULL's drain are excluded. Accu64 #1405 reads
+`0A0` with CURRENT at END while its final 512-byte LoadBlock still runs,
+and VYR1 never reads CMD_BUSY after raw MI.DP and on 8 of 48 visits reads
+it clear 25–115 Count before. Pinch64 clears it 30–32 Count before
+SFR1's bare and NoOp edges and 58 before its PipeSync edge.
+In the Accu64 two-upload fixture (2,048- and
+3,200-byte width-one RGBA16 LoadBlocks at 384- and 1,024-Count END gaps)
+the console reads `170` or `178` during the upload before the second END
+and `0A8` once the first group has finished; the model reads the same,
+START_GCLK aside, at every tick of each bracket, the NoOps queued behind
+the upload keeping CMD_BUSY set. After the second END the console reads
+`170` at +893–971 Count, `0E8` at +989–1,005 and `0A8` at +1,022–1,037.
+The model reads `170`, `160`, `1E0`, `0E0` and `0A0` (START_GCLK aside):
+the console's readings in order but late, with TMEM_BUSY falling at
++1,041, DMA_BUSY at +1,079 and CMD_BUSY at +1,081, and `0E0` lasting four
+ticks. With CURRENT still at START the model reads `1A8`, as Accu64 #1023
+does. Not modeled: START_GCLK, which follows PIPE_BUSY while the
+console's differs with read order (`170` or `178` at one cut); the
+PipeSync arm's `1F8`; CBUF_READY clear with no fetch pending (#1023's
+`068`, #1035's `060` and `068`), which this definition cannot produce and
+which suggests the console bit tracks buffer occupancy. General draw
+timing (#1023's and #1035's CMD_BUSY at END) is still missing,
+as is #1124's list that settles with CMD_BUSY
+and DMA_BUSY held after a FullSync, where the model runs on to END.
+
+DPC_CURRENT reports the command intake in guest time, while fetch, framing
+and RDRAM publication stay at the write. The DPC takes up to 30 doublewords
+of one transfer per group. The first reaches CURRENT 56 ticks after a
+fetch begins and the rest every two ticks. A new group waits for the
+previous fetch to finish issuing and the command holding its last
+doubleword to start. After CURRENT reaches the previous END an extension
+may fetch into the unused part of that group with the same latency.
+In [FEP1](https://github.com/rcombs/Accu64/blob/3aba06e2173b5bddb12b716178bccd17b81b027b/docs/qualification/graphics-scheduling.md#matched-rgba16-fill-pacing-across-scanout-modes)
+four offers of 10, 6, 6 and 7 doublewords at intervals of 2,048 Count
+reach terminal CURRENT 5–46 Count after the final END while the first
+fill still runs. Pinch64 takes 34 Count. Sharing space while CURRENT
+still trails the previous offer remains unqualified.
+
+CURRENT never moves back, and a transfer's START shows before its first
+fetch arrives. In the LBI1 and LIA1 arms CURRENT first moves 11–48 Count
+after END, reads START + 240 at +64, refills past 240 bytes 58–98 Count
+after END for the masks and after each upload ends for the uploads (18–153
+Count after TMEM_BUSY falls for the closed 3,200-byte arm), and reaches END
+before or near raw MI.DP. SFR1 and RFO1 read a short list's terminal CURRENT
+1–36 Count after END. Against the command times above these brackets admit a
+48–68-tick latency at two ticks per doubleword. Not modeled: visible
+scanout, command execution waiting for intake, fetch-ahead while FREEZE
+holds a transfer, FREEZE set after a fetch (CURRENT runs through what was
+already scheduled), and fetches that join doublewords from separate writes.
+Writes that compare against CURRENT, such as an incremental END below it,
+use the fetched position.
+
 A SYNC_FULL records the work through that command. Later commands cannot
-postpone its interrupt. Equal deadlines share one edge, and ClearDP only
+postpone its interrupt. Each SyncFull has its own edge, and ClearDP only
 acknowledges the asserted source. A later transfer or partial command keeps
 the pipe active when an earlier sync completes. The shared device deadline
 bounds CPU execution, stalls and idle advances. An RSP submission can bring
-it forward during an idle window. The DPC budgets up to 2^20 distinct
-future edges, enough for alternating load and sync doublewords throughout
-the 24-bit command address space. A write exceeding this host budget or
-representable guest time stops as unsupported before any transfer effect.
+it forward during an idle window. The DPC budgets up to 2^21 distinct future
+edges, enough for one transfer of SyncFulls through the whole 24-bit END −
+START range. A write exceeding this host budget or representable guest time
+stops as unsupported before any transfer effect.
 
 A command whose remaining doublewords lie beyond DPC_END waits for a later
 transfer.
@@ -3441,7 +4107,17 @@ A rendered reference session can instead defer publication
 that would stop with `RdpOutputPending` retires and completes its tick, and
 the DPC keeps a conservative 4 KiB page footprint of the pending output
 (`rdp_footprint.rs`). Draws cover color and depth through the scissor's
-lower row. When Set Other Modes explicitly disables both Z comparison
+lower row. For guest accesses the DPC also tracks up to four draw ranges,
+enough for a color and depth pair even if both wrap. Each covers the full
+image width from row zero to the exclusive lower scissor edge, rounded up
+to a whole row (at least one). This includes tile initialization outside the
+primitive. Round the byte ranges outwards to 64 bytes to keep cache lines,
+native words and hidden halfwords together. If a new range cannot fit,
+the entire batch falls back to the page masks. Readback and feedback
+between submissions always retain the original page bound, including the
+extra row at an integral scissor edge.
+
+When Set Other Modes explicitly disables both Z comparison
 and Z update, the draw needs only the color plane. The pinned renderer
 still initializes tile depth, but its depth test ignores that value and
 the shader cannot mark depth dirty. Neither the machine's dependency
@@ -3463,11 +4139,12 @@ immediate publication. Every
 guest access to RDRAM checks the footprint before it has an effect:
 instruction and data cache fills and victim writes, uncached loads and
 stores, cache operations, DPC command fetches, and RDRAM and RI register
-writes. A read of a written page, or a write of a read or written page, makes
-the output pending and stops before the access, which retries after
-completion. A DMA start (SP, PI, SI or AI) whose RDRAM span conflicts does the
-same, and a submission whose footprint meets a DMA still in flight is
-published at once. An RSP access is refused through its owed-tick mechanism,
+writes. Reads and writes that intersect a draw range, and writes to a
+page read by a texture load, make the output pending. The access stops
+before taking effect and retries after completion. A DMA start (SP, PI,
+SI or AI) whose RDRAM span conflicts does the same, and a submission
+whose footprint meets a DMA still in flight is published at once.
+An RSP access is refused through its owed-tick mechanism,
 so `run` stops with `RdpOutputPending` before the RSP step. That owed tick
 then runs before the engine reports a request boundary its tick already
 reached, as the move does under immediate publication. The host publishes
@@ -3614,6 +4291,12 @@ earlier envelopes and accepts trailing zero padding for libretro buffers. Its
 tag changes when that envelope or the
 continuation's meaning changes, which the core fingerprint does not cover.
 
+Libretro can [prefix that snapshot](../crates/pinch64-libretro/README.md#controller-pak-checks)
+when resuming a guest write requires knowing that its original session
+checked the card at insertion. This records the origin of that checkpoint.
+Only the receiving frontend chooses the current accessory and rollback
+policy. The host snapshot and authoritative guest state stay unchanged.
+
 The in-memory snapshot shares immutable ROM and copies the PI registers,
 pending transfer, MI mask and mode, RI registers, SP local memory, scalar and
 vector state, SP status and semaphore, any pending branch, execution clock, owed CPU stall ticks, SP DMA
@@ -3642,13 +4325,16 @@ marker plus a zero byte precedes the programmed addresses and the visible
 address/length registers. The programmed and visible SP addresses are BE
 u16, and RDRAM addresses and the visible length are BE u32. A flag records
 whether a transfer is active and precedes direction, ticks to the next beat
-(one byte each), and the row length field (BE u32). Another flag indicates
-a queued request and precedes its direction and address/length registers.
+(one byte each), and the row length field (BE u32). While the active
+transfer holds the DMEM port, append `DMEM` and a zero byte. Another flag
+indicates a queued request and precedes its direction and address/length
+registers.
 The fingerprint omits the entire DMA extension at reset. It appends an
 `SPIR` marker plus a zero byte while an SP interrupt is pending.
 InterruptOnBreak is in the existing SP_STATUS field.
-While the scalar pipeline holds history, idle cycles or a taken slot,
-the `SPPL` record described under the CPU clock follows.
+While the RSP pipeline holds history, idle cycles, a paid wait, an owed
+second instruction, an after-taken-slot or after-branch flag, or a pending
+taken slot, the `SPPL` record described under the CPU clock follows.
 Cold cartridge execution appends an `SPCK` marker plus a zero byte and a
 one-byte pending tick flag. Tick phase derives from the saved guest time.
 It appends the eight PI domain values as individual bytes in ascending
@@ -3711,11 +4397,26 @@ is excluded.
 When a DPC counter origin or accumulated pipe count is nonzero,
 `DPCT` and a zero byte precede the 24-bit clock origin, pipe origin and
 accumulated pipe count (BE u32 each).
-For outstanding texture work, `DPLD` and a zero byte precede the upload
-deadline (BE u64), the number of future sync edges (BE u32), and each
-absolute deadline in order (BE u64). The decoder checks the budget, order
-and interval. A CPU store awaiting publication or its tick tail can still
-owe an edge at the current tick. PIPE_BUSY includes any pending sync.
+For outstanding command work, `DPLD` and a zero byte precede the work's
+end (BE u64, zero once no later than the current tick), the number of
+future sync edges (BE u32), and each absolute deadline in order (BE u64).
+The decoder checks the budget, order and interval. A CPU store awaiting
+publication or its tick tail can still owe an edge at the current tick.
+PIPE_BUSY includes any pending sync.
+Snapshots also clear the end of finished work when the sync queue is
+empty. This gives the same checkpoint whether or not a device tick has
+cleared it yet. With a queued sync, the snapshot keeps the end even if
+the edge is due on the unfinished tick.
+Active command intervals follow `DPCB` and a zero byte. While intake
+can still affect the guest, `DPIN` and a zero byte precede reported
+CURRENT (BE u32), the later of now and the next group's earliest start
+(BE u64) and each pending arrival's first tick, address and doubleword
+count (BE u64, u32, u32). When a partial group remains in use, `DPTL`
+and a zero byte precede its used doublewords (one byte). Snapshots retire
+that count when the group drains. A nonzero TMEM counter or outstanding
+TMEM intervals add `DPTM`, a zero byte, the counter (BE u32) and those
+intervals. Both interval lists use BE u64 pairs of rise (at least now)
+and fall, excluding intervals already over.
 When any RDP state command has been framed, `RDPS` and a zero byte precede
 the BE u32 mask of recorded slots and each recorded command doubleword
 (BE u64) in slot order. When TMEM is not all zero, `TMEM` and a zero byte
@@ -3755,6 +4456,13 @@ A pending instruction from an invalidated line appends `IFWD` and a
 zero. The cache digest already includes its bytes. The snapshot records
 the flag and requires a retained invalid line with the preceding Index
 Invalidate I and a same-line successor.
+An outstanding successor after interrupt unmasking appends `INTD` and a
+zero. A snapshot can record it alongside a held read. The interrupt
+source can change before the successor issues.
+An outstanding CPU DMEM read appends `DMRD`, a zero byte, then the
+fetched instruction and its accrued fetch stall in ticks (both BE u32).
+Snapshots preserve the same read through the last DMA beat until the
+CPU takes the grant.
 When any uncached RDRAM store service remains, append `STBF`, a zero
 and four one-byte remaining durations in half CPU clocks, oldest first.
 An expired entry contributes zero. Snapshots use the same four relative
@@ -3765,6 +4473,12 @@ writeback service remains, append `IXWB`, a zero and one byte of remaining
 whole CPU clocks. Snapshots store the same relative durations, zero
 when expired. Reject reservations without the timing model or beyond
 the bound allowed by unpaid stalls.
+
+If a CPU SP_STATUS store can still delay readback, append `SPWR`, a
+zero and one byte of remaining CPU clocks. Snapshots store this byte,
+zero when expired. A live duration requires the timing model and an
+RSP. It must be one to five clocks, consistent with the elapsed CPU
+time and at least one tick since issue.
 
 ### Cartridge SI, EEPROM and Controller Pak
 
@@ -4153,7 +4867,8 @@ saw 979–1,042 Count for settled reads. The same service time applies
 after waiting for an active DMA and to narrow loads through the word
 path. These are extrapolations. The model omits the longer intervals
 after recent WR64B uploads and the dependence on the opening sequence.
-SI registers and supplied PIF ROM reads keep their prior costs.
+SI register word reads use the RCP register service above; supplied
+PIF ROM reads keep the base cost.
 
 A direct read returns PIF RAM bytes without running Joybus, sampling input
 or raising a new SI interrupt. In the timed profile a posted PIF RAM
@@ -4592,8 +5307,21 @@ line. Guest time zero is the clock origin. The initial interval is 0x800
 clocks. A blank VI (CTRL type 0) holds the vertical counter at zero but
 continues horizontal timing at H_SYNC + 1 for RI refresh. With a zero
 horizontal total while blank, retain the comparator's 0x800-clock check
-as a fallback for unprogrammed timing. The exact phase at which output
-starts remains unqualified. An
+as a fallback for unprogrammed timing; it applies only while blank. A CTRL
+store that turns a blank VI on starts a field at the store: line zero
+begins there and lasts H_SYNC + 1, keeping the field parity and leap
+counter.
+[Accu64 #1233](https://github.com/rcombs/Accu64/blob/165a09e81f4a26b0ef8cfff1f70ca0d927dbdf70/docs/qualification/timing-state.md#vi-short-restart)
+stopped an NTSC raster at CURRENT 128 (line 64) for 0 to 4,096 Count.
+After every hold, CURRENT next read 2 one programmed line after the
+enable, and the field wrapped 783,485–783,632 Count after it. Longer holds,
+including a VI that stayed off since reset, are inferred to match the
+4,096-Count arm. Not modeled: after short holds CURRENT keeps its stopped
+value until that edge, and holds of 256–2,752 Count add an edge to zero
+within 108 Count of the enable. With a zero H_SYNC, the enable moves the
+next line start earlier than the blank fallback had scheduled; a
+cartridge field request that already chose its stop then ends at the
+later tick, which affects host pacing only. An
 active line start increments the 9-bit line. When the half-line (line × 2 +
 field) exceeds V_SYNC, the line wraps to zero, the field toggles when V_SYNC is
 even, and the five-step leap counter advances. The line at half the V_VIDEO
@@ -4747,8 +5475,8 @@ it brings RDRAM up to date again, sets the 14 VI registers and keeps
 paraLLEl-RDP's scanout as the session frame. The renderer holds all of RDRAM
 (4 MiB, or 8 MiB with the Expansion Pak, whose renderer must be created with
 that size) but does not receive all of it each time (#428). It keeps a mirror
-of its own RDRAM and hidden RDRAM and sends only the bytes that differ from
-the machine. It compares only the pages the machine reports as written since
+of its own RDRAM and hidden RDRAM. To update the renderer before drawing,
+it compares only the pages the machine reports as written since
 the previous update (`Machine::take_rdram_writes_for_rdp`, described with
 hidden RDRAM above), so comparing costs about as much as the pages the guest
 wrote.
@@ -4778,6 +5506,13 @@ the first and last rows intersecting the signed primitive bounds clipped to
 the scissor. Addresses wrap at the active RDRAM size. The
 [write tracker](../crates/pinch64-host/src/render.rs) owns the exact bounds;
 debug builds compare whole RDRAM and hidden RDRAM to detect escaped writes.
+
+To publish data, the host can send the first through last changed byte
+of each target together when unfiltered input still matches raw storage
+throughout that span. This preserves every unchanged gap. The machine
+copies the data without deriving hidden bits or recording another upload.
+If storage may differ, return separate runs of changed bytes so a newer
+write in a gap survives. Hidden values have their own changed runs.
 
 Low chip current can make an RDRAM read differ from the stored byte.
 If such a byte lies inside a possible write span and readback equals the
@@ -4908,17 +5643,26 @@ different values when SP DMA advances during the first read's modeled stall.
 Computing both reads before advancing that work changes the second observation.
 Use smaller exits or qualified helpers where a larger region cannot preserve it.
 
-The reference CPU can retire a cached kernel `beq $zero, $zero, .` with a
-`nop` delay slot from the current instruction-cache contents. During active
-RSP execution or SP DMA, this path preserves the CPU's branch and delay-slot
-phases. Before the next timer, device or request boundary, a running RSP with
-no SP DMA, single-step or owed tick can advance local instructions on each
-due 2:3 clock. The CPU commits the resulting Count, Random, time and branch
+Reference execution and native fallback can retire a cached kernel
+`beq $zero, $zero, .` with a `nop` delay slot from the current instruction
+cache. A [cached flag wait](../crates/pinch64-core/src/reference/idle.rs)
+can also retire a taken branch and the unchanged load in its slot.
+During active RSP execution or SP DMA, both preserve the branch, delay slot
+and any load interlock. Before the next timer, device or request boundary,
+a running RSP with no SP DMA, single-step or owed tick can advance local
+instructions on each due 2:3 clock. The CPU commits Count, Random, time and branch
 phase together. The same local SP register moves can run here. Other COP0
 moves and BREAK use the ordinary tick path with the real SP and DPC
 interfaces. An unsupported local word publishes the completed CPU
 prefix and leaves the RSP tick owed for ordinary retry. The run loop handles
 request stops, deliverable interrupts and RDP publication.
+
+During an SP transfer the same [per-tick DMA service](../crates/pinch64-core/src/reference.rs)
+used for CPU stalls can run inside this idle window. A transfer can
+overwrite the backing memory of the loop or flag without changing the
+resident cache lines. Before handling an external RSP effect or reporting
+a fault, commit the elapsed CPU phase and advance Random once per
+retirement. Recheck interrupts and deadlines after ordinary RSP issue.
 
 ### Implemented CPU IR
 

@@ -21,6 +21,8 @@ mod chain;
 mod conditional;
 #[path = "native_tests/direct_call.rs"]
 mod direct_call;
+#[path = "native_tests/dma_overlay.rs"]
+mod dma_overlay;
 #[path = "native_tests/fallthrough.rs"]
 mod fallthrough;
 #[path = "native_tests/halfword_copy.rs"]
@@ -53,14 +55,22 @@ mod hot_moves;
 mod hot_product;
 #[path = "native_tests/indexed.rs"]
 mod indexed;
+#[path = "native_tests/indirect_target.rs"]
+mod indirect_target;
 #[path = "native_tests/long_block.rs"]
 mod long_block;
 #[path = "poll_tests.rs"]
 mod poll;
 #[path = "receive_service_tests.rs"]
 mod receive_service_tests;
+#[path = "native_tests/region_restart.rs"]
+mod region_restart;
+#[path = "native_tests/region_spares.rs"]
+mod region_spares;
 #[path = "native_tests/register_prefix.rs"]
 mod register_prefix;
+#[path = "native_tests/replacement.rs"]
+mod replacement;
 #[path = "native_tests/short_call.rs"]
 mod short_call;
 #[path = "native_tests/word_product.rs"]
@@ -127,9 +137,10 @@ fn boot_payload(payload: &[u32]) -> Machine {
 fn boot_payload_at(payload: &[u32], pc: VirtualAddress) -> Machine {
     let mut rom = include_bytes!("../../tests/fixtures/libdragon-ipl3-compat.z64").to_vec();
     // IPL3's copy length affects the first blank VI deadline seen by each
-    // loop. Give the short fixtures the same 256-byte transfer so the
-    // deadline leaves room for the intended generated iterations.
-    let bytes = size_of_val(payload).max(256);
+    // loop. Give the short fixtures the same 320-byte transfer. Tests
+    // that require a specific number of passes may still need to run
+    // through a nearby line first as device timing changes.
+    let bytes = size_of_val(payload).max(320);
     rom[0x10..0x14].copy_from_slice(&(bytes as u32).to_be_bytes());
     let end = rom.len() + bytes;
     rom.extend(payload.iter().copied().flat_map(u32::to_be_bytes));
@@ -2414,6 +2425,10 @@ fn boot_read_only_leaf() -> Machine {
 }
 
 fn boot_dividing_leaf(after_load: u32) -> Machine {
+    boot_dividing_leaf_with_divisor(after_load, 0x8d0b_0020) // lw t3, 32(t0)
+}
+
+fn boot_dividing_leaf_with_divisor(after_load: u32, set_divisor: u32) -> Machine {
     boot_payload(&[
         0x3c08_8000, // lui t0, 0x8000
         0x3508_2000, // ori t0, t0, 0x2000
@@ -2434,7 +2449,7 @@ fn boot_dividing_leaf(after_load: u32) -> Machine {
         0x8d0a_0000, // leaf: lw t2, 0(t0)
         after_load,
         0x258c_0007, // addiu t4, t4, 7 (early branch slot)
-        0x8d0b_0020, // lw t3, 32(t0)
+        set_divisor,
         0x014b_001a, // div zero, t2, t3
         0x0160_0034, // teq t3, zero
         0x0000_6810, // mfhi t5
@@ -2587,6 +2602,60 @@ fn native_leaf_allows_only_complete_divisions_before_an_event() {
     assert_eq!(restored.cpu.time.ticks(), start + 148);
     assert_eq!(restored.cpu_stall.unwrap().pending, 0);
     assert_eq!(reference.run(budget(1)).retired, 1);
+    assert_eq!(restored.state_digest(), reference.state_digest());
+}
+
+#[test]
+fn native_leaf_declines_a_full_register_divisor_before_committing_div() {
+    let mut machine = boot_dividing_leaf_with_divisor(
+        0x1140_0005, // beq t2, zero, return
+        0x01c0_5825, // or t3, t6, zero
+    );
+    // The generated leaf would sign-extend this to -2 and produce 11.
+    machine.cpu.gpr[14] = 0xffff_fffe;
+    assert_eq!(machine.run(budget(13)).retired, 13);
+    assert_eq!(machine.cpu.pc, LOOP_PC);
+    let start = machine.cpu.time.ticks();
+    let mut reference = copy(&machine);
+    let mut engine = NativeCpu::default();
+    let edge = DelaySlot {
+        branch_pc: VirtualAddress(LOOP_PC.0 + 8),
+        resume_pc: LOOP_PC,
+    };
+    assert_eq!(
+        machine.try_native_loop(&budget(100), 0, edge, &mut engine),
+        None
+    );
+    assert_eq!(engine.stats().unsupported_region, 1);
+    assert_eq!(machine.state_digest(), reference.state_digest());
+
+    // One 50-clock warm lap (13 words, LW to BEQ, 36 divide waits).
+    // Seven more words, one load wait and seven clocks inside DIV.
+    let at = GuestTime::from_ticks(start + 65);
+    let request = RunRequest {
+        event_at: Some(at),
+        ..budget(100)
+    };
+    let report = machine.run_native(request, &mut engine);
+    assert_eq!(
+        report,
+        RunReport {
+            exit: ExecutionExit::EventDue { at },
+            retired: 20
+        }
+    );
+    assert_eq!(machine.cpu.pc, LEAF_TRAP);
+    assert_eq!(machine.cpu_stall.unwrap().pending, 29);
+    assert_eq!(machine.hi_lo.lo, 0x5555_5555);
+    assert_eq!(machine.hi_lo.hi, 0xffff_ffff_aaaa_aa94);
+    assert_eq!(reference.run(request), report);
+    assert_eq!(machine.state_digest(), reference.state_digest());
+
+    let mut restored = copy(&machine);
+    let resumed = restored.run_integer_ir(budget(2));
+    assert_eq!(resumed.run, reference.run(budget(2)));
+    assert_eq!(restored.cpu.time.ticks(), start + 96);
+    assert_eq!(restored.cpu.register(13), Some(0xffff_ffff_aaaa_aa94));
     assert_eq!(restored.state_digest(), reference.state_digest());
 }
 
@@ -3553,21 +3622,22 @@ fn scheduled_dp_completion_bounds_generated_work_during_an_rsp_lead() {
     let start = machine.cpu.time;
     assert!(machine.set_rdp_output(crate::RdpOutput::Host));
     let commands = [
-        0x3d10_0000_0000_3000u64, // RGBA16
-        0x3510_0000_0700_0000,    // tile 7
-        0x3300_0000_0703_f400,    // 128 bytes
+        0u64, // NoOps
+        0,
+        0,
+        0,
+        0,
         0x2900_0000_0000_0000,
     ];
     assert!(machine.dp.as_mut().unwrap().write(
         4,
-        32,
+        48,
         start,
         |address, _| Some(commands[address as usize / 8].to_be_bytes()),
-        crate::dp::Submitter::Rsp,
+        crate::dp::Submitter::Rsp.into(),
         None
     ));
     machine.take_rdp_commands();
-    machine.complete_rdp(&[]).unwrap();
     machine.cop0.as_mut().unwrap().status = 0x0401;
     let mi = machine.mi.as_mut().unwrap();
     assert!(mi.write_word(PhysicalAddress(0x0430_000c), 0x0800));
@@ -3577,26 +3647,27 @@ fn scheduled_dp_completion_bounds_generated_work_during_an_rsp_lead() {
     assert!(rsp.write_reg(PhysicalAddress(0x0408_0000), 0));
     assert!(rsp.write_reg(PhysicalAddress(0x0404_0010), 0x008d));
 
-    // The modeled 112-tick upload permits exactly sixteen six-instruction
-    // iterations with one load interlock each. The 17th LW must not issue.
+    // Six commands at four ticks each and the SyncFull's 116-tick drain
+    // permit exactly twenty six-instruction iterations with one load
+    // interlock each. The 21st LW must not issue.
     let mut ir = copy(&machine);
     let mut engine = NativeCpu::default();
     let expected = RunReport {
         exit: ExecutionExit::InterruptDelivered,
-        retired: 96,
+        retired: 120,
     };
     assert_eq!(ir.run_integer_ir(budget(200)).run, expected);
     assert_eq!(machine.run_native(budget(200), &mut engine), expected);
     assert!(engine.stats().retired > 0);
     assert!(machine.rsp_lead.has_led());
     assert!(machine.dp.as_ref().unwrap().interrupt_pending());
-    assert_eq!(machine.cpu.time.ticks(), start.ticks() + 112);
+    assert_eq!(machine.cpu.time.ticks(), start.ticks() + 140);
     assert_eq!(machine.cop0.as_ref().unwrap().epc, LOOP_PC);
     check_prefix(
         &machine,
         VirtualAddress(0xffff_ffff_8000_0180),
-        13,
-        0x8000_002b,
+        5,
+        0x8000_0037,
     );
     assert_eq!(machine.state_digest(), ir.state_digest());
 }
@@ -3606,7 +3677,7 @@ fn native_loop_preserves_sp_dma_beats_while_interrupts_are_masked() {
     let mut machine = boot_loop();
     machine.cop0.as_mut().unwrap().status &= !1; // IE
     // Start a 256-byte RDRAM -> DMEM transfer at a boundary where the RSP is
-    // halted. The eleventh 8-byte beat publishes after 22 guest ticks under
+    // halted. The eleventh 8-byte beat publishes after 43 guest ticks under
     // the established Pinch64 SP DMA timing model.
     const SAMPLE: u32 = 0x1020_3040;
     const SP_SAMPLE: PhysicalAddress = PhysicalAddress(0x0400_0850);
@@ -3625,12 +3696,12 @@ fn native_loop_preserves_sp_dma_beats_while_interrupts_are_masked() {
     let now = machine.observe_cpu().time.ticks();
     let mut reference = copy(&machine);
     let mut native = NativeCpu::default();
-    // Three iterations take 21 ticks including the three LW delays.
+    // Six iterations take 42 ticks including the six LW delays.
     assert_eq!(
-        machine.run_native(budget(18), &mut native),
-        reference.run(budget(18))
+        machine.run_native(budget(36), &mut native),
+        reference.run(budget(36))
     );
-    assert_eq!(machine.observe_cpu().time.ticks(), now + 21);
+    assert_eq!(machine.observe_cpu().time.ticks(), now + 42);
     let rsp = machine.rsp.as_ref().unwrap();
     assert!(rsp.dma_active());
     assert_eq!(rsp.read_local_word(SP_SAMPLE), Some(0xffff_ffff));
@@ -4334,6 +4405,51 @@ fn posted_store_follows_the_live_chip_selection() {
     assert_eq!(run.retired, 1);
     assert_eq!(&guest.ram[0x2ff0..0x2ff4], &[0, 0, 0x45, 0x67]);
     assert_eq!(control.run_integer_ir(budget(1)).run.retired, 1);
+    assert_eq!(guest.state_digest(), control.state_digest());
+}
+
+#[test]
+fn count_refill_waits_for_a_draw_into_the_jump_target() {
+    let make = || {
+        let mut m = deferred_draw(&[
+            0xad0a_0000, // sw t2, DPC_START(t0)
+            0xad0b_0004, // sw t3, DPC_END(t0)
+            0x0804_0000, // j 0x8010_0000 (color page)
+            0x4009_4800, // mfc0 t1, Count
+        ]);
+        m.cpu_stall = Some(Default::default());
+        m.cpu.gpr[9] = 0xaaaa;
+        m
+    };
+    let mut guest = make();
+    let mut control = make();
+    let mut native = NativeCpu::default();
+    let stop = RunReport {
+        exit: ExecutionExit::RdpOutputPending,
+        retired: 3,
+    };
+    assert_eq!(guest.run_native(budget(5), &mut native), stop);
+    assert_eq!(control.run_integer_ir(budget(5)).run, stop);
+    assert_eq!(guest.state_digest(), control.state_digest());
+    let target = VirtualAddress(0xffff_ffff_8010_0000);
+    assert_eq!(guest.cpu.delay_slot.unwrap().resume_pc, target);
+    assert_eq!(guest.cached_kernel_instruction(target), None);
+    assert_eq!(guest.cpu.gpr[9], 0xaaaa);
+    assert_eq!(guest.cpu_stall.unwrap().pending, 0);
+    let start = guest.cpu.time.ticks();
+    for m in [&mut guest, &mut control] {
+        m.complete_rdp(&[crate::RdpWrite {
+            address: 0x10_0000,
+            bytes: &0x240c_1234u32.to_be_bytes(), // addiu t4, zero, 0x1234
+        }])
+        .unwrap();
+    }
+    let resumed = guest.run_native(budget(2), &mut native);
+    assert_eq!(resumed, control.run_integer_ir(budget(2)).run);
+    assert_eq!(resumed.retired, 2);
+    assert_eq!(guest.cpu.gpr[9], (start + 44) / 2);
+    assert_eq!(guest.cpu.gpr[12], 0x1234);
+    assert_eq!(guest.cpu.time.ticks(), start + 46);
     assert_eq!(guest.state_digest(), control.state_digest());
 }
 

@@ -27,6 +27,98 @@ use support::{bmp_pixel, rom, store, vi_ntsc};
 /// How long any one wait for the adapter may take.
 const TIMEOUT: Duration = Duration::from_secs(60);
 
+/// `--require-native-retirement` fails a native session whose guest work all
+/// fell back to the reference interpreter, at its quit and in its exit
+/// status, and passes one where generated code ran.
+#[cfg(feature = "native-cpu")]
+#[test]
+fn requiring_native_retirement_fails_a_fallback_only_session() {
+    let dir = out_dir("desktop-require-native");
+    // The VI setup runs once from a cold instruction cache and the idle loop
+    // is skipped, so the native engine never retires generated code.
+    let fallback = rom([vi_ntsc(FB), vec![0x1000_ffff, 0]].concat());
+    // A cached counting loop that the native engine compiles.
+    let generated = probe_with_prefix(
+        vec![
+            0x3c08_8030, // lui t0, $8030
+            0x2409_01f4, // addiu t1, zero, 500
+            0x8d0a_0000, // loop: lw t2, 0(t0)
+            0x254a_0001, // addiu t2, t2, 1
+            0xad0a_0000, // sw t2, 0(t0)
+            0x2529_ffff, // addiu t1, t1, -1
+            0x1520_fffb, // bne t1, zero, loop
+            0,           // delay slot
+        ],
+        false,
+        false,
+        0,
+    );
+    let required = ["--engine", "native", "--require-native-retirement"];
+    for (name, image, extra, passes) in [
+        ("fallback", &fallback, &required[..2], true),
+        ("fallback-required", &fallback, &required[..], false),
+        ("generated-required", &generated, &required[..], true),
+    ] {
+        let mut desktop = Desktop::launch(&dir, name, image, extra);
+        let (mut client, _) = desktop.client();
+        client.step(3);
+        let execution = client.ok(json!({"op":"observe"}))["execution"].clone();
+        assert_eq!(
+            execution["native_retired"].as_u64().unwrap() > 0,
+            name.starts_with("generated"),
+            "{name}: {execution}"
+        );
+        assert!(
+            execution["reference_retired"].as_u64().unwrap() > 0,
+            "{name}: {execution}"
+        );
+        let reply = client.call(json!({ "op": "quit" }));
+        assert_eq!(reply["ok"], passes, "{name}: {reply}");
+        let log = desktop.wait_for_exit(if passes { 0 } else { 1 });
+        if !passes {
+            let error = reply["error"].as_str().unwrap();
+            assert!(
+                error.starts_with(
+                    "--require-native-retirement: expected generated work, got 0 native retirements"
+                ),
+                "{reply}"
+            );
+            assert!(log.contains(error), "{log}");
+        }
+    }
+
+    // An unattended run fails the same way.
+    let rom = dir.join("frames.z64");
+    std::fs::write(&rom, &fallback).unwrap();
+    let mut command = Desktop::command(&dir, "frames");
+    command
+        .args(["--no-pacing", "--frames", "3"])
+        .args(required)
+        .arg(&rom);
+    let mut desktop = Desktop::spawn(&dir, "frames", &mut command, false);
+    let log = desktop.wait_for_status(1);
+    assert!(
+        log.contains("pinch64-desktop: --require-native-retirement: expected generated work"),
+        "{log}"
+    );
+
+    // Without native execution, the requirement is an invalid command line.
+    for engine in [&["--engine", "reference"][..], &[][..]] {
+        let rom = dir.join("refused.z64");
+        std::fs::write(&rom, &fallback).unwrap();
+        let mut command = Desktop::command(&dir, "refused");
+        command
+            .arg("--control")
+            .arg(dir.join("refused.control"))
+            .args(engine)
+            .arg("--require-native-retirement")
+            .arg(&rom);
+        let mut desktop = Desktop::spawn(&dir, "refused", &mut command, false);
+        let log = desktop.wait_for_exit(2);
+        assert!(log.contains("--require-native-retirement"), "{log}");
+    }
+}
+
 #[cfg(all(feature = "rdp", feature = "native-cpu"))]
 #[test]
 fn native_control_runs_generated_code_in_the_rendered_session() {
@@ -1431,6 +1523,7 @@ fn a_step_reports_why_it_stopped() {
         let shot = client.ok(request);
         assert_eq!(std::fs::read(archive).unwrap(), b"previous capture");
         assert_eq!(shot["image"], json!(image));
+        assert_eq!(shot["capture_stage"], "presented_window");
         assert_eq!(shot["timeline"], 0);
         // The middle of the picture is the guest's 5-bit red fill.
         let (_, _, [r, g, b]) = bmp_pixel(&std::fs::read(dir.join("draw.bmp")).unwrap(), 160, 120);
@@ -1456,6 +1549,53 @@ fn a_step_reports_why_it_stopped() {
     let mut bounded = bounded;
     let log = bounded.wait();
     assert!(log.contains("detached 1 virtual pad(s) (frames)"), "{log}");
+}
+
+/// An `rdp` build that finds no Vulkan device says so instead of passing:
+/// `renderer` is `unavailable`, a drawing guest halts at its first RDP
+/// command and no image is ever available to capture. Linux only: elsewhere
+/// Granite can open a driver directly (MoltenVK on macOS), which ignores the
+/// loader variables.
+#[cfg(all(feature = "rdp", target_os = "linux"))]
+#[test]
+fn an_rdp_build_without_a_vulkan_device_reports_an_unavailable_renderer() {
+    let dir = out_dir("desktop-control-no-vulkan");
+    let rom = dir.join("draw.z64");
+    std::fs::write(&rom, probe(true, false)).unwrap();
+    let mut command = Desktop::command(&dir, "draw");
+    // With these set, the loader searches no other driver manifests.
+    let missing = dir.join("missing-icd.json");
+    command
+        .env_remove("GRANITE_VULKAN_LIBRARY")
+        .env_remove("VK_ADD_DRIVER_FILES")
+        .env("VK_ICD_FILENAMES", &missing)
+        .env("VK_DRIVER_FILES", &missing)
+        .arg("--control")
+        .arg(dir.join("draw.control"))
+        .arg("--no-pacing")
+        .arg(&rom);
+    let mut desktop = Desktop::spawn(&dir, "draw", &mut command, false);
+    desktop.info = Desktop::wait_for_control(&mut desktop);
+    let (mut client, hello) = desktop.client();
+    assert_eq!(
+        hello["renderer"],
+        json!({ "status": "unavailable" }),
+        "{hello}"
+    );
+    let step = client.ok(json!({ "op": "step", "fields": 5 }));
+    assert_eq!(step["stop"], "halted", "{step}");
+    let last = step["fields"].as_array().unwrap().last().unwrap().clone();
+    assert_eq!(last["outcome"], "halted", "{last}");
+    assert!(last["halt"].as_str().is_some(), "{last}");
+    let observed = client.ok(json!({ "op": "observe" }));
+    assert_eq!(observed["renderer"], json!({ "status": "unavailable" }));
+    assert_eq!(observed["halted"], last["halt"]);
+    assert_eq!(observed["image"], Value::Null);
+    let shot = client.error(json!({ "op": "screenshot", "path": dir.join("draw.bmp") }));
+    assert!(shot.contains("no image"), "{shot}");
+    assert!(!dir.join("draw.bmp").exists());
+    let log = desktop.quit(&mut client);
+    assert!(log.contains("no RDP renderer"), "{log}");
 }
 
 /// AI_DACRATE for the audio guest: 48,681,818 / 1523 ≈ 31.96 kHz.
@@ -1501,6 +1641,14 @@ fn a_reset_restarts_the_guest_and_keeps_its_receipt_across_connections() {
     let observe = json!({ "op": "observe", "scanout_digest": true });
     let initial = client.ok(observe.clone());
     assert_eq!(initial.get("last_reset"), Some(&Value::Null));
+    assert_eq!(initial["scanout_capture_stage"], "renderer_scanout");
+    assert_eq!(initial["scanout_field"], Value::Null);
+    assert!(
+        client
+            .ok(json!({ "op": "observe" }))
+            .get("scanout_capture_stage")
+            .is_none()
+    );
 
     client.step(4);
     let before = client.ok(observe.clone());
@@ -1510,8 +1658,10 @@ fn a_reset_restarts_the_guest_and_keeps_its_receipt_across_connections() {
     assert_eq!(before["audio"]["guest"]["field"], 3);
     if cfg!(feature = "rdp") {
         assert!(before["scanout_digest"].is_string());
+        assert_eq!(before["scanout_field"], 3);
     } else {
         assert_eq!(before.get("scanout_digest"), Some(&Value::Null));
+        assert_eq!(before["scanout_field"], Value::Null);
     }
     let reset = json!({
         "op": "reset", "session": session, "timeline": hello["timeline"], "request": 42,

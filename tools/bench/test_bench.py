@@ -78,6 +78,20 @@ def rsp_report(enabled=True):
     return result
 
 
+def paired_report(enabled=True):
+    # Two scalar/vector pairs and a separate BREAK. The generated plan
+    # calls the interpreter for each vector operation.
+    result = rsp_report(enabled)
+    stats = result["rsp_blocks"]
+    stats.update(promotions=0, product_words=0, transfer_words=0, sum_words=0,
+                 select_words=0, logic_words=0, move_words=0, issue_pairs=2,
+                 block_words=4 if enabled else 0)
+    if enabled:
+        stats.update(runs=1, segment_calls=1, clocks=2)
+        stats["issued"].update(helpers=2, jumps=0)
+    return result
+
+
 class BenchmarkDiagnostics(unittest.TestCase):
     def run_comparison(self, baseline, candidate, options=(), *, same_binary=False):
         completed = [SimpleNamespace(
@@ -167,6 +181,14 @@ class BenchmarkDiagnostics(unittest.TestCase):
         self.assertEqual(samples[1]["cpu_native_retirement_fraction"], 0.9)
         self.assertIsNone(samples[0]["rsp_native_retirement_fraction"])
         self.assertEqual(result["builds"][0]["requested_engine"], "native")
+
+    def test_whole_run_cpu_retirements_fit_the_guest_clock(self):
+        options = ("--engine", "reference", "--engine", "native")
+        candidate = native_report()
+        candidate["execution"].update(native_retired=175, reference_retired=25)
+        self.assertEqual(self.run_comparison(report(), candidate, options)["guest_ticks"], 200)
+        candidate["execution"]["reference_retired"] += 1
+        self.assertIn("retirements exceed", self.run_comparison(report(), candidate, options))
 
     def test_total_cpu_retirements_must_match_across_native_builds(self):
         candidate = native_report()
@@ -348,6 +370,120 @@ class BenchmarkDiagnostics(unittest.TestCase):
             else:
                 self.assertEqual(result["guest_ticks"], ticks)
 
+    def test_rsp_clock_limit_counts_paired_words_once_per_clock(self):
+        # The third clock is due at tick 5. Both arms issue five words.
+        for ticks in (4, 5):
+            off, on = paired_report(False), paired_report()
+            # A host-only baseline leaves the clock check to the candidate.
+            if ticks == 4:
+                off = rsp_report(False)
+                del off["rsp_blocks"]["issued"]
+            for sample in (off, on):
+                sample["fields"][0]["ticks"] = 3
+                sample["fields"][1]["ticks"] = ticks
+            result = self.run_comparison(off, on, (
+                "--rsp-blocks", "off", "--rsp-blocks", "on",
+            ), same_binary=ticks == 5)
+            if ticks == 4:
+                self.assertIn("available guest clocks", result)
+                continue
+            sample = result["builds"][1]["execution_samples"][0]
+            self.assertEqual(sample["rsp_total_issued"], 5)
+            self.assertEqual(sample["rsp_native_retirement_fraction"], 2 / 5)
+            self.assertEqual(sample["rsp_blocks"], on["rsp_blocks"])
+
+    def test_rsp_pairs_and_their_availability_must_agree(self):
+        options = ("--arg=--rsp-block-stats",)
+        other = paired_report(False)
+        other["rsp_blocks"]["issue_pairs"] = 1
+        self.assertIn("issue_pairs differs", self.run_comparison(paired_report(), other, options))
+        old = paired_report(False)
+        del old["rsp_blocks"]["block_words"], old["rsp_blocks"]["issue_pairs"]
+        self.assertEqual(self.run_comparison(old, paired_report(), options)["guest_ticks"], 200)
+        self.assertIn("issue_pairs changed", self.run_comparison(
+            old, paired_report(), options, same_binary=True,
+        ))
+        # Losing both counters does not buy older reports extra host clocks.
+        old = paired_report()
+        del old["rsp_blocks"]["block_words"], old["rsp_blocks"]["issue_pairs"]
+        self.assertIn("inconsistent RSP", self.run_comparison(paired_report(), old, options))
+
+    def test_rsp_pairs_cannot_hide_missing_or_double_counted_work(self):
+        stats = paired_report()["rsp_blocks"]
+        for key in ("issue_pairs", "block_words"):
+            partial = stats.copy()
+            del partial[key]
+            with self.assertRaisesRegex(ValueError, "schema"):
+                bench.rsp_evidence({"rsp_blocks": partial}, True, "on", False)
+            with self.assertRaisesRegex(ValueError, "integer"):
+                bench.rsp_evidence({"rsp_blocks": dict(stats, **{key: True})}, True, "on", False)
+        for changes in (
+            {"block_words": 5},  # Only two clocks.
+            {"block_words": 3},  # Not enough words for all generated issues and helpers.
+            {"issue_pairs": 1},  # Three committed clocks in two host clocks.
+            {"issue_pairs": 3},  # Too few words.
+            {"interpreted_words": 3},  # A discarded helper still costs a host word.
+            {"issued": dict(generated=1, helpers=2, jumps=0, outside=1)},  # Split a pair.
+            {"issued": dict(generated=1, helpers=2, jumps=1, outside=1)},  # Paired J slot.
+        ):
+            with self.subTest(changes=changes), self.assertRaisesRegex(ValueError, "inconsistent RSP"):
+                bench.rsp_evidence({"rsp_blocks": dict(stats, **changes)}, True, "on", False)
+
+    def test_rsp_pairs_need_both_units_and_separate_clocks_for_discarded_work(self):
+        for reason, changes in (
+            # Four committed single issues use all four clocks.
+            ("discarded", dict(runs=2, builds=2, compiled=2, clocks=4, block_words=7,
+                               interpreted_words=3, issue_pairs=0,
+                               issued=dict(generated=4, helpers=0, jumps=0, outside=1))),
+            # No VU operations among the four generated scalar words.
+            ("scalar only", dict(interpreted_words=0,
+                                 issued=dict(generated=4, helpers=0, jumps=0, outside=1))),
+            # Neither J can share its clock with the other J or either slot.
+            ("two jumps", dict(runs=2, clocks=3, segment_calls=0, issue_pairs=1,
+                               issued=dict(generated=0, helpers=2, jumps=2, outside=1))),
+            # Two more scalar words on a discarded run need two more clocks.
+            ("discarded scalars", dict(runs=2, builds=2, compiled=2, segment_calls=2,
+                                       clocks=3, block_words=6)),
+        ):
+            off, on = paired_report(False), paired_report()
+            on["rsp_blocks"].update(changes)
+            off["rsp_blocks"]["issue_pairs"] = on["rsp_blocks"]["issue_pairs"]
+            with self.subTest(reason=reason):
+                error = self.run_comparison(off, on, ("--rsp-blocks", "off", "--rsp-blocks", "on"))
+                self.assertIsInstance(error, str)
+                self.assertIn("inconsistent RSP", error)
+
+    def test_rsp_pairs_need_a_scalar_word_even_with_spare_clocks(self):
+        # Two vector words per run. After promotion both show up in
+        # logic_words. Even treating *all* earlier helpers as SU words
+        # leaves only 4,094 scalar operations for 4,096 claimed pairs.
+        on = paired_report()
+        stats = on["rsp_blocks"]
+        stats.update(runs=4096, clocks=4098, block_words=8192, segment_calls=0,
+                     compiled=2, promotions=1, logic_words=4098, interpreted_words=4094,
+                     issued=dict(generated=4098, helpers=4094, jumps=0, outside=1),
+                     issue_pairs=4096)
+        with self.assertRaisesRegex(ValueError, "inconsistent RSP issue pairs"):
+            bench.rsp_evidence({"rsp_blocks": stats}, True, "on", False)
+
+        # ADDIU + VXOR throughout, with VXOR generated only on the last run.
+        stats.update(runs=2048, clocks=2048, block_words=4096, segment_calls=2048,
+                     logic_words=1, interpreted_words=2047,
+                     issued=dict(generated=2049, helpers=2047, jumps=0, outside=1),
+                     issue_pairs=2048)
+        result = bench.rsp_evidence({"rsp_blocks": stats}, True, "on", True)
+        self.assertEqual(result["rsp_total_issued"], 4097)
+
+    def test_rsp_jump_can_pair_with_a_preceding_vector_word(self):
+        # VXOR + J, then a scalar slot. Two discarded scalar words
+        # costs two further clocks. Two more words issue outside in one clock.
+        on = paired_report()
+        on["rsp_blocks"].update(runs=2, builds=2, compiled=2, segment_calls=2,
+                                clocks=4, block_words=5, interpreted_words=1,
+                                issued=dict(generated=1, helpers=1, jumps=1, outside=2))
+        result = self.run_comparison(paired_report(False), on, ("--arg=--rsp-block-stats",))
+        self.assertEqual(result["builds"][1]["execution_samples"][0]["rsp_total_issued"], 5)
+
     def test_same_executable_cannot_lose_its_rsp_issues_between_rounds(self):
         legacy = rsp_report()
         del legacy["rsp_blocks"]["issued"]
@@ -395,15 +531,66 @@ class BenchmarkDiagnostics(unittest.TestCase):
             with self.subTest(key=key), self.assertRaisesRegex(ValueError, "schema"):
                 bench.rsp_evidence({"rsp_blocks": incomplete}, True, "on", False)
 
-    def test_product_counters_can_differ_by_build_but_cannot_disappear(self):
+    def test_transfer_promotion_counts_generated_work_without_scalar_or_products(self):
+        # One pair of transfers per run. One promoted run is discarded.
+        stats = rsp_report()["rsp_blocks"]
+        stats.update(builds=1, compiled=2, promotions=1, product_words=0, transfer_words=4,
+                     runs=2049, clocks=4098, segment_calls=0, interpreted_words=4094)
+        stats["issued"].update(generated=2, helpers=4094, jumps=0, outside=0)
+        sample = bench.rsp_evidence({"rsp_blocks": stats}, True, "on", False)
+        self.assertEqual(sample["rsp_total_issued"], 4096)
+        with self.assertRaisesRegex(ValueError, "segment did not run"):
+            bench.rsp_evidence({"rsp_blocks": stats}, True, "on", True)
+        for change, error in (
+            ({"transfer_words": False}, "integer"),
+            ({"transfer_words": 0}, "inconsistent"),
+            ({"product_words": 1}, "inconsistent"),  # Would exceed available clocks.
+            ({"issued": dict(stats["issued"], generated=5)}, "inconsistent"),
+        ):
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, error):
+                bench.rsp_evidence({"rsp_blocks": dict(stats, **change)}, True, "on", False)
+
+    def test_vector_arithmetic_can_promote_alone_in_a_jump_slot(self):
+        # J with a vector operation in its slot. Only the final slot ran in generated code.
+        stats = rsp_report()["rsp_blocks"]
+        stats.update(builds=2, compiled=2, promotions=1, product_words=0, transfer_words=0,
+                     runs=2048, clocks=6143, segment_calls=0, interpreted_words=2047)
+        stats["issued"].update(generated=1, helpers=2047, jumps=2048, outside=0)
+        for counter in ("sum_words", "select_words", "logic_words", "move_words"):
+            slot = dict(stats, sum_words=0, select_words=0, logic_words=0, move_words=0)
+            slot[counter] = 1
+            sample = bench.rsp_evidence({"rsp_blocks": slot}, True, "on", False)
+            self.assertEqual(sample["rsp_total_issued"], 4096)
+            for value, error in ((True, "integer"), (0, "inconsistent"), (4096, "inconsistent")):
+                with self.subTest(counter=counter, value=value):
+                    changed = {**slot, counter: value}
+                    with self.assertRaisesRegex(ValueError, error):
+                        bench.rsp_evidence({"rsp_blocks": changed}, True, "on", False)
+            for missing in ("transfer_words", "logic_words", "move_words"):
+                incomplete = slot.copy()
+                del incomplete[missing]
+                with self.subTest(missing=missing), self.assertRaisesRegex(ValueError, "schema"):
+                    bench.rsp_evidence({"rsp_blocks": incomplete}, True, "on", False)
+
+    def test_vector_counters_can_differ_by_build_but_cannot_disappear(self):
         current = rsp_report()
         current["rsp_blocks"].update(promotions=0, product_words=0)
         options = ("--arg=--rsp-block-stats",)
-        result = self.run_comparison(rsp_report(), current, options)
-        self.assertEqual(result["completed_vi_fields"], 2)
-        self.assertIn("availability changed", self.run_comparison(
-            current, rsp_report(), options, same_binary=True,
-        ))
+        latest = rsp_report()
+        latest["rsp_blocks"].update(promotions=0, product_words=0, transfer_words=0)
+        sums = rsp_report()
+        sums["rsp_blocks"].update(promotions=0, product_words=0, transfer_words=0, sum_words=0)
+        selections = rsp_report()
+        selections["rsp_blocks"].update(sums["rsp_blocks"], select_words=0)
+        logic = rsp_report()
+        logic["rsp_blocks"].update(selections["rsp_blocks"], logic_words=0, move_words=0)
+        reports = (rsp_report(), current, latest, sums, selections, logic)
+        for old, new in zip(reports, reports[1:]):
+            result = self.run_comparison(old, new, options)
+            self.assertEqual(result["completed_vi_fields"], 2)
+            self.assertIn("availability changed", self.run_comparison(
+                new, old, options, same_binary=True,
+            ))
 
     def test_unknown_malformed_and_inconsistent_rsp_counters_fail_closed(self):
         for changes, error in (

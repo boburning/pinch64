@@ -15,10 +15,11 @@ use std::sync::Arc;
 use sha2::{Digest, Sha256};
 
 use pinch64_core::{
-    AudioBatch, CONTROLLER_PAK_BYTES, CartridgeClock, CartridgeImage, CartridgeImageError,
-    ControllerState, EepromMode, ExceptionRegisters, ExecutionExit, ExpansionPakError,
-    GameBoyCartridge, Ipl3BootError, IsViewerAttachError, IsViewerOutput, Machine, Sc64AttachError,
-    SdCardImage, Snapshot, SnapshotError,
+    AudioBatch, BootTelevision, CONTROLLER_PAK_BYTES, CartridgeClock, CartridgeImage,
+    CartridgeImageError, ControllerState, EepromMode, ExceptionRegisters, ExecutionExit,
+    ExpansionPakError, FlashModel, GameBoyCartridge, Ipl3BootError, IsViewerAttachError,
+    IsViewerOutput, Machine, SaveBoard, SaveDevice, SaveSource, Sc64AttachError, SdCardImage,
+    Snapshot, SnapshotError,
 };
 
 /// The memory of one Controller Pak.
@@ -108,12 +109,12 @@ pub struct LaunchHardware {
 impl LaunchHardware {
     /// Resolve player preferences before opening writable media. The
     /// homebrew setting applies only to an explicitly declared EEPROM.
-    /// Return the memory evidence too, for reporting choices and conflicts.
+    /// The plan describes normal boot even if authentication later fails.
     pub fn for_play(
         image: &CartridgeImage,
         expansion_pak: Option<bool>,
         buffer_homebrew_eeprom: bool,
-    ) -> (Self, ExpansionPakUse) {
+    ) -> LaunchPlan {
         let usage = ExpansionPakUse::for_image(image);
         let hardware = Self {
             expansion_pak: usage.resolve(expansion_pak),
@@ -124,7 +125,79 @@ impl LaunchHardware {
             },
             ..Self::default()
         };
-        (hardware, usage)
+        LaunchPlan {
+            hardware,
+            requested_expansion: expansion_pak,
+            expansion_use: usage,
+            television: image.boot_television(),
+            save_board: image.save_board(),
+            joybus_clock: image.has_joybus_clock(),
+        }
+    }
+}
+
+/// Player choices and their evidence, before opening progress. Pass only
+/// `hardware` to the session with the same image. The core applies the
+/// image-derived settings itself. No field here grants save ownership.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct LaunchPlan {
+    pub hardware: LaunchHardware,
+    /// None means Auto. Keep an override separate from the image's needs.
+    pub requested_expansion: Option<bool>,
+    pub expansion_use: ExpansionPakUse,
+    pub television: BootTelevision,
+    pub save_board: Option<SaveBoard>,
+    pub joybus_clock: bool,
+}
+
+impl LaunchPlan {
+    /// Keep the request, evidence and resulting RDRAM size visible together.
+    pub fn memory_description(self) -> String {
+        let selection = match self.requested_expansion {
+            None => "auto",
+            Some(true) => "explicitly enabled",
+            Some(false) => "explicitly disabled",
+        };
+        let evidence = match self.expansion_use {
+            ExpansionPakUse::Unspecified => "unspecified",
+            ExpansionPakUse::Unused => "declared unused",
+            ExpansionPakUse::Recommended => "declared recommended",
+            ExpansionPakUse::Required => "declared required",
+            ExpansionPakUse::VerifiedRequired => "required by exact revision",
+        };
+        let mib = if self.hardware.expansion_pak { 8 } else { 4 };
+        format!("Expansion Pak {selection}, {evidence}, {mib} MiB RDRAM")
+    }
+
+    pub fn television_description(self) -> &'static str {
+        match self.television {
+            BootTelevision::PalDestination => "PAL (header destination)",
+            BootTelevision::NtscRegionFree => "NTSC (region-free ED declaration)",
+            BootTelevision::NtscDefault => "NTSC (default)",
+        }
+    }
+
+    pub fn save_board_description(self) -> String {
+        let Some(board) = self.save_board else {
+            return "unresolved".to_owned();
+        };
+        let source = match board.source {
+            SaveSource::Homebrew => "homebrew declaration",
+            SaveSource::HeaderHint => "header hint",
+        };
+        let (device, detail) = match board.device {
+            SaveDevice::Eeprom => (
+                "EEPROM",
+                match self.hardware.eeprom_mode {
+                    EepromMode::Timed => ", timed writes",
+                    EepromMode::Buffered => ", buffered writes",
+                },
+            ),
+            SaveDevice::Sram => ("SRAM", ""),
+            SaveDevice::FlashRam(FlashModel::Matsushita) => ("FlashRAM", ", Matsushita fallback"),
+            SaveDevice::FlashRam(FlashModel::Mx29l1100) => ("FlashRAM", ", MX29L1100"),
+        };
+        format!("{device}, {} bytes ({source}){detail}", board.bytes)
     }
 }
 
@@ -211,32 +284,56 @@ pub enum AutoPak {
     OptionalRumble,
 }
 
+/// Structural requirement for restoring a checkpoint under Auto.
+/// The adapter still checks progress conflicts and note collisions.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PakStateCheck {
+    Allow,
+    /// An unfinished write is only safe to resume when the recording
+    /// session itself checked the card at insertion.
+    RequireCheckedMount,
+    Refuse,
+}
+
 // Free64Doom v0.23, FREEDOOM.z64, single-player Save Game.
 const FREE64DOOM_V023: [u8; 32] = [
     0x0c, 0x80, 0x36, 0xb2, 0x17, 0x62, 0x28, 0xe8, 0xa9, 0xfd, 0xfc, 0xed, 0x91, 0x87, 0x99, 0xb0,
     0x73, 0xc7, 0x55, 0xab, 0x5a, 0xa7, 0x6b, 0x93, 0xdd, 0x05, 0x62, 0x45, 0xc1, 0xc3, 0x6f, 0xbe,
 ];
 
+// Doom 64, US revision 0 (NDME), single-player game note.
+const DOOM_64_US_REV0: [u8; 32] = [
+    0xd3, 0x40, 0x4a, 0x7e, 0x8c, 0xa9, 0xd2, 0x0b, 0xa0, 0x34, 0x65, 0x19, 0x32, 0xe6, 0x7a, 0xa9,
+    0x0c, 0x6c, 0x47, 0x5c, 0x5f, 0x47, 0x38, 0xf2, 0x22, 0xcd, 0x1e, 0x30, 0x56, 0xdf, 0x93, 0x5f,
+];
+
+const PORT_ONE_SAVE: [AutoPak; 4] = [
+    AutoPak::ControllerSave,
+    AutoPak::Empty,
+    AutoPak::Empty,
+    AutoPak::Empty,
+];
+
+const PORT_ONE_RUMBLE: [AutoPak; 4] = [
+    AutoPak::OptionalRumble,
+    AutoPak::Empty,
+    AutoPak::Empty,
+    AutoPak::Empty,
+];
+
 // Offline controller accessory recommendations v1. Provenance, rights and
 // reproduction: HARDWARE_RESEARCH.md, "Controller accessory recommendations".
 const AUTO_PAKS_V1: &[([u8; 32], [AutoPak; 4])] = &[
+    (FREE64DOOM_V023, PORT_ONE_SAVE),
+    (VOIDSTRIDER64_V06A, PORT_ONE_RUMBLE),
     (
-        FREE64DOOM_V023,
+        // Star Fox 64, US revision 1, single-player Corneria.
         [
-            AutoPak::ControllerSave,
-            AutoPak::Empty,
-            AutoPak::Empty,
-            AutoPak::Empty,
+            0x38, 0x5b, 0xcf, 0x19, 0x01, 0xed, 0x12, 0xfb, 0x11, 0x52, 0xf3, 0xc2, 0x27, 0xd1,
+            0x96, 0x8c, 0xc5, 0x4a, 0xe4, 0x1e, 0x85, 0x66, 0xda, 0x66, 0x69, 0x5d, 0xf7, 0x1a,
+            0xf4, 0x0a, 0x57, 0x3f,
         ],
-    ),
-    (
-        VOIDSTRIDER64_V06A,
-        [
-            AutoPak::OptionalRumble,
-            AutoPak::Empty,
-            AutoPak::Empty,
-            AutoPak::Empty,
-        ],
+        PORT_ONE_RUMBLE,
     ),
     (
         // Driving Strikers 64 1.03 (release_103), Quick Match menus.
@@ -247,13 +344,18 @@ const AUTO_PAKS_V1: &[([u8; 32], [AutoPak; 4])] = &[
         ],
         [AutoPak::OptionalRumble; 4],
     ),
+    (DOOM_64_US_REV0, PORT_ONE_SAVE),
 ];
 
 impl AutoPak {
     /// Offline release label for an already verified dedicated card binding.
     /// A label never establishes ownership or selects an accessory.
     pub fn game_card_title(sha256: [u8; 32]) -> Option<&'static str> {
-        (sha256 == FREE64DOOM_V023).then_some("Free64Doom v0.23")
+        match sha256 {
+            FREE64DOOM_V023 => Some("Free64Doom v0.23"),
+            DOOM_64_US_REV0 => Some("Doom 64 (US revision 0)"),
+            _ => None,
+        }
     }
 
     /// Look up the recommendation for guest ports 1–4 by whole normalized
@@ -262,15 +364,46 @@ impl AutoPak {
         Self::lookup(sha256, AUTO_PAKS_V1)
     }
 
-    /// Refuse a checkpoint that could expose an automatic card to startup
-    /// formatting. This is narrower than checking a card for a fresh mount.
-    pub fn risks_format_on_restore(sha256: [u8; 32], card: &[u8; CONTROLLER_PAK_BYTES]) -> bool {
-        sha256 == FREE64DOOM_V023 && !crate::pak_space::resumable_card(card)
+    /// Check the card structure for this game at boot or insertion. The adapter
+    /// must also check ownership and shared-card note collisions.
+    pub fn can_mount_card(sha256: [u8; 32], card: &[u8; CONTROLLER_PAK_BYTES]) -> bool {
+        if sha256 == DOOM_64_US_REV0 {
+            return doom_64_card(card, false);
+        }
+        crate::pak_space::mount_directory(card).is_some()
+    }
+
+    /// Check the card being displaced during explicit whole-card recovery.
+    /// Doom 64 can leave a fully allocated note with its written flag clear.
+    /// Keep that image in history. The selected copy must independently pass
+    /// [Self::can_mount_card] and the adapter must verify both bindings.
+    pub fn can_displace_card(sha256: [u8; 32], card: &[u8; CONTROLLER_PAK_BYTES]) -> bool {
+        if sha256 == DOOM_64_US_REV0 {
+            return crate::pak_space::matching_tables(card) && doom_64_card(card, true);
+        }
+        Self::can_mount_card(sha256, card)
+    }
+
+    /// A pending note can represent either a save in progress or a cold
+    /// launch with a previously interrupted card. See HARDWARE_RESEARCH.md.
+    pub fn check_state_card(sha256: [u8; 32], card: &[u8; CONTROLLER_PAK_BYTES]) -> PakStateCheck {
+        use PakStateCheck::{Allow, Refuse, RequireCheckedMount};
+        match sha256 {
+            FREE64DOOM_V023 if !crate::pak_space::resumable_card(card) => Refuse,
+            DOOM_64_US_REV0 if !doom_64_card(card, false) => {
+                if doom_64_card(card, true) {
+                    RequireCheckedMount
+                } else {
+                    Refuse
+                }
+            }
+            _ => Allow,
+        }
     }
 
     /// Check for a different note the game could mistake for its own save.
     /// This checks directory bytes alone, even in a mid-save checkpoint.
-    /// Before mounting at boot, also check [crate::can_auto_mount_controller_pak].
+    /// Before mounting at boot, also check [Self::can_mount_card].
     pub fn has_save_note_collision(sha256: [u8; 32], card: &[u8; CONTROLLER_PAK_BYTES]) -> bool {
         // Free64Doom compares only the WAD stem before deleting the first
         // match. See HARDWARE_RESEARCH.md, Free64Doom v0.23. Check every
@@ -298,6 +431,31 @@ impl AutoPak {
         }
         [Self::Empty; 4]
     }
+}
+
+// The game looks up the complete note key and uses the allocation it finds,
+// even if it is short or duplicated. Keep unrelated notes available. See
+// HARDWARE_RESEARCH.md for the observed key and two-page save.
+fn doom_64_card(card: &[u8; CONTROLLER_PAK_BYTES], resuming: bool) -> bool {
+    const NAME: [u8; 16] = [
+        0x1d, 0x28, 0x28, 0x26, 0x0f, 0x16, 0x14, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    ];
+    let mut slots = crate::pak_space::directory_entries(card)
+        .iter()
+        .enumerate()
+        .filter(|(_, entry)| {
+            &entry[..6] == b"NDME5D" && entry[12..16] == [0; 4] && entry[16..] == NAME
+        });
+    let slot = slots.next().map(|(index, _)| index);
+    if slots.next().is_some() {
+        return false;
+    }
+    let directory = if resuming {
+        crate::pak_space::resume_directory(card, slot)
+    } else {
+        crate::pak_space::mount_directory(card)
+    };
+    directory.is_some_and(|notes| slot.is_none_or(|index| notes[index].blocks == 2))
 }
 
 impl std::error::Error for CartridgeLoadError {}
@@ -1849,14 +2007,20 @@ mod tests {
                 chunk.reverse();
             }
             let image = CartridgeImage::from_bytes(bytes).unwrap();
-            let (buffered, usage) = LaunchHardware::for_play(&image, None, true);
-            assert_eq!(usage, ExpansionPakUse::Unused);
-            assert!(!buffered.expansion_pak);
-            assert_eq!(buffered.eeprom_mode, EepromMode::Buffered);
-            let (timed, usage) = LaunchHardware::for_play(&image, Some(true), false);
-            assert_eq!(usage, ExpansionPakUse::Unused);
-            assert!(timed.expansion_pak);
-            assert_eq!(timed.eeprom_mode, EepromMode::Timed);
+            let buffered = LaunchHardware::for_play(&image, None, true);
+            assert_eq!(buffered.expansion_use, ExpansionPakUse::Unused);
+            assert_eq!(buffered.requested_expansion, None);
+            assert!(!buffered.hardware.expansion_pak);
+            assert_eq!(buffered.hardware.eeprom_mode, EepromMode::Buffered);
+            let timed = LaunchHardware::for_play(&image, Some(true), false);
+            assert_eq!(timed.expansion_use, ExpansionPakUse::Unused);
+            assert_eq!(timed.requested_expansion, Some(true));
+            assert!(timed.hardware.expansion_pak);
+            assert_eq!(timed.hardware.eeprom_mode, EepromMode::Timed);
+            assert_eq!(
+                timed.memory_description(),
+                "Expansion Pak explicitly enabled, declared unused, 8 MiB RDRAM"
+            );
         }
     }
 
@@ -1923,7 +2087,7 @@ mod tests {
     fn save_note_prefix_is_specific_to_the_verified_release() {
         let mut card = crate::new_controller_pak(42);
         let collides = |card: &[u8; CONTROLLER_PAK_BYTES]| {
-            assert!(crate::can_auto_mount_controller_pak(card));
+            assert!(AutoPak::can_mount_card(FREE64DOOM_V023, card));
             AutoPak::has_save_note_collision(FREE64DOOM_V023, card)
         };
         assert!(!collides(&card));
@@ -1955,13 +2119,35 @@ mod tests {
         assert!(REQUIRED_MEMORY_V1.windows(2).all(|pair| pair[0] < pair[1]));
     }
 
+    fn pak_digest(digest: &str) -> [u8; 32] {
+        assert_eq!(digest.len(), 64);
+        std::array::from_fn(|index| {
+            u8::from_str_radix(&digest[index * 2..index * 2 + 2], 16).unwrap()
+        })
+    }
+
     #[test]
     fn voidstrider_v06a_requires_expansion_and_offers_rumble_only_on_port_one() {
         let digest = "1be35dc8d27ebd803cfecb78e05f17c4d8ecb27542931070acb6917f035ead9b";
-        let mut sha256 = std::array::from_fn(|index| {
-            u8::from_str_radix(&digest[index * 2..index * 2 + 2], 16).unwrap()
-        });
+        let mut sha256 = pak_digest(digest);
         assert!(REQUIRED_MEMORY_V1.contains(&sha256));
+        assert_eq!(
+            AutoPak::for_cartridge(sha256),
+            [
+                AutoPak::OptionalRumble,
+                AutoPak::Empty,
+                AutoPak::Empty,
+                AutoPak::Empty,
+            ]
+        );
+        sha256[31] ^= 1;
+        assert_eq!(AutoPak::for_cartridge(sha256), [AutoPak::Empty; 4]);
+    }
+
+    #[test]
+    fn star_fox_64_us_revision_one_offers_rumble_only_on_port_one() {
+        let mut sha256 =
+            pak_digest("385bcf1901ed12fb1152f3c227d1968cc54ae41e8566da66695df71af40a573f");
         assert_eq!(
             AutoPak::for_cartridge(sha256),
             [
@@ -1978,10 +2164,25 @@ mod tests {
     #[test]
     fn auto_pak_recommends_rumble_for_driving_strikers_103() {
         let digest = "b1b8475b0b3d7ee0f9f554f1818305d347ebb0e5453918c0801d7788bf7b1185";
-        let sha256 = std::array::from_fn(|index| {
-            u8::from_str_radix(&digest[index * 2..index * 2 + 2], 16).unwrap()
-        });
+        let sha256 = pak_digest(digest);
         assert_eq!(AutoPak::for_cartridge(sha256), [AutoPak::OptionalRumble; 4]);
+    }
+
+    #[test]
+    fn doom_64_us_revision_zero_saves_on_controller_one() {
+        let mut sha256 =
+            pak_digest("d3404a7e8ca9d20ba034651932e67aa90c6c475c5f4738f222cd1e3056df935f");
+        assert_eq!(
+            AutoPak::for_cartridge(sha256),
+            [
+                AutoPak::ControllerSave,
+                AutoPak::Empty,
+                AutoPak::Empty,
+                AutoPak::Empty,
+            ]
+        );
+        sha256[31] ^= 1;
+        assert_eq!(AutoPak::for_cartridge(sha256), [AutoPak::Empty; 4]);
     }
 
     #[test]

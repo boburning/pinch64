@@ -8,13 +8,14 @@ It was produced by Granite's `slangmosh` at
 [`binning-start-x.patch`](binning-start-x.patch),
 [`cycle1-texel1.patch`](cycle1-texel1.patch),
 [`vi-deinterlace-rounding.patch`](vi-deinterlace-rounding.patch),
-[`one-cycle-lod.patch`](one-cycle-lod.patch) and the
+[`one-cycle-lod.patch`](one-cycle-lod.patch),
+[`vi-unanswered-rdram.patch`](vi-unanswered-rdram.patch) and the
 [`SPIRV-Tools optimizer fix`](spirv-tools-storage-only-constants.patch) applied
 (`parallel-rdp/shaders/slangmosh.json`, `--strip -O --namespace RDP`). Its
-SHA-256 is `feb73e0c95d1ff275c31655fdd64bff82bfc116d188e230ab7c03ed2ccdb2c9f`.
+SHA-256 is `d3e99b8ca44405d260c031a91917fd5da077b4c520089d3f6546548f685dab01`.
 It was generated twice with CMake 3.28.3 and GCC 13.3.0, byte for byte, after
-the same build reproduced the previous bank (`dc45ce0c…`, without
-`one-cycle-lod.patch`).
+the same build reproduced the previous bank (`feb73e0c…`, without
+`vi-unanswered-rdram.patch`).
 The optimizer fix preserves legal conversions in two ubershader variants,
 two depth blend variants and the upscaled-domain resolve shader. It also
 renumbers IDs in one rasterizer variant. The bank retains its previous

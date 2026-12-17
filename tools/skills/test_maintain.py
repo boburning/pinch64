@@ -80,6 +80,47 @@ class SkillGateTests(unittest.TestCase):
             module.maintain(self.root, True)
         self.assertFalse((self.root / ".claude").exists())
 
+    def test_local_headings_and_tools_before_refresh(self):
+        guide = self.root / "guide.md"
+        guide.write_text("## Run: A/B\n## Run: A/B\n~~~sh\n# Example only\n~~~\n")
+        tool = self.root / "tool.py"
+        tool.write_text("raise AssertionError()")
+        body = self.source.read_text() + (
+            "[self](#example) [guide](../../../guide.md#run-ab-1) "
+            "[tool](../../../tool.py) [external](https://example.org/#other)\n")
+        self.source.write_text(body)
+        module.maintain(self.root, True)
+        for wrong in ("example-only", "renamed"):
+            self.source.write_text(body.replace("run-ab-1", wrong))
+            with self.assertRaisesRegex(ValueError, "missing local heading"):
+                module.maintain(self.root, True)
+        self.source.write_text(body)
+        tool.unlink()
+        with self.assertRaisesRegex(ValueError, "missing or external"):
+            module.maintain(self.root, True)
+        self.assertEqual((self.root / ".claude/skills/example/SKILL.md").read_text(), body)
+
+
+class EvaluationFixtureTests(unittest.TestCase):
+    def test_recorded_tasks_have_prompts_and_criteria(self):
+        folder = Path(__file__).with_name("evals")
+        tasks = json.loads((folder / "tasks.json").read_text(encoding="utf-8"))
+        results = json.loads((folder / "results.json").read_text(encoding="utf-8"))
+        rubric = (folder / "criteria.md").read_text(encoding="utf-8").lower().splitlines()
+        ids = set()
+        for task in tasks:
+            key = task["id"]
+            self.assertTrue(key.strip())
+            self.assertNotIn(key, ids)
+            self.assertTrue(task["prompt"].strip(), key)
+            self.assertTrue(any(line.startswith(f"- {key.lower()}: ") for line in rubric), key)
+            ids.add(key)
+        recorded = {key for group in results["groups"] for key in group["tasks"]}
+        self.assertTrue(recorded)
+        self.assertEqual(recorded, set(results["criteria"]))
+        self.assertEqual(recorded, set(results["selections"]))
+        self.assertFalse(recorded - ids, "missing historical evaluation prompts")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -33,6 +33,19 @@ DRIVERS = {
 }
 
 
+def source_identity(root):
+    """The checkout's commit and whether tracked files differ from it, or None."""
+    def git(*command):
+        return subprocess.run(["git", "--no-optional-locks", "-C", str(root), *command],
+                              capture_output=True, check=True, timeout=30).stdout.strip()
+    try:
+        revision = git("rev-parse", "--verify", "HEAD^{commit}").decode("ascii")
+        dirty = bool(git("status", "--porcelain", "--untracked-files=no"))
+    except (OSError, subprocess.SubprocessError, UnicodeDecodeError):
+        return None
+    return {"revision": revision, "dirty": dirty}
+
+
 class Incomplete(Exception):
     def __init__(self, outcome, reason):
         super().__init__(reason)
@@ -283,6 +296,7 @@ def main():
         expected[0][0] = [64, 0, 0, 0]
     report = {
         "case": "sdl-four-ports", "reproduce": shlex.join(["python3", "-B", *sys.argv]),
+        "source": source_identity(Path(__file__).resolve().parents[2]),
         "host": [platform.system(), platform.machine()], "timeout_seconds": args.timeout,
         "drivers": DRIVERS, "buttons": BUTTONS, "expected": expected,
         "mismatches": [], "reason": None,

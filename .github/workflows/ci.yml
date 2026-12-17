@@ -119,9 +119,15 @@ jobs:
         # package): CMake and the development headers of its tested Ubuntu 24.04
         # build; SDL loads the libraries at run time. The Vulkan loader and Mesa
         # lavapipe run the paraLLEl-RDP fixtures.
+        shell: bash
         run: |
-          sudo apt-get update -q
-          sudo apt-get install --yes -q --no-install-recommends \
+          # Use the runner's signed Ubuntu sources and their mirror list.
+          # Other preinstalled feeds can fail even though we use none of them.
+          ubuntu=/etc/apt/sources.list.d/ubuntu.sources
+          test -s "$ubuntu"
+          apt=(sudo apt-get -o "Dir::Etc::SourceList=$ubuntu" -o Dir::Etc::SourceParts=-)
+          "${apt[@]}" update -q --error-on=any
+          "${apt[@]}" install --yes -q --no-install-recommends \
             libvulkan1 mesa-vulkan-drivers \
             cmake pkg-config \
             libasound2-dev libpulse-dev libpipewire-0.3-dev libjack-dev libsndio-dev \
@@ -161,7 +167,7 @@ jobs:
         if: steps.scope.outputs.native != 'false'
         run: |
           cargo clippy --locked -p pinch64-headless -p pinch64-core -p pinch64-desktop --features pinch64-headless/native-cpu,pinch64-desktop/native-cpu,pinch64-desktop/rdp --all-targets -- -D warnings
-          cargo test --locked -p pinch64-core --features native-cpu --lib reference::native::tests
+          cargo test --locked -p pinch64-core --features native-cpu --lib --test cartridge_ipl3
       - name: Lint and execute the core without native RSP blocks and headless with them
         if: steps.scope.outputs.native != 'false'
         # The player frontends enable native-rsp by default, so the workspace
@@ -180,8 +186,13 @@ jobs:
         run: cargo test --locked --workspace --exclude pinch64-rdp
       - name: Run the paraLLEl-RDP fixtures on a Vulkan device
         if: steps.scope.outputs.native != 'false'
-        # Each fixture prints the executing device; lavapipe is a CPU implementation.
-        run: cargo test --locked -p pinch64-rdp -- --nocapture
+        # Each fixture prints the executing device; lavapipe is a CPU
+        # implementation. It imports RDRAM, so this step covers that path.
+        shell: bash
+        run: |
+          log="$RUNNER_TEMP/rdp-imported.log"
+          cargo test --locked -p pinch64-rdp -- --nocapture 2>&1 | tee "$log"
+          grep -q "RDRAM imported" "$log"
       - name: Run the paraLLEl-RDP fixtures with mirrored RDRAM
         if: steps.scope.outputs.native != 'false'
         # Forces upstream's fallback for drivers without VK_EXT_external_memory_host.
@@ -206,11 +217,49 @@ jobs:
             grep -qE "^scoped instance $slot destroyed after [1-9][0-9]* format queries$" \
               "$dispatch_dir/test.log"
           done
+      - name: Select past a refused Vulkan device
+        if: steps.scope.outputs.native != 'false'
+        shell: bash
+        run: |
+          # Two manifests for the same driver give the loader two devices.
+          icd_dir="$(mktemp -d)"
+          trap 'rm -rf "$icd_dir"' EXIT
+          # Mesa names the manifest per architecture on some releases.
+          icd="/usr/share/vulkan/icd.d/lvp_icd.$(uname -m).json"
+          if [[ ! -f "$icd" ]]; then icd=/usr/share/vulkan/icd.d/lvp_icd.json; fi
+          cp "$icd" "$icd_dir/first.json"
+          cp "$icd" "$icd_dir/second.json"
+          export VK_DRIVER_FILES="$icd_dir/first.json:$icd_dir/second.json"
+          export PINCH64_REQUIRE_TWO_DEVICES=1
+          cargo test --locked -p pinch64-rdp --test device_selection
+          # The override names the only candidate, so selection cannot fall back.
+          GRANITE_VULKAN_DEVICE_INDEX=1 \
+            cargo test --locked -p pinch64-rdp --test device_selection -- --ignored
       - name: Run the host cartridge sessions with paraLLEl-RDP
         if: steps.scope.outputs.native != 'false'
+        shell: bash
         run: |
           cargo test --locked -p pinch64-core --features rdp-output-window --lib
-          cargo test --locked -p pinch64-host --features rdp,native-cpu -- --nocapture
+          log="$RUNNER_TEMP/host-imported.log"
+          cargo test --locked -p pinch64-host --features rdp,native-cpu -- --nocapture 2>&1 | tee "$log"
+          # The mirrored step below covers the fallback; this one imports.
+          grep -q "RDRAM imported" "$log"
+          if grep -q "RDRAM mirrored" "$log"; then exit 1; fi
+      - name: Run the rendered host sessions with mirrored RDRAM
+        if: steps.scope.outputs.native != 'false'
+        # CPU and DMA writes reaching texture loads, hidden RDRAM, publication,
+        # scanout, restore and frontend devices, through upstream's fallback
+        # for drivers without host import.
+        shell: bash
+        run: |
+          log="$RUNNER_TEMP/host-mirrored.log"
+          host=(cargo test --locked -p pinch64-host --features "rdp,native-cpu")
+          {
+            PARALLEL_RDP_ALLOW_EXTERNAL_HOST=0 "${host[@]}" --lib -- render:: cartridge::restore_tests cartridge::frontend_tests --nocapture
+            PARALLEL_RDP_ALLOW_EXTERNAL_HOST=0 "${host[@]}" --test cartridge -- rendered:: --nocapture
+          } 2>&1 | tee "$log"
+          grep -q "RDRAM mirrored" "$log"
+          if grep -q "RDRAM imported" "$log"; then exit 1; fi
       - name: Run the Qt player Rust adapter tests without the Qt SDK
         if: steps.scope.outputs.native != 'false'
         run: cargo test --locked -p pinch64-qt --features player --lib
@@ -225,6 +274,18 @@ jobs:
       - name: Run headless cartridge fields with paraLLEl-RDP
         if: steps.scope.outputs.native != 'false'
         run: cargo test --locked -p pinch64-headless --features rdp,native-cpu --test cartridge_run -- --nocapture
+      - name: Run the rendered cartridge scenes with mirrored RDRAM and immediate publication
+        if: steps.scope.outputs.native != 'false'
+        # The scenes read back pixels, Z and hidden coverage after CPU and DMA writes.
+        shell: bash
+        run: |
+          # The filter selects the authored scene, the libdragon scene and CVR1.
+          scenes=(cargo test --locked -p pinch64-headless --features "rdp,native-cpu" --test cartridge_run -- scene coverage_restore --nocapture)
+          log="$RUNNER_TEMP/mirrored.log"
+          PARALLEL_RDP_ALLOW_EXTERNAL_HOST=0 "${scenes[@]}" 2>&1 | tee "$log"
+          test "$(grep -c "RDRAM mirrored" "$log")" -eq 3
+          if grep -q "RDRAM imported" "$log"; then exit 1; fi
+          PINCH64_RDP_DEFER=0 "${scenes[@]}"
       - name: Show the effective SDL configuration
         if: steps.scope.outputs.native != 'false'
         shell: bash

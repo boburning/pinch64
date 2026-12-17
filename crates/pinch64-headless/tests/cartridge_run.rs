@@ -309,9 +309,16 @@ fn rsp_block_stats_are_opt_in_and_report_generated_execution() {
             "enabled": false,
             "runs": 0,
             "clocks": 0,
+            "block_words": 0,
+            "issue_pairs": 0,
             "compiled": 0,
             "promotions": 0,
             "product_words": 0,
+            "sum_words": 0,
+            "select_words": 0,
+            "logic_words": 0,
+            "move_words": 0,
+            "transfer_words": 0,
             "segment_calls": 0,
             "interpreted_words": 0,
             "builds": 0,
@@ -340,16 +347,50 @@ fn rsp_block_stats_are_opt_in_and_report_generated_execution() {
         );
     }
     assert_eq!(stats["interpreted_words"], 0);
+    assert_eq!(stats["issue_pairs"], 0);
     assert_eq!(stats["promotions"], 0);
     assert_eq!(stats["product_words"], 0);
+    assert_eq!(stats["sum_words"], 0);
+    assert_eq!(stats["select_words"], 0);
+    assert_eq!(stats["logic_words"], 0);
+    assert_eq!(stats["move_words"], 0);
+    assert_eq!(stats["transfer_words"], 0);
     assert_eq!(stats["flushes"], 0);
     let issued = &stats["issued"];
     let generated = issued["generated"].as_u64().unwrap();
     assert!(generated > 0, "{stats}");
+    assert!(stats["block_words"].as_u64().unwrap() >= generated);
     assert_eq!(issued["helpers"], 0);
     assert_eq!(issued["jumps"], 0);
     assert_eq!(generated + issued["outside"].as_u64().unwrap(), 260);
     assert_eq!(enabled, baseline);
+}
+
+#[cfg(feature = "native-rsp")]
+#[test]
+fn rsp_issue_pairs_count_the_same_words_with_blocks_on_or_off() {
+    let mut microcode = vec![0x2401_0000]; // addiu r1, zero, 0
+    microcode.extend([0x2421_0001, 0x4a02_096c].repeat(16)); // addiu r1, r1, 1 + vxor v5, v1, v2
+    microcode.extend([0xac01_0020, 0x0000_000d]); // sw r1, 0x20(zero) and BREAK
+    let scratch = Scratch::new("rsp-pairs");
+    let rom = scratch.file("pairs.z64", &rsp_result_image(&microcode, &[]));
+    for mode in ["0", "1"] {
+        let (output, report) = run_rsp_result(&rom, mode, &["--rsp-block-stats"]);
+        assert!(output.status.success(), "{report}");
+        assert_eq!(
+            report["memory"][0]["sha256"],
+            sha256_hex(&16_u32.to_be_bytes())
+        );
+        let stats = &report["rsp_blocks"];
+        assert_eq!(stats["issue_pairs"], 16);
+        let issued = &stats["issued"];
+        let total: u64 = ["generated", "helpers", "jumps", "outside"]
+            .map(|key| issued[key].as_u64().unwrap())
+            .into_iter()
+            .sum();
+        assert_eq!(total, 35);
+        assert_eq!(stats["block_words"].as_u64().unwrap() > 0, mode == "1");
+    }
 }
 
 #[cfg(feature = "native-rsp")]
@@ -416,6 +457,7 @@ fn cpu_drawn_fields_report_the_declared_framebuffer() {
     assert_eq!(json["halt"], Value::Null);
     assert!(json.get("paks").is_none());
     assert!(json.get("input_sha256").is_none());
+    assert_eq!(json["input"], serde_json::json!({"source": "default"}));
     assert_eq!(
         json["cartridge_sha256"],
         sha256_hex(&green_image()).as_str()
@@ -676,11 +718,10 @@ fn input_digest_covers_scripted_requests_in_order_until_an_early_stop() {
     // This guest programs the VI and never polls the controllers.
     let code = [video(), IDLE.to_vec()].concat();
     let rom = scratch.file("vi.z64", &image(&code, &[]));
-    let input = scratch.file(
-        "input.script",
-        b"0 none\n0 port 2 0x1234 -2 9\n0 port 4 0x0000 0 0\n\
-          1 0x0000 0 0\n1 port 2 none\n1 port 3 0xabcd 127 -128\nend 2\n",
-    );
+    // The comment is in the file's hash but delivers nothing.
+    let script = b"# raw bytes\n0 none\n0 port 2 0x1234 -2 9\n0 port 4 0x0000 0 0\n\
+          1 0x0000 0 0\n1 port 2 none\n1 port 3 0xabcd 127 -128\nend 2\n";
+    let input = scratch.file("input.script", script);
     let args = [
         "--fields",
         "2",
@@ -707,6 +748,14 @@ fn input_digest_covers_scripted_requests_in_order_until_an_early_stop() {
     assert!(fields.iter().all(|field| field["outcome"] == "field"));
     let expected = sha256_hex(&[first, second].concat());
     assert_eq!(full["input_sha256"], expected.as_str());
+    // The source names the script file itself, apart from the states delivered.
+    assert_eq!(
+        full["input"],
+        serde_json::json!({
+            "source": "script",
+            "script_sha256": sha256_hex(script),
+        })
+    );
 
     // The IPL3 copies the VI setup's first instruction to 0x400 before
     // the first request ends.
@@ -1371,6 +1420,14 @@ fn bad_arguments_are_rejected() {
 mod scene;
 
 #[cfg(feature = "rdp")]
+#[path = "cartridge_run/homebrew_scene.rs"]
+mod homebrew_scene;
+
+#[cfg(feature = "rdp")]
+#[path = "cartridge_run/coverage_restore.rs"]
+mod coverage_restore;
+
+#[cfg(feature = "rdp")]
 mod rendered {
     use super::*;
 
@@ -1391,6 +1448,51 @@ mod rendered {
         let height = parts.next().unwrap().parse().unwrap();
         assert_eq!(parts.next(), Some("255"));
         (width, height, &bytes[header_end..])
+    }
+
+    /// `--render` without a usable Vulkan device fails at the renderer stage
+    /// before any field request. Linux only: elsewhere Granite can open a
+    /// driver directly (MoltenVK on macOS), which ignores the loader variables.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn render_without_a_vulkan_device_fails_without_fields() {
+        let scratch = Scratch::new("render-no-vulkan");
+        let rom = scratch.file("rect.z64", &rectangle_image());
+        // With these set, the loader searches no other driver manifests.
+        let missing = scratch.0.join("missing-icd.json");
+        let scanout = scratch.0.join("scanout.ppm");
+        let (output, json) = run_json_with(
+            Command::new(env!("CARGO_BIN_EXE_pinch64"))
+                .env_remove("GRANITE_VULKAN_LIBRARY")
+                .env_remove("VK_ADD_DRIVER_FILES")
+                .env("VK_ICD_FILENAMES", &missing)
+                .env("VK_DRIVER_FILES", &missing),
+            &rom,
+            &[
+                "--render",
+                "--fields",
+                "3",
+                "--scanout",
+                scanout.to_str().unwrap(),
+            ],
+        );
+        assert_eq!(output.status.code(), Some(1));
+        assert_eq!(
+            json,
+            serde_json::json!({
+                "format": "pinch64-cartridge-startup",
+                "version": 1,
+                "outcome": "error",
+                "stage": "renderer",
+                "requests_attempted": 0,
+            })
+        );
+        assert!(!scanout.exists());
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("--render: no usable Vulkan device"),
+            "{stderr}"
+        );
     }
 
     #[cfg(feature = "native-cpu")]
@@ -1489,6 +1591,7 @@ mod rendered {
         assert_eq!(fields.len(), 3);
         for (index, field) in fields.iter_mut().enumerate() {
             assert_eq!(field["outcome"], "field");
+            assert_eq!(field["scanout"]["capture_stage"], "renderer_scanout");
             assert_eq!(field["scanout"]["width"], WIDTH);
             let draws = field.as_object_mut().unwrap().remove("rdp_draws").unwrap();
             let targets = if index == 0 {

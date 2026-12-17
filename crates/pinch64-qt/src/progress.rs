@@ -595,9 +595,10 @@ pub(crate) fn recover_card(
             None
         };
         // The game digest and immutable card ID determine the exact .owner
-        // bytes. Neither version may change them or fail automatic mounting.
+        // bytes for both versions. An interrupted note can be displaced
+        // even when it cannot be mounted on the next cold start.
         if let Some(digest) = digest
-            && (stored.is_some_and(|bytes| !game_card::can_recover(paths, digest, bytes))
+            && (stored.is_some_and(|bytes| !game_card::can_displace(paths, digest, bytes))
                 || !game_card::can_recover(paths, digest, &selected))
         {
             return Err(RecoveryError::Invalid);
@@ -873,8 +874,9 @@ impl Progress {
                 !mounted
                     .as_ref()
                     .is_some_and(|card| card.index == GAME_CARD_INDEX)
-                    || card_bytes(session, port)
-                        .is_some_and(pinch64_host::can_auto_mount_controller_pak)
+                    || card_bytes(session, port).is_some_and(|bytes| {
+                        pinch64_host::AutoPak::can_mount_card(session.cartridge_sha256(), bytes)
+                    })
             })
     }
 

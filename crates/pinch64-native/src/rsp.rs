@@ -15,10 +15,10 @@ use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use cranelift_jit::JITModule;
 use cranelift_module::{FuncId, Module};
 
-use super::{Allocation, host_module};
+use super::{Allocation, CompileError, finish_code, host_module};
 
-mod products;
-pub use products::{Product, ProductKind};
+mod vectors;
+pub use vectors::{Comparison, Logic, ProductKind, Vector, VectorOp};
 
 const REGISTERS: usize = 32;
 const DMEM_BYTES: usize = 0x1000;
@@ -83,6 +83,85 @@ pub enum Condition {
     GreaterThanZero,
 }
 
+/// Contiguous transfers use their nominal width in bytes. Loads stop
+/// at the vector end and stores wrap their source. At width 16 both
+/// stop at the DMEM row end. LRV takes bytes before the address in that
+/// row. Packed loads replace all eight lanes.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TransferKind {
+    Load(u8),
+    Store(u8),
+    /// Load from the beginning of the row into the tail of the vector.
+    Lrv,
+    Lpv,
+    Luv,
+}
+
+impl TransferKind {
+    /// The x86 backend can request a byte-shuffle libcall without
+    /// SSSE3. This JIT does not install that libcall.
+    pub fn supported(self) -> bool {
+        match self {
+            Self::Load(16) | Self::Store(16) | Self::Lrv | Self::Lpv | Self::Luv => {
+                #[cfg(target_arch = "x86_64")]
+                {
+                    std::is_x86_feature_detected!("ssse3")
+                }
+                #[cfg(not(target_arch = "x86_64"))]
+                {
+                    cfg!(all(target_arch = "aarch64", target_endian = "little"))
+                }
+            }
+            Self::Load(bytes) | Self::Store(bytes) => matches!(bytes, 1 | 2 | 4 | 8),
+        }
+    }
+}
+
+/// An LWC2 or SWC2 transfer. The caller scales the signed displacement.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Transfer {
+    pub base: u8,
+    pub offset: i16,
+    pub vector: u8,
+    pub element: u8,
+    pub kind: TransferKind,
+}
+
+impl Transfer {
+    fn is_store(self) -> bool {
+        matches!(self.kind, TransferKind::Store(_))
+    }
+}
+
+/// Start of an MFC2 or MTC2 halfword, in guest byte order.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct VectorByte {
+    pub register: u8,
+    pub element: u8,
+}
+
+impl VectorByte {
+    pub const SUPPORTED: bool = cfg!(any(
+        target_arch = "x86_64",
+        all(target_arch = "aarch64", target_endian = "little")
+    ));
+
+    fn validate(self) -> Result<(), String> {
+        if !Self::SUPPORTED || self.register >= 32 || self.element >= 16 {
+            return Err("invalid RSP scalar move".to_owned());
+        }
+        Ok(())
+    }
+}
+
+/// A vector control register after decoding its aliases.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Control {
+    Vco,
+    Vcc,
+    Vce,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Operation {
     /// Register zero discards the result.
@@ -108,6 +187,8 @@ pub enum Operation {
         offset: i16,
         width: Width,
     },
+    /// Write the supplied SP_STATUS value to the destination register.
+    ReadStatus { output: u8 },
     /// Record a branch decision from the current register values.
     /// The block's result holds its last decision.
     Decide {
@@ -118,8 +199,16 @@ pub enum Operation {
     /// Record the current value of a register as a jump target.
     /// The block's result holds its last target.
     Target { register: u8 },
-    /// Update eight vector lanes and their 48-bit accumulators.
-    Product(Product),
+    /// Update eight lanes, the affected accumulator slices and flags.
+    Vector(Vector),
+    /// Move bytes between DMEM and a vector register.
+    Transfer(Transfer),
+    /// Read two bytes, wrapping at the vector end, and sign-extend.
+    ReadVector { output: u8, source: VectorByte },
+    /// Write the low halfword, stopping at the vector end.
+    WriteVector { input: u8, destination: VectorByte },
+    /// Read a vector control register without consuming its flags.
+    ReadControl { output: u8, source: Control },
     /// Call [`Host::call`] with `index` and the value of `input`, then
     /// write its result to `output`. Register zero reads zero and discards.
     Call { index: u32, input: u8, output: u8 },
@@ -132,6 +221,12 @@ pub struct Banks<'a> {
     pub vectors: &'a mut [[u16; 8]; 32],
     /// High, middle and low slices in that order.
     pub accumulator: &'a mut [[u16; 8]; 3],
+    /// Packed VCO. Bit i carries into lane i for lanes 0..8.
+    pub vco: &'a mut u16,
+    /// Packed VCC. Bit i selects VS in lane i of VMRG.
+    pub vcc: &'a mut u16,
+    /// VCE has one extension bit per lane.
+    pub vce: &'a mut u8,
 }
 
 /// The state a compiled block borrows beyond the scalar registers.
@@ -150,6 +245,9 @@ struct Frame<H> {
     dmem: *mut u8,
     vectors: *mut [u16; 8],
     accumulator: *mut [u16; 8],
+    vco: *mut u16,
+    vcc: *mut u16,
+    vce: *mut u8,
     host: *mut H,
 }
 
@@ -159,6 +257,9 @@ impl<H> Frame<H> {
             dmem: banks.dmem.as_mut_ptr(),
             vectors: banks.vectors.as_mut_ptr(),
             accumulator: banks.accumulator.as_mut_ptr(),
+            vco: banks.vco,
+            vcc: banks.vcc,
+            vce: banks.vce,
             host,
         }
     }
@@ -172,7 +273,7 @@ extern "C" fn call_host<H: Host, const REFRESH: bool>(
 ) -> u32 {
     // SAFETY: `CompiledBlock::run` passes a frame that lives for the whole
     // call and holds the only pointer to its host. Generated code holds no
-    // reference to the host itself. It publishes all lane writes before a
+    // reference to the host itself. It publishes lane and flag writes before a
     // call. If generated code can access any bank again, REFRESH is
     // set for the whole block and the code reloads from this frame.
     let frame = unsafe { &mut *frame };
@@ -191,7 +292,7 @@ pub struct Outcome {
     pub target: u32,
 }
 
-type Entry = unsafe extern "C" fn(*mut u32, *mut u8, *const u8) -> u64;
+type Entry = unsafe extern "C" fn(*mut u32, *mut u8, *const u8, u32) -> u64;
 
 /// One straight-line block compiled as one function.
 pub struct CompiledBlock {
@@ -202,22 +303,13 @@ pub struct CompiledBlock {
 }
 
 impl CompiledBlock {
-    pub fn compile(operations: &[Operation]) -> Result<Self, String> {
+    pub fn compile(operations: &[Operation]) -> Result<Self, CompileError> {
         let mut allocation = host_module()?;
         let module = allocation.0.as_mut().expect("new module");
         let mut context = module.make_context();
         let mut frontend = FunctionBuilderContext::new();
-        let (id, refresh_banks) = define(module, &mut context, &mut frontend, operations)?;
-        let code_bytes = context
-            .compiled_code()
-            .expect("defined function")
-            .code_buffer()
-            .len();
-        module.clear_context(&mut context);
-        module
-            .finalize_definitions()
-            .map_err(|error| error.to_string())?;
-        let address = module.get_finalized_function(id);
+        let (id, refresh_banks) = lower(module, &mut context, &mut frontend, operations)?;
+        let (address, code_bytes) = finish_code(module, id, &mut context)?;
         // SAFETY: This finalized function has exactly the Entry signature
         // using the native platform ABI. Allocation owns it for all calls.
         let entry = unsafe { std::mem::transmute::<*const u8, Entry>(address) };
@@ -233,8 +325,14 @@ impl CompiledBlock {
         self.code_bytes
     }
 
-    /// Run the block.
-    pub fn run<H: Host>(&self, registers: &mut [u32; REGISTERS], host: &mut H) -> Outcome {
+    /// Run the block with the SP_STATUS value valid throughout this call.
+    /// Only the caller determines when a new observation is due.
+    pub fn run<H: Host>(
+        &self,
+        registers: &mut [u32; REGISTERS],
+        host: &mut H,
+        status: u32,
+    ) -> Outcome {
         let entry = self.entry;
         let host: *mut H = host;
         // SAFETY: `host` comes from a live exclusive reference.
@@ -244,11 +342,15 @@ impl CompiledBlock {
         } else {
             call_host::<H, false>
         };
-        // SAFETY: The register file and the host are disjoint and live
-        // throughout the call. Every DMEM address is masked into the bank.
+        // SAFETY: Status is passed by value. The register file and host
+        // are disjoint and live throughout the call. Every DMEM address
+        // is masked into the bank. A full row starts at a multiple of
+        // 16 no greater than 4080, so all 16 bytes are in bounds.
         // Register and lane indices were checked at compile time. Each
         // vector access fits a single eight-lane row and does not require
-        // SIMD alignment. At each call_host boundary generated code drops
+        // SIMD alignment. VCO and VCC accesses each use one aligned u16.
+        // VCE accesses only its single byte.
+        // At each call_host boundary generated code drops
         // its bank pointers. The callback supplies fresh pointers whenever
         // the code can use them. None escapes this synchronous call.
         let result = unsafe {
@@ -256,6 +358,7 @@ impl CompiledBlock {
                 registers.as_mut_ptr(),
                 (&raw mut frame).cast(),
                 call as *const u8,
+                status,
             )
         };
         Outcome {
@@ -265,9 +368,9 @@ impl CompiledBlock {
     }
 }
 
-/// Define the function and report whether its callbacks must refresh
+/// Lower the function and report whether its callbacks must refresh
 /// the frame. The same decision governs the generated reloads.
-fn define(
+fn lower(
     module: &mut JITModule,
     context: &mut Context,
     frontend: &mut FunctionBuilderContext,
@@ -284,6 +387,7 @@ fn define(
                 op,
                 Operation::Alu { .. }
                     | Operation::Decide { .. }
+                    | Operation::ReadStatus { .. }
                     | Operation::Target { .. }
                     | Operation::Call { .. }
             )
@@ -329,10 +433,27 @@ fn define(
                 read(register)?;
                 continue;
             }
-            Operation::Product(product) => {
-                product.validate()?;
+            Operation::Transfer(op) => {
+                read(op.base)?;
+                if op.vector >= 32 || op.element >= 16 || !op.kind.supported() {
+                    return Err("invalid RSP vector transfer".to_owned());
+                }
                 continue;
             }
+            Operation::Vector(op) => {
+                op.validate()?;
+                continue;
+            }
+            Operation::ReadVector { output, source } => {
+                source.validate()?;
+                output
+            }
+            Operation::WriteVector { input, destination } => {
+                destination.validate()?;
+                read(input)?;
+                continue;
+            }
+            Operation::ReadStatus { output } | Operation::ReadControl { output, .. } => output,
             Operation::Call { input, output, .. } => {
                 read(input)?;
                 output
@@ -348,7 +469,7 @@ fn define(
     let mut signature = module.make_signature();
     signature
         .params
-        .extend([pointer_type, pointer_type, pointer_type].map(AbiParam::new));
+        .extend([pointer_type, pointer_type, pointer_type, types::I32].map(AbiParam::new));
     signature.returns.push(AbiParam::new(types::I64));
     let id = module
         .declare_anonymous_function(&signature)
@@ -358,7 +479,7 @@ fn define(
     let entry_block = builder.create_block();
     builder.append_block_params_for_function_params(entry_block);
     builder.switch_to_block(entry_block);
-    let [registers, frame, call]: [Value; 3] = builder
+    let [registers, frame, call, status]: [Value; 4] = builder
         .block_params(entry_block)
         .try_into()
         .expect("signature");
@@ -401,7 +522,7 @@ fn define(
         dmem,
         pointer_type,
     };
-    let mut vectors = products::Vectors::default();
+    let mut vectors = vectors::Vectors::default();
     for &operation in operations {
         match operation {
             Operation::Decide {
@@ -412,12 +533,47 @@ fn define(
                 let decision = emitter.decide(condition, left, right);
                 emitter.builder.def_var(taken, decision);
             }
+            Operation::ReadStatus { output } => emitter.write(output, status),
+            Operation::ReadControl { output, source } => {
+                let value = vectors.read_control(&mut emitter.builder, frame, source);
+                emitter.write(output, value);
+            }
             Operation::Target { register } => {
                 let value = emitter.register(register);
                 emitter.builder.def_var(jump, value);
             }
-            Operation::Product(product) => {
-                vectors.emit(&mut emitter.builder, pointer_type, frame, product);
+            Operation::Transfer(op) => match op.kind {
+                TransferKind::Lpv | TransferKind::Luv => {
+                    let address = emitter.address(op.base, op.offset);
+                    // Each half must fit in DMEM even when the second
+                    // starts at zero. Never read through the bank end.
+                    let first = emitter.builder.ins().band_imm_u(address, DMEM_MASK & !7);
+                    let next = emitter.builder.ins().iadd_imm_s(first, 8);
+                    let next = emitter.builder.ins().band_imm_u(next, DMEM_MASK);
+                    let halves = [emitter.dmem_address(first), emitter.dmem_address(next)];
+                    vectors.packed(&mut emitter.builder, frame, halves, address, op);
+                }
+                TransferKind::Load(16) | TransferKind::Store(16) | TransferKind::Lrv => {
+                    let address = emitter.address(op.base, op.offset);
+                    let row = emitter.builder.ins().band_imm_u(address, DMEM_MASK & !15);
+                    let dmem = emitter.dmem_address(row);
+                    vectors.quad(&mut emitter.builder, frame, dmem, address, op);
+                }
+                TransferKind::Load(bytes) | TransferKind::Store(bytes) => {
+                    vectors.before_transfer(&mut emitter.builder, op.vector, op.is_store());
+                    emitter.transfer(frame, op, bytes);
+                }
+            },
+            Operation::Vector(op) => {
+                vectors.emit(&mut emitter.builder, frame, op);
+            }
+            Operation::ReadVector { output, source } => {
+                let value = vectors.read_scalar(&mut emitter.builder, frame, source);
+                emitter.write(output, value);
+            }
+            Operation::WriteVector { input, destination } => {
+                let value = emitter.register(input);
+                vectors.write_scalar(&mut emitter.builder, frame, destination, value);
             }
             Operation::Call {
                 index,
@@ -435,7 +591,7 @@ fn define(
                 let result = emitter.builder.inst_results(inst)[0];
                 emitter.write(output, result);
                 if refresh_banks {
-                    // The host may have moved DMEM. Products load their
+                    // The host may have moved DMEM. Vectors load their
                     // own fresh pointers on first use after the flush.
                     let pointer =
                         emitter
@@ -470,9 +626,6 @@ fn define(
     builder.ins().return_(&[result]);
     builder.seal_all_blocks();
     builder.finalize(target);
-    module
-        .define_function(id, context)
-        .map_err(|error| error.to_string())?;
     Ok((id, refresh_banks))
 }
 
@@ -577,10 +730,15 @@ impl Emitter<'_> {
                 };
                 self.store(address, value, width);
             }
-            Operation::Decide { .. }
+            Operation::ReadStatus { .. }
+            | Operation::Decide { .. }
             | Operation::Target { .. }
             | Operation::Call { .. }
-            | Operation::Product(_) => {
+            | Operation::ReadControl { .. }
+            | Operation::ReadVector { .. }
+            | Operation::WriteVector { .. }
+            | Operation::Transfer(_)
+            | Operation::Vector(_) => {
                 unreachable!("emitted by the block")
             }
         }
@@ -707,6 +865,37 @@ impl Emitter<'_> {
         self.builder.switch_to_block(join);
     }
 
+    fn transfer(&mut self, frame: Value, op: Transfer, bytes: u8) {
+        let vectors = self.builder.ins().load(
+            self.pointer_type,
+            MemFlagsData::trusted(),
+            frame,
+            std::mem::offset_of!(Frame<()>, vectors) as i32,
+        );
+        let address = self.address(op.base, op.offset);
+        // Both banks hold bytes in guest order except that each vector
+        // lane is a native u16. Resolve the element mapping at compile time.
+        let count = if op.is_store() {
+            bytes
+        } else {
+            bytes.min(16 - op.element)
+        };
+        let memory = MemFlagsData::new();
+        for i in 0..count {
+            let element = (op.element + i) & 15;
+            let byte = element ^ u8::from(cfg!(target_endian = "little"));
+            let offset = i32::from(op.vector) * 16 + i32::from(byte);
+            let dmem = self.byte_pointer(address, i64::from(i));
+            let (src, from, dst, to) = if op.is_store() {
+                (vectors, offset, dmem, 0)
+            } else {
+                (dmem, 0, vectors, offset)
+            };
+            let value = self.builder.ins().load(types::I8, memory, src, from);
+            self.builder.ins().store(memory, value, dst, to);
+        }
+    }
+
     fn dmem_address(&mut self, offset: Value) -> Value {
         let dmem = self.builder.use_var(self.dmem);
         self.builder.ins().iadd(dmem, offset)
@@ -739,6 +928,9 @@ mod tests {
         dmem: Box<[u8; DMEM_BYTES]>,
         vectors: [[u16; 8]; 32],
         accumulator: [[u16; 8]; 3],
+        vco: u16,
+        vcc: u16,
+        vce: u8,
         calls: Vec<(u32, u32)>,
         borrows: u32,
     }
@@ -749,6 +941,9 @@ mod tests {
                 dmem: Box::new([0; DMEM_BYTES]),
                 vectors: [[0; 8]; 32],
                 accumulator: [[0; 8]; 3],
+                vco: 0,
+                vcc: 0,
+                vce: 0,
                 calls: Vec::new(),
                 borrows: 0,
             }
@@ -762,6 +957,9 @@ mod tests {
                 dmem: &mut self.dmem,
                 vectors: &mut self.vectors,
                 accumulator: &mut self.accumulator,
+                vco: &mut self.vco,
+                vcc: &mut self.vcc,
+                vce: &mut self.vce,
             }
         }
 
@@ -775,7 +973,7 @@ mod tests {
 
     #[cfg(target_arch = "x86_64")]
     #[test]
-    fn partial_products_match_signed_48_bit_lane_arithmetic() {
+    fn products_match_signed_48_bit_lane_arithmetic() {
         use ProductKind::*;
         let left = [0x8000, 0x7fff, 0xffff, 0x8000, 0x7fff, 0xffff, 1, 0];
         let right = [0xffff, 0xffff, 0x8000, 0x8000, 0x7fff, 1, 0xffff, 1];
@@ -789,27 +987,29 @@ mod tests {
             1 << 32,
             -(1 << 32),
         ];
-        for kind in [L, M, N, H] {
+        for kind in [L, M, N, H, F] {
             for accumulate in [false, true] {
                 // Overwrite VS. Every accumulator slice is observable.
-                let op = Product {
-                    kind,
-                    accumulate,
+                let op = Vector {
+                    op: VectorOp::Product { kind, accumulate },
                     vd: 0,
                     vs: 0,
                     vt: 31,
                     element: 0,
                 };
-                let code = CompiledBlock::compile(&[Operation::Product(op)]).unwrap();
+                let code = CompiledBlock::compile(&[Operation::Vector(op)]).unwrap();
                 let mut bank = Bank::new();
                 bank.vectors[0] = left;
                 bank.vectors[31] = right;
+                bank.vco = 0xff01;
                 bank.accumulator = [32, 16, 0].map(|shift| prior.map(|x| (x >> shift) as u16));
-                code.run(&mut [0; 32], &mut bank);
+                code.run(&mut [0; 32], &mut bank, 0);
+                assert_eq!(bank.vco, 0xff01);
                 for i in 0..8 {
                     let (a, b) = (left[i], right[i]);
                     let signed = |x: u16| i64::from(x as i16);
                     let product = match kind {
+                        F => 2 * signed(a) * signed(b) + if accumulate { 0 } else { 0x8000 },
                         L => (i64::from(a) * i64::from(b)) >> 16,
                         M => signed(a) * i64::from(b),
                         N => i64::from(a) * signed(b),
@@ -818,7 +1018,7 @@ mod tests {
                     let sum = product + if accumulate { prior[i] } else { 0 };
                     let acc = (sum << 16) >> 16;
                     let expected = match kind {
-                        M | H => (acc >> 16).clamp(-32768, 32767) as u16,
+                        M | H | F => (acc >> 16).clamp(-32768, 32767) as u16,
                         L | N if acc < -0x8000_0000 => 0,
                         L | N if acc > 0x7fff_ffff => 0xffff,
                         L | N => acc as u16,
@@ -836,20 +1036,397 @@ mod tests {
 
     #[cfg(target_arch = "x86_64")]
     #[test]
+    fn sums_saturate_after_carry_and_keep_the_wrapping_low_slice() {
+        let left = [0x7fff, 0x8000, 0x8000, 0x7fff, 0, 0xffff, 0x8000, 0x7fff];
+        let right = [0, 1, 0xffff, 0x8000, 0x7fff, 0x8000, 0x8000, 0x7fff];
+        for op in [VectorOp::Add, VectorOp::Subtract] {
+            let code = CompiledBlock::compile(&[Operation::Vector(Vector {
+                op,
+                vd: 2,
+                vs: 1,
+                vt: 2,
+                element: 0,
+            })])
+            .unwrap();
+            let mut bank = Bank::new();
+            bank.vectors[1] = left;
+            for flags in 0..=255u16 {
+                bank.vectors[2] = right;
+                bank.vco = flags | (!flags << 8);
+                bank.accumulator = [[0x1234; 8], [0xabcd; 8], [0x5678; 8]];
+                code.run(&mut [0; 32], &mut bank, 0);
+                assert_eq!(bank.vco, 0);
+                assert_eq!(bank.accumulator[0], [0x1234; 8]);
+                assert_eq!(bank.accumulator[1], [0xabcd; 8]);
+                for lane in 0..8 {
+                    let a = i32::from(left[lane] as i16);
+                    let b = i32::from(right[lane] as i16);
+                    let c = i32::from((flags >> lane) & 1);
+                    let wide = if op == VectorOp::Add {
+                        a + b + c
+                    } else {
+                        a - b - c
+                    };
+                    assert_eq!(
+                        bank.accumulator[2][lane], wide as u16,
+                        "{op:?} {flags:#x} lane {lane}"
+                    );
+                    assert_eq!(
+                        bank.vectors[2][lane],
+                        wide.clamp(-32768, 32767) as u16,
+                        "{op:?} {flags:#x} lane {lane}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn sums_consume_only_the_latest_low_flags_once() {
+        use VectorOp::{Add, AddCarry, Subtract, SubtractCarry};
+        let op = |op, vd, vs, vt| {
+            Operation::Vector(Vector {
+                op,
+                vd,
+                vs,
+                vt,
+                element: 15,
+            })
+        };
+        let code = CompiledBlock::compile(&[
+            op(SubtractCarry, 5, 1, 2), // borrow in 0, 5
+            op(Add, 6, 0, 0),
+            op(Add, 7, 6, 0), // must not add twice
+            op(SubtractCarry, 5, 1, 2),
+            op(AddCarry, 2, 1, 2), // replace both halves, carry in 2, 7
+            op(Subtract, 8, 3, 0),
+        ])
+        .unwrap();
+        let mut bank = Bank::new();
+        bank.vco = 0xffff;
+        bank.vectors[1] = [0, 1, 0xffff, 0x8000, 0x7fff, 0, 1, 0xffff];
+        bank.vectors[2][7] = 1;
+        bank.vectors[3] = [0x8000; 8];
+        code.run(&mut [0; 32], &mut bank, 0);
+        assert_eq!(bank.vectors[6], [1, 0, 0, 0, 0, 1, 0, 0]);
+        assert_eq!(bank.vectors[7], bank.vectors[6]);
+        assert_eq!(bank.vectors[2], [1, 2, 0, 0x8001, 0x8000, 1, 2, 0]);
+        assert_eq!(bank.vectors[8], [0x8000; 8]);
+        assert_eq!(
+            bank.accumulator[2],
+            [
+                0x8000, 0x8000, 0x7fff, 0x8000, 0x8000, 0x8000, 0x8000, 0x7fff,
+            ]
+        );
+        assert_eq!(bank.vco, 0);
+    }
+
+    struct Swap {
+        banks: [Bank; 2],
+        active: usize,
+    }
+
+    impl Host for Swap {
+        fn banks(&mut self) -> Banks<'_> {
+            self.banks[self.active].banks()
+        }
+        fn call(&mut self, _: u32, _: u32) -> u32 {
+            self.active = 1;
+            0
+        }
+    }
+
+    #[test]
+    fn control_reads_use_the_bank_after_a_call_even_without_lane_operations() {
+        let mut host = Swap {
+            banks: [Bank::new(), Bank::new()],
+            active: 0,
+        };
+        host.banks[0].vce = 1;
+        host.banks[1].vco = 0xafa0;
+        host.banks[1].vcc = 0x1234;
+        host.banks[1].vce = 0x80;
+        let read = |output, source| Operation::ReadControl { output, source };
+        assert!(CompiledBlock::compile(&[read(32, Control::Vcc)]).is_err());
+        let code = CompiledBlock::compile(&[
+            read(4, Control::Vce),
+            Operation::Call {
+                index: 0,
+                input: 0,
+                output: 0,
+            },
+            read(1, Control::Vco),
+            read(2, Control::Vcc),
+            read(3, Control::Vce),
+        ])
+        .unwrap();
+        let mut regs = [0; 32];
+        code.run(&mut regs, &mut host, 0);
+        assert_eq!(&regs[1..=4], &[0xffff_afa0, 0x1234, 0x80, 1]);
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn clips_publish_flags_before_a_call_and_read_the_new_bank() {
+        // RSP Programmer's Guide pp. 37–38 and 70–72. The signed inputs
+        // also appear in rsp_reference's nemu64-test based restore case.
+        let left = [0, 1, 0x7fff, 0x8000, 0xffff, 0x4000, 0x8000, 0xfffe];
+        let right = [0xffff, 0xffff, 0x8000, 0x7fff, 2, 0x7fff, 0xffff, 0xfffe];
+        let mut host = Swap {
+            banks: [Bank::new(), Bank::new()],
+            active: 0,
+        };
+        let [first, second] = &mut host.banks;
+        first.vectors[1] = left;
+        first.vectors[2] = right;
+        first.accumulator[0] = [0xabcd; 8];
+        first.accumulator[1] = [0x1234; 8];
+
+        // All eight lows are open. Only lane 0 has two zero halves.
+        // VCE also accepts 2, 65536, 2 and 65535 in lanes 1, 2, 4 and 7,
+        // but rejects 65537 in lane 3. The high half must survive.
+        second.vco = 0x00ff;
+        second.vcc = 0x9100;
+        second.vce = 0x9e;
+        second.vectors[1] = [0, 1, 1, 0xffff, 1, 0, 0xffff, 0xfffe];
+        second.vectors[2] = [0, 1, 0xffff, 2, 1, 2, 1, 1];
+        second.vectors[4] = left;
+        second.vectors[5] = right;
+        let clip = |op, vd, vs, vt| {
+            Operation::Vector(Vector {
+                op,
+                vd,
+                vs,
+                vt,
+                element: 0,
+            })
+        };
+        let read = |output, source| Operation::ReadControl { output, source };
+        let code = CompiledBlock::compile(&[
+            clip(VectorOp::ClipHigh, 2, 1, 2),
+            read(1, Control::Vco),
+            read(2, Control::Vcc),
+            read(3, Control::Vce),
+            Operation::Call {
+                index: 0,
+                input: 0,
+                output: 0,
+            },
+            read(4, Control::Vce),
+            clip(VectorOp::ClipLow, 1, 1, 2),
+            read(5, Control::Vcc),
+            read(6, Control::Vce),
+            clip(VectorOp::ClipReverse, 5, 4, 5),
+        ])
+        .unwrap();
+        let mut regs = [0; 32];
+        code.run(&mut regs, &mut host, 0);
+        let [first, second] = &host.banks;
+        assert_eq!(
+            first.vectors[2],
+            [1, 1, 0x8000, 0x8001, 0xffff, 0x4000, 0x8000, 0xfffe]
+        );
+        assert_eq!(
+            first.accumulator,
+            [[0xabcd; 8], [0x1234; 8], first.vectors[2]]
+        );
+        assert_eq!((first.vco, first.vcc, first.vce), (0x701f, 0x87cf, 0x0d));
+        assert_eq!(
+            &regs[1..=6],
+            &[0x701f, 0xffff_87cf, 0x0d, 0x9e, 0xffff_9197, 0]
+        );
+        assert_eq!(
+            second.vectors[1],
+            [0, 0xffff, 1, 0xffff, 0xffff, 0, 0xffff, 0xffff]
+        );
+        assert_eq!(second.vectors[5], left);
+        assert_eq!(second.accumulator[2], left);
+        assert_eq!((second.vco, second.vcc, second.vce), (0, 0x87cd, 0));
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn carry_is_consumed_once_and_reloaded_from_the_new_bank() {
+        let mut host = Swap {
+            banks: [Bank::new(), Bank::new()],
+            active: 0,
+        };
+        host.banks[0].vectors[1] = [2; 8];
+        host.banks[0].vectors[2][7] = 3;
+        host.banks[0].vco = 0xff55;
+        host.banks[1].vectors[1] = [0x8000; 8];
+        host.banks[1].vectors[2][7] = 0x7fff;
+        host.banks[1].vco = 0xff80;
+        let add = Vector {
+            op: VectorOp::Add,
+            vd: 1,
+            vs: 1,
+            vt: 2,
+            element: 15,
+        };
+        let sub = Vector {
+            op: VectorOp::Subtract,
+            vd: 2,
+            ..add
+        };
+        let code = CompiledBlock::compile(&[
+            Operation::Vector(add),
+            Operation::Vector(sub),
+            Operation::Call {
+                index: 0,
+                input: 0,
+                output: 0,
+            },
+            Operation::Vector(sub),
+        ])
+        .unwrap();
+        code.run(&mut [0; 32], &mut host, 0);
+        let [first, second] = &host.banks;
+        assert_eq!(first.vco, 0);
+        assert_eq!(first.vectors[1], [6, 5, 6, 5, 6, 5, 6, 5]);
+        assert_eq!(first.vectors[2], [3, 2, 3, 2, 3, 2, 3, 2]);
+        assert_eq!(first.accumulator[2], first.vectors[2]);
+        assert_eq!(second.vco, 0);
+        assert_eq!(second.vectors[2], [0x8000; 8]);
+        assert_eq!(second.accumulator[2], [1, 1, 1, 1, 1, 1, 1, 0]);
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn comparison_consumes_pending_borrows_and_merge_reads_the_new_bank() {
+        let mut host = Swap {
+            banks: [Bank::new(), Bank::new()],
+            active: 0,
+        };
+        let [first, second] = &mut host.banks;
+        first.vectors[1] = [1; 8];
+        first.vectors[2] = [2, 1, 0, 2, 1, 2, 0, 2];
+        first.vco = 0xffff;
+        first.vcc = 0xaa55;
+        second.vectors[1] = [11; 8];
+        second.vectors[2][7] = 22;
+        second.vco = 0xffff;
+        second.vcc = 0x90c6;
+        let subtract = Vector {
+            op: VectorOp::SubtractCarry,
+            vd: 3,
+            vs: 1,
+            vt: 2,
+            element: 0,
+        };
+        let code = CompiledBlock::compile(&[
+            Operation::Vector(subtract),
+            Operation::Vector(Vector {
+                op: VectorOp::Compare(Comparison::Less),
+                vd: 4,
+                vt: 1,
+                ..subtract
+            }),
+            Operation::Call {
+                index: 0,
+                input: 0,
+                output: 0,
+            },
+            Operation::Vector(Vector {
+                op: VectorOp::Merge,
+                vd: 4,
+                element: 15,
+                ..subtract
+            }),
+        ])
+        .unwrap();
+        code.run(&mut [0; 32], &mut host, 0);
+        let [first, second] = &host.banks;
+        // All VLT operands tie. Only lanes 0, 3, 5 and 7 borrowed.
+        assert_eq!(first.vcc, 0xa9);
+        assert_eq!(first.vco, 0);
+        assert_eq!(first.vectors[4], [1; 8]);
+        assert_eq!(first.accumulator[2], [1; 8]);
+        assert_eq!(second.vectors[4], [22, 11, 11, 22, 22, 22, 11, 11]);
+        assert_eq!(second.accumulator[2], second.vectors[4]);
+        assert_eq!(second.vcc, 0x90c6);
+        assert_eq!(second.vco, 0);
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn accumulator_reads_and_an_aliased_move_follow_a_bank_change() {
+        let mut host = Swap {
+            banks: [Bank::new(), Bank::new()],
+            active: 0,
+        };
+        let [first, second] = &mut host.banks;
+        first.vectors[1] = [0x8000, 0xffff, 0xf00f, 0xff, 0x5555, 0xcccc, 0xcc33, 0x1234];
+        first.vectors[2] = [1, 2, 3, 4, 0x0405, 6, 7, 8];
+        first.vco = 0x81a5;
+        first.vcc = 0x8103;
+        second.accumulator = [[0x1234; 8], [0x8000; 8], [0xabcd; 8]];
+        second.vectors[2] = [11, 12, 13, 14, 15, 16, 17, 18];
+        let vector = |op, vd, vs, vt, element| {
+            Operation::Vector(Vector {
+                op,
+                vd,
+                vs,
+                vt,
+                element,
+            })
+        };
+        let read = |vd, element| vector(VectorOp::ReadAccumulator, vd, 0, 0, element);
+        let multiply = VectorOp::Product {
+            kind: ProductKind::H,
+            accumulate: false,
+        };
+        let code = CompiledBlock::compile(&[
+            vector(multiply, 3, 1, 2, 8), // Signed product by one
+            read(3, 8),
+            read(4, 9),
+            vector(VectorOp::Logic(Logic::Nxor), 2, 1, 2, 12),
+            read(5, 10),
+            Operation::Call {
+                index: 0,
+                input: 0,
+                output: 0,
+            },
+            read(3, 8),
+            read(4, 9),
+            read(5, 10),
+            vector(VectorOp::Move, 2, 29, 2, 2),
+            read(6, 10),
+        ])
+        .unwrap();
+        code.run(&mut [0; 32], &mut host, 0);
+        let [first, second] = &host.banks;
+        assert_eq!(
+            first.vectors[3],
+            [0xffff, 0xffff, 0xffff, 0, 0, 0xffff, 0xffff, 0]
+        );
+        assert_eq!(first.vectors[4], first.vectors[1]);
+        assert_eq!(
+            first.vectors[5],
+            [
+                0x7bfa, 0x0405, 0x0bf5, 0xfb05, 0xaeaf, 0x3736, 0x37c9, 0xe9ce
+            ]
+        );
+        assert_eq!(first.vectors[2], first.vectors[5]);
+        assert_eq!(first.accumulator, first.vectors[3..=5]);
+        assert_eq!((first.vco, first.vcc), (0x81a5, 0x8103));
+        assert_eq!(
+            second.vectors[3..=5],
+            [[0x1234; 8], [0x8000; 8], [0xabcd; 8]]
+        );
+        // Selector 2 duplicates the even lanes. Only lane 29 & 7 changes in VD.
+        assert_eq!(second.vectors[2], [11, 12, 13, 14, 15, 15, 17, 18]);
+        assert_eq!(second.vectors[6], [11, 11, 13, 13, 15, 15, 17, 17]);
+        assert_eq!(
+            second.accumulator,
+            [[0x1234; 8], [0x8000; 8], second.vectors[6]]
+        );
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[test]
     fn products_publish_and_reload_both_lane_banks_at_a_call() {
-        struct Swap {
-            banks: [Bank; 2],
-            active: usize,
-        }
-        impl Host for Swap {
-            fn banks(&mut self) -> Banks<'_> {
-                self.banks[self.active].banks()
-            }
-            fn call(&mut self, _: u32, _: u32) -> u32 {
-                self.active = 1;
-                0
-            }
-        }
         let mut host = Swap {
             banks: [Bank::new(), Bank::new()],
             active: 0,
@@ -859,28 +1436,33 @@ mod tests {
         host.banks[1].vectors[1] = [0xfffe; 8];
         host.banks[1].vectors[2] = [7; 8];
         host.banks[1].accumulator = [[0; 8], [1; 8], [0x1234; 8]];
-        let op = Product {
-            kind: ProductKind::H,
-            accumulate: false,
+        let op = Vector {
+            op: VectorOp::Product {
+                kind: ProductKind::H,
+                accumulate: false,
+            },
             vd: 1,
             vs: 1,
             vt: 2,
             element: 15,
         };
         let code = CompiledBlock::compile(&[
-            Operation::Product(op),
+            Operation::Vector(op),
             Operation::Call {
                 index: 0,
                 input: 0,
                 output: 0,
             },
-            Operation::Product(Product {
-                accumulate: true,
+            Operation::Vector(Vector {
+                op: VectorOp::Product {
+                    kind: ProductKind::H,
+                    accumulate: true,
+                },
                 ..op
             }),
         ])
         .unwrap();
-        code.run(&mut [0; 32], &mut host);
+        code.run(&mut [0; 32], &mut host, 0);
         assert_eq!(host.banks[0].vectors[1], [6; 8]);
         assert_eq!(host.banks[0].accumulator, [[0; 8], [6; 8], [0; 8]]);
         assert_eq!(host.banks[1].vectors[1], [0xfff3; 8]);
@@ -892,7 +1474,7 @@ mod tests {
 
     #[cfg(target_arch = "x86_64")]
     #[test]
-    fn all_product_selectors_compile_without_libcalls_on_baseline_x64() {
+    fn all_arithmetic_selectors_compile_without_libcalls_on_baseline_x64() {
         use cranelift_codegen::settings::{self, Configurable};
         use cranelift_jit::JITBuilder;
         use cranelift_module::default_libcall_names;
@@ -909,41 +1491,104 @@ mod tests {
         let builder = JITBuilder::with_isa(isa, default_libcall_names());
         let mut allocation = Allocation(Some(JITModule::new(builder)));
         let module = allocation.0.as_mut().unwrap();
-        let mut context = module.make_context();
-        let mut frontend = FunctionBuilderContext::new();
-        let operations = std::array::from_fn::<_, 16, _>(|i| {
-            Operation::Product(Product {
-                kind: ProductKind::M,
-                accumulate: false,
-                vd: i as u8,
-                vs: 30,
-                vt: 31,
-                element: i as u8,
-            })
-        });
-        define(module, &mut context, &mut frontend, &operations).unwrap();
-        let relocs = context.compiled_code().unwrap().buffer.relocs();
-        assert!(relocs.is_empty(), "{relocs:?}");
+        let product = VectorOp::Product {
+            kind: ProductKind::M,
+            accumulate: false,
+        };
+        let fractional = VectorOp::Product {
+            kind: ProductKind::F,
+            accumulate: true,
+        };
+        for op in [
+            product,
+            fractional,
+            VectorOp::Add,
+            VectorOp::Subtract,
+            VectorOp::AddCarry,
+            VectorOp::SubtractCarry,
+            VectorOp::Compare(Comparison::Less),
+            VectorOp::Compare(Comparison::Equal),
+            VectorOp::Compare(Comparison::NotEqual),
+            VectorOp::Compare(Comparison::GreaterOrEqual),
+            VectorOp::ClipLow,
+            VectorOp::ClipHigh,
+            VectorOp::ClipReverse,
+            VectorOp::Merge,
+            VectorOp::Logic(Logic::And),
+            VectorOp::Logic(Logic::Nand),
+            VectorOp::Logic(Logic::Or),
+            VectorOp::Logic(Logic::Nor),
+            VectorOp::Logic(Logic::Xor),
+            VectorOp::Logic(Logic::Nxor),
+            VectorOp::ReadAccumulator,
+            VectorOp::Move,
+        ] {
+            let mut context = module.make_context();
+            let mut frontend = FunctionBuilderContext::new();
+            let operations = std::array::from_fn::<_, 16, _>(|i| {
+                Operation::Vector(Vector {
+                    op,
+                    vd: i as u8,
+                    vs: 30,
+                    vt: 31,
+                    element: i as u8,
+                })
+            });
+            let (id, _) = lower(module, &mut context, &mut frontend, &operations).unwrap();
+            module.define_function(id, &mut context).unwrap();
+            let relocs = context.compiled_code().unwrap().buffer.relocs();
+            assert!(relocs.is_empty(), "{op:?} {relocs:?}");
+        }
     }
 
     #[test]
-    fn reject_invalid_product_indices_before_emission() {
-        let op = Product {
-            kind: ProductKind::H,
-            accumulate: false,
+    fn reject_invalid_vector_indices_before_emission() {
+        let op = Vector {
+            op: VectorOp::Product {
+                kind: ProductKind::H,
+                accumulate: false,
+            },
             vd: 1,
             vs: 1,
             vt: 2,
             element: 0,
         };
         for invalid in [
-            Product { vd: 32, ..op },
-            Product { vs: 32, ..op },
-            Product { vt: 32, ..op },
-            Product { element: 16, ..op },
+            Vector { vd: 32, ..op },
+            Vector { vs: 32, ..op },
+            Vector { vt: 32, ..op },
+            Vector { element: 16, ..op },
         ] {
-            assert!(CompiledBlock::compile(&[Operation::Product(invalid)]).is_err());
+            assert!(CompiledBlock::compile(&[Operation::Vector(invalid)]).is_err());
         }
+    }
+
+    #[test]
+    fn status_is_a_live_input_across_host_calls() {
+        assert!(matches!(
+            CompiledBlock::compile(&[Operation::ReadStatus { output: 32 }]),
+            Err(CompileError::Code(_))
+        ));
+        let block = CompiledBlock::compile(&[
+            Operation::ReadStatus { output: 31 },
+            Operation::Call {
+                index: 7,
+                input: 31,
+                output: 31,
+            },
+            Operation::ReadStatus { output: 0 },
+            Operation::ReadStatus { output: 1 },
+        ])
+        .unwrap();
+        let mut bank = Bank::new();
+        let mut registers = [0; 32];
+        for status in [0x4040, 0x80] {
+            block.run(&mut registers, &mut bank, status);
+            assert_eq!(registers[0], 0);
+            assert_eq!(registers[1], status);
+            assert_eq!(registers[31], status + 1);
+        }
+        assert_eq!(bank.calls, [(7, 0x4040), (7, 0x80)]);
     }
 
     #[test]
@@ -959,11 +1604,364 @@ mod tests {
             CompiledBlock::compile(&[add(1, 7), add(2, 1)]).expect("RSP block must compile");
         let mut registers = [0; 32];
         let mut bank = Bank::new();
-        second.run(&mut registers, &mut bank);
-        first.run(&mut registers, &mut bank);
-        assert_eq!(second.run(&mut registers, &mut bank), Outcome::default());
+        second.run(&mut registers, &mut bank, 0);
+        first.run(&mut registers, &mut bank, 0);
+        assert_eq!(second.run(&mut registers, &mut bank, 0), Outcome::default());
         assert_eq!(registers[1..3], [19, 2]);
         assert!(CompiledBlock::compile(&[]).is_ok());
+    }
+
+    #[test]
+    fn transfers_clip_loads_wrap_stores_and_use_the_bank_after_a_call() {
+        let load = Transfer {
+            base: 1,
+            offset: -2,
+            vector: 31,
+            element: 13,
+            kind: TransferKind::Load(8),
+        };
+        let block = CompiledBlock::compile(&[
+            // The call moves DMEM and sets byte zero between accesses.
+            Operation::Call {
+                index: 0xf2,
+                input: 0,
+                output: 1,
+            },
+            Operation::Transfer(load),
+            Operation::Transfer(Transfer {
+                kind: TransferKind::Store(8),
+                ..load
+            }),
+        ])
+        .unwrap();
+        let mut bank = Bank::new();
+        bank.vectors[31] = [
+            0x1020, 0x3040, 0x5060, 0x7080, 0x9010, 0x1122, 0xcdab, 0xbeef,
+        ];
+        bank.dmem[4095] = 0xa1;
+        bank.dmem[1] = 0xc3;
+        bank.dmem[7] = 0x55;
+        block.run(&mut [0; 32], &mut bank, 0);
+        // Base 1 starts the transfer at 4095. Load only bytes 13..15,
+        // then store those three followed by bytes 0..4 from the old lanes.
+        assert_eq!(
+            bank.vectors[31],
+            [
+                0x1020, 0x3040, 0x5060, 0x7080, 0x9010, 0x1122, 0xcda1, 0xf2c3
+            ]
+        );
+        assert_eq!(bank.dmem[4095], 0xa1);
+        assert_eq!(
+            bank.dmem[..8],
+            [0xf2, 0xc3, 0x10, 0x20, 0x30, 0x40, 0x50, 0x55]
+        );
+        assert_eq!(bank.borrows, 2);
+    }
+
+    #[test]
+    fn quads_stop_before_dmem_wrap_and_use_the_new_bank_after_a_call() {
+        let load = Transfer {
+            base: 1,
+            offset: -16,
+            vector: 31,
+            element: 0,
+            kind: TransferKind::Load(16),
+        };
+        let program = [
+            Operation::Call {
+                index: 0xf2,
+                input: 1,
+                output: 1,
+            },
+            Operation::Transfer(load),
+            Operation::Transfer(Transfer {
+                base: 2,
+                vector: 30,
+                element: 14,
+                kind: TransferKind::Store(16),
+                ..load
+            }),
+        ];
+        let block = CompiledBlock::compile(&program);
+        if !load.kind.supported() {
+            assert!(block.is_err());
+            return;
+        }
+        // Literal LQV and SQV expectations from the pinned RSP cases in
+        // pinch64-core/tests/rsp_reference.rs, moved to DMEM's final row.
+        let mut bank = Bank::new();
+        bank.dmem[4080..].copy_from_slice(&std::array::from_fn::<_, 16, _>(|i| 0x10 + i as u8));
+        bank.vectors[30] = [
+            0xa0a1, 0xa2a3, 0xa4a5, 0xa6a7, 0xa8a9, 0xaaab, 0xacad, 0xaeaf,
+        ];
+        bank.vectors[31] = bank.vectors[30];
+        let mut regs = [0; 32];
+        regs[1] = 12; // The callback returns 13, giving address 0xffd.
+        regs[2] = 11;
+        block.unwrap().run(&mut regs, &mut bank, 0);
+        assert_eq!(bank.borrows, 2);
+        assert_eq!(
+            bank.vectors[31],
+            [
+                0x1d1e, 0x1fa3, 0xa4a5, 0xa6a7, 0xa8a9, 0xaaab, 0xacad, 0xaeaf
+            ]
+        );
+        assert_eq!(
+            bank.dmem[4088..],
+            [0x18, 0x19, 0x1a, 0xae, 0xaf, 0xa0, 0xa1, 0xa2]
+        );
+        assert_eq!(bank.dmem[0], 0xf2);
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn quads_share_pending_vector_results_with_arithmetic_and_short_transfers() {
+        if !TransferKind::Load(16).supported() {
+            return;
+        }
+        let add = |vd, vs, vt| {
+            Operation::Vector(Vector {
+                op: VectorOp::Add,
+                vd,
+                vs,
+                vt,
+                element: 0,
+            })
+        };
+        let move_bytes = |kind, offset, element| {
+            Operation::Transfer(Transfer {
+                base: 0,
+                vector: 3,
+                kind,
+                offset,
+                element,
+            })
+        };
+        use TransferKind::{Load, Store};
+        let block = CompiledBlock::compile(&[
+            add(3, 1, 2),                  // v3 now holds bytes 11..20 (hex)
+            move_bytes(Store(16), 11, 13), // SQV writes the last five bytes of row 0
+            move_bytes(Load(16), 13, 1),   // LQV replaces v3 bytes 1..3
+            add(4, 3, 0),                  // copy the merged register
+            move_bytes(Store(8), 0, 0),    // SDV must see that register too
+            move_bytes(Load(4), 0, 4),     // LLV overwrites bytes 4..7
+            move_bytes(Store(16), 16, 0),  // SQV must reload after the short write
+        ])
+        .unwrap();
+        let mut bank = Bank::new();
+        bank.vectors[1] = [
+            0x0102, 0x0304, 0x0506, 0x0708, 0x090a, 0x0b0c, 0x0d0e, 0x0f10,
+        ];
+        bank.vectors[2] = [0x1010; 8];
+        block.run(&mut [0; 32], &mut bank, 0);
+        assert_eq!(bank.dmem[11..16], [0x1e, 0x1f, 0x20, 0x11, 0x12]);
+        assert_eq!(
+            bank.vectors[4],
+            [
+                0x1120, 0x1112, 0x1516, 0x1718, 0x191a, 0x1b1c, 0x1d1e, 0x1f20
+            ]
+        );
+        assert_eq!(
+            bank.dmem[..8],
+            [0x11, 0x20, 0x11, 0x12, 0x15, 0x16, 0x17, 0x18]
+        );
+        assert_eq!(
+            bank.dmem[16..24],
+            [0x11, 0x20, 0x11, 0x12, 0x11, 0x20, 0x11, 0x12]
+        );
+    }
+
+    #[test]
+    fn packed_loads_replace_all_lanes_across_a_bank_change() {
+        // Literal LPV and LUV results from the pinned cases in
+        // pinch64-core/tests/rsp_reference.rs. The callback switches
+        // both DMEM and the vector bank between the loads.
+        let load = Transfer {
+            base: 1,
+            offset: 8,
+            vector: 31,
+            element: 6,
+            kind: TransferKind::Lpv,
+        };
+        let block = CompiledBlock::compile(&[
+            Operation::Transfer(load),
+            Operation::Call {
+                index: 0,
+                input: 0,
+                output: 0,
+            },
+            Operation::Transfer(Transfer {
+                base: 2,
+                offset: -8,
+                element: 1,
+                kind: TransferKind::Luv,
+                ..load
+            }),
+        ]);
+        if !load.kind.supported() {
+            assert!(block.is_err());
+            return;
+        }
+        let mut host = Swap {
+            banks: [Bank::new(), Bank::new()],
+            active: 0,
+        };
+        for bank in &mut host.banks {
+            bank.vectors[31] = [0xffff; 8];
+        }
+        host.banks[0].dmem[32..48].copy_from_slice(&[
+            0x10, 0x20, 0x30, 0x40, 0x50, 0x60, 0x70, 0x80, 0x90, 0xa0, 0xb0, 0xc0, 0xd0, 0xe0,
+            0xf0, 0xff,
+        ]);
+        host.banks[1].dmem[4090..].copy_from_slice(&[0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc]);
+        host.banks[1].dmem[..2].copy_from_slice(&[0x11, 0x22]);
+        let mut regs = [0; 32];
+        regs[1] = 0x1b;
+        regs[2] = 0x1003;
+        block.unwrap().run(&mut regs, &mut host, 0);
+        assert_eq!(
+            host.banks[0].vectors[31],
+            [
+                0xe000, 0xf000, 0xff00, 0x1000, 0x2000, 0x3000, 0x4000, 0x5000
+            ]
+        );
+        assert_eq!(
+            host.banks[1].vectors[31],
+            [
+                0x3b80, 0x4400, 0x4c80, 0x5500, 0x5d80, 0x6600, 0x0880, 0x1100
+            ]
+        );
+    }
+
+    #[test]
+    fn scalar_moves_wrap_only_reads_and_use_the_new_bank_after_a_call() {
+        // Literal end-byte expectations from the pinned scalar move test
+        // in pinch64-core/tests/rsp_reference.rs.
+        let at = |element| VectorByte {
+            register: 31,
+            element,
+        };
+        let write = |input, element| Operation::WriteVector {
+            input,
+            destination: at(element),
+        };
+        let read = |output, element| Operation::ReadVector {
+            output,
+            source: at(element),
+        };
+        let block = CompiledBlock::compile(&[
+            write(1, 0),
+            write(2, 15),
+            read(3, 15),
+            read(4, 0),
+            Operation::Call {
+                index: 0,
+                input: 0,
+                output: 0,
+            },
+            read(5, 15),
+            write(3, 1),
+            read(6, 1),
+        ]);
+        if !VectorByte::SUPPORTED {
+            assert!(block.is_err());
+            return;
+        }
+        let mut host = Swap {
+            banks: [Bank::new(), Bank::new()],
+            active: 0,
+        };
+        host.banks[0].vectors[31] = [0x55aa; 8];
+        host.banks[1].vectors[31] = [0x6443; 8];
+        let mut regs = [0; 32];
+        regs[1] = 0x7e12;
+        regs[2] = 0xabcd_81a5;
+        block.unwrap().run(&mut regs, &mut host, 0);
+        assert_eq!(regs[3..=6], [0xffff_817e, 0x7e12, 0x4364, 0xffff_817e]);
+        assert_eq!(host.banks[0].vectors[31][0], 0x7e12);
+        assert_eq!(host.banks[0].vectors[31][7], 0x5581);
+        assert_eq!(host.banks[1].vectors[31][..2], [0x6481, 0x7e43]);
+    }
+
+    #[test]
+    fn right_load_merges_the_front_of_the_last_row_into_the_vector_tail() {
+        // Same DMEM and vector bytes as the pinned LRV case, relocated
+        // to the last DMEM row. The load must leave byte 7 alone.
+        let op = Transfer {
+            base: 1,
+            offset: -16,
+            vector: 31,
+            element: 0,
+            kind: TransferKind::Lrv,
+        };
+        let block = CompiledBlock::compile(&[Operation::Transfer(op)]);
+        if !op.kind.supported() {
+            assert!(block.is_err());
+            return;
+        }
+        let mut bank = Bank::new();
+        bank.dmem[4080..].copy_from_slice(&std::array::from_fn::<_, 16, _>(|i| 0x10 + i as u8));
+        bank.vectors[31] = [
+            0xa0a1, 0xa2a3, 0xa4a5, 0xa6a7, 0xa8a9, 0xaaab, 0xacad, 0xaeaf,
+        ];
+        let mut regs = [0; 32];
+        regs[1] = 8;
+        block.unwrap().run(&mut regs, &mut bank, 0);
+        assert_eq!(
+            bank.vectors[31],
+            [
+                0xa0a1, 0xa2a3, 0xa4a5, 0xa6a7, 0x1011, 0x1213, 0x1415, 0x1617
+            ]
+        );
+    }
+
+    #[test]
+    fn reject_invalid_scalar_moves_before_emission() {
+        for (scalar, register, element) in [(32, 0, 0), (0, 32, 0), (0, 0, 16)] {
+            let byte = VectorByte { register, element };
+            for op in [
+                Operation::ReadVector {
+                    output: scalar,
+                    source: byte,
+                },
+                Operation::WriteVector {
+                    input: scalar,
+                    destination: byte,
+                },
+            ] {
+                assert!(CompiledBlock::compile(&[op]).is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn reject_invalid_transfers_before_emission() {
+        let op = Transfer {
+            base: 31,
+            offset: -8,
+            vector: 31,
+            element: 15,
+            kind: TransferKind::Store(8),
+        };
+        for invalid in [
+            Transfer { base: 32, ..op },
+            Transfer { vector: 32, ..op },
+            Transfer { element: 16, ..op },
+            Transfer {
+                kind: TransferKind::Load(0),
+                ..op
+            },
+            Transfer {
+                kind: TransferKind::Store(3),
+                ..op
+            },
+            Transfer {
+                kind: TransferKind::Load(32),
+                ..op
+            },
+        ] {
+            assert!(CompiledBlock::compile(&[Operation::Transfer(invalid)]).is_err());
+        }
     }
 
     #[test]
@@ -1002,7 +2000,7 @@ mod tests {
         let mut bank = Bank::new();
         bank.dmem[0xffe..].copy_from_slice(&[0x81, 0x02]);
         bank.dmem[..2].copy_from_slice(&[0x03, 0x04]);
-        let outcome = block.run(&mut registers, &mut bank);
+        let outcome = block.run(&mut registers, &mut bank, 0);
         let dmem = &bank.dmem;
         assert_eq!(registers[2], 0x8102_0304);
         assert_eq!(registers[3], 0xffff_8102);
@@ -1050,7 +2048,7 @@ mod tests {
         let mut registers = [0; 32];
         let mut bank = Bank::new();
         bank.dmem[0] = 5;
-        let outcome = block.run(&mut registers, &mut bank);
+        let outcome = block.run(&mut registers, &mut bank, 0);
         assert_eq!(bank.calls, [(7, 5), (9, 16)]);
         assert_eq!(bank.dmem[0], 9);
         assert_eq!(registers[1..4], [5, 16, 17]);
@@ -1101,7 +2099,7 @@ mod tests {
         let mut registers = [0; 32];
         registers[1] = 5;
         let mut bank = Bank::new();
-        let outcome = block.run(&mut registers, &mut bank);
+        let outcome = block.run(&mut registers, &mut bank, 0);
         assert_eq!(bank.calls, [(7, 15), (9, 16)]);
         assert_eq!(registers[1..4], [15, 16, 7]);
         assert_eq!(bank.dmem[..8], [9, 0, 0, 0, 0, 0, 0, 16]);

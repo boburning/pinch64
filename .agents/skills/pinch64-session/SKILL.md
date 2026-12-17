@@ -5,7 +5,8 @@ description: "Qualify an isolated Pinch64 diagnostic or player session, or inves
 
 # Qualify a session and its observations
 
-Select the implemented path for the claim, using the
+For [cross-host checks](../../../docs/TESTING.md#verify-a-change-on-another-host),
+verify the source and launched artifact. Select the path for the claim using the
 [agent-control qualification table](../../../docs/TESTING.md#agent-control-and-reproduction-qualification).
 For public headless diagnostics, start at [cases/README.md](../../../cases/README.md).
 For actual player interactions, use the existing

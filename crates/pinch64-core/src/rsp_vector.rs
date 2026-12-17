@@ -479,8 +479,8 @@ impl VectorUnit {
         self.execute_function(word & 63, word)
     }
 
-    /// Borrow the lane arrays, without exposing flags, divider state or the
-    /// layout of the vector unit to generated code.
+    /// Borrow the lane arrays, VCO, VCC and VCE. Keep divider state and
+    /// the layout of the vector unit private to the core.
     #[cfg(feature = "native-rsp")]
     pub(crate) fn banks<'a>(
         &'a mut self,
@@ -490,6 +490,9 @@ impl VectorUnit {
             dmem,
             vectors: &mut self.registers,
             accumulator: &mut self.accumulator,
+            vco: &mut self.vco,
+            vcc: &mut self.vcc,
+            vce: &mut self.vce,
         }
     }
 
@@ -847,47 +850,34 @@ impl VectorUnit {
     }
 
     fn clip_low(&mut self, element: usize, vs: usize, vt: usize) -> Lanes {
-        let left = self.registers[vs];
-        let right = self.routed(vt, element);
-        let mut condition = self.vcc;
-        let mut result = [0; 8];
-        for lane in 0..8 {
-            let (a, b) = (left[lane], right[lane]);
-            let low_bit = 1u16 << lane;
-            let high_bit = low_bit << 8;
-            let opposite_sign = self.vco & low_bit != 0;
-            let (condition_bit, limit) = if opposite_sign {
-                (low_bit, b.wrapping_neg())
-            } else {
-                (high_bit, b)
-            };
-
-            if self.vco & high_bit == 0 {
-                let accept_limit = if opposite_sign {
-                    let (sum, carry) = a.overflowing_add(b);
-                    if self.vce & (1 << lane) != 0 {
-                        sum == 0 || !carry
-                    } else {
-                        sum == 0 && !carry
-                    }
-                } else {
-                    a >= b
-                };
-                if accept_limit {
-                    condition |= condition_bit;
-                } else {
-                    condition &= !condition_bit;
-                }
-            }
-            result[lane] = if condition & condition_bit != 0 {
-                limit
-            } else {
-                a
-            };
-        }
-        self.vcc = condition;
+        let a = self.registers[vs];
+        let b = self.routed(vt, element);
+        let opposite = flag_masks(self.vco);
+        let keep = flag_masks(self.vco >> 8);
+        let old_low = flag_masks(self.vcc);
+        let old_high = flag_masks(self.vcc >> 8);
+        let extended = flag_masks(u16::from(self.vce));
+        // An opposite-sign lane can update only the low VCC bit.
+        // With VCE, accept unsigned sums through 65536 inclusive.
+        // Without it, only an exact zero qualifies. High VCO locks
+        // both bits, regardless of the two operands.
+        let low = std::array::from_fn(|i| {
+            let (sum, carry) = a[i].overflowing_add(b[i]);
+            let zero = all(sum == 0);
+            let fits = all(!carry);
+            let accept = (zero & fits) | ((zero | fits) & extended[i]);
+            let update = opposite[i] & !keep[i];
+            (old_low[i] & !update) | (accept & update)
+        });
+        let high = std::array::from_fn(|i| {
+            let retain = opposite[i] | keep[i];
+            (old_high[i] & retain) | (all(a[i] >= b[i]) & !retain)
+        });
+        self.vcc = flag_bits(low) | flag_bits(high) << 8;
         self.vco = 0;
         self.vce = 0;
+        let limit = choose(opposite, b.map(u16::wrapping_neg), b);
+        let result = choose(choose(opposite, low, high), limit, a);
         self.accumulator[2] = result;
         result
     }
@@ -899,41 +889,35 @@ impl VectorUnit {
         vt: usize,
         twos_complement: bool,
     ) -> Lanes {
-        let left = signed(&self.registers[vs]);
-        let right = signed(&self.routed(vt, element));
-        let mut condition = 0;
-        let mut carry = 0;
-        let mut extension = 0;
-        let mut result = [0; 8];
-        for lane in 0..8 {
-            let (a, b) = (left[lane], right[lane]);
-            let opposite_sign = (a ^ b) < 0;
-            // A sum of opposite signs and a difference of equal signs fit in i16.
-            let delta = if opposite_sign { a + b } else { a - b };
-            let (high, low, limit) = if opposite_sign {
-                if twos_complement {
-                    (b < 0, delta <= 0, b.wrapping_neg())
-                } else {
-                    (b < 0, delta < 0, !b)
-                }
-            } else {
-                (delta >= 0, b < 0, b)
-            };
-            condition |= u16::from(low) << lane;
-            condition |= u16::from(high) << (lane + 8);
+        let a = self.registers[vs];
+        let b = self.routed(vt, element);
+        let opposite = negative(std::array::from_fn(|i| a[i] ^ b[i]));
+        // With equal signs, compare a - b. Otherwise the signed delta is
+        // a + b for VCH or a + b + 1 for VCR. Each fits in i16, even
+        // when forming the limit itself wraps (negating -32768).
+        let limit = std::array::from_fn(|i| {
+            let value = b[i] ^ opposite[i];
             if twos_complement {
-                let extended_equal = opposite_sign && delta == -1;
-                extension |= u8::from(extended_equal) << lane;
-                carry |= u16::from(opposite_sign) << lane;
-                carry |= u16::from(delta != 0 && !extended_equal) << (lane + 8);
+                value.wrapping_sub(opposite[i])
+            } else {
+                value
             }
-
-            let accept_limit = if opposite_sign { low } else { high };
-            result[lane] = if accept_limit { limit } else { a } as u16;
+        });
+        let delta: Lanes = std::array::from_fn(|i| a[i].wrapping_sub(limit[i]));
+        let low = choose(opposite, delta.map(|d| all(d as i16 <= 0)), negative(b));
+        let high = choose(opposite, negative(b), delta.map(|d| all(d as i16 >= 0)));
+        self.vcc = flag_bits(low) | flag_bits(high) << 8;
+        if twos_complement {
+            // An opposite-sign sum of -1 acts like equality for VCO.
+            let extension = std::array::from_fn(|i| all(delta[i] == u16::MAX) & opposite[i]);
+            let different = std::array::from_fn(|i| all(delta[i] != 0) & !extension[i]);
+            self.vce = flag_bits(extension) as u8;
+            self.vco = flag_bits(opposite) | flag_bits(different) << 8;
+        } else {
+            self.vco = 0;
+            self.vce = 0;
         }
-        self.vcc = condition;
-        self.vco = carry;
-        self.vce = extension;
+        let result = choose(choose(opposite, low, high), limit, a);
         self.accumulator[2] = result;
         result
     }

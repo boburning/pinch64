@@ -112,7 +112,7 @@ fn cpu_clock_stores_retire_without_replacing_or_clearing_the_counter() {
 fn pipe_counter_counts_the_modeled_interval_and_clears_without_ending_it() {
     // N64brew rev. 5765: PIPE_BUSY counts the gross interval through
     // SYNC_FULL, including time between commands with no work in the FIFO.
-    let program = [
+    let mut program = vec![
         0x3c08_a410, // t0 = DPC registers
         0x3c09_a000, // t1 = uncached RDRAM
         0x340a_0100,
@@ -131,28 +131,34 @@ fn pipe_counter_counts_the_modeled_interval_and_clears_without_ending_it() {
         0xad0a_000c, // CLR_PIPE_BUSY at t15, RCP tick 10
         0x8d04_0018, // a0 at t16, still RCP tick 10
         0x340a_0110,
-        0xad0a_0004, // advance END and consume SYNC_FULL at t18, RCP tick 12
-        0x8d05_0018, // a1 at t19, after SYNC_FULL
-        0,
-        0x8d06_0018, // a2 at t21, counter remains stopped
-        0x8d07_000c, // a3 = DPC_STATUS
+        0xad0a_0004, // advance END and frame SYNC_FULL at t18
     ];
+    // SYNC_FULL takes 4 ticks and drains for 116 more: it completes at
+    // t138 (RCP tick 92).
+    program.extend([0; 120]);
+    program.extend([
+        0x8d05_0018, // a1 at t139, after SYNC_FULL
+        0,
+        0x8d06_0018, // a2 at t141, counter remains stopped
+        0x8d07_000c, // a3 = DPC_STATUS
+    ]);
     let mut reference = load(&program);
     assert_eq!(
         reference.run(request(16)).exit,
         ExecutionExit::BudgetExhausted
     );
     let snapshot = reference.snapshot();
-    let suffix = request(7);
+    let suffix = request(127);
     let expected = reference.run(suffix);
     assert_eq!(
         expected,
         RunReport {
             exit: ExecutionExit::BudgetExhausted,
-            retired: 7
+            retired: 127
         }
     );
-    for (register, expected) in [(2, 1), (3, 2), (4, 0), (5, 2), (6, 2)] {
+    // Cleared at RCP tick 10, stopped by SYNC_FULL at RCP tick 92.
+    for (register, expected) in [(2, 1), (3, 2), (4, 0), (5, 82), (6, 82)] {
         assert_eq!(reference.observe_cpu().register(register), Some(expected));
     }
     assert_eq!(reference.observe_cpu().register(7).unwrap() & 0x20, 0);
