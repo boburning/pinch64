@@ -9,7 +9,7 @@ esac
 for arg do
     case "$arg" in
         --) break ;;
-        --target-dir*|--config*|--manifest-path*|--no-run|--out-dir*|--artifact-dir*)
+        --target-dir*|--config*|--manifest-path*|--no-run|--timings*|--out-dir*|--artifact-dir*)
             echo "Use a retained checkout target for $arg" >&2
             exit 2 ;;
     esac

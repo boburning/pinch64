@@ -68,7 +68,7 @@ esac
         self.assertEqual(len(list(self.root.glob(".local/cargo.*/target"))), 1)
 
     def test_refuse_redirects_and_retained_builds(self):
-        for args in (("clean",), ("test", "--no-run"), ("check", "--target-dir=target"),
+        for args in (("clean",), ("test", "--no-run"), ("check", "--timings"), ("check", "--target-dir=target"),
                      ("run", "--config", "build.build-dir='target'")):
             self.assertEqual(self.invoke(*args).returncode, 2)
         (self.root / ".local").symlink_to(self.existing)
