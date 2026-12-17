@@ -1,8 +1,11 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Checks of the package script's parsing and archive steps (no build)."""
 
+import gzip
 import hashlib
+import io
 import os
+import tarfile
 import tempfile
 import unittest
 import zipfile
@@ -168,6 +171,18 @@ class BuildEnv(unittest.TestCase):
             with self.assertRaises(libretro.Failure):
                 libretro.runtime_floor(Path("core.dll"))
 
+    def test_vendored_crates_map_to_the_registry_path(self):
+        env = libretro.build_env(
+            Path("/s"), Path("/t"), 7, {"CARGO_HOME": "/c"}, "index.crates.io-0123"
+        )
+        maps = env["RUSTFLAGS"].split()
+        # rustc applies the last matching prefix.
+        self.assertEqual(
+            maps[-1],
+            f"--remap-path-prefix={Path('/s/vendor')}=/cargo/registry/src/index.crates.io-0123",
+        )
+        self.assertIn(f"--remap-path-prefix={Path('/s')}=/pinch64", maps)
+
     def test_refuses_whitespace_in_paths(self):
         with self.assertRaises(libretro.Failure):
             libretro.build_env(Path("/a b"), Path("/t"), 7, {"CARGO_HOME": "/c"})
@@ -197,6 +212,53 @@ class Archive(unittest.TestCase):
                 self.assertEqual(zf.getinfo("b").external_attr >> 16, 0o100644)
                 self.assertEqual(zf.getinfo("b").date_time, (2023, 11, 14, 22, 13, 20))
         self.assertEqual(digests[0], digests[1])
+
+
+class SourceArchive(unittest.TestCase):
+    def test_bytes_depend_only_on_entries(self):
+        entries = {
+            "b/run.sh": (0o755, b"#!/bin/sh\n"),
+            "a.txt": (0o644, b"text"),
+        }
+        digests = []
+        with tempfile.TemporaryDirectory() as tmp:
+            for run, order in enumerate((entries, dict(reversed(entries.items())))):
+                out = Path(tmp) / f"out{run}.tar.gz"
+                digests.append(libretro.source_archive(order, "root", out, 1_700_000_000))
+                self.assertEqual(digests[-1], hashlib.sha256(out.read_bytes()).hexdigest())
+            data = out.read_bytes()
+        self.assertEqual(digests[0], digests[1])
+        with gzip.GzipFile(fileobj=io.BytesIO(data)) as gz:
+            gz.read()
+            self.assertEqual(gz.mtime, 1_700_000_000)
+        with tarfile.open(fileobj=io.BytesIO(data)) as tar:
+            members = tar.getmembers()
+            self.assertEqual([m.name for m in members], ["root/a.txt", "root/b/run.sh"])
+            self.assertEqual([m.mode for m in members], [0o644, 0o755])
+            self.assertTrue(all(m.mtime == 1_700_000_000 for m in members))
+            self.assertTrue(all((m.uid, m.gid, m.uname, m.gname) == (0, 0, "", "") for m in members))
+            self.assertEqual(tar.extractfile("root/a.txt").read(), b"text")
+
+
+class RegistryDir(unittest.TestCase):
+    def package(self, path, source="registry+https://github.com/rust-lang/crates.io-index"):
+        return {"manifest_path": path, "source": source}
+
+    def test_finds_the_one_crates_io_directory(self):
+        packages = [
+            self.package("/c/registry/src/index.crates.io-0123/log-0.4.29/Cargo.toml"),
+            self.package("/c/registry/src/index.crates.io-0123/zip-9.9.0/Cargo.toml"),
+            self.package("/s/crates/pinch64-core/Cargo.toml", None),
+        ]
+        self.assertEqual(libretro.registry_dir(packages), "index.crates.io-0123")
+
+    def test_refuses_more_than_one(self):
+        packages = [
+            self.package("/c/registry/src/index.crates.io-0123/log-0.4.29/Cargo.toml"),
+            self.package("/c/registry/src/other-4567/zip-9.9.0/Cargo.toml"),
+        ]
+        with self.assertRaises(libretro.Failure):
+            libretro.registry_dir(packages)
 
 
 if __name__ == "__main__":

@@ -5,21 +5,26 @@
 The build runs in a temporary worktree of the revision with the pinned
 toolchain. Path prefixes are mapped so the bytes do not depend on where the
 checkout or target directory live. `--verify` builds a second time in other
-directories and requires byte-identical archives. See README.md.
+directories and requires byte-identical archives. `--source` also writes the
+corresponding source archive, and `--verify` then builds the second time from
+that archive without the network. See README.md.
 
-Usage: libretro.py --out DIR [--revision REV] [--verify]
+Usage: libretro.py --out DIR [--revision REV] [--source] [--verify]
 Exit status: 0 on success, 1 when a step fails or `--verify` finds different
 bytes, 2 for a usage error.
 """
 
 import argparse
 import datetime
+import gzip
 import hashlib
+import io
 import json
 import os
 import re
 import subprocess
 import sys
+import tarfile
 import tempfile
 import zipfile
 import zlib
@@ -86,7 +91,10 @@ def remove_checkout(repo, dest):
         subprocess.run(["git", "worktree", "prune"], cwd=repo, check=False)
 
 
-def build_env(source, target, epoch, environ=os.environ):
+def build_env(source, target, epoch, environ=os.environ, registry=None):
+    """The build environment. With `registry`, the crates come from the
+    source archive's `vendor/` and are mapped to `/cargo/registry/src/` and
+    that index directory name, where an ordinary build finds them."""
     cargo_home = environ.get("CARGO_HOME") or Path.home() / ".cargo"
     cargo_home = Path(cargo_home).resolve()
     for path in (source, target, cargo_home):
@@ -98,6 +106,11 @@ def build_env(source, target, epoch, environ=os.environ):
         f"--remap-path-prefix={target}=/target",
         f"--remap-path-prefix={cargo_home}=/cargo",
     ]
+    if registry:
+        # The last matching prefix wins, so this one overrides the checkout's.
+        rust_maps.append(
+            f"--remap-path-prefix={source / 'vendor'}=/cargo/registry/src/{registry}"
+        )
     c_maps = [
         f"-ffile-prefix-map={source}=/pinch64",
         f"-ffile-prefix-map={target}=/target",
@@ -130,10 +143,13 @@ def build_env(source, target, epoch, environ=os.environ):
     return env
 
 
-def build(source, target, epoch):
-    env = build_env(source, target, epoch)
+def build(source, target, epoch, environ=os.environ, registry=None):
+    env = build_env(source, target, epoch, environ, registry)
+    offline = ["--offline"] if registry else []
     try:
-        subprocess.run(["cargo", "build", *CARGO_ARGS], cwd=source, env=env, check=True)
+        subprocess.run(
+            ["cargo", "build", *offline, *CARGO_ARGS], cwd=source, env=env, check=True
+        )
     except FileNotFoundError:
         raise Failure("cargo is not installed") from None
     except subprocess.CalledProcessError as error:
@@ -276,15 +292,182 @@ def archive(stage_dir, out, epoch):
     return hashlib.sha256(out.read_bytes()).hexdigest()
 
 
-def package(repo, commit, epoch, work, out_dir):
+VENDOR_CONFIG = """\
+# Build from the crates in vendor/ without the network.
+[source.crates-io]
+replace-with = "vendored-sources"
+
+[source.vendored-sources]
+directory = "vendor"
+"""
+
+
+def source_note(commit, module_commit):
+    return f"""\
+# Pinch64 source for the libretro core
+
+This archive is the corresponding source of the Pinch64 libretro core built
+from commit `{commit}` of {REPOSITORY}. It contains:
+
+- the files of that commit;
+- `{SUBMODULE}/`: the paraLLEl-RDP standalone export at commit
+  `{module_commit}` of {EXPORT_REPOSITORY};
+- `vendor/`: every Rust crate in `Cargo.lock`, from crates.io, with
+  `.cargo/config.toml` selecting them.
+
+Build the core without the network, using the Rust toolchain that
+`rust-toolchain.toml` names, a C and C++ compiler and Python 3:
+
+```sh
+cargo build {" ".join(["--offline", *CARGO_ARGS])}
+```
+
+`tools/package/README.md` describes the reproducible package build and its
+host requirements.
+""".encode()
+
+
+def git_tar(cwd, commit):
+    try:
+        return subprocess.run(
+            ["git", "archive", "--format=tar", commit],
+            cwd=cwd,
+            check=True,
+            stdout=subprocess.PIPE,
+        ).stdout
+    except (OSError, subprocess.CalledProcessError):
+        raise Failure(f"git archive {commit} failed in {cwd}") from None
+
+
+def vendor(source, env, dest):
+    """`cargo vendor` of every locked crate, from the local registry cache."""
+    try:
+        subprocess.run(
+            ["cargo", "vendor", "--locked", "--offline", "--versioned-dirs", str(dest)],
+            cwd=source,
+            env=env,
+            check=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+    except subprocess.CalledProcessError as error:
+        sys.stderr.write(error.stderr)
+        raise Failure(f"cargo vendor exited with {error.returncode}") from None
+
+
+def source_entries(repo, commit, module_commit, vendor_dir):
+    """Every path of the source archive, with its mode and contents."""
+    entries = {}
+
+    def add(path, executable, data):
+        entries[path] = (0o755 if executable else 0o644, data)
+
+    def from_tar(data, prefix):
+        with tarfile.open(fileobj=io.BytesIO(data)) as tar:
+            for member in tar:
+                if member.isfile():
+                    add(prefix + member.name, member.mode & 0o111, tar.extractfile(member).read())
+                elif not member.isdir():
+                    raise Failure(f"{prefix}{member.name}: not a regular file")
+
+    from_tar(git_tar(repo, commit), "")
+    # The tree records the submodule as a gitlink; its files come from the export.
+    from_tar(git_tar(repo / SUBMODULE, module_commit), SUBMODULE + "/")
+    for path in sorted(vendor_dir.rglob("*")):
+        name = "vendor/" + path.relative_to(vendor_dir).as_posix()
+        if path.is_symlink() or not (path.is_file() or path.is_dir()):
+            raise Failure(f"{name}: not a regular file")
+        if path.is_file():
+            add(name, path.stat().st_mode & 0o111, path.read_bytes())
+    for name, data in (
+        (".cargo/config.toml", VENDOR_CONFIG.encode()),
+        ("SOURCE.md", source_note(commit, module_commit)),
+    ):
+        if name in entries:
+            raise Failure(f"the commit already contains {name}")
+        add(name, False, data)
+    return entries
+
+
+def source_archive(entries, root, out, epoch):
+    """A gzip tar whose bytes depend only on the entries, `root`, the epoch
+    and the zlib version."""
+    raw = io.BytesIO()
+    with tarfile.open(fileobj=raw, mode="w", format=tarfile.PAX_FORMAT) as tar:
+        for path in sorted(entries):
+            mode, data = entries[path]
+            info = tarfile.TarInfo(f"{root}/{path}")
+            info.mtime = epoch
+            info.mode = mode
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+    with open(out, "wb") as f:
+        with gzip.GzipFile(filename="", mode="wb", fileobj=f, mtime=epoch) as gz:
+            gz.write(raw.getvalue())
+    return hashlib.sha256(out.read_bytes()).hexdigest()
+
+
+def registry_dir(packages):
+    """The index directory under Cargo home's `registry/src` that holds the
+    crates.io packages in `cargo metadata`'s package list."""
+    names = {
+        Path(p["manifest_path"]).parent.parent.name
+        for p in packages
+        if (p["source"] or "").startswith("registry+")
+    }
+    if len(names) != 1:
+        raise Failure(f"expected one crates.io registry directory, found {sorted(names)}")
+    return names.pop()
+
+
+def unpack(archive_path, dest):
+    with tarfile.open(archive_path) as tar:
+        # The archive was just written here; the filter guards newer Pythons' defaults.
+        if hasattr(tarfile, "tar_filter"):
+            tar.extractall(dest, filter="tar")
+        else:
+            tar.extractall(dest)
+    (root,) = dest.iterdir()
+    return root
+
+
+def package(repo, commit, epoch, work, out_dir, with_source=False):
+    """Build and archive the core. With `with_source`, also write the source
+    archive and return its path, digest and the registry directory name."""
     source = work / "src"
     try:
         pinned = checkout(repo, commit, source)
         library, env = build(source, work / "target", epoch)
         stage_dir = work / "stage"
         manifest = stage(source, library, env, commit, pinned, epoch, stage_dir)
+        if with_source:
+            vendor(source, env, work / "vendor")
+            registry = registry_dir(metadata(source, env, "--offline"))
     finally:
         remove_checkout(repo, source)
+    out = out_dir / f"{CORE}-{commit[:12]}-{PLATFORM}.zip"
+    result = (out, archive(stage_dir, out, epoch), manifest)
+    if not with_source:
+        return result, None
+    root = f"pinch64-{commit[:12]}"
+    entries = source_entries(repo, commit, pinned, work / "vendor")
+    source_out = out_dir / f"{root}-source.tar.gz"
+    digest = source_archive(entries, root, source_out, epoch)
+    return result, (source_out, digest, registry, pinned)
+
+
+def package_from_source(source_out, registry, module_commit, commit, epoch, work, out_dir):
+    """Rebuild the package from the unpacked source archive, offline and with
+    an empty Cargo home."""
+    work.mkdir(parents=True)
+    source = unpack(source_out, work / "unpacked")
+    home = work / "cargo-home"
+    home.mkdir()
+    environ = {**os.environ, "CARGO_HOME": str(home), "CARGO_NET_OFFLINE": "true"}
+    library, env = build(source, work / "target", epoch, environ, registry)
+    stage_dir = work / "stage"
+    manifest = stage(source, library, env, commit, module_commit, epoch, stage_dir)
     out = out_dir / f"{CORE}-{commit[:12]}-{PLATFORM}.zip"
     return out, archive(stage_dir, out, epoch), manifest
 
@@ -312,9 +495,15 @@ def main():
         "--out", type=Path, required=True, help="directory for the archive"
     )
     parser.add_argument(
+        "--source",
+        action="store_true",
+        help="also write the corresponding source archive",
+    )
+    parser.add_argument(
         "--verify",
         action="store_true",
-        help="build again in other directories and compare the bytes",
+        help="build again in other directories, from the source archive with "
+        "--source, and compare the bytes",
     )
     args = parser.parse_args()
 
@@ -329,18 +518,35 @@ def main():
 
     with tempfile.TemporaryDirectory(prefix="pinch64-package-") as tmp:
         work = Path(tmp).resolve() / "a"
-        out, digest, manifest = package(repo, commit, epoch, work, out_dir)
+        (out, digest, manifest), source = package(
+            repo, commit, epoch, work, out_dir, args.source
+        )
         report(out, digest, manifest)
+    if source:
+        print(f"{source[0]}  sha256 {source[1]}")
     if args.verify:
         with tempfile.TemporaryDirectory(prefix="pinch64-package-verify-") as tmp:
             other = Path(tmp).resolve()
             (other / "out").mkdir()
-            _, second, _ = package(
-                repo, commit, epoch, other / "elsewhere/b", other / "out"
-            )
+            if source:
+                source_out, _, registry, module_commit = source
+                _, second, _ = package_from_source(
+                    source_out, registry, module_commit, commit, epoch,
+                    other / "elsewhere/b", other / "out",
+                )
+            else:
+                (_, second, _), _ = package(
+                    repo, commit, epoch, other / "elsewhere/b", other / "out"
+                )
         if second != digest:
             raise Failure(f"not reproducible: second build sha256 {second}")
-        print("verified: a second build in other directories is byte-identical")
+        if source:
+            print(
+                "verified: an offline build from the source archive in other "
+                "directories is byte-identical"
+            )
+        else:
+            print("verified: a second build in other directories is byte-identical")
 
 
 if __name__ == "__main__":

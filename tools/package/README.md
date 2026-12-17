@@ -124,10 +124,13 @@ See [Qt obligations](../../docs/DEPENDENCIES.md) and
 `libretro.py` builds the Linux or Windows x86-64 libretro cartridge core
 (`pinch64-libretro --features rdp`) from a committed revision and writes a zip
 archive. Pass `--verify` to check that the same toolchain produces identical
-bytes under different checkout and Cargo target paths. The script publishes nothing. Part of [M5-05 #41](https://github.com/boburning/pinch64/issues/41).
+bytes under different checkout and Cargo target paths. Pass `--source` to
+also write the corresponding source archive. With both, the second build
+comes from that source archive without the network. The script publishes
+nothing. Part of [M5-05 #41](https://github.com/boburning/pinch64/issues/41).
 
 ```bash
-python3 -I tools/package/libretro.py --out /tmp/pinch64-package --verify
+python3 -I tools/package/libretro.py --out /tmp/pinch64-package --source --verify
 ```
 
 On Linux it needs Python 3.9 or later, the pinned toolchain from `rust-toolchain.toml`,
@@ -206,11 +209,29 @@ does not run a game, initialize Vulkan or check the frontend's save path.
      These do not establish a minimum Windows version. On Linux the runtime floor is the shared libraries the core needs
      and the newest `GLIBC`, `GLIBCXX`, `CXXABI` and `GCC` symbol versions it
      uses.
-4. With `--verify`, repeats the build under other checkout and target
-   directory names and fails unless the second archive is byte-identical.
-   Cargo home is mapped but stays the same in both builds.
+4. With `--source`, also writes `pinch64-<commit>-source.tar.gz`, the
+   corresponding source of the core. Its entries are sorted, dated at the
+   commit time and owned by root, and the gzip header carries the same time.
+   It contains:
+   - every file of the commit, as `git archive` exports it;
+   - the paraLLEl-RDP export at the pinned commit;
+   - `vendor/`, the output of `cargo vendor --locked --versioned-dirs`, which
+     holds every crate in `Cargo.lock` for every target, not only those the
+     core links;
+   - `.cargo/config.toml`, which builds from `vendor/` instead of crates.io;
+   - `SOURCE.md`, which names the commits and gives the offline build command.
 
-It prints the archive's SHA-256 and the core's. The core's digest is the
+   The script refuses a commit that already has either of the last two files,
+   and any symlink or special file.
+5. With `--verify`, repeats the build under other checkout and target
+   directory names and fails unless the second archive is byte-identical.
+   Without `--source`, Cargo home is mapped but stays the same in both builds.
+   With `--source`, the second build unpacks the source archive and builds it
+   with `--offline` and an empty Cargo home. The vendored crates are mapped to
+   the same `/cargo/registry/src/` path as the registry's, so a matching core
+   shows that the archive alone reproduces it.
+
+It prints the archive's SHA-256 and the core's, and with `--source` the source archive's. The core's digest is the
 stable identity of a build. The archive's also depends on the zlib version
 and on the tool versions that `MANIFEST.json` records.
 Exit status is 0 on success, 1 when a step fails or the builds differ, and 2
@@ -230,11 +251,11 @@ The parsing and archive steps have unit tests:
   toolchain.
 - The core loads the system Vulkan loader at run time and links the system C
   and C++ runtimes dynamically. They are not part of the package.
-- Before publishing a package: attach the corresponding source (a source
-  archive of the commit with the paraLLEl-RDP export and `cargo vendor`
-  output) instead of relying only on the links in `THIRD_PARTY.md`, decide
-  whether to keep separate debug symbols, and add an SBOM if a distribution
-  channel needs one.
+- Before publishing a package, publish the source archive from `--source` for
+  the same commit beside it. `THIRD_PARTY.md` only links to the sources.
+  Also decide whether to keep separate debug symbols, and add an SBOM if a
+  distribution channel needs one. On Dec 17, 2026 the compressed source
+  archive was about 62 MB.
 - On Dec 13, 2026, on Ubuntu 24.04 x86-64 (GCC 13.3.0, binutils 2.42,
   Rust 1.100.1), two builds in different directories were byte-identical
   (core SHA-256 `aaae61d5…87b76b` at `cf52cbc` and later script revisions).
