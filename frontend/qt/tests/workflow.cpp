@@ -2850,6 +2850,15 @@ void Workflow::restartGame()
     QVERIFY(measured.value("guest_ns").toInteger() >= 1000000000);
     QVERIFY(measured.value("work_ns").toInteger() > 0);
     QVERIFY(measured.value("sustained_over_budget").isBool());
+    // Auto resolves to the only qualified setting and names a limit
+    // exactly while the sustained-pressure signal holds.
+    const auto quality = pausedSession.value("picture_quality").toObject();
+    QCOMPARE(quality.value("mode").toString(), QStringLiteral("auto"));
+    QCOMPARE(quality.value("effective_scale").toInteger(), 1);
+    QCOMPARE(quality.value("reason").toString(), QStringLiteral("only_qualified_setting"));
+    QCOMPARE(quality.value("limit").isString(), measured.value("sustained_over_budget").toBool());
+    QCOMPARE(player.speedLimited(), measured.value("sustained_over_budget").toBool());
+    QVERIFY(item(window, "pictureQuality")->property("text").toString().startsWith(QStringLiteral("Picture: native")));
     const auto pausedTicks = player.guestTicks();
     QVERIFY(pausedTicks > 0);
     QCOMPARE(guestTicks(pausedSession).toInteger(-1), qint64(pausedTicks));

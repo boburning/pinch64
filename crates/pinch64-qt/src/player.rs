@@ -246,6 +246,12 @@ pub(crate) struct View {
     window_guest_ns: u64,
     window_work_ns: u64,
     sustained_over_budget: bool,
+    // Automatic picture quality: the effective internal scale, why Auto
+    // chose it (1: no other setting is qualified) and any limit that no
+    // setting can fix (0: none, 1: the emulation worker).
+    quality_scale: u32,
+    quality_reason: u32,
+    speed_limit: u32,
     vulkan: VulkanDevice,
     frame_changed: bool,
     pause_on_disconnect: bool,
@@ -1429,6 +1435,7 @@ impl Player {
                 None
             };
             let (guest, work) = output.work_budget.last_window().unwrap_or_default();
+            let quality = pinch64_host::QualityStatus::auto(&output.work_budget);
             let frame = output.frame.take();
             (
                 View {
@@ -1461,6 +1468,14 @@ impl Player {
                     window_guest_ns: guest.as_nanos() as u64,
                     window_work_ns: work.as_nanos() as u64,
                     sustained_over_budget: output.work_budget.over_budget(),
+                    quality_scale: u32::from(quality.scale),
+                    quality_reason: match quality.reason {
+                        pinch64_host::QualityReason::OnlyQualifiedSetting => 1,
+                    },
+                    speed_limit: match quality.limit {
+                        None => 0,
+                        Some(pinch64_host::SpeedLimit::EmulationWorker) => 1,
+                    },
                     vulkan: output.vulkan,
                     frame_changed: std::mem::take(&mut output.frame_changed),
                     pause_on_disconnect: self.pause_on_disconnect,

@@ -1076,6 +1076,16 @@ state load, a halt or a step without guest progress clear it. The report
 omits the window until another full interval completes. This observation
 does not change any quality setting or the guest clock.
 
+During a game, `picture_quality` reports Auto's effective setting
+([#14](https://github.com/boburning/pinch64/issues/14)). Native
+resolution is the only qualified setting, so `effective_scale` is `1` with
+`reason` `only_qualified_setting`, and Auto never requests a change.
+`limit` is `emulation_worker` exactly while `sustained_over_budget` is set,
+otherwise `null`. It means no setting change can help. Like that flag, it
+does not name a CPU, RSP or GPU cause. The pause dialog shows the
+effective setting. While the limit holds, the windowed footer and the
+pause dialog say the game is running below full speed.
+
 During a game, the diagnostic report includes the session’s `audio_producer`
 totals. `batches` counts processed guest audio batches. `unavailable_batches`
 counts those skipped because the output was unavailable or reset during

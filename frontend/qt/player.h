@@ -84,6 +84,7 @@ class PlayerModel final : public QObject {
     Q_PROPERTY(QString pakFeedback READ pakFeedback NOTIFY statusChanged)
     Q_PROPERTY(StateResult stateResult READ stateResult NOTIFY statusChanged)
     Q_PROPERTY(bool audioUnavailable READ audioUnavailable NOTIFY statusChanged)
+    Q_PROPERTY(bool speedLimited READ speedLimited NOTIFY statusChanged)
     Q_PROPERTY(qulonglong fields READ fields NOTIFY progressChanged)
     Q_PROPERTY(qulonglong guestTicks READ guestTicks NOTIFY progressChanged)
     Q_PROPERTY(QUrl lightWordmark READ lightWordmark CONSTANT)
@@ -197,6 +198,8 @@ public:
     void setPauseOnDisconnect(bool enabled);
     void setRequestedMemoryMiB(int requested);
     bool audioUnavailable() const { return m_view.audioUnavailable; }
+    // Sustained emulation pressure that no qualified setting can relieve.
+    bool speedLimited() const { return m_view.speedLimit != 0; }
     qulonglong fields() const { return m_view.fields; }
     qulonglong guestTicks() const { return m_view.guestTicks; }
     const QImage &frame() const { return m_frame; }
