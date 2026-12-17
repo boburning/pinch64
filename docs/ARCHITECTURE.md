@@ -58,7 +58,7 @@ These are ownership boundaries, not a mandate for one crate per row. Start with 
 
 | Component | Owns | Boundary |
 | --- | --- | --- |
-| Machine | Canonical state, guest time, bus/device coordination, cartridge state, execution orchestration, timestamped guest output | No windows, host sleeps, swapchains, or compiler objects |
+| Machine | Canonical state, guest time, bus/device coordination, cartridge state, execution orchestration, timestamped guest output | No windows, host sleeps or swapchains. Compiled caches, when enabled, are derived host state and excluded from snapshots |
 | CPU execution | Decode, reference semantics, executable IR, compilation planning and selected native lowering | Demand and prepared translation use the machine's memory and observation contract |
 | RSP execution | Scalar/vector semantics, accumulators/flags, local memory, DMA/status and execution progress | Retains distinct semantics; no required per-game graphics/audio substitute |
 | Program information, planned | Verified code/mapping facts, observed candidates and research provenance. The first input exists: an opt-in per-machine code record of distinct instruction-cache fills and cartridge DMA requests (`Machine::enable_code_record`), outside guest state. `Machine::enable_code_store_record` also names the CPU store behind each fetched word, records which cartridge ROM bytes each load PC read back from RDRAM, can capture one code range and replay it on a separate diagnostic machine from cartridge bytes (`Machine::enable_code_capture`; the replay never feeds guest state), and keeps execution on the stepped path while it records | Optional input with explicit authority; no second execution or compatibility owner |
