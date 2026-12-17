@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Reproduce the retail save-board table from its pinned ares source.
 
@@ -9,8 +8,9 @@ digest, and compares it with the Rust table:
 
 - every single-line `if(id == "XYZ") {...}` entry that sets a save chip
   must appear in BOARDS with the same chip, and BOARDS must have no others;
-- the IDs whose chip depends on region or revision must match the explicit
-  arms of `retail_save`. Their conditions are reviewed by hand.
+- the IDs that ares handles in a multi-line block or with an extra
+  condition must match the explicit arms of `retail_save`. Their chips and
+  conditions are reviewed by hand.
 
 It needs no network access and prints the same result for the same inputs.
 """
@@ -28,9 +28,8 @@ ARES_LINES = (292, 749)
 RUST_TABLE = Path(__file__).resolve().parents[2] / "crates/pinch64-core/src/save_boards.rs"
 
 SINGLE = re.compile(r'\s*if\(id == "(\w{3})"\)\s*\{([^}]*)\}')
-CONDITIONAL = re.compile(r'\s*if\(id == "(\w{3})"(?:\s*\|\|[^)]*)?(\)\s*\{\s*$|\s*&&)')
+CONDITIONAL = re.compile(r'\s*if\(id == "(\w{3})"(\)\s*\{\s*$|\s*&&)')
 BOARD = re.compile(r'\(\*b"(\w{3})", (\w+)\)')
-ARM = re.compile(r'^\s*((?:b"\w{3}"\s*\|?\s*)+)(?:if [^=]*)?=>', re.MULTILINE)
 
 
 def chip(body):
@@ -61,6 +60,8 @@ def parse_ares(text):
             conditional.add(match.group(1))
             continue
         if not (match := SINGLE.match(line)):
+            if "id ==" in line:
+                raise ValueError(f"line {number}: unrecognized entry: {line.strip()}")
             continue
         board, save = match.group(1), chip(match.group(2))
         if save is None:
@@ -75,11 +76,14 @@ def parse_rust(text):
     """Return (BOARDS, explicit retail_save arms) from save_boards.rs."""
     table = text.split("const BOARDS", 1)[1].split("];", 1)[0]
     pairs = BOARD.findall(table)
+    declared = re.search(r"\); (\d+)\]", table)
+    if not declared or int(declared.group(1)) != len(pairs) or table.count('*b"') != len(pairs):
+        raise ValueError("BOARDS has entries in an unrecognized form")
     keys = [board for board, _ in pairs]
     if keys != sorted(set(keys)):
         raise ValueError("BOARDS keys are not strictly ordered")
     body = text.split("fn retail_save", 1)[1].split("_ =>", 1)[0]
-    arms = {board for arm in ARM.findall(body) for board in re.findall(r'b"(\w{3})"', arm)}
+    arms = set(re.findall(r'b"(\w{3})"', body))
     return dict(pairs), arms
 
 

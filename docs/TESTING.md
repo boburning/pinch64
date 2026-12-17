@@ -2489,9 +2489,9 @@ The [retail save-board table](../crates/pinch64-core/src/save_boards.rs) is
 taken from ares `mia/medium/nintendo-64.cpp` at `99a40a4`, lines 292–749.
 Reproduce it from a local copy of that file. The script checks the file's
 SHA-256, then compares each unconditional board and the set of IDs that
-depend on region or revision. It prints the differences and exits 1, or
-exits 2 for a different input file. Review the conditions of those IDs in
-`retail_save` by hand. CI runs only the script's own tests, so a public
+ares handles in a multi-line block or with an extra condition. It prints the
+differences and exits 1, or exits 2 for a different input file. Review the
+chips and conditions of those IDs in `retail_save` by hand. CI runs only the script's own tests, so a public
 check never downloads ares.
 
 ```sh

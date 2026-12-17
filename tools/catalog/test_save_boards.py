@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Check the save-board reproducer on authored excerpts and the real Rust table."""
 
@@ -74,7 +73,7 @@ class SaveBoards(unittest.TestCase):
     def test_reports_conditional_differences(self):
         rust = RUST.replace('        b"GGG" if japan => Some(E4),\n', "").replace(
             '(*b"DDD", F)', '(*b"DDD", F), (*b"GGG", E4)'
-        )
+        ).replace("; 4]", "; 5]")
         self.assertEqual(
             save_boards.compare(*parsed(rust=rust)),
             [
@@ -87,6 +86,19 @@ class SaveBoards(unittest.TestCase):
     def test_rejects_two_chips_for_one_board(self):
         with self.assertRaisesRegex(ValueError, "two save chips"):
             parsed(ares=ARES.replace('{cpak = true;}', '{sram = 32_KiB;}'))
+
+    def test_reports_a_guarded_rust_arm_for_a_board(self):
+        rust = RUST.replace('        b"GGG" if japan', '        b"AAA" if revision == 1 => Some(S32),\n        b"GGG" if japan')
+        self.assertIn("AAA: conditional only in Rust", save_boards.compare(*parsed(rust=rust)))
+
+    def test_rejects_unrecognized_entries(self):
+        with self.assertRaisesRegex(ValueError, "unrecognized entry"):
+            parsed(ares=ARES.replace('if(id == "BBB")', 'if(id == "BBB" || id == "HHH")'))
+        rust = RUST.replace("; 4]", "; 5]").replace(
+            '(*b"DDD", F)', '(*b"DDD", F), (*b"HHH", SaveConfiguration::Sram(SRAM_BYTES))'
+        )
+        with self.assertRaisesRegex(ValueError, "unrecognized form"):
+            parsed(rust=rust)
 
     def test_rejects_unordered_rust_keys(self):
         rust = RUST.replace('(*b"AAA", E4), (*b"BBB", S32)', '(*b"BBB", S32), (*b"AAA", E4)')
