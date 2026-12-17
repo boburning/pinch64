@@ -209,11 +209,11 @@ def debug_symbols(library, dest):
     if not library.is_file():
         raise Failure(f"the build did not write {library}")
     if WINDOWS:
-        # The map lies beside the DLL that rustc linked in deps/.
-        maps = sorted((library.parent / "deps").glob(f"{CORE}*.map"))
+        # lld names the map after the DLL that rustc linked.
+        maps = sorted(library.parent.rglob(MAP_FILE))
         if len(maps) != 1:
-            found = sorted(p.name for p in library.parent.rglob("*.map"))
-            raise Failure(f"expected one linker map of the core in deps/, found {found}")
+            found = [p.relative_to(library.parent).as_posix() for p in maps]
+            raise Failure(f"expected one linker map of the core, found {found}")
         return library, maps[0], pe_key(library.read_bytes())
     return split_symbols(library, dest)
 
