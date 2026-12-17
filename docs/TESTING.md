@@ -3376,6 +3376,24 @@ publication, and unchanged durable originals on rejection. Preserve useful
 minimized regressions with provenance. Use scheduled or hosted runs only
 when demonstrated need warrants the cost.
 
+### Full-disk save writer check
+
+The profile writer (`SaveHistory::write`) is checked against real ENOSPC
+on Linux. A tmpfs of 256 KiB is filled first. The writer then runs out of
+space while staging the new save, and again after staging while retaining
+the outgoing save's recovery copy. Each failure must leave the committed
+save and earlier recovery copy unchanged and no `.partial` file behind.
+After space is freed, the same history must commit and retain a copy. CI
+mounts the tmpfs with sudo. Locally, as root or with a mounted tmpfs:
+
+```sh
+sudo mount -t tmpfs -o "size=256k,mode=0700,uid=$(id -u),gid=$(id -g)" tmpfs /mnt/p64-small
+PINCH64_SMALL_TMPFS=/mnt/p64-small cargo test -p pinch64-host --test full_disk -- --ignored
+```
+
+Errors reported only by fsync and removed media are not exercised. They
+need a block-level fault device.
+
 ### Ordinary-save recovery journey
 
 M4-03 owns validation and publication; M4-09 owns the standalone interaction.
