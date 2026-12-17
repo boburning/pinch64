@@ -6,9 +6,16 @@
 //! Each case reruns this test binary in a child process with a small
 //! `LD_PRELOAD` library that makes `fsync` fail with EIO for one path, after
 //! skipping a given number of calls on it. The library is compiled from the
-//! source below with the system C compiler. The parent then checks the
-//! files from a fresh process.
-#![cfg(target_os = "linux")]
+//! source below with the system C compiler, `CC` (one program, default `cc`).
+//! The parent, which wrote nothing in the case, then checks the files. The
+//! library fails the call without reaching the kernel, so this checks the
+//! writer's results and visible files, not what failing media retains.
+//! `LD_PRELOAD` needs a dynamically linked glibc binary.
+#![cfg(all(
+    target_os = "linux",
+    target_env = "gnu",
+    not(target_feature = "crt-static")
+))]
 
 use pinch64_host::{SaveHistory, WriteStateError, previous_save_name};
 use std::fs;
@@ -72,11 +79,12 @@ impl Case {
     /// A profile directory whose save holds SECOND, with a recovery copy
     /// of FIRST, as after two confirmed publications.
     fn new(name: &str) -> Self {
-        let root = std::env::temp_dir().join(format!("pinch64-sync-{name}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
-        let profile = root.join("profile");
-        fs::create_dir_all(&profile).unwrap();
-        let root = fs::canonicalize(root).unwrap();
+        let root = fs::canonicalize(std::env::temp_dir())
+            .unwrap()
+            .join(format!("pinch64-sync-{name}-{}", std::process::id()));
+        // Refuse an existing name, which could be another user's link.
+        fs::create_dir(&root).unwrap();
+        fs::create_dir(root.join("profile")).unwrap();
         let save = root.join("profile").join("game.sra");
         let mut history = SaveHistory::default();
         history.write(&save, &[FIRST; SAVE], None).unwrap();
@@ -97,12 +105,7 @@ impl Case {
     fn publish_failing(&self, target: &Path, skip: u32, expect: &str) {
         let library = shim(&self.root);
         let output = Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "child_publishes_third",
-                "--ignored",
-                "--nocapture",
-            ])
+            .args(["--exact", "child_publishes_third", "--ignored"])
             .env("LD_PRELOAD", library)
             .env("PINCH64_FAIL_FSYNC", target)
             .env("PINCH64_FAIL_FSYNC_SKIP", skip.to_string())
@@ -110,10 +113,14 @@ impl Case {
             .env("PINCH64_SYNC_EXPECT", expect)
             .output()
             .unwrap();
-        let log = String::from_utf8_lossy(&output.stdout);
+        let log = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
         assert!(output.status.success(), "child failed:\n{log}");
         assert!(
-            log.contains("1 passed"),
+            log.contains("test result: ok. 1 passed;"),
             "the child test did not run:\n{log}"
         );
     }
@@ -154,10 +161,14 @@ impl Drop for Case {
 #[test]
 #[ignore = "run by the sync failure cases under LD_PRELOAD"]
 fn child_publishes_third() {
-    let save = PathBuf::from(std::env::var_os("PINCH64_SYNC_SAVE").unwrap());
+    let save = PathBuf::from(
+        std::env::var_os("PINCH64_SYNC_SAVE").expect("set by the sync failure cases"),
+    );
     let result = SaveHistory::default().write(&save, &[THIRD; SAVE], Some(&[SECOND; SAVE]));
     let error = match (
-        std::env::var("PINCH64_SYNC_EXPECT").unwrap().as_str(),
+        std::env::var("PINCH64_SYNC_EXPECT")
+            .expect("set by the sync failure cases")
+            .as_str(),
         result,
     ) {
         ("before", Err(WriteStateError::BeforeReplacement(error))) => error,
@@ -193,10 +204,39 @@ fn a_failed_directory_sync_reports_the_visible_replacement() {
     case.publish_failing(&profile, 1, "directory");
     case.assert_files(THIRD, &[FIRST, SECOND]);
 
-    // The caller treats the replacement as unconfirmed and retries the same
-    // bytes, which now commit with every sync succeeding.
+    // After a restart, publishing the same bytes again reuses the complete
+    // recovery copy and commits with every sync succeeding.
     SaveHistory::default()
         .write(&case.save, &[THIRD; SAVE], Some(&[SECOND; SAVE]))
         .unwrap();
     case.assert_files(THIRD, &[SECOND]);
+}
+
+/// The recovery copy is already visible when its directory sync fails, but
+/// the save has not been replaced. A later publication reuses the copy.
+fn assert_unreplaced_with_reusable_copy(case: &Case) {
+    assert_eq!(fs::read(&case.save).unwrap(), [SECOND; SAVE]);
+    assert_eq!(fs::read(case.copy(FIRST)).unwrap(), [FIRST; SAVE]);
+    assert_eq!(case.staging_files(), Vec::<PathBuf>::new());
+    if case.copy(SECOND).exists() {
+        assert_eq!(fs::read(case.copy(SECOND)).unwrap(), [SECOND; SAVE]);
+    }
+    SaveHistory::default()
+        .write(&case.save, &[THIRD; SAVE], Some(&[SECOND; SAVE]))
+        .unwrap();
+    case.assert_files(THIRD, &[SECOND]);
+}
+
+#[test]
+fn a_failed_recovery_directory_sync_keeps_the_committed_save() {
+    let case = Case::new("recovery-directory");
+    case.publish_failing(&case.save.with_added_extension("previous"), 0, "before");
+    assert_unreplaced_with_reusable_copy(&case);
+}
+
+#[test]
+fn a_failed_profile_sync_before_the_rename_keeps_the_committed_save() {
+    let case = Case::new("profile-before");
+    case.publish_failing(&case.root.join("profile"), 0, "before");
+    assert_unreplaced_with_reusable_copy(&case);
 }

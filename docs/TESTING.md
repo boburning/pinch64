@@ -3523,7 +3523,7 @@ publication, and unchanged durable originals on rejection. Preserve useful
 minimized regressions with provenance. Use scheduled or hosted runs only
 when demonstrated need warrants the cost.
 
-### Full-disk save writer check
+### Full-disk and failed-flush save writer checks
 
 The profile writer (`SaveHistory::write`) is checked against real ENOSPC
 on Linux. A tmpfs of 256 KiB is filled first. The writer then runs out of
@@ -3542,16 +3542,20 @@ PINCH64_SMALL_TMPFS=/mnt/p64-small cargo test -p pinch64-host --test full_disk -
 ```
 
 Errors that only fsync reports, as failing or removed media would, are
-checked by `crates/pinch64-host/tests/sync_failure.rs` on Linux. Each case
-reruns the test binary under a small `LD_PRELOAD` library, compiled with the
-system C compiler (`CC`, default `cc`), that makes `fsync` fail with EIO for
-one path. A failed flush of the stage or of the recovery copy must return
-`BeforeReplacement` and leave the committed save, the earlier recovery copy
-and no `.partial` file. A failed directory sync after the rename must return
-`DirectorySync`. A fresh process must then read the new save and both
-recovery copies complete, and a retry of the same bytes must commit. CI runs
-it with the workspace tests. A block-level fault device would also cover
-errors the kernel reports through other calls. Locally:
+checked by `crates/pinch64-host/tests/sync_failure.rs` on Linux with glibc.
+Each case reruns the test binary under a small `LD_PRELOAD` library,
+compiled with the system C compiler (`CC`, one program, default `cc`), that
+makes `fsync` fail with EIO for one path. A failed flush of the stage or the
+recovery copy, or a failed sync of either directory before the rename, must
+return `BeforeReplacement`. The committed save and the earlier recovery copy
+must be unchanged, with no `.partial` file, and a recovery copy that became
+visible must be complete and reused by the next publication. A failed
+directory sync after the rename must return `DirectorySync`. A separate
+process that wrote nothing then reads the new save and both recovery copies
+complete, and publishing the same bytes again commits. The library fails the
+call without reaching the kernel, so the cases check the writer's results and
+the files it leaves visible, not what failing media would retain. CI runs it
+with the workspace tests. Locally:
 
 ```sh
 cargo test -p pinch64-host --test sync_failure
