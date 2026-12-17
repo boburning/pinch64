@@ -4898,7 +4898,12 @@ fn the_state_size_holds_from_load_to_unload_and_nothing_else_offers_a_state() {
     for port in 0..4 {
         step(&|| change_option(port, c"memory"), true, true);
     }
+    let four_cards = used(&previous);
     step(&|| change_option(1, c"none"), false, true);
+    assert!(
+        used(&previous) + PAK.len() / 2 <= four_cards,
+        "the card left the state"
+    );
     step(&|| change_option(1, c"rumble"), false, true);
     // Reset keeps the Pak set, so the state before it still restores.
     step(&|| core.0.reset(), false, false);
