@@ -1537,6 +1537,32 @@ Reassess patches on relevant upgrades. Finish replacements and remove obsolete
 internal paths while preserving user data, accepted behavior, external
 compatibility, and required reference/fallback execution.
 
+### Upstream findings
+
+When necessary work exposes an external-boundary problem, first distinguish an
+upstream defect from Pinch64's guest semantics, integration contract or chosen
+policy. Check the current supported upstream version and existing fixes,
+reports and intentional limitations before claiming a new finding. A useful
+candidate has a small reproducible input, an independently justified expectation,
+and honest version, host and verification limits. Emulator agreement alone does
+not establish hardware behavior.
+
+Use the owning issue and existing patch provenance to record only what justifies
+the decision: relevant upstream source or discussion, evidence and remaining
+uncertainty, disposition, owner and compatible removal condition. For a proposed
+contribution, include the checked policy and date, and follow
+[external authorization and artifact rights](../CONTRIBUTING.md#contributing-upstream).
+Suspected security details stay in private coordination, including the ownership
+record and reproducer. This adds no separate registry or field required on every PR.
+
+Prefer qualifying an existing repair and retiring superseded work when that
+serves the affected integration. Otherwise choose a focused report, test, patch
+or documentation correction only when its mutual value warrants preparation and
+follow-up. Local policy, insufficient evidence, upstream restrictions or limited
+maintainer capacity can justify a bounded workaround, deferral or no action.
+Revisit on relevant updates or new evidence. Upstream submission or acceptance
+adds no release gate and does not waive existing qualification requirements.
+
 ## Research data and generated artifacts
 
 Research links can support an investigation without importing the underlying

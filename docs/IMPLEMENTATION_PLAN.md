@@ -918,6 +918,15 @@ beta dependency. Performance work still follows the next measured whole-session
 bottleneck or compatibility failure, rather than assuming CPU compilation is the
 limiting cost.
 
+Useful upstream follow-through belongs to the affected implementation or
+dependency owner under the [existing guidance](DEPENDENCIES.md#upstream-findings).
+Prioritize qualified adoption of existing fixes and retirement of unnecessary
+local patches. Prepare a reduced contribution when related product work and
+available capacity justify it; completing an iteration without a submission is
+valid. Preserve current hardware and release acceptance, and follow
+[contribution authority and private security handling](../CONTRIBUTING.md#contributing-upstream).
+This creates no separate work package, contribution quota or recurring scan.
+
 | Priority and disposition | Existing owner, dependencies and value | Acceptance or re-entry evidence |
 | --- | --- | --- |
 | **Reuse the executed comparisons** | M5-03 [#40](https://github.com/boburning/pinch64/issues/40) | The [RDPQ placement check](https://github.com/boburning/pinch64/issues/40#issuecomment-7634745472) and [fixed-work comparison](https://github.com/boburning/pinch64/issues/40#issuecomment-7648484397) answer different questions. Reuse each within its scope. Related RSP and renderer implementations cannot independently establish hardware behavior. |

@@ -640,7 +640,9 @@ adoption. Record relevant evidence in existing issues and provenance beside any
 adopted input. Follow shared-library and dependency revisions when they change a
 worked case. Re-run focused accepted checks on affected revisions and retire
 superseded assumptions. Contribute small rights-cleared hardware probes or fixes
-upstream when useful. Existing dependency automation covers adopted inputs;
+upstream when useful, following [contribution authority and policies](../CONTRIBUTING.md#contributing-upstream)
+and the [disposition guidance](DEPENDENCIES.md#upstream-findings).
+Existing dependency automation covers adopted inputs;
 manual, pinned research is enough for other references. Local profiling remains
 local and disposable. Diagnostic sharing requires deliberate export.
 
