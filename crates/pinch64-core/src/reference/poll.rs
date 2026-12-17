@@ -167,6 +167,8 @@ impl Poll {
 #[derive(Clone, Copy)]
 pub(super) enum Producer {
     Load(usize),
+    #[cfg(feature = "native-cpu")]
+    Lwc1(usize),
     Cop0(usize),
     CachedStore,
     #[cfg(feature = "native-cpu")]
@@ -184,6 +186,8 @@ impl Producer {
             Self::WordProduct => cpu_stall::MULTIPLY_WORD,
             #[cfg(feature = "native-cpu")]
             Self::Cop0Write => cpu_stall::COP0_WRITE,
+            #[cfg(feature = "native-cpu")]
+            Self::Lwc1(reg) if cpu_stall::lwc1_interlocks(word, reg) => cpu_stall::READ_INTERLOCK,
             Self::Load(reg) if cpu_stall::GprRead::Load.interlocks(word, reg) => {
                 cpu_stall::READ_INTERLOCK
             }

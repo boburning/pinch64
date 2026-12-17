@@ -88,6 +88,8 @@ pub(super) struct Transfer {
     pub(super) syncs: Vec<u64>,
     /// When each framed command starts, in order.
     pub(super) starts: Vec<u64>,
+    /// TMEM_BUSY for each modeled upload, in order.
+    pub(super) uploads: Vec<super::tmem::Busy>,
 }
 
 impl Dpc {
@@ -112,7 +114,9 @@ impl Dpc {
                 0x3d => image = header[0],
                 0x33 | 0x34 => {
                     if let Some(cost) = upload_ticks(image, header) {
+                        let start = plan.through;
                         plan.through = plan.through.checked_add(cost)?;
+                        plan.uploads.extend(super::tmem::busy(start..plan.through));
                     }
                 }
                 // Every command takes time, so each SyncFull has its own edge.
@@ -142,7 +146,7 @@ impl Dpc {
     }
 
     pub(crate) fn valid_completion(&self, now: u64) -> bool {
-        if !self.valid_intakes(self.cursor.current) {
+        if !self.valid_intakes(self.cursor.current) || !self.valid_tmem() {
             return false;
         }
         let Some(&first) = self.syncs.front() else {
@@ -167,6 +171,7 @@ impl Dpc {
 
     pub(crate) fn advance(&mut self, time: GuestTime) {
         self.retire_intakes(time.ticks());
+        self.retire_tmem(time.ticks());
         if self.load_through == 0 {
             return;
         }

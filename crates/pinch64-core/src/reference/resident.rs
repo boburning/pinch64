@@ -320,7 +320,7 @@ impl Machine {
                 _ => unreachable!("decoded scalar load"),
             };
             match fp {
-                Some(Cop1MemoryOp::LoadWord) => self.cop1.write_word(rt, full, value as u32),
+                Some(Cop1MemoryOp::LoadWord) => self.finish_lwc1(rt, full, value as u32, true),
                 Some(Cop1MemoryOp::LoadDoubleword) => self.cop1.write_doubleword(rt, full, value),
                 _ => {
                     self.charge_load_interlock(rt);

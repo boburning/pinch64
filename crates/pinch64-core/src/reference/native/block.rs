@@ -363,7 +363,8 @@ fn decode(
             displacement,
         } => {
             let producer = match operation {
-                Cop1MemoryOp::LoadWord | Cop1MemoryOp::LoadDoubleword => None,
+                Cop1MemoryOp::LoadWord => Some(Producer::Lwc1(register)),
+                Cop1MemoryOp::LoadDoubleword => None,
                 Cop1MemoryOp::StoreWord | Cop1MemoryOp::StoreDoubleword => {
                     Some(Producer::CachedStore)
                 }

@@ -1000,13 +1000,13 @@ fn compare_hot_arithmetic(with_sums: bool) {
         assert!(blocks.stats().transfer_words >= before.transfer_words + 2);
         assert!(blocks.stats().product_words >= before.product_words + 8);
         let calls = blocks.code[0].last().unwrap().plan.calls.len();
+        assert!(blocks.stats().move_words >= before.move_words + 2);
         if with_sums {
             assert!(blocks.stats().sum_words >= before.sum_words + 4);
-            assert!(blocks.stats().move_words > before.move_words);
-            assert_eq!(calls, 4); // MFC2, MTC2, VMACU and VMULU
+            assert_eq!(calls, 2); // VMACU and VMULU
         } else {
             assert_eq!(blocks.stats().sum_words, before.sum_words);
-            assert_eq!(calls, 3); // MFC2, MTC2 and VABS
+            assert_eq!(calls, 1); // VABS
         }
     }
 }
@@ -1470,10 +1470,58 @@ fn promoted_transfers_match_the_interpreter_at_every_element() {
 }
 
 #[test]
+fn scalar_moves_alone_promote_and_keep_the_load_interlock_and_slot() {
+    let mut random = Random(0x0415_a1be);
+    let mut blocks = enabled();
+    let supported = super::VectorByte::SUPPORTED;
+    for element in 0..16 {
+        let mut ordinary = program(&mut random);
+        let at = element << 7;
+        let words = [
+            0x4803_f800 | at, // MFC2 r3, v31
+            0x4883_1000 | at, // MTC2 r3, v2 uses the load
+            0x4880_1800 | at, // MTC2 r0, v3
+            0x4800_f800 | at, // MFC2 r0, v31
+            0x0800_0000,      // J 0
+            0x4804_1000 | at, // MFC2 r4, v2 in the slot
+        ];
+        for (i, word) in words.into_iter().enumerate() {
+            assert!(ordinary.write_local_word(PhysicalAddress(0x0400_1000 + 4 * i as u32), word));
+        }
+        let clocks = ordinary.clone().try_block(&mut blocks, 64).unwrap();
+        let code = blocks.code[0].last_mut().unwrap();
+        assert_eq!(code.until_promotion != 0, supported);
+        if supported {
+            code.until_promotion = 1;
+        }
+        let mut hot = ordinary.clone();
+        let before = blocks.stats();
+        assert_eq!(hot.try_block(&mut blocks, clocks - 1), None);
+        assert_eq!(blocks.stats(), before);
+        assert_eq!(hot.try_block(&mut blocks, clocks), Some(clocks));
+        for _ in 0..clocks {
+            ordinary.cpu_clock_tick(&mut NoLocalDpc).unwrap();
+        }
+        assert_eq!(digest(&hot), digest(&ordinary), "element {element}");
+        let after = blocks.stats();
+        assert_eq!(
+            after.move_words - before.move_words,
+            if supported { 5 } else { 0 }
+        );
+        assert_eq!(
+            after.interpreted - before.interpreted,
+            if supported { 0 } else { 5 }
+        );
+        assert_eq!(after.segment_calls, 0);
+    }
+}
+
+#[test]
 fn shuffled_transfers_use_the_live_address_and_preserve_the_rest_of_the_banks() {
-    // Both pairs use negative and positive displacements. Keep both
-    // packed results in the digest by using distinct destinations.
+    // Use negative and positive displacements. Keep both load results
+    // in the digest by using distinct destinations.
     check_shuffled_transfers(0xc83f_207f, 0xe85f_2001); // LQV v31,-16(r1) and SQV v31,16(r2)
+    check_shuffled_transfers(0xc83f_287f, 0xc85e_2801); // LRV v31,-16(r1) and LRV v30,16(r2)
     check_shuffled_transfers(0xc83f_307f, 0xc85e_3801); // LPV v31,-8(r1) and LUV v30,8(r2)
 }
 

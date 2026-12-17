@@ -8,8 +8,8 @@
 //! register targets run as generated code. A direct J needs only the exit.
 //! Frequently reused code can also execute VMUD, VMAD, VMULF, VMACF, VADD,
 //! VSUB, VADDC, VSUBC, VLT, VEQ, VNE, VGE, VMRG, bitwise logic, VMOV,
-//! VSAR, contiguous vector transfers, LPV and LUV directly.
-//! The generated code calls the vector unit for COP2 moves and the remaining
+//! VSAR, contiguous vector transfers, LRV, LPV, LUV, MFC2 and MTC2 directly.
+//! The generated code calls the vector unit for the remaining COP2 moves,
 //! vector arithmetic and transfers in program order, with the same precomputed
 //! timing in both plans. Within a block, MFC0 from SP_STATUS reads the
 //! local chain's status input. Other COP0 operations, BREAK and refused
@@ -31,7 +31,7 @@ use crate::rsp_vector::VectorUnit;
 use crate::sp_memory::{ImemGeneration, SpLocalMemory};
 use pinch64_native::rsp::{
     Alu, Banks, Comparison, CompiledBlock, Condition, Host, Logic, Operand, Operation, ProductKind,
-    Transfer, TransferKind, Vector, VectorOp, Width,
+    Transfer, TransferKind, Vector, VectorByte, VectorOp, Width,
 };
 
 /// Words a block may hold before it ends at the next word. A branch or
@@ -75,7 +75,7 @@ pub struct RspBlockStats {
     pub select_words: u64,
     /// Generated VAND through VNXOR words, including discarded leads.
     pub logic_words: u64,
-    /// Generated VMOV and VSAR words, including discarded leads.
+    /// Generated VMOV, VSAR, MFC2 and MTC2 words, including discarded leads.
     pub move_words: u64,
     /// Directly generated LWC2 and SWC2 words, including discarded leads.
     pub transfer_words: u64,
@@ -380,7 +380,7 @@ impl Blocks {
         let until_promotion = if plan.calls.iter().any(|&call| match call {
             Call::Compute(_, word) => arithmetic(word).is_some(),
             Call::Transfer(word) => transfer(word).is_some(),
-            Call::Move(_) => false,
+            Call::Move(word) => scalar_move(word).is_some(),
         }) {
             PROMOTION_RUNS
         } else {
@@ -440,13 +440,14 @@ fn arithmetic(word: u32) -> Option<Vector> {
 }
 
 /// LBV through LQV and their stores scale a signed seven-bit displacement
-/// by their full width. LPV and LUV always scale by eight.
+/// by their full width. LRV scales by sixteen, LPV and LUV by eight.
 fn transfer(word: u32) -> Option<Transfer> {
     use TransferKind::*;
     let subtype = (word >> 11) & 31;
     let kind = match (word >> 26, subtype) {
         (0x32, 0..=4) => Load(1 << subtype),
         (0x3a, 0..=4) => Store(1 << subtype),
+        (0x32, 5) => Lrv,
         (0x32, 6) => Lpv,
         (0x32, 7) => Luv,
         _ => return None,
@@ -456,6 +457,7 @@ fn transfer(word: u32) -> Option<Transfer> {
     }
     let scale = match kind {
         Load(bytes) | Store(bytes) => bytes,
+        Lrv => 16,
         Lpv | Luv => 8,
     };
     let displacement = ((word << 25) as i32 >> 25) as i16;
@@ -466,6 +468,29 @@ fn transfer(word: u32) -> Option<Transfer> {
         offset: displacement * i16::from(scale),
         kind,
     })
+}
+
+/// Promote only canonical MFC2 and MTC2. Control registers stay with the core.
+fn scalar_move(word: u32) -> Option<Operation> {
+    if !VectorByte::SUPPORTED || word >> 26 != 0x12 || word & 0x7f != 0 {
+        return None;
+    }
+    let scalar = ((word >> 16) & 31) as u8;
+    let byte = VectorByte {
+        register: ((word >> 11) & 31) as u8,
+        element: ((word >> 7) & 15) as u8,
+    };
+    match (word >> 21) & 31 {
+        0 => Some(Operation::ReadVector {
+            output: scalar,
+            source: byte,
+        }),
+        4 => Some(Operation::WriteVector {
+            input: scalar,
+            destination: byte,
+        }),
+        _ => None,
+    }
 }
 
 impl Plan {
@@ -520,6 +545,10 @@ impl Plan {
                 Word::Interpreted if promote && let Some(op) = transfer(word) => {
                     operations.push(Operation::Transfer(op));
                     transfers += 1;
+                }
+                Word::Interpreted if promote && let Some(op) = scalar_move(word) => {
+                    operations.push(op);
+                    moves += 1;
                 }
                 Word::Interpreted => {
                     let rs = ((word >> 21) & 31) as u8;

@@ -2211,7 +2211,30 @@ boundaries and snapshots preserve adjacency. The extra clock delays the
 next issue under this model. See NEC §7.5.6, Figure 7-9 and the
 [pinned adjacent pairs](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/timing/mod.rs#L11360-L12592).
 This does not model physical pipeline visibility, extra FR=0 alias
-dependencies, load hazards, condition forwarding or faulting consumers.
+dependencies, condition forwarding or general faulting consumers.
+
+A cached LWC1 has a separate one-clock interlock. Charge it at the
+load for the following resident instruction in kernel mode. Inspect
+the actual successor of a delay slot without fetching. Compare the
+encoded FPR, including register zero. Count a match only once.
+
+* [CLS1](https://github.com/rcombs/Accu64/blob/6a09a8d557ec492ae14854cdc2965377d8167a75/docs/qualification/cpu.md#L1739-L1779)
+  found 15–17 more Count for two adjacent loads to the same FPR
+  over 32 iterations and 47–49 for four. Distinct FPRs and a load
+  followed by an independent SWC1 were within one Count.
+* [DTI1](https://github.com/rcombs/Accu64/blob/6a09a8d557ec492ae14854cdc2965377d8167a75/docs/qualification/cpu.md#L1800-L1829)
+  saves 16 Count by spacing a matching MFC1 in 32 resident records.
+* [CLA1](https://github.com/rcombs/Accu64/blob/6a09a8d557ec492ae14854cdc2965377d8167a75/docs/qualification/cpu.md#L1937-L1963)
+  adds 32 Count in 64 iterations when ADD.S or MUL.S uses the last
+  loaded operand. Model either input symmetrically. The probe varies
+  the left input.
+
+The wait is additional to a miss. Native blocks account for internal
+pairs and leave the last load's wait pending if its successor did
+not retire. The timing of the split, effects on a refused successor
+and generalization across register modes are inferred. Other transfer
+widths, operations and uncached producers retain their prior timing.
+This does not resolve cold triple spacing or scanout contention.
 
 On cartridge, integer overflow, taken trap instructions, misaligned loads
 and load TLB misses deliver synchronously without retiring. The first
@@ -2542,6 +2565,25 @@ adds 128 clocks hot and only a few clocks cold. A row change **and**
 replacement of a valid clean line retains the 41-clock estimate. The
 interleaved timing does not reproduce the measured means for the
 8 KiB conflicts in nemu64-test.
+
+[Accu64 IRB1](https://github.com/rcombs/Accu64/blob/6a09a8d557ec492ae14854cdc2965377d8167a75/docs/qualification/cpu.md#L2339-L2369)
+compares a register copy with an immediate independent SW and reload
+after LW. One more backedge NOP keeps the register loop within one
+Count of the warm spill loop. After subtracting each warm control,
+removing the spill saves 46–49 Count when only the first load misses,
+versus a difference of −1…+2 Count when only the last misses. Across
+32 records the first result implies about three CPU clocks per miss.
+
+Charge those three clocks with a clean RDRAM LW refill, including an
+invalid index, when the next resident instruction is an independent
+SW hitting a different data-cache index. Inspect the selected successor
+after a delay slot. Require both instructions in the kernel I-cache
+and the store aligned, cached and unwatched. Do not fetch, write or
+deliver a future fault. The ordinary SW-to-load interlock still applies.
+The exact split between instructions and extension beyond the measured
+schedule are inferred. [DTI1](https://github.com/rcombs/Accu64/blob/6a09a8d557ec492ae14854cdc2965377d8167a75/docs/qualification/cpu.md#L1812-L1829)
+shows that scanout can reduce the spacing effect. The model has no
+corresponding overlap with a display fetch.
 
 A store that allocates a line also reads the row. In [Accu64 #1490](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/qualification/memory.md#L340-L384)
 an isolated byte store with a clean victim adds 45 CPU clocks both with
@@ -3612,8 +3654,9 @@ wait for the drain. PIPE_BUSY and START_GCLK span from the start of a
 transfer, including an empty one, through SYNC_FULL completion.
 CBUF_READY reads 1. As in ares, this extrapolates to the power-on state
 because the pinned cases show the bit only from a transfer's start on.
-TMEM_BUSY, CMD_BUSY and DMA_BUSY read 0. The model does not resolve
-individual command stages.
+TMEM_BUSY follows a window around each modeled 16-bit upload (below).
+CMD_BUSY and DMA_BUSY read 0. The model does not resolve other individual
+command stages.
 FREEZE defers fetches for a started transfer or frozen extension until it
 clears. PIPE_BUSY and START_GCLK during FREEZE extrapolate from the
 unfrozen observations in the pinned cases. While FREEZE holds
@@ -3622,7 +3665,9 @@ Reads there, from the CPU and from RSP `$c10`/`$c11`, report this model,
 which fetches nothing while frozen: DPC_CURRENT is the first unfetched
 address, and DPC_STATUS reads FREEZE, the pending bits, CBUF_READY, and
 PIPE_BUSY and START_GCLK as modeled (set from a transfer's start until
-SYNC_FULL), with TMEM_BUSY, CMD_BUSY and DMA_BUSY clear. The
+SYNC_FULL), with CMD_BUSY and DMA_BUSY clear and TMEM_BUSY set only
+inside the window of an upload already scheduled, which FREEZE does not
+hold (unlike Accu64 TFR1). The
 [pinned ares RDP](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/rdp/io.cpp)
 also fetches nothing while frozen and reports CURRENT unchanged and DMA_BUSY
 and its buffer-busy bit clear. It sets PIPE_BUSY and START_GCLK only on
@@ -3651,9 +3696,10 @@ bit 9 sets its origin to the current sampled clock. The CPU samples before
 retiring its access, and the RSP samples the current shared guest time.
 DPC_PIPE_BUSY counts nominal RCP cycles with the modeled PIPE_BUSY status
 set, up to SYNC_FULL. Its clear at status bit 7 zeros the accumulated count
-while keeping the active interval. DPC_CMD_BUSY and DPC_TMEM_BUSY read zero
-because the upload-to-interrupt estimate cannot locate the activity
-intervals of those units. Their status clears leave the values at zero.
+while keeping the active interval. DPC_TMEM counts nominal RCP cycles with
+TMEM_BUSY set, and status bit 6 restarts it from zero, also inside a busy
+window. DPC_CMD_BUSY reads zero because the estimate cannot locate that
+unit's activity, and its status clear leaves it at zero.
 The RSP reads these same counters through COP0 registers 13–15 at the
 shared guest time. CPU word stores to DPC_CLOCK retire without changing
 the clock origin or starting a transfer. The pinned
@@ -3715,8 +3761,35 @@ modeled: visible scanout, which adds about 100–190 Count to the upload
 lists; the further delay SFR1 shows after LoadSync or PipeSync; TMS1's
 512-byte arm, 6–28 Count later than the model; and the much larger shortfall
 of #1408's lists of 16 LoadSyncs. Drawing commands' raster time is not
-modeled either, so the command time is a lower bound for them. The per-unit
-busy bits do not yet follow this progress.
+modeled either, so the command time is a lower bound for them.
+
+TMEM_BUSY is set from 150 ticks after a modeled 16-bit upload's service
+begins until 89 ticks after it ends. TMS1 (LoadSync, LoadBlock, FullSync)
+raises it 77–109 Count after END and clears it 95–133 Count (128 bytes)
+and 208–241 Count (512 bytes) after END; a NoOp leaves it clear and
+DPC_TMEM unchanged. In LBI1 and LIA1 it is clear at +64 (set at +96 in
+LBI1),
+rises 66–130 Count after END and falls 978–1,072, 651–752, 386–433 and
+484–737 Count after END. Against the upload estimate these brackets allow
+a 150–176-tick rise delay and an 84–96-tick fall delay. TMS1's counter
+cuts (19 at +92–93 Count, 161 at the 512-byte +197–198 cut; the model reads
+17–19 and 157–159) hold the rise near 150, and the settled increments (34
+or 36 for 128 bytes, 190 or 192 for 512) place the fall 61 ticks before the
+rise plus the service. The estimate's five ticks per doubleword leaves the
+512-byte count 2–4 RCP cycles high. Not modeled: visible scanout; the
+source page phase (LIA1's +160 cut reads 109–112 for 1,024 bytes and 89–90
+for 2,048, the model 103 for both); back-to-back 2 KiB uploads, which read
+the bit clear 989–1,005 Count after the second END while the model falls
+55–91 ticks later; FREEZE, which on console (TFR1) delays an upload frozen
+early and leaves a running one stuck busy with the counter growing;
+PipeSync time; and uploads the estimate does not cover. Loads whose
+modeled service is 61 ticks or less (a LoadBlock of 40 bytes or less) get
+no window. A status
+bit 6 clear inside a window restarts the count there, extrapolated from
+the pipe counter. CMD_BUSY,
+DMA_BUSY, CBUF_READY and START_GCLK still differ from the two-upload
+observations, which read `170` (DMA_BUSY, CMD_BUSY, PIPE_BUSY and TMEM_BUSY
+without CBUF_READY or START_GCLK) during an upload.
 
 DPC_CURRENT reports the command intake in guest time, while fetch, framing
 and RDRAM publication stay at the write. The DPC takes up to 30 doublewords
