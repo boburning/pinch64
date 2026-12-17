@@ -67,8 +67,9 @@ class Session(Clone):
         self.manage("checkpoint", "--session", "old", data='{"next":"expired"}')
         path, = self.root.parent.glob("pinch64-hooks/*/sessions/*/*.json")
         os.utime(path, (10, 10))
-        self.assertNotIn("expired", str(self.fire("SessionStart", session_id="old")))
+        self.fire("SessionStart", session_id="other")
         self.assertFalse(path.exists())
+        self.assertNotIn("expired", str(self.fire("SessionStart", session_id="old")))
 
     def test_interrupted_atomic_write(self):
         import sys
@@ -98,3 +99,18 @@ assert p.read_bytes() == b'old'
         generic = self.fire("SubagentStart", agent_id="unknown", agent_type="other")
         self.assertIn("If assigned to review, stay non-writing", str(generic))
         self.assertNotIn("Stay non-writing", str(generic))
+
+    def test_resume_reuses_context_but_compact_restores_it(self):
+        self.fire("SessionStart", source="startup")
+        self.manage("checkpoint", "--session", "one", data='{"next":"marker"}')
+        resume = str(self.fire("SessionStart", source="resume"))
+        self.assertIn("marker", resume)
+        self.assertNotIn("main checkout", resume)
+        self.assertFalse(self.fire("SessionStart", source="resume"))
+        compact = str(self.fire("SessionStart", source="compact"))
+        self.assertIn("marker", compact)
+        self.assertIn("main checkout", compact)
+        (self.root / "edit").touch()
+        changed = str(self.fire("SessionStart", source="resume"))
+        self.assertIn("Candidate changed", changed)
+        self.assertNotIn("marker", changed)

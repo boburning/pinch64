@@ -82,10 +82,19 @@ Hooks do not read transcripts or save prompts, terminal output or agent reports.
 The startup summary is capped at 2 KiB. Records expire on startup after 30
 inactive days. Compaction records a candidate fingerprint and restores context
 through the next SessionStart. Fork and clear start with fresh records.
-Interrupt and session end are best effort.
+On resume, only changed parts of previously supplied context are added.
+This assumes the client replays earlier context. Use `checkpoint --show`
+if the resumed history is incomplete. Interrupt and session end are best
+effort. A surviving runner records its later exit under `process_status`
+while the interrupted observation stays interrupted.
 
-Structured tool results can supply an integer exit code. Conflicting codes
-and plain terminal text (even JSON printed by a command) remain unknown.
+Structured tool results can supply an integer exit code. A live process ID
+alongside an exit code, conflicting or malformed status fields and plain
+terminal text (even JSON printed by a command) leave the result unknown.
+Direct observations match checkout, session, command, turn and tool call.
+Only running observations accept completion. Use a fresh call for a rerun.
+Records keep 48 latest command entries and deduplicate 96 recent starts.
+This assumes unique call IDs within a turn and timely event delivery.
 The tested Linux CLI supplies text for direct commands even when its client
 UI knows the exit status. Hooks never rewrite commands to obtain it. Use
 the explicit runner when a check needs a reliable process result. It runs the exact argument vector,
@@ -104,6 +113,9 @@ A negative control requires inspection of its expected mismatch. Keep one
 [CI wait](../../docs/DEVELOPMENT.md#wait-for-ci) per head with the owner.
 A process exit code alone cannot establish coverage. Plain text remains
 unknown. Changes to local Git status or file metadata can invalidate results.
+Each execution keeps its original fingerprint. Once a difference is observed,
+even through `checkpoint --show`, the result stays stale until a fresh run.
+`previous_status` is historical. Rerun checks recorded by older observers.
 Ignored files, toolchain/environment changes, arbitrary shell edits and other
 unobserved inputs require manual assessment. No hook starts a test suite.
 
@@ -125,7 +137,9 @@ Blockers help identify gaps. They never prove independence or approval.
 
 PreToolUse recognizes common Git operations, simple file commands and patch
 paths. Simple command chains are checked individually. Copy and move
-checks include sources. For bulk staging, Git lists modified and untracked
+checks include sources. Quoted operators are arguments. Git add dry runs skip
+staging advice, but actual output redirections still get checked.
+For bulk staging, Git lists modified and untracked
 candidate names within the requested scope. Only exact public fixture paths
 are opened to check their worktree bytes and mode before staging. Git hooks
 still inspect the staged and outgoing objects independently. A save already

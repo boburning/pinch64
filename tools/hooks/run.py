@@ -5,13 +5,12 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-import time
 import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from checkpoint import candidate, record
+from checkpoint import record, refresh
 from common import Repo, locked, read, save
-from verification import category_for, check_key
+from verification import begin, category_for, check_key
 
 
 def main():
@@ -32,14 +31,10 @@ def main():
     with locked(repo.home):
         path = record(repo, args.session)
         obj = read(path)
-        checks = obj.setdefault("checks", {})
-        fingerprint = candidate(repo)
-        wrapper = obj.get("wrappers", {}).pop(check_key(Path.cwd(), sys.argv[1:]), {})
-        checks[key] = dict(kind=kind, status="running", input=fingerprint,
-                           time=time.time(), call=call, turn=wrapper.get("turn"),
-                           wrapper=wrapper.get("call"), continue_once=args.continue_once)
-        if len(checks) > 48:
-            del checks[min(checks, key=lambda k: checks[k]["time"])]
+        wrapper_key = check_key(Path.cwd(), sys.argv[1:])
+        wrapper = obj.get("wrappers", {}).pop(wrapper_key, {})
+        begin(repo, obj, key, kind, call, wrapper.get("turn"),
+              wrapper=wrapper.get("call"), wrapper_key=wrapper_key, continue_once=args.continue_once)
         save(path, obj)
     result = "interrupted"
     try:
@@ -54,9 +49,11 @@ def main():
             obj = read(path)
             current = obj.get("checks", {}).get(key)
             if current and current["call"] == call:
-                if fingerprint != candidate(repo):
-                    result = "stale"
-                current["status"] = result
+                refresh(repo, obj)
+                if current["status"] == "running":
+                    current["status"] = result
+                else:
+                    current["process_status"] = result
                 save(path, obj)
 
 
