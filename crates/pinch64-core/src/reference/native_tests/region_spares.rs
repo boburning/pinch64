@@ -111,6 +111,13 @@ fn a_declined_plan_never_takes_a_spare() {
     // the last free spare. The next compiled loop replaces the declined
     // plan without displacing it into a spare, so loop 0 survives.
     visit(&mut state, spares, 25, None);
+    let slot = ((head(spares).0 >> 2) as usize) % STRIDE;
+    assert!(
+        state.2.regions[slot]
+            .as_ref()
+            .is_some_and(|cached| !matches!(cached.plan, super::super::Plan::Ready(_))),
+        "the declined plan must be cached in the primary slot"
+    );
     visit(&mut state, spares + 1, 15, Some(true));
     visit(&mut state, 0, 15, Some(false));
 }

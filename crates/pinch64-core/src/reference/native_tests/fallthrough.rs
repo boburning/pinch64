@@ -875,10 +875,14 @@ fn a_saved_native_block_stop_finishes_the_same_in_every_engine() {
     check_saved_stop(160, None, 156, completed(32), 32, REST);
     // The budget cuts the first pass after the untaken branch's slot.
     check_saved_stop(6, None, 6, completed(24), 24, REST);
-    // An event deadline five ticks away cuts the first pass before the
-    // branch; nine ticks away, after the untaken slot and the next two
-    // words. Both take the same prefix path as the budget cut.
+    // Event deadlines cut the first pass too. Each word costs one tick
+    // and the deadline leaves one tick less than its offset. Four or five
+    // ticks stop before the branch; six or seven after the untaken slot,
+    // a guard boundary like the budget cut; eight the whole pass but the
+    // backedge and its slot.
     check_saved_stop(1000, Some(5), 4, None, 16, REST);
+    check_saved_stop(1000, Some(6), 4, None, 16, REST);
+    check_saved_stop(1000, Some(8), 6, completed(24), 24, REST);
     check_saved_stop(1000, Some(9), 8, None, 32, REST);
 }
 
