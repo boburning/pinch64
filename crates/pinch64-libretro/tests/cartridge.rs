@@ -2566,6 +2566,86 @@ const ON: (c_uint, c_uint, u16) = (0, RUMBLE_STRONG, u16::MAX);
 const OFF: (c_uint, c_uint, u16) = (0, RUMBLE_STRONG, 0);
 
 #[test]
+fn rewinding_steps_back_one_state_at_a_time_until_a_save_write() {
+    // A frontend's rewind saves a state every run, then loads them newest
+    // first (#37). Each load must continue the same timeline. Under the
+    // default save protection, rewinding past the guest's save write stops
+    // there with a notice and changes nothing; "allow rollback" crosses it.
+    let rom = counter();
+    for rollback in [false, true] {
+        let mut core = Core::load_with(&rom, || {
+            capture_state_notices(true);
+            *STATE_CONTEXT.lock().unwrap() = Some(0);
+            if rollback {
+                allow_rollback();
+            }
+        })
+        .unwrap();
+        core.set_first_word(41);
+        // The first state comes before the first run, which boots the guest
+        // and writes its count.
+        let mut timeline = vec![(serialize(), core.first_word())];
+        for _ in 0..2 * RUNS {
+            core.run(1);
+            timeline.push((serialize(), core.first_word()));
+        }
+        let (latest, progress) = timeline.last().unwrap().clone();
+        assert_eq!(progress, 42);
+        assert_eq!(timeline[0].1, 41);
+        let written = timeline.iter().position(|(_, word)| *word == 42).unwrap();
+        take_state_notices();
+
+        for step in (0..timeline.len() - 1).rev() {
+            let (state, word) = &timeline[step];
+            if *word != progress && !rollback {
+                assert!(!unserialize(state), "step {step}");
+                let current = &timeline[step + 1].0;
+                assert!(serialize() == *current, "a refused rewind changes nothing");
+                assert_eq!(step + 1, written, "only the save write stops rewind");
+                // The player sees why at the next visible run. A frontend
+                // keeps loading the refused state before each run while
+                // rewind is held; that reports nothing more.
+                core.run(1);
+                assert_protection_notice("save");
+                for _ in 0..3 {
+                    assert!(!unserialize(state));
+                    core.run(1);
+                }
+                assert!(take_state_notices().is_empty());
+                // After a run without a refusal, a new attempt is reported.
+                core.run(1);
+                assert!(!unserialize(state));
+                core.run(1);
+                assert_protection_notice("save");
+                // A refused run-ahead load warns no one and starts no streak.
+                core.run(1);
+                *STATE_CONTEXT.lock().unwrap() = Some(1);
+                assert!(!unserialize(state));
+                *STATE_CONTEXT.lock().unwrap() = Some(0);
+                assert!(!unserialize(state));
+                core.run(1);
+                assert_protection_notice("save");
+                break;
+            }
+            assert!(unserialize(state), "step {step}");
+            assert!(take_state_notices().is_empty());
+            // Played forward again, the restored state reaches the next one.
+            core.run(1);
+            assert!(serialize() == timeline[step + 1].0, "step {step}");
+            assert!(unserialize(state));
+            if step == 0 {
+                assert!(rollback);
+                // Save memory follows the state once the next run publishes it.
+                core.run(1);
+                assert_eq!(core.first_word(), timeline[1].1);
+            }
+        }
+        // Matching progress still loads.
+        assert!(unserialize(&latest));
+    }
+}
+
+#[test]
 fn only_explicit_rollback_can_replace_newer_progress_on_state_load() {
     let rom = counter();
     let mut source = Core::load(&rom).unwrap();

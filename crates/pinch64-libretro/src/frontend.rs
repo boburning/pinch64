@@ -1385,6 +1385,12 @@ struct Frontend {
     reported_halt: bool,
     /// Show only the latest ordinary refusal on the next video-enabled run.
     state_notice: Option<&'static CStr>,
+    /// The ordinary refusal last reported while a load has been refused
+    /// before every run since, as while a frontend's rewind is held against
+    /// protected progress. The same refusal again is not reported.
+    refusal_streak: Option<&'static CStr>,
+    /// A state load was refused since the last run.
+    refused_since_run: bool,
 }
 
 static FRONTEND: Mutex<Frontend> = Mutex::new(Frontend {
@@ -1399,6 +1405,8 @@ static FRONTEND: Mutex<Frontend> = Mutex::new(Frontend {
     reported_eeprom_busy: false,
     reported_halt: false,
     state_notice: None,
+    refusal_streak: None,
+    refused_since_run: false,
 });
 
 /// Keep region queries and every AV announcement on the same boot profile.
@@ -1779,6 +1787,8 @@ fn unload(state: &mut Frontend) -> [Option<MotorCommand>; PORTS] {
     ANNOUNCED_FPS.store(0, Ordering::Relaxed);
     ANNOUNCED_PAL.store(false, Ordering::Relaxed);
     state.state_notice = None;
+    state.refusal_streak = None;
+    state.refused_since_run = false;
     match state.content.take() {
         Some(Content::Cartridge(cartridge)) => {
             cartridge.motors.map(|mut motor| motor.request(false))
@@ -2101,6 +2111,10 @@ pub unsafe extern "C" fn retro_run() {
         state.reported_halt |= halt.is_some();
         let audio_gap = audio.as_ref().is_some_and(|batch| batch.incomplete)
             && !std::mem::replace(&mut state.reported_audio_gap, true);
+        // A run with no refusal before it ends a streak of refusals.
+        if !std::mem::take(&mut state.refused_since_run) {
+            state.refusal_streak = None;
+        }
         let notice = if outputs & VIDEO != 0 {
             state.state_notice.take()
         } else {
@@ -2810,6 +2824,9 @@ pub unsafe extern "C" fn retro_unserialize(data: *const c_void, size: usize) -> 
         if result.is_ok() {
             state.invalidate_frames();
             state.reported_halt = false;
+            state.refusal_streak = None;
+        } else {
+            state.refused_since_run = true;
         }
         result
     };
@@ -2834,7 +2851,15 @@ pub unsafe extern "C" fn retro_unserialize(data: *const c_void, size: usize) -> 
                 };
                 if !known || context == sys::retro_savestate_context_RETRO_SAVESTATE_CONTEXT_NORMAL
                 {
-                    frontend().state_notice = Some(error.notice);
+                    // A frontend's rewind loads a state before every run
+                    // while it is held, as an ordinary load. Report a
+                    // refusal it repeats once, not every frame.
+                    let mut state = frontend();
+                    if state.refusal_streak == Some(error.notice) {
+                        return false;
+                    }
+                    state.refusal_streak = Some(error.notice);
+                    state.state_notice = Some(error.notice);
                 }
             }
             warn_text(&format!(
@@ -3043,6 +3068,8 @@ fn load(program: &[u8], path: Option<&CStr>, game_boy: Option<&[u8]>) -> bool {
                 .then_some((MAX_WIDTH as u16, CARTRIDGE_MAX_HEIGHT));
             state.content = Some(content);
             state.state_notice = None;
+            state.refusal_streak = None;
+            state.refused_since_run = false;
             state.reported_audio_gap = false;
             state.reported_eeprom_busy = false;
             state.reported_halt = false;
