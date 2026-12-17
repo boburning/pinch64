@@ -150,7 +150,7 @@ class CatalogTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "records 'Beta' and 'Beta' share an anchor"):
             catalog.parse_doc(doc(memory=(("Alpha", A), ("Beta", B), ("Beta", B))))
         # Other sections may repeat titles, and fenced examples are not records.
-        other = doc() + "\n### Unrelated\n"
+        other = doc() + f"\n### Unrelated\n\n### Alpha\n\n- **Identity.** `{C}`, 8 bytes.\n"
         self.assertEqual(check(rust(), other)[2], [])
         fenced = doc().replace(
             "Keys are ordered.\n", "Keys are ordered.\n\n```md\n### Example\n```\n", 1
@@ -160,7 +160,7 @@ class CatalogTest(unittest.TestCase):
     def test_records_must_state_their_size(self):
         unformatted = doc().replace("Asset, 4,096 bytes", "Asset, 4096 bytes", 1)
         self.assertIn(
-            "memory-requirements: record 'Alpha' states no size in bytes",
+            "memory-requirements: record 'Alpha' states no size like '4,096 bytes'",
             check(rust(), unformatted)[2],
         )
 
@@ -205,6 +205,7 @@ class CatalogTest(unittest.TestCase):
             (("[0x11; 31]", "PORT_ONE"), "controller-accessories: key is not 32 bytes"),
             ((A, "PORT_ONE, PORT_ONE"), "controller-accessories: entry is not a (key, ports) pair"),
             ((A, "[0x01; 4]"), four),
+            ((A, "(" + ", ".join(["AutoPak::OptionalRumble"] * 4) + ")"), four),
         )
         for entry, expected in cases:
             with self.subTest(entry=entry):
@@ -269,13 +270,15 @@ class CatalogTest(unittest.TestCase):
             real = Path.read_bytes
 
             def refuse(path):
+                if path.name == "private-huge.z64":
+                    raise AssertionError("read an image outside the size bounds")
                 if path.name == "private-name.z64":
                     raise PermissionError(13, "denied", str(path))
                 return real(path)
 
             with mock.patch.object(Path, "read_bytes", refuse):
                 lines, problems = catalog.reproduce(Path(directory), by_key)
-            self.assertEqual(problems, ["1 files could not be read"])
+            self.assertEqual(problems, ["files that could not be read: 1"])
             self.assertFalse(any("private" in line for line in lines + problems))
             gone = str(Path(directory, "private-gone"))
             missing = subprocess.run(

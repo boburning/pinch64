@@ -13,7 +13,7 @@ reads both files and checks that:
   names four ports and recommends something for at least one of them;
 - each record has one identity bullet, which names one digest, either directly
   or through a link to another record in the file, and each digest has one
-  record;
+  record that states its size like "4,096 bytes";
 - the keys of each table and the digests of its section are the same set.
 
 The per-port values themselves are reviewed against the record by hand; the
@@ -149,7 +149,7 @@ def anchor(title):
 def parse_doc(text):
     """Return {section: (version, content digest, {anchor: record})}.
 
-    Fenced code blocks are ignored. Record titles must have distinct anchors
+    Backtick fences starting in column 0 are ignored. Record titles must have distinct anchors
     within the table sections.
     """
     sections, seen = {}, {}
@@ -257,7 +257,8 @@ def build(rust, doc):
                 problems.append(f"{name}: record {record['title']!r} names no single digest")
                 continue
             if target["size"] is None:
-                problems.append(f"{name}: record {record['title']!r} states no size in bytes")
+                title = record["title"]
+                problems.append(f"{name}: record {title!r} states no size like '4,096 bytes'")
                 continue
             digest = next(iter(target["digests"]))
             if digest in documented:
@@ -320,7 +321,7 @@ def reproduce(directory, by_key):
             found[digest] = len(data)
     lines, problems = [], []
     if unreadable:
-        problems.append(f"{unreadable} files could not be read")
+        problems.append(f"files that could not be read: {unreadable}")
     for digest in sorted(by_key):
         records = by_key[digest]
         titles = " / ".join(record["title"] for record in records)
