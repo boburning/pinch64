@@ -892,7 +892,9 @@ wrote, and the producer store PCs ranked by words written. It also adds
 `inputs`, which groups producer store PCs into routines and lists the
 cartridge extents that loads near each routine read. That link is a
 heuristic: PCs within `--window` bytes (default `0x100`) count as one
-routine, and nothing shows that a read value reached a store. Keep the
+routine, and nothing shows that a read value reached a store. Extents
+can include up to 64 unread bytes between reads, so `span_bytes` is an
+upper bound on the bytes read. Keep the
 record with other private game data. Report only authorized aggregate counts. They cannot identify
 the cause of a changed line. A rewrite, a fetch during the transfer
 and a canceled transfer can look alike. Dropped entries or a restore to

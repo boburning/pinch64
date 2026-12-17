@@ -4141,7 +4141,11 @@ impl Machine {
     /// A CPU load of RDRAM `bytes` at `physical`, as the CPU received them.
     #[inline(always)]
     fn observe_load(&mut self, physical: PhysicalAddress, bytes: &[u8]) {
-        if self.code_observer.is_some() {
+        if self
+            .code_observer
+            .as_ref()
+            .is_some_and(|observer| observer.tracks_stores())
+        {
             self.observe_load_slow(physical, bytes);
         }
     }

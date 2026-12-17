@@ -3541,6 +3541,90 @@ fn code_stores_name_the_cartridge_bytes_a_decoder_read() {
 }
 
 #[test]
+fn code_stores_name_the_cartridge_bytes_of_each_load_path() {
+    let scratch = Scratch::new("code-read-paths");
+    // DMA 16 distinct bytes, then read them once per load kind and mapping.
+    // Each PC must name exactly the cartridge bytes it received.
+    let mut code = vec![0x3c08_a460]; // lui t0, PI
+    code.extend(store(0x00, BLOB_DRAM));
+    let blob_cartridge = 0x1000_0000 + 0x1000 + (PAYLOAD_END - SEGMENT);
+    code.extend(store(0x04, blob_cartridge));
+    code.extend(store(0x0c, 16 - 1));
+    code.extend([
+        0x8d09_0010, // wait: lw t1, PI_STATUS(t0)
+        0x3129_0003, // andi t1, t1, 3
+        0x1520_fffd, // bne t1, zero, wait
+        0,
+        0x3c0a_8000, // t2 = KSEG0 blob
+        0x354a_0000 | BLOB_DRAM,
+        0x3c0b_a000, // t3 = KSEG1 blob
+        0x356b_0000 | BLOB_DRAM,
+    ]);
+    let first = 0x8000_0000 | (SEGMENT + 4 * code.len() as u32);
+    // (instruction, blob offset and length it reads from the cartridge)
+    let loads: [(u32, Option<(u32, u64)>); 11] = [
+        (0x914f_0000, Some((0, 1))),  // lbu t7, 0(t2)
+        (0x894f_0001, Some((1, 3))),  // lwl t7, 1(t2)
+        (0x994f_0004, Some((4, 1))),  // lwr t7, 4(t2)
+        (0x8d6f_0008, Some((8, 4))),  // lw t7, 8(t3), uncached
+        (0xdd6f_0008, Some((8, 8))),  // ld t7, 8(t3), uncached
+        (0x956f_000e, Some((14, 2))), // lhu t7, 14(t3), uncached
+        (0x896f_0006, Some((6, 2))),  // lwl t7, 6(t3), uncached
+        (0xc14f_000c, Some((12, 4))), // ll t7, 12(t2)
+        (0x914f_0000, Some((0, 1))),  // lbu t7, 0(t2) again
+        (0xa14f_0000, None),          // sb t7, 0(t2): the same value
+        (0x914f_0000, None),          // lbu t7, 0(t2): now CPU-written
+    ];
+    code.extend(loads.iter().map(|(word, _)| *word));
+    code.extend(IDLE);
+    let mut rom = image(&code, &[]);
+    assert_eq!(rom.len() as u32, blob_cartridge - 0x1000_0000);
+    rom.extend(0xa0u8..0xb0);
+    let rom = scratch.file("paths.z64", &rom);
+    let record = scratch.0.join("code.jsonl");
+    let (output, json) = run_json(
+        &rom,
+        &[
+            "--fields",
+            "2",
+            "--code-record",
+            record.to_str().unwrap(),
+            "--code-stores",
+        ],
+    );
+    assert!(output.status.success(), "{json}");
+    let reads: Vec<(u32, u32, u64)> = std::fs::read_to_string(&record)
+        .unwrap()
+        .lines()
+        .filter_map(|line| {
+            serde_json::from_str::<Value>(line)
+                .unwrap()
+                .get("read")
+                .cloned()
+        })
+        .map(|read| {
+            (
+                hex_u32(&read["pc"]),
+                hex_u32(&read["cartridge"]),
+                read["length"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    let mut expected: Vec<(u32, u32, u64)> = loads
+        .iter()
+        .enumerate()
+        .filter_map(|(index, (_, read))| {
+            read.map(|(offset, length)| (first + 4 * index as u32, blob_cartridge + offset, length))
+        })
+        .collect();
+    expected.sort();
+    let mut reads = reads;
+    reads.sort();
+    // Nothing else, not even the boot code, read cartridge bytes.
+    assert_eq!(reads, expected);
+}
+
+#[test]
 fn code_stores_need_a_code_record() {
     let scratch = Scratch::new("code-stores-alone");
     let rom = scratch.file("green.z64", &green_image());

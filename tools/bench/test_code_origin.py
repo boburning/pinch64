@@ -298,13 +298,13 @@ class CodeOrigin(unittest.TestCase):
         ]
         self.run_tool(entries)
         self.assertEqual(self.inputs, {
-            "window": 0x100, "reads": 5, "read_pcs": 5, "bytes": 0x90,
+            "window": 0x100, "reads": 5, "read_pcs": 5, "span_bytes": 0x90,
             "routines": [
                 {"store_pcs": ["0x80001000", "0x80001080"], "words": 8,
-                 "read_pcs": ["0x80000F00", "0x80001040", "0x80001180"], "bytes": 0x30,
+                 "read_pcs": ["0x80000F00", "0x80001040", "0x80001180"], "span_bytes": 0x30,
                  "extents": [{"cartridge": "0x10001000", "length": 0x28},
                              {"cartridge": "0x10001040", "length": 0x8}]},
-                {"store_pcs": ["0x80009000"], "words": 8, "read_pcs": [], "bytes": 0,
+                {"store_pcs": ["0x80009000"], "words": 8, "read_pcs": [], "span_bytes": 0,
                  "extents": []},
             ]})
         # A smaller window splits the routine and links less.
@@ -317,6 +317,7 @@ class CodeOrigin(unittest.TestCase):
 
     def test_reads_need_a_record_with_stores(self):
         for entries in ([line(20, 0x400, CPU_MADE), read(10, 0x8000_1000, 0, 4)],
+                        [read(10, 0x8000_1000, 0, 4)],
                         [line(20, 0x400, CPU_MADE, [None] * 8), read(10, 0x8000_1000, 0, 0)]):
             with self.subTest(entries=entries), self.assertRaises(SystemExit), \
                     redirect_stderr(io.StringIO()):

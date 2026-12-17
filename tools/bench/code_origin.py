@@ -42,6 +42,8 @@ last. Nothing shows that a read value reached a store. A routine that reads
 a table nearby links it too, and a routine whose loads sit further from its
 stores than the window links nothing. Routines are listed by words written,
 each with its store and read PCs, and the merged cartridge extents read.
+The core merges extents of one PC across up to 64 unread bytes, so
+`span_bytes` (the length of those extents) bounds the bytes read from above.
 
 The output is JSON counts, plus the producer PCs with `stores` and the read
 PCs and cartridge extents with `inputs`. It holds no game bytes, but those
@@ -96,8 +98,8 @@ def read_record(lines):
             raise ValueError(f"record line {number}: {error}") from None
     if len({stores is None for *_, stores in fetched}) > 1:
         raise ValueError("some lines name stores and others do not")
-    if reads and fetched and fetched[0][3] is None:
-        raise ValueError("reads need a record with stores")
+    if reads and (not fetched or fetched[0][3] is None):
+        raise ValueError("reads need a record with stored lines")
     return loads, fetched, reads
 
 
@@ -329,14 +331,14 @@ def link_inputs(producers, reads, window):
             "store_pcs": [f"0x{pc:08X}" for pc in routine["stores"]],
             "words": sum(producers[pc] for pc in routine["stores"]),
             "read_pcs": [f"0x{pc:08X}" for pc in linked],
-            "bytes": total,
+            "span_bytes": total,
             "extents": [{"cartridge": f"0x{start:08X}", "length": end - start}
                         for start, end in extents],
         })
     report.sort(key=lambda routine: -routine["words"])
     _, total = merge((cartridge, cartridge + length) for _, _, cartridge, length in reads)
     return {"window": window, "reads": len(reads), "read_pcs": len(read_pcs),
-            "bytes": total, "routines": report}
+            "span_bytes": total, "routines": report}
 
 
 def main(argv=None):

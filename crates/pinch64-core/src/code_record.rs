@@ -107,7 +107,8 @@ pub struct CartridgeRead {
     pub length: u32,
 }
 
-/// Fetched code and cartridge loads, in the order they happened.
+/// Fetched code and cartridge loads, in the order they happened, and with
+/// store tracking the cartridge bytes each load PC read.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct CodeRecord {
     /// Distinct filled lines since the last drain.
@@ -347,6 +348,8 @@ impl Machine {
     /// CPU stores to name the store that wrote each fetched word. All four
     /// bytes must have been written since tracking began or since the last
     /// restore, whichever came later. Draining the record keeps this history.
+    /// The record also lists the cartridge ROM bytes each load PC read back
+    /// from RDRAM (see the module notes).
     /// Execution stays on the stepped path from now on (see the module notes).
     pub fn enable_code_store_record(&mut self) {
         let bytes = self.ram.len();
@@ -448,7 +451,7 @@ mod tests {
         // A CPU store clears the origin even when it writes the same value.
         observer.stored(7, PhysicalAddress(0x50), Some(0x50..0x51), &[0x10]);
         observer.read(at(2), 8, 0x4c..0x54, &ram[0xc..0x14], &rom);
-        // Bytes past the shadow are ignored.
+        // A range running past the shadow is clamped, not a panic.
         observer.read(at(3), 9, 0xfc..0x104, &[0; 8], &rom);
         // Unread bytes inside the gap stay in each extent.
         assert_eq!(
