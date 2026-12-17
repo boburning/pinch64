@@ -4,5 +4,7 @@
   "PostCompact": null,
   "Interrupt": null,
   "SessionEnd": null,
+  "Stop": null,
+  "PostToolUse": "^(Bash|apply_patch)$",
   "PreToolUse": "^(Bash|apply_patch)$"
 }

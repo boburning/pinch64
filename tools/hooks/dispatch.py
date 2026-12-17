@@ -10,6 +10,12 @@ from checkpoint import lifecycle
 def event(repo, payload):
     if payload["hook_event_name"] in ("SessionStart", "PreCompact", "PostCompact", "Interrupt", "SessionEnd"):
         return lifecycle(repo, payload)
+    if payload["hook_event_name"] in ("PreToolUse", "PostToolUse"):
+        from verification import observe
+        observe(repo, payload)
+    if payload["hook_event_name"] == "Stop":
+        from verification import completion
+        return completion(repo, payload)
     if payload["hook_event_name"] == "PreToolUse":
         from protection import inspect
         warning = inspect(repo, payload)

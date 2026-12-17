@@ -1,0 +1,157 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Observe identifiable commands. Only trust structured execution metadata."""
+import json
+import os
+import re
+import shlex
+import time
+from pathlib import Path
+
+from checkpoint import candidate, record
+from common import digest, git, locked, read, save
+from select_checks import documentation_only
+
+
+def classify(command):
+    if re.search(r"[;&|<>\n`$]", command):
+        return None
+    try:
+        args = shlex.split(command)
+    except ValueError:
+        return None
+    if len(args) < 2:
+        return None
+    exe = Path(args[0]).name
+    if "case" in args and args[args.index("case"):][:2] == ["case", "run"] and (
+            exe in ("pinch64", "pinch64-headless") or
+            (args[:2] == ["cargo", "run"] and "pinch64-headless" in args)):
+        if any(arg.endswith("/mismatch-control.json") for arg in args):
+            return "negative control"
+        return "diagnostic"
+    if exe == "cargo":
+        if args[1] == "fmt" and "--check" in args:
+            return "rustfmt"
+        if args[1] in ("test", "clippy"):
+            return args[1]
+    if exe in ("python", "python3"):
+        if "unittest" in args and "-m" in args:
+            return "unittest"
+        if "tools/skills/maintain.py" in args:
+            return "skills"
+        if "tools/ci/wait_for_ci.py" in args:
+            return "CI wait"
+    return None
+
+
+def outcome(response):
+    if isinstance(response, str):
+        try:
+            response = json.loads(response)
+        except ValueError:
+            return "unknown"
+    if not isinstance(response, dict):
+        return "unknown"
+    meta = response.get("metadata", response)
+    if not isinstance(meta, dict):
+        return "unknown"
+    if meta.get("interrupted") is True or meta.get("timed_out") is True:
+        return "interrupted"
+    code = meta.get("exit_code")
+    if type(code) is int:
+        return "failed" if code else "passed"
+    return "running" if meta.get("session_id") is not None else "unknown"
+
+
+def observe(repo, payload):
+    tool = payload["tool_name"]
+    before = payload["hook_event_name"] == "PreToolUse"
+    command = payload["tool_input"]["command"]
+    edit = tool == "apply_patch"
+    category = None if edit else classify(command)
+    if not category and not edit:
+        return
+    cwd = payload["tool_input"].get("cwd") or payload.get("cwd") or repo.root
+    if not Path(cwd).resolve().is_relative_to(repo.root):
+        return
+    turn = payload["turn_id"]
+    with locked(repo.home):
+        path = record(repo, payload["session_id"])
+        obj = read(path)
+        if edit:
+            if before:
+                return
+            obj["edit_turn"] = turn
+        else:
+            key = digest((str(cwd) + "\0" + command).encode())
+            checks = obj.setdefault("checks", {})
+            prior = checks.get(key, {})
+            call = payload["tool_use_id"]
+            if before:
+                result = "running"
+            elif prior.get("call") != call:
+                return
+            else:
+                result = outcome(payload.get("tool_response"))
+                if category == "negative control":
+                    result = "inspect expected mismatch"
+            fingerprint = candidate(repo)
+            if not before and prior["input"] != fingerprint:
+                result = "stale"
+            checks[key] = dict(kind=category, status=result, input=fingerprint,
+                               time=time.time(), call=call, turn=turn)
+            if len(checks) > 48:
+                del checks[min(checks, key=lambda k: checks[k]["time"])]
+        save(path, obj)
+
+
+def suggest(repo):
+    raw = git("diff", "--raw", "-z", "--no-renames", "--no-ext-diff",
+              "--ignore-submodules=none", "HEAD", "--", cwd=repo.root)
+    if documentation_only(raw) and not git("ls-files", "--others", "--exclude-standard", cwd=repo.root):
+        return "Check documentation links and whitespace."
+    paths = raw.split(b"\0")[1::2]
+    advice = ["Check formatting and affected tests."]
+    for keys, message in [
+            ((b"skills/",), "Run skill maintenance."),
+            ((b"tools/",), "Run affected Python tests."),
+            ((b"cpu", b"rsp", b"core/"), "Check regressions and conformance."),
+            ((b"rdp", b"graphics", b"render"), "Check renderer fixtures."),
+            ((b"qt/",), "Check the Qt adapter and native player."),
+            ((b".github/", b"AGENTS.md"), "Verify workflow and policy review.")]:
+        if any(key in path for key in keys for path in paths):
+            advice.append(message)
+    return " ".join(advice)
+
+
+def completion(repo, payload):
+    if payload.get("permission_mode") == "plan" or payload.get("stop_hook_active"):
+        return {}
+    turn = payload["turn_id"]
+    with locked(repo.home):
+        path = record(repo, payload["session_id"])
+        obj = read(path)
+        checks = list(obj.get("checks", {}).values())
+        edited = obj.get("edit_turn") == turn
+        if not edited and not any(check["turn"] == turn for check in checks):
+            return {}
+        current = candidate(repo)
+        outstanding = set()
+        failed = False
+        for check in checks:
+            status = check["status"] if current == check["input"] else "stale"
+            if status != "passed":
+                outstanding.add(check["kind"] + " " + status)
+            if status == "failed" and check["turn"] == turn and check["kind"] not in ("CI wait", "negative control"):
+                failed = True
+        notes = obj.get("notes", {})
+        if notes.get("findings"):
+            outstanding.add("review findings recorded")
+        if not outstanding and checks:
+            return {}
+        if (edited and failed and os.environ.get("PINCH64_HOOK_CONTINUE_TURN") == turn
+                and obj.get("continued") != turn):
+            obj["continued"] = turn
+            save(path, obj)
+            return {"decision": "block", "reason": "Recheck the observed local failure within task scope."}
+        summary = ", ".join(sorted(outstanding)) or "No observed check for these edits"
+        return {"systemMessage": summary + ". " + suggest(repo)}
