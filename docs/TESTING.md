@@ -3549,9 +3549,10 @@ makes `fsync` fail with EIO for one path. A failed flush of the stage or the
 recovery copy, or a failed sync of either directory before the rename, must
 return `BeforeReplacement`. The committed save and the earlier recovery copy
 must be unchanged, with no `.partial` file, and a recovery copy that became
-visible must be complete and reused by the next publication. A failed
-directory sync after the rename must return `DirectorySync`. A separate
-process that wrote nothing then reads the new save and both recovery copies
+visible must be complete. A failed directory sync while reusing that copy
+must also keep the committed save, and the next publication reuses it. A failed
+directory sync after the rename must return `DirectorySync`. The parent
+process, which did not run the failing publication, then reads the new save and both recovery copies
 complete, and publishing the same bytes again commits. The library fails the
 call without reaching the kernel, so the cases check the writer's results and
 the files it leaves visible, not what failing media would retain. CI runs it
