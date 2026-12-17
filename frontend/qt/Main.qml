@@ -1672,6 +1672,9 @@ ApplicationWindow {
     readonly property string speedLimitNote:
         qsTr("Running below full speed. Pinch64 has no picture setting to change.")
 
+    readonly property string audioAdvice:
+        qsTr("Audio unavailable. Choose a default output in system sound settings.")
+
     footer: Label {
         objectName: "playStatus"
         visible: !window.home && !window.paused
@@ -1687,7 +1690,7 @@ ApplicationWindow {
             ? (saveWarning ? saveWarning + " " : "") + window.reconnectHint + " " + qsTr("Press Esc for Controllers.")
             : saveWarning ? saveWarning
             : window.memoryWarning ? window.memoryWarning
-            : !window.fullscreen && window.player.audioUnavailable ? qsTr("Audio output is unavailable.")
+            : !window.fullscreen && window.player.audioUnavailable ? window.audioAdvice
             : !window.fullscreen && window.player.missingGamepads ? qsTr("Gamepad disconnected · Esc, then Controllers to reconnect")
             : window.player.missingSaveCard
                 ? qsTr("Saving needs a Controller Pak on controller %1. Pause for setup.").arg(window.player.missingSaveCard)
@@ -1754,6 +1757,7 @@ ApplicationWindow {
 
         contentItem: ScrollView {
             id: pauseScroll
+            objectName: "pauseScroll"
             // Modal pointer grabs do not block accessibility Press actions.
             enabled: !window.pauseCovered
             Keys.enabled: enabled && player.phase === PlayerModel.Paused && !window.busy
@@ -1818,6 +1822,17 @@ ApplicationWindow {
                     color: Theme.secondary
                     wrapMode: Text.WordWrap
                     Accessible.role: Accessible.Paragraph
+                }
+                Basic.Label {
+                    id: audioHelp
+                    objectName: "audioHelp"
+                    Layout.fillWidth: true
+                    visible: window.player.audioUnavailable
+                    text: window.audioAdvice + " " + qsTr("You can leave the game paused while you check.")
+                    color: Theme.text
+                    wrapMode: Text.WordWrap
+                    Accessible.role: Accessible.Paragraph
+                    Accessible.name: text
                 }
                 Label {
                     Layout.fillWidth: true
@@ -1891,8 +1906,9 @@ ApplicationWindow {
                 PlayerButton {
                     id: resumeButton
                     objectName: "resumeButton"
-                    Accessible.description: player.cardRiskPort ? cardFormatWarningLabel.text
-                        : window.player.bufferedEeprom ? bufferedEepromNotice.text : ""
+                    Accessible.description: window.player.cardRiskPort ? cardFormatWarningLabel.text
+                        : window.player.bufferedEeprom ? bufferedEepromNotice.text
+                        : audioHelp.visible && !window.player.saveBlocked ? audioHelp.text : ""
                     Layout.minimumWidth: 0
                     wrapMode: Text.Wrap
                     Layout.fillWidth: true

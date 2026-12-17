@@ -249,6 +249,7 @@ private slots:
     void keyboardProfile();
     void requestInputDigest();
     void playPauseAndReturn();
+    void recoverAudioWhilePaused();
     void compactCardConfirmation();
     void compactArchiveChoice();
     void declaredExpansionPak();
@@ -450,6 +451,90 @@ void Workflow::playPauseAndReturn()
     qputenv("SDL_AUDIO_DRIVER", "disk");
     qputenv("SDL_AUDIO_DISK_OUTPUT_FILE", QFile::encodeName(pcm));
     exercise(profile, pcm);
+}
+
+void Workflow::recoverAudioWhilePaused()
+{
+    if (QQuickStyle::name() != QStringLiteral("Basic"))
+        QQuickStyle::setStyle(QStringLiteral("Basic"));
+    QTemporaryDir profile;
+    QVERIFY(profile.isValid());
+    // SDL can initialize, but cannot open its device until the folder exists.
+    const auto output = profile.filePath(QStringLiteral("output"));
+    const auto pcm = output + QStringLiteral("/playback.raw");
+    qputenv("SDL_AUDIO_DRIVER", "disk");
+    qputenv("SDL_AUDIO_DISK_OUTPUT_FILE", QFile::encodeName(pcm));
+
+    PlayerModel player(profile.path(), {});
+    QVERIFY(player.ready());
+    QQmlApplicationEngine engine;
+    engine.setInitialProperties({{QStringLiteral("player"), QVariant::fromValue(&player)}});
+    engine.loadFromModule(QStringLiteral("Pinch64.Player"), QStringLiteral("Main"));
+    QCOMPARE(engine.rootObjects().size(), 1);
+    auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst());
+    QVERIFY(window);
+    window->resize(420, 400);
+    QVERIFY(QTest::qWaitForWindowExposed(window));
+    window->requestActivate();
+    QVERIFY(QTest::qWaitForWindowActive(window));
+
+    auto *status = item(window, "playStatus");
+    auto *view = item(window, "gameView");
+    auto *resume = item(window, "resumeButton");
+    QVERIFY(status && view && resume);
+    QVERIFY(!player.audioUnavailable());
+    const auto game = QUrl::fromLocalFile(QString::fromLocal8Bit(qgetenv("PINCH64_QT_FIXTURE")));
+    player.openGame(game);
+    QTRY_COMPARE_WITH_TIMEOUT(player.phase(), PlayerModel::Playing, 15000);
+    QTRY_VERIFY(view->hasActiveFocus());
+    QTRY_COMPARE_WITH_TIMEOUT(center(window, view), QStringLiteral("0,0,31"), 15000);
+    QVERIFY(player.audioUnavailable());
+    QTRY_VERIFY(status->isVisible() && status->property("text").toString().contains(QStringLiteral("sound settings")));
+    QTest::keyClick(window, Qt::Key_Escape);
+    QTRY_COMPARE(player.phase(), PlayerModel::Paused);
+    QVERIFY(player.audioUnavailable());
+    auto *viewport = item(window, "pauseScroll");
+    auto *help = item(window, "audioHelp");
+    QVERIFY(viewport && help);
+    QTRY_VERIFY(visibleFocus(resume, viewport) && help->isVisible() && help->height() > 0
+                && viewport->boundingRect().contains(help->mapRectToItem(viewport, help->boundingRect())));
+    const auto *paragraph = QAccessible::queryAccessibleInterface(help);
+    const auto *action = QAccessible::queryAccessibleInterface(resume);
+    QVERIFY(paragraph && action);
+    QVERIFY(paragraph->text(QAccessible::Name).contains(QStringLiteral("sound settings")));
+    QCOMPARE(action->text(QAccessible::Description), paragraph->text(QAccessible::Name));
+    QVERIFY(!QFile::exists(pcm));
+
+    const auto pausedAt = player.fields();
+    QVERIFY(QDir().mkdir(output));
+    QTRY_VERIFY(!player.audioUnavailable());
+    QTRY_VERIFY(!help->isVisible());
+    QVERIFY(!action->text(QAccessible::Description).contains(QStringLiteral("sound settings")));
+    QCOMPARE(player.phase(), PlayerModel::Paused);
+    QCOMPARE(player.fields(), pausedAt);
+    QTRY_VERIFY(visibleFocus(resume, viewport));
+    QTest::keyClick(window, Qt::Key_Escape);
+    QTRY_VERIFY(view->hasActiveFocus());
+    QTRY_VERIFY(!status->property("text").toString().contains(QStringLiteral("sound settings")));
+    QTRY_VERIFY_WITH_TIMEOUT(player.fields() >= pausedAt + 20, 15000);
+    QTest::keyClick(window, Qt::Key_Escape);
+    QTRY_COMPARE(player.phase(), PlayerModel::Paused);
+    QVERIFY(!help->isVisible());
+    press(item(window, "returnButton"));
+    QTRY_COMPARE(player.phase(), PlayerModel::Home);
+    QVERIFY(!player.audioUnavailable());
+    QVERIFY(nonzeroAudioBytes(pcm) > 0);
+
+    // A new unavailable device also matters before the first guest field.
+    QVERIFY(QDir().rename(output, profile.filePath(QStringLiteral("previous"))));
+    player.openPaused(game);
+    QTRY_COMPARE_WITH_TIMEOUT(player.phase(), PlayerModel::Paused, 15000);
+    QTRY_VERIFY(help->isVisible() && visibleFocus(resume, viewport));
+    QCOMPARE(player.guestTicks(), qulonglong(0));
+    press(item(window, "returnButton"));
+    QTRY_COMPARE(player.phase(), PlayerModel::Home);
+    QVERIFY(!player.audioUnavailable());
+    QVERIFY(!help->isVisible());
 }
 
 void Workflow::declaredExpansionPak()
