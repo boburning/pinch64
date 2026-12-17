@@ -25,7 +25,7 @@ REPO = "https://github.com/boburning/pinch64"
 ROOT = Path(__file__).resolve().parents[2]
 PACKAGE_LABEL = "Pinch64 package:"
 PRODUCER = "pinch64-public-site/v1"
-GENERATED_FILES = {"index.html", "style.css", "app.js", "site.json", ".nojekyll", "n64.csv"}
+GENERATED_FILES = {"index.html", "catalog.html", "catalog.js", "style.css", "app.js", "site.json", ".nojekyll", "n64.csv"}
 SHA = re.compile(r"[0-9a-f]{40}\Z")
 HASH = re.compile(r"[0-9a-f]{64}\Z")
 IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*\Z")
@@ -1265,17 +1265,72 @@ def write_output(output, files, root):
             raise
 
 
-def edition_index(rows, revisions):
-    """Reserve full catalog names even when only a different revision was tested."""
-    anchors = {r["sha256"]: "game-" + record_id(r) for r in revisions if r["sha256"] and r["observations"]}
-    index = {}
+def render_coverage(totals, projects):
+    stats = []
+    for key, label in (("retail_titles", "Retail families with tests"),
+                       ("retail_editions", "Retail editions with tests"),
+                       ("archives", "All archives with tests")):
+        if key == "archives":
+            recorded = totals["linked_archives"]
+        elif totals[key]:
+            recorded = totals["recorded_" + key]
+        else:
+            continue
+        stats.append(f'<div><dt>{label}</dt><dd>{recorded:,} <span>of {totals[key]:,}</span></dd></div>')
+    result = f'<dl class="coverage-counts">{"".join(stats)}</dl>'
+    if totals["retail_titles"]:
+        result += ('<p>A family counts once when any selected edition has a test. '
+                   'Each result applies only to the tested edition. Tests include failed attempts.</p>')
+    else:
+        result += '<p>Retail grouping awaits review for this export. Tests include failed attempts.</p>'
+    if projects:
+        labels = {"homebrew": "Homebrew", "hack": "ROM hacks", "translation": "Translations",
+                  "randomizer": "Randomizers"}
+        groups = []
+        for kind, label in labels.items():
+            games = sorted((g for g in projects if g["kind"] == kind), key=lambda g: fold(g["title"]))
+            if games:
+                links = [f'<a href="index.html#game-{g["id"]}">{escape(g["title"])}</a>' for g in games]
+                groups.append(f'<p><strong>{label} ({len(games)})</strong> {" · ".join(links)}</p>')
+        result += ('<details class="catalog-projects"><summary>Community projects with tests '
+                   f'({len(projects)})</summary>{"".join(groups)}</details>')
+    return result
+
+
+def render_catalog_rows(rows):
+    family_sizes = Counter(row["family"] for row in rows if row["family"])
+    output = []
     for row in rows:
-        key = row["name"].lower().replace("’", "'")
-        digest = row["sha256"]
-        target = anchors.get(digest, "unrecorded" if digest else "pending")
-        if index.setdefault(key, target) != target:
-            fail(f"Ambiguous No-Intro name {key!r}")
-    return index
+        number, family = row["id"], row["family"]
+        quality = {"verified": "Verified", "": "Unmarked", "baddump": "Bad dump"}[row["status"]]
+        label = {"linked": "View tests", "pending": "Match pending",
+                 "unrecorded": "No record", "bad-dump": "Diagnostic only"}[row["result"]]
+        if row["anchor"]:
+            label = f'<a href="index.html#{escape(row["anchor"])}">{label}</a>'
+        group = ""
+        if family_sizes[family] > 1:
+            group = (f'<button type="button" data-family="{family}" hidden '
+                     f'aria-label="Show all editions related to {escape(row["name"])}">'
+                     f'{family_sizes[family]} editions</button>')
+        scope = "Retail" if family else "Other"
+        output.append(
+            f'<li id="archive-{number}" data-family="{family}" data-result="{row["result"]}" '
+            f'data-file="{escape(row["filename"])}"><div><strong>{escape(row["name"])}</strong>'
+            f'<span class="archive-id">#{number} · {scope}</span>{group}</div>'
+            f'<span class="dump-quality">{quality}</span><span class="record-link">{label}</span></li>'
+        )
+    return "\n".join(output)
+
+
+def render_template(template, replacements):
+    for token in replacements:
+        if token not in template:
+            fail(f"site template is missing {token}")
+    unknown = set(re.findall(r"@@[A-Z_]+@@", template)) - replacements.keys()
+    if unknown:
+        fail(f"unknown site template tokens: {', '.join(sorted(unknown))}")
+    # Substitute in one pass so input containing token-like text stays literal.
+    return re.sub(r"@@[A-Z_]+@@", lambda match: replacements[match.group()], template)
 
 
 def build_site(root, releases_path, source_revision, output, generated_at=None):
@@ -1288,11 +1343,14 @@ def build_site(root, releases_path, source_revision, output, generated_at=None):
     catalog = runpy.run_path(str(Path(__file__).with_name("catalog.py")))
     manifest, rows = catalog["load_catalog"](root)
     rows = catalog["reviewed_rows"](manifest, rows, inventory["revisions"])
-    totals, aliases, report = catalog["report"](
-        rows, inventory["revisions"], lambda r: "https://boburning.github.io/pinch64/#game-" + record_id(r))
+    families = catalog["retail_groups"](root, rows, manifest["sha256"])
+    report = catalog["report"](rows, inventory["revisions"], record_id, families)
+    totals = report.totals
+    projects = [g for g in inventory.get("games", []) if g["kind"] in (*MODIFICATIONS, "homebrew")]
+    totals["projects"] = dict(Counter(g["kind"] for g in projects))
     # Only the rendered view gets aliases. Preserve the evidence and its fingerprint.
     view = dict(inventory, revisions=[
-        dict(r, catalog_names=aliases.get(r["sha256"], ())) for r in inventory["revisions"]
+        dict(r, catalog_names=report.aliases.get(r["sha256"], ())) for r in inventory["revisions"]
     ])
     not_tried = validate_not_tried(read_json(root / "site" / "not-tried.json"), view)
     releases = public_releases(read_json(releases_path))
@@ -1303,24 +1361,24 @@ def build_site(root, releases_path, source_revision, output, generated_at=None):
         "@@DOWNLOADS@@": downloads,
         "@@COMPATIBILITY_SUMMARY@@": render_compatibility_summary(inventory, not_tried),
         "@@COMPATIBILITY@@": render_compatibility(view, not_tried),
-        "@@EDITIONS@@": escape(json.dumps(edition_index(rows, inventory["revisions"]), ensure_ascii=False)),
+        "@@EDITIONS@@": escape(json.dumps(report.index, ensure_ascii=False, separators=(",", ":"))),
         "@@CATALOG@@": (
             f'No-Intro {manifest["version"]} lists {totals["archives"]:,} entries including demos, BIOS and aftermarket releases. '
             f'Exact matches to our observations cover {totals["linked_archives"]:,} entries. '
-            f'{totals["no_record"]:,} have no matching record and {totals["pending"]:,} await a confirmed SHA-256. '
+            f'{totals["no_record"]:,} have no matching record, {totals["pending"]:,} await confirmation and {totals["known_bad"]:,} are known bad dumps. '
             'A match can include a failed test.'
         ),
         "@@REFRESH@@": render_refresh(source_revision, generated_at),
         "@@SOURCE_REVISION@@": source_revision,
     }
-    for token in replacements:
-        if token not in template:
-            fail(f"site template is missing {token}")
-    unknown = set(re.findall(r"@@[A-Z_]+@@", template)) - replacements.keys()
-    if unknown:
-        fail(f"unknown site template tokens: {', '.join(sorted(unknown))}")
-    # Substitute in one pass so input containing token-like text stays literal.
-    rendered = re.sub(r"@@[A-Z_]+@@", lambda match: replacements[match.group()], template)
+    rendered = render_template(template, replacements)
+    coverage = render_template((root / "site/catalog.html").read_text(encoding="utf-8"), {
+        "@@SOURCE_REVISION@@": source_revision,
+        "@@REFRESH@@": replacements["@@REFRESH@@"],
+        "@@VERSION@@": manifest["version"],
+        "@@COVERAGE@@": render_coverage(totals, projects),
+        "@@ROWS@@": render_catalog_rows(report.entries),
+    })
     encoded = lambda value: (json.dumps(value, ensure_ascii=False, sort_keys=True, indent=2) + "\n").encode("utf-8")
     metadata = {
         "producer": PRODUCER,
@@ -1342,7 +1400,9 @@ def build_site(root, releases_path, source_revision, output, generated_at=None):
         "style.css": (root / "site" / "style.css").read_bytes(),
         "app.js": (root / "site" / "app.js").read_bytes(),
         "site.json": encoded(metadata),
-        "n64.csv": report,
+        "n64.csv": report.csv,
+        "catalog.html": coverage.encode("utf-8"),
+        "catalog.js": (root / "site/catalog.js").read_bytes(),
         ".nojekyll": b"",
     }
     write_output(output, files, root)

@@ -1566,7 +1566,9 @@ python3 -I -B tools/bench/survey.py identify "$image"
 ```
 
 The command reads the [pinned catalog](../site/README.md) and normalizes the
-image to big-endian order as in a survey. It requires one SHA-1 or SHA-256
+image to big-endian order as in a survey. Both check the supported byte
+orders and 4 KiB to 252 MiB size range before normalization. Identification
+does not validate boot code. It requires one SHA-1 or SHA-256
 match, the same size and agreement with every supplied checksum, including
 CRC32 and MD5. An unreadable or malformed image, no match, ambiguity or any
 conflict exits nonzero without a report. It never launches a game, writes a
@@ -1575,6 +1577,9 @@ file or changes coverage.
 Keep the JSON output private. `direct` confirms a supplied SHA-256.
 `candidate` proposes an association where the DAT lacks SHA-256. Check
 `image_sha256` against the specific revision in the public inventory.
+Read `dump_status` independently. A `verified` mark describes the dump,
+`unmarked` means the DAT omitted the status, and `baddump` is for
+diagnostics only. Even a direct match can be a bad dump.
 Review any proposed public association under the
 [publication rule](../../docs/TESTING.md#compatibility-evidence-levels).
 Bind it to the system, archive ID and DAT digest and recheck it on a source
@@ -1618,6 +1623,21 @@ route is reusable. A failure is reusable only if both routes failed
 conclusively. Without a pass, any timeout or unusable report leaves the
 image pending for retry. Use a fresh cache directory to repeat settled runs.
 `--out` must be a new file.
+
+Optionally add `--matches` to `run` to collect the same checked identities
+as `identify` in the local report's `catalog_matches` list. This includes
+reused cases. Unmatched images can still be surveyed. Ambiguous or
+conflicting matches in this mode skip the affected image. Review any
+candidate separately before proposing an association.
+
+All surveys check the pinned DAT for known bad dumps before boot or
+checkpoint reuse. They skip these inputs and return nonzero. The private
+report retains normalized SHA-1s in `survey_sha1` for a second check
+against the current DAT at merge. A known bad dump stops the merge before
+any inventory write. Legacy reports without this field can only be checked
+against DAT rows with a SHA-256. Recheck older inputs with `identify`
+when in doubt. Keep the report local. Neither top-level field is imported
+by `merge`.
 
 A record holds the header title, revision, region, canonical big-endian
 SHA-256, selected save board and outcome. It never holds a file name, path,

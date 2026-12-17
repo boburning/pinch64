@@ -17,6 +17,7 @@
       <a class="wordmark" href="#top" aria-label="Pinch64 home">Pinch<span>64</span></a>
       <nav aria-label="Main navigation">
         <a href="#compatibility">Compatibility</a>
+        <a href="catalog.html">Catalog</a>
         <a href="#downloads">@@DOWNLOAD_ACTION@@</a>
         <a href="#development">Contribute</a>
         <a href="https://github.com/boburning/pinch64">GitHub</a>
@@ -37,7 +38,7 @@
           <div class="search-field">
             <label class="visually-hidden" for="game-search">Search by title or edition</label>
             <svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-search"/></svg>
-            <input id="game-search" name="game" type="search" placeholder="Search by title or edition" autocomplete="off" spellcheck="false" enterkeyhint="search" aria-controls="compatibility-records">
+            <input id="game-search" name="game" type="search" placeholder="Title, edition or filename" autocomplete="off" spellcheck="false" enterkeyhint="search" aria-controls="compatibility-records">
           </div>
           <div class="status-field">
             <label for="status-filter">Show</label>
@@ -64,7 +65,8 @@
           <p class="filter-empty-actions">
             <button id="relax-filters" class="button secondary" type="button" hidden>Search all results for this title</button>
             <button id="empty-clear-filters" class="button secondary" type="button">Show every result</button>
-            <a href="n64.csv" download>Check all No-Intro editions (CSV)</a>
+            <a href="catalog.html">Browse the release catalog</a>
+            <a href="n64.csv" download>Download CSV</a>
             <a href="https://github.com/boburning/pinch64/issues/new?template=bug_report.yml">Report what happened if you try it</a>
           </p>
         </div>
@@ -93,8 +95,9 @@
           </div>
           <ul class="link-list">
             <li id="catalog">
-              <a href="n64.csv" download>Download the N64 release catalog (CSV)</a>
+              <a href="catalog.html">Browse the N64 release catalog</a>
               <p>@@CATALOG@@</p>
+              <p><a href="n64.csv" download>Download the release catalog (CSV)</a></p>
               <p><a href="https://datomatic.no-intro.org/terms.html#Data">No-Intro data terms</a> · <a href="https://github.com/boburning/pinch64/blob/@@SOURCE_REVISION@@/site/catalog/manifest.json">Source and filters</a></p>
             </li>
             <li>

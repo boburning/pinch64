@@ -7,8 +7,9 @@ import hashlib
 import io
 import json
 import re
+import runpy
 import xml.etree.ElementTree as ET
-from collections import Counter, defaultdict
+from collections import Counter, defaultdict, namedtuple
 from pathlib import Path
 
 
@@ -16,6 +17,8 @@ SYSTEM = "Nintendo - Nintendo 64 (BigEndian)"
 LINKED = "Recorded observations"
 ABSENT = "No recorded test for this edition"
 PENDING = "Match pending"
+DIAGNOSTIC = "Known bad dump"
+Report = namedtuple("Report", "totals aliases csv index entries")
 
 
 def parse_dat(data):
@@ -43,6 +46,8 @@ def parse_dat(data):
                    categories="; ".join(item.text or "" for item in game.findall("category")))
         if not row["name"].strip() or not row["filename"].strip() or not re.fullmatch(r"[1-9][0-9]*", row["size"]):
             raise ValueError(f"Missing name, filename or size in archive {number}")
+        if row["status"] not in ("", "verified", "baddump"):
+            raise ValueError(f"Review unknown dump status in archive {number}")
         for field, length in (("crc", 8), ("md5", 32), ("sha1", 40), ("sha256", 64)):
             digest = rom.get(field, "").lower()
             optional = field == "sha256" and field not in rom.attrib
@@ -93,7 +98,7 @@ def reviewed_rows(manifest, rows, revisions):
                 # A partial inventory cannot establish the reviewed association.
                 result.append(row)
                 continue
-            if (row["sha256"] or targets != [digest]
+            if (row["sha256"] or row["status"] == "baddump" or targets != [digest]
                     or any(other is not row and (other["sha1"] == row["sha1"] or other["sha256"] == digest)
                            for other in rows)):
                 raise ValueError(f'Conflicting reviewed identity for archive {row["id"]}')
@@ -102,9 +107,15 @@ def reviewed_rows(manifest, rows, revisions):
     return result
 
 
-def report(rows, revisions, link):
-    """Return publication data separately so inventory hashes and anchors stay stable."""
+def retail_groups(root, rows, dat_sha256):
+    return runpy.run_path(str(Path(__file__).with_name("retail.py")))["group_releases"](root, rows, dat_sha256)
+
+
+def report(rows, revisions, record_id, families=None):
+    """Resolve each release once for preview, CSV, exact search and browsing."""
+    families = families or {}
     indexed = {r["sha256"]: r for r in revisions if r["sha256"] and r["observations"]}
+    index, owners, entries = {}, {}, []
     aliases = defaultdict(list)
     states = Counter()
     ids = {row["id"] for row in rows}
@@ -113,13 +124,31 @@ def report(rows, revisions, link):
     writer = csv.writer(output, lineterminator="\n")
     writer.writerow(["no_intro_name", "evidence", "observations", "record", "archive_id", "parent_id",
                      "categories", "filename", "size", "serial", "dump_status", "crc", "md5", "sha1", "sha256",
-                     "reviewed_sha256"])
+                     "reviewed_sha256", "retail_family_id"])
     for row in rows:
         digest = row["sha256"]
         revision = indexed.get(digest)
-        if revision:
+        family = families.get(row["id"], "")
+        if row["status"] == "baddump":
+            if revision or family:
+                raise ValueError(f'Archive {row["id"]} is a known bad dump. Review conflicting evidence or grouping.')
+            state, target = DIAGNOSTIC, "bad-dump"
+        elif revision:
             aliases[digest].append(row["name"])
-        state = LINKED if revision else ABSENT if digest else PENDING
+            state, target = LINKED, "game-" + record_id(revision)
+        elif digest:
+            state, target = ABSENT, "unrecorded"
+        else:
+            state, target = PENDING, "pending"
+        # Filenames can carry additional tags. Never guess by stripping a suffix.
+        for name in (row["name"], row["filename"]):
+            key = name.lower().replace("’", "'")
+            if owners.setdefault(key, row["id"]) != row["id"]:
+                raise ValueError(f"Ambiguous No-Intro name or filename {name!r}")
+            index[key] = target
+        anchor = target if revision else ""
+        entries.append(dict(row, anchor=anchor, state=state, family=family,
+                            result="linked" if revision else target))
         states[state] += 1
         if row["parent"] and row["parent"] not in ids:
             missing.append(f'{row["id"]} -> {row["parent"]}')
@@ -127,14 +156,22 @@ def report(rows, revisions, link):
         if any(value.lstrip().startswith(("=", "+", "-", "@")) for value in row.values()):
             raise ValueError(f'Unsafe CSV field in archive {row["id"]}')
         writer.writerow([row["name"], state, len(revision["observations"]) if revision else "",
-                         link(revision) if revision else "", row["id"], row["parent"], row["categories"],
+                         f"https://boburning.github.io/pinch64/#{anchor}" if anchor else "",
+                         row["id"], row["parent"], row["categories"],
                          row["filename"], row["size"], row["serial"], row["status"], row["crc"], row["md5"],
-                         row["sha1"], "" if "reviewed" in row else digest, row.get("reviewed", "")])
+                         row["sha1"], "" if "reviewed" in row else digest, row.get("reviewed", ""), family])
+    retail = [item for item in entries if item["family"]]
+    recorded = [item for item in retail if item["anchor"]]
     totals = dict(archives=len(rows), linked_archives=states[LINKED], no_record=states[ABSENT],
-                  pending=states[PENDING], linked_revisions=len(aliases), unlinked_revisions=len(revisions) - len(aliases),
+                  pending=states[PENDING], known_bad=states[DIAGNOSTIC],
+                  verified=sum(row["status"] == "verified" for row in rows),
+                  retail_editions=len(retail), recorded_retail_editions=len(recorded),
+                  retail_titles=len({item["family"] for item in retail}),
+                  recorded_retail_titles=len({item["family"] for item in recorded}),
+                  linked_revisions=len(aliases), unlinked_revisions=len(revisions) - len(aliases),
                   linked_observations=sum(len(indexed[key]["observations"]) for key in aliases),
                   missing_parents=missing)
-    return totals, aliases, output.getvalue().encode("utf-8-sig")
+    return Report(totals, aliases, output.getvalue().encode("utf-8-sig"), index, entries)
 
 
 def changes(before, after, inventory):
@@ -173,11 +210,14 @@ def main():
             indexed = {r["sha256"]: r["sha256"] for r in revisions if r["sha256"] and r["observations"]}
             for line in changes(rows, candidate, indexed):
                 print(line)
-        totals, aliases, _ = report(candidate, revisions, lambda r: "")
-        print(json.dumps(totals, sort_keys=True))
+        groups = retail_groups(root, rows, manifest["sha256"]) if candidate is rows else {}
+        if candidate is not rows:
+            print("Changed DAT. Review retail groups and associations before publishing.")
+        result = report(candidate, revisions, lambda r: r["sha256"], groups)
+        print(json.dumps(result.totals, sort_keys=True))
         if args.unlinked:
             for revision in revisions:
-                if revision["sha256"] not in aliases:
+                if revision["sha256"] not in result.aliases:
                     print(revision["sha256"] or "unknown", revision["title"], revision["region"], revision["revision"])
     except (ValueError, OSError) as error:
         parser.error(str(error))

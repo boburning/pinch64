@@ -32,6 +32,7 @@ import zlib
 
 
 ORDERS = {b"\x80\x37\x12\x40": 1, b"\x37\x80\x40\x12": 2, b"\x40\x12\x37\x80": 4}
+MAX_ROM_BYTES = 252 * 1024 * 1024
 REGIONS = {
     "E": "NTSC-U", "J": "NTSC-J", "P": "PAL", "A": "NTSC (A)", "C": "NTSC (C)",
     "G": "NTSC (G)", "K": "NTSC (K)", "N": "NTSC (N)", "B": "PAL-M (B)",
@@ -48,23 +49,41 @@ LIMITS = ("Unattended and unpaced with generic input. Picture correctness, audio
           "silent screen these routes cannot leave.")
 
 
-def canonical_bytes(path):
-    """Read a cartridge once and normalize to big-endian order."""
-    data = path.read_bytes()
+def read_cartridge(path):
+    """Bound the read even if a file changes between the size check and read."""
+    with path.open("rb") as source:
+        size = os.fstat(source.fileno()).st_size
+        if not 0x1000 <= size <= MAX_ROM_BYTES:
+            raise ValueError("invalid cartridge length")
+        data = source.read(size)
+        if len(data) != size or source.read(1):
+            raise ValueError("cartridge length changed during read")
+    return data
+
+
+def cartridge(path):
+    """Read once. Checkpoints use raw SHA-256, identities use canonical SHA-256."""
+    data = read_cartridge(path)
     width = ORDERS.get(data[:4])
-    if not width or len(data) < 0x1000 or len(data) % width:
+    if not width or len(data) % width:
         raise ValueError("invalid cartridge byte order or length")
+    raw = digest = hashlib.sha256(data).hexdigest()
     if width > 1:
         swapped = bytearray(len(data))
         for index in range(width):
             swapped[index::width] = data[width - 1 - index::width]
         data = bytes(swapped)
-    return data
+        digest = hashlib.sha256(data).hexdigest()
+    return data, raw, digest
 
 
 def identity(path):
     """Canonical big-endian identity and public header fields of one image."""
-    data = canonical_bytes(path)
+    data, _, digest = cartridge(path)
+    return image_fields(data, digest)
+
+
+def image_fields(data, digest):
     name = data[0x20:0x34].decode("shift_jis", "replace")
     name = " ".join("".join(char if char.isprintable() else " " for char in name).split())
     code = data[0x3b:0x3f]
@@ -74,41 +93,60 @@ def identity(path):
     region = REGIONS.get(chr(code[3]))
     if region is None:
         region = "Unspecified (00), NTSC default" if code[3] == 0 else f"Country code {code[3]:02X}"
-    return {"sha256": hashlib.sha256(data).hexdigest(), "title": name,
-            "revision": str(data[0x3f]), "region": region}
+    return {"sha256": digest, "title": name, "revision": str(data[0x3f]), "region": region}
 
 
-def identify(args):
-    """Offer a private association for review only when all available hashes agree."""
+def catalog():
     root = Path(__file__).resolve().parents[2]
     load_catalog = runpy.run_path(str(root / "tools/site/catalog.py"))["load_catalog"]
-    manifest, rows = load_catalog(root)
-    try:
-        data = canonical_bytes(args.rom)
-    except (OSError, ValueError):
-        sys.exit("unreadable or invalid cartridge image")
+    return load_catalog(root)
+
+
+def bad_digests(rows):
+    # The DAT can flag a bad dump even when it has no SHA-256.
+    return {row[key] for row in rows if row["status"] == "baddump"
+            for key in ("sha256", "sha1") if row[key]}
+
+
+def catalog_match(manifest, rows, data, sha256, sha1):
+    """Offer a private association for review only when all available hashes agree."""
+    matches = [row for row in rows if row["sha1"] == sha1 or row["sha256"] == sha256]
+    if not matches:
+        return None
+    if len(matches) != 1:
+        raise ValueError("ambiguous catalog match")
+    row = matches[0]
     hashes = {
-        "sha256": hashlib.sha256(data).hexdigest(),
-        "sha1": hashlib.sha1(data, usedforsecurity=False).hexdigest(),
+        "sha256": sha256, "sha1": sha1,
         "md5": hashlib.md5(data, usedforsecurity=False).hexdigest(),
         "crc": f"{zlib.crc32(data):08x}",
     }
-    matches = [row for row in rows if row["sha1"] == hashes["sha1"]
-               or row["sha256"] == hashes["sha256"]]
-    if not matches:
-        sys.exit("no matching cartridge in the catalog")
-    if len(matches) != 1:
-        sys.exit("ambiguous catalog match")
-    row = matches[0]
     if row["size"] != str(len(data)) or any(
             row[key] and row[key] != digest for key, digest in hashes.items()):
-        sys.exit("conflicting catalog size or checksum")
-    print(json.dumps({
+        raise ValueError("conflicting catalog size or checksum")
+    return {
         "system": manifest["system_id"], "dat_version": manifest["version"],
         "dat_sha256": manifest["sha256"],
-        "archive_id": row["id"], "image_sha256": hashes["sha256"],
+        "archive_id": row["id"], "image_sha256": sha256,
         "result": "direct" if row["sha256"] else "candidate",
-    }))
+        "dump_status": row["status"] or "unmarked",
+    }
+
+
+def identify(args):
+    manifest, rows = catalog()
+    try:
+        data, _, digest = cartridge(args.rom)
+    except (OSError, ValueError):
+        sys.exit("unreadable or invalid cartridge image")
+    try:
+        match = catalog_match(manifest, rows, data, digest,
+                              hashlib.sha1(data, usedforsecurity=False).hexdigest())
+    except ValueError as error:
+        sys.exit(str(error))
+    if not match:
+        sys.exit("no matching cartridge in the catalog")
+    print(json.dumps(match))
     return 0
 
 
@@ -282,9 +320,8 @@ def attempt(args, rom, work, route):
     return ("passed" if passed else "failed"), detail, report
 
 
-def survey(args, rom):
+def survey(args, rom, game):
     """One inventory revision entry for an image, or raise for an unreadable one."""
-    game = identity(rom)
     report = None
     tried = []
     with tempfile.TemporaryDirectory() as work:
@@ -369,9 +406,18 @@ def run(args):
     # The date stays out of the key, so a resumed survey keeps each record's own test date.
     recipe = [hashes, args.fields, args.expansion_pak, args.renderer, args.build, args.host]
     args.cache.mkdir(mode=0o700, exist_ok=True)
+    manifest, rows = catalog()
+    bad = bad_digests(rows)
 
     def case(rom):
-        raw = fingerprint(rom)
+        # Recheck the actual bytes on cache hits too. A newer DAT can flag a bad dump.
+        data, raw, digest = cartridge(rom)
+        sha1 = hashlib.sha1(data, usedforsecurity=False).hexdigest()
+        if digest in bad or sha1 in bad:
+            raise ValueError("known bad dump, use identify for diagnostics")
+        match = catalog_match(manifest, rows, data, digest, sha1) if args.matches else None
+        game = image_fields(data, digest)
+        del data
         key = hashlib.sha256(json.dumps([recipe, raw]).encode()).hexdigest()
         path = args.cache / f"{key}.json"
         if path.is_symlink():
@@ -379,14 +425,14 @@ def run(args):
         if path.exists():
             try:
                 revision = json.loads(path.read_bytes())
-                settled = revision["observations"][0]["outcome"] in SETTLED
+                settled = revision["sha256"] == digest and revision["observations"][0]["outcome"] in SETTLED
             except (ValueError, KeyError, TypeError, IndexError):
                 settled = False
             if not settled:
                 raise ValueError(f"damaged checkpoint {path.name}")
-            return revision, True
-        revision = survey(args, rom)
-        if fingerprint(rom) != raw:
+            return revision, True, sha1, match
+        revision = survey(args, rom, game)
+        if hashlib.sha256(read_cartridge(rom)).hexdigest() != raw:
             raise ValueError("the image changed during its run")
         # A timeout or unusable report can be the host's fault, so the next run tries again.
         if revision["observations"][0]["outcome"] in SETTLED:
@@ -394,17 +440,17 @@ def run(args):
                 publish(path, encoded(revision))
             except FileExistsError:
                 pass  # A byte-identical file in another job finished first.
-        return revision, False
+        return revision, False, sha1, match
 
     def guarded(rom):
         try:
             return case(rom)
         except (OSError, ValueError, KeyError, TypeError, IndexError) as error:
-            return error, False
+            return error, False, None, None
 
-    revisions, skipped = {}, 0
+    revisions, skipped, sha1s, matches = {}, 0, {}, {}
     with ThreadPoolExecutor(max_workers=args.jobs) as pool:
-        for index, (result, reused) in enumerate(pool.map(guarded, args.roms), 1):
+        for index, (result, reused, sha1, match) in enumerate(pool.map(guarded, args.roms), 1):
             label = f"case {index}/{len(args.roms)}"
             if isinstance(result, Exception):
                 skipped += 1
@@ -415,10 +461,17 @@ def run(args):
             outcome = result["observations"][0]["outcome"]
             print(label, outcome, "(reused)" if reused else "", flush=True)
             revisions.setdefault(result["sha256"], result)
+            sha1s[result["sha256"]] = sha1
+            if match:
+                matches[result["sha256"]] = match
     if [fingerprint(path) for path in sources] != hashes:
         sys.exit("a shared input changed during the survey")
     ordered = sorted(revisions.values(), key=lambda r: (r["title"].lower(), r["region"], r["revision"]))
-    publish(args.out, encoded({"version": 1, "revisions": ordered}))
+    # Keep private reconciliation data outside revisions so merge never copies it.
+    fragment = {"version": 1, "revisions": ordered, "survey_sha1": sha1s}
+    if args.matches:
+        fragment["catalog_matches"] = list(matches.values())
+    publish(args.out, encoded(fragment))
     counts = {}
     for revision in ordered:
         outcome = revision["observations"][0]["outcome"]
@@ -436,11 +489,22 @@ def merge(args):
     fragment = json.loads(args.records.read_bytes())
     if inventory.get("version") != 1 or fragment.get("version") != 1:
         sys.exit("both files must be version 1 inventories")
+    _, rows = catalog()
+    bad = bad_digests(rows)
+    sha1s = fragment.get("survey_sha1")
+    if "survey_sha1" in fragment and not isinstance(sha1s, dict):
+        sys.exit("invalid survey SHA-1 data. Inventory unchanged.")
     by_digest = {r["sha256"]: r for r in inventory["revisions"] if r.get("sha256")}
     known = {o["id"]: (r.get("sha256"), o)
              for r in inventory["revisions"] for o in r["observations"]}
     added = entries = unsettled = 0
     for revision in fragment["revisions"]:
+        digest = revision["sha256"]
+        sha1 = sha1s.get(digest) if sha1s is not None else None
+        if sha1s is not None and (not isinstance(sha1, str) or not re.fullmatch("[0-9a-f]{40}", sha1)):
+            sys.exit("incomplete survey SHA-1 data. Inventory unchanged.")
+        if digest in bad or sha1 in bad:
+            sys.exit("known bad dump in survey records. Inventory unchanged.")
         # A timeout or unusable report is the host's to retry, so it is not published.
         fresh = []
         for observation in revision["observations"]:
@@ -495,6 +559,8 @@ def main(argv=None):
     survey_parser.add_argument("--fields", type=int, default=3600)
     survey_parser.add_argument("--jobs", type=int, default=1, choices=range(1, 33), metavar="N")
     survey_parser.add_argument("--expansion-pak", action="store_true")
+    survey_parser.add_argument("--matches", action="store_true",
+                               help="include private verified checksum matches in the local report")
     survey_parser.add_argument("--date", default=datetime.now(timezone.utc).date().isoformat())
     survey_parser.add_argument("executable", type=Path)
     survey_parser.add_argument("roms", nargs="+", metavar="ROM", type=Path)

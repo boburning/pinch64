@@ -94,16 +94,21 @@ For a notes-only edit, verify the guidance and destination.
 
 ## No-Intro release catalog
 
-The [local build](#local-verification) prints coverage, writes `n64.csv`
-beside the page and adds exact names to edition search. A full catalog name
-selects just that edition, even when other revisions have results. Partial
-searches still match related titles. Import archive and
-parent IDs as text to preserve leading zeros. Each row represents one
-archive in the selected BigEndian export, including non-retail material.
-The CSV links matching rows to the public site. Dump status belongs to
-No-Intro. A recorded observation may be a failure. Identical content can
-have several names, so use the distinct revision and observation totals
-in `site.json` instead of summing CSV rows.
+The [local build](#local-verification) generates [the release catalog](https://boburning.github.io/pinch64/catalog.html)
+and [CSV](https://boburning.github.io/pinch64/n64.csv) alongside the compatibility
+page. Both pages recognize a full archive name or the actual DAT filename,
+including any extra tags. Ambiguous exact names stop the build. Partial
+searches still match related titles. Use `#0351` to find a specific archive
+in the catalog. The static list and test links work without JavaScript.
+
+Each row represents one archive in the selected BigEndian export, including
+non-retail material. Import `archive_id`, `parent_id` and `retail_family_id`
+as text to preserve leading zeros. The [reviewed retail selection](../../site/catalog/retail.md)
+groups original commercial cartridges for browsing. One tested edition counts
+its family once. Results stay with the exact revision, including failures.
+Identical content can have several names, so use the distinct revision and
+observation totals in `site.json` instead of summing CSV rows. Homebrew and
+modified projects use the inventory's project IDs and may overlap the DAT.
 
 Only a complete big-endian SHA-256 links evidence. The CSV keeps the DAT's
 `sha256` separate from `reviewed_sha256`. For a missing hash, [verify one
@@ -113,8 +118,11 @@ Pin the system, DAT fingerprint, archive, canonical digest and an existing
 observation ID. A different DAT drops the association even if the archive ID
 survives. Recheck it before repinning or remove it if upstream supplies the hash.
 
-“Match pending” means neither source confirms the hash. “No recorded test for this edition” means no
-matching public record for that digest. Keep the curated title list
+“Match pending” means neither source confirms the hash. “No record” means
+no matching public record for that digest. No-Intro's verified and unmarked
+statuses describe dump quality independently. Known bad dumps stay visible
+for diagnosis and never count as pending, retail or tested. A conflicting
+test or unknown dump status stops the build. Keep the curated title list
 separate. Revisions outside the export retain their links. Follow
 [modified game evidence](../../docs/TESTING.md#modified-games) for hacks,
 translations and randomizers. Keep [local identification](../bench/README.md#check-one-cartridge-against-no-intro)
@@ -137,7 +145,9 @@ evidence. Follow up on parent IDs outside the export without guessing
 families. Check the [data terms](https://datomatic.no-intro.org/terms.html#Data).
 If accepted, copy the original bytes to `site/catalog/n64-big-endian.dat`
 and update the adjacent manifest, including the printed SHA-256, version,
-original filename, retrieval date and any source or filter changes. Run
+original filename, retrieval date and any source or filter changes. Refresh
+[retail groups](../../site/catalog/retail.md#manual-refresh) and recheck any
+reviewed associations. A changed fingerprint disables both until review. Run
 the site tests and build below, inspect the counts and linked editions,
 and review both inputs together. Leave the old pair in place if uncertain.
 Routine tests and retests only change the inventory. The CSV, site and
@@ -166,6 +176,10 @@ does. Reserve `[]` for a known empty list.
 For generator changes, compare two builds with fixed inputs and check
 local links and unique IDs. For interface changes, exercise these cases.
 
+- Try a DAT filename, a pending identity and a bad dump on both pages. In
+  the catalog, compare related editions, filter by evidence and open an
+  exact record. Back should restore the selection. Check the CSV against
+  the same archive IDs, links and counts.
 - With a fixture where only PAL has libretro evidence, try the same title
   with NTSC and libretro. Expect no match, even if the NTSC edition has
   the selected status elsewhere. Relax filters without losing the query.

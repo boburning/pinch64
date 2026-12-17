@@ -855,6 +855,8 @@ class Publication(unittest.TestCase):
         self.releases_path.write_text("[]", encoding="utf-8")
         (self.root / "site/not-tried.json").write_text('{"version": 1, "titles": [{"title": "Mario Kart 64", "players": 4}]}', encoding="utf-8")
         (self.root / "site/index.html").write_bytes((build.ROOT / "site/index.html").read_bytes())
+        for name in ("catalog.html", "catalog.js"):
+            shutil.copyfile(build.ROOT / "site" / name, self.root / "site" / name)
         (self.root / "site/style.css").write_text("body { color: black; }", encoding="utf-8")
         (self.root / "site/app.js").write_text('"use strict";', encoding="utf-8")
         self.output = self.root / "target/public-site"
