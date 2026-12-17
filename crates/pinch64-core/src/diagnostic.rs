@@ -237,6 +237,13 @@ impl SnapshotState<Box<[u8]>> {
                 || stall
                     .dmem_read
                     .is_some_and(|read| stall.pending != 0 || self.rsp.is_none() || !read.valid())
+                || (stall.interrupt_delay
+                    && (self.cpu.delay_slot.is_some()
+                        || stall.cop1_result.is_some()
+                        || stall.count_writeback.is_some()
+                        || stall.invalidated_fetch
+                        // A device can withdraw IP2 before the next issue.
+                        || !self.cop0.as_ref().is_some_and(|c| c.interrupt_ready(self.mi.is_some()))))
                 || (stall.invalidated_fetch
                     && (self.cpu.delay_slot.is_some()
                         || stall.cop1_result.is_some()
@@ -1120,6 +1127,9 @@ impl Machine {
             }
             if stall.invalidated_fetch {
                 hash.update(b"IFWD\0");
+            }
+            if stall.interrupt_delay {
+                hash.update(b"INTD\0");
             }
             if let Some(read) = stall.dmem_read {
                 hash.update(b"DMRD\0");
