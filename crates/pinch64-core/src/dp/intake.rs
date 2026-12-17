@@ -104,6 +104,7 @@ impl Intake {
 
 /// One doubleword of a DPC write's fetch.
 pub(super) struct Fetched {
+    pub(super) words: [u32; 2],
     pub(super) address: u32,
     /// The first doubleword of a transfer.
     pub(super) begins: bool,
@@ -111,10 +112,24 @@ pub(super) struct Fetched {
     pub(super) consumed: Option<u64>,
 }
 
+impl Fetched {
+    pub(super) fn new(address: u32, begins: bool, bytes: [u8; 8]) -> Self {
+        Self {
+            address,
+            begins,
+            words: [
+                u32::from_be_bytes(bytes[..4].try_into().unwrap()),
+                u32::from_be_bytes(bytes[4..].try_into().unwrap()),
+            ],
+            consumed: None,
+        }
+    }
+}
+
 /// Only new effects. No existing intakes are copied or retired during
 /// planning, including when a later observation cannot be represented.
-pub(super) struct Schedule {
-    added: Vec<Intake>,
+pub(super) struct Schedule<'a> {
+    added: &'a mut Vec<Intake>,
     free: u64,
     used: u8,
     cmd: Option<command::Busy>,
@@ -133,15 +148,16 @@ impl Dpc {
     /// Plan CURRENT and CMD_BUSY for a write's fetch at `now`. `cursor`
     /// is the address the fetch left, which CURRENT reports at the end.
     /// [`Self::intake_room`] must have allowed the fetch.
-    pub(super) fn plan_intake(
+    pub(super) fn plan_intake<'a>(
         &self,
         fetched: &[Fetched],
         now: u64,
         work: &texture::Transfer,
         cursor: u32,
         intake_free: u64,
-    ) -> Option<Schedule> {
-        let mut added = Vec::new();
+        added: &'a mut Vec<Intake>,
+    ) -> Option<Schedule<'a>> {
+        added.clear();
         // Held command work keeps its group, however late the write.
         let held = intake_free > self.work_now(now);
         let mut free = intake_free.max(now);
@@ -239,10 +255,10 @@ impl Dpc {
         })
     }
 
-    pub(super) fn commit_intake(&mut self, schedule: Schedule, now: u64) {
+    pub(super) fn commit_intake(&mut self, schedule: Schedule<'_>, now: u64) {
         self.retire_intakes(now);
         debug_assert!(self.intakes.len() + schedule.added.len() <= MAX_INTAKES);
-        self.intakes.extend(schedule.added);
+        self.intakes.extend(schedule.added.drain(..));
         self.intake_free = schedule.free;
         self.intake_used = schedule.used;
         if let Some(cmd) = schedule.cmd {
@@ -489,6 +505,38 @@ mod tests {
         ticks
             .map(|tick| dpc.read(8, GuestTime::from_ticks(tick)).unwrap())
             .collect()
+    }
+
+    #[test]
+    fn a_refill_waits_for_the_triangle_spanning_the_fetch_groups() {
+        let mut dp = Dpc {
+            output: RdpOutput::Host,
+            ..Dpc::default()
+        };
+        let mut words = [0; 36];
+        words[0] = 0x0800_0000_0000_0000; // four doublewords
+        words[3] = 0x2900_0000_0000_0000; // coefficient, not SyncFull
+        words[4] = 0x2700_0000_0000_0000; // PipeSync
+        words[31] = 0x0800_0000_0000_0000;
+        words[35] = 0x2400_0000_0000_0000; // incomplete rectangle
+        assert!(write(&mut dp, 4, 24, 0, &words));
+        assert_eq!(reads(&dp, 60..61), [24]);
+        assert_eq!(status(&dp, 60) & 0x40, 0);
+
+        // The second END finishes the first triangle, then issues PipeSync
+        // and 26 NoOps. The next triangle starts at +183 (4 + 75 + 26*4).
+        // Fetch group one ends in its middle at byte 264, so the next
+        // doubleword arrives at +239, one intake latency after +183.
+        let now = 100;
+        assert!(write(&mut dp, 4, 288, now, &words));
+        assert_eq!(
+            reads(&dp, now + 238..now + 244),
+            [264, 272, 272, 280, 280, 288]
+        );
+        // CMD_BUSY ends four ticks after the last framed word at +241.
+        // The rectangle header advanced CURRENT but cannot extend that tail.
+        assert_eq!(status(&dp, now + 244) & 0x40, 0x40);
+        assert_eq!(status(&dp, now + 245) & 0x40, 0);
     }
 
     #[test]

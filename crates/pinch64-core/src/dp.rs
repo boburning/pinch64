@@ -161,28 +161,22 @@ fn state_only(opcode: u32) -> bool {
     )
 }
 
-/// The first doubleword of each complete command formed by a DPC write.
-/// An already-started command takes its header from the partial capture.
-fn framed_headers<'a>(
+/// Complete commands and the fetched words they consume. A partial
+/// command supplies its earlier header and needs only the remaining words.
+/// Planning writes the issue time into each such word.
+fn framed_commands<'a>(
     partial: &[u32],
-    data: &'a [[u8; 8]],
-) -> impl Iterator<Item = [u32; 2]> + use<'a> {
-    let mut partial_words = partial.len() / 2;
-    let mut partial_header = partial.first_chunk::<2>().copied();
-    let mut offset = 0;
+    mut data: &'a mut [intake::Fetched],
+) -> impl Iterator<Item = ([u32; 2], &'a mut [intake::Fetched])> + use<'a> {
+    let mut prefix = partial
+        .first_chunk::<2>()
+        .map(|&header| (header, partial.len() / 2));
     std::iter::from_fn(move || {
-        let header = match partial_header.take() {
-            Some(header) => header,
-            None => {
-                let bytes = data.get(offset)?;
-                [
-                    u32::from_be_bytes(bytes[..4].try_into().unwrap()),
-                    u32::from_be_bytes(bytes[4..].try_into().unwrap()),
-                ]
-            }
-        };
-        offset += command_doublewords(header[0] >> 24 & 63) - std::mem::take(&mut partial_words);
-        (offset <= data.len()).then_some(header)
+        let (header, previous) = prefix.unwrap_or((data.first()?.words, 0));
+        let count = command_doublewords(header[0] >> 24 & 63) - previous;
+        let command = data.split_off_mut(..count)?;
+        prefix = None;
+        Some((header, command))
     })
 }
 
@@ -508,6 +502,22 @@ impl Cursor {
     }
 }
 
+/// Only capacity is reused between DPC writes. A refusal drops the buffers
+/// without committing the scheduled intakes or the incoming page maps.
+#[derive(Default)]
+struct WriteBuffers {
+    added: Vec<intake::Intake>,
+    fetched: Vec<intake::Fetched>,
+    incoming: RdpFootprint,
+}
+
+impl Clone for WriteBuffers {
+    fn clone(&self) -> Self {
+        // Only the live footprint and committed intakes belong in a snapshot.
+        Self::default()
+    }
+}
+
 #[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Dpc {
     cursor: Cursor,
@@ -549,6 +559,8 @@ pub(crate) struct Dpc {
     /// considered: the RDRAM the unpublished commands may touch. Host
     /// bookkeeping that the digest leaves out.
     footprint: RdpFootprint,
+    #[serde(skip)]
+    buffers: Option<Box<WriteBuffers>>,
     /// A deferred submission must be published before a refused access retries.
     publish_requested: bool,
     /// FREEZE's hold on work scheduled before it set.
@@ -823,33 +835,36 @@ impl Dpc {
         // Read the whole transfer before any effect so a failing fetch leaves none.
         // The planned cursor also carries any pending transfer it promoted, even
         // one that fetches nothing.
-        let mut data = Vec::new();
-        let mut fetched = Vec::new();
+        let mut buffers = self.buffers.take().unwrap_or_default();
+        let WriteBuffers {
+            added,
+            fetched,
+            incoming,
+        } = &mut *buffers;
         let deferred = self.stage == OutputStage::Deferred;
         if !freeze {
             loop {
                 let pending = cursor.start_pending;
                 let Some(address) = cursor.next() else { break };
                 let promoted = pending && !cursor.start_pending;
-                fetched.push(intake::Fetched {
-                    address,
-                    begins: std::mem::take(&mut begins) || promoted,
-                    consumed: None,
-                });
                 // Deferred commands may write the command memory: publish them
                 // before this fetch reads it.
-                let fetched = address as usize..address as usize + 8;
-                if deferred && !xbus && self.footprint.blocks(&fetched, Access::Read) {
+                let range = address as usize..address as usize + 8;
+                if deferred && !xbus && self.footprint.blocks(&range, Access::Read) {
                     self.publish_requested = true;
                     return false;
                 }
-                match fetch(address, xbus) {
-                    Some(bytes) => data.push(bytes),
-                    None => return false,
-                }
+                let Some(bytes) = fetch(address, xbus) else {
+                    return false;
+                };
+                fetched.push(intake::Fetched::new(
+                    address,
+                    std::mem::take(&mut begins) || promoted,
+                    bytes,
+                ));
             }
         }
-        let capture_size = self.captured_doublewords + self.partial.len() / 2 + data.len();
+        let capture_size = self.captured_doublewords + self.partial.len() / 2 + fetched.len();
         if deferred && capture_size > CAPTURE_DOUBLEWORDS {
             // The earlier capture must drain before this write commits.
             self.publish_requested = true;
@@ -865,7 +880,7 @@ impl Dpc {
             return false;
         }
         let shift = |tick| thaw.map_or(tick, |thaw| thaw.shift(tick));
-        let Some(plan) = self.plan(&data, time, scanout, shift(self.load_through)) else {
+        let Some(plan) = self.plan(fetched, time, scanout, shift(self.load_through)) else {
             return false;
         };
         let transfers = fetched
@@ -874,28 +889,20 @@ impl Dpc {
             .count();
         if !self.intake_room(fetched.len(), transfers, time.ticks())
             || !self.tmem_room(plan.uploads.len())
-            || !(plan.starts.is_empty() || self.cmd_room())
+            || (plan.cmd_through != 0 && !self.cmd_room())
         {
             return false;
-        }
-        // Each fetched doubleword is taken when its command starts.
-        let mut owed = self.partial.len() / 2;
-        let mut taken = fetched.iter_mut();
-        for (header, &start) in framed_headers(&self.partial, &data).zip(&plan.starts) {
-            let doublewords = command_doublewords(header[0] >> 24 & 63) - std::mem::take(&mut owed);
-            for doubleword in taken.by_ref().take(doublewords) {
-                doubleword.consumed = Some(start);
-            }
         }
         // A late refill or the CMD_BUSY tail may exceed guest time even
         // when the commands themselves finish in time. Check before any
         // publication decision or guest-visible change.
         let Some(intake) = self.plan_intake(
-            &fetched,
+            fetched,
             time.ticks(),
             &plan,
             cursor.current,
             shift(self.intake_free),
+            added,
         ) else {
             return false;
         };
@@ -913,7 +920,7 @@ impl Dpc {
             }
             #[cfg(feature = "rdp-output-window")]
             Completion::Window(window) => {
-                if !self.accept_during_draw(&data, window) {
+                if !self.accept_during_draw(fetched, window) {
                     return false;
                 }
                 None
@@ -921,58 +928,47 @@ impl Dpc {
             #[cfg(not(feature = "rdp-output-window"))]
             Completion::Never(_) => None,
         };
-        // The RDRAM every unpublished command may touch once this write's
-        // commands join them, while deferral is available.
-        let footprint = deferral
-            .filter(|_| rdram_access || deferred)
-            .map(|deferral| {
-                let mut incoming = RdpFootprint::new(deferral.ram_bytes);
-                let mut registers = self.state.image_registers();
-                for header in framed_headers(&self.partial, &data) {
-                    registers.observe(header, &mut incoming);
-                }
-                incoming
-            });
-        // The host shares a renderer pass across submissions on the strength
-        // of this check, so deferred output must never meet an RDRAM-effecting
-        // write without it: every path without deferral publishes first.
+        // The host shares renderer passes on the strength of the feedback
+        // check below. Paths without deferral publish the earlier work first.
         debug_assert!(
-            !(deferred && rdram_access && footprint.is_none()),
+            !(deferred && rdram_access && deferral.is_none()),
             "an RDRAM-effecting DPC write joined deferred output without a feedback check"
         );
-        // Feedback between deferred and incoming commands needs the
-        // publication boundary immediate output has between them.
-        if deferred
-            && footprint
-                .as_ref()
-                .is_some_and(|incoming| self.footprint.feeds(incoming))
-        {
-            self.publish_requested = true;
-            return false;
-        }
-        let footprint = footprint.map(|mut incoming| {
-            if deferred {
-                incoming.extend(&self.footprint);
-            }
-            incoming
-        });
         if rdram_access || deferred {
+            if let Some(deferral) = deferral {
+                incoming.clear_for(deferral.ram_bytes);
+                // State changes commit below. Only an effect in this transfer
+                // needs the image state at that point in the command stream.
+                if rdram_access {
+                    let mut registers = self.state.image_registers();
+                    for (header, _) in framed_commands(&self.partial, fetched) {
+                        registers.observe(header, incoming);
+                    }
+                    if deferred && self.footprint.feeds(incoming) {
+                        self.publish_requested = true;
+                        return false;
+                    }
+                }
+                if deferred {
+                    // Even a state-only write can regroup earlier image bounds.
+                    incoming.extend(&self.footprint);
+                }
+                std::mem::swap(&mut self.footprint, incoming);
+            }
             // Keep the undrained capture well inside its budget and every
             // transfer still in flight clear of the commands.
             let room = !self.capture.incomplete && capture_size <= CAPTURE_DOUBLEWORDS / 2;
             let defer = room
-                && deferral
-                    .zip(footprint.as_ref())
-                    .is_some_and(|(deferral, footprint)| {
-                        deferral.ram_bytes == footprint.ram_bytes()
-                            && deferral
-                                .dma
-                                .iter()
-                                .flatten()
-                                .all(|&(start, bytes, access)| {
-                                    !footprint.blocks_span(start, bytes, access)
-                                })
-                    });
+                && deferral.is_some_and(|deferral| {
+                    deferral.ram_bytes == self.footprint.ram_bytes()
+                        && deferral
+                            .dma
+                            .iter()
+                            .flatten()
+                            .all(|&(start, bytes, access)| {
+                                !self.footprint.blocks_span(start, bytes, access)
+                            })
+                });
             self.stage = if defer {
                 OutputStage::Deferred
             } else {
@@ -980,9 +976,6 @@ impl Dpc {
                     tail_owed: submitter == Submitter::Cpu,
                 }
             };
-            if let Some(footprint) = footprint {
-                self.footprint = footprint;
-            }
         }
         if deferred && rdram_access {
             self.capture
@@ -1019,8 +1012,15 @@ impl Dpc {
         self.load_through = plan.through;
         self.syncs.extend(plan.syncs);
         self.tmem.extend(plan.uploads);
-        for bytes in data {
-            self.receive(bytes);
+        for word in fetched.iter() {
+            self.receive(word.words);
+        }
+        // Retain small transfers, including a complete triangle. Large
+        // lists still grow normally but leave no large reservation behind.
+        const RETAIN_DOUBLEWORDS: usize = 32;
+        if added.capacity() <= RETAIN_DOUBLEWORDS && fetched.capacity() <= RETAIN_DOUBLEWORDS {
+            fetched.clear();
+            self.buffers = Some(buffers);
         }
         if pipe_before != self.pipe_busy() || clear_pipe_counter {
             self.pipe_accumulated = if clear_pipe_counter { 0 } else { pipe_total };
@@ -1033,7 +1033,11 @@ impl Dpc {
     }
 
     #[cfg(feature = "rdp-output-window")]
-    fn accept_during_draw(&self, data: &[[u8; 8]], window: &mut DrawWindow<'_>) -> bool {
+    fn accept_during_draw(
+        &self,
+        data: &mut [intake::Fetched],
+        window: &mut DrawWindow<'_>,
+    ) -> bool {
         if self.stage != (OutputStage::Pending { tail_owed: false })
             || self.capture.incomplete
             || self.captured_doublewords + self.partial.len() / 2 + data.len() > CAPTURE_DOUBLEWORDS
@@ -1045,7 +1049,7 @@ impl Dpc {
             .dirty
             .as_ref()
             .map(|_| RdpDrawRegisters::new(&self.state));
-        for header in framed_headers(&self.partial, data) {
+        for (header, _) in framed_commands(&self.partial, data) {
             let opcode = header[0] >> 24 & 63;
             if draws(opcode) {
                 if joined
@@ -1074,17 +1078,22 @@ impl Dpc {
         true
     }
 
-    fn receive(&mut self, bytes: [u8; 8]) {
+    fn receive(&mut self, [high, low]: [u32; 2]) {
         self.pipe_open = true;
-        let [high, low] = [0, 4]
-            .map(|at| u32::from_be_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]));
-        self.partial.extend([high, low]);
-        let opcode = self.partial[0] >> 24 & 0x3f;
+        let opcode = self.partial.first().copied().unwrap_or(high) >> 24 & 0x3f;
         let doublewords = command_doublewords(opcode);
-        if self.partial.len() < doublewords * 2 {
-            return;
-        }
-        let command = std::mem::take(&mut self.partial).into_boxed_slice();
+        let command: RdpCommand = if doublewords == 1 && self.partial.is_empty() {
+            Box::new([high, low])
+        } else {
+            if self.partial.is_empty() {
+                self.partial.reserve_exact(doublewords * 2);
+            }
+            self.partial.extend([high, low]);
+            if self.partial.len() < doublewords * 2 {
+                return;
+            }
+            std::mem::take(&mut self.partial).into_boxed_slice()
+        };
         self.state.record(&command);
         if opcode == SYNC_FULL {
             self.pipe_open = false;
@@ -1902,6 +1911,73 @@ mod tests {
         dp.advance(m.cpu.time);
         assert!(dp.interrupt_pending());
         assert_eq!(dp.next_due(), None);
+    }
+
+    #[test]
+    fn split_triangle_coefficients_survive_a_failed_fetch_and_restore() {
+        use super::{RdpOutput, Submitter};
+        use crate::{Machine, Snapshot, VirtualAddress};
+
+        // Shaded, textured triangles take 22 doublewords with Z and 20
+        // without. Depending on the split, the retry fetches 24 to 44
+        // doublewords. The coefficients and the flipped rectangle's
+        // second doubleword look like SyncFull headers.
+        let mut words: Vec<u32> = (0..84).map(|i| 0x2900_0000 | i).collect();
+        words[0] = 0xcf00_0000;
+        words[44] = 0xce00_0000;
+        words.extend([0xe500_4004, 0x0000_1001, 0x2900_0000, 0x0400_0400]);
+        words.extend([0xe900_0000, 0]);
+        let end = words.len() as u32 * 4;
+        let now = GuestTime::from_ticks(40);
+        let submit = |dp: &mut Dpc, limit| {
+            dp.write(
+                4,
+                limit,
+                now,
+                |address, _| {
+                    let pair = words.get(address as usize / 4..)?.first_chunk::<2>()?;
+                    // The failed transfer sees different bytes before running
+                    // off the end. None of those bytes may survive the retry.
+                    if limit > end {
+                        return Some([0xff; 8]);
+                    }
+                    Some(std::array::from_fn(|i| pair[i / 4].to_be_bytes()[i % 4]))
+                },
+                Submitter::Rsp.into(),
+                None,
+            )
+        };
+        for cut in 1..22 {
+            let mut dp = Dpc {
+                output: RdpOutput::Host,
+                ..Dpc::default()
+            };
+            assert!(submit(&mut dp, cut * 8));
+            assert!(dp.capture.commands.is_empty());
+            assert_eq!(dp.partial, words[..cut as usize * 2]);
+
+            let mut machine = Machine::new(VirtualAddress(0));
+            machine.cpu.time = now;
+            machine.dp = Some(dp);
+            let saved = machine.snapshot_bytes();
+            assert!(!submit(machine.dp.as_mut().unwrap(), end + 8));
+            assert!(machine.snapshot_bytes() == saved);
+            let restored = Snapshot::from_bytes(&saved, &machine).unwrap();
+            let mut retry = machine.dp.take().unwrap();
+            machine.restore_owned(restored);
+            for dp in [&mut retry, machine.dp.as_mut().unwrap()] {
+                assert!(submit(dp, end));
+                assert!(dp.partial.is_empty());
+                assert_eq!(dp.syncs.len(), 1);
+                assert!(!dp.pipe_open);
+                let commands = dp.take_capture().commands;
+                assert_eq!(commands.len(), 4);
+                assert_eq!(&*commands[0], &words[..44]);
+                assert_eq!(&*commands[1], &words[44..84]);
+                assert_eq!(&*commands[2], &words[84..88]);
+                assert_eq!(&*commands[3], &words[88..]);
+            }
+        }
     }
 
     #[cfg(feature = "rdp-output-window")]

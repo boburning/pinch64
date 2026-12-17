@@ -448,6 +448,75 @@ fn deferral_preserves_every_observation() {
     assert_eq!(deferred.state_digest(), immediate.state_digest());
 }
 
+/// Once a batch has published, its pages must stop blocking accesses
+/// even when another batch is already deferred.
+#[test]
+fn new_submissions_forget_published_draws_and_texture_loads() {
+    let mut p = Program::new();
+    let mut draw = IMAGES.to_vec();
+    draw.push(FILL_RECTANGLE);
+    p.submit(&draw);
+    p.submit(&TEXTURE_LOAD);
+    let (first_read, first) = p.lw(COLOR, 4);
+
+    // Neither the CPU read nor a texture load from the published color
+    // page should force the unrelated loads to publish.
+    p.submit(&TEXTURE_LOAD);
+    p.submit(&TEXTURE_LOAD);
+    let (_, again) = p.lw(COLOR, 4);
+    p.submit(&[[0x3d10_0000, COLOR_IMAGE], TEXTURE_LOAD[1]]);
+    let store = p.store(TEXTURE, 0, 1);
+
+    // The new draw uses no texture. Only reading its color must wait.
+    p.submit(&[FILL_RECTANGLE]);
+    p.store(TEXTURE, 0, 2);
+    let (last_read, second) = p.lw(COLOR, 8);
+
+    let mut deferred = p.machine(true);
+    assert_eq!(
+        run(&mut deferred, &p, &mut FakeRenderer::default()),
+        [first_read, store, last_read]
+    );
+    assert_eq!(reg(&deferred, first), 1);
+    assert_eq!(reg(&deferred, again), 1);
+    assert_eq!(reg(&deferred, second), 2);
+
+    let mut immediate = p.machine(false);
+    run(&mut immediate, &p, &mut FakeRenderer::default());
+    assert_eq!(deferred.state_digest(), immediate.state_digest());
+}
+
+/// A state-only transfer between draws keeps the bounds of a connected
+/// color image tight enough to distinguish a read elsewhere on its page.
+#[test]
+fn an_unrelated_read_can_pass_a_bridged_color_image() {
+    let mut p = Program::new();
+    let draw = |offset: u32| [[IMAGES[0][0], COLOR_IMAGE + offset], FILL_RECTANGLE];
+    // With Z disabled, four rows of 16 RGBA16 pixels cover 128 bytes.
+    // The third image bridges the first two, covering 0..384.
+    let mut first = vec![IMAGES[2], [0x2f00_0000, 0]];
+    for offset in [0, 256, 128] {
+        first.extend(draw(offset));
+    }
+    p.submit(&first);
+    p.submit(&[[0x3700_0000, 0]]); // Set Fill Color, no draw.
+    // Continue the first image up to 512, with three other images on
+    // the page. The word at 2048 is outside all four images.
+    let mut next = Vec::new();
+    for offset in [384, 768, 1152, 1536] {
+        next.extend(draw(offset));
+    }
+    p.submit(&next);
+    let (_, clear) = p.lw(COLOR, 2048);
+    let (read, _) = p.lw(COLOR, 12);
+
+    let mut deferred = p.machine(true);
+    let report = run_once(&mut deferred, p.here());
+    assert_eq!(report.exit, ExecutionExit::RdpOutputPending);
+    assert_eq!(report.retired, read);
+    assert_eq!(reg(&deferred, clear), 0);
+}
+
 /// A later submission's texture load from pages an earlier deferred draw
 /// writes is published separately, as immediate output is: the renderer
 /// checks such feedback only against the declared texture base.
