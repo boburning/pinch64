@@ -2404,9 +2404,10 @@ resident Count read. The stored stamp trails that read by 2–3 Count
 across issue phases, so the path takes five clocks. With the store's
 extra clock described above, one clock for the read and two for ERET
 fit. The alternative split would take six clocks, a constant three
-Count. This assumes that the CTR1 store interlock also holds in the
-handler and that the costs are fixed. A `count_refill` test replays
-the tail.
+Count. No MTC0 lies between the stamps. This assumes that the CTR1
+store interlock also holds in the handler and that the costs are fixed.
+Without the store's clock the alternative would fit instead. Isolated
+ERET latency stays unqualified. A `count_refill` test replays the tail.
 
 On cartridge an unusable COP1 or COP2 delivers CpU without retiring.
 The first handler instruction waits four clocks. In the pinned JustFire
