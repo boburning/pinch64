@@ -111,6 +111,8 @@ pub struct RunOptions<'a> {
     pub sd_card_out: Option<&'a Path>,
     /// A new file for the fetched code lines and cartridge loads, as JSON lines.
     pub code_record: Option<&'a Path>,
+    /// Name the CPU store behind each recorded word (needs `code_record`).
+    pub code_stores: bool,
     pub format: Format,
 }
 
@@ -509,7 +511,9 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     if options.ai_activity {
         session.enable_ai_activity();
     }
-    if options.code_record.is_some() {
+    if options.code_stores {
+        session.enable_code_store_record();
+    } else if options.code_record.is_some() {
         session.enable_code_record();
     }
     #[cfg(feature = "native-rsp")]
@@ -795,7 +799,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
 
     let code_record = options.code_record.map(|path| {
         let record = session.take_code_record().expect("enabled at boot");
-        let written = match write_code_record(path, &record) {
+        let written = match write_code_record(path, &record, options.code_stores) {
             Ok(()) => true,
             Err(error) => {
                 problems.push(format!("--code-record {}: {error}", path.display()));
@@ -1127,6 +1131,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                     "loads": record.loads.len(),
                     "dropped": record.dropped,
                     "written": written,
+                    "stores": options.code_stores,
                 });
             }
             if let Some(sha256) = input_sha256 {
@@ -1334,14 +1339,20 @@ fn save_board(session: &CartridgeSession) -> Option<(&'static str, &[u8])> {
 
 /// One JSON object per line in guest-tick order, a load before a fill at
 /// the same tick. Addresses are `0x` hex as in the report's `memory`; line
-/// bytes are lowercase hex. A failed write removes the file this run created.
-fn write_code_record(path: &Path, record: &pinch64_core::CodeRecord) -> std::io::Result<()> {
+/// bytes are lowercase hex. With `stores`, each line also lists the PC of the
+/// store behind each word, or `null`. A failed write removes the file this
+/// run created.
+fn write_code_record(
+    path: &Path,
+    record: &pinch64_core::CodeRecord,
+    stores: bool,
+) -> std::io::Result<()> {
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
     let file = options.open(path)?;
-    let written = write_code_entries(&file, record).and_then(|()| file.sync_all());
+    let written = write_code_entries(&file, record, stores).and_then(|()| file.sync_all());
     if written.is_err() {
         drop(file);
         let _ = std::fs::remove_file(path);
@@ -1352,6 +1363,7 @@ fn write_code_record(path: &Path, record: &pinch64_core::CodeRecord) -> std::io:
 fn write_code_entries(
     file: &std::fs::File,
     record: &pinch64_core::CodeRecord,
+    stores: bool,
 ) -> std::io::Result<()> {
     use std::io::Write;
     let mut out = std::io::BufWriter::new(file);
@@ -1375,11 +1387,15 @@ fn write_code_entries(
     for (_, is_line, index) in order {
         let json = if is_line {
             let line = &record.lines[index];
-            serde_json::json!({"line": {
+            let mut json = serde_json::json!({"line": {
                 "ticks": line.at.ticks(),
                 "physical": hex32(line.physical.0),
                 "bytes": lower_hex(&line.bytes),
-            }})
+            }});
+            if stores {
+                json["line"]["stores"] = line.stores.map(|pc| pc.map(hex32)).into();
+            }
+            json
         } else {
             let load = &record.loads[index];
             serde_json::json!({"load": {

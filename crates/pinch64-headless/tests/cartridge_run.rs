@@ -3359,7 +3359,8 @@ fn the_code_record_names_the_boot_load_and_the_lines_that_ran() {
         lines
             .iter()
             .all(|line| hex_u32(&line["physical"]).is_multiple_of(32)
-                && line["bytes"].as_str().unwrap().len() == 64)
+                && line["bytes"].as_str().unwrap().len() == 64
+                && line.get("stores").is_none())
     );
     assert_eq!(
         json["code_record"],
@@ -3368,6 +3369,7 @@ fn the_code_record_names_the_boot_load_and_the_lines_that_ran() {
             "loads": loads.len(),
             "dropped": 0,
             "written": true,
+            "stores": false,
         })
     );
     #[cfg(unix)]
@@ -3376,6 +3378,78 @@ fn the_code_record_names_the_boot_load_and_the_lines_that_ran() {
         let mode = std::fs::metadata(&record).unwrap().permissions().mode();
         assert_eq!(mode & 0o077, 0, "{mode:o}");
     }
+}
+
+/// Physical address the payload builds its last loop at, past the payload.
+const BUILT: u32 = 0x2000;
+
+#[test]
+fn code_stores_name_the_cpu_store_behind_built_code_and_none_for_loaded_code() {
+    let scratch = Scratch::new("code-stores");
+    // Draw, start the VI, then write `beq zero, zero, self; nop` to cached
+    // RDRAM, write the line back and jump to it.
+    let mut code = [cpu_fill_green(), video()].concat();
+    code.extend([0x3c08_8000, 0x3508_0000 | BUILT]); // t0 = KSEG0 BUILT
+    code.extend(store(0, IDLE[0]));
+    let first_store = 0x8000_0000 | (SEGMENT + 4 * (code.len() as u32 - 1));
+    code.extend(store(4, IDLE[1]));
+    let second_store = first_store + 12;
+    code.extend([0xbd19_0000, 0x0100_0008, 0]); // cache 0x19, 0(t0); jr t0
+    let rom = scratch.file("built.z64", &image(&code, &[]));
+    let record = scratch.0.join("code.jsonl");
+    let record_arg = record.to_str().unwrap();
+    let (output, json) = run_json(
+        &rom,
+        &[
+            "--fields",
+            "2",
+            "--code-record",
+            record_arg,
+            "--code-stores",
+        ],
+    );
+    assert!(output.status.success(), "{json}");
+    assert_eq!(json["code_record"]["stores"], true);
+    let lines: Vec<Value> = std::fs::read_to_string(&record)
+        .unwrap()
+        .lines()
+        .filter_map(|line| {
+            serde_json::from_str::<Value>(line)
+                .unwrap()
+                .get("line")
+                .cloned()
+        })
+        .collect();
+    let built = lines
+        .iter()
+        .find(|line| hex_u32(&line["physical"]) == BUILT)
+        .unwrap_or_else(|| panic!("{lines:?}"));
+    let mut expected = vec![Value::Null; 8];
+    expected[0] = format!("0x{first_store:08X}").into();
+    expected[1] = format!("0x{second_store:08X}").into();
+    assert_eq!(built["stores"], Value::from(expected), "{built}");
+    // The payload arrived by PI DMA, so no CPU store wrote its lines.
+    let payload: Vec<&Value> = lines
+        .iter()
+        .filter(|line| (SEGMENT..PAYLOAD_END).contains(&hex_u32(&line["physical"])))
+        .collect();
+    assert!(!payload.is_empty());
+    for line in payload {
+        assert_eq!(line["stores"], Value::from(vec![Value::Null; 8]), "{line}");
+    }
+}
+
+#[test]
+fn code_stores_need_a_code_record() {
+    let scratch = Scratch::new("code-stores-alone");
+    let rom = scratch.file("green.z64", &green_image());
+    let output = Command::new(env!("CARGO_BIN_EXE_pinch64"))
+        .args(["cartridge", "run", "--fields", "1", "--code-stores"])
+        .arg(&rom)
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("--code-record"));
 }
 
 #[test]
