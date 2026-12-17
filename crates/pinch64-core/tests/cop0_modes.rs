@@ -7,6 +7,7 @@ use pinch64_core::{
 const KERNEL: VirtualAddress = VirtualAddress(0xffff_ffff_a000_1000);
 const GENERAL: VirtualAddress = VirtualAddress(0xffff_ffff_8000_0180);
 const USER: u32 = 0x10;
+const RESERVED_KSU: u32 = 0x18;
 const SUPERVISOR: u32 = 8;
 const RE: u32 = 1 << 25;
 
@@ -72,6 +73,22 @@ fn run(machine: &mut Machine, instruction_budget: u64) -> RunReport {
         stop_at: None,
         event_at: None,
     })
+}
+
+#[test]
+fn reserved_ksu_applies_user_reverse_endian_on_return() {
+    // Effective user mode swaps the fetch lanes, then LW reads word 1.
+    let mut machine = load(
+        RESERVED_KSU | RE,
+        0x4000,
+        true,
+        &[0x8c22_0000, 0x3401_5000], // lw v0, 0(at) and ori at, zero, $5000
+    );
+    machine
+        .record_test_write(PhysicalAddress(0x3007), 42)
+        .unwrap();
+    assert_eq!(run(&mut machine, 2).retired, 2);
+    assert_eq!(machine.observe_cpu().register(2), Some(42));
 }
 
 #[test]
@@ -451,15 +468,17 @@ fn user_and_supervisor_routes_use_their_selected_tlb_segments() {
 #[test]
 fn protected_fetch_precedes_tlb_and_refill_uses_the_faulting_address_mode() {
     let blocked = 0xffff_ffff_c000_4000;
-    let mut user = load(USER, blocked, true, &[0]);
-    assert_eq!(
-        run(&mut user, 1).exit,
-        ExecutionExit::AddressErrorDelivered {
-            address: VirtualAddress(blocked),
-            access: Access::Fetch,
-        }
-    );
-    assert_eq!(user.observe_cpu().pc, GENERAL);
+    for ksu in [USER, RESERVED_KSU] {
+        let mut user = load(ksu, blocked, true, &[0]);
+        assert_eq!(
+            run(&mut user, 1).exit,
+            ExecutionExit::AddressErrorDelivered {
+                address: VirtualAddress(blocked),
+                access: Access::Fetch,
+            }
+        );
+        assert_eq!(user.observe_cpu().pc, GENERAL);
+    }
 
     for (status, target, vector) in [
         (USER | 0x80, 0x4000, 0xffff_ffff_8000_0000), // KX does not select the user vector
@@ -840,6 +859,24 @@ fn mixed_cop0_reads_preserve_privilege_order_and_wide_status() {
     const CU3: u32 = 1 << 31;
     for (status, word, exit, result) in [
         (USER, MFC, ExecutionExit::Cop0UnusableDelivered, None),
+        (
+            RESERVED_KSU,
+            MFC,
+            ExecutionExit::Cop0UnusableDelivered,
+            None,
+        ),
+        (
+            RESERVED_KSU | CU0 | (1 << 6), // SX does not enable DMFC0.
+            DMFC,
+            ExecutionExit::ReservedInstructionDelivered { word: DMFC },
+            None,
+        ),
+        (
+            RESERVED_KSU | CU0 | (1 << 5),
+            DMFC,
+            ExecutionExit::BudgetExhausted,
+            Some(0x1000_0038),
+        ),
         (USER, DMFC, ExecutionExit::Cop0UnusableDelivered, None),
         (
             USER | CU0,

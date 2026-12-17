@@ -1152,11 +1152,20 @@ memory. EPC retains all 64 bits through MTC0/DMTC0, sign-extends its low
 word on MFC0, and reads in full on DMFC0. The handler can return to
 extended code via ERET.
 
-Status.KSU selects kernel, supervisor or user mode. EXL or ERL gives
-kernel access during a handler. ERET resumes with the resulting effective
-mode after clearing the relevant level. Status.RE selects reverse endian
-for user mode. Aligned RDRAM fetch and data paths check the original
-virtual address before translating and steering the physical lane with
+Status.KSU selects kernel, supervisor or user mode. Preserve the reserved
+encoding 3 on writes and exception entry. In the
+[Accu64 ID 1529 NTSC probes](https://github.com/rcombs/Accu64/blob/8099593ea067c76bcd0ee2c6c8698fc68bd07abf/docs/qualification/cpu.md#L1508-L1533),
+cached mapped code continued after the write, but a KSEG0 LW raised AdEL.
+The probes check the low 32 bits of BadVAddr and do not distinguish user
+from supervisor mode. Pinch64 follows the
+[ares mode decoder](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cpu/context.cpp#L1-L45)
+and uses user rules for encoding 3, including UX and RE. EXL or ERL gives
+kernel access for any KSU. ERET resumes with the resulting effective mode
+after clearing the relevant level.
+
+Status.RE selects reverse endian for user mode. Aligned RDRAM fetch and
+data paths check the original virtual address before translating and
+steering the physical lane with
 `address XOR (8 - width)`. The existing byte order within each aligned
 value and the underlying cache bytes stay big-endian. This covers word
 fetches, aligned integer and COP1 data, and cached linked transfers.
