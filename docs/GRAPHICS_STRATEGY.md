@@ -161,6 +161,45 @@ default and passed the VI fixtures in both modes
 On that host the libretro core in RetroArch 1.22.2 also imports RDRAM
 ([#8](https://github.com/boburning/pinch64/issues/8#issuecomment-7787031736)).
 
+#### Device capability record
+
+This record derives from the pinned paraLLEl-RDP renderer
+([`init_caps`](https://github.com/Themaister/parallel-rdp/blob/1cecd042b2619bc505c12bfdc713808386f2b54d/parallel-rdp/rdp_renderer.cpp)),
+the shim's frontend context and the reflection of all 37 modules in the
+committed [shader bank](../crates/pinch64-rdp/generated/README.md) (SHA-256
+`d3e99b8c…`). The observed paths come from two hosts. Lavapipe is Mesa
+25.2.8 (LLVM 20.1.2), the version of the Ubuntu 24.04 package that `Required` installs at the time of measurement.
+The owner's RX 9070 XT runs AMD's proprietary driver 26.11.2 (LLPC) and
+Vulkan 1.4.359 on Windows. Each path follows from the pinned selection code
+and that device's reported properties. paraLLEl-RDP logs its arithmetic
+choice on lavapipe. Its own startup lines were not captured on the Radeon.
+The selection there is derived, not logged.
+
+| Requirement | Class | Source of the need | Lavapipe | RX 9070 XT |
+| --- | --- | --- | --- | --- |
+| Vulkan 1.1 device | Required | Granite context | 1.4.318 | 1.4.359 |
+| `storageBuffer8BitAccess`, `storageBuffer16BitAccess` | Required; the only features the support check tests | Every RDP compute module | Yes | Yes |
+| 16 storage buffers per compute stage, 17 with `PARALLEL_RDP_UBERSHADER` | Required; not tested before pipeline creation. The Vulkan minimum is 4 | Reflection: `rasterizer` 16, `depth_blend` 15, `ubershader` 17 | 1,000,000 | 2³²−1 |
+| Three descriptor sets, push constants of 48 bytes or less, workgroups of 64 invocations or fewer at native scale | Required; within every Vulkan device's minimum limits | Reflection; `DefaultWorkgroupSize` and 8×8 tiles | Met | Met |
+| Uniform texel buffers of `R8_UINT`, `R16G16B16A16_UINT` and `R32G32B32A32_SINT`, up to 32,768 elements. Storage, sampled and attachment images of `R8G8B8A8_UINT`. Sampled, filtered, blit and attachment images of `R8G8B8A8_UNORM`, with an sRGB view | Required; Vulkan's mandatory format support covers each use | Combiner and gamma lookup tables, span setup, VI passes | Met | Met |
+| One queue family with graphics and compute | Required. Granite's graphics queue serves RDP compute and VI drawing. On a libretro frontend's device the shim also returns that queue as the presentation queue, and Granite requests present support for the frontend's surface | Shim and Granite context | One family | Family 0 (8 queues, present) |
+| Separate async-compute and transfer families | Optional. Granite uses the graphics family when they are absent | Granite queue selection | Not offered | Families 1 and 2 |
+| `shaderInt8` and `shaderInt16` small arithmetic | Optional. The tested equivalent is the 32-bit path. paraLLEl-RDP turns it off on the AMD proprietary and open-source drivers, RADV, NVIDIA, Intel Windows and Qualcomm drivers unless `PARALLEL_RDP_SMALL_TYPES` forces it | `SMALL_TYPES` variants | **On** (logged) | **Off**: the AMD proprietary driver is listed, although it reports both features |
+| Subgroup tile binning | Optional. The tested equivalent is the 32-lane binning variant. It needs basic, vote, ballot and arithmetic operations in compute, `computeFullSubgroups`, a subgroup size range that admits 32, and a subgroup size of 64 or less | `SUBGROUP` variants of `tile_binning_combined` | **Off**: fixed subgroup size 8 | **On** (derived): sizes 32–64, full subgroups |
+| Subgroup depth blend | Optional, and only with super-sampled readback | `SUBGROUP` variants of `depth_blend` and `ubershader` | Off at native scale | Off at native scale |
+| Host import of RDRAM | Optional. The tested equivalent is the upstream mirror | `VK_EXT_external_memory_host` within the caller's alignment | 4 KiB alignment, imported; forced-mirror run also passes | 4 KiB alignment, imported (standalone and RetroArch) |
+
+Each optional choice is exercised in both states by the two hosts, and each
+host passes the same RDP and VI fixtures. Lavapipe in `Required` and the
+Radeon in [#30](https://github.com/boburning/pinch64/issues/30#issuecomment-7778533852)
+together cover small arithmetic on and off, subgroup and 32-lane binning,
+and import and mirror. Untested combinations stay unclaimed: small arithmetic
+with subgroup binning, the ubershader with subgroups, and any other driver.
+A device below 16 storage buffers per stage passes the support check and
+then fails at pipeline creation. No measured device is near that limit, and
+no unsupported-device result has been observed. Super-sampled depth blend is
+not reachable while scale is fixed at 1×.
+
 Start Auto with a qualified device and native guest behavior. Evaluate
 the required profile per candidate, then choose tested optional fast paths
 and a compatible presenter. Keep the frontend's device choice authoritative
@@ -318,10 +357,8 @@ whether an identified CPU or Apple gap earns a scoped prototype. Product
 support, a second shipping backend and changes to default fidelity need
 separate evidence and owner approval.
 
-**Next slice.** Prepare the required/optional capability record for [#8](https://github.com/boburning/pinch64/issues/8)
-from the pinned context, shader bank and shim, then verify it using the same
-authored native-effect/VI case through the ordinary and forced-mirror Vulkan
-paths. Report selected device, enabled path, exact effects and initialization
-or presentation failure at its actual boundary. Keep [#9](https://github.com/boburning/pinch64/issues/9)
+**Next slice.** The [device capability record](#device-capability-record)
+lists the required and optional capabilities and the paths observed on each
+measured host. Keep [#9](https://github.com/boburning/pinch64/issues/9)
 and [#10](https://github.com/boburning/pinch64/issues/10) advancing on renderer
 correctness and measured transfer costs.
