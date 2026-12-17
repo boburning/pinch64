@@ -30,6 +30,11 @@ def line(ticks, physical, data, stores=None):
     return entry
 
 
+def read(ticks, pc, offset, length):
+    return {"read": {"ticks": ticks, "pc": f"0x{pc:08X}",
+                     "cartridge": f"0x{0x1000_0000 + offset:08X}", "length": length}}
+
+
 def only(kind, count=1):
     classes = dict.fromkeys(origin["CLASSES"], 0)
     classes[kind] = count
@@ -37,7 +42,7 @@ def only(kind, count=1):
 
 
 class CodeOrigin(unittest.TestCase):
-    def run_tool(self, entries, image=IMAGE):
+    def run_tool(self, entries, image=IMAGE, *options):
         with tempfile.TemporaryDirectory() as tmp:
             record = Path(tmp) / "code.jsonl"
             record.write_text("".join(json.dumps(entry) + "\n" for entry in entries))
@@ -45,11 +50,12 @@ class CodeOrigin(unittest.TestCase):
             path.write_bytes(image)
             out = io.StringIO()
             with redirect_stdout(out):
-                origin["main"]([str(record), str(path)])
+                origin["main"]([str(record), str(path), *options])
         report = json.loads(out.getvalue())
         self.assertEqual(report["lines"], sum(1 for entry in entries if "line" in entry))
         self.assertEqual(report["loads"], sum(1 for entry in entries if "load" in entry))
         self.stores = report.get("stores")
+        self.inputs = report.get("inputs")
         return report["classes"]
 
     def test_a_covered_line_matches_or_differs_from_its_load(self):
@@ -274,6 +280,48 @@ class CodeOrigin(unittest.TestCase):
     def test_a_record_without_stores_reports_none(self):
         self.run_tool([load(10, 0x1000, 0x400, 0x100), line(20, 0x400, CPU_MADE)])
         self.assertIsNone(self.stores)
+        self.assertIsNone(self.inputs)
+
+    def test_inputs_link_reads_near_a_routine_of_store_pcs(self):
+        entries = [
+            load(10, 0x1000, 0x3000, 0x100),
+            # Stores 0x80 apart form one routine; the third is far away.
+            line(30, 0x400, CPU_MADE, [0x8000_1000] * 6 + [0x8000_1080] * 2),
+            line(30, 0x420, CPU_MADE, [0x8000_9000] * 8),
+            # Reads just before, inside and after the routine, merged by extent.
+            read(20, 0x8000_0F00, 0x1000, 0x10),
+            read(21, 0x8000_1040, 0x1008, 0x20),
+            read(22, 0x8000_1180, 0x1040, 0x8),
+            # Too far from either routine, and an earlier extent.
+            read(23, 0x8000_0EFC, 0x1000, 0x80),
+            read(24, 0x8000_5000, 0x800, 0x10),
+        ]
+        self.run_tool(entries)
+        self.assertEqual(self.inputs, {
+            "window": 0x100, "reads": 5, "read_pcs": 5, "span_bytes": 0x90,
+            "routines": [
+                {"store_pcs": ["0x80001000", "0x80001080"], "words": 8,
+                 "read_pcs": ["0x80000F00", "0x80001040", "0x80001180"], "span_bytes": 0x30,
+                 "extents": [{"cartridge": "0x10001000", "length": 0x28},
+                             {"cartridge": "0x10001040", "length": 0x8}]},
+                {"store_pcs": ["0x80009000"], "words": 8, "read_pcs": [], "span_bytes": 0,
+                 "extents": []},
+            ]})
+        # A smaller window splits the routine and links less.
+        self.run_tool(entries, IMAGE, "--window", "0x40")
+        self.assertEqual([(routine["store_pcs"], routine["read_pcs"])
+                          for routine in self.inputs["routines"]],
+                         [(["0x80009000"], []),
+                          (["0x80001000"], ["0x80001040"]),
+                          (["0x80001080"], ["0x80001040"])])
+
+    def test_reads_need_a_record_with_stores(self):
+        for entries in ([line(20, 0x400, CPU_MADE), read(10, 0x8000_1000, 0, 4)],
+                        [read(10, 0x8000_1000, 0, 4)],
+                        [line(20, 0x400, CPU_MADE, [None] * 8), read(10, 0x8000_1000, 0, 0)]):
+            with self.subTest(entries=entries), self.assertRaises(SystemExit), \
+                    redirect_stderr(io.StringIO()):
+                self.run_tool(entries)
 
     def test_stores_on_some_lines_or_of_the_wrong_shape_are_refused(self):
         for entries in ([line(20, 0x400, CPU_MADE, [None] * 8), line(30, 0x420, CPU_MADE)],

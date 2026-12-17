@@ -990,9 +990,10 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             }
             if let Some((record, written)) = &code_record {
                 println!(
-                    "Code record {} lines {} loads {} dropped{}",
+                    "Code record {} lines {} loads {} reads {} dropped{}",
                     record.lines.len(),
                     record.loads.len(),
+                    record.reads.len(),
                     record.dropped,
                     if *written { "" } else { " not written" }
                 );
@@ -1129,6 +1130,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                 json["code_record"] = serde_json::json!({
                     "lines": record.lines.len(),
                     "loads": record.loads.len(),
+                    "reads": record.reads.len(),
                     "dropped": record.dropped,
                     "written": written,
                     "stores": options.code_stores,
@@ -1367,25 +1369,46 @@ fn write_code_entries(
 ) -> std::io::Result<()> {
     use std::io::Write;
     let mut out = std::io::BufWriter::new(file);
+    #[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
+    enum Entry {
+        Load,
+        Read,
+        Line,
+    }
     // Order small keys rather than whole entries. A stable sort keeps each
-    // list's own order and puts a load before a fill at the same tick, even
-    // if a restore made the record's times step back.
-    let mut order: Vec<(u64, bool, usize)> = record
+    // list's own order and puts a load before a read before a fill at the
+    // same tick, even if a restore made the record's times step back.
+    let mut order: Vec<(u64, Entry, usize)> = record
         .loads
         .iter()
         .enumerate()
-        .map(|(index, load)| (load.at.ticks(), false, index))
+        .map(|(index, load)| (load.at.ticks(), Entry::Load, index))
+        .chain(
+            record
+                .reads
+                .iter()
+                .enumerate()
+                .map(|(index, read)| (read.at.ticks(), Entry::Read, index)),
+        )
         .chain(
             record
                 .lines
                 .iter()
                 .enumerate()
-                .map(|(index, line)| (line.at.ticks(), true, index)),
+                .map(|(index, line)| (line.at.ticks(), Entry::Line, index)),
         )
         .collect();
-    order.sort_by_key(|&(ticks, is_line, _)| (ticks, is_line));
-    for (_, is_line, index) in order {
-        let json = if is_line {
+    order.sort_by_key(|&(ticks, entry, _)| (ticks, entry));
+    for (_, entry, index) in order {
+        let json = if entry == Entry::Read {
+            let read = &record.reads[index];
+            serde_json::json!({"read": {
+                "ticks": read.at.ticks(),
+                "pc": hex32(read.pc),
+                "cartridge": hex32(read.cartridge),
+                "length": read.length,
+            }})
+        } else if entry == Entry::Line {
             let line = &record.lines[index];
             let mut json = serde_json::json!({"line": {
                 "ticks": line.at.ticks(),
