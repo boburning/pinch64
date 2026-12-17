@@ -94,27 +94,42 @@ def output(cmd):
 def retro_run_line(core, debug):
     """Where the symbols put `retro_run`: GDB's source line on Linux, with
     the debug files under `debug`; on Windows the map's entry at the address
-    the DLL exports, with the map at `debug`."""
+    the DLL exports, with the map at `debug`. On Windows every export must sit
+    in the map at its address, and the map's load address must be the DLL's."""
     if core.suffix == ".so":
+        sections = output(["readelf", "-S", str(core)])
+        if ".debug_info" in sections or ".debug_line" in sections:
+            raise ValueError("the packaged core still has debug information")
         line = output([
-            "gdb", "-batch", "-nx", "-iex", f"set debug-file-directory {debug}",
+            "gdb", "-batch", "-nx", "-iex", "set debuginfod enabled off",
+            "-iex", f"set debug-file-directory {debug}",
             "-ex", "info line retro_run", str(core),
         ])
         if "frontend.rs" not in line:
             raise ValueError(f"no source line for retro_run: {line.strip()!r}")
         return line.strip().splitlines()[-1]
     headers = output(["llvm-readobj", "--file-headers", str(core)])
-    exports = output(["llvm-readobj", "--coff-exports", str(core)])
+    exports = re.findall(
+        r"Name: (\S+)\s+RVA: (0x[0-9A-Fa-f]+)",
+        output(["llvm-readobj", "--coff-exports", str(core)]),
+    )
     base = re.search(r"ImageBase: (0x[0-9A-Fa-f]+)", headers)
-    rva = re.search(r"Name: retro_run\s+RVA: (0x[0-9A-Fa-f]+)", exports)
-    if not base or not rva:
+    if not base or "retro_run" not in dict(exports):
         raise ValueError("could not find retro_run in the DLL's exports")
-    address = int(base[1], 16) + int(rva[1], 16)
-    for line in debug.read_text(encoding="utf-8").splitlines():
+    base = int(base[1], 16)
+    text = debug.read_text(encoding="utf-8")
+    load = re.search(r"Preferred load address is ([0-9A-Fa-f]+)", text)
+    if not load or int(load[1], 16) != base:
+        raise ValueError("the map's load address is not the DLL's image base")
+    symbols = {}
+    for line in text.splitlines():
         fields = line.split()
-        if len(fields) >= 3 and fields[1] == "retro_run" and int(fields[2], 16) == address:
-            return line.strip()
-    raise ValueError(f"the map has no retro_run at {address:#x}")
+        if len(fields) >= 3 and re.fullmatch(r"[0-9a-fA-F]{4}:[0-9a-fA-F]{8}", fields[0]):
+            symbols.setdefault(fields[1], {})[int(fields[2], 16)] = line.strip()
+    for name, rva in exports:
+        if base + int(rva, 16) not in symbols.get(name, {}):
+            raise ValueError(f"the map has no {name} at {base + int(rva, 16):#x}")
+    return symbols["retro_run"][base + int(dict(exports)["retro_run"], 16)]
 
 
 def symbols_key(core):
@@ -151,9 +166,13 @@ def check_symbols(package, symbols):
         directory = Path(tmp).resolve()
         (directory / core).write_bytes(core_data)
         build_id = symbols_key(directory / core)
+        if manifest.get("build_id") != build_id:
+            raise ValueError("the package's build_id does not match its core")
+        path = debug_path(core, build_id)
         with zipfile.ZipFile(symbols) as archive:
             record = json.loads(archive.read("SYMBOLS.json"))
-            path = debug_path(core, build_id)
+            if path not in archive.namelist():
+                raise ValueError(f"the symbols archive has no {path} for this core")
             debug = archive.read(path)
         expected = {
             "format": "pinch64-libretro-symbols/v1",
@@ -165,8 +184,6 @@ def check_symbols(package, symbols):
             "debug_file": path,
             "debug_sha256": hashlib.sha256(debug).hexdigest(),
         }
-        if manifest.get("build_id") != build_id:
-            raise ValueError("the package's build_id does not match its core")
         for key, value in expected.items():
             if record.get(key) != value:
                 raise ValueError(f"the symbols archive's {key} does not match the package")

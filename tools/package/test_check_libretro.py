@@ -29,6 +29,11 @@ HEADERS = """  TimeDateStamp: 2020-03-08 23:49:37 (0x5E658271)
   SizeOfImage: 9822208
 """
 EXPORTS = """  Export {
+    Ordinal: 6
+    Name: retro_reset
+    RVA: 0xD2C0
+  }
+  Export {
     Ordinal: 7
     Name: retro_run
     RVA: 0xD2D0
@@ -36,9 +41,9 @@ EXPORTS = """  Export {
 """
 
 
-def tools(exports=EXPORTS):
+def tools(exports=EXPORTS, headers=HEADERS):
     def output(cmd):
-        return HEADERS if "--file-headers" in cmd else exports
+        return headers if "--file-headers" in cmd else exports
     return patch.object(check_libretro, "output", side_effect=output)
 
 
@@ -64,18 +69,45 @@ class WindowsSymbols(unittest.TestCase):
             with tools():
                 line = check_libretro.retro_run_line(Path(DLL), map_file)
             self.assertIn("000000018000d2d0", line)
-            moved = EXPORTS.replace("0xD2D0", "0xD2C0")
+            moved = EXPORTS.replace("0xD2D0", "0xD2E0")
             with tools(moved), self.assertRaisesRegex(ValueError, "no retro_run"):
                 check_libretro.retro_run_line(Path(DLL), map_file)
 
+    def test_every_export_must_be_in_the_map(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            map_file = Path(tmp) / "pinch64_libretro.map"
+            map_file.write_text(MAP.replace("000000018000d2c0", "000000018000d2b0"))
+            with tools(), self.assertRaisesRegex(ValueError, "no retro_reset"):
+                check_libretro.retro_run_line(Path(DLL), map_file)
+
+    def test_load_address_must_be_the_image_base(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            map_file = Path(tmp) / "pinch64_libretro.map"
+            map_file.write_text(MAP.replace("0000000180000000", "0000000140000000"))
+            with tools(), self.assertRaisesRegex(ValueError, "load address"):
+                check_libretro.retro_run_line(Path(DLL), map_file)
+
+
+class LinuxSymbols(unittest.TestCase):
+    def test_key_comes_from_the_build_id_note(self):
+        notes = "  GNU                  0x00000014\tNT_GNU_BUILD_ID\n    Build ID: 58f4a8ca\n"
+        with patch.object(check_libretro, "output", return_value=notes):
+            self.assertEqual(check_libretro.symbols_key(Path("x.so")), "58f4a8ca")
+
+    def test_core_with_debug_information_fails(self):
+        sections = "  [28] .debug_line       PROGBITS\n"
+        with patch.object(check_libretro, "output", return_value=sections), \
+                self.assertRaisesRegex(ValueError, "debug information"):
+            check_libretro.retro_run_line(Path("x.so"), Path("debug"))
+
 
 class CheckSymbols(unittest.TestCase):
-    def archives(self, tmp, record_changes=(), path=None):
+    def archives(self, tmp, record_changes=(), path=None, manifest_id=KEY):
         core = b"MZ core"
         package = Path(tmp) / "package.zip"
         with zipfile.ZipFile(package, "w") as archive:
             archive.writestr("MANIFEST.json", json.dumps({
-                "target": "x86_64-pc-windows-msvc", "commit": "c" * 40, "build_id": KEY,
+                "target": "x86_64-pc-windows-msvc", "commit": "c" * 40, "build_id": manifest_id,
             }))
             archive.writestr(DLL, core)
         path = path or f"{DLL}/{KEY}/pinch64_libretro.map"
@@ -105,14 +137,22 @@ class CheckSymbols(unittest.TestCase):
             self.check()
 
     def test_mismatches_fail(self):
-        for change in (("commit", "d" * 40), ("build_id", "0" * 14), ("target", "x")):
+        for change in (
+            ("commit", "d" * 40), ("build_id", "0" * 14), ("target", "x"),
+            ("format", "x"), ("core", "x"), ("debug_sha256", "0" * 64),
+            ("debug_file", "x.map"),
+        ):
             with self.subTest(change[0]), self.assertRaisesRegex(ValueError, change[0]):
                 self.check([change])
 
     def test_map_filed_under_another_key_fails(self):
         other = f"{DLL}/00000000{KEY[8:]}/pinch64_libretro.map"
-        with self.assertRaises(KeyError):
+        with self.assertRaisesRegex(ValueError, "has no"):
             self.check([("debug_file", other)], path=other)
+
+    def test_manifest_build_id_must_match_the_core(self):
+        with self.assertRaisesRegex(ValueError, "package's build_id"):
+            self.check(manifest_id="0" * 14)
 
 
 if __name__ == "__main__":

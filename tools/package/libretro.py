@@ -61,7 +61,9 @@ PACKAGE_ARGS = ["-p", "pinch64-libretro", "--features", "rdp"]
 # path maps, then reach proc macros and build scripts too. build() checks
 # that the host is the target. On Windows lld would derive the DLL's PDB
 # signature from a hash of the PDB, which holds build paths, so the DLL keeps
-# /DEBUG:NONE and its symbols are the linker map.
+# /DEBUG:NONE and its symbols are the linker map. Windows also builds without
+# --target, so both hosts use one layout and the linker flags reach every
+# artifact the same way.
 SYMBOL_ARGS = [] if WINDOWS else [
     "--config", 'profile.release.debug="line-tables-only"',
     "--config", 'profile.release.strip="none"',
@@ -711,18 +713,18 @@ def main():
             (other / "out").mkdir()
             if source:
                 source_out, _, registry, module_commit = source
-                _, second, _, second_symbols = package_from_source(
+                second_out, second, _, second_symbols = package_from_source(
                     source_out, registry, module_commit, commit, epoch,
                     other / "elsewhere/b", other / "out",
                 )
             else:
-                (_, second, _, second_symbols), _ = package(
+                (second_out, second, _, second_symbols), _ = package(
                     repo, commit, epoch, other / "elsewhere/b", other / "out"
                 )
             if second != digest:
                 raise Failure(
                     f"not reproducible: second build sha256 {second}; "
-                    + first_difference(out, other / "out" / out.name)
+                    + first_difference(out, second_out)
                     + "; symbols: "
                     + first_difference(symbols[0], second_symbols[0])
                 )

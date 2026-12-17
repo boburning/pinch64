@@ -180,7 +180,8 @@ does not run a game, initialize Vulkan or check the frontend's save path.
    (`profile.release.debug="line-tables-only"`) for the separate symbols.
    The build names no `--target`, so that the path maps below also reach the
    proc macros and build scripts: with debug information the core otherwise
-   depends on where the proc-macro crates were built. The Windows build
+   depends on where the proc-macro crates were built. Windows omits it too,
+   for one layout on both hosts. The Windows build
    uses clang-cl with C++ exceptions and prefix maps and lld-link with
    `/Brepro`, `/DEBUG:NONE` and `/MAP`. lld derives a DLL's PDB signature
    from a hash of the PDB, which holds absolute object and temporary paths,
@@ -265,7 +266,10 @@ does not run a game, initialize Vulkan or check the frontend's save path.
    `check_libretro.py PACKAGE --symbols SYMBOLS` checks that a symbols archive
    belongs to the package, is filed under the key it reads from the core
    (`readelf` on Linux, `llvm-readobj` on Windows), and locates `retro_run`
-   with it: with GDB on Linux, and on Windows at the address the DLL exports.
+   with it: with GDB on Linux, after checking that the core itself has no
+   debug information, and on Windows at the address the DLL exports. On
+   Windows every export must sit in the map at its address and the map's load
+   address must be the DLL's image base; the map holds no key of its own.
 6. With `--source`, also writes `pinch64-<commit>-source.tar.gz`, the
    corresponding source of the core. Its entries are sorted, dated at the
    commit time and owned by root, and the gzip header carries the same time.
