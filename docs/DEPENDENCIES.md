@@ -677,12 +677,34 @@ commit when pinned). The submodule checkout stays at the export's pinned tree.
   llvmpipe with Mesa 25.0.7-2+deb13u1, LLVM 19.1.7 and 256-bit vectors.
   The [first-output comparison](https://github.com/boburning/pinch64/issues/10#issuecomment-7647371607)
   found a large cold start cost when Mesa compiled the generic pipeline as
-  well. A new raster state can still block on compilation. Other private
-  device configurations retain upstream scheduling. On private devices
+  well. A new raster state can still block on compilation. Other Linux
+  devices retain upstream scheduling. On private devices
   `PARALLEL_RDP_FORCE_SYNC_SHADER=0` restores
   asynchronous specialization and `1` requests synchronous compilation.
   Recheck first-use stalls and mixed draws on renderer or driver updates.
   Remove the patch when upstream handles the cold fallback cost.
+- **Windows rasterizer compilation.** The [renderer patch](../crates/pinch64-rdp/native/cold-rasterizer.patch)
+  applies to a Pinch64-owned device on the Windows RX 9070 XT and driver
+  listed above. On a specialization miss, try the generic pipeline without
+  blocking. If both need compilation, queue the generic pipeline once on
+  the existing worker. Draw with the requested specialization until the
+  generic pipeline is available. If the specialization fails, select the
+  generic pipeline again before dispatch. The [failure probe](https://github.com/boburning/pinch64/issues/11#issuecomment-7808990874)
+  caught missing draws without that recovery.
+  Once the generic pipeline is ready, specialization continues in the
+  background. An explicit `PARALLEL_RDP_FORCE_SYNC_SHADER` overrides this
+  policy as on Linux. Keep the shader bank, pipeline keys and frontend
+  worker rules unchanged. Recheck both cold and warm playback on a driver
+  or pin change. Remove the patch when upstream avoids the first-use stall.
+- **Queued compute pipelines.** On any device using a compiler worker,
+  the [Granite patch](../crates/pinch64-rdp/native/queued-compute-pipeline.patch)
+  checks both cache maps under the existing reader lock before compilation.
+  A foreground draw can create the same pipeline while the job waits, for
+  example when the Windows policy above recovers from a failed specialization.
+  Insertion resolves duplicates only in the writable map. If the first
+  pipeline has already moved to the read-only map, the next promotion can
+  discard the duplicate without destroying its Vulkan handle. Remove the
+  patch when Granite handles a queued job across cache promotion.
 - **Linux CPU indirect dispatch reset.** On the same Linux x86-64 llvmpipe
   build as the shader policy, the [reset patch](../crates/pinch64-rdp/native/indirect-update.patch)
   records a 1 KiB Vulkan buffer update in place of each remaining clear

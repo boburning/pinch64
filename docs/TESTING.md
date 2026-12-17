@@ -3212,6 +3212,19 @@ each host. Before adding standalone startup retries, reproduce an unsuitable
 first adapter with a usable alternative. Keep any retry bounded to pre-boot
 selection and respect explicit choices and frontend-owned Vulkan devices.
 
+For the [Windows rasterizer policy](DEPENDENCIES.md#parallel-rdp-integration),
+compare the default with `PARALLEL_RDP_FORCE_SYNC_SHADER=0` on the named
+driver. Use separate empty test homes. Repeat in each home without clearing
+driver caches. In the [public 52-request probe](https://github.com/boburning/pinch64/issues/11#issuecomment-7808990874),
+check that the cold path ran, the generic pipeline was queued only once and
+all guest observations match. Exercise a foreground specialization failure
+in a diagnostic build. The generic path must still dispatch the draw.
+Also hold the queued worker until after the foreground recovery pipeline
+has moved to Granite’s read-only cache. Let another frame promote the cache
+again. Check for a single creation and destruction of that pipeline.
+Check foreground stalls and total time including shutdown, then replay
+mixed draws through later play and compare pacing and audio deficits.
+
 | Boundary | Evidence to retain |
 | --- | --- |
 | Guest effects | Replay the same framed commands, modeled source bytes/versions, observation point and VI inputs. Check expected native RDRAM ranges, hidden/depth/coverage, TMEM, event/interrupt order, VI format/field history and guard bytes. Use a conservative serial exchange for overlap comparisons and independent authored, hardware or named external-reference evidence for accuracy claims. A new capture format requires a real consumer. |

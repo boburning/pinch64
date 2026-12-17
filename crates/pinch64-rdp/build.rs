@@ -59,6 +59,7 @@ fn main() {
         "native/command-ring-wait.patch",
         "native/cycle1-texel1.patch",
         "native/mirror-read-pages.patch",
+        "native/cold-rasterizer.patch",
     ];
     let granite_patches = [
         "native/host-texture-allocation.patch",
@@ -66,6 +67,7 @@ fn main() {
         "native/instance-table.patch",
         "native/checked-readback.patch",
         "native/imported-address.patch",
+        "native/queued-compute-pipeline.patch",
         "native/legacy-host-query-reset.patch",
     ];
 
