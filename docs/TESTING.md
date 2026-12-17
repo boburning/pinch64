@@ -949,7 +949,13 @@ entries past the core's limit of 2^20 per list; the file then misses them
 and stderr says so. The file can hold game code, so keep it private; on
 Unix it is created with mode 0600 subject to umask, and a failed write
 removes it. [`code_origin.py`](../tools/bench/README.md#classify-where-fetched-code-came-from)
-classifies its lines against the image.
+classifies its lines against the image. Add `--code-stores` to also track CPU
+stores from boot: each `line` then has `stores`, eight entries, one per word,
+holding the PC (low 32 bits, `0x` hex) of the CPU store that wrote the word as
+fetched, or `null` when no tracked store wrote all four of its bytes with that
+value (DMA, RSP and cached-at-boot data, or a word changed since). The run
+stays on the stepped CPU path, so it is slower; see
+[`Machine::enable_code_store_record`](../crates/pinch64-core/src/code_record.rs).
 
 For a scripted gameplay objective with a known RAM witness, add
 `--until-memory PHYSICAL:HEX`. For example, if the scenario's independently

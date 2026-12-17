@@ -1477,7 +1477,14 @@ impl CartridgeSession {
         self.machine.enable_code_record();
     }
 
-    /// Drain the code record started by [`Self::enable_code_record`].
+    /// Record as [`Self::enable_code_record`] does, and also name the CPU
+    /// store behind each fetched word. Execution stays on the stepped path.
+    pub fn enable_code_store_record(&mut self) {
+        self.machine.enable_code_store_record();
+    }
+
+    /// Drain the code record started by [`Self::enable_code_record`] or
+    /// [`Self::enable_code_store_record`].
     pub fn take_code_record(&mut self) -> Option<pinch64_core::CodeRecord> {
         self.machine.take_code_record()
     }

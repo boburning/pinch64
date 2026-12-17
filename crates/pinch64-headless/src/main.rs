@@ -221,6 +221,11 @@ enum CartridgeAction {
         /// at boot and uncached fetches are not recorded.
         #[arg(long, value_name = "FILE")]
         code_record: Option<PathBuf>,
+        /// Also track CPU stores from boot and give each recorded line's
+        /// words the PC of the store that wrote them. The run stays on the
+        /// stepped CPU path, so it is slower.
+        #[arg(long, requires = "code_record")]
+        code_stores: bool,
         /// Replay this per-field controller script, in the desktop's
         /// `--input` format, for controllers 1–4. Without it every request
         /// holds controller 1 at rest and ports 2–4 empty. A script that
@@ -440,6 +445,7 @@ fn main() -> ExitCode {
                     sd_card,
                     sd_card_out,
                     code_record,
+                    code_stores,
                     format,
                 } => run::run(&run::RunOptions {
                     image: &image,
@@ -483,6 +489,7 @@ fn main() -> ExitCode {
                     sd_card: sd_card.as_deref(),
                     sd_card_out: sd_card_out.as_deref(),
                     code_record: code_record.as_deref(),
+                    code_stores,
                     format,
                 }),
             };
