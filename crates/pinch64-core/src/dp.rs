@@ -27,8 +27,8 @@
 //! START_GCLK span from the start of a transfer, even an empty one, until
 //! SyncFull completes. TMEM_BUSY and DPC_TMEM follow a window around each
 //! modeled 16-bit upload (see [`tmem`]). DMA_BUSY and CBUF_READY follow
-//! the command intake (see [`intake`]), and CMD_BUSY the commands' own work
-//! once their first doubleword has arrived (see [`texture`]).
+//! the command intake (see [`intake`]), and CMD_BUSY each write's commands
+//! from their first arrival until the last has issued (see [`command`]).
 //!
 //! FLUSH is a status flag set and cleared by its write bits. Its effects
 //! are unqualified, so it may be set or kept only while the DPC is idle
@@ -44,11 +44,12 @@
 //! or DMA writes into held command memory (RDRAM, or DMEM under XBUS) are not
 //! checked: they reach the later fetch, which hardware may have made earlier.
 //! Under such a hold DPC_CURRENT reads the first unfetched address and
-//! DPC_STATUS reads FREEZE, the pending bits, CBUF_READY and PIPE_BUSY and
-//! START_GCLK as modeled (set from a transfer's start until SYNC_FULL), with
-//! CMD_BUSY, DMA_BUSY and TMEM_BUSY set, and CBUF_READY clear, only for
-//! work scheduled before the hold. That work ignores FREEZE, unlike the
-//! upload in Accu64 TFR1. The pinned ares RDP
+//! DPC_STATUS reads FREEZE, the pending bits, and PIPE_BUSY and START_GCLK
+//! as modeled (set from a transfer's start until SYNC_FULL). CMD_BUSY,
+//! DMA_BUSY and TMEM_BUSY are set, and CBUF_READY clear, only for work
+//! scheduled before the hold, which FREEZE does not stop, unlike the upload
+//! in Accu64 TFR1. Accu64 #1144 reads CMD_BUSY set (`062`, `0E2`) for a
+//! frozen END-only offer that hardware fetched while frozen. The pinned ares RDP
 //! (<https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/rdp/io.cpp>)
 //! likewise fetches nothing while frozen, so its CURRENT stays put and it reports
 //! DMA_BUSY and the buffer-busy bit clear. It agrees only because it models no
@@ -89,6 +90,7 @@
 //! conflict the access makes the output pending and retries after the host
 //! publishes. Guest observations stay in the same order.
 
+mod command;
 mod intake;
 mod texture;
 mod tmem;
@@ -512,9 +514,8 @@ pub(crate) struct Dpc {
     pipe_open: bool,
     /// End of the outstanding command work, uploads included, in CPU ticks.
     load_through: u64,
-    /// CMD_BUSY is set from `cmd_from` until `cmd_through`, in CPU ticks.
-    cmd_from: u64,
-    cmd_through: u64,
+    /// CMD_BUSY intervals that have not ended yet, in order.
+    cmd: std::collections::VecDeque<command::Busy>,
     /// Distinct future SyncFull deadlines in guest order.
     syncs: std::collections::VecDeque<u64>,
     /// DPC_CURRENT before the first of `intakes` shows.
@@ -828,6 +829,7 @@ impl Dpc {
             .count();
         if !self.intake_room(fetched.len(), transfers, time.ticks())
             || !self.tmem_room(plan.uploads.len())
+            || !(plan.starts.is_empty() || self.cmd_room())
         {
             return false;
         }
@@ -948,14 +950,9 @@ impl Dpc {
         self.xbus = xbus;
         self.freeze = freeze;
         self.flush = flush;
-        let (first, framed) =
-            self.schedule_intake(&fetched, time.ticks(), plan.through, cursor.current);
-        if let Some(framed) = framed {
-            // Commands keep CMD_BUSY set until they have arrived and run.
-            if self.cmd_through <= time.ticks() {
-                self.cmd_from = first.unwrap_or(framed);
-            }
-            self.cmd_through = plan.cmd_through.max(framed + texture::COMMAND_TICKS);
+        let arrivals = self.schedule_intake(&fetched, time.ticks(), plan.through, cursor.current);
+        if let Some((first, framed)) = arrivals {
+            self.extend_cmd(command::busy(first, framed, plan.cmd_through));
         }
         self.load_through = plan.through;
         self.syncs.extend(plan.syncs);
@@ -1135,9 +1132,7 @@ impl Dpc {
         if saved.syncs.is_empty() {
             saved.load_through = self.work_through(now.ticks()).unwrap_or(0);
         }
-        if saved.cmd_through <= now.ticks() {
-            (saved.cmd_from, saved.cmd_through) = (0, 0);
-        }
+        saved.retire_cmd(now.ticks());
         saved
     }
 
@@ -1163,7 +1158,7 @@ impl Dpc {
             && self.intake_idle(now.ticks())
             && self.tmem_idle(now.ticks())
             && self.tmem_counter(now.ticks()) == 0
-            && self.cmd_through <= now.ticks()
+            && self.cmd_idle(now.ticks())
         {
             return;
         }
@@ -1212,12 +1207,7 @@ impl Dpc {
                 hash.update(due.to_be_bytes());
             }
         }
-        // Like the work above, CMD_BUSY that has ended leaves no trace.
-        if self.cmd_through > now.ticks() {
-            hash.update(b"DPCB\0");
-            hash.update(self.cmd_from.max(now.ticks()).to_be_bytes());
-            hash.update(self.cmd_through.to_be_bytes());
-        }
+        self.hash_cmd(hash, now.ticks());
         self.hash_intakes(hash, now.ticks());
         self.hash_tmem(hash, now.ticks());
         self.state.hash(hash);

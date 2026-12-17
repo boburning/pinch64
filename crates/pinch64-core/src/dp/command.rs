@@ -1,0 +1,277 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! CMD_BUSY in guest time, from the command times in [`super::texture`]
+//! and the intake in [`super::intake`].
+//!
+//! Model: a DPC write that frames commands keeps CMD_BUSY set from the
+//! arrival of its first fetched doubleword in DPC_CURRENT until the later
+//! of the last framed command's issue ([`COMMAND_TICKS`] after it starts)
+//! and [`COMMAND_TICKS`] after that command's last doubleword arrives. A
+//! write whose interval overlaps or touches the previous one extends it;
+//! otherwise CMD_BUSY reads clear in between.
+//!
+//! Accu64 165a09e (Count after END, 1 Count = 2 ticks). The last command's
+//! upload service and a final SyncFull's drain are excluded: #1405
+//! (rdp-texture.md, paced END-only LoadBlock redirect) reads `0A0` with
+//! CURRENT at the prefix END while its final 512-byte LoadBlock is still
+//! running, and VYR1 (graphics-scheduling.md) never reads CMD_BUSY set
+//! after raw MI.DP and on 8 of 48 visits reads it clear 26..115 Count
+//! before. The model clears it 30..32 Count before the edge of SFR1's short
+//! lists. #1023 (rdp-commands.md) reads `1A8`, CMD_BUSY clear, with
+//! CURRENT still at START. In the two-upload fixture the NoOps queued
+//! behind each upload keep CMD_BUSY set through it, as the console's `170`
+//! shows (see [`super::intake`]). Not modeled: #1124's list that settles
+//! with CMD_BUSY and DMA_BUSY held after a FullSync (the model runs on to
+//! END), and #1144's frozen offer that reads CMD_BUSY set because hardware
+//! fetched while frozen. The DPC_CMD_BUSY counter reads zero: no counter
+//! evidence fixes it against these intervals.
+
+use super::Dpc;
+use super::texture::COMMAND_TICKS;
+
+/// Host budget: one interval per DPC write, as for the TMEM windows.
+const MAX_INTERVALS: usize = (1 << 24) / 8;
+
+/// A CMD_BUSY interval in CPU ticks, `rise` inclusive, `fall` exclusive.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(super) struct Busy {
+    rise: u64,
+    fall: u64,
+}
+
+/// The CMD_BUSY interval of a write whose first fetched doubleword arrives
+/// at `first`, whose last framed command issues by `issued` and whose last
+/// framed doubleword arrives at `framed`.
+pub(super) fn busy(first: u64, framed: u64, issued: u64) -> Busy {
+    Busy {
+        rise: first,
+        fall: issued.max(framed.saturating_add(COMMAND_TICKS)),
+    }
+}
+
+impl Dpc {
+    pub(super) fn cmd_busy(&self, now: u64) -> bool {
+        self.cmd
+            .iter()
+            .any(|busy| busy.rise <= now && now < busy.fall)
+    }
+
+    /// Whether the host budget holds one more interval.
+    pub(super) fn cmd_room(&self) -> bool {
+        self.cmd.len() < MAX_INTERVALS
+    }
+
+    /// Adds a write's interval, later than any before it.
+    pub(super) fn extend_cmd(&mut self, busy: Busy) {
+        match self.cmd.back_mut() {
+            Some(last) if busy.rise <= last.fall => last.fall = last.fall.max(busy.fall),
+            _ => self.cmd.push_back(busy),
+        }
+    }
+
+    pub(super) fn retire_cmd(&mut self, now: u64) {
+        while self.cmd.front().is_some_and(|busy| busy.fall <= now) {
+            self.cmd.pop_front();
+        }
+    }
+
+    pub(super) fn valid_cmd(&self) -> bool {
+        self.cmd.len() <= MAX_INTERVALS
+            && self.cmd.iter().all(|busy| busy.rise < busy.fall)
+            && self
+                .cmd
+                .iter()
+                .zip(self.cmd.iter().skip(1))
+                .all(|(a, b)| a.fall < b.rise)
+    }
+
+    /// Whether CMD_BUSY no longer changes after `now`.
+    pub(super) fn cmd_idle(&self, now: u64) -> bool {
+        self.cmd.iter().all(|busy| busy.fall <= now)
+    }
+
+    /// What can still change CMD_BUSY after `now`; the same whenever
+    /// finished intervals were dropped.
+    pub(super) fn hash_cmd(&self, hash: &mut sha2::Sha256, now: u64) {
+        use sha2::Digest;
+        if self.cmd_idle(now) {
+            return;
+        }
+        hash.update(b"DPCB\0");
+        for busy in self.cmd.iter().filter(|busy| busy.fall > now) {
+            hash.update(busy.rise.max(now).to_be_bytes());
+            hash.update(busy.fall.to_be_bytes());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::GuestTime;
+    use crate::dp::{RdpOutput, Submitter};
+
+    const SYNC_FULL: u64 = 0x2900_0000_0000_0000;
+
+    fn host() -> Dpc {
+        Dpc {
+            output: RdpOutput::Host,
+            ..Dpc::default()
+        }
+    }
+
+    /// Writes `register` at `now`, fetching `words` from address 0.
+    fn write(dpc: &mut Dpc, register: u32, value: u32, now: u64, words: &[u64]) {
+        let fetch = |address: u32, _| Some(words[address as usize / 8].to_be_bytes());
+        let time = GuestTime::from_ticks(now);
+        assert!(dpc.write(register, value, time, fetch, Submitter::Cpu, None));
+        // As if the host had applied any effects.
+        dpc.stage = crate::dp::OutputStage::Idle;
+    }
+
+    fn busy_ticks(dpc: &Dpc, ticks: std::ops::Range<u64>) -> Vec<u64> {
+        ticks.filter(|&tick| dpc.cmd_busy(tick)).collect()
+    }
+
+    #[test]
+    fn cmd_busy_clears_before_the_syncfull_raises_mi_dp() {
+        // VYR1's bound (a draw workload), applied to SFR1's short lists: a
+        // bare FullSync and NoOp, NoOp, FullSync.
+        for words in [&[SYNC_FULL][..], &[0, 0, SYNC_FULL]] {
+            let mut dpc = host();
+            write(&mut dpc, 0, 0, 1_000, words);
+            write(&mut dpc, 4, 8 * words.len() as u32, 1_000, words);
+            let edge = dpc.next_due().unwrap();
+            let busy = busy_ticks(&dpc, 1_000..edge + 100);
+            let cleared = busy.last().unwrap() + 1;
+            assert!(
+                (2 * 26..=2 * 115).contains(&(edge - cleared)),
+                "{words:x?} {cleared} {edge}"
+            );
+            // Set only once the list has reached DPC_CURRENT.
+            assert_ne!(dpc.read(8, GuestTime::from_ticks(busy[0])), Some(0));
+        }
+    }
+
+    #[test]
+    fn a_final_upload_runs_with_cmd_busy_clear() {
+        // #1405's prefix: PipeSync, SetOtherModes, SetTextureImage,
+        // SetTile, LoadSync and a 512-byte width-one RGBA16 LoadBlock.
+        // With CURRENT at END, a STATUS read at or after +96 Count, before
+        // the append ends the load, reads `0A0`: CMD_BUSY clear.
+        let words = [
+            0x2700_0000_0000_0000,
+            0x2f00_0000_0000_0000,
+            0x3d10_0000_0010_0000,
+            0x3510_0000_0700_0000,
+            0x2600_0000_0000_0000,
+            0x3300_0000_070f_f200,
+        ];
+        let mut dpc = host();
+        write(&mut dpc, 0, 0, 0, &words);
+        write(&mut dpc, 4, 48, 0, &words);
+        let ends = dpc.work_through(0).unwrap();
+        assert!(ends > 2 * 96, "the load still runs at +96 Count");
+        for tick in 2 * 96..ends {
+            assert_eq!(dpc.read(8, GuestTime::from_ticks(tick)), Some(48));
+            assert!(!dpc.cmd_busy(tick), "{tick}");
+        }
+    }
+
+    #[test]
+    fn separate_writes_keep_separate_intervals() {
+        // One NoOp, then an incremental END for another. A write that
+        // arrives after the first interval ends leaves CMD_BUSY clear in
+        // between, however close it comes; one landing inside extends it.
+        let words = [0, 0];
+        let first = |dpc: &mut Dpc| {
+            write(dpc, 0, 0, 0, &words);
+            write(dpc, 4, 8, 0, &words);
+        };
+        let mut alone = host();
+        first(&mut alone);
+        let [rise, fall] = [56, 60];
+        assert_eq!(busy_ticks(&alone, 0..200), (rise..fall).collect::<Vec<_>>());
+        for later in [59, 60] {
+            let mut dpc = host();
+            first(&mut dpc);
+            write(&mut dpc, 4, 16, later, &words);
+            let arrival = (later..300)
+                .find(|&tick| dpc.read(8, GuestTime::from_ticks(tick)) == Some(16))
+                .unwrap();
+            let mut expected: Vec<u64> = (rise..fall).collect();
+            expected.extend(arrival..arrival + COMMAND_TICKS);
+            assert_eq!(busy_ticks(&dpc, 0..300), expected, "{later}");
+        }
+        let mut dpc = host();
+        dpc.extend_cmd(busy(10, 20, 0));
+        dpc.extend_cmd(busy(24, 30, 0));
+        assert_eq!(busy_ticks(&dpc, 0..100), (10..34).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn intervals_reach_snapshots_the_digest_and_restore_checks() {
+        use sha2::Digest;
+        let digest = |dpc: &Dpc, now| {
+            let mut hash = sha2::Sha256::new();
+            dpc.hash_state(&mut hash, GuestTime::from_ticks(now));
+            hash.finalize()
+        };
+        // Non-default otherwise, so the reset shortcut does not hide it.
+        let open = Dpc {
+            pipe_open: true,
+            ..Dpc::default()
+        };
+        let mut busy = open.clone();
+        busy.extend_cmd(super::busy(40, 56, 0));
+        let mut later = open.clone();
+        later.extend_cmd(super::busy(45, 56, 0));
+        // A pending or running interval reaches the digest; a passed rise
+        // is the same state, and a finished interval leaves no trace.
+        assert_ne!(digest(&busy, 30), digest(&open, 30));
+        assert_ne!(digest(&busy, 30), digest(&later, 30));
+        assert_eq!(digest(&busy, 50), digest(&later, 50));
+        assert_ne!(digest(&busy, 59), digest(&open, 59));
+        assert_eq!(digest(&busy, 60), digest(&open, 60));
+        let mut cleared = busy.clone();
+        cleared.advance(GuestTime::from_ticks(59));
+        assert!(cleared.cmd_busy(59));
+        cleared.advance(GuestTime::from_ticks(60));
+        assert!(cleared.cmd.is_empty());
+        assert!(busy.snapshot(GuestTime::from_ticks(60)).cmd.is_empty());
+        assert_eq!(busy.snapshot(GuestTime::from_ticks(59)).cmd, busy.cmd);
+        // A reset DPC with a pending interval is not in its reset state.
+        let mut reset = Dpc::default();
+        reset.extend_cmd(super::busy(40, 56, 0));
+        assert_ne!(digest(&reset, 59), digest(&Dpc::default(), 59));
+        // Restore checks: nonempty, ordered and separated intervals.
+        let restored = |intervals: &[[u64; 2]]| Dpc {
+            cmd: intervals
+                .iter()
+                .map(|&[rise, fall]| Busy { rise, fall })
+                .collect(),
+            ..Dpc::default()
+        };
+        assert!(restored(&[[10, 20], [21, 30]]).valid_completion(0));
+        for bad in [&[[20, 20]][..], &[[10, 20], [20, 30]], &[[10, 20], [5, 8]]] {
+            assert!(!restored(bad).valid_completion(0), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_full_budget_refuses_a_write_before_any_effect() {
+        let mut dpc = host();
+        dpc.cmd = (0..MAX_INTERVALS as u64)
+            .map(|at| Busy {
+                rise: 10_000 + 2 * at,
+                fall: 10_001 + 2 * at,
+            })
+            .collect();
+        let fetch = |_, _| Some([0; 8]);
+        let time = GuestTime::from_ticks(0);
+        assert!(dpc.write(0, 0, time, fetch, Submitter::Cpu, None));
+        assert!(!dpc.write(4, 8, time, fetch, Submitter::Cpu, None));
+        assert_eq!(dpc.cursor.current, 0);
+        assert_eq!(dpc.read(8, time), Some(0));
+    }
+}
