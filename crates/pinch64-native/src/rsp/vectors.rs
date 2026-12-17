@@ -90,7 +90,12 @@ pub struct Vector {
 }
 
 impl Vector {
-    pub const SUPPORTED: bool = cfg!(target_arch = "x86_64");
+    // The lowering uses the little-endian lane layout for shuffles and
+    // flag packing. Exercise every selector on each baseline ISA.
+    pub const SUPPORTED: bool = cfg!(any(
+        target_arch = "x86_64",
+        all(target_arch = "aarch64", target_endian = "little")
+    ));
 
     pub(super) fn validate(self) -> Result<(), String> {
         if !Self::SUPPORTED {

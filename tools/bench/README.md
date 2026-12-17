@@ -887,11 +887,11 @@ Check RSP execution separately in `rsp_blocks`.
 An immediate successor can enter a vector block even when the first
 word is VMUDL. A new local window or a failed block attempt leaves
 vector starts on the ordinary path, including vector batching.
-On x86-64 check for a positive `promotions` count and more than 800,000
-`product_words` in each enabled run. Compare `issued.generated` with
-the handler build to count the change in committed work. For paired timing,
-omit the marker and observer, use the same 18 fields in both builds
-and compare equal guest work with RSP blocks enabled.
+On x86-64 and little-endian AArch64 check for a positive `promotions` count
+and more than 800,000 `product_words` in each enabled run. Compare
+`issued.generated` with the handler build to count the change in committed
+work. For paired timing, omit the marker and observer, use the same 18
+fields in both builds and compare equal guest work with RSP blocks enabled.
 
 ### RSP sum check
 
@@ -914,9 +914,10 @@ done
 Use a headless build with `native-rsp`. Require the marker, matching
 guest reports and the SHA-256 of eight zero bytes for the two cleared
 flags (`af5570f5a1810b7af78caf4bc70a660f0df51e42baf91d4de5b2328de0e83dfc`).
-On x86-64 require positive `sum_words` when enabled. The surrounding
-CTC2 writes and CFC2 reads exercise reloads and forwarding. Use
-`rsp-flag` to time consecutive VADD instructions without those moves.
+On x86-64 and little-endian AArch64 require positive `sum_words` when
+enabled. The surrounding CTC2 writes and CFC2 reads exercise reloads
+and forwarding. Use `rsp-flag` to time consecutive VADD instructions
+without those moves.
 
 ### RSP selection check
 
@@ -949,10 +950,11 @@ done
 
 Require the marker and matching guest reports. The SHA-256 of those 100
 bytes is `35d77e4961c5e685af99aef3dbe5bf1fb2de5eecb2ce7910816d7298443bef02`.
-With blocks on, require positive `select_words` on x86-64. Other hosts
-still run the selection handlers. Repeat with `--engine reference` and
-omit `--require-native-retirement`. To check continuation, replace the
-marker with `--roundtrip-after 1` and compare with an uninterrupted run.
+With blocks on, require positive `select_words` on x86-64 and little-endian
+AArch64. Other hosts still run the selection handlers. Repeat with
+`--engine reference` and omit `--require-native-retirement`. To check
+continuation, replace the marker with `--roundtrip-after 1` and compare
+with an uninterrupted run.
 
 ### RSP clipping check
 
@@ -989,11 +991,10 @@ done
 Require the marker, matching guest observations and SHA-256
 `470cfcb262e8a55b6698fb9c27fdb6f02ddccd97d4d0de963995c7ab06a15c41`
 for the 96 bytes. With blocks enabled, the hot loop has six CFC2 reads
-per three clips. Check positive `move_words` and twice as many moves as
-`select_words` on x86-64. Little-endian AArch64 generates the reads
-and uses the core for all three clips. Repeat with `--engine reference`
-and omit `--require-native-retirement`. For continuation replace the
-marker with `--roundtrip-after 1`.
+per three clips. On x86-64 and little-endian AArch64 require positive
+`select_words` and twice that many `move_words`. Repeat with
+`--engine reference` and omit `--require-native-retirement`. For
+continuation replace the marker with `--roundtrip-after 1`.
 
 ### RSP logic and move check
 
@@ -1021,10 +1022,11 @@ done
 
 Require the marker, matching guest reports and the SHA-256 of the 164
 bytes, `c002c1a0654bf1f574f4c42d108c5d5f8ef2b39a074f07520402f8d948b997f2`.
-On x86-64 require positive `logic_words` and `move_words` with blocks
-enabled. Other hosts continue through their core handlers. Repeat with
-`--engine reference` and omit `--require-native-retirement`. Replace the
-marker with `--roundtrip-after 1` to check continuation.
+On x86-64 and little-endian AArch64 require positive `logic_words` and
+`move_words` with blocks enabled. Other hosts continue through their
+core handlers. Repeat with `--engine reference` and omit
+`--require-native-retirement`. Replace the marker with
+`--roundtrip-after 1` to check continuation.
 
 ### RSP fractional product check
 
@@ -1052,8 +1054,8 @@ done
 Require the marker, equal guest observations and the SHA-256 of VMULF's
 `7fff800100010000ffff7ffe00002000`
 (`0341eaaa49bad9f3ab712b1ec58b42a4f44f378efe0c3071e6714e719af6941a`).
-These are the loop's only products. On x86-64 require positive
-`promotions` and `product_words` with blocks enabled.
+These are the loop's only products. On x86-64 and little-endian AArch64
+require positive `promotions` and `product_words` with blocks enabled.
 
 ### RSP transfer check
 
