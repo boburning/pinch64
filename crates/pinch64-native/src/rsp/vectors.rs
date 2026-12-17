@@ -11,7 +11,9 @@ use cranelift_codegen::ir::{
 };
 use cranelift_frontend::FunctionBuilder;
 
-use super::{Frame, Transfer, TransferKind, VectorByte};
+use super::{Control, Frame, Transfer, TransferKind, VectorByte};
+
+mod clip;
 
 /// Partial products (VMUD and VMAD) and signed fractional products.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -61,6 +63,12 @@ pub enum VectorOp {
     SubtractCarry,
     /// VLT, VEQ, VNE and VGE consume VCO and replace VCC.
     Compare(Comparison),
+    /// VCH prepares VCO, VCC and VCE for a following VCL.
+    ClipHigh,
+    /// VCL consumes those flags and updates at most one VCC bit per lane.
+    ClipLow,
+    /// VCR uses a one's-complement limit.
+    ClipReverse,
     /// VMRG reads low VCC, preserves both halves and clears VCO.
     Merge,
     /// Write the bitwise result to VD and the low accumulator.
@@ -108,8 +116,9 @@ pub(super) struct Vectors {
     /// high flags as lane masks until a call or exit. No masks means clear.
     vco: Option<Value>,
     masks: Option<[Value; 2]>,
-    /// Only comparisons write VCC. The high byte is then always zero.
-    vcc: Option<(Value, Value)>, // address and low lane mask
+    /// A pending write retains the address and the masks in lane order.
+    vcc: Option<(Value, [Value; 2])>,
+    vce: Option<(Value, Value)>,
 }
 
 // Checked offsets span one [u16; 8] or 8 or 16 bytes within DMEM.
@@ -316,6 +325,50 @@ impl Vectors {
         }
     }
 
+    /// CFC2 observes flags without consuming them. VCO and VCC sign
+    /// extend bit 15, whereas VCE has no upper byte.
+    pub(super) fn read_control(
+        &self,
+        b: &mut FunctionBuilder<'_>,
+        frame: Value,
+        source: Control,
+    ) -> Value {
+        let flags = match source {
+            Control::Vco => match self.vco {
+                Some(_) => self.packed_vco(b),
+                None => {
+                    let address = bank(b, frame, offset_of!(Frame<()>, vco));
+                    load_flags(b, address)
+                }
+            },
+            Control::Vcc => match self.vcc {
+                Some((_, masks)) => pack_flags(b, masks),
+                None => {
+                    let address = bank(b, frame, offset_of!(Frame<()>, vcc));
+                    load_flags(b, address)
+                }
+            },
+            Control::Vce => {
+                let byte = match self.vce {
+                    Some((_, mask)) => b.ins().vhigh_bits(types::I8, mask),
+                    None => {
+                        let address = bank(b, frame, offset_of!(Frame<()>, vce));
+                        b.ins().load(types::I8, MemFlagsData::trusted(), address, 0)
+                    }
+                };
+                return b.ins().uextend(types::I32, byte);
+            }
+        };
+        b.ins().sextend(types::I32, flags)
+    }
+
+    fn packed_vco(&self, b: &mut FunctionBuilder<'_>) -> Value {
+        match self.masks {
+            Some(masks) => pack_flags(b, masks),
+            None => b.ins().iconst(types::I16, 0),
+        }
+    }
+
     /// Consume the last producer once. Only the first consumer in a run
     /// of arithmetic can need the packed flags from the core.
     fn take_vco(&mut self, b: &mut FunctionBuilder<'_>, frame: Value) -> Option<[Value; 2]> {
@@ -352,8 +405,7 @@ impl Vectors {
                 let (result, low, high) = if vector.op == VectorOp::AddCarry {
                     let sum = b.ins().iadd(left, right);
                     let carry = b.ins().icmp(IntCC::UnsignedLessThan, sum, left);
-                    let zero = b.ins().iconst(types::I16, 0);
-                    (sum, carry, b.ins().splat(types::I16X8, zero))
+                    (sum, carry, zero_lanes(b))
                 } else {
                     let difference = b.ins().isub(left, right);
                     let borrow = b.ins().icmp(IntCC::UnsignedLessThan, left, right);
@@ -370,13 +422,24 @@ impl Vectors {
                 let address = self
                     .vcc
                     .map_or_else(|| vcc_address(b), |(address, _)| address);
-                self.vcc = Some((address, mask));
+                self.vcc = Some((address, [mask, zero_lanes(b)]));
+                self.low = Some(result);
+                result
+            }
+            VectorOp::ClipHigh | VectorOp::ClipReverse => {
+                let result =
+                    self.clip_signed(b, frame, left, right, vector.op == VectorOp::ClipHigh);
+                self.low = Some(result);
+                result
+            }
+            VectorOp::ClipLow => {
+                let result = self.clip_low(b, frame, left, right);
                 self.low = Some(result);
                 result
             }
             VectorOp::Merge => {
                 let mask = match self.vcc {
-                    Some((_, mask)) => mask,
+                    Some((_, [mask, _])) => mask,
                     None => {
                         let address = vcc_address(b);
                         let flags = load_flags(b, address);
@@ -543,19 +606,16 @@ impl Vectors {
             return;
         };
         if let Some(address) = self.vco {
-            let value = if let Some([low, high]) = self.masks {
-                // Each 0 or -1 narrows exactly. Byte i supplies VCO bit i.
-                let flags = b.ins().snarrow(low, high);
-                b.ins().vhigh_bits(types::I16, flags)
-            } else {
-                b.ins().iconst(types::I16, 0)
-            };
+            let value = self.packed_vco(b);
             b.ins().store(MemFlagsData::trusted(), value, address, 0);
         }
-        if let Some((address, mask)) = self.vcc {
-            let low = b.ins().vhigh_bits(types::I8, mask);
-            let flags = b.ins().uextend(types::I16, low);
-            b.ins().store(MemFlagsData::trusted(), flags, address, 0);
+        if let Some((address, masks)) = self.vcc {
+            let value = pack_flags(b, masks);
+            b.ins().store(MemFlagsData::trusted(), value, address, 0);
+        }
+        if let Some((address, mask)) = self.vce {
+            let byte = b.ins().vhigh_bits(types::I8, mask);
+            b.ins().store(MemFlagsData::trusted(), byte, address, 0);
         }
         if let Some(upper) = self.upper {
             let high = high_bits(b, upper);
@@ -573,6 +633,17 @@ impl Vectors {
     }
 }
 
+fn zero_lanes(b: &mut FunctionBuilder<'_>) -> Value {
+    let zero = b.ins().iconst(types::I16, 0);
+    b.ins().splat(types::I16X8, zero)
+}
+
+fn pack_flags(b: &mut FunctionBuilder<'_>, [low, high]: [Value; 2]) -> Value {
+    // Each 0 or -1 narrows exactly. Byte i supplies bit i.
+    let flags = b.ins().snarrow(low, high);
+    b.ins().vhigh_bits(types::I16, flags)
+}
+
 fn load_flags(b: &mut FunctionBuilder<'_>, address: Value) -> Value {
     b.ins()
         .load(types::I16, MemFlagsData::trusted(), address, 0)
@@ -585,8 +656,7 @@ fn lane_mask(b: &mut FunctionBuilder<'_>, flags: Value) -> Value {
     let bits = b.func.dfg.constants.insert(bits);
     let mask = b.ins().vconst(types::I16X8, bits);
     let selected = b.ins().band(flags, mask);
-    let zero = b.ins().iconst(types::I16, 0);
-    let zero = b.ins().splat(types::I16X8, zero);
+    let zero = zero_lanes(b);
     b.ins().icmp(IntCC::NotEqual, selected, zero)
 }
 

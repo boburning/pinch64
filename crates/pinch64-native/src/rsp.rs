@@ -154,6 +154,14 @@ impl VectorByte {
     }
 }
 
+/// A vector control register after decoding its aliases.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Control {
+    Vco,
+    Vcc,
+    Vce,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Operation {
     /// Register zero discards the result.
@@ -199,6 +207,8 @@ pub enum Operation {
     ReadVector { output: u8, source: VectorByte },
     /// Write the low halfword, stopping at the vector end.
     WriteVector { input: u8, destination: VectorByte },
+    /// Read a vector control register without consuming its flags.
+    ReadControl { output: u8, source: Control },
     /// Call [`Host::call`] with `index` and the value of `input`, then
     /// write its result to `output`. Register zero reads zero and discards.
     Call { index: u32, input: u8, output: u8 },
@@ -215,6 +225,8 @@ pub struct Banks<'a> {
     pub vco: &'a mut u16,
     /// Packed VCC. Bit i selects VS in lane i of VMRG.
     pub vcc: &'a mut u16,
+    /// VCE has one extension bit per lane.
+    pub vce: &'a mut u8,
 }
 
 /// The state a compiled block borrows beyond the scalar registers.
@@ -235,6 +247,7 @@ struct Frame<H> {
     accumulator: *mut [u16; 8],
     vco: *mut u16,
     vcc: *mut u16,
+    vce: *mut u8,
     host: *mut H,
 }
 
@@ -246,6 +259,7 @@ impl<H> Frame<H> {
             accumulator: banks.accumulator.as_mut_ptr(),
             vco: banks.vco,
             vcc: banks.vcc,
+            vce: banks.vce,
             host,
         }
     }
@@ -344,6 +358,7 @@ impl CompiledBlock {
         // Register and lane indices were checked at compile time. Each
         // vector access fits a single eight-lane row and does not require
         // SIMD alignment. VCO and VCC accesses each use one aligned u16.
+        // VCE accesses only its single byte.
         // At each call_host boundary generated code drops
         // its bank pointers. The callback supplies fresh pointers whenever
         // the code can use them. None escapes this synchronous call.
@@ -447,7 +462,7 @@ fn define(
                 read(input)?;
                 continue;
             }
-            Operation::ReadStatus { output } => output,
+            Operation::ReadStatus { output } | Operation::ReadControl { output, .. } => output,
             Operation::Call { input, output, .. } => {
                 read(input)?;
                 output
@@ -528,6 +543,10 @@ fn define(
                 emitter.builder.def_var(taken, decision);
             }
             Operation::ReadStatus { output } => emitter.write(output, status),
+            Operation::ReadControl { output, source } => {
+                let value = vectors.read_control(&mut emitter.builder, frame, source);
+                emitter.write(output, value);
+            }
             Operation::Target { register } => {
                 let value = emitter.register(register);
                 emitter.builder.def_var(jump, value);
@@ -727,6 +746,7 @@ impl Emitter<'_> {
             | Operation::Decide { .. }
             | Operation::Target { .. }
             | Operation::Call { .. }
+            | Operation::ReadControl { .. }
             | Operation::ReadVector { .. }
             | Operation::WriteVector { .. }
             | Operation::Transfer(_)
@@ -922,6 +942,7 @@ mod tests {
         accumulator: [[u16; 8]; 3],
         vco: u16,
         vcc: u16,
+        vce: u8,
         calls: Vec<(u32, u32)>,
         borrows: u32,
     }
@@ -934,6 +955,7 @@ mod tests {
                 accumulator: [[0; 8]; 3],
                 vco: 0,
                 vcc: 0,
+                vce: 0,
                 calls: Vec::new(),
                 borrows: 0,
             }
@@ -949,6 +971,7 @@ mod tests {
                 accumulator: &mut self.accumulator,
                 vco: &mut self.vco,
                 vcc: &mut self.vcc,
+                vce: &mut self.vce,
             }
         }
 
@@ -1124,6 +1147,114 @@ mod tests {
             self.active = 1;
             0
         }
+    }
+
+    #[test]
+    fn control_reads_use_the_bank_after_a_call_even_without_lane_operations() {
+        let mut host = Swap {
+            banks: [Bank::new(), Bank::new()],
+            active: 0,
+        };
+        host.banks[0].vce = 1;
+        host.banks[1].vco = 0xafa0;
+        host.banks[1].vcc = 0x1234;
+        host.banks[1].vce = 0x80;
+        let read = |output, source| Operation::ReadControl { output, source };
+        assert!(CompiledBlock::compile(&[read(32, Control::Vcc)]).is_err());
+        let code = CompiledBlock::compile(&[
+            read(4, Control::Vce),
+            Operation::Call {
+                index: 0,
+                input: 0,
+                output: 0,
+            },
+            read(1, Control::Vco),
+            read(2, Control::Vcc),
+            read(3, Control::Vce),
+        ])
+        .unwrap();
+        let mut regs = [0; 32];
+        code.run(&mut regs, &mut host, 0);
+        assert_eq!(&regs[1..=4], &[0xffff_afa0, 0x1234, 0x80, 1]);
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn clips_publish_flags_before_a_call_and_read_the_new_bank() {
+        // RSP Programmer's Guide pp. 37–38 and 70–72. The signed inputs
+        // also appear in rsp_reference's nemu64-test based restore case.
+        let left = [0, 1, 0x7fff, 0x8000, 0xffff, 0x4000, 0x8000, 0xfffe];
+        let right = [0xffff, 0xffff, 0x8000, 0x7fff, 2, 0x7fff, 0xffff, 0xfffe];
+        let mut host = Swap {
+            banks: [Bank::new(), Bank::new()],
+            active: 0,
+        };
+        let [first, second] = &mut host.banks;
+        first.vectors[1] = left;
+        first.vectors[2] = right;
+        first.accumulator[0] = [0xabcd; 8];
+        first.accumulator[1] = [0x1234; 8];
+
+        // All eight lows are open. Only lane 0 has two zero halves.
+        // VCE also accepts 2, 65536, 2 and 65535 in lanes 1, 2, 4 and 7,
+        // but rejects 65537 in lane 3. The high half must survive.
+        second.vco = 0x00ff;
+        second.vcc = 0x9100;
+        second.vce = 0x9e;
+        second.vectors[1] = [0, 1, 1, 0xffff, 1, 0, 0xffff, 0xfffe];
+        second.vectors[2] = [0, 1, 0xffff, 2, 1, 2, 1, 1];
+        second.vectors[4] = left;
+        second.vectors[5] = right;
+        let clip = |op, vd, vs, vt| {
+            Operation::Vector(Vector {
+                op,
+                vd,
+                vs,
+                vt,
+                element: 0,
+            })
+        };
+        let read = |output, source| Operation::ReadControl { output, source };
+        let code = CompiledBlock::compile(&[
+            clip(VectorOp::ClipHigh, 2, 1, 2),
+            read(1, Control::Vco),
+            read(2, Control::Vcc),
+            read(3, Control::Vce),
+            Operation::Call {
+                index: 0,
+                input: 0,
+                output: 0,
+            },
+            read(4, Control::Vce),
+            clip(VectorOp::ClipLow, 1, 1, 2),
+            read(5, Control::Vcc),
+            read(6, Control::Vce),
+            clip(VectorOp::ClipReverse, 5, 4, 5),
+        ])
+        .unwrap();
+        let mut regs = [0; 32];
+        code.run(&mut regs, &mut host, 0);
+        let [first, second] = &host.banks;
+        assert_eq!(
+            first.vectors[2],
+            [1, 1, 0x8000, 0x8001, 0xffff, 0x4000, 0x8000, 0xfffe]
+        );
+        assert_eq!(
+            first.accumulator,
+            [[0xabcd; 8], [0x1234; 8], first.vectors[2]]
+        );
+        assert_eq!((first.vco, first.vcc, first.vce), (0x701f, 0x87cf, 0x0d));
+        assert_eq!(
+            &regs[1..=6],
+            &[0x701f, 0xffff_87cf, 0x0d, 0x9e, 0xffff_9197, 0]
+        );
+        assert_eq!(
+            second.vectors[1],
+            [0, 0xffff, 1, 0xffff, 0xffff, 0, 0xffff, 0xffff]
+        );
+        assert_eq!(second.vectors[5], left);
+        assert_eq!(second.accumulator[2], left);
+        assert_eq!((second.vco, second.vcc, second.vce), (0, 0x87cd, 0));
     }
 
     #[cfg(target_arch = "x86_64")]
@@ -1391,6 +1522,9 @@ mod tests {
             VectorOp::Compare(Comparison::Equal),
             VectorOp::Compare(Comparison::NotEqual),
             VectorOp::Compare(Comparison::GreaterOrEqual),
+            VectorOp::ClipLow,
+            VectorOp::ClipHigh,
+            VectorOp::ClipReverse,
             VectorOp::Merge,
             VectorOp::Logic(Logic::And),
             VectorOp::Logic(Logic::Nand),

@@ -53,6 +53,7 @@ Each image is the repository's libdragon compatibility IPL3 fixture
 - rsp-vector-entry.z64: the same products with a vector word at the loop target.
 - rsp-sums.z64: signed sums with carry, saturation and raw accumulator slices.
 - rsp-select.z64: signed comparisons, flag ties and merge after comparison.
+- rsp-clip.z64: read both halves of clipping conditions between VCH and VCL.
 - rsp-logic.z64: bitwise logic, accumulator slices and a single-lane move.
 - rsp-fractional.z64: signed fractional rounding, accumulation and saturation.
 - rsp-transfers.z64: cross the end of DMEM and update selected bytes of a vector.
@@ -951,6 +952,45 @@ def rsp_select():
     return repeat_rsp(code, output, work=cpu_sum(96))
 
 
+def rsp_clip():
+    # Same mixed-sign operands as the RSP reference restore case.
+    task = [
+        0xC8012006, 0xC8022007,  # LQV v1, v2 from DMEM 96 and 112
+        0xC8032008, 0xC8042009,  # LQV v3, v4 from DMEM 128 and 144
+        addiu(T0, 0, 4096),
+    ]
+    loop = len(task)
+    task += [
+        addiu(T0, T0, -1),
+        0x4A020965,  # VCH v5, v1, v2
+        0x48490000, 0x484A0800, 0x484BF880,  # CFC2 VCO, VCC, VCE alias 31
+        0x4A0419A4,  # VCL v6, v3, v4 still sees the VCH flags
+        0x484C0800, 0x484D1000, 0x484E0000,  # CFC2 VCC, VCE, VCO
+    ]
+    task += [
+        bne(T0, 0, loop - len(task) - 1),
+        0x4A0209E6,  # VCR v7, v1, v2 in the slot
+        0x4B40021D,  # VSAR v8, ACC_LO
+        0x484FE880,  # CFC2 VCC alias 29
+        0xE8052000, 0xE8062001, 0xE8072002, 0xE8082003,  # SQV v5..v8
+    ]
+    for i, register in enumerate([T1, T2, T3, T4, T5, T6, T7]):
+        task.append(sw(register, 64 + 4 * i, 0))
+    task.append(0x0000000D)  # BREAK
+    code = program_vi() + load_rsp(task)
+    for i, pair in enumerate([
+        0x00000001, 0x7FFF8000, 0xFFFF4000, 0x8000FFFE,
+        0xFFFFFFFF, 0x80007FFF, 0x00027FFF, 0xFFFFFFFE,
+        0xFFFF0001, 0x0001FFFF, 0x0000FFFF, 0xFFFF0001,
+        0x0001FFFF, 0x00010002, 0x00000001, 0x0000FFFD,
+    ]):
+        code += store(T0, 96 + 4 * i, pair)
+    output = []
+    for offset in range(88, -1, -4):
+        output += [lw(T7, offset, T0), sw(T7, offset, T4)]
+    return repeat_rsp(code, output, work=cpu_sum(92))
+
+
 def rsp_logic():
     # Lane 6 and the second operand match the vector logic reference case.
     task = [0xC801200A, 0xC802200B,  # LQV v1, v2 from DMEM 160 and 176
@@ -1271,6 +1311,7 @@ def main():
                         ("rsp-vector-entry", lambda: rsp_products(vector_entry=True)),
                         ("rsp-sums", rsp_sums),
                         ("rsp-select", rsp_select),
+                        ("rsp-clip", rsp_clip),
                         ("rsp-logic", rsp_logic),
                         ("rsp-fractional", rsp_fractional),
                         ("rsp-transfers", rsp_transfers),

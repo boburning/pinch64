@@ -595,7 +595,7 @@ fn promote_only_matching_runs_and_replay_discarded_products() {
 }
 
 #[test]
-fn carry_producers_publish_both_flag_halves_across_a_call_and_a_taken_slot() {
+fn carry_producers_publish_both_flag_halves_to_a_read_and_a_taken_slot() {
     let mut rsp = Rsp::default();
     let words = [
         0x4a02_08d5, // VSUBC v3, v1, v2
@@ -652,8 +652,10 @@ fn carry_producers_publish_both_flag_halves_across_a_call_and_a_taken_slot() {
     let generated = if cfg!(target_arch = "x86_64") { 2 } else { 0 };
     assert_eq!(blocks.stats().sum_words, generated * 2); // includes discarded lead
     let committed = blocks.issue_stats().unwrap();
-    assert_eq!(committed.generated - before.generated, generated);
-    assert_eq!(committed.helpers - before.helpers, 3 - generated);
+    let read = u64::from(super::VectorByte::SUPPORTED);
+    assert_eq!(blocks.stats().move_words, 2 * read);
+    assert_eq!(committed.generated - before.generated, generated + read);
+    assert_eq!(committed.helpers - before.helpers, 3 - generated - read);
 }
 
 #[test]
@@ -717,8 +719,10 @@ fn compare_forwards_ties_to_merge_and_publishes_vcc_in_the_slot() {
         let generated = if cfg!(target_arch = "x86_64") { 2 } else { 0 };
         assert_eq!(blocks.stats().select_words, generated * 2); // includes discarded lead
         let after = blocks.issue_stats().unwrap();
-        assert_eq!(after.generated - before.generated, generated);
-        assert_eq!(after.helpers - before.helpers, 3 - generated);
+        let read = u64::from(super::VectorByte::SUPPORTED);
+        assert_eq!(blocks.stats().move_words, 2 * read);
+        assert_eq!(after.generated - before.generated, generated + read);
+        assert_eq!(after.helpers - before.helpers, 3 - generated - read);
     }
 }
 
@@ -861,6 +865,109 @@ fn fractional_accumulation_in_a_jump_slot_wraps_before_saturation() {
     let generated = u64::from(cfg!(target_arch = "x86_64")) * (65_535 - 2_047);
     assert_eq!(blocks.stats().product_words, generated);
     assert_eq!(blocks.issue_stats().unwrap().generated, generated);
+}
+
+#[test]
+fn control_reads_alone_promote_and_preserve_aliases_and_interlocks() {
+    let mut random = Random(0x4840_00ff);
+    let mut blocks = enabled();
+    let supported = super::VectorByte::SUPPORTED;
+    for index in 0..32 {
+        let mut ordinary = program(&mut random);
+        ordinary.vector.write_control(0, 0x8103);
+        ordinary.vector.write_control(1, 0x7efa);
+        ordinary.vector.write_control(2, 0x85);
+        let control = index << 11 | (index & 15) << 7;
+        let words = [
+            0x4843_0000 | control, // CFC2 r3
+            0x2464_0001,           // ADDIU r4, r3, 1
+            0x4840_0000 | control, // CFC2 r0
+            0x0800_0000,           // J 0
+            0x4845_0000 | control, // CFC2 r5 in the slot
+        ];
+        for (i, word) in words.into_iter().enumerate() {
+            assert!(ordinary.write_local_word(PhysicalAddress(0x0400_1000 + 4 * i as u32), word));
+        }
+        let clocks = ordinary.clone().try_block(&mut blocks, 32).unwrap();
+        let code = blocks.code[0].last_mut().unwrap();
+        assert_eq!(code.until_promotion != 0, supported);
+        code.until_promotion = code.until_promotion.min(1);
+        let mut hot = ordinary.clone();
+        let before = blocks.stats();
+        assert_eq!(hot.try_block(&mut blocks, clocks - 1), None);
+        assert_eq!(blocks.stats(), before);
+        assert_eq!(hot.try_block(&mut blocks, clocks), Some(clocks));
+        for _ in 0..clocks {
+            ordinary.cpu_clock_tick(&mut NoLocalDpc).unwrap();
+        }
+        assert_eq!(digest(&hot), digest(&ordinary), "control {index}");
+        let flags = [0xffff_8103, 0x7efa, 0x85, 0x85][index as usize % 4];
+        assert_eq!(hot.registers[0], 0);
+        assert_eq!(hot.registers[3..6], [flags, flags + 1, flags]);
+        let after = blocks.stats();
+        let generated = if supported { 3 } else { 0 };
+        assert_eq!(after.move_words - before.move_words, generated);
+        assert_eq!(after.interpreted - before.interpreted, 3 - generated);
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn clipping_forwards_both_flag_halves_and_preserves_the_taken_slot() {
+    let mut random = Random(0x2425_2627);
+    let mut blocks = enabled();
+    for element in 0u32..16 {
+        let op = |function: u32, vd: u32, vs: u32, vt: u32| {
+            0x4a00_0000 | element << 21 | vt << 16 | vs << 11 | vd << 6 | function
+        };
+        let words = [
+            op(0x07, 15, 1, 2), // VMUDH leaves the upper slices pending
+            op(0x24, 3, 3, 4),  // VCL consumes three independent initial flags
+            0x4841_0800,        // CFC2 r1, VCC
+            op(0x25, 2, 1, 2),  // VCH aliases routed VT
+            0x4842_0000,        // CFC2 r2, VCO
+            0x4843_0800,        // CFC2 r3, VCC
+            0x4844_f880,        // CFC2 r4, VCE alias
+            op(0x24, 5, 6, 7),  // VCL still consumes the VCH flags
+            0x4845_0000,
+            0x4846_0800,
+            0x4847_1000,
+            op(0x27, 8, 9, 10), // VMRG consumes low VCC
+            op(0x26, 11, 1, 4), // VCR
+            0x4b40_031d,        // VSAR v12, ACC_LO
+            0x4848_0800,
+            op(0x24, 13, 1, 4), // VCL with cleared VCO and VCE
+            0x48c8_1000,        // CTC2 writes VCE in the core
+            0x4849_1880,        // CFC2 r9, VCE alias
+            0x0800_0000,
+            op(0x25, 14, 4, 4), // VCH publishes new flags in the jump slot
+        ];
+        for _ in 0..8 {
+            let mut ordinary = program(&mut random);
+            for flag in 0..3 {
+                ordinary.vector.write_control(flag, random.next() as u32);
+            }
+            for (i, word) in words.into_iter().enumerate() {
+                assert!(
+                    ordinary.write_local_word(PhysicalAddress(0x0400_1000 + 4 * i as u32), word)
+                );
+            }
+            let clocks = ordinary.clone().try_block(&mut blocks, 64).unwrap();
+            let code = blocks.code[0].last_mut().unwrap();
+            code.until_promotion = code.until_promotion.min(1);
+            let before = blocks.stats();
+            let mut hot = ordinary.clone();
+            assert_eq!(hot.try_block(&mut blocks, clocks), Some(clocks));
+            for _ in 0..clocks {
+                ordinary.cpu_clock_tick(&mut NoLocalDpc).unwrap();
+            }
+            assert_eq!(digest(&hot), digest(&ordinary), "selector {element}");
+            let after = blocks.stats();
+            assert_eq!(after.select_words - before.select_words, 7);
+            assert_eq!(after.move_words - before.move_words, 10);
+            assert_eq!(after.interpreted - before.interpreted, 1);
+        }
+    }
 }
 
 #[cfg(target_arch = "x86_64")]
