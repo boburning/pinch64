@@ -224,7 +224,12 @@ the differential and session tests. `PINCH64_NATIVE_RSP` set to exactly `0` or
   Building larger code for seldom-used sequences can cost more than it saves.
   The threshold counts actual host runs, including discarded leads.
   Recompilation is synchronous after the usual IMEM and timing checks.
-  The old plan remains callable on failure, with no retry until eviction.
+  A rejected promotion leaves the original plan callable. A lowering
+  error affects only that plan. If the host refuses code allocation or
+  finalization, the machine stops building new RSP entries and promoting
+  plans. Existing entries still require matching IMEM, pipeline and clock
+  budget. The interpreter handles misses. Clearing the cache or restoring
+  guest state leaves [the refusal](TESTING.md#rsp-issue-attribution) in effect.
   Only one plan per key remains in the cache. No host code or counter is saved.
   Generated code borrows the scalar registers, DMEM, vector registers
   and accumulator plus VCO, VCC and VCE for one call. VMULF rounds the doubled

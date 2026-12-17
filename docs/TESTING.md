@@ -2129,6 +2129,16 @@ on x86-64. Compare separate processes with
 Check that the guest reports agree after removing the optional top-level
 `rsp_blocks` object. Text mode prints the same object after `RSP blocks`.
 
+If code allocation or finalization returns an error, `cartridge run`
+reports the first RSP publication failure on standard error even without
+statistics. To check this separately from CPU compilation, use the default
+CPU and repeat a positive `rsp-compute` run with executable memory denied
+to that child from launch. Expect one diagnostic, zero compiled plans,
+all issues outside blocks and the same guest report as with blocks off.
+Ordinary playback can continue. `--require-rsp-segment` must still fail
+without generated scalar work. This check does not cover provider panics
+during instruction-cache synchronization.
+
 - `enabled` reports the runtime switch. Require positive `segment_calls`
   to establish that generated RSP scalar code ran. A block run makes at
   most one such call. A block of only vector words still runs them from

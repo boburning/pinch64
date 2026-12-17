@@ -297,6 +297,13 @@ impl Machine {
         self.rsp_blocks.set_enabled(enabled);
     }
 
+    /// First returned code publication error that stopped new RSP compilations
+    /// on this machine. Existing plans still run under their usual guards.
+    #[cfg(feature = "native-rsp")]
+    pub fn rsp_publication_failure(&self) -> Option<&str> {
+        self.rsp_blocks.publication_failure()
+    }
+
     /// Track successful CPU-clocked RSP issues from here. Guest restores
     /// preserve the accumulated counts and do not turn tracking on or off.
     #[cfg(feature = "native-rsp")]

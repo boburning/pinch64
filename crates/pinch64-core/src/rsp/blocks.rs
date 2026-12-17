@@ -29,6 +29,7 @@ use super::Rsp;
 use crate::rsp_pipeline::{Pipeline, vector_compute};
 use crate::rsp_vector::VectorUnit;
 use crate::sp_memory::{ImemGeneration, SpLocalMemory};
+use pinch64_native::CompileError;
 use pinch64_native::rsp::{
     Alu, Banks, Comparison, CompiledBlock, Condition, Control, Host, Logic, Operand, Operation,
     ProductKind, Transfer, TransferKind, Vector, VectorByte, VectorOp, Width,
@@ -239,6 +240,29 @@ struct Plan {
 // Each counter covers disjoint words in one block, including a possible slot.
 const _: () = assert!(MAX_WORDS < u8::MAX as usize);
 
+// Publication can fail for the entire host even for a valid plan.
+// Keep the first refusal with this machine, outside the evictable cache.
+#[derive(Default)]
+struct Compilation {
+    publication_failure: Option<String>,
+}
+
+impl Compilation {
+    fn attempt(&mut self, emit: impl FnOnce() -> Result<Plan, CompileError>) -> Option<Plan> {
+        if self.publication_failure.is_some() {
+            return None;
+        }
+        match emit() {
+            Ok(plan) => Some(plan),
+            Err(CompileError::Code(_)) => None,
+            Err(CompileError::Publication(reason)) => {
+                self.publication_failure = Some(reason);
+                None
+            }
+        }
+    }
+}
+
 struct Code {
     words: Box<[u32]>,
     plan: Plan,
@@ -249,11 +273,16 @@ impl Code {
     /// Called only after checking IMEM and the clock window, with no live
     /// call into this code. Count host runs, including speculative leads.
     #[inline]
-    fn prepare(&mut self, pc: u16, stats: &mut RspBlockStats) -> &Plan {
+    fn prepare(
+        &mut self,
+        pc: u16,
+        stats: &mut RspBlockStats,
+        compilation: &mut Compilation,
+    ) -> &Plan {
         if self.until_promotion != 0 {
             self.until_promotion -= 1;
             if self.until_promotion == 0 {
-                self.promote(pc, stats);
+                self.promote(pc, stats, compilation);
             }
         }
         self.plan.runs += 1;
@@ -262,8 +291,8 @@ impl Code {
 
     // Try just once. A refusal keeps the original callable plan.
     #[cold]
-    fn promote(&mut self, pc: u16, stats: &mut RspBlockStats) {
-        if let Some(plan) = Plan::compile(pc, &self.words, true) {
+    fn promote(&mut self, pc: u16, stats: &mut RspBlockStats, compilation: &mut Compilation) {
+        if let Some(plan) = compilation.attempt(|| Plan::compile(pc, &self.words, true)) {
             self.plan.add_work(stats, self.words.len());
             self.plan = plan;
             stats.compiled += 1;
@@ -274,6 +303,7 @@ impl Code {
 
 /// Entries and code by entry PC.
 pub(crate) struct Blocks {
+    compilation: Compilation,
     entries: Vec<Vec<Entry>>,
     code: Vec<Vec<Code>>,
     count: usize,
@@ -288,6 +318,7 @@ impl Default for Blocks {
     /// that clocks a local window also runs blocks.
     fn default() -> Self {
         Self {
+            compilation: Compilation::default(),
             entries: Vec::new(),
             code: Vec::new(),
             count: 0,
@@ -317,6 +348,10 @@ impl Blocks {
         let mut blocks = Self::default();
         blocks.set_enabled(false);
         blocks
+    }
+
+    pub(crate) fn publication_failure(&self) -> Option<&str> {
+        self.compilation.publication_failure.as_deref()
     }
 
     pub(crate) fn enable_issue_stats(&mut self) {
@@ -384,7 +419,9 @@ impl Blocks {
         {
             return Some(found);
         }
-        let plan = Plan::compile(pc, words, false)?;
+        let plan = self
+            .compilation
+            .attempt(|| Plan::compile(pc, words, false))?;
         let until_promotion = if plan.calls.iter().any(|&call| match call {
             Call::Compute(_, word) => arithmetic(word).is_some(),
             Call::Transfer(word) => transfer(word).is_some(),
@@ -532,7 +569,7 @@ impl Plan {
         stats.interpreted += self.runs * self.calls.len() as u64;
     }
 
-    fn compile(pc: u16, words: &[u32], promote: bool) -> Option<Self> {
+    fn compile(pc: u16, words: &[u32], promote: bool) -> Result<Self, CompileError> {
         let mut calls = Vec::new();
         let mut operations = Vec::new();
         let mut scalar = 0;
@@ -601,8 +638,8 @@ impl Plan {
         }
         // A block holds at least two words, and only J emits no operation.
         debug_assert!(!operations.is_empty());
-        let code = CompiledBlock::compile(&operations).ok()?;
-        Some(Self {
+        let code = CompiledBlock::compile(&operations)?;
+        Ok(Self {
             code,
             calls,
             runs: 0,
@@ -961,6 +998,8 @@ impl Rsp {
         });
         let position = match found {
             Some(position) => position,
+            // New timing entries could evict usable code we cannot replace.
+            None if blocks.publication_failure().is_some() => return None,
             None => {
                 blocks.reserve();
                 blocks.totals.builds += 1;
@@ -1006,7 +1045,8 @@ impl Rsp {
         let status = u32::from(self.status());
         let mut pc = self.pc;
         let pipeline = loop {
-            let plan = blocks.code[index][code].prepare(pc, &mut blocks.totals);
+            let plan =
+                blocks.code[index][code].prepare(pc, &mut blocks.totals, &mut blocks.compilation);
             let mut host = BlockHost {
                 vector: &mut self.vector,
                 memory: &mut self.memory,
