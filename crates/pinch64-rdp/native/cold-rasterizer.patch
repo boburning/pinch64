@@ -1,0 +1,80 @@
+--- a/rdp_device.hpp
++++ b/rdp_device.hpp
+@@ -50,7 +50,8 @@
+ 	COMMAND_PROCESSOR_FLAG_SUPER_SAMPLED_READ_BACK_BIT = 1 << 5,
+ 	COMMAND_PROCESSOR_FLAG_SUPER_SAMPLED_DITHER_BIT = 1 << 6,
+ 	COMMAND_PROCESSOR_FLAG_DISABLE_HOST_IMPORT_BIT = 1 << 7,
+-	COMMAND_PROCESSOR_FLAG_FRONTEND_BIT = 1 << 8
++	COMMAND_PROCESSOR_FLAG_FRONTEND_BIT = 1 << 8,
++	COMMAND_PROCESSOR_FLAG_ASYNC_RASTERIZER_FALLBACK_BIT = 1 << 9
+ };
+ using CommandProcessorFlags = uint32_t;
+ 
+--- a/rdp_renderer.hpp
++++ b/rdp_renderer.hpp
+@@ -414,6 +414,7 @@
+ 	{
+ 		int timestamp = 0;
+ 		bool force_sync = false;
++		bool async_fallback = false;
+ 		bool ubershader = false;
+ 		bool supports_small_integer_arithmetic = false;
+ 		bool subgroup_tile_binning = false;
+--- a/rdp_renderer.cpp
++++ b/rdp_renderer.cpp
+@@ -172,6 +172,8 @@
+ 		caps.force_sync = strtol(force_sync, nullptr, 0) > 0;
+ 		LOGI("Overriding force sync shader = %d\n", int(caps.force_sync));
+ 	}
++	else if (processor.flags & COMMAND_PROCESSOR_FLAG_ASYNC_RASTERIZER_FALLBACK_BIT)
++		caps.async_fallback = true;
+ #if defined(__linux__) && defined(__x86_64__) && !defined(__ANDROID__)
+ 	else
+ 	{
+@@ -1849,7 +1851,8 @@
+ 		                       sizeof(TileRasterWork) * caps.max_num_tile_instances);
+ 
+ 		auto &state = stream.static_raster_state_cache.data()[i];
+-		cmd.set_specialization_constant(2, state.flags | RASTERIZATION_USE_SPECIALIZATION_CONSTANT_BIT | scale_log2_bit);
++		const uint32_t flags = state.flags | RASTERIZATION_USE_SPECIALIZATION_CONSTANT_BIT | scale_log2_bit;
++		cmd.set_specialization_constant(2, flags);
+ 		cmd.set_specialization_constant(3, state.combiner[0].rgb);
+ 		cmd.set_specialization_constant(4, state.combiner[0].alpha);
+ 		cmd.set_specialization_constant(5, state.combiner[1].rgb);
+@@ -1864,13 +1867,32 @@
+ 		{
+ 			Vulkan::DeferredPipelineCompile compile;
+ 			cmd.extract_pipeline_state(compile);
+-			if (pending_async_pipelines.count(compile.hash) == 0)
++			auto select_fallback = [&]() {
++				cmd.set_specialization_constant_mask(7);
++				cmd.set_specialization_constant(2, scale_log2_bit);
++			};
++			select_fallback();
++
++			// On a cold device the generic pipeline can take much longer to
++			// compile than a specialization. Queue it instead until it is ready.
++			const bool cold = caps.async_fallback && !cmd.flush_pipeline_state_without_blocking();
++			if (cold)
++				cmd.extract_pipeline_state(compile);
++			if (pending_async_pipelines.insert(compile.hash).second)
+ 			{
+-				pending_async_pipelines.insert(compile.hash);
++				if (cold)
++					LOGI("Compiling cold rasterizer fallback in the background.\n");
+ 				pipeline_worker->push(std::move(compile));
+ 			}
+-			cmd.set_specialization_constant_mask(7);
+-			cmd.set_specialization_constant(2, scale_log2_bit);
++			if (cold)
++			{
++				// Constants 0, 1 and 3-7 are unchanged. Restore the requested
++				// specialization, keeping the original fallback if it fails.
++				cmd.set_specialization_constant(2, flags);
++				cmd.set_specialization_constant_mask(0xff);
++				if (cmd.get_current_compute_pipeline() == VK_NULL_HANDLE)
++					select_fallback();
++			}
+ 		}
+ 
+ 		cmd.dispatch_indirect(*indirect_dispatch_buffer, 4 * sizeof(uint32_t) * i);

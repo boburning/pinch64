@@ -142,7 +142,7 @@ void describe(const Vulkan::Device &device, p64_rdp_device_info &info)
 	}
 }
 
-constexpr bool default_host_uploads_for(bool windows, const p64_rdp_device_info &info)
+constexpr bool is_qualified_radeon(bool windows, const p64_rdp_device_info &info)
 {
 	// The PCI ID is shared by several boards. Match the device and driver
 	// identity observed in the Windows playback and rebuild qualification.
@@ -164,17 +164,17 @@ static_assert([] {
 	++driver_build.driver_version;
 	auto driver_release = qualified;
 	driver_release.driver_info[6] = '3';
-	return default_host_uploads_for(true, qualified) && !default_host_uploads_for(false, qualified) &&
-	       !default_host_uploads_for(true, sibling) && !default_host_uploads_for(true, driver_build) &&
-	       !default_host_uploads_for(true, driver_release);
-}(), "Host upload defaults require the qualified Windows board and driver.");
+	return is_qualified_radeon(true, qualified) && !is_qualified_radeon(false, qualified) &&
+	       !is_qualified_radeon(true, sibling) && !is_qualified_radeon(true, driver_build) &&
+	       !is_qualified_radeon(true, driver_release);
+}(), "Renderer defaults require the qualified Windows board and driver.");
 
-bool default_host_uploads(const p64_rdp_device_info &info)
+bool is_qualified_windows_radeon(const p64_rdp_device_info &info)
 {
 #ifdef _WIN32
-	return default_host_uploads_for(true, info);
+	return is_qualified_radeon(true, info);
 #else
-	return default_host_uploads_for(false, info);
+	return is_qualified_radeon(false, info);
 #endif
 }
 
@@ -215,10 +215,13 @@ int initialize_processor(p64_rdp *rdp, void *rdram, size_t rdram_size, size_t rd
 	if (info->import_alignment > rdram_alignment || info->import_alignment > rdram_size)
 		flags |= RDP::COMMAND_PROCESSOR_FLAG_DISABLE_HOST_IMPORT_BIT;
 
-	const bool default_uploads = default_host_uploads(*info);
-	const auto enabled = [default_uploads](unsigned mode) {
+	const bool qualified = is_qualified_windows_radeon(*info);
+	if (rdp->owned_context && qualified)
+		flags |= RDP::COMMAND_PROCESSOR_FLAG_ASYNC_RASTERIZER_FALLBACK_BIT;
+
+	const auto enabled = [qualified](unsigned mode) {
 		return mode == P64_RDP_HOST_UPLOAD_HOST || mode == P64_RDP_HOST_UPLOAD_COUNTED ||
-		       (mode == P64_RDP_HOST_UPLOAD_DEVICE_DEFAULT && default_uploads);
+		       (mode == P64_RDP_HOST_UPLOAD_DEVICE_DEFAULT && qualified);
 	};
 	rdp->count_host_blocks = host_block_mode == P64_RDP_HOST_UPLOAD_COUNTED;
 	rdp->count_host_tiles = host_tile_mode == P64_RDP_HOST_UPLOAD_COUNTED;
