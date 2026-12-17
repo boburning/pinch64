@@ -45,6 +45,8 @@ jobs:
         run: git diff-tree --check "$(git hash-object -t tree /dev/null)" HEAD
       - name: Check the conformance result parser
         run: python3 -I -B -m unittest discover -s conformance/nemu64-test
+      - name: Check offline development hooks
+        run: python3 -I -B -m unittest discover -s tools/hooks
       - name: Check native check selection
         run: python3 -I -B -m unittest discover -s tools/ci
       - name: Select native checks

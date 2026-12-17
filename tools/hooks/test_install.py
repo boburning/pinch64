@@ -1,0 +1,73 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+import json
+import os
+from pathlib import Path
+import shlex
+import subprocess
+import sys
+import tempfile
+import unittest
+
+SOURCE = Path(__file__).resolve().parent
+
+
+class Clone(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve() / "test ' repo"
+        self.root.mkdir()
+        self.env = dict(PATH=os.environ["PATH"], HOME=tmp.name, XDG_STATE_HOME=tmp.name,
+                        GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
+                        GIT_AUTHOR_NAME="Test", GIT_AUTHOR_EMAIL="test@example.org",
+                        GIT_COMMITTER_NAME="Test", GIT_COMMITTER_EMAIL="test@example.org")
+        self.git("init", "-q")
+        self.git("commit", "-qm", "base", "--allow-empty")
+
+    def call(self, *args, data="", cwd=None, ok=True):
+        result = subprocess.run(args, cwd=cwd or self.root, env=self.env, text=True,
+                                input=data, capture_output=True, timeout=15)
+        self.assertEqual(ok, result.returncode == 0, result)
+        return result.stdout
+
+    def git(self, *args, **kwargs):
+        return self.call("git", *args, **kwargs)
+
+    def manage(self, *args, **kwargs):
+        return self.call(sys.executable, "-I", "-B", SOURCE / "manage.py", *args, **kwargs)
+
+    def fire(self, name, cwd=None, **fields):
+        hooks = json.loads((self.root / ".codex/hooks.json").read_bytes())["hooks"]
+        command = hooks[name][0]["hooks"][0]["command"]
+        event = dict(session_id="one", turn_id="turn", hook_event_name=name, **fields)
+        return json.loads(self.call(*shlex.split(command), data=json.dumps(event), cwd=cwd) or "{}")
+
+
+class Install(Clone):
+    def test_manage(self):
+        self.manage("install", "--codex")
+        self.assertNotIn("unavailable", str(self.fire("SessionStart")))
+        self.manage("install", "--git")
+        self.manage("update")
+        self.manage("rollback")
+        self.manage("doctor")
+        hook = self.root / ".git/hooks/pre-commit"
+        self.assertTrue(os.access(hook, os.X_OK))
+        self.manage("uninstall")
+        self.assertFalse(hook.exists())
+        self.assertFalse((self.root / ".codex/hooks.json").exists())
+
+    def test_conflicts(self):
+        hook = self.root / ".git/hooks/pre-push"
+        hook.write_text("existing")
+        self.manage("install", "--git", "--codex", ok=False)
+        self.assertEqual(hook.read_text(), "existing")
+        self.assertFalse((self.root / ".codex/hooks.json").exists())
+        hook.unlink()
+        self.git("config", "core.hooksPath", "other")
+        self.manage("install", "--git", ok=False)
+        self.manage("install", "--codex")
+        config = self.root / ".codex/hooks.json"
+        config.write_text("custom")
+        self.manage("uninstall", ok=False)
+        self.assertEqual(config.read_text(), "custom")

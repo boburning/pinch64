@@ -1,0 +1,40 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Entrypoint of the immutable installed zipapp."""
+import json
+import sys
+
+from common import Repo
+
+
+def event(repo, payload):
+    return {}
+
+
+def main():
+    key, action = sys.argv[1:3]
+    try:
+        repo = Repo()
+        if repo.key != key:
+            raise ValueError("Different clone")
+        if action == "codex":
+            payload = json.loads(sys.stdin.buffer.read(8 * 1024 * 1024))
+            if not isinstance(payload, dict):
+                raise ValueError("Invalid event")
+            result = event(repo, payload)
+            if result:
+                print(json.dumps(result))
+        else:
+            from git_hooks import run
+            return run(repo, action)
+    except Exception:
+        # Never echo a payload, command, path or diagnostic into a chat.
+        message = "Pinch64 hook unavailable. Check local installation with doctor."
+        if action == "codex":
+            print(json.dumps({"systemMessage": message}))
+        else:
+            print(message, file=sys.stderr)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
