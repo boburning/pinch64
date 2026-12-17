@@ -99,6 +99,12 @@ impl Dpc {
         self.hold == Hold::Stalled
     }
 
+    /// A permanent stall and a real deadline on the last tick both use
+    /// MAX. Only the real deadline expires when guest time reaches it.
+    pub(super) fn work_pending(&self, end: u64, now: u64) -> bool {
+        end > now || (end == u64::MAX && self.stalled())
+    }
+
     /// The thaw a write clearing FREEZE at `now` makes, if work is held.
     pub(super) fn thaw(&self, now: u64) -> Option<Thaw> {
         match self.hold {
@@ -360,6 +366,80 @@ mod tests {
         assert!(!write(&mut dpc, 0, 0x8000, 10_600, &UPLOAD));
         assert!(!write(&mut dpc, 4, 0x8018, 10_600, &UPLOAD));
         assert!(dpc.valid_completion(2 * 10_600));
+    }
+
+    #[test]
+    fn a_stalled_upload_survives_the_last_tick_and_restore() {
+        use crate::{Machine, Snapshot, VirtualAddress};
+
+        let last = GuestTime::from_ticks(u64::MAX);
+        let prior = GuestTime::from_ticks(u64::MAX - 1);
+        let mut dpc = run(UPLOAD, Some(ACTIVE), 496);
+        dpc.advance(prior);
+        assert_eq!(dpc.read(0x0c, prior), Some(0x0f0));
+        // MAX is divisible by three. The last tick adds one RCP clock.
+        let count = (dpc.read(0x1c, prior).unwrap() + 1) & crate::dp::COUNTER_MASK;
+        let mut machine = Machine::new(VirtualAddress(0));
+        machine.cpu.time = last;
+        machine.dp = Some(dpc);
+        for clear in [false, true] {
+            if clear {
+                assert!(machine.dp.as_mut().unwrap().write(
+                    0x0c,
+                    crate::dp::CLEAR_TMEM_COUNTER,
+                    last,
+                    |_, _| unreachable!(),
+                    Submitter::Cpu.into(),
+                    None,
+                ));
+            }
+            let digest = machine.state_digest();
+            let check = |machine: &Machine| {
+                let state = machine.dp.as_ref().unwrap();
+                assert!(state.valid_completion(last.ticks()));
+                assert_eq!(state.read(0x0c, last), Some(0x0f0));
+                assert_eq!(state.read(0x1c, last), Some(if clear { 0 } else { count }));
+                assert!(!state.interrupt_pending());
+                assert_eq!(machine.state_digest(), digest);
+            };
+            let bytes = machine.snapshot_bytes();
+            let saved = Snapshot::from_bytes(&bytes, &machine).unwrap();
+            machine.dp.as_mut().unwrap().advance(last);
+            check(&machine);
+            // With every other field equal, a stall that caught the
+            // command unit idle reads a different status and must hash it.
+            machine.dp.as_mut().unwrap().cmd.clear();
+            assert_ne!(machine.state_digest(), digest);
+            machine.restore_owned(saved);
+            check(&machine);
+        }
+    }
+
+    #[test]
+    fn a_stall_does_not_reopen_an_already_idle_command_unit() {
+        // The upload is last, so CMD_BUSY has fallen before FREEZE.
+        let mut dpc = run([LOAD_SYNC, NO_OP, LOAD_BLOCK], Some(ACTIVE), 496);
+        assert_eq!(status(&dpc, 496), 0x0b0);
+        let last = GuestTime::from_ticks(u64::MAX);
+        dpc.advance(last);
+        assert_eq!(dpc.read(0x0c, last), Some(0x0b0));
+    }
+
+    #[test]
+    fn a_finite_sync_due_on_the_last_tick_still_completes() {
+        let mut dpc = Dpc {
+            load_through: u64::MAX,
+            syncs: [u64::MAX].into(),
+            ..Default::default()
+        };
+        dpc.advance(GuestTime::from_ticks(u64::MAX - 1));
+        assert_eq!(dpc.next_due(), Some(u64::MAX));
+        assert!(!dpc.interrupt_pending());
+        dpc.advance(GuestTime::from_ticks(u64::MAX));
+        assert!(dpc.interrupt_pending());
+        assert_eq!(dpc.next_due(), None);
+        assert_eq!(dpc.work_through(u64::MAX), None);
+        assert!(!dpc.pipe_busy());
     }
 
     #[test]

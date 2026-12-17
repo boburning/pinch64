@@ -202,10 +202,11 @@ impl Dpc {
         (self.work_now(due) == due).then_some(due)
     }
 
-    /// Outstanding work that still delays later commands at `now`. An end at
-    /// or before `now` no longer matters, whenever `advance` clears it.
+    /// Outstanding work that still delays later commands at `now`. A finite
+    /// end at or before `now` no longer matters, whenever `advance` clears it.
     pub(super) fn work_through(&self, now: u64) -> Option<u64> {
-        (self.load_through > now).then_some(self.load_through)
+        self.work_pending(self.load_through, now)
+            .then_some(self.load_through)
     }
 
     pub(crate) fn valid_completion(&self, now: u64) -> bool {
@@ -255,7 +256,7 @@ impl Dpc {
                 self.pipe_origin = 0;
             }
         }
-        if work >= self.load_through {
+        if self.work_through(work).is_none() {
             self.load_through = 0;
         }
     }
