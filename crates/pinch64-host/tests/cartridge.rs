@@ -3256,8 +3256,8 @@ mod rendered {
         // The AI starts a silent buffer at the framebuffer, then a fill
         // covers it while it plays. The guest records AI_LEN right after
         // the DP interrupt: every frame after that point (AI_LEN rounds up
-        // to eight bytes, so possibly one more) plays the fill. The fill joins no deferred output while the AI's unread
-        // frames overlap it.
+        // to eight bytes, so possibly one more) plays the fill. The fill
+        // joins no deferred output while the AI's unread frames overlap it.
         const COLOR: u32 = 0x1234_8765;
         const FRAMES: u32 = 1000;
         let mut guest = Guest::default();
@@ -3354,14 +3354,15 @@ mod rendered {
             .flatten()
             .flat_map(|batch| batch.samples)
             .collect();
-        // AI_LEN still counted the first buffer at the interrupt.
+        // AI_LEN still counted the first buffer at the interrupt: more
+        // frames than the queued buffer holds.
         let remaining = session
             .machine()
             .observe_bytes(PhysicalAddress(REPLY), 4)
             .map(|bytes| u32::from_be_bytes(bytes.try_into().unwrap()) / 4)
             .unwrap();
         assert!(
-            (1..ACTIVE_FRAMES).contains(&remaining),
+            (QUEUED_FRAMES + 1..ACTIVE_FRAMES).contains(&remaining),
             "{remaining} frames left"
         );
         let silent = vec![[0, 0]; ACTIVE_FRAMES as usize];
