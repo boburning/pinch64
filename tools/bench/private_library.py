@@ -111,11 +111,14 @@ def unpack_7z(path):
     if not tool:
         raise ValueError("install 7-Zip for .7z inputs")
     listing = run_7z([tool, "l", "-t7z", "-slt", "-ba", str(path)], 65536)
-    names = re.findall(rb"^Path = (.*)$", listing, re.M)
-    if len(names) != 1:
-        raise ValueError("expected one 7z member")
+    # Technical listings include explicit parent directories on some archives.
+    files = [entry for entry in listing.split(b"\n\n") if entry.strip()
+             and not re.search(rb"^Attributes = D", entry, re.M)]
+    if len(files) != 1 or not files[0].startswith(b"Path = "):
+        raise ValueError("expected one 7z file")
+    name = files[0].splitlines()[0].removeprefix(b"Path = ").decode()
     data = run_7z([tool, "x", "-t7z", "-so", "-p-", str(path)], LIMIT)
-    return names[0].decode().strip(), data
+    return name, data
 
 
 def prepare(cache, name, digest, offline):

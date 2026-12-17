@@ -113,9 +113,16 @@ class LibraryTests(unittest.TestCase):
         tool = shutil.which("7zz") or shutil.which("7z")
         if not tool:
             self.skipTest("optional 7-Zip unavailable")
-        (self.cache / "sample.z64").write_bytes(b"fixture")
-        subprocess.run([tool, "a", "test.7z", "sample.z64"], cwd=self.cache,
+        folder = self.cache / "folder"
+        folder.mkdir()
+        (folder / "sample.z64").write_bytes(b"fixture")
+        subprocess.run([tool, "a", "test.7z", "folder"], cwd=self.cache,
                        stdout=subprocess.DEVNULL, check=True)
         output = self.unpack(".7z", (self.cache / "test.7z").read_bytes())
         self.assertEqual(output.suffix, ".z64")
         self.assertEqual(output.read_bytes(), b"fixture")
+        (folder / "second.z64").write_bytes(b"other")
+        subprocess.run([tool, "a", "multi.7z", "folder"], cwd=self.cache,
+                       stdout=subprocess.DEVNULL, check=True)
+        with self.assertRaisesRegex(ValueError, "one 7z file"):
+            self.unpack(".7z", (self.cache / "multi.7z").read_bytes())
