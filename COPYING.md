@@ -22,6 +22,13 @@ incorporated revisions, files and notices, including generated inputs and code
 from the pinned renderer submodule. Apply the applicable notices to redistributed
 artifacts.
 
+The [Nintendo 64 metadata](site/catalog/manifest.json) used for the public
+site comes from No-Intro's DAT-o-MATIC. The original DAT header credits
+its contributors. The [Data Usage License](https://datomatic.no-intro.org/terms.html#Data)
+covers reuse of the metadata to the extent of the operator's rights.
+Third-party rights in game names, trademarks and content remain with
+their owners. The release catalog distributes metadata only.
+
 The Qt-derived agent workflow retains its BSD-3-Clause notice and attribution;
 see [skill provenance](docs/SKILLS.md#third-party-provenance). Generated discovery
 copies retain the same license text.

@@ -9,7 +9,7 @@
     <meta name="description" content="Pinch64 is a Nintendo 64 emulator built in Rust. See which games have been tried, what works and what is still unknown, then try it or help.">
     <title>Pinch64 — Nintendo 64 emulator</title>
     <link rel="stylesheet" href="./style.css">
-    <script src="./app.js" defer></script>
+    <script src="./app.js?v=@@SOURCE_REVISION@@" defer></script>
   </head>
   <body id="top">
     <a class="skip-link" href="#content">Skip to content</a>
@@ -33,7 +33,7 @@
           </div>
         </div>
 
-        <form id="compatibility-filters" class="filters" role="search" aria-label="Find a game" hidden>
+        <form id="compatibility-filters" class="filters" role="search" aria-label="Find a game" data-editions="@@EDITIONS@@" hidden>
           <div class="search-field">
             <label class="visually-hidden" for="game-search">Search by title or edition</label>
             <svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-search"/></svg>
@@ -64,6 +64,7 @@
           <p class="filter-empty-actions">
             <button id="relax-filters" class="button secondary" type="button" hidden>Search all results for this title</button>
             <button id="empty-clear-filters" class="button secondary" type="button">Show every result</button>
+            <a href="n64.csv" download>Check all No-Intro editions (CSV)</a>
             <a href="https://github.com/boburning/pinch64/issues/new?template=bug_report.yml">Report what happened if you try it</a>
           </p>
         </div>
@@ -91,6 +92,11 @@
             <p>We’re testing whether translating more game code to run directly on your computer can improve speed while preserving how the game behaves. Follow the <a href="https://github.com/boburning/pinch64/blob/main/docs/PRODUCT_ROADMAP.md">product roadmap</a> and <a href="https://github.com/boburning/pinch64/blob/main/docs/EXECUTION_STRATEGY.md">execution strategy</a>.</p>
           </div>
           <ul class="link-list">
+            <li id="catalog">
+              <a href="n64.csv" download>Download the N64 release catalog (CSV)</a>
+              <p>@@CATALOG@@</p>
+              <p><a href="https://datomatic.no-intro.org/terms.html#Data">No-Intro data terms</a> · <a href="https://github.com/boburning/pinch64/blob/@@SOURCE_REVISION@@/site/catalog/manifest.json">Source and filters</a></p>
+            </li>
             <li>
               <a href="https://github.com/users/boburning/projects/3">Find current work</a>
               <p>Priorities, ownership, and available tasks live in Project #3.</p>

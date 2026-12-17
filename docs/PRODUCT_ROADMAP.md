@@ -334,6 +334,7 @@ new evidence or a repeated player need justifies it.
 | Trigger | Public-site outcome | Existing owner |
 | --- | --- | --- |
 | Now | Show what was checked for the selected edition and setup. Keep earlier results and shared links usable. Offer the source build until a published package qualifies. | M5-02 [#39](https://github.com/boburning/pinch64/issues/39) owns evidence. [#1242](https://github.com/boburning/pinch64/issues/1242) accepts browser emulation for mobile layout and touch checks for now. Summary review, screen reader checks and second browser sign-off remain separate. |
+| Players need to browse untested editions or compare coverage | Start with the [No-Intro release CSV](../tools/site/README.md#no-intro-release-catalog). Before reporting a retail percentage, review original commercial releases and regional families, preserve separate edition results and distinguish missing identity from missing evidence. Add software filters and links to original games when several modified projects have results. | #1242 with #39. |
 | A comparable retest answers a player question | Explain the change in that game's history using both builds, the same checkpoint and the remaining limits. Distinguish a settings workaround from a fix. | #39 with the qualifying change. |
 | A reproducible failure prevents startup | Consider a separate startup verdict only when reviewed evidence identifies the failing boundary for that edition and setup. | #39. |
 | First published preview or replacement package | Follow the public link, match the archive to the approved digest and repeat the installed journey on each advertised target. Verify release-specific requirements, limitations, progress recovery and withdrawal behavior. | M5-05 [#41](https://github.com/boburning/pinch64/issues/41) with M4-09 [#370](https://github.com/boburning/pinch64/issues/370). |
@@ -350,6 +351,35 @@ Keep the compatibility view readable and usable offline. Retain static generatio
 offline play, existing cost/privacy limits and one canonical source for each fact.
 Add structure or services only for a demonstrated need within the project's
 accepted constraints.
+
+### Catalog maintenance and modified games
+
+Keep evidence updates automatic through Pages. Refresh the DAT and check
+project releases by hand when a report, test or release review needs it.
+Only consider an update check if repeated manual work warrants one. Keep
+the offline build and human review of changed identities.
+
+- **Identity gaps (#34, #39).** When an authorized image is available,
+  [check it locally](../tools/bench/README.md#check-one-cartridge-against-no-intro).
+  First compare a known match, a missing-hash case and a negative control.
+  Add a minimal reviewed mapping only for a confirmed public record. Bind it
+  to the source fingerprint, recheck it after changes and keep private inputs local.
+  Give 64DD and iQue their own catalogs when those platforms enter scope.
+- **First modified game (#39).** Select one reproducible
+  [modified edition](TESTING.md#modified-games) by demand and the behavior
+  it exercises. Prefer [Smash Remix](https://github.com/JSsixtyfour/smashremix/releases/tag/2.0.1).
+  Verify the exact base, patch and output, check effective memory, then try
+  a short custom match. Record the first failure if blocked. Later candidates
+  include a translation with changed boot code, Mario Builder 64 editor and
+  storage, and one fixed Ocarina of Time Randomizer seed with a save and reload.
+  Keep versions under their project. Revisit a case on a relevant change.
+- **Local library and patching (#419).** Reuse #34's runtime identity and
+  keep unknown content launchable offline. When in-app preparation is needed,
+  start with one verified exact-base BPS patch, preserving originals and
+  testing separate saves and incompatible states with #36. Keep cheats
+  under #499. If a modified game motivates reuse of native analysis, compare
+  a held-out change with fresh execution and the reference path, including
+  validation cost and safe fallback before sharing any derived work.
 
 ## Automatic player experience
 

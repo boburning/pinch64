@@ -92,6 +92,50 @@ repeat extraction, first launch, controls, sound, save, quit, reopen,
 profile backup and recovery on each advertised target.
 For a notes-only edit, verify the guidance and destination.
 
+## No-Intro release catalog
+
+The [local build](#local-verification) prints coverage, writes `n64.csv`
+beside the page and adds exact names to edition search. A full catalog name
+selects just that edition, even when other revisions have results. Partial
+searches still match related titles. Import archive and
+parent IDs as text to preserve leading zeros. Each row represents one
+archive in the selected BigEndian export, including non-retail material.
+The CSV links matching rows to the public site. Dump status belongs to
+No-Intro. A recorded observation may be a failure. Identical content can
+have several names, so use the distinct revision and observation totals
+in `site.json` instead of summing CSV rows.
+
+Only a complete big-endian SHA-256 links evidence. “Match pending” means
+the DAT lacks that hash. “No recorded test for this edition” means no
+matching public record for that digest. Keep the curated title list
+separate. Revisions outside the export retain their links. Follow
+[modified game evidence](../../docs/TESTING.md#modified-games) for hacks,
+translations and randomizers. Keep [local identification](../bench/README.md#check-one-cartridge-against-no-intro)
+private.
+
+Run `python3 -I -B tools/site/catalog.py --unlinked` for the list of
+public revisions without a direct link, including software outside this DAT.
+
+**Manual refresh.** Use [DAT-o-MATIC](https://datomatic.no-intro.org/index.php?page=download&op=dat&s=24)
+when a change warrants review. Retain the [manifest](../../site/catalog/manifest.json)
+selections, including BIOS and aftermarket content. Compare the unpacked
+XML before touching the accepted pair.
+
+```sh
+python3 -I -B tools/site/catalog.py /path/to/candidate.dat
+```
+
+Check version, scope, changed fields, additions, removals and affected
+evidence. Follow up on parent IDs outside the export without guessing
+families. Check the [data terms](https://datomatic.no-intro.org/terms.html#Data).
+If accepted, copy the original bytes to `site/catalog/n64-big-endian.dat`
+and update the adjacent manifest, including the printed SHA-256, version,
+original filename, retrieval date and any source or filter changes. Run
+the site tests and build below, inspect the counts and linked editions,
+and review both inputs together. Leave the old pair in place if uncertain.
+Routine tests and retests only change the inventory. The CSV, site and
+any spreadsheet exports stay out of Git.
+
 ## Local verification
 
 Use Python 3.11 or newer. There are no Python package or frontend dependencies.
