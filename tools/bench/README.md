@@ -121,9 +121,12 @@ python3 -I tools/bench/bench.py --runs 4 "$comparison/compute.z64" \
 ```
 
 `bench.py` rotates build order each round and uses the best wall time for
-each build. It counts completed VI fields and compares guest ticks per
-wall second to the nominal guest clock. Guest ticks include stalls and
-idle advancement. A request that ends without a field counts only
+each build. Treat that rate as a ceiling. For a performance decision,
+compare paired rounds and report the median difference and spread
+alongside unchanged repeats. It counts completed VI fields and
+compares guest ticks per wall second to the nominal guest clock.
+Guest ticks include stalls and idle advancement.
+A request that ends without a field counts only
 toward the request total. This measures unpaced execution from boot.
 Presentation cadence and sustained gameplay need separate measurements.
 
@@ -1401,9 +1404,11 @@ Take `$device` from the same preflight as a rendered comparison. It is
 appended to `$host` in each record. Use a stable executable copy built from
 the named commit and unset `PINCH64_` variables. A shell without glob
 expansion needs each image named. The default is 3,600 requests per route.
-Run again with the same arguments after an interruption. Passed and failed
-images are reused. Use a fresh cache directory to test them again. Timeouts
-and unusable reports run again. `--out` must be a new file.
+Run again with the same arguments after an interruption. A pass on either
+route is reusable. A failure is reusable only if both routes failed
+conclusively. Without a pass, any timeout or unusable report leaves the
+image pending for retry. Use a fresh cache directory to repeat settled runs.
+`--out` must be a new file.
 
 A record holds the header title, revision, region, canonical big-endian
 SHA-256, selected save board and outcome. It never holds a file name, path,
@@ -1423,8 +1428,11 @@ passed and failed records only. It matches an image by SHA-256 alone and
 never changes an existing title or observation. A new entry is labelled a
 privately held retail image. To join a curated or public entry, give that
 entry its SHA-256 first. An observation ID covers one image, build and
-memory size, so a second survey of those adds nothing. Review the diff,
-then build the [site](../site/README.md) to validate the inventory.
+memory size. Reimporting an identical observation adds nothing. If that
+ID names different data or evidence, the merge stops before writing.
+Check the conflicting records and give a distinct observation its own
+stable ID before retrying. Review the diff, then build the [site](../site/README.md)
+to validate the inventory.
 
 ## Fixed-work RDPQ comparison
 

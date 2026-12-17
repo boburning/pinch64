@@ -389,6 +389,61 @@ class Survey(unittest.TestCase):
         (record,), out, _ = self.run_survey(self.easy, out="retried.json")
         self.assertEqual(record["observations"][0]["outcome"], "passed")
 
+    def test_one_inconclusive_route_keeps_a_negative_retryable(self):
+        inventory = self.root / "inventory.json"
+        inventory.write_bytes(survey["encoded"]({"version": 1, "revisions": []}))
+        for pak in (False, True):
+            for reason in ("timed out", "harness error"):
+                with self.subTest(pak=pak, reason=reason):
+                    def mixed(command, result):
+                        if ("--controller-pak" in command) != pak:
+                            return report(self.easy, halt=7)
+                        if reason == "timed out":
+                            raise subprocess.TimeoutExpired(command, 10)
+                        result["fields"].pop()
+
+                    case = f"{pak}-{reason}"
+                    self.cache = self.root / case
+                    self.change = mixed
+                    (record,), _, _ = self.run_survey(self.easy, out=case + ".json")
+                    seen, = record["observations"]
+                    self.assertEqual((seen["outcome"], seen["level"]), (reason, None))
+                    self.assertIn("Halted at request 8", seen["result"])
+                    self.assertIn("left out 1 unsettled",
+                                  self.merge(inventory, self.root / (case + ".json")))
+                    self.assertFalse(list(self.cache.iterdir()))
+
+                    self.change = lambda command, result: None
+                    retry, _, _ = self.run_survey(self.easy, out=case + "-retry.json")
+                    self.assertEqual(len(self.calls), 1)
+                    self.cache = self.root / (case + "-clean")
+                    clean, _, _ = self.run_survey(self.easy, out=case + "-clean.json")
+                    self.assertEqual(retry, clean)
+                    self.assertEqual(retry[0]["observations"][0]["outcome"], "passed")
+
+    def test_second_route_cannot_hide_a_wrong_cartridge(self):
+        def mismatch(command, result):
+            if "--controller-pak" not in command:
+                return report(self.easy, halt=7)
+
+        self.change = mismatch
+        records, _, error = self.run_survey(self.menu, status=1)
+        self.assertEqual(records, [])
+        self.assertIn("another cartridge", error)
+
+    def test_success_after_timeout_is_conclusive(self):
+        def timeout(command, result):
+            if "--controller-pak" not in command:
+                raise subprocess.TimeoutExpired(command, 10)
+
+        self.change = timeout
+        (record,), _, _ = self.run_survey(self.easy)
+        seen, = record["observations"]
+        self.assertEqual((seen["outcome"], seen["level"]), ("passed", "Boots"))
+        self.assertIn("timed out", seen["result"])
+        self.run_survey(self.easy, out="retry.json")
+        self.assertFalse(self.calls)
+
     def test_complete_report_with_failed_host_exit_is_not_cached(self):
         child = self.child
 
@@ -518,6 +573,35 @@ class Survey(unittest.TestCase):
         self.assertEqual(inventory.read_bytes(), before)
         self.assertEqual(inventory.stat().st_mode & 0o777, 0o644)
         self.assertEqual(sorted(path.name for path in self.root.iterdir()), files)
+
+    def test_merge_rejects_conflicting_ids_before_publishing_any_records(self):
+        self.run_survey(self.easy, self.menu)
+        fragment = self.root / "records.json"
+        easy, menu = json.loads(fragment.read_bytes())["revisions"]
+        inventory = self.root / "inventory.json"
+        empty = b'{"version": 1, "revisions": []}'
+        inventory.write_bytes(empty)
+        conflict = self.root / "conflict.json"
+        for change in ({"host": "Another host"}, {"setup": "Other controls"},
+                       {"outcome": "failed", "level": None}):
+            with self.subTest(change=change):
+                changed = {**easy, "observations": [{**easy["observations"][0], **change}]}
+                conflict.write_bytes(survey["encoded"]({"version": 1, "revisions": [easy, menu, changed]}))
+                with self.assertRaisesRegex(SystemExit, "conflicting observation"):
+                    self.merge(inventory, conflict)
+                self.assertEqual(inventory.read_bytes(), empty)
+
+        self.merge(inventory, fragment)
+        # Even a differently formatted file must remain untouched on reimport.
+        inventory.write_bytes(json.dumps(json.loads(inventory.read_bytes())).encode())
+        self.merge(inventory, fragment)
+        self.assertNotIn(b"\n", inventory.read_bytes())
+        before = inventory.read_bytes()
+        conflict.write_bytes(survey["encoded"]({"version": 1, "revisions": [
+            {**easy, "sha256": menu["sha256"]}]}))
+        with self.assertRaisesRegex(SystemExit, "conflicting observation"):
+            self.merge(inventory, conflict)
+        self.assertEqual(inventory.read_bytes(), before)
 
     def test_merge_leaves_out_unsettled_records(self):
         def timeout(command, result):
