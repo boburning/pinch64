@@ -576,7 +576,11 @@ impl Renderer {
             state.observe(command);
             let opcode = (command[0] >> 24) & 0x3f;
             if opcode == 0x3d {
-                texture = Some(command[1] & 0xff_ffff);
+                texture = Some((
+                    command[1] & 0xff_ffff,
+                    (command[0] & 1023) + 1,
+                    command[0] >> 19 & 3,
+                ));
             }
             if let (Some(images), Some(end)) = (state.images, state.pass_height(command)) {
                 drew = true;
@@ -586,22 +590,27 @@ impl Renderer {
                 && matches!(opcode, 0x30 | 0x33 | 0x34)
                 && let Some(boundary) = at_boundaries.len().checked_sub(1)
             {
-                loads.push((boundary, state.images, texture));
+                let span = texture.map(|texture| {
+                    pinch64_core::rdp_texture_load_span(texture, [command[0], command[1]])
+                });
+                loads.push((boundary, state.images, span));
             }
         }
         // tmem_upload_needs_flush tests the texture base against the current
-        // pass height. A taller preceding pass could expose this submission's
-        // own draw to an offset load. Start fresh at the submission, never
-        // between its commands, unless no pass height in the capture reaches
-        // the load's base.
-        for (boundary, images, texture) in loads {
-            let reaches = match (images, texture) {
-                (Some(images), Some(texture)) => rows
+        // pass height, and upload and primitive limits also end a pass. A
+        // taller or longer preceding pass could then expose this submission's
+        // own draw to its load. Start fresh at the submission, never between
+        // its commands, unless the load reads nothing that any pass of the
+        // same images in the capture can write.
+        for (boundary, images, span) in loads {
+            let reads_pass = match (images, span) {
+                (_, Some(None)) => false,
+                (Some(images), Some(Some(span))) => rows
                     .get(&images)
-                    .is_none_or(|&end| images.load_may_flush(texture, end, rdram)),
+                    .is_none_or(|&end| images.may_read(span, end, rdram)),
                 _ => true,
             };
-            at_boundaries[boundary].1 |= reaches;
+            at_boundaries[boundary].1 |= reads_pass;
         }
         // A boundary at the end of the capture splits nothing.
         at_boundaries.resize(capture.submission_boundaries.len(), (None, false));
@@ -878,20 +887,25 @@ impl PassImages {
             && !meets(depth, depth_len, color)
     }
 
-    /// Whether a texture load from `texture` could end a pass of these
-    /// images that is `rows` lines tall. Upstream's tmem_upload_needs_flush
-    /// measures the base's wrapped offset from each image in that image's
-    /// pixels (`>> 1` for RGBA5551, `>> 2` for RGBA8888, depth `>> 1`) and
-    /// flushes below `deduced_height * width`.
-    fn load_may_flush(self, texture: u32, rows: usize, rdram: usize) -> bool {
-        let shift = match self.format {
-            PassFormat::Rgba16 => 1,
-            PassFormat::Rgba32 => 2,
+    /// Whether RDRAM `span`, an address and byte count before wrapping,
+    /// meets either image over a pass `rows` lines tall.
+    fn may_read(self, (address, bytes): (u64, u64), rows: usize, rdram: usize) -> bool {
+        let bytes_per_pixel = match self.format {
+            PassFormat::Rgba16 => 2,
+            PassFormat::Rgba32 => 4,
             PassFormat::Other => return true,
         };
-        let pixels = self.width * rows;
-        let offset = |base: u32| texture.wrapping_sub(base) as usize & (rdram - 1);
-        offset(self.color) >> shift < pixels || offset(self.depth) >> 1 < pixels
+        let color = (self.color as usize & !(bytes_per_pixel - 1)) % rdram;
+        let depth = (self.depth as usize & !1) % rdram;
+        let start = (address % rdram as u64) as usize;
+        let len = usize::try_from(bytes).unwrap_or(usize::MAX);
+        let meets = |base: usize, image: usize| {
+            len >= rdram
+                || image >= rdram
+                || (base + rdram - start) % rdram < len
+                || (start + rdram - base) % rdram < image
+        };
+        meets(color, self.width * rows * bytes_per_pixel) || meets(depth, self.width * rows * 2)
     }
 }
 
@@ -1937,15 +1951,20 @@ mod tests {
     }
 
     #[test]
-    fn texture_loads_keep_a_boundary_only_within_reach_of_a_pass() {
-        // A 128-pixel RGBA16 color image and its depth, both 30 lines tall
-        // in every pass, reach 7,680 bytes from their bases.
+    fn texture_loads_keep_a_boundary_only_when_they_can_read_a_pass() {
+        // A 128-pixel RGBA16 color image and its depth. The draw in the
+        // first submission makes every pass 30 lines tall, so each image
+        // reaches 7,680 bytes from its base. The second submission's own
+        // draw covers only 8 lines.
         const COLOR: u32 = 0x10_0000;
         const DEPTH: u32 = 0x20_0000;
         const REACH: u32 = 128 * 30 * 2;
+        // Load Block of texels 0..=3 reads 8 bytes and the renderer's
+        // 16-byte allowance from the base.
+        const READ: u32 = 24;
         let renderer = Renderer::new().unwrap();
         let flushes = |texture: Option<u32>| {
-            let mut second = vec![[0x361f_c074, 0]];
+            let mut second = vec![[0x3610_0020, 0]];
             second.extend(texture.map(|base| [0x3d10_007f, base]));
             second.extend([[0x3510_0200, 0], [0x3300_0000, 0x0000_3000]]);
             let first = [
@@ -1962,15 +1981,17 @@ mod tests {
                 incomplete: false,
             })
         };
-        // The last halfword of either image is within reach. The halfword
-        // after it is not, and neither is an address before the base,
-        // which upstream wraps to a large offset.
+        // A read that ends at either base or starts at either reach misses
+        // the pass. Any shared byte, below the second draw's own lines or
+        // not, keeps the boundary.
         for (texture, seal) in [
-            (COLOR, true),
-            (COLOR + REACH - 2, true),
+            (COLOR - READ, false),
+            (COLOR - READ + 8, true),
+            (COLOR + 8 * 256, true),
+            (COLOR + REACH - 8, true),
             (COLOR + REACH, false),
-            (COLOR - 2, false),
-            (DEPTH + REACH - 2, true),
+            (DEPTH - READ + 8, true),
+            (DEPTH + REACH - 8, true),
             (DEPTH + REACH, false),
             (0x30_0000, false),
         ] {
@@ -1978,6 +1999,53 @@ mod tests {
         }
         // Without a texture image in the capture the boundary stays.
         assert_eq!(flushes(None), [true]);
+    }
+
+    #[test]
+    fn a_far_load_cannot_hide_a_later_load_of_the_own_draw() {
+        // Earlier uploads fill paraLLEl-RDP's TMEM upload queue, so a far
+        // load in the second submission ends a merged pass before a load
+        // of the depth that submission just wrote. A split pass has room
+        // and reads the old depth. Both loads keep the boundary.
+        const COLOR: u32 = 0x10_0000;
+        const DEPTH: u32 = COLOR + 0x4000;
+        const FAR: u32 = 0x30_0000;
+        let block = [0x3300_0000, 0x0000_3000]; // Load Block, texels 0..=3
+        let mut first = vec![
+            [0x3f10_007f, COLOR], // RGBA16, width 128
+            [0x3e00_0000, DEPTH],
+            [0x2d00_0000, 0x0020_0078], // 128×30
+            [0x3d10_007f, FAR],
+            [0x3510_0200, 0],
+        ];
+        first.extend([block; 254]);
+        first.extend([
+            [0x2f30_0000, 0], // Fill, Z disabled
+            [0x3700_0000, 0xfffc_fffc],
+            [0x361f_c074, 0],
+        ]);
+        let second = [
+            [0x2700_0000, 0],
+            PRIMITIVE,
+            Z_TEST,
+            [0x2e00_0000, 0x4000_0000],
+            [0x3a00_0000, 0x0000_ffff],
+            [0x3610_0020, 0], // Z update, rows 0..8
+            block,
+            [0x3d10_007f, DEPTH - 256],
+            [0x3400_0004, 0x0000_c004], // Load Tile of line 1, depth line 0
+        ];
+        let run = |mode| {
+            let mut renderer = Renderer::new().unwrap();
+            let mut rdram = renderer.rdp.rdram().unwrap();
+            rdram.write(DEPTH as usize, &[0xff; 8 * 256]).unwrap();
+            rdram.finish().unwrap();
+            let flushes = submit_lists(&mut renderer, &first, &second, mode);
+            (renderer.rdp.tmem().unwrap()[..8].to_vec(), flushes)
+        };
+        let (split, _) = run(Passes::Split);
+        assert_eq!(split, [0xff; 8]);
+        assert_eq!(run(Passes::Merged), (split, vec![true]));
     }
 
     #[test]
