@@ -490,6 +490,8 @@ void Workflow::recoverAudioWhilePaused()
     QTRY_COMPARE_WITH_TIMEOUT(center(window, view), QStringLiteral("0,0,31"), 15000);
     QVERIFY(player.audioUnavailable());
     QTRY_VERIFY(status->isVisible() && status->property("text").toString().contains(QStringLiteral("sound settings")));
+    // Start held in the game must not activate Resume on release.
+    QTest::keyPress(window, Qt::Key_Return);
     QTest::keyClick(window, Qt::Key_Escape);
     QTRY_COMPARE(player.phase(), PlayerModel::Paused);
     QVERIFY(player.audioUnavailable());
@@ -504,6 +506,11 @@ void Workflow::recoverAudioWhilePaused()
     QVERIFY(paragraph->text(QAccessible::Name).contains(QStringLiteral("sound settings")));
     QCOMPARE(action->text(QAccessible::Description), paragraph->text(QAccessible::Name));
     QVERIFY(!QFile::exists(pcm));
+    QSignalSpy resumes(resume, SIGNAL(clicked()));
+    QVERIFY(resumes.isValid());
+    QTest::keyRelease(window, Qt::Key_Return);
+    QTest::keyClick(window, Qt::Key_Return, Qt::ShiftModifier);
+    QCOMPARE(resumes.count(), 0);
 
     const auto pausedAt = player.fields();
     QVERIFY(QDir().mkdir(output));
@@ -513,7 +520,17 @@ void Workflow::recoverAudioWhilePaused()
     QCOMPARE(player.phase(), PlayerModel::Paused);
     QCOMPARE(player.fields(), pausedAt);
     QTRY_VERIFY(visibleFocus(resume, viewport));
-    QTest::keyClick(window, Qt::Key_Escape);
+    // Ignore repeats and activate Resume on the matching release.
+    QTest::keyPress(window, Qt::Key_Enter, Qt::KeypadModifier);
+    for (auto type : {QEvent::KeyRelease, QEvent::KeyPress}) {
+        QKeyEvent repeat(type, Qt::Key_Enter, Qt::KeypadModifier, {}, true);
+        QGuiApplication::sendEvent(window, &repeat);
+        QCOMPARE(resumes.count(), 0);
+    }
+    QCOMPARE(player.pending(), PlayerModel::None);
+    QCOMPARE(player.fields(), pausedAt);
+    QTest::keyRelease(window, Qt::Key_Enter, Qt::KeypadModifier);
+    QTRY_COMPARE(resumes.count(), 1);
     QTRY_VERIFY(view->hasActiveFocus());
     QTRY_VERIFY(!status->property("text").toString().contains(QStringLiteral("sound settings")));
     QTRY_VERIFY_WITH_TIMEOUT(player.fields() >= pausedAt + 20, 15000);
@@ -1458,12 +1475,13 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
 
     // The XCB plugin can drain all the native events before dispatching
     // the original Qt key press. A new, different key cannot revive it.
-    auto nativePress = [id](quint8 code, quint16 state = 0) {
+    auto nativePress = [id](quint8 code, quint16 state = 0, quint32 time = 0) {
         xcb_key_press_event_t event{};
         event.response_type = XCB_KEY_PRESS;
         event.event = id;
         event.detail = code;
         event.state = state;
+        event.time = time;
         qintptr result = 0;
         return QAbstractEventDispatcher::instance()->filterNativeEvent(
             QByteArrayLiteral("xcb_generic_event_t"), &event, &result);
@@ -1533,6 +1551,52 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     }
     QCOMPARE(pauseDialogs, 1);
     QTest::keyRelease(window, Qt::Key_X);
+#ifdef Q_OS_LINUX
+    // Even if Qt keeps Resume focused, a native switch cancels a held
+    // Return and disqualifies a press still waiting in the Qt event queue.
+    auto sendReturn = [window](QEvent::Type type, quint32 time) {
+        QKeyEvent key(type, Qt::Key_Return, Qt::NoModifier, 36, 0, 0);
+        key.setTimestamp(time);
+        QGuiApplication::sendEvent(window, &key);
+    };
+    QSignalSpy resumeClicks(resume, SIGNAL(clicked()));
+    QVERIFY(resumeClicks.isValid());
+    QVERIFY(!nativePress(36, 0, 10));
+    sendReturn(QEvent::KeyPress, 10);
+    QVERIFY(resume->property("down").toBool());
+    QVERIFY(!nativeFocus(XCB_FOCUS_OUT, id, XCB_NOTIFY_DETAIL_POINTER));
+    QVERIFY(!nativeFocus(XCB_FOCUS_OUT, id + 1, XCB_NOTIFY_DETAIL_NONLINEAR));
+    QVERIFY(resume->property("down").toBool());
+    QVERIFY(!nativeFocus(XCB_FOCUS_OUT, id, XCB_NOTIFY_DETAIL_NONLINEAR));
+    QVERIFY(!nativeFocus(XCB_FOCUS_IN, id, XCB_NOTIFY_DETAIL_NONLINEAR));
+    QVERIFY(visibleFocus(resume) && !resume->property("down").toBool());
+    sendReturn(QEvent::KeyRelease, 11);
+    QCOMPARE(resumeClicks.count(), 0);
+
+    QVERIFY(!nativePress(36, 0, 20));
+    QVERIFY(!nativeFocus(XCB_FOCUS_OUT, id, XCB_NOTIFY_DETAIL_NONLINEAR));
+    QVERIFY(!nativeFocus(XCB_FOCUS_IN, id, XCB_NOTIFY_DETAIL_NONLINEAR));
+    QVERIFY(!nativePress(36, 0, 30));
+    sendReturn(QEvent::KeyPress, 20);
+    QVERIFY(!resume->property("down").toBool());
+    sendReturn(QEvent::KeyRelease, 21);
+    QCOMPARE(resumeClicks.count(), 0);
+    sendReturn(QEvent::KeyPress, 30);
+    QVERIFY(resume->property("down").toBool());
+    QVERIFY(!nativeFocus(XCB_FOCUS_OUT, id, XCB_NOTIFY_DETAIL_NONLINEAR));
+    sendReturn(QEvent::KeyRelease, 31);
+    QCOMPARE(resumeClicks.count(), 0);
+
+    // A held key can keep repeating into the menu after focus returns.
+    // Qt may miss the repeat flag on both halves of the X11 pair.
+    QVERIFY(!nativeFocus(XCB_FOCUS_IN, id, XCB_NOTIFY_DETAIL_NONLINEAR));
+    sendReturn(QEvent::KeyRelease, 40);
+    QVERIFY(!nativePress(36, 0, 40));
+    sendReturn(QEvent::KeyPress, 40);
+    QVERIFY(!resume->property("down").toBool());
+    sendReturn(QEvent::KeyRelease, 41);
+    QCOMPARE(resumeClicks.count(), 0);
+#endif
     window->resize(640, 440);
     QTRY_COMPARE(view->width(), 640);
     QCOMPARE(player.guestTicks(), pausedAt);
@@ -3469,7 +3533,7 @@ void Workflow::closeWithExternallyEditedProgress()
     auto *retry = item(window, "returnButton");
     QVERIFY(retry);
     QCOMPARE(retry->property("text").toString(), QStringLiteral("Retry save and end session"));
-    // Retrying while the conflict remains must not put Resume under Space.
+    // Retrying while the conflict remains must not move focus to Resume.
     auto *resume = item(window, "resumeButton");
     QVERIFY(resume);
     QTRY_VERIFY(!window->property("focusRestorePending").toBool() && visibleFocus(resume));
@@ -3478,9 +3542,17 @@ void Workflow::closeWithExternallyEditedProgress()
     QTRY_VERIFY(visibleFocus(retry));
     QSignalSpy clicks(retry, SIGNAL(clicked()));
     QVERIFY(clicks.isValid());
+    // Moving away and back cancels the held Return, even on the same button.
+    QTest::keyPress(window, Qt::Key_Return);
+    QTest::keyClick(window, Qt::Key_Backtab);
+    QTRY_VERIFY(!retry->hasActiveFocus());
+    QTest::keyClick(window, Qt::Key_Tab);
+    QTRY_VERIFY(visibleFocus(retry));
+    QTest::keyRelease(window, Qt::Key_Return);
+    QCOMPARE(clicks.count(), 0);
     // Repeat without navigating back. Each tap must still reach Retry.
-    for (int attempt = 1; attempt <= 2; ++attempt) {
-        QTest::keyClick(window, Qt::Key_Space);
+    for (int attempt = 1; attempt <= 3; ++attempt) {
+        QTest::keyClick(window, attempt <= 2 ? Qt::Key_Space : Qt::Key_Return);
         QTRY_COMPARE(clicks.count(), attempt);
         QTRY_COMPARE(player.pending(), PlayerModel::None);
         QTRY_VERIFY(!window->property("focusRestorePending").toBool() && visibleFocus(retry));

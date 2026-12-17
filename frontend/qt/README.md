@@ -19,9 +19,10 @@ See the [Qt supported configurations](https://doc.qt.io/qt-6.12/supported-platfo
 and [Qt 6.12.1 release announcement](https://www.qt.io/blog/qt-6.12.1-released).
 
 Install the [source-built SDL prerequisites](../../crates/pinch64-desktop/README.md#building).
-Linux builds use XCB headers (`libxcb1-dev` on Debian/Ubuntu) to handle X11
-keyboard focus. Qt SDK discovery also needs the OpenGL development files
-(`libgl-dev`), including for the software scene-graph test.
+Linux builds use the XCB library and headers (`libxcb1-dev` on Debian/Ubuntu)
+to handle X11 keyboard focus and repeats. Qt SDK discovery also needs the
+OpenGL development files (`libgl-dev`), including for the software
+scene-graph test.
 
 From the repository root, set `QtSdk` to the Qt installation prefix and run:
 
@@ -186,6 +187,18 @@ scene graph retains resources on hide, so that run checks the restored view
 and leaves destruction/recreation evidence to the native scene graph.
 The workflow uses Qt Quick's in-process picker for synthetic accept and
 cancel actions. Exercise the packaged platform picker through native UI.
+
+Offscreen key events cannot exercise the X11 keymap. Check the installed
+player on an isolated X11 display with both Return and keypad Enter.
+
+* Hold the key on **Resume game** past several repeats. Stay paused until
+  release, then resume once. Repeat with a brief switch to another window
+  and back while holding the key. This time release must leave play paused.
+* With repeat off and **Game setup** focused, suspend just the test player
+  in a debugger. Use XTest to tap the key, wait 100 ms, then hold it down
+  again. Resume event delivery. The first tap must have opened the panel
+  while the second key is still down. Release to close it. Repeat with
+  Ctrl held for the second press. This time the panel must stay open.
 
 For a development comparison with the reference CPU, configure a second
 build tree with `-DPINCH64_QT_NATIVE_CPU=ON -DPINCH64_QT_TESTS=ON`. Build
@@ -400,7 +413,9 @@ or renderer state. This path includes GPU readback and the Qt-owned image copy. 
 sharing would need qualified shared device and queue ownership, producer and
 consumer synchronization, and a tested per-surface lifecycle.
 
-On Home, use Tab or Shift+Tab to focus a button, then Space or Enter to activate it.
+On Home and in the pause menu, use Tab or Shift+Tab to focus an action.
+Press and release Space or Enter to activate it. Moving focus cancels a
+held Enter. In gameplay, Enter is the default Start button.
 Use `Esc` to pause or resume and `F11` to toggle fullscreen. The pause overlay
 offers Resume, Fullscreen and End session above the keyboard reference. The
 gamepad on controller port 1 can use Back to pause or resume, the D-pad to

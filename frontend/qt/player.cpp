@@ -34,6 +34,8 @@
 #ifdef Q_OS_LINUX
 #include <QAbstractNativeEventFilter>
 #include <bitset>
+#include <cstdlib>
+#include <optional>
 #include <xcb/xcb.h>
 #endif
 
@@ -1549,6 +1551,53 @@ public:
         return false;
     }
 
+    // Only Home and Pause actions opt in. QML's KeyEvent lacks the X
+    // timestamp and state needed to distinguish a queued press.
+    bool eventFilter(QObject *, QEvent *event) override
+    {
+        const bool pressed = event->type() == QEvent::KeyPress;
+        if (!m_xcb || (!pressed && event->type() != QEvent::KeyRelease))
+            return false;
+        auto *key = static_cast<QKeyEvent *>(event);
+        const auto scan = key->nativeScanCode();
+        if (!scan || scan >= m_stale.size())
+            return false;
+
+        // X11 repeats are release/press pairs with the same timestamp.
+        // Qt can miss the pair when the press isn't queued yet.
+        const auto time = quint32(key->timestamp());
+        const bool enter = key->key() == Qt::Key_Return || key->key() == Qt::Key_Enter;
+        if (pressed) {
+            const bool repeat = scan == m_releaseScan && time == m_releaseTime;
+            // The server may already be on the next tap. A distinct
+            // press (including Tab or a modifier) confirms the release.
+            const int pending = std::exchange(m_pendingKey, 0);
+            if (pending && !repeat)
+                emit m_view->finishMenuEnter(pending);
+            if (!enter || (!stalePress(*key) && !repeat))
+                return false;
+        } else {
+            if (!enter)
+                return false;
+            // Remember even a cancelled release. Its matching press
+            // must never rearm the action.
+            m_releaseScan = scan;
+            m_releaseTime = time;
+            m_pendingKey = 0;
+            if (key->isAutoRepeat())
+                return false;
+            const auto down = stillDown(scan);
+            if (!down)
+                emit m_view->cancelMenuEnter();
+            else if (*down)
+                m_pendingKey = key->key();
+            else
+                return false;
+        }
+        key->accept();
+        return true;
+    }
+
     bool nativeEventFilter(const QByteArray &type, void *message, qintptr *) override
     {
         if (type != "xcb_generic_event_t")
@@ -1556,6 +1605,7 @@ public:
         const auto kind = *static_cast<const quint8 *>(message) & 0x7f;
         if (kind != XCB_FOCUS_OUT && kind != XCB_KEY_PRESS)
             return false;
+        m_xcb = true;
         const auto *window = m_view->window();
         if (!window || !window->handle())
             return false;
@@ -1572,6 +1622,8 @@ public:
         // a fresh native press per X keycode before accepting it again.
         m_stale.set();
         m_firstPress.clear();
+        m_pendingKey = 0;
+        emit m_view->cancelMenuEnter();
         if (!m_view->m_heldKeys.isEmpty()) {
             m_view->m_heldKeys.clear();
             m_view->sendKeys();
@@ -1580,11 +1632,35 @@ public:
     }
 
 private:
+    static std::optional<bool> stillDown(quint32 scan)
+    {
+#if QT_CONFIG(xcb)
+        if (auto *x11 = qGuiApp->nativeInterface<QNativeInterface::QX11Application>()) {
+            auto *connection = x11->connection();
+            if (!connection)
+                return false; // The offscreen plugin can expose an empty X11 interface.
+            // Only an apparent Enter release on a menu action needs a
+            // round trip. Never activate the action on a failed query.
+            auto *reply = xcb_query_keymap_reply(connection, xcb_query_keymap(connection), nullptr);
+            if (!reply)
+                return std::nullopt;
+            const bool down = reply->keys[scan / 8] & (1u << (scan % 8));
+            std::free(reply);
+            return down;
+        }
+#endif
+        return false;
+    }
+
     struct Press {
         quint32 time;
         quint16 state;
     };
     GameView *m_view;
+    bool m_xcb = false;
+    int m_pendingKey = 0;
+    quint32 m_releaseScan = 0;
+    quint32 m_releaseTime = 0;
     std::bitset<256> m_stale;
     QHash<quint32, Press> m_firstPress;
 };
@@ -1600,6 +1676,16 @@ GameView::GameView(QQuickItem *parent) : QQuickItem(parent)
     connect(qGuiApp, &QGuiApplication::focusWindowChanged, this, &GameView::windowFocusChanged);
     connect(this, &QQuickItem::windowChanged, this, &GameView::windowFocusChanged);
     connect(this, &GameView::windowFocusChanged, this, &GameView::sendKeys);
+}
+
+void GameView::guardMenuEnter(QQuickItem *button)
+{
+#ifdef Q_OS_LINUX
+    if (button)
+        button->installEventFilter(m_xcbFocus);
+#else
+    Q_UNUSED(button);
+#endif
 }
 
 void GameView::setPlayer(PlayerModel *player)

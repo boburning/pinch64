@@ -57,27 +57,32 @@ ApplicationWindow {
 
     // Activate on release, like Space. Opening a picker on press could
     // send held-key repeats to its default action.
-    component HomeButton: PlayerButton {
+    component ActionButton: PlayerButton {
         id: actionButton
         property int heldEnter: 0
         down: pressed || heldEnter !== 0
         onActiveFocusChanged: if (!activeFocus) heldEnter = 0
         onEnabledChanged: if (!enabled) heldEnter = 0
+        function releaseEnter(key: int) {
+            if (heldEnter === key) {
+                heldEnter = 0
+                click()
+            }
+        }
         Keys.onPressed: event => {
             if (event.key !== Qt.Key_Return && event.key !== Qt.Key_Enter)
                 return
             event.accepted = true
-            if (!event.isAutoRepeat && (event.modifiers === Qt.NoModifier || event.modifiers === Qt.KeypadModifier))
+            if (!event.isAutoRepeat && actionButton.activeFocus
+                    && (event.modifiers === Qt.NoModifier || event.modifiers === Qt.KeypadModifier))
                 actionButton.heldEnter = event.key
         }
         Keys.onReleased: event => {
             if (event.key !== Qt.Key_Return && event.key !== Qt.Key_Enter)
                 return
             event.accepted = true
-            if (!event.isAutoRepeat && actionButton.heldEnter === event.key) {
-                actionButton.heldEnter = 0
-                actionButton.click()
-            }
+            if (!event.isAutoRepeat)
+                actionButton.releaseEnter(event.key)
         }
     }
 
@@ -1336,7 +1341,7 @@ ApplicationWindow {
                             Layout.fillWidth: true
                             Layout.topMargin: Theme.space
                             spacing: Theme.space
-                            HomeButton {
+                            ActionButton {
                                 id: openButton
                                 objectName: "openGameButton"
                                 primary: true
@@ -1347,14 +1352,14 @@ ApplicationWindow {
                                 enabled: window.canOpen
                                 onClicked: gamePicker.choose(openButton)
                             }
-                            HomeButton {
+                            ActionButton {
                                 id: gameSetupButton
                                 objectName: "gameSetupButton"
                                 text: window.gameSetupOpen ? qsTr("Hide game setup") : qsTr("Game setup")
                                 enabled: window.canOpen
                                 onClicked: window.gameSetupOpen = !window.gameSetupOpen
                             }
-                            HomeButton {
+                            ActionButton {
                                 visible: player.pending === PlayerModel.Opening
                                 text: qsTr("Cancel")
                                 onClicked: player.cancelOpen()
@@ -1384,7 +1389,7 @@ ApplicationWindow {
                                     Accessible.announce(player.problem, Accessible.Polite)
                             }
                         }
-                        HomeButton {
+                        ActionButton {
                             id: homeDiagnosticButton
                             objectName: "homeDiagnosticButton"
                             text: qsTr("Diagnostics…")
@@ -1467,14 +1472,14 @@ ApplicationWindow {
                                 Layout.fillWidth: true
                                 Layout.topMargin: Theme.space
                                 spacing: Theme.space
-                                HomeButton {
+                                ActionButton {
                                     id: saveSetupButton
                                     objectName: "saveSetupButton"
                                     text: qsTr("Save as defaults")
                                     enabled: window.canOpen && !window.player.setupWarning
                                     onClicked: window.setupFeedback = window.player.saveSetup()
                                 }
-                                HomeButton {
+                                ActionButton {
                                     id: resetSetupButton
                                     objectName: "resetSetupButton"
                                     text: qsTr("Use built-in setup")
@@ -1484,7 +1489,7 @@ ApplicationWindow {
                                         window.setupFeedback = qsTr("Using built-in setup in this window.")
                                     }
                                 }
-                                HomeButton {
+                                ActionButton {
                                     id: clearControllerOverridesButton
                                     objectName: "clearControllerOverridesButton"
                                     text: qsTr("Clear port overrides")
@@ -1494,7 +1499,7 @@ ApplicationWindow {
                                         ? qsTr("Controller overrides cleared. Saved game settings apply on next launch.")
                                         : qsTr("Return to Home and try again.")
                                 }
-                                HomeButton {
+                                ActionButton {
                                     id: restoreCardButton
                                     width: Math.min(implicitWidth, parent.width)
                                     wrapMode: Text.Wrap
@@ -1507,7 +1512,7 @@ ApplicationWindow {
                                         restoreCardPicker.open()
                                     }
                                 }
-                                HomeButton {
+                                ActionButton {
                                     id: importCardButton
                                     width: Math.min(implicitWidth, parent.width)
                                     wrapMode: Text.Wrap
@@ -1520,7 +1525,7 @@ ApplicationWindow {
                                         cardPicker.open()
                                     }
                                 }
-                                HomeButton {
+                                ActionButton {
                                     id: createCardButton
                                     objectName: "createCardButton"
                                     text: qsTr("Create card")
@@ -1550,7 +1555,7 @@ ApplicationWindow {
                                     color: Theme.secondary
                                     wrapMode: Text.WordWrap
                                 }
-                                HomeButton {
+                                ActionButton {
                                     id: importSaveButton
                                     width: Math.min(implicitWidth, parent.width)
                                     wrapMode: Text.Wrap
@@ -1563,7 +1568,7 @@ ApplicationWindow {
                                         recoveryPicker.open()
                                     }
                                 }
-                                HomeButton {
+                                ActionButton {
                                     id: openPausedButton
                                     objectName: "openPausedButton"
                                     text: qsTr("Open paused…")
@@ -1579,7 +1584,7 @@ ApplicationWindow {
                                 color: Theme.secondary
                                 wrapMode: Text.WordWrap
                             }
-                            HomeButton {
+                            ActionButton {
                                 id: openBufferedButton
                                 objectName: "openBufferedButton"
                                 text: qsTr("Open buffered…")
@@ -1629,6 +1634,11 @@ ApplicationWindow {
             anchors.fill: parent
             activeFocusOnTab: true
             onWindowFocusChanged: if (windowFocused) Qt.callLater(window.restoreFocus)
+            // XCB can switch away and back while Qt keeps the button focused.
+            readonly property ActionButton focusedAction: window.activeFocusItem as ActionButton
+            onFocusedActionChanged: if (focusedAction) guardMenuEnter(focusedAction)
+            onCancelMenuEnter: if (focusedAction) focusedAction.heldEnter = 0
+            onFinishMenuEnter: key => { if (focusedAction) focusedAction.releaseEnter(key) }
             Accessible.name: qsTr("Gameplay")
             Accessible.role: Accessible.Pane
             TapHandler { onTapped: gameView.forceActiveFocus(Qt.MouseFocusReason) }
@@ -1903,7 +1913,7 @@ ApplicationWindow {
                             Accessible.announce(text, Accessible.Polite)
                     }
                 }
-                PlayerButton {
+                ActionButton {
                     id: resumeButton
                     objectName: "resumeButton"
                     Accessible.description: window.player.cardRiskPort ? cardFormatWarningLabel.text
@@ -1931,7 +1941,7 @@ ApplicationWindow {
                     columns: width >= fullscreenAction.implicitWidth + returnButton.implicitWidth + columnSpacing ? 2 : 1
                     columnSpacing: Theme.space
                     rowSpacing: Theme.space
-                    PlayerButton {
+                    ActionButton {
                         id: fullscreenAction
                         objectName: "pauseFullscreenButton"
                         Layout.fillWidth: true
@@ -1939,7 +1949,7 @@ ApplicationWindow {
                         text: window.fullscreen ? qsTr("Exit fullscreen") : qsTr("Fullscreen")
                         onClicked: window.toggleFullscreen()
                     }
-                    PlayerButton {
+                    ActionButton {
                         id: returnButton
                         objectName: "returnButton"
                         Layout.fillWidth: true
@@ -1953,7 +1963,7 @@ ApplicationWindow {
                                 progressDialog.confirmEnd(false)
                             } else {
                                 // A fast refusal can finish between polls. Keep
-                                // Space on Retry whether or not we observed busy.
+                                // focus on Retry even if we missed the busy state.
                                 if (window.player.saveBlocked) {
                                     window.focusRestoreTarget = returnButton
                                     window.requestFocusRestore()
@@ -1966,21 +1976,21 @@ ApplicationWindow {
                 Flow {
                     Layout.fillWidth: true
                     spacing: Theme.space
-                    PlayerButton {
+                    ActionButton {
                         id: progressButton
                         objectName: "progressButton"
                         text: qsTr("Game progress…")
                         enabled: !window.busy
                         onClicked: progressDialog.open()
                     }
-                    PlayerButton {
+                    ActionButton {
                         id: controllersButton
                         objectName: "controllersButton"
                         enabled: !window.busy
                         text: qsTr("Controllers…")
                         onClicked: controllerDialog.open()
                     }
-                    PlayerButton {
+                    ActionButton {
                         id: paksButton
                         objectName: "paksButton"
                         visible: player.phase === PlayerModel.Paused
@@ -1988,7 +1998,7 @@ ApplicationWindow {
                         text: qsTr("Paks…")
                         onClicked: pakDialog.open()
                     }
-                    PlayerButton {
+                    ActionButton {
                         id: keyboardButton
                         objectName: "keyboardButton"
                         text: qsTr("Keyboard…")
@@ -1996,7 +2006,7 @@ ApplicationWindow {
                         enabled: !window.busy
                         onClicked: keyboardDialog.open()
                     }
-                    PlayerButton {
+                    ActionButton {
                         id: gamepadButtonsButton
                         objectName: "gamepadButtonsButton"
                         text: qsTr("Gamepad controls…")
@@ -2004,7 +2014,7 @@ ApplicationWindow {
                         enabled: !window.busy
                         onClicked: gamepadDialog.open()
                     }
-                    PlayerButton {
+                    ActionButton {
                         id: copyButton
                         property bool invalidFolder: false
                         objectName: "copySavesButton"
@@ -2016,7 +2026,7 @@ ApplicationWindow {
                             saveCopyPicker.open()
                         }
                     }
-                    PlayerButton {
+                    ActionButton {
                         id: copyAndEndButton
                         objectName: "copyAndEndButton"
                         visible: copyButton.visible && window.player.returnFailed && window.player.saveBlocked
@@ -2033,7 +2043,7 @@ ApplicationWindow {
                             saveCopyPicker.open()
                         }
                     }
-                    PlayerButton {
+                    ActionButton {
                         id: pauseDiagnosticButton
                         objectName: "pauseDiagnosticButton"
                         text: qsTr("Diagnostics…")

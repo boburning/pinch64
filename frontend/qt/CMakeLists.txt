@@ -48,7 +48,7 @@ if(MSVC)
     )
 else()
     find_package(Threads REQUIRED)
-    set(native_libs Threads::Threads ${CMAKE_DL_LIBS} m rt util)
+    set(native_libs Threads::Threads ${CMAKE_DL_LIBS} m rt util xcb)
 endif()
 
 # Qt names the qmldir resource by URI. Two copies in this CMake directory
