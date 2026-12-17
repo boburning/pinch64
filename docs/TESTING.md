@@ -2650,7 +2650,8 @@ against its record by hand. The validator prints the catalog in canonical
 form. CI runs it offline on the checked-in files. To reproduce the keys from
 the pinned inputs, add `--images DIR` with local release assets or lawful
 retail images in any byte order. It reports each record as reproduced or
-absent, by title only, and checks the documented size.
+absent by digest and title, never by file name, and checks the documented
+size. Keep reports for private images local.
 
 ```sh
 python3 -I tools/catalog/hardware_catalog.py

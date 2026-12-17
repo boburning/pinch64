@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Check the bundled hardware tables against their cleared source records.
+"""Check the bundled hardware tables' keys and digests against their cleared records.
 
 crates/pinch64-host/src/cartridge.rs embeds two versioned tables keyed by the
 SHA-256 of a complete normalized cartridge image: memory requirements and
@@ -21,8 +21,8 @@ stated content digest makes any change to them a visible documentation edit.
 
 It prints the catalog in a canonical form, or lists the problems and exits 1.
 With --images it also normalizes local z64, v64 or n64 files and reports which
-records they reproduce, by record title only. It needs no network access and
-prints the same result for the same inputs.
+records they reproduce, by digest and record title, never by file name. It
+needs no network access and prints the same result for the same inputs.
 """
 
 import argparse
@@ -44,8 +44,10 @@ TABLES = (
 TOKEN = re.compile(
     r"\s*(0x[0-9a-fA-F]+|\d+|[A-Za-z_]\w*(?:::[A-Za-z_]\w*)*|[\[\]();,])"
 )
-# Strings are matched first so that "//" inside one is not a comment.
-COMMENT = re.compile(r'"(?:\\.|[^"\\])*"|//[^\n]*|/\*.*?\*/', re.S)
+# Literals are matched first so that "//" or '"' inside one is not taken as
+# a comment or a string.
+COMMENT = re.compile(r"b?'(?:\\.|[^'\\])'|\"(?:\\.|[^\"\\])*\"|//[^\n]*|/\*.*?\*/", re.S)
+FENCE = re.compile(r"^```.*?^```[^\n]*$", re.M | re.S)
 CONST = re.compile(r"^(?:pub(?:\([\w:]+\))? )?const (\w+): [^=]+= (.*?);$", re.M | re.S)
 DIGEST = re.compile(r"`([0-9a-f]{64})`")
 CONTENT = re.compile(r"[Cc]ontent SHA-256 `([0-9a-f]{64})`")
@@ -147,11 +149,12 @@ def anchor(title):
 def parse_doc(text):
     """Return {section: (version, content digest, {anchor: record})}.
 
-    Sections are split on lines starting with "## " and records on "### ", so
-    the file must not put such lines in code blocks.
+    Fenced code blocks are ignored. Record titles must have distinct anchors
+    within the table sections.
     """
-    sections, seen = {}, set()
-    for block in re.split(r"^## ", text, flags=re.M)[1:]:
+    sections, seen = {}, {}
+    tables = {heading for heading, _, _ in TABLES}
+    for block in re.split(r"^## ", FENCE.sub("", text), flags=re.M)[1:]:
         heading, _, body = block.partition("\n")
         intro, *records = re.split(r"^### ", body, flags=re.M)
         intro = " ".join(intro.split())
@@ -163,9 +166,12 @@ def parse_doc(text):
         for record in records:
             title, _, details = record.partition("\n")
             title = title.strip()
-            if anchor(title) in seen:
-                raise ValueError(f"two records are titled {title!r}")
-            seen.add(anchor(title))
+            if heading.strip() in tables:
+                if anchor(title) in seen:
+                    raise ValueError(
+                        f"records {seen[anchor(title)]!r} and {title!r} share an anchor"
+                    )
+                seen[anchor(title)] = title
             bullets = re.split(r"^- ", details, flags=re.M)[1:]
             identities = [bullet for bullet in bullets if bullet.startswith("**Identity")]
             identity = identities[0] if len(identities) == 1 else ""
@@ -202,8 +208,8 @@ def build(rust, doc):
     """Return (catalog rows by table, key to records, problems)."""
     problems, rows, by_key = [], {}, {}
     everything = {}
-    for _, _, records in doc.values():
-        everything.update(records)
+    for heading, _, _ in TABLES:
+        everything.update(doc.get(heading, (None, None, {}))[2])
     for heading, prefix, name in TABLES:
         version, entries = rust[prefix]
         doc_version, doc_content, records = doc.get(heading, (None, None, {}))
@@ -211,14 +217,26 @@ def build(rust, doc):
             problems.append(f"{name}: Rust v{version}, documentation v{doc_version}")
         keys = []
         for entry in entries:
-            key, ports = (entry, None) if prefix == "REQUIRED_MEMORY" else entry
+            if prefix == "REQUIRED_MEMORY":
+                key, ports = entry, None
+            elif isinstance(entry, tuple) and len(entry) == 2:
+                key, ports = entry
+            else:
+                problems.append(f"{name}: entry is not a (key, ports) pair")
+                continue
             if not isinstance(key, list) or len(key) != 32 or not all(
                 isinstance(byte, int) and 0 <= byte < 256 for byte in key
             ):
                 problems.append(f"{name}: key is not 32 bytes")
                 continue
-            if ports is not None and (len(ports) != 4 or set(ports) == {"Empty"}):
+            if ports is not None and (
+                not isinstance(ports, list)
+                or len(ports) != 4
+                or not all(isinstance(port, str) for port in ports)
+                or set(ports) == {"Empty"}
+            ):
                 problems.append(f"{name}: {bytes(key).hex()} does not recommend four ports")
+                continue
             keys.append((bytes(key).hex(), ports))
         hexes = [key for key, _ in keys]
         if hexes != sorted(set(hexes)):
@@ -237,6 +255,9 @@ def build(rust, doc):
                 target = everything.get(record["link"], {"digests": set()})
             if len(target["digests"]) != 1:
                 problems.append(f"{name}: record {record['title']!r} names no single digest")
+                continue
+            if target["size"] is None:
+                problems.append(f"{name}: record {record['title']!r} states no size in bytes")
                 continue
             digest = next(iter(target["digests"]))
             if digest in documented:
@@ -283,22 +304,31 @@ def normalized_digest(data):
 
 def reproduce(directory, by_key):
     """Return report lines and problems for the images in a directory."""
-    found = {}
+    found, unreadable = {}, 0
     for path in sorted(directory.iterdir()):
-        if path.is_file():
+        try:
+            if not path.is_file():
+                continue
+            if not IMAGE_BYTES[0] <= path.stat().st_size <= IMAGE_BYTES[1]:
+                continue
             data = path.read_bytes()
-            digest = normalized_digest(data)
-            if digest in by_key:
-                found[digest] = len(data)
+        except OSError:
+            unreadable += 1
+            continue
+        digest = normalized_digest(data)
+        if digest in by_key:
+            found[digest] = len(data)
     lines, problems = [], []
+    if unreadable:
+        problems.append(f"{unreadable} files could not be read")
     for digest in sorted(by_key):
         records = by_key[digest]
         titles = " / ".join(record["title"] for record in records)
         if digest not in found:
             lines.append(f"absent {digest} {titles}")
             continue
-        sizes = {record["size"] for record in records} - {None}
-        if sizes and sizes != {found[digest]}:
+        sizes = {record["size"] for record in records}
+        if sizes != {found[digest]}:
             problems.append(f"{titles}: {found[digest]} bytes, documented {sorted(sizes)}")
         lines.append(f"reproduced {digest} {titles}")
     return lines, problems
@@ -321,7 +351,11 @@ def main(argv=None):
     if not problems:
         print(canonical(rows), end="")
     if args.images and not problems:
-        lines, problems = reproduce(args.images, by_key)
+        try:
+            lines, problems = reproduce(args.images, by_key)
+        except OSError:
+            print("images directory not found or unreadable")
+            return 1
         print("\n".join(lines))
     if problems:
         print("\n".join(problems))

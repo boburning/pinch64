@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 SCRIPT = Path(__file__).with_name("hardware_catalog.py")
 SPEC = importlib.util.spec_from_file_location("hardware_catalog", SCRIPT)
@@ -38,6 +39,7 @@ def rust(memory=(A, B), paks=((A, "PORT_ONE"), (C, "[AutoPak::OptionalRumble; 4]
     memory_rows = "\n".join(f"    {key(d)}, // note; with a semicolon;" for d in memory)
     pak_rows = "\n".join(f"    ({key(d)}, {ports})," for d, ports in paks)
     return f"""\
+const QUOTE: u8 = b'"';
 const NOTE: &str = "https://example.invalid/a;";
 const REQUIRED_MEMORY_V{version}: &[[u8; 32]] = &[
 {memory_rows}
@@ -145,8 +147,22 @@ class CatalogTest(unittest.TestCase):
         self.assertEqual(
             problems, [f"memory-requirements: {B} has records 'Beta' and 'Again'"]
         )
-        with self.assertRaisesRegex(ValueError, "two records are titled 'Beta'"):
+        with self.assertRaisesRegex(ValueError, "records 'Beta' and 'Beta' share an anchor"):
             catalog.parse_doc(doc(memory=(("Alpha", A), ("Beta", B), ("Beta", B))))
+        # Other sections may repeat titles, and fenced examples are not records.
+        other = doc() + "\n### Unrelated\n"
+        self.assertEqual(check(rust(), other)[2], [])
+        fenced = doc().replace(
+            "Keys are ordered.\n", "Keys are ordered.\n\n```md\n### Example\n```\n", 1
+        )
+        self.assertEqual(check(rust(), fenced)[2], [])
+
+    def test_records_must_state_their_size(self):
+        unformatted = doc().replace("Asset, 4,096 bytes", "Asset, 4096 bytes", 1)
+        self.assertIn(
+            "memory-requirements: record 'Alpha' states no size in bytes",
+            check(rust(), unformatted)[2],
+        )
 
     def test_changed_value_needs_a_documented_content_digest(self):
         text = rust(paks=((A, "PORT_ONE"), (C, "[AutoPak::ControllerSave; 4]")))
@@ -187,6 +203,8 @@ class CatalogTest(unittest.TestCase):
             ((A, "EMPTY"), four),
             ((A, "[AutoPak::OptionalRumble; 3]"), four),
             (("[0x11; 31]", "PORT_ONE"), "controller-accessories: key is not 32 bytes"),
+            ((A, "PORT_ONE, PORT_ONE"), "controller-accessories: entry is not a (key, ports) pair"),
+            ((A, "[0x01; 4]"), four),
         )
         for entry, expected in cases:
             with self.subTest(entry=entry):
@@ -240,6 +258,35 @@ class CatalogTest(unittest.TestCase):
                 catalog.reproduce(Path(directory), by_key)[1],
                 ["Image: 4096 bytes, documented [8192]"],
             )
+
+    def test_image_failures_never_name_files(self):
+        z64 = bytes([0x80, 0x37, 0x12, 0x40]) + bytes(4092)
+        _, by_key, _ = check(rust(), doc())
+        with tempfile.TemporaryDirectory() as directory:
+            Path(directory, "private-name.z64").write_bytes(z64)
+            with open(Path(directory, "private-huge.z64"), "wb") as huge:
+                huge.truncate(catalog.IMAGE_BYTES[1] + 1)
+            real = Path.read_bytes
+
+            def refuse(path):
+                if path.name == "private-name.z64":
+                    raise PermissionError(13, "denied", str(path))
+                return real(path)
+
+            with mock.patch.object(Path, "read_bytes", refuse):
+                lines, problems = catalog.reproduce(Path(directory), by_key)
+            self.assertEqual(problems, ["1 files could not be read"])
+            self.assertFalse(any("private" in line for line in lines + problems))
+            gone = str(Path(directory, "private-gone"))
+            missing = subprocess.run(
+                [sys.executable, "-I", str(SCRIPT), "--images", gone],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(missing.returncode, 1)
+            self.assertNotIn("private", missing.stdout + missing.stderr)
+            self.assertIn("images directory not found or unreadable", missing.stdout)
 
     def test_repository_catalog_matches_its_records_across_processes(self):
         outputs = []
