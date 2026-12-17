@@ -7,7 +7,7 @@ use super::*;
 
 const BREAK: u32 = 0x0000_000d;
 
-type Setup = dyn Fn(&mut Machine);
+type Setup<'a> = dyn Fn(&mut Machine) + 'a;
 
 fn jump(target: u64) -> u32 {
     0x0800_0000 | (target as u32 & 0x0fff_ffff) >> 2
@@ -56,7 +56,7 @@ fn faults_in_a_displaced_slot_stop_before_effects() {
     };
     let unaligned = |m: &mut Machine| m.cpu.gpr[9] = ENTRY.0 + 0x41;
     let none = |_: &mut Machine| {};
-    let cases: [(u32, u32, &Setup); 7] = [
+    let cases: [(u32, u32, &Setup<'_>); 7] = [
         (jump(t), BREAK, &none),
         (jump(t), 0x8d09_0001, &none),    // lw t1, 1(t0)
         (jump(t), 0x8c09_0000, &none),    // lw t1, 0(zero): TLB refill
