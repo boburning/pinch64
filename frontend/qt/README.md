@@ -1076,6 +1076,19 @@ state load, a halt or a step without guest progress clear it. The report
 omits the window until another full interval completes. This observation
 does not change any quality setting or the guest clock.
 
+During a game, `picture_quality` reports the effective picture setting
+for [#14](https://github.com/boburning/pinch64/issues/14). Native
+rendering is the only qualified scale and nothing changes during play
+([GRAPHICS_STRATEGY](../../docs/GRAPHICS_STRATEGY.md)), so `mode` is
+`fixed`, `scale` is `1` and `reason` is `only_qualified_setting`. There is
+no Auto mode yet. `limit` is `no_picture_setting_helps` exactly while
+`sustained_over_budget` is set, otherwise `null`. It inherits that flag's
+scope and hysteresis: it names no CPU, RSP or GPU cause, it can stay set for
+up to five windows after recovery, and it stays `null` for at least three
+windows after each resume. The pause dialog shows the setting. While the
+flag is set, the windowed footer says the game is running below full speed
+and the pause dialog says it was before pausing.
+
 During a game, the diagnostic report includes the session’s `audio_producer`
 totals. `batches` counts processed guest audio batches. `unavailable_batches`
 counts those skipped because the output was unavailable or reset during

@@ -1669,6 +1669,9 @@ ApplicationWindow {
     readonly property string memoryWarning: player.expansionConflict
         ? qsTr("This game requires the Expansion Pak. End the session, choose Auto in Game setup and reopen the game.") : ""
 
+    readonly property string speedLimitNote:
+        qsTr("Running below full speed. Pinch64 has no picture setting to change.")
+
     footer: Label {
         objectName: "playStatus"
         visible: !window.home && !window.paused
@@ -1688,6 +1691,7 @@ ApplicationWindow {
             : !window.fullscreen && window.player.missingGamepads ? qsTr("Gamepad disconnected · Esc, then Controllers to reconnect")
             : window.player.missingSaveCard
                 ? qsTr("Saving needs a Controller Pak on controller %1. Pause for setup.").arg(window.player.missingSaveCard)
+            : !window.fullscreen && window.player.speedLimited ? window.speedLimitNote
             : ""
         // Fullscreen visibility and the warning can change in the same update.
         // Let the bindings settle and leave paused recovery to the dialog.
@@ -1800,6 +1804,17 @@ ApplicationWindow {
                             : pak === PlayerModel.RumblePak ? qsTr(" · Rumble Pak on controller %1").arg(index + 1) : "").join("")
                         + (window.memoryWarning ? "\n" + window.memoryWarning : "")
                         + (window.cardSetup ? "\n" + window.cardSetup : "")
+                    color: Theme.secondary
+                    wrapMode: Text.WordWrap
+                    Accessible.role: Accessible.Paragraph
+                }
+                Label {
+                    objectName: "pictureQuality"
+                    Layout.fillWidth: true
+                    text: qsTr("Picture: native resolution, the only available setting")
+                        + (window.player.speedLimited
+                            ? "\n" + qsTr("Before pausing, the game was running below full speed. Pinch64 has no picture setting to change.")
+                            : "")
                     color: Theme.secondary
                     wrapMode: Text.WordWrap
                     Accessible.role: Accessible.Paragraph

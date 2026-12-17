@@ -321,6 +321,15 @@ QString PlayerModel::diagnosticReport(QQuickWindow *window) const
                 {QStringLiteral("sustained_over_budget"), m_view.sustainedOverBudget},
             });
         }
+        // Native 1x is the only qualified scale and nothing changes live
+        // (docs/GRAPHICS_STRATEGY.md), so no other setting is offered.
+        session.insert(QStringLiteral("picture_quality"), QJsonObject{
+            {QStringLiteral("mode"), QStringLiteral("fixed")},
+            {QStringLiteral("scale"), 1},
+            {QStringLiteral("reason"), QStringLiteral("only_qualified_setting")},
+            {QStringLiteral("limit"), m_view.sustainedOverBudget
+                ? QJsonValue(QStringLiteral("no_picture_setting_helps")) : QJsonValue(QJsonValue::Null)},
+        });
         session.insert(QStringLiteral("active_paks"), accessories(installedPaks()));
         session.insert(QStringLiteral("expansion_conflict"), expansionConflict());
         session.insert(QStringLiteral("active_memory_mib"), expansionActive() ? 8 : 4);
@@ -1386,6 +1395,7 @@ void PlayerModel::poll(bool serviceIo)
     if (recoverySourceCleared || m_view.recovery != old.recovery
         || (m_cardRecovery && m_view.pending != old.pending)
         || m_view.problem != old.problem || m_view.audioUnavailable != old.audioUnavailable
+        || m_view.sustainedOverBudget != old.sustainedOverBudget
         || std::memcmp(m_view.saveDigest, old.saveDigest, sizeof m_view.saveDigest) != 0
         || m_view.bufferedEeprom != old.bufferedEeprom
         || eepromWriteRejected() != (old.eepromWritesBusy != 0)

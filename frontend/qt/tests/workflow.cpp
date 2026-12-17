@@ -2850,6 +2850,17 @@ void Workflow::restartGame()
     QVERIFY(measured.value("guest_ns").toInteger() >= 1000000000);
     QVERIFY(measured.value("work_ns").toInteger() > 0);
     QVERIFY(measured.value("sustained_over_budget").isBool());
+    // Native rendering is fixed. The limit follows the pressure signal.
+    const auto quality = pausedSession.value("picture_quality").toObject();
+    QCOMPARE(quality.value("mode").toString(), QStringLiteral("fixed"));
+    QCOMPARE(quality.value("scale").toInteger(), 1);
+    QCOMPARE(quality.value("reason").toString(), QStringLiteral("only_qualified_setting"));
+    if (measured.value("sustained_over_budget").toBool())
+        QCOMPARE(quality.value("limit").toString(), QStringLiteral("no_picture_setting_helps"));
+    else
+        QVERIFY(quality.value("limit").isNull());
+    QCOMPARE(player.speedLimited(), measured.value("sustained_over_budget").toBool());
+    QVERIFY(item(window, "pictureQuality")->property("text").toString().startsWith(QStringLiteral("Picture: native")));
     const auto pausedTicks = player.guestTicks();
     QVERIFY(pausedTicks > 0);
     QCOMPARE(guestTicks(pausedSession).toInteger(-1), qint64(pausedTicks));

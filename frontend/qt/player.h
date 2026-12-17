@@ -84,6 +84,7 @@ class PlayerModel final : public QObject {
     Q_PROPERTY(QString pakFeedback READ pakFeedback NOTIFY statusChanged)
     Q_PROPERTY(StateResult stateResult READ stateResult NOTIFY statusChanged)
     Q_PROPERTY(bool audioUnavailable READ audioUnavailable NOTIFY statusChanged)
+    Q_PROPERTY(bool speedLimited READ speedLimited NOTIFY statusChanged)
     Q_PROPERTY(qulonglong fields READ fields NOTIFY progressChanged)
     Q_PROPERTY(qulonglong guestTicks READ guestTicks NOTIFY progressChanged)
     Q_PROPERTY(QUrl lightWordmark READ lightWordmark CONSTANT)
@@ -197,6 +198,9 @@ public:
     void setPauseOnDisconnect(bool enabled);
     void setRequestedMemoryMiB(int requested);
     bool audioUnavailable() const { return m_view.audioUnavailable; }
+    // Sustained worker pressure. Native rendering is fixed, so no other
+    // picture setting is offered.
+    bool speedLimited() const { return m_view.sustainedOverBudget; }
     qulonglong fields() const { return m_view.fields; }
     qulonglong guestTicks() const { return m_view.guestTicks; }
     const QImage &frame() const { return m_frame; }
