@@ -83,3 +83,15 @@ class Protection(Clone):
             path.symlink_to(original)
             self.assertIn("private inputs", self.advice(command))
             path.unlink()
+
+    def test_bulk_staging_with_redirection(self):
+        commands = ["git add -A 2>&1", "git status && git add -A 2>&1 | head",
+                    "git add --all >log", "git add -A >/dev/null 2>&1",
+                    "git add --all # stage changes"]
+        for command in commands:
+            self.assertFalse(self.advice(command), command)
+        self.assertIn("private inputs", self.advice("git add -A 2> file.sav"))
+        self.assertIn("hard reset", self.advice("git status && git -c color.ui=never reset --hard"))
+        (self.root / "untracked.sav").touch()
+        for command in commands:
+            self.assertIn("private inputs", self.advice(command), command)

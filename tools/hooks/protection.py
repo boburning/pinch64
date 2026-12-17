@@ -116,8 +116,10 @@ def simple(repo, cwd, words):
         return None
     if words[0] == "git":
         words = words[1:]
-        while words[:1] == ["-C"] and len(words) > 1:
-            cwd = (cwd / words[1]).resolve()
+        while len(words) > 1 and words[0] in ("-C", "-c"):
+            if words[0] == "-C":
+                cwd = (cwd / words[1]).resolve()
+            # Never execute proposed Git configuration.
             words = words[2:]
         if words[:1] == ["add"]:
             return staging(repo, cwd, words[1:])
@@ -169,19 +171,34 @@ def inspect(repo, payload):
         tokens = list(lexer)
     except ValueError:
         return AMBIGUOUS
+    # Keep shell redirects out of Git pathspecs, including the descriptor in
+    # "2>&1". Treat descriptor duplication separately from file destinations.
     words = []
-    for token in tokens + [";"]:
-        if token in ("&&", "||", ";", "|", "&"):
+    redirected = None
+    stream = iter(tokens)
+    for token in stream:
+        if token in (">", ">>", "&>", "&>>", "<", ">&", "<&"):
+            if words and words[-1].isdigit():
+                words.pop()
+            target = next(stream, None)
+            if target is None:
+                return AMBIGUOUS
+            if token in (">&", "<&") and (target.isdigit() or target == "-"):
+                continue
+            if token != "<" and target != os.devnull:
+                warning = destination(repo, cwd, target)
+                if warning == PRIVATE:
+                    return warning
+                redirected = redirected or warning
+        elif token in ("&&", "||", ";", "|", "|&", "&"):
             if words[:1] == ["cd"] and len(words) == 2:
                 cwd = (cwd / words[1]).resolve()
             warning = simple(repo, cwd, words)
             if warning:
                 return warning
             words = []
+        elif token == "#":
+            break
         else:
-            if words and words[-1] in (">", ">>", "&>"):
-                warning = destination(repo, cwd, token)
-                if warning:
-                    return warning
             words.append(token)
-    return None
+    return simple(repo, cwd, words) or redirected
