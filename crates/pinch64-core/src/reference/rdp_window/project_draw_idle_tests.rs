@@ -338,16 +338,39 @@ fn the_first_cop0_and_break_ticks_use_the_guarded_path() {
 #[cfg(feature = "native-rsp")]
 #[test]
 fn a_draw_refused_rsp_issue_counts_once_after_publication() {
-    // At ticks 39 and 41 the local pair issues. DPC_CLOCK at 42 needs
+    // At ticks 39 and 41 the local prefix issues. DPC_CLOCK at 42 needs
     // publication. The next CPU tick (43) has no new RSP clock.
-    let mut guest = setup(38, 0, &[0x2401_0007, 0xac01_0000, 0x4002_6000, 0]);
+    check_refused_clock(&[0x2401_0007, 0xac01_0000, 0x4002_6000, 0], (2, 0), (3, 0));
+    // SW and VXOR issue together at 41. The next VXOR shares the refused
+    // clock with DPC_CLOCK. Neither word counts until that read succeeds.
+    check_refused_clock(
+        &[
+            0x2401_0007,
+            0xac01_0000,
+            0x4a02_096c,
+            0x4a04_19ac,
+            0x4002_6000,
+            0,
+        ],
+        (3, 1),
+        (5, 2),
+    );
+}
+
+#[cfg(feature = "native-rsp")]
+fn check_refused_clock(words: &[u32], before: (u64, u64), after: (u64, u64)) {
+    let mut guest = setup(38, 0, words);
+    let counts = |m: &Machine| {
+        let issues = m.rsp_issue_stats().unwrap();
+        (issues.outside, issues.pairs)
+    };
     guest.set_native_rsp(false);
     guest.enable_rsp_issue_stats();
     guest.take_rdp_commands().unwrap();
     let progress = guest.advance_pending_draw(5, &[FRAMEBUFFER], |_, _| unreachable!());
     assert_eq!(progress.retired, 4);
     assert_eq!(guest.cpu.time.ticks(), 42);
-    assert_eq!(guest.rsp_issue_stats().unwrap().outside, 2);
+    assert_eq!(counts(&guest), before);
     assert!(guest.rsp.as_ref().unwrap().cpu_clock_tick_pending());
     guest
         .complete_rdp(&[RdpWrite {
@@ -357,11 +380,11 @@ fn a_draw_refused_rsp_issue_counts_once_after_publication() {
         .unwrap();
     assert_eq!(guest.run(cpu_request(0)).retired, 0);
     assert_eq!(guest.cpu.time.ticks(), 42);
-    assert_eq!(guest.rsp_issue_stats().unwrap().outside, 2);
+    assert_eq!(counts(&guest), before);
     assert_eq!(guest.run(cpu_request(1)).retired, 1);
     assert_eq!(guest.cpu.time.ticks(), 43);
     assert!(!guest.rsp.as_ref().unwrap().cpu_clock_tick_pending());
-    assert_eq!(guest.rsp_issue_stats().unwrap().outside, 3);
+    assert_eq!(counts(&guest), after);
 }
 
 #[test]

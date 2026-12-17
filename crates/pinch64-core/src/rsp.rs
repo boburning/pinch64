@@ -24,9 +24,17 @@ pub(crate) struct Blocks;
 
 #[cfg(not(feature = "native-rsp"))]
 impl Blocks {
-    pub(crate) fn record_outside(&mut self, _: u64) {}
+    pub(crate) fn record_outside(&mut self, _: u64, _: u64) {}
     pub(crate) fn save_lead_issues(&mut self) {}
     pub(crate) fn discard_lead_issues(&mut self) {}
+}
+
+impl Blocks {
+    /// One completed clock, including both words on a successful pair retry.
+    #[inline]
+    pub(crate) fn record_tick(&mut self, words: u64) {
+        self.record_outside(words, u64::from(words == 2));
+    }
 }
 
 #[cfg(all(test, not(feature = "native-rsp")))]
@@ -703,7 +711,7 @@ impl Rsp {
             {
                 let (issued, fallback) =
                     self.try_local_vector_run(word, &mut next, &mut step, limit);
-                blocks.record_outside(issued);
+                blocks.record_outside(issued, 0);
                 let Some(fallback) = fallback else {
                     break;
                 };
@@ -713,7 +721,7 @@ impl Rsp {
                 return (next - 1, None);
             }
             match self.cpu_clock_instruction(word, &mut NoLocalDpc) {
-                Ok(issued) => blocks.record_outside(issued),
+                Ok(issued) => blocks.record_tick(issued),
                 Err(exit) => return (next, Some(exit)),
             }
             next += step;

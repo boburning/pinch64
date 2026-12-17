@@ -159,6 +159,25 @@ fn slot_poll_uses_only_whole_laps_in_the_remaining_window() {
     }
 }
 
+#[cfg(feature = "native-rsp")]
+#[test]
+fn a_two_word_poll_lap_is_not_a_dual_issue() {
+    let mut poll = stalled(&SLOT_POLL);
+    transfer(&mut poll, 0x180, 0x2000, 8, 7);
+    poll.run_integer_ir(through(34));
+    poll.enable_rsp_issue_stats();
+    poll.run(through(40)); // MFC0 at 35, BNE at 39
+    let issued = poll.rsp_issue_stats().unwrap();
+    assert_eq!((issued.outside, issued.pairs), (2, 0));
+
+    let mut pair = stalled(&[0x2484_0001, 0x4a02_096c]); // ADDIU + VXOR at 32
+    transfer(&mut pair, 0x180, 0x2000, 8, 7);
+    pair.enable_rsp_issue_stats();
+    pair.run(through(32));
+    let issued = pair.rsp_issue_stats().unwrap();
+    assert_eq!((issued.outside, issued.pairs), (2, 1));
+}
+
 #[test]
 fn slot_poll_needs_both_the_taken_target_and_the_live_branch() {
     // Stop immediately after the branch at 33. Changing IMEM cannot

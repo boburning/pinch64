@@ -1206,13 +1206,20 @@ All available totals must match across builds and rounds. The JSON field
 divides `issued.generated` by that total. A zero denominator gives `null`.
 Without issue counts, including on older block reports, both measurements
 are `null`. Neither block clocks nor segment calls establish coverage.
-The comparator checks the cold cartridge clock limit and reserves host
-clocks for helpers and generated vector words, including discarded leads.
+The comparator checks the cold cartridge clock limit using issued words
+minus `issue_pairs`. Pair counts must match wherever reported, even with
+blocks disabled. Host work must fit in `block_words`, including helpers,
+generated vector words and discarded leads. At most two words fit per
+block clock. A pair cannot cross a block boundary or include a delay slot.
 Generated vector work can run without a scalar segment.
 Each direct J resolved by a block exit needs a committed slot. Older executables may
 have no vector counters. Subsequent formats added `promotions` with
 `product_words`, then `transfer_words`, `sum_words` and `select_words`.
-The current format adds `logic_words` and `move_words` together.
+Next came `logic_words` and `move_words` together. The current format adds
+`block_words` and `issue_pairs` together. Reports without these counts
+retain the one-word-per-clock checks. A dual-issue build without pair
+accounting can fail these checks even with matching guest results. Rerun
+with both counters to verify that work.
 On builds predating generated VMULF and VMACF, `product_words` covers
 only VMUD and VMAD.
 Before generated VADDC and VSUBC, `sum_words` covers only VADD and VSUB.

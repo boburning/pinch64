@@ -38,7 +38,8 @@ use pinch64_native::rsp::{
 /// jump found at this bound still takes its delay slot along.
 const MAX_WORDS: usize = 48;
 /// Shorter runs stay in the interpreter, where a call would cost more.
-/// Every block takes at least this many clocks.
+/// Also the minimum window to bother looking up a block. A two-word
+/// block can take just one clock when the words pair.
 const MIN_WORDS: usize = 2;
 /// Before each build, discard every entry and all code once entries plus
 /// compiled code reach this many, to bound host memory.
@@ -60,6 +61,8 @@ pub struct RspBlockStats {
     pub runs: u64,
     /// RSP clocks those runs covered.
     pub clocks: u64,
+    /// Words those runs executed, including direct jumps and discarded leads.
+    pub block_words: u64,
     /// Entries built, including those that only record a refusal.
     pub builds: u64,
     /// Successful compilations, including replacements and plans without
@@ -98,6 +101,8 @@ pub struct RspIssueStats {
     pub jumps: u64,
     /// Successful issues outside blocks, including local vector batches.
     pub outside: u64,
+    /// Pairs among the four categories above, counted once per shared clock.
+    pub pairs: u64,
 }
 
 #[derive(Default)]
@@ -127,6 +132,8 @@ struct Timed {
     covered: usize,
     /// RSP clocks from entry through the last issue, the same on both paths.
     clocks: u64,
+    /// Complete pairs in the covered prefix, independent of promotion.
+    pairs: u64,
     /// Indexed by the generated condition. Only conditional branches
     /// distinguish the outcomes. Register jumps supply their PC at run time.
     targets: [Option<u16>; 2],
@@ -257,7 +264,7 @@ impl Code {
     #[cold]
     fn promote(&mut self, pc: u16, stats: &mut RspBlockStats) {
         if let Some(plan) = Plan::compile(pc, &self.words, true) {
-            self.plan.add_work(stats);
+            self.plan.add_work(stats, self.words.len());
             self.plan = plan;
             stats.compiled += 1;
             stats.promotions += 1;
@@ -333,16 +340,17 @@ impl Blocks {
     }
 
     #[inline]
-    pub(crate) fn record_outside(&mut self, words: u64) {
+    pub(crate) fn record_outside(&mut self, words: u64, pairs: u64) {
         if let Some(tracking) = &mut self.tracking {
             tracking.counts.outside += words;
+            tracking.counts.pairs += pairs;
         }
     }
 
     pub(crate) fn stats(&self) -> RspBlockStats {
         let mut stats = self.totals;
         for code in self.code.iter().flatten() {
-            code.plan.add_work(&mut stats);
+            code.plan.add_work(&mut stats, code.words.len());
         }
         stats
     }
@@ -509,8 +517,9 @@ impl Plan {
     // Every run executes all covered words. Count it once, then expand
     // host work on inspection or before losing the plan. Committed issues
     // still need to follow lead rollback in execution order.
-    fn add_work(&self, stats: &mut RspBlockStats) {
+    fn add_work(&self, stats: &mut RspBlockStats, words: usize) {
         stats.runs += self.runs;
+        stats.block_words += self.runs * words as u64;
         if self.has_scalar {
             stats.segment_calls += self.runs;
         }
@@ -859,6 +868,7 @@ fn build(rsp: &Rsp, pipeline: &Pipeline) -> Entry {
     let body = covered - usize::from(has_slot);
     let mut exit_pipeline = *pipeline;
     let mut clocks = 0;
+    let mut pairs = 0;
     let mut word_pc = rsp.pc;
     for index in 0..body {
         let before = exit_pipeline;
@@ -873,6 +883,7 @@ fn build(rsp: &Rsp, pipeline: &Pipeline) -> Entry {
             break;
         }
         clocks += cost;
+        pairs += u64::from(cost == 0);
         word_pc = sequential(word_pc);
     }
     let block = if covered < MIN_WORDS {
@@ -889,6 +900,7 @@ fn build(rsp: &Rsp, pipeline: &Pipeline) -> Entry {
             let [otherwise, taken] = &mut pipelines;
             let slot = words[body];
             let slot_clocks = issue(otherwise, slot, word_pc, None, unconditional);
+            debug_assert!(slot_clocks > 0);
             // A taken slot differs only in the idle clock after it.
             let taken_clocks = issue(taken, slot, word_pc, None, true);
             debug_assert_eq!(slot_clocks, taken_clocks);
@@ -897,6 +909,7 @@ fn build(rsp: &Rsp, pipeline: &Pipeline) -> Entry {
         Some(Timed {
             covered,
             clocks,
+            pairs,
             targets,
             pipelines,
             code: None,
@@ -1007,6 +1020,7 @@ impl Rsp {
                 issued.generated += plan.generated as u64;
                 issued.helpers += plan.calls.len() as u64;
                 issued.jumps += (block.covered - plan.generated - plan.calls.len()) as u64;
+                issued.pairs += block.pairs;
             }
             elapsed += block.clocks;
             let pipeline = &block.pipelines[path];

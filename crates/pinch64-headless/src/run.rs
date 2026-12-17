@@ -825,6 +825,8 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             "enabled": stats.enabled,
             "runs": stats.runs,
             "clocks": stats.clocks,
+            "block_words": stats.block_words,
+            "issue_pairs": issued.pairs,
             "segment_calls": stats.segment_calls,
             "interpreted_words": stats.interpreted,
             "builds": stats.builds,

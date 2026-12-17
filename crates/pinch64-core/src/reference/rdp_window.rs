@@ -131,7 +131,7 @@ impl Machine {
                     bus,
                     window: &mut window,
                 }) {
-                    Ok(issued) => self.rsp_blocks.record_outside(issued),
+                    Ok(issued) => self.rsp_blocks.record_tick(issued),
                     Err(_) => break,
                 }
                 if window.joined {
