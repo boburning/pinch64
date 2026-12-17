@@ -1,0 +1,60 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+import subprocess
+
+from test_install import Clone, SOURCE
+
+
+class GitHooks(Clone):
+    def setUp(self):
+        super().setUp()
+        self.manage("install", "--git")
+
+    def hook(self, name="pre-commit", data=""):
+        result = subprocess.run([self.root / ".git/hooks" / name], cwd=self.root,
+                                env=self.env, input=data, text=True, capture_output=True)
+        self.assertEqual(result.returncode, 0)
+        self.assertNotIn("hook unavailable", result.stderr)
+        return result.stderr
+
+    def test_index(self):
+        path = self.root / "new file"
+        path.write_text("space \n")
+        self.git("add", ".")
+        path.write_text("fixed\n")
+        self.assertIn("whitespace", self.hook())
+        self.assertEqual(self.git("show", ":new file"), "space \n")
+        self.assertEqual(path.read_text(), "fixed\n")
+        self.git("add", ".")
+        self.assertFalse(self.hook())
+
+    def test_history(self):
+        old = self.git("rev-parse", "HEAD").strip()
+        path = self.root / "personal\nsave.EEP"
+        path.write_text("synthetic")
+        self.git("add", ".")
+        self.assertIn("private inputs", self.hook())
+        self.git("commit", "-qm", "add")
+        self.git("rm", path.name)
+        self.git("commit", "-qm", "remove")
+        head = self.git("rev-parse", "HEAD").strip()
+        zero = "0" * 40
+        deletion = f"(delete) {zero} refs/heads/old {old}\n"
+        self.assertFalse(self.hook("pre-push", deletion))
+        for base in (old, zero, "1" * 40):
+            result = self.hook("pre-push", deletion + f"HEAD {head} refs/heads/test {base}\n")
+            self.assertIn("private inputs", result)
+            self.assertNotIn("personal", result)
+
+    def test_fixtures(self):
+        root = SOURCE.parents[1]
+        fixtures = list(root.glob("crates/*/tests/fixtures/**/*.z64"))
+        self.assertEqual(len(fixtures), 4)
+        for fixture in fixtures:
+            target = self.root / fixture.relative_to(root)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(fixture.read_bytes())
+        self.git("add", ".")
+        self.assertFalse(self.hook())
+        target.write_bytes(b"replacement")
+        self.git("add", ".")
+        self.assertIn("private inputs", self.hook())
