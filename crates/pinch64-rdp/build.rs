@@ -67,6 +67,7 @@ fn main() {
         "native/instance-table.patch",
         "native/checked-readback.patch",
         "native/imported-address.patch",
+        "native/queued-compute-pipeline.patch",
         "native/legacy-host-query-reset.patch",
     ];
 

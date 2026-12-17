@@ -3173,6 +3173,9 @@ driver caches. In the [public 52-request probe](https://github.com/boburning/pin
 check that the cold path ran, the generic pipeline was queued only once and
 all guest observations match. Exercise a foreground specialization failure
 in a diagnostic build. The generic path must still dispatch the draw.
+Also hold the queued worker until after the foreground recovery pipeline
+has moved to Granite’s read-only cache. Let another frame promote the cache
+again. Check for a single creation and destruction of that pipeline.
 Check foreground stalls and total time including shutdown, then replay
 mixed draws through later play and compare pacing and audio deficits.
 

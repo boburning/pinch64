@@ -696,6 +696,15 @@ commit when pinned). The submodule checkout stays at the export's pinned tree.
   policy as on Linux. Keep the shader bank, pipeline keys and frontend
   worker rules unchanged. Recheck both cold and warm playback on a driver
   or pin change. Remove the patch when upstream avoids the first-use stall.
+- **Queued compute pipelines.** On any device using a compiler worker,
+  the [Granite patch](../crates/pinch64-rdp/native/queued-compute-pipeline.patch)
+  checks both cache maps under the existing reader lock before compilation.
+  A foreground draw can create the same pipeline while the job waits, for
+  example when the Windows policy above recovers from a failed specialization.
+  Insertion resolves duplicates only in the writable map. If the first
+  pipeline has already moved to the read-only map, the next promotion can
+  discard the duplicate without destroying its Vulkan handle. Remove the
+  patch when Granite handles a queued job across cache promotion.
 - **Linux CPU indirect dispatch reset.** On the same Linux x86-64 llvmpipe
   build as the shader policy, the [reset patch](../crates/pinch64-rdp/native/indirect-update.patch)
   records a 1 KiB Vulkan buffer update in place of each remaining clear
