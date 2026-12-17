@@ -948,7 +948,8 @@ already cached when recording starts are not listed. `dropped` counts
 entries past the core's limit of 2^20 per list; the file then misses them
 and stderr says so. The file can hold game code, so keep it private; on
 Unix it is created with mode 0600 subject to umask, and a failed write
-removes it.
+removes it. [`code_origin.py`](../tools/bench/README.md#classify-where-fetched-code-came-from)
+classifies its lines against the image.
 
 For a scripted gameplay objective with a known RAM witness, add
 `--until-memory PHYSICAL:HEX`. For example, if the scenario's independently

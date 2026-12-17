@@ -872,6 +872,39 @@ against the identical-slot control. An aggregate count cannot identify
 which generation ran. A later compilation at the same address must not
 count as reuse of an earlier rejected block.
 
+### Classify where fetched code came from
+
+`cartridge run --code-record FILE` lists the instruction-cache lines a run
+fetched and the cartridge loads before them
+([TESTING.md](../../docs/TESTING.md)). `code_origin.py` compares that
+record with the image that was run and prints counts only:
+
+```sh
+target/release/pinch64 cartridge run --render --fields 1200 \
+  --code-record "$work/code.jsonl" IMAGE.z64
+python3 -I tools/bench/code_origin.py "$work/code.jsonl" IMAGE.z64
+```
+
+Each byte of a fetched line takes its source from the latest load at or before
+the fetch that wrote it. A line is `loaded_verbatim` when loads cover every
+byte and the fetched bytes equal the image bytes they requested,
+`loaded_differs` when they are covered but differ, `partly_loaded` when only
+some bytes are covered, `image_elsewhere` when none are but the bytes occur
+at a 4-byte-aligned image offset, `not_in_image` otherwise, and
+`cartridge_direct` when the line was fetched from cartridge space. The
+record cannot say why a covered line differs: rewritten code, a fetch while
+its transfer was still running and a transfer cut short look alike. Loads
+from save chips or past the image end hide the image bytes beneath them. A
+load into an RDRAM address that is not 8-byte aligned counts as uncovered,
+because the PI skips and shifts bytes there. An odd length of 127 bytes or
+more, or one that crosses a 2 KiB RDRAM row, also writes the next byte. The image must be big-endian z64. If the run
+reported dropped record entries, or restored to an earlier time, the counts
+are incomplete. The record holds game code, so keep it with other private
+inputs; the counts can be published. Each line scans earlier loads until
+its bytes are settled, and each distinct uncovered line searches the whole
+image: about half a minute for OoT at 1,200 fields (1,500 uncovered lines,
+4,000 loads).
+
 ### Recover capacity after instruction changes
 
 Check the two `replacement` markers above first. Then measure requests
