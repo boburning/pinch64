@@ -22,11 +22,15 @@ still apply, including accessible controls, local multiplayer and recovery.
 | Improve execution in parallel | Follow [the time lost during play](IMPLEMENTATION_PLAN.md#gameplay-efficiency). Favor changes that help several games or make a larger improvement possible. Test the unchanged candidate on an unfamiliar engine and retain ordinary execution. |
 | Expand after evidence | Qualify fixed native resolution and startup choices first. Spend on higher scales, live changes, shared images or additional platforms when they solve a measured problem and can preserve progress and guest behavior. |
 
-A qualified single path can inform a separately scoped preview. It cannot
-stand in for the combined PC beta. Start that preview with the standalone
-player. The [December 15 follow-through](IMPLEMENTATION_PLAN.md#december-15-audit-follow-through)
-states when to announce it. Use the [delivery sequence](#delivery-sequence)
-for longer-term player features and research.
+The first preview starts with the standalone player. On the
+[installed Windows routes](https://github.com/boburning/pinch64/issues/1264#issuecomment-7790917686),
+all three games slowed down and ran short of audio in demanding sections.
+Recheck those sections with real playback after changes to
+[execution and timing](IMPLEMENTATION_PLAN.md#gameplay-efficiency).
+Keep [save, quit, reopen and play on](TESTING.md#ordinary-save-recovery-journey)
+separate from restoring a snapshot. The [preview criteria](IMPLEMENTATION_PLAN.md#december-15-audit-follow-through)
+and the combined PC beta retain their own scope. See the
+[delivery sequence](#delivery-sequence) for longer-term work.
 
 ## Full-speed hardware goals
 
@@ -68,9 +72,11 @@ symbols or a prepared port. The Windows/Linux beta scope stays unchanged.
 
 The [execution experiments](IMPLEMENTATION_PLAN.md#execution-research-priorities)
 ask whether a new scene can start smoothly while the player keeps control.
-Measure stalls and sound interruptions on the first visit and on replay.
-Background compilation and learned hints remain optional. Unknown code must
-still run through the ordinary path wherever that path supports it.
+Measure stalls and sound interruptions on first visit and replay against
+the current player defaults. Test native CPU execution separately from
+RSP improvements. Background compilation and learned hints remain optional.
+Keep ordinary execution available for unknown or changed code and when
+the host refuses compilation.
 
 M6-02 now has three independently claimable stages: an equivalent native routine
 (E17), an early authored timer/message/yield service with translated callbacks
