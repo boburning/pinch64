@@ -23,8 +23,9 @@
 //! fetched word names that PC only if the CPU wrote all four bytes and the
 //! word as fetched still equals them, so a DMA, RSP or RDP write that changed
 //! it removes the attribution without a hook in each writer. A later write
-//! of identical bytes cannot be told apart and keeps it, as does a restore,
-//! which the shadow does not follow. MI Repeat stores are not attributed.
+//! of identical bytes cannot be told apart and keeps it. Restoring a snapshot
+//! keeps the record but discards the store history used for future fills.
+//! MI Repeat stores are not attributed.
 //! While tracking, the machine runs every instruction on the stepped path,
 //! whose stores all pass one funnel. The engines are equivalent, so this
 //! changes recording speed only.
@@ -129,6 +130,18 @@ impl StoreShadow {
 }
 
 impl CodeObserver {
+    /// Stores from a discarded continuation cannot explain a new fill.
+    /// The lane mask gates both the PC and value until all bytes are new.
+    pub(crate) fn rebase(&mut self, bytes: usize) {
+        if let Some(shadow) = &mut self.stores {
+            if shadow.lanes.len() == bytes / 4 {
+                shadow.lanes.fill(0);
+            } else {
+                *shadow = StoreShadow::new(bytes);
+            }
+        }
+    }
+
     pub(crate) fn filled(
         &mut self,
         at: GuestTime,
@@ -186,9 +199,10 @@ impl Machine {
     }
 
     /// Begin recording as [`Self::enable_code_record`] does, and also track
-    /// CPU stores to name the store that wrote each fetched word. Stores
-    /// before this call are not known. Execution stays on the stepped path
-    /// from now on (see the module notes).
+    /// CPU stores to name the store that wrote each fetched word. All four
+    /// bytes must have been written since tracking began or since the last
+    /// restore, whichever came later. Draining the record keeps this history.
+    /// Execution stays on the stepped path from now on (see the module notes).
     pub fn enable_code_store_record(&mut self) {
         let bytes = self.ram.len();
         let observer = self.code_observer.get_or_insert_with(Box::default);
@@ -203,5 +217,33 @@ impl Machine {
         let observer = self.code_observer.as_mut()?;
         observer.seen.clear();
         Some(std::mem::take(&mut observer.record))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::VirtualAddress;
+
+    #[test]
+    fn store_tracking_follows_restored_ram_size_and_survives_a_drain() {
+        let entry = VirtualAddress(0);
+        let mut machine = Machine::new(entry);
+        let small = machine.snapshot();
+        let large = Machine::with_ram(entry, Machine::BASE_RDRAM_BYTES).snapshot();
+        let address = PhysicalAddress(Machine::M0_RAM_BYTES as u32);
+        machine.enable_code_store_record();
+        for (snapshot, writer) in [(&large, Some(44)), (&small, None)] {
+            machine.restore(snapshot);
+            let observer = machine.code_observer.as_mut().unwrap();
+            observer.stored(44, address, &[7; 4]);
+            assert!(machine.take_code_record().unwrap().lines.is_empty());
+            let observer = machine.code_observer.as_mut().unwrap();
+            observer.filled(GuestTime::default(), address, [7; LINE_BYTES]);
+            assert_eq!(
+                machine.take_code_record().unwrap().lines[0].stores[0],
+                writer
+            );
+        }
     }
 }

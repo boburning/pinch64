@@ -950,13 +950,14 @@ and stderr says so. The file can hold game code, so keep it private; on
 Unix it is created with mode 0600 subject to umask, and a failed write
 removes it. [`code_origin.py`](../tools/bench/README.md#classify-where-fetched-code-came-from)
 classifies its lines against the image. Add `--code-stores` to also track CPU
-stores from boot: each `line` then has `stores`, eight entries, one per word,
-holding the PC (low 32 bits, `0x` hex) of the CPU store that wrote the word as
-fetched, or `null` when no tracked store wrote all four of its bytes with that
-value: data written by DMA, the RSP or before recording began, a word changed
-since, and the cases the
-[core notes](../crates/pinch64-core/src/code_record.rs) name (addresses past
-RDRAM, chip aliases, MI Repeat). A later identical write or a restore can
+stores from boot. Each `line` then has `stores`, eight entries, one per word.
+When tracked CPU stores cover all four bytes and the fetched word matches
+them, the entry gives the PC (low 32 bits, `0x` hex) of the last such store.
+Otherwise it is `null`. A restore keeps earlier records but requires new CPU
+stores to all four bytes before a later fill can name a writer, even if the
+restored bytes match. For gaps in coverage see the
+[core notes](../crates/pinch64-core/src/code_record.rs) (addresses past
+RDRAM, chip aliases, MI Repeat). A later write of identical bytes can
 leave an older attribution. The run stays on the stepped CPU path, so it is
 slower, and native retirement cannot be required with it.
 `code_origin.py` then also counts the CPU-written lines and ranks the
