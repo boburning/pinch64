@@ -2134,9 +2134,10 @@ Check that the guest reports agree after removing the optional top-level
   (`compiled - promotions`) need distinct timing entries.
 - `product_words` counts VMUD, VMAD, VMULF and VMACF executed directly
   in generated code. `sum_words` counts generated VADD, VSUB, VADDC
-  and VSUBC. `select_words` counts generated VLT, VEQ, VNE, VGE and VMRG.
+  and VSUBC. `select_words` counts generated VLT, VEQ, VNE, VGE, VCL, VCH,
+  VCR and VMRG.
   `logic_words` counts generated VAND, VNAND, VOR, VNOR, VXOR and VNXOR.
-  `move_words` counts generated VSAR, VMOV, MFC2 and MTC2.
+  `move_words` counts generated VSAR, VMOV, MFC2, MTC2 and CFC2.
   `transfer_words` counts generated LBV, LSV, LLV, LDV and LQV with
   their corresponding stores, plus LRV, LPV and LUV.
   These counters include discarded leads. A
@@ -2147,6 +2148,7 @@ Check that the guest reports agree after removing the optional top-level
   [fractional](../tools/bench/README.md#rsp-fractional-product-check),
   [sum](../tools/bench/README.md#rsp-sum-check),
   [selection](../tools/bench/README.md#rsp-selection-check),
+  [clipping](../tools/bench/README.md#rsp-clipping-check),
   [logic and move](../tools/bench/README.md#rsp-logic-and-move-check),
   [transfer](../tools/bench/README.md#rsp-transfer-check),
   [quad transfer](../tools/bench/README.md#rsp-quad-transfer-check),

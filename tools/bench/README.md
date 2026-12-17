@@ -61,6 +61,7 @@ by a small original guest that programs the VI before its main loop, so
 | `rsp-vector-entry.z64` | Same products with the loop decrement after the vector work | Repeated branches to vector code in local RSP windows |
 | `rsp-sums.z64` | VADD and VSUB with mixed carry and borrow | Signed saturation, raw accumulator results and cleared flags |
 | `rsp-select.z64` | All four comparisons, a dependent merge and a counted CPU loop | Equal-lane rules, signed extremes, flag publication and branch-slot results |
+| `rsp-clip.z64` | Three clipping operations with flag reads between them | Extended equality, signed readback and a one's-complement limit in the branch slot |
 | `rsp-logic.z64` | Six bitwise operations, accumulator reads and a lane move | Routed operands, all three slices, partial writes and a branch-slot read |
 | `rsp-fractional.z64` | VMULF and VMACF with a counted restart | Signed rounding, saturation and all three accumulator slices |
 | `rsp-transfers.z64` | Copy a changing count across the DMEM boundary while the CPU sums a series | Generated vector loads and stores, clipping, wrap and a branch slot |
@@ -911,8 +912,8 @@ Use a headless build with `native-rsp`. Require the marker, matching
 guest reports and the SHA-256 of eight zero bytes for the two cleared
 flags (`af5570f5a1810b7af78caf4bc70a660f0df51e42baf91d4de5b2328de0e83dfc`).
 On x86-64 require positive `sum_words` when enabled. The surrounding
-CTC2 and CFC2 handlers exercise publication and reloads. Use
-`rsp-flag` to time consecutive VADD instructions without those calls.
+CTC2 writes and CFC2 reads exercise reloads and forwarding. Use
+`rsp-flag` to time consecutive VADD instructions without those moves.
 
 ### RSP selection check
 
@@ -949,6 +950,47 @@ With blocks on, require positive `select_words` on x86-64. Other hosts
 still run the selection handlers. Repeat with `--engine reference` and
 omit `--require-native-retirement`. To check continuation, replace the
 marker with `--roundtrip-after 1` and compare with an uninterrupted run.
+
+### RSP clipping check
+
+`rsp-clip` uses the mixed-sign inputs from the
+[RSP reference restore case](../../crates/pinch64-core/tests/rsp_reference.rs).
+The [pinned clip cases](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/rsp/op_vector_arithmetic.rs#L1548-L1712)
+and [control reads](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/rsp/op_cfc2_ctc2.rs)
+give the following checks. VCH marks lanes 0, 2 and 3 in VCE because
+their opposite-sign sum is −1. VCL consumes those flags after three
+CFC2 reads. VCR in the branch slot uses one's complement.
+
+At `0x300000` expect four vectors followed by eight words in guest byte order.
+
+| Offset | Source | Value |
+| ---: | --- | --- |
+| 0 | VCH | `00010001 80008001 ffff4000 8000fffe` |
+| 16 | VCL | `ffff0001 ffffffff 0000ffff ffff0001` |
+| 32 | VCR | `00000001 7fff8000 ffff4000 8000fffe` |
+| 48 | VSAR of ACC_LO | Same as VCR |
+| 64 | VCO, VCC and VCE after VCH | `0000701f ffff87cf 0000000d` |
+| 76 | VCC, VCE and VCO after VCL | `000007c5 00000000 00000000` |
+| 88 | VCC after VCR | `ffff87cd` |
+| 92 | CPU sum of 1 through 4,096 | `00800800` |
+
+```sh
+for rsp in 0 1; do
+  PINCH64_NATIVE_RSP=$rsp pinch64 cartridge run --engine native --fields 4 \
+    --require-native-retirement --format json --rsp-block-stats \
+    --until-memory 0x300000:0001000180008001ffff40008000fffe \
+    --memory 0x300000:96 rsp-clip.z64
+done
+```
+
+Require the marker, matching guest observations and SHA-256
+`470cfcb262e8a55b6698fb9c27fdb6f02ddccd97d4d0de963995c7ab06a15c41`
+for the 96 bytes. With blocks enabled, the hot loop has six CFC2 reads
+per three clips. Check positive `move_words` and twice as many moves as
+`select_words` on x86-64. Little-endian AArch64 generates the reads
+and uses the core for all three clips. Repeat with `--engine reference`
+and omit `--require-native-retirement`. For continuation replace the
+marker with `--roundtrip-after 1`.
 
 ### RSP logic and move check
 
@@ -1175,6 +1217,8 @@ On builds predating generated VMULF and VMACF, `product_words` covers
 only VMUD and VMAD.
 Before generated VADDC and VSUBC, `sum_words` covers only VADD and VSUB.
 Before generated MFC2 and MTC2, `move_words` covers only VSAR and VMOV.
+Before generated clipping and CFC2, `select_words` excludes VCL, VCH
+and VCR and `move_words` excludes CFC2.
 The available counters must stay consistent across runs of the same executable.
 Keep raw samples for helper and jump counts. This aggregate cannot identify
 IMEM variants, individual task costs or which instructions survived host

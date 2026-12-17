@@ -215,10 +215,11 @@ the differential and session tests. `PINCH64_NATIVE_RSP` set to exactly `0` or
   LDV and the corresponding stores directly. On x86-64 with SSSE3 and
   little-endian AArch64, the plan can also generate LQV, SQV, LRV, LPV and LUV.
   MFC2 and MTC2 can use live lanes on x86-64 even without SSSE3 and on
-  little-endian AArch64. CFC2 and CTC2 still call the core.
+  little-endian AArch64. Both targets can also generate CFC2. CTC2
+  still calls the core.
   On x86-64 the same plan
   can also generate VMUDL/M/N/H, VMADL/M/N/H, VMULF, VMACF, VADD, VSUB,
-  VADDC, VSUBC, VLT, VEQ, VNE, VGE, VMRG, VAND, VNAND, VOR, VNOR,
+  VADDC, VSUBC, VLT, VEQ, VNE, VGE, VCL, VCH, VCR, VMRG, VAND, VNAND, VOR, VNOR,
   VXOR, VNXOR, VMOV and VSAR.
   Building larger code for seldom-used sequences can cost more than it saves.
   The threshold counts actual host runs, including discarded leads.
@@ -226,7 +227,7 @@ the differential and session tests. `PINCH64_NATIVE_RSP` set to exactly `0` or
   The old plan remains callable on failure, with no retry until eviction.
   Only one plan per key remains in the cache. No host code or counter is saved.
   Generated code borrows the scalar registers, DMEM, vector registers
-  and accumulator plus VCO and VCC for one call. VMULF rounds the doubled
+  and accumulator plus VCO, VCC and VCE for one call. VMULF rounds the doubled
   signed product. VMACF adds the doubled product without rounding.
   Both keep the raw 48-bit result and saturate only the signed destination.
   VMULU and VMACU still call the core. VADDC and VSUBC write the
@@ -237,9 +238,13 @@ the differential and session tests. `PINCH64_NATIVE_RSP` set to exactly `0` or
   needs at most one flag read. VLT and VGE return the signed minimum
   and maximum. VEQ returns routed VT and VNE returns VS. Ties can
   change the [condition bits](ARCHITECTURE.md#rsp-and-sp) even when
-  the selected values coincide. Keep the comparison mask for VMRG.
-  A merge without a preceding comparison reads the low VCC byte and
-  preserves both bytes. All five clear VCO and write the low accumulator.
+  the selected values coincide. All four clear VCO and write the low
+  accumulator. VMRG reads the low VCC byte, preserves both bytes, clears
+  VCO and writes the low accumulator.
+  VCH can forward five masks to VCL, one per flag byte. VCL updates at
+  most one VCC bit per lane, keeping the other half. VCR sets both halves
+  with a one's-complement limit. CFC2 packs pending flags without
+  consuming them. Only VCO and VCC can yield a negative scalar value.
   Bitwise operations write the result to both the destination and the
   low accumulator. VMOV replaces a single destination lane and all eight
   low accumulator lanes. VSAR can read any pending slice, including the
@@ -259,11 +264,12 @@ the differential and session tests. `PINCH64_NATIVE_RSP` set to exactly `0` or
   within the combined 16-byte window and replace the entire vector.
   If generated code can access any
   bank after a handler, every handler refreshes the bank
-  pointers before returning. VCE and the divider stay with the core.
+  pointers before returning. The divider stays with the core.
   See the [fixed-point](../tools/bench/README.md#rsp-product-check),
   [fractional](../tools/bench/README.md#rsp-fractional-product-check),
   [sum](../tools/bench/README.md#rsp-sum-check),
   [selection](../tools/bench/README.md#rsp-selection-check),
+  [clipping](../tools/bench/README.md#rsp-clipping-check),
   [logic and move](../tools/bench/README.md#rsp-logic-and-move-check),
   [transfer](../tools/bench/README.md#rsp-transfer-check),
   [quad transfer](../tools/bench/README.md#rsp-quad-transfer-check),

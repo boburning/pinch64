@@ -7,8 +7,8 @@
 //! Scalar ALU work, DMEM loads and stores, branch decisions, links and
 //! register targets run as generated code. A direct J needs only the exit.
 //! Frequently reused code can also execute VMUD, VMAD, VMULF, VMACF, VADD,
-//! VSUB, VADDC, VSUBC, VLT, VEQ, VNE, VGE, VMRG, bitwise logic, VMOV,
-//! VSAR, contiguous vector transfers, LRV, LPV, LUV, MFC2 and MTC2 directly.
+//! VSUB, VADDC, VSUBC, VLT, VEQ, VNE, VGE, VCL, VCH, VCR, VMRG, bitwise logic,
+//! VMOV, VSAR, contiguous vector transfers, LRV, LPV, LUV, MFC2, MTC2 and CFC2.
 //! The generated code calls the vector unit for the remaining COP2 moves,
 //! vector arithmetic and transfers in program order, with the same precomputed
 //! timing in both plans. Within a block, MFC0 from SP_STATUS reads the
@@ -30,8 +30,8 @@ use crate::rsp_pipeline::Pipeline;
 use crate::rsp_vector::VectorUnit;
 use crate::sp_memory::{ImemGeneration, SpLocalMemory};
 use pinch64_native::rsp::{
-    Alu, Banks, Comparison, CompiledBlock, Condition, Host, Logic, Operand, Operation, ProductKind,
-    Transfer, TransferKind, Vector, VectorByte, VectorOp, Width,
+    Alu, Banks, Comparison, CompiledBlock, Condition, Control, Host, Logic, Operand, Operation,
+    ProductKind, Transfer, TransferKind, Vector, VectorByte, VectorOp, Width,
 };
 
 /// Words a block may hold before it ends at the next word. A branch or
@@ -71,11 +71,11 @@ pub struct RspBlockStats {
     pub product_words: u64,
     /// Generated VADD, VSUB, VADDC and VSUBC words, including discarded leads.
     pub sum_words: u64,
-    /// Generated VLT, VEQ, VNE, VGE and VMRG words, including discarded leads.
+    /// Generated VLT through VMRG words, including discarded leads.
     pub select_words: u64,
     /// Generated VAND through VNXOR words, including discarded leads.
     pub logic_words: u64,
-    /// Generated VMOV, VSAR, MFC2 and MTC2 words, including discarded leads.
+    /// Generated VMOV, VSAR, MFC2, MTC2 and CFC2 words, including discarded leads.
     pub move_words: u64,
     /// Directly generated LWC2 and SWC2 words, including discarded leads.
     pub transfer_words: u64,
@@ -420,6 +420,9 @@ fn arithmetic(word: u32) -> Option<Vector> {
         0x21 => VectorOp::Compare(Comparison::Equal),
         0x22 => VectorOp::Compare(Comparison::NotEqual),
         0x23 => VectorOp::Compare(Comparison::GreaterOrEqual),
+        0x24 => VectorOp::ClipLow,
+        0x25 => VectorOp::ClipHigh,
+        0x26 => VectorOp::ClipReverse,
         0x27 => VectorOp::Merge,
         0x28 => VectorOp::Logic(Logic::And),
         0x29 => VectorOp::Logic(Logic::Nand),
@@ -470,7 +473,8 @@ fn transfer(word: u32) -> Option<Transfer> {
     })
 }
 
-/// Promote only canonical MFC2 and MTC2. Control registers stay with the core.
+/// CFC2 ignores the element field. Control register numbers alias every
+/// four indices, and indices 2 and 3 both read VCE. CTC2 stays in the core.
 fn scalar_move(word: u32) -> Option<Operation> {
     if !VectorByte::SUPPORTED || word >> 26 != 0x12 || word & 0x7f != 0 {
         return None;
@@ -484,6 +488,14 @@ fn scalar_move(word: u32) -> Option<Operation> {
         0 => Some(Operation::ReadVector {
             output: scalar,
             source: byte,
+        }),
+        2 => Some(Operation::ReadControl {
+            output: scalar,
+            source: match byte.register & 3 {
+                0 => Control::Vco,
+                1 => Control::Vcc,
+                _ => Control::Vce,
+            },
         }),
         4 => Some(Operation::WriteVector {
             input: scalar,
@@ -536,7 +548,11 @@ impl Plan {
                         | VectorOp::Subtract
                         | VectorOp::AddCarry
                         | VectorOp::SubtractCarry => sums += 1,
-                        VectorOp::Compare(_) | VectorOp::Merge => selections += 1,
+                        VectorOp::Compare(_)
+                        | VectorOp::ClipLow
+                        | VectorOp::ClipHigh
+                        | VectorOp::ClipReverse
+                        | VectorOp::Merge => selections += 1,
                         VectorOp::Logic(_) => logic += 1,
                         VectorOp::Move | VectorOp::ReadAccumulator => moves += 1,
                     }
