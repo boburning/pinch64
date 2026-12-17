@@ -25,9 +25,9 @@
 //! uploads their service, after the work before it. SyncFull raises MI.DP
 //! after its own time and a fixed drain (see [`texture`]). PIPE_BUSY and
 //! START_GCLK span from the start of a transfer, even an empty one, until
-//! SyncFull completes. CBUF_READY reads 1. Per-command and DMA activity
-//! bits (TMEM_BUSY, CMD_BUSY, DMA_BUSY) still read 0. The upload estimate
-//! models completion only.
+//! SyncFull completes. CBUF_READY reads 1. TMEM_BUSY and DPC_TMEM follow
+//! a window around each modeled 16-bit upload (see [`tmem`]). CMD_BUSY and
+//! DMA_BUSY still read 0.
 //!
 //! FLUSH is a status flag set and cleared by its write bits. Its effects
 //! are unqualified, so it may be set or kept only while the DPC is idle
@@ -45,7 +45,8 @@
 //! Under such a hold DPC_CURRENT reads the first unfetched address and
 //! DPC_STATUS reads FREEZE, the pending bits, CBUF_READY and PIPE_BUSY and
 //! START_GCLK as modeled (set from a transfer's start until SYNC_FULL), with
-//! CMD_BUSY, DMA_BUSY and TMEM_BUSY clear. The pinned ares RDP
+//! CMD_BUSY, DMA_BUSY and, unless an earlier upload's window is open,
+//! TMEM_BUSY clear. That window ignores FREEZE, unlike Accu64 TFR1. The pinned ares RDP
 //! (<https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/rdp/io.cpp>)
 //! likewise fetches nothing while frozen, so its CURRENT stays put and it reports
 //! DMA_BUSY and the buffer-busy bit clear. It agrees only because it models no
@@ -56,8 +57,8 @@
 //! CBUF_READY also reads 1 before any transfer; the pinned
 //! cases show it only from a transfer's start on, so that value is extrapolated
 //! (as in ares). CLOCK runs at the nominal RCP ratio. The PIPE_BUSY counter
-//! measures the modeled active interval. CMD_BUSY and TMEM_BUSY counters read
-//! zero. CPU word stores to CLOCK are ignored. Writes to DPC_CURRENT or
+//! measures the modeled active interval. The CMD_BUSY counter reads zero.
+//! DPC_STATUS bit 6 clears DPC_TMEM. CPU word stores to CLOCK are ignored. Writes to DPC_CURRENT or
 //! other counters, RSP writes to CLOCK,
 //! simultaneous set/clear requests, and an END below CURRENT (incremental) or below
 //! START (new transfer) have no qualified behavior and stop as unsupported
@@ -88,6 +89,7 @@
 
 mod intake;
 mod texture;
+mod tmem;
 
 use crate::GuestTime;
 use crate::rdp_footprint::{Access, ImageRegisters, RdpFootprint};
@@ -99,6 +101,7 @@ const CAPTURE_DOUBLEWORDS: usize = 1 << 20;
 const ADDRESS_MASK: u32 = 0x00ff_fff8;
 const SYNC_FULL: u32 = 0x29;
 const COUNTER_MASK: u32 = 0x00ff_ffff;
+const CLEAR_TMEM_COUNTER: u32 = 1 << 6;
 const CLEAR_PIPE_COUNTER: u32 = 1 << 7;
 const CLEAR_CLOCK: u32 = 1 << 9;
 
@@ -515,6 +518,10 @@ pub(crate) struct Dpc {
     intakes: std::collections::VecDeque<intake::Intake>,
     /// The earliest tick the next command fetch may begin.
     intake_free: u64,
+    /// TMEM_BUSY intervals that have not ended yet, in order.
+    tmem: std::collections::VecDeque<tmem::Busy>,
+    /// DPC_TMEM from intervals already folded out of `tmem`.
+    tmem_accumulated: u32,
     clock_origin: u32,
     pipe_origin: u32,
     pipe_accumulated: u32,
@@ -624,9 +631,10 @@ impl Dpc {
             0x00 => Some(cursor.start),
             0x04 => Some(cursor.end),
             0x08 if !unknown => Some(self.reported_current(time.ticks())),
-            0x0c if !unknown => Some(self.status()),
+            0x0c if !unknown => Some(self.status(time.ticks())),
             0x10 => Some(counter_elapsed(rcp_counter_clock(time), self.clock_origin)),
-            0x14 | 0x1c => Some(0), // No per-command or TMEM activity model.
+            0x14 => Some(0), // No per-command activity model.
+            0x1c => Some(self.tmem_counter(time.ticks())),
             0x18 => Some(self.pipe_counter(rcp_counter_clock(time))),
             _ => None,
         }
@@ -645,12 +653,13 @@ impl Dpc {
         (self.pipe_accumulated + active) & COUNTER_MASK
     }
 
-    fn status(&self) -> u32 {
+    fn status(&self, now: u64) -> u32 {
         const CBUF_READY: u32 = 1 << 7;
         u32::from(self.xbus)
             | u32::from(self.freeze) << 1
             | u32::from(self.flush) << 2
             | u32::from(self.pipe_busy()) << 3 // START_GCLK
+            | u32::from(self.tmem_busy(now)) << 4
             | u32::from(self.pipe_busy()) << 5
             | CBUF_READY
             | u32::from(self.cursor.end_pending) << 9
@@ -811,7 +820,9 @@ impl Dpc {
             .iter()
             .filter(|doubleword| doubleword.begins)
             .count();
-        if !self.intake_room(fetched.len(), transfers, time.ticks()) {
+        if !self.intake_room(fetched.len(), transfers, time.ticks())
+            || !self.tmem_room(plan.uploads.len())
+        {
             return false;
         }
         // Each fetched doubleword is taken when its command starts.
@@ -917,6 +928,9 @@ impl Dpc {
         let pipe_before = self.pipe_busy();
         let pipe_total = self.pipe_counter(now);
         let clear_pipe_counter = register == 0x0c && value & CLEAR_PIPE_COUNTER != 0;
+        if register == 0x0c && value & CLEAR_TMEM_COUNTER != 0 {
+            self.clear_tmem_counter(time.ticks());
+        }
         if register == 0x0c && value & CLEAR_CLOCK != 0 {
             self.clock_origin = now;
         }
@@ -931,6 +945,7 @@ impl Dpc {
         self.schedule_intake(&fetched, time.ticks(), plan.through, cursor.current);
         self.load_through = plan.through;
         self.syncs.extend(plan.syncs);
+        self.tmem.extend(plan.uploads);
         for bytes in data {
             self.receive(bytes);
         }
@@ -1129,6 +1144,8 @@ impl Dpc {
             && counters == [0; 3]
             && self.state.is_power_on()
             && self.intake_idle(now.ticks())
+            && self.tmem_idle(now.ticks())
+            && self.tmem_counter(now.ticks()) == 0
         {
             return;
         }
@@ -1178,6 +1195,7 @@ impl Dpc {
             }
         }
         self.hash_intakes(hash, now.ticks());
+        self.hash_tmem(hash, now.ticks());
         self.state.hash(hash);
     }
 }
