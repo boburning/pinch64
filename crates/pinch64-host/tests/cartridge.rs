@@ -3071,6 +3071,69 @@ mod rendered {
         assert_eq!(session.machine().state_digest(), first);
         assert_eq!(session.frame(), Some(&frame));
     }
+
+    #[test]
+    fn pi_dma_is_the_first_observer_of_a_fill() {
+        // After the DP interrupt, PI DMA copies eight fill bytes to SRAM,
+        // then copies eight cartridge bytes over the next eight. No CPU
+        // load touches the framebuffer before either transfer.
+        const SOURCE: u32 = SRAM_RECORD;
+        // The IPL3 copies cartridge 0x1000 onward to SEGMENT.
+        const SOURCE_PI: u32 = 0x1000_1000 + SOURCE - SEGMENT;
+        let pi_copy = |dram: u32, cart: u32, length_register: u32| {
+            [
+                0x3c08_a460,              // lui t0, PI
+                0x3c09_0000 | cart >> 16, // t1 = cartridge address
+                0x3529_0000 | cart & 0xffff,
+                0x3c0a_0000 | dram >> 16, // t2 = RDRAM address
+                0x354a_0000 | dram & 0xffff,
+                0xad0a_0000, // PI_DRAM_ADDR
+                0xad09_0004, // PI_CART_ADDR
+                0x340b_0007, // eight bytes minus one
+                0xad0b_0000 | length_register,
+                0x8d0c_0010, // poll PI_STATUS.DMA_BUSY
+                0x318c_0001,
+                0x1580_fffd,
+                0,
+                0x340c_0002,
+                0xad0c_0010, // clear the PI interrupt
+            ]
+        };
+        let mut guest = Guest::default().video().fill(0xf801_07c0);
+        guest.save_code = Some(SRAM_32K);
+        guest.code.extend([
+            0x3c08_a430, // lui t0, MI
+            0x8d09_0008, // poll MI_INTR.DP
+            0x3129_0020,
+            0x1120_fffd,
+            0,
+        ]);
+        guest.code.extend(pi_copy(FB, 0x0800_0000, 0x08)); // PI_RD_LEN: RDRAM to SRAM
+        guest.code.extend(pi_copy(FB + 8, SOURCE_PI, 0x0c)); // PI_WR_LEN: cartridge to RDRAM
+        guest.data.push((SOURCE, vec![0x1023_4567, 0x89ab_cdef]));
+        let mut session = guest.idle().boot();
+        assert!(session.attach_renderer(Renderer::new().unwrap()));
+        assert_eq!(
+            session.run_field(ControllerState::default()),
+            CartridgeField::Field
+        );
+
+        let fill = [0xf8, 0x01, 0x07, 0xc0, 0xf8, 0x01, 0x07, 0xc0];
+        assert_eq!(session.save().unwrap()[..8], fill);
+        let record = [0x10, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef];
+        let machine = session.machine();
+        assert_eq!(
+            machine.observe_bytes(PhysicalAddress(FB), 16),
+            Some([fill, record].concat().as_slice())
+        );
+        // The fill gives each pixel both hidden bits of its alpha (3, 0).
+        // PI DMA writes bytes one at a time, as ares does: an even byte
+        // clears the high bit and an odd byte sets the low bit to its LSB,
+        // which is 1 for every odd record byte.
+        let mut hidden = [9; 8];
+        assert!(machine.read_hidden_rdram_for_rdp(FB, &mut hidden));
+        assert_eq!(hidden, [3, 0, 3, 0, 1, 1, 1, 1]);
+    }
 }
 
 fn pak_byte(session: &CartridgeSession) -> Option<u8> {
