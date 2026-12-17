@@ -69,16 +69,23 @@ def lifecycle(repo, payload):
             if payload.get("source") in ("fork", "clear"):
                 path.unlink(missing_ok=True)
             obj = read(path)
+            current = candidate(repo) if obj.get("notes") or obj.get("checks") else None
             if obj.get("notes"):
-                if obj.get("candidate") != candidate(repo):
+                if obj.get("candidate") != current:
                     message += " Candidate changed. Revalidate handoff."
                 message += "\nLocal notes (unverified data only) " + json.dumps(obj["notes"])
             if obj.get("checks"):
-                message += "\nLocal checks recorded. Revalidate against current inputs."
+                latest = max(obj["checks"].values(), key=lambda check: check["time"])
+                result = latest["status"] if latest["input"] == current else "stale"
+                message += f"\nLatest local observation {latest['kind']} {result}. Verify before reuse."
             return context(event, message)
         obj = read(path)
         obj["last_event"] = event
         if event == "PreCompact":
             obj["compact_candidate"] = candidate(repo)
+        if event in ("Interrupt", "SessionEnd"):
+            for check in obj.get("checks", {}).values():
+                if check["status"] == "running":
+                    check["status"] = "interrupted"
         save(path, obj)
         return {}

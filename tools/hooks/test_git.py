@@ -58,3 +58,22 @@ class GitHooks(Clone):
         target.write_bytes(b"replacement")
         self.git("add", ".")
         self.assertIn("private inputs", self.hook())
+
+    def test_staged_rust_and_template(self):
+        tool = self.root.parent / "rustfmt"
+        tool.write_text("#!/bin/sh\ncat | sed 's/bad/good/'\n")
+        tool.chmod(0o700)
+        self.env["PATH"] = str(tool.parent) + ":" + self.env["PATH"]
+        path = self.root / "example.rs"
+        path.write_text("bad\n")
+        template = self.root / "tools/hooks/codex-hooks.template.json"
+        template.parent.mkdir(parents=True)
+        template.write_text('{"Stop":"["}')
+        self.git("add", ".")
+        path.write_text("good\n")
+        template.write_text('{"Stop":null}')
+        warnings = self.hook()
+        self.assertIn("Rust formatting", warnings)
+        self.assertIn("template", warnings)
+        self.git("add", ".")
+        self.assertFalse(self.hook())

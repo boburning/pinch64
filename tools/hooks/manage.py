@@ -20,9 +20,9 @@ from common import Repo, atomic, digest, git, locked, read, save
 def bundle():
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as archive:
-        for path in sorted(SOURCE.glob("*.py")):
-            if path.name == "manage.py" or path.name.startswith("test_"):
-                continue
+        for module in ("checkpoint", "common", "dispatch", "git_hooks", "protection",
+                       "review", "verification", "workspace"):
+            path = SOURCE / (module + ".py")
             name = "__main__.py" if path.name == "dispatch.py" else path.name
             archive.writestr(zipfile.ZipInfo(name), path.read_bytes())
         archive.writestr(zipfile.ZipInfo("events.json"),
@@ -36,6 +36,13 @@ def files(repo, config):
     if not config:
         return {}
     artifact = repo.home / (config["version"] + ".pyz")
+    if "files" in config:
+        saved = {Path(k): v.encode() for k, v in config["files"].items()}
+        allowed = {repo.common / "hooks/pre-commit", repo.common / "hooks/pre-push",
+                   repo.main / ".codex/hooks.json"}
+        if not saved.keys() <= allowed:
+            raise ValueError("Unexpected installation path")
+        return saved
     if digest(artifact.read_bytes()) != config["version"]:
         raise ValueError("Installed archive changed")
     command = shlex.join([config["python"], "-I", "-B", str(artifact), repo.key])
@@ -55,8 +62,8 @@ def files(repo, config):
         output[path] = (json.dumps({"hooks": hooks}, indent=2) + "\n").encode()
     if config["git"]:
         for action in ("pre-commit", "pre-push"):
-            output[repo.common / "hooks" / action] = (
-                f"#!/bin/sh\nexec {command} {action}\n").encode()
+            wrapper = f"{command} {action} || echo 'Pinch64 hook unavailable' >&2"
+            output[repo.common / "hooks" / action] = f"#!/bin/sh\n{wrapper}\n".encode()
     return output
 
 
@@ -70,6 +77,12 @@ def check(repo, config):
 
 def activate(repo, old, new):
     before = check(repo, old)
+    if new:
+        artifact = repo.home / (new["version"] + ".pyz")
+        if digest(artifact.read_bytes()) != new["version"]:
+            raise ValueError("Invalid hook archive")
+    if old == new:
+        return
     after = files(repo, new)
     if new.get("git") and subprocess.run(
             ["git", "config", "--get", "core.hooksPath"], capture_output=True).returncode != 1:
@@ -107,6 +120,10 @@ def main():
     group.add_argument("--show", action="store_true")
     group.add_argument("--clear", action="store_true")
     args = parser.parse_args()
+    if args.action != "install" and (args.codex or args.git):
+        parser.error("Use install to select integrations")
+    if args.action != "checkpoint" and (args.show or args.clear):
+        parser.error("Select checkpoint to show or clear a handoff")
     if sys.platform not in ("linux", "darwin"):
         parser.error("Native qualification required before activating on this platform")
     repo = Repo()
@@ -122,14 +139,24 @@ def main():
             return
         if args.action in ("status", "doctor"):
             check(repo, old)
-            print(json.dumps(old or {"installed": False}))
+            if old and digest((repo.home / (old["version"] + ".pyz")).read_bytes()) != old["version"]:
+                raise ValueError("Installed hook archive changed")
+            print(json.dumps({k: v for k, v in old.items() if k != "files"} or {"installed": False}))
             if old and digest(bundle()) != old["version"]:
                 print("Source differs from installed copy. Review before update.")
             if args.action == "doctor":
+                if old and not os.access(old["python"], os.X_OK):
+                    raise ValueError("Installed interpreter unavailable")
+                if old.get("git") and any(not os.access(path, os.X_OK)
+                                          for path in files(repo, old) if not path.suffix):
+                    raise ValueError("Git hook is no longer executable")
                 print(git("--version").decode().strip())
                 for tool in ("codex", "rustfmt"):
                     print(tool, shutil.which(tool) or "missing")
         else:
+            if args.action == "install" and args.codex:
+                if git("ls-files", "--", ".codex/hooks.json", cwd=repo.main):
+                    raise ValueError("Refusing to replace a versioned configuration")
             if args.action == "install" and not (args.git or args.codex):
                 parser.error("Select --codex and/or --git")
             if args.action != "install" and not old:
@@ -148,6 +175,8 @@ def main():
                 new = dict(version=version, python=sys.executable,
                            codex=args.codex or old.get("codex", False),
                            git=args.git or old.get("git", False))
+                snapshots = {str(k): v.decode() for k, v in files(repo, new).items()}
+                new["files"] = snapshots
             activate(repo, old, new)
             old = new
             print("Local hooks", args.action, "complete")

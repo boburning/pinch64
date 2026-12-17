@@ -51,3 +51,41 @@ class Session(Clone):
         entries = list(self.root.parent.glob("pinch64-hooks/*/sessions/*/*.json"))
         self.assertEqual(len(entries), 2)
         self.assertNotIn("private note", str([p.read_text() for p in entries]))
+
+    def test_malformed_and_unknown(self):
+        import json
+        import shlex
+        config = json.loads((self.root / ".codex/hooks.json").read_bytes())
+        command = config["hooks"]["SessionStart"][0]["hooks"][0]["command"]
+        result = self.call(*shlex.split(command), data="{invalid private payload")
+        self.assertNotIn("private payload", result)
+        self.assertIn("systemMessage", json.loads(result))
+        self.assertFalse(self.call(*shlex.split(command), data='{"hook_event_name":"Other"}'))
+
+    def test_expiration(self):
+        import os
+        self.manage("checkpoint", "--session", "old", data='{"next":"expired"}')
+        path, = self.root.parent.glob("pinch64-hooks/*/sessions/*/*.json")
+        os.utime(path, (10, 10))
+        self.assertNotIn("expired", str(self.fire("SessionStart", session_id="old")))
+        self.assertFalse(path.exists())
+
+    def test_interrupted_atomic_write(self):
+        import sys
+        from test_install import SOURCE
+        program = """
+import sys
+from pathlib import Path
+from unittest.mock import patch
+sys.path.insert(0, sys.argv[1])
+import common
+p = Path('record')
+common.atomic(p, b'old')
+with patch('common.os.replace', side_effect=OSError):
+    try:
+        common.atomic(p, b'new')
+    except OSError:
+        pass
+assert p.read_bytes() == b'old'
+"""
+        self.call(sys.executable, "-I", "-B", "-c", program, SOURCE)

@@ -1,7 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Observe identifiable commands. Only trust structured execution metadata."""
-import json
-import os
 import re
 import shlex
 import time
@@ -9,7 +7,7 @@ from pathlib import Path
 
 from checkpoint import candidate, record
 from common import digest, git, locked, read, save
-from select_checks import documentation_only
+
 
 
 def classify(command):
@@ -19,13 +17,17 @@ def classify(command):
         args = shlex.split(command)
     except ValueError:
         return None
-    if len(args) < 2:
+    return category_for(args)
+
+
+def category_for(args):
+    if len(args) < 2 or set(args) & {"--help", "-h", "--version", "--list", "--no-run", "--dry-run"}:
         return None
     exe = Path(args[0]).name
     if "case" in args and args[args.index("case"):][:2] == ["case", "run"] and (
             exe in ("pinch64", "pinch64-headless") or
             (args[:2] == ["cargo", "run"] and "pinch64-headless" in args)):
-        if any(arg.endswith("/mismatch-control.json") for arg in args):
+        if any(Path(arg).name == "mismatch-control.json" for arg in args):
             return "negative control"
         return "diagnostic"
     if exe == "cargo":
@@ -34,21 +36,20 @@ def classify(command):
         if args[1] in ("test", "clippy"):
             return args[1]
     if exe in ("python", "python3"):
-        if "unittest" in args and "-m" in args:
+        while args[1:2] in (["-I"], ["-B"]):
+            args = args[:1] + args[2:]
+        if args[1:2] == ["tools/hooks/run.py"]:
+            return None
+        if args[1:3] == ["-m", "unittest"]:
             return "unittest"
-        if "tools/skills/maintain.py" in args:
+        if args[1:2] == ["tools/skills/maintain.py"]:
             return "skills"
-        if "tools/ci/wait_for_ci.py" in args:
+        if args[1:2] == ["tools/ci/wait_for_ci.py"]:
             return "CI wait"
     return None
 
 
 def outcome(response):
-    if isinstance(response, str):
-        try:
-            response = json.loads(response)
-        except ValueError:
-            return "unknown"
     if not isinstance(response, dict):
         return "unknown"
     meta = response.get("metadata", response)
@@ -68,7 +69,7 @@ def observe(repo, payload):
     command = payload["tool_input"]["command"]
     edit = tool == "apply_patch"
     category = None if edit else classify(command)
-    if not category and not edit:
+    if not category and (not edit or before):
         return
     cwd = payload["tool_input"].get("cwd") or payload.get("cwd") or repo.root
     if not Path(cwd).resolve().is_relative_to(repo.root):
@@ -78,11 +79,9 @@ def observe(repo, payload):
         path = record(repo, payload["session_id"])
         obj = read(path)
         if edit:
-            if before:
-                return
             obj["edit_turn"] = turn
         else:
-            key = digest((str(cwd) + "\0" + command).encode())
+            key = digest((str(cwd) + "\0" + shlex.join(shlex.split(command))).encode())
             checks = obj.setdefault("checks", {})
             prior = checks.get(key, {})
             call = payload["tool_use_id"]
@@ -105,11 +104,12 @@ def observe(repo, payload):
 
 
 def suggest(repo):
+    from select_checks import documentation_only
     raw = git("diff", "--raw", "-z", "--no-renames", "--no-ext-diff",
               "--ignore-submodules=none", "HEAD", "--", cwd=repo.root)
     if documentation_only(raw) and not git("ls-files", "--others", "--exclude-standard", cwd=repo.root):
         return "Check documentation links and whitespace."
-    paths = raw.split(b"\0")[1::2]
+    paths = raw.split(b"\0")[1::2] + git("ls-files", "--others", "--exclude-standard", "-z", cwd=repo.root).split(b"\0")
     advice = ["Check formatting and affected tests."]
     for keys, message in [
             ((b"skills/",), "Run skill maintenance."),
@@ -132,24 +132,27 @@ def completion(repo, payload):
         obj = read(path)
         checks = list(obj.get("checks", {}).values())
         edited = obj.get("edit_turn") == turn
+        explicit = [check for check in checks if check["turn"] == "explicit"]
+        for check in explicit:
+            check["turn"] = turn
+        if explicit:
+            save(path, obj)
         if not edited and not any(check["turn"] == turn for check in checks):
             return {}
         current = candidate(repo)
         outstanding = set()
-        failed = False
         for check in checks:
             status = check["status"] if current == check["input"] else "stale"
             if status != "passed":
                 outstanding.add(check["kind"] + " " + status)
-            if status == "failed" and check["turn"] == turn and check["kind"] not in ("CI wait", "negative control"):
-                failed = True
         notes = obj.get("notes", {})
         if notes.get("findings"):
             outstanding.add("review findings recorded")
         if not outstanding and checks:
             return {}
-        if (edited and failed and os.environ.get("PINCH64_HOOK_CONTINUE_TURN") == turn
-                and obj.get("continued") != turn):
+        requested = any(c.get("continue_once") and c["status"] == "failed" and c["input"] == current
+                        and c["kind"] not in ("CI wait", "negative control") for c in explicit)
+        if edited and requested and obj.get("continued") != turn:
             obj["continued"] = turn
             save(path, obj)
             return {"decision": "block", "reason": "Recheck the observed local failure within task scope."}

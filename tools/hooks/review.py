@@ -30,8 +30,8 @@ def delegate(repo, payload):
         report = payload.get("last_assistant_message") or ""
         fields = {item.lower() for item in re.findall(
             r"(?im)^\s*(?:#+\s*|[-*]\s*)?\**(findings|checks|blockers|scope)\b", report)}
-        state.update(complete=True, fields=sorted(fields))
+        state.update(stopped=True, fields=sorted(fields))
         save(path, state)
-        if not report or (fields and not {"checks", "blockers"} <= fields):
+        if not {"checks", "blockers"} <= fields:
             return {"systemMessage": "Confirm delegated checks and blockers before relying on this report."}
         return {}

@@ -52,6 +52,8 @@ class Install(Clone):
         self.manage("rollback")
         self.manage("doctor")
         hook = self.root / ".git/hooks/pre-commit"
+        self.assertFalse(hook.exists())
+        self.manage("rollback")
         self.assertTrue(os.access(hook, os.X_OK))
         self.manage("uninstall")
         self.assertFalse(hook.exists())
@@ -71,3 +73,19 @@ class Install(Clone):
         config.write_text("custom")
         self.manage("uninstall", ok=False)
         self.assertEqual(config.read_text(), "custom")
+
+    def test_private_state(self):
+        link = self.root.parent / "private"
+        link.symlink_to(self.root)
+        self.env["XDG_STATE_HOME"] = str(link)
+        self.manage("install", "--codex", ok=False)
+        self.assertFalse((self.root / "pinch64-hooks").exists())
+
+    def test_missing_archive(self):
+        self.manage("install", "--git")
+        for path in self.root.parent.glob("pinch64-hooks/*/*.pyz"):
+            path.unlink()
+        for hook in ("pre-commit", "pre-push"):
+            self.call(self.root / ".git/hooks" / hook)
+        self.manage("doctor", ok=False)
+        self.manage("uninstall")

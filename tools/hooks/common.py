@@ -72,5 +72,10 @@ class Repo:
         if not base.is_absolute():
             raise ValueError("Expected an absolute state path")
         self.key = digest(os.fsencode(self.common))
-        self.home = base / "pinch64-hooks" / self.key
+        self.home = (base / "pinch64-hooks" / self.key).resolve()
+        # Sandbox mounts may expose an empty .git directory on a temporary root.
+        if (self.home.is_relative_to(self.root) or self.home.is_relative_to(self.main)
+                or any((parent / ".git").is_file() or (parent / ".git/HEAD").is_file()
+                       for parent in (self.home, *self.home.parents))):
+            raise ValueError("Private hook state must be outside the checkout")
         self.sessions = self.home / "sessions" / digest(os.fsencode(self.root))
