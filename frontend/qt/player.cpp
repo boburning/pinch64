@@ -322,7 +322,7 @@ QString PlayerModel::diagnosticReport(QQuickWindow *window) const
             });
         }
         // Native 1x is the only qualified scale and nothing changes live
-        // (docs/GRAPHICS_STRATEGY.md), so no setting can relieve pressure.
+        // (docs/GRAPHICS_STRATEGY.md), so no other setting is offered.
         session.insert(QStringLiteral("picture_quality"), QJsonObject{
             {QStringLiteral("mode"), QStringLiteral("fixed")},
             {QStringLiteral("scale"), 1},

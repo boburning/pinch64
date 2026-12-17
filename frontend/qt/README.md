@@ -1084,7 +1084,7 @@ rendering is the only qualified scale and nothing changes during play
 no Auto mode yet. `limit` is `no_picture_setting_helps` exactly while
 `sustained_over_budget` is set, otherwise `null`. It inherits that flag's
 scope and hysteresis: it names no CPU, RSP or GPU cause, it can stay set for
-up to five windows after recovery, and it is absent for at least three
+up to five windows after recovery, and it stays `null` for at least three
 windows after each resume. The pause dialog shows the setting. While the
 flag is set, the windowed footer says the game is running below full speed
 and the pause dialog says it was before pausing.

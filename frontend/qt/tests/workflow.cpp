@@ -2855,7 +2855,10 @@ void Workflow::restartGame()
     QCOMPARE(quality.value("mode").toString(), QStringLiteral("fixed"));
     QCOMPARE(quality.value("scale").toInteger(), 1);
     QCOMPARE(quality.value("reason").toString(), QStringLiteral("only_qualified_setting"));
-    QCOMPARE(quality.value("limit").isString(), measured.value("sustained_over_budget").toBool());
+    if (measured.value("sustained_over_budget").toBool())
+        QCOMPARE(quality.value("limit").toString(), QStringLiteral("no_picture_setting_helps"));
+    else
+        QVERIFY(quality.value("limit").isNull());
     QCOMPARE(player.speedLimited(), measured.value("sustained_over_budget").toBool());
     QVERIFY(item(window, "pictureQuality")->property("text").toString().startsWith(QStringLiteral("Picture: native")));
     const auto pausedTicks = player.guestTicks();

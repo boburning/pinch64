@@ -198,8 +198,8 @@ public:
     void setPauseOnDisconnect(bool enabled);
     void setRequestedMemoryMiB(int requested);
     bool audioUnavailable() const { return m_view.audioUnavailable; }
-    // Native rendering is fixed, so no picture setting can relieve
-    // sustained worker pressure.
+    // Sustained worker pressure. Native rendering is fixed, so no other
+    // picture setting is offered.
     bool speedLimited() const { return m_view.sustainedOverBudget; }
     qulonglong fields() const { return m_view.fields; }
     qulonglong guestTicks() const { return m_view.guestTicks; }
