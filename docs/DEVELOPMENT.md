@@ -861,8 +861,9 @@ runs when a PR changes that workflow or on manual dispatch. Use
 MSVC check. Verify the run's SHA, toolchain, selected tests and outcome.
 It exercises generated code in the core, headless cartridge sessions and
 offscreen SDL control with virtual pads. It also checks overlapping SDL
-saves and runs the portable Qt Rust persistence tests, including profile
-conflicts and recovery of numbered and game-specific cards. The renderer
+saves and runs the full Qt Rust player library without a Qt SDK. That
+covers profile conflicts, recovery of numbered and game-specific cards, and
+SDL virtual-pad stick center, disconnect pause and seat reconnect. The renderer
 submodule builds without a Qt SDK. It does not exercise rendered native CPU
 sessions, Qt UI, physical devices or release packaging.
 
