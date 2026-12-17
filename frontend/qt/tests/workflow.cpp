@@ -490,6 +490,8 @@ void Workflow::recoverAudioWhilePaused()
     QTRY_COMPARE_WITH_TIMEOUT(center(window, view), QStringLiteral("0,0,31"), 15000);
     QVERIFY(player.audioUnavailable());
     QTRY_VERIFY(status->isVisible() && status->property("text").toString().contains(QStringLiteral("sound settings")));
+    // Start held in the game must not activate Resume on release.
+    QTest::keyPress(window, Qt::Key_Return);
     QTest::keyClick(window, Qt::Key_Escape);
     QTRY_COMPARE(player.phase(), PlayerModel::Paused);
     QVERIFY(player.audioUnavailable());
@@ -504,6 +506,11 @@ void Workflow::recoverAudioWhilePaused()
     QVERIFY(paragraph->text(QAccessible::Name).contains(QStringLiteral("sound settings")));
     QCOMPARE(action->text(QAccessible::Description), paragraph->text(QAccessible::Name));
     QVERIFY(!QFile::exists(pcm));
+    QSignalSpy resumes(resume, SIGNAL(clicked()));
+    QVERIFY(resumes.isValid());
+    QTest::keyRelease(window, Qt::Key_Return);
+    QTest::keyClick(window, Qt::Key_Return, Qt::ShiftModifier);
+    QCOMPARE(resumes.count(), 0);
 
     const auto pausedAt = player.fields();
     QVERIFY(QDir().mkdir(output));
@@ -513,7 +520,17 @@ void Workflow::recoverAudioWhilePaused()
     QCOMPARE(player.phase(), PlayerModel::Paused);
     QCOMPARE(player.fields(), pausedAt);
     QTRY_VERIFY(visibleFocus(resume, viewport));
-    QTest::keyClick(window, Qt::Key_Escape);
+    // Ignore repeats and activate Resume on the matching release.
+    QTest::keyPress(window, Qt::Key_Enter, Qt::KeypadModifier);
+    for (auto type : {QEvent::KeyRelease, QEvent::KeyPress}) {
+        QKeyEvent repeat(type, Qt::Key_Enter, Qt::KeypadModifier, {}, true);
+        QGuiApplication::sendEvent(window, &repeat);
+        QCOMPARE(resumes.count(), 0);
+    }
+    QCOMPARE(player.pending(), PlayerModel::None);
+    QCOMPARE(player.fields(), pausedAt);
+    QTest::keyRelease(window, Qt::Key_Enter, Qt::KeypadModifier);
+    QTRY_COMPARE(resumes.count(), 1);
     QTRY_VERIFY(view->hasActiveFocus());
     QTRY_VERIFY(!status->property("text").toString().contains(QStringLiteral("sound settings")));
     QTRY_VERIFY_WITH_TIMEOUT(player.fields() >= pausedAt + 20, 15000);
@@ -3469,7 +3486,7 @@ void Workflow::closeWithExternallyEditedProgress()
     auto *retry = item(window, "returnButton");
     QVERIFY(retry);
     QCOMPARE(retry->property("text").toString(), QStringLiteral("Retry save and end session"));
-    // Retrying while the conflict remains must not put Resume under Space.
+    // Retrying while the conflict remains must not move focus to Resume.
     auto *resume = item(window, "resumeButton");
     QVERIFY(resume);
     QTRY_VERIFY(!window->property("focusRestorePending").toBool() && visibleFocus(resume));
@@ -3478,9 +3495,17 @@ void Workflow::closeWithExternallyEditedProgress()
     QTRY_VERIFY(visibleFocus(retry));
     QSignalSpy clicks(retry, SIGNAL(clicked()));
     QVERIFY(clicks.isValid());
+    // Moving away and back cancels the held Return, even on the same button.
+    QTest::keyPress(window, Qt::Key_Return);
+    QTest::keyClick(window, Qt::Key_Backtab);
+    QTRY_VERIFY(!retry->hasActiveFocus());
+    QTest::keyClick(window, Qt::Key_Tab);
+    QTRY_VERIFY(visibleFocus(retry));
+    QTest::keyRelease(window, Qt::Key_Return);
+    QCOMPARE(clicks.count(), 0);
     // Repeat without navigating back. Each tap must still reach Retry.
-    for (int attempt = 1; attempt <= 2; ++attempt) {
-        QTest::keyClick(window, Qt::Key_Space);
+    for (int attempt = 1; attempt <= 3; ++attempt) {
+        QTest::keyClick(window, attempt <= 2 ? Qt::Key_Space : Qt::Key_Return);
         QTRY_COMPARE(clicks.count(), attempt);
         QTRY_COMPARE(player.pending(), PlayerModel::None);
         QTRY_VERIFY(!window->property("focusRestorePending").toBool() && visibleFocus(retry));
