@@ -75,17 +75,20 @@ fn faults_in_a_displaced_slot_stop_before_effects() {
         let before = guest.snapshot_bytes();
         let mut control = copy(&guest);
         let report = guest.run(budget(1));
-        assert_eq!(report.retired, 0, "{word:08x}");
+        assert_eq!(report.retired, 0, "{outer:08x} {word:08x}");
         assert!(
             matches!(
                 report.exit,
                 ExecutionExit::UnsupportedInstruction { .. }
                     | ExecutionExit::UnsupportedAddress { .. }
             ),
-            "{word:08x} {report:?}"
+            "{outer:08x} {word:08x} {report:?}"
         );
         assert_eq!(control.run_integer_ir(budget(1)).run, report);
-        assert!(guest.snapshot_bytes() == before, "{word:08x}");
-        assert!(control.snapshot_bytes() == before, "{word:08x} integer IR");
+        assert!(guest.snapshot_bytes() == before, "{outer:08x} {word:08x}");
+        assert!(
+            control.snapshot_bytes() == before,
+            "{outer:08x} {word:08x} integer IR"
+        );
     }
 }
