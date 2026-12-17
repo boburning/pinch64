@@ -168,7 +168,8 @@ This record derives from the pinned paraLLEl-RDP renderer
 the shim's frontend context and the reflection of all 37 modules in the
 committed [shader bank](../crates/pinch64-rdp/generated/README.md) (SHA-256
 `d3e99b8c…`). The observed paths come from two hosts. Lavapipe is Mesa
-25.2.8 (LLVM 20.1.2), the version of the Ubuntu 24.04 package that `Required` installs at the time of measurement.
+25.2.8 (LLVM 20.1.2), the Ubuntu 24.04 package version that `Required`
+installed when this was measured.
 The owner's RX 9070 XT runs AMD's proprietary driver 26.11.2 (LLPC) and
 Vulkan 1.4.359 on Windows. Each path follows from the pinned selection code
 and that device's reported properties. paraLLEl-RDP logs its arithmetic
@@ -180,25 +181,30 @@ The selection there is derived, not logged.
 | Vulkan 1.1 device | Required | Granite context | 1.4.318 | 1.4.359 |
 | `storageBuffer8BitAccess`, `storageBuffer16BitAccess` | Required; the only features the support check tests | Every RDP compute module | Yes | Yes |
 | 16 storage buffers per compute stage, 17 with `PARALLEL_RDP_UBERSHADER` | Required; not tested before pipeline creation. The Vulkan minimum is 4 | Reflection: `rasterizer` 16, `depth_blend` 15, `ubershader` 17 | 1,000,000 | 2³²−1 |
-| Three descriptor sets, push constants of 48 bytes or less, workgroups of 64 invocations or fewer at native scale | Required; within every Vulkan device's minimum limits | Reflection; `DefaultWorkgroupSize` and 8×8 tiles | Met | Met |
-| Uniform texel buffers of `R8_UINT`, `R16G16B16A16_UINT` and `R32G32B32A32_SINT`, up to 32,768 elements. Storage, sampled and attachment images of `R8G8B8A8_UINT`. Sampled, filtered, blit and attachment images of `R8G8B8A8_UNORM`, with an sRGB view | Required; Vulkan's mandatory format support covers each use | Combiner and gamma lookup tables, span setup, VI passes | Met | Met |
-| One queue family with graphics and compute | Required. Granite's graphics queue serves RDP compute and VI drawing. On a libretro frontend's device the shim also returns that queue as the presentation queue, and Granite requests present support for the frontend's surface | Shim and Granite context | One family | Family 0 (8 queues, present) |
-| Separate async-compute and transfer families | Optional. Granite uses the graphics family when they are absent | Granite queue selection | Not offered | Families 1 and 2 |
+| Three descriptor sets and push constants of 48 bytes or less | Required; within every Vulkan device's minimum limits | Reflection | Met | Met |
+| Compute workgroups: 64 invocations for RDP passes at native scale, 128 (16×8) for VI's `extract_vram` | Required; within the Vulkan minimum of 128 | Reflection; `DefaultWorkgroupSize`, 8×8 tiles | Met (1,024) | Met (1,024) |
+| 256-invocation workgroups (`IncoherentPageSize / 4`) for `masked_rdram_resolve` and `clear_write_mask` | Required on the mirror path only; **above** the Vulkan minimum of 128 for invocations and for `maxComputeWorkGroupSize[0]`, and not tested before use | Mirrored, non-coherent RDRAM | Met (1,024), forced-mirror run passes | Met (1,024 × 1,024 × 1,024) |
+| Uniform texel buffers of `R8_UINT`, `R16G16B16A16_UINT` and `R32G32B32A32_SINT`, up to 32,768 elements. Storage, sampled and attachment images of `R8G8B8A8_UINT`. Sampled, filtered, blit and attachment images of `R8G8B8A8_UNORM`, with an sRGB view | Required; Vulkan's mandatory format support covers each use | Blender divider and gamma lookup tables, span setup, VI passes | Met | Met |
+| One queue family with graphics and compute | Required for VI drawing. With a frontend's surface, Granite skips graphics families that cannot present to it. The libretro shim returns this queue to the frontend as both render and presentation queue | Shim and Granite context | One family, one queue | Family 0 (8 queues, present) |
+| A compute queue outside the graphics family, and a transfer queue | Optional. RDP compute and VI's VRAM fetch record on Granite's async-compute queue: a compute-only family when one exists, otherwise another or the same queue of the graphics family. Transfer falls back to that compute queue | Granite queue selection | Shares the single queue | Compute family 1, transfer family 2 |
 | `shaderInt8` and `shaderInt16` small arithmetic | Optional. The tested equivalent is the 32-bit path. paraLLEl-RDP turns it off on the AMD proprietary and open-source drivers, RADV, NVIDIA, Intel Windows and Qualcomm drivers unless `PARALLEL_RDP_SMALL_TYPES` forces it | `SMALL_TYPES` variants | **On** (logged) | **Off**: the AMD proprietary driver is listed, although it reports both features |
-| Subgroup tile binning | Optional. The tested equivalent is the 32-lane binning variant. It needs basic, vote, ballot and arithmetic operations in compute, `computeFullSubgroups`, a subgroup size range that admits 32, and a subgroup size of 64 or less | `SUBGROUP` variants of `tile_binning_combined` | **Off**: fixed subgroup size 8 | **On** (derived): sizes 32–64, full subgroups |
+| Subgroup tile binning | Optional. The tested equivalent is the 32-lane binning variant. It needs basic, vote, ballot and arithmetic operations in compute, `computeFullSubgroups`, a subgroup size of 64 or less, and a size range that Granite can pin to between 32 and that size (or a required size for compute) | `SUBGROUP` variants of `tile_binning_combined` | **Off**: fixed subgroup size 8 | **On** (derived): sizes 32–64, full subgroups |
 | Subgroup depth blend | Optional, and only with super-sampled readback | `SUBGROUP` variants of `depth_blend` and `ubershader` | Off at native scale | Off at native scale |
 | Host import of RDRAM | Optional. The tested equivalent is the upstream mirror | `VK_EXT_external_memory_host` within the caller's alignment | 4 KiB alignment, imported; forced-mirror run also passes | 4 KiB alignment, imported (standalone and RetroArch) |
 
-Each optional choice is exercised in both states by the two hosts, and each
-host passes the same RDP and VI fixtures. Lavapipe in `Required` and the
-Radeon in [#30](https://github.com/boburning/pinch64/issues/30#issuecomment-7778533852)
+Each optional choice that native scale can reach is exercised in both
+states by the two hosts, and each host passes the same RDP and VI fixtures.
+Lavapipe in `Required` and the Radeon in
+[#30](https://github.com/boburning/pinch64/issues/30#issuecomment-7778533852)
 together cover small arithmetic on and off, subgroup and 32-lane binning,
-and import and mirror. Untested combinations stay unclaimed: small arithmetic
-with subgroup binning, the ubershader with subgroups, and any other driver.
-A device below 16 storage buffers per stage passes the support check and
-then fails at pipeline creation. No measured device is near that limit, and
-no unsupported-device result has been observed. Super-sampled depth blend is
-not reachable while scale is fixed at 1×.
+one shared queue and separate compute and transfer families, and import and
+mirror. Untested cases stay unclaimed: small arithmetic with subgroup
+binning, the diagnostic ubershader (never run), super-sampled depth blend
+(unreachable at 1×) and any other driver. The support check does not refuse
+a device below 16 storage buffers per stage or below 256 compute
+invocations; such a device would be used outside its limits at pipeline
+creation. No measured device is near either limit, and no unsupported-device
+result has been observed.
 
 Start Auto with a qualified device and native guest behavior. Evaluate
 the required profile per candidate, then choose tested optional fast paths
