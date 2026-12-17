@@ -2575,7 +2575,8 @@ beat lands in the two Count between the first two taps, and the extra
 port for a turnaround of 30 CPU ticks (20 RCP clocks) after a
 transfer's final inbound beat. A CPU DMEM read granted in that window
 samples the word at the grant and starts its ordinary service when the
-turnaround ends. A read held through the transfer is granted on the
+turnaround ends. Instruction fetches from DMEM and IMEM reads pay none,
+and a cached poll projection declines to start inside the window. A read held through the transfer is granted on the
 tick after the final beat and pays the turnaround as well, before a
 queued successor's first beat. With it, the #1040 single read below
 takes 123–124 Count in our harness (108–109 without), against the

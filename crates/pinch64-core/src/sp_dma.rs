@@ -34,8 +34,9 @@ const ROW_TICKS: u8 = 19;
 // Count over a NOP, at +198 the new word for 27–28, and at +216 the new
 // word for 13–14 again. Only the +198 load overlaps the beat's port
 // turnaround, so a CPU DMEM read granted within 30 CPU ticks after a
-// transfer's final inbound beat completes at that point. This also
-// delays a read held through the transfer, which #1040 leaves broad.
+// transfer's final inbound beat starts its ordinary service when the
+// turnaround ends. This also delays a read held through the transfer,
+// which #1040 leaves broad. Fetches and IMEM reads pay none.
 const DMEM_TURNAROUND_TICKS: u64 = 30;
 
 #[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -74,7 +75,8 @@ pub(crate) struct SpDma {
     queued: Option<Request>,
     active: Option<Active>,
     /// The tick through which the final inbound DMEM beat holds the CPU's
-    /// response. Past values have no effect.
+    /// response. Past values have no effect on timing, but stay in the
+    /// state hash as history.
     dmem_release: u64,
 }
 

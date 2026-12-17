@@ -350,6 +350,36 @@ fn timed_poll_leaves_a_recent_status_write_to_ordinary_execution() {
 }
 
 #[test]
+fn timed_poll_leaves_the_dmem_turnaround_to_ordinary_execution() {
+    // One CPU-issued beat rewrites the polled DMEM word with its own
+    // value on the tick that ends at the loop head. The RSP and DMA are
+    // idle, but the DMEM read in the first lap still waits for the
+    // turnaround.
+    let before = warm(program());
+    let mut m = copy(&before);
+    m.ram[0x3000..0x3004].copy_from_slice(&0x7654_321a_u32.to_be_bytes());
+    let now = m.cpu.time.ticks();
+    let rsp = m.rsp.as_mut().unwrap();
+    for (offset, value) in [(0, 0), (4, 0x3000), (8, 7)] {
+        assert!(rsp.write_reg(PhysicalAddress(0x0404_0000 + offset), value));
+    }
+    while rsp.dma_active() {
+        let layout = || crate::ri::RdramMap::Linear(0x80_0000);
+        rsp.advance_dma(now, &mut m.ram, None, layout, None);
+    }
+    assert_ne!(rsp.dmem_turnaround(now), 0);
+    check_refusal(&mut m, "DMEM turnaround after the final beat");
+    let mut stepped = copy(&m);
+    assert_eq!(m.run(budget(WORDS)).retired, WORDS);
+    m.device_deadlines = m.next_device_deadlines();
+    let skipped = m.skip_idle_loop(&budget(500), 0);
+    assert!(skipped >= WORDS);
+    let n = WORDS + skipped;
+    assert_eq!(stepped.run_integer_ir(budget(n)).run.retired, n);
+    assert_eq!(m.state_digest(), stepped.state_digest());
+}
+
+#[test]
 fn timed_poll_requires_idle_unwatched_side_effect_free_sp_reads() {
     let before = warm(program());
     for addr in [0x0404_0010, 0x0408_0000, 0x0400_0000, 0x0400_1000] {
