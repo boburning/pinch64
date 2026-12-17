@@ -19,9 +19,10 @@
 //!
 //! Model: the DPC takes up to [`BUFFER_DOUBLEWORDS`] of one transfer at a
 //! time. The first arrives [`LATENCY_TICKS`] after the fetch begins, the
-//! rest every [`TICKS_PER_DOUBLEWORD`]. The next fetch begins once this
-//! one has issued its doublewords and the command holding the last of
-//! them has started, as [`super::texture`] times commands. CURRENT never
+//! rest every [`TICKS_PER_DOUBLEWORD`]. An incremental END may fill the
+//! unused part of this group once CURRENT reaches the prior END. A fresh
+//! group waits until issue completes and the command holding the last
+//! word starts, as [`super::texture`] times commands. CURRENT never
 //! moves back, so the next fetch's doublewords and a new transfer's START
 //! show only from the tick after this fetch's last doubleword. Against
 //! those command times the brackets above admit a latency of 48..68 ticks at 2 ticks per
@@ -32,6 +33,10 @@
 //! intake, fetch-ahead while FREEZE holds a transfer, and FREEZE set after
 //! a fetch (CURRENT still runs through the intakes already scheduled). A
 //! fetch never joins doublewords from different DPC writes or transfers.
+//! Accu64 3aba06e2 FEP1 offers 10, 6, 6 and 7 doublewords at intervals of
+//! 2,048 Count. The console reaches terminal CURRENT 5..46 Count after
+//! the last END, during the first fill. Waiting for consumption at each
+//! END would delay that fetch by several full rectangles.
 //!
 //! DMA_BUSY is set while fetched doublewords have not reached CURRENT,
 //! also while their fetch waits for the buffer. CBUF_READY is clear only
@@ -76,8 +81,12 @@ pub(super) struct Intake {
 }
 
 impl Intake {
+    fn span(self) -> u64 {
+        TICKS_PER_DOUBLEWORD * u64::from(self.doublewords.saturating_sub(1))
+    }
+
     fn last_arrival(self) -> u64 {
-        self.tick + TICKS_PER_DOUBLEWORD * u64::from(self.doublewords.saturating_sub(1))
+        self.tick + self.span()
     }
 
     fn end(self) -> u32 {
@@ -136,12 +145,26 @@ impl Dpc {
         let (mut first_arrival, mut framed_arrival) = (None, None);
         let mut rest = fetched;
         while let Some(first) = rest.first() {
+            // Only an extension of a completed fetch can use the slack.
+            // An END offered while CURRENT trails it still queues a new
+            // group, as in the two-upload control below.
+            let used = if !first.begins
+                && self.intakes.is_empty()
+                && added.is_empty()
+                && self.intake_used != 0
+            {
+                free = now;
+                usize::from(self.intake_used)
+            } else {
+                0
+            };
+            let room = BUFFER_DOUBLEWORDS - used;
             let span = rest
                 .iter()
-                .take(BUFFER_DOUBLEWORDS)
+                .take(room)
                 .skip(1)
                 .position(|next| next.begins)
-                .map_or(rest.len().min(BUFFER_DOUBLEWORDS), |at| at + 1);
+                .map_or(rest.len().min(room), |at| at + 1);
             let (fetch, later) = rest.split_at(span);
             if first.begins {
                 shown = shown.max(free);
@@ -163,10 +186,14 @@ impl Dpc {
             if let Some(at) = fetch.iter().rposition(|word| word.consumed.is_some()) {
                 framed_arrival = Some(intake.tick + TICKS_PER_DOUBLEWORD * at as u64);
             }
-            // The next fetch waits for this one to finish and for the
-            // command holding its last doubleword to start.
             let consumed = fetch.last().and_then(|last| last.consumed).unwrap_or(idle);
             free = consumed.max(free + TICKS_PER_DOUBLEWORD * span as u64);
+            // No extension can use this group if it drains before arrival.
+            self.intake_used = if span < room && intake.last_arrival() < consumed {
+                (used + span) as u8
+            } else {
+                0
+            };
             rest = later;
         }
         // A transfer that begins with nothing to fetch, or none fetched.
@@ -209,8 +236,15 @@ impl Dpc {
     /// Whether the host budget holds the intakes of a fetch of
     /// `doublewords` that begins `transfers` transfers.
     pub(super) fn intake_room(&self, doublewords: usize, transfers: usize, now: u64) -> bool {
-        let added = doublewords.div_ceil(BUFFER_DOUBLEWORDS) + 2 * transfers + 1;
-        self.intakes.len() - self.retired(now) + added <= MAX_INTAKES
+        let pending = self.intakes.len() - self.retired(now);
+        // The first fetch may have less than a full group left.
+        let used = if pending == 0 && self.intake_free > now {
+            usize::from(self.intake_used)
+        } else {
+            0
+        };
+        let added = (used + doublewords).div_ceil(BUFFER_DOUBLEWORDS) + 2 * transfers + 1;
+        pending + added <= MAX_INTAKES
     }
 
     /// Whether CURRENT no longer changes after `now`.
@@ -232,6 +266,9 @@ impl Dpc {
 
     /// Forgets intakes that no longer change CURRENT at `now`.
     pub(super) fn retire_intakes(&mut self, now: u64) {
+        if self.intake_free <= now {
+            self.intake_used = 0;
+        }
         let retired = self.retired(now);
         if let Some(last) = retired.checked_sub(1) {
             self.shown_current = self.intakes[last].end();
@@ -239,21 +276,34 @@ impl Dpc {
         }
     }
 
-    /// Whether restored intakes are ordered, within budget and end at
-    /// `cursor`, the address the fetch reached.
-    pub(super) fn valid_intakes(&self, cursor: u32) -> bool {
-        let end = self.intakes.back().map_or(self.shown_current, |i| i.end());
-        self.intakes.len() <= MAX_INTAKES
-            && end == cursor
-            && self
-                .intakes
-                .iter()
-                .all(|i| u64::from(i.first) + 8 * u64::from(i.doublewords) <= u64::from(u32::MAX))
-            && self
-                .intakes
-                .iter()
-                .zip(self.intakes.iter().skip(1))
-                .all(|(a, b)| a.last_arrival() < b.tick)
+    /// Restored intakes must be ordered, within budget and end at the
+    /// address the fetch reached. A partial group must still be in use.
+    pub(super) fn valid_intakes(&self, now: u64) -> bool {
+        if self.intakes.len() > MAX_INTAKES {
+            return false;
+        }
+        let mut last = None;
+        let mut end = self.shown_current;
+        for intake in &self.intakes {
+            if intake.doublewords as usize > BUFFER_DOUBLEWORDS
+                || last.is_some_and(|at| at >= intake.tick)
+                || intake.first.checked_add(8 * intake.doublewords).is_none()
+            {
+                return false;
+            }
+            let Some(arrival) = intake.tick.checked_add(intake.span()) else {
+                return false;
+            };
+            last = Some(arrival);
+            end = intake.end();
+        }
+        end == self.cursor.current
+            && (self.intake_used == 0
+                || usize::from(self.intake_used) < BUFFER_DOUBLEWORDS
+                    && 8 * u32::from(self.intake_used) <= end
+                    && now < self.intake_free
+                    && last.is_none_or(|at| at < self.intake_free)
+                    && self.intake_free <= self.load_through)
     }
 
     pub(super) fn hash_intakes(&self, hash: &mut sha2::Sha256, now: u64) {
@@ -269,6 +319,10 @@ impl Dpc {
             hash.update(intake.tick.to_be_bytes());
             hash.update(intake.first.to_be_bytes());
             hash.update(intake.doublewords.to_be_bytes());
+        }
+        if self.intake_used != 0 && self.intake_free > now {
+            hash.update(b"DPTL\0");
+            hash.update([self.intake_used]);
         }
     }
 }
@@ -396,6 +450,43 @@ mod tests {
     }
 
     #[test]
+    fn short_fetch_space_survives_a_checkpoint_only_while_usable() {
+        use sha2::Digest;
+        let digest = |dp: &Dpc, tick| {
+            let mut hash = sha2::Sha256::new();
+            dp.hash_state(&mut hash, GuestTime::from_ticks(tick));
+            hash.finalize()
+        };
+        let mut dp = Dpc::default();
+        let mut words = [0; 10];
+        words[0] = 0x2700_0000_0000_0000;
+        assert!(write(&mut dp, 0, 0, 0, &words));
+        assert!(write(&mut dp, 4, 80, 0, &words));
+        // CURRENT has caught up, the trailing NoOps still await PipeSync.
+        let saved = dp.snapshot(GuestTime::from_ticks(80));
+        assert!(saved.valid_completion(80));
+        let mut other = saved.clone();
+        other.intake_used = 0;
+        assert_ne!(digest(&saved, 80), digest(&other, 80));
+        assert_eq!(
+            digest(&saved, saved.intake_free),
+            digest(&other, saved.intake_free)
+        );
+        other.intake_used = 30;
+        assert!(!other.valid_completion(80));
+        other.intake_used = 11; // Only ten words have been fetched.
+        assert!(!other.valid_completion(80));
+        assert!(!saved.valid_completion(saved.intake_free));
+        let expired = saved.snapshot(GuestTime::from_ticks(saved.intake_free));
+        assert!(expired.valid_completion(saved.intake_free));
+        assert_eq!(expired.intake_used, 0);
+        // A new, empty transfer must not inherit the earlier space.
+        assert!(write(&mut dp, 0, 0x400, 80, &words));
+        assert!(write(&mut dp, 4, 0x400, 80, &words));
+        assert_eq!(dp.intake_used, 0);
+    }
+
+    #[test]
     fn a_later_transfer_shows_after_the_earlier_intake_and_never_moves_back() {
         // 40 NoOps at 0, then a 2-NoOp transfer at 0x800 written at tick 10.
         let words = vec![0; 0x900 / 8];
@@ -470,11 +561,18 @@ mod tests {
         let mut dpc = Dpc::default();
         assert!(write(&mut dpc, 0, 0, 0, &words));
         assert!(write(&mut dpc, 4, 0x320, 0, &words));
-        assert!(dpc.valid_intakes(0x320));
-        assert!(!dpc.valid_intakes(0x318));
+        assert!(dpc.valid_intakes(0));
+        let mut shortened = dpc.clone();
+        shortened.cursor.current = 0x318;
+        assert!(!shortened.valid_intakes(0));
         let mut unordered = dpc.clone();
         unordered.intakes.swap(1, 2);
-        assert!(!unordered.valid_intakes(0x320));
+        assert!(!unordered.valid_intakes(0));
+        let mut beyond = dpc.clone();
+        beyond.intakes.back_mut().unwrap().tick = u64::MAX;
+        assert!(!beyond.valid_intakes(0));
+        dpc.intakes.back_mut().unwrap().doublewords = u32::MAX;
+        assert!(!dpc.valid_intakes(0));
     }
 
     #[test]

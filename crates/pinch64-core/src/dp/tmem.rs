@@ -32,14 +32,15 @@
 //! (LIA1's +160 cut reads 109..112 for 1,024 bytes but 89..90 for 2,048,
 //! the model 103 for both); back-to-back 2 KiB uploads, where the
 //! two-upload sweep reads the bit clear at +989..1,005 Count after the
-//! second END but the model falls at +1,041; Accu64 #1405's lone 512-byte
-//! load (paced END-only LoadBlock redirect), which reads the bit clear
-//! (`0A0`) at +96 Count or later, before its append, where the model sets
-//! it from +87; FREEZE, which on console (TFR1) keeps an early-frozen upload from starting and leaves a
+//! second END but the model falls at +1,041. Accu64 #1405's lone 512-byte
+//! load (paced END-only LoadBlock redirect) reads the bit clear (`0A0`)
+//! before the +96 arm's append. The model sets it at +122.5 Count after
+//! the prefix END. The exact read tick is unqualified.
+//! FREEZE on console (TFR1) keeps an early-frozen upload from starting and leaves a
 //! running one stuck busy, the counter still growing over 32,768 Count
-//! after END, but which this window ignores; PipeSync time; uploads the
-//! estimate does not cover (4-bit and 8-bit images, oversized loads) and
-//! TLUT loads. Loads whose modeled service is 61 ticks or less (a
+//! after END. This window ignores FREEZE and uploads the estimate does
+//! not cover (4-bit and 8-bit images, oversized loads and TLUT loads).
+//! Loads whose modeled service is 61 ticks or less (a
 //! LoadBlock of 40 bytes or less) get no window.
 
 use super::{COUNTER_MASK, Dpc, GuestTime, counter_elapsed, rcp_counter_clock};

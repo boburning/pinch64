@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Incremental guest time to raw MI.DP: a fixed time per framed command,
+//! Incremental guest time to raw MI.DP: issue, PipeSync, fill rectangles,
 //! ordinary 16-bit texture uploads and the SyncFull drain. Command fetch
 //! and RDRAM publication still happen at the submitting write.
 //! Keep this estimate separate from both host work and DPC_TMEM, which
 //! measures a different interval on hardware.
 
 use super::{
-    Dpc, GuestTime, OutputStage, SYNC_FULL, accesses_rdram, framed_headers, rcp_counter_clock,
+    Dpc, GuestTime, OutputStage, SYNC_FULL, accesses_rdram, fill, framed_headers, rcp_counter_clock,
 };
 
 // Host budget in distinct future edges. Every framed SyncFull takes one,
@@ -16,7 +16,7 @@ use super::{
 // Draining the host capture does not discard any outstanding event.
 const MAX_PENDING_SYNCS: usize = (1 << 24) / 8;
 
-/// Guest CPU ticks each framed command occupies the DPC before any upload
+/// Guest CPU ticks each framed command occupies the DPC before additional
 /// service. Accu64 8dd51ed7 docs/qualification/rdp-texture.md, closed
 /// scanout: LBI1 and LIA1 lists of 128 commands with one upload raise raw
 /// MI.DP 1,252..1,357 Count (3,200-byte RGBA16), 867..972 (2,048-byte
@@ -26,9 +26,13 @@ const MAX_PENDING_SYNCS: usize = (1 << 24) / 8;
 /// the SyncFull brackets below, that allows 3.71..4.08 ticks per command,
 /// and 4 is the only whole value. In LBI1 the no-upload LBC1 and LBL1
 /// masks refill past 240 bytes at +58..98 Count, as 30 commands at 4
-/// ticks would. Drawing commands' raster time is not modeled, so this
-/// is a lower bound for them.
+/// ticks would. For unmodeled draws this is only a lower bound.
 pub(super) const COMMAND_TICKS: u64 = 4;
+
+/// N64Research ac4def44, rdp_timing_005 cases 405 and 418. For both
+/// RDRAM and XBUS, 256 PipeSyncs add 12,800 RCP clocks to BUFBUSY over
+/// the empty list. At 3:2 that is 75 CPU clocks each, including issue.
+const PIPE_SYNC_EXTRA: u64 = 75 - COMMAND_TICKS;
 
 /// Further guest CPU ticks before a SyncFull completes, over its command
 /// time. Accu64 8dd51ed7 rdp-texture.md, VI stopped: SFR1 raises raw MI.DP
@@ -36,7 +40,7 @@ pub(super) const COMMAND_TICKS: u64 = 4;
 /// FullSync, and RFO1 +57..80 for a FullSync from a CPU END. With the
 /// LBI1 and LIA1 arms at 4 ticks per command, these bound the drain to
 /// 110..120 ticks. Use 58 Count. Later commands wait for the drain.
-/// Not modeled: the extra delay SFR1 shows after LoadSync or PipeSync,
+/// Not modeled: the extra delay SFR1 shows after LoadSync,
 /// TMS1's 512-byte arm (+246..268 Count, 6..28 later than this model),
 /// and the much larger shortfall of #1408's lists of 16 LoadSyncs.
 const SYNC_DRAIN_TICKS: u64 = 116;
@@ -85,8 +89,8 @@ fn upload_ticks(image: u32, [high, low]: [u32; 2]) -> Option<u64> {
 pub(super) struct Transfer {
     pub(super) rdram_access: bool,
     pub(super) through: u64,
-    /// When the last framed command has issued, before its upload service
-    /// or SyncFull drain. Zero without commands.
+    /// When the last framed command has issued, before its additional
+    /// service or SyncFull drain. Zero without commands.
     pub(super) cmd_through: u64,
     pub(super) syncs: Vec<u64>,
     /// When each framed command starts, in order.
@@ -105,16 +109,27 @@ impl Dpc {
             return Some(plan);
         }
         let mut image = self.state.register(0x3d).map_or(0, |header| header[0]);
+        let mut color = self.state.register(0x3f).unwrap_or_default();
+        let mut modes = self.state.register(0x2f).unwrap_or_default();
+        let mut scissor = self.state.register(0x2d).unwrap_or_default();
         for header in framed_headers(&self.partial, data) {
             let opcode = header[0] >> 24 & 63;
             plan.rdram_access |= accesses_rdram(opcode);
             // Each command waits for the work before it, then takes its own
-            // issue cost, and an upload its service after that.
+            // issue cost and any additional service.
             plan.through = plan.through.max(time.ticks());
             plan.starts.push(plan.through);
             plan.through = plan.through.checked_add(COMMAND_TICKS)?;
             plan.cmd_through = plan.through;
             match opcode {
+                0x27 => plan.through = plan.through.checked_add(PIPE_SYNC_EXTRA)?,
+                0x2d => scissor = header,
+                0x2f => modes = header,
+                0x36 => {
+                    let cost = fill::extra_ticks(header, color, modes, scissor);
+                    plan.through = plan.through.checked_add(cost)?;
+                }
+                0x3f => color = header,
                 0x3d => image = header[0],
                 0x33 | 0x34 => {
                     if let Some(cost) = upload_ticks(image, header) {
@@ -150,7 +165,7 @@ impl Dpc {
     }
 
     pub(crate) fn valid_completion(&self, now: u64) -> bool {
-        if !self.valid_intakes(self.cursor.current) || !self.valid_tmem() || !self.valid_cmd() {
+        if !self.valid_intakes(now) || !self.valid_tmem() || !self.valid_cmd() {
             return false;
         }
         let Some(&first) = self.syncs.front() else {

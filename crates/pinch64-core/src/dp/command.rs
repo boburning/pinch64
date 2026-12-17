@@ -11,18 +11,18 @@
 //! otherwise CMD_BUSY reads clear in between.
 //!
 //! Accu64 165a09e (Count after END, 1 Count = 2 ticks). The last command's
-//! upload service and a final SyncFull's drain are excluded: #1405
+//! additional service and a final SyncFull's drain are excluded. #1405
 //! (rdp-texture.md, paced END-only LoadBlock redirect) reads `0A0` with
 //! CURRENT at the prefix END while its final 512-byte LoadBlock is still
 //! running, and VYR1 (graphics-scheduling.md) never reads CMD_BUSY set
 //! after raw MI.DP and on 8 of 48 visits reads it clear 25..115 Count
-//! before. The model clears it 30..32 Count before the edge of SFR1's short
-//! lists. #1023 (rdp-commands.md) reads `1A8`, CMD_BUSY clear, with
+//! before. The model clears it 30..32 Count before SFR1's bare and NoOp
+//! edges, 58 Count before its PipeSync edge.
+//! #1023 (rdp-commands.md) reads `1A8`, CMD_BUSY clear, with
 //! CURRENT still at START. In the two-upload fixture the NoOps queued
 //! behind each upload keep CMD_BUSY set through it, as the console's `170`
-//! shows (see [`super::intake`]). Not modeled: CMD_BUSY while drawing
-//! commands render (#1023's and #1035's CMD_BUSY at END), since raster
-//! time is not modeled; #1124's list that settles
+//! shows (see [`super::intake`]). The model still lacks general draw
+//! timing (#1023's and #1035's CMD_BUSY at END), #1124's list that settles
 //! with CMD_BUSY and DMA_BUSY held after a FullSync (the model runs on to
 //! END), and #1144's frozen offer that reads CMD_BUSY set because hardware
 //! fetched while frozen. The DPC_CMD_BUSY counter reads zero: no counter
