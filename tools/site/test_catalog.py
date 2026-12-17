@@ -69,6 +69,12 @@ class Catalog(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "known bad dump"):
             catalog.report(rows, [], str, {"8": "8"})
 
+    def test_bad_dump_alias_cannot_borrow_a_verified_identity(self):
+        bad = game("8", "Other", None).replace("verified", "baddump")
+        for games in (game() + bad, bad + game(), game().replace('status="verified"', '') + bad):
+            with self.subTest(games=games), self.assertRaisesRegex(ValueError, "Conflicting bad dump status"):
+                catalog.parse_dat(dat(games))
+
     def test_wrong_scope_empty_partial_duplicate_and_conflicting_data(self):
         valid = dat(game())
         for invalid in (b"not xml", dat(""), valid.replace(b">24<", b">83<"),

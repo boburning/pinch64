@@ -121,8 +121,9 @@ survives. Recheck it before repinning or remove it if upstream supplies the hash
 “Match pending” means neither source confirms the hash. “No record” means
 no matching public record for that digest. No-Intro's verified and unmarked
 statuses describe dump quality independently. Known bad dumps stay visible
-for diagnosis and never count as pending, retail or tested. A conflicting
-test or unknown dump status stops the build. Keep the curated title list
+for diagnosis and never count as pending, retail or tested. The build stops
+on conflicting tests, unknown dump status or aliases that share a SHA-1
+but disagree about a bad dump. Keep the curated title list
 separate. Revisions outside the export retain their links. Follow
 [modified game evidence](../../docs/TESTING.md#modified-games) for hacks,
 translations and randomizers. Keep [local identification](../bench/README.md#check-one-cartridge-against-no-intro)

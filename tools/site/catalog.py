@@ -32,6 +32,7 @@ def parse_dat(data):
         raise ValueError("Expected a versioned No-Intro Nintendo 64 BigEndian DAT (system 24)")
     rows = {}
     content = {}
+    diagnostic_by_sha1 = {}
     for game in doc.findall("game"):
         number = game.get("id", "")
         parent = game.get("cloneofid", "")
@@ -54,6 +55,10 @@ def parse_dat(data):
             if not optional and (len(digest) != length or not re.fullmatch("[0-9a-f]+", digest)):
                 raise ValueError(f"Invalid {field} in archive {number}")
             row[field] = digest
+        # Surveys exclude known bad bytes by SHA-1 even if an alias lacks SHA-256.
+        diagnostic = row["status"] == "baddump"
+        if diagnostic_by_sha1.setdefault(row["sha1"], diagnostic) != diagnostic:
+            raise ValueError(f"Conflicting bad dump status for the same SHA-1 in archive {number}")
         if row["sha256"]:
             signature = (row["size"], row["crc"], row["md5"], row["sha1"])
             if content.setdefault(row["sha256"], signature) != signature:
