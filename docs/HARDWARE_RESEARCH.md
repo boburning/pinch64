@@ -134,7 +134,7 @@ Content SHA-256 `e964d53ff5d4c0d20d6951e402abc4520f4a9ded3da74c9d9e49f7501356784
   with the same game code, run with the same script and Pak, never turns the
   motor on, and every field's picture and audio equal its run with an empty
   slot. The Shindou build's picture and audio do differ between a Rumble
-  Pak and an empty slot, so its evidence compares revisions, not slots. [Pair observation](https://github.com/boburning/pinch64/issues/34)
+  Pak and an empty slot, so its evidence compares revisions, not slots. [Pair observation](https://github.com/boburning/pinch64/issues/34#issuecomment-7824599591)
 - **Scope.** The accessory is optional, and the cartridge EEPROM stays the
   save board. Gameplay rumble, host haptics, other revisions and physical
   vibration need separate evidence.
