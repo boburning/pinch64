@@ -2927,9 +2927,9 @@ fn a_mixed_pak_replay_uses_the_recorded_ports_and_bytes() {
         report["paks"],
         serde_json::json!([
             {"kind": "controller", "initial_sha256": primary_sha, "final_sha256": primary_sha, "changed": false},
-            {"kind": "rumble", "motor_on": true},
+            {"kind": "rumble", "motor_on": true, "on_requests": 1, "first_on": 1, "last_on": 1},
             {"kind": "controller", "initial_sha256": third_sha, "final_sha256": sha256_hex(&final_third), "changed": true},
-            {"kind": "rumble", "motor_on": false},
+            {"kind": "rumble", "motor_on": false, "on_requests": 0, "first_on": null, "last_on": null},
         ])
     );
     let json = String::from_utf8(output.stdout).unwrap();
@@ -2977,7 +2977,12 @@ fn a_primary_rumble_recording_reports_only_its_own_pak() {
     assert!(output.status.success(), "{report}");
     assert_eq!(
         report["paks"],
-        serde_json::json!([{"kind": "rumble", "motor_on": false}, null, null, null])
+        serde_json::json!([
+            {"kind": "rumble", "motor_on": false, "on_requests": 0, "first_on": null, "last_on": null},
+            null,
+            null,
+            null
+        ])
     );
 }
 
@@ -3622,6 +3627,153 @@ fn code_stores_name_the_cartridge_bytes_of_each_load_path() {
     reads.sort();
     // Nothing else, not even the boot code, read cartridge bytes.
     assert_eq!(reads, expected);
+}
+
+/// `jal` to a KSEG0 address in the same 256 MiB region.
+fn jal(target: u32) -> u32 {
+    0x0c00_0000 | (target >> 2) & 0x03ff_ffff
+}
+
+/// A decoder that streams an encoded blob through an 8-byte buffer, which a
+/// routine outside it refills by PI DMA, and decodes it with a key that the
+/// main program stored. Returns the image, the decoder's PC range, the
+/// blob's cartridge address and the key's virtual address.
+fn streamed_decoder(key: u32, blob: &[u32]) -> (Vec<u8>, std::ops::Range<u32>, u32, u32) {
+    const KEY: u32 = 0x8000_4000;
+    let blob_cartridge = 0x1000_0000 + 0x1000 + (PAYLOAD_END - SEGMENT);
+    let base = 0x8000_0000 | SEGMENT;
+    // Main: store the key, call the decoder, run what it built.
+    let main_words = 16;
+    let decoder = base + 4 * main_words;
+    let decoder_words = 21;
+    let refill = decoder + 4 * decoder_words;
+    let mut code = vec![
+        0x3c08_8000,             // lui t0, 0x8000
+        0x3c09_0000 | key >> 16, // t1 = key
+        0x3529_0000 | key & 0xffff,
+        0xad09_0000 | (KEY & 0xffff),       // sw t1, KEY(t0)
+        0x3c10_0000 | blob_cartridge >> 16, // s0 = blob
+        0x3610_0000 | blob_cartridge & 0xffff,
+        0x3c11_8000, // s1 = KSEG0 BUILT
+        0x3631_0000 | BUILT,
+        0x2412_0000 | blob.len() as u32, // s2 = words
+        jal(decoder),
+        0,
+        0x3c08_8000, // t0 = KSEG0 BUILT
+        0x3508_0000 | BUILT,
+        0xbd19_0000, // cache 0x19, 0(t0)
+        0x0100_0008, // jr t0
+        0,
+    ];
+    assert_eq!(code.len() as u32, main_words);
+    code.extend([
+        0x03e0_a025,                  // decoder: or s4, ra, zero
+        0x3c08_8000,                  // lui t0, 0x8000
+        0x8d13_0000 | (KEY & 0xffff), // lw s3, KEY(t0)
+        0x0200_2025,                  // chunk: or a0, s0, zero
+        jal(refill),
+        0,
+        0x3c09_a000, // t1 = KSEG1 buffer
+        0x3529_0000 | BLOB_DRAM,
+        0x8d2a_0000, // lw t2, 0(t1)
+        0x0153_5026, // xor t2, t2, s3
+        0xae2a_0000, // sw t2, 0(s1)
+        0x8d2a_0004, // lw t2, 4(t1)
+        0x0153_5026, // xor t2, t2, s3
+        0xae2a_0004, // sw t2, 4(s1)
+        0x2610_0008, // addiu s0, s0, 8
+        0x2631_0008, // addiu s1, s1, 8
+        0x2652_fffe, // addiu s2, s2, -2
+        0x1640_fff1, // bne s2, zero, chunk
+        0,
+        0x0280_0008, // jr s4
+        0,
+    ]);
+    assert_eq!(code.len() as u32, main_words + decoder_words);
+    code.extend([
+        0x3c08_a460,             // refill: lui t0, PI
+        0x3409_0000 | BLOB_DRAM, // ori t1, zero, BLOB_DRAM
+        0xad09_0000,             // sw t1, PI_DRAM_ADDR(t0)
+        0xad04_0004,             // sw a0, PI_CART_ADDR(t0)
+        0x3409_0007,             // ori t1, zero, 7
+        0xad09_000c,             // sw t1, PI_WR_LEN(t0)
+        0x8d09_0010,             // wait: lw t1, PI_STATUS(t0)
+        0x3129_0003,             // andi t1, t1, 3
+        0x1520_fffd,             // bne t1, zero, wait
+        0,
+        0x03e0_0008, // jr ra
+        0,
+    ]);
+    let mut rom = image(&code, &[]);
+    assert_eq!(rom.len() as u32, blob_cartridge - 0x1000_0000);
+    rom.extend(blob.iter().flat_map(|word| (word ^ key).to_be_bytes()));
+    (rom, decoder..refill, blob_cartridge, KEY)
+}
+
+#[test]
+fn code_replay_rebuilds_streamed_code_from_cartridge_bytes() {
+    let scratch = Scratch::new("code-replay");
+    // Non-zero words after the idle loop, so a zero RAM cannot match them.
+    let built = [IDLE[0], IDLE[1], 0x2401_1234, 0x2402_5678];
+    let (rom, range, _, _) = streamed_decoder(0x5a5a_5a5a, &built);
+    let rom = scratch.file("streamed.z64", &rom);
+    let record = scratch.0.join("code.jsonl");
+    let range_arg = format!("{:x}:{:x}", range.start, range.end);
+    let (output, json) = run_json(
+        &rom,
+        &[
+            "--fields",
+            "2",
+            "--code-record",
+            record.to_str().unwrap(),
+            "--code-stores",
+            "--code-replay",
+            &range_arg,
+        ],
+    );
+    assert!(output.status.success(), "{json}");
+    let replay = &json["code_replay"];
+    // One entry, then one re-entry after each of the two refills.
+    assert_eq!(replay["segments"], 3, "{replay}");
+    assert_eq!(replay["captured_steps"], 37, "{replay}");
+    assert_eq!(
+        replay["captured_steps"], replay["replayed_steps"],
+        "{replay}"
+    );
+    // The key is the only input that is neither cartridge bytes nor the
+    // decoder's own output.
+    assert_eq!(replay["external_addresses"], 4, "{replay}");
+    assert_eq!(replay["external_bytes"], 4, "{replay}");
+    assert_eq!(replay["register_mismatches"], 0, "{replay}");
+    assert_eq!(replay["exit_mismatches"], 0, "{replay}");
+    assert_eq!(replay["dropped"], 0, "{replay}");
+    assert!(replay["rom_bytes"].as_u64().unwrap() >= 16, "{replay}");
+    assert_eq!(replay["words_checked"], 4, "{replay}");
+    assert_eq!(replay["words_matched"], 4, "{replay}");
+    // The guest itself decoded the blob, so the replay matched real output.
+    let line = std::fs::read_to_string(&record)
+        .unwrap()
+        .lines()
+        .filter_map(|line| {
+            serde_json::from_str::<Value>(line)
+                .unwrap()
+                .get("line")
+                .cloned()
+        })
+        .find(|line| hex_u32(&line["physical"]) == BUILT)
+        .unwrap();
+    let decoded: String = built
+        .iter()
+        .flat_map(|word| word.to_be_bytes())
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    assert!(
+        line["bytes"].as_str().unwrap().starts_with(&decoded),
+        "{line}"
+    );
+    for store in &line["stores"].as_array().unwrap()[..4] {
+        assert!(range.contains(&hex_u32(store)), "{line}");
+    }
 }
 
 #[test]

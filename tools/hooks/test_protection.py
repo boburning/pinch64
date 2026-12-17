@@ -85,7 +85,7 @@ class Protection(Clone):
             path.unlink()
 
     def test_bulk_staging_with_redirection(self):
-        commands = ["git add -A 2>&1", "git status && git add -A 2>&1 | head",
+        commands = ["git add -A >|log", "git add -A 2>&1", "git status && git add -A 2>&1 | head",
                     "git add --all >log", "git add -A >/dev/null 2>&1",
                     "git add --all # stage changes", "git add -A #comment",
                     "echo '#' && git add -A"]
@@ -103,3 +103,24 @@ class Protection(Clone):
         (directory / "synthetic.sav").touch()
         self.assertIn("private inputs", self.advice("git add -- 2026 >log"))
         self.assertFalse(self.advice("git add README.md 2>log"))
+
+    def test_quoted_operators_and_dry_runs(self):
+        (self.root / "x.sav").touch()
+        for command in ("echo '>' x.sav", "printf '%s' ';' cp x.sav out",
+                        r"echo \> x.sav", "git add --dry-run -A", "git add -An x.sav"):
+            with self.subTest(command=command):
+                self.assertFalse(self.advice(command))
+        for command in ("echo '>' >|x.sav", "git add --dry-run -A >x.sav",
+                        "git add -- --dry-run x.sav", "echo ';' && cp 'x.sav' out"):
+            self.assertIn("private inputs", self.advice(command), command)
+
+    def test_dry_run_override_and_pathspec_argument(self):
+        (self.root / "x.sav").touch()
+        (self.root / "-n").write_text("x.sav\n")
+        for args in (["-n", "--no-dry-run", "-A"], ["--dry-run", "--no-dry-run", "x.sav"],
+                     ["--pathspec-from-file", "-n"]):
+            self.assertIn("private inputs", self.advice("git add " + " ".join(args)))
+            self.git("add", *args)
+            self.assertIn("x.sav", self.git("diff", "--cached", "--name-only"))
+            self.git("reset", "-q")
+        self.assertFalse(self.advice("git add --no-dry-run -nA"))

@@ -39,6 +39,32 @@ enum Command {
     },
 }
 
+/// Observed-code recording options of `cartridge run`.
+#[derive(clap::Args)]
+struct CodeRecordArgs {
+    /// Record the code the CPU fetches into its instruction cache and the
+    /// cartridge DMA requests into RDRAM, from boot to the end of the run,
+    /// and write them as JSON lines to this new file. Code already cached
+    /// at boot and uncached fetches are not recorded.
+    #[arg(long, value_name = "FILE")]
+    code_record: Option<PathBuf>,
+    /// Also track CPU stores from boot and give each recorded line's
+    /// words the PC of the store that wrote them. The run stays on the
+    /// stepped CPU path, so it is slower.
+    #[cfg_attr(
+        feature = "native-cpu",
+        arg(conflicts_with = "require_native_retirement")
+    )]
+    #[arg(long, requires = "code_record")]
+    code_stores: bool,
+    /// With --code-stores, capture execution between two virtual PCs,
+    /// START:END in hex with END exclusive, and after the run replay it
+    /// on a bare machine from cartridge bytes. The JSON summary reports how
+    /// many fetched words written from that range the replay reproduced.
+    #[arg(long, value_name = "START:END", requires = "code_stores", value_parser = parse_pc_range)]
+    code_replay: Option<std::ops::Range<u32>>,
+}
+
 #[derive(Subcommand)]
 enum CartridgeAction {
     /// Report normalized identity, header fields and player hardware choices without booting.
@@ -215,21 +241,8 @@ enum CartridgeAction {
         /// applied to this new file, whatever ended the run.
         #[arg(long, value_name = "FILE", requires = "sd_card")]
         sd_card_out: Option<PathBuf>,
-        /// Record the code the CPU fetches into its instruction cache and the
-        /// cartridge DMA requests into RDRAM, from boot to the end of the run,
-        /// and write them as JSON lines to this new file. Code already cached
-        /// at boot and uncached fetches are not recorded.
-        #[arg(long, value_name = "FILE")]
-        code_record: Option<PathBuf>,
-        /// Also track CPU stores from boot and give each recorded line's
-        /// words the PC of the store that wrote them. The run stays on the
-        /// stepped CPU path, so it is slower.
-        #[cfg_attr(
-            feature = "native-cpu",
-            arg(conflicts_with = "require_native_retirement")
-        )]
-        #[arg(long, requires = "code_record")]
-        code_stores: bool,
+        #[command(flatten)]
+        code: Box<CodeRecordArgs>,
         /// Replay this per-field controller script, in the desktop's
         /// `--input` format, for controllers 1–4. Without it every request
         /// holds controller 1 at rest and ports 2–4 empty. A script that
@@ -448,8 +461,7 @@ fn main() -> ExitCode {
                     input_digest,
                     sd_card,
                     sd_card_out,
-                    code_record,
-                    code_stores,
+                    code,
                     format,
                 } => run::run(&run::RunOptions {
                     image: &image,
@@ -492,8 +504,9 @@ fn main() -> ExitCode {
                     input_digest,
                     sd_card: sd_card.as_deref(),
                     sd_card_out: sd_card_out.as_deref(),
-                    code_record: code_record.as_deref(),
-                    code_stores,
+                    code_record: code.code_record.as_deref(),
+                    code_stores: code.code_stores,
+                    code_replay: code.code_replay.clone(),
                     format,
                 }),
             };
@@ -804,4 +817,18 @@ fn run_cases(
     } else {
         ExitCode::FAILURE
     }
+}
+
+/// `START:END`, two hex PCs with or without `0x`, START before END.
+fn parse_pc_range(text: &str) -> Result<std::ops::Range<u32>, String> {
+    let (start, end) = text.split_once(':').ok_or("expected START:END")?;
+    let parse = |part: &str| {
+        let digits = part.strip_prefix("0x").unwrap_or(part);
+        u32::from_str_radix(digits, 16).map_err(|error| format!("{part}: {error}"))
+    };
+    let (start, end) = (parse(start)?, parse(end)?);
+    if start >= end {
+        return Err("START must be below END".into());
+    }
+    Ok(start..end)
 }

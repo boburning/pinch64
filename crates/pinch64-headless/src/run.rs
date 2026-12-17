@@ -113,6 +113,8 @@ pub struct RunOptions<'a> {
     pub code_record: Option<&'a Path>,
     /// Name the CPU store behind each recorded word (needs `code_record`).
     pub code_stores: bool,
+    /// Capture and replay this PC range (needs `code_stores`).
+    pub code_replay: Option<std::ops::Range<u32>>,
     pub format: Format,
 }
 
@@ -511,7 +513,9 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     if options.ai_activity {
         session.enable_ai_activity();
     }
-    if options.code_stores {
+    if let Some(range) = options.code_replay.clone() {
+        session.enable_code_capture(range);
+    } else if options.code_stores {
         session.enable_code_store_record();
     } else if options.code_record.is_some() {
         session.enable_code_record();
@@ -539,6 +543,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     let mut audio_frames = 0usize;
     let mut audio_incomplete = false;
     let mut checkpoint = None;
+    let mut motors = paks::MotorLog::default();
     for index in 0..options.fields {
         // Only restore if the run actually continues past this boundary.
         // Do not consume input or count a request on a restore failure.
@@ -668,6 +673,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             audio,
             ai_activity,
         });
+        motors.sample(&session, index + 1);
         memory_sample = options
             .until_memory
             .map(|objective| objective.sample(&session, index + 1, halt.is_some()));
@@ -797,6 +803,10 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         }
     }
 
+    let code_replay = options
+        .code_replay
+        .as_ref()
+        .and_then(|_| session.replay_code_capture());
     let code_record = options.code_record.map(|path| {
         let record = session.take_code_record().expect("enabled at boot");
         let written = match write_code_record(path, &record, options.code_stores) {
@@ -892,7 +902,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         (kind, detail, hex64(cpu.pc.0), cpu.time.ticks())
     });
     let exported = options.paks.export(&session, &mut problems);
-    let paks = paks::reports(&session, initial_paks, exported);
+    let paks = paks::reports(&session, initial_paks, exported, &motors);
     match options.format {
         Format::Text => {
             println!("Cartridge SHA-256 {cartridge_sha256}");
@@ -1025,8 +1035,14 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                             println!("Port {port} Controller Pak written: {written}");
                         }
                     }
-                    Some(paks::Report::Rumble { motor_on }) => {
-                        println!("Port {port} Rumble Pak motor on: {motor_on}")
+                    Some(paks::Report::Rumble { motor_on, requests }) => {
+                        println!("Port {port} Rumble Pak motor on: {motor_on}");
+                        if let (Some(first), Some(last)) = (requests.first_on, requests.last_on) {
+                            println!(
+                                "Port {port} Rumble Pak motor on at the end of {} requests (first {first}, last {last})",
+                                requests.on_requests
+                            );
+                        }
                     }
                     None => {}
                 }
@@ -1134,6 +1150,22 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                     "dropped": record.dropped,
                     "written": written,
                     "stores": options.code_stores,
+                });
+            }
+            if let Some(replay) = &code_replay {
+                json["code_replay"] = serde_json::json!({
+                    "segments": replay.segments,
+                    "captured_steps": replay.captured_steps,
+                    "replayed_steps": replay.replayed_steps,
+                    "external_bytes": replay.external_bytes,
+                    "external_addresses": replay.external_addresses,
+                    "rom_bytes": replay.rom_bytes,
+                    "register_mismatches": replay.register_mismatches,
+                    "call_register_inputs": replay.call_register_inputs,
+                    "exit_mismatches": replay.exit_mismatches,
+                    "words_checked": replay.words_checked,
+                    "words_matched": replay.words_matched,
+                    "dropped": replay.dropped,
                 });
             }
             if let Some(sha256) = input_sha256 {

@@ -587,3 +587,10 @@ fn a_postponed_watch_keeps_the_draw_window_closed() {
         "draw window executed the Watch site without delivering the postponed Watch"
     );
 }
+
+#[test]
+fn store_tracking_keeps_the_draw_window_closed() {
+    let mut machine = pending_draw_setup(36, &[IDLE_BRANCH, 0], &[IDLE_BRANCH, 0]);
+    machine.enable_code_store_record();
+    assert!(!machine.can_extend_pending_draw());
+}

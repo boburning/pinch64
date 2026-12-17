@@ -315,3 +315,154 @@ class Inventory(unittest.TestCase):
         component = qt.sdl_component(sdl, {("sdl3-src", "3.4.22"): "d" * 64})
         self.assertEqual(component["purl"], "pkg:cargo/sdl3-src@3.4.22")
         self.assertEqual(component["hashes"], [{"alg": "SHA-256", "content": "d" * 64}])
+
+
+class QtLicenses(unittest.TestCase):
+    """--qt-sources: license texts and notices from pinned source archives."""
+
+    PACKAGES = [
+        {   # As in the Qt 6.12.1 SDK's qtbase inventory, trimmed.
+            "SPDXID": "SPDXRef-Package-qtbase-qt-bundled-3rdparty-module-BundledLibpng-9d46830746b6",
+            "name": "BundledLibpng",
+            "versionInfo": "1.6.59",
+            "licenseConcluded": "Libpng AND libpng-2.0",
+            "copyrightText": "Copyright (c) 2000-2026 Cosmin Truta",
+        },
+        {
+            "SPDXID": "SPDXRef-Package-qtbase-qt-module-Core-9d46830746b6",
+            "name": "Core",
+            "versionInfo": "6.12.1",
+            "licenseConcluded": "LicenseRef-Qt-Commercial OR LGPL-3.0-only"
+            " OR GPL-2.0-only OR GPL-3.0-only",
+            "copyrightText": "NOASSERTION",
+        },
+        {
+            "SPDXID": "SPDXRef-Package-qtbase-system-3rdparty-WrapZLIB-9d46830746b6",
+            "name": "WrapSystemZLIB",
+            "licenseConcluded": "Zlib",
+        },
+    ]
+    FILES = {
+        f"LICENSES/{name}.txt": name.encode()
+        for name in (
+            "Libpng", "libpng-2.0", "LGPL-3.0-only", "GPL-2.0-only",
+            "GPL-3.0-only", "LicenseRef-Qt-Commercial", "Zlib",
+        )
+    }
+
+    def archive(self, directory, module, files):
+        path = directory / f"{module}-everywhere-src-6.12.1.tar.xz"
+        with tarfile.open(path, "w:xz") as tar:
+            for name, data in files.items():
+                info = tarfile.TarInfo(f"{module}-everywhere-src-6.12.1/{name}")
+                info.size = len(data)
+                tar.addfile(info, io.BytesIO(data))
+        return path
+
+    def licenses(self, tmp, packages, files, extracted=()):
+        tmp = Path(tmp)
+        (tmp / "sdk/sbom").mkdir(parents=True)
+        document = {"packages": packages, "hasExtractedLicensingInfos": list(extracted)}
+        (tmp / "sdk/sbom/qtbase-6.12.1.spdx.json").write_text(json.dumps(document))
+        sources = tmp / "sources"
+        sources.mkdir()
+        path = self.archive(sources, "qtbase", files)
+        written = {}
+        pins = {"6.12.1": {"qtbase": hashlib.sha256(path.read_bytes()).hexdigest()}}
+        with patch.dict(qt.QT_SOURCES, pins):
+            archives = qt.qt_licenses(
+                tmp / "sdk", "6.12.1", ("qtbase",), sources, written.__setitem__
+            )
+        return archives, written
+
+    def test_texts_and_notices_come_from_the_inventory_and_archive(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            archives, written = self.licenses(tmp, self.PACKAGES, self.FILES)
+        self.assertEqual(list(archives), ["qtbase-everywhere-src-6.12.1.tar.xz"])
+        self.assertEqual(sorted(written), [
+            "licenses/Qt/GPL-2.0-only.txt", "licenses/Qt/GPL-3.0-only.txt",
+            "licenses/Qt/LGPL-3.0-only.txt", "licenses/Qt/Libpng.txt",
+            "licenses/Qt/NOTICES.md", "licenses/Qt/libpng-2.0.txt",
+        ])
+        notices = written["licenses/Qt/NOTICES.md"].decode()
+        self.assertIn("- BundledLibpng 1.6.59: Libpng AND libpng-2.0", notices)
+        self.assertIn("  Copyright (c) 2000-2026 Cosmin Truta", notices)
+        self.assertNotIn("WrapSystemZLIB", notices)
+
+    def test_extracted_texts_fill_in_for_license_refs(self):
+        package = dict(self.PACKAGES[0], licenseConcluded="LicenseRef-PCRE2")
+        extracted = [{"licenseId": "LicenseRef-PCRE2", "extractedText": "PCRE2 terms"}]
+        with tempfile.TemporaryDirectory() as tmp:
+            _, written = self.licenses(tmp, [package], {}, extracted)
+        self.assertEqual(written["licenses/Qt/LicenseRef-PCRE2.txt"], b"PCRE2 terms")
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaisesRegex(qt.Failure, "LicenseRef-PCRE2"):
+                self.licenses(tmp, [package], {})
+
+    def test_license_ids_of_expressions(self):
+        self.assertEqual(
+            qt.license_ids("(LGPL-3.0-only OR GPL-2.0-or-later) AND GPL-2.0-only"
+                           " WITH Linux-syscall-note"),
+            {"LGPL-3.0-only", "GPL-2.0-or-later", "GPL-2.0-only", "Linux-syscall-note"},
+        )
+
+    def test_acknowledgements_and_names_join_the_notices(self):
+        package = dict(
+            self.PACKAGES[0], name="BundledLibjpeg", licenseConcluded="IJG AND BSD-3-Clause",
+            comment="\nCMake target name: BundledLibjpeg\n    Name: LibJPEG-turbo\n",
+        )
+        files = {"LICENSES/IJG.txt": b"ijg", "LICENSES/BSD-3-Clause.txt": b"bsd"}
+        with tempfile.TemporaryDirectory() as tmp:
+            _, written = self.licenses(tmp, [package], files)
+        notices = written["licenses/Qt/NOTICES.md"].decode()
+        self.assertIn("based in part on the work of the Independent JPEG Group", notices)
+        self.assertIn("- BundledLibjpeg (LibJPEG-turbo) 1.6.59: IJG AND BSD-3-Clause", notices)
+
+    def test_a_text_can_come_from_another_module(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            (tmp / "sdk/sbom").mkdir(parents=True)
+            sources = tmp / "sources"
+            sources.mkdir()
+            pins = {}
+            for module, files in (("qtbase", {}), ("qtsvg", {"LICENSES/HPND.txt": b"hpnd"})):
+                package = dict(self.PACKAGES[0], licenseConcluded="HPND")
+                document = {"packages": [package] if module == "qtbase" else []}
+                (tmp / f"sdk/sbom/{module}-6.12.1.spdx.json").write_text(json.dumps(document))
+                path = self.archive(sources, module, files)
+                pins[module] = hashlib.sha256(path.read_bytes()).hexdigest()
+            written = {}
+            with patch.dict(qt.QT_SOURCES, {"6.12.1": pins}):
+                qt.qt_licenses(
+                    tmp / "sdk", "6.12.1", ("qtbase", "qtsvg"), sources, written.__setitem__
+                )
+        self.assertEqual(written["licenses/Qt/HPND.txt"], b"hpnd")
+
+    def test_icu_license_comes_from_the_pinned_release(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "icu4c-73_2-src.tgz"
+            with tarfile.open(path, "w:gz") as tar:
+                info = tarfile.TarInfo("icu/LICENSE")
+                info.size = 3
+                tar.addfile(info, io.BytesIO(b"icu"))
+            digest = hashlib.sha256(path.read_bytes()).hexdigest()
+            with patch.dict(qt.ICU_SOURCES, {"73.2": (path.name, digest)}):
+                self.assertEqual(
+                    qt.icu_license("73.2", Path(tmp)), (path.name, digest, b"icu")
+                )
+            with patch.dict(qt.ICU_SOURCES, {"73.2": (path.name, "0" * 64)}):
+                with self.assertRaisesRegex(qt.Failure, "expected the ICU"):
+                    qt.icu_license("73.2", Path(tmp))
+
+    def test_an_unpinned_or_changed_archive_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sources = Path(tmp)
+            self.archive(sources, "qtbase", {"README": b"x"})
+            with self.assertRaisesRegex(qt.Failure, "expected the qtbase"):
+                qt.qt_source("6.12.1", "qtbase", sources)
+            with self.assertRaisesRegex(qt.Failure, "no pinned"):
+                qt.qt_source("6.12.2", "qtbase", sources)
+
+
+if __name__ == "__main__":
+    unittest.main()
