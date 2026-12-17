@@ -526,6 +526,8 @@ def main(argv=None, *, check_report=None):
                     if native_retirement_total is not None and total != native_retirement_total:
                         raise ValueError("total CPU retirements differ between native samples: "
                                          f"baseline {native_retirement_total}; current {total}")
+                    if total > ticks:
+                        raise ValueError("CPU retirements exceed the available guest clocks")
                     native_retirement_total = total
                 execution.update(rsp_evidence(report, rsp_requested, mode, require_segment))
                 if check_report is not None:

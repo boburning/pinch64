@@ -240,17 +240,17 @@ def attempt(args, rom, work, route):
 def survey(args, rom):
     """One inventory revision entry for an image, or raise for an unreadable one."""
     game = identity(rom)
-    outcome = detail = report = None
+    report = None
     tried = []
     with tempfile.TemporaryDirectory() as work:
         for route in ROUTES:
             outcome, detail, attempt_report = attempt(args, rom, Path(work), route)
+            if attempt_report is not None and attempt_report.get("cartridge_sha256") != game["sha256"]:
+                raise ValueError("the report names another cartridge")
             tried.append((route, outcome, detail))
             report = attempt_report or report
             if outcome == "passed":
                 break
-    if report is not None and report.get("cartridge_sha256") != game["sha256"]:
-        raise ValueError("the report names another cartridge")
     save = report.get("save") if report else None
     board = None
     if save:
@@ -258,6 +258,9 @@ def survey(args, rom):
         board = (f"{BOARDS[save['kind']]} {size * 8 // 1024} Kibit" if save["kind"] == "eeprom"
                  else f"{BOARDS[save['kind']]} {size // 1024} KiB")
     route, outcome, detail = tried[-1]
+    # Any passing route establishes Boots. A negative needs every route.
+    if outcome == "failed":
+        outcome = next((o for _, o, _ in tried if o not in SETTLED), outcome)
     earlier = "".join(f" Route {r[0]} first ended {o}: {d}" for r, o, d in tried[:-1])
     _, tail, _ = windows(args.fields)
     observation = {
@@ -389,14 +392,25 @@ def merge(args):
     if inventory.get("version") != 1 or fragment.get("version") != 1:
         sys.exit("both files must be version 1 inventories")
     by_digest = {r["sha256"]: r for r in inventory["revisions"] if r.get("sha256")}
-    known = {o["id"] for r in inventory["revisions"] for o in r["observations"]}
+    known = {o["id"]: (r.get("sha256"), o)
+             for r in inventory["revisions"] for o in r["observations"]}
     added = entries = unsettled = 0
     for revision in fragment["revisions"]:
         # A timeout or unusable report is the host's to retry, so it is not published.
-        fresh = [{**o, "evidence": o["evidence"] or list(args.evidence)}
-                 for o in revision["observations"] if o["id"] not in known and o["outcome"] in SETTLED]
-        unsettled += sum(o["outcome"] not in SETTLED for o in revision["observations"])
-        known.update(o["id"] for o in fresh)
+        fresh = []
+        for observation in revision["observations"]:
+            if observation["outcome"] not in SETTLED:
+                unsettled += 1
+                continue
+            record = {**observation, "evidence": observation["evidence"] or args.evidence}
+            identifier = record["id"]
+            entry = (revision["sha256"], record)
+            if identifier in known:
+                if known[identifier] != entry:
+                    sys.exit(f"conflicting observation ID {identifier}. Inventory unchanged.")
+                continue
+            known[identifier] = entry
+            fresh.append(record)
         added += len(fresh)
         target = by_digest.get(revision["sha256"])
         if target is not None:
@@ -405,14 +419,15 @@ def merge(args):
             inventory["revisions"].append({**revision, "observations": fresh})
             by_digest[revision["sha256"]] = inventory["revisions"][-1]
             entries += 1
-    with tempfile.NamedTemporaryFile(dir=args.inventory.parent, delete=False) as out:
-        temp = Path(out.name)
-        out.write(encoded(inventory))
-    try:
-        temp.chmod(args.inventory.stat().st_mode & 0o777)
-        os.replace(temp, args.inventory)
-    finally:
-        temp.unlink(missing_ok=True)
+    if added:
+        with tempfile.NamedTemporaryFile(dir=args.inventory.parent, delete=False) as out:
+            temp = Path(out.name)
+            out.write(encoded(inventory))
+        try:
+            temp.chmod(args.inventory.stat().st_mode & 0o777)
+            os.replace(temp, args.inventory)
+        finally:
+            temp.unlink(missing_ok=True)
     print(f"added {added} observations and {entries} revision entries; "
           f"left out {unsettled} unsettled")
     return 0

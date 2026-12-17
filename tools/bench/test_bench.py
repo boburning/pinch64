@@ -182,6 +182,14 @@ class BenchmarkDiagnostics(unittest.TestCase):
         self.assertIsNone(samples[0]["rsp_native_retirement_fraction"])
         self.assertEqual(result["builds"][0]["requested_engine"], "native")
 
+    def test_whole_run_cpu_retirements_fit_the_guest_clock(self):
+        options = ("--engine", "reference", "--engine", "native")
+        candidate = native_report()
+        candidate["execution"].update(native_retired=175, reference_retired=25)
+        self.assertEqual(self.run_comparison(report(), candidate, options)["guest_ticks"], 200)
+        candidate["execution"]["reference_retired"] += 1
+        self.assertIn("retirements exceed", self.run_comparison(report(), candidate, options))
+
     def test_total_cpu_retirements_must_match_across_native_builds(self):
         candidate = native_report()
         candidate["execution"].update(native_retired=250, reference_retired=50)
