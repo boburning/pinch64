@@ -226,8 +226,10 @@ impl Machine {
                 } else {
                     self.cached_rcp_interrupt_requested()
                 };
+            let displaced = self.displaced_slot();
             if let Some(cop0) = self.cop0.as_mut()
                 && !deferred
+                && !displaced
                 && cop0.interrupt_ready(rcp_interrupt)
             {
                 cop0.set_coprocessor_error(0);
@@ -341,11 +343,15 @@ impl Machine {
                     }
                 }
                 Err(exit) => {
+                    let displaced = self.displaced_slot();
                     let (ExecutionExit::AddressError { address, access }, Some(cop0)) =
                         (exit, self.cop0.as_mut())
                     else {
                         break exit;
                     };
+                    if displaced {
+                        break ExecutionExit::UnsupportedAddress { address, access };
+                    }
                     cop0.enter_address_error(&self.cpu, address, access);
                     self.cpu.pc = cop0.general_vector();
                     self.flush_cpu_pipeline();
@@ -667,12 +673,20 @@ impl Machine {
                     None => (next_pc, None),
                 }
             }
-            InstructionFlow::Delayed(slot) => (next_pc, Some(slot)),
+            // A transfer in a live slot owns that slot's resume address as
+            // its own delay slot.
+            InstructionFlow::Delayed(slot) => (
+                self.cpu.delay_slot.map_or(next_pc, |prior| prior.resume_pc),
+                Some(slot),
+            ),
             InstructionFlow::Redirect(target) => {
                 // ERET and an untaken likely branch discard the sequential
                 // instruction. Charge its clock without fetching or retiring it.
                 self.charge_stall(1);
                 (target, None)
+            }
+            InstructionFlow::GeneralException { .. } if self.displaced_slot() => {
+                return Err(ExecutionExit::UnsupportedInstruction { word: instruction });
             }
             InstructionFlow::GeneralException {
                 code,
@@ -2583,9 +2597,10 @@ impl Machine {
         link: bool,
         unsupported: ExecutionExit,
     ) -> Result<InstructionFlow, ExecutionExit> {
+        let link_address = self.slot_address().wrapping_add(4);
         let flow = self.conditional_branch(taken, likely, offset, unsupported)?;
         if link {
-            self.write_register(31, self.cpu.pc.0.wrapping_add(8));
+            self.write_register(31, link_address);
         }
         Ok(flow)
     }
@@ -2597,14 +2612,14 @@ impl Machine {
         offset: i64,
         unsupported: ExecutionExit,
     ) -> Result<InstructionFlow, ExecutionExit> {
-        let pc = self.cpu.pc.0;
-        let fall_through = pc.wrapping_add(8);
+        let slot_address = self.slot_address();
+        let fall_through = slot_address.wrapping_add(4);
         let resume_pc = if taken {
-            pc.wrapping_add(4).wrapping_add_signed(offset * 4)
+            slot_address.wrapping_add_signed(offset * 4)
         } else {
             fall_through
         };
-        let slot = self.delay_slot(resume_pc, !likely, unsupported)?;
+        let slot = self.delay_slot(resume_pc, !likely, !likely, unsupported)?;
         if likely && !taken {
             Ok(InstructionFlow::Redirect(VirtualAddress(fall_through)))
         } else {
@@ -2618,39 +2633,59 @@ impl Machine {
         link: Option<usize>,
         unsupported: ExecutionExit,
     ) -> Result<InstructionFlow, ExecutionExit> {
-        let (link_address, flow) = if let Some(slot) = self.cpu.delay_slot
-            && self.cop0.is_some()
-            && slot.resume_pc.0 != self.cpu.pc.0.wrapping_add(4)
-        {
-            // The VR4300 discards an unconditional jump in a live slot,
-            // but a linking jump uses the already scheduled next PC plus four.
-            (
-                slot.resume_pc.0.wrapping_add(4),
-                InstructionFlow::Sequential,
-            )
-        } else {
-            let slot = self.delay_slot(target.0, false, unsupported)?;
-            (
-                self.cpu.pc.0.wrapping_add(8),
-                InstructionFlow::Delayed(slot),
-            )
-        };
-        if let Some(register) = link {
-            self.write_register(register, link_address);
+        let slot_address = self.slot_address();
+        // A J or JAL target keeps the high bits of the next PC rather
+        // than of the outer target. Leave a nested one that crosses a
+        // 256 MiB region unsupported.
+        if (slot_address ^ self.cpu.pc.0.wrapping_add(4)) >> 28 != 0 {
+            return Err(unsupported);
         }
-        Ok(flow)
+        let slot = self.delay_slot(target.0, false, true, unsupported)?;
+        if let Some(register) = link {
+            self.write_register(register, slot_address.wrapping_add(4));
+        }
+        Ok(InstructionFlow::Delayed(slot))
+    }
+
+    /// The address of the delay slot a transfer at PC would own. In a
+    /// taken transfer's slot it is that transfer's target: Accu64 165a09e
+    /// rows 2320–2322 (docs/qualification/nemu-completion.md, silicon
+    /// controls) show a taken inner jump or branch executing the first
+    /// outer-target instruction before redirecting, a relative inner
+    /// branch taking the outer target as its PC base and an inner link
+    /// naming the outer target plus four.
+    fn slot_address(&self) -> u64 {
+        self.cpu
+            .delay_slot
+            .map_or(self.cpu.pc.0.wrapping_add(4), |slot| slot.resume_pc.0)
+    }
+
+    /// Whether the instruction at PC runs as a nested transfer's delay
+    /// slot away from that transfer. EPC and BD for an exception there are
+    /// unmeasured, so faults stop and interrupts wait for the next PC.
+    pub(crate) fn displaced_slot(&self) -> bool {
+        self.cpu
+            .delay_slot
+            .is_some_and(|slot| slot.branch_pc.0.wrapping_add(4) != self.cpu.pc.0)
     }
 
     fn delay_slot(
         &self,
         resume_pc: u64,
         allow_sequential_chain: bool,
+        allow_displaced: bool,
         unsupported: ExecutionExit,
     ) -> Result<DelaySlot, ExecutionExit> {
+        // A transfer in an untaken branch's slot owns the next word as its
+        // slot. A jump there, and a likely branch in either kind of live
+        // slot, stay unsupported: no evidence covers them.
         if let Some(prior) = self.cpu.delay_slot
-            && (!allow_sequential_chain
-                || self.cop0.is_none()
-                || prior.resume_pc.0 != self.cpu.pc.0.wrapping_add(4))
+            && (self.cop0.is_none()
+                || if prior.resume_pc.0 == self.cpu.pc.0.wrapping_add(4) {
+                    !allow_sequential_chain
+                } else {
+                    !allow_displaced
+                })
         {
             return Err(unsupported);
         }
@@ -4500,6 +4535,7 @@ impl Machine {
         physical: PhysicalAddress,
         access: Access,
     ) -> Result<(), ExecutionExit> {
+        let displaced = self.displaced_slot();
         let Some(cop0) = self
             .cop0
             .as_mut()
@@ -4507,7 +4543,7 @@ impl Machine {
         else {
             return Ok(());
         };
-        if cop0.exception_level() {
+        if cop0.exception_level() || displaced {
             // NEC §6.4.17 postpones delivery at EXL. No deferred state is modeled.
             return Err(ExecutionExit::UnsupportedAddress { address, access });
         }
@@ -4540,6 +4576,7 @@ impl Machine {
                 cached: self.cached_kseg0(address),
             });
         }
+        let displaced = self.displaced_slot();
         let cop0 = self.cop0.as_mut().ok_or(unsupported)?;
         if cop0.error_level() && address.0 < 0x8000_0000 {
             return Ok(TranslatedAddress {
@@ -4589,6 +4626,7 @@ impl Machine {
                 cop0.shut_down_tlb();
                 Err(ExecutionExit::TlbShutdown)
             }
+            Translation::Fault(_) if displaced => Err(unsupported),
             Translation::Fault(fault) => {
                 self.cpu.pc = cop0.enter_tlb_fault(&self.cpu, address, access, fault);
                 self.flush_cpu_pipeline();
