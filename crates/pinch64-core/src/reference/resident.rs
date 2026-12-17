@@ -128,8 +128,12 @@ impl Machine {
                 // to MFC0 Count and Status. No continuing issue can read
                 // Random, change the interrupt gate or move a deadline.
                 0..=0x11 | 0x14..=0x19 => {
-                    if op == 0x10 && !matches!(word & 0xffe0_ffff, 0x4000_4800 | 0x4000_6000) {
-                        break;
+                    if op == 0x10 {
+                        match word & 0xffe0_ffff {
+                            0x4000_4800 if self.count_refill_target().is_none() => {}
+                            0x4000_6000 => {}
+                            _ => break,
+                        }
                     }
                     // Leave a branch in a delay slot to ordinary stepping.
                     if slot.is_some()

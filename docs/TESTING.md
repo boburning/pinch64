@@ -428,6 +428,20 @@ CI also runs it and the rendered scenes with
 rendered sessions (`rendered::`), its `render::` publication and readback
 tests, and its restore and frontend-device tests with mirrored RDRAM.
 
+For [instruction refills before MFC0 Count](ARCHITECTURE.md#cartridge-cpu-timing), run
+`cargo test --locked -p pinch64-core --features native-cpu,rdp-output-window --lib -- count_refill a_count_sample_waits_for_publication`.
+Compare warm and cold entry at both Count phases. Test sequential
+crossings and delay slots targeting the first word and interior of a
+line. Check the first register or hot store, the delayed copy and the
+closing sample separately. Preserve the opening and closing instruction
+lines **and their successors** in unrelated warm timing controls.
+Cut during each fill, restore between engines and check deferred RDP
+publication. For independent console qualification vary a single cold
+line with the read immediately before it, at its start and later in it.
+Sweep Compare across the refill and record Cause, EPC, destination and
+entry Count. Keep timing placement, absolute service cost and interrupt
+acceptance separate.
+
 For CPU timing in SP local memory, run
 `cargo test --locked -p pinch64-core --features native-cpu --lib boot::tests::sp_clocks`.
 Compare both banks with warmed instruction lines for the load tests.

@@ -2021,6 +2021,8 @@ retry before another CPU instruction or interrupt. Request stops are checked
 before retry. The direct cartridge test driver continues to use an independent
 budget.
 
+#### Cartridge CPU timing
+
 An untaken branch-likely on cold cartridge redirects to PC + 8 and owes
 one tick for the annulled slot. The slot has no fetch, effects or retirement.
 A stop at fallthrough can observe the tick still pending. The
@@ -2055,11 +2057,36 @@ immediate destination in rt, is an inference from the [integer load
 pairs](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/timing/mod.rs#L8996-L9043).
 
 The read retires with its value and a pending stall. In a delay slot the
-comparison uses the branch's resume PC. Inspection requires a live I-cache
-hit through the cached kernel translation and never performs a fetch.
-This covers KSEG0 and valid cached 32-bit kernel TLB mappings. Other fetch
-paths, I-cache misses and the precise interrupt edge remain unqualified.
+comparison uses the branch's resume PC. Interlock inspection requires a
+live I-cache hit through the cached kernel translation. This covers KSEG0
+and valid cached 32-bit kernel TLB mappings. The Count refill below can
+make a successor resident before this inspection.
 Direct diagnostics keep their retirement clock.
+
+**Instruction refills before MFC0 Count.** The cached successor can delay
+the sample itself. In [Accu64 UCP1](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/qualification/memory-map.md#L630-L659)
+invalidating only the next line adds 21–27 Count to entry. The immediate
+and later copies stay within one Count. [CTR1](https://github.com/rcombs/Accu64/blob/251c9d0ddf0528dcdeddd867e2eda8e861765c07/docs/qualification/cpu.md#L2479-L2514)
+also places the refill in both copies for a Count read in a jump slot,
+including jumps into the middle of a line and a hot store as the first
+consumer. The closing interval is unchanged. Keep the 44-clock instruction
+fill from Accu64 ID 39. This models the placement but falls 3–4 Count
+short of CTR1's 25–26 Count contrast.
+
+On the cartridge clock, service a cached KSEG0 MFC0 Count's own miss
+first. This part is inferred from [NEC U10504EJ7V0UMJ1](https://datasheets.chipdb.org/NEC/Vr-Series/Vr43xx/U10504EJ7V0UMJ1.pdf)
+§§4.6.3, 4.6.9 and 6.3.3. A miss stalls RF before the CP0 read in DC,
+while Count keeps advancing. For a resident read, also service a miss on
+the sequential successor or the delay slot's resume PC if it is aligned,
+in cached KSEG0 RAM and at a different cache index. Use the ordinary
+publication check and line fill. Do not speculate through the TLB,
+evict the read itself or retry an invalidated prefetched word.
+
+For each such refill, keep the filled line and the remaining stall ticks.
+Retry at the same PC with the slot, Random and destination intact.
+Check interrupts again before issue. The precise interrupt edge and
+saved EPC are model choices pending console evidence. Other fetch
+paths and DMFC0 retain their existing timing.
 
 For MFC0 Count, the immediate integer consumer sees the issue sample.
 If the divider advances at the next tick and the consumer leaves the
@@ -2921,10 +2948,11 @@ libultra boots that call `osContInit` before `osCreateViManager` need guest
 time past 500 ms at that check, which one tick per retirement does not
 reach.
 
-The access is made at the instruction's own tick, which retires it as
-before. The stall ticks follow before the next instruction issues: Count,
-devices, DMA and the CPU-clocked RSP advance through them, Random does not,
-and no interrupt is taken until they end. A request can stop between stall
+Most accesses occur at retirement and stall the next issue.
+Instruction refills before MFC0 Count can delay the read itself.
+Count, devices, DMA and the CPU-clocked RSP
+advance through stall ticks. Random stays fixed and interrupts wait
+until service ends. A request can stop between stall
 ticks, and the owed count is guest state. An instruction that faults or
 stops before effects incurs no memory stall. An instruction-cache line
 filled for an instruction that then takes an exception stays filled, uncharged.

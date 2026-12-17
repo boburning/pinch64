@@ -470,6 +470,14 @@ impl Machine {
             self.fetch_instruction(pc)?
         };
         let instruction = fetch.word;
+        if instruction & 0xffe0_ffff == 0x4000_4800
+            && !prefetched
+            && self.cpu_stall.is_some()
+            && self.cached_kseg0(pc)
+            && self.wait_for_count_refill(fetch.replaced_line.is_some())?
+        {
+            return Ok(Step::Waiting);
+        }
         let count_writeback = self.cpu_stall.and_then(|stall| stall.count_writeback);
         let mut used_ir = false;
         let flow = if INTEGER_IR && let Some(op) = IntegerOp::lower(instruction, self.cop0.as_ref())
@@ -1993,6 +2001,41 @@ impl Machine {
         }
         let physical = Self::cached_kernel_physical(cop0, pc, Access::Fetch)?;
         self.icache.as_ref()?.read(pc, physical)
+    }
+
+    /// UCP1 and CTR1 put a cold successor's service in the Count value
+    /// itself. Restrict lookahead to an aligned, direct, cached RAM fetch
+    /// that can leave the current instruction resident for a retry.
+    fn count_refill_target(&self) -> Option<VirtualAddress> {
+        let next = self.successor_pc();
+        if !self.cpu.pc.is_kseg0()
+            || InstructionCache::same_index(self.cpu.pc, next)
+            || !next.0.is_multiple_of(4)
+            || !next.is_kseg0()
+            || self.cached_kernel_instruction(next).is_some()
+        {
+            return None;
+        }
+        let physical = next.direct_physical(true)?;
+        self.instruction_line_range(next, physical, Access::Fetch)
+            .ok()?;
+        Some(next)
+    }
+
+    /// Service the read's own miss first (NEC §§4.6.3 and 4.6.9).
+    /// A successor miss uses the same publication barrier and fill. In
+    /// either case keep PC, slot, Random and destination unchanged. The
+    /// live lines and remaining wait suffice to resume in any engine.
+    fn wait_for_count_refill(&mut self, missed: bool) -> Result<bool, ExecutionExit> {
+        if !missed {
+            let Some(target) = self.count_refill_target() else {
+                return Ok(false);
+            };
+            self.fetch_instruction(target)?;
+        }
+        debug_assert_eq!(self.stall_accrued, cpu_stall::INSTRUCTION_LINE_FILL);
+        self.cpu_stall.as_mut().expect("timed Count").pending = self.stall_accrued;
+        Ok(true)
     }
 
     fn execute_cop0_move(

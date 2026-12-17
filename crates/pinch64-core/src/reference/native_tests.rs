@@ -4409,6 +4409,51 @@ fn posted_store_follows_the_live_chip_selection() {
 }
 
 #[test]
+fn count_refill_waits_for_a_draw_into_the_jump_target() {
+    let make = || {
+        let mut m = deferred_draw(&[
+            0xad0a_0000, // sw t2, DPC_START(t0)
+            0xad0b_0004, // sw t3, DPC_END(t0)
+            0x0804_0000, // j 0x8010_0000 (color page)
+            0x4009_4800, // mfc0 t1, Count
+        ]);
+        m.cpu_stall = Some(Default::default());
+        m.cpu.gpr[9] = 0xaaaa;
+        m
+    };
+    let mut guest = make();
+    let mut control = make();
+    let mut native = NativeCpu::default();
+    let stop = RunReport {
+        exit: ExecutionExit::RdpOutputPending,
+        retired: 3,
+    };
+    assert_eq!(guest.run_native(budget(5), &mut native), stop);
+    assert_eq!(control.run_integer_ir(budget(5)).run, stop);
+    assert_eq!(guest.state_digest(), control.state_digest());
+    let target = VirtualAddress(0xffff_ffff_8010_0000);
+    assert_eq!(guest.cpu.delay_slot.unwrap().resume_pc, target);
+    assert_eq!(guest.cached_kernel_instruction(target), None);
+    assert_eq!(guest.cpu.gpr[9], 0xaaaa);
+    assert_eq!(guest.cpu_stall.unwrap().pending, 0);
+    let start = guest.cpu.time.ticks();
+    for m in [&mut guest, &mut control] {
+        m.complete_rdp(&[crate::RdpWrite {
+            address: 0x10_0000,
+            bytes: &0x240c_1234u32.to_be_bytes(), // addiu t4, zero, 0x1234
+        }])
+        .unwrap();
+    }
+    let resumed = guest.run_native(budget(2), &mut native);
+    assert_eq!(resumed, control.run_integer_ir(budget(2)).run);
+    assert_eq!(resumed.retired, 2);
+    assert_eq!(guest.cpu.gpr[9], (start + 44) / 2);
+    assert_eq!(guest.cpu.gpr[12], 0x1234);
+    assert_eq!(guest.cpu.time.ticks(), start + 46);
+    assert_eq!(guest.state_digest(), control.state_digest());
+}
+
+#[test]
 fn posted_store_waits_for_deferred_color_output_in_native_fallback() {
     use crate::RdpWrite;
 
