@@ -4203,7 +4203,8 @@ fn the_sd_card_keeps_guest_writes_across_a_reset() {
 }
 
 /// A state restored into a fresh session and a cold native engine continues
-/// exactly like the uninterrupted run whose engine kept its compiled code.
+/// exactly like the uninterrupted run whose engine kept its compiled code,
+/// and so does a restart that keeps that code.
 #[cfg(feature = "native-cpu")]
 #[test]
 fn a_restored_state_continues_alike_without_the_compiled_code() {
@@ -4222,7 +4223,7 @@ fn a_restored_state_continues_alike_without_the_compiled_code() {
             0x312a_000c, // andi t2, t1, 12
             0x010a_5821, // addu t3, t0, t2
             0xad69_0000, // sw t1, 0(t3)
-            0x1000_fffb, // b loop
+            0x1000_fffa, // b loop
             0,
         ])
     });
@@ -4243,22 +4244,29 @@ fn a_restored_state_continues_alike_without_the_compiled_code() {
     let mut warm = NativeCpu::default();
     run(&mut session, &mut warm, BEFORE);
     let bytes = session.snapshot().unwrap().to_bytes();
-    let compiled = warm.stats().compiled_regions;
-    assert!(
-        compiled > 0,
-        "the uninterrupted engine has code: {:?}",
-        warm.stats()
-    );
+    let before = warm.stats();
+    assert!(before.compiled_regions > 0, "{before:?}");
     let expected = run(&mut session, &mut warm, AFTER);
-    assert!(warm.stats().retired > 0, "{:?}", warm.stats());
+    let after = warm.stats();
+    // The uninterrupted continuation ran the code compiled before the state.
+    assert!(after.retired > before.retired, "{after:?}");
+    assert!(after.reads > before.reads, "the loop's load runs natively");
+    assert_eq!(after.compiled_regions, before.compiled_regions);
 
+    // Persisted bytes, a fresh session and an engine with no code.
     let mut other = guest.boot();
     let state = CartridgeSnapshot::from_bytes(&bytes, &other).unwrap();
     other.restore_owned(state).unwrap();
     let mut cold = NativeCpu::default();
-    assert!(run(&mut other, &mut cold, AFTER) == expected);
-    // The cold engine compiled its own code rather than reusing any.
+    assert_eq!(run(&mut other, &mut cold, AFTER), expected);
     assert!(cold.stats().compiled_regions > 0, "{:?}", cold.stats());
     assert!(cold.stats().retired > 0, "{:?}", cold.stats());
-    assert_eq!(cold.stats().reused_blocks, 0);
+
+    // The same bytes in the original session, keeping productive code
+    // across a restart, as libretro and Qt do.
+    let state = CartridgeSnapshot::from_bytes(&bytes, &session).unwrap();
+    session.restore_owned(state).unwrap();
+    warm.restart();
+    assert_eq!(run(&mut session, &mut warm, AFTER), expected);
+    assert!(warm.stats().reused_blocks > 0, "{:?}", warm.stats());
 }
