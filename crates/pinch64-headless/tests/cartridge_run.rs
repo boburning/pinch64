@@ -309,6 +309,8 @@ fn rsp_block_stats_are_opt_in_and_report_generated_execution() {
             "enabled": false,
             "runs": 0,
             "clocks": 0,
+            "block_words": 0,
+            "issue_pairs": 0,
             "compiled": 0,
             "promotions": 0,
             "product_words": 0,
@@ -345,6 +347,7 @@ fn rsp_block_stats_are_opt_in_and_report_generated_execution() {
         );
     }
     assert_eq!(stats["interpreted_words"], 0);
+    assert_eq!(stats["issue_pairs"], 0);
     assert_eq!(stats["promotions"], 0);
     assert_eq!(stats["product_words"], 0);
     assert_eq!(stats["sum_words"], 0);
@@ -356,10 +359,38 @@ fn rsp_block_stats_are_opt_in_and_report_generated_execution() {
     let issued = &stats["issued"];
     let generated = issued["generated"].as_u64().unwrap();
     assert!(generated > 0, "{stats}");
+    assert!(stats["block_words"].as_u64().unwrap() >= generated);
     assert_eq!(issued["helpers"], 0);
     assert_eq!(issued["jumps"], 0);
     assert_eq!(generated + issued["outside"].as_u64().unwrap(), 260);
     assert_eq!(enabled, baseline);
+}
+
+#[cfg(feature = "native-rsp")]
+#[test]
+fn rsp_issue_pairs_count_the_same_words_with_blocks_on_or_off() {
+    let mut microcode = vec![0x2401_0000]; // addiu r1, zero, 0
+    microcode.extend([0x2421_0001, 0x4a02_096c].repeat(16)); // addiu r1, r1, 1 + vxor v5, v1, v2
+    microcode.extend([0xac01_0020, 0x0000_000d]); // sw r1, 0x20(zero) and BREAK
+    let scratch = Scratch::new("rsp-pairs");
+    let rom = scratch.file("pairs.z64", &rsp_result_image(&microcode, &[]));
+    for mode in ["0", "1"] {
+        let (output, report) = run_rsp_result(&rom, mode, &["--rsp-block-stats"]);
+        assert!(output.status.success(), "{report}");
+        assert_eq!(
+            report["memory"][0]["sha256"],
+            sha256_hex(&16_u32.to_be_bytes())
+        );
+        let stats = &report["rsp_blocks"];
+        assert_eq!(stats["issue_pairs"], 16);
+        let issued = &stats["issued"];
+        let total: u64 = ["generated", "helpers", "jumps", "outside"]
+            .map(|key| issued[key].as_u64().unwrap())
+            .into_iter()
+            .sum();
+        assert_eq!(total, 35);
+        assert_eq!(stats["block_words"].as_u64().unwrap() > 0, mode == "1");
+    }
 }
 
 #[cfg(feature = "native-rsp")]

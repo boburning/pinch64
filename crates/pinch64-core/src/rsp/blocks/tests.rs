@@ -215,7 +215,7 @@ fn compare(seed: u64, blocks: &mut Blocks) {
     let mut single = Blocks::interpreter();
     single.enable_issue_stats();
     let total = |s: RspIssueStats| s.generated + s.helpers + s.jumps + s.outside;
-    let start = total(blocks.issue_stats().unwrap());
+    let start = blocks.issue_stats().unwrap();
     for window in 0..40 {
         match random.below(12) {
             // Restore an earlier state, as a lead does, with its own IMEM.
@@ -250,9 +250,14 @@ fn compare(seed: u64, blocks: &mut Blocks) {
         let result = candidate.run_local_clocks(time, limit, blocks);
         assert_eq!(result, expected, "seed {seed}, window {window}");
         assert_eq!(
-            total(blocks.issue_stats().unwrap()) - start,
+            total(blocks.issue_stats().unwrap()) - total(start),
             single.issue_stats().unwrap().outside,
             "local issues at seed {seed}, window {window}"
+        );
+        assert_eq!(
+            blocks.issue_stats().unwrap().pairs - start.pairs,
+            single.issue_stats().unwrap().pairs,
+            "local pairs at seed {seed}, window {window}"
         );
         assert_eq!(
             digest(&candidate),
@@ -504,7 +509,8 @@ fn issues_count_words_even_when_a_jump_emits_zero_or_two_operations() {
             generated: 3,
             helpers: 1,
             jumps: 1,
-            outside: 0
+            outside: 0,
+            pairs: 0,
         }
     );
 }
@@ -577,6 +583,7 @@ fn promote_only_matching_runs_and_replay_discarded_products() {
     );
     // Three host products include the discarded one. Only two committed.
     assert_eq!((stats.promotions, stats.product_words), (1, 3));
+    assert_eq!(stats.block_words, 2051 * 2); // jump and slot, including the discarded run
     assert_eq!(stats.segment_calls, 0);
     assert_eq!(
         blocks.issue_stats(),
@@ -585,6 +592,7 @@ fn promote_only_matching_runs_and_replay_discarded_products() {
             helpers: 2048,
             jumps: 2050,
             outside: 0,
+            pairs: 0,
         })
     );
     blocks.set_enabled(false);
@@ -830,6 +838,7 @@ fn a_sum_alone_in_a_jump_slot_consumes_vco_without_counting_a_scalar_call() {
             helpers: 2048 - generated,
             jumps: 2048,
             outside: 0,
+            pairs: 0,
         }
     );
 }
@@ -1744,6 +1753,24 @@ fn same_window(start: &Rsp, blocks: &mut Blocks, ticks: u64, limit: u64) -> Rsp 
 const ADDIU_4: u32 = 0x2484_0001; // addiu r4, r4, 1
 
 #[test]
+fn discarded_pairs_keep_host_words_but_no_guest_issues() {
+    // Both words issue at once. BREAK stays outside this block.
+    let start = loaded(&[ADDIU_4, 0x4a02_096c, BREAK], 0); // vxor v5, v1, v2
+    let mut blocks = enabled();
+    blocks.save_lead_issues();
+    assert_eq!(start.clone().try_block(&mut blocks, 2), Some(1));
+    assert_eq!(blocks.issue_stats().unwrap().pairs, 1);
+    blocks.discard_lead_issues();
+    assert_eq!(blocks.issue_stats(), Some(RspIssueStats::default()));
+    let replay = same_window(&start, &mut blocks, 0, 3);
+    assert_eq!((replay.pc, replay.registers[4]), (8, 1));
+    let host = blocks.stats();
+    assert_eq!((host.runs, host.clocks, host.block_words), (2, 2, 4));
+    let guest = blocks.issue_stats().unwrap();
+    assert_eq!((guest.generated, guest.helpers, guest.pairs), (1, 1, 1));
+}
+
+#[test]
 fn a_full_block_leaves_out_a_last_word_that_pairs_after_it() {
     // Words 45 and 46 pair inside the block. Word 47, the last a block
     // can hold, pairs with word 48 outside it.
@@ -1751,11 +1778,24 @@ fn a_full_block_leaves_out_a_last_word_that_pairs_after_it() {
     words.extend([0x4a02_096c, 0x4a04_19ac, ADDIU_4, BREAK]); // vxor v5; vxor v6
     let start = loaded(&words, 0);
     let mut blocks = enabled();
+    // Tick 71 gives exactly 47 clocks. The first block covers 47 words in
+    // 46 clocks, leaving just one clock for the second pair outside blocks.
+    let end = same_window(&start, &mut blocks, 0, 71);
+    assert_eq!(end.pc, 49 * 4);
+    let host = blocks.stats();
+    assert_eq!((host.clocks, host.block_words), (46, 47));
+    let issued = blocks.issue_stats().unwrap();
+    assert_eq!((issued.pairs, issued.outside), (2, 2));
     for ticks in 0..3 {
         for limit in 66..=72 {
             same_window(&start, &mut blocks, ticks, limit);
         }
+        let before = blocks.issue_stats().unwrap();
         let rsp = same_window(&start, &mut blocks, ticks, 200);
+        let after = blocks.issue_stats().unwrap();
+        assert_eq!(after.pairs - before.pairs, 2);
+        // With room for a successor the second pair can also run in a block.
+        assert_eq!(after.outside - before.outside, 0);
         assert_eq!(rsp.registers[4], 47);
         assert_eq!(rsp.pc, 49 * 4);
     }

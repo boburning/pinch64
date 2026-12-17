@@ -49,13 +49,14 @@ RSP_HOST = frozenset((
 RSP_VECTOR_COUNTS = frozenset((
     "product_words", "transfer_words", "sum_words", "select_words", "logic_words", "move_words",
 ))
+RSP_PROMOTED = RSP_HOST | {"issued", "promotions"} | RSP_VECTOR_COUNTS
 RSP_SCHEMAS = (RSP_HOST, RSP_HOST | {"issued"},
                RSP_HOST | {"issued", "promotions", "product_words"},
                RSP_HOST | {"issued", "promotions", "product_words", "transfer_words"},
                RSP_HOST | {"issued", "promotions", "product_words", "transfer_words", "sum_words"},
                RSP_HOST | {"issued", "promotions", "product_words", "transfer_words", "sum_words",
                            "select_words"},
-               RSP_HOST | {"issued", "promotions"} | RSP_VECTOR_COUNTS)
+               RSP_PROMOTED, RSP_PROMOTED | {"block_words", "issue_pairs"})
 RSP_ISSUES = frozenset(("generated", "helpers", "jumps", "outside"))
 
 
@@ -270,14 +271,18 @@ def rsp_evidence(report, requested, mode, require_segment):
         initial = stats["compiled"] - promotions
         # Each scalar call covers at least one word distinct from the vector work.
         host_min = calls + vectors
-        if (not stats["enabled"] and any(stats[name] for name in counters)
+        # Older reports only certify one word per clock. A paired report
+        # counts all host words, including discarded leads, directly.
+        clocks = stats["clocks"]
+        words = stats.get("block_words", clocks)
+        if (not stats["enabled"] and any(stats[name] for name in counters - {"issue_pairs"})
                 or bool(runs) != bool(stats["clocks"]) or bool(runs) != bool(initial)
                 or initial > stats["builds"] or stats["compiled"] > runs
                 or promotions > min(initial, vectors, helpers)
                 or bool(vectors) != bool(promotions)
                 or "promotions" in stats and calls > runs
                 or runs > host_min + helpers
-                or max(2 * runs, host_min + helpers) > stats["clocks"]):
+                or not max(2 * runs, host_min + helpers) <= words <= 2 * clocks):
             raise ValueError("inconsistent RSP block work")
         # Older reports include only host work. Do not infer a zero or a
         # denominator from segment calls or elapsed RSP clocks.
@@ -290,12 +295,21 @@ def rsp_evidence(report, requested, mode, require_segment):
             total = sum(issued.values())
             # A generated issue can overlap a generated vector word or scalar call,
             # never a helper or an exit-only jump. Each J needs its own slot.
-            # Discarded host work still consumed clocks.
+            # Discarded host work still consumed part of the word budget.
             generated, jumps = issued["generated"], issued["jumps"]
             if (generated > vectors and not calls or issued["helpers"] > helpers
                     or jumps > min(runs, generated + issued["helpers"])
-                    or max(host_min, generated) + helpers + jumps > stats["clocks"]):
+                    or max(host_min, generated) + helpers + jumps > words):
                 raise ValueError("inconsistent RSP issue accounting")
+            if "issue_pairs" in stats:
+                # A block never splits a pair. Each committed J costs an
+                # unpaired slot, even if the J pairs with the preceding word.
+                outside = issued["outside"]
+                inside = total - outside
+                pairs = stats["issue_pairs"]
+                if (words + jumps > 2 * clocks or inside - pairs > clocks
+                        or pairs > (inside - jumps) // 2 + outside // 2):
+                    raise ValueError("inconsistent RSP issue pairs")
             if total:
                 fraction = issued["generated"] / total
         del report["rsp_blocks"]
@@ -498,7 +512,8 @@ def main(argv=None, *, check_report=None):
                 available = issues is not None
                 if issue_reports.setdefault(digests[index], available) != available:
                     raise ValueError("rsp_blocks.issued availability changed between runs")
-                vector_keys = (execution["rsp_blocks"] or {}).keys() & RSP_VECTOR_COUNTS
+                rsp = execution["rsp_blocks"] or {}
+                vector_keys = rsp.keys() & RSP_VECTOR_COUNTS
                 if vector_reports.setdefault(digests[index], vector_keys) != vector_keys:
                     raise ValueError("RSP vector counter availability changed between runs")
                 if available:
@@ -508,6 +523,7 @@ def main(argv=None, *, check_report=None):
                     rsp_issue_total = issues
                 # Earlier v2 builds lack some observations. Require stable
                 # presence per executable and agreement wherever available.
+                compare_optional(optional, digests[index], rsp.copy(), "issue_pairs", "rsp_blocks.")
                 save = report.get("save")
                 if isinstance(save, dict):
                     if "busy" in save and type(save["busy"]) is not bool:
@@ -519,7 +535,7 @@ def main(argv=None, *, check_report=None):
                 comparable = json.dumps(report, sort_keys=True, allow_nan=False)
                 # A cold cartridge issues on the second and third ticks of
                 # each group of three. An immediate roundtrip loses no time.
-                if available and issues > 2 * ticks // 3:
+                if available and issues - rsp.get("issue_pairs", 0) > 2 * ticks // 3:
                     raise ValueError("total RSP issues exceed the available guest clocks")
             except ValueError as error:
                 sys.exit(f"{args.builds[index]}: {error}")

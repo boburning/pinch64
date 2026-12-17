@@ -2125,8 +2125,10 @@ Check that the guest reports agree after removing the optional top-level
   [lead tests](../crates/pinch64-core/src/reference/rsp_lead_tests.rs)
   for a CPU signal that invalidates a projected read and store.
 - `runs` and `clocks` count block executions and the RSP clocks covered,
-  including pipeline waits. `interpreted_words` counts words handled by
-  the vector unit or interpreter **inside** those runs.
+  including pipeline waits. `block_words` counts all words in those runs,
+  including direct jumps, delay slots and discarded leads. An issue pair
+  contributes two words in one clock. `interpreted_words` counts words
+  handled by the vector unit or interpreter **inside** those runs.
 - `builds` counts timing entries including refusals, `compiled` counts
   successful compilations shared across pipeline variants, and
   `flushes` counts cache size resets. `promotions` counts successful
@@ -2179,9 +2181,19 @@ the running totals. Manual RSP stepping lies outside this interval.
 | `jumps` | Direct J resolved by the block exit alone. Its slot counts separately. |
 | `outside` | All other issues, including ordinary local vector batches and external moves. |
 
-With RSP blocks disabled every word is outside. Check the headless
+The separate `rsp_blocks.issue_pairs` counts completed dual issues across
+all four categories. Both words enter `issued` on success, including when
+the second word had to retry. A discarded lead contributes no pairs.
+Subtract `issue_pairs` from total issued words to get the number of clocks
+that issued instructions. A two-word SP DMA poll in a branch and its slot
+uses different clocks and contributes no pair.
+
+With RSP blocks disabled every word is outside and pairs still count.
+Check the headless
 scalar fixture's 260 issues (two initial words, 64 trips of four, store
-and BREAK) and vector fixture's 33 (16 transfer pairs and BREAK). The
+and BREAK), the mixed fixture's 35 issues (16 ADDIU and VXOR pairs plus
+initialization, store and BREAK) and the vector fixture's 33 (16 loads,
+16 stores and BREAK). The
 [lead tests](../crates/pinch64-core/src/reference/rsp_lead_tests.rs)
 discard completed blocks after one CPU-visible instruction and check
 repeated faults and restores. Enable `native-rsp,rdp-output-window` together

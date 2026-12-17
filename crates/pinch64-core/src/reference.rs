@@ -760,7 +760,7 @@ impl Machine {
         let issued = rsp
             .cpu_clock_tick(&mut dpc)
             .map_err(|exit| self.rsp_exit(exit))?;
-        self.rsp_blocks.record_outside(issued);
+        self.rsp_blocks.record_tick(issued);
         Ok(())
     }
 
@@ -1178,6 +1178,7 @@ impl Machine {
         let mut elapsed = 0;
         let (mut next, mut step) = crate::rsp::Rsp::clock_offsets(self.cpu.time);
         let mut issued = 0;
+        let mut pairs = 0;
         let mut finish_rsp_tick = false;
         let mut fault = None;
         let ram_bytes = self.ram.len();
@@ -1231,6 +1232,9 @@ impl Machine {
                             || layout(time),
                             self.ai_observer.as_deref_mut(),
                         );
+                    } else {
+                        // A two-word busy-poll lap uses separate clocks.
+                        pairs += u64::from(issue.words == 2);
                     }
                 }
                 Some(Err(exit)) => {
@@ -1247,7 +1251,7 @@ impl Machine {
             self.cpu.time = crate::GuestTime::from_ticks(now + elapsed);
             self.cpu_stall.as_mut().expect("entered stalled").pending -= elapsed as u32;
         }
-        self.rsp_blocks.record_outside(issued);
+        self.rsp_blocks.record_outside(issued, pairs);
         debug_assert!(!self.any_device_due(self.cpu.time));
         if let Some(exit) = fault {
             return Err(self.rsp_exit(exit));

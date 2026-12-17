@@ -78,6 +78,20 @@ def rsp_report(enabled=True):
     return result
 
 
+def paired_report(enabled=True):
+    # Two scalar/vector pairs and a separate BREAK. The generated plan
+    # calls the interpreter for each vector operation.
+    result = rsp_report(enabled)
+    stats = result["rsp_blocks"]
+    stats.update(promotions=0, product_words=0, transfer_words=0, sum_words=0,
+                 select_words=0, logic_words=0, move_words=0, issue_pairs=2,
+                 block_words=4 if enabled else 0)
+    if enabled:
+        stats.update(runs=1, segment_calls=1, clocks=2)
+        stats["issued"].update(helpers=2, jumps=0)
+    return result
+
+
 class BenchmarkDiagnostics(unittest.TestCase):
     def run_comparison(self, baseline, candidate, options=(), *, same_binary=False):
         completed = [SimpleNamespace(
@@ -347,6 +361,65 @@ class BenchmarkDiagnostics(unittest.TestCase):
                 self.assertIn("available guest clocks", result)
             else:
                 self.assertEqual(result["guest_ticks"], ticks)
+
+    def test_rsp_clock_limit_counts_paired_words_once_per_clock(self):
+        # The third clock is due at tick 5. Both arms issue five words.
+        for ticks in (4, 5):
+            off, on = paired_report(False), paired_report()
+            # A host-only baseline leaves the clock check to the candidate.
+            if ticks == 4:
+                off = rsp_report(False)
+                del off["rsp_blocks"]["issued"]
+            for sample in (off, on):
+                sample["fields"][0]["ticks"] = 3
+                sample["fields"][1]["ticks"] = ticks
+            result = self.run_comparison(off, on, (
+                "--rsp-blocks", "off", "--rsp-blocks", "on",
+            ), same_binary=ticks == 5)
+            if ticks == 4:
+                self.assertIn("available guest clocks", result)
+                continue
+            sample = result["builds"][1]["execution_samples"][0]
+            self.assertEqual(sample["rsp_total_issued"], 5)
+            self.assertEqual(sample["rsp_native_retirement_fraction"], 2 / 5)
+            self.assertEqual(sample["rsp_blocks"], on["rsp_blocks"])
+
+    def test_rsp_pairs_and_their_availability_must_agree(self):
+        options = ("--arg=--rsp-block-stats",)
+        other = paired_report(False)
+        other["rsp_blocks"]["issue_pairs"] = 1
+        self.assertIn("issue_pairs differs", self.run_comparison(paired_report(), other, options))
+        old = paired_report(False)
+        del old["rsp_blocks"]["block_words"], old["rsp_blocks"]["issue_pairs"]
+        self.assertEqual(self.run_comparison(old, paired_report(), options)["guest_ticks"], 200)
+        self.assertIn("issue_pairs changed", self.run_comparison(
+            old, paired_report(), options, same_binary=True,
+        ))
+        # Losing both counters does not buy older reports extra host clocks.
+        old = paired_report()
+        del old["rsp_blocks"]["block_words"], old["rsp_blocks"]["issue_pairs"]
+        self.assertIn("inconsistent RSP", self.run_comparison(paired_report(), old, options))
+
+    def test_rsp_pairs_cannot_hide_missing_or_double_counted_work(self):
+        stats = paired_report()["rsp_blocks"]
+        for key in ("issue_pairs", "block_words"):
+            partial = stats.copy()
+            del partial[key]
+            with self.assertRaisesRegex(ValueError, "schema"):
+                bench.rsp_evidence({"rsp_blocks": partial}, True, "on", False)
+            with self.assertRaisesRegex(ValueError, "integer"):
+                bench.rsp_evidence({"rsp_blocks": dict(stats, **{key: True})}, True, "on", False)
+        for changes in (
+            {"block_words": 5},  # Only two clocks.
+            {"block_words": 3},  # Not enough words for all generated issues and helpers.
+            {"issue_pairs": 1},  # Three committed clocks in two host clocks.
+            {"issue_pairs": 3},  # Too few words.
+            {"interpreted_words": 3},  # A discarded helper still costs a host word.
+            {"issued": dict(generated=1, helpers=2, jumps=0, outside=1)},  # Split a pair.
+            {"issued": dict(generated=1, helpers=2, jumps=1, outside=1)},  # Paired J slot.
+        ):
+            with self.subTest(changes=changes), self.assertRaisesRegex(ValueError, "inconsistent RSP"):
+                bench.rsp_evidence({"rsp_blocks": dict(stats, **changes)}, True, "on", False)
 
     def test_same_executable_cannot_lose_its_rsp_issues_between_rounds(self):
         legacy = rsp_report()
