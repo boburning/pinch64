@@ -5,7 +5,7 @@ import shlex
 import time
 from pathlib import Path
 
-from checkpoint import candidate, record
+from checkpoint import record, refresh
 from common import digest, git, locked, read, save
 
 
@@ -48,7 +48,7 @@ def category_for(args):
     return None
 
 
-def outcome(response):
+def outcome(response, check):
     if not isinstance(response, dict):
         return "unknown"
     # Some clients send only terminal text. Never parse it as status, even
@@ -58,18 +58,30 @@ def outcome(response):
         if not isinstance(response["metadata"], dict):
             return "unknown"
         fields.append(response["metadata"])
-    if any(item.get(key) is True for item in fields
-           for key in ("interrupted", "timed_out", "timedOut")):
+    flags = [item[key] for item in fields for key in ("interrupted", "timed_out", "timedOut")
+             if key in item]
+    if any(flag is True for flag in flags):
         return "interrupted"
+    if any(flag is not False for flag in flags):
+        return "unknown"
+    sessions = [item[key] for item in fields for key in ("session_id", "sessionId")
+                if key in item]
+    live = any(value is not None for value in sessions)
+    if live:
+        for value in sessions:
+            if not ((type(value) is int and value >= 0) or
+                    (isinstance(value, str) and value.strip())):
+                return "unknown"
+            identity = digest(repr(value).encode())
+            if check.setdefault("process", identity) != identity:
+                return "unknown"
     codes = [item[key] for item in fields for key in ("exit_code", "exitCode")
-             if key in item and item[key] is not None]
-    if codes:
-        if any(type(code) is not int or code != codes[0] for code in codes):
+             if key in item]
+    if any(code is not None for code in codes):
+        if live or any(type(code) is not int or code != codes[0] for code in codes):
             return "unknown"
         return "failed" if codes[0] else "passed"
-    if any(item.get(key) is not None for item in fields for key in ("session_id", "sessionId")):
-        return "running"
-    return "unknown"
+    return "running" if live else "unknown"
 
 
 def check_key(cwd, args):
@@ -92,6 +104,15 @@ def wrapper_args(command):
     return args[1:]
 
 
+def begin(repo, obj, key, kind, call, turn, **extra):
+    checks = obj.setdefault("checks", {})
+    original = refresh(repo, obj)
+    checks[key] = dict(version=2, kind=kind, status="running", input=original,
+                       time=time.time(), call=call, turn=turn, **extra)
+    if len(checks) > 48:
+        del checks[min(checks, key=lambda k: checks[k]["time"])]
+
+
 def observe(repo, payload):
     tool = payload["tool_name"]
     before = payload["hook_event_name"] == "PreToolUse"
@@ -108,39 +129,48 @@ def observe(repo, payload):
     with locked(repo.home):
         path = record(repo, payload["session_id"])
         obj = read(path)
-        if wrapper:
-            key = check_key(cwd, wrapper)
-            call = payload["tool_use_id"]
-            pending = obj.setdefault("wrappers", {})
-            if before:
-                pending[key] = {"call": call, "turn": turn}
-            elif pending.get(key, {}).get("call") == call:
-                pending.pop(key)
-            for check in obj.get("checks", {}).values():
-                if check.get("wrapper") == call and check["turn"] == turn and not before:
-                    check["observed"] = True
-        elif edit:
+        if edit:
             obj["edit_turn"] = turn
-        else:
-            key = check_key(cwd, shlex.split(command))
-            checks = obj.setdefault("checks", {})
-            prior = checks.get(key, {})
-            call = payload["tool_use_id"]
-            if before:
-                result = "running"
-            elif prior.get("call") != call:
+            if obj.get("checks"):
+                refresh(repo, obj)
+            save(path, obj)
+            return
+        call = payload["tool_use_id"]
+        if not all(isinstance(value, str) and value for value in (turn, call)):
+            return
+        key = check_key(cwd, wrapper or shlex.split(command))
+        if before:
+            # Remember superseded calls too. A replayed start is not a new execution.
+            seen = obj.setdefault("starts", [])
+            identity = digest((turn + "\0" + call).encode())
+            prior = obj.get("checks", {}).get(key, {})
+            if identity in seen or (prior.get("turn"), prior.get("call")) == (turn, call):
                 return
-            else:
-                result = outcome(payload.get("tool_response"))
-                if category == "negative control":
+            obj["starts"] = seen[-95:] + [identity]
+        if wrapper:
+            pending = obj.setdefault("wrappers", {})
+            token = {"call": call, "turn": turn}
+            if before:
+                pending[key] = token
+            elif pending.get(key) == token:
+                pending.pop(key)
+            if not before:
+                for check in obj.get("checks", {}).values():
+                    if (check.get("wrapper") == call and check["turn"] == turn
+                            and check.get("wrapper_key") == key):
+                        check["observed"] = True
+        elif before:
+            begin(repo, obj, key, category, call, turn)
+        else:
+            check = obj.get("checks", {}).get(key)
+            if not check or "wrapper" in check or (check["turn"], check["call"]) != (turn, call):
+                return
+            refresh(repo, obj)
+            if check["status"] == "running":
+                result = outcome(payload.get("tool_response"), check)
+                if category == "negative control" and result in ("passed", "failed"):
                     result = "inspect expected mismatch"
-            fingerprint = candidate(repo)
-            if not before and prior["input"] != fingerprint:
-                result = "stale"
-            checks[key] = dict(kind=category, status=result, input=fingerprint,
-                               time=time.time(), call=call, turn=turn)
-            if len(checks) > 48:
-                del checks[min(checks, key=lambda k: checks[k]["time"])]
+                check["status"] = result
         save(path, obj)
 
 
@@ -173,7 +203,11 @@ def completion(repo, payload):
         edited = obj.get("edit_turn") == turn
         explicit = [c for c in checks if c.get("observed") and c["turn"] == turn
                     and c.get("continue_once")]
-        if obj.pop("wrappers", None) or explicit:
+        pending = obj.get("wrappers", {})
+        completed = [key for key, token in pending.items() if token["turn"] == turn]
+        if completed or explicit:
+            for key in completed:
+                del pending[key]
             for check in explicit:
                 check.pop("continue_once")
             save(path, obj)
@@ -181,10 +215,11 @@ def completion(repo, payload):
             return {}
         if not edited and not any(check["turn"] == turn for check in checks):
             return {}
-        current = candidate(repo)
+        current = refresh(repo, obj)
+        save(path, obj)
         outstanding = set()
         for check in checks:
-            status = check["status"] if current == check["input"] else "stale"
+            status = check["status"]
             if status != "passed":
                 outstanding.add(check["kind"] + " " + status)
         notes = obj.get("notes", {})

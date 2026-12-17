@@ -65,23 +65,35 @@ def staging(repo, cwd, args):
     if not cwd.is_relative_to(repo.root):
         return OUTSIDE
     paths = []
+    external = dry_run = False
     all_paths = update = force = literal = False
-    for arg in args:
+    options = iter(args)
+    for arg in options:
         if not literal and arg == "--":
             literal = True
         elif not literal and arg.startswith("-"):
             if arg.startswith("--"):
+                if arg in ("--dry-run", "--no-dry-run"):
+                    dry_run = arg == "--dry-run"
                 all_paths |= arg == "--all"
                 update |= arg == "--update"
                 force |= arg == "--force"
-                if arg.startswith("--pathspec-from-file"):
-                    return "Check staging paths from the external pathspec for private inputs."
+                if arg == "--pathspec-from-file":
+                    next(options, None)  # The filename itself can be "-n".
+                    external = True
+                elif arg.startswith("--pathspec-from-file="):
+                    external = True
             else:
+                dry_run |= "n" in arg
                 all_paths |= "A" in arg
                 update |= "u" in arg
                 force |= "f" in arg
         else:
             paths.append(arg)
+    if dry_run:
+        return None
+    if external:
+        return "Check staging paths from the external pathspec for private inputs."
     if not paths and not (all_paths or update):
         return None
     for target in paths:
@@ -149,12 +161,27 @@ def simple(repo, cwd, words):
     return None
 
 
-# Preserve quoted/escaped text while removing comments and descriptor prefixes
-# before shlex loses the distinction between "2026 >log" and "2>log".
+# Identify operators before removing quotes. A quoted or escaped operator
+# is just a word. Discard only descriptors directly attached to redirects.
 SHELL_PARTS = re.compile(
-    r"""(?P<quoted>\\.|'[^']*'|"(?:[^"\\]|\\.)*")"""
-    r"""|(?<![^\s;&|])(?:\#.*|[0-9]+(?=[<>]))"""
+    r"""(?P<skip>[ \t]+|\#.*|[0-9]+(?=[<>]))"""
+    r"""|(?P<operator>&>>|&>|>>|>\||>&|<&|&&|\|\||\|&|[;&|<>])"""
+    r"""|(?P<word>(?:\\.|'[^']*'|"(?:[^"\\]|\\.)*"|[^ \t;&|<>'"\\])+)"""
 )
+
+
+def tokens(command):
+    pos = 0
+    while pos < len(command):
+        match = SHELL_PARTS.match(command, pos)
+        if not match:
+            raise ValueError("Unsupported shell quoting")
+        pos = match.end()
+        if match["operator"]:
+            yield True, match["operator"]
+        elif match["word"]:
+            word, = shlex.split(match["word"])
+            yield False, word
 
 
 def inspect(repo, payload):
@@ -173,22 +200,19 @@ def inspect(repo, payload):
             return AMBIGUOUS
         return None
     try:
-        command = SHELL_PARTS.sub(lambda part: part["quoted"] or "", command)
-        lexer = shlex.shlex(command, posix=True, punctuation_chars=";&|<>")
-        lexer.whitespace_split = True
-        lexer.commenters = ""
-        tokens = list(lexer)
+        stream = iter(list(tokens(command)))
     except ValueError:
         return AMBIGUOUS
     # Keep shell redirects out of Git pathspecs, including the descriptor in
     # "2>&1". Treat descriptor duplication separately from file destinations.
     words = []
     redirected = None
-    stream = iter(tokens)
-    for token in stream:
-        if token in (">", ">>", "&>", "&>>", "<", ">&", "<&"):
-            target = next(stream, None)
-            if target is None:
+    for operator, token in stream:
+        if not operator:
+            words.append(token)
+        elif token in (">", ">|", ">>", "&>", "&>>", "<", ">&", "<&"):
+            is_operator, target = next(stream, (True, None))
+            if is_operator:
                 return AMBIGUOUS
             if token in (">&", "<&") and (target.isdigit() or target == "-"):
                 continue
@@ -197,13 +221,11 @@ def inspect(repo, payload):
                 if warning == PRIVATE:
                     return warning
                 redirected = redirected or warning
-        elif token in ("&&", "||", ";", "|", "|&", "&"):
+        else:
             if words[:1] == ["cd"] and len(words) == 2:
                 cwd = (cwd / words[1]).resolve()
             warning = simple(repo, cwd, words)
             if warning:
                 return warning
             words = []
-        else:
-            words.append(token)
     return simple(repo, cwd, words) or redirected
