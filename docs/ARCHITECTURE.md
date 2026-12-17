@@ -2542,6 +2542,25 @@ replacement of a valid clean line retains the 41-clock estimate. The
 interleaved timing does not reproduce the measured means for the
 8 KiB conflicts in nemu64-test.
 
+[Accu64 IRB1](https://github.com/rcombs/Accu64/blob/6a09a8d557ec492ae14854cdc2965377d8167a75/docs/qualification/cpu.md#L2339-L2369)
+compares a register copy with an immediate independent SW and reload
+after LW. One more backedge NOP keeps the register loop within one
+Count of the warm spill loop. After subtracting each warm control,
+removing the spill saves 46–49 Count when only the first load misses,
+versus a difference of −1…+2 Count when only the last misses. Across
+32 records the first result implies about three CPU clocks per miss.
+
+Charge those three clocks with a clean RDRAM LW refill, including an
+invalid index, when the next resident instruction is an independent
+SW hitting a different data-cache index. Inspect the selected successor
+after a delay slot. Require both instructions in the kernel I-cache
+and the store aligned, cached and unwatched. Do not fetch, write or
+deliver a future fault. The ordinary SW-to-load interlock still applies.
+The exact split between instructions and extension beyond the measured
+schedule are inferred. [DTI1](https://github.com/rcombs/Accu64/blob/6a09a8d557ec492ae14854cdc2965377d8167a75/docs/qualification/cpu.md#L1812-L1829)
+shows that scanout can reduce the spacing effect. The model has no
+corresponding overlap with a display fetch.
+
 A store that allocates a line also reads the row. In [Accu64 #1490](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/qualification/memory.md#L340-L384)
 an isolated byte store with a clean victim adds 45 CPU clocks both with
 and without an immediate hot load. Use 45 for unknown or changed rows.

@@ -28,6 +28,10 @@ pub(crate) const READ_INTERLOCK: u32 = 1;
 /// even after a miss. An adjacent data access waits for that port.
 pub(crate) const DATA_CACHE_BUSY: u32 = 1;
 
+/// Accu64 IRB1: removing the adjacent independent SW from 32 clean
+/// LW misses saves 46–49 Count after subtracting the warm controls.
+pub(crate) const REFILL_BEFORE_STORE: u32 = 3;
+
 /// Alignment required before the successor can use the data cache.
 /// Left/right merges translate the original byte, even when unaligned.
 pub(crate) fn data_transfer(opcode: u32) -> Option<(crate::Access, u64)> {

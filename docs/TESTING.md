@@ -529,6 +529,18 @@ from bytes and refusal before retirement. The isolated Load Miss
 cases in nemu64-test separately exercise 8 KiB conflicts with VI on
 and off. The nominal model does not qualify refresh-induced tails.
 
+For the [IRB1 spill comparison](https://github.com/rcombs/Accu64/blob/6a09a8d557ec492ae14854cdc2965377d8167a75/docs/qualification/cpu.md#L2339-L2369),
+pair each arm with its own resident control. Sweep both Count half
+phases and all three CPU positions relative to the RCP. Change only
+the first word offset and the number of NOPs on a taken backedge.
+Check the first-only miss saving and offset against the console bands.
+Move the spill one instruction later as a model control. This must
+remove the extra cost on a first miss and have no effect on a last
+miss. The register-minus-spill last-only contrast can fall below the
+matched console band in a full phase sweep. Keep that bound open.
+Exercise a delay slot, a cut inside the stall, byte restore and a
+native exit into a cold line.
+
 The same filter covers dirty refills. Compare both directions of the
 [bank placement test](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/qualification/memory.md#L5-L28)
 at one, eight and 64 lines. Verify the A/B comparison with only the
