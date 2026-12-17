@@ -994,6 +994,26 @@ shorten the wait and host scheduling can extend it. Paused idle time and
 opening a game are excluded. Totals last until the session ends. These
 worker deadlines do not measure display presentation or input latency.
 
+`session.worker_run` describes only the latest uninterrupted stretch of
+positive guest progress. It includes requests without a completed field.
+Pause keeps it available for inspection. Resume, restart, a successful
+state load, a halt or a step without clock progress clears it. The report
+omits it until the first qualifying request. A refused load leaves it intact.
+
+- `requests` counts steps in this stretch. `work_over_period`,
+  `work_over_two_periods` and `work_over_four_periods` count work strictly
+  longer than one, two and four times **that request's** guest period.
+  These counts overlap. A step over four periods contributes to all three.
+- `late_requests` counts late finishes. `late_bursts` counts groups of
+  consecutive late finishes, `longest_late_burst` their maximum length and
+  `consecutive_late` the length still open at the last request. An on-time
+  finish ends a burst. A deadline rebase alone does not. Several fast steps
+  can finish late after one long step.
+- `max_work_ns` and `max_late_ns` are the peaks within this stretch.
+  `max_work_request` and `max_late_request` identify the first occurrence
+  of each with one-based **session** request numbers. Both lateness fields
+  are zero when every step finished on time.
+
 `worker_pacing.guest_ticks` is the guest clock at the report, at 93,750,000
 ticks per guest second. It does not advance while paused and can move back
 on restart or state load. For a paced play interval, take the difference

@@ -1766,6 +1766,7 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     QTRY_VERIFY(visibleFocus(item(window, "reportCloseButton")));
     const auto reopenedReport = QJsonDocument::fromJson(preview->property("text").toString().toUtf8()).object();
     QCOMPARE(reopenedReport.value("session").toObject().value("worker_pacing").toObject(), pacing);
+    QCOMPARE(reopenedReport.value("session").toObject().value("worker_run"), session.value("worker_run"));
     QCOMPARE(reopenedReport.value("session").toObject().value("input_sampling").toObject(), sampling);
     auto *reportSave = item(window, "reportSaveButton");
     auto *reportPicker = window->findChild<QObject *>(QStringLiteral("reportPicker"));
@@ -1816,6 +1817,7 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     const auto homeReport = QJsonDocument::fromJson(player.diagnosticReport(window).toUtf8()).object();
     QVERIFY(!homeReport.value("session").toObject().contains("save_failures"));
     QVERIFY(!homeReport.value("session").toObject().contains("worker_pacing"));
+    QVERIFY(!homeReport.value("session").toObject().contains("worker_run"));
     QVERIFY(!homeReport.value("session").toObject().contains("input_sampling"));
     const auto homeBackend = homeReport.value("backend");
     QVERIFY(homeBackend.isObject());
@@ -2030,6 +2032,7 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     press(captureState);
     QTRY_COMPARE(player.stateResult(), PlayerModel::Captured);
     const auto capturedTicks = player.guestTicks();
+    const auto beforeResume = expandedSession.value("worker_pacing").toObject().value("requests").toInteger();
     press(closeProgress);
     press(resume);
     QTRY_COMPARE(player.phase(), PlayerModel::Playing);
@@ -2041,6 +2044,14 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     QTest::keyClick(window, Qt::Key_Escape);
     QTRY_COMPARE(player.phase(), PlayerModel::Paused);
     QVERIFY(player.guestTicks() > capturedTicks);
+    const auto afterResume = QJsonDocument::fromJson(player.diagnosticReport(window).toUtf8())
+                                 .object().value("session").toObject();
+    const auto resumedRequests = afterResume.value("worker_pacing").toObject().value("requests").toInteger();
+    QVERIFY(resumedRequests > beforeResume);
+    const auto run = afterResume.value("worker_run").toObject();
+    QCOMPARE(run.value("requests").toInteger(), resumedRequests - beforeResume);
+    QVERIFY(run.value("max_work_request").toInteger() > beforeResume);
+    QVERIFY(run.value("max_work_request").toInteger() <= resumedRequests);
     press(progressButton);
     QTRY_VERIFY(visibleFocus(closeProgress));
     press(loadState);
@@ -2049,6 +2060,7 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     QCOMPARE(player.guestTicks(), capturedTicks);
     const auto restoredReport = QJsonDocument::fromJson(player.diagnosticReport(window).toUtf8()).object();
     verifyGuestVulkan(restoredReport);
+    QVERIFY(!restoredReport.value("session").toObject().contains("worker_run"));
     verifyNativeCpu(restoredReport.value("session").toObject().value("native_cpu"), false);
     press(closeProgress);
     press(resume);
@@ -2741,6 +2753,30 @@ void Workflow::restartGame()
     const auto pausedCpu = pausedSession.value("native_cpu");
     verifyNativeCpu(pausedCpu, true);
     const auto measured = pausedSession.value("worker_window").toObject();
+    const auto firstRun = pausedSession.value("worker_run").toObject();
+    const auto totals = pausedSession.value("worker_pacing").toObject();
+    QCOMPARE(firstRun.value("requests"), totals.value("requests"));
+    QCOMPARE(firstRun.value("late_requests"), totals.value("late_requests"));
+    QCOMPARE(firstRun.value("max_late_ns"), totals.value("max_late_ns"));
+    QVERIFY(firstRun.value("max_work_ns").toInteger() > 0);
+    QVERIFY(firstRun.value("max_work_ns").toInteger() <= totals.value("work_ns").toInteger());
+    const auto late = firstRun.value("late_requests").toInteger();
+    const auto peak = firstRun.value("max_late_request").toInteger(-1);
+    QVERIFY(peak >= 0 && peak <= totals.value("requests").toInteger());
+    QCOMPARE(peak > 0, late > 0);
+    const auto consecutive = firstRun.value("consecutive_late").toInteger(-1);
+    QVERIFY(consecutive >= 0 && consecutive <= firstRun.value("longest_late_burst").toInteger());
+    for (const auto *key : {"late_bursts", "longest_late_burst"}) {
+        const auto count = firstRun.value(QLatin1StringView(key)).toInteger(-1);
+        QVERIFY(count >= 0 && count <= late);
+        QCOMPARE(count > 0, late > 0);
+    }
+    auto bound = firstRun.value("requests").toInteger();
+    for (const auto *key : {"work_over_period", "work_over_two_periods", "work_over_four_periods"}) {
+        const auto count = firstRun.value(QLatin1StringView(key)).toInteger(-1);
+        QVERIFY(count >= 0 && count <= bound);
+        bound = count;
+    }
     QVERIFY(measured.value("guest_ns").toInteger() >= 1000000000);
     QVERIFY(measured.value("work_ns").toInteger() > 0);
     QVERIFY(measured.value("sustained_over_budget").isBool());
@@ -2767,6 +2803,7 @@ void Workflow::restartGame()
     QCOMPARE(player.pending(), PlayerModel::None);
     QCOMPARE(player.guestTicks(), pausedTicks);
     QCOMPARE(readSave(), expectedSave);
+    QCOMPARE(sessionDiagnostic().value("worker_run").toObject(), firstRun);
     QVERIFY(player.hasState());
     QCOMPARE(sessionDiagnostic().value("native_cpu"), pausedCpu);
 
@@ -2795,6 +2832,7 @@ void Workflow::restartGame()
     QCOMPARE(player.pending(), PlayerModel::None);
     const auto restartedSession = sessionDiagnostic();
     QVERIFY(restartedSession.value("worker_window").isUndefined());
+    QVERIFY(!restartedSession.contains("worker_run"));
     QCOMPARE(guestTicks(restartedSession).toInteger(-1), qint64(0));
     verifyNativeCpu(restartedSession.value("native_cpu"), false);
     QCOMPARE(player.guestTicks(), qulonglong(0));
@@ -2815,6 +2853,9 @@ void Workflow::restartGame()
     QVERIFY(restartedTicks > 0);
     const auto continuedSession = sessionDiagnostic();
     QCOMPARE(guestTicks(continuedSession).toInteger(-1), qint64(restartedTicks));
+    const auto continuedRequests = continuedSession.value("worker_pacing").toObject().value("requests").toInteger();
+    QCOMPARE(continuedSession.value("worker_run").toObject().value("requests").toInteger(),
+             continuedRequests - totals.value("requests").toInteger());
     const auto restartedCpu = continuedSession.value("native_cpu");
     verifyNativeCpu(restartedCpu, true, true);
     press(progress);

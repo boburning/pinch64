@@ -277,6 +277,23 @@ QString PlayerModel::diagnosticReport(QQuickWindow *window) const
             {QStringLiteral("requested_wait_ns"), qint64(pacing.requestedWaitNs)},
             {QStringLiteral("elapsed_wait_ns"), qint64(pacing.elapsedWaitNs)},
         });
+        const auto &run = m_view.workerRun;
+        if (run.requests != 0) {
+            session.insert(QStringLiteral("worker_run"), QJsonObject{
+                {QStringLiteral("requests"), qint64(run.requests)},
+                {QStringLiteral("work_over_period"), qint64(run.workOverPeriod)},
+                {QStringLiteral("work_over_two_periods"), qint64(run.workOverTwoPeriods)},
+                {QStringLiteral("work_over_four_periods"), qint64(run.workOverFourPeriods)},
+                {QStringLiteral("max_work_ns"), qint64(run.maxWorkNs)},
+                {QStringLiteral("max_work_request"), qint64(run.maxWorkRequest)},
+                {QStringLiteral("late_requests"), qint64(run.lateRequests)},
+                {QStringLiteral("late_bursts"), qint64(run.lateBursts)},
+                {QStringLiteral("consecutive_late"), qint64(run.consecutiveLate)},
+                {QStringLiteral("longest_late_burst"), qint64(run.longestLateBurst)},
+                {QStringLiteral("max_late_ns"), qint64(run.maxLateNs)},
+                {QStringLiteral("max_late_request"), qint64(run.maxLateRequest)},
+            });
+        }
         const auto sampling = [](const PinchInputSampling &source) {
             return QJsonObject{
                 {QStringLiteral("samples"), qint64(source.samples)},
