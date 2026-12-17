@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use crate::cartridge::ParallelSave;
-use crate::cop0::{Cop0, Cop0Move, OperatingMode};
+use crate::cop0::{Cop0, Cop0Move, OperatingMode, PendingWatch};
 use crate::cop1::{
     Computation, Cop1Binary, Cop1Condition, Cop1MemoryOp, Cop1Transfer, Cop1TransferKind,
     Cop1Unary, TransferResult,
@@ -211,12 +211,37 @@ impl Machine {
             if self.cop0.as_ref().is_some_and(Cop0::tlb_shut_down) {
                 break ExecutionExit::TlbShutdown;
             }
+            // A postponed watch is taken at the first boundary with EXL
+            // clear, before that instruction issues. Step until then.
+            // Like an interrupt, it waits out a displaced slot word.
+            let displaced = self.displaced_slot();
+            let watch_pending = match self.cop0.as_mut() {
+                Some(cop0) if cop0.watch_pending.is_some() => {
+                    if !cop0.exception_level()
+                        && !displaced
+                        && let Some(watch) = cop0.watch_pending.take()
+                    {
+                        cop0.enter_general_exception(&self.cpu, 23);
+                        self.cpu.pc = cop0.general_vector();
+                        self.flush_cpu_pipeline();
+                        break ExecutionExit::WatchpointDelivered {
+                            address: watch.address,
+                            access: if watch.store {
+                                Access::Store
+                            } else {
+                                Access::Load
+                            },
+                        };
+                    }
+                    true
+                }
+                _ => false,
+            };
             // A newly unmasked request leaves one ordinary successor.
             // Keep it out of every batch, including a jump's resume PC.
             let deferred = self.cpu_stall.is_some_and(|s| s.interrupt_delay);
             // A displaced slot word also holds a ready interrupt back.
-            let displaced = self.displaced_slot();
-            let may_batch = !INTEGER_IR && !deferred && !displaced;
+            let may_batch = !INTEGER_IR && !deferred && !displaced && !watch_pending;
             // Evaluating every RCP source is costly; skip it when COP0 would
             // ignore the line anyway.
             let rcp_interrupt = self
@@ -4563,9 +4588,18 @@ impl Machine {
         else {
             return Ok(());
         };
-        if cop0.exception_level() || displaced {
-            // NEC §6.4.17 postpones delivery at EXL. No deferred state is modeled.
+        if displaced {
+            // A displaced slot word has no modeled Watch delivery.
             return Err(ExecutionExit::UnsupportedAddress { address, access });
+        }
+        if cop0.exception_level() {
+            // NEC §6.4.17 postpones delivery at EXL. The access proceeds and
+            // the first match waits for EXL to clear (Accu64 ID 9).
+            cop0.watch_pending.get_or_insert(PendingWatch {
+                address,
+                store: access == Access::Store,
+            });
+            return Ok(());
         }
         cop0.enter_general_exception(&self.cpu, 23);
         self.cpu.pc = cop0.general_vector();

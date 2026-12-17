@@ -414,15 +414,23 @@ IP0 and IP1 while preserving the remaining Cause fields.
 WatchLo enables read and write matches independently and selects a physical
 eight-byte block. WatchHi retains its low four bits for readback. Enabling
 a match requires WatchHi to be zero because the VR4300 physical address
-ends at bit 31. Data address and TLB faults take priority. A match precedes
-data cache, RAM, and device effects, leaves BadVAddr alone, and delivers
+ends at bit 31. Data address and TLB faults take priority. With EXL clear,
+a match precedes data cache, RAM, and device effects, leaves BadVAddr alone, and delivers
 Cause code 23 to the active general exception vector. EPC and BD follow
 the normal exception rules. Instruction fetch and CACHE do not match.
 The COP0 register and exception state are already part of snapshots.
 NEC U10504EJ7V0UM00 §§6.3.8, 6.4.3 and 6.4.17 define these fields and
 effects. The comparator at the pinned ares revision exposes the fields
-but does not check CPU memory accesses for Watch. A matching access with
-EXL set stops before effects because postponed delivery is not modeled.
+but does not check CPU memory accesses for Watch. With EXL set, a matching
+access takes effect and its Watch is postponed. Cause gains no pending bit.
+The first postponed match is part of COP0 state. It is taken before the
+first instruction that issues with EXL clear, ahead of an interrupt that is
+eligible there and of that instruction's fetch faults. It stays pending if
+WatchLo is disarmed. The RDP draw window refuses to open, step or project an
+idle loop while one is pending. Batches also stay off as a precaution,
+although no batch can clear EXL or match a watch. Accu64 ID 9 measures the
+MTC0 Status path on the console. Delivery at an ERET target, the choice of
+the first match and the priorities follow NEC §6.4.17 or are inferred.
 
 DMFC0 zero-extends the 32-bit Status and Cause values. MFC0 sign-extends
 them. Both write widths accept the same implemented fields and ignore
@@ -1229,10 +1237,11 @@ Random still follows the retirement sequence above. Doubleword moves
 of Index and PageMask and DMTC0 to Wired stop as unsupported.
 
 The in-memory snapshot includes the COP0 state. Its fingerprint uses the
-M0 field order with tag `pinch64/kernel-test-state/v19` plus a zero byte and
+M0 field order with tag `pinch64/kernel-test-state/v20` plus a zero byte and
 appends BadVAddr (u64), Status (u32), Cause (u32), EPC and ErrorEPC
 (u64 each), Count offset (u32), Compare (u32), WatchLo (u32),
-WatchHi and PErr (one byte each), the COP0 write latch (u64), HI (u64) and LO
+WatchHi (one byte), the postponed Watch (one byte: 0 none, 1 load, 2 store,
+then its address as u64 when present), PErr (one byte), the COP0 write latch (u64), HI (u64) and LO
 (u64), all big-endian. The offset is relative to the low
 32 bits of floor(ticks / 2), the guest time in nominal ticks. The TLB follows with Index (u32), Random,
 Wired and any pending Wired value (one byte each, pending absent as ff),
@@ -1290,7 +1299,7 @@ PC. The reference follows the NEC definitions for those differences.
 
 Snapshots share the test ROM and include the CPU state and RAM. The
 diagnostic fingerprint uses the kernel field order with the distinct
-`pinch64/bootstrap-test-state/v5` tag and the ROM bytes appended in
+`pinch64/bootstrap-test-state/v6` tag and the ROM bytes appended in
 address order.
 
 ### Cartridge IPL3 handoff
@@ -4333,7 +4342,7 @@ outstanding texture service and ordered SYNC_FULL deadlines, host command
 capture, RDP output mode and submission stage, RDP state record and TMEM,
 hidden RDRAM, and cartridge SI, AI, VI and save state when present. The
 fingerprint uses the kernel test field order with the installed RAM (4 MiB,
-or 8 MiB with the Expansion Pak) and tag `pinch64/cartridge-test-state/v55`
+or 8 MiB with the Expansion Pak) and tag `pinch64/cartridge-test-state/v56`
 plus a zero byte. After the Count offset, insert the divider origin
 (BE u64, initially zero). The offset now names Count at that origin.
 A cold cartridge Count write sets it to the written value and the origin

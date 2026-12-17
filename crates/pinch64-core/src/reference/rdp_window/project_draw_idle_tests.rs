@@ -492,3 +492,98 @@ fn a_count_sample_waits_for_publication_before_an_instruction_refill() {
         assert_eq!(ready.cpu.gpr[9], 0);
     }
 }
+
+fn pending_draw_setup(start: u64, pair: &[u32], microcode: &[u32]) -> Machine {
+    let program: Vec<_> = pair.iter().copied().flat_map(u32::to_be_bytes).collect();
+    let mut machine =
+        Machine::load_kernel_test_program(PhysicalAddress(0x1000), BRANCH, &program).unwrap();
+    machine.cop0.as_mut().unwrap().config |= 1;
+    machine.cpu.gpr[3] = 0xffff_ffff_8000_3000;
+    assert_eq!(
+        machine
+            .run(RunRequest {
+                stop_at: None,
+                instruction_budget: 2,
+                event_at: None,
+            })
+            .retired,
+        2
+    );
+    assert_eq!(machine.cpu.pc, BRANCH);
+
+    machine.cpu.time = GuestTime::from_ticks(start);
+    let mut vi = crate::vi::Vi::cartridge(false);
+    vi.write(0, 2);
+    vi.write(3, 2);
+    vi.write(6, 525);
+    vi.write(8, 3093);
+    vi.write(10, 0x0002_0008);
+    assert_eq!(vi.next_line_tick(), FIRST_VI_LINE);
+    machine.vi = Some(vi);
+
+    let mut rsp = Rsp::default();
+    rsp.enable_cpu_clock();
+    for (index, word) in microcode.iter().copied().enumerate() {
+        assert!(rsp.write_local_word(PhysicalAddress(0x0400_1000 + 4 * index as u32), word));
+    }
+    assert!(rsp.write_reg(PhysicalAddress(0x0404_0010), 1));
+    machine.rsp = Some(rsp);
+
+    for (index, byte) in SECOND_RECTANGLE
+        .into_iter()
+        .flat_map(u32::to_be_bytes)
+        .enumerate()
+    {
+        machine
+            .record_test_write(PhysicalAddress(40 + index as u32), byte)
+            .unwrap();
+    }
+    machine.dp = Some(Dpc::default());
+    assert!(machine.set_rdp_output(RdpOutput::Host));
+    let dpc = machine.dp.as_mut().unwrap();
+    let commands: [[u32; 2]; 5] = [
+        [0x3f10_001f, 0x3000],      // RGBA16 32-pixel color image.
+        [0x2d00_0000, 0x0007_c010], // Scissor extent.
+        [0x2f30_0000, 0],           // Fill cycle.
+        [0x3700_0000, 0xf801_f801], // Fill red.
+        [0x3600_4004, 0],           // Fill through (1, 1).
+    ];
+    let fetch = |address: u32, _: bool| {
+        let words = commands.get(address as usize / 8)?;
+        Some(std::array::from_fn(|i| words[i / 4].to_be_bytes()[i % 4]))
+    };
+    assert!(dpc.write(0, 0, machine.cpu.time, fetch, Submitter::Rsp.into(), None));
+    assert!(dpc.write(4, 40, machine.cpu.time, fetch, Submitter::Rsp.into(), None));
+    assert!(machine.can_extend_pending_draw());
+    machine
+}
+
+#[test]
+fn a_postponed_watch_keeps_the_draw_window_closed() {
+    let mut machine = pending_draw_setup(
+        36,
+        &[IDLE_BRANCH, 0, 0x4085_6000, 0x2413_0007, IDLE_BRANCH, 0],
+        &[IDLE_BRANCH, 0],
+    );
+    // mtc0 a1, Status would clear EXL, and the next word is the Watch site.
+    let status = machine.cop0.as_ref().unwrap().status;
+    machine.cpu.gpr[5] = u64::from(status);
+    machine.cop0.as_mut().unwrap().status = status | 2;
+    machine.cop0.as_mut().unwrap().watch_pending = Some(crate::cop0::PendingWatch {
+        address: VirtualAddress(0xffff_ffff_a000_2014),
+        store: true,
+    });
+    machine.cpu.pc = VirtualAddress(BRANCH.0 + 8);
+    assert!(!machine.can_extend_pending_draw());
+    assert!(!machine.can_step_with_draw_pending());
+    let capture = machine.take_rdp_commands().unwrap();
+    assert_eq!(capture.commands.len(), 5);
+    let targets = std::slice::from_ref(&FRAMEBUFFER);
+    let progress = machine.advance_pending_draw(3, targets, |_, _: &Range<usize>| false);
+    assert_eq!(progress.retired, 0);
+    assert!(machine.cop0.as_ref().unwrap().watch_pending.is_some());
+    assert!(
+        machine.cpu.gpr[19] != 7,
+        "draw window executed the Watch site without delivering the postponed Watch"
+    );
+}

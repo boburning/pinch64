@@ -38,6 +38,7 @@ fn load(program: &[u32]) -> Machine {
             *dst = word.to_be_bytes();
         }
     }
+    image[0x2010..0x2014].copy_from_slice(&0x1357_9bdfu32.to_be_bytes());
     image[0x2014..0x2018].copy_from_slice(&0x8142_5364u32.to_be_bytes());
     image[0x3234..0x3238].copy_from_slice(&0x8142_5364u32.to_be_bytes());
     Machine::load_kernel_test_program(PhysicalAddress(0), VirtualAddress(ENTRY), &image).unwrap()
@@ -211,28 +212,105 @@ fn fetch_and_cache_ignore_watch_even_with_both_enables() {
     assert_eq!(machine.observe_cpu().register(2), Some(42));
 }
 
+// Accu64 ID 9 (cpu.md "VR4300 WatchLo exceptions and RSP bypass"): with EXL
+// set, the watched store takes effect without a trap and Cause bit 22 stays
+// clear. Clearing EXL with MTC0 Status takes Watch at the next instruction,
+// which does not execute.
+const EXL_STORE: [u32; 7] = [
+    0xac82_2014, // sw v0, $2014(a0): watched, takes effect under EXL
+    0x8c83_2014, // lw v1, $2014(a0): the watch is write-only
+    0x4010_6800, // mfc0 s0, Cause
+    0x4011_6000, // mfc0 s1, Status
+    0x2412_0003, // addiu s2, zero, 3
+    0x4080_6000, // mtc0 zero, Status: clears EXL
+    0x2413_0007, // addiu s3, zero, 7: Watch is taken here
+];
+
+fn exl_store_setup() -> Vec<u32> {
+    [
+        mtc0(18, 0x2011).as_slice(), // physical $2010, writes only
+        &mtc0(12, 2),                // Status.EXL set
+        &[0x3c04_a000, 0x2402_002a], // lui a0, $a000; addiu v0, zero, 42
+    ]
+    .concat()
+}
+
 #[test]
-fn matching_watch_at_exception_level_stops_before_unmodeled_defer() {
-    let setup = [
-        mtc0(18, 0x2013).as_slice(),
-        &mtc0(12, 2), // Status.EXL set
-        &[0x3c04_a000, 0x2402_002a],
+fn watch_at_exception_level_lets_the_access_finish_and_traps_once_exl_clears() {
+    let setup = exl_store_setup();
+    let mut machine = load(&[setup.as_slice(), &EXL_STORE].concat());
+    let pc = prime(&mut machine, &setup);
+    let site = pc + 4 * 6;
+    let armed = machine.snapshot();
+    let mut digest = None;
+    for _ in 0..2 {
+        assert_eq!(run(&mut machine, 2).retired, 2);
+        assert_eq!(machine.observe_word(PhysicalAddress(0x2014)), Some(42));
+        assert_eq!(machine.observe_cpu().register(3), Some(42));
+        // A restore between the match and delivery keeps the postponed Watch.
+        let pending = machine.snapshot();
+        assert!(digest.is_none_or(|digest| digest == machine.state_digest()));
+        digest = Some(machine.state_digest());
+        for _ in 0..2 {
+            assert_eq!(
+                run(&mut machine, 8),
+                RunReport {
+                    exit: ExecutionExit::WatchpointDelivered {
+                        address: VirtualAddress(0xffff_ffff_a000_2014),
+                        access: Access::Store,
+                    },
+                    retired: 4,
+                }
+            );
+            let cpu = machine.observe_cpu();
+            assert_eq!(cpu.pc, VirtualAddress(GENERAL));
+            assert_eq!(cpu.register(16).map(|cause| cause & 0x0040_007c), Some(0));
+            assert_eq!(cpu.register(17), Some(2)); // still at EXL after the store
+            assert_eq!(cpu.register(18), Some(3));
+            assert_eq!(cpu.register(19), Some(0)); // the site did not execute
+            expect_handler(&mut machine, 23 << 2, site);
+            assert_eq!(run(&mut machine, 1).retired, 1);
+            assert_eq!(machine.observe_cpu().register(19), Some(7));
+            machine.restore(&pending);
+        }
+        machine.restore(&armed);
+    }
+}
+
+#[test]
+fn a_postponed_watch_is_taken_at_the_eret_target() {
+    // NEC §6.4.17 holds the Watch until EXL clears; ERET clears it too.
+    // Accu64 measures only the MTC0 Status path, so this case is inferred.
+    let setup = exl_store_setup();
+    let target = ENTRY + 4 * (setup.len() as u64 + 6);
+    let program = [
+        setup.as_slice(),
+        &[
+            0xac82_2014,                                  // sw v0, $2014(a0)
+            0x3c05_0000 | (target >> 16) as u32 & 0xffff, // lui a1, target
+            0x34a5_0000 | (target as u32 & 0xffff),       // ori a1, a1, target
+            0x40a5_7000,                                  // mtc0 a1, EPC
+            0,
+            0x4200_0018, // eret
+            0x2413_0007, // addiu s3, zero, 7: Watch is taken here
+        ],
     ]
     .concat();
-    let mut machine = load(&[setup.as_slice(), &[0xac82_2014]].concat());
+    let mut machine = load(&program);
     prime(&mut machine, &setup);
-    let before = machine.state_digest();
     assert_eq!(
-        run(&mut machine, 1),
+        run(&mut machine, 8),
         RunReport {
-            exit: ExecutionExit::UnsupportedAddress {
+            exit: ExecutionExit::WatchpointDelivered {
                 address: VirtualAddress(0xffff_ffff_a000_2014),
                 access: Access::Store,
             },
-            retired: 0,
+            retired: 6,
         }
     );
-    assert_eq!(machine.state_digest(), before);
+    assert_eq!(machine.observe_word(PhysicalAddress(0x2014)), Some(42));
+    assert_eq!(machine.observe_cpu().register(19), Some(0));
+    expect_handler(&mut machine, 23 << 2, target);
 }
 
 #[test]
@@ -302,4 +380,42 @@ fn bootstrap_watch_executes_the_supplied_general_handler() {
     assert_eq!(machine.observe_cpu().register(9), Some(reset + 24));
     assert_eq!(machine.observe_cpu().register(10), Some(0x0040_0002));
     assert_eq!(machine.observe_word(PhysicalAddress(0x2014)), Some(42));
+}
+
+#[test]
+fn the_first_postponed_match_names_the_watch() {
+    // Inferred from NEC §6.4.17: Accu64 ID 9 measures one store only.
+    // A load and a later store both complete at EXL; the load is reported.
+    let setup = [
+        mtc0(18, 0x2013).as_slice(), // physical $2010, reads and writes
+        &mtc0(12, 2),                // Status.EXL set
+        &[0x3c04_a000, 0x2402_002a], // lui a0, $a000; addiu v0, zero, 42
+    ]
+    .concat();
+    let program = [
+        setup.as_slice(),
+        &[
+            0x8c83_2010, // lw v1, $2010(a0): first match
+            0xac82_2014, // sw v0, $2014(a0): second match
+            0x4080_6000, // mtc0 zero, Status
+            0x2413_0007, // addiu s3, zero, 7: Watch is taken here
+        ],
+    ]
+    .concat();
+    let mut machine = load(&program);
+    let pc = prime(&mut machine, &setup);
+    assert_eq!(
+        run(&mut machine, 8),
+        RunReport {
+            exit: ExecutionExit::WatchpointDelivered {
+                address: VirtualAddress(0xffff_ffff_a000_2010),
+                access: Access::Load,
+            },
+            retired: 3,
+        }
+    );
+    assert_eq!(machine.observe_cpu().register(3), Some(0x1357_9bdf)); // the load finished
+    assert_eq!(machine.observe_word(PhysicalAddress(0x2014)), Some(42));
+    assert_eq!(machine.observe_cpu().register(19), Some(0));
+    expect_handler(&mut machine, 23 << 2, pc + 12);
 }
