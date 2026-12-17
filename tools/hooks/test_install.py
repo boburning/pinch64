@@ -44,6 +44,22 @@ class Clone(unittest.TestCase):
 
 
 class Install(Clone):
+    def test_fresh_worktree_has_discovery_directory_without_local_config(self):
+        # Exercise the checked-in layout independently of Codex and the user's clone.
+        marker = Path(".codex/.gitignore")
+        (self.root / marker.parent).mkdir()
+        (self.root / marker).write_bytes((SOURCE.parents[1] / marker).read_bytes())
+        self.git("add", ".codex")
+        self.git("commit", "-qm", "Track discovery directory")
+        self.manage("install", "--codex")
+        self.assertEqual(self.git("status", "--porcelain"), "")
+        linked = self.root.parent / "fresh"
+        self.git("worktree", "add", "--detach", linked)
+        self.assertTrue((linked / ".codex").is_dir())
+        self.assertFalse((linked / ".codex/hooks.json").exists())
+        self.git("check-ignore", ".codex/hooks.json", cwd=linked)
+        self.assertIn("linked checkout", str(self.fire("SessionStart", cwd=linked)))
+
     def test_manage(self):
         self.manage("install", "--codex")
         self.assertNotIn("unavailable", str(self.fire("SessionStart")))

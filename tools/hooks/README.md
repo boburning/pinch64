@@ -36,7 +36,12 @@ like any local executable.
 
 Restart Codex in a trusted project. Review the exact commands with `/hooks`.
 Confirm the intended sources are present once and trusted, including when
-starting inside a linked worktree. The manager checks file integrity. The
+starting inside a linked worktree. Git checks out `.codex/.gitignore` so
+Codex can discover the main checkout's hooks without copying the generated
+configuration. For older revisions or sparse checkouts missing that directory,
+run `mkdir -p .codex` at the worktree root before starting Codex.
+
+The manager checks file integrity. The
 client owns trust and can skip changed definitions. No approval applies to
 future code automatically.
 

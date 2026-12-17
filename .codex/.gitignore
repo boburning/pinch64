@@ -1,0 +1,3 @@
+# Keep .codex present in fresh worktrees so Codex discovers the main
+# checkout's optional hooks. The generated configuration stays local.
+/hooks.json
