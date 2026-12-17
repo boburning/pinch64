@@ -2683,6 +2683,30 @@ fn poll_input_follows_reads_and_keeps_the_failed_request() {
         );
         assert_eq!(r["fields"][0]["polls"][0], *first);
     }
+    #[cfg(feature = "native-cpu")]
+    {
+        // Exhaustion prevents the next request from starting an interval.
+        let file = scratch.file("short.poll", format!("{header}end 2\n").as_bytes());
+        let (out, r) = run_json(
+            &rom,
+            &[
+                "--fields",
+                "3",
+                "--poll-input",
+                file.to_str().unwrap(),
+                "--engine",
+                "native",
+                "--cpu-interval",
+                "stop:1",
+            ],
+        );
+        assert_eq!(out.status.code(), Some(1));
+        assert_eq!(r["input"]["consumed"], 2);
+        assert_eq!(
+            r["execution"]["interval"],
+            serde_json::json!({"after_request": 1, "policy": "stop", "status": "not_reached"})
+        );
+    }
     for invalid in [
         text.replace("poll-input-v1\n", ""),
         text.replace("start boot", "start boot expansion-pak"),

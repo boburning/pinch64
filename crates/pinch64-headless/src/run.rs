@@ -565,15 +565,15 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                 session.enable_rdp_draws();
             }
         }
-        #[cfg(feature = "native-cpu")]
-        if let Some(interval) = options.cpu_interval.filter(|i| i.after_request == index) {
-            interval_start = Some(interval.begin(native.as_mut().expect("native engine required")));
-        }
         if by_poll && script.as_ref().and_then(Script::end) == Some(cursor) {
             poll_error = Some(format!(
                 "request {index}: poll input exhausted at sample {cursor}"
             ));
             break;
+        }
+        #[cfg(feature = "native-cpu")]
+        if let Some(interval) = options.cpu_interval.filter(|i| i.after_request == index) {
+            interval_start = Some(interval.begin(native.as_mut().expect("native engine required")));
         }
         if options.controller_polls {
             session.begin_controller_polls();
