@@ -20,6 +20,7 @@ fn warm(words: [u32; 7]) -> (Machine, NativeCpu) {
     payload.extend(words);
     let mut machine = boot_payload(&payload);
     machine.cpu.gpr[15] = 8195;
+    machine.cpu.gpr[14] = 0xffff_ffff_8000_2000;
     machine.cpu.gpr[12] = 0;
     machine.cop0.as_mut().unwrap().status = 1 << 29; // CU1
     assert!(!machine.cop1.write_fcsr(0));
@@ -160,6 +161,25 @@ fn a_surviving_count_destination_keeps_the_ordinary_two_samples_across_restore()
     assert_eq!(restored.cpu.time.ticks(), now + 3);
     assert_eq!(reference.run_integer_ir(budget(2)).run.retired, 2);
     assert_eq!(restored.state_digest(), reference.state_digest());
+}
+
+#[test]
+fn an_immediate_sw_of_count_cannot_retire_as_an_ordinary_native_store() {
+    let mut words = LOOP;
+    words[1] = 0xadc8_0000; // sw t0, 0(t6)
+    let (mut machine, mut engine) = warm(words);
+    let now = machine.cpu.time.ticks();
+    let cop0 = machine.cop0.as_mut().unwrap();
+    cop0.count_origin = now - 1;
+    cop0.count_offset = 0x7fff_ffff;
+    cop0.compare = 0x9000_0000;
+    let mut reference = copy(&machine);
+    assert_eq!(machine.run_native_block(&budget(21), 0, &mut engine), None);
+    assert_eq!(machine.run_native(budget(2), &mut engine).retired, 2);
+    assert_eq!(machine.cpu.gpr[8], 0xffff_ffff_8000_0000);
+    assert_eq!(machine.cpu.time.ticks(), now + 3);
+    assert_eq!(reference.run_integer_ir(budget(2)).run.retired, 2);
+    assert_eq!(machine.state_digest(), reference.state_digest());
 }
 
 #[test]

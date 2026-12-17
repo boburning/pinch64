@@ -1540,6 +1540,15 @@ ordinary execution and restore it between issue and writeback. The
 [`clock` workload](../tools/bench/README.md) publishes the expected
 Count interval and Status mask.
 
+Run `cargo test --locked -p pinch64-core --lib count_refill::` and
+repeat with `--features native-cpu`. For the [CTR1 hot word store](https://github.com/rcombs/Accu64/blob/8099593ea067c76bcd0ee2c6c8698fc68bd07abf/src/count_target_refill.c#L245-L260)
+check the stored word, later copy and closing stamp in both Count halves.
+Cut on each side of the wait and restore across wrap. Check a gap and a
+miss separately. Verify the load after SW uses the retained base for its
+port wait. Repeat mode must still refuse the store without delaying the
+read. The native COP0 and timed poll tests must decline the adjacent
+store before they can lose the pending register update.
+
 Use `enable` to check both Status sums across repeated IE changes.
 Verify a full-width source in the write latch and reject changes to
 masks, mode or register layout before either effect. Assert the exact

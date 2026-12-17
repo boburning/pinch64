@@ -316,6 +316,12 @@ fn timed_poll_rejects_escaping_samples_and_overlapping_accesses() {
         }
         check_refusal(&mut m, case);
     }
+    // Without the intervening load the SW would owe a Count interlock
+    // before s3 is overwritten. The ordinary timed poll has a gap.
+    let mut adjacent = program();
+    adjacent[19] = adjacent[20];
+    adjacent[20] = 0;
+    check_refusal(&mut warm(adjacent), "immediate SW of Count");
     let mut m = warm(program());
     m.dcache = None;
     m.cached_data_line(ADDRESS, DATA, crate::Access::Load)
