@@ -119,7 +119,24 @@ impl Machine {
                 // with the usual writeback and delay-slot ordering below.
                 _ if alu => InstructionFlow::Sequential,
                 0x20..=0x29 | 0x2b | 0x31 | 0x35 | 0x37 | 0x39 | 0x3d | 0x3f => {
-                    if self.resident_transfer(word).is_none() {
+                    // Only the current interlock can use this word. An
+                    // I-cache line cannot cross a translation boundary.
+                    // A slot needs the actual resume PC instead of PC + 4.
+                    let next = (slot.is_none()
+                        && physical.0 as usize & (LINE_BYTES - 1) < LINE_BYTES - 4)
+                        .then(|| {
+                            InstructionCache::instruction(line, PhysicalAddress(physical.0 + 4))
+                        });
+                    // Specialize LW, LBU, SB and SW so their access, width
+                    // and register bank are known through the hit path.
+                    let transfer = match op {
+                        0x23 => self.resident_transfer::<0x23>(word, next),
+                        0x24 => self.resident_transfer::<0x24>(word, next),
+                        0x28 => self.resident_transfer::<0x28>(word, next),
+                        0x2b => self.resident_transfer::<0x2b>(word, next),
+                        _ => self.resident_transfer::<0>(word, next),
+                    };
+                    if transfer.is_none() {
                         break;
                     }
                     InstructionFlow::Sequential
@@ -254,8 +271,10 @@ impl Machine {
     /// original address at byte width before selecting lanes. The
     /// live index and tag decide a hit even if chip selection has changed.
     /// A store bypassing the cache needs the current chip selection.
-    fn resident_transfer(&mut self, word: u32) -> Option<()> {
-        let opcode = word >> 26;
+    /// OP zero selects the shared decoder for the other transfers.
+    fn resident_transfer<const OP: u32>(&mut self, word: u32, mut next: Option<u32>) -> Option<()> {
+        let opcode = if OP == 0 { word >> 26 } else { OP };
+        debug_assert_eq!(opcode, word >> 26);
         let (access, width) = cpu_stall::data_transfer(opcode)?;
         let base = self.cpu.gpr[(word as usize >> 21) & 31];
         let address = VirtualAddress(base.wrapping_add_signed(i64::from(word as i16)));
@@ -304,11 +323,22 @@ impl Machine {
         };
         let line = match self.dcache.as_mut()?.hit_mut(address, physical) {
             Some(line) => line,
-            None => self.resident_fill(address, physical, access)?,
+            None => {
+                // Fill service may change instruction visibility. Inspect
+                // the live cache after service on this path.
+                next = None;
+                self.resident_fill(address, physical, access)?
+            }
         };
         if let Some(bytes) = store {
             line.write(physical, &bytes[8 - width as usize..]);
-            self.charge_store_interlock();
+            if let Some(next) = next {
+                if self.cached_transfer_target(next).is_some() {
+                    self.charge_stall(cpu_stall::DATA_CACHE_BUSY);
+                }
+            } else {
+                self.charge_store_interlock();
+            }
         } else {
             // A COP1 load writes the selected FPR lane. Only a GPR
             // load can interlock with an integer consumer.
@@ -327,7 +357,13 @@ impl Machine {
                 Some(Cop1MemoryOp::LoadWord) => self.finish_lwc1(rt, full, value as u32, true),
                 Some(Cop1MemoryOp::LoadDoubleword) => self.cop1.write_doubleword(rt, full, value),
                 _ => {
-                    self.charge_load_interlock(rt);
+                    if let Some(next) = next {
+                        if cpu_stall::GprRead::Load.interlocks(next, rt) {
+                            self.charge_stall(cpu_stall::READ_INTERLOCK);
+                        }
+                    } else {
+                        self.charge_load_interlock(rt);
+                    }
                     self.write_register(rt, value);
                 }
             }
