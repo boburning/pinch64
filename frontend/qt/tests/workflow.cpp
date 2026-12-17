@@ -3370,14 +3370,40 @@ void Workflow::closeWithExternallyEditedProgress()
     QCOMPARE(readBytes(savePath), editCard ? expectedSave : external);
     QCOMPARE(readBytes(cardPath), editCard ? external : expectedCard);
 
-    const auto kept = editedPath + QStringLiteral(".external");
-    QVERIFY(QFile::rename(editedPath, kept));
     auto *retry = item(window, "returnButton");
     QVERIFY(retry);
     QCOMPARE(retry->property("text").toString(), QStringLiteral("Retry save and end session"));
+    // Retrying while the conflict remains must not put Resume under Space.
+    auto *resume = item(window, "resumeButton");
+    QVERIFY(resume);
+    QTRY_VERIFY(!window->property("focusRestorePending").toBool() && visibleFocus(resume));
+    QTest::keyClick(window, Qt::Key_Tab);
+    QTest::keyClick(window, Qt::Key_Tab);
+    QTRY_VERIFY(visibleFocus(retry));
+    QSignalSpy clicks(retry, SIGNAL(clicked()));
+    QVERIFY(clicks.isValid());
+    // Repeat without navigating back. Each tap must still reach Retry.
+    for (int attempt = 1; attempt <= 2; ++attempt) {
+        QTest::keyClick(window, Qt::Key_Space);
+        QTRY_COMPARE(clicks.count(), attempt);
+        QTRY_COMPARE(player.pending(), PlayerModel::None);
+        QTRY_VERIFY(!window->property("focusRestorePending").toBool() && visibleFocus(retry));
+        QCOMPARE(player.phase(), PlayerModel::Paused);
+        QVERIFY(player.saveBlocked() && player.saveConflict() && player.returnFailed());
+        QCOMPARE(player.guestTicks(), pausedTicks);
+        QCOMPARE(player.problem(), problem);
+        QCOMPARE(readBytes(savePath), editCard ? expectedSave : external);
+        QCOMPARE(readBytes(cardPath), editCard ? external : expectedCard);
+    }
+
+    const auto kept = editedPath + QStringLiteral(".external");
+    QVERIFY(QFile::rename(editedPath, kept));
     press(retry);
     QTRY_COMPARE(player.phase(), PlayerModel::Home);
     QCOMPARE(player.pending(), PlayerModel::None);
+    auto *open = item(window, "openGameButton");
+    QVERIFY(open);
+    verifySetupFocus(window, open);
     QVERIFY(!player.saveBlocked() && !player.saveConflict() && !player.returnFailed());
     QCOMPARE(readBytes(savePath), expectedSave);
     QCOMPARE(readBytes(cardPath), expectedCard);

@@ -1911,6 +1911,12 @@ ApplicationWindow {
                                 progressDialog.invoker = returnButton
                                 progressDialog.confirmEnd(false)
                             } else {
+                                // A fast refusal can finish between polls. Keep
+                                // Space on Retry whether or not we observed busy.
+                                if (window.player.saveBlocked) {
+                                    window.focusRestoreTarget = returnButton
+                                    window.requestFocusRestore()
+                                }
                                 window.player.endSession()
                             }
                         }
