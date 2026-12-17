@@ -29,6 +29,14 @@ const START_TICKS: u8 = 25;
 // previous row's first beat by at least 19 CPU ticks. A queued successor
 // follows its predecessor the same way (inferred).
 const ROW_TICKS: u8 = 19;
+// Accu64 ISD1 (DSV5 subset) with an RSP-issued eight-byte read: a CPU
+// DMEM load at programmed +196 Count returns the old word for 13–14
+// Count over a NOP, at +198 the new word for 27–28, and at +216 the new
+// word for 13–14 again. Only the +198 load overlaps the beat's port
+// turnaround, so a CPU DMEM read granted within 30 CPU ticks after a
+// transfer's final inbound beat completes at that point. This also
+// delays a read held through the transfer, which #1040 leaves broad.
+const DMEM_TURNAROUND_TICKS: u64 = 30;
 
 #[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum Direction {
@@ -65,6 +73,9 @@ pub(crate) struct SpDma {
     current: Registers,
     queued: Option<Request>,
     active: Option<Active>,
+    /// The tick through which the final inbound DMEM beat holds the CPU's
+    /// response. Past values have no effect.
+    dmem_release: u64,
 }
 
 impl SpDma {
@@ -217,6 +228,12 @@ impl SpDma {
         self.active.is_some_and(|active| active.holds_dmem)
     }
 
+    /// Ticks a CPU DMEM read granted at `now` waits for the turnaround
+    /// after a transfer's final inbound beat.
+    pub(crate) fn dmem_turnaround(&self, now: u64) -> u32 {
+        self.dmem_release.saturating_sub(now) as u32
+    }
+
     /// Advance a prefix of the ticks covered by an RSP busy poll, after
     /// the current tick. Only busy reads can observe this interval.
     /// Return elapsed ticks and any RDRAM write.
@@ -267,6 +284,7 @@ impl SpDma {
     #[inline]
     pub(crate) fn advance(
         &mut self,
+        now: u64,
         memory: &mut SpLocalMemory,
         dram: &mut [u8],
         hidden: Option<&mut crate::hidden_rdram::HiddenRdram>,
@@ -279,7 +297,14 @@ impl SpDma {
         }
         // Only a beat uses the current RI decode. Keep the countdown
         // and the transfer on the same clock.
-        self.transfer_beat(memory, dram, hidden, layout())
+        let inbound = active.direction == Direction::ToSp && self.current.sp & 0x1000 == 0;
+        let row_end = self.current.length & LENGTH_MASK == 0;
+        let last = row_end && self.current.length & COUNT_MASK == 0;
+        let written = self.transfer_beat(memory, dram, hidden, layout());
+        if inbound && last {
+            self.dmem_release = now + DMEM_TURNAROUND_TICKS;
+        }
+        written
     }
 
     fn transfer_beat(
@@ -362,6 +387,7 @@ impl SpDma {
                 hash.update(b"DMEM\0");
             }
         }
+        hash.update(self.dmem_release.to_be_bytes());
         hash.update([u8::from(self.queued.is_some())]);
         if let Some(request) = self.queued {
             hash.update([u8::from(request.direction == Direction::ToRdram)]);

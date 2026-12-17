@@ -869,6 +869,7 @@ impl Machine {
         let rsp = self.rsp.as_mut().expect("active SP DMA");
         debug_assert!(rsp.dma_active());
         rsp.advance_dma(
+            time.ticks(),
             &mut self.ram,
             self.hidden_rdram.as_mut(),
             || {
@@ -946,6 +947,7 @@ impl Machine {
         if let Some(rsp) = self.rsp.as_mut().filter(|rsp| rsp.dma_active()) {
             dma = true;
             rsp.advance_dma(
+                time.ticks(),
                 &mut self.ram,
                 self.hidden_rdram.as_mut(),
                 layout,
@@ -1275,6 +1277,7 @@ impl Machine {
             elapsed += 1;
             let time = crate::GuestTime::from_ticks(now + elapsed);
             rsp.advance_dma(
+                time.ticks(),
                 &mut self.ram,
                 self.hidden_rdram.as_mut(),
                 || layout(time),
@@ -3397,7 +3400,12 @@ impl Machine {
             // Charge the base read only once the port grants the load.
             // Fetches have no measured data-port hold.
             self.charge_stall(if access == Access::Load {
-                cpu_stall::RcpReadPort::SpLocal.word_read(self.cpu.time.ticks())
+                let now = self.cpu.time.ticks();
+                let turnaround = match &self.rsp {
+                    Some(rsp) if physical.0 & 0x1000 == 0 => rsp.dmem_turnaround(now),
+                    _ => 0,
+                };
+                turnaround + cpu_stall::RcpReadPort::SpLocal.word_read(now + u64::from(turnaround))
             } else if self.rsp_or_dma_active() {
                 cpu_stall::UNCACHED_ACCESS
             } else {

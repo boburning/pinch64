@@ -144,6 +144,7 @@ fn slot_poll_uses_only_whole_laps_in_the_remaining_window() {
         let (mut next, mut step) = Rsp::clock_offsets(guest.cpu.time);
         let rsp = guest.rsp.as_mut().unwrap();
         rsp.advance_dma(
+            guest.cpu.time.ticks(),
             &mut guest.ram,
             None,
             || unreachable!("first beat at 56"),
