@@ -570,21 +570,21 @@ mod tests {
         assert!((900..=1_024).contains(&settled(1_024, true)));
     }
 
-    /// Accu64 width-one 4 KiB LoadBlock holdout (rdp-texture.md, ROM
-    /// `baf677c9…`): the ROM's timed list with 16 LoadSync pairs, each
-    /// followed by an RGBA16 LoadBlock or, in the control, a NoOp. Scanout
-    /// is closed (H_START zero). Returns terminal CURRENT, raw MI.DP in
-    /// ticks after END and the settled DPC_TMEM count.
-    fn holdout(bytes: u64, load: bool) -> [u64; 3] {
-        const SOURCE: u64 = 0x0002_8800; // the aligned placement
+    /// Accu64 8dd51ed7 width-one 4 KiB LoadBlock holdout (rdp-texture.md,
+    /// ROM `baf677c9…`, `timed_list` in src/rdp_loadblock_4k.inc): 16
+    /// LoadSync pairs, each followed by an RGBA16 LoadBlock or, in the
+    /// NoOp arm, a NoOp. Aligned source, scanout closed (H_START zero).
+    /// Returns terminal CURRENT and raw MI.DP in ticks after END, and the
+    /// settled DPC_TMEM count.
+    fn holdout(bytes: u64, dxt: u64, load: bool) -> [u64; 3] {
         let block = if load {
-            0xf300_0000_0700_0000 | (bytes / 2 - 1) << 12 | 128
+            0xf300_0000_0700_0000 | (bytes / 2 - 1) << 12 | dxt
         } else {
             0
         };
         let mut words = vec![
             0xe700_0000_0000_0000,
-            0xfd10_0000 << 32 | SOURCE,
+            0xfd10_0000_0002_8800,
             0xf510_0000_0700_0000,
         ];
         for _ in 0..16 {
@@ -595,7 +595,7 @@ mod tests {
             0xe700_0000_0000_0000,
             0xff10_001f_0010_0000,
             0xed00_0000_0008_0010,
-            0xf510_2000_0008_0200,
+            0xf510_0000_0008_0200 | (2_048 / dxt) << 41,
             0xf200_0000_0001_c004,
             0xef20_0000_0000_0000,
             0,
@@ -627,63 +627,55 @@ mod tests {
 
     #[test]
     fn the_4_kib_holdout_checks_upload_cost_and_records_refill_residuals() {
-        // Console bands, Count after END, aligned source: load terminal
-        // CURRENT, load raw MI.DP, their load-minus-control contrasts,
-        // then the load list's DPC_TMEM in RCP clocks. 4 KiB uses DXT 128;
-        // the 2 KiB timing control uses DXT 256, which the model ignores.
-        // The upload estimate was fitted to 128- and 2,048-byte loads
-        // (#1128), so the 4 KiB arm is held out.
-        for (bytes, [current_band, raw_band, current_contrast, raw_contrast], tmem) in [
+        // Console bands for the load arm, Count after END: terminal CURRENT
+        // and raw MI.DP, then DPC_TMEM in RCP clocks. The raw-DP
+        // load-minus-NoOp contrast is checked end to end by
+        // tests/dp_registers.rs `texture_upload_cost_is_visible_at_raw_dp`.
+        // Each arm also gives the model's DPC_TMEM shortfall and the Count
+        // by which raw DP is early and CURRENT late (the residuals below).
+        for (bytes, dxt, [current_band, raw_band], tmem, short, early, late) in [
             (
                 2_048,
-                [
-                    [4_668, 4_829],
-                    [10_887, 10_997],
-                    [4_410, 4_662],
-                    [10_355, 10_549],
-                ],
+                256,
+                [[4_668, 4_829], [10_887, 10_997]],
                 [13_376, 13_460],
+                32,
+                168,
+                3_836,
             ),
             (
                 4_096,
-                [
-                    [9_175, 9_408],
-                    [21_073, 21_430],
-                    [8_932, 9_224],
-                    [20_556, 20_966],
-                ],
+                128,
+                [[9_175, 9_408], [21_073, 21_430]],
                 [26_902, 27_296],
+                0,
+                114,
+                7_577,
             ),
         ] {
-            let [current, raw, counted] = holdout(bytes, true);
-            let [control_current, control_raw, control_counted] = holdout(bytes, false);
-            // Upload cost: raw DP over the control and DPC_TMEM match. The
-            // 2 KiB count reads 32 clocks (0.24%) low.
-            assert!(within(raw - control_raw, raw_contrast), "{bytes}: {raw}");
+            let [current, raw, counted] = holdout(bytes, dxt, true);
+            // DPC_TMEM matches at 4 KiB. The 2 KiB count reads 32 clocks
+            // (0.24%) low.
             assert!(
-                (tmem[0] - 32..=tmem[1]).contains(&counted),
+                (tmem[0] - short..=tmem[1]).contains(&counted),
                 "{bytes}: {counted}"
             );
-            assert_eq!(control_counted, 0);
-            // Residual: LoadSync service is unmodeled (#29), so the control
-            // and with it the load list raise raw DP 114..278 Count early.
+            // A model invariant: LoadSync and NoOps open no TMEM window.
+            assert_eq!(holdout(bytes, dxt, false)[2], 0);
+            // Residual: raw DP is early by at least 168 (2 KiB) and 114
+            // (4 KiB) Count, up to 278 and 471. This is consistent with the
+            // unmodeled LoadSync service (SFR1's delay after LoadSync).
             assert!(
-                within(raw, [raw_band[0] - 170, raw_band[1]]),
+                raw + 2 * early <= 2 * raw_band[0] && raw + 2 * 280 > 2 * raw_band[0],
                 "{bytes}: {raw}"
             );
-            assert!(!within(raw, raw_band), "{bytes}: {raw}");
             // Residual: the second fetch waits for the command holding the
-            // last buffered doubleword. On the console, CURRENT reaches END
-            // while the eighth of 16 uploads runs; here it waits for the
-            // 14th, about 3,900 (2 KiB) and 7,600 (4 KiB) Count late.
-            let upload = 32 + 5 * bytes / 8;
+            // last buffered doubleword, so CURRENT reaches END during the
+            // 14th upload. The console reaches it during the eighth, at
+            // least 3,836 (2 KiB) and 7,577 (4 KiB) Count earlier.
             assert!(
-                current > 2 * current_band[1] + 5 * upload,
+                (2 * late..2 * late + 100).contains(&(current - 2 * current_band[1])),
                 "{bytes}: {current}"
-            );
-            assert!(
-                current - control_current > 2 * current_contrast[1],
-                "{bytes}"
             );
         }
     }

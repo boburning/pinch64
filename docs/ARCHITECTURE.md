@@ -3891,13 +3891,19 @@ MI.DP over a matched no-load list.
   about five CPU clocks per doubleword. At that rate the joint intervals
   allow 11–20 whole Count per upload for setup. Use the rounded midpoint
   of 16 Count. The [aligned 4 KiB holdout](https://github.com/rcombs/Accu64/blob/8dd51ed714a91d6433e3308465411640b1952449/docs/qualification/rdp-texture.md#width-one-4-kib-loadblock-holdout)
-  tests the longer transfer independently. Its 16-upload list with the
-  aligned source matches the raw-DP load-minus-control contrast at 2 and
-  4 KiB, and DPC_TMEM at 4 KiB. The 2 KiB count reads 32 clocks low. Two residuals remain. Raw DP comes
-  114–278 Count early, from the unmodeled LoadSync service. Terminal CURRENT
-  comes about 3,900 and 7,600 Count late: the console refills while the
-  eighth upload runs, and the model refills only when the command holding
-  the last buffered doubleword starts. The test is `dp::texture` `the_4_kib_holdout_checks_upload_cost_and_records_refill_residuals`.
+  tests the longer transfer independently. The raw-DP load-minus-NoOp
+  contrast fits at 2 and 4 KiB, and so does DPC_TMEM at 4 KiB. At 2 KiB,
+  DPC_TMEM reads 32 clocks low. The full holdout list leaves two
+  residuals:
+  - Raw DP comes at least 168 Count (2 KiB) and 114 Count (4 KiB) early.
+    That is consistent with the unmodeled LoadSync service.
+  - Terminal CURRENT comes at least 3,836 and 7,577 Count late. The
+    second fetch waits for the command holding the last buffered
+    doubleword, which is during the 14th upload. The console's CURRENT
+    reaches END during the eighth upload.
+
+  The test is `dp::texture`'s
+  `the_4_kib_holdout_checks_upload_cost_and_records_refill_residuals`.
 - [Programming Manual §13.9](https://ultra64.ca/files/documentation/online-manuals/man/pro-man/pro13/13-09.html)
   describes row padding and separate transfers. The [N64Research hardware runs](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/1_parallel_fix/4_rdp_timing_v3/hardware/rdp_timing_005.txt#L406-L413)
   give a median 1,108 and 1,107 extra Count for eight 32×32 and 64×32 tiles
