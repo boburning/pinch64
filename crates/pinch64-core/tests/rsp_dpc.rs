@@ -177,8 +177,8 @@ fn the_rsp_submits_an_xbus_list_through_its_dpc_registers() {
     assert_eq!(cpu.register(4), Some(0x100), "CURRENT still at START");
     assert_eq!(
         cpu.register(5),
-        Some(0xa9),
-        "the two commands still occupy the DPC: PIPE_BUSY and START_GCLK"
+        Some(0x1a9),
+        "the fetch is in flight: DMA_BUSY, CBUF_READY, PIPE_BUSY and START_GCLK"
     );
     assert_eq!(cpu.register(6).unwrap() & 1 << 5, 1 << 5, "MI DP");
 }

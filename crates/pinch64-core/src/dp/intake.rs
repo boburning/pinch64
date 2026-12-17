@@ -32,6 +32,26 @@
 //! intake, fetch-ahead while FREEZE holds a transfer, and FREEZE set after
 //! a fetch (CURRENT still runs through the intakes already scheduled). A
 //! fetch never joins doublewords from different DPC writes or transfers.
+//!
+//! DMA_BUSY is set while fetched doublewords have not reached CURRENT,
+//! also while their fetch waits for the buffer. CBUF_READY is clear only
+//! while such a fetch has not begun, so it reads 1 when idle and through a
+//! fetch's latency. Accu64 rdp-texture.md, two-upload fixture (2,048 and
+//! 3,200-byte width-one RGBA16 LoadBlocks): before the second data END the
+//! console reads `170` or `178` during the upload and `0A8` once the
+//! first group has finished. The model reads the same, START_GCLK aside,
+//! at every tick of each bracket. After the second END the console reads
+//! `170` at +893..971 Count, `0E8` at +989..1,005 and `0A8` at
+//! +1,022..1,037. The model reads `170`, `160`, `1E0`, `0E0` and `0A0`
+//! (START_GCLK aside), so the console's readings come in order but late:
+//! TMEM_BUSY falls at +1,041, DMA_BUSY at +1,079 and CMD_BUSY at +1,081,
+//! and `0E0` lasts 4 ticks. With CURRENT still at START the model reads
+//! `1A8`, as #1023 does (rdp-commands.md). Not modeled: START_GCLK, which
+//! follows PIPE_BUSY while the console's differs with read order (`170`
+//! or `178` at one cut); the PipeSync arm's `1F8`; and CBUF_READY clear
+//! with no fetch pending (#1023's `068`, #1035's `060` and `068`), which
+//! this definition cannot produce: together with the two-upload `0E8` the
+//! console's bit looks closer to buffer occupancy.
 
 use super::Dpc;
 
@@ -94,14 +114,16 @@ impl Dpc {
     /// Schedules what CURRENT reports for a write's fetch at `now`. `idle`
     /// stands in for the start of a command not framed yet. `cursor` is
     /// the address the fetch left, which CURRENT reports at the end.
-    /// [`Self::intake_room`] must have allowed the fetch.
+    /// [`Self::intake_room`] must have allowed the fetch. If commands were
+    /// framed, returns when the first fetched doubleword and the last one
+    /// of a framed command reach CURRENT.
     pub(super) fn schedule_intake(
         &mut self,
         fetched: &[Fetched],
         now: u64,
         idle: u64,
         cursor: u32,
-    ) {
+    ) -> Option<(u64, u64)> {
         self.retire_intakes(now);
         let mut added = Vec::new();
         let mut free = self.intake_free.max(now);
@@ -111,6 +133,7 @@ impl Dpc {
             .intakes
             .back()
             .map_or(0, |last| last.last_arrival() + 1);
+        let (mut first_arrival, mut framed_arrival) = (None, None);
         let mut rest = fetched;
         while let Some(first) = rest.first() {
             let span = rest
@@ -136,6 +159,10 @@ impl Dpc {
             };
             added.push(intake);
             shown = intake.last_arrival() + 1;
+            first_arrival.get_or_insert(intake.tick);
+            if let Some(at) = fetch.iter().rposition(|word| word.consumed.is_some()) {
+                framed_arrival = Some(intake.tick + TICKS_PER_DOUBLEWORD * at as u64);
+            }
             // The next fetch waits for this one to finish and for the
             // command holding its last doubleword to start.
             let consumed = fetch.last().and_then(|last| last.consumed).unwrap_or(idle);
@@ -157,6 +184,26 @@ impl Dpc {
         debug_assert!(self.intakes.len() + added.len() <= MAX_INTAKES);
         self.intakes.extend(added);
         self.intake_free = free;
+        first_arrival.zip(framed_arrival)
+    }
+
+    /// The first fetched doubleword that has not reached CURRENT by `now`.
+    fn pending_intake(&self, now: u64) -> Option<&Intake> {
+        self.intakes
+            .iter()
+            .find(|intake| intake.doublewords > 0 && intake.last_arrival() > now)
+    }
+
+    /// DMA_BUSY: fetched doublewords are still on their way to CURRENT.
+    pub(super) fn dma_busy(&self, now: u64) -> bool {
+        self.pending_intake(now).is_some()
+    }
+
+    /// CBUF_READY: no fetch waits for the command buffer to drain, because
+    /// none is pending or the pending one has begun.
+    pub(super) fn cbuf_ready(&self, now: u64) -> bool {
+        self.pending_intake(now)
+            .is_none_or(|intake| intake.tick <= now + LATENCY_TICKS)
     }
 
     /// Whether the host budget holds the intakes of a fetch of
@@ -460,5 +507,151 @@ mod tests {
         let mut seen = reads(&dpc, 2..400);
         seen.dedup();
         assert_eq!(seen, [0, 8, 0x100, 0x200, 0x208]);
+    }
+
+    #[test]
+    fn an_empty_transfer_still_to_show_keeps_dma_busy_clear() {
+        let words = vec![0; 2];
+        let mut dpc = Dpc::default();
+        for (tick, start, end) in [(0, 0, 8), (1, 0x100, 0x100)] {
+            assert!(write(&mut dpc, 0, start, tick, &words));
+            assert!(write(&mut dpc, 4, end, tick, &words));
+        }
+        // The NoOp arrives at 56 and the empty START shows a tick later.
+        let status = |tick| dpc.read(0x0c, GuestTime::from_ticks(tick)).unwrap();
+        assert_eq!(reads(&dpc, 55..58), [0, 8, 0x100]);
+        assert_ne!(status(55) & 1 << 8, 0);
+        assert_eq!(status(56) & 1 << 8, 0);
+    }
+
+    /// Accu64 two-upload fixture (ID 1465/1467): a 4-command head offered
+    /// at +384 Count after START, then two 32-command groups of LoadSync,
+    /// a width-one RGBA16 LoadBlock and NoOps, each offered by its own END,
+    /// the first at +768 Count and the second `gap` Count later. Returns
+    /// the DPC after the first data END, that END's tick, and a closure
+    /// that offers the second.
+    fn two_upload(texels: u64, dxt: u64, gap: u64) -> (Dpc, u64, impl Fn(&mut Dpc) -> u64) {
+        let mut words = [0u64; 68];
+        words[..4].copy_from_slice(&[
+            0x2700_0000_0000_0000,
+            0x2f00_0000_0000_0000,
+            0x3d10_0000_0010_0000,
+            0x3510_0000_0700_0000,
+        ]);
+        for group in [4, 36] {
+            words[group] = 0x2600_0000_0000_0000;
+            words[group + 1] = 0x3300_0000_0700_0000 | (texels - 1) << 12 | dxt;
+        }
+        let offer = move |dpc: &mut Dpc, register, value, now| {
+            assert!(write(dpc, register, value, now, &words));
+            // As if the host had applied the loads' effects.
+            dpc.stage = crate::dp::OutputStage::Idle;
+        };
+        let mut dpc = Dpc {
+            output: RdpOutput::Host,
+            ..Dpc::default()
+        };
+        let first = 2 * 768;
+        for (register, value, now) in [(0, 0, 0), (4, 32, 768), (4, 288, first)] {
+            offer(&mut dpc, register, value, now);
+        }
+        let second = first + 2 * gap;
+        let offer_second = move |dpc: &mut Dpc| {
+            offer(dpc, 4, 544, second);
+            second
+        };
+        (dpc, first, offer_second)
+    }
+
+    /// DPC_STATUS at `tick` without START_GCLK, which on console differs
+    /// with the read order (`170` or `178` at the same cut).
+    fn status(dpc: &Dpc, tick: u64) -> u32 {
+        dpc.read(0x0c, GuestTime::from_ticks(tick)).unwrap() & !8
+    }
+
+    #[test]
+    fn busy_bits_follow_the_two_upload_status_grid() {
+        // Before the second data END, in Count after the first: STATUS
+        // `170` (also `178`), or `0A8` once the first group has finished.
+        // Every bracket ends before its gap.
+        let grid = [
+            (1_024, 0x100, 384, [221, 332], 0x170),
+            (1_024, 0x100, 384, [263, 326], 0x170),
+            (1_600, 0x067, 384, [263, 327], 0x170),
+            (1_024, 0x100, 1_024, [904, 965], 0x0a0),
+            (1_600, 0x067, 1_024, [874, 969], 0x170),
+        ];
+        for (texels, dxt, gap, [low, high], expected) in grid {
+            let (dpc, first, _) = two_upload(texels, dxt, gap);
+            assert!(high < gap);
+            for tick in first + 2 * low..=first + 2 * high {
+                assert_eq!(status(&dpc, tick), expected, "{texels} {gap} {tick}");
+            }
+        }
+    }
+
+    #[test]
+    fn after_the_second_end_the_bits_clear_in_console_order() {
+        // 2,048-byte short-gap NOP arm, Count after the second END: `170`
+        // at +893..971, `0E8` at +989..1,005 and `0A8` at +1,022..1,037.
+        let (mut dpc, _, offer_second) = two_upload(1_024, 0x100, 384);
+        let second = offer_second(&mut dpc);
+        for tick in second + 2 * 893..=second + 2 * 971 {
+            assert_eq!(status(&dpc, tick), 0x170, "{tick}");
+        }
+        // The model's falls come later (see the module notes), so check
+        // the order of the readings rather than their cuts.
+        let mut readings = vec![];
+        for tick in second + 2 * 893..second + 4_000 {
+            let value = status(&dpc, tick);
+            if readings.last() != Some(&value) {
+                readings.push(value);
+            }
+        }
+        let mut console = [0x170, 0x0e0, 0x0a0].into_iter().peekable();
+        for value in &readings {
+            console.next_if_eq(value);
+        }
+        assert!(console.peek().is_none(), "{readings:x?}");
+        assert_eq!(readings, [0x170, 0x160, 0x1e0, 0x0e0, 0x0a0]);
+        // The documented lag: TMEM_BUSY, DMA_BUSY and CMD_BUSY fall at
+        // +1,041, +1,079 and +1,081 Count.
+        let fall = |bit: u32| {
+            (second + 2 * 893..second + 4_000)
+                .find(|&tick| status(&dpc, tick) & bit == 0)
+                .map(|tick| tick - second)
+        };
+        assert_eq!(
+            [fall(0x10), fall(0x100), fall(0x40)],
+            [Some(2_081), Some(2_158), Some(2_162)]
+        );
+        // Only the late FullSync, in its own END, closes the pipe.
+        dpc.advance(GuestTime::from_ticks(second + 4_000));
+        assert!(dpc.pipe_busy());
+    }
+
+    #[test]
+    fn status_reads_1a8_until_the_first_doubleword_arrives() {
+        // Accu64 #1023: CURRENT still at START reads `1A8` (DMA_BUSY,
+        // CBUF_READY, PIPE_BUSY and START_GCLK, no CMD_BUSY).
+        let words = [0u64; 40];
+        let mut dpc = Dpc {
+            output: RdpOutput::Host,
+            ..Dpc::default()
+        };
+        assert!(write(&mut dpc, 0, 0x100, 10, &words));
+        assert!(write(&mut dpc, 4, 0x100 + 8 * 40, 10, &words));
+        let mut at_start = 0;
+        for tick in 10..200 {
+            let time = GuestTime::from_ticks(tick);
+            let value = dpc.read(0x0c, time).unwrap();
+            if dpc.read(8, time) == Some(0x100) {
+                assert_eq!(value, 0x1a8, "{tick}");
+                at_start += 1;
+            } else {
+                assert_ne!(value & 0x40, 0, "{tick}");
+            }
+        }
+        assert!(at_start > 0);
     }
 }

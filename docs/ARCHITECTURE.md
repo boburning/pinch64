@@ -3705,10 +3705,11 @@ any texture upload service. SYNC_FULL drains for 116 more ticks and raises
 MI source 5 when that ends, never at the END store itself. Later commands
 wait for the drain. PIPE_BUSY and START_GCLK span from the start of a
 transfer, including an empty one, through SYNC_FULL completion.
-CBUF_READY reads 1. As in ares, this extrapolates to the power-on state
-because the pinned cases show the bit only from a transfer's start on.
-TMEM_BUSY follows a window around each modeled 16-bit upload (below).
-CMD_BUSY and DMA_BUSY read 0. The model does not resolve other individual
+CBUF_READY reads 1 when idle. As in ares, this extrapolates to the
+power-on state because the pinned cases show the bit only from a
+transfer's start on. TMEM_BUSY follows a window around each modeled 16-bit
+upload, and DMA_BUSY, CBUF_READY and CMD_BUSY follow the intake and the
+command times (below). The model does not resolve other individual
 command stages.
 FREEZE defers fetches for a started transfer or frozen extension until it
 clears. PIPE_BUSY and START_GCLK during FREEZE extrapolate from the
@@ -3716,11 +3717,13 @@ unfrozen observations in the pinned cases. While FREEZE holds
 unfetched commands, hardware may fetch ahead, and how far is unqualified.
 Reads there, from the CPU and from RSP `$c10`/`$c11`, report this model,
 which fetches nothing while frozen: DPC_CURRENT is the first unfetched
-address, and DPC_STATUS reads FREEZE, the pending bits, CBUF_READY, and
+address, and DPC_STATUS reads FREEZE, the pending bits, and
 PIPE_BUSY and START_GCLK as modeled (set from a transfer's start until
-SYNC_FULL), with CMD_BUSY and DMA_BUSY clear and TMEM_BUSY set only
-inside the window of an upload already scheduled, which FREEZE does not
-hold (unlike Accu64 TFR1). The
+SYNC_FULL), with CMD_BUSY, DMA_BUSY and TMEM_BUSY set, and CBUF_READY
+clear, only for work scheduled before the hold, which FREEZE does not
+stop (unlike the upload in Accu64 TFR1). Accu64 #1144 reads CMD_BUSY set
+(`062`, `0E2`) for a frozen END-only offer that hardware fetched while
+frozen. The
 [pinned ares RDP](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/rdp/io.cpp)
 also fetches nothing while frozen and reports CURRENT unchanged and DMA_BUSY
 and its buffer-busy bit clear. It sets PIPE_BUSY and START_GCLK only on
@@ -3751,8 +3754,8 @@ DPC_PIPE_BUSY counts nominal RCP cycles with the modeled PIPE_BUSY status
 set, up to SYNC_FULL. Its clear at status bit 7 zeros the accumulated count
 while keeping the active interval. DPC_TMEM counts nominal RCP cycles with
 TMEM_BUSY set, and status bit 6 restarts it from zero, also inside a busy
-window. DPC_CMD_BUSY reads zero because the estimate cannot locate that
-unit's activity, and its status clear leaves it at zero.
+window. DPC_CMD_BUSY reads zero: no counter evidence fixes it against the
+modeled CMD_BUSY interval, and its status clear leaves it at zero.
 The RSP reads these same counters through COP0 registers 13–15 at the
 shared guest time. CPU word stores to DPC_CLOCK retire without changing
 the clock origin or starting a transfer. The pinned
@@ -3833,16 +3836,47 @@ rise plus the service. The estimate's five ticks per doubleword leaves the
 source page phase (LIA1's +160 cut reads 109–112 for 1,024 bytes and 89–90
 for 2,048, the model 103 for both); back-to-back 2 KiB uploads, which read
 the bit clear 989–1,005 Count after the second END while the model falls
-55–91 ticks later; FREEZE, which on console (TFR1) delays an upload frozen
-early and leaves a running one stuck busy with the counter growing;
+at +1,041; Accu64 #1405's lone 512-byte load, which reads the bit clear
+(`0A0`) at +96 Count or later, before its append, where the model sets it
+from +87; FREEZE, which on console (TFR1) delays an upload frozen early
+and leaves a running one stuck busy with the counter growing;
 PipeSync time; and uploads the estimate does not cover. Loads whose
 modeled service is 61 ticks or less (a LoadBlock of 40 bytes or less) get
 no window. A status
 bit 6 clear inside a window restarts the count there, extrapolated from
-the pipe counter. CMD_BUSY,
-DMA_BUSY, CBUF_READY and START_GCLK still differ from the two-upload
-observations, which read `170` (DMA_BUSY, CMD_BUSY, PIPE_BUSY and TMEM_BUSY
-without CBUF_READY or START_GCLK) during an upload.
+the pipe counter.
+
+DMA_BUSY is set while fetched doublewords have not reached DPC_CURRENT,
+also while their fetch waits for the command buffer (intake below).
+CBUF_READY is clear only while such a fetch has not begun, so it reads 1
+when idle and through a fetch's latency. Each DPC write that frames
+commands sets CMD_BUSY from the arrival of its first fetched doubleword
+until the later of the last framed command's issue (its four command
+ticks) and four ticks after its last doubleword arrives; an interval
+that reaches the previous one extends it. The last command's upload
+service and a final SYNC_FULL's drain are excluded: Accu64 #1405 reads
+`0A0` with CURRENT at END while its final 512-byte LoadBlock still runs,
+and VYR1 never reads CMD_BUSY after raw MI.DP and on 8 of 48 visits reads
+it clear 25–115 Count before (the model clears it 30–32 Count before a
+short list's edge). In the Accu64 two-upload fixture (2,048- and
+3,200-byte width-one RGBA16 LoadBlocks at 384- and 1,024-Count END gaps)
+the console reads `170` or `178` during the upload before the second END
+and `0A8` once the first group has finished; the model reads the same,
+START_GCLK aside, at every tick of each bracket, the NoOps queued behind
+the upload keeping CMD_BUSY set. After the second END the console reads
+`170` at +893–971 Count, `0E8` at +989–1,005 and `0A8` at +1,022–1,037.
+The model reads `170`, `160`, `1E0`, `0E0` and `0A0` (START_GCLK aside):
+the console's readings in order but late, with TMEM_BUSY falling at
++1,041, DMA_BUSY at +1,079 and CMD_BUSY at +1,081, and `0E0` lasting four
+ticks. With CURRENT still at START the model reads `1A8`, as Accu64 #1023
+does. Not modeled: START_GCLK, which follows PIPE_BUSY while the
+console's differs with read order (`170` or `178` at one cut); the
+PipeSync arm's `1F8`; CBUF_READY clear with no fetch pending (#1023's
+`068`, #1035's `060` and `068`), which this definition cannot produce and
+which suggests the console bit tracks buffer occupancy; CMD_BUSY while
+drawing commands render (#1023's and #1035's CMD_BUSY at END), since
+raster time is not modeled; and #1124's list that settles with CMD_BUSY
+and DMA_BUSY held after a FullSync, where the model runs on to END.
 
 DPC_CURRENT reports the command intake in guest time, while fetch, framing
 and RDRAM publication stay at the write. The DPC takes up to 30 doublewords
