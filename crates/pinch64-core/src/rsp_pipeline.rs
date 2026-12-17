@@ -256,6 +256,18 @@ struct Issue {
     vector: u32,
 }
 
+/// Effects held across one instruction. On refusal the wait stays paid
+/// and these proposed changes are discarded. The full history stays in
+/// the pipeline until the instruction succeeds.
+pub(crate) struct PendingIssue {
+    vector: u32,
+    scalar: Stage,
+    /// Issue plus preceding waits, or zero to finish an existing pair.
+    advance: u8,
+    paired: bool,
+    branch: bool,
+}
+
 /// Recent issue history and the state of the next issue.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Pipeline {
@@ -324,37 +336,45 @@ impl Pipeline {
         PipelineKey([scalar, first.vector, second_issue.vector, third.vector])
     }
 
-    fn advance(previous: &mut [Issue; 3], issue: Issue) {
-        *previous = [issue, previous[0], previous[1]];
-    }
-
-    /// Advance `previous` through the waits before `operands` issue and
-    /// return how many idle cycles that took.
-    fn wait(previous: &mut [Issue; 3], operands: &Operands) -> u8 {
-        let mut cycles = 0;
-        let mut idle = |previous: &mut [Issue; 3], count: u8| {
-            for _ in 0..count {
-                Self::advance(previous, Issue::default());
-            }
-            cycles += count;
+    /// The newest matching write determines the wait in each unit.
+    fn wait(previous: &[Issue; 3], operands: &Operands) -> u8 {
+        let scalar = if operands.reads & previous[0].scalar.late_writes() != 0 {
+            2
+        } else {
+            u8::from(operands.reads & previous[1].scalar.late_writes() != 0)
         };
-        if operands.reads & previous[0].scalar.late_writes() != 0 {
-            idle(previous, 2);
-        } else if operands.reads & previous[1].scalar.late_writes() != 0 {
-            idle(previous, 1);
-        }
-        if let Some(age) = previous
-            .iter()
-            .position(|issue| operands.vector_reads & issue.vector != 0)
-        {
-            idle(previous, 3 - age as u8);
-        }
+        let vector = if operands.vector_reads == 0 {
+            0
+        } else if operands.vector_reads & previous[0].vector != 0 {
+            3
+        } else if operands.vector_reads & previous[1].vector != 0 {
+            2
+        } else {
+            u8::from(operands.vector_reads & previous[2].vector != 0)
+        };
+        // A scalar wait has already aged all vector results by that
+        // many clocks. A store checks the second stage only afterwards.
+        let mut cycles = scalar.max(vector);
         if operands.store {
-            while previous[1].scalar.load() {
-                idle(previous, 1);
+            if cycles == 0 && previous[1].scalar.load() {
+                cycles = 1;
+            }
+            if cycles == 1 && previous[0].scalar.load() {
+                cycles = 2;
             }
         }
         cycles
+    }
+
+    /// Advance by one issue plus any interlock clocks before it.
+    fn push(&mut self, issue: Issue, clocks: u8) {
+        debug_assert!((1..=4).contains(&clocks));
+        let idle = Issue::default();
+        self.previous = match clocks {
+            1 => [issue, self.previous[0], self.previous[1]],
+            2 => [issue, idle, self.previous[0]],
+            _ => [issue, idle, idle],
+        };
     }
 
     /// The word that would issue with `word` at `pc`, given the word
@@ -372,14 +392,85 @@ impl Pipeline {
         first.decode_partner(next)
     }
 
-    /// Prepare one CPU-clocked issue of `word` at `pc`. `next` is the
-    /// following word unless `word` must issue alone, as in a delay slot
-    /// or single-step. Idle cycles and a paid wait survive a refused
-    /// instruction, but issue history changes only on success. A retry
-    /// uses the live IMEM word to rebuild that history.
-    ///
-    /// When the result owes a second word, that word issues in the same
-    /// clock: preparing it returns at once with the pair complete.
+    /// Consume an idle clock before fetching a partner. An owed
+    /// second word belongs to a clock already in progress.
+    #[inline]
+    pub(crate) fn spend_idle(&mut self) -> bool {
+        if self.idle > 0 && !self.second {
+            self.idle -= 1;
+            return true;
+        }
+        false
+    }
+
+    /// Prepare the live word after checking for idle clocks. Both words
+    /// of a pair wait together. A retry can observe a different instruction,
+    /// so recompute the history to commit even after paying the wait.
+    pub(crate) fn pending(
+        &mut self,
+        word: u32,
+        pc: u16,
+        next: Option<u32>,
+    ) -> Option<PendingIssue> {
+        debug_assert!(self.second || self.idle == 0);
+        let first = Operands::decode(word);
+        if self.second {
+            return Some(PendingIssue {
+                vector: first.vector_writes | self.previous[0].vector,
+                scalar: if first.vector {
+                    self.previous[0].scalar
+                } else {
+                    first.stage
+                },
+                advance: 0,
+                paired: false,
+                branch: first.branch,
+            });
+        }
+        let paired = next.and_then(|next| self.partner(&first, pc, next));
+        let cycles = Self::wait(
+            &self.previous,
+            &paired.map_or(first, |second| first.join(second)),
+        );
+        if cycles > 0 && !std::mem::replace(&mut self.paid, true) {
+            self.idle = cycles - 1;
+            return None;
+        }
+        Some(PendingIssue {
+            scalar: first.stage,
+            vector: first.vector_writes,
+            advance: cycles + 1,
+            paired: paired.is_some(),
+            branch: first.branch,
+        })
+    }
+
+    /// Apply the effects computed before execution. Use the saved advance
+    /// even if a status write in this word just halted the RSP.
+    #[inline]
+    pub(crate) fn commit(&mut self, due: PendingIssue, taken_slot: bool) {
+        let issue = Issue {
+            scalar: due.scalar,
+            vector: due.vector,
+        };
+        self.after_branch = due.branch;
+        self.second = due.paired;
+        if due.advance == 0 {
+            self.previous[0] = issue;
+            return;
+        }
+        self.push(issue, due.advance);
+        if taken_slot {
+            self.push(Issue::default(), 1);
+        }
+        self.idle = u8::from(taken_slot);
+        self.paid = false;
+        self.after_taken = taken_slot;
+    }
+
+    /// Simulate the issue when timing a block. Consume one clock of
+    /// waiting in place or return the state after a successful word.
+    #[cfg(any(feature = "native-rsp", test))]
     pub(crate) fn prepare(
         &mut self,
         word: u32,
@@ -387,56 +478,13 @@ impl Pipeline {
         next: Option<u32>,
         taken_slot: bool,
     ) -> Option<Self> {
-        if self.second {
-            // The pair's clock and waits are spent. Add the live second
-            // word's stage to its issue.
-            let operands = Operands::decode(word);
-            let mut previous = self.previous;
-            if !operands.vector {
-                previous[0].scalar = operands.stage;
-            }
-            previous[0].vector |= operands.vector_writes;
-            return Some(Self {
-                previous,
-                second: false,
-                after_branch: operands.branch,
-                ..*self
-            });
-        }
-        if self.idle > 0 {
-            self.idle -= 1;
+        if self.spend_idle() {
             return None;
         }
-        let first = Operands::decode(word);
-        let paired = next.and_then(|next| self.partner(&first, pc, next));
-        let mut previous = self.previous;
-        // Both words of a pair wait together.
-        let cycles = Self::wait(
-            &mut previous,
-            &paired.map_or(first, |second| first.join(second)),
-        );
-        if cycles > 0 && !std::mem::replace(&mut self.paid, true) {
-            self.idle = cycles - 1;
-            return None;
-        }
-        Self::advance(
-            &mut previous,
-            Issue {
-                scalar: first.stage,
-                vector: first.vector_writes,
-            },
-        );
-        if taken_slot {
-            Self::advance(&mut previous, Issue::default());
-        }
-        Some(Self {
-            previous,
-            idle: u8::from(taken_slot),
-            paid: false,
-            second: paired.is_some(),
-            after_taken: taken_slot,
-            after_branch: first.branch,
-        })
+        let due = self.pending(word, pc, next)?;
+        let mut issued = *self;
+        issued.commit(due, taken_slot);
+        Some(issued)
     }
 
     /// Whether the second word of a pair is due in this clock.
@@ -456,13 +504,13 @@ impl Pipeline {
         debug_assert!(self.issue_ready());
         debug_assert!(vector_compute(word));
         let operands = Operands::compute(word);
-        let cycles = Self::wait(&mut self.previous, &operands);
-        Self::advance(
-            &mut self.previous,
+        let cycles = Self::wait(&self.previous, &operands);
+        self.push(
             Issue {
                 scalar: Stage::default(),
                 vector: operands.vector_writes,
             },
+            cycles + 1,
         );
         self.after_taken = false;
         self.after_branch = false;
@@ -580,6 +628,18 @@ mod tests {
 
     fn straight(words: &[u32]) -> u64 {
         clocks(&mut Pipeline::default(), 0, words)
+    }
+
+    #[test]
+    fn a_vector_interlock_can_put_a_load_in_the_way_of_a_move() {
+        const MFC2_2_5: u32 = 0x4802_2800; // mfc2 $2, $v5[0]
+        // v5 needs one more clock. That clock moves the adjacent load
+        // into the stage checked by the move, costing a second clock.
+        assert_eq!(waits(&[VMADN_5_1_2, NOP, LW_ZERO, MFC2_2_5]), [0, 0, 0, 2]);
+        // Moving the load earlier clears that stage during the v5 wait.
+        assert_eq!(waits(&[VMADN_5_1_2, LW_ZERO, NOP, MFC2_2_5]), [0, 0, 0, 1]);
+        // With the move one issue earlier, both clocks go to v5.
+        assert_eq!(waits(&[VMADN_5_1_2, LW_ZERO, MFC2_2_5]), [0, 0, 2]);
     }
 
     #[test]

@@ -403,3 +403,76 @@ fn vector_issues_match_raw_waits_from_a_ready_pipeline() {
         }
     }
 }
+
+#[test]
+fn replacing_a_refused_partner_keeps_both_results_on_the_same_clock() {
+    const XOR: u32 = 0x4a01_18ec; // vxor v3, v3, v1
+    const READ: u32 = 0x4a00_192c; // vxor v4, v3, v0
+    const DOUBLE: u32 = 0x0021_1021; // addu r2, r1, r1
+    const LOAD: u32 = 0x8c01_0000; // lw r1, 0(r0)
+
+    let mut rsp = load(&[XOR, UNKNOWN, DOUBLE, READ, BREAK]);
+    operands(&mut rsp);
+    assert!(rsp.write_local_word(PhysicalAddress(0x0400_0000), 13));
+    // An attempted pair commits the XOR just once. Its late v3 and the
+    // replacement load's late r1 belong to the same issue.
+    for _ in 0..2 {
+        assert_eq!(
+            rsp.cpu_clock_tick(&mut NoLocalDpc),
+            Err(ExecutionExit::RspUnsupportedInstruction {
+                pc: 4,
+                word: UNKNOWN
+            })
+        );
+        assert!(rsp.cpu_clock_tick_pending());
+        assert_eq!(rsp.pc, 4);
+        assert_eq!(lanes(&rsp, 3), [7, 0xffff_fffc]);
+    }
+
+    for (following, waits, words) in [(0, 2, 1), (READ, 3, 2)] {
+        let mut retry = rsp.clone();
+        assert!(retry.write_local_word(PhysicalAddress(0x0400_1004), LOAD));
+        assert!(retry.write_local_word(PhysicalAddress(0x0400_100c), following));
+        assert_eq!(retry.cpu_clock_tick(&mut NoLocalDpc), Ok(2));
+        assert_eq!(retry.registers[1], 13);
+        assert!(!retry.cpu_clock_tick_pending());
+        for _ in 0..waits {
+            assert_eq!(retry.cpu_clock_tick(&mut NoLocalDpc), Ok(0));
+            assert_eq!(retry.pc, 8);
+            assert_eq!(retry.registers[2], 0);
+        }
+        assert_eq!(retry.cpu_clock_tick(&mut NoLocalDpc), Ok(words));
+        assert_eq!(retry.registers[2], 26);
+        if following == READ {
+            assert_eq!(lanes(&retry, 4), [7, 0xffff_fffc]);
+        }
+    }
+}
+
+#[test]
+fn halt_in_the_second_word_does_not_age_the_previous_vector_twice() {
+    let mut rsp = load(&[
+        0x4a01_296c, // vxor v5, v5, v1
+        VMUDH,       // v3, paired with the halt
+        0x4081_2000, // mtc0 r1, SP_STATUS
+        0x4a00_292c, // vxor v4, v5, v0
+        VNOP,
+    ]);
+    operands(&mut rsp);
+    rsp.registers[1] = 2; // SET_HALT
+    assert_eq!(rsp.cpu_clock_tick(&mut NoLocalDpc), Ok(1));
+    assert_eq!(rsp.cpu_clock_tick(&mut NoLocalDpc), Ok(2));
+    assert!(rsp.halted);
+    assert_eq!(rsp.pc, 12);
+    assert_eq!(lanes(&rsp, 3), [0xffff_ffeb, 0xffff_ffec]);
+
+    // Resuming at the next instruction leaves v5 two issues back.
+    assert!(rsp.write_reg(PhysicalAddress(0x0404_0010), 1));
+    for _ in 0..2 {
+        assert_eq!(rsp.cpu_clock_tick(&mut NoLocalDpc), Ok(0));
+        assert_eq!(rsp.pc, 12);
+        assert_eq!(lanes(&rsp, 4), [0, 0]);
+    }
+    assert_eq!(rsp.cpu_clock_tick(&mut NoLocalDpc), Ok(1));
+    assert_eq!(lanes(&rsp, 4), [7, 0xffff_fffc]);
+}
