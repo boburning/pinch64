@@ -106,15 +106,25 @@ macro_rules! format_checks {
         fn $name() {
             fn value() -> impl Strategy<Value = $float> {
                 // Biased exponents near 1.0 keep every result and residual normal.
-                (any::<bool>(), $exponent, any::<$bits>()).prop_map(|(negative, exponent, bits)| {
+                // A third of the operands keep only eight fraction bits and a
+                // ninth are powers of two, so exact products, quotients and
+                // roots occur too.
+                let fraction = prop_oneof![
+                    6 => Just(!0),
+                    2 => Just(!0 << ($mantissa.count_ones() - 8)),
+                    1 => Just(0),
+                ];
+                (any::<bool>(), $exponent, any::<$bits>(), fraction).prop_map(
+                    |(negative, exponent, bits, keep): (bool, $bits, $bits, $bits)| {
                     let sign = if negative {
                         1 << (<$bits>::BITS - 1)
                     } else {
                         0
                     };
-                    let mantissa = bits & $mantissa;
+                    let mantissa = bits & keep & $mantissa;
                     <$float>::from_bits(sign | exponent << $mantissa.count_ones() | mantissa)
-                })
+                    },
+                )
             }
             fn raw(value: $float) -> u64 {
                 u64::from(value.to_bits())
@@ -138,6 +148,10 @@ macro_rules! format_checks {
                     let quotient_error = (-quotient).mul_add(b, a);
                     let root = a.abs().sqrt();
                     let root_error = (-root).mul_add(root, a.abs());
+                    // The square of a short operand is exact, and so is its root.
+                    let square = a * a;
+                    let square_root = square.sqrt();
+                    let square_error = (-square_root).mul_add(square_root, square);
                     let cases = [
                         // op.fmt f2, f0, f2
                         ($fmt | 0x0002_0080, [a, b], sum, sum_error),
@@ -146,6 +160,7 @@ macro_rules! format_checks {
                         ($fmt | 0x0002_0083, [a, b], quotient, quotient_error),
                         // sqrt.fmt f2, f0
                         ($fmt | 0x0000_0084, [a.abs(), b], root, root_error),
+                        ($fmt | 0x0000_0084, [square, b], square_root, square_error),
                     ];
                     for (word, [left, right], value, error) in cases {
                         let (fcsr, result) = execute(word, [raw(left), raw(right)])?;
@@ -181,7 +196,7 @@ format_checks!(
     SINGLE,
     (127 - 40..=127 + 40u32),
     0x007f_ffffu32,
-    0x4600_0000
+    SINGLE as u64
 );
 format_checks!(
     generated_double_arithmetic_rounds_to_nearest,
@@ -190,5 +205,5 @@ format_checks!(
     DOUBLE,
     (1023 - 300..=1023 + 300u64),
     0x000f_ffff_ffff_ffffu64,
-    0x4620_0000
+    DOUBLE as u64
 );
