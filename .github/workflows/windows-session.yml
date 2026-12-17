@@ -54,10 +54,8 @@ jobs:
             Tee-Object -Variable results
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if ($results -cnotcontains "test $case ... ok") { throw "No passing result for $case" }
-      - name: Check Qt save conflicts and recovery without the Qt SDK
-        run: >-
-          cargo test --locked -p pinch64-qt --features player --lib
-          progress::tests::
+      - name: Check Qt controllers, saves and recovery without the Qt SDK
+        run: cargo test --locked -p pinch64-qt --features player --lib
       - name: Exercise a save linked across directories
         env:
           SDL_RENDER_DRIVER: software
