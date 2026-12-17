@@ -1093,6 +1093,23 @@ and limitations for shipped defaults at each covered image revision and host
 configuration. See the [evidence levels and validation cohorts](TESTING.md#compatibility-and-regressions)
 for how to build, qualify and compare the cohort.
 
+**Start with evidence available at no cost.** From M2 onward,
+[M5-01/#38](https://github.com/boburning/pinch64/issues/38) and the affected
+subsystem owner should take a live discrepancy or a
+[deferred measurement](https://github.com/boburning/pinch64/issues/1421) and
+[check existing evidence](TESTING.md#resolve-a-hardware-question) first.
+Prefer a public recording, pinned diagnostic or small authored case that can
+settle the question. Retain a regression that detects the wrong behavior on
+applicable execution paths, or document the precise observation still missing
+and the approximation it limits. Use other emulators only for a specific
+unanswered question.
+
+Seek a reproducible contributor capture before considering a local N64 and
+SummerCart64. That future option is independent of
+[emulating flashcart interfaces](https://github.com/boburning/pinch64/issues/404).
+No purchase or physical runner is required for M2 closure or Required CI.
+The release owner assesses outstanding gaps at beta acceptance.
+
 Use [save-seeded scenes](TESTING.md#save-seeded-scenes) to shorten active
 investigations from runnable M2 workloads. M5-01/#38 retains useful reproductions;
 M5-02/#39 records their observed scope. Reuse existing cartridge, input, control
@@ -1242,7 +1259,7 @@ hardware tests, emulator comparators, and enhancements.
 
 ### Verification, integration, and N64 development
 
-- [nemu64-test](https://github.com/thelemmy/nemu64-test) and the [original n64-systemtest migration notice](https://github.com/lemmy-64/n64-systemtest) — current test-suite candidate and upstream provenance; pin and review the selected revision before incorporation.
+- [nemu64-test](https://github.com/thelemmy/nemu64-test) and the [original n64-systemtest migration notice](https://github.com/lemmy-64/n64-systemtest) — upstream provenance for the [pinned conformance baseline](TESTING.md#nemu64-test-baseline).
 - [rcheevos client integration](https://github.com/RetroAchievements/rcheevos/wiki/rc_client-integration), [libretro memory monitoring](https://docs.libretro.com/guides/memorymonitoring/), and [RetroAchievements hardcore requirements](https://docs.retroachievements.org/general/hardcore-compliance-requirements.html) — future achievement integration boundaries and qualification requirements, not a statement that Pinch64 is supported or approved.
 - [Mooneye test suite](https://github.com/Gekkio/mooneye-test-suite) — hardware-test provenance and result conventions.
 - [GateBoy/LogicBoy](https://github.com/aappleby/metroboy) — reference-model comparison and its limits.
