@@ -54,3 +54,6 @@ personal saves, credentials, and private diagnostics or conversations out of
 Git. No paid capacity, new recurring services, mandatory hosted backend, or
 automatic telemetry is authorized. See [CONTRIBUTING](CONTRIBUTING.md#files-privacy-costs-and-license)
 for publication and license terms. Complete authorized routine work autonomously.
+
+For authorized private testing, see the [optional library helper](tools/bench/README.md#private-test-inputs).
+Keep catalog results, inputs and credentials private. Public checks run without it.

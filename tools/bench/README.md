@@ -1907,3 +1907,38 @@ rights. On Linux a non-root user needs `kernel.perf_event_paranoid` of 1 or lowe
 for example `echo 1 | sudo tee /proc/sys/kernel/perf_event_paranoid` until the
 next boot. Keep profiles of retail cartridges on the machine that ran them.
 They hold guest code addresses and timings for that title.
+
+## Private test inputs
+
+For authorized Linux development sessions only, set `PINCH64_LIBRARY_HOST`
+to the approved hostname without a scheme or path. Restrict the environment's
+HTTPS secrets to that exact host. Codex supplies `PINCH64_CF_CLIENT_ID` and
+`PINCH64_CF_CLIENT_SECRET` through network secret substitution. Claude injects
+both Cloudflare Access headers in the proxy, so leave those variables unset.
+Never put raw credentials in a command, Git or a log. Use trusted checkouts only.
+
+Use Python 3.11+ and, for 7z only, a maintained `7zz` or `7z` on PATH.
+Start with a non-game file. The helper prints the prepared local path.
+
+```sh
+python3 -I tools/bench/private_library.py get pinch64-testing/health.txt
+python3 -I tools/bench/private_library.py list 'roms/n64/'
+python3 -I tools/bench/private_library.py get 'EXACT RELATIVE CATALOG PATH'
+python3 -I tools/bench/private_library.py --offline get 'EXACT RELATIVE CATALOG PATH'
+```
+
+Online commands refresh the private `pinch64-testing/catalog.json` mapping
+of relative file paths to lowercase SHA-256 digests. The library owner must
+refresh the catalog when files change. This checks transfer and cache integrity
+against the authenticated origin. It cannot independently establish provenance.
+Use a trusted library and keep listings, paths, hashes, saves and runs private.
+For reproducible runs record the revision and input digest in private evidence.
+
+The owner-only `~/.cache/pinch64/private-library` holds the catalog, verified
+sources and regenerated working files. Delete it to clear private inputs before
+sharing a runner or image. Copy writable test data into an isolated session
+before use. Fetching again replaces the working file. Offline mode uses the
+last catalog and rechecks cached sources. Remove a corrupt source and retry
+online. Inputs and decoded outputs are each limited to 128 MiB. Use raw files
+or single-file ZIP or 7z archives. The helper never launches the emulator.
+Public tests use synthetic inputs and require no network or private library.
