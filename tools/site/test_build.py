@@ -279,7 +279,8 @@ class PlayerView(unittest.TestCase):
                        dict(default_settings=False), dict(evidence=[]), dict(adapter="headless rdp")):
             data = summarized("playable")
             data["revisions"][1]["observations"][0].update(change)
-            with self.subTest(change=change), self.assertRaisesRegex(ValueError, "no qualifying observation"):
+            with self.subTest(change=change), self.assertRaisesRegex(
+                    ValueError, "no qualifying observation|without a passed observation"):
                 build.validate_inventory(data)
         data = summarized("playable-with-setting")
         data["games"][0]["before_you_start"][0]["sources"] = ["case-before"]
@@ -329,6 +330,12 @@ class PlayerView(unittest.TestCase):
             "edition without game": lambda data: (data["revisions"][1].pop("game"), None),
             "label holds nowhere": lambda data: data["games"][0]["platforms"][0].update(label="playable"),
             "too many players": lambda data: data["games"][0]["players"].update(checked=5),
+            "game without players": lambda data: data["games"][0].pop("players"),
+            "saving from a failed check": lambda data: data["games"][0]["saving"].update(sources=["case-before"]),
+            "saving setting not listed": lambda data: data["games"][0].update(before_you_start=[]),
+            "reserved game id": lambda data: [data["games"][0].update(id="record-1")]
+                                             + [revision.update(game="record-1") for revision in data["revisions"][:2]],
+            "default settings as text": lambda data: data["revisions"][1]["observations"][0].update(default_settings="yes"),
         }
         for name, change in changes.items():
             with self.subTest(change=name):
@@ -339,6 +346,19 @@ class PlayerView(unittest.TestCase):
                 change(data)
                 with self.assertRaises(ValueError):
                     build.validate_inventory(data)
+
+    def test_unsummarized_anchors_survive_a_new_check_of_another_dump(self):
+        data = inventory()
+        data["revisions"][0]["sha256"] = "a" * 64
+        twin = copy.deepcopy(data["revisions"][0])
+        twin["sha256"] = "b" * 64
+        twin["observations"] = [dict(observation("twin"), tested_at="2026-12-01")]
+        data["revisions"].append(twin)
+        anchors = lambda: {entry["revisions"][0]["sha256"]: entry["anchor"] for entry in build.player_entries(data)}
+        before = anchors()
+        self.assertEqual(len(set(before.values())), 2)
+        data["revisions"][0]["observations"][0]["tested_at"] = "2026-12-10"
+        self.assertEqual(anchors(), before)
 
     def test_untried_titles_read_as_unknown_never_broken(self):
         data = build.validate_inventory(summarized())

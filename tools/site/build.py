@@ -14,6 +14,7 @@ import re
 import sys
 import tempfile
 import unicodedata
+from collections import Counter
 from datetime import date, datetime, timezone
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
@@ -199,8 +200,8 @@ def validate_games(value, revisions):
         where = f"game {index + 1}"
         record(game, where)
         identifier = text(game.get("id"), f"{where}.id")
-        if not GAME_ID.fullmatch(identifier) or identifier in games:
-            fail(f"invalid or duplicate game ID: {identifier}")
+        if not GAME_ID.fullmatch(identifier) or identifier.startswith("record-") or identifier in games:
+            fail(f"invalid, reserved or duplicate game ID: {identifier}")
         games[identifier] = game
     owned = {identifier: {} for identifier in games}
     for index, revision in enumerate(revisions):
@@ -229,6 +230,8 @@ def validate_games(value, revisions):
             fail(f"{where}.label must be a recorded player label")
         known = owned[identifier]
         sources(game.get("sources"), where, known)
+        if "players" not in game and game["kind"] != "test program":
+            fail(f"{where}.players is required for a game")
         if "players" in game:
             players = record(game["players"], f"{where}.players")
             checked, maximum = players.get("checked"), players.get("max")
@@ -244,6 +247,9 @@ def validate_games(value, revisions):
                 fail(f"{where}.{key}.state must be one of {', '.join(states)}")
             text(answer.get("note"), f"{where}.{key}.note")
             sources(answer.get("sources"), f"{where}.{key}", known)
+            if answer["state"] in ("works", "with-setting", "reached") and not any(
+                    known[item]["outcome"] == "passed" for item in answer["sources"]):
+                fail(f"{where}.{key} claims {answer['state']} without a passed observation")
         for item in sequence(game.get("before_you_start", []), f"{where}.before_you_start"):
             record(item, f"{where} preparation")
             if item.get("kind") not in PREPARATION:
@@ -251,6 +257,9 @@ def validate_games(value, revisions):
             text(item.get("title"), f"{where} preparation.title")
             text(item.get("body"), f"{where} preparation.body")
             sources(item.get("sources"), f"{where} preparation", known)
+        if game["saving"]["state"] == "with-setting" and not any(
+                item["kind"] == "setting" for item in game.get("before_you_start", [])):
+            fail(f"{where}.saving needs the setting under before_you_start")
         names = set()
         for platform in sequence(game.get("platforms"), f"{where}.platforms"):
             record(platform, f"{where} platform")
@@ -327,6 +336,10 @@ def validate_inventory(value):
                 text(compared, f"{identifier}.compared_with")
                 comparisons.append((identifier, compared))
             test_date(observation.get("tested_at"), f"{identifier}.tested_at")
+            if "platform" in observation:
+                text(observation["platform"], f"{identifier}.platform")
+            if "default_settings" in observation and type(observation["default_settings"]) is not bool:
+                fail(f"{identifier}.default_settings must be true or false")
     for identifier, compared in comparisons:
         if compared not in ids or compared == identifier:
             fail(f"{identifier}.compared_with must name a different existing observation")
@@ -523,7 +536,10 @@ def player_entries(inventory):
                                       for item in observations)
                                else "The automated check was inconclusive about play.")
                 game = {
-                    "id": f"record-{slug(revision['title'] + ' ' + (revision['region'] or ''))}",
+                    # The content hash keeps the anchor fixed when another dump of the same title is re-dated.
+                    "id": "record-" + slug(" ".join(filter(None, (
+                        revision["title"], revision["region"], revision["revision"] and f"r{revision['revision']}",
+                        (revision["sha256"] or "")[:8])))),
                     "title": revision["title"], "kind": None,
                     "label": "early-test",
                     "summary": summary, "answer": summary, "sources": [item["id"] for item in observations],
@@ -532,6 +548,16 @@ def player_entries(inventory):
             entry = entries[key] = dict(game, summarized=key in games, revisions=[])
         entry["revisions"].append(revision)
     result = list(entries.values())
+    # Survey rows have no authored edition; name the revision, and the image when one title has twin dumps.
+    survey = [entry for entry in result if not entry["summarized"]]
+    for entry in survey:
+        revision = entry["revisions"][0]
+        entry["edition_label"] = f'Revision {revision["revision"] or "not recorded"} · {revision["region"] or "Region not recorded"}'
+    seen = Counter((entry["title"], entry["edition_label"]) for entry in survey)
+    for entry in survey:
+        sha = entry["revisions"][0]["sha256"]
+        if seen[entry["title"], entry["edition_label"]] > 1 and sha:
+            entry["edition_label"] += f" · image {sha[:8]}"
     for entry in result:
         cited = set(entry["sources"])
         for platform in entry["platforms"]:
@@ -611,7 +637,8 @@ def render_status(entry):
 
 def render_row(entry, title_tag, untried_players=None):
     kind = KINDS.get(entry.get("kind"), "Recorded title")
-    editions = [revision.get("edition") or f'{revision["region"] or "Region not recorded"}' for revision in entry["revisions"]]
+    editions = ([entry["edition_label"]] if "edition_label" in entry else
+                [revision.get("edition") or f'{revision["region"] or "Region not recorded"}' for revision in entry["revisions"]])
     meta = f"{kind} · {editions[0]}" if len(editions) == 1 else f"{kind} · {len(editions)} editions" if editions else kind
     if entry["label"] == "not-tried":
         players = players_state(None, untried_players)
@@ -627,7 +654,7 @@ def render_row(entry, title_tag, untried_players=None):
     return (
         f'{mark(entry["title"])}'
         f'<span class="game-name"><{title_tag} class="game-title">{escape(entry["title"])}</{title_tag}>'
-        f'<span class="game-meta">{escape(meta)}</span></span>'
+        f'<span class="game-meta"{"" if entry.get("summarized", True) else " data-keep"}>{escape(meta)}</span></span>'
         f'<span class="game-status">{status}<span class="game-reason">{escape(entry["summary"])}</span></span>'
         f'<span class="game-answers">{state(*players)}{state(*saving)}{state(*ending)}</span>'
         f'{checked}'

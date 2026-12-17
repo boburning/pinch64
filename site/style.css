@@ -314,23 +314,24 @@ summary.game-row:focus-visible { outline-offset: -3px; }
 }
 
 @media (max-width: 44rem) {
+  html { scroll-padding-block-start: 8rem; }
   .wrap { width: calc(100% - 2rem); }
   .site-header { flex-wrap: wrap; gap: 0 1rem; min-height: 0; padding-block: 0.5rem 0.25rem; }
   .wordmark { font-size: 1.4rem; }
   .site-header nav { gap: 0 1rem; }
   .site-header nav a { font-size: 0.85rem; min-height: 2.25rem; }
-  .compat { padding-block-start: 0.75rem; }
-  .compat-intro { margin-block-end: 0.75rem; }
+  .compat { padding-block-start: 0.5rem; }
+  .compat-intro { margin-block-end: 0.25rem; }
   .compat-intro h1 { font-size: var(--step-3); letter-spacing: -0.02em; }
-  .compat-intro { gap: 0.5rem; }
-  .compat-lede .intro, .verdict-detail { display: none; }
-  .group-head { padding-block: 0.6rem 0.4rem; }
+  .compat-intro { gap: 0.35rem; }
+  .intro-more, .verdict-detail { display: none; }
+  .group-head { padding-block: 0.5rem 0.3rem; }
   .group-promise { line-height: 1.45; }
-  .compat-lede p { font-size: var(--step--1); line-height: 1.45; margin-block-end: 0.4rem; }
+  .compat-lede p { font-size: var(--step--1); line-height: 1.45; margin-block-end: 0.15rem; }
   .label-guide > summary { min-height: 2.25rem; }
   .label-guide { margin: 0; }
   .label-list > div { grid-template-columns: minmax(0, 1fr); }
-  .filters { gap: 0.5rem; padding-block: 0.4rem 0.6rem; border-block-end: 0; }
+  .filters { gap: 0.5rem; padding-block: 0.3rem 0.5rem; border-block-end: 0; }
   .group-head h2 { font-size: var(--step-2); }
   .label-group + .label-group .group-head { margin-block-start: 2rem; }
   .search-field { flex: 1 1 100%; max-width: none; }
@@ -345,7 +346,7 @@ summary.game-row:focus-visible { outline-offset: -3px; }
   .group-note { margin-inline: 0; }
   .game-row { grid-template-columns: var(--mark) minmax(0, 1fr) 1rem; grid-template-areas: "mark name chevron" "mark status status" "mark answers answers" "mark checked checked"; padding: 0.7rem 0; row-gap: 0.3rem; }
   .game-answers { gap: 0.25rem 1rem; }
-  .game-name .game-meta, .game-details:not([open]) .game-checked { display: none; }
+  .game-name .game-meta:not([data-keep]), .game-details:not([open]) .game-checked { display: none; }
   .game-details:not([open]) .game-reason { font-size: var(--step--1); line-height: 1.3; }
   .game-details:not([open]) .game-answers { gap: 0.1rem 0.75rem; }
   .game-details:not([open]) .answer { font-size: 0.8rem; }

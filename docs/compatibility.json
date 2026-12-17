@@ -223,8 +223,8 @@
         ]
       },
       "saving": {
-        "state": "works",
-        "note": "Master Volume changed from 10 to 9 and was still 9 after a cold restart.",
+        "state": "not-checked",
+        "note": "Master Volume changed from 10 to 9 and was still 9 after a cold restart. Saving game progress is untried.",
         "sources": [
           "pandemonium-volume-4m",
           "pandemonium-volume-8m"
@@ -271,8 +271,8 @@
         ]
       },
       "saving": {
-        "state": "works",
-        "note": "Reduce Flash was switched on and was still on in a new session.",
+        "state": "not-checked",
+        "note": "Reduce Flash was switched on and was still on in a new session. Saving game progress is untried.",
         "sources": [
           "voidstrider-qt-auto-options"
         ]
@@ -664,7 +664,7 @@
       "kind": "homebrew",
       "label": "known-problem",
       "summary": "A full match plays, but saved options are lost after a restart unless buffered save writes are on.",
-      "answer": "Playable for a match, with a catch. A whole match ran to the final whistle on Linux. Options you save are back to their defaults next time unless buffered save writes are on.",
+      "answer": "Works for one match, with a catch. A whole match ran to the final whistle on Linux. Options you save are back to their defaults next time unless buffered save writes are on.",
       "sources": [
         "strikers-castle-match",
         "strikers-restart-timed",
@@ -813,7 +813,7 @@
       "kind": "homebrew",
       "label": "known-problem",
       "summary": "Plays and rumbles, but your best score does not come back after a restart. The records point at the game itself.",
-      "answer": "Playable in one sitting. The game writes your best score to a Controller Pak and then does not find it next time. The records point at how this alpha release names its save, not at Pinch64, but no rebuilt game or real console has confirmed it.",
+      "answer": "Works for one sitting. The game writes your best score to a Controller Pak and then does not find it next time. The records point at how this alpha release names its save, not at Pinch64, but no rebuilt game or real console has confirmed it.",
       "sources": [
         "superbounce-pak-write",
         "superbounce-pak-reload",
@@ -980,8 +980,8 @@
       "title": "Mario Kart 64",
       "kind": "retail",
       "label": "early-test",
-      "summary": "The race started. The player fell behind before the first lap ended.",
-      "answer": "One driver moved through the pack on Luigi Raceway. The test stopped during lap one. It used silent audio output and did not test split-screen.",
+      "summary": "The first lap started on Windows, but the start ran about 13% slow with gaps in the sound.",
+      "answer": "One driver raced through the pack on Luigi Raceway. The start ran slower than real time and the sound skipped. The test stopped during lap one, so a full race, saving and split-screen are untried.",
       "sources": [
         "mk64-us-luigi-raceway-windows-player"
       ],
