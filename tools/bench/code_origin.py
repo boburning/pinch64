@@ -28,6 +28,7 @@ be shared without game content.
 """
 import argparse
 import bisect
+from collections import Counter
 import json
 from pathlib import Path
 import sys
@@ -89,52 +90,86 @@ def written(dram, length):
     return length if single else length + (length & 1)
 
 
-def resolve(image, loads, count, physical):
-    """The image byte each line byte was loaded from, or None, by the loads before `count`."""
-    sources = [None] * LINE_BYTES
-    settled = [False] * LINE_BYTES
-    remaining = LINE_BYTES
-    for index in range(count - 1, -1, -1):
-        _, cartridge, dram, length = loads[index]
-        length = written(dram, length)
-        low, high = max(dram, physical), min(dram + length, physical + LINE_BYTES)
-        if low >= high:
-            continue
-        offset = cartridge - CARTRIDGE_ROM
-        in_image = 0 <= offset and offset + length <= len(image) and dram % 8 == 0
-        for address in range(low, high):
-            position = address - physical
-            if settled[position]:
-                continue
-            settled[position] = True
-            remaining -= 1
-            if in_image:
-                sources[position] = image[offset + address - dram]
-        if remaining == 0:
+class LoadMap:
+    """Image offsets for the ranges covered by the latest loads so far.
+
+    For each range start, the parallel entry is the amount to add to a
+    DRAM address to find its image byte. None hides any earlier source.
+    """
+
+    def __init__(self, image):
+        self.image = image
+        self.starts = []
+        self.offsets = []
+
+    def load(self, cartridge, dram, length):
+        size = written(dram, length)
+        end = dram + size
+        source = cartridge - CARTRIDGE_ROM
+        valid = 0 <= source and source + size <= len(self.image) and dram % 8 == 0
+        # Replace the boundaries in [dram, end] and resume the previous
+        # mapping at end, including a range that started exactly there.
+        first = bisect.bisect_left(self.starts, dram)
+        after = bisect.bisect_right(self.starts, end)
+        resume = self.offsets[after - 1] if after else None
+        self.starts[first:after] = [dram, end]
+        self.offsets[first:after] = [source - dram if valid else None, resume]
+
+    def resolve(self, physical):
+        """Return the image bytes covering this line, with gaps left as None."""
+        result = [None] * LINE_BYTES
+        index = bisect.bisect_right(self.starts, physical)
+        start = physical
+        end = physical + LINE_BYTES
+        while start < end:
+            stop = min(end, self.starts[index]) if index < len(self.starts) else end
+            offset = self.offsets[index - 1] if index else None
+            if offset is not None:
+                result[start - physical:stop - physical] = self.image[start + offset:stop + offset]
+            start = stop
+            index += 1
+        return result
+
+
+def count_missing(image, lines):
+    """Count unmatched occurrences. May consume the input counter."""
+    # Keep bytes.find for short lists. For larger ones a single pass
+    # bounds the cost even if every search would miss.
+    if len(lines) < 512:
+        return sum(count for data, count in lines.items() if aligned_find(image, data) < 0)
+    for offset in range(0, len(image) - LINE_BYTES + 1, 4):
+        lines.pop(image[offset:offset + LINE_BYTES], None)
+        if not lines:
             break
-    return sources
+    return sum(lines.values())
 
 
 def classify(image, loads, fetched):
-    loads = sorted(loads, key=lambda load: load[0])
-    starts = [load[0] for load in loads]
+    # Keep record order among same-tick loads. All of them precede
+    # a fetch at that tick, even when the input is out of time order.
+    pending = iter(sorted(loads, key=lambda load: load[0]))
+    next_load = next(pending, None)
+    active = LoadMap(image)
     counts = dict.fromkeys(CLASSES, 0)
-    found = {}
-    for ticks, physical, data in fetched:
+    uncovered = Counter()
+    for ticks, physical, data in sorted(fetched, key=lambda line: line[0]):
         if CARTRIDGE_ROM <= physical < CARTRIDGE_ROM_END:
             counts["cartridge_direct"] += 1
             continue
-        sources = resolve(image, loads, bisect.bisect_right(starts, ticks), physical)
+        while next_load is not None and next_load[0] <= ticks:
+            active.load(*next_load[1:])
+            next_load = next(pending, None)
+        sources = active.resolve(physical)
         loaded = sum(source is not None for source in sources)
         if loaded == LINE_BYTES:
-            kind = "loaded_verbatim" if bytes(sources) == data else "loaded_differs"
+            counts["loaded_verbatim" if bytes(sources) == data else "loaded_differs"] += 1
         elif loaded:
-            kind = "partly_loaded"
+            counts["partly_loaded"] += 1
         else:
-            if data not in found:
-                found[data] = aligned_find(image, data) >= 0
-            kind = "image_elsewhere" if found[data] else "not_in_image"
-        counts[kind] += 1
+            uncovered[data] += 1
+    total = sum(uncovered.values())
+    counts["not_in_image"] = count_missing(image, uncovered)
+    counts["image_elsewhere"] = total - counts["not_in_image"]
     return counts
 
 

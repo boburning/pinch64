@@ -876,8 +876,8 @@ count as reuse of an earlier rejected block.
 
 `cartridge run --code-record FILE` lists the instruction-cache lines a run
 fetched and the cartridge loads before them
-([TESTING.md](../../docs/TESTING.md)). `code_origin.py` compares that
-record with the image that was run and prints counts only:
+([TESTING.md](../../docs/TESTING.md)). `code_origin.py` compares the
+record with the image that was run and prints counts only.
 
 ```sh
 target/release/pinch64 cartridge run --render --fields 1200 \
@@ -885,25 +885,33 @@ target/release/pinch64 cartridge run --render --fields 1200 \
 python3 -I tools/bench/code_origin.py "$work/code.jsonl" IMAGE.z64
 ```
 
-Each byte of a fetched line takes its source from the latest load at or before
-the fetch that wrote it. A line is `loaded_verbatim` when loads cover every
-byte and the fetched bytes equal the image bytes they requested,
-`loaded_differs` when they are covered but differ, `partly_loaded` when only
-some bytes are covered, `image_elsewhere` when none are but the bytes occur
-at a 4-byte-aligned image offset, `not_in_image` otherwise, and
-`cartridge_direct` when the line was fetched from cartridge space. The
-record cannot say why a covered line differs: rewritten code, a fetch while
-its transfer was still running and a transfer cut short look alike. Loads
-from save chips or past the image end hide the image bytes beneath them. A
-load into an RDRAM address that is not 8-byte aligned counts as uncovered,
-because the PI skips and shifts bytes there. An odd length of 127 bytes or
-more, or one that crosses a 2 KiB RDRAM row, also writes the next byte. The image must be big-endian z64. If the run
-reported dropped record entries, or restored to an earlier time, the counts
-are incomplete. The record holds game code, so keep it with other private
-inputs; the counts can be published. Each line scans earlier loads until
-its bytes are settled, and each distinct uncovered line searches the whole
-image: about half a minute for OoT at 1,200 fields (1,500 uncovered lines,
-4,000 loads).
+Use the same big-endian z64 image. Keep the record with other private
+game data. Report only authorized aggregate counts. They cannot identify
+the cause of a changed line. A rewrite, a fetch during the transfer
+and a canceled transfer can look alike. Dropped entries or a restore to
+an earlier tick leave the evidence incomplete.
+
+The tool processes loads and fetches in guest time order. Loads at the
+same tick keep their record order and precede fetches. Each load replaces
+only the range it covers. For each byte use the last covering load up to
+the fetch. A load from a save chip or extending past the image hides
+earlier image bytes. The PI can shift or skip data at an RDRAM address
+that is not 8-byte aligned. The tool conservatively treats that range and
+the next eight bytes as uncovered. An aligned odd request writes one
+extra byte if it is at least 127 bytes long or crosses a 2 KiB row.
+
+| Class | What the record and image show |
+| --- | --- |
+| `cartridge_direct` | The line was fetched from cartridge ROM space. |
+| `loaded_verbatim` | Image loads cover the whole line and all bytes match. |
+| `loaded_differs` | Image loads cover the whole line and at least one byte differs. |
+| `partly_loaded` | Image loads cover only part of the line. |
+| `image_elsewhere` | No coverage. The bytes occur at a 4-byte-aligned offset in the image. |
+| `not_in_image` | No coverage and no aligned image match. |
+
+For fewer than 512 distinct uncovered patterns the tool searches for
+each one. For larger sets it scans the aligned windows once for all of
+them. Duplicate observations count separately either way.
 
 ### Recover capacity after instruction changes
 
