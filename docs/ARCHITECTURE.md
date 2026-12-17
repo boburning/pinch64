@@ -4151,7 +4151,7 @@ reached, as the move does under immediate publication. The host publishes
 the whole batch with one sync and one readback at the first conflict,
 field presentation, budget exhaustion or halt. The renderer already starts
 a pass whenever the color or depth image changes. Across a recorded boundary
-with unchanged images, the host ends the current renderer pass only where
+with unchanged images, the host ends the current renderer pass where
 pass-local state can differ from a reload of the bytes an earlier
 submission stored. That is color other than RGBA16 or 32-bit, and color and
 depth images that meet in RDRAM over the lines the pass can initialize,
@@ -4161,9 +4161,15 @@ so a fractional last line counts and an integral edge starts the first
 excluded line. Rectangles keep that full bound. For triangles the clipped
 lower edge contributes even if the triangle generates no spans. The
 separate rectangle readback allowance still covers the encoded edge row.
-A texture load that reads an earlier
-submission's output never shares its pass, because the footprint check
-above publishes before such a submission is accepted. The renderer worker
+A texture load that reads an earlier submission's output never shares its
+pass, because the footprint check above publishes before such a submission
+is accepted. Also start a fresh pass at a submission containing a draw
+followed by a texture or TLUT load. The renderer checks the declared
+texture base against the accumulated pass height. An earlier, taller draw
+can make the renderer flush before that load, changing whether it sees the
+new submission's own stores at an offset from the base. Keep the original
+submission intact so the renderer makes the same decision as under
+immediate publication. The renderer worker
 can submit several complete passes together under its existing queue
 limits. Field and checkpoint observers see the published bytes in the same
 order as under immediate publication.

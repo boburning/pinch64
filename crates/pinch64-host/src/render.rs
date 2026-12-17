@@ -551,13 +551,10 @@ impl Renderer {
     /// Whether each submission boundary of `capture` needs its own renderer
     /// pass. paraLLEl-RDP already starts a pass whenever the color or depth
     /// image changes, so a boundary only matters inside a pass whose images
-    /// stay the same across it. Such a pass is equivalent to separate passes
-    /// unless its in-pass framebuffer state differs from what a reload from
-    /// RDRAM gives: color other than RGBA16 or 32-bit, and color and depth
-    /// images that meet in RDRAM. A texture load reading what an earlier
-    /// submission drew is also not equivalent, because the renderer checks
-    /// only the texture base; the machine never batches such a load, as its
-    /// footprint refuses a submission that reads the batch's writes.
+    /// stay the same across it. Preserve the boundary when local framebuffer
+    /// state can differ from a reload, or earlier work can affect feedback
+    /// within the next submission. The machine separately refuses to batch
+    /// a texture load that reads an earlier submission's writes.
     fn boundary_flushes(&self, capture: &RdpCapture) -> Vec<bool> {
         let rdram = self.rdram.len();
         let mut state = self.targets.clone();
@@ -566,25 +563,38 @@ impl Renderer {
         let mut rows: HashMap<PassImages, usize> = HashMap::new();
         let mut at_boundaries = Vec::with_capacity(capture.submission_boundaries.len());
         let mut boundaries = capture.submission_boundaries.iter().peekable();
+        let mut drew = false;
         for (index, command) in capture.commands.iter().enumerate() {
             while boundaries.next_if(|&&boundary| boundary == index).is_some() {
-                at_boundaries.push(state.images);
+                at_boundaries.push((state.images, false));
+                drew = false;
             }
             state.observe(command);
             if let (Some(images), Some(end)) = (state.images, state.pass_height(command)) {
+                drew = true;
                 let most = rows.entry(images).or_default();
                 *most = (*most).max(end);
+            } else if drew
+                && matches!((command[0] >> 24) & 0x3f, 0x30 | 0x33 | 0x34)
+                && let Some((_, feedback)) = at_boundaries.last_mut()
+            {
+                // tmem_upload_needs_flush tests the texture base against
+                // the current pass height. A taller preceding pass could
+                // expose this submission's own draw to an offset load.
+                // Start fresh at the submission, never between its commands.
+                *feedback = true;
             }
         }
         // A boundary at the end of the capture splits nothing.
-        at_boundaries.resize(capture.submission_boundaries.len(), None);
+        at_boundaries.resize(capture.submission_boundaries.len(), (None, false));
         at_boundaries
             .into_iter()
-            .map(|images| {
-                images.is_some_and(|images| {
-                    rows.get(&images)
-                        .is_some_and(|&end| !images.merges_passes(end, rdram))
-                })
+            .map(|(images, feedback)| {
+                feedback
+                    || images.is_some_and(|images| {
+                        rows.get(&images)
+                            .is_some_and(|&end| !images.merges_passes(end, rdram))
+                    })
             })
             .collect()
     }
@@ -1596,24 +1606,13 @@ mod tests {
         Flattened,
     }
 
-    /// Replay two lists over a 32×32 image. Read back enough for 32-bit
-    /// color and adjacent depth, followed by all their hidden values.
-    fn replay(
-        fill: [u8; 2],
+    fn submit_lists(
+        renderer: &mut Renderer,
         first: &[[u32; 2]],
         second: &[[u32; 2]],
         mode: Passes,
-    ) -> (Vec<u8>, Vec<bool>) {
-        const BASE: usize = 0x0010_0000;
-        const HALFWORDS: usize = 32 * 32 * 3;
+    ) -> Vec<bool> {
         let commands = |list: &[[u32; 2]]| list.iter().copied().map(Box::<[u32]>::from).collect();
-        let mut renderer = Renderer::new().unwrap();
-        renderer
-            .rdp
-            .rdram()
-            .unwrap()
-            .write(BASE, &fill.repeat(HALFWORDS))
-            .unwrap();
         let mut flushes = Vec::new();
         if mode == Passes::Split {
             for list in [first, second] {
@@ -1638,6 +1637,27 @@ mod tests {
             flushes = renderer.boundary_flushes(&capture);
             renderer.enqueue_capture(&capture).unwrap();
         }
+        flushes
+    }
+
+    /// Replay two lists over a 32×32 image. Read back enough for 32-bit
+    /// color and adjacent depth, followed by all their hidden values.
+    fn replay(
+        fill: [u8; 2],
+        first: &[[u32; 2]],
+        second: &[[u32; 2]],
+        mode: Passes,
+    ) -> (Vec<u8>, Vec<bool>) {
+        const BASE: usize = 0x0010_0000;
+        const HALFWORDS: usize = 32 * 32 * 3;
+        let mut renderer = Renderer::new().unwrap();
+        renderer
+            .rdp
+            .rdram()
+            .unwrap()
+            .write(BASE, &fill.repeat(HALFWORDS))
+            .unwrap();
+        let flushes = submit_lists(&mut renderer, first, second, mode);
         let mut bytes = vec![0; 3 * HALFWORDS];
         let (data, hidden) = bytes.split_at_mut(2 * HALFWORDS);
         renderer.rdp.rdram().unwrap().read(BASE, data).unwrap();
@@ -1803,6 +1823,64 @@ mod tests {
         // for tile initialization. YL = 240.25, YH = 241.
         let inverted = [0x0800_03c1, 0x0000_03c4, 0, 0, 0, 0, 0, 0];
         assert_eq!(split(0, partial, &inverted), [true]);
+    }
+
+    #[test]
+    fn a_tall_earlier_draw_cannot_change_offset_texture_feedback() {
+        const COLOR: u32 = 0x10_0000;
+        const LOADED: usize = COLOR as usize + 8192;
+        let run = |depth, tile: u32, load, mode| {
+            let first = [
+                [0x3f10_007f, COLOR], // RGBA16, width 128
+                [0x3e00_0000, depth],
+                [0x2d00_0000, 0x0020_0078], // 128×30
+                [0x2f30_0000, 0],           // Fill, Z disabled
+                [0x3700_0000, 0xfffc_fffc],
+                [0x361f_c074, 0],
+            ];
+            let second = [
+                [0x2700_0000, 0],
+                PRIMITIVE,
+                Z_TEST,
+                [0x2e00_0000, 0x4000_0000],
+                [0x3a00_0000, 0x0000_ffff],
+                [0x3610_0020, 0], // blue with Z update, rows 0..8
+                [0x3d10_007f, COLOR + 4096],
+                [0x3510_0200 | tile, 0],
+                load,
+            ];
+            let mut renderer = Renderer::new().unwrap();
+            renderer
+                .rdp
+                .rdram()
+                .unwrap()
+                .write(depth as usize, &[0xff; 8 * 256])
+                .unwrap();
+            submit_lists(&mut renderer, &first, &second, mode);
+            let mut z = [0; 8];
+            renderer.rdp.rdram().unwrap().read(LOADED, &mut z).unwrap();
+            let tmem = renderer.rdp.tmem().unwrap();
+            let start = tile as usize * 8;
+            (z, tmem[start..start + 8].to_vec())
+        };
+        // The load starts on the page after the first fill. Its declared
+        // base is inside that fill but outside the second draw. Keeping the
+        // fill in the same pass forces a flush before the load, exposing the
+        // new Z. Check both adjacent images and one row of separation.
+        for (row, tile, load) in [
+            (30, 0, [0x3400_0040, 0x0000_c040]),     // Load Tile, (0, 16)
+            (31, 0, [0x3380_0000, 0x0080_3000]),     // Load Block, texels 2048..=2051
+            (31, 0x100, [0x3000_0040, 0x0000_c040]), // Load TLUT, (0, 16)
+        ] {
+            let draw = |mode| run(COLOR + row * 256, tile, load, mode);
+            let split = draw(Passes::Split);
+            assert_ne!(split.0, [0xff; 8]);
+            assert_eq!(split.1, [0xff; 8]);
+            let flat = draw(Passes::Flattened);
+            assert_eq!(flat.0, split.0);
+            assert_ne!(flat.1, split.1);
+            assert_eq!(draw(Passes::Merged), split);
+        }
     }
 
     #[test]
