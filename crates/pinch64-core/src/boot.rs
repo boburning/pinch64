@@ -405,6 +405,7 @@ mod tests {
     mod dirty_refill;
     mod dpc_reads;
     mod index_writeback;
+    mod ksu;
     mod lwc1;
     mod rcp_reads;
     mod refill;

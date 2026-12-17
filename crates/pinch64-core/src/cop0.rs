@@ -232,7 +232,8 @@ impl Cop0 {
     pub(crate) fn operating_mode(&self) -> OperatingMode {
         match self.status & (Self::KSU | Self::EXL | Self::ERL) {
             0x08 => OperatingMode::Supervisor,
-            0x10 => OperatingMode::User,
+            // Keep reserved KSU=3 in Status but use the user access rules.
+            0x10 | Self::KSU => OperatingMode::User,
             _ => OperatingMode::Kernel,
         }
     }
@@ -333,7 +334,6 @@ impl Cop0 {
                 | Self::BEV
                 | Self::INTERRUPT_MASK)
             == 0
-            && word & Self::KSU != Self::KSU
         {
             let shutdown = self.status & Self::TLB_SHUTDOWN;
             Some((word & !(Self::STATUS_RESERVED_BIT_19 | Self::TLB_SHUTDOWN)) | shutdown)
