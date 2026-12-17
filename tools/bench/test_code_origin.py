@@ -92,7 +92,7 @@ class CodeOrigin(unittest.TestCase):
 
     def test_an_unaligned_load_covers_nothing(self):
         for dram in (0x402, 0x404, 0x7fc):
-            start = dram + 0x9e & ~0x1f
+            start = (dram + 0x9e) & ~0x1f
             # Covered, these would be the linearly copied image bytes.
             source = 0x100 + start - dram
             found = "image_elsewhere" if source % 4 == 0 else "not_in_image"
@@ -109,6 +109,18 @@ class CodeOrigin(unittest.TestCase):
         self.assertEqual(self.run_tool([load(1, 0x200, 0x420, 0x80), load(2, 0x0, 0x400, 0x81),
                                         line(3, 0x480, IMAGE[0x80:0x82] + IMAGE[0x262:0x280])]),
                          only("loaded_verbatim"))
+
+    def test_a_full_or_row_split_first_buffer_rounds_an_odd_length(self):
+        # 0x7f bytes fill a whole first buffer; 0x41 bytes from 0x7c0 split at
+        # the row end. Both write one more byte over the older load.
+        for dram, length in ((0x400, 0x7f), (0x7c0, 0x41)):
+            end = dram + length
+            line_at = end & ~0x1f
+            data = IMAGE[line_at - dram:end + 1 - dram] + IMAGE[0x200 + end + 1 - line_at:][
+                :line_at + 0x20 - end - 1]
+            self.assertEqual(self.run_tool([load(1, 0x200, line_at, 0x20),
+                                            load(2, 0x0, dram, length), line(3, line_at, data)]),
+                             only("loaded_verbatim"), hex(dram))
 
     def test_a_load_may_end_at_the_image_end(self):
         end = len(IMAGE) - 0x20

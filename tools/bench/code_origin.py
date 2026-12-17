@@ -22,8 +22,8 @@ several loads.
 A load counts only if its whole source lies in the image; a load from a save
 chip or another cartridge-bus device hides the image bytes beneath it. A
 load into an RDRAM address that is not 8-byte aligned counts as uncovered,
-because the PI skips and shifts bytes there. An odd length that spans more
-than one PI buffer also writes the next byte. The output is JSON counts only, so it can
+because the PI skips and shifts bytes there. An odd length of 127 bytes or
+more, or one that crosses a 2 KiB RDRAM row, also writes the next byte. The output is JSON counts only, so it can
 be shared without game content.
 """
 import argparse
@@ -77,7 +77,14 @@ def aligned_find(image, data, start=0):
 
 
 def written(dram, length):
-    """Bytes an aligned load writes: an odd length rounds up once it spans buffers."""
+    """Bytes a load may write, an aligned one exactly.
+
+    An odd length rounds up unless one short buffer holds it all. An
+    unaligned load can reach a few bytes further after a row end, so it
+    claims eight more; its bytes count as uncovered anyway.
+    """
+    if dram % 8:
+        return length + 8
     single = length < PI_BUFFER - 1 and length <= ROW_BYTES - (dram % ROW_BYTES)
     return length if single else length + (length & 1)
 
