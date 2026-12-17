@@ -46,6 +46,8 @@
 //! PCs in turn, so extents of one PC that leave at most [`READ_GAP`] unread
 //! bytes between them merge, and an extent can hold such unread bytes. This
 //! names data a routine read, not a data flow into any particular store.
+//! A restore forgets every origin, as it does the store history, so only
+//! a ROM copy on the restored path makes a byte count again.
 
 use crate::icache::LINE_BYTES;
 use crate::{CartridgeImage, GuestTime, Machine, PhysicalAddress};
@@ -186,8 +188,9 @@ impl CodeObserver {
     /// The lane mask gates both the PC and value until all bytes are new.
     pub(crate) fn rebase(&mut self, bytes: usize) {
         if let Some(shadow) = &mut self.stores {
-            if shadow.lanes.len() == bytes / 4 {
+            if shadow.lanes.len() == bytes / 4 && shadow.origins.len() == bytes {
                 shadow.lanes.fill(0);
+                shadow.origins.fill(0);
             } else {
                 *shadow = StoreShadow::new(bytes);
             }
@@ -375,6 +378,7 @@ impl Machine {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::VirtualAddress;
 
     const ROM: u32 = 0x1000_0000;
 
@@ -463,6 +467,32 @@ mod tests {
     }
 
     #[test]
+    fn a_restore_forgets_cartridge_origins() {
+        let rom = image();
+        let entry = VirtualAddress(0);
+        let mut machine = Machine::new(entry);
+        let snapshot = machine.snapshot();
+        machine.enable_code_store_record();
+        let observer = machine.code_observer.as_mut().unwrap();
+        observer.copied_from_rom(0..4, ROM + 0x10);
+        observer.read(at(1), 1, 0..4, &[0x10, 0x11, 0x12, 0x13], &rom);
+        machine.restore(&snapshot);
+        // The restored bytes may equal the image, but no copy put them there.
+        let observer = machine.code_observer.as_mut().unwrap();
+        observer.read(at(2), 2, 0..4, &[0x10, 0x11, 0x12, 0x13], &rom);
+        let record = machine.take_code_record().unwrap();
+        assert_eq!(
+            record.reads,
+            [CartridgeRead {
+                at: at(1),
+                pc: 1,
+                cartridge: ROM + 0x10,
+                length: 4
+            }]
+        );
+    }
+
+    #[test]
     fn without_store_tracking_nothing_is_read() {
         let rom = image();
         let mut observer = CodeObserver::default();
@@ -470,12 +500,6 @@ mod tests {
         observer.read(at(1), 1, 0..4, &[0x80, 0x37, 0x12, 0x40], &rom);
         assert!(observer.reads.is_empty());
     }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::VirtualAddress;
 
     #[test]
     fn store_tracking_follows_restored_ram_size_and_survives_a_drain() {
@@ -488,7 +512,7 @@ mod tests {
         for (snapshot, writer) in [(&large, Some(44)), (&small, None)] {
             machine.restore(snapshot);
             let observer = machine.code_observer.as_mut().unwrap();
-            observer.stored(44, address, &[7; 4]);
+            observer.stored(44, address, None, &[7; 4]);
             assert!(machine.take_code_record().unwrap().lines.is_empty());
             let observer = machine.code_observer.as_mut().unwrap();
             observer.filled(GuestTime::default(), address, [7; LINE_BYTES]);
