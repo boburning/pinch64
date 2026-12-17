@@ -18,13 +18,29 @@ import zlib
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from package_inputs import Failure, build_variables, collect, crates, metadata, run
+from package_inputs import (
+    Failure,
+    build_variables,
+    collect,
+    crates,
+    cyclonedx,
+    lock_checksums,
+    metadata,
+    native_components,
+    run,
+)
 
 WINDOWS = sys.platform == "win32"
 TARGET = "x86_64-pc-windows-msvc" if WINDOWS else "x86_64-unknown-linux-gnu"
 PLAYER = "bin/pinch64.exe" if WINDOWS else "bin/pinch64"
 RENDERER = "third_party/parallel-rdp-standalone"
 REPO = Path(__file__).resolve().parents[2]
+QT_MODULES = ("qtbase", "qtdeclarative", "qtsvg")
+QT_LICENSE = "LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only"
+# The open-source terms the SDK's SPDX documents give modules outside QT_LICENSE.
+QT_MODULE_LICENSES = {"qttranslations": "BSD-3-Clause"}
+# Microsoft files windeployqt places beside the Windows player.
+MICROSOFT_FILES = ("d3dcompiler_47.dll", "dxcompiler.dll", "dxil.dll", "vc_redist.x64.exe")
 
 
 def sha256(path):
@@ -190,7 +206,7 @@ def notices(work, sdk, info, env):
         "| Component | Version | License | Texts |",
         "| --- | --- | --- | --- |",
     ]
-    info["missing_license_texts"], _ = collect(
+    info["missing_license_texts"], rustc = collect(
         source, env, info["parallel_rdp_export"], linked, rows, put
     )
     # SDL is statically linked via a build dependency, outside Cargo's normal edges.
@@ -208,6 +224,21 @@ def notices(work, sdk, info, env):
     ):
         put("licenses/SDL/" + name, (root / name).read_bytes())
     rows.append(f"| SDL | {sdl['version']} | Zlib, yuv2rgb BSD-3-Clause, HIDAPI GPL-3.0 | licenses/SDL/ |")
+    checksums = lock_checksums((source / "Cargo.lock").read_text(encoding="utf-8"))
+    components = native_components(source, info["parallel_rdp_export"])
+    components.append(sdl_component(sdl, checksums))
+    check_deployed_libraries(stage)
+    modules = deployed_modules(stage)
+    qt_parts = qt_components(sdk, info["qt"], modules)
+    components += qt_parts
+    if WINDOWS:
+        components += microsoft_components(stage)
+    else:
+        components.append(icu_component(stage))
+    put("SBOM.cdx.json", cyclonedx(
+        "Pinch64 Qt player", info["commit"], PLAYER, sha256(stage / PLAYER), linked,
+        checksums, components, rustc, info["source_date_epoch"], kind="application",
+    ))
     rows.append(
         "\nThe renderer build applies the patches in crates/pinch64-rdp/native. The shader"
         " bank's patches, including the SPIRV-Tools optimizer patch it was generated with,"
@@ -217,22 +248,172 @@ def notices(work, sdk, info, env):
         rows.append("\nThe Linux build applies the PulseAudio and PipeWire patches in crates/pinch64-sdl.")
 
     # Keep the upstream component inventory distinct from the files deployed by Qt.
-    for module in ("qtbase", "qtdeclarative", "qtsvg"):
+    for module in modules:
         spdx = sdk / "sbom" / f"{module}-{info['qt']}.spdx.json"
-        if spdx.is_file():
-            put("qt-sbom/" + spdx.name, spdx.read_bytes())
+        put("qt-sbom/" + spdx.name, spdx.read_bytes())
+    rows += ["", "## Qt sources", ""] + [
+        f"- {c['name']} {c['version']}: {c['description']} Source: "
+        + next(r["url"] for r in c["externalReferences"] if r["type"] == "distribution")
+        for c in qt_parts
+    ]
     rows += [
         "",
         "## Shared libraries",
         "",
         f"Qt {info['qt']} uses replaceable shared libraries and plugins.",
-        "MANIFEST.json identifies the files included. SDK inventories, where supplied,",
+        "MANIFEST.json identifies the files included. The SDK inventories in qt-sbom/",
         "also describe components that may be absent from the installed player.",
         "Before distribution, check the license and notices for every deployed file,",
         "including Qt, ICU and any compiler runtimes. Supply corresponding source",
         "and library replacement instructions. See docs/DEPENDENCIES.md in the source.",
     ]
     put("THIRD_PARTY.md", ("\n".join(rows) + "\n").encode())
+
+
+def sdl_component(sdl, checksums):
+    """SDL, built from the sdl3-src crate and linked into the player."""
+    purl = f"pkg:cargo/sdl3-src@{sdl['version'].replace('+', '%2B')}"
+    component = {
+        "type": "library",
+        "bom-ref": purl,
+        "name": "SDL",
+        "version": sdl["version"],
+        "purl": purl,
+        "description": "SDL 3 from the sdl3-src crate, linked statically. yuv2rgb is"
+        " BSD-3-Clause; HIDAPI is used under GPL-3.0.",
+        "licenses": [{"expression": "Zlib AND BSD-3-Clause AND GPL-3.0-only"}],
+    }
+    if ("sdl3-src", sdl["version"]) in checksums:
+        component["hashes"] = [
+            {"alg": "SHA-256", "content": checksums[("sdl3-src", sdl["version"])]}
+        ]
+    return component
+
+
+def check_deployed_libraries(stage):
+    """Fail on a shared library in bin/ (Windows) or lib/ (Linux) that is not
+    a Qt, ICU (Linux) or known Microsoft file, so the SBOM cannot silently
+    miss one. Qt's plugins and QML modules are not checked here."""
+    if WINDOWS:
+        found = [p for p in (stage / "bin").glob("*.dll")]
+        known = [lambda n: n.startswith("Qt6"), lambda n: n in MICROSOFT_FILES]
+    else:
+        found = [p for p in (stage / "lib").glob("*.so*")]
+        known = [lambda n: n.startswith(("libQt6", "libicu"))]
+    unknown = sorted(p.name for p in found if not any(k(p.name) for k in known))
+    if unknown:
+        raise Failure(f"the SBOM does not describe these deployed libraries: {unknown}")
+
+
+def deployed_modules(stage):
+    """The Qt modules whose files the deployment placed beside the player:
+    the three the player links, and Qt's translations where deployed."""
+    if any((stage / "translations").glob("*.qm")):
+        return (*QT_MODULES, "qttranslations")
+    return QT_MODULES
+
+
+def qt_components(sdk, version, modules=QT_MODULES):
+    """The Qt modules deployed beside the player, with their release tag and
+    the source commit the SDK's own SPDX document records, if any. The
+    license covers Qt's own code;
+    the SPDX document, shipped in qt-sbom/, lists the third-party code each
+    module bundles and its licenses."""
+    components = []
+    for module in modules:
+        spdx = sdk / "sbom" / f"{module}-{version}.spdx.json"
+        if not spdx.is_file():
+            raise Failure(f"{spdx}: the SDK needs its SBOM to name the {module} source")
+        packages = json.loads(spdx.read_text(encoding="utf-8"))["packages"]
+        repository = f"git://code.qt.io/qt/{module}.git"
+        sources = {
+            p["downloadLocation"] for p in packages
+            if p.get("downloadLocation", "").partition("@")[0] == repository
+        }
+        if len(sources) != 1:
+            raise Failure(f"{spdx}: expected one {module} source location")
+        commit = sources.pop().partition("@")[2]
+        # The public release tag can differ from the commit the SDK records
+        # (qtdeclarative 6.12.1: only dependencies.yaml), so link the tag.
+        recorded = (
+            f"; the SDK's SPDX document records commit {commit}" if commit
+            else "; the SDK's SPDX document records no commit"
+        )
+        built = f"{module} v{version}{recorded}"
+        vcs = f"https://code.qt.io/cgit/qt/{module}.git/tag/?h=v{version}"
+        release = ".".join(version.split(".")[:2])
+        components.append({
+            "type": "library",
+            "bom-ref": f"qt:{module}",
+            "name": module,
+            "version": version,
+            "cpe": f"cpe:2.3:a:qt:qt:{version}:*:*:*:*:*:*:*",
+            "description": f"Files built from {built}. The license"
+            " covers Qt's own code; the bundled third-party code and its licenses are"
+            f" in qt-sbom/{spdx.name}.",
+            "licenses": [{"expression": QT_MODULE_LICENSES.get(module, QT_LICENSE)}],
+            "externalReferences": [
+                {"type": "vcs", "url": vcs},
+                {
+                    "type": "distribution",
+                    "url": "https://download.qt.io/archive/qt/"
+                    f"{release}/{version}/submodules/{module}-everywhere-src-{version}.tar.xz",
+                },
+                {"type": "bom", "url": f"qt-sbom/{spdx.name}"},
+            ],
+        })
+    return components
+
+
+def icu_component(stage):
+    """The ICU libraries deployed beside Qt on Linux."""
+    versions = {
+        path.name.removeprefix("libicuuc.so.")
+        for path in (stage / "lib").glob("libicuuc.so.*.*")
+    }
+    if len(versions) != 1:
+        raise Failure("expected one deployed ICU version beside the Qt libraries")
+    version = versions.pop()
+    return {
+        "type": "library",
+        "bom-ref": "icu",
+        "name": "ICU",
+        "version": version,
+        "cpe": f"cpe:2.3:a:icu-project:international_components_for_unicode:{version}:*:*:*:*:*:*:*",
+        "description": "Shared libraries from the Qt SDK's ICU archive, Qt's build of"
+        f" the ICU {version} release.",
+        "licenses": [{"license": {"name": "ICU license (Unicode-DFS-2016 and others)"}}],
+        "externalReferences": [
+            {"type": "website", "url": "https://icu.unicode.org/"},
+            {
+                "type": "distribution",
+                "url": "https://github.com/unicode-org/icu/releases/tag/release-"
+                + version.replace(".", "-"),
+            },
+        ],
+    }
+
+
+def microsoft_components(stage):
+    """The Microsoft redistributable files deployed beside the Windows player."""
+    components = []
+    for name in MICROSOFT_FILES:
+        found = sorted(stage.rglob(name))
+        if len(found) > 1:
+            raise Failure(f"expected at most one {name} in the package")
+        for path in found:
+            components.append({
+                "type": "file" if name.endswith(".exe") else "library",
+                "bom-ref": "microsoft:" + name,
+                "name": path.relative_to(stage).as_posix(),
+                "supplier": {"name": "Microsoft"},
+                "description": "Microsoft redistributable placed by windeployqt.",
+                "licenses": [{"license": {
+                    "name": "Microsoft redistribution terms of Visual Studio or the Windows SDK"
+                }}],
+                "hashes": [{"alg": "SHA-256", "content": sha256(path)}],
+            })
+    return components
 
 
 def inventory_entry(path):
@@ -363,6 +544,10 @@ def main():
     parser.add_argument("--out", type=Path, required=True, help="new directory for this entire build")
     parser.add_argument("--revision", default="HEAD", help="committed Pinch64 revision")
     parser.add_argument("--tests", action="store_true", help="also build the workflow test outside the package")
+    parser.add_argument(
+        "--source", action="store_true",
+        help="also write the corresponding source archive, as libretro.py --source does",
+    )
     args = parser.parse_args()
     if not WINDOWS and not sys.platform.startswith("linux"):
         parser.error("use Linux or Windows x64")
@@ -371,6 +556,14 @@ def main():
         info, env = build(REPO, args.revision, sdk, work, args.tests)
         notices(work, sdk, info, env)
         pack(work, info)
+        if args.source:
+            from libretro import write_source
+
+            out, digest, _ = write_source(
+                REPO, work / "src", env, info["commit"], info["parallel_rdp_export"],
+                info["source_date_epoch"], work, work,
+            )
+            print(f"{digest}  {out.name}")
     except (Failure, OSError, subprocess.CalledProcessError) as e:
         print(f"qt.py: {e}", file=sys.stderr)
         return 1

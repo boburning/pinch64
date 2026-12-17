@@ -52,6 +52,31 @@ python -I -B tools/package/qt.py --sdk "%QtSdk%" --out target\pc --tests
    bytes. Verify each delivered artifact independently. A successful
    extraction alone says nothing about reproducibility across toolchains.
 
+The package also holds `SBOM.cdx.json`, a CycloneDX 1.5 bill of materials
+for the player. It lists the linked crates, SDL, the bundled native sources
+and the Rust standard library as for the [libretro core](#libretro-core).
+It also lists the deployed Qt modules (Qt's translations too where
+deployed), with their release tag and source archive and the commit the
+SDK's SPDX document records, and
+ICU on Linux or the Microsoft redistributables windeployqt adds on Windows.
+A Qt module's license expression covers Qt's own code; the SDK's SPDX
+document, copied to `qt-sbom/`, lists the third-party code each module
+bundles. `THIRD_PARTY.md` names the same Qt sources. The command fails if
+the SDK lacks those SPDX documents, or if a shared library in `bin/` on
+Windows or `lib/` on Linux is not a Qt, ICU (Linux) or known Microsoft file.
+
+`--source` also writes `pinch64-<commit>-source.tar.gz` into the output
+directory. It is the same archive that `libretro.py --source` writes for the
+commit on the same host, and the corresponding source of Pinch64 for both packages. The Qt
+player builds from the unpacked archive without the network
+(`CARGO_NET_OFFLINE=true`). Writing it runs `cargo vendor` offline, so the
+Cargo registry must hold every locked crate, as after `cargo fetch --locked`.
+It does not hold the Qt sources, nor ICU's on
+Linux; how a public distribution of the Qt package provides the Qt sources
+is the release owner's decision. See
+[Qt obligations](../../docs/DEPENDENCIES.md#native-qt-player) and
+[M5-05 #41](https://github.com/boburning/pinch64/issues/41).
+
 On Windows the recipe asks the PE linker for a content-derived stamp
 (`/Brepro`). The MSVC 14.44 compiler also needs `/d1trimfile` for the
 build, Cargo and SDK roots. This keeps source locations in SDL and the

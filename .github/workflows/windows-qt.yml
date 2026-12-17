@@ -8,6 +8,7 @@ on:
     paths:
       - ".github/workflows/windows-qt.yml"
       - "tools/package/qt.py"
+      - "tools/package/libretro.py"
       - "tools/package/package_inputs.py"
       - "tools/package/PLAYER.md"
 
@@ -34,6 +35,8 @@ jobs:
           submodules: true
       - name: Install the pinned Rust toolchain
         run: rustup toolchain install --no-self-update
+      - name: Fetch locked crates for the source archive
+        run: cargo fetch --locked
       - name: Verify and extract the Qt 6.12.1 MSVC SDK
         run: |
           $repo = 'https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_6121/qt6_6121_msvc2022_64/qt.qt6.6121.win64_msvc2022_64'
@@ -64,7 +67,7 @@ jobs:
           rustc -vV || exit /b 1
           set "CMAKE_BUILD_PARALLEL_LEVEL=3"
           set "CARGO_BUILD_JOBS=3"
-          python -I -B tools/package/qt.py --sdk "%QT_SDK%" --tests --out "%RUNNER_TEMP%\player"
+          python -I -B tools/package/qt.py --sdk "%QT_SDK%" --tests --source --out "%RUNNER_TEMP%\player"
       - name: Exercise keyboard, setup and card recovery without a guest GPU
         run: |
           $env:PATH = "$env:RUNNER_TEMP\sdk\bin;$env:PATH"
