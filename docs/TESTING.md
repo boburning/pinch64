@@ -2520,6 +2520,33 @@ level and successful outcome for promotion. A missing link or unknown setting
 leaves the affected claim open. Keep the original record when a new default
 requires a rerun.
 
+#### Modified games
+
+Record a tested project manually in the same inventory. The unattended
+survey assumes retail cartridges. Give the project its own game ID, the
+creator's title and a `kind` of `hack`, `translation` or `randomizer`. Use
+`homebrew` for independent software. Leave untested candidates out.
+
+- For each output set `sha256` to the lowercase digest of the complete
+  big-endian image after patching. Keep one revision per digest across
+  the inventory. When two releases produce identical bytes, note both
+  sources on that revision. Never transfer a result from the original.
+- Set `image` to the HTTPS project or release page and `revision` to the
+  actual release or generator version. Distinguish each `edition` by
+  version, region and, where needed, a rebuild or case identifier. Record
+  the author, base game and revision when known in `edition_note`. Mark
+  preparation unverified if only the output could be checked.
+- For a reproducible case keep the normalized base SHA-256, ordered patch
+  names and digests, options and output digest. For generated games also
+  retain the generator commit, seed, settings and overrides. Publish only
+  cleared details in the edition note or linked evidence. Keep private
+  recipes, images, saves and paths local.
+- Cite the exact edition's dated observation, with effective memory,
+  accessories and other settings in the usual fields. If startup blocked
+  the check, record the failure and use `players.checked` of zero when
+  no players were tested. A Playable or completion pass requires at least
+  one checked player. Test saves in a separate profile.
+
 ### Peripheral qualification
 
 Apply the existing evidence levels to a concrete device, mode and host path.

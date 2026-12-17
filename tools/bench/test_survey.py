@@ -133,6 +133,67 @@ class Images(unittest.TestCase):
         self.assertEqual(len(seen), len(survey["ROUTES"]))
 
 
+class Identify(unittest.TestCase):
+    # Precomputed over image(b"PRIVATE IDENTITY") in canonical byte order.
+    digest = "49fef5295827ea18c51a50e0c7c9d28b72c069b2c05dc9914b3d1b44f77a47c9"
+    row = {"id": "0007", "size": "4096", "sha1": "8e88f2f7174bf6d05ea9c58ec234a60c973a7b91",
+           "md5": "8368ff2400c7edb7e88aeeb1397c29a2", "crc": "c91e8813", "sha256": ""}
+    manifest = {"system_id": "24", "version": "20260101-123456", "sha256": "a" * 64}
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.rom = Path(tmp.name) / "private name.z64"
+        self.rom.write_bytes(image(b"PRIVATE IDENTITY"))
+
+    def identify(self, rows, error=None):
+        before = self.rom.read_bytes() if self.rom.exists() else None
+        catalog = {"load_catalog": lambda root: (self.manifest, rows)}
+        out = io.StringIO()
+        argv = ["identify", str(self.rom)]
+        with patch.object(runpy, "run_path", return_value=catalog), redirect_stdout(out):
+            if error:
+                with self.assertRaisesRegex(SystemExit, error) as caught:
+                    survey["main"](argv)
+                self.assertNotIn(str(self.rom), str(caught.exception))
+                self.assertEqual(out.getvalue(), "")
+            else:
+                self.assertEqual(survey["main"](argv), 0)
+        if before is not None:
+            self.assertEqual(self.rom.read_bytes(), before)
+        return out.getvalue()
+
+    def test_consistent_matches_are_private_and_bound_to_the_accepted_source(self):
+        for width in (1, 2, 4):
+            self.rom.write_bytes(image(b"PRIVATE IDENTITY", width=width))
+            for kind, sha256 in (("candidate", ""), ("direct", self.digest)):
+                result = self.identify([dict(self.row, sha256=sha256)])
+                self.assertEqual(json.loads(result), {
+                    "system": "24", "dat_version": self.manifest["version"],
+                    "dat_sha256": self.manifest["sha256"], "archive_id": "0007",
+                    "image_sha256": self.digest, "result": kind,
+                })
+
+    def test_synthetic_image_is_unknown_to_the_pinned_catalog(self):
+        with self.assertRaisesRegex(SystemExit, "no matching"):
+            survey["main"](["identify", str(self.rom)])
+
+    def test_ambiguous_conflicting_and_changed_inputs_stay_unresolved(self):
+        self.identify([self.row, dict(self.row, id="0008", sha256=self.digest)], "ambiguous")
+        for field in ("size", "sha1", "sha256", "md5", "crc"):
+            row = dict(self.row, sha256=self.digest)
+            row[field] = "1" * len(row[field])
+            self.identify([row], "conflicting")
+        data = self.rom.read_bytes()
+        for changed in (data + b"\0", data[:-1] + bytes([data[-1] ^ 1])):
+            self.rom.write_bytes(changed)
+            self.identify([self.row], "no matching")
+        self.rom.write_bytes(data[:-1])
+        self.identify([self.row], "invalid")
+        self.rom.unlink()
+        self.identify([self.row], "unreadable")
+
+
 class Classify(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()

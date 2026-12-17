@@ -1,0 +1,30 @@
+{
+  "system_id": "24",
+  "name": "Nintendo - Nintendo 64 (BigEndian)",
+  "version": "20261112-143258",
+  "file": "n64-big-endian.dat",
+  "original_filename": "Nintendo - Nintendo 64 (BigEndian) (20261112-143258).dat",
+  "sha256": "6b5a122af8f0d5f3b1124e0d40dbf35d54c0540c8e345a20ea3d638e07695b81",
+  "source_url": "https://datomatic.no-intro.org/index.php?page=download&op=dat&s=24",
+  "retrieved_on": "2026-12-17",
+  "export_settings": {
+    "format": "0",
+    "naming": "0",
+    "inc_bios": "1",
+    "release_1": "1",
+    "release_2": "1",
+    "license_1": "1",
+    "license_2": "1",
+    "license_0": "1",
+    "lifespan_1": "1",
+    "lifespan_2": "0",
+    "storage_1": "1",
+    "storage_2": "1",
+    "special1_filter": "all_specials1",
+    "special2_filter": "all_specials2",
+    "language_filter": "all_languages",
+    "region_filter": "all_regions",
+    "system_selection": "24"
+  },
+  "terms": "https://datomatic.no-intro.org/terms.html#Data"
+}

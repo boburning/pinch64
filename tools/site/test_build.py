@@ -4,6 +4,7 @@
 import copy
 import json
 import re
+import shutil
 import tempfile
 import unittest
 from html.parser import HTMLParser
@@ -847,6 +848,7 @@ class Publication(unittest.TestCase):
         self.root = Path(self.temporary.name) / "checkout"
         (self.root / "docs").mkdir(parents=True)
         (self.root / "site").mkdir()
+        shutil.copytree(build.ROOT / "site/catalog", self.root / "site/catalog")
         self.inventory_path = self.root / "docs/compatibility.json"
         self.inventory_path.write_text(json.dumps(inventory()), encoding="utf-8")
         self.releases_path = Path(self.temporary.name) / "releases.json"

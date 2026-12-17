@@ -11,6 +11,9 @@ compatibility inventory.
 A pass claims the Boots level only. No gameplay, picture correctness, speed
 or hardware accuracy claim. A failure can be a silent screen the routes
 cannot leave.
+
+`identify` privately compares one image to the pinned No-Intro catalog
+without running a survey or changing the inventory.
 """
 import argparse
 from concurrent.futures import ThreadPoolExecutor
@@ -21,9 +24,11 @@ import math
 import os
 from pathlib import Path
 import re
+import runpy
 import subprocess
 import sys
 import tempfile
+import zlib
 
 
 ORDERS = {b"\x80\x37\x12\x40": 1, b"\x37\x80\x40\x12": 2, b"\x40\x12\x37\x80": 4}
@@ -43,8 +48,8 @@ LIMITS = ("Unattended and unpaced with generic input. Picture correctness, audio
           "silent screen these routes cannot leave.")
 
 
-def identity(path):
-    """Canonical big-endian identity and public header fields of one image."""
+def canonical_bytes(path):
+    """Read a cartridge once and normalize to big-endian order."""
     data = path.read_bytes()
     width = ORDERS.get(data[:4])
     if not width or len(data) < 0x1000 or len(data) % width:
@@ -54,6 +59,12 @@ def identity(path):
         for index in range(width):
             swapped[index::width] = data[width - 1 - index::width]
         data = bytes(swapped)
+    return data
+
+
+def identity(path):
+    """Canonical big-endian identity and public header fields of one image."""
+    data = canonical_bytes(path)
     name = data[0x20:0x34].decode("shift_jis", "replace")
     name = " ".join("".join(char if char.isprintable() else " " for char in name).split())
     code = data[0x3b:0x3f]
@@ -65,6 +76,40 @@ def identity(path):
         region = "Unspecified (00), NTSC default" if code[3] == 0 else f"Country code {code[3]:02X}"
     return {"sha256": hashlib.sha256(data).hexdigest(), "title": name,
             "revision": str(data[0x3f]), "region": region}
+
+
+def identify(args):
+    """Offer a private association for review only when all available hashes agree."""
+    root = Path(__file__).resolve().parents[2]
+    load_catalog = runpy.run_path(str(root / "tools/site/catalog.py"))["load_catalog"]
+    manifest, rows = load_catalog(root)
+    try:
+        data = canonical_bytes(args.rom)
+    except (OSError, ValueError):
+        sys.exit("unreadable or invalid cartridge image")
+    hashes = {
+        "sha256": hashlib.sha256(data).hexdigest(),
+        "sha1": hashlib.sha1(data, usedforsecurity=False).hexdigest(),
+        "md5": hashlib.md5(data, usedforsecurity=False).hexdigest(),
+        "crc": f"{zlib.crc32(data):08x}",
+    }
+    matches = [row for row in rows if row["sha1"] == hashes["sha1"]
+               or row["sha256"] == hashes["sha256"]]
+    if not matches:
+        sys.exit("no matching cartridge in the catalog")
+    if len(matches) != 1:
+        sys.exit("ambiguous catalog match")
+    row = matches[0]
+    if row["size"] != str(len(data)) or any(
+            row[key] and row[key] != digest for key, digest in hashes.items()):
+        sys.exit("conflicting catalog size or checksum")
+    print(json.dumps({
+        "system": manifest["system_id"], "dat_version": manifest["version"],
+        "dat_sha256": manifest["sha256"],
+        "archive_id": row["id"], "image_sha256": hashes["sha256"],
+        "result": "direct" if row["sha256"] else "candidate",
+    }))
+    return 0
 
 
 def formatted_pak(serial=0x70696e63683634):
@@ -437,6 +482,9 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
+    identify_parser = commands.add_parser("identify", allow_abbrev=False)
+    identify_parser.add_argument("rom", type=Path, metavar="IMAGE")
+    identify_parser.set_defaults(action=identify)
     survey_parser = commands.add_parser("run", allow_abbrev=False)
     survey_parser.add_argument("--cache", type=Path, required=True, metavar="DIR")
     survey_parser.add_argument("--out", type=Path, required=True, metavar="FILE")

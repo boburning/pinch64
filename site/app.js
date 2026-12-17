@@ -26,6 +26,7 @@
   }));
   const total = groups.reduce((sum, group) => sum + group.games.length, 0);
   if (!total || !form || !columns || !relax) return;
+  const catalog = new Map(Object.entries(JSON.parse(form.dataset.editions)));
 
   // Match the generator's folding: case, accents and punctuation do not matter.
   const fold = value => value.normalize("NFKD").replace(/\p{M}/gu, "").replace(/[’']/gu, "")
@@ -77,11 +78,13 @@
 
   const update = (userAction = false) => {
     const query = search.value.trim();
+    const exact = catalog.get(query.toLowerCase().replace(/’/gu, "'"));
     const normalized = normalizeEdition(query);
     const required = (normalized.match(editionTerm) || []).map(key);
     const terms = fold(normalized.replace(editionTerm, " "));
     // A 4 Kibit query must not match the 4 in “64” on a different edition.
-    const matches = el => required.every(term => editions.get(el)?.includes(term))
+    const matches = el => exact ? (el.dataset.revision || el.id) === exact
+      : required.every(term => editions.get(el)?.includes(term))
       && terms.every(term => /^\d+$/.test(term)
         ? el.dataset.search.match(/\d+/g)?.includes(term)
         : el.dataset.search.includes(term));
@@ -148,6 +151,12 @@
       relax.hidden = !(query && constrained && titleMatches);
       relax.textContent = `Show ${count(titleMatches)} without filters`;
       emptyText.textContent = "A missing result means unknown, not broken. Try another edition, setup or spelling.";
+      if (exact === "pending") {
+        emptyHeading.textContent = `Match pending for “${query}”`;
+        emptyText.textContent = "No-Intro has no SHA-256 for this edition. We can’t confirm whether it was tested.";
+      } else if (exact === "unrecorded") {
+        emptyText.textContent = "No recorded test for this edition. Other editions may have results.";
+      }
     }
     summary.textContent = query || constrained ? `Showing ${visible} of ${count(total)}.` : userAction ? `Showing all ${count(total)}.` : "";
     if (target && target.closest(".game, .label-group") && (target.closest("[hidden]") || excludedEdition)) {

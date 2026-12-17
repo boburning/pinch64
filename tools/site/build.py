@@ -11,6 +11,7 @@ import html
 import json
 import os
 import re
+import runpy
 import sys
 import tempfile
 import unicodedata
@@ -24,7 +25,7 @@ REPO = "https://github.com/boburning/pinch64"
 ROOT = Path(__file__).resolve().parents[2]
 PACKAGE_LABEL = "Pinch64 package:"
 PRODUCER = "pinch64-public-site/v1"
-GENERATED_FILES = {"index.html", "style.css", "app.js", "site.json", ".nojekyll"}
+GENERATED_FILES = {"index.html", "style.css", "app.js", "site.json", ".nojekyll", "n64.csv"}
 SHA = re.compile(r"[0-9a-f]{40}\Z")
 HASH = re.compile(r"[0-9a-f]{64}\Z")
 IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*\Z")
@@ -145,7 +146,8 @@ ENDING = {
     "not-checked": ("Ending not checked", "dashed", "unknown"),
     "not-applicable": ("No ending to reach", "minus", "neutral"),
 }
-KINDS = {"retail": "Retail game", "homebrew": "Homebrew", "test program": "Test program"}
+MODIFICATIONS = {"hack": "ROM hack", "translation": "Fan translation", "randomizer": "Randomizer"}
+KINDS = {"retail": "Retail game", "homebrew": "Homebrew", "test program": "Test program", **MODIFICATIONS}
 PREPARATION = {"setting": "sliders", "accessory": "cartridge", "caution": "alert"}
 GAME_ID = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*\Z")
 
@@ -288,9 +290,12 @@ def validate_games(value, revisions):
         identifier = text(game.get("id"), f"{where}.id")
         if not GAME_ID.fullmatch(identifier) or identifier.startswith("record-") or identifier in games:
             fail(f"invalid, reserved or duplicate game ID: {identifier}")
+        if game.get("kind") not in KINDS:
+            fail(f"game {identifier}.kind must be one of {', '.join(KINDS)}")
         games[identifier] = game
     owned = {identifier: {} for identifier in games}
     revision_of = {}
+    modified_editions = set()
     for index, revision in enumerate(revisions):
         where = f"revision {index + 1}"
         if "game" not in revision:
@@ -302,8 +307,22 @@ def validate_games(value, revisions):
         if game not in games:
             fail(f"{where}.game names unknown game {game!r}")
         text(revision.get("edition"), f"{where}.edition")
-        if "edition_note" in revision:
-            text(revision["edition_note"], f"{where}.edition_note")
+        modified = games[game]["kind"] in MODIFICATIONS
+        if modified:
+            # Versions, rebuilds and seeds can share a title and version string.
+            # Identify the actual output and give each a distinct display name.
+            if revision["sha256"] is None:
+                fail(f"{where} needs the modified output SHA-256")
+            text(revision["revision"], f"{where}.revision")
+            https_url(revision["image"], f"{where}.image")
+            key = (game, fold(revision["edition"]))
+            if key in modified_editions:
+                fail(f"{where} needs a distinct edition name for {game}")
+            modified_editions.add(key)
+            if not revision["observations"] or any(item["id"].startswith("survey-") for item in revision["observations"]):
+                fail(f"{where} needs manual observations for modified software")
+        if modified or "edition_note" in revision:
+            text(revision.get("edition_note"), f"{where}.edition_note")
         for item in revision["observations"]:
             owned[game][item["id"]] = item
             revision_of[item["id"]] = index
@@ -313,8 +332,6 @@ def validate_games(value, revisions):
             fail(f"{where} has no revision entry")
         for key in ("title", "summary", "answer"):
             text(game.get(key), f"{where}.{key}")
-        if game.get("kind") not in KINDS:
-            fail(f"{where}.kind must be one of {', '.join(KINDS)}")
         if "label" in game:
             fail(f"{where}.label is derived from the records; remove it")
         known = owned[identifier]
@@ -324,10 +341,14 @@ def validate_games(value, revisions):
         if "players" in game:
             players = record(game["players"], f"{where}.players")
             checked, maximum = players.get("checked"), players.get("max")
-            if type(checked) is not int or checked < 1:
-                fail(f"{where}.players.checked must be a positive integer")
-            if maximum is not None and (type(maximum) is not int or maximum < checked):
-                fail(f"{where}.players.max must be null or at least the checked count")
+            # An early failure may prevent testing even one player.
+            minimum = 0 if game["kind"] in MODIFICATIONS and not any(
+                item["level"] in QUALIFYING_LEVELS and item["outcome"] == "passed" for item in known.values()
+            ) else 1
+            if type(checked) is not int or checked < minimum:
+                fail(f"{where}.players.checked must be an integer of at least {minimum}")
+            if maximum is not None and (type(maximum) is not int or maximum < max(1, checked)):
+                fail(f"{where}.players.max must be null or a positive integer at least as large as the checked count")
             text(players.get("note"), f"{where}.players.note")
             sources(players.get("sources"), f"{where}.players", known)
             if any(key.startswith("survey-") for key in players["sources"]):
@@ -400,6 +421,7 @@ def validate_inventory(value):
     if type(value.get("version")) is not int or value["version"] != 1:
         fail("compatibility inventory must use version 1")
     ids = set()
+    digests = set()
     comparisons = []
     revision_fields = ("revision", "region", "image", "save_board")
     observation_fields = ("origin", "host", "adapter", "cpu", "setup", "scenario", "result", "limits")
@@ -416,6 +438,10 @@ def validate_inventory(value):
         digest = revision["sha256"]
         if digest is not None and (not isinstance(digest, str) or not HASH.fullmatch(digest)):
             fail(f"{where}.sha256 must be a SHA-256 or null")
+        if digest is not None:
+            if digest in digests:
+                fail(f"{where} repeats a SHA-256. Group observations of the same image together")
+            digests.add(digest)
         if revision["image"] and revision["image"].startswith("https:"):
             https_url(revision["image"], f"{where}.image")
         for observation in sequence(revision.get("observations"), f"{where}.observations"):
@@ -485,6 +511,7 @@ def validate_not_tried(value, inventory):
 
     recorded = {key(entry["title"]) for entry in player_entries(inventory)}
     recorded.update(key(revision["title"]) for revision in inventory["revisions"])
+    recorded.update(key(name) for revision in inventory["revisions"] for name in revision.get("catalog_names", ()))
     recorded.update(key(alias) for header, alias in SEARCH_ALIASES.items() if key(header) in recorded)
     seen = set()
     for index, item in enumerate(sequence(value.get("titles"), "not-tried titles")):
@@ -746,6 +773,8 @@ def players_state(players, maximum=None):
     if players is None:
         return ("Players not checked", "dashed", "unknown") if maximum == 1 else (f"0 of {maximum} players checked", "dashed", "unknown")
     checked, maximum = players["checked"], players["max"]
+    if checked == 0:
+        return ("Players not checked", "dashed", "unknown")
     if maximum == 1:
         return ("Single player checked", "check", "good")
     if maximum is not None and checked >= maximum:
@@ -857,12 +886,15 @@ def render_observation(observation):
     )
 
 
-def render_revision(revision, show_edition):
+def render_revision(revision, show_edition, modified):
     source = revision["image"]
     source_html = link(source, "Public source") if source and source.startswith("https:") else display(source)
-    meta = [field("Image source", source_html), field("SHA-256", f'<code>{display(revision["sha256"])}</code>'),
+    meta = [field("Project source" if modified else "Image source", source_html),
+            field("Output SHA-256" if modified else "SHA-256", f'<code>{display(revision["sha256"])}</code>'),
             field("Save hardware", display(revision["save_board"]))]
     heading = revision.get("edition") if show_edition and revision.get("edition") else revision["title"]
+    for name in revision.get("catalog_names", ()):
+        meta.append(field("No-Intro", escape(name)))
     alias = f' id="game-{record_id(revision)}"' if show_edition else ""
     return (
         f'<section class="record-revision"{alias}><h5>{escape(heading)}</h5>'
@@ -973,7 +1005,8 @@ def render_game_body(entry):
         )
         output.append(render_history(entry))
     count = sum(len(revision["observations"]) for revision in entry["revisions"])
-    records = "".join(render_revision(revision, entry["summarized"]) for revision in entry["revisions"])
+    records = "".join(render_revision(revision, entry["summarized"], entry["kind"] in MODIFICATIONS)
+                      for revision in entry["revisions"])
     output.append(
         f'<details class="records"><summary>{icon("chevron", "icon chevron")}<span>Recorded observations for contributors '
         f'<span class="records-count">({count})</span></span></summary><div class="records-body">{records}</div></details>'
@@ -989,14 +1022,14 @@ def search_text(entry, revision=None):
         revision = entry["revisions"][0]
     if revision:
         parts += [revision["title"], SEARCH_ALIASES.get(revision["title"]), revision.get("edition"),
-                  revision["revision"], revision["region"]]
+                  revision["revision"], revision["region"], *revision.get("catalog_names", ())]
     return " ".join(dict.fromkeys(fold(part) for part in parts if part))
 
 
 def edition_identity(revision):
     # Keep the punctuation in version numbers and region codes for exact searches.
     return escape(" ".join(filter(None, (revision["region"], revision.get("edition"),
-                                         "revision " + (revision["revision"] or "")))))
+                                         "revision " + (revision["revision"] or ""), *revision.get("catalog_names", ())))))
 
 
 def dated_build(evidence, label):
@@ -1110,6 +1143,7 @@ def render_compatibility_summary(inventory, not_tried=()):
         '<p>Survey-only entries describe the automated check. Contributors review player judgments. Each answer '
         'links to the observations it rests on, and older or contradictory observations stay listed under the game. '
         f'{link(f"{REPO}/blob/main/docs/TESTING.md#compatibility-evidence-levels", "How evidence is recorded")}</p>'
+        '<p><a href="#catalog">Find an exact release in the No-Intro catalog</a>, including editions without a result.</p>'
         '</div></details>'
     )
 
@@ -1231,13 +1265,35 @@ def write_output(output, files, root):
             raise
 
 
+def edition_index(rows, revisions):
+    """Reserve full catalog names even when only a different revision was tested."""
+    anchors = {r["sha256"]: "game-" + record_id(r) for r in revisions if r["sha256"] and r["observations"]}
+    index = {}
+    for row in rows:
+        key = row["name"].lower().replace("’", "'")
+        digest = row["sha256"]
+        target = anchors.get(digest, "unrecorded" if digest else "pending")
+        if index.setdefault(key, target) != target:
+            fail(f"Ambiguous No-Intro name {key!r}")
+    return index
+
+
 def build_site(root, releases_path, source_revision, output, generated_at=None):
     if not isinstance(source_revision, str) or not SHA.fullmatch(source_revision):
         fail("source revision must be an exact 40-character lowercase commit SHA")
     generated_at = generated_at or datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
     timestamp(generated_at, "generated_at")
     inventory = validate_inventory(read_json(root / "docs" / "compatibility.json"))
-    not_tried = validate_not_tried(read_json(root / "site" / "not-tried.json"), inventory)
+    # Isolated execution and the survey loader both omit this script's directory.
+    catalog = runpy.run_path(str(Path(__file__).with_name("catalog.py")))
+    manifest, rows = catalog["load_catalog"](root)
+    totals, aliases, report = catalog["report"](
+        rows, inventory["revisions"], lambda r: "https://boburning.github.io/pinch64/#game-" + record_id(r))
+    # Only the rendered view gets aliases. Preserve the evidence and its fingerprint.
+    view = dict(inventory, revisions=[
+        dict(r, catalog_names=aliases.get(r["sha256"], ())) for r in inventory["revisions"]
+    ])
+    not_tried = validate_not_tried(read_json(root / "site" / "not-tried.json"), view)
     releases = public_releases(read_json(releases_path))
     action, downloads = render_downloads(releases)
     template = (root / "site" / "index.html").read_text(encoding="utf-8")
@@ -1245,7 +1301,14 @@ def build_site(root, releases_path, source_revision, output, generated_at=None):
         "@@DOWNLOAD_ACTION@@": action,
         "@@DOWNLOADS@@": downloads,
         "@@COMPATIBILITY_SUMMARY@@": render_compatibility_summary(inventory, not_tried),
-        "@@COMPATIBILITY@@": render_compatibility(inventory, not_tried),
+        "@@COMPATIBILITY@@": render_compatibility(view, not_tried),
+        "@@EDITIONS@@": escape(json.dumps(edition_index(rows, inventory["revisions"]), ensure_ascii=False)),
+        "@@CATALOG@@": (
+            f'No-Intro {manifest["version"]} lists {totals["archives"]:,} entries including demos, BIOS and aftermarket releases. '
+            f'Exact matches to our observations cover {totals["linked_archives"]:,} entries. '
+            f'{totals["no_record"]:,} have no matching record and {totals["pending"]:,} lack a source SHA-256. '
+            'A match can include a failed test.'
+        ),
         "@@REFRESH@@": render_refresh(source_revision, generated_at),
         "@@SOURCE_REVISION@@": source_revision,
     }
@@ -1264,6 +1327,7 @@ def build_site(root, releases_path, source_revision, output, generated_at=None):
         "source_revision": source_revision,
         "compatibility_source": f"{REPO}/blob/{source_revision}/docs/compatibility.json",
         "compatibility_sha256": hashlib.sha256(encoded(inventory)).hexdigest(),
+        "catalog": dict(totals, version=manifest["version"], sha256=manifest["sha256"]),
         "release_snapshot_sha256": hashlib.sha256(encoded(releases)).hexdigest(),
         "release_tags": [release["tag"] for release in releases],
         "revision_entries": len(inventory["revisions"]),
@@ -1277,6 +1341,7 @@ def build_site(root, releases_path, source_revision, output, generated_at=None):
         "style.css": (root / "site" / "style.css").read_bytes(),
         "app.js": (root / "site" / "app.js").read_bytes(),
         "site.json": encoded(metadata),
+        "n64.csv": report,
         ".nojekyll": b"",
     }
     write_output(output, files, root)
@@ -1296,6 +1361,9 @@ def main():
         print(f"Could not build public site: {error}", file=sys.stderr)
         return 1
     print(f'Built public site: {metadata["revision_entries"]} revision entries, {metadata["observations"]} observations.')
+    print("No-Intro", json.dumps(metadata["catalog"], sort_keys=True))
+    for pair in metadata["catalog"]["missing_parents"]:
+        print(f"Warning: archive refers to a parent outside this export ({pair})", file=sys.stderr)
     return 0
 
 

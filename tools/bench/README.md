@@ -1553,6 +1553,30 @@ independent verification, or if a checkpoint is damaged. Skips do not
 launch the programs or recheck the actual device. No wall times are reused.
 Keep stderr private because a failing child can report paths or inputs.
 
+### Check one cartridge against No-Intro
+
+Use an authorized local image when a catalog entry is missing SHA-256 or
+the header title is unclear. In a private terminal run
+
+```sh
+python3 -I -B tools/bench/survey.py identify "$image"
+```
+
+The command reads the [pinned catalog](../site/README.md) and normalizes the
+image to big-endian order as in a survey. It requires one SHA-1 or SHA-256
+match, the same size and agreement with every supplied checksum, including
+CRC32 and MD5. An unreadable or malformed image, no match, ambiguity or any
+conflict exits nonzero without a report. It never launches a game, writes a
+file or changes coverage.
+
+Keep the JSON output private. `direct` confirms a supplied SHA-256.
+`candidate` proposes an association where the DAT lacks SHA-256. Check
+`image_sha256` against the specific revision in the public inventory.
+Review any proposed public association under the
+[publication rule](../../docs/TESTING.md#compatibility-evidence-levels).
+Bind it to the system, archive ID and DAT digest and recheck it on a source
+change. Never publish a collection listing or treat a match as a new test.
+
 ### Survey a private collection
 
 `survey.py` writes one [inventory](../../docs/compatibility.json) record
