@@ -93,6 +93,13 @@ class Images(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.identity(bad)
 
+    def test_oversized_input_is_refused_before_read(self):
+        with patch.object(Path, "open") as opened, patch.object(os, "fstat") as stat:
+            stat.return_value.st_size = 252 * 1024 * 1024 + 1
+            with self.assertRaisesRegex(ValueError, "length"):
+                survey["identity"](self.root / "image")
+            opened.return_value.__enter__.return_value.read.assert_not_called()
+
     def test_header_text_and_regions(self):
         for code, region in ((b"NXXJ", "NTSC-J"), (b"NXXP", "PAL"), (b"NXXD", "PAL (D)"),
                              (b"NXXZ", "PAL (Z)"), (b"NXXB", "PAL-M (B)"), (b"\x01\0\0E", "NTSC-U"),
@@ -137,7 +144,7 @@ class Identify(unittest.TestCase):
     # Precomputed over image(b"PRIVATE IDENTITY") in canonical byte order.
     digest = "49fef5295827ea18c51a50e0c7c9d28b72c069b2c05dc9914b3d1b44f77a47c9"
     row = {"id": "0007", "size": "4096", "sha1": "8e88f2f7174bf6d05ea9c58ec234a60c973a7b91",
-           "md5": "8368ff2400c7edb7e88aeeb1397c29a2", "crc": "c91e8813", "sha256": ""}
+           "md5": "8368ff2400c7edb7e88aeeb1397c29a2", "crc": "c91e8813", "sha256": "", "status": ""}
     manifest = {"system_id": "24", "version": "20260101-123456", "sha256": "a" * 64}
 
     def setUp(self):
@@ -171,8 +178,13 @@ class Identify(unittest.TestCase):
                 self.assertEqual(json.loads(result), {
                     "system": "24", "dat_version": self.manifest["version"],
                     "dat_sha256": self.manifest["sha256"], "archive_id": "0007",
-                    "image_sha256": self.digest, "result": kind,
+                    "image_sha256": self.digest, "result": kind, "dump_status": "unmarked",
                 })
+
+    def test_direct_match_keeps_its_independent_dump_status(self):
+        for status in ("baddump", "verified"):
+            match = json.loads(self.identify([dict(self.row, status=status, sha256=self.digest)]))
+            self.assertEqual((match["result"], match["dump_status"]), ("direct", status))
 
     def test_synthetic_image_is_unknown_to_the_pinned_catalog(self):
         with self.assertRaisesRegex(SystemExit, "no matching"):
@@ -414,6 +426,69 @@ class Survey(unittest.TestCase):
         self.assertEqual(err, "")
         self.assertIn("1 passed ; 0 not surveyed", out)
         self.assertEqual(len(list(self.cache.iterdir())), 2)
+
+    def test_optional_matches_include_cached_inputs_and_stay_private(self):
+        self.easy.write_bytes(image(b"PRIVATE IDENTITY", width=4))
+        self.run_survey(self.easy)
+        self.assertNotIn("catalog_matches", json.loads((self.root / "records.json").read_bytes()))
+        records = self.root / "matches.json"
+        catalog = {"load_catalog": lambda root: (Identify.manifest, [Identify.row])}
+        with patch.object(runpy, "run_path", return_value=catalog):
+            self.run_survey(self.easy, self.menu, self.easy, options=["--matches"], out=records.name)
+        self.assertEqual([command[-1] for command in self.calls], [str(self.menu)] * 2)
+        data = json.loads(records.read_bytes())
+        match, = data["catalog_matches"]
+        self.assertEqual((match["archive_id"], match["result"], match["image_sha256"]),
+                         ("0007", "candidate", Identify.digest))
+        self.assertEqual(data["survey_sha1"][Identify.digest], Identify.row["sha1"])
+        inventory = self.root / "inventory.json"
+        inventory.write_bytes(b'{"version":1,"revisions":[]}')
+        self.merge(inventory, records)
+        published = inventory.read_text(encoding="utf-8")
+        for key in ("catalog_matches", "survey_sha1", "archive_id", Identify.row["sha1"]):
+            self.assertNotIn(key, published)
+
+    def test_conflicting_match_cannot_be_inferred_from_an_existing_checkpoint(self):
+        self.easy.write_bytes(image(b"PRIVATE IDENTITY"))
+        self.run_survey(self.easy)
+        conflict = dict(Identify.row, size="8192")
+        catalog = {"load_catalog": lambda root: (Identify.manifest, [conflict])}
+        with patch.object(runpy, "run_path", return_value=catalog):
+            records, _, error = self.run_survey(self.easy, options=["--matches"], status=1, out="conflict.json")
+        self.assertEqual(records, [])
+        self.assertIn("conflicting catalog", error)
+        self.assertEqual(json.loads((self.root / "conflict.json").read_bytes())["catalog_matches"], [])
+        self.assertFalse(self.calls)
+
+    def test_bad_dumps_excluded_before_boot_cache_reuse_and_merge(self):
+        self.easy.write_bytes(image(b"PRIVATE IDENTITY", width=2))
+        self.run_survey(self.easy)
+        inventory = self.root / "inventory.json"
+        empty = b'{"version":1,"revisions":[]}'
+        inventory.write_bytes(empty)
+        records = self.root / "records.json"
+        legacy = self.root / "legacy.json"
+        fragment = json.loads(records.read_bytes())
+        legacy.write_bytes(survey["encoded"]({"version": 1, "revisions": fragment["revisions"]}))
+        for invalid in (None, {}, {Identify.digest: "invalid"}):
+            incomplete = self.root / "incomplete.json"
+            incomplete.write_bytes(survey["encoded"](dict(fragment, survey_sha1=invalid)))
+            with self.assertRaisesRegex(SystemExit, "SHA-1 data"):
+                self.merge(inventory, incomplete)
+            self.assertEqual(inventory.read_bytes(), empty)
+        for digest in ("", Identify.digest):
+            row = dict(Identify.row, status="baddump", sha256=digest)
+            catalog = {"load_catalog": lambda root: (Identify.manifest, [row])}
+            with patch.object(runpy, "run_path", return_value=catalog):
+                for trial, options in (("reuse", []), ("fresh", ["--matches", "--expansion-pak"])):
+                    result, _, error = self.run_survey(self.easy, options=options, status=1, out=trial + digest + ".json")
+                    self.assertEqual(result, [])
+                    self.assertIn("known bad dump", error)
+                    self.assertFalse(self.calls)
+                for source in ([records, legacy] if digest else [records]):
+                    with self.assertRaisesRegex(SystemExit, "known bad dump"):
+                        self.merge(inventory, source)
+                    self.assertEqual(inventory.read_bytes(), empty)
 
     def test_timeouts_and_unusable_reports_claim_nothing(self):
         def timeout(command, result):

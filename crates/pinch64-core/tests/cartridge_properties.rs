@@ -12,6 +12,37 @@ use sha2::{Digest, Sha256};
 const BOOT_BYTES: usize = 0x1000;
 
 #[test]
+fn cartridge_layout_matches_the_shared_catalog_vectors() {
+    // tools/bench/test_cartridge_layout.py consumes these same synthetic dumps.
+    for line in include_str!("fixtures/cartridge-layout.txt").lines() {
+        if line.starts_with('#') {
+            continue;
+        }
+        let mut fields = line.split_whitespace();
+        let word = |s| u32::from_str_radix(s, 16).unwrap().to_be_bytes();
+        let signature = word(fields.next().unwrap());
+        let len = fields.next().unwrap().parse::<usize>().unwrap();
+        let tail = word(fields.next().unwrap());
+        let expected = fields.next().unwrap();
+        assert!(fields.next().is_none());
+        if expected == "invalid" {
+            assert!(
+                CartridgeImage::check_layout(signature, len).is_err(),
+                "{line}"
+            );
+            continue;
+        }
+        let mut dump = vec![0; len];
+        dump[..4].copy_from_slice(&signature);
+        dump[len - 4..].copy_from_slice(&tail);
+        let image = CartridgeImage::from_bytes(dump).unwrap();
+        let digest: [u8; 32] =
+            std::array::from_fn(|i| u8::from_str_radix(&expected[2 * i..2 * i + 2], 16).unwrap());
+        assert_eq!(image.sha256(), digest, "{line}");
+    }
+}
+
+#[test]
 fn dump_order_preserves_every_byte_and_the_canonical_identity() {
     let mut runner = TestRunner::new(Config {
         cases: 64,

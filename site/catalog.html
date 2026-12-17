@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="light dark">
+    <meta name="description" content="Find an exact Nintendo 64 edition in the No-Intro catalog, compare regional releases and open Pinch64 test records.">
+    <title>N64 release catalog — Pinch64</title>
+    <link rel="stylesheet" href="./style.css?v=@@SOURCE_REVISION@@">
+    <script src="./catalog.js?v=@@SOURCE_REVISION@@" defer></script>
+  </head>
+  <body id="top">
+    <a class="skip-link" href="#content">Skip to catalog</a>
+    <header class="site-header wrap">
+      <a class="wordmark" href="index.html">Pinch<span>64</span></a>
+      <nav aria-label="Main navigation">
+        <a href="index.html#compatibility">Compatibility</a>
+        <a href="https://github.com/boburning/pinch64">GitHub</a>
+      </nav>
+    </header>
+    <main id="content" class="wrap releases" tabindex="-1">
+      <div class="catalog-heading">
+        <div><p>No-Intro · Nintendo 64 · @@VERSION@@</p>
+          <h1>N64 release catalog</h1></div>
+        <a href="n64.csv" download class="button secondary">Download CSV</a>
+      </div>
+      @@COVERAGE@@
+      <details class="catalog-guide">
+        <summary>How to read the catalog</summary>
+        <p><strong>View tests</strong> opens the exact image’s record, including earlier runs and failures.
+          <strong>No record</strong> means the image has a confirmed SHA-256 but no matching observation.
+          <strong>Match pending</strong> means we still need that identity.</p>
+        <p><strong>Verified</strong> describes the dump’s status in No-Intro. An <strong>unmarked</strong> dump has no explicit status.
+          Known bad dumps stay in the list for diagnosis and are excluded from ordinary testing.</p>
+        <p>The <a href="https://github.com/boburning/pinch64/blob/@@SOURCE_REVISION@@/site/catalog/retail.md">retail selection</a>
+          groups related cartridge editions for browsing. The complete export also includes demos, prototypes, accessories, BIOS and aftermarket software.
+          Community projects are counted by Pinch64 project, even when a release is also in the DAT.</p>
+      </details>
+      <form class="filters catalog-filters" role="search" aria-label="Find a release" hidden>
+        <label><span class="visually-hidden">Title, filename or archive ID</span>
+          <input name="query" type="search" autocomplete="off" spellcheck="false" placeholder="Title, filename or archive ID" aria-controls="archives"></label>
+        <select name="scope" aria-label="Release selection" aria-controls="archives">
+          <option value="">All releases</option>
+          <option value="retail">Retail</option>
+          <option value="other">Other releases</option>
+        </select>
+        <select name="result" aria-label="Evidence status" aria-controls="archives">
+          <option value="">All evidence</option>
+          <option value="linked">With tests</option>
+          <option value="unrecorded">No record</option>
+          <option value="pending">Match pending</option>
+          <option value="bad-dump">Known bad dump</option>
+        </select>
+        <button type="button" class="button secondary" disabled>Clear</button>
+      </form>
+      <p class="filter-summary" role="status" aria-atomic="true"></p>
+      <div class="archive-head" aria-hidden="true"><span>No-Intro release</span><span>Dump quality</span><span>Evidence</span></div>
+      <ul id="archives">@@ROWS@@</ul>
+    </main>
+    <footer class="site-footer wrap">
+      <p><a href="#top">Back to top</a> · <a href="https://datomatic.no-intro.org/terms.html#Data">No-Intro terms</a> ·
+        <a href="https://github.com/boburning/pinch64/blob/@@SOURCE_REVISION@@/site/catalog/manifest.json">Source and filters</a></p>
+      <div>@@REFRESH@@</div>
+    </footer>
+  </body>
+</html>

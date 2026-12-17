@@ -157,6 +157,9 @@
         emptyText.textContent = "No-Intro has no SHA-256 for this edition. We can’t confirm whether it was tested.";
       } else if (exact === "unrecorded") {
         emptyText.textContent = "No recorded test for this edition. Other editions may have results.";
+      } else if (exact === "bad-dump") {
+        emptyHeading.textContent = `Known bad dump for “${query}”`;
+        emptyText.textContent = "No-Intro flagged this copy. It is excluded from compatibility coverage.";
       }
     }
     summary.textContent = query || constrained ? `Showing ${visible} of ${count(total)}.` : userAction ? `Showing all ${count(total)}.` : "";
