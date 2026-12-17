@@ -2636,6 +2636,23 @@ curl -fLo /tmp/nintendo-64.cpp https://raw.githubusercontent.com/ares-emulator/a
 python3 -I tools/catalog/save_boards.py /tmp/nintendo-64.cpp
 ```
 
+The memory requirements and controller accessory recommendations in
+`pinch64-host/src/cartridge.rs` have one cleared record each in
+[HARDWARE_RESEARCH.md](HARDWARE_RESEARCH.md#expansion-pak-requirements).
+The validator below checks both versions, key order and uniqueness, that
+every accessory entry recommends something, and that each table's keys and
+its section's record digests are the same set with no aliases. It prints the
+catalog in a canonical form with that text's SHA-256. CI runs it offline on
+the checked-in files. To reproduce the keys from the pinned inputs, add
+`--images DIR` with local release assets or lawful retail images in any
+byte order. It reports each record as reproduced or absent, by title only,
+and checks the documented size.
+
+```sh
+python3 -I tools/catalog/hardware_catalog.py
+python3 -I tools/catalog/hardware_catalog.py --images DIR
+```
+
 Choose a representative retail case for each meaningful mechanism, such as a
 verified Pak save workflow, required expanded memory, or a matched revision
 pair with changed rumble behavior. Use the [research cases](HARDWARE_RESEARCH.md#representative-revisions-and-modes)

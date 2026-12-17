@@ -14,7 +14,10 @@ an entry makes a manual 4 MiB choice report the requirement. Keys are strictly
 ordered unique SHA-256 values of complete normalized images. There are no
 aliases, revision groups or save assignments. Add a key only with a
 reproducible boot comparison, an unspecified memory declaration and a cleared
-source record here. Keep disputed facts out of the table.
+source record here. Keep disputed facts out of the table. Each record's
+identity bullet names its digest directly or links to the record that does.
+[The catalog validator](TESTING.md#automatic-hardware-qualification) checks
+both tables against these records.
 
 ### VoidStrider64 v0.6a
 
