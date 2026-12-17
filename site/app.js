@@ -8,133 +8,197 @@
   const status = document.getElementById("status-filter");
   const platform = document.getElementById("platform-filter");
   const clear = document.getElementById("clear-filters");
+  const relax = document.getElementById("relax-filters");
   const emptyClear = document.getElementById("empty-clear-filters");
   const summary = document.getElementById("filter-summary");
   const empty = document.getElementById("filter-empty");
   const emptyHeading = document.getElementById("filter-empty-heading");
   const emptyText = document.getElementById("filter-empty-text");
-  const groups = [...document.querySelectorAll(".label-group")].map((element) => ({
+  const columns = document.querySelector(".list-columns");
+  const groups = [...document.querySelectorAll(".label-group")].map(element => ({
     element,
     heading: element.querySelector(".group-head"),
-    label: element.dataset.label,
-    name: element.dataset.name,
-    games: [...element.querySelectorAll(".game")].map((game) => ({
-      element: game,
-      searchText: game.dataset.search || "",
-      platforms: new Map(Object.entries(JSON.parse(game.dataset.platforms || "{}"))),
+    games: [...element.querySelectorAll(".game")].map(element => ({
+      element,
+      row: element.querySelector(".game-row"),
+      results: [...element.querySelectorAll(".platform-result")],
     })),
   }));
   const total = groups.reduce((sum, group) => sum + group.games.length, 0);
-
-  if (!form || !search || !status || !platform || !clear || !emptyClear || !summary || !empty || !emptyHeading || !emptyText || !total) return;
+  if (!total || !form || !columns || !relax) return;
 
   // Match the generator's folding: case, accents and punctuation do not matter.
-  const fold = (value) => value.normalize("NFKD").replace(/\p{M}/gu, "").replace(/[’']/gu, "")
-    .toLocaleLowerCase().match(/[\p{L}\p{N}]+/gu) || [];
-  const count = (value, one, many) => `${value} ${value === 1 ? one : many}`;
-
-  for (const group of groups) {
-    const option = document.createElement("option");
-    option.value = group.label;
-    option.textContent = group.name;
-    status.append(option);
+  const fold = value => value.normalize("NFKD").replace(/\p{M}/gu, "").replace(/[’']/gu, "")
+    .toLowerCase().match(/[\p{L}\p{N}]+/gu) || [];
+  // Keep version components in order. The J in a title cannot satisfy NTSC-J.
+  const normalizeEdition = value => value.toLowerCase().replace(/\p{Pd}/gu, "-")
+    .replace(/\bntsc\s*\(\s*([aju])\s*\)/gu, "ntsc-$1");
+  const editionTerm = /\b(?:ntsc[ -]?[aju]|pal|v?\d+(?:\.\d+)+[a-z]*|rev(?:ision)?\.? *\d+(?!\.\d))\b/gu;
+  const key = term => term.replace(/^v(?=\d)/, "").replace(/^rev(?:ision)?\.? */, "rev")
+    .replace(/^ntsc[ -]?/, "ntsc");
+  const editions = new Map();
+  for (const el of document.querySelectorAll("[data-identity]")) {
+    editions.set(el, (normalizeEdition(el.dataset.identity).match(editionTerm) || []).map(key));
   }
+  const count = n => `${n} ${n === 1 ? "entry" : "entries"}`;
 
-  const names = new Set(groups.flatMap(group => group.games.flatMap(game => [...game.platforms.keys()])));
+  // A status can exist on just one edition, without its own headline group.
+  const labels = new Map();
+  const names = new Set();
+  for (const el of document.querySelectorAll(".label-group, .platform-result[data-label]")) {
+    labels.set(el.dataset.label, el.dataset.name);
+    if (el.dataset.platform) names.add(el.dataset.platform);
+  }
+  for (const [key, name] of labels) status.add(new Option(name, key));
   for (const name of [...names].sort()) platform.add(new Option(name, name));
 
-  const update = () => {
-    const terms = fold(search.value);
+  const fragment = () => {
+    try {
+      return document.getElementById(decodeURIComponent(location.hash.slice(1)));
+    } catch {
+      return null;
+    }
+  };
+
+  // Keep the original title summary available as clearly labeled context.
+  const showMatches = (game, scoped) => {
+    if (game.element.classList.contains("is-scoped") === scoped) return;
+    game.element.classList.toggle("is-scoped", scoped);
+    for (const el of game.row.querySelectorAll(".game-status, .game-answers, .game-checked")) el.hidden = scoped;
+    game.row.querySelector(".matched-results").hidden = !scoped;
+    game.element.querySelector(".all-tests").hidden = !scoped;
+    if (scoped) {
+      game.name = game.row.getAttribute("aria-label");
+      game.row.removeAttribute("aria-label"); // Use the text of the visible matches.
+    } else {
+      game.row.setAttribute("aria-label", game.name);
+    }
+  };
+
+  const update = (userAction = false) => {
+    const query = search.value.trim();
+    const normalized = normalizeEdition(query);
+    const required = (normalized.match(editionTerm) || []).map(key);
+    const terms = fold(normalized.replace(editionTerm, " "));
+    // A 4 Kibit query must not match the 4 in “64” on a different edition.
+    const matches = el => required.every(term => editions.get(el)?.includes(term))
+      && terms.every(term => /^\d+$/.test(term)
+        ? el.dataset.search.match(/\d+/g)?.includes(term)
+        : el.dataset.search.includes(term));
     const label = status.value;
+    const route = platform.value;
+    const constrained = Boolean(label || route);
+    const target = userAction && location.hash && fragment();
+    const edition = target && target.closest(".record-revision");
+    let excludedEdition = false;
     let visible = 0;
+    let titleMatches = 0;
+    let scoped = false;
+
     for (const group of groups) {
       let shown = 0;
       for (const game of group.games) {
-        const result = platform.value ? game.platforms.get(platform.value) : group.label;
-        const matches = Boolean(result) && (!label || result === label)
-          && terms.every(term => game.searchText.includes(term));
-        game.element.hidden = !matches;
-        if (matches) shown += 1;
+        const title = matches(game.element);
+        let include = title;
+        if (game.results.length) {
+          // All terms and both selectors must hold on a single edition and setup.
+          const filtered = constrained || !title;
+          let found = false;
+          let anyEdition = false;
+          for (const result of game.results) {
+            const data = result.dataset;
+            const textMatch = title || matches(result);
+            anyEdition ||= textMatch;
+            const hit = textMatch && (!route || route === data.platform) && (!label || label === data.label);
+            result.hidden = !hit;
+            found ||= hit;
+          }
+          if (anyEdition) titleMatches++;
+          include = found;
+          if (include) {
+            showMatches(game, filtered);
+            scoped ||= filtered;
+            if (edition && game.element.contains(edition)) {
+              excludedEdition = !game.results.some(el => !el.hidden && el.dataset.revision === edition.id);
+            }
+          }
+        } else {
+          if (title) titleMatches++;
+          include = title && !route && (!label || label === game.element.dataset.label);
+        }
+        game.element.hidden = !include;
+        if (include) shown++;
       }
-      group.element.hidden = shown === 0;
-      group.heading.hidden = Boolean(platform.value);
-      if (platform.value) group.element.removeAttribute("aria-labelledby");
-      else group.element.setAttribute("aria-labelledby", "label-" + group.label + "-heading");
-      group.heading.querySelector(".group-count").textContent = count(shown, "entry", "entries");
+      group.element.hidden = !shown;
+      group.heading.querySelector(".group-count").textContent = count(shown);
       visible += shown;
     }
-    const filtered = Boolean(search.value.trim() || label || platform.value);
-    clear.disabled = !filtered;
+    // An edition-only search can also surface a secondary label.
+    for (const group of groups) {
+      group.heading.hidden = constrained || scoped;
+      if (group.heading.hidden) group.element.removeAttribute("aria-labelledby");
+      else group.element.setAttribute("aria-labelledby", group.heading.querySelector("h2").id);
+    }
+    columns.hidden = !visible || scoped;
+    clear.disabled = !query && !constrained;
     empty.hidden = visible > 0;
     if (!visible) {
-      const query = search.value.trim();
-      const within = [label && groups.find(group => group.label === label)?.name, platform.value]
-        .filter(Boolean).join(" · ");
+      const within = [labels.get(label), route].filter(Boolean).join(" · ");
       emptyHeading.textContent = query ? `No recorded result for “${query}”${within ? ` under ${within}` : ""}` : `Nothing under ${within}`;
-      emptyText.textContent = within
-        ? "Clear the filters to see other results. A missing result means unknown, not broken."
-        : "Try another spelling or a shorter title. A missing result means unknown, not broken.";
+      relax.hidden = !(query && constrained && titleMatches);
+      relax.textContent = `Show ${count(titleMatches)} without filters`;
+      emptyText.textContent = "A missing result means unknown, not broken. Try another edition, setup or spelling.";
     }
-    summary.textContent = filtered ? `Showing ${visible} of ${count(total, "entry", "entries")}.` : "";
-    if (platform.value) summary.textContent += " Filtering named platform results. Each row retains all platforms.";
+    summary.textContent = query || constrained ? `Showing ${visible} of ${count(total)}.` : userAction ? `Showing all ${count(total)}.` : "";
+    if (target && target.closest(".game, .label-group") && (target.closest("[hidden]") || excludedEdition)) {
+      history.replaceState(history.state, "", location.pathname + location.search);
+    }
   };
 
-  const reset = () => {
+  const clearAndFocus = (keepTitle = false) => {
+    const query = search.value;
     form.reset();
-    update();
-  };
-  const clearAndFocus = () => {
-    reset();
+    if (keepTitle) search.value = query;
+    update(true);
     search.focus();
   };
 
-  // Open the game, its contributor records and the observation a link names.
+  // Explicit navigation takes precedence over any active filter.
   const revealFragment = () => {
-    let id;
-    try {
-      id = decodeURIComponent(window.location.hash.slice(1));
-    } catch {
-      return;
-    }
-    const target = id && document.getElementById(id);
+    const target = fragment();
     if (!target || !target.closest(".game, .label-group")) return;
-    if (target.closest("[hidden]")) reset();
+    if (target.closest("[hidden]")) {
+      form.reset();
+      update();
+    }
     for (let parent = target.parentElement?.closest("details"); parent; parent = parent.parentElement?.closest("details")) {
       parent.open = true;
     }
     if (target.matches("details")) target.open = true;
-    const game = target.matches(".game") ? target : null;
-    const details = game?.querySelector(":scope > details");
+    const details = target.matches(".game") ? target.querySelector(":scope > details") : null;
     if (details) details.open = true;
     const focusable = target.matches("details") ? target.querySelector(":scope > summary") : details?.querySelector(":scope > summary");
     focusable?.focus({ preventScroll: true });
     target.scrollIntoView({ block: "start" });
   };
 
-  form.addEventListener("submit", (event) => event.preventDefault());
-  search.addEventListener("input", update);
-  search.addEventListener("keydown", (event) => {
-    if (event.key === "Escape" && search.value) {
+  form.addEventListener("submit", event => event.preventDefault());
+  for (const control of [search, status, platform]) {
+    control.addEventListener(control === search ? "input" : "change", () => update(true));
+  }
+  search.addEventListener("keydown", event => {
+    if (event.key === "Escape" && !clear.disabled) {
       event.preventDefault();
-      reset();
+      clearAndFocus();
     }
   });
-  status.addEventListener("change", update);
-  platform.addEventListener("change", update);
-  clear.addEventListener("click", clearAndFocus);
-  emptyClear.addEventListener("click", clearAndFocus);
-  document.addEventListener("keydown", (event) => {
-    if (event.key !== "/" || event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
-    if (event.target.closest?.("input, select, textarea, [contenteditable]")) return;
-    event.preventDefault();
-    search.focus();
-  });
-  document.addEventListener("click", (event) => {
+  clear.addEventListener("click", () => clearAndFocus());
+  emptyClear.addEventListener("click", () => clearAndFocus());
+  relax.addEventListener("click", () => clearAndFocus(true));
+  document.addEventListener("click", event => {
     if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
     const anchor = event.target.closest?.('a[href^="#observation-"], a[href^="#game-"]');
-    // Following the current fragment does not emit hashchange, and the
-    // target may have been hidden or closed since.
-    if (anchor && anchor.getAttribute("href") === window.location.hash) revealFragment();
+    if (anchor && anchor.hash === location.hash) revealFragment();
   });
   window.addEventListener("hashchange", revealFragment);
   update();

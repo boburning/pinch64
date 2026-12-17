@@ -327,19 +327,23 @@ more because their support matrices and regressions remain after initial deliver
 
 The [generated public site](https://boburning.github.io/pinch64/) presents the
 project, recorded compatibility evidence and available application packages.
-[#1101](https://github.com/boburning/pinch64/issues/1101) records its delivery and
-presentation verification. Extend it when product delivery or user needs supply
-the following triggers; Issues and Project #3 continue to own live work.
+[#1101](https://github.com/boburning/pinch64/issues/1101) records initial delivery.
+Keep status and acceptance on Issues and Project #3. Extend the site when
+new evidence or a repeated player need justifies it.
 
 | Trigger | Public-site outcome | Existing owner |
 | --- | --- | --- |
-| Now | Maintain the delivered introduction, evidence browser, download discovery and links to canonical guides. Preserve the no-download state when no published package qualifies. | M5-02 [#39](https://github.com/boburning/pinch64/issues/39) owns evidence; the [site guide](../tools/site/README.md) owns publication. |
-| First published preview | Present the actual packages and channel with the release's requirements, setup, limitations and recovery guidance. Verify the publication handoff after packages and labels are ready. | M5-05 [#41](https://github.com/boburning/pinch64/issues/41), using M4-09 [#370](https://github.com/boburning/pinch64/issues/370)'s qualified journey and repeating it from the delivered package. |
-| Release qualification provides useful coverage | Present a concise summary tied to that release's tested builds, revisions, scenarios, hosts and limitations. Preserve historical and contradictory observations underneath it. | M5-02 #39, consuming applicable M4/M5 evidence; M5-04 [#15](https://github.com/boburning/pinch64/issues/15) owns performance and host qualification. |
-| Recurring support problems or contributor demand | Improve canonical guidance from observed needs. Consider moderated community intake only with demand and maintenance ownership. | M5-05 #41 owns release/support handoff; M5-02 #39 owns evidence provenance. |
+| Now | Show what was checked for the selected edition and setup. Keep earlier results and shared links usable. Offer the source build until a published package qualifies. | M5-02 [#39](https://github.com/boburning/pinch64/issues/39) owns evidence. [#1242](https://github.com/boburning/pinch64/issues/1242) tracks summary review, physical phone, screen reader and second browser engine checks. |
+| A comparable retest answers a player question | Explain the change in that game's history using both builds, the same checkpoint and the remaining limits. Distinguish a settings workaround from a fix. | #39 with the qualifying change. |
+| A reproducible failure prevents startup | Consider a separate startup verdict only when reviewed evidence identifies the failing boundary for that edition and setup. | #39. |
+| First published preview or replacement package | Follow the public link, match the archive to the approved digest and repeat the installed journey on each advertised target. Verify release-specific requirements, limitations, progress recovery and withdrawal behavior. | M5-05 [#41](https://github.com/boburning/pinch64/issues/41) with M4-09 [#370](https://github.com/boburning/pinch64/issues/370). |
+| Playable or completion results support a useful choice | Generate collections from existing results when they answer a question the current filters miss. Omit empty or repetitive lists. | #1242 with #39. |
+| Release qualification provides useful coverage | Summarize the release's tested builds, revisions, scenarios, hosts and limitations. Preserve contradictory observations. Base hardware advice on sustained installed play. | #39 with M5-04 [#15](https://github.com/boburning/pinch64/issues/15) and [#1264](https://github.com/boburning/pinch64/issues/1264). |
+| Readers repeatedly struggle to find, load or share a result | Compare generated game pages with the existing list on the same reader tasks and devices. Proceed only if they improve those tasks and preserve old links and offline access. | Site maintainer with #39. |
+| Recurring support problems or contributor demand | Improve canonical guidance from observed needs. Consider moderated community intake only with demand and maintenance ownership. | #41 owns release and support handoff. #39 owns evidence provenance. |
 
 Use the [existing publication and recovery procedure](../tools/site/README.md#publication-and-recovery).
-Keep release claims traceable to their evidence; a site refresh does not qualify
+Keep release claims traceable to their evidence. A site refresh does not qualify
 a game or a package. Website enhancements add no beta prerequisite or new release
 approval authority. Keep publication repair separate from emulator qualification.
 Keep the compatibility view readable and usable offline. Retain static generation,
