@@ -1,6 +1,38 @@
 {
  "format": "pinch64-nemu64-baseline",
- "version": 1,
+ "version": 2,
+ "identity": {
+  "pinch64_sha256": "5584f12654eb69daa48b550bf223a2e2f59c5fbcc30e02f24838e3e4730d3eb1",
+  "pinch64_source": "5ebfa1cc80ecf56b21e16ed87942742a0a404a43",
+  "source_provenance": "caller-supplied",
+  "nemu64_revision": "9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c",
+  "nemu64_source_sha256": "18adb4bbdce67fe670b0877694cf1c8c3daf51f61fb58ba28fa666aff5bc206d",
+  "skip_patch_sha256": "f3d05d51554e3682bfd5bf5854035ca951ca26d84b7aee2577e1a1857705ae04",
+  "walker_sha256": "fdc282283818d1055bc05a4dc4503ae7eb0ae30646b597a8bbdf389d511f5505",
+  "options": {
+   "fields": 6000,
+   "render": true,
+   "engine": "reference"
+  },
+  "host": {
+   "os": "Linux",
+   "arch": "x86_64",
+   "release": "6.18.44-fc-v2771"
+  },
+  "environment_sha256": {
+   "RUSTUP_HOME": "969e4357f60a9b07bade8c5ca4de6bda0ef14fcc3e92ea925785093439ae9a6a"
+  }
+ },
+ "observed": {
+  "pinch64_version": "0.1.0",
+  "host": {
+   "arch": "x86_64",
+   "os": "linux"
+  },
+  "renderer": "llvmpipe (LLVM 20.1.2, 256 bits) [10005:0000, type 4], Vulkan 1.4.318, driver llvmpipe (Mesa 25.2.8-0ubuntu0.24.04.5 (LLVM 20.1.2), id 13, version 0x6402008), RDRAM imported",
+  "execution": null,
+  "cartridge_sha256": "e13a05670c99f3f1f807ccac2bdb3210a99e38c31bbf79389bfc121ac942db54"
+ },
  "nemu64_test": {
   "repository": "https://github.com/thelemmy/nemu64-test",
   "revision": "9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c",
@@ -21,7 +53,7 @@
   "json",
   "--render"
  ],
- "summary": "Finished in 3.37s. Base: Failed 0 of 4635 tests (100% success rate)",
+ "summary": "Finished in 10.69s. Base: Failed 0 of 4637 tests (100% success rate)",
  "tests": [
   {
    "name": "StartupTest",
@@ -2644,8 +2676,7 @@
   },
   {
    "name": "BEQ: Within delay slot of J, but not taken",
-   "status": "blocked",
-   "stop": "unsupported_instruction: word 0x10800008 (PC 0xFFFFFFFF801B574C)"
+   "status": "pass"
   },
   {
    "name": "BGEZAL: Not taken",
@@ -2669,8 +2700,7 @@
   },
   {
    "name": "BGEZAL: Within delay slot of J, but not taken",
-   "status": "blocked",
-   "stop": "unsupported_instruction: word 0x04910008 (PC 0xFFFFFFFF801B2CD8)"
+   "status": "pass"
   },
   {
    "name": "J: Within delay slot of another J",

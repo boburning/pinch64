@@ -12,7 +12,7 @@ visible.
 
 | File | Contents |
 | --- | --- |
-| [`baseline.json`](baseline.json) | Historical `pinch64-nemu64-baseline` v1: the pinned ROM revision, skip patch digest, command, ROM summary and `tests[]` in ROM order. New walks write v2 with the input identity and final-round observations described below. |
+| [`baseline.json`](baseline.json) | `pinch64-nemu64-baseline` v2: the input identity, final-round observations, ROM summary and `tests[]` in ROM order. |
 | [`walk.py`](walk.py) | The runner (Python 3 standard library only). |
 | [`skip.patch`](skip.patch) | A 14-line runner hook for the pinned ROM source. |
 
@@ -172,21 +172,18 @@ earlier rounds and therefore omits their annotations.
 
 ## Current result
 
-The walk used the RDRAM register load change for #387 at `e6ee62b019ae041e3183393818ad769435703229`,
-which merges `main` `e815958`. This v1 record predates enforced run identity;
-it has not been relabeled with metadata from a later build.
+The walk used the nested-transfer change for #391 at `5ebfa1cc80ecf56b21e16ed87942742a0a404a43`
+on Linux x86_64 with lavapipe and the reference engine. The record is v2 and
+carries the run identity.
 
-- 1,038 tests pass, none fail, and 2 are blocked. That is 1,040 entries, in which seven names appear twice.
-- The ROM reports `Failed 0 of 4635 tests`. Every test that runs passes, so the gaps are all in the blocked list.
+- All 1,040 entries pass, none fail and none are blocked. Seven names appear twice.
+- The ROM reports `Failed 0 of 4637 tests`.
 
-The blocked tests, grouped by the stop:
-
-| Stop | Tests | Issue |
-| --- | --- | --- |
-| Not-taken conditional branch in a J delay slot | `BEQ: Within delay slot of J, but not taken`, `BGEZAL: Within delay slot of J, but not taken` | #391 |
-
-`baseline.json` gives each stop's exact detail and PC. Build the
-[original VR4300 probes](../vr4300-delay-slot/README.md) to capture both
+The two tests that were blocked before, `BEQ: Within delay slot of J, but not
+taken` and `BGEZAL: Within delay slot of J, but not taken`, now run. An untaken
+branch in a taken jump's delay slot has no effect (Accu64 `165a09e` row 2320;
+see [Architecture](../../docs/ARCHITECTURE.md)). The
+[original VR4300 probes](../vr4300-delay-slot/README.md) can still capture both
 nested branch cases on a console.
 
 ## Provenance and license

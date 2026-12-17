@@ -419,6 +419,8 @@ fn enabling_a_pending_line_exits_before_the_write_and_interrupts_after_one_marke
 
 #[test]
 fn only_ie_may_change_but_the_write_latch_keeps_all_64_bits() {
+    use crate::{Access, ExecutionExit, RunReport};
+
     let mut words = TOGGLE;
     words[2] = 0x408c_6000; // mtc0 t4, Status
     let (mut machine, mut engine) = warm(words);
@@ -434,6 +436,20 @@ fn only_ie_may_change_but_the_write_latch_keeps_all_64_bits() {
         assert_eq!(n, 2);
         assert_eq!(reference.run_integer_ir(budget(2)).run.retired, 2);
         assert_eq!(candidate.state_digest(), reference.state_digest());
+        if matches!(value, 0x10 | 0x18) {
+            // The ordinary write succeeds. The hot KSEG0 successor must
+            // recheck privilege before it can read Status.
+            let expected = RunReport {
+                exit: ExecutionExit::AddressErrorDelivered {
+                    address: VirtualAddress(LOOP_PC.0 + 12),
+                    access: Access::Fetch,
+                },
+                retired: 1,
+            };
+            assert_eq!(candidate.run_native(budget(2), &mut engine), expected);
+            assert_eq!(reference.run_integer_ir(budget(2)).run, expected);
+            assert_eq!(candidate.state_digest(), reference.state_digest());
+        }
     }
     machine.cop0.as_mut().unwrap().status = 0;
     machine.cpu.gpr[12] = 0x1234_5678_0000_0001;
