@@ -968,6 +968,9 @@ impl Machine {
         if let Some(observer) = self.ai_observer.as_mut() {
             observer.rebase(self.cartridge_ai.as_ref());
         }
+        if let Some(observer) = self.code_observer.as_mut() {
+            observer.rebase(snapshot.ram.len());
+        }
         self.vi.clone_from(&snapshot.vi);
         self.mi = snapshot.mi;
         self.dp.clone_from(&snapshot.dp);
