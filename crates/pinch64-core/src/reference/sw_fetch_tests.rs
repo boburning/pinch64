@@ -122,13 +122,21 @@ fn a_refused_sw_undoes_its_fetch_before_a_restored_retry() {
         m.restore(&restored);
         assert_eq!(m.take_code_record().unwrap(), expected);
 
-        // Start a new record. The refusal and successful retry fetch
-        // the same bytes, so together they still report the line once.
+        // Record another refusal one tick later. Restoring an earlier
+        // time must preserve that first observation. A lost record
+        // would be recreated at the wrong tick on successful retry.
+        let start = m.cpu.time.ticks();
+        m.cpu_stall.as_mut().unwrap().pending = 1;
         assert_eq!(m.run(request), refused);
+        assert_eq!(m.cpu.time.ticks(), start + 1);
+        if let Some(line) = expected.lines.first_mut() {
+            line.at = crate::GuestTime::from_ticks(start + 1);
+        }
         m.restore_owned(restored);
+        assert_eq!(m.cpu.time.ticks(), start);
+
         // Retry the same word with a writable target in another RI bank.
         m.cpu.gpr[3] = 0xffff_ffff_a010_0000;
-        let start = m.cpu.time.ticks();
         assert_eq!(m.run(request), reached(1));
         assert_eq!(m.take_code_record().unwrap(), expected);
         assert_eq!(m.cpu.time.ticks(), start + 1);
