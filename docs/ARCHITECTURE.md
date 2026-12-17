@@ -883,9 +883,10 @@ is inferred: in both sources the lexical successor slides into the same
 markers. BC1T and BC1F share the conditional path without direct evidence.
 
 The displaced word runs with the inner transfer as its pending branch.
-EPC and BD for an exception there are unmeasured, so a fault or watch
-match stops with an unsupported exit before its fetch fill shows, and an
-interrupt waits for the next instruction. Likely inner branches, a third
+EPC and BD for an exception there are unmeasured, so a fetch or execution
+fault or a watch match stops with an unsupported exit before any effect,
+including its fetch fill, FCSR cause and fault latency, and an interrupt
+waits for the next instruction. Likely inner branches, a third
 transfer in a displaced slot, a J or JAL whose outer target lies in
 another 256 MiB region than the next PC, and jumps after an untaken outer
 stay unsupported. The pending record cannot tell an untaken outer from a

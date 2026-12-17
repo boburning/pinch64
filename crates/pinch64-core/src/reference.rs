@@ -461,6 +461,10 @@ impl Machine {
             .checked_next()
             .ok_or(ExecutionExit::RetirementExhausted)?;
         let pc = self.cpu.pc;
+        // EPC and BD are unmeasured in a displaced slot: every fault there
+        // stops before effects, including FCSR and latency writes.
+        let displaced =
+            (self.cop0.is_some() && self.displaced_slot()).then_some((self.cop1, self.cpu_stall));
         let prefetched = self.cpu_stall.is_some_and(|stall| stall.invalidated_fetch);
         // The held instruction might have been overwritten during DMA.
         // Its original fetch latency is still due at retirement.
@@ -480,7 +484,12 @@ impl Machine {
                 ..Fetch::default()
             }
         } else {
-            self.fetch_instruction(pc)?
+            self.fetch_instruction(pc).map_err(|exit| match exit {
+                ExecutionExit::AddressError { address, access } if displaced.is_some() => {
+                    ExecutionExit::UnsupportedAddress { address, access }
+                }
+                exit => exit,
+            })?
         };
         let instruction = fetch.word;
         if instruction & 0xffe0_ffff == 0x4000_4800
@@ -614,18 +623,16 @@ impl Machine {
         } else {
             self.execute(instruction)
         };
-        // EPC and BD are unmeasured in a displaced slot. Stop there before
-        // the fetch's cache fill or RDRAM row change becomes visible.
-        let flow = match flow {
-            Ok(InstructionFlow::GeneralException { .. }) if self.displaced_slot() => {
+        // Stop before the fetch's cache fill or RDRAM row change shows.
+        let flow = match (flow, displaced) {
+            (Ok(InstructionFlow::GeneralException { .. }), Some((cop1, stall))) => {
+                (self.cop1, self.cpu_stall) = (cop1, stall);
                 Err(ExecutionExit::UnsupportedInstruction { word: instruction })
             }
-            Err(ExecutionExit::AddressError { address, access })
-                if self.cop0.is_some() && self.displaced_slot() =>
-            {
+            (Err(ExecutionExit::AddressError { address, access }), Some(_)) => {
                 Err(ExecutionExit::UnsupportedAddress { address, access })
             }
-            flow => flow,
+            (flow, _) => flow,
         };
         if matches!(
             flow,

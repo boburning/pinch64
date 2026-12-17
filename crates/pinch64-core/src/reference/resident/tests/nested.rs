@@ -7,6 +7,8 @@ use super::*;
 
 const BREAK: u32 = 0x0000_000d;
 
+type Setup = dyn Fn(&mut Machine);
+
 fn jump(target: u64) -> u32 {
     0x0800_0000 | (target as u32 & 0x0fff_ffff) >> 2
 }
@@ -40,25 +42,36 @@ fn an_interrupt_waits_out_a_displaced_slot_in_every_engine() {
 }
 
 #[test]
-fn faults_in_a_displaced_slot_stop_before_the_fetch_fill() {
-    // j T; j U with T on a line that warm() leaves cold. Each fault stops
-    // with the snapshot unchanged: a break, an unaligned load, a TLB miss
-    // and a watched load.
+fn faults_in_a_displaced_slot_stop_before_effects() {
+    // j T; j U with T on a line that warm() leaves cold, or jr t1 to an
+    // unaligned T. Each fault stops with the snapshot unchanged: a break,
+    // an unaligned load, a TLB miss, a watched load, an unimplemented
+    // add.w, a CTC1 raising an enabled cause and an unaligned fetch.
     let (t, u) = (ENTRY.0 + 0x40, ENTRY.0 + 0x60);
-    for (word, watch) in [
-        (BREAK, false),
-        (0x8d09_0001, false), // lw t1, 1(t0)
-        (0x8c09_0000, false), // lw t1, 0(zero): TLB refill
-        (0x8d09_0000, true),  // lw t1, 0(t0) on a watched word
-    ] {
-        let mut guest = warm(&[jump(t), jump(u), 0, 0]);
+    let watched = |m: &mut Machine| m.cop0.as_mut().unwrap().watch_lo = WORD.0 | 2;
+    let cu1 = |m: &mut Machine| m.cop0.as_mut().unwrap().status |= 0x2000_0000;
+    let enabled = |m: &mut Machine| {
+        cu1(m);
+        m.cpu.gpr[9] = 0x1080; // Inexact cause and enable.
+    };
+    let unaligned = |m: &mut Machine| m.cpu.gpr[9] = ENTRY.0 + 0x41;
+    let none = |_: &mut Machine| {};
+    let cases: [(u32, u32, &Setup); 7] = [
+        (jump(t), BREAK, &none),
+        (jump(t), 0x8d09_0001, &none),    // lw t1, 1(t0)
+        (jump(t), 0x8c09_0000, &none),    // lw t1, 0(zero): TLB refill
+        (jump(t), 0x8d09_0000, &watched), // lw t1, 0(t0) on a watched word
+        (jump(t), 0x4680_0000, &cu1),     // add.w f0, f0, f0
+        (jump(t), 0x44c9_f800, &enabled), // ctc1 t1, FCSR
+        (0x0120_0008, 0, &unaligned),     // jr t1
+    ];
+    for (outer, word, setup) in cases {
+        let mut guest = warm(&[outer, jump(u), 0, 0]);
         let at = (t - ENTRY.0) as usize + 0x1000;
         guest.ram[at..at + 4].copy_from_slice(&word.to_be_bytes());
-        if watch {
-            guest.cop0.as_mut().unwrap().watch_lo = WORD.0 | 2;
-        }
+        setup(&mut guest);
         assert_eq!(guest.run(budget(2)).retired, 2);
-        assert_eq!(guest.cpu.pc, VirtualAddress(t));
+        assert_eq!(guest.cpu.pc.0 & !1, t);
         let before = guest.snapshot_bytes();
         let mut control = copy(&guest);
         let report = guest.run(budget(1));
