@@ -58,6 +58,102 @@ fn cartridge(program: &[u32], patch_at: usize) -> Machine {
 }
 
 #[test]
+fn a_refused_sw_undoes_its_fetch_before_a_restored_retry() {
+    let unavailable = VirtualAddress(0xffff_ffff_a4f0_0000);
+    let alias = 4096; // Same virtual index, different physical tag, 16 KiB away.
+    for (entry, warm, debt) in [
+        (ENTRY, true, 0),
+        (ENTRY, false, 44),
+        (VirtualAddress(UNCACHED_ENTRY), false, 38),
+    ] {
+        let mut m = cartridge(&[SW], 8);
+        m.cpu.pc = entry;
+        m.cpu.gpr[3] = unavailable.0;
+        m.cpu_stall = Some(Default::default());
+        if warm {
+            // The cached SW remains current even though RAM says ORI.
+            m.ram[0x400..0x404].copy_from_slice(&OLD.to_be_bytes());
+        } else {
+            let mut line = [0; LINE_BYTES];
+            line[..4].copy_from_slice(&OLD.to_be_bytes());
+            m.icache
+                .as_mut()
+                .unwrap()
+                .fill(pc(alias), physical(alias), line);
+        }
+        // Both an instruction fill and an uncached fetch forget this row.
+        m.ri.as_mut().unwrap().read_fill(physical(0), 0x400);
+        let before = m.snapshot_bytes();
+        m.enable_code_record();
+        let mut expected = crate::CodeRecord::default();
+        if entry == ENTRY && !warm {
+            let mut bytes = [0; LINE_BYTES];
+            bytes[..4].copy_from_slice(&SW.to_be_bytes());
+            expected.lines.push(crate::CodeLine {
+                at: m.cpu.time,
+                physical: physical(0),
+                bytes,
+            });
+        }
+        let request = RunRequest {
+            stop_at: Some(VirtualAddress(entry.0 + 4)),
+            instruction_budget: 1,
+            event_at: None,
+        };
+        let refused = RunReport {
+            exit: ExecutionExit::UnsupportedAddress {
+                address: unavailable,
+                access: Access::Store,
+            },
+            retired: 0,
+        };
+        assert_eq!(m.run(request), refused);
+        assert_eq!(m.cached_kernel_instruction(ENTRY), warm.then_some(SW));
+        assert_eq!(
+            m.cached_kernel_instruction(pc(alias)),
+            (!warm).then_some(OLD)
+        );
+        let after = m.snapshot_bytes();
+        assert!(after == before);
+
+        // Only the cold cached fetch filled a line. Its record survives
+        // both the refusal and a restore, even though the fill rolled back.
+        let restored = Snapshot::from_bytes(&after, &m).unwrap();
+        m.restore(&restored);
+        assert_eq!(m.take_code_record().unwrap(), expected);
+
+        // Record another refusal one tick later. Restoring an earlier
+        // time must preserve that first observation. A lost record
+        // would be recreated at the wrong tick on successful retry.
+        let start = m.cpu.time.ticks();
+        m.cpu_stall.as_mut().unwrap().pending = 1;
+        assert_eq!(m.run(request), refused);
+        assert_eq!(m.cpu.time.ticks(), start + 1);
+        if let Some(line) = expected.lines.first_mut() {
+            line.at = crate::GuestTime::from_ticks(start + 1);
+        }
+        m.restore_owned(restored);
+        assert_eq!(m.cpu.time.ticks(), start);
+
+        // Retry the same word with a writable target in another RI bank.
+        m.cpu.gpr[3] = 0xffff_ffff_a010_0000;
+        assert_eq!(m.run(request), reached(1));
+        assert_eq!(m.take_code_record().unwrap(), expected);
+        assert_eq!(m.cpu.time.ticks(), start + 1);
+        assert_eq!(m.cpu_stall.unwrap().pending, debt);
+        assert_eq!(m.observe_word(PhysicalAddress(0x10_0000)), Some(PATCH));
+        assert_eq!(
+            m.cached_kernel_instruction(ENTRY),
+            (entry == ENTRY).then_some(SW)
+        );
+        assert_eq!(
+            m.ri.as_mut().unwrap().read_fill(physical(0), 0x400),
+            warm.then_some(ri::RowAccess::Hit)
+        );
+    }
+}
+
+#[test]
 fn cartridge_uncached_sw_intersects_the_sequential_fetch_window() {
     // nemu64-test 9a8b9f7, icache.rs, ModifyWithinBasicBlockUncachedWrite
     // and ModifyWithinBasicBlockUncachedWriteCycle.
