@@ -37,6 +37,14 @@ jobs:
         run: rustup toolchain install --no-self-update
       - name: Fetch locked crates for the source archive
         run: cargo fetch --locked
+      - name: Fetch the Qt source archives for the license texts
+        run: |
+          $sources = New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\qtsrc"
+          foreach ($module in 'qtbase', 'qtdeclarative', 'qtsvg', 'qttranslations') {
+            $name = "$module-everywhere-src-6.12.1.tar.xz"
+            curl.exe --fail --location --silent --show-error --retry 2 --retry-all-errors "https://download.qt.io/archive/qt/6.12/6.12.1/submodules/$name" -o "$sources\$name"
+            if ($LASTEXITCODE -ne 0) { throw "Download failed for $name" }
+          }
       - name: Verify and extract the Qt 6.12.1 MSVC SDK
         run: |
           $repo = 'https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_6121/qt6_6121_msvc2022_64/qt.qt6.6121.win64_msvc2022_64'
@@ -67,7 +75,7 @@ jobs:
           rustc -vV || exit /b 1
           set "CMAKE_BUILD_PARALLEL_LEVEL=3"
           set "CARGO_BUILD_JOBS=3"
-          python -I -B tools/package/qt.py --sdk "%QT_SDK%" --tests --source --out "%RUNNER_TEMP%\player"
+          python -I -B tools/package/qt.py --sdk "%QT_SDK%" --tests --source --qt-sources "%RUNNER_TEMP%\qtsrc" --out "%RUNNER_TEMP%\player"
       - name: Exercise keyboard, setup and card recovery without a guest GPU
         run: |
           $env:PATH = "$env:RUNNER_TEMP\sdk\bin;$env:PATH"
