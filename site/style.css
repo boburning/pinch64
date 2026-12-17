@@ -323,7 +323,7 @@ summary.game-row:focus-visible { outline-offset: -3px; }
   .compat-intro { margin-block-end: 0.75rem; }
   .compat-intro h1 { font-size: var(--step-3); letter-spacing: -0.02em; }
   .compat-intro { gap: 0.5rem; }
-  .compat-lede .intro { display: none; }
+  .compat-lede .intro, .verdict-detail { display: none; }
   .group-head { padding-block: 0.6rem 0.4rem; }
   .group-promise { line-height: 1.45; }
   .compat-lede p { font-size: var(--step--1); line-height: 1.45; margin-block-end: 0.4rem; }
@@ -333,8 +333,8 @@ summary.game-row:focus-visible { outline-offset: -3px; }
   .filters { gap: 0.5rem; padding-block: 0.4rem 0.6rem; border-block-end: 0; }
   .group-head h2 { font-size: var(--step-2); }
   .label-group + .label-group .group-head { margin-block-start: 2rem; }
-  .search-field { flex: 1 1 10rem; max-width: none; }
-  .status-field { flex: 1 1 8rem; min-width: 0; }
+  .search-field { flex: 1 1 100%; max-width: none; }
+  .status-field { flex: 1 1 0; min-width: 0; }
   .status-field label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .status-field select { width: 100%; }
   .filters .button:disabled { display: none; }
@@ -347,7 +347,8 @@ summary.game-row:focus-visible { outline-offset: -3px; }
   .game-answers { gap: 0.25rem 1rem; }
   .game-name .game-meta, .game-details:not([open]) .game-checked { display: none; }
   .game-details:not([open]) .game-reason { font-size: var(--step--1); line-height: 1.3; }
-  .game-details:not([open]) .game-answers { gap: 0.2rem 0.75rem; }
+  .game-details:not([open]) .game-answers { gap: 0.1rem 0.75rem; }
+  .game-details:not([open]) .answer { font-size: 0.8rem; }
   .game-body { padding: 0.25rem 0 1.25rem; }
   .game-answer { font-size: var(--step-0); }
   .checked-list > div, .where-list li { grid-template-columns: minmax(0, 1fr); }

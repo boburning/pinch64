@@ -496,6 +496,11 @@ def plural(count, one, many=None):
     return f"{count} {one if count == 1 else many or one + 's'}"
 
 
+def series(items):
+    """Join items as ordinary English: "A", "A and B", "A, B and C"."""
+    return items[0] if len(items) == 1 else ", ".join(items[:-1]) + " and " + items[-1]
+
+
 def player_entries(inventory):
     """Group revisions into player-facing entries, keeping ungrouped revisions separate.
 
@@ -595,7 +600,7 @@ def render_status(entry):
     name, _, symbol, tone = LABELS[entry["label"]]
     headline = [platform["name"] for platform in entry["platforms"] if platform["label"] == entry["label"]]
     others = [platform for platform in entry["platforms"] if platform["label"] != entry["label"]]
-    scope = f' on {" and ".join(headline)}' if headline else ""
+    scope = f" on {series(headline)}" if headline else ""
     output = [f'<span class="status" data-tone="{tone}">{icon(symbol)}<span><strong>{escape(name)}</strong>{escape(scope)}</span></span>']
     for platform in others:
         other_name, _, other_symbol, other_tone = LABELS[platform["label"]]
@@ -782,8 +787,7 @@ def render_compatibility_summary(inventory, not_tried=()):
     if not entries:
         detail = "No results have been recorded."
     else:
-        detail = f'Of {plural(len(entries), "entry", "entries")}, ' + (
-            parts[0] if len(parts) == 1 else ", ".join(parts[:-1]) + " and " + parts[-1]) + "."
+        detail = f'Of {plural(len(entries), "entry", "entries")}, {series(parts)}.'
     if not_tried:
         detail += f' {plural(len(not_tried), "well-known game")} {"has" if len(not_tried) == 1 else "have"} not been tried.'
     terms = "".join(
@@ -791,7 +795,7 @@ def render_compatibility_summary(inventory, not_tried=()):
         for name, promise, symbol, tone in LABELS.values()
     )
     return (
-        f'{SPRITE}<p class="verdict"><strong>{escape(lead)}</strong> {escape(detail)}</p>'
+        f'{SPRITE}<p class="verdict"><strong>{escape(lead)}</strong> <span class="verdict-detail">{escape(detail)}</span></p>'
         '<details class="label-guide" id="label-guide"><summary>'
         f'{icon("chevron", "icon chevron")}<span>What each label promises</span></summary><div class="guide-body">'
         f'<dl class="label-list">{terms}</dl>'

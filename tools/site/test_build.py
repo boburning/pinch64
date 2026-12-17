@@ -239,6 +239,11 @@ class PlayerView(unittest.TestCase):
         self.assertIn("No game has earned Playable yet.", build.render_compatibility_summary(summarized("played-to-end")))
         self.assertIn("1 entry has earned Playable.", build.render_compatibility_summary(summarized("playable")))
 
+    def test_platform_scope_reads_as_a_list(self):
+        entry = {"label": "early-test", "platforms": [
+            {"name": name, "label": "early-test"} for name in ("Windows", "Linux", "libretro")]}
+        self.assertIn("on Windows, Linux and libretro", build.render_status(entry))
+
     def test_a_label_edit_cannot_promote_an_early_test(self):
         data = build.read_json(build.ROOT / "docs/compatibility.json")
         mario = next(game for game in data["games"] if game["id"] == "super-mario-64")
