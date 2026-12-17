@@ -4602,13 +4602,28 @@ time and at least one tick since issue.
 Uncached SI word accesses share the diagnostic transfer engine. WR64B
 latches the RDRAM frame at issue. When busy clears it publishes the frame
 to PIF RAM and configures Joybus if control bit 0 is set. With the IPL3
-CPU stall model, an upload takes 6,098 CPU ticks. The
-[n64-systembench measurement](https://github.com/rasky/n64-systembench/blob/845635c68c759c92595edaf5369e76332ebb321d/src/main.c#L196-L204)
-polls the SI busy bits. Its [PIF RAM baseline](https://github.com/rasky/n64-systembench/blob/845635c68c759c92595edaf5369e76332ebb321d/src/main.c#L597)
-is 4,065 RCP cycles, converted at 3/2 and rounded up. This is a nominal
-busy interval. [Raw MI.SI observations](https://github.com/rcombs/Accu64/blob/1feb217990a6db52aa145f0bcf7647f16bc00af0/docs/qualification/si.md#L1416-L1442)
-with a different setup and observer were shorter. The model does not
-resolve individual beats or a separate interrupt phase.
+CPU stall model, busy clears and raw MI.SI rises 4,700 CPU ticks
+(2,350 Count) after a timed upload starts. Accu64 brackets WR64B issue to
+raw MI.SI at [2,294–2,410 Count](https://github.com/rcombs/Accu64/blob/1feb217990a6db52aa145f0bcf7647f16bc00af0/docs/qualification/si.md#L1436-L1440),
+[2,300–2,938 and 2,317–3,129](https://github.com/rcombs/Accu64/blob/1feb217990a6db52aa145f0bcf7647f16bc00af0/docs/qualification/si.md#L211-L216),
+with busy and IRQ clearing together. The PIF then holds PIF RAM until
+6,320 ticks after the start: a direct read waits until then, and so does
+the start of a further upload. In
+[the read-history capture](https://github.com/rcombs/Accu64/blob/1feb217990a6db52aa145f0bcf7647f16bc00af0/docs/qualification/si.md#L511-L516)
+a fresh LW issued just after ACK returns 4,121–4,248 Count after the
+offer. Less the 2,000-tick settled load, the release lies at 6,242–6,496
+ticks. [n64-systembench](https://github.com/rasky/n64-systembench/blob/845635c68c759c92595edaf5369e76332ebb321d/src/main.c#L196-L204)
+times back-to-back uploads to busy clear and averages its
+[PIF RAM baseline](https://github.com/rasky/n64-systembench/blob/845635c68c759c92595edaf5369e76332ebb321d/src/main.c#L597)
+of 4,065 RCP cycles (6,098 ticks) over ten runs less the fastest (the
+first) and the slowest. With
+each later upload issued about 120–300 ticks after the previous busy
+clear, the release lies at 6,218–6,398 ticks. The hold is in the
+cartridge fingerprint as `SUPH`, a zero byte and the big-endian u64
+release tick, after any `SR4B`. A WR4B hold does not delay an upload,
+since no capture times that order. Joybus preparation starts at the IRQ,
+since its captures measure from raw MI.SI. The model does not resolve
+individual beats.
 
 At timed WR64B completion, SI_DRAM_ADDR advances to the last
 eight-byte burst (+56), as checked before ACK in
@@ -4651,8 +4666,9 @@ supply settled service and short-gap reply ranges. The nominal waits
 exclude ACK and setup, so they are lower bounds on issue gaps. The
 stock READ interval of 39,775 Count from WR IRQ to RD IRQ fits the separate
 [short-gap raw IRQ observations](https://github.com/rcombs/Accu64/blob/1feb217990a6db52aa145f0bcf7647f16bc00af0/docs/qualification/si.md#L1427-L1451).
-This comparison excludes upload time. Our 3,049 Count upload exceeds the
-2,294–2,410 Count measured there. The preparation split is inferred.
+This comparison excludes upload time. Our 2,350 Count upload IRQ falls in
+the 2,294–2,410 Count measured there, so the issue-to-reply times now
+include it. The preparation split is inferred.
 Other padding uses the stock times.
 Both capacities and busy replies use the same estimates. Programming
 and busy sampling still start at RD64B issue. Retail chip timing and
@@ -4825,7 +4841,7 @@ gamepad's `connect` and `disconnect`. `extra_controller_pak` and
 `extra_rumble_motor` observe the slots. Each filled slot appends `JPAK`, a zero
 byte, its API index and the accessory's port-1 encoding (the insertion
 latch and 32 KiB, or the `JRMB` fields) to the fingerprint, after any
-`JCFR`, `JPRD`, `SR4B`, `JPBT` and `JCHL`. The axis check covers every
+`JCFR`, `JPRD`, `SR4B`, `SUPH`, `JPBT` and `JCHL`. The axis check covers every
 polled port before any channel runs, and a poll of any connected port sets
 the controller sample time. A newly connected controller starts with a
 zero origin, as port 1 does at power-on; hardware latches the stick
@@ -4982,8 +4998,8 @@ of 979–1,051 Count across two NTSC SummerCart64 boots. A
 [second sequence](https://github.com/rcombs/Accu64/blob/d3a4e9e2ee9a00ea1154df95b0a03bf6633eb371/docs/qualification/si.md#L544-L570)
 saw 979–1,042 Count for settled reads. The same service time applies
 after waiting for an active DMA and to narrow loads through the word
-path. These are extrapolations. The model omits the longer intervals
-after recent WR64B uploads and the dependence on the opening sequence.
+path. These are extrapolations. Recent WR64B uploads hold reads as
+described above. The model omits the dependence on the opening sequence.
 SI register word reads use the RCP register service above; supplied
 PIF ROM reads keep the base cost.
 
@@ -5001,12 +5017,14 @@ show a 1,222–1,340 Count LW at the +1,792 opening with SI already idle,
 and 980–1,001 at +2,048. The nominal hold puts a load issued at +1,796
 at 1,252 Count. This approximates the transition between measured openings.
 Acknowledging SI leaves the hold in force. A later accepted RAM store
-renews it. An overlapping DMA and the hold delay the load until the later
-deadline. These ordering choices are extrapolations. The hold itself
-does not assert busy, block DMA or raise an interrupt. Snapshots preserve
-the hold until expiry. While pending, it adds `SR4B`, a zero byte and
-the big-endian u64 release tick to the cartridge fingerprint after any
-`JPRD` and before any `JPBT` or `JCHL`.
+renews it. An overlapping DMA and the
+hold delay the load until the later deadline. These ordering choices
+are extrapolations. The hold itself does not assert busy, block DMA or
+raise an interrupt. A later upload extends it to the upload's hold.
+Snapshots preserve the hold until expiry. While
+pending, it adds `SR4B`, a zero byte and the big-endian u64 release tick
+to the cartridge fingerprint after any `JPRD` and before any `SUPH`,
+`JPBT` or `JCHL`.
 
 [Accu64 direct stores](https://github.com/rcombs/Accu64/blob/d3a4e9e2ee9a00ea1154df95b0a03bf6633eb371/docs/qualification/si.md#L405-L429)
 preserved the first value against an adjacent store and accepted a later

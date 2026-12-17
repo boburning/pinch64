@@ -287,10 +287,10 @@ fn si_status_poll_observes_upload_completion_in_a_load_stall() {
     let mut control = Machine::new(ENTRY);
     control.restore(&candidate.snapshot());
 
-    // 44 cold fetch ticks, four NOPs and 224 polls of 26 or 27 ticks issue
-    // the next LW at tick 6094. The 4065 RCP-clock transfer completes in
+    // 44 cold fetch ticks, four NOPs and polls of 26 or 27 ticks issue the
+    // next LW at tick 4690. The upload clears busy at 4,700 ticks inside
     // its service, and the LW after it sees the result.
-    let at = GuestTime::from_ticks(6098);
+    let at = GuestTime::from_ticks(4700);
     check_run(
         &mut candidate,
         &mut control,
@@ -299,10 +299,10 @@ fn si_status_poll_observes_upload_completion_in_a_load_stall() {
             ..request(1000)
         },
         ExecutionExit::EventDue { at },
-        901,
+        693,
     );
     assert_eq!(candidate.cpu.gpr[2], 1);
-    assert_eq!(candidate.cpu_stall.unwrap().pending, 20);
+    assert_eq!(candidate.cpu_stall.unwrap().pending, 14);
     assert_eq!(
         candidate.cartridge_si.as_ref().unwrap().read(0x18),
         Some(0x1000)
@@ -318,7 +318,7 @@ fn si_status_poll_observes_upload_completion_in_a_load_stall() {
         ExecutionExit::ReachedPc,
         7,
     );
-    assert_eq!(candidate.cpu.time.ticks(), 6148);
+    assert_eq!(candidate.cpu.time.ticks(), 4744);
     assert_eq!(candidate.cpu.gpr[2], 0);
 }
 
