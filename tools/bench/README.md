@@ -885,7 +885,9 @@ target/release/pinch64 cartridge run --render --fields 1200 \
 python3 -I tools/bench/code_origin.py "$work/code.jsonl" IMAGE.z64
 ```
 
-Use the same big-endian z64 image. Keep the record with other private
+Use the same big-endian z64 image. With a `--code-stores` record the
+report adds `stores`: per class, the lines whose every word a CPU store
+wrote, and the producer store PCs ranked by words written. Keep the record with other private
 game data. Report only authorized aggregate counts. They cannot identify
 the cause of a changed line. A rewrite, a fetch during the transfer
 and a canceled transfer can look alike. Dropped entries or a restore to

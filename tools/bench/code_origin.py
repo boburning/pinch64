@@ -19,6 +19,13 @@ several loads.
 - `not_in_image`: no load covers the line, and its bytes are not at any
   aligned offset in the image.
 
+A record made with `--code-stores` names, for each word of a line, the PC of
+the CPU store that wrote it, or null. The report then adds `stores`: per
+class, the lines whose every word names a store (`written_lines`); the
+words that name one (`words`); and each producer store PC with its word
+count (`producers`, most words first). A record names stores on every line or
+on none.
+
 A load counts only if its whole source lies in the image; a load from a save
 chip or another cartridge-bus device hides the image bytes beneath it. A
 load into an RDRAM address that is not 8-byte aligned counts as uncovered,
@@ -61,12 +68,27 @@ def read_record(lines):
                     raise ValueError(f"a code line holds {LINE_BYTES} bytes")
                 if type(line["ticks"]) is not int:
                     raise ValueError("a line needs integer ticks")
-                fetched.append((line["ticks"], int(line["physical"], 16), data))
+                fetched.append((line["ticks"], int(line["physical"], 16), data,
+                                read_stores(line)))
             else:
                 raise ValueError("neither a load nor a line")
         except (ValueError, KeyError, TypeError) as error:
             raise ValueError(f"record line {number}: {error}") from None
+    if len({stores is None for *_, stores in fetched}) > 1:
+        raise ValueError("some lines name stores and others do not")
     return loads, fetched
+
+
+def read_stores(line):
+    """The store PC of each word, or None if the record has no stores."""
+    if "stores" not in line:
+        return None
+    stores = line["stores"]
+    if type(stores) is not list or len(stores) != LINE_BYTES // 4:
+        raise ValueError(f"stores names {LINE_BYTES // 4} words")
+    if any(pc is not None and type(pc) is not str for pc in stores):
+        raise ValueError("a store is a hex PC or null")
+    return tuple(None if pc is None else int(pc, 16) for pc in stores)
 
 
 def aligned_find(image, data, start=0):
@@ -162,7 +184,7 @@ def relevant_loads(loads, fetched):
     """Keep writes that may supply at least one fetched line, in order."""
     if not fetched:
         return []
-    starts = sorted({address for _, address, _ in fetched})
+    starts = sorted({address for _, address, *_ in fetched})
     keep = []
     for load in reversed(loads):
         ticks, _, dram, length = load
@@ -183,17 +205,18 @@ def relevant_loads(loads, fetched):
     return keep
 
 
-def count_missing(image, lines):
-    """Count unmatched occurrences. May consume the input counter."""
+def missing(image, lines):
+    """The distinct lines found at no aligned offset in the image."""
     # Keep bytes.find for short lists. For larger ones a single pass
     # bounds the cost even if every search would miss.
     if len(lines) < 512:
-        return sum(count for data, count in lines.items() if aligned_find(image, data) < 0)
+        return {data for data in lines if aligned_find(image, data) < 0}
+    left = set(lines)
     for offset in range(0, len(image) - LINE_BYTES + 1, 4):
-        lines.pop(image[offset:offset + LINE_BYTES], None)
-        if not lines:
+        left.discard(image[offset:offset + LINE_BYTES])
+        if not left:
             break
-    return sum(lines.values())
+    return left
 
 
 def classify(image, loads, fetched):
@@ -209,23 +232,42 @@ def classify(image, loads, fetched):
     next_load = next(pending, None)
     active = LoadMap(image, loads)
     counts = dict.fromkeys(CLASSES, 0)
+    written_lines = dict.fromkeys(CLASSES, 0)
+    producers = Counter()
+    # Uncovered lines by bytes: how many, and how many with every word stored.
     uncovered = Counter()
-    for ticks, physical, data in fetched:
+    uncovered_written = Counter()
+    for ticks, physical, data, stores in fetched:
+        if stores is not None:
+            producers.update(pc for pc in stores if pc is not None)
+        written = stores is not None and None not in stores
         if CARTRIDGE_ROM <= physical < CARTRIDGE_ROM_END:
-            counts["cartridge_direct"] += 1
-            continue
-        while next_load is not None and next_load[0] <= ticks:
-            active.load(*next_load[1:])
-            next_load = next(pending, None)
-        kind = active.classify_line(physical, data)
+            kind = "cartridge_direct"
+        else:
+            while next_load is not None and next_load[0] <= ticks:
+                active.load(*next_load[1:])
+                next_load = next(pending, None)
+            kind = active.classify_line(physical, data)
         if kind:
             counts[kind] += 1
+            written_lines[kind] += written
         else:
             uncovered[data] += 1
-    total = sum(uncovered.values())
-    counts["not_in_image"] = count_missing(image, uncovered)
-    counts["image_elsewhere"] = total - counts["not_in_image"]
-    return counts
+            uncovered_written[data] += written
+    absent = missing(image, uncovered)
+    for data, count in uncovered.items():
+        kind = "not_in_image" if data in absent else "image_elsewhere"
+        counts[kind] += count
+        written_lines[kind] += uncovered_written[data]
+    if not fetched or fetched[0][3] is None:
+        return counts, None
+    stores = {
+        "written_lines": written_lines,
+        "words": sum(producers.values()),
+        "producers": [{"pc": f"0x{pc:08X}", "words": words}
+                      for pc, words in sorted(producers.items(), key=lambda item: (-item[1], item[0]))],
+    }
+    return counts, stores
 
 
 def main(argv=None):
@@ -241,8 +283,11 @@ def main(argv=None):
             loads, fetched = read_record(record)
     except ValueError as error:
         parser.error(str(error))
-    counts = classify(image, loads, fetched)
-    json.dump({"lines": len(fetched), "loads": len(loads), "classes": counts}, sys.stdout)
+    counts, stores = classify(image, loads, fetched)
+    report = {"lines": len(fetched), "loads": len(loads), "classes": counts}
+    if stores is not None:
+        report["stores"] = stores
+    json.dump(report, sys.stdout)
     print()
 
 
