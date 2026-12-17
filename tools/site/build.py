@@ -246,6 +246,7 @@ def field(label, content):
 def render_observation(observation):
     identifier = observation["id"]
     level = observation["level"] or "No level established"
+    reached = f"Level reached · {level}" if observation["level"] else level
     outcome = observation["outcome"]
     build = observation["build"]
     build_html = link(f"{REPO}/commit/{build}", build) if build else "Not recorded"
@@ -267,8 +268,8 @@ def render_observation(observation):
         '<summary><span class="observation-heading">'
         f'<span class="observation-title">{display(observation["scenario"])}</span>'
         f'<span class="observation-id">{escape(identifier)}</span></span>'
-        f'<span class="observation-status"><span class="level">{escape(level)}</span>'
-        f'<span class="outcome" data-outcome="{escape(outcome)}">{escape(outcome)}</span></span></summary>'
+        f'<span class="observation-status"><span class="level">{escape(reached)}</span>'
+        f'<span class="outcome" data-outcome="{escape(outcome)}">Scenario {escape(outcome)}</span></span></summary>'
         '<div class="observation-body">'
         f'<p class="record-result"><strong>Observed result.</strong> {display(observation["result"])}</p>'
         f'<p class="record-limits"><strong>Limits.</strong> {display(observation["limits"])}</p>'
@@ -282,6 +283,12 @@ def render_compatibility(inventory):
     revisions = inventory["revisions"]
     count = sum(len(revision["observations"]) for revision in revisions)
     output = [f'<p class="inventory-summary">{len(revisions)} revision entries · {count} recorded observations.</p>']
+    passed = {item["level"] for revision in revisions for item in revision["observations"]
+              if item["outcome"] == "passed"}
+    for level in ("Verified through completion", "Playable", "Gameplay demonstrated", "Title/menu", "Boots"):
+        if level in passed:
+            output.append(f'<p>Highest level on a passed scenario across all revisions · <strong>{level}</strong></p>')
+            break
     if not revisions:
         output.append('<p class="compatibility-empty">No compatibility observations have been published yet.</p>')
     for index, revision in enumerate(revisions):

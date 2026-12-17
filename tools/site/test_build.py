@@ -115,6 +115,18 @@ class Evidence(unittest.TestCase):
         self.assertIn('<time datetime="2026-12-10">2026-12-10</time>', source)
         self.assertNotIn(WHEN, source)
 
+    def test_reached_level_is_distinct_from_scenario_outcome(self):
+        data = inventory()
+        observations = data["revisions"][0]["observations"]
+        source = build.render_compatibility(build.validate_inventory(data))
+        self.assertIn("Level reached · Title/menu", source)
+        self.assertIn("Scenario failed", source)
+        self.assertNotIn("Highest level", source)
+        observations.append(dict(observation("boot", "passed"), level="Boots"))
+        source = build.render_compatibility(build.validate_inventory(data))
+        self.assertIn("across all revisions · <strong>Boots</strong>", source)
+        self.assertIn("Scenario passed", source)
+
     def test_bad_evidence_and_broken_ids_refuse_publication(self):
         for url in ("javascript:alert(1)", "http://example.com/evidence", "https://user:secret@example.com/", "https://example.com/\nother"):
             with self.subTest(url=url):
