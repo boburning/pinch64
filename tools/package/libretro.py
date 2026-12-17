@@ -55,17 +55,19 @@ SUBMODULE = "third_party/parallel-rdp-standalone"
 REPOSITORY = "https://github.com/boburning/pinch64"
 EXPORT_REPOSITORY = "https://github.com/Themaister/parallel-rdp-standalone"
 PACKAGE_ARGS = ["-p", "pinch64-libretro", "--features", "rdp"]
-# Build line tables for the separate symbols archive (debug_symbols). With
-# debug information the core depends on the proc-macro crates' paths, so the
-# build names no --target: RUSTFLAGS, and with them the path maps, then reach
-# proc macros and build scripts too. build() checks that the host is the
-# target.
-SYMBOL_ARGS = [
+# On Linux, build line tables for the separate symbols archive
+# (debug_symbols). With debug information the core depends on the proc-macro
+# crates' paths, so the build names no --target: RUSTFLAGS, and with them the
+# path maps, then reach proc macros and build scripts too. build() checks
+# that the host is the target. On Windows lld would derive the DLL's PDB
+# signature from a hash of the PDB, which holds build paths, so the DLL keeps
+# /DEBUG:NONE and its symbols are the linker map.
+SYMBOL_ARGS = [] if WINDOWS else [
     "--config", 'profile.release.debug="line-tables-only"',
     "--config", 'profile.release.strip="none"',
 ]
 CARGO_ARGS = ["--locked", "--release", *PACKAGE_ARGS, *SYMBOL_ARGS]
-PDB_FILE = CORE + ".pdb"
+MAP_FILE = CORE + ".map"
 
 
 def command_line(args):
@@ -157,16 +159,12 @@ def build_env(source, target, epoch, environ=os.environ, registry=None):
             ):
                 del env[key]
         env.update(CC="clang-cl", CXX="clang-cl")
-        # cc passes -Z7; keep line tables, and leave the compiler's command
-        # line, which holds build paths, out of the CodeView records.
-        c_maps = ["/clang:" + flag for flag in [
-            "-gline-tables-only", "-gno-codeview-command-line", *c_maps
-        ]]
-        # With debug information rustc passes /DEBUG and /PDBALTPATH:%_PDB%,
-        # so the DLL names only the PDB's file name. /DEBUG would turn off
-        # /OPT:REF,ICF; keep them on.
+        c_maps = ["/clang:" + flag for flag in c_maps]
+        # /MAP writes <output>.map beside each linked file. It names objects
+        # by their file names only, and /Brepro keeps the time out of it.
         rust_maps[:0] = [
-            "-Clinker=lld-link", "-Clink-arg=/Brepro", "-Clink-arg=/OPT:REF,ICF"
+            "-Clinker=lld-link", "-Clink-arg=/Brepro", "-Clink-arg=/DEBUG:NONE",
+            "-Clink-arg=/MAP",
         ]
     else:
         # Cargo passes DEBUG=true to build scripts, which cc turns into -g;
@@ -207,76 +205,33 @@ def build(source, target, epoch, environ=os.environ, registry=None):
 def debug_symbols(library, dest):
     """The core to package, its debug file and its build ID. On Linux the
     core is stripped and the debug file split from it; on Windows the core is
-    unchanged and the debug file is its PDB."""
+    unchanged and the debug file is its linker map."""
     if not library.is_file():
         raise Failure(f"the build did not write {library}")
     if WINDOWS:
-        return (library, *pdb_symbols(library))
+        linker_map = library.parent / "deps" / MAP_FILE
+        if not linker_map.is_file():
+            raise Failure(f"the build did not write {linker_map}")
+        return library, linker_map, pe_key(library.read_bytes())
     return split_symbols(library, dest)
 
 
-def codeview_id(image):
-    """The symbol server ID (GUID and age) and PDB name in the CodeView
-    record of a PE32+ image's debug directory."""
-    def u16(at):
-        return int.from_bytes(image[at:at + 2], "little")
-
-    def u32(at):
-        return int.from_bytes(image[at:at + 4], "little")
-
-    pe = u32(0x3C)
-    if image[pe:pe + 4] != b"PE\0\0" or u16(pe + 24) != 0x20B:
+def pe_key(image):
+    """The key Windows symbol servers file a PE image under: its header
+    time stamp, which /Brepro derives from the contents, and its image size."""
+    pe = int.from_bytes(image[0x3C:0x40], "little")
+    if image[pe:pe + 4] != b"PE\0\0" or image[pe + 24:pe + 26] != b"\x0b\x02":
         raise Failure("the core is not a PE32+ image")
-    sections, optional = u16(pe + 6), pe + 24
-    debug_rva, debug_size = u32(optional + 112 + 6 * 8), u32(optional + 116 + 6 * 8)
-    table = optional + u16(pe + 20)
-
-    def offset(rva):
-        for at in range(table, table + 40 * sections, 40):
-            start, size, raw = u32(at + 12), max(u32(at + 8), u32(at + 16)), u32(at + 20)
-            if start <= rva < start + size:
-                return raw + rva - start
-        raise Failure("the core's debug directory is outside its sections")
-
-    found = []
-    directory = offset(debug_rva) if debug_size else 0
-    for at in range(directory, directory + debug_size, 28):
-        if u32(at + 12) != 2:  # IMAGE_DEBUG_TYPE_CODEVIEW
-            continue
-        record = image[u32(at + 24):u32(at + 24) + u32(at + 16)]
-        if record[:4] != b"RSDS":
-            continue
-        guid = record[4:20]
-        build_id = "%08X%04X%04X%s%X" % (
-            int.from_bytes(guid[:4], "little"),
-            int.from_bytes(guid[4:6], "little"),
-            int.from_bytes(guid[6:8], "little"),
-            guid[8:].hex().upper(),
-            int.from_bytes(record[20:24], "little"),
-        )
-        found.append((build_id, record[24:].split(b"\0")[0].decode("utf-8")))
-    if len(found) != 1:
-        raise Failure("the core needs exactly one CodeView record")
-    return found[0]
-
-
-def pdb_symbols(library):
-    """On Windows, the PDB that the linker wrote beside the core, and the
-    core's symbol server ID."""
-    build_id, name = codeview_id(library.read_bytes())
-    if name != PDB_FILE:
-        raise Failure(f"the core names the PDB {name!r}, not {PDB_FILE!r}")
-    pdb = library.with_name(PDB_FILE)
-    if not pdb.is_file():
-        raise Failure(f"the build did not write {pdb}")
-    return pdb, build_id
+    stamp = int.from_bytes(image[pe + 8:pe + 12], "little")
+    size = int.from_bytes(image[pe + 24 + 56:pe + 24 + 60], "little")
+    return "%08X%X" % (stamp, size)
 
 
 def symbols_path(build_id):
-    """Where a debugger finds the debug file: GDB under .build-id/, Windows
-    debuggers in a symbol server layout."""
+    """Where the debug file goes in the symbols archive: GDB looks under
+    .build-id/; on Windows the map is filed under the DLL's symbol server key."""
     if WINDOWS:
-        return f"{PDB_FILE}/{build_id}/{PDB_FILE}"
+        return f"{CORE_FILE}/{build_id}/{MAP_FILE}"
     return f".build-id/{build_id[:2]}/{build_id[2:]}.debug"
 
 
@@ -450,12 +405,9 @@ def stage(source, library, env, commit, module_commit, epoch, stage_dir, build_i
         manifest["ldflags"] = "--build-id=sha1"
     if WINDOWS:
         manifest["rustflags"] += (
-            ", lld-link /Brepro /OPT:REF,ICF, line tables in the PDB of the"
-            " symbols archive"
+            ", lld-link /Brepro /DEBUG:NONE, /MAP moved to the symbols archive"
         )
-        manifest["c_flags"] += (
-            ", /EHsc for C++, -gline-tables-only -gno-codeview-command-line"
-        )
+        manifest["c_flags"] += ", /EHsc for C++"
         manifest["msvc_tools"] = env.get("VCTOOLSVERSION", "unavailable")
         manifest["windows_sdk"] = env.get("WINDOWSSDKVERSION", "unavailable")
     (stage_dir / "MANIFEST.json").write_bytes((json.dumps(manifest, indent=2) + "\n").encode())

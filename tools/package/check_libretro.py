@@ -3,8 +3,8 @@
 """Verify and load the libretro core from a locally built Pinch64 archive.
 
 With --symbols, also check that the symbols archive belongs to the core and
-that a debugger reads the source line of `retro_run` from it: GDB on Linux,
-llvm-symbolizer and llvm-readobj on Windows.
+that it locates `retro_run`: GDB reads its source line on Linux, and on
+Windows the linker map gives the address that llvm-readobj finds exported.
 """
 
 import argparse
@@ -91,14 +91,18 @@ def output(cmd):
     ).stdout
 
 
-def retro_run_line(core, debug_dir):
-    """The source location a debugger gives for `retro_run`, with the
-    symbols in `debug_dir`."""
+def retro_run_line(core, debug):
+    """Where the symbols put `retro_run`: GDB's source line on Linux, with
+    the debug files under `debug`; on Windows the map's entry at the address
+    the DLL exports, with the map at `debug`."""
     if core.suffix == ".so":
-        return output([
-            "gdb", "-batch", "-nx", "-iex", f"set debug-file-directory {debug_dir}",
+        line = output([
+            "gdb", "-batch", "-nx", "-iex", f"set debug-file-directory {debug}",
             "-ex", "info line retro_run", str(core),
         ])
+        if "frontend.rs" not in line:
+            raise ValueError(f"no source line for retro_run: {line.strip()!r}")
+        return line.strip().splitlines()[-1]
     headers = output(["llvm-readobj", "--file-headers", str(core)])
     exports = output(["llvm-readobj", "--coff-exports", str(core)])
     base = re.search(r"ImageBase: (0x[0-9A-Fa-f]+)", headers)
@@ -106,7 +110,11 @@ def retro_run_line(core, debug_dir):
     if not base or not rva:
         raise ValueError("could not find retro_run in the DLL's exports")
     address = int(base[1], 16) + int(rva[1], 16)
-    return output(["llvm-symbolizer", f"--obj={core}", hex(address)])
+    for line in debug.read_text(encoding="utf-8").splitlines():
+        fields = line.split()
+        if len(fields) >= 3 and fields[1] == "retro_run" and int(fields[2], 16) == address:
+            return line.strip()
+    raise ValueError(f"the map has no retro_run at {address:#x}")
 
 
 def check_symbols(package, symbols):
@@ -130,16 +138,13 @@ def check_symbols(package, symbols):
             if record.get(key) != value:
                 raise ValueError(f"the symbols archive's {key} does not match the package")
         (directory / core).write_bytes(core_data)
-        # GDB searches the archive's layout; Windows tools look beside the DLL.
         debug_file = directory / "debug" / record["debug_file"]
-        if core.endswith(".dll"):
-            debug_file = directory / Path(record["debug_file"]).name
-        debug_file.parent.mkdir(parents=True, exist_ok=True)
+        debug_file.parent.mkdir(parents=True)
         debug_file.write_bytes(debug)
-        line = retro_run_line(directory / core, directory / "debug")
-        if "frontend.rs" not in line:
-            raise ValueError(f"no source line for retro_run: {line.strip()!r}")
-    print(f"symbols {record['build_id']} match {core}: {line.strip().splitlines()[-1]}")
+        found = retro_run_line(
+            directory / core, debug_file if core.endswith(".dll") else directory / "debug"
+        )
+    print(f"symbols {record['build_id']} match {core}: {found}")
 
 
 def main():
