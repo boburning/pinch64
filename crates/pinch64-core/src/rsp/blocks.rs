@@ -137,7 +137,7 @@ struct Timed {
 }
 
 struct Entry {
-    pipeline_key: u32,
+    pipeline_key: u128,
     /// The covered words, then any words that stopped the block.
     words: Box<[u32]>,
     /// The IMEM generation at which IMEM last held the words.
@@ -745,12 +745,18 @@ pub(super) fn may_start(word: u32) -> bool {
     word >> 26 != 0x10 && Rsp::local_word(word)
 }
 
-/// Issue `word` from `pipeline` as the CPU-retirement clock would,
-/// returning the clocks it took.
-fn issue(pipeline: &mut Pipeline, word: u32, taken_slot: bool) -> u64 {
+/// Issue `word` at `pc` from `pipeline` as the CPU-retirement clock would,
+/// returning the clocks it took. The second word of a pair takes none.
+fn issue(pipeline: &mut Pipeline, word: u32, pc: u16, next: Option<u32>, taken_slot: bool) -> u64 {
+    if pipeline.owes_second() {
+        *pipeline = pipeline
+            .prepare(word, pc, next, taken_slot)
+            .expect("an owed second word issues at once");
+        return 0;
+    }
     let mut clocks = 1;
     loop {
-        if let Some(issued) = pipeline.prepare(word, taken_slot) {
+        if let Some(issued) = pipeline.prepare(word, pc, next, taken_slot) {
             *pipeline = issued;
             return clocks;
         }
@@ -763,7 +769,8 @@ fn build(rsp: &Rsp, pipeline: &Pipeline) -> Entry {
     let mut pc = rsp.pc;
     let mut exit = Exit::Sequential;
     // Trailing words that stopped the block, kept so that a later program
-    // that compiles further gets its own entry.
+    // that compiles further gets its own entry. They include the word after
+    // a sequential exit, which decides whether the last word pairs.
     let mut stop_words = 0;
     let mut operations = Vec::new();
     while words.len() < MAX_WORDS {
@@ -797,29 +804,47 @@ fn build(rsp: &Rsp, pipeline: &Pipeline) -> Entry {
             }
         }
     }
-    let covered = words.len() - stop_words;
+    if words.len() == MAX_WORDS && matches!(exit, Exit::Sequential) && stop_words == 0 {
+        words.push(rsp.memory.instruction(pc));
+        stop_words = 1;
+    }
+    let mut covered = words.len() - stop_words;
+    let has_slot = !matches!(exit, Exit::Sequential);
+    let body = covered - usize::from(has_slot);
+    let mut exit_pipeline = *pipeline;
+    let mut clocks = 0;
+    let mut word_pc = rsp.pc;
+    for index in 0..body {
+        let before = exit_pipeline;
+        let next = words.get(index + 1).copied();
+        let cost = issue(&mut exit_pipeline, words[index], word_pc, next, false);
+        if exit_pipeline.owes_second() && index + 1 == body {
+            // The last word pairs with one the block leaves out. Leave both
+            // to the interpreter, which issues them in one clock.
+            exit_pipeline = before;
+            covered = index;
+            pc = word_pc;
+            break;
+        }
+        clocks += cost;
+        word_pc = sequential(word_pc);
+    }
     let block = if covered < MIN_WORDS {
         None
     } else {
-        let mut exit_pipeline = pipeline.clone();
-        let mut clocks = 0;
-        let has_slot = !matches!(exit, Exit::Sequential);
-        let body = covered - usize::from(has_slot);
-        for &word in &words[..body] {
-            clocks += issue(&mut exit_pipeline, word, false);
-        }
         let (targets, unconditional) = match exit {
             Exit::Sequential => ([Some(pc); 2], false),
             Exit::Branch(target) => ([Some(pc), Some(target)], false),
             Exit::Jump(target) => ([Some(target); 2], true),
             Exit::Register => ([None; 2], true),
         };
-        let mut pipelines = [exit_pipeline.clone(), exit_pipeline];
+        let mut pipelines = [exit_pipeline; 2];
         if has_slot {
             let [otherwise, taken] = &mut pipelines;
-            let slot_clocks = issue(otherwise, words[body], unconditional);
+            let slot = words[body];
+            let slot_clocks = issue(otherwise, slot, word_pc, None, unconditional);
             // A taken slot differs only in the idle clock after it.
-            let taken_clocks = issue(taken, words[body], true);
+            let taken_clocks = issue(taken, slot, word_pc, None, true);
             debug_assert_eq!(slot_clocks, taken_clocks);
             clocks += slot_clocks;
         }
@@ -854,6 +879,7 @@ impl Rsp {
     /// that no delay slot is pending and the window is local.
     pub(super) fn try_block(&mut self, blocks: &mut Blocks, available: u64) -> Option<u64> {
         debug_assert!(self.resume_pc.is_none() && !self.taken_slot);
+        debug_assert!(!self.pipeline.owes_second());
         debug_assert!(may_start(self.memory.instruction(self.pc)));
         if !blocks.totals.enabled || available < MIN_WORDS as u64 {
             return None;

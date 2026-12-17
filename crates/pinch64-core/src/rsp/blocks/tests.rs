@@ -787,8 +787,9 @@ fn a_sum_alone_in_a_jump_slot_consumes_vco_without_counting_a_scalar_call() {
     rsp.enable_cpu_clock();
     assert!(rsp.write_reg(PhysicalAddress(0x0404_0010), 1));
     let mut blocks = enabled();
+    // From the second lap, VSUB waits one clock for its own v2.
     for _ in 1..2048 {
-        rsp.try_block(&mut blocks, 3).unwrap();
+        rsp.try_block(&mut blocks, 4).unwrap();
     }
     assert_eq!(blocks.stats().promotions, 0);
     rsp.vector.write_scalar(1, 0, 0x8000);
@@ -799,9 +800,9 @@ fn a_sum_alone_in_a_jump_slot_consumes_vco_without_counting_a_scalar_call() {
     let mut ordinary = rsp.clone();
     let time = GuestTime::from_ticks(0);
     let mut single = Blocks::interpreter();
-    // At phase zero the next three RSP clocks fall at ticks 2, 3 and 5.
-    let expected = ordinary.run_local_clocks_mode::<false>(time, 5, &mut single);
-    assert_eq!(rsp.run_local_clocks(time, 5, &mut blocks), expected);
+    // At phase zero the next four RSP clocks fall at ticks 2, 3, 5 and 6.
+    let expected = ordinary.run_local_clocks_mode::<false>(time, 6, &mut single);
+    assert_eq!(rsp.run_local_clocks(time, 6, &mut blocks), expected);
     assert_eq!(digest(&rsp), digest(&ordinary));
 
     // Lane 0 computes -65536, the rest -32767. The high VCO bits
@@ -1077,7 +1078,7 @@ fn entry_pipelines_share_code_compiled_on_first_fit() {
     let mut idle = rsp.clone();
     idle.pc = 4;
     let mut waiting = rsp.clone();
-    assert_eq!(waiting.cpu_clock_tick(&mut NoLocalDpc), Ok(true));
+    assert_eq!(waiting.cpu_clock_tick(&mut NoLocalDpc), Ok(1));
     assert_eq!(waiting.pc, 4);
     assert_ne!(waiting.pipeline, idle.pipeline);
 
@@ -1119,7 +1120,7 @@ fn returning_blocks_check_the_entry_pipeline_and_stopping_word() {
     idle.enable_cpu_clock();
     assert!(idle.write_reg(PhysicalAddress(0x0404_0010), 1));
     let mut waiting = idle.clone();
-    assert_eq!(waiting.cpu_clock_tick(&mut NoLocalDpc), Ok(true));
+    assert_eq!(waiting.cpu_clock_tick(&mut NoLocalDpc), Ok(1));
     idle.pc = 4;
     idle.registers[1] = 7;
 
@@ -1215,7 +1216,8 @@ fn vector_targets_follow_blocks_only_in_the_same_local_window() {
         (0xffc, VMUDH),       // v3 = v1 * v2
         (0, 0x4a01_18d0),     // VADD v3, v3, v1
         (4, 0x4a01_18d0),     // VADD v3, v3, v1
-        (8, BREAK),
+        (8, 0x4a00_0037),     // VNOP, which pairs with BREAK
+        (12, BREAK),
     ] {
         assert!(rsp.write_local_word(PhysicalAddress(0x0400_1000 + pc), word));
     }
@@ -1250,24 +1252,28 @@ fn vector_targets_follow_blocks_only_in_the_same_local_window() {
         );
     };
 
-    // Jump, slot, idle, then three products/sums at ticks 6, 8 and 9.
-    // The new window after the slot still owes the idle clock, but its
-    // vector run stays outside blocks even with the target already cached.
-    check(&rsp, &[9], 8, 18, 3);
-    check(&rsp, &[3, 6], 8, 18, 0);
-    check(&rsp, &[8], 4, 15, 0);
-    check(&rsp, &[9], 8, 18, 3);
+    // Jump, slot, idle, then three products/sums at ticks 6, 12 and 18:
+    // each sum waits three clocks for v3. The new window after the slot
+    // still owes the idle clock, but its vector run stays outside blocks
+    // even with the target already cached.
+    check(&rsp, &[18], 8, 18, 3);
+    check(&rsp, &[3, 15], 8, 18, 0);
+    check(&rsp, &[17], 4, 15, 0);
+    check(&rsp, &[18], 8, 18, 3);
 
     // An interpreted SP move breaks the chain within the same window.
     // The two vector words after it still fit, but start outside blocks.
+    // The move at the odd-word jump target issues alone at tick 6. The
+    // first sum follows at 8, and the second waits for v3 until 14.
     let mut after_move = rsp.clone();
     assert!(after_move.write_local_word(PhysicalAddress(0x0400_1ffc), MTC0_SEMAPHORE));
     after_move.semaphore = true;
-    check(&after_move, &[9], 8, 6, 0);
+    check(&after_move, &[13], 4, 3, 0);
+    check(&after_move, &[14], 8, 6, 0);
 
     // Only the last word after the wrap changes to VSUB v3, v3, v1.
     assert!(rsp.write_local_word(PhysicalAddress(0x0400_1004), 0x4a01_18d1));
-    check(&rsp, &[9], 8, 12, 3);
+    check(&rsp, &[18], 8, 12, 3);
 }
 
 #[test]

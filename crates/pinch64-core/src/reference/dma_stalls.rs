@@ -150,7 +150,8 @@ fn slot_poll_uses_only_whole_laps_in_the_remaining_window() {
             None,
         );
         assert_eq!(
-            rsp.issue_local(&mut next, &mut step, limit),
+            rsp.issue_local(&mut next, &mut step, limit)
+                .map(|issue| issue.map(|issue| issue.words)),
             Some(Ok(words))
         );
         assert_eq!((next, step), (next_tick, spacing));
