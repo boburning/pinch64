@@ -1437,11 +1437,20 @@ fn byte_swapped_dumps_load_as_the_same_cartridge() {
         .iter()
         .flat_map(|&[a, b, c, d]| [d, c, b, a])
         .collect();
+    // A state names the canonical image, so it restores under any dump.
+    let state = {
+        let mut core = Core::load(&image).unwrap();
+        core.set_first_word(9);
+        core.run(RUNS);
+        serialize()
+    };
     for dump in [v64, n64] {
         let mut core = Core::load(&dump).unwrap();
         core.set_first_word(9);
         core.run(RUNS);
         assert_eq!(core.first_word(), 10);
+        assert!(unserialize(&state));
+        assert!(serialize() == state);
     }
 }
 
@@ -4805,4 +4814,90 @@ fn a_state_brings_back_its_clock_unless_save_protection_refuses_it() {
     // The same clock at the same tick is accepted.
     let same = serialize();
     assert!(unserialize(&same));
+}
+
+#[test]
+fn the_state_size_holds_from_load_to_unload_and_nothing_else_offers_a_state() {
+    let state_entry_points_refuse = || {
+        // SAFETY: each call passes a null or a valid buffer of its size.
+        unsafe {
+            let mut buffer = [0xa5_u8; 64];
+            assert!(!retro_serialize(std::ptr::null_mut(), 64));
+            assert!(!retro_unserialize(std::ptr::null(), 64));
+            if retro_serialize_size() == 0 {
+                assert!(!retro_serialize(buffer.as_mut_ptr().cast(), buffer.len()));
+                assert!(!retro_unserialize(buffer.as_ptr().cast(), buffer.len()));
+                assert!(buffer.iter().all(|&byte| byte == 0xa5));
+            }
+        }
+    };
+
+    // Before any content, no state is offered.
+    {
+        let _turn = INSTANCE
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        // SAFETY: this test holds the core's turn; no content is loaded.
+        unsafe {
+            retro_init();
+            assert_eq!(retro_serialize_size(), 0);
+            state_entry_points_refuse();
+            retro_deinit();
+        }
+    }
+
+    // Loaded with no Paks, the size stays fixed while all four ports gain
+    // Controller Paks, swap one for a Rumble Pak and reset.
+    // Restoring older states over newer progress needs rollback consent.
+    let core = Core::load_with(&counter(), || {
+        allow_rollback();
+        *PAK_OPTION.lock().unwrap() = [Some(c"none"); 4];
+        *OFFER_RUMBLE.lock().unwrap() = true;
+    });
+    let core = PakCore(core.unwrap());
+    // SAFETY: content is loaded.
+    let size = unsafe { retro_serialize_size() };
+    state_entry_points_refuse();
+    // Each state restores at once and serializes to the same bytes again.
+    let check = || {
+        let state = serialize();
+        assert_eq!(state.len(), size);
+        assert!(unserialize(&state));
+        assert!(serialize() == state);
+        assert!(serialize() == state);
+        state
+    };
+    core.0.run(RUNS);
+    let without_paks = check();
+    for port in 0..4 {
+        change_option(port, c"memory");
+        core.0.run(RUNS);
+        check();
+    }
+    change_option(1, c"rumble");
+    core.0.run(RUNS);
+    check();
+    core.0.reset();
+    core.0.run(RUNS);
+    let last = check();
+    // SAFETY: content is loaded.
+    assert_eq!(unsafe { retro_serialize_size() }, size);
+    // A state from another Pak set is refused without changing this one.
+    assert!(!unserialize(&without_paks));
+    assert!(serialize() == last);
+    state_entry_points_refuse();
+    drop(core);
+
+    // After unload, the entry points refuse again until new content loads.
+    let _turn = INSTANCE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    // SAFETY: this test holds the core's turn; the content was unloaded.
+    unsafe {
+        retro_init();
+        retro_unload_game();
+        assert_eq!(retro_serialize_size(), 0);
+        state_entry_points_refuse();
+        retro_deinit();
+    }
 }
