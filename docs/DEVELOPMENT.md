@@ -277,6 +277,13 @@ repository and misses them, tell it at startup to read the working checkout's
 `AGENTS.md`. Keep durable decisions in the repository and current
 assignments and evidence in issues and PRs.
 
+When writing a task prompt, state the observable outcome, what must remain
+unchanged and where the assignment ends. For example, “Fix the dialog so
+cancelling returns keyboard focus to the opener without activating it. Verify
+the interaction in the native player and report any unavailable coverage.”
+Link the relevant contract and identify any decision reserved for the user.
+Leave implementation choices open unless the task depends on them.
+
 Prefer native [skill discovery](SKILLS.md#discovery-and-invocation). When
 qualifying a runner, record manual file reads separately from native discovery,
 explicit invocation and automatic selection.

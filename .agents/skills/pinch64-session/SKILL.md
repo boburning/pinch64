@@ -1,51 +1,39 @@
 ---
 name: pinch64-session
-description: "Qualify an isolated Pinch64 diagnostic or player session, or investigate renderer, input, save and restore failures across guest/host boundaries. Use for reproducible run evidence and safe recovery; pure CPU semantics, generic UI styling and ordinary docs edits do not need this workflow."
+description: "Qualify a public diagnostic or player session, or trace graphics, input or save recovery failures across guest and host."
 ---
 
-# Qualify a session and its observations
+# Qualify a session
 
-For [cross-host checks](../../../docs/TESTING.md#verify-a-change-on-another-host),
-verify the source and launched artifact. Select the path for the claim using the
-[agent-control qualification table](../../../docs/TESTING.md#agent-control-and-reproduction-qualification).
-For public headless diagnostics, start at [cases/README.md](../../../cases/README.md).
-For actual player interactions, use the existing
-[SDL endpoint](../../../crates/pinch64-desktop/README.md#agent-control) or
-[Qt native workflow](../../../frontend/qt/README.md#build-and-stage).
+Identify content, build, required capabilities, bounded completion and the
+observation that would fail. Isolate profiles, outputs, writable media and
+local endpoints. Preserve originals. Verify [cross-host artifacts](../../../docs/TESTING.md#verify-a-change-on-another-host)
+when applicable. Report missing capabilities as coverage gaps.
 
-1. Declare public content, build, completion, required capabilities and the
-   observation that would fail. Give this session its own profile, outputs,
-   writable media and local endpoint where used. Preserve originals. A missing
-   renderer or controller is unavailable coverage, not successful fallback.
-2. Execute a bounded condition and observe completion. For cases, inspect
-   outcome, backend, completion and performed/unavailable comparisons; also run
-   the committed mismatch control. Process success alone is insufficient.
-   For player input, distinguish command receipt, applied state and the guest's
-   sampled input. Use readiness/consumption rather than arbitrary sleeps.
-3. Associate each observation with the session, generation, guest boundary and
-   stage. RDP readback, VI scanout, composed window and presented output are
-   distinct. Guest PCM is not host audio delivery. A pre-restore image cannot
-   explain a post-restore window without fresh matching evidence.
-4. For graphics faults, select the smallest existing renderer fixture before
-   adding capture machinery. Use [Vulkan validation/capture](../../../docs/DEVELOPMENT.md#vulkan-validation-and-capture)
-   for API/synchronization evidence; record actual device and imported/mirrored
-   memory mode. Lavapipe is software Vulkan evidence. RDP/VI coherence and
-   restored resource lifetimes still need their own observations.
-5. For save/restore faults, check the real caller's outcome and the current
-   unsaved session before retrying. A failed reconstruction must not silently
-   replace current progress or report success. Qualify preserved/recoverable
-   state and stale work rejection under the
-   [restore contract](../../../docs/ARCHITECTURE.md#graphics-restore-and-persistence).
-   Ordinary-save durability needs a normal commit and cold reopen; a snapshot
-   or diagnostic dump does not prove it. Keep recovery exports separate from
-   original/live saves and exercise refusal at the owning storage boundary.
+Choose the [observation path](../../../docs/TESTING.md#agent-control-and-reproduction-qualification)
+for the claim. Match evidence by session, generation, guest boundary and stage.
 
-Preserve compact expected/actual results and a replay command with all overrides.
-Repeat a failing public scenario in a second isolated session before claiming a
-working handoff. Reuse valid observations from overlapping investigations of the
-same artifact; replay the affected failure rather than repeating unrelated
-positive qualification. Prefer existing reproduction commands; add a wrapper
-only when a specific handoff requirement cannot be met by those commands.
-Release held input and stop only owned resources. Report actual
-host/backend scope, missing observations and pending qualification in the owning
-issue/PR; keep future emulator capabilities out of today's prerequisites.
+- **Public diagnostics.** For [cases](../../../cases/README.md), inspect outcome,
+  executed backend, completion and performed or unavailable comparisons.
+  Run the committed mismatch control too.
+- **Player interaction.** Use the [SDL endpoint](../../../crates/pinch64-desktop/README.md#agent-control)
+  or [Qt workflow](../../../frontend/qt/README.md#build-and-stage). Distinguish
+  command receipt, applied state and guest sampling. Wait for readiness or
+  consumption. Guest PCM alone cannot establish host audio delivery.
+- **Graphics.** Compare fresh RDP readback, VI scanout, composed window and
+  presentation within the same generation. Start with the smallest renderer
+  fixture. For [Vulkan validation](../../../docs/DEVELOPMENT.md#vulkan-validation-and-capture),
+  record device and imported or mirrored memory. Lavapipe covers software Vulkan.
+  Verify coherence and restored resource lifetimes separately.
+- **Save and restore.** Check the real caller's result and unsaved progress
+  before retrying. Report failed reconstruction and [preserve or recover
+  pre-attempt progress](../../../docs/ARCHITECTURE.md#player-workflows-and-host-boundaries).
+  Verify recovery and stale work rejection under the
+  [restore contract](../../../docs/ARCHITECTURE.md#graphics-restore-and-persistence).
+  Prove ordinary durability by normal commit and cold reopen. Separate recovery
+  exports from live saves and test refusal at the storage boundary.
+
+Release held input and stop only owned resources. Record expected and actual
+results, host/backend limits and an existing replay command with overrides.
+Before claiming a working handoff, reproduce the public failure in a second
+isolated session. Reuse valid same-artifact evidence for unaffected checks.

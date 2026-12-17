@@ -100,8 +100,11 @@ Keep changing flags, capabilities and status in their owners. Describe how to
 choose the tool and interpret the evidence.
 
 Keep only standard `name` and `description` frontmatter, with a plain matching
-name and a JSON-quoted single-line description (valid YAML). Keep workflow bodies
-short and link authoritative documentation. The current profile permits only
+name and a JSON-quoted single-line description (valid YAML). Describe the
+specific task that triggers the skill early in the description. Keep the
+body short.
+For multiple paths, let the symptom or claim point to the relevant section.
+Link to authoritative documentation for procedures. The current profile permits only
 SKILL.md and a retained LICENSE.txt: adding executable resources, hooks, tool
 permissions or dependencies needs a concrete benefit and normal review before
 expanding it. Optional provider UI metadata is unnecessary for these workflows.
