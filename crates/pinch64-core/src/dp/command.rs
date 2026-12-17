@@ -126,7 +126,7 @@ mod tests {
     fn write(dpc: &mut Dpc, register: u32, value: u32, now: u64, words: &[u64]) {
         let fetch = |address: u32, _| Some(words[address as usize / 8].to_be_bytes());
         let time = GuestTime::from_ticks(now);
-        assert!(dpc.write(register, value, time, fetch, Submitter::Cpu, None));
+        assert!(dpc.write(register, value, time, fetch, Submitter::Cpu.into(), None));
         // As if the host had applied any effects.
         dpc.stage = crate::dp::OutputStage::Idle;
     }
@@ -297,8 +297,8 @@ mod tests {
             .collect();
         let fetch = |_, _| Some([0; 8]);
         let time = GuestTime::from_ticks(0);
-        assert!(dpc.write(0, 0, time, fetch, Submitter::Cpu, None));
-        assert!(!dpc.write(4, 8, time, fetch, Submitter::Cpu, None));
+        assert!(dpc.write(0, 0, time, fetch, Submitter::Cpu.into(), None));
+        assert!(!dpc.write(4, 8, time, fetch, Submitter::Cpu.into(), None));
         assert_eq!(dpc.cursor.current, 0);
         assert_eq!(dpc.read(8, time), Some(0));
     }

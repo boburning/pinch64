@@ -52,7 +52,7 @@ const SYNC_DRAIN_TICKS: u64 = 116;
 /// LoadTile minus LoadBlock adds about 9 ticks per extra long row.
 /// The 8x8 residual gives 27 ticks for each extra 64-byte block that
 /// separate row transfers need. Assume aligned rows and no contention.
-fn upload_ticks(image: u32, [high, low]: [u32; 2]) -> Option<u64> {
+fn upload_ticks(image: u32, [high, low]: [u32; 2], scanout: bool) -> Option<u64> {
     if image >> 19 & 3 != 2 {
         return None;
     }
@@ -75,9 +75,29 @@ fn upload_ticks(image: u32, [high, low]: [u32; 2]) -> Option<u64> {
         return None;
     }
     let extra_blocks = row_words.div_ceil(8) * rows - words.div_ceil(8);
+    let contention = if scanout { scanout_ticks(words) } else { 0 };
     Some(u64::from(
-        32 + 5 * words + 9 * (rows - 1) + 27 * extra_blocks,
+        32 + 5 * words + 9 * (rows - 1) + 27 * extra_blocks + contention,
     ))
+}
+
+/// Further upload service while the VI scans a picture line: 7/8 tick for
+/// each doubleword past the first 56. Accu64 165a09e,
+/// docs/qualification/rdp-texture.md, width-one 16-bit LoadBlocks launched
+/// at halfline 192, visible (H_START `0x006C02EC`) minus closed. DPC_TMEM
+/// in RCP clocks (1.5 CPU ticks each): LBL1 +190..202 for 3,200 bytes and
+/// +106..118 for 2,048, inside LBC1's +178..206 and +92..138; LPO1's
+/// single 2,048-byte load reads 800..860 closed and 900..1,024 visible.
+/// LIA1's visible 1,024-byte TMEM_BUSY clear (+418..497 Count) needs at
+/// least 60 ticks there. A linear fit to these allows 7/8 past 54..59
+/// doublewords, giving 301, 175 and 63 ticks for 400, 256 and 128.
+/// The model's command intake and NoOp tail take no contention, so in the
+/// visible LBI1 and LIA1 arms the later refill (up to 21 Count), terminal
+/// CURRENT (5) and raw MI.DP (4) read early. The whole upload takes the
+/// line state at the write; one that starts later or crosses into or out
+/// of the picture is not split.
+fn scanout_ticks(words: u32) -> u32 {
+    words.saturating_sub(56) * 7 / 8
 }
 
 /// Only new effects. Discarded if any check on the transfer fails.
@@ -96,7 +116,14 @@ pub(super) struct Transfer {
 }
 
 impl Dpc {
-    pub(super) fn plan(&self, data: &[[u8; 8]], time: GuestTime) -> Option<Transfer> {
+    /// Times `data`'s commands from `time`. With `scanout`, uploads take the
+    /// [`scanout_ticks`] contention too.
+    pub(super) fn plan(
+        &self,
+        data: &[[u8; 8]],
+        time: GuestTime,
+        scanout: bool,
+    ) -> Option<Transfer> {
         let mut plan = Transfer {
             through: self.load_through,
             ..Transfer::default()
@@ -117,7 +144,7 @@ impl Dpc {
             match opcode {
                 0x3d => image = header[0],
                 0x33 | 0x34 => {
-                    if let Some(cost) = upload_ticks(image, header) {
+                    if let Some(cost) = upload_ticks(image, header, scanout) {
                         let start = plan.through;
                         plan.through = plan.through.checked_add(cost)?;
                         plan.uploads.extend(super::tmem::busy(start..plan.through));
@@ -202,7 +229,7 @@ impl Dpc {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::dp::{RdpOutput, Submitter};
+    use crate::dp::{RdpOutput, Source, Submitter};
 
     #[test]
     fn a_rejected_upload_cannot_publish_an_earlier_sync_or_change_the_cursor() {
@@ -222,7 +249,7 @@ mod tests {
                 32,
                 GuestTime::from_ticks(now),
                 |address, _| Some(words[address as usize / 8].to_be_bytes()),
-                Submitter::Cpu,
+                Submitter::Cpu.into(),
                 None,
             )
         };
@@ -295,10 +322,10 @@ mod tests {
         let image = 0x3d10_0000_0000_1000u64.to_be_bytes();
         let block = 0x3300_0000_0703_f400u64.to_be_bytes();
         let now = GuestTime::from_ticks(0);
-        assert!(dpc.plan(&[image, block], now).is_some()); // no new edge
-        assert!(dpc.plan(&[sync], now).is_none());
+        assert!(dpc.plan(&[image, block], now, false).is_some()); // no new edge
+        assert!(dpc.plan(&[sync], now, false).is_none());
         dpc.advance(GuestTime::from_ticks(1));
-        let plan = dpc.plan(&[image, block, sync], GuestTime::from_ticks(1));
+        let plan = dpc.plan(&[image, block, sync], GuestTime::from_ticks(1), false);
         assert_eq!(
             plan.unwrap().syncs,
             [MAX_PENDING_SYNCS as u64 + 12 + 112 + 116]
@@ -332,5 +359,171 @@ mod tests {
         assert!(!closed.valid_completion(49));
         assert!(closed.valid_completion(50));
         assert!(Dpc::default().valid_completion(60));
+    }
+
+    /// LBI1 and LIA1 (Accu64 rdp-texture.md): image, tile, LoadSync and the
+    /// upload as the first four of 128 commands, NoOps, a final FullSync.
+    /// Returns TMEM_BUSY's fall, CURRENT's refill past +240, terminal
+    /// CURRENT and the FullSync's edge, in ticks after END.
+    fn lbi1(image: u64, texels: u64, scanout: bool) -> [u64; 4] {
+        let mut words = [0u64; 128];
+        words[..4].copy_from_slice(&[
+            image << 32 | 0x10_0000,
+            0x3570_0000_0700_0000,
+            0x2600_0000_0000_0000,
+            0x3300_0000_0700_0000 | (texels - 1) << 12 | 0x103,
+        ]);
+        words[127] = 0x2900_0000_0000_0000;
+        let mut dpc = Dpc {
+            output: RdpOutput::Host,
+            ..Dpc::default()
+        };
+        let fetch = |address: u32, _| Some(words[address as usize / 8].to_be_bytes());
+        let time = GuestTime::from_ticks(0);
+        assert!(dpc.write(
+            0,
+            0,
+            time,
+            fetch,
+            Source {
+                submitter: Submitter::Cpu,
+                scanout
+            },
+            None
+        ));
+        assert!(dpc.write(
+            4,
+            1024,
+            time,
+            fetch,
+            Source {
+                submitter: Submitter::Cpu,
+                scanout
+            },
+            None
+        ));
+        let current = |tick| dpc.read(8, GuestTime::from_ticks(tick)).unwrap();
+        let fall = (200..4_000).find(|&t| !dpc.tmem_busy(t)).unwrap();
+        let refill = (0..4_000).find(|&t| current(t) > 240).unwrap();
+        let terminal = (0..4_000).find(|&t| current(t) == 1024).unwrap();
+        [fall, refill, terminal, dpc.next_due().unwrap()]
+    }
+
+    fn within(tick: u64, [low, high]: [u64; 2]) -> bool {
+        (2 * low..=2 * high).contains(&tick)
+    }
+
+    #[test]
+    fn visible_uploads_follow_the_lbi1_and_lia1_brackets() {
+        // Visible arms, Count after END: TMEM_BUSY clear, refill past
+        // +240, terminal CURRENT and raw MI.DP. The model's intake and
+        // NoOp tail take no contention, so some later edges read early
+        // by the documented amounts (Count).
+        let arms = [
+            (
+                0x3d10_0000,
+                1_600,
+                [
+                    [1_171, 1_362],
+                    [1_235, 1_345],
+                    [1_444, 1_555],
+                    [1_443, 1_548],
+                ],
+                [0, 0, 5, 0],
+            ),
+            (
+                0x3d10_0000,
+                1_024,
+                [[738, 832], [850, 911], [964, 1_074], [1_061, 1_166]],
+                [0, 21, 0, 4],
+            ),
+            (
+                0x3d70_0000,
+                512,
+                [[418, 497], [468, 529], [579, 786], [675, 781]],
+                [0, 15, 0, 0],
+            ),
+            (
+                0x3d70_0000,
+                1_024,
+                [[771, 850], [826, 914], [965, 1_172], [1_061, 1_164]],
+                [0, 0, 0, 4],
+            ),
+        ];
+        for (image, texels, brackets, early) in arms {
+            let closed = lbi1(image, texels, false);
+            let visible = lbi1(image, texels, true);
+            for edge in 0..4 {
+                let [low, high] = brackets[edge];
+                let tick = visible[edge];
+                assert!(
+                    within(tick, [low - early[edge], high])
+                        && (early[edge] == 0 || !within(tick, [low, high])),
+                    "{texels} edge {edge}: {tick}"
+                );
+                // The whole list moves by the upload's extension.
+                let extension = 7 * (texels / 4 - 56) / 8;
+                assert_eq!(
+                    visible[edge] - closed[edge],
+                    extension,
+                    "{texels} edge {edge}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn visible_scanout_adds_the_lbl1_and_lbc1_dpc_tmem_contrast() {
+        // SetTextureImage, LoadSync and a width-one RGBA16 LoadBlock, NoOps
+        // and a FullSync. Visible minus closed DPC_TMEM, RCP clocks: LBL1
+        // +190..202 (3,200 bytes) and +106..118 (2,048), inside LBC1's
+        // +178..206 and +92..138. LPO1's single 2,048-byte load reads
+        // 800..860 closed and 900..1,024 visible.
+        let settled = |texels: u64, scanout| {
+            let mut words = [0u64; 128];
+            words[..4].copy_from_slice(&[
+                0x3d10_0000_0010_0000,
+                0x3510_0000_0700_0000,
+                0x2600_0000_0000_0000,
+                0x3300_0000_0700_0000 | (texels - 1) << 12 | 0x103,
+            ]);
+            words[127] = 0x2900_0000_0000_0000;
+            let mut dpc = Dpc {
+                output: RdpOutput::Host,
+                ..Dpc::default()
+            };
+            let fetch = |address: u32, _| Some(words[address as usize / 8].to_be_bytes());
+            let time = GuestTime::from_ticks(0);
+            assert!(dpc.write(
+                0,
+                0,
+                time,
+                fetch,
+                Source {
+                    submitter: Submitter::Cpu,
+                    scanout
+                },
+                None
+            ));
+            assert!(dpc.write(
+                4,
+                1024,
+                time,
+                fetch,
+                Source {
+                    submitter: Submitter::Cpu,
+                    scanout
+                },
+                None
+            ));
+            dpc.advance(GuestTime::from_ticks(10_000));
+            dpc.tmem_counter(10_000)
+        };
+        for (texels, contrast) in [(1_600, 190..=202), (1_024, 106..=118)] {
+            let added = settled(texels, true) - settled(texels, false);
+            assert!(contrast.contains(&added), "{texels}: {added}");
+        }
+        assert!((800..=860).contains(&settled(1_024, false)));
+        assert!((900..=1_024).contains(&settled(1_024, true)));
     }
 }

@@ -3634,7 +3634,7 @@ fn scheduled_dp_completion_bounds_generated_work_during_an_rsp_lead() {
         48,
         start,
         |address, _| Some(commands[address as usize / 8].to_be_bytes()),
-        crate::dp::Submitter::Rsp,
+        crate::dp::Submitter::Rsp.into(),
         None
     ));
     machine.take_rdp_commands();

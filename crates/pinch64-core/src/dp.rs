@@ -596,6 +596,24 @@ pub(crate) enum Submitter {
     Rsp,
 }
 
+/// Who wrote a DPC register, and what the VI was doing then.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Source {
+    pub(crate) submitter: Submitter,
+    /// The VI scans a picture line ([`crate::vi::Vi::picture_line`]).
+    pub(crate) scanout: bool,
+}
+
+/// A write with scanout closed.
+impl From<Submitter> for Source {
+    fn from(submitter: Submitter) -> Self {
+        Self {
+            submitter,
+            scanout: false,
+        }
+    }
+}
+
 impl Dpc {
     /// Whether the command fetch reads DMEM.
     pub(crate) fn xbus(&self) -> bool {
@@ -683,7 +701,7 @@ impl Dpc {
         value: u32,
         time: GuestTime,
         fetch: impl FnMut(u32, bool) -> Option<[u8; 8]>,
-        submitter: Submitter,
+        source: Source,
         deferral: Option<&Deferral>,
     ) -> bool {
         self.write_with_window(
@@ -691,7 +709,7 @@ impl Dpc {
             value,
             time,
             fetch,
-            submitter,
+            source,
             Completion::Store(deferral),
         )
     }
@@ -702,9 +720,10 @@ impl Dpc {
         value: u32,
         time: GuestTime,
         mut fetch: impl FnMut(u32, bool) -> Option<[u8; 8]>,
-        submitter: Submitter,
+        source: Source,
         completion: Completion<'_, '_>,
     ) -> bool {
+        let Source { submitter, scanout } = source;
         let mut cursor = self.cursor;
         let (mut xbus, mut freeze, mut flush) = (self.xbus, self.freeze, self.flush);
         // The next fetched doubleword begins a transfer.
@@ -820,7 +839,7 @@ impl Dpc {
             return false;
         }
         let starts = self.cursor.start_pending && !cursor.start_pending;
-        let Some(plan) = self.plan(&data, time) else {
+        let Some(plan) = self.plan(&data, time, scanout) else {
             return false;
         };
         let transfers = fetched
@@ -1478,6 +1497,7 @@ impl crate::Machine {
                 ram: &self.ram,
                 ri: self.ri.as_ref(),
                 time: self.cpu.time,
+                scanout: self.vi.as_ref().is_some_and(crate::vi::Vi::picture_line),
                 devices: self.rdp_defer_active.then_some(DeviceDma {
                     pi: self.pi.as_ref(),
                     si: self.cartridge_si.as_ref(),
@@ -1605,6 +1625,8 @@ pub(crate) struct DpcBus<'a> {
     ram: &'a [u8],
     ri: Option<&'a crate::ri::RdramInterface>,
     time: GuestTime,
+    /// The VI scans a picture line at `time`.
+    scanout: bool,
     /// Present while RDP output may be deferred.
     devices: Option<DeviceDma<'a>>,
 }
@@ -1645,7 +1667,10 @@ impl crate::rsp::DpcPort for DpcBus<'_> {
             value,
             self.time,
             fetch,
-            Submitter::Rsp,
+            Source {
+                submitter: Submitter::Rsp,
+                scanout: self.scanout,
+            },
             deferral.as_ref(),
         );
         if accepted && let Some(due) = dp.next_due() {
@@ -1716,7 +1741,10 @@ impl crate::rsp::DpcPort for DrawDpc<'_, '_, '_> {
             value,
             self.bus.time,
             fetch,
-            Submitter::Rsp,
+            Source {
+                submitter: Submitter::Rsp,
+                scanout: self.bus.scanout,
+            },
             Completion::Window(self.window),
         )
     }
@@ -1765,7 +1793,7 @@ mod tests {
                 8,
                 GuestTime::from_ticks(40),
                 |_, _| Some([0; 8]),
-                super::Submitter::Rsp,
+                super::Submitter::Rsp.into(),
                 None
             ));
             assert_eq!(dp.load_through, 44);
@@ -1790,7 +1818,7 @@ mod tests {
                 16,
                 m.cpu.time,
                 |_, _| Some(0x2900_0000_0000_0000u64.to_be_bytes()),
-                super::Submitter::Rsp,
+                super::Submitter::Rsp.into(),
                 None
             ));
             assert_eq!(dp.next_due(), Some(tick.max(44) + 120));
@@ -1867,7 +1895,7 @@ mod tests {
                 address,
                 GuestTime::from_ticks(9),
                 fetch,
-                Submitter::Rsp,
+                Submitter::Rsp.into(),
                 super::Completion::Window(window),
             )
         };
@@ -1982,7 +2010,7 @@ mod capture_capacity_witness {
                 value,
                 GuestTime::from_ticks(10),
                 fetch,
-                Submitter::Rsp,
+                Submitter::Rsp.into(),
                 defer,
             )
         };

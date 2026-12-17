@@ -285,3 +285,44 @@ fn a_cpu_submission_can_owe_a_video_read_on_the_same_tick_after_application() {
     assert_eq!(m.run(request), report);
     assert_eq!(m.state_digest(), expected);
 }
+
+#[test]
+fn a_cpu_submission_on_a_picture_line_takes_the_scanout_upload_contention() {
+    // SetTextureImage, LoadSync, a 3,200-byte width-one RGBA16 LoadBlock
+    // and FullSync, written on line 0 inside the vertical window. With
+    // H_START open the upload takes 301 more ticks (dp/texture.rs),
+    // which DPC_TMEM counts at 2:3, 200 or 201 by phase.
+    let settled = |horizontal| {
+        let mut m = video_probe(
+            &[
+                0xac85_0000, // sw a1, DPC_START(a0)
+                0xac86_0004, // sw a2, DPC_END(a0)
+                0x1000_ffff,
+                0,
+            ],
+            0x1f_ffc0,
+            horizontal,
+            0x0000_0008,
+        );
+        assert_eq!(m.vi.as_ref().unwrap().picture_line(), horizontal != 0);
+        m.cpu.gpr[4..7].copy_from_slice(&[UNCACHED_CODE + 0x0410_0000, 0x2000, 0x2020]);
+        for (at, word) in [
+            0x3d10_0000_0010_0000u64,
+            0x2600_0000_0000_0000,
+            0x3300_0000_0763_f103,
+            0x2900_0000_0000_0000,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            m.ram[0x2000 + 8 * at..][..8].copy_from_slice(&word.to_be_bytes());
+        }
+        assert!(m.set_rdp_output(RdpOutput::Host));
+        while m.run(until(20_000)).exit == ExecutionExit::RdpOutputPending {
+            m.complete_rdp(&[]).unwrap();
+        }
+        m.dp.as_ref().unwrap().read(0x1c, m.cpu.time).unwrap()
+    };
+    let added = settled(0x006c_02ec) - settled(0);
+    assert!((200..=201).contains(&added), "{added}");
+}
