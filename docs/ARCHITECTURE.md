@@ -2131,7 +2131,9 @@ Relative to the last pre-stamp the store sees +1 Count. The later copy
 sees +1 or +2, one below the closing stamp at +2 or +3. With a fixed
 issue cost these two closing deltas put the stamps five clocks apart.
 Model the wait before SW and retain the later value after it. Require
-an independent base and an aligned, unwatched cached hit. A miss, an
+an independent base and an aligned, unwatched cached hit outside MI
+Repeat. The store uses the earlier sample even if the next transfer
+uses the later value as its base for the data port check. A miss, an
 uncached target or a different transfer keeps its previous timing.
 
 Model the retained change at retirement of the immediate consumer.

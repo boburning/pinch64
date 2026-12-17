@@ -96,6 +96,54 @@ fn store_lookahead_requires_a_hot_independent_address_and_count_data() {
 }
 
 #[test]
+fn a_load_after_sw_uses_the_retained_count_for_the_data_port_wait() {
+    for (initial, base, wait) in [(0x8000_1fff, DATA.0, 1), (0x8000_2000, DATA.0 + 1, 0)] {
+        let mut m = warm(&[
+            READ,
+            0xad09_0000, // sw t1, 0(t0)
+            0x8d2a_0000, // lw t2, 0(t1)
+        ]);
+        m.cpu.time = GuestTime::from_ticks(1);
+        m.cop0.as_mut().unwrap().count_offset = initial;
+        m.advance_tick(m.cpu.time, false);
+        let mut ir = copy(&m);
+        assert_eq!(m.run(budget(2)).retired, 2);
+        let line = m.dcache.as_ref().unwrap().hit(DATA, WORD).unwrap();
+        assert_eq!(u32::from_be_bytes(line.read(WORD)), initial);
+        assert_eq!(m.cpu.gpr[9], base);
+        // The first case now targets DATA, the second is unaligned.
+        assert_eq!(m.cpu_stall.unwrap().pending, wait);
+        assert_eq!(ir.run_integer_ir(budget(2)).run.retired, 2);
+        assert_eq!(ir.state_digest(), m.state_digest());
+    }
+}
+
+#[test]
+fn mi_repeat_keeps_the_rejected_store_out_of_count_lookahead() {
+    let mut m = warm(&[READ, 0xad09_0000]);
+    m.mi = Some(Default::default());
+    assert!(
+        m.mi.as_mut()
+            .unwrap()
+            .write_word(PhysicalAddress(0x0430_0000), 0x100)
+    );
+    m.cpu.time = GuestTime::from_ticks(1);
+    m.advance_tick(m.cpu.time, false);
+    assert_eq!(m.run(budget(1)).retired, 1);
+    let stall = m.cpu_stall.unwrap();
+    assert_eq!(stall.pending, 0);
+    assert_eq!(stall.count_writeback, None);
+    assert_eq!(
+        m.run(budget(1)).exit,
+        ExecutionExit::UnsupportedAddress {
+            address: DATA,
+            access: Access::Store
+        }
+    );
+    assert_eq!(m.cpu.time.ticks(), 2);
+}
+
+#[test]
 fn a_hot_store_waits_across_events_and_serialized_restore() {
     for cut in [2, 3] {
         let mut m = warm(&[READ, 0xad09_0000, 0]); // sw t1, 0(t0)

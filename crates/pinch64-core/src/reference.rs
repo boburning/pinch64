@@ -717,7 +717,7 @@ impl Machine {
                 // The consumer has read the earlier operand. Only schedule this
                 // for consumers that leave the MFC0 destination intact.
                 let value = &mut self.cpu.gpr[usize::from(register)];
-                *value = sign_extend_word((*value as u32).wrapping_add(1));
+                *value = next_count_sample(*value);
                 stall.count_writeback = None;
             }
             // Refused operations and publication retries keep the word.
@@ -1918,7 +1918,16 @@ impl Machine {
         {
             return None;
         }
-        let base = self.cpu.gpr[(word as usize >> 21) & 31];
+        let rs = (word as usize >> 21) & 31;
+        let mut base = self.cpu.gpr[rs];
+        // SW still consumes the issue sample. The next data access
+        // follows its retirement, including any pending Count update.
+        if self
+            .cpu_stall
+            .is_some_and(|stall| stall.count_writeback == Some(rs as u8))
+        {
+            base = next_count_sample(base);
+        }
         let address = VirtualAddress(base.wrapping_add_signed(i64::from(word as i16)));
         if !address.0.is_multiple_of(alignment) {
             return None;
@@ -1961,7 +1970,7 @@ impl Machine {
 
     fn resident_store_address(&self, store: u32) -> Option<VirtualAddress> {
         let (address, physical) = self.cached_transfer_target(store)?;
-        if ri::in_register_aperture(physical) {
+        if self.mi_repeat_active() || ri::in_register_aperture(physical) {
             return None;
         }
         self.dcache.as_ref()?.hit(address, physical)?;
@@ -4665,6 +4674,10 @@ fn word_product(left: u64, right: u64, signed: bool) -> [u64; 2] {
 
 fn sign_extend_word(word: u32) -> u64 {
     word as i32 as i64 as u64
+}
+
+fn next_count_sample(value: u64) -> u64 {
+    sign_extend_word((value as u32).wrapping_add(1))
 }
 
 fn word_operand(value: u64) -> Option<u32> {
