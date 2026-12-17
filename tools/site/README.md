@@ -105,8 +105,15 @@ No-Intro. A recorded observation may be a failure. Identical content can
 have several names, so use the distinct revision and observation totals
 in `site.json` instead of summing CSV rows.
 
-Only a complete big-endian SHA-256 links evidence. “Match pending” means
-the DAT lacks that hash. “No recorded test for this edition” means no
+Only a complete big-endian SHA-256 links evidence. The CSV keeps the DAT's
+`sha256` separate from `reviewed_sha256`. For a missing hash, [verify one
+cartridge](../bench/README.md#check-one-cartridge-against-no-intro) before
+adding a cleared association to `REVIEWED` in [catalog.py](catalog.py).
+Pin the system, DAT fingerprint, archive, canonical digest and an existing
+observation ID. A different DAT drops the association even if the archive ID
+survives. Recheck it before repinning or remove it if upstream supplies the hash.
+
+“Match pending” means neither source confirms the hash. “No recorded test for this edition” means no
 matching public record for that digest. Keep the curated title list
 separate. Revisions outside the export retain their links. Follow
 [modified game evidence](../../docs/TESTING.md#modified-games) for hacks,
@@ -114,7 +121,7 @@ translations and randomizers. Keep [local identification](../bench/README.md#che
 private.
 
 Run `python3 -I -B tools/site/catalog.py --unlinked` for the list of
-public revisions without a direct link, including software outside this DAT.
+public revisions without a confirmed link, including software outside this DAT.
 
 **Manual refresh.** Use [DAT-o-MATIC](https://datomatic.no-intro.org/index.php?page=download&op=dat&s=24)
 when a change warrants review. Retain the [manifest](../../site/catalog/manifest.json)

@@ -950,13 +950,14 @@ and stderr says so. The file can hold game code, so keep it private; on
 Unix it is created with mode 0600 subject to umask, and a failed write
 removes it. [`code_origin.py`](../tools/bench/README.md#classify-where-fetched-code-came-from)
 classifies its lines against the image. Add `--code-stores` to also track CPU
-stores from boot: each `line` then has `stores`, eight entries, one per word,
-holding the PC (low 32 bits, `0x` hex) of the CPU store that wrote the word as
-fetched, or `null` when no tracked store wrote all four of its bytes with that
-value: data written by DMA, the RSP or before recording began, a word changed
-since, and the cases the
-[core notes](../crates/pinch64-core/src/code_record.rs) name (addresses past
-RDRAM, chip aliases, MI Repeat). A later identical write or a restore can
+stores from boot. Each `line` then has `stores`, eight entries, one per word.
+When tracked CPU stores cover all four bytes and the fetched word matches
+them, the entry gives the PC (low 32 bits, `0x` hex) of the last such store.
+Otherwise it is `null`. A restore keeps earlier records but requires new CPU
+stores to all four bytes before a later fill can name a writer, even if the
+restored bytes match. For gaps in coverage see the
+[core notes](../crates/pinch64-core/src/code_record.rs) (addresses past
+RDRAM, chip aliases, MI Repeat). A later write of identical bytes can
 leave an older attribution. The run stays on the stepped CPU path, so it is
 slower, and native retirement cannot be required with it.
 The record then also has `read` entries: per CPU load PC (`pc`), merged
@@ -2475,13 +2476,16 @@ Use [M5-02](https://github.com/boburning/pinch64/issues/39) for evidence and the
 shipped compatibility inventory. Record build and toolchain, image revision and
 region, effective guest options and accessories, host/driver/frontend, intended
 scenario and evidence link. Preserve exact identity in the local record for
-private game assets. Publish cleared metadata and aggregate observations,
-without distributing ROMs, firmware, save files or proprietary captures. For
-a retail cartridge image the project owner holds, cleared metadata can include
-the header title, revision, region, canonical big-endian SHA-256, selected
-save board and the outcome of an automated run. Local file names and paths
-stay private. [Survey a collection](../tools/bench/README.md#survey-a-private-collection)
-for such records, which establish Boots at most. Use the inventory to explain
+private game assets. For authorized test inputs, contributors may publish reviewed,
+non-sensitive identification metadata, canonical content hashes, verified
+catalog associations, official project links and scoped compatibility observations.
+Follow [privacy and provenance requirements](../CONTRIBUTING.md#files-privacy-costs-and-license).
+Keep collection inventories, local availability and paths, personal information,
+credentials, unpublished reproduction artifacts (including recipes and input
+recordings), saves and proprietary captures private. This permission does
+not cover distributing games, firmware or patches.
+An [automated retail survey](../tools/bench/README.md#survey-a-private-collection)
+establishes Boots at most. Use the inventory to explain
 compatibility. Unknown images retain generic launch.
 
 The [compatibility inventory](compatibility.json) groups project observations

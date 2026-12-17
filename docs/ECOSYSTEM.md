@@ -120,6 +120,44 @@ default use on the measured Radeon configuration. See the
 [Holdouts](https://github.com/boburning/pinch64/issues/10#issuecomment-7631879017) ·
 [#614](https://github.com/boburning/pinch64/pull/614)
 
+### Executed comparisons for beta
+
+This summary collects the executed #40 comparisons and their follow-ups as of December 17, 2026, for
+the beta write-up. Each row keeps the revision, host and scope of its own
+result. A later Pinch64 change does not update an older row. No fresh external
+timing was collected for this summary, because no named decision depended on
+one. Speed work is decided with matched Pinch64 controls under
+[#10](https://github.com/boburning/pinch64/issues/10), and the installed player
+under [#1264](https://github.com/boburning/pinch64/issues/1264), part of #15.
+Another emulator is a reference for these results, not hardware truth. "PC"
+below is the owner's Windows 11 Ryzen 7 5700X with an RX 9070 XT.
+
+| Area and comparator | Where Pinch64 matches or improves | Where Pinch64 falls short or the result is open |
+| --- | --- | --- |
+| Static RDPQ texture placement: ares v148 and Gopher64 1.2.4, public libdragon demo, PC | Pinch64 `a02e89bc` placed all 73 classifiable tiles as the independent source atlas predicts. All tiles classifiable in both captures agreed with ares and with Gopher64. Mupen64Plus-Next 2.8 in RetroArch 1.22.2 did not reach a first frame. [ares](https://github.com/boburning/pinch64/issues/40#issuecomment-7620698804) · [Gopher64](https://github.com/boburning/pinch64/issues/40#issuecomment-7634745472) | Placement only. Captures used different guest times, so there is no whole-frame or timing equivalence. |
+| Fixed-work renderer cost: Gopher64 1.2.4, 240-draw RDPQ marker ROM, PC | Both passed the framebuffer literal checks at READY and DONE. | Pinch64 `97ce7229` took 10.20–10.27 s between the markers. Gopher64 took 4.00 s, but it was paced: 4.00 s is its 60 Hz limit for 240 draws, so its own cost is unmeasured ([paced rate](https://github.com/boburning/pinch64/issues/40#issuecomment-7636699719)). Pinch64 issued about 33.5 times as many Vulkan submits. [Result](https://github.com/boburning/pinch64/issues/40#issuecomment-7648484397) · [24-draw census](https://github.com/boburning/pinch64/issues/40#issuecomment-7648568554) |
+| Retail speed on comparable work: Gopher64 1.2.4 with a local observer patch, SM64, MK64 and OoT attract sequences, PC, unpaced | MK64 and OoT did the same game frames (new graphics tasks 899/901 and 600/600, audio 1,800 each). Pinch64 output was identical across repeated runs. | Gopher64 ran 2.74–2.81 times as many fields per second as Pinch64 `158f7e0a`. Pinch64's native CPU engine made no difference beyond noise. Pinch64 ran headless with readback; Gopher64 presented to a window. SM64 drew 3.8% more frames in Pinch64. This predates [#1410](https://github.com/boburning/pinch64/pull/1410) and [#1426](https://github.com/boburning/pinch64/pull/1426). The stricter speed claim stays open as #40 describes. [Result](https://github.com/boburning/pinch64/issues/40#issuecomment-7759800013) |
+| RSP graphics timing: Pinch64 `9cc9361` on WSL llvmpipe, against the Gopher64 counts above | Audio task counts matched. Pinch64 observation: the RDP had already caught up at every yield request. | Pinch64 resumes more yielded graphics tasks (SM64 1,437 against about 1,027). The resume ratio suggests about 20–25% longer guest RSP graphics time. This is inferred; Gopher64's RSP time was not measured. Deciding which is right needs a hardware or Accu64 reference. [Result](https://github.com/boburning/pinch64/issues/10#issuecomment-7786346216) |
+| EEPROM bursts: ParaLLEl-N64 on a synthetic guest repeating Game Jam's three-write burst (Pinch64 `7274b638`), and Gopher64 1.2.4 on JUIC'N 64 v1.0 (Pinch64 `61f7d16d`); both on Linux llvmpipe | Pinch64 models busy replies and keeps every write when the guest polls status. Opening JUIC'N 64 in buffered mode keeps its score across a fresh process. [Known save limit](ARCHITECTURE.md#supported-cartridge-boot-variants) | Without polling, Pinch64's default Timed mode loses writes that each comparator kept in its own case, because both accept each write at once. Real chip behavior is unmeasured. [Game Jam](https://github.com/boburning/pinch64/issues/40#issuecomment-7655934684) · [JUIC'N 64](https://github.com/boburning/pinch64/issues/40#issuecomment-7669082715) |
+| Homebrew: Gopher64 1.2.4, Legend of Blob 64 (Pinch64 `4e3cd6e`) and Superbounce64 (`328535b`), Linux llvmpipe | Both show the same Blob landmarks without the four enemies (no phase match). Pinch64's observed guest inputs, matched by an independent prediction from the game's source, trace that to transforms in the released game. [Comparison](https://github.com/boburning/pinch64/issues/40#issuecomment-7665356075) · [Cause](https://github.com/boburning/pinch64/issues/40#issuecomment-7724097506) (`ac2ac254`) | Gopher64 was not instrumented, both share paraLLEl-RDP and there is no hardware confirmation. Superbounce64: both show BEST 0 from a valid saved score, so the reload is unresolved in both. [Superbounce64](https://github.com/boburning/pinch64/issues/40#issuecomment-7675598823) Mupen64Plus-Next did not reach a comparable scene. |
+| Ordinary save and cold return: Gopher64 1.2.4 and the installed Pinch64 `641d3f64` Qt player, SM64 first star, PC, default profiles | Both earned the star, saved, quit and reopened File A ×1 without intervention in storage. [Result](https://github.com/boburning/pinch64/issues/40#issuecomment-7752313433) | The Pinch64 run predates compiled RSP blocks by default ([#1140](https://github.com/boburning/pinch64/pull/1140)). No speed or audio claim. |
+| Save states: Gopher64 1.2.4 and the staged Pinch64 `5ffa5bf8` Qt player, SM64, PC, each app's own state | Both continued correctly after a load. Pinch64 refused an older state after newer ordinary progress, so the newer save survived. Pinch64 audio resumed at once after a load; Gopher64 had about 0.5 s of near-silence. [Result](https://github.com/boburning/pinch64/issues/40#issuecomment-7820615557) | Gopher64 treats a load as a deliberate rollback that includes saves: loading the older state and then saving in the game reverted the save on disk. The comparison does not decide which policy is right. Gopher64 states survive a restart; the Pinch64 standalone state is a temporary session slot. No audio quality claim. |
+
+The beta position from these results:
+
+- Pinch64 matches the comparators on the placement, save and state
+  continuation checks above. It protects ordinary progress more strictly than
+  Gopher64 when a state is loaded.
+- In the recorded runs (Pinch64 `158f7e0a` and `97ce7229`, Gopher64 1.2.4, PC),
+  Gopher64 did comparable guest work about 2.8 times as fast unpaced. In the
+  fixed-work case it finished at least 2.5 times sooner while held to its 60 Hz
+  limit. These are distances on comparable work, not a matched speed claim,
+  and they predate #1410 and #1426. The installed player still falls below 1×
+  in demanding Kart
+  [#1264](https://github.com/boburning/pinch64/issues/1264) intervals on `288d957d`. That gap belongs to #10 and #15.
+- The open accuracy leads need independent references, not another emulator:
+  RSP graphics time, and EEPROM busy behavior without status polling.
+
 ### Gopher64's interpreter economics
 
 At `c1175d49034bfdf2f8380a18a736dd3b5bc06d19`, Gopher64 combines several mechanisms

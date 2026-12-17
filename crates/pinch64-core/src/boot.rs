@@ -1702,6 +1702,63 @@ mod tests {
     }
 
     #[test]
+    fn a_restore_keeps_fills_but_requires_fresh_stores_for_new_attribution() {
+        // Across an explicit fill, write three instructions through KSEG1
+        // and run them through KSEG0. Restore with the fill stall pending.
+        // Only word 2 has all four bytes written again after the restore.
+        let program = [
+            0xad2a_0000, // sw t2, 0(t1)
+            0xa52b_0004, // sh t3, 4(t1)
+            0xa12c_0006, // sb t4, 6(t1)
+            0xbd14_0020, // cache Fill I, 32(t0)
+            0xa12d_0007, // sb t5, 7(t1)
+            0xad2e_0008, // sw t6, 8(t1)
+            0xbd14_0020, // repeat the same fill
+            0x0100_0008, // jr t0
+            0,
+        ];
+        for owned in [false, true] {
+            let mut machine = stall_probe(CACHED_CODE, &program);
+            machine.cpu.gpr[8] = CACHED_CODE + 0x1000;
+            machine.cpu.gpr[9] = UNCACHED_CODE + 0x1000;
+            machine.cpu.gpr[10] = 0x3402_1234;
+            machine.cpu.gpr[11] = 0x3403;
+            machine.cpu.gpr[12] = 0x56;
+            machine.cpu.gpr[13] = 0x78;
+            machine.cpu.gpr[14] = 0x3404_0009;
+            machine.enable_code_store_record();
+            assert_eq!(run_probe(&mut machine, 4).retired, 4);
+            assert!(pending_stall(&machine) > 0);
+            let bytes = machine.snapshot_bytes();
+            let saved = crate::Snapshot::from_bytes(&bytes, &machine).unwrap();
+            assert_eq!(run_probe(&mut machine, 8).retired, 8);
+            assert_eq!(machine.cpu.gpr[2..5], [0x1234, 0x5678, 9]);
+            let expected = machine.state_digest();
+
+            if owned {
+                machine.restore_owned(saved);
+            } else {
+                machine.restore(&saved);
+            }
+            assert_eq!(machine.snapshot_bytes(), bytes);
+            assert_eq!(run_probe(&mut machine, 8).retired, 8);
+            assert_eq!(machine.state_digest(), expected);
+            let lines = machine.take_code_record().unwrap().lines;
+            // The explicit fill at 0x1020 and the delay slot at 0x20
+            // remain duplicates. Only the target changes attribution.
+            let addresses: Vec<_> = lines.iter().map(|line| line.physical.0).collect();
+            assert_eq!(addresses, [0, 0x1020, 0x20, 0x1000, 0x1000]);
+            assert_eq!(lines[3].bytes, lines[4].bytes);
+            let pc = CACHED_CODE as u32;
+            assert_eq!(
+                lines[3].stores[..3],
+                [Some(pc), Some(pc + 16), Some(pc + 20)]
+            );
+            assert_eq!(lines[4].stores[..3], [None, None, Some(pc + 20)]);
+        }
+    }
+
+    #[test]
     fn store_tracking_sees_a_loop_of_stores_and_leaves_the_guest_alike() {
         // A store loop that the resident path would otherwise batch fills a
         // line with addiu v0, v0, 1, which then runs. D-cache lines hold 16
