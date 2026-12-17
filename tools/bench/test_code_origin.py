@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Classify an authored record against an authored image."""
-from contextlib import redirect_stdout
+"""Classify authored records against an authored image."""
+from contextlib import redirect_stderr, redirect_stdout
+import hashlib
 import io
 import json
 from pathlib import Path
@@ -10,10 +11,11 @@ import unittest
 
 origin = runpy.run_path(str(Path(__file__).with_name("code_origin.py")))
 
-# A 4 KiB image whose 32-byte lines are all distinct.
-IMAGE = bytes((index * 7 + index // 256) & 0xff for index in range(4096))
-ELSEWHERE = IMAGE[0x800:0x820]
+# A z64 header word, then 8 KiB with no repeated 8-byte window.
+IMAGE = bytes.fromhex("80371240") + b"".join(
+    hashlib.sha256(index.to_bytes(4, "big")).digest() for index in range(256))
 CPU_MADE = bytes(range(0xe0, 0x100))
+SAVE_CHIP = 0x0800_0000 - 0x1000_0000
 
 
 def load(ticks, offset, dram, length):
@@ -25,53 +27,92 @@ def line(ticks, physical, data):
     return {"line": {"ticks": ticks, "physical": f"0x{physical:08X}", "bytes": data.hex()}}
 
 
+def only(kind, count=1):
+    classes = dict.fromkeys(origin["CLASSES"], 0)
+    classes[kind] = count
+    return classes
+
+
 class CodeOrigin(unittest.TestCase):
-    def run_tool(self, entries):
+    def run_tool(self, entries, image=IMAGE):
         with tempfile.TemporaryDirectory() as tmp:
             record = Path(tmp) / "code.jsonl"
             record.write_text("".join(json.dumps(entry) + "\n" for entry in entries))
-            image = Path(tmp) / "image.z64"
-            image.write_bytes(IMAGE)
+            path = Path(tmp) / "image.z64"
+            path.write_bytes(image)
             out = io.StringIO()
             with redirect_stdout(out):
-                origin["main"]([str(record), str(image)])
-        return json.loads(out.getvalue())
+                origin["main"]([str(record), str(path)])
+        report = json.loads(out.getvalue())
+        self.assertEqual(report["lines"], sum(1 for entry in entries if "line" in entry))
+        self.assertEqual(report["loads"], sum(1 for entry in entries if "load" in entry))
+        return report["classes"]
 
-    def test_each_class_follows_the_latest_covering_load(self):
-        changed = bytes(32)
-        report = self.run_tool([
-            load(10, 0xf00, 0x400, 0x100),
-            line(20, 0x420, IMAGE[0xf20:0xf40]),
-            line(30, 0x440, changed),
-            # A later load replaces 0x420..0x43f with other image bytes.
-            load(40, 0x200, 0x420, 0x20),
-            line(50, 0x420, IMAGE[0x200:0x220]),
-            # The first load would match, but the latest one decides.
-            line(60, 0x420, IMAGE[0xf20:0xf40]),
-            # Outside every load.
-            line(70, 0x2000, ELSEWHERE),
-            line(80, 0x2020, CPU_MADE),
-        ])
-        self.assertEqual(report, {"lines": 6, "loads": 2, "classes": {
-            "loaded_verbatim": 2, "loaded_then_changed": 2,
-            "image_elsewhere": 1, "not_in_image": 1}})
+    def test_a_covered_line_matches_or_differs_from_its_load(self):
+        self.assertEqual(self.run_tool([load(10, 0x1000, 0x400, 0x100),
+                                        line(20, 0x420, IMAGE[0x1020:0x1040])]),
+                         only("loaded_verbatim"))
+        self.assertEqual(self.run_tool([load(10, 0x1000, 0x400, 0x100),
+                                        line(20, 0x420, CPU_MADE)]),
+                         only("loaded_differs"))
+
+    def test_the_latest_load_decides(self):
+        classes = self.run_tool([load(10, 0x1000, 0x400, 0x100), load(40, 0x200, 0x420, 0x20),
+                                 line(50, 0x420, IMAGE[0x1020:0x1040])])
+        self.assertEqual(classes, only("loaded_differs"))
+
+    def test_a_load_at_the_fetch_tick_comes_first(self):
+        self.assertEqual(self.run_tool([load(10, 0x200, 0x400, 0x20),
+                                        line(10, 0x400, IMAGE[0x200:0x220])]),
+                         only("loaded_verbatim"))
 
     def test_a_later_load_does_not_explain_an_earlier_fetch(self):
-        report = self.run_tool([line(5, 0x400, CPU_MADE), load(10, 0x0, 0x400, 0x20)])
-        self.assertEqual(report["classes"]["not_in_image"], 1)
+        self.assertEqual(self.run_tool([line(5, 0x400, CPU_MADE), load(10, 0x0, 0x400, 0x20)]),
+                         only("not_in_image"))
 
-    def test_partial_and_non_image_loads_do_not_cover(self):
-        report = self.run_tool([
-            load(1, 0x0, 0x400, 0x10),           # half the line
-            load(2, 0x10_0000, 0x800, 0x20),     # past the end of the image
-            line(3, 0x400, CPU_MADE),
-            line(4, 0x800, CPU_MADE),
-        ])
-        self.assertEqual(report["classes"]["not_in_image"], 2)
+    def test_two_loads_can_fill_one_line(self):
+        data = IMAGE[0x300:0x310] + IMAGE[0x1800:0x1810]
+        self.assertEqual(self.run_tool([load(1, 0x2f0, 0x3f0, 0x20), load(2, 0x1800, 0x410, 0x40),
+                                        line(3, 0x400, data)]),
+                         only("loaded_verbatim"))
 
-    def test_a_short_line_is_refused(self):
-        with self.assertRaisesRegex(ValueError, "32 bytes"):
-            origin["read_record"]([json.dumps(line(1, 0, b"\0" * 4))])
+    def test_uncovered_bytes_leave_a_line_partly_loaded(self):
+        self.assertEqual(self.run_tool([load(1, 0x0, 0x400, 0x10), line(2, 0x400, CPU_MADE)]),
+                         only("partly_loaded"))
+        # A load that runs past the end of the image is not from the image.
+        end = len(IMAGE) - 0x10
+        self.assertEqual(self.run_tool([load(1, end, 0x400, 0x20), line(2, 0x400, CPU_MADE)]),
+                         only("not_in_image"))
+
+    def test_a_save_chip_load_hides_the_image_bytes_beneath(self):
+        self.assertEqual(self.run_tool([load(1, 0x40, 0x400, 0x20),
+                                        load(2, SAVE_CHIP, 0x400, 0x20),
+                                        line(3, 0x400, IMAGE[0x40:0x60])]),
+                         only("image_elsewhere"))
+
+    def test_an_unaligned_load_leaves_its_first_buffer_uncovered(self):
+        self.assertEqual(self.run_tool([load(1, 0x102, 0x402, 0x200),
+                                        line(2, 0x420, IMAGE[0x120:0x140]),
+                                        line(3, 0x4a0, IMAGE[0x1a0:0x1c0])]),
+                         {**only("not_in_image", 0), "image_elsewhere": 1, "loaded_verbatim": 1})
+
+    def test_only_aligned_image_bytes_count(self):
+        self.assertEqual(self.run_tool([line(1, 0x400, IMAGE[0x41:0x61])]), only("not_in_image"))
+        self.assertEqual(self.run_tool([line(1, 0x400, IMAGE[0x44:0x64])]),
+                         only("image_elsewhere"))
+
+    def test_a_cartridge_fetch_is_its_own_class(self):
+        self.assertEqual(self.run_tool([line(1, 0x1000_0040, IMAGE[0x40:0x60])]),
+                         only("cartridge_direct"))
+
+    def test_a_byteswapped_image_or_short_line_is_refused(self):
+        swapped = b"".join(IMAGE[i + 1:i + 2] + IMAGE[i:i + 1] for i in range(0, len(IMAGE), 2))
+        for entries, image, message in (([], swapped, "z64"),
+                                        ([line(1, 0, b"\0" * 4)], IMAGE, "32 bytes")):
+            err = io.StringIO()
+            with self.assertRaises(SystemExit), redirect_stderr(err):
+                self.run_tool(entries, image)
+            self.assertIn(message, err.getvalue())
 
 
 if __name__ == "__main__":

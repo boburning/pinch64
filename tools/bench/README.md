@@ -885,12 +885,23 @@ target/release/pinch64 cartridge run --render --fields 1200 \
 python3 -I tools/bench/code_origin.py "$work/code.jsonl" IMAGE.z64
 ```
 
-A line is `loaded_verbatim` when the latest earlier load covering it copied
-the same bytes from the image, `loaded_then_changed` when that load's bytes
-were rewritten before the fetch, `image_elsewhere` when no load covers it but
-its bytes are in the image, and `not_in_image` otherwise. Loads from outside
-the image and partial coverage count as no load. The record holds game code,
-so keep it with other private inputs; the counts can be published.
+Each byte of a fetched line takes its source from the latest load at or before
+the fetch that wrote it. A line is `loaded_verbatim` when loads cover every
+byte and the fetched bytes equal the image bytes they requested,
+`loaded_differs` when they are covered but differ, `partly_loaded` when only
+some bytes are covered, `image_elsewhere` when none are but the bytes occur
+at a 4-byte-aligned image offset, `not_in_image` otherwise, and
+`cartridge_direct` when the line was fetched from cartridge space. The
+record cannot say why a covered line differs: rewritten code, a fetch while
+its transfer was still running and a transfer cut short look alike. Loads
+from save chips or past the image end hide the image bytes beneath them, and
+the first 128 bytes of a load into an RDRAM address that is not 8-byte
+aligned count as uncovered. The image must be big-endian z64. If the run
+reported dropped record entries, or restored to an earlier time, the counts
+are incomplete. The record holds game code, so keep it with other private
+inputs; the counts can be published. Uncovered lines are searched in the
+whole image, which takes about half a minute for 1,500 lines of a 64 MiB
+image.
 
 ### Recover capacity after instruction changes
 
