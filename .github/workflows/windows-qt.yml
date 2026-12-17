@@ -35,6 +35,8 @@ jobs:
           submodules: true
       - name: Install the pinned Rust toolchain
         run: rustup toolchain install --no-self-update
+      - name: Fetch locked crates for the source archive
+        run: cargo fetch --locked
       - name: Verify and extract the Qt 6.12.1 MSVC SDK
         run: |
           $repo = 'https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_6121/qt6_6121_msvc2022_64/qt.qt6.6121.win64_msvc2022_64'

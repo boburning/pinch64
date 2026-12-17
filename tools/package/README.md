@@ -62,14 +62,16 @@ ICU on Linux or the Microsoft redistributables windeployqt adds on Windows.
 A Qt module's license expression covers Qt's own code; the SDK's SPDX
 document, copied to `qt-sbom/`, lists the third-party code each module
 bundles. `THIRD_PARTY.md` names the same Qt sources. The command fails if
-the SDK lacks those SPDX documents, or if a deployed shared library is not
-Qt, ICU on Linux or one of the known Microsoft files.
+the SDK lacks those SPDX documents, or if a shared library in `bin/` on
+Windows or `lib/` on Linux is not a Qt, ICU (Linux) or known Microsoft file.
 
 `--source` also writes `pinch64-<commit>-source.tar.gz` into the output
 directory. It is the same archive that `libretro.py --source` writes for the
-commit, and the corresponding source of Pinch64 for both packages. The Qt
+commit on the same host, and the corresponding source of Pinch64 for both packages. The Qt
 player builds from the unpacked archive without the network
-(`CARGO_NET_OFFLINE=true`). It does not hold the Qt sources, nor ICU's on
+(`CARGO_NET_OFFLINE=true`). Writing it runs `cargo vendor` offline, so the
+Cargo registry must hold every locked crate, as after `cargo fetch --locked`.
+It does not hold the Qt sources, nor ICU's on
 Linux; how a public distribution of the Qt package provides the Qt sources
 is the release owner's decision. See
 [Qt obligations](../../docs/DEPENDENCIES.md#native-qt-player) and

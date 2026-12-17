@@ -291,8 +291,9 @@ def sdl_component(sdl, checksums):
 
 
 def check_deployed_libraries(stage):
-    """Fail on a deployed shared library the SBOM would not describe: only Qt,
-    ICU on Linux and the Microsoft files are expected beside the player."""
+    """Fail on a shared library in bin/ (Windows) or lib/ (Linux) that is not
+    a Qt, ICU (Linux) or known Microsoft file, so the SBOM cannot silently
+    miss one. Qt's plugins and QML modules are not checked here."""
     if WINDOWS:
         found = [p for p in (stage / "bin").glob("*.dll")]
         known = [lambda n: n.startswith("Qt6"), lambda n: n in MICROSOFT_FILES]
