@@ -61,8 +61,34 @@ def native():
     return result
 
 
+def markers(ticks=187_500_000):
+    start, end = report(), report()
+    for value in (start, end):
+        session = value["session"]
+        del session["input_sha256"]
+        session["worker_pacing"]["guest_ticks"] = 375_000_000
+        session["audio_callback"]["trimmed_frames"] = 10
+    del start["session"]["worker_window"]
+    session["worker_pacing"].update(guest_ticks=375_000_000 + ticks, requests=360,
+                                    work_ns=4_300_000_000, elapsed_wait_ns=1_670_000_000,
+                                    requested_wait_ns=1_700_000_000, late_requests=12, rebases=2)
+    session["worker_run"] = {
+        "requests": 120, "late_requests": 5, "late_bursts": 2, "longest_late_burst": 4,
+        "consecutive_late": 1, "max_work_ns": 60_000_000, "max_work_request": 244,
+        "max_late_ns": 70_000_000, "max_late_request": 245,
+        "work_over_period": 4, "work_over_two_periods": 2, "work_over_four_periods": 0,
+    }
+    session["audio_producer"].update(batches=420, dropped_frames=12, recovery_silence_frames=4800)
+    session["audio_callback"].update(requests=590, short_pulls=4, low_after_pull=8,
+                                     missing_frames=200, trimmed_frames=13)
+    return start, end
+
+
+QPC = (10_000_000, 1000, 1010, 20_001_010, 20_001_020)
+
+
 class PlayerComparison(unittest.TestCase):
-    def compare(self, *reports, error=None):
+    def compare(self, *reports, error=None, qpc=None):
         with tempfile.TemporaryDirectory() as folder:
             paths = []
             for i, value in enumerate(reports):
@@ -70,7 +96,8 @@ class PlayerComparison(unittest.TestCase):
                 path.write_text(value if isinstance(value, str) else json.dumps(value), encoding="utf8")
                 paths.append(str(path))
             output = io.StringIO()
-            with patch.object(sys, "argv", ["player.py", *paths]), redirect_stdout(output):
+            args = [] if qpc is None else ["--qpc", *map(str, qpc)]
+            with patch.object(sys, "argv", ["player.py", *paths, *args]), redirect_stdout(output):
                 if error:
                     with self.assertRaisesRegex(SystemExit, error) as raised:
                         player.main()
@@ -82,6 +109,88 @@ class PlayerComparison(unittest.TestCase):
             self.assertNotIn("private", output.getvalue())
             self.assertNotIn("f" * 64, output.getvalue())
             return json.loads(output.getvalue())
+
+    def test_interval_uses_both_clock_brackets_and_only_current_run_peaks(self):
+        result = self.compare(*markers(), qpc=QPC)
+        self.assertEqual(result["guest_ticks"], 187_500_000)
+        self.assertEqual(result["elapsed_seconds"], [1.9999998, 2.0000022])
+        self.assertEqual(result["pace"], [20_000_000 / 20_000_022, 20_000_000 / 19_999_998])
+        self.assertEqual(result["relative_to_1x"], "unresolved")
+        self.assertEqual(result["worker"]["max_late_ns"], 70_000_000)
+        self.assertEqual(result["worker"]["work_ns"], 1_200_000_000)
+        self.assertEqual(result["worker"]["late_bursts"], 2)
+        self.assertEqual(result["worker"]["rebases"], 1)
+        self.assertEqual(result["audio"]["missing_frames"], 70)
+        self.assertEqual(result["audio"]["trimmed_frames"], 3)
+        self.assertEqual(result["audio"]["dropped_frames"], 12)
+        self.assertNotIn("a" * 64, json.dumps(result))
+
+    def test_pace_classification_uses_exact_integer_boundaries(self):
+        # Even when float division would round the ratio to one.
+        edge = 2**54
+        for ticks, outcome in [(edge - 1, "below"), (edge, "unresolved"),
+                               (edge + 4, "unresolved"), (edge + 5, "above")]:
+            self.assertEqual(self.compare(*markers(ticks), qpc=(93_750_000, 0, 0, edge + 2, edge + 2))
+                             ["relative_to_1x"], outcome)
+
+    def test_interval_refuses_invalid_cuts_and_inconsistent_evidence(self):
+        for qpc in [(0, *QPC[1:]), (10, 2, 1, 40, 41), (10, 1, 2, 4, 5),
+                    (10, 0, 1, 33, 32), (10, 1, 2, 11, 12)]:
+            self.compare(*markers(), qpc=qpc, error=".")
+        for key, value in [
+            ("phase", "Playing"), ("active_memory_mib", 4), ("worker_pacing.requests", 359),
+            ("worker_pacing.guest_ticks", 375_000_000), ("worker_run.requests", 119),
+            ("worker_pacing.guest_ticks", 375_000_119),
+            ("worker_run.max_late_request", 240), ("worker_run.max_work_request", 361),
+            ("worker_run.late_bursts", 0), ("worker_run.consecutive_late", 6),
+            ("worker_run.consecutive_late", 2), ("worker_run.max_work_ns", 1),
+            ("worker_run.work_over_period", 1), ("worker_run.late_requests", 6),
+            ("worker_run.max_work_ns", True), ("worker_pacing.rebases", 0),
+            ("audio_producer.batches", 300), ("audio_callback.requests", 390),
+            ("audio_callback.trimmed_frames", 9), ("audio_callback.missing_frames", 130),
+            ("audio_callback.failed_writes", 1), ("audio_callback.failed_write_frames", 1),
+            ("audio_producer.dry_restarts", 123), ("audio_producer.recovery_silence_frames", 9100),
+        ]:
+            with self.subTest(key=key):
+                a, b = markers()
+                obj = b["session"]
+                *parents, field = key.split(".")
+                for name in parents:
+                    obj = obj[name]
+                obj[field] = value
+                self.compare(a, b, qpc=QPC, error=".")
+        a, b = markers()
+        for key in ("worker_run", "worker_pacing"):
+            b["session"][key]["max_late_ns"] = 2_100_000_000
+        self.compare(a, b, qpc=QPC, error=".")
+        a, b = markers()
+        b["build"]["executable_sha256"] = "b" * 64
+        self.compare(a, b, qpc=QPC, error=".")
+        self.compare(a, a, b, qpc=QPC, error=".")
+        self.compare(a, "private", qpc=QPC, error=".")
+        a, b = markers()
+        del b["session"]["worker_run"]
+        self.compare(a, b, qpc=QPC, error="missing")
+        a, b = markers()
+        b["backend"]["guest_vulkan"]["rdram"] = "mirrored"
+        self.compare(a, b, qpc=QPC, error="same build")
+        a, b = markers()
+        for value in (a, b):
+            del value["session"]["audio_callback"]["trimmed_frames"]
+        self.compare(a, b, qpc=QPC, error="trim")
+
+    def test_on_time_run_ignores_the_prior_session_lateness(self):
+        a, b = markers()
+        s = b["session"]
+        s["worker_pacing"].update(late_requests=7, rebases=1)
+        s["worker_run"].update(late_requests=0, late_bursts=0, longest_late_burst=0,
+                               consecutive_late=0, max_late_ns=0, max_late_request=0)
+        s["worker_run"]["private"] = "private"
+        s["audio_callback"]["private"] = "private"
+        result = self.compare(a, b, qpc=QPC)
+        self.assertEqual(result["worker"]["max_late_ns"], 0)
+        self.assertEqual(result["worker"]["late_bursts"], 0)
+        self.assertEqual(result["audio"]["short_pulls"], 2)
 
     def test_repeated_samples_preserve_costs_and_independent_shortage_signals(self):
         other = report()

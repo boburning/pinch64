@@ -1303,6 +1303,98 @@ Qt omits cartridge identity and original save bytes. Keep input fingerprints
 and local reports private. A lower shortage count alone cannot establish
 smoother playback.
 
+### Measure a continuous installed Windows interval
+
+Use the [three route markers](https://github.com/boburning/pinch64/issues/1264#issuecomment-7790325417)
+and [two-clock method](https://github.com/boburning/pinch64/issues/1264#issuecomment-7776006917)
+on the owner's PC. Record a named #41 installed candidate with
+[`worker_run`](../../frontend/qt/README.md#boundaries-and-qualification) for this check.
+Keep the [earlier installed baseline](https://github.com/boburning/pinch64/issues/1264#issuecomment-7790917686)
+separate. Its session counters cannot reconstruct a run's bursts.
+
+Before each start record the revision, route, endpoints, display mode,
+normal controls, cache conditions and planned duration privately. Check for
+other workloads, including WSL. Keep the normal window focused, normal
+priority and affinity, automatic memory, reference CPU, default RSP,
+demand compilation, native resolution and 1×. Use the real unmuted playback
+device and listen throughout. Clear diagnostic overrides, including SDL disk
+or dummy audio. Neither a callback nor this check can confirm audibility.
+
+| US revision 0 | Setup and separate controls | Demanding interval |
+| --- | --- | --- |
+| Mario Kart 64 | 150 cc Mushroom Cup, Luigi Raceway. Measure the grid through the opening pack for about 15 s. | Measure sustained traffic separately from the launch burst. Continue on the road for another 6–20 s. |
+| Super Mario 64 | Castle approach or course selection as a light control. Keep first movement separate. | Traverse Bob-omb Battlefield on foot for 15–30 s. |
+| Ocarina of Time | Separate leaving the house and descending from outdoor movement. | Move through Kokiri Forest toward a hut for 10–25 s. |
+
+Use fresh processes and isolated profiles. For Mario and Zelda start from
+copies of earned cartridge progress. Leave original saves alone. Use no
+snapshot. From the repository root, run the following in Windows PowerShell.
+Use a new private report directory outside the checkout for each pair.
+Set `$seconds` before starting. Open the game normally, reach the first
+marker, pause and save **Diagnostics…** to `before.json`. Close Diagnostics.
+Leave the pause menu showing **Resume game**. Press Enter in the console
+when prompted, then return focus to the player during the five-second lead.
+
+```powershell
+. .\tools\bench\windows-lease.ps1
+. .\tools\bench\windows-interval.ps1
+$exe = Read-Host 'Full path to the installed pinch64.exe'
+$gameProfile = Read-Host 'Full path to the disposable profile'
+$reports = Read-Host 'Full path to the empty report directory'
+$seconds = 15
+Invoke-Pinch64Benchmark {
+    $before = Join-Path $reports 'before.json'
+    $after = Join-Path $reports 'after.json'
+    if (!(Test-Path -LiteralPath $reports -PathType Container) -or
+        (Test-Path -LiteralPath $before) -or (Test-Path -LiteralPath $after)) {
+        throw 'Use a fresh report pair.'
+    }
+    $player = Start-Process -FilePath $exe -ArgumentList '--profile', ('"{0}"' -f $gameProfile) -PassThru -ErrorAction Stop
+    try {
+        $null = Read-Host 'Save before.json at the first marker. Close Diagnostics. Press Enter'
+        $sample = Measure-Pinch64Interval -Player $player -Seconds $seconds
+        $null = Read-Host 'Save after.json while still paused. Press Enter'
+        $ticks = $sample.Qpc
+        python -I tools/bench/player.py $before $after --qpc @ticks
+        if ($LASTEXITCODE) { throw 'Invalid interval.' }
+        Write-Host 'Player process CPU seconds' $sample.ProcessCpuSeconds
+    } finally {
+        Write-Host 'End the session and close the player normally.'
+        $player.WaitForExit()
+    }
+}
+```
+
+The helper invokes **Resume game** and **Pause** on that player's window
+through Windows UI Automation. You play between them. Check both actions,
+visible route markers, movement, response, audio gaps and recovery, save and
+clean exit. Keep interruptions, wrong routes, hidden controls or lost focus
+as invalid trials. If the helper stops early, check the player and pause
+manually. Never pair reports from different sessions. The game, starting
+progress and session identity cannot be proven from the reports.
+
+- The five `--qpc` integers are counter frequency, resume request, enabled
+  Pause acknowledgement, pause request and enabled Resume acknowledgement.
+  Active time lies between the two inner samples and the two outer samples.
+  Widen each bound by two counter ticks before converting to seconds.
+  This excludes deliberate pauses and report collection and retains stalls.
+- Pace divides the advance in guest ticks by 93,750,000 and then by the
+  long and short wall bounds. `below` means the entire interval is below
+  1×. A bound touching or straddling 1× is `unresolved`. Investigate
+  `above` for overspeed or short-window effects. No percentage allowance.
+- The final console number is total player process CPU seconds over the
+  outer action pair, including acknowledgement overhead. Worker `work_ns`
+  measures elapsed work, including blocking. Inspect waits, cost thresholds,
+  late bursts, rebases, short pulls, missing or dropped frames, trims,
+  startup and recovery silence and failed writes separately.
+
+Repeat a short deficit on a second crossing or a longer stretch. If no
+clear failure appears, extend each demanding route to at least a minute of
+continuous representative play and repeat in a fresh process. A repeated
+deficit, audible failure or lost progress prevents a pass. Keep the save,
+exit, cold reopen and fresh-action proof alongside the route evidence.
+An accepted report pair alone cannot qualify [#1264](https://github.com/boburning/pinch64/issues/1264).
+
 ### Carry ordinary progress through a fresh process
 
 For the [first-star route](https://github.com/boburning/pinch64/issues/31#issuecomment-7732824199),
