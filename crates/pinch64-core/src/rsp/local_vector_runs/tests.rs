@@ -263,6 +263,38 @@ fn local_vector_run_leaves_branch_slot_idle_clock_and_break_on_the_raw_path() {
 }
 
 #[test]
+fn a_vector_before_break_is_local_only_when_the_pair_is_forbidden() {
+    let mut odd = load(&[0x1000_0002, 0, 0, VMUDH, BREAK]); // beq to 12
+    let mut even = load(&[0x1000_0003, 0, 0, 0, VMUDH, BREAK]); // beq to 16
+    for rsp in [&mut odd, &mut even] {
+        operands(rsp);
+        assert_eq!(rsp.cpu_clock_tick(&mut NoLocalDpc), Ok(1)); // branch
+        assert_eq!(rsp.cpu_clock_tick(&mut NoLocalDpc), Ok(1)); // slot
+        assert_eq!(rsp.cpu_clock_tick(&mut NoLocalDpc), Ok(0)); // bubble
+    }
+
+    // The odd-word target issues alone. At the even target both words
+    // belong to a full tick, so a local window must leave VMUDH untouched.
+    assert!(odd.next_issue_local());
+    assert!(!even.next_issue_local());
+    let now = GuestTime::from_ticks(35);
+    assert_eq!(
+        odd.run_local_clocks(now, 1, &mut Default::default()),
+        (1, None)
+    );
+    assert_eq!(
+        even.run_local_clocks(now, 1, &mut Default::default()),
+        (0, None)
+    );
+    assert_eq!(lanes(&odd, 3), [0xffff_ffeb, 0xffff_ffec]);
+    assert_eq!(lanes(&even, 3), [0, 0]);
+    assert_eq!(odd.cpu_clock_tick(&mut NoLocalDpc), Ok(1));
+    assert_eq!(even.cpu_clock_tick(&mut NoLocalDpc), Ok(2));
+    assert_eq!(lanes(&odd, 3), lanes(&even, 3));
+    assert!(odd.broke && even.broke);
+}
+
+#[test]
 fn local_vector_run_observes_imem_replacement_and_an_owed_retry() {
     let mut candidate = load(&[
         0x8c01_0000, // 32: lw r1, 0(r0)
@@ -366,7 +398,6 @@ fn vector_issues_match_raw_waits_from_a_ready_pipeline() {
                 clocks += 1;
             };
             assert!(candidate.issue_ready());
-            assert_eq!(candidate.vector_clocks(word), clocks);
             assert_eq!(candidate.issue_vector(word), clocks);
             assert_eq!(candidate, raw);
         }

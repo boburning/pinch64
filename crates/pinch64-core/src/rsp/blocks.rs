@@ -26,7 +26,7 @@
 //! the window.
 
 use super::Rsp;
-use crate::rsp_pipeline::Pipeline;
+use crate::rsp_pipeline::{Pipeline, vector_compute};
 use crate::rsp_vector::VectorUnit;
 use crate::sp_memory::{ImemGeneration, SpLocalMemory};
 use pinch64_native::rsp::{
@@ -406,7 +406,7 @@ impl Blocks {
 }
 
 fn arithmetic(word: u32) -> Option<Vector> {
-    if !Vector::SUPPORTED || !super::local_vector_runs::vector_compute(word) {
+    if !Vector::SUPPORTED || !vector_compute(word) {
         return None;
     }
     let product = |kind| VectorOp::Product {
@@ -578,7 +578,7 @@ impl Plan {
                 Word::Interpreted => {
                     let rs = ((word >> 21) & 31) as u8;
                     let rt = ((word >> 16) & 31) as u8;
-                    let (call, input, output) = if super::local_vector_runs::vector_compute(word) {
+                    let (call, input, output) = if vector_compute(word) {
                         (Call::Compute(VectorUnit::function(word), word), 0, 0)
                     } else if matches!(word >> 26, 0x32 | 0x3a) {
                         (Call::Transfer(word), rs, 0)

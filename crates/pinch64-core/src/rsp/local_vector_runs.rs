@@ -1,11 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use super::Rsp;
-
-pub(super) fn vector_compute(word: u32) -> bool {
-    // COP2 with the vector-compute bit set has empty scalar pipeline operands.
-    word >> 25 == 0x25
-}
+use crate::rsp_pipeline::vector_compute;
 
 fn sequential_pc(pc: u16) -> u16 {
     pc.wrapping_add(4) & Rsp::PC_MASK
@@ -42,17 +38,21 @@ impl Rsp {
                 break None;
             }
             let following = self.memory.instruction(sequential_pc(self.pc));
-            if !vector_compute(word) || self.pipeline.pair(word, self.pc, Some(following)).is_some()
+            if !vector_compute(word)
+                || (!vector_compute(following)
+                    && self.pipeline.pair(word, self.pc, Some(following)).is_some())
             {
                 break Some(word);
             }
-            let cost = self.pipeline.vector_clocks(word);
+            // Keep the advanced history only if this issue fits and succeeds.
+            let mut issued_pipeline = self.pipeline;
+            let cost = issued_pipeline.issue_vector(word);
             if clocks + cost > available || !self.vector.execute(word) {
                 // A refused vector word has made no changes. Leave its
                 // clocks and the canonical refusal/retry to the raw driver.
                 break Some(word);
             }
-            self.pipeline.issue_vector(word);
+            self.pipeline = issued_pipeline;
             clocks += cost;
             issued += 1;
             self.pc = sequential_pc(self.pc);

@@ -27,6 +27,11 @@
 //!
 //! These waits apply in that order to a whole issue, before it executes.
 
+pub(crate) fn vector_compute(word: u32) -> bool {
+    // COP2 with the vector-compute bit set has empty scalar pipeline operands.
+    word >> 25 == 0x25
+}
+
 /// The pipeline-relevant fields of one instruction word.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 struct Operands {
@@ -78,7 +83,7 @@ impl Operands {
                 4 => Self::moves(1 << rt, 0),
                 _ => none,
             },
-            0x12 if rs & 16 != 0 => Self::compute(word),
+            0x12 if vector_compute(word) => Self::compute(word),
             0x12 => {
                 let control = 1 << (rd & 3);
                 match rs {
@@ -195,14 +200,17 @@ impl Operands {
         }
     }
 
-    /// Whether `second` issues in the same clock as `self`.
-    fn pairs_with(&self, second: &Self) -> bool {
+    /// Decode a potential partner only when it can use the other unit.
+    fn decode_partner(&self, word: u32) -> Option<Self> {
+        if self.branch || self.vector == vector_compute(word) {
+            return None;
+        }
+        let second = Self::decode(word);
         let written = self.vector_writes;
-        !self.branch
-            && self.vector != second.vector
-            && written & (second.vector_reads | second.vector_writes) == 0
+        (written & (second.vector_reads | second.vector_writes) == 0
             && self.control_writes & (second.control_reads | second.control_writes) == 0
-            && !((self.nop_group || !second.nop_group) && written & second.fake_reads != 0)
+            && !((self.nop_group || !second.nop_group) && written & second.fake_reads != 0))
+            .then_some(second)
     }
 
     /// The operands a pair waits on. Only the SU half has scalar operands.
@@ -335,12 +343,15 @@ impl Pipeline {
     /// after it if it may pair.
     pub(crate) fn pair(&self, word: u32, pc: u16, next: Option<u32>) -> Option<u32> {
         let next = next?;
+        self.partner(&Operands::decode(word), pc, next)
+            .map(|_| next)
+    }
+
+    fn partner(&self, first: &Operands, pc: u16, next: u32) -> Option<Operands> {
         if self.second || self.after_branch || (self.after_taken && pc & 4 != 0) {
             return None;
         }
-        Operands::decode(word)
-            .pairs_with(&Operands::decode(next))
-            .then_some(next)
+        first.decode_partner(next)
     }
 
     /// Prepare one CPU-clocked issue of `word` at `pc`. `next` is the
@@ -379,7 +390,7 @@ impl Pipeline {
             return None;
         }
         let first = Operands::decode(word);
-        let paired = self.pair(word, pc, next).map(Operands::decode);
+        let paired = next.and_then(|next| self.partner(&first, pc, next));
         let mut previous = self.previous;
         // Both words of a pair wait together.
         let cycles = Self::wait(
@@ -425,8 +436,8 @@ impl Pipeline {
     /// the clocks it takes, including any wait.
     pub(crate) fn issue_vector(&mut self, word: u32) -> u64 {
         debug_assert!(self.issue_ready());
-        let operands = Operands::decode(word);
-        debug_assert!(operands.vector);
+        debug_assert!(vector_compute(word));
+        let operands = Operands::compute(word);
         let cycles = Self::wait(&mut self.previous, &operands);
         Self::advance(
             &mut self.previous,
@@ -438,13 +449,6 @@ impl Pipeline {
         self.after_taken = false;
         self.after_branch = false;
         1 + u64::from(cycles)
-    }
-
-    /// The clocks `word` would take from a ready pipeline, including any
-    /// wait.
-    pub(crate) fn vector_clocks(&self, word: u32) -> u64 {
-        let mut previous = self.previous;
-        1 + u64::from(Self::wait(&mut previous, &Operands::decode(word)))
     }
 
     /// Halting drops idle cycles that would elapse while halted, and an
