@@ -771,10 +771,11 @@ def render_revision(revision, show_edition):
 
 
 def render_history(entry):
-    """List dated checks newest first, naming where a rerun changed the outcome.
+    """List dated checks newest first, noting compared checks with the other outcome.
 
-    Only a rerun of a check on the same edition is compared, and the line
-    links the earlier check so a reader can see what was rerun.
+    `compared_with` can link a rerun or a related check, so the line only
+    names and links the compared check on the same edition; the reader
+    judges whether the objectives match.
     """
     observations, revision_of = [], {}
     for number, revision in enumerate(entry["revisions"]):
@@ -806,8 +807,7 @@ def render_history(entry):
                 worked = recorded == "passed"
                 earlier_link = f'<a href="#observation-{escape(earlier["id"])}">{escape(earlier["id"])}</a>'
                 change = (f'<span class="history-change" data-tone="{"good" if worked else "warn"}">'
-                          f'{"Worked" if worked else "Failed"}; the check it reruns, {earlier_link}, '
-                          f'{"failed" if worked else "worked"}.</span>')
+                          f'Compared with {earlier_link}, which {"failed" if worked else "worked"}.</span>')
             checks.append(
                 f'<li><span class="history-outcome" data-outcome="{escape(recorded)}">{escape(outcome)}</span>'
                 f'<span class="history-level">&nbsp;· {escape(item["level"] or "No level established")}</span>'
