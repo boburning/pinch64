@@ -1986,8 +1986,9 @@ PClock](https://n64brew.dev/wiki/VR4300?oldid=5928) and [RSP's 62.5 MHz
 clock](https://n64brew.dev/wiki/Reality_Signal_Processor?oldid=4813). A guest
 tick is one nominal PClock. A CPU retirement takes one tick, the CPU stalls
 below add ticks in which nothing retires, and at most one RSP issue,
-a single instruction or a scalar/vector pair, falls on each tick. CPU accesses and the existing device advances,
-including SP DMA, precede the RSP tick. HALT suppresses issue without changing
+a single instruction or a scalar/vector pair, falls on each tick. CPU
+accesses and the existing device advances, including SP DMA, precede the
+RSP tick. HALT suppresses issue without changing
 the phase. BREAK or self-halt settles RSP state before the next CPU boundary.
 If the RSP instruction is unsupported, the CPU retirement remains committed.
 The run reports the IMEM PC and word and preserves the pending tick for
@@ -2878,7 +2879,8 @@ Integer IR continues to step one CPU tick at a time.
 Inside that service or a cached CPU wait, the RSP can repeat a
 [busy poll](../crates/pinch64-core/src/rsp.rs) while its code and
 the busy bit are stable. Start at MFC0 of SP_DMA_BUSY into a nonzero
-register with an empty pipeline and single-step off. Check the live
+register with no history, wait or owed word in the pipeline and
+single-step off. A lap sets the flag its last issue leaves. Check the live
 IMEM words for BNE of that register against zero in one of two loops.
 
 - Outside a slot, BNE returns to the read and has a NOP slot.
@@ -2953,6 +2955,7 @@ memory and RSP state. They include MFC0 from SP registers 0–7, including
 the semaphore test and set, and MTC0 to the two DMA address registers and
 the semaphore. Length writes start DMA and status writes can halt or
 signal, so both require a full tick, as do all DPC moves and BREAK.
+A local word that pairs with one of these also waits for that full tick.
 
 A CPU read of SP_STATUS, including through a mirror, sees the same bits
 throughout a lead. No local issue can change HALT, BROKE, DMA state,
@@ -2978,10 +2981,13 @@ pipeline waits use ticks without issuing:
   the next PC issue together, in either order, when the second neither
   reads nor writes a vector register or vector control flag that the
   first writes. SU covers scalar work, loads, stores, LWC2/SWC2 and the
-  COP0/COP2 moves. A VNOP after MTC2 or LTV, and VMOV, VRCP or VRSQ
-  after a write to their VS register, are false conflicts. A branch
-  never starts a pair, but can complete one. A delay slot issues alone,
-  as does the first issue after a taken slot when its PC is an odd word.
+  COP0/COP2 moves. Two false conflicts also prevent a pair: a VNOP after
+  an MTC2 or LTV that writes the register in VNOP's VD field, and VMOV
+  or any VRCP or VRSQ variant after a write to the register in its VS
+  field. A branch, jump or BREAK never starts a pair, but can complete
+  one, and the next issue is alone: a delay slot, or after BREAK the
+  first issue of the next task, even across a halt or a new SP_PC. So
+  is the first issue after a taken slot when its PC is an odd word.
 - A result from a scalar load, MFC0, MFC2 or CFC2 delays an instruction
   that reads it by two ticks when it issues in the next cycle, and by
   one tick when it issues one cycle later. Interlock and idle cycles
@@ -2999,11 +3005,11 @@ the first stays committed and the retry issues only the second, in the
 same tick. Single-step issues one instruction. Idle ticks and an owed
 second instruction are dropped when the RSP halts, and a new SP_PC
 restarts the wait. The issue history, the idle count, the wait-paid,
-owed-second and after-taken-slot flags, and the taken-slot flag are
-guest state: when any of them is set, the digest appends `SPPL`, a
-zero, three stages of a load flag, a 32-bit late GPR mask and a 32-bit
-vector-write mask, then the idle count, the four flags in that order,
-with big-endian masks.
+owed-second, after-taken-slot and after-branch flags, and the
+taken-slot flag are guest state: when any of them is set, the digest
+appends `SPPL`, a zero, three stages of a load flag, a 32-bit late GPR
+mask and a 32-bit vector-write mask, then the idle count and the five
+flags in that order, with big-endian masks.
 The manual test driver counts instructions and keeps no history. These
 rules follow the
 pinned ares [pairing check and pipeline](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/rsp/rsp.hpp#L154-L261),
@@ -3011,8 +3017,9 @@ pinned ares [pairing check and pipeline](https://github.com/ares-emulator/ares/b
 [issue loop and branch epilogue](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/rsp/rsp.cpp#L49-L104).
 Ares runs the second instruction of a pair after a self-halting MTC0
 as well. Pinch64 follows it. Pinch64 charges a wait before the issue,
-where ares charges it after; only the order against CPU accesses in the
-same tick differs, and no console evidence separates the two.
+where ares charges it after, so the waiting instruction's effects reach
+the CPU up to three RSP clocks later than in ares. Total clocks are the
+same, and no console evidence separates the two.
 
 Accu64 RVI1 console captures confirm the pairing and vector waits. Its
 twelve [resident loop bodies](https://github.com/rcombs/Accu64/blob/2546d50423723e879ed77f3d6879a3136830b1e9/src/fixture_rsp_vector_issue.S)

@@ -475,6 +475,7 @@ impl Rsp {
     }
 
     /// The words this tick issued: none for a pipeline wait, two for a pair.
+    /// The retry of a refused second word also counts the pair's first.
     // Keep IMEM fetch out of the CPU loop when the RSP is inactive.
     #[inline(never)]
     pub(crate) fn cpu_clock_tick(&mut self, dpc: &mut dyn DpcPort) -> Result<u64, ExecutionExit> {
@@ -548,9 +549,9 @@ impl Rsp {
             }
             _ => return None,
         };
-        // A lap ends after the read, the branch and its slot. Only a lap
-        // that ends at the read follows a taken slot.
-        self.pipeline.settle_after_taken(!self.taken_slot);
+        // A lap ends at the read outside a slot after the taken slot, or
+        // at the read in the slot after the branch.
+        self.pipeline.settle_after(!self.taken_slot);
         self.write_register(r as usize, 1);
         Some(covered)
     }
@@ -563,13 +564,14 @@ impl Rsp {
         // An interlock or a taken branch's idle cycle uses this tick.
         self.publication_owed = false;
         let next = self.pair_candidate();
+        // A refused second word left its committed first word uncounted.
+        let mut words = 1 + u64::from(self.pipeline.owes_second());
         let Some(mut issued) = self.pipeline.prepare(word, self.pc, next, self.taken_slot) else {
             self.clock = ExecutionClock::CpuRetirement {
                 tick_pending: false,
             };
             return Ok(0);
         };
-        let mut words = 1;
         let mut result = self.step(word, dpc);
         if result.is_ok() && issued.owes_second() {
             // The pair's second word issues in this tick. Commit the first,

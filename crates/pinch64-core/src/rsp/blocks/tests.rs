@@ -1556,3 +1556,75 @@ fn a_restored_imem_runs_its_own_block() {
     assert_eq!(rsp.registers[1..3], [1, 2]);
     assert_eq!(blocks.stats().builds, 2);
 }
+
+/// Load `words` from IMEM 0 and start at `pc` on the CPU clock.
+fn loaded(words: &[u32], pc: u16) -> Rsp {
+    let mut rsp = Rsp::default();
+    for (index, &word) in words.iter().enumerate() {
+        let address = PhysicalAddress(0x0400_1000 + 4 * index as u32);
+        assert!(rsp.write_local_word(address, word));
+    }
+    rsp.pc = pc;
+    rsp.enable_cpu_clock();
+    assert!(rsp.write_reg(PhysicalAddress(0x0404_0010), 1));
+    rsp
+}
+
+/// Run one local window from `start` with `blocks` and without, and
+/// require the same result and state.
+fn same_window(start: &Rsp, blocks: &mut Blocks, ticks: u64, limit: u64) -> Rsp {
+    let mut raw = start.clone();
+    let mut candidate = start.clone();
+    let time = GuestTime::from_ticks(ticks);
+    let expected = raw.run_local_clocks_mode::<false>(time, limit, &mut Blocks::interpreter());
+    assert_eq!(candidate.run_local_clocks(time, limit, blocks), expected);
+    assert_eq!(
+        digest(&candidate),
+        digest(&raw),
+        "phase {ticks}, limit {limit}"
+    );
+    candidate
+}
+
+const ADDIU_4: u32 = 0x2484_0001; // addiu r4, r4, 1
+
+#[test]
+fn a_full_block_leaves_out_a_last_word_that_pairs_after_it() {
+    // Words 45 and 46 pair inside the block. Word 47, the last a block
+    // can hold, pairs with word 48 outside it.
+    let mut words = vec![ADDIU_4; 46];
+    words.extend([0x4a02_096c, 0x4a04_19ac, ADDIU_4, BREAK]); // vxor v5; vxor v6
+    let start = loaded(&words, 0);
+    let mut blocks = enabled();
+    for ticks in 0..3 {
+        for limit in 66..=72 {
+            same_window(&start, &mut blocks, ticks, limit);
+        }
+        let rsp = same_window(&start, &mut blocks, ticks, 200);
+        assert_eq!(rsp.registers[4], 47);
+        assert_eq!(rsp.pc, 49 * 4);
+    }
+    assert!(blocks.stats().runs > 0);
+}
+
+#[test]
+fn a_block_entry_tells_apart_pending_vector_writes() {
+    let words = [
+        VMUDH,       // 0: v3, paired with the next word
+        ADDIU_4,     // 4
+        ADDIU_4,     // 8: a block starts here
+        0x4a01_19d0, // 12: vadd v7, v3, v1, waits for v3 after VMUDH
+        ADDIU_4,     // 16
+        BREAK,       // 20
+    ];
+    let mut blocks = enabled();
+    // Build and run the block at 8 from an empty pipeline first.
+    let direct = same_window(&loaded(&words, 8), &mut blocks, 0, 40);
+    assert_eq!(direct.pc, 20);
+    let runs = blocks.stats().runs;
+    assert!(runs > 0);
+    // Reaching 8 after VMUDH must not reuse that entry's timing.
+    let after_vmudh = same_window(&loaded(&words, 0), &mut blocks, 0, 40);
+    assert_eq!(after_vmudh.pc, 20);
+    assert!(blocks.stats().runs > runs);
+}

@@ -173,8 +173,9 @@ the differential and session tests. `PINCH64_NATIVE_RSP` set to exactly `0` or
   window or after falling back to the interpreter, vector runs keep
   their batching path so short windows do not compile many overlapping
   suffixes. A vector run charges each word's vector-register wait and
-  stops before a word that would pair with the scalar word after it. COP0 cannot start a block. Inside one, including its delay
-  slot, a canonical MFC0 from SP_STATUS reads a scalar input to generated
+  stops before a word that would pair with the scalar word after it.
+  COP0 cannot start a block. Inside one, including its delay slot, a
+  canonical MFC0 from SP_STATUS reads a scalar input to generated
   code. A block stops before other COP0 moves, BREAK, a refused word or a
   branch whose delay slot it cannot carry. The interpreter runs that word.
 - **Timing.** Blocks run only in local windows (`Rsp::run_local_clocks`),

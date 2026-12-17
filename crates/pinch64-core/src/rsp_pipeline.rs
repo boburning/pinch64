@@ -11,8 +11,9 @@
 //! - One scalar-unit (SU) and one vector-unit (VU) instruction issue in
 //!   the same clock when the second neither reads nor writes a vector
 //!   register or vector control register that the first writes. A branch
-//!   never starts a pair, its delay slot issues alone, and so does the
-//!   first instruction at an odd-word target after a taken delay slot.
+//!   or BREAK never starts a pair, the next issue after one is alone, and
+//!   so is the first instruction at an odd-word target after a taken
+//!   delay slot.
 //! - A scalar load, MFC0, MFC2 or CFC2 result reaches a dependent
 //!   instruction two cycles late when that instruction follows it
 //!   directly, and one cycle late with one instruction between them.
@@ -262,6 +263,9 @@ pub(crate) struct Pipeline {
     second: bool,
     /// The last issue was a taken branch's delay slot.
     after_taken: bool,
+    /// The last issue held a branch, jump or BREAK, so the next issues
+    /// alone. Only a later issue clears it, not a halt or a new PC.
+    after_branch: bool,
 }
 
 impl Pipeline {
@@ -275,11 +279,13 @@ impl Pipeline {
             paid,
             second,
             after_taken,
+            after_branch,
         } = *self;
         let flags = u32::from(idle)
             | u32::from(paid) << 2
             | u32::from(second) << 3
-            | u32::from(after_taken) << 4;
+            | u32::from(after_taken) << 4
+            | u32::from(after_branch) << 5;
         let scalar = u32::from_ne_bytes([
             flags as u8,
             first.scalar.0,
@@ -329,7 +335,7 @@ impl Pipeline {
     /// after it if it may pair.
     pub(crate) fn pair(&self, word: u32, pc: u16, next: Option<u32>) -> Option<u32> {
         let next = next?;
-        if self.second || (self.after_taken && pc & 4 != 0) {
+        if self.second || self.after_branch || (self.after_taken && pc & 4 != 0) {
             return None;
         }
         Operands::decode(word)
@@ -364,6 +370,7 @@ impl Pipeline {
             return Some(Self {
                 previous,
                 second: false,
+                after_branch: operands.branch,
                 ..*self
             });
         }
@@ -399,6 +406,7 @@ impl Pipeline {
             paid: false,
             second: paired.is_some(),
             after_taken: taken_slot,
+            after_branch: first.branch,
         })
     }
 
@@ -428,6 +436,7 @@ impl Pipeline {
             },
         );
         self.after_taken = false;
+        self.after_branch = false;
         1 + u64::from(cycles)
     }
 
@@ -455,19 +464,23 @@ impl Pipeline {
         *self == Self::default()
     }
 
-    /// Whether only the taken-slot flag can differ from an empty pipeline.
+    /// Whether only the flags left by the last issue can differ from an
+    /// empty pipeline.
     pub(crate) fn settled(&self) -> bool {
         Self {
             after_taken: false,
+            after_branch: false,
             ..*self
         }
         .is_idle()
     }
 
-    /// Settle to an empty history after a taken delay slot.
-    pub(crate) fn settle_after_taken(&mut self, after_taken: bool) {
+    /// Settle to an empty history after the last issue of a busy-poll lap:
+    /// a taken delay slot, or the branch back to a read in its slot.
+    pub(crate) fn settle_after(&mut self, taken_slot: bool) {
         *self = Self {
-            after_taken,
+            after_taken: taken_slot,
+            after_branch: !taken_slot,
             ..Self::default()
         };
     }
@@ -483,6 +496,7 @@ impl Pipeline {
             u8::from(self.paid),
             u8::from(self.second),
             u8::from(self.after_taken),
+            u8::from(self.after_branch),
         ]);
     }
 }
@@ -574,7 +588,7 @@ mod tests {
                 1, 0, 0, 0, 2, 0, 0, 0, 0, // lw $1
                 1, 0, 0, 0, 0, 0, 0, 0, 0, // lw $0
                 1, 0x80, 0, 0, 0, 0, 0, 0, 0, // lw $31
-                1, 1, 0, 0, // one idle clock left, wait already charged
+                1, 1, 0, 0, 0, // one idle clock left, wait already charged
             ]
         );
     }
@@ -860,16 +874,37 @@ mod tests {
         first.encode(&mut bytes);
         // Until it issues, the second word adds nothing to the history.
         assert_eq!(bytes[..9], [0; 9]);
-        assert_eq!(bytes[27..], [0, 0, 1, 0]);
+        assert_eq!(bytes[27..], [0, 0, 1, 0, 0]);
         let mut bytes = Vec::new();
         pipeline.encode(&mut bytes);
         assert_eq!(bytes[..9], [0, 0, 0, 0, 0, 0, 0, 0, 0x20]);
         // Halting or a new PC drops the owed word.
-        for mut stopped in [first, first] {
-            stopped.halt();
-            assert!(!stopped.owes_second());
-        }
+        let mut halted = first;
+        halted.halt();
+        assert!(!halted.owes_second());
         first.restart();
         assert!(!first.owes_second());
+    }
+
+    #[test]
+    fn the_issue_after_a_branch_or_break_is_alone_even_after_a_halt() {
+        const BREAK: u32 = 0x0000_000d;
+        let mut pipeline = Pipeline::default();
+        // VADD pairs with BREAK, which completes the pair.
+        assert_eq!(clocks(&mut pipeline, 0, &[VADD_7_1_2, BREAK]), 1);
+        pipeline.halt();
+        pipeline.restart();
+        assert_eq!(pipeline.pair(ADDIU_4, 0, Some(VXOR_5_1_2)), None);
+        assert_eq!(clocks(&mut pipeline, 0, &[ADDIU_4, VXOR_5_1_2]), 2);
+        assert_eq!(
+            pipeline.pair(ADDIU_4, 0, Some(VXOR_5_1_2)),
+            Some(VXOR_5_1_2)
+        );
+        // A branch alone sets it too, and its delay slot clears it.
+        let mut pipeline = Pipeline::default();
+        assert_eq!(issue(&mut pipeline, BNEZ_3, false), 0);
+        assert_eq!(pipeline.pair(VXOR_5_1_2, 0, Some(ADDIU_4)), None);
+        assert_eq!(issue(&mut pipeline, NOP, false), 0);
+        assert_eq!(pipeline.pair(VXOR_5_1_2, 0, Some(ADDIU_4)), Some(ADDIU_4));
     }
 }

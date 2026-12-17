@@ -300,7 +300,8 @@ fn local_vector_run_observes_imem_replacement_and_an_owed_retry() {
         assert_eq!(rsp.pc, 16);
         assert!(rsp.cpu_clock_tick_pending());
         assert!(rsp.write_local_word(PhysicalAddress(0x0402_1010), VSAW_MID));
-        assert_eq!(rsp.cpu_clock_tick(&mut NoLocalDpc), Ok(1));
+        // The retried second word also counts VMADH, committed but unreported.
+        assert_eq!(rsp.cpu_clock_tick(&mut NoLocalDpc), Ok(2));
         assert_eq!(rsp.pc, 20);
         assert!(!rsp.cpu_clock_tick_pending());
         assert_eq!(lanes(rsp, 4), [42, 0xffff_ff88]);
