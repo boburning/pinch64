@@ -186,7 +186,7 @@ The selection there is derived, not logged.
 | 256-invocation workgroups (`IncoherentPageSize / 4`) for `masked_rdram_resolve` and `clear_write_mask` | Required on the mirror path only; **above** the Vulkan minimum of 128 for invocations and for `maxComputeWorkGroupSize[0]`, and not tested before use | Mirrored, non-coherent RDRAM | Met (1,024), forced-mirror run passes | Met (1,024 × 1,024 × 1,024) |
 | Uniform texel buffers of `R8_UINT`, `R16G16B16A16_UINT` and `R32G32B32A32_SINT`, up to 32,768 elements. Storage, sampled and attachment images of `R8G8B8A8_UINT`. Sampled, filtered, blit and attachment images of `R8G8B8A8_UNORM`, with an sRGB view | Required; Vulkan's mandatory format support covers each use | Blender divider and gamma lookup tables, span setup, VI passes | Met | Met |
 | One queue family with graphics and compute | Required for VI drawing. With a frontend's surface, Granite skips graphics families that cannot present to it. The libretro shim returns this queue to the frontend as both render and presentation queue | Shim and Granite context | One family, one queue | Family 0 (8 queues, present) |
-| A compute queue outside the graphics family, and a transfer queue | Optional. RDP compute and VI's VRAM fetch record on Granite's async-compute queue: a compute-only family when one exists, otherwise another or the same queue of the graphics family. Transfer falls back to that compute queue | Granite queue selection | Shares the single queue | Compute family 1, transfer family 2 |
+| A compute queue outside the graphics family, and a transfer queue | Optional. RDP compute and VI's VRAM fetch record on Granite's async-compute queue: a compute-only family when one exists, otherwise another or the same queue of the graphics family. Transfer falls back to a spare compute-only queue, then to that compute queue | Granite queue selection | Shares the single queue | Compute family 1, transfer family 2 |
 | `shaderInt8` and `shaderInt16` small arithmetic | Optional. The tested equivalent is the 32-bit path. paraLLEl-RDP turns it off on the AMD proprietary and open-source drivers, RADV, NVIDIA, Intel Windows and Qualcomm drivers unless `PARALLEL_RDP_SMALL_TYPES` forces it | `SMALL_TYPES` variants | **On** (logged) | **Off**: the AMD proprietary driver is listed, although it reports both features |
 | Subgroup tile binning | Optional. The tested equivalent is the 32-lane binning variant. It needs basic, vote, ballot and arithmetic operations in compute, `computeFullSubgroups`, a subgroup size of 64 or less, and a size range that Granite can pin to between 32 and that size (or a required size for compute) | `SUBGROUP` variants of `tile_binning_combined` | **Off**: fixed subgroup size 8 | **On** (derived): sizes 32–64, full subgroups |
 | Subgroup depth blend | Optional, and only with super-sampled readback | `SUBGROUP` variants of `depth_blend` and `ubershader` | Off at native scale | Off at native scale |
@@ -201,8 +201,8 @@ one shared queue and separate compute and transfer families, and import and
 mirror. Untested cases stay unclaimed: small arithmetic with subgroup
 binning, the diagnostic ubershader (never run), super-sampled depth blend
 (unreachable at 1×) and any other driver. The support check does not refuse
-a device below 16 storage buffers per stage or below 256 compute
-invocations; such a device would be used outside its limits at pipeline
+a device below 16 storage buffers per stage, or one that cannot run the
+mirror path's 256-invocation workgroups; such a device would be used outside its limits at pipeline
 creation. No measured device is near either limit, and no unsupported-device
 result has been observed.
 
