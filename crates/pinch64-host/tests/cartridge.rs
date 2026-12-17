@@ -3073,7 +3073,7 @@ mod rendered {
     }
 
     /// Poll MI_INTR.DP, then clear the DP interrupt through MI_MODE, so that
-    /// a later fill raises it again.
+    /// the next wait observes a later fill.
     const WAIT_FOR_DP: [u32; 7] = [
         0x3c08_a430, // lui t0, MI
         0x8d09_0008, // poll MI_INTR.DP
@@ -3177,7 +3177,7 @@ mod rendered {
         guest.code.extend(WAIT_FOR_DP);
         guest.code.extend(si_copy(FB, 0x10)); // SI_PIF_AD_WR64B: RDRAM to PIF RAM
         guest.code.push(0x3c08_a000); // lui t0, uncached RDRAM
-        guest.code.extend(store(RDP_LIST + 28, SECOND)); // SET_FILL_COLOR
+        guest.code.extend(store(RDP_LIST + 28, SECOND)); // word 7 of `fill`'s list: SET_FILL_COLOR data
         guest.code.extend(&submit);
         guest.code.extend(WAIT_FOR_DP);
         guest.code.extend(si_copy(FB + 64, 0x04)); // SI_PIF_AD_RD64B: PIF RAM to RDRAM
