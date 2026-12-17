@@ -3541,8 +3541,21 @@ sudo mount -t tmpfs -o "size=256k,mode=0700,uid=$(id -u),gid=$(id -g)" tmpfs /mn
 PINCH64_SMALL_TMPFS=/mnt/p64-small cargo test -p pinch64-host --test full_disk -- --ignored
 ```
 
-Errors reported only by fsync and removed media are not exercised. They
-need a block-level fault device.
+Errors that only fsync reports, as failing or removed media would, are
+checked by `crates/pinch64-host/tests/sync_failure.rs` on Linux. Each case
+reruns the test binary under a small `LD_PRELOAD` library, compiled with the
+system C compiler (`CC`, default `cc`), that makes `fsync` fail with EIO for
+one path. A failed flush of the stage or of the recovery copy must return
+`BeforeReplacement` and leave the committed save, the earlier recovery copy
+and no `.partial` file. A failed directory sync after the rename must return
+`DirectorySync`. A fresh process must then read the new save and both
+recovery copies complete, and a retry of the same bytes must commit. CI runs
+it with the workspace tests. A block-level fault device would also cover
+errors the kernel reports through other calls. Locally:
+
+```sh
+cargo test -p pinch64-host --test sync_failure
+```
 
 ### Ordinary-save recovery journey
 
