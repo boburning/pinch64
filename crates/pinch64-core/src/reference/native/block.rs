@@ -753,7 +753,7 @@ fn discover(
     // pending in the source register. Only take that pair when the ALU
     // overwrites it. Keep other pairs on the ordinary writeback path.
     if let Some(reg) = count_register
-        && cpu_stall::GprRead::Cop0.interlocks(words[1], reg)
+        && cpu_stall::GprRead::Count.interlocks(words[1], reg)
         && !matches!(steps[1], Step::Write { output, .. } if output == reg)
     {
         return None;

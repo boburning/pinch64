@@ -380,6 +380,20 @@ fn cached_call_poll_counts_annuls_and_interlocks_and_matches_scalar_steps() {
     assert!(candidate.idle_ticks_skipped() >= CALL_RETIRED);
 }
 
+fn check_unmasked_store(m: &Machine) {
+    // Apply the pending-line Status rule to IM7. The store at word 17
+    // issues before delivery. A second Status write at word 18 cannot.
+    let line = m.dcache.as_ref().unwrap().hit(ADDRESS, DATA).unwrap();
+    assert_eq!(
+        u32::from_be_bytes(line.read(PhysicalAddress(DATA.0 + 4))),
+        0x8001
+    );
+    assert_eq!(
+        m.cop0.as_ref().unwrap().epc,
+        VirtualAddress(LOOP_PC.0 + 18 * 4)
+    );
+}
+
 #[test]
 fn cached_call_poll_leaves_compare_during_masking_for_delivery_on_restore() {
     let mut candidate = warm_call_poll(0x8001);
@@ -393,14 +407,11 @@ fn cached_call_poll_leaves_compare_during_masking_for_delivery_on_restore() {
     let mut control = copy(&candidate);
     let expected = RunReport {
         exit: ExecutionExit::InterruptDelivered,
-        retired: 12 * CALL_RETIRED + 14,
+        retired: 12 * CALL_RETIRED + 15,
     };
     assert_eq!(control.run_integer_ir(budget(500)).run, expected);
-    assert_eq!(control.cpu.time.ticks(), start + 12 * CALL_CLOCKS + 20);
-    assert_eq!(
-        control.cop0.as_ref().unwrap().epc,
-        VirtualAddress(LOOP_PC.0 + 17 * 4)
-    );
+    assert_eq!(control.cpu.time.ticks(), start + 12 * CALL_CLOCKS + 21);
+    check_unmasked_store(&control);
     check_run(&mut candidate, budget(500), expected);
     assert_eq!(candidate.state_digest(), control.state_digest());
     assert!(candidate.idle_ticks_skipped() >= CALL_RETIRED);
@@ -444,14 +455,11 @@ fn cached_call_poll_cannot_cover_a_temporary_interrupt_enable() {
     let mut control = copy(&m);
     let expected = RunReport {
         exit: ExecutionExit::InterruptDelivered,
-        retired: 14,
+        retired: 15,
     };
     check_run(&mut m, budget(500), expected);
     assert_eq!(control.run_integer_ir(budget(500)).run, expected);
-    assert_eq!(
-        m.cop0.as_ref().unwrap().epc,
-        VirtualAddress(LOOP_PC.0 + 17 * 4)
-    );
+    check_unmasked_store(&m);
     assert_eq!(m.state_digest(), control.state_digest());
     assert_eq!(m.idle_ticks_skipped(), 0);
 }

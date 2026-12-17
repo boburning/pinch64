@@ -21,9 +21,9 @@
 //!
 //! Command fetch runs to END within the register write that allows it;
 //! only the address DPC_CURRENT reports trails it.
-//! Each framed command then takes a fixed command time, and 16-bit texture
-//! uploads their service, after the work before it. SyncFull raises MI.DP
-//! after its own time and a fixed drain (see [`texture`]). PIPE_BUSY and
+//! Commands issue in sequence. PipeSync, ordinary fill-cycle rectangles
+//! ([`fill`]) and 16-bit texture uploads take additional time. SyncFull
+//! raises MI.DP after its own time and a fixed drain (see [`texture`]). PIPE_BUSY and
 //! START_GCLK span from the start of a transfer, even an empty one, until
 //! SyncFull completes. TMEM_BUSY and DPC_TMEM follow a window around each
 //! modeled 16-bit upload (see [`tmem`]). DMA_BUSY and CBUF_READY follow
@@ -91,6 +91,7 @@
 //! publishes. Guest observations stay in the same order.
 
 mod command;
+mod fill;
 mod intake;
 mod texture;
 mod tmem;
@@ -522,8 +523,10 @@ pub(crate) struct Dpc {
     shown_current: u32,
     /// Fetched doublewords still on their way to DPC_CURRENT, in order.
     intakes: std::collections::VecDeque<intake::Intake>,
-    /// The earliest tick the next command fetch may begin.
+    /// The earliest tick a fresh command buffer group may begin.
     intake_free: u64,
+    /// Doublewords in a partial group that an END extension can still fill.
+    intake_used: u8,
     /// TMEM_BUSY intervals that have not ended yet, in order.
     tmem: std::collections::VecDeque<tmem::Busy>,
     /// DPC_TMEM from intervals already folded out of `tmem`.
@@ -862,6 +865,12 @@ impl Dpc {
                 doubleword.consumed = Some(start);
             }
         }
+        // A late refill or the CMD_BUSY tail may exceed guest time even
+        // when the commands themselves finish in time. Check before any
+        // publication decision or guest-visible change.
+        let Some(intake) = self.plan_intake(&fetched, time.ticks(), &plan, cursor.current) else {
+            return false;
+        };
         let rdram_access = plan.rdram_access;
         if rdram_access && self.output == RdpOutput::Unavailable {
             return false;
@@ -970,9 +979,10 @@ impl Dpc {
         self.xbus = xbus;
         self.freeze = freeze;
         self.flush = flush;
-        let arrivals = self.schedule_intake(&fetched, time.ticks(), plan.through, cursor.current);
-        if let Some((first, framed)) = arrivals {
-            self.extend_cmd(command::busy(first, framed, plan.cmd_through));
+        self.commit_intake(intake, time.ticks());
+        // Even an empty or frozen new transfer ends the preceding group.
+        if starts && transfers == 0 {
+            self.intake_used = 0;
         }
         self.load_through = plan.through;
         self.syncs.extend(plan.syncs);
@@ -1271,10 +1281,10 @@ impl crate::Machine {
     #[cfg(feature = "rdp-output-window")]
     pub fn can_extend_pending_draw(&self) -> bool {
         // A transfer can finish on the tick that submitted this draw.
-        // Complete the latched CPU read through ordinary service first.
+        // Use ordinary issue for a latched read or interrupt successor.
         if self
             .cpu_stall
-            .is_some_and(|stall| stall.dmem_read.is_some())
+            .is_some_and(|stall| stall.dmem_read.is_some() || stall.interrupt_delay)
         {
             return false;
         }

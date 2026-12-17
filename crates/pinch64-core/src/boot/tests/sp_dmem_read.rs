@@ -302,6 +302,133 @@ fn a_timer_interrupt_during_a_slot_waits_for_its_load() {
 }
 
 #[test]
+fn the_successor_of_a_cause_write_waits_for_its_dmem_grant() {
+    let mut m = stall_probe(CACHED_CODE, &[0, 0, 0x408b_6800, LW, 0]); // mtc0 t3, Cause
+    assert_eq!(run_probe(&mut m, 2).retired, 2);
+    m.cpu.gpr[8] = 0xffff_ffff_a400_043c;
+    m.cpu.gpr[9] = 17;
+    m.cpu.gpr[11] = 0x100;
+    m.cop0.as_mut().unwrap().status = 0x101;
+    m.ram[0x203c..0x2040].copy_from_slice(&0x89ab_cdef_u32.to_be_bytes());
+    transfer(&mut m, 0x2000, 0x400, 63, 8);
+    // The write at +23 places the load at the first beat (+25).
+    m.cpu_stall.as_mut().unwrap().pending = 23;
+    let start = m.cpu.time.ticks();
+    let at = GuestTime::from_ticks(start + 35);
+    let part = m.run(RunRequest {
+        instruction_budget: 3,
+        stop_at: None,
+        event_at: Some(at),
+    });
+    assert_eq!(
+        part,
+        RunReport {
+            exit: ExecutionExit::EventDue { at },
+            retired: 1
+        }
+    );
+    assert_eq!(m.cpu.gpr[9], 17);
+    assert!(m.cpu_stall.unwrap().dmem_read.is_some());
+    let saved = crate::Snapshot::from_bytes(&m.snapshot_bytes(), &m).unwrap();
+    m.restore(&saved);
+    assert_eq!(
+        run_probe(&mut m, 2),
+        RunReport {
+            exit: ExecutionExit::InterruptDelivered,
+            retired: 1
+        }
+    );
+    assert_eq!(m.cpu.time.ticks(), start + 39 + 27);
+    assert_eq!(m.cpu.gpr[9], 0xffff_ffff_89ab_cdef);
+    assert_eq!(m.cop0.as_ref().unwrap().epc.0, CACHED_CODE + 16);
+}
+
+#[test]
+fn a_held_load_at_a_backedge_target_is_not_reissued_when_sp_withdraws_the_interrupt() {
+    // A wide native loop can start at a resident LW followed by seven
+    // register writes. Here the first load *makes* t0 a cached address.
+    // Replaying it after the grant would follow the pointer twice.
+    let mut words = [0; 40];
+    words[0] = 0x8d08_0000; // lw t0,0(t0)
+    words[1..8].fill(0x254a_0001); // addiu t2,t2,1
+    words[8] = LW;
+    words[9] = 0x240f_0000; // li t7,0
+    words[38] = 0x15e0_ffd9; // bnez t7,loop
+    words[39] = 0x408b_6000; // mtc0 t3,Status
+    let mut m = stall_probe(CACHED_CODE, &words);
+    m.ram[0x2400..0x2404].copy_from_slice(&0x8000_2404_u32.to_be_bytes());
+    m.ram[0x240c..0x2410].copy_from_slice(&0x8000_2400_u32.to_be_bytes());
+    m.cpu.gpr[8] = CACHED_CODE + 0x240c;
+    assert_eq!(run_probe(&mut m, 38).retired, 38); // prime both caches
+    m.cpu.gpr[8] = 0xffff_ffff_a400_043c;
+    m.cpu.gpr[10] = 0;
+    m.cpu.gpr[11] = 0x401;
+    m.cpu.gpr[15] = 1;
+    m.cop0.as_mut().unwrap().status = 0x400;
+    assert!(
+        m.mi.as_mut()
+            .unwrap()
+            .write_word(PhysicalAddress(0x0430_000c), 2)
+    );
+    m.ram[0x203c..0x2040].copy_from_slice(&0x8000_2400_u32.to_be_bytes());
+    transfer(&mut m, 0x2000, 0x400, 63, 8);
+    let sp = m.rsp.as_mut().unwrap();
+    let mut code = [0; 22];
+    code[0] = 0x2401_000a; // clear interrupt and halt
+    code[21] = 0x4081_2000; // mtc0 at,SP_STATUS
+    for (i, word) in code.iter().enumerate() {
+        assert!(sp.write_local_word(PhysicalAddress(DMEM + 0x1000 + i as u32 * 4), *word));
+    }
+    assert!(sp.write_reg(PhysicalAddress(STATUS), 0x11)); // run and assert
+    assert!(m.rcp_interrupt_requested());
+    m.cpu_stall.as_mut().unwrap().pending = 22;
+    let initial = m.snapshot();
+    let request = RunRequest {
+        stop_at: Some(VirtualAddress(CACHED_CODE + 160)),
+        instruction_budget: 100,
+        event_at: None,
+    };
+    // The branch slot admits LW at +25. The RSP must clear the
+    // interrupt during the wait, before the last beat at +38.
+    let start = m.cpu.time.ticks();
+    for (tick, asserted, retired) in [(29, true, 2), (36, false, 0)] {
+        let at = GuestTime::from_ticks(start + tick);
+        let cut = m.run(RunRequest {
+            event_at: Some(at),
+            ..request
+        });
+        assert_eq!(cut.exit, ExecutionExit::EventDue { at });
+        assert_eq!(cut.retired, retired);
+        assert!(m.cpu_stall.unwrap().dmem_read.is_some());
+        assert_eq!(m.rcp_interrupt_requested(), asserted);
+    }
+    // Keep each run uninterrupted so the backedge is still observable.
+    m.restore(&initial);
+    let expected = RunReport {
+        exit: ExecutionExit::ReachedPc,
+        retired: 42,
+    };
+    assert_eq!(m.run_integer_ir(request).run, expected);
+    assert!(!m.rcp_interrupt_requested());
+    assert_eq!(m.cpu.gpr[8], CACHED_CODE + 0x2400);
+    assert_eq!(m.cpu.gpr[9], CACHED_CODE + 0x2404);
+    assert_eq!(m.cpu.gpr[10], 7);
+    let end = m.state_digest();
+    m.restore(&initial);
+    assert_eq!(m.run(request), expected);
+    assert_eq!(m.state_digest(), end);
+    #[cfg(feature = "native-cpu")]
+    {
+        m.restore(&initial);
+        assert_eq!(
+            m.run_native(request, &mut crate::NativeCpu::default()),
+            expected
+        );
+        assert_eq!(m.state_digest(), end);
+    }
+}
+
+#[test]
 fn narrow_and_cop1_loads_use_the_same_dmem_word_grant() {
     for (word, expected) in [
         (0x8109_0000, 0xffff_ffff_ffff_ff89), // LB

@@ -70,6 +70,8 @@ pub(crate) fn lwc1_interlocks(word: u32, register: usize) -> bool {
 pub(crate) enum GprRead {
     Load,
     Cop0,
+    /// Word read of Count. CTR1 also covers SW as a consumer.
+    Count,
 }
 
 impl GprRead {
@@ -81,7 +83,6 @@ impl GprRead {
         if register == 0 || (rs != register && rt != register) {
             return false;
         }
-        // Only the integer ALU family is qualified after COP0 reads.
         // Extending the load rule to MFC0 Count followed by BEQ moves
         // the polling loop out of phase in Compare (signalling 2).
         let load = matches!(self, Self::Load);
@@ -100,6 +101,9 @@ impl GprRead {
             },
             8..=14 | 0x18 | 0x19 => true,
             0x0f => rs == 0 || load, // LUI: extra rs is measured only after a load.
+            // The address is independent. Ordinary issue also checks the
+            // data hit. Projections must decline the potential writeback.
+            0x2b if matches!(self, Self::Count) => rt == register && rs != register,
             _ if !load => false,
             // REGIMM. Of the link branches only BGEZAL accepts RA as rs.
             1 => match rt {
@@ -554,6 +558,9 @@ pub(crate) struct CpuStall {
     /// The next instruction was fetched before Index Invalidate I retired.
     /// Its bytes remain in the invalid line until this instruction issues.
     pub(crate) invalidated_fetch: bool,
+    /// A COP0 write exposed a pending interrupt. Issue one instruction
+    /// before testing the live lines again, even after a request cut.
+    pub(crate) interrupt_delay: bool,
     /// Waiting for a DMA owner, before retirement or destination write.
     pub(crate) dmem_read: Option<DmemRead>,
 }

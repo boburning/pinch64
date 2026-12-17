@@ -825,8 +825,31 @@ Compare. An interrupt level alone preserves CE. This follows the
 [pinned software interrupt cases](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/exception_instructions/mod.rs#L345)
 and [Compare signaling probe](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cop0/compare.rs#L35-L61).
 Executable bootstrap
-vectors require the supplied diagnostic ROM described below. Pipeline
-timing and simultaneous hardware exceptions remain outside this profile.
+vectors require the supplied diagnostic ROM described below. Direct tests
+keep this boundary. Simultaneous hardware exceptions remain outside this
+profile.
+
+**Interrupt recognition after a COP0 write.** On the cartridge clock,
+when a Status or Cause write changes interrupt eligibility from false to
+true, let one instruction issue after the write stall. Retest the live
+lines after its retirement and stalls. The register write is visible
+throughout. A clear can cancel delivery, a second write that keeps the
+request enabled cannot extend the delay, and a branch leaves a pending
+slot for normal EPC and BD processing. A caller stop, refusal, Count
+refill or held read preserves the delay. A synchronous exception clears
+it. An interrupt first asserted by a device or Compare during the stall
+retains the usual boundary.
+
+In [Accu64 SYE1](https://github.com/rcombs/Accu64/blob/3aba06e2173b5bddb12b716178bccd17b81b027b/docs/qualification/rsp-execution.md#L2205-L2250),
+both NTSC boots with MI.SP already pending retire the [first marker](https://github.com/rcombs/Accu64/blob/3aba06e2173b5bddb12b716178bccd17b81b027b/src/fixture_sp_yield_eret.S#L229-L253)
+after MTC0 Status enables IE. EPC points at the second marker with BD
+clear. Across ERET with the two longest handler tails, EPC points to the
+first return instruction. Keep ERET separate. The [Nemu software hazards](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/exception_instructions/mod.rs#L614-L749)
+expect an immediate MTC0 Cause clear to beat delivery and one intervening
+NOP to put the clear at EPC. Applying the same rule to DMTC0, timer
+unmasking, other lines and different successor instructions is inferred
+from the shared gate ([NEC U10504EJ7V0UMJ1](https://datasheets.chipdb.org/NEC/Vr-Series/Vr43xx/U10504EJ7V0UMJ1.pdf) §§6.3 and 14, Tables 19-1 and 19-2).
+Near-edge assertion and the internal sampling stage remain unqualified.
 
 The VR4300 reference accepts JALR when the source and link register
 are the same, and BGEZAL when it uses RA as the condition source. JALR
@@ -2099,6 +2122,20 @@ gave +40. The OR and SUBU pair in the cache controls below also exposes
 the two samples. Applying this distinction to other interlocked integer
 operations is inferred. DMFC0 still supplies one value.
 
+An immediate SW of the MFC0 Count result to a resident data line also
+owes one extra clock. In the [CTR1 sequential body](https://github.com/rcombs/Accu64/blob/8099593ea067c76bcd0ee2c6c8698fc68bd07abf/src/fixture_count_target_refill.S#L136-L162)
+the [hot SW](https://github.com/rcombs/Accu64/blob/8099593ea067c76bcd0ee2c6c8698fc68bd07abf/src/count_target_refill.c#L172-L179)
+and register copy have the same [warm checks](https://github.com/rcombs/Accu64/blob/8099593ea067c76bcd0ee2c6c8698fc68bd07abf/src/count_target_refill.c#L245-L260)
+on [both Count halves](https://github.com/rcombs/Accu64/blob/8099593ea067c76bcd0ee2c6c8698fc68bd07abf/docs/qualification/cpu.md#L2560-L2580).
+Relative to the last pre-stamp the store sees +1 Count. The later copy
+sees +1 or +2, one below the closing stamp at +2 or +3. With a fixed
+issue cost these two closing deltas put the stamps five clocks apart.
+Model the wait before SW and retain the later value after it. Require
+an independent base and an aligned, unwatched cached hit outside MI
+Repeat. The store uses the earlier sample even if the next transfer
+uses the later value as its base for the data port check. A miss, an
+uncached target or a different transfer keeps its previous timing.
+
 Model the retained change at retirement of the immediate consumer.
 The pending register survives stops, stalls and snapshots, and blocks
 native entry until ordinary execution handles the consumer. A pipeline
@@ -2887,7 +2924,8 @@ overwrite the sampled register and the branch slot must replace the
 difference with a constant. This leaves no delayed Count writeback.
 
 One dirty cached word may change. An independent MFC0 Count can feed
-a single SW before its destination is overwritten. Reject any other
+a single SW after a gap and before its destination is overwritten.
+Leave an adjacent SW of the sample to ordinary issue. Reject any other
 use of the sample, any surviving sample or any other access to the word
 on the path, even before the store. That earlier access could see the
 previous iteration's write. Recompute the final stored value at the
@@ -3705,9 +3743,9 @@ under FREEZE clearing START_PENDING without setting END_PENDING, and the
 status words of a started transfer and of one finished by SYNC_FULL. XBUS
 selects SP DMEM, with wrapping offsets, instead of RDRAM; RDRAM reads use
 the RI chip map. Command fetch runs to END in the register write that
-allows it. Each framed command then occupies the DPC for four guest CPU
-ticks after the later of its issue and the preceding command's end, before
-any texture upload service. SYNC_FULL drains for 116 more ticks and raises
+allows it. Each framed command takes four guest CPU ticks to issue after
+the preceding work finishes. PipeSync, fill-cycle rectangles and texture
+uploads can add service. SYNC_FULL drains for 116 more ticks and raises
 MI source 5 when that ends, never at the END store itself. Later commands
 wait for the drain. PIPE_BUSY and START_GCLK span from the start of a
 transfer, including an empty one, through SYNC_FULL completion.
@@ -3769,7 +3807,7 @@ the clock origin or starting a transfer. The pinned
 writes an earlier value and accepts a 24-bit clock delta from 0 to 100.
 It uses the CPU bus. RSP COP0 writes to CLOCK remain unsupported.
 Counter state survives restore and depends only on guest time.
-Fetch latency, raster time and counter accuracy during unqualified
+General memory contention, raster timing and counter accuracy during unqualified
 fetch progress remain outside this model. See [RDP interface rev. 5765](https://n64brew.dev/wiki/Reality_Display_Processor/Interface?oldid=5765).
 
 **Texture uploads and completion.** On a 16-bit Set Texture Image, LoadBlock
@@ -3836,10 +3874,9 @@ texture's 1 MiB group, which the model ignores. Each upload takes the line
 state at the write and is not split when it starts later or crosses into
 or out of the picture. Other VI widths and formats, interlace, PAL, LoadTile
 and most IA16 loads take the same cost without evidence. Not modeled: the
-further delay SFR1 shows after LoadSync or PipeSync; TMS1's 512-byte arm,
+further delay SFR1 shows after LoadSync; TMS1's 512-byte arm,
 6–28 Count later than the model; and the much larger shortfall
-of #1408's lists of 16 LoadSyncs. Drawing commands' raster time is not
-modeled either, so the command time is a lower bound for them.
+of #1408's lists of 16 LoadSyncs.
 
 TMEM_BUSY is set from 150 ticks after a modeled 16-bit upload's service
 begins until 89 ticks after it ends. TMS1 (LoadSync, LoadBlock, FullSync)
@@ -3859,29 +3896,79 @@ as above, and the window with it. Not modeled: the
 source page phase (LIA1's +160 cut reads 109–112 for 1,024 bytes and 89–90
 for 2,048, the model 103 for both); back-to-back 2 KiB uploads, which read
 the bit clear 989–1,005 Count after the second END while the model falls
-at +1,041; Accu64 #1405's lone 512-byte load, which reads the bit clear
-(`0A0`) at +96 Count or later, before its append, where the model sets it
-from +87; FREEZE, which on console (TFR1) delays an upload frozen early
-and leaves a running one stuck busy with the counter growing;
-PipeSync time; and uploads the estimate does not cover. Loads whose
+at +1,041. Accu64 #1405's lone 512-byte load reads the bit clear
+(`0A0`) before the +96 arm's append. Pinch64 sets it at +122.5 Count.
+The exact read time is unqualified. The model also omits active
+FREEZE stalls (TFR1 delays an upload frozen early and leaves a running
+one stuck busy with the counter growing) and other upload types. Loads whose
 modeled service is 61 ticks or less (a LoadBlock of 40 bytes or less) get
 no window. A status
 bit 6 clear inside a window restarts the count there, extrapolated from
 the pipe counter.
 
-DMA_BUSY is set while fetched doublewords have not reached DPC_CURRENT,
-also while their fetch waits for the command buffer (intake below).
+**Fill-cycle rectangles and PipeSync.** A PipeSync occupies 75 CPU ticks
+including issue. On both RDRAM and XBUS the
+[NTSC measurements](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/1_parallel_fix/4_rdp_timing_v3/hardware/rdp_timing_005.txt#L420-L434)
+give 12,800 extra BUFBUSY clocks for 256 PipeSyncs. At the nominal
+3:2 clock ratio this predicts +284 Count for eight PipeSyncs replacing
+NoOps. All six stopped [FPS1 contrasts](https://github.com/rcombs/Accu64/blob/3aba06e2173b5bddb12b716178bccd17b81b027b/docs/qualification/graphics-scheduling.md#rgba16-fill-pipesync-overlap)
+include that value, even with no draws. SFR1's PipeSync, NoOp, SyncFull
+takes 99.5 Count here and 92–114 on hardware.
+
+Estimate the service of whole-pixel RGBA16 and RGBA32 fills without
+interlace, depth access or image reads, using the state at the command.
+Intersect the [inclusive rectangle](https://ultra64.ca/files/documentation/online-manuals/man/n64man/gdp/gDPFillRectangle.html)
+with the [exclusive scissor limit](https://ultra64.ca/files/documentation/online-manuals/man/n64man/gdp/gDPSetScissor.html).
+Empty or reversed spans and other draws retain only issue time. This
+changes completion and work queued behind the command. The renderer
+still receives the original list and publishes at the submitting write.
+
+- The [peak fill rate](https://ultra64.ca/files/documentation/online-manuals/man/n64man/gdp/gDPSetCycleType.html)
+  is one doubleword per RCP clock. For an unloaded 320×240 RGBA16
+  rectangle [FEG1](https://github.com/rcombs/Accu64/blob/3aba06e2173b5bddb12b716178bccd17b81b027b/docs/qualification/graphics-scheduling.md#rgba16-fill-geometry-and-render-stride)
+  gives 265,576–265,604 Count from END to raw MI.DP for eight draws
+  with VI stopped. From the midpoint remove nine PipeSyncs, twelve
+  other issues and the 116-tick drain. That gives 66,293 ticks per
+  rectangle including issue, rounded to the nearest tick.
+- Each row takes 1.5 ticks per doubleword touched plus
+  `66293/2400 - 12` per 64-byte block. The clear above spans 2,400
+  blocks of eight words. Respect the color address, stride and
+  clipped origin, as block alignment matters for narrow writes
+  ([prior model](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/0002-n64-model-RDP-execution-time-so-frame-pacing-matches.patch#L1300-L1314),
+  [wide-span measurements](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/hw/v44_ntsc_001.txt)).
+  Between rows add ten ticks per 2 KiB skipped, in proportion to
+  bytes up to one page. FEG1's 64×64 stride change from 64 to
+  320 skips 512 bytes per gap, 126 pages in eight draws. The measured
+  584–662 Count difference gives 9.27–10.51 CPU ticks per page.
+- Short rows have a floor of 20 ticks (16-bit) or 22 (32-bit),
+  plus 2.5 per further doubleword in the first block and the block
+  cost for each additional block. [Cases 3, 7 and 14](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/1_parallel_fix/4_rdp_timing_v3/hardware/rdp_timing_005.txt#L16-L31)
+  give about 37.8 ticks per 32-pixel RGBA16 row and 19.6 and 22.4
+  per one-pixel row after subtracting the empty-list median.
+  Accumulate fractions and round once per rectangle.
+
+These estimates do not model bank or page state, overlap, active VI
+traffic or timing differences within the accepted fill modes.
+[FMS1](https://github.com/rcombs/Accu64/blob/3aba06e2173b5bddb12b716178bccd17b81b027b/docs/qualification/graphics-scheduling.md#rgba16-fill-mode-and-scissor)
+has scissor and additivity contrasts consistent with zero at closed
+scanout, but changing OtherModes adds 58–136 Count to the train and
+visible scanout costs about 10,000 more. Neither delay is included.
+
+**Status and command intake.** DMA_BUSY is set while fetched doublewords
+have not reached DPC_CURRENT, also while their fetch waits for the
+command buffer (intake below).
 CBUF_READY is clear only while such a fetch has not begun, so it reads 1
 when idle and through a fetch's latency. Each DPC write that frames
 commands sets CMD_BUSY from the arrival of its first fetched doubleword
 until the later of the last framed command's issue (its four command
 ticks) and four ticks after its last doubleword arrives; an interval
-that reaches the previous one extends it. The last command's upload
-service and a final SYNC_FULL's drain are excluded: Accu64 #1405 reads
+that reaches the previous one extends it. The last command's additional
+service and a final SYNC_FULL's drain are excluded. Accu64 #1405 reads
 `0A0` with CURRENT at END while its final 512-byte LoadBlock still runs,
 and VYR1 never reads CMD_BUSY after raw MI.DP and on 8 of 48 visits reads
-it clear 25–115 Count before (the model clears it 30–32 Count before a
-short list's edge). In the Accu64 two-upload fixture (2,048- and
+it clear 25–115 Count before. Pinch64 clears it 30–32 Count before
+SFR1's bare and NoOp edges and 58 before its PipeSync edge.
+In the Accu64 two-upload fixture (2,048- and
 3,200-byte width-one RGBA16 LoadBlocks at 384- and 1,024-Count END gaps)
 the console reads `170` or `178` during the upload before the second END
 and `0A8` once the first group has finished; the model reads the same,
@@ -3896,16 +3983,24 @@ does. Not modeled: START_GCLK, which follows PIPE_BUSY while the
 console's differs with read order (`170` or `178` at one cut); the
 PipeSync arm's `1F8`; CBUF_READY clear with no fetch pending (#1023's
 `068`, #1035's `060` and `068`), which this definition cannot produce and
-which suggests the console bit tracks buffer occupancy; CMD_BUSY while
-drawing commands render (#1023's and #1035's CMD_BUSY at END), since
-raster time is not modeled; and #1124's list that settles with CMD_BUSY
+which suggests the console bit tracks buffer occupancy. General draw
+timing (#1023's and #1035's CMD_BUSY at END) is still missing,
+as is #1124's list that settles with CMD_BUSY
 and DMA_BUSY held after a FullSync, where the model runs on to END.
 
 DPC_CURRENT reports the command intake in guest time, while fetch, framing
 and RDRAM publication stay at the write. The DPC takes up to 30 doublewords
-of one transfer per fetch. The first reaches CURRENT 56 ticks after the
-fetch begins and the rest every two ticks. The next fetch begins once this
-one has issued and the command holding its last doubleword has started.
+of one transfer per group. The first reaches CURRENT 56 ticks after a
+fetch begins and the rest every two ticks. A new group waits for the
+previous fetch to finish issuing and the command holding its last
+doubleword to start. After CURRENT reaches the previous END an extension
+may fetch into the unused part of that group with the same latency.
+In [FEP1](https://github.com/rcombs/Accu64/blob/3aba06e2173b5bddb12b716178bccd17b81b027b/docs/qualification/graphics-scheduling.md#matched-rgba16-fill-pacing-across-scanout-modes)
+four offers of 10, 6, 6 and 7 doublewords at intervals of 2,048 Count
+reach terminal CURRENT 5–46 Count after the final END while the first
+fill still runs. Pinch64 takes 34 Count. Sharing space while CURRENT
+still trails the previous offer remains unqualified.
+
 CURRENT never moves back, and a transfer's START shows before its first
 fetch arrives. In the LBI1 and LIA1 arms CURRENT first moves 11–48 Count
 after END, reads START + 240 at +64, refills past 240 bytes 58–98 Count
@@ -4302,6 +4397,16 @@ Snapshots also clear the end of finished work when the sync queue is
 empty. This gives the same checkpoint whether or not a device tick has
 cleared it yet. With a queued sync, the snapshot keeps the end even if
 the edge is due on the unfinished tick.
+Active command intervals follow `DPCB` and a zero byte. While intake
+can still affect the guest, `DPIN` and a zero byte precede reported
+CURRENT (BE u32), the later of now and the next group's earliest start
+(BE u64) and each pending arrival's first tick, address and doubleword
+count (BE u64, u32, u32). When a partial group remains in use, `DPTL`
+and a zero byte precede its used doublewords (one byte). Snapshots retire
+that count when the group drains. A nonzero TMEM counter or outstanding
+TMEM intervals add `DPTM`, a zero byte, the counter (BE u32) and those
+intervals. Both interval lists use BE u64 pairs of rise (at least now)
+and fall, excluding intervals already over.
 When any RDP state command has been framed, `RDPS` and a zero byte precede
 the BE u32 mask of recorded slots and each recorded command doubleword
 (BE u64) in slot order. When TMEM is not all zero, `TMEM` and a zero byte
@@ -4341,6 +4446,9 @@ A pending instruction from an invalidated line appends `IFWD` and a
 zero. The cache digest already includes its bytes. The snapshot records
 the flag and requires a retained invalid line with the preceding Index
 Invalidate I and a same-line successor.
+An outstanding successor after interrupt unmasking appends `INTD` and a
+zero. A snapshot can record it alongside a held read. The interrupt
+source can change before the successor issues.
 An outstanding CPU DMEM read appends `DMRD`, a zero byte, then the
 fetched instruction and its accrued fetch stall in ticks (both BE u32).
 Snapshots preserve the same read through the last DMA beat until the

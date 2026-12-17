@@ -6,6 +6,7 @@ mod arithmetic;
 mod backedges;
 mod count_refill;
 mod merge;
+mod unmask;
 
 const ENTRY: VirtualAddress = VirtualAddress(0xffff_ffff_8000_1000);
 const DATA: VirtualAddress = VirtualAddress(0xffff_ffff_8000_2000);

@@ -70,6 +70,7 @@ pub(crate) use rsp_lead::RspLead;
 
 enum InstructionFlow {
     Sequential,
+    DeferInterrupt,
     WaitForDmem,
     Delayed(DelaySlot),
     Redirect(VirtualAddress),
@@ -210,6 +211,10 @@ impl Machine {
             if self.cop0.as_ref().is_some_and(Cop0::tlb_shut_down) {
                 break ExecutionExit::TlbShutdown;
             }
+            // A newly unmasked request leaves one ordinary successor.
+            // Keep it out of every batch, including a jump's resume PC.
+            let deferred = self.cpu_stall.is_some_and(|s| s.interrupt_delay);
+            let may_batch = !INTEGER_IR && !deferred;
             // Evaluating every RCP source is costly; skip it when COP0 would
             // ignore the line anyway.
             let rcp_interrupt = self
@@ -222,6 +227,7 @@ impl Machine {
                     self.cached_rcp_interrupt_requested()
                 };
             if let Some(cop0) = self.cop0.as_mut()
+                && !deferred
                 && cop0.interrupt_ready(rcp_interrupt)
             {
                 cop0.set_coprocessor_error(0);
@@ -231,8 +237,8 @@ impl Machine {
                 break ExecutionExit::InterruptDelivered;
             }
             #[cfg(feature = "native-cpu")]
-            let try_block = NATIVE && std::mem::take(&mut block_start);
-            if !INTEGER_IR && idle_probes.take_hint(self) {
+            let try_block = NATIVE && std::mem::take(&mut block_start) && may_batch;
+            if may_batch && idle_probes.take_hint(self) {
                 // A leading RSP has already clocked a bounded window for
                 // a status poll. Self-branches keep their projection path.
                 if self.rsp_or_dma_active()
@@ -260,9 +266,12 @@ impl Machine {
                     }
                 }
             }
+            // Consume the edge even when its target must step. A DMEM
+            // wait can retire that target later, outside the step below.
+            let batch_edge = observed_edge.take().filter(|_| may_batch);
             #[cfg(feature = "native-cpu")]
             if NATIVE
-                && let Some(edge) = observed_edge.take()
+                && let Some(edge) = batch_edge
                 && let Some((count, next_edge)) = self.run_native_region(
                     &request,
                     retired,
@@ -291,7 +300,7 @@ impl Machine {
                 continue;
             }
             if !NATIVE
-                && let Some(edge) = observed_edge.take()
+                && let Some(edge) = batch_edge
                 && let Some(count) =
                     self.run_store_loop(&request, retired, edge, &mut store_loop_cache)
             {
@@ -300,7 +309,7 @@ impl Machine {
             }
             // Integer IR keeps the single-step path. Give an observed
             // backedge and the native engine first choice of the work.
-            if !INTEGER_IR && let Some(run) = self.run_resident::<NATIVE>(&request, retired) {
+            if may_batch && let Some(run) = self.run_resident::<NATIVE>(&request, retired) {
                 retired += run.retired;
                 let completed = match run.completed_slot {
                     Ok(slot) => slot,
@@ -412,6 +421,7 @@ impl Machine {
             stall.cop1_result = None;
             stall.count_writeback = None;
             stall.invalidated_fetch = false;
+            stall.interrupt_delay = false;
             stall.dmem_read = None;
         }
     }
@@ -648,13 +658,15 @@ impl Machine {
         let next_pc = VirtualAddress(self.cpu.pc.0.wrapping_add(4));
         let (pc, delay_slot) = match flow {
             InstructionFlow::WaitForDmem => unreachable!("held load cannot retire"),
-            InstructionFlow::Sequential => match self.cpu.delay_slot {
-                Some(slot) => {
-                    self.completed_slot_hint(slot, instruction);
-                    (slot.resume_pc, None)
+            InstructionFlow::Sequential | InstructionFlow::DeferInterrupt => {
+                match self.cpu.delay_slot {
+                    Some(slot) => {
+                        self.completed_slot_hint(slot, instruction);
+                        (slot.resume_pc, None)
+                    }
+                    None => (next_pc, None),
                 }
-                None => (next_pc, None),
-            },
+            }
             InstructionFlow::Delayed(slot) => (next_pc, Some(slot)),
             InstructionFlow::Redirect(target) => {
                 // ERET and an untaken likely branch discard the sequential
@@ -702,16 +714,17 @@ impl Machine {
         self.cpu.delay_slot = delay_slot;
         if let Some(stall) = self.cpu_stall.as_mut() {
             if let Some(register) = count_writeback {
-                // The ALU has read the earlier operand. Only schedule this
+                // The consumer has read the earlier operand. Only schedule this
                 // for consumers that leave the MFC0 destination intact.
                 let value = &mut self.cpu.gpr[usize::from(register)];
-                *value = sign_extend_word((*value as u32).wrapping_add(1));
+                *value = next_count_sample(*value);
                 stall.count_writeback = None;
             }
             // Refused operations and publication retries keep the word.
             if prefetched {
                 stall.invalidated_fetch = false;
             }
+            stall.interrupt_delay = matches!(flow, InstructionFlow::DeferInterrupt);
             stall.retire(instruction, self.stall_accrued);
         }
         Ok(())
@@ -1905,7 +1918,16 @@ impl Machine {
         {
             return None;
         }
-        let base = self.cpu.gpr[(word as usize >> 21) & 31];
+        let rs = (word as usize >> 21) & 31;
+        let mut base = self.cpu.gpr[rs];
+        // SW still consumes the issue sample. The next data access
+        // follows its retirement, including any pending Count update.
+        if self
+            .cpu_stall
+            .is_some_and(|stall| stall.count_writeback == Some(rs as u8))
+        {
+            base = next_count_sample(base);
+        }
         let address = VirtualAddress(base.wrapping_add_signed(i64::from(word as i16)));
         if !address.0.is_multiple_of(alignment) {
             return None;
@@ -1942,15 +1964,17 @@ impl Machine {
         if load >> 26 != 0x23 || cpu_stall::GprRead::Load.interlocks(store, rt) {
             return false;
         }
-        let Some((address, physical)) = self.cached_transfer_target(store) else {
-            return false;
-        };
-        !dcache::DataCache::same_index(demand, address)
-            && !ri::in_register_aperture(physical)
-            && self
-                .dcache
-                .as_ref()
-                .is_some_and(|d| d.hit(address, physical).is_some())
+        self.resident_store_address(store)
+            .is_some_and(|address| !dcache::DataCache::same_index(demand, address))
+    }
+
+    fn resident_store_address(&self, store: u32) -> Option<VirtualAddress> {
+        let (address, physical) = self.cached_transfer_target(store)?;
+        if self.mi_repeat_active() || ri::in_register_aperture(physical) {
+            return None;
+        }
+        self.dcache.as_ref()?.hit(address, physical)?;
+        Some(address)
     }
 
     fn charge_store_interlock(&mut self) {
@@ -2049,7 +2073,10 @@ impl Machine {
         transfer: Cop0Move,
     ) -> Result<InstructionFlow, ExecutionExit> {
         let unsupported = ExecutionExit::UnsupportedInstruction { word: instruction };
-        let rcp_interrupt = !transfer.write && self.rcp_interrupt_requested();
+        let affects_interrupts =
+            transfer.write && matches!(transfer.register, 12 | 13) && self.cpu_stall.is_some();
+        let rcp_interrupt =
+            (!transfer.write || affects_interrupts) && self.rcp_interrupt_requested();
         let cop0 = self.cop0.as_mut().ok_or(unsupported)?;
         let time = self.cpu.time;
         if transfer.doubleword && cop0.restrict_doubleword_operations() {
@@ -2057,6 +2084,7 @@ impl Machine {
         }
         if transfer.write {
             let source = self.cpu.gpr[gpr];
+            let can_unmask = affects_interrupts && !cop0.interrupt_ready(rcp_interrupt);
             let cartridge_count = transfer.register == 9 && self.cpu_stall.is_some();
             let accepted = if cartridge_count {
                 cop0.write_cartridge_count(source as u32, time);
@@ -2070,8 +2098,15 @@ impl Machine {
                 return Err(unsupported);
             }
             cop0.write_latch = source;
+            // SYE1 (pending MI.SP) and nemu64-test's software interrupt
+            // hazards. A second write that leaves the same request enabled
+            // must not grant another instruction.
+            let defer = can_unmask && cop0.interrupt_ready(rcp_interrupt);
             if !cartridge_count {
                 self.charge_stall(cpu_stall::COP0_WRITE);
+            }
+            if defer {
+                return Ok(InstructionFlow::DeferInterrupt);
             }
         } else {
             let value = if transfer.doubleword {
@@ -2081,19 +2116,24 @@ impl Machine {
                     .map(sign_extend_word)
             }
             .ok_or(unsupported)?;
-            let count_advances = !transfer.doubleword
-                && transfer.register == 9
-                && cop0.ticks_until_count(time, 1) == 1;
+            let count = !transfer.doubleword && transfer.register == 9;
+            let count_advances = count && cop0.ticks_until_count(time, 1) == 1;
+            let source = if count {
+                cpu_stall::GprRead::Count
+            } else {
+                cpu_stall::GprRead::Cop0
+            };
             self.write_register(gpr, value);
-            if let Some(word) = self.interlocked_consumer(cpu_stall::GprRead::Cop0, gpr) {
+            if let Some(word) = self.interlocked_consumer(source, gpr)
+                && (word >> 26 != 0x2b || self.resident_store_address(word).is_some())
+            {
                 self.charge_stall(cpu_stall::READ_INTERLOCK);
-                // Accu64 #1361. The immediate ALU sees the issue sample,
-                // but a surviving MFC0 destination reflects the next tick.
-                // Register ALU operations write rd and immediates write rt.
-                let output = if word >> 26 == 0 {
-                    word >> 11
-                } else {
-                    word >> 16
+                // Accu64 #1361 and CTR1. The immediate consumer sees the
+                // issue sample. A surviving Count reflects the next tick.
+                let output = match word >> 26 {
+                    0 => word >> 11, // rd
+                    0x2b => 0,       // SW reads rt without replacing it
+                    _ => word >> 16, // rt
                 } & 31;
                 if count_advances && output != gpr as u32 {
                     self.cpu_stall.as_mut().expect("timed read").count_writeback = Some(gpr as u8);
@@ -4638,6 +4678,10 @@ fn word_product(left: u64, right: u64, signed: bool) -> [u64; 2] {
 
 fn sign_extend_word(word: u32) -> u64 {
     word as i32 as i64 as u64
+}
+
+fn next_count_sample(value: u64) -> u64 {
+    sign_extend_word((value as u32).wrapping_add(1))
 }
 
 fn word_operand(value: u64) -> Option<u32> {

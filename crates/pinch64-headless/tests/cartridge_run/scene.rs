@@ -488,3 +488,106 @@ fn an_authored_scene_reaches_guest_readback_and_scanout() {
     assert_eq!(again["memory"], json["memory"]);
     assert_eq!(again["state_digest"], json["state_digest"]);
 }
+
+/// The renderer publishes the final image at submission. Command intake
+/// can finish before even the first field, while the guest still has to
+/// wait for the DP interrupt. Restore during that wait on a fresh renderer.
+/// The first VI boundary is a checkpoint for this authored program.
+#[test]
+fn restore_between_terminal_current_and_the_fill_interrupt() {
+    let mut list = vec![
+        op(0x3f) | 0x10 << 16 | (WIDTH - 1),
+        FB,
+        op(0x2d),
+        px(WIDTH) << 12 | px(HEIGHT),
+        op(0x2f) | 3 << 20,
+        0,
+    ];
+    // Four 640x240 RGBA16 fills span the first VI image start. The last
+    // changes the whole target from green to red.
+    for ink in [GREEN, RED, GREEN, RED] {
+        list.extend([op(0x37), u32::from(ink) * 0x10001]);
+        list.extend(rectangle((0, 0, WIDTH - 1, HEIGHT - 1)));
+        list.extend([op(0x27), 0]);
+    }
+    list.extend([op(0x29), 0]);
+
+    let mut code = video();
+    code.extend(submit(list.len() as u32)); // t0 = DPC, t1 = END address
+    code.extend(load_immediate(13, 0xa000_0000 | RESULTS));
+    code.extend([
+        0xada0_0000, // sw zero, 0(t5)
+        0x8d0a_0008, // intake: lw t2, DPC_CURRENT(t0)
+        0x1549_fffe, // bne t2, t1, intake
+        0,
+        0x8d0a_000c, // lw t2, DPC_STATUS(t0)
+        0x314a_0020, // andi t2, t2, PIPE_BUSY
+        0xa1aa_0000, // sb t2, 0(t5)
+        0x3c0c_a430, // lui t4, MI
+        0x8d8a_0008, // lw t2, MI_INTR(t4)
+        0x314a_0020, // andi t2, t2, DP
+        0xa1aa_0001, // sb t2, 1(t5)
+        // Run a block the native engine can enter while waiting. A tight
+        // loop around the device read alone would always fall back.
+        0x240f_0000, // addiu t7, zero, 0
+        0x240b_0040, // wait: addiu t3, zero, 64
+        0x256b_ffff, // count: addiu t3, t3, -1
+        0x1560_fffe, // bne t3, zero, count
+        0x25ef_0001, // addiu t7, t7, 1
+        0x8d8a_0008, // lw t2, MI_INTR(t4)
+        0x314a_0020,
+        0x1140_fff9, // beq t2, zero, wait
+        0,
+        0x8d0e_0010, // retain DPC_CLOCK at detection in the final CPU state
+        0xa1aa_0002, // sb t2, 2(t5)
+        0x8d0a_000c, // PIPE_BUSY after SyncFull
+        0x314a_0020,
+        0xa1aa_0003,
+    ]);
+    code.extend(IDLE);
+    let scratch = Scratch::new("fill-interrupt");
+    let rom = scratch.file("fills.z64", &image(&code, &list));
+    let results = format!("{RESULTS:#x}:4");
+    let run = |fields: &str, extra: &[&str]| {
+        let mut args = vec![
+            "--fields",
+            fields,
+            "--render",
+            "--memory",
+            results.as_str(),
+            "--memory",
+            FRAMEBUFFER,
+        ];
+        args.extend_from_slice(extra);
+        let (output, report) = run_json(&rom, &args);
+        assert!(output.status.success(), "{report}");
+        assert_eq!(report["halt"], Value::Null);
+        assert_eq!(report["fields"][0]["outcome"], "field");
+        assert_eq!(
+            report["memory"][1]["sha256"],
+            sha256_hex(&RED.to_be_bytes().repeat((WIDTH * HEIGHT) as usize))
+        );
+        report
+    };
+    let first = run("1", &[]);
+    assert_eq!(first["memory"][0]["sha256"], sha256_hex(&[32, 0, 0, 0]));
+    let uninterrupted = run("2", &[]);
+    assert_eq!(
+        uninterrupted["memory"][0]["sha256"],
+        sha256_hex(&[32, 0, 32, 0])
+    );
+    let check = |mut restored: Value| {
+        assert_restored_roundtrip(&mut restored, 1);
+        assert_eq!(restored, uninterrupted);
+    };
+    let restore = ["--roundtrip-after", "1"];
+    check(run("2", &restore));
+    #[cfg(feature = "native-cpu")]
+    {
+        let options = ["--engine", "native", "--require-native-retirement"];
+        let mut native = run("2", &[restore.as_slice(), &options].concat());
+        let execution = native.as_object_mut().unwrap().remove("execution").unwrap();
+        assert!(execution["native_retired"].as_u64().unwrap() > 0);
+        check(native);
+    }
+}

@@ -427,6 +427,19 @@ CI also runs it and the rendered scenes with
 `PINCH64_RDP_DEFER=0` (immediate publication). CI also runs the host's
 rendered sessions (`rendered::`), its `render::` publication and readback
 tests, and its restore and frontend-device tests with mirrored RDRAM.
+The default pinch64-rdp and host steps must report imported RDRAM, and
+the default host step must report no mirroring.
+
+For fill service, run `cargo test --locked -p pinch64-core --lib dp::`
+and `cargo test --locked -p pinch64-headless --features rdp,native-cpu --test cartridge_run restore_between_terminal_current`.
+Check [raw DP and terminal CURRENT](https://github.com/rcombs/Accu64/blob/3aba06e2173b5bddb12b716178bccd17b81b027b/docs/qualification/rdp-raster.md#rdp-rectangle-fill-completion-cost)
+separately. Vary draw count at equal area, stride at equal shape, PipeSync
+without draws and the pacing of END writes. The authored cartridge checks
+that the full framebuffer is already readable at a checkpoint with the
+interrupt still pending delivery. Compare the guest's before and after
+samples and the complete continuation on a fresh renderer. The native
+run must retire generated work between device reads. The choice of field
+boundary in this cartridge is specific to the emulator's boot and VI timing.
 
 For [instruction refills before MFC0 Count](ARCHITECTURE.md#cartridge-cpu-timing), run
 `cargo test --locked -p pinch64-core --features native-cpu,rdp-output-window --lib -- count_refill a_count_sample_waits_for_publication`.
@@ -1538,12 +1551,35 @@ ordinary execution and restore it between issue and writeback. The
 [`clock` workload](../tools/bench/README.md) publishes the expected
 Count interval and Status mask.
 
+Run `cargo test --locked -p pinch64-core --lib count_refill::` and
+repeat with `--features native-cpu`. For the [CTR1 hot word store](https://github.com/rcombs/Accu64/blob/8099593ea067c76bcd0ee2c6c8698fc68bd07abf/src/count_target_refill.c#L245-L260)
+check the stored word, later copy and closing stamp in both Count halves.
+Cut on each side of the wait and restore across wrap. Check a gap and a
+miss separately. Verify the load after SW uses the retained base for its
+port wait. Repeat mode must still refuse the store without delaying the
+read. The native COP0 and timed poll tests must decline the adjacent
+store before they can lose the pending register update.
+
 Use `enable` to check both Status sums across repeated IE changes.
 Verify a full-width source in the write latch and reject changes to
 masks, mode or register layout before either effect. Assert the exact
 exit before exposing a pending software, RCP or timer interrupt, then
-check delivery after the ordinary write and wait. Exercise an annulled
-slot, a refused slot and a snapshot with a write clock outstanding.
+check delivery after the ordinary write, wait and one successor. Exercise
+an annulled slot, a refused slot and a snapshot with a write clock
+outstanding.
+
+Run `cargo test --locked -p pinch64-core --lib unmask::` and repeat with
+`--features native-cpu`. Compare the [pending MI.SP control](https://github.com/rcombs/Accu64/blob/3aba06e2173b5bddb12b716178bccd17b81b027b/docs/qualification/rsp-execution.md#L2205-L2250)
+at a warm line boundary with the long-pending ERET return. For MTC0
+Cause, clear the software request immediately and after one NOP. Check
+the marker, exception PC and BD, including a branch before interrupt
+entry. Cut at each tick and restore during a cold Count refill and a
+held DMEM load (`boot::tests::sp_dmem_read`). For a backedge that unmasks
+SP in the slot, let the RSP withdraw its request while the target LW
+waits. Compare the uninterrupted native and single-step runs. The LW
+must retire once even if its result makes the same lookup eligible for
+native execution. Keep the separate case of Compare becoming pending
+during the write stall.
 
 Test a working-set change after the budget fills. A productive block must
 survive a second-chance scan. A guard that retires nothing must not pin it.
@@ -1780,7 +1816,8 @@ Check both outcomes of a likely branch and stop with the annul clock owed.
 A call can mask and restore interrupts if Status and the full COP0 write
 latch return to their entry values. A pending Compare inside the masked
 interval must stop batching and reach the exception after interrupts are
-restored. Refuse even a temporary enable beyond the entry mask, including
+restored and the following store has retired. Refuse even a temporary
+enable beyond the entry mask, including
 when the call would otherwise restore all state.
 
 Run the `timed_poll` tests with and without `native-cpu`. Count the
