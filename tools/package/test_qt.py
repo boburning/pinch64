@@ -177,3 +177,58 @@ class Candidate(unittest.TestCase):
             with self.assertRaisesRegex(qt.Failure, "archive mismatch: bin/pinch64"):
                 self.package(work)
         self.assertEqual(list(work.glob("pinch64-*")), [])
+
+
+class Inventory(unittest.TestCase):
+    def sdk(self, root, sources):
+        sbom = root / "sbom"
+        sbom.mkdir(parents=True)
+        for module in qt.QT_MODULES:
+            packages = [{"name": "other", "downloadLocation": "NOASSERTION"}] + [
+                {"name": module, "downloadLocation": f"git://code.qt.io/qt/{module}.git@{commit}"}
+                for commit in sources.get(module, ["a" * 40])
+            ]
+            (sbom / f"{module}-6.12.1.spdx.json").write_text(json.dumps({"packages": packages}))
+        return root
+
+    def test_qt_modules_name_their_source_commits(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sdk = self.sdk(Path(tmp), {"qtsvg": ["c" * 40]})
+            components = {c["name"]: c for c in qt.qt_components(sdk, "6.12.1")}
+        self.assertEqual(sorted(components), sorted(qt.QT_MODULES))
+        svg = components["qtsvg"]
+        self.assertEqual(svg["version"], "6.12.1")
+        self.assertIn("c" * 40, svg["externalReferences"][0]["url"])
+        self.assertTrue(svg["externalReferences"][1]["url"].endswith(
+            "/qt/6.12/6.12.1/submodules/qtsvg-everywhere-src-6.12.1.tar.xz"
+        ))
+        self.assertEqual(svg["licenses"], [{"expression": qt.QT_LICENSE}])
+
+    def test_qt_modules_need_one_source_commit(self):
+        for sources in ({"qtbase": []}, {"qtbase": ["a" * 40, "b" * 40]}):
+            with tempfile.TemporaryDirectory() as tmp:
+                sdk = self.sdk(Path(tmp), sources)
+                with self.assertRaises(qt.Failure):
+                    qt.qt_components(sdk, "6.12.1")
+
+    def test_qt_modules_need_the_sdk_inventory(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(qt.Failure):
+                qt.qt_components(Path(tmp), "6.12.1")
+
+    def test_icu_version_comes_from_the_libraries(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            lib = Path(tmp) / "lib"
+            lib.mkdir()
+            for name in ("libicuuc.so.73", "libicuuc.so.73.2", "libicui18n.so.73.2"):
+                (lib / name).write_bytes(b"")
+            self.assertEqual(qt.icu_component(Path(tmp))["version"], "73.2")
+            (lib / "libicuuc.so.74.1").write_bytes(b"")
+            with self.assertRaises(qt.Failure):
+                qt.icu_component(Path(tmp))
+
+    def test_sdl_uses_the_lock_checksum(self):
+        sdl = {"version": "3.4.22"}
+        component = qt.sdl_component(sdl, {("sdl3-src", "3.4.22"): "d" * 64})
+        self.assertEqual(component["purl"], "pkg:cargo/sdl3-src@3.4.22")
+        self.assertEqual(component["hashes"], [{"alg": "SHA-256", "content": "d" * 64}])

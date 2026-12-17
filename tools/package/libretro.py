@@ -446,10 +446,10 @@ directory = "vendor"
 
 def source_note(commit, module_commit):
     return f"""\
-# Pinch64 source for the libretro core
+# Pinch64 source
 
-This archive is the corresponding source of the Pinch64 libretro core built
-from commit `{commit}` of {REPOSITORY}. It contains:
+This archive is the corresponding source of the Pinch64 libretro core and Qt
+player built from commit `{commit}` of {REPOSITORY}. It contains:
 
 - the files of that commit;
 - `{SUBMODULE}/`: the paraLLEl-RDP standalone export at commit
@@ -468,8 +468,18 @@ cargo build {command_line(["--offline", *CARGO_ARGS])}
 The command line is the one the host that wrote this archive used, and it
 builds for that host. The package keeps the core's symbols (Linux debug
 information, the Windows linker map) in a separate symbols archive.
-`tools/package/README.md` describes the reproducible package build and its
-host requirements.
+
+The Qt player also needs the Qt 6.12.1 SDK (Qt Base, Qt Declarative and Qt
+SVG) and CMake. With `CARGO_NET_OFFLINE=true` set, build it with:
+
+```sh
+cmake -S frontend/qt -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DPINCH64_QT_NATIVE_CPU=OFF -DQt6_ROOT=QT_SDK
+cmake --build build
+```
+
+The Qt package's `THIRD_PARTY.md` and `SBOM.cdx.json` name the Qt sources.
+`tools/package/README.md` describes the package builds and their host
+requirements.
 """.encode()
 
 
@@ -585,17 +595,24 @@ def package(repo, commit, epoch, work, out_dir, with_source=False):
         library, env = build(source, work / "target", epoch)
         result = finish(source, library, env, commit, pinned, epoch, work, out_dir)
         if with_source:
-            vendor(source, env, work / "vendor")
-            registry = registry_dir(metadata(source, env, "--offline"))
+            written = write_source(repo, source, env, commit, pinned, epoch, work, out_dir)
     finally:
         remove_checkout(repo, source)
     if not with_source:
         return result, None
+    return result, (*written, pinned)
+
+
+def write_source(repo, source, env, commit, module_commit, epoch, work, out_dir):
+    """Write the source archive of `commit`, which is the corresponding source
+    of both the libretro core and the Qt player, from the checkout at `source`.
+    Returns its path, its digest and the registry directory name."""
+    vendor(source, env, work / "vendor")
+    registry = registry_dir(metadata(source, env, "--offline"))
     root = f"pinch64-{commit[:12]}"
-    entries = source_entries(repo, commit, pinned, work / "vendor")
-    source_out = out_dir / f"{root}-source.tar.gz"
-    digest = source_archive(entries, root, source_out, epoch)
-    return result, (source_out, digest, registry, pinned)
+    entries = source_entries(repo, commit, module_commit, work / "vendor")
+    out = out_dir / f"{root}-source.tar.gz"
+    return out, source_archive(entries, root, out, epoch), registry
 
 
 def package_from_source(source_out, registry, module_commit, commit, epoch, work, out_dir):

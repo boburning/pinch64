@@ -282,10 +282,13 @@ def native_components(source, module_commit):
     ]
 
 
-def cyclonedx(name, commit, file_name, file_sha256, linked, checksums, natives, rustc, epoch):
-    """A CycloneDX 1.5 SBOM of one packaged binary: the crates `linked` into it,
-    the native components and the Rust standard library. The bytes depend
-    only on the arguments."""
+def cyclonedx(
+    name, commit, file_name, file_sha256, linked, checksums, natives, rustc, epoch,
+    kind="library",
+):
+    """A CycloneDX 1.5 SBOM of one packaged binary of type `kind`: the crates
+    `linked` into it, the other components in `natives` and the Rust standard
+    library. The bytes depend only on the arguments."""
     components = []
     for (crate, version), (license_, _, local) in linked:
         if local:
@@ -319,7 +322,7 @@ def cyclonedx(name, commit, file_name, file_sha256, linked, checksums, natives, 
         }
     )
     subject = {
-        "type": "library",
+        "type": kind,
         "bom-ref": file_name,
         "name": name,
         "version": commit,

@@ -18,13 +18,25 @@ import zlib
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from package_inputs import Failure, build_variables, collect, crates, metadata, run
+from package_inputs import (
+    Failure,
+    build_variables,
+    collect,
+    crates,
+    cyclonedx,
+    lock_checksums,
+    metadata,
+    native_components,
+    run,
+)
 
 WINDOWS = sys.platform == "win32"
 TARGET = "x86_64-pc-windows-msvc" if WINDOWS else "x86_64-unknown-linux-gnu"
 PLAYER = "bin/pinch64.exe" if WINDOWS else "bin/pinch64"
 RENDERER = "third_party/parallel-rdp-standalone"
 REPO = Path(__file__).resolve().parents[2]
+QT_MODULES = ("qtbase", "qtdeclarative", "qtsvg")
+QT_LICENSE = "LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only"
 
 
 def sha256(path):
@@ -190,7 +202,7 @@ def notices(work, sdk, info, env):
         "| Component | Version | License | Texts |",
         "| --- | --- | --- | --- |",
     ]
-    info["missing_license_texts"], _ = collect(
+    info["missing_license_texts"], rustc = collect(
         source, env, info["parallel_rdp_export"], linked, rows, put
     )
     # SDL is statically linked via a build dependency, outside Cargo's normal edges.
@@ -208,6 +220,20 @@ def notices(work, sdk, info, env):
     ):
         put("licenses/SDL/" + name, (root / name).read_bytes())
     rows.append(f"| SDL | {sdl['version']} | Zlib, yuv2rgb BSD-3-Clause, HIDAPI GPL-3.0 | licenses/SDL/ |")
+    checksums = lock_checksums((source / "Cargo.lock").read_text(encoding="utf-8"))
+    components = native_components(source, info["parallel_rdp_export"])
+    components.append(sdl_component(sdl, checksums))
+    components += qt_components(sdk, info["qt"])
+    if not WINDOWS:
+        components.append(icu_component(sdk))
+    rows += ["", "## Qt sources", ""] + [
+        f"- {c['name']} {c['version']}: {c['description']}"
+        for c in components if c["bom-ref"].startswith("qt:")
+    ]
+    put("SBOM.cdx.json", cyclonedx(
+        "Pinch64 Qt player", info["commit"], PLAYER, sha256(stage / PLAYER), linked,
+        checksums, components, rustc, info["source_date_epoch"], kind="application",
+    ))
     rows.append(
         "\nThe renderer build applies the patches in crates/pinch64-rdp/native. The shader"
         " bank's patches, including the SPIRV-Tools optimizer patch it was generated with,"
@@ -233,6 +259,82 @@ def notices(work, sdk, info, env):
         "and library replacement instructions. See docs/DEPENDENCIES.md in the source.",
     ]
     put("THIRD_PARTY.md", ("\n".join(rows) + "\n").encode())
+
+
+def sdl_component(sdl, checksums):
+    """SDL, built from the sdl3-src crate and linked into the player."""
+    purl = f"pkg:cargo/sdl3-src@{sdl['version'].replace('+', '%2B')}"
+    component = {
+        "type": "library",
+        "bom-ref": purl,
+        "name": "SDL",
+        "version": sdl["version"],
+        "purl": purl,
+        "description": "SDL 3 from the sdl3-src crate, linked statically. yuv2rgb is"
+        " BSD-3-Clause; HIDAPI is used under GPL-3.0.",
+        "licenses": [{"expression": "Zlib AND BSD-3-Clause AND GPL-3.0-only"}],
+    }
+    if ("sdl3-src", sdl["version"]) in checksums:
+        component["hashes"] = [
+            {"alg": "SHA-256", "content": checksums[("sdl3-src", sdl["version"])]}
+        ]
+    return component
+
+
+def qt_components(sdk, version):
+    """The Qt modules deployed beside the player, with the source commits that
+    the SDK's own SPDX documents record."""
+    components = []
+    for module in QT_MODULES:
+        spdx = sdk / "sbom" / f"{module}-{version}.spdx.json"
+        if not spdx.is_file():
+            raise Failure(f"{spdx}: the SDK needs its SBOM to name the {module} source")
+        packages = json.loads(spdx.read_text(encoding="utf-8"))["packages"]
+        sources = {
+            p["downloadLocation"] for p in packages
+            if p.get("downloadLocation", "").startswith(f"git://code.qt.io/qt/{module}.git@")
+        }
+        if len(sources) != 1:
+            raise Failure(f"{spdx}: expected one {module} source commit")
+        commit = sources.pop().rpartition("@")[2]
+        release = ".".join(version.split(".")[:2])
+        components.append({
+            "type": "library",
+            "bom-ref": f"qt:{module}",
+            "name": module,
+            "version": version,
+            "description": f"Shared libraries and plugins built from {module} commit {commit}.",
+            "licenses": [{"expression": QT_LICENSE}],
+            "externalReferences": [
+                {"type": "vcs", "url": f"https://code.qt.io/cgit/qt/{module}.git/commit/?id={commit}"},
+                {
+                    "type": "distribution",
+                    "url": "https://download.qt.io/official_releases/qt/"
+                    f"{release}/{version}/submodules/{module}-everywhere-src-{version}.tar.xz",
+                },
+            ],
+        })
+    return components
+
+
+def icu_component(sdk):
+    """The ICU libraries that the Linux Qt SDK ships beside Qt."""
+    versions = {
+        path.name.removeprefix("libicuuc.so.")
+        for path in (sdk / "lib").glob("libicuuc.so.*.*")
+    }
+    if len(versions) != 1:
+        raise Failure("expected one ICU version beside the Qt libraries")
+    version = versions.pop()
+    return {
+        "type": "library",
+        "bom-ref": "icu",
+        "name": "ICU",
+        "version": version,
+        "description": "Shared libraries from the Qt SDK's ICU archive.",
+        "licenses": [{"license": {"name": "ICU license (Unicode-DFS-2016 and others)"}}],
+        "externalReferences": [{"type": "website", "url": "https://icu.unicode.org/"}],
+    }
 
 
 def inventory_entry(path):
@@ -363,6 +465,10 @@ def main():
     parser.add_argument("--out", type=Path, required=True, help="new directory for this entire build")
     parser.add_argument("--revision", default="HEAD", help="committed Pinch64 revision")
     parser.add_argument("--tests", action="store_true", help="also build the workflow test outside the package")
+    parser.add_argument(
+        "--source", action="store_true",
+        help="also write the corresponding source archive, as libretro.py --source does",
+    )
     args = parser.parse_args()
     if not WINDOWS and not sys.platform.startswith("linux"):
         parser.error("use Linux or Windows x64")
@@ -371,6 +477,14 @@ def main():
         info, env = build(REPO, args.revision, sdk, work, args.tests)
         notices(work, sdk, info, env)
         pack(work, info)
+        if args.source:
+            from libretro import write_source
+
+            out, digest, _ = write_source(
+                REPO, work / "src", env, info["commit"], info["parallel_rdp_export"],
+                info["source_date_epoch"], work, work,
+            )
+            print(f"{digest}  {out.name}")
     except (Failure, OSError, subprocess.CalledProcessError) as e:
         print(f"qt.py: {e}", file=sys.stderr)
         return 1

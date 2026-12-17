@@ -52,6 +52,22 @@ python -I -B tools/package/qt.py --sdk "%QtSdk%" --out target\pc --tests
    bytes. Verify each delivered artifact independently. A successful
    extraction alone says nothing about reproducibility across toolchains.
 
+The package also holds `SBOM.cdx.json`, a CycloneDX 1.5 bill of materials
+for the player. It lists the linked crates, SDL, the bundled native sources
+and the Rust standard library as for the [libretro core](#libretro-core).
+It also lists the deployed Qt modules, with the source commits that the
+SDK's SPDX documents record, and on Linux ICU. `THIRD_PARTY.md` names the
+same Qt source commits. The command fails if the SDK lacks those SPDX
+documents.
+
+`--source` also writes `pinch64-<commit>-source.tar.gz` into the output
+directory. It is the same archive that `libretro.py --source` writes for the
+commit, and the corresponding source of both packages: on Dec 17, 2026 both
+commands wrote byte-identical archives on Linux, and the Qt player built from
+the unpacked archive with an empty Cargo home and `CARGO_NET_OFFLINE=true`.
+The Qt sources are not in it. Qt publishes them for each release, and the
+SBOM gives their location.
+
 On Windows the recipe asks the PE linker for a content-derived stamp
 (`/Brepro`). The MSVC 14.44 compiler also needs `/d1trimfile` for the
 build, Cargo and SDK roots. This keeps source locations in SDL and the
