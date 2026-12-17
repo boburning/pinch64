@@ -223,6 +223,11 @@ impl Machine {
             || self.cpu_stall.is_some_and(|s| s != Default::default())
             || self.mi_repeat_active()
             || !leading && self.rsp_or_dma_active()
+            // A DMEM read in the turnaround after a final beat waits longer.
+            || self
+                .rsp
+                .as_ref()
+                .is_some_and(|rsp| rsp.dmem_turnaround(now.ticks()) != 0)
             || !self.cached_kseg0(start)
         {
             return None;

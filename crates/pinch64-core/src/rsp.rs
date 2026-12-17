@@ -379,6 +379,11 @@ impl Rsp {
         self.dma.holds_dmem()
     }
 
+    /// Extra ticks for a CPU DMEM read granted at `now`.
+    pub(crate) fn dmem_turnaround(&self, now: u64) -> u32 {
+        self.dma.dmem_turnaround(now)
+    }
+
     /// RDRAM the active and queued SP DMA may still access.
     pub(crate) fn dma_spans(&self) -> [Option<crate::dp::DmaSpan>; 2] {
         self.dma.rdram_spans()
@@ -404,12 +409,15 @@ impl Rsp {
     #[inline]
     pub(crate) fn advance_dma(
         &mut self,
+        now: u64,
         dram: &mut [u8],
         hidden: Option<&mut crate::hidden_rdram::HiddenRdram>,
         layout: impl FnOnce() -> crate::ri::RdramMap,
         observer: Option<&mut crate::ai_activity::AiObserver>,
     ) {
-        if let Some(offset) = self.dma.advance(&mut self.memory, dram, hidden, layout)
+        if let Some(offset) = self
+            .dma
+            .advance(now, &mut self.memory, dram, hidden, layout)
             && let Some(observer) = observer
         {
             observer.sp_write(offset, dram);

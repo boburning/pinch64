@@ -29,6 +29,15 @@ const START_TICKS: u8 = 25;
 // previous row's first beat by at least 19 CPU ticks. A queued successor
 // follows its predecessor the same way (inferred).
 const ROW_TICKS: u8 = 19;
+// Accu64 ISD1 (DSV5 subset) with an RSP-issued eight-byte read: a CPU
+// DMEM load at programmed +196 Count returns the old word for 13–14
+// Count over a NOP, at +198 the new word for 27–28, and at +216 the new
+// word for 13–14 again. Only the +198 load overlaps the beat's port
+// turnaround, so a CPU DMEM read granted within 30 CPU ticks after a
+// transfer's final inbound beat starts its ordinary service when the
+// turnaround ends. This also delays a read held through the transfer,
+// which #1040 leaves broad. Fetches and IMEM reads pay none.
+const DMEM_TURNAROUND_TICKS: u32 = 30;
 
 #[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum Direction {
@@ -65,6 +74,10 @@ pub(crate) struct SpDma {
     current: Registers,
     queued: Option<Request>,
     active: Option<Active>,
+    /// The tick of the last final inbound DMEM beat. It holds the CPU's
+    /// response for the turnaround. An older beat has no effect on
+    /// timing, but stays in the state hash as history.
+    dmem_beat: Option<u64>,
 }
 
 impl SpDma {
@@ -217,6 +230,22 @@ impl SpDma {
         self.active.is_some_and(|active| active.holds_dmem)
     }
 
+    /// Ticks a CPU DMEM read granted at `now` waits for the turnaround
+    /// after a transfer's final inbound beat.
+    pub(crate) fn dmem_turnaround(&self, now: u64) -> u32 {
+        // Stay exact at the end of guest time: never form beat + 30.
+        self.dmem_beat
+            .map_or(0, |beat| match now.checked_sub(beat) {
+                Some(since) => {
+                    DMEM_TURNAROUND_TICKS.saturating_sub(since.min(u64::from(u32::MAX)) as u32)
+                }
+                None => {
+                    DMEM_TURNAROUND_TICKS
+                        + (beat - now).min(u64::from(u32::MAX - DMEM_TURNAROUND_TICKS)) as u32
+                }
+            })
+    }
+
     /// Advance a prefix of the ticks covered by an RSP busy poll, after
     /// the current tick. Only busy reads can observe this interval.
     /// Return elapsed ticks and any RDRAM write.
@@ -267,6 +296,7 @@ impl SpDma {
     #[inline]
     pub(crate) fn advance(
         &mut self,
+        now: u64,
         memory: &mut SpLocalMemory,
         dram: &mut [u8],
         hidden: Option<&mut crate::hidden_rdram::HiddenRdram>,
@@ -279,7 +309,14 @@ impl SpDma {
         }
         // Only a beat uses the current RI decode. Keep the countdown
         // and the transfer on the same clock.
-        self.transfer_beat(memory, dram, hidden, layout())
+        let inbound = active.direction == Direction::ToSp && self.current.sp & 0x1000 == 0;
+        let row_end = self.current.length & LENGTH_MASK == 0;
+        let last = row_end && self.current.length & COUNT_MASK == 0;
+        let written = self.transfer_beat(memory, dram, hidden, layout());
+        if inbound && last {
+            self.dmem_beat = Some(now);
+        }
+        written
     }
 
     fn transfer_beat(
@@ -362,6 +399,10 @@ impl SpDma {
                 hash.update(b"DMEM\0");
             }
         }
+        if let Some(beat) = self.dmem_beat {
+            hash.update(b"DMRT\0");
+            hash.update(beat.to_be_bytes());
+        }
         hash.update([u8::from(self.queued.is_some())]);
         if let Some(request) = self.queued {
             hash.update([u8::from(request.direction == Direction::ToRdram)]);
@@ -408,5 +449,31 @@ mod tests {
             assert_eq!(next, 19, "{beats} beats");
         }
         assert_eq!(SpDma::next_row_ticks(63 * BEAT_BYTES), 2);
+    }
+
+    #[test]
+    fn the_turnaround_stays_exact_at_the_end_of_guest_time() {
+        // Complete one eight-byte beat on the last ticks of guest time.
+        let mut dma = SpDma::default();
+        let mut memory = SpLocalMemory::default();
+        let mut dram = [0x5a; 16];
+        assert!(dma.write(0x00, 0x800));
+        assert!(dma.write(0x04, 0x8));
+        assert!(dma.write(0x08, 7));
+        let mut now = u64::MAX - u64::from(START_TICKS) - 10;
+        while dma.active() {
+            now += 1;
+            let layout = || crate::ri::RdramMap::Linear(16);
+            assert_eq!(dma.advance(now, &mut memory, &mut dram, None, layout), None);
+        }
+        assert_eq!(now, u64::MAX - 10);
+        assert_eq!(dma.status(), 0);
+        assert_eq!(dma.dmem_turnaround(now), 30);
+        assert_eq!(dma.dmem_turnaround(now + 1), 29);
+        assert_eq!(dma.dmem_turnaround(u64::MAX), 20);
+        let bytes = postcard::to_allocvec(&dma).unwrap();
+        let restored: SpDma = postcard::from_bytes(&bytes).unwrap();
+        assert!(restored == dma);
+        assert_eq!(restored.dmem_turnaround(now + 1), 29);
     }
 }

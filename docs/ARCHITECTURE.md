@@ -2561,12 +2561,27 @@ only three between the extremes (3–6). A constant shift of the
 HALT edge cannot account for that spread.
 
 Local loads keep the same cost while the RSP runs, and before a
-transfer's first beat or after it retires (BUSY clear). In the DSV5
+transfer's first beat or once the port turnaround after its final beat
+ends. In the DSV5
 CPU-local subset of
 [Accu64 ISD1](https://github.com/rcombs/Accu64/blob/165a09e81f4a26b0ef8cfff1f70ca0d927dbdf70/docs/qualification/contention.md#L34-L44), with the RSP running and an RSP-issued
 eight-byte read in flight, a KSEG1 DMEM LW followed by SYNC took 13–14
 Count more than a NOP at programmed taps before the beat (BUSY, old
-word) and after it (clear). The model gives 27–28 ticks, 13–14 Count. In
+word) and 18 Count after the next tap (clear). The model gives 27–28
+ticks, 13–14 Count. At that next tap, +198 against +196 and +216, the
+load returned the new word and took 27–28 Count more than the NOP. The
+beat lands in the two Count between the first two taps, and the extra
+13–15 Count end before the third. The model therefore keeps the DMEM
+port for a turnaround of 30 CPU ticks (20 RCP clocks) after a
+transfer's final inbound beat. A CPU DMEM read granted in that window
+samples the word at the grant and starts its ordinary service when the
+turnaround ends. Instruction fetches from DMEM and IMEM reads pay none,
+and a cached poll projection declines to start inside the window. A
+read held through the transfer is granted on the
+tick after the final beat and pays the turnaround as well, before a
+queued successor's first beat. With it, the #1040 single read below
+takes 123–124 Count in our harness (108–109 without), against the
+console's 132–133 with a different opening. In
 the qualified no-DMA arm of #1040, with the RSP running, a DMEM load and
 a dependent instruction took 15–16 Count; one unqualified cold boot of
 that fixture recorded 38. The interlock while the RSP runs is
@@ -2605,10 +2620,15 @@ changes only at retirement.
 `boot::tests::sp_dmem_read` checks data and order at individual cuts.
 `sp_dma_timing` uses a warm Count observer for the early and late contrasts.
 The [#1040 bands](https://github.com/rcombs/Accu64/blob/165a09e81f4a26b0ef8cfff1f70ca0d927dbdf70/src/rdp_end_extensions.c#L4470-L4489)
-are broad. Exact launch, STATUS and read timing remain open. In particular
-the model clears BUSY on the last beat, so it cannot reproduce ISD1's
-single-beat transition tap (new word and a 27–28 Count excess over the
-NOP near the BUSY sample). The full IPL3 sequence remains unqualified.
+are broad. Exact launch, STATUS and read timing remain open. The model
+still clears BUSY on the last beat, while ISD1's separate STATUS launch
+saw BUSY at the +198 tap; the turnaround is placed on the CPU port only,
+so RSP-side BUSY reads and the SBR1/#1038/#1039 fits are unchanged. The taps
+bound its length to 26–34 ticks. Its use for CPU-issued transfers is
+inferred, and the model gives none after a mid-transfer row or an
+outbound transfer, which nothing measures
+(`boot::tests::sp_clocks` replicates the taps with a CPU-issued beat).
+The full IPL3 sequence remains unqualified.
 
 [Accu64 #1531](https://github.com/rcombs/Accu64/blob/46be29ebff7302fd9340c6bc638d8d1d7a02b406/docs/qualification/rdp-commands.md#L3036-L3062)
 measured 26–27 CPU clocks for a warm

@@ -146,32 +146,49 @@ fn an_idle_load_keeps_the_sample_across_an_event_and_restore() {
 }
 
 #[test]
-fn loads_before_and_after_an_sp_dma_beat_cost_the_same_as_idle_loads() {
-    // Accu64 ISD1 (DSV5 subset): before the beat of an RSP-issued transfer
-    // and after BUSY clears, a CPU DMEM LW takes 13-14 Count more than a
-    // NOP, the idle #1492 cost. Here the transfer comes from the CPU with
-    // the RSP halted (inferred).
-    let mut machine = stall_probe(CACHED_CODE, &[0, 0, 0x8d09_0000, 0x8d0a_0000, 0]);
-    machine.cpu.gpr[8] = 0xffff_ffff_a400_0800;
-    install(&mut machine, DMEM + 0x800, &[0x1020_3040]);
-    assert_eq!(run_probe(&mut machine, 2).retired, 2);
-    machine.ram[0x1200..0x1204].copy_from_slice(&0x1122_3344_u32.to_be_bytes());
-    let sp = machine.rsp.as_mut().unwrap();
-    assert!(sp.write_reg(PhysicalAddress(0x0404_0000), 0x800));
-    assert!(sp.write_reg(PhysicalAddress(0x0404_0004), 0x1200));
-    assert!(sp.write_reg(PhysicalAddress(0x0404_0008), 7)); // one beat
-    assert_eq!(run_probe(&mut machine, 1).retired, 1);
-    assert_eq!(machine.cpu.gpr[9], 0x1020_3040);
-    assert!(machine.rsp.as_ref().unwrap().dma_active());
-    // Issue at clock 46 (residue 1) and again at 75 (residue 0).
-    assert_eq!(pending_stall(&machine), 28);
-    let sampled = machine.cpu.time.ticks();
-    // The beat lands during the first load's stall, before the second load.
-    assert_eq!(run_probe(&mut machine, 1).retired, 1);
-    assert!(!machine.rsp.as_ref().unwrap().dma_active());
-    assert_eq!(machine.cpu.time.ticks(), sampled + 29);
-    assert_eq!(machine.cpu.gpr[10], 0x1122_3344);
-    assert_eq!(pending_stall(&machine), 27);
+fn only_a_load_in_the_turnaround_of_a_single_beat_waits() {
+    // Accu64 ISD1 (DSV5 subset), signed DMEM LW minus a register sham at
+    // programmed taps around an RSP-issued eight-byte read: +196 returns
+    // the old word for +13..14 Count, +198 the new word for +27..28 and
+    // +216 the new word for +13..14. The beat lands within the two Count
+    // between the first two taps. Here the transfer comes from the CPU
+    // with the RSP halted (inferred). Issue at `delay` after RD_LEN;
+    // the single beat lands at +25.
+    fn tap(delay: u32, transfer: bool) -> (u64, u32) {
+        let mut machine = stall_probe(CACHED_CODE, &[0, 0, 0x8d09_0000, 0]);
+        machine.cpu.gpr[8] = 0xffff_ffff_a400_0800;
+        install(&mut machine, DMEM + 0x800, &[0x1020_3040]);
+        assert_eq!(run_probe(&mut machine, 2).retired, 2);
+        machine.ram[0x1200..0x1204].copy_from_slice(&0x1122_3344_u32.to_be_bytes());
+        if transfer {
+            let sp = machine.rsp.as_mut().unwrap();
+            assert!(sp.write_reg(PhysicalAddress(0x0404_0000), 0x800));
+            assert!(sp.write_reg(PhysicalAddress(0x0404_0004), 0x1200));
+            assert!(sp.write_reg(PhysicalAddress(0x0404_0008), 7)); // one beat
+        }
+        machine.cpu_stall.as_mut().unwrap().pending = delay;
+        assert_eq!(run_probe(&mut machine, 1).retired, 1);
+        (machine.cpu.gpr[9], pending_stall(&machine))
+    }
+    let excess = |delay| {
+        let (word, stall) = tap(delay, true);
+        let (_, idle) = tap(delay, false);
+        (word, stall - idle)
+    };
+    // Two Count before the beat: the old word at the idle cost.
+    for delay in 21..25 {
+        assert_eq!(excess(delay), (0x1020_3040, 0), "{delay}");
+    }
+    // Within two Count after it: the new word, 13..15 Count later.
+    for delay in 25..29 {
+        let (word, extra) = excess(delay);
+        assert_eq!(word, 0x1122_3344, "{delay}");
+        assert!((26..=30).contains(&extra), "{delay}: {extra}");
+    }
+    // Eighteen Count after that tap: the new word at the idle cost.
+    for delay in 61..65 {
+        assert_eq!(excess(delay), (0x1122_3344, 0), "{delay}");
+    }
 }
 
 #[test]

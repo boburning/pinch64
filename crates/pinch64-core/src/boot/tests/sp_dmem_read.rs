@@ -78,10 +78,11 @@ fn read_the_last_word_when_the_first_owner_finishes() {
     assert_eq!(m.cpu.gpr[9], 0xffff_ffff_89ab_cdef);
     assert_eq!(m.cpu.time.ticks(), start + 39);
     assert_eq!(busy_full(&mut m), 4);
-    assert_eq!(pending_stall(&m), 28); // 27 port + one use
+    // 27 port, the rest of the final beat's 30-tick turnaround, one use.
+    assert_eq!(pending_stall(&m), 27 + 30 + 1);
     assert_eq!(run_probe(&mut m, 1).retired, 1);
     assert_eq!(m.cpu.gpr[10], 0xffff_ffff_89ab_cdf0);
-    assert_eq!(m.cpu.time.ticks(), start + 68);
+    assert_eq!(m.cpu.time.ticks(), start + 98);
     assert_eq!(read(&m, 0x43c), 0x4365_87a9);
     assert_eq!(busy_full(&mut m), 0);
     let end = m.state_digest();
@@ -149,7 +150,7 @@ fn the_response_uses_the_grant_phase() {
     assert_eq!(run_probe(&mut m, 1).retired, 1);
     assert_eq!(m.cpu.gpr[9], 0x4c31_62a0);
     assert_eq!(m.cpu.time.ticks(), start + 37);
-    assert_eq!(pending_stall(&m), 28 + 1);
+    assert_eq!(pending_stall(&m), 28 + 30 + 1);
 }
 
 #[test]
@@ -230,7 +231,8 @@ fn the_fetched_load_can_itself_be_replaced_during_the_wait() {
     assert_eq!(m.cpu.gpr[9], 0xffff_ffff_89ab_cdef);
     assert_eq!(m.cpu.pc, VirtualAddress(0xffff_ffff_a400_0440));
     assert_eq!(m.cpu.time.ticks(), start + 39);
-    assert_eq!(pending_stall(&m), 38 + 27); // one active fetch and one data read
+    // One active fetch, one data read and the final beat's turnaround.
+    assert_eq!(pending_stall(&m), 38 + 27 + 30);
     let end = m.state_digest();
     m.restore(&crate::Snapshot::from_bytes(&bytes, &m).unwrap());
     assert_eq!(run_probe(&mut m, 1).retired, 1);
@@ -295,7 +297,7 @@ fn a_timer_interrupt_during_a_slot_waits_for_its_load() {
             retired: 1
         }
     );
-    assert_eq!(m.cpu.time.ticks(), start + 39 + 27);
+    assert_eq!(m.cpu.time.ticks(), start + 39 + 27 + 30);
     assert_eq!(m.cop0.as_ref().unwrap().epc, resume_pc);
     assert!(m.cpu.delay_slot.is_none());
     assert_eq!(m.cpu.gpr[9], 0xffff_ffff_89ab_cdef);
@@ -338,7 +340,7 @@ fn the_successor_of_a_cause_write_waits_for_its_dmem_grant() {
             retired: 1
         }
     );
-    assert_eq!(m.cpu.time.ticks(), start + 39 + 27);
+    assert_eq!(m.cpu.time.ticks(), start + 39 + 27 + 30);
     assert_eq!(m.cpu.gpr[9], 0xffff_ffff_89ab_cdef);
     assert_eq!(m.cop0.as_ref().unwrap().epc.0, CACHED_CODE + 16);
 }
