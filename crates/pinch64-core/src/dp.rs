@@ -605,6 +605,7 @@ pub(crate) struct Source {
 }
 
 /// A write with scanout closed.
+#[cfg(test)]
 impl From<Submitter> for Source {
     fn from(submitter: Submitter) -> Self {
         Self {
@@ -1497,7 +1498,10 @@ impl crate::Machine {
                 ram: &self.ram,
                 ri: self.ri.as_ref(),
                 time: self.cpu.time,
-                scanout: self.vi.as_ref().is_some_and(crate::vi::Vi::picture_line),
+                source: Source {
+                    submitter: Submitter::Rsp,
+                    scanout: self.vi.as_ref().is_some_and(crate::vi::Vi::picture_line),
+                },
                 devices: self.rdp_defer_active.then_some(DeviceDma {
                     pi: self.pi.as_ref(),
                     si: self.cartridge_si.as_ref(),
@@ -1625,8 +1629,8 @@ pub(crate) struct DpcBus<'a> {
     ram: &'a [u8],
     ri: Option<&'a crate::ri::RdramInterface>,
     time: GuestTime,
-    /// The VI scans a picture line at `time`.
-    scanout: bool,
+    /// The RSP, and whether the VI scans a picture line at `time`.
+    source: Source,
     /// Present while RDP output may be deferred.
     devices: Option<DeviceDma<'a>>,
 }
@@ -1667,10 +1671,7 @@ impl crate::rsp::DpcPort for DpcBus<'_> {
             value,
             self.time,
             fetch,
-            Source {
-                submitter: Submitter::Rsp,
-                scanout: self.scanout,
-            },
+            self.source,
             deferral.as_ref(),
         );
         if accepted && let Some(due) = dp.next_due() {
@@ -1741,10 +1742,7 @@ impl crate::rsp::DpcPort for DrawDpc<'_, '_, '_> {
             value,
             self.bus.time,
             fetch,
-            Source {
-                submitter: Submitter::Rsp,
-                scanout: self.bus.scanout,
-            },
+            self.bus.source,
             Completion::Window(self.window),
         )
     }

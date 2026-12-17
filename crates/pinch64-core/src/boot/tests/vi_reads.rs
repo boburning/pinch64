@@ -326,3 +326,35 @@ fn a_cpu_submission_on_a_picture_line_takes_the_scanout_upload_contention() {
     let added = settled(0x006c_02ec) - settled(0);
     assert!((200..=201).contains(&added), "{added}");
 }
+
+#[test]
+fn an_rsp_submission_on_a_picture_line_takes_the_scanout_upload_contention() {
+    // The list above, written through the RSP's COP0 DPC port instead.
+    use crate::rsp::DpcPort;
+    let settled = |horizontal| {
+        let mut m = video_probe(&[0x1000_ffff, 0], 0x1f_ffc0, horizontal, 0x0000_0008);
+        assert_eq!(m.vi.as_ref().unwrap().picture_line(), horizontal != 0);
+        for (at, word) in [
+            0x3d10_0000_0010_0000u64,
+            0x2600_0000_0000_0000,
+            0x3300_0000_0763_f103,
+            0x2900_0000_0000_0000,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            m.ram[0x2000 + 8 * at..][..8].copy_from_slice(&word.to_be_bytes());
+        }
+        assert!(m.set_rdp_output(RdpOutput::Host));
+        let dmem = crate::sp_memory::SpLocalMemory::default();
+        let (_, mut port) = m.rsp_with_dpc().unwrap();
+        assert!(port.write(0, 0x2000, &dmem, [None; 2]));
+        assert!(port.write(4, 0x2020, &dmem, [None; 2]));
+        assert_eq!(m.take_rdp_commands().unwrap().commands.len(), 4);
+        m.complete_rdp(&[]).unwrap();
+        let later = GuestTime::from_ticks(m.cpu.time.ticks() + 20_000);
+        m.dp.as_ref().unwrap().read(0x1c, later).unwrap()
+    };
+    let added = settled(0x006c_02ec) - settled(0);
+    assert!((200..=201).contains(&added), "{added}");
+}

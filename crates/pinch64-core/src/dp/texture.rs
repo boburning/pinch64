@@ -51,7 +51,8 @@ const SYNC_DRAIN_TICKS: u64 = 116;
 /// doublewords. N64Research ac4def44 v3, NTSC VI-off cases 390..397:
 /// LoadTile minus LoadBlock adds about 9 ticks per extra long row.
 /// The 8x8 residual gives 27 ticks for each extra 64-byte block that
-/// separate row transfers need. Assume aligned rows and no contention.
+/// separate row transfers need. Assume aligned rows and no contention
+/// beyond [`scanout_ticks`].
 fn upload_ticks(image: u32, [high, low]: [u32; 2], scanout: bool) -> Option<u64> {
     if image >> 19 & 3 != 2 {
         return None;
@@ -84,18 +85,29 @@ fn upload_ticks(image: u32, [high, low]: [u32; 2], scanout: bool) -> Option<u64>
 /// Further upload service while the VI scans a picture line: 7/8 tick for
 /// each doubleword past the first 56. Accu64 165a09e,
 /// docs/qualification/rdp-texture.md, width-one 16-bit LoadBlocks launched
-/// at halfline 192, visible (H_START `0x006C02EC`) minus closed. DPC_TMEM
-/// in RCP clocks (1.5 CPU ticks each): LBL1 +190..202 for 3,200 bytes and
-/// +106..118 for 2,048, inside LBC1's +178..206 and +92..138; LPO1's
-/// single 2,048-byte load reads 800..860 closed and 900..1,024 visible.
-/// LIA1's visible 1,024-byte TMEM_BUSY clear (+418..497 Count) needs at
-/// least 60 ticks there. A linear fit to these allows 7/8 past 54..59
-/// doublewords, giving 301, 175 and 63 ticks for 400, 256 and 128.
-/// The model's command intake and NoOp tail take no contention, so in the
-/// visible LBI1 and LIA1 arms the later refill (up to 21 Count), terminal
-/// CURRENT (5) and raw MI.DP (4) read early. The whole upload takes the
-/// line state at the write; one that starts later or crosses into or out
-/// of the picture is not split.
+/// at halfline 192 on a 320-wide RGBA16 NTSC plane, visible (H_START
+/// `0x006C02EC`) minus closed. DPC_TMEM in RCP clocks (1.5 CPU ticks
+/// each): LBL1 +190..202 for 3,200 bytes and +106..118 for 2,048, inside
+/// LBC1's +178..206 and +92..138; LPO1's single 2,048-byte grade bands
+/// are 800..860 closed and 900..1,024 visible. LIA1's visible 1,024-byte
+/// TMEM_BUSY clear (+418..497 Count) needs at least 59 ticks there. At
+/// 7/8 these allow thresholds of 53..60 doublewords; the model adds 301,
+/// 175 and 63 ticks for 400, 256 and 128. The fit uses contrasts only:
+/// the closed 3,200-byte DPC_TMEM is already 16..26 above LBC1's, and
+/// the visible one 13..45.
+///
+/// Residuals. The model's command intake and NoOp tail take no
+/// contention, so in the visible LBI1 and LIA1 arms the later refill
+/// (up to 21 Count), terminal CURRENT (5) and raw MI.DP (4) read early.
+/// Repeated loads take less: rdp-raster.md MTV2 and MTE1 run 16 such
+/// 2 KiB loads per list, and opening scanout adds +1,270..1,660 and
+/// +1,068..1,480 DPC_TMEM where the model adds 1,867. No per-upload
+/// cost fits both a lone and a repeated load. MTV2 also adds +546..1,316
+/// more when the scan plane shares the texture's 1 MiB group, which the
+/// model ignores. The whole upload takes the line state at
+/// the write; one that starts later or crosses into or out of the
+/// picture is not split. 32-bit and other-width VI modes, interlace,
+/// PAL, IA16 beyond LIA1 and LoadTile use the same cost unmeasured.
 fn scanout_ticks(words: u32) -> u32 {
     words.saturating_sub(56) * 7 / 8
 }
@@ -477,8 +489,8 @@ mod tests {
         // SetTextureImage, LoadSync and a width-one RGBA16 LoadBlock, NoOps
         // and a FullSync. Visible minus closed DPC_TMEM, RCP clocks: LBL1
         // +190..202 (3,200 bytes) and +106..118 (2,048), inside LBC1's
-        // +178..206 and +92..138. LPO1's single 2,048-byte load reads
-        // 800..860 closed and 900..1,024 visible.
+        // +178..206 and +92..138. LPO1's single 2,048-byte grade bands
+        // are 800..860 closed and 900..1,024 visible.
         let settled = |texels: u64, scanout| {
             let mut words = [0u64; 128];
             words[..4].copy_from_slice(&[

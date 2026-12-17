@@ -30,9 +30,8 @@
 //! the count also inside a window, as for the pipe counter; that is
 //! extrapolated. Visible scanout lengthens the service
 //! ([`super::texture`]) and the window with it. Not modeled: the source
-//! page phase
-//! (LIA1's +160 cut reads 109..112 for 1,024 bytes but 89..90 for 2,048,
-//! the model 103 for both); back-to-back 2 KiB uploads, where the
+//! page phase (LIA1's +160 cut reads 109..112 for 1,024 bytes but 89..90
+//! for 2,048, the model 103 for both); back-to-back 2 KiB uploads, where the
 //! two-upload sweep reads the bit clear at +989..1,005 Count after the
 //! second END but the model falls at +1,041; Accu64 #1405's lone 512-byte
 //! load (paced END-only LoadBlock redirect), which reads the bit clear
