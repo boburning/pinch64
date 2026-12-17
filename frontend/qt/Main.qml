@@ -743,7 +743,7 @@ ApplicationWindow {
                         ? qsTr("The stored card is incomplete. Pinch64 will keep its remaining bytes in the card’s history folder before restoring the whole card for all games. Your selected copy stays in place.")
                         : recoveryConfirmDialog.restoringCard
                         ? qsTr("This restores the entire Controller Pak, including saves for every game on it. If the copies differ, Pinch64 will keep the stored card as a previous copy. Your selected copy stays in place.")
-                        : qsTr("If the saves differ, Pinch64 will keep the stored save as a previous copy. Your selected copy stays in place.")
+                        : qsTr("If the saves differ, Pinch64 keeps the stored save in history. This import leaves your selected copy in place. Later saves can remove files from history.\n\nTo keep both, cancel now. Choose Open paused… for this game, then Copy saves… before importing.")
                     color: Theme.text
                     wrapMode: Text.Wrap
                     Accessible.role: Accessible.Paragraph
@@ -1266,6 +1266,8 @@ ApplicationWindow {
             if (window.home && (focused === createCardButton || focused === importCardButton || focused === restoreCardButton)
                     && setupMessage.visible)
                 window.revealScrollItem(homeView, setupMessage)
+            if (window.home && focused === importSaveButton)
+                window.revealScrollItem(homeView, importSaveHint)
             if (window.home && [openButton, gameSetupButton, expansionPak, disconnectPause, slot1.mode, slot1.control, slot2.mode, slot2.control,
                                 slot3.mode, slot3.control, slot4.mode, slot4.control, saveSetupButton, resetSetupButton, clearControllerOverridesButton, restoreCardButton, importCardButton, createCardButton, importSaveButton, openPausedButton, openBufferedButton, homeDiagnosticButton].includes(focused))
                 window.revealScrollItem(homeView, focused)
@@ -1540,13 +1542,21 @@ ApplicationWindow {
                                         Qt.callLater(window.revealScrollItem, homeView, setupMessage)
                                     }
                                 }
+                                Basic.Label {
+                                    id: importSaveHint
+                                    objectName: "importSaveHint"
+                                    width: parent.width
+                                    text: qsTr("Cartridge import creates a missing save when you choose the game. It asks before replacing a stored save.")
+                                    color: Theme.secondary
+                                    wrapMode: Text.WordWrap
+                                }
                                 HomeButton {
                                     id: importSaveButton
                                     width: Math.min(implicitWidth, parent.width)
                                     wrapMode: Text.Wrap
                                     objectName: "importSaveButton"
                                     text: qsTr("Import cartridge save…")
-                                    Accessible.description: qsTr("Choose a completed copy or a previous cartridge save, then the matching game. Pinch64 asks before replacing a stored save.")
+                                    Accessible.description: qsTr("Choose a completed copy or a previous cartridge save, then the matching game. %1").arg(importSaveHint.text)
                                     enabled: window.canOpen
                                     onClicked: {
                                         window.setupFeedback = ""

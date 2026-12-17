@@ -3899,6 +3899,24 @@ void Workflow::createControllerCards()
     // With feedback visible the next action must still be reachable.
     QTest::keyClick(window, Qt::Key_Tab);
     QTRY_VERIFY(visibleFocus(importSave, viewport));
+    auto *hint = item(window, "importSaveHint");
+    const auto *importSaveAction = QAccessible::queryAccessibleInterface(importSave);
+    QVERIFY(hint && importSaveAction);
+    const auto hintText = hint->property("text").toString();
+    QVERIFY(hintText.contains(QStringLiteral("creates a missing save")));
+    QVERIFY(hintText.contains(QStringLiteral("asks before replacing")));
+    QVERIFY(importSaveAction->text(QAccessible::Description).contains(hintText));
+    const auto hintInView = [&] {
+        return visibleFocus(importSave, viewport) && hint->isVisible() && hint->height() > 0
+            && viewport->boundingRect().contains(hint->mapRectToItem(viewport, hint->boundingRect()));
+    };
+    QTRY_VERIFY(hintInView());
+    QTest::keyClick(window, Qt::Key_Tab);
+    auto *openPaused = item(window, "openPausedButton");
+    QVERIFY(openPaused);
+    QTRY_VERIFY(visibleFocus(openPaused, viewport));
+    QTest::keyClick(window, Qt::Key_Backtab);
+    QTRY_VERIFY(hintInView());
     QTest::keyClick(window, Qt::Key_Backtab);
     QTRY_VERIFY(resultInView(create));
     // All numbered slots are full. The default picker must still offer
@@ -4367,6 +4385,12 @@ void Workflow::importRecoverySave()
         QVERIFY(to->property("text").toString().contains(nativeSavePath));
         verifyRecoveryDescriptions(window, cancel, replace, fixture.fileName(),
                                    QStringLiteral("If the saves differ"));
+        const auto *warning = item(window, "recoveryConfirmationWarning");
+        QVERIFY(warning);
+        const auto text = warning->property("text").toString();
+        QVERIFY(text.contains(QStringLiteral("Later saves can remove")));
+        QVERIFY(text.contains(QStringLiteral("Open paused")));
+        QVERIFY(text.contains(QStringLiteral("Copy saves")));
         QCOMPARE(readBytes(source.fileName()), original);
         QCOMPARE(readBytes(receipt.fileName()), expectedReceipt);
     };
