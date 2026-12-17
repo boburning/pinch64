@@ -469,7 +469,9 @@ impl Cop0 {
             crate::Access::Fetch | crate::Access::Load => 4,
             crate::Access::Store => 5,
         };
-        if self.extended_addressing(self.operating_mode()) {
+        // Accu64 JSI1 observes a new VPN2 even on a nested 32-bit AdES.
+        // Keep the old tag for a failed sign-extension check in 32-bit mode.
+        if self.extended_addressing(self.operating_mode()) || address.is_sign_extended_32() {
             self.tlb.record_fault_address(address);
         }
         self.set_coprocessor_error(0);

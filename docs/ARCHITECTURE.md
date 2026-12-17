@@ -461,15 +461,25 @@ errors update Context and XContext with the failed address's page
 fields and preserve the configured PTE bases, including on nested
 entry. These effects follow the [pinned VR4300 probes](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/address_error_exception/mod.rs)
 and are corroborated by [ares](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cpu/memory.cpp).
-NEC §6.4.7 leaves the Context and EntryHi VPN fields undefined. For an
-address error in 64-bit addressing mode, the reference records the fault
-address's region and VPN2 in EntryHi and preserves ASID. The
+
+NEC §6.4.7 leaves the Context and EntryHi VPN fields undefined. Pinch64
+records the fault address's region and VPN2 in EntryHi and preserves ASID
+for address errors in 64-bit mode and for sign-extended addresses in
+32-bit mode. A failed 32-bit sign-extension check leaves EntryHi unchanged.
+TLB faults update EntryHi in both modes as specified. The
 [pinned VR4300 64-bit load probe](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/tlb64/exceptions.rs)
-checks the tag with ASID zero. The pinned ares comparator above also
-shares address capture across access directions and preserves ASID.
-The reference retains the existing 32-bit address-error behavior until
-there is equivalent VR4300 EntryHi evidence. TLB faults update EntryHi in
-both modes as specified.
+checks the tag with ASID zero.
+
+With [32-bit addressing](https://github.com/rcombs/Accu64/blob/8099593ea067c76bcd0ee2c6c8698fc68bd07abf/src/jr_sc_ip2.c#L301-L322),
+[Accu64 JSI1](https://github.com/rcombs/Accu64/blob/8099593ea067c76bcd0ee2c6c8698fc68bd07abf/docs/qualification/cpu.md#L1591-L1608)
+faults on SC at `0420a0e2` in a JR delay slot. In both EXL states
+the [handler's MFC0](https://github.com/rcombs/Accu64/blob/8099593ea067c76bcd0ee2c6c8698fc68bd07abf/src/jr_sc_ip2_program.S#L125-L136)
+reads `0420a09c` after a [seed of `0051e09c`](https://github.com/rcombs/Accu64/blob/8099593ea067c76bcd0ee2c6c8698fc68bd07abf/src/jr_sc_ip2.c#L154-L172).
+An existing EXL preserves the earlier EPC and BD while the tag changes.
+Using the full tag across fetch, load and store errors is an inference
+from the two probes and [shared capture in ares](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cpu/memory.cpp#L208-L236).
+The upper bits in 32-bit mode and the malformed-address case still need
+direct hardware checks.
 
 ErrorEPC initially reads zero in the direct profiles. MTC0 and DMTC0
 write the full register. MFC0 sign-extends its low word and DMFC0 reads

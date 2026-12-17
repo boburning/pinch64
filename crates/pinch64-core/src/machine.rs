@@ -10,6 +10,10 @@ pub struct VirtualAddress(pub u64);
 impl VirtualAddress {
     const KSEG0_START: u64 = 0xffff_ffff_8000_0000;
 
+    pub(crate) fn is_sign_extended_32(self) -> bool {
+        self.0 == self.0 as i32 as i64 as u64
+    }
+
     /// Translate a sign-extended 32-bit KSEG1 address in kernel mode.
     pub fn kseg1_physical(self) -> Option<PhysicalAddress> {
         const KSEG1_START: u64 = 0xffff_ffff_a000_0000;
