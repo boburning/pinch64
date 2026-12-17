@@ -350,11 +350,12 @@ resumes partway through the wait. All outstanding clocks are still due.
 
 Within the [resident interpreter](../crates/pinch64-core/src/reference/resident.rs),
 a block miss can use the same entry history without returning to dispatch.
-Only count it if the whole wait and another resident entry fit before the
-next observation. Leave idle probes, backward edges, active slots and
-one-clock slot waits to dispatch. A live block or a visit that would
-trigger discovery returns to dispatch with its visit count intact.
-The next instruction still needs a live fetch.
+Record the miss here only if the whole wait and another resident entry
+fit before the next observation. Leave idle probes, backward edges,
+active slots and one-clock slot waits to dispatch. A paused block spends
+one pause count. An unpaused block or a visit that would trigger discovery
+returns to dispatch with its visit count intact. The next instruction
+still needs a live fetch.
 
 Discovery lowers a resident prefix through the shared decoder, including
 integer operations, selected COP1 operations and memory accesses whose
