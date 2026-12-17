@@ -1373,17 +1373,19 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
 
     // The XCB plugin can drain all the native events before dispatching
     // the original Qt key press. A new, different key cannot revive it.
-    auto nativePress = [id](quint8 code) {
+    auto nativePress = [id](quint8 code, quint16 state = 0) {
         xcb_key_press_event_t event{};
         event.response_type = XCB_KEY_PRESS;
         event.event = id;
         event.detail = code;
+        event.state = state;
         qintptr result = 0;
         return QAbstractEventDispatcher::instance()->filterNativeEvent(
             QByteArrayLiteral("xcb_generic_event_t"), &event, &result);
     };
-    auto qtPress = [window]() {
-        QKeyEvent press(QEvent::KeyPress, Qt::Key_X, Qt::NoModifier, 53, 0, 0);
+    auto qtPress = [window](bool shift = false) {
+        QKeyEvent press(QEvent::KeyPress, Qt::Key_X, shift ? Qt::ShiftModifier : Qt::NoModifier,
+                        53, 0, shift ? XCB_MOD_MASK_SHIFT : 0);
         QGuiApplication::sendEvent(window, &press);
     };
     QVERIFY(!nativePress(53));
@@ -1394,6 +1396,19 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     const auto after = player.fields();
     QTRY_VERIFY(player.fields() > after + 4);
     QCOMPARE(center(window, view), QStringLiteral("31,0,0"));
+    // Even the same physical key can have a different meaning on return.
+    // X timestamps can coincide when all events arrive in one millisecond.
+    QVERIFY(!nativePress(53));
+    QVERIFY(!nativeFocus(XCB_FOCUS_OUT, id, XCB_NOTIFY_DETAIL_NONLINEAR));
+    QVERIFY(!nativeFocus(XCB_FOCUS_IN, id, XCB_NOTIFY_DETAIL_NONLINEAR));
+    QVERIFY(!nativePress(53, XCB_MOD_MASK_SHIFT));
+    qtPress();
+    qtPress(true);
+    const auto shifted = player.fields();
+    QTRY_VERIFY(player.fields() > shifted + 4);
+    QCOMPARE(center(window, view), QStringLiteral("31,0,0"));
+    QKeyEvent release(QEvent::KeyRelease, Qt::Key_X, Qt::ShiftModifier, 53, 0, XCB_MOD_MASK_SHIFT);
+    QGuiApplication::sendEvent(window, &release);
     QVERIFY(!nativePress(53));
     qtPress();
     QTRY_COMPARE_WITH_TIMEOUT(center(window, view), QStringLiteral("0,31,0"), 15000);

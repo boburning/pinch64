@@ -1503,9 +1503,23 @@ public:
         qGuiApp->installNativeEventFilter(this);
     }
 
-    bool stalePress(quint32 scan) const
+    bool stalePress(const QKeyEvent &event)
     {
-        return scan && scan < m_stale.size() && m_stale[scan];
+        const auto scan = event.nativeScanCode();
+        if (!scan || scan >= m_stale.size() || !m_stale[scan])
+            return false;
+        const auto first = m_firstPress.constFind(scan);
+        if (first == m_firstPress.cend())
+            return true;
+        // Qt forwards the X timestamp and state. Compare in the wrapping
+        // X clock and distinguish e.g. X from Shift+X in the same ms.
+        // A shortcut or input method may have consumed the first press.
+        const auto elapsed = quint32(event.timestamp()) - first->time;
+        if (elapsed > 0x7fff'ffff || (!elapsed && event.nativeModifiers() != first->state))
+            return true;
+        m_stale.reset(scan);
+        m_firstPress.remove(scan);
+        return false;
     }
 
     bool nativeEventFilter(const QByteArray &type, void *message, qintptr *) override
@@ -1520,8 +1534,8 @@ public:
             return false;
         if (kind == XCB_KEY_PRESS) {
             const auto *key = static_cast<const xcb_key_press_event_t *>(message);
-            if (key->event == window->winId())
-                m_stale.reset(key->detail);
+            if (key->event == window->winId() && m_stale[key->detail])
+                m_firstPress.tryEmplace(key->detail, Press{key->time, key->state});
             return false;
         }
         const auto *event = static_cast<const xcb_focus_out_event_t *>(message);
@@ -1530,6 +1544,7 @@ public:
         // Qt can still be queuing presses when we lose focus. Require
         // a fresh native press per X keycode before accepting it again.
         m_stale.set();
+        m_firstPress.clear();
         if (!m_view->m_heldKeys.isEmpty()) {
             m_view->m_heldKeys.clear();
             m_view->sendKeys();
@@ -1538,8 +1553,13 @@ public:
     }
 
 private:
+    struct Press {
+        quint32 time;
+        quint16 state;
+    };
     GameView *m_view;
     std::bitset<256> m_stale;
+    QHash<quint32, Press> m_firstPress;
 };
 #endif
 
@@ -1659,12 +1679,15 @@ void GameView::handleKey(QKeyEvent *event, bool pressed)
         ? (quint64{1} << 32) | event->nativeScanCode()
         : quint64(event->key()) | (event->modifiers() & Qt::KeypadModifier);
     const int bit = m_player ? m_player->keyBit(event->key()) : -1;
+#ifdef Q_OS_LINUX
+    const bool stale = pressed && m_xcbFocus->stalePress(*event);
+#endif
     if (pressed ? bit < 0 || (event->modifiers() & ~Qt::KeypadModifier) : !m_heldKeys.contains(id)) {
         event->ignore();
         return;
     }
 #ifdef Q_OS_LINUX
-    if (pressed && m_xcbFocus->stalePress(event->nativeScanCode())) {
+    if (stale) {
         event->accept();
         return;
     }
