@@ -70,6 +70,7 @@ pub(crate) use rsp_lead::RspLead;
 
 enum InstructionFlow {
     Sequential,
+    DeferInterrupt,
     WaitForDmem,
     Delayed(DelaySlot),
     Redirect(VirtualAddress),
@@ -210,6 +211,10 @@ impl Machine {
             if self.cop0.as_ref().is_some_and(Cop0::tlb_shut_down) {
                 break ExecutionExit::TlbShutdown;
             }
+            // A newly unmasked request leaves one ordinary successor.
+            // Keep it out of every batch, including a jump's resume PC.
+            let deferred = self.cpu_stall.is_some_and(|s| s.interrupt_delay);
+            let may_batch = !INTEGER_IR && !deferred;
             // Evaluating every RCP source is costly; skip it when COP0 would
             // ignore the line anyway.
             let rcp_interrupt = self
@@ -222,6 +227,7 @@ impl Machine {
                     self.cached_rcp_interrupt_requested()
                 };
             if let Some(cop0) = self.cop0.as_mut()
+                && !deferred
                 && cop0.interrupt_ready(rcp_interrupt)
             {
                 cop0.set_coprocessor_error(0);
@@ -231,8 +237,8 @@ impl Machine {
                 break ExecutionExit::InterruptDelivered;
             }
             #[cfg(feature = "native-cpu")]
-            let try_block = NATIVE && std::mem::take(&mut block_start);
-            if !INTEGER_IR && idle_probes.take_hint(self) {
+            let try_block = NATIVE && std::mem::take(&mut block_start) && may_batch;
+            if may_batch && idle_probes.take_hint(self) {
                 // A leading RSP has already clocked a bounded window for
                 // a status poll. Self-branches keep their projection path.
                 if self.rsp_or_dma_active()
@@ -260,9 +266,12 @@ impl Machine {
                     }
                 }
             }
+            // Consume the edge even when its target must step. A DMEM
+            // wait can retire that target later, outside the step below.
+            let batch_edge = observed_edge.take().filter(|_| may_batch);
             #[cfg(feature = "native-cpu")]
             if NATIVE
-                && let Some(edge) = observed_edge.take()
+                && let Some(edge) = batch_edge
                 && let Some((count, next_edge)) = self.run_native_region(
                     &request,
                     retired,
@@ -291,7 +300,7 @@ impl Machine {
                 continue;
             }
             if !NATIVE
-                && let Some(edge) = observed_edge.take()
+                && let Some(edge) = batch_edge
                 && let Some(count) =
                     self.run_store_loop(&request, retired, edge, &mut store_loop_cache)
             {
@@ -300,7 +309,7 @@ impl Machine {
             }
             // Integer IR keeps the single-step path. Give an observed
             // backedge and the native engine first choice of the work.
-            if !INTEGER_IR && let Some(run) = self.run_resident::<NATIVE>(&request, retired) {
+            if may_batch && let Some(run) = self.run_resident::<NATIVE>(&request, retired) {
                 retired += run.retired;
                 let completed = match run.completed_slot {
                     Ok(slot) => slot,
@@ -412,6 +421,7 @@ impl Machine {
             stall.cop1_result = None;
             stall.count_writeback = None;
             stall.invalidated_fetch = false;
+            stall.interrupt_delay = false;
             stall.dmem_read = None;
         }
     }
@@ -648,13 +658,15 @@ impl Machine {
         let next_pc = VirtualAddress(self.cpu.pc.0.wrapping_add(4));
         let (pc, delay_slot) = match flow {
             InstructionFlow::WaitForDmem => unreachable!("held load cannot retire"),
-            InstructionFlow::Sequential => match self.cpu.delay_slot {
-                Some(slot) => {
-                    self.completed_slot_hint(slot, instruction);
-                    (slot.resume_pc, None)
+            InstructionFlow::Sequential | InstructionFlow::DeferInterrupt => {
+                match self.cpu.delay_slot {
+                    Some(slot) => {
+                        self.completed_slot_hint(slot, instruction);
+                        (slot.resume_pc, None)
+                    }
+                    None => (next_pc, None),
                 }
-                None => (next_pc, None),
-            },
+            }
             InstructionFlow::Delayed(slot) => (next_pc, Some(slot)),
             InstructionFlow::Redirect(target) => {
                 // ERET and an untaken likely branch discard the sequential
@@ -712,6 +724,7 @@ impl Machine {
             if prefetched {
                 stall.invalidated_fetch = false;
             }
+            stall.interrupt_delay = matches!(flow, InstructionFlow::DeferInterrupt);
             stall.retire(instruction, self.stall_accrued);
         }
         Ok(())
@@ -2049,7 +2062,10 @@ impl Machine {
         transfer: Cop0Move,
     ) -> Result<InstructionFlow, ExecutionExit> {
         let unsupported = ExecutionExit::UnsupportedInstruction { word: instruction };
-        let rcp_interrupt = !transfer.write && self.rcp_interrupt_requested();
+        let affects_interrupts =
+            transfer.write && matches!(transfer.register, 12 | 13) && self.cpu_stall.is_some();
+        let rcp_interrupt =
+            (!transfer.write || affects_interrupts) && self.rcp_interrupt_requested();
         let cop0 = self.cop0.as_mut().ok_or(unsupported)?;
         let time = self.cpu.time;
         if transfer.doubleword && cop0.restrict_doubleword_operations() {
@@ -2057,6 +2073,7 @@ impl Machine {
         }
         if transfer.write {
             let source = self.cpu.gpr[gpr];
+            let can_unmask = affects_interrupts && !cop0.interrupt_ready(rcp_interrupt);
             let cartridge_count = transfer.register == 9 && self.cpu_stall.is_some();
             let accepted = if cartridge_count {
                 cop0.write_cartridge_count(source as u32, time);
@@ -2070,8 +2087,15 @@ impl Machine {
                 return Err(unsupported);
             }
             cop0.write_latch = source;
+            // SYE1 (pending MI.SP) and nemu64-test's software interrupt
+            // hazards. A second write that leaves the same request enabled
+            // must not grant another instruction.
+            let defer = can_unmask && cop0.interrupt_ready(rcp_interrupt);
             if !cartridge_count {
                 self.charge_stall(cpu_stall::COP0_WRITE);
+            }
+            if defer {
+                return Ok(InstructionFlow::DeferInterrupt);
             }
         } else {
             let value = if transfer.doubleword {

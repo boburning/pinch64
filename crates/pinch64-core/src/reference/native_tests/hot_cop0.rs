@@ -335,11 +335,14 @@ fn status_slot_leaves_its_wait_at_the_deadline_even_for_zero() {
 }
 
 #[test]
-fn enabling_a_pending_line_exits_before_the_write_and_interrupts_after_the_wait() {
+fn enabling_a_pending_line_exits_before_the_write_and_interrupts_after_one_marker() {
     use crate::{ExecutionExit, PhysicalAddress, RunReport, rsp::Rsp};
-    let (warm_machine, mut engine) = warm(TOGGLE);
+    let mut words = TOGGLE;
+    words[3] = 0x340a_0001; // ori t2, zero, 1
+    let (warm_machine, mut engine) = warm(words);
     for mask in [0x0100, 0x0400, 0x8000] {
         let mut machine = copy(&warm_machine);
+        machine.cpu.gpr[10] = 0;
         let cop0 = machine.cop0.as_mut().unwrap();
         cop0.status = mask;
         cop0.write_latch = 0xfeed_cafe_1234_5678;
@@ -381,13 +384,14 @@ fn enabling_a_pending_line_exits_before_the_write_and_interrupts_after_the_wait(
         assert_eq!(machine.state_digest(), reference.state_digest());
         let expected = RunReport {
             exit: ExecutionExit::InterruptDelivered,
-            retired: 1,
+            retired: 2,
         };
         assert_eq!(machine.run_native(budget(19), &mut engine), expected);
         assert_eq!(reference.run_integer_ir(budget(19)).run, expected);
-        assert_eq!(machine.cpu.time.ticks(), start + 5);
+        assert_eq!(machine.cpu.time.ticks(), start + 6);
+        assert_eq!(machine.cpu.gpr[10], 1);
         let cop0 = machine.cop0.as_ref().unwrap();
-        assert_eq!(cop0.epc, VirtualAddress(LOOP_PC.0 + 12));
+        assert_eq!(cop0.epc, VirtualAddress(LOOP_PC.0 + 16));
         assert_eq!(cop0.write_latch, u64::from(mask | 1));
         assert_eq!(machine.state_digest(), reference.state_digest());
     }
@@ -459,13 +463,13 @@ fn a_likely_branch_annuls_or_retries_the_status_write_in_its_own_slot() {
             assert_eq!(machine.cpu.delay_slot.unwrap().resume_pc, LOOP_PC);
             let expected = RunReport {
                 exit: ExecutionExit::InterruptDelivered,
-                retired: 1,
+                retired: 2,
             };
-            assert_eq!(machine.run_native(budget(2), &mut engine), expected);
-            assert_eq!(reference.run_integer_ir(budget(2)).run, expected);
+            assert_eq!(machine.run_native(budget(3), &mut engine), expected);
+            assert_eq!(reference.run_integer_ir(budget(3)).run, expected);
             let cop0 = machine.cop0.as_ref().unwrap();
             assert_eq!(cop0.write_latch, 0x101);
-            assert_eq!(cop0.epc, LOOP_PC);
+            assert_eq!(cop0.epc, VirtualAddress(LOOP_PC.0 + 4));
             assert_eq!(cop0.cause & (1 << 31), 0);
             assert_eq!(machine.state_digest(), reference.state_digest());
         }

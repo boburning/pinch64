@@ -554,6 +554,9 @@ pub(crate) struct CpuStall {
     /// The next instruction was fetched before Index Invalidate I retired.
     /// Its bytes remain in the invalid line until this instruction issues.
     pub(crate) invalidated_fetch: bool,
+    /// A COP0 write exposed a pending interrupt. Issue one instruction
+    /// before testing the live lines again, even after a request cut.
+    pub(crate) interrupt_delay: bool,
     /// Waiting for a DMA owner, before retirement or destination write.
     pub(crate) dmem_read: Option<DmemRead>,
 }

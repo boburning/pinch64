@@ -3072,6 +3072,18 @@ mod rendered {
         assert_eq!(session.frame(), Some(&frame));
     }
 
+    /// Poll MI_INTR.DP, then clear the DP interrupt through MI_MODE, so that
+    /// the next wait observes a later fill.
+    const WAIT_FOR_DP: [u32; 7] = [
+        0x3c08_a430, // lui t0, MI
+        0x8d09_0008, // poll MI_INTR.DP
+        0x3129_0020,
+        0x1120_fffd,
+        0,
+        0x3409_0800, // MI_MODE: clear the DP interrupt
+        0xad09_0000,
+    ];
+
     #[test]
     fn pi_dma_is_the_first_observer_of_a_fill() {
         // Each PI transfer follows its own fill and DP interrupt, with no
@@ -3100,22 +3112,13 @@ mod rendered {
                 0xad0c_0010, // clear the PI interrupt
             ]
         };
-        let wait_for_dp = [
-            0x3c08_a430, // lui t0, MI
-            0x8d09_0008, // poll MI_INTR.DP
-            0x3129_0020,
-            0x1120_fffd,
-            0,
-            0x3409_0800, // MI_MODE: clear the DP interrupt
-            0xad09_0000,
-        ];
         let submit = Guest::default().fill(0xf801_07c0).code;
         let mut guest = Guest::default().video().fill(0xf801_07c0);
         guest.save_code = Some(SRAM_32K);
-        guest.code.extend(wait_for_dp);
+        guest.code.extend(WAIT_FOR_DP);
         guest.code.extend(pi_copy(FB, 0x0800_0000, 0x08)); // PI_RD_LEN: RDRAM to SRAM
         guest.code.extend(&submit);
-        guest.code.extend(wait_for_dp);
+        guest.code.extend(WAIT_FOR_DP);
         guest.code.extend(pi_copy(FB + 8, SOURCE_PI, 0x0c)); // PI_WR_LEN: cartridge to RDRAM
         guest.data.push((SOURCE, vec![0x1023_4567, 0x89ab_cdef]));
         let mut session = guest.idle().boot();
@@ -3141,6 +3144,88 @@ mod rendered {
         let mut hidden = [9; 8];
         assert!(machine.read_hidden_rdram_for_rdp(FB, &mut hidden));
         assert_eq!(hidden, [3, 0, 3, 0, 1, 1, 1, 1]);
+    }
+
+    #[test]
+    fn si_dma_is_the_first_observer_of_a_fill() {
+        // Each SI transfer follows its own fill and DP interrupt, with no
+        // CPU load of the framebuffer between. SI_PIF_AD_WR64B copies the
+        // first 64 bytes of a fill to PIF RAM; after a second fill in
+        // another color, SI_PIF_AD_RD64B copies them back over the next 64.
+        // The first color ends in a zero byte, so PIF RAM holds no command
+        // bits and the PIF returns the block unchanged.
+        const FIRST: u32 = 0x5a3c_9600;
+        const SECOND: u32 = 0xf801_07c0;
+        let si_copy = |dram: u32, register: u32| {
+            [
+                0x3c08_a480,              // lui t0, SI
+                0x3c09_0000 | dram >> 16, // t1 = RDRAM address
+                0x3529_0000 | dram & 0xffff,
+                0xad09_0000, // SI_DRAM_ADDR
+                0x3c0a_1fc0, // t2 = PIF RAM
+                0x354a_07c0,
+                0xad0a_0000 | register,
+                0x8d09_0018, // poll SI busy bits
+                0x3129_0003,
+                0x1520_fffd,
+                0,
+                0xad00_0018, // acknowledge SI
+            ]
+        };
+        let submit = Guest::default().fill(FIRST).code;
+        let mut guest = Guest::default().video().fill(FIRST);
+        guest.code.extend(WAIT_FOR_DP);
+        guest.code.extend(si_copy(FB, 0x10)); // SI_PIF_AD_WR64B: RDRAM to PIF RAM
+        guest.code.push(0x3c08_a000); // lui t0, uncached RDRAM
+        guest.code.extend(store(RDP_LIST + 28, SECOND)); // word 7 of `fill`'s list: SET_FILL_COLOR data
+        guest.code.extend(&submit);
+        guest.code.extend(WAIT_FOR_DP);
+        guest.code.extend(si_copy(FB + 64, 0x04)); // SI_PIF_AD_RD64B: PIF RAM to RDRAM
+        let mut session = guest.idle().boot();
+        assert!(session.attach_renderer(Renderer::new().unwrap()));
+        assert_eq!(
+            session.run_field(ControllerState::default()),
+            CartridgeField::Field
+        );
+
+        let words = |color: u32| color.to_be_bytes().repeat(16);
+        assert_eq!(
+            session.machine().observe_bytes(PhysicalAddress(FB), 192),
+            Some(
+                [words(SECOND), words(FIRST), words(SECOND)]
+                    .concat()
+                    .as_slice()
+            )
+        );
+    }
+
+    #[test]
+    fn ai_dma_is_the_first_observer_of_a_fill() {
+        // The AI's only buffer follows a fill and its DP interrupt, with no
+        // CPU load of the framebuffer between, and plays the fill: each
+        // frame is the color's two pixels as left and right samples.
+        const COLOR: u32 = 0x1234_8765;
+        const FRAMES: u32 = 100;
+        let mut guest = Guest::default().video().fill(COLOR);
+        guest.code.extend(WAIT_FOR_DP);
+        guest.code.push(0x3c08_a450); // lui t0, AI
+        for (offset, value) in [
+            (0x10, PCM_DACRATE),
+            (0x14, 15),
+            (0x08, 1), // AI_CONTROL: DMA on
+            (0x00, FB),
+            (0x04, 4 * FRAMES),
+        ] {
+            guest.code.extend(store(offset, value));
+        }
+        let mut session = guest.idle().boot();
+        assert!(session.attach_renderer(Renderer::new().unwrap()));
+        let played: Vec<[i16; 2]> = pcm_fields(&mut session, 2)
+            .into_iter()
+            .flatten()
+            .flat_map(|batch| batch.samples)
+            .collect();
+        assert_eq!(played, vec![[0x1234, 0x8765_u16 as i16]; FRAMES as usize]);
     }
 }
 

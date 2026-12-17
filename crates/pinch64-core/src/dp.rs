@@ -1261,10 +1261,10 @@ impl crate::Machine {
     #[cfg(feature = "rdp-output-window")]
     pub fn can_extend_pending_draw(&self) -> bool {
         // A transfer can finish on the tick that submitted this draw.
-        // Complete the latched CPU read through ordinary service first.
+        // Use ordinary issue for a latched read or interrupt successor.
         if self
             .cpu_stall
-            .is_some_and(|stall| stall.dmem_read.is_some())
+            .is_some_and(|stall| stall.dmem_read.is_some() || stall.interrupt_delay)
         {
             return false;
         }

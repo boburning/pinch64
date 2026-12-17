@@ -825,8 +825,31 @@ Compare. An interrupt level alone preserves CE. This follows the
 [pinned software interrupt cases](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/exception_instructions/mod.rs#L345)
 and [Compare signaling probe](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/cop0/compare.rs#L35-L61).
 Executable bootstrap
-vectors require the supplied diagnostic ROM described below. Pipeline
-timing and simultaneous hardware exceptions remain outside this profile.
+vectors require the supplied diagnostic ROM described below. Direct tests
+keep this boundary. Simultaneous hardware exceptions remain outside this
+profile.
+
+**Interrupt recognition after a COP0 write.** On the cartridge clock,
+when a Status or Cause write changes interrupt eligibility from false to
+true, let one instruction issue after the write stall. Retest the live
+lines after its retirement and stalls. The register write is visible
+throughout. A clear can cancel delivery, a second write that keeps the
+request enabled cannot extend the delay, and a branch leaves a pending
+slot for normal EPC and BD processing. A caller stop, refusal, Count
+refill or held read preserves the delay. A synchronous exception clears
+it. An interrupt first asserted by a device or Compare during the stall
+retains the usual boundary.
+
+In [Accu64 SYE1](https://github.com/rcombs/Accu64/blob/3aba06e2173b5bddb12b716178bccd17b81b027b/docs/qualification/rsp-execution.md#L2205-L2250),
+both NTSC boots with MI.SP already pending retire the [first marker](https://github.com/rcombs/Accu64/blob/3aba06e2173b5bddb12b716178bccd17b81b027b/src/fixture_sp_yield_eret.S#L229-L253)
+after MTC0 Status enables IE. EPC points at the second marker with BD
+clear. Across ERET with the two longest handler tails, EPC points to the
+first return instruction. Keep ERET separate. The [Nemu software hazards](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/exception_instructions/mod.rs#L614-L749)
+expect an immediate MTC0 Cause clear to beat delivery and one intervening
+NOP to put the clear at EPC. Applying the same rule to DMTC0, timer
+unmasking, other lines and different successor instructions is inferred
+from the shared gate ([NEC U10504EJ7V0UMJ1](https://datasheets.chipdb.org/NEC/Vr-Series/Vr43xx/U10504EJ7V0UMJ1.pdf) §§6.3 and 14, Tables 19-1 and 19-2).
+Near-edge assertion and the internal sampling stage remain unqualified.
 
 The VR4300 reference accepts JALR when the source and link register
 are the same, and BGEZAL when it uses RA as the condition source. JALR
@@ -4391,6 +4414,9 @@ A pending instruction from an invalidated line appends `IFWD` and a
 zero. The cache digest already includes its bytes. The snapshot records
 the flag and requires a retained invalid line with the preceding Index
 Invalidate I and a same-line successor.
+An outstanding successor after interrupt unmasking appends `INTD` and a
+zero. A snapshot can record it alongside a held read. The interrupt
+source can change before the successor issues.
 An outstanding CPU DMEM read appends `DMRD`, a zero byte, then the
 fetched instruction and its accrued fetch stall in ticks (both BE u32).
 Snapshots preserve the same read through the last DMA beat until the
