@@ -261,8 +261,8 @@ fn division_preserves_quotient_and_remainder_across_restore() {
         (DIV, 0x1234_5678_8000_0000, u64::MAX, 0, WORD_MIN),
         (DIV, 0x0000_0000_8000_0000, 0, WORD_MIN, 1),
         (DIV, 0x8000_0000_0000_0003, 0, 3, u64::MAX),
-        // Matching divisor signs. A 35-bit divisor gives two in the
-        // first case. A low-word divisor gives zero in the second.
+        // Matching signs. Truncating RT to 35 bits would give 18 / 2
+        // in the first case and to 32 bits would give 3 / 0 in the second.
         (DIV, 18, 0x8_0000_0002, 18, 0),
         (DIV, 3, 0x1_0000_0000, 3, 0),
         (DIV, 0x8000_0000, 0xffff_fff7_ffff_fffe, WORD_MIN, 0),
