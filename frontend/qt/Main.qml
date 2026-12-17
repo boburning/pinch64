@@ -743,7 +743,7 @@ ApplicationWindow {
                         ? qsTr("The stored card is incomplete. Pinch64 will keep its remaining bytes in the card’s history folder before restoring the whole card for all games. Your selected copy stays in place.")
                         : recoveryConfirmDialog.restoringCard
                         ? qsTr("This restores the entire Controller Pak, including saves for every game on it. If the copies differ, Pinch64 will keep the stored card as a previous copy. Your selected copy stays in place.")
-                        : qsTr("If the saves differ, Pinch64 keeps the stored save in history. This import leaves your selected copy in place. Later saves can remove files from history.\n\nTo keep both, cancel now. Choose Open paused… for this game, then Copy saves… before importing.")
+                        : qsTr("If the saves differ, Pinch64 keeps the stored save in history. This import leaves your selected copy in place. Later saves can remove files from history.\n\nTo keep both, cancel now. Use Open paused… for this game, then Copy saves… before importing. After importing a .raw from history, use Open paused… and Copy saves… again before playing.")
                     color: Theme.text
                     wrapMode: Text.Wrap
                     Accessible.role: Accessible.Paragraph

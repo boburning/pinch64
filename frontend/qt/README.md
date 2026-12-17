@@ -895,6 +895,9 @@ folder before replacing the stored file. Later saves can remove that copy.
 To keep both versions, cancel the replacement. Use **Open paused…** for
 the game, then **Copy saves…** to a separate folder. Check that the copy
 finished, end the session and import your original selection again.
+If you imported a `.raw` from history, use **Open paused…** and **Copy
+saves…** again before playing. Check the new copy. Otherwise later saves
+can remove the history file you selected, too.
 
 If the stored save is shorter than expected, including zero bytes, use
 a completed copy with `complete.sha256` or a retained generation.

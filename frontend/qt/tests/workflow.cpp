@@ -4389,8 +4389,13 @@ void Workflow::importRecoverySave()
         QVERIFY(warning);
         const auto text = warning->property("text").toString();
         QVERIFY(text.contains(QStringLiteral("Later saves can remove")));
-        QVERIFY(text.contains(QStringLiteral("Open paused")));
-        QVERIFY(text.contains(QStringLiteral("Copy saves")));
+        const auto steps = text.split(QStringLiteral("After importing a .raw from history"));
+        QCOMPARE(steps.size(), 2);
+        for (const auto &step : steps) {
+            QVERIFY(step.contains(QStringLiteral("Open paused")));
+            QVERIFY(step.contains(QStringLiteral("Copy saves")));
+        }
+        QVERIFY(steps.last().contains(QStringLiteral("before playing")));
         QCOMPARE(readBytes(source.fileName()), original);
         QCOMPARE(readBytes(receipt.fileName()), expectedReceipt);
     };
@@ -4470,9 +4475,18 @@ void Workflow::importRecoverySave()
     press(item(window, "returnButton"));
     QTRY_COMPARE(player.phase(), PlayerModel::Home);
 
-    // Exercise the separate missing-save path with the guest's retained copy.
+    // The selected generation can itself rotate out of history after play.
     source.setFileName(retained(original));
     QCOMPARE(readBytes(source.fileName()), original);
+    selectRecoveryGame(fixture);
+    checkChoice();
+    press(cancel);
+    QTRY_COMPARE(player.pending(), PlayerModel::None);
+    QTRY_VERIFY(!confirm->property("visible").toBool());
+    QCOMPARE(readBytes(savePath), advanced);
+    QCOMPARE(readBytes(source.fileName()), original);
+
+    // Exercise the separate missing-save path with the guest's retained copy.
     const auto kept = recovery.filePath(QStringLiteral("kept.sav"));
     QVERIFY(QFile::rename(savePath, kept));
     player.openPaused(fixture);
