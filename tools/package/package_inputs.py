@@ -153,17 +153,16 @@ def collect(source, env, module_commit, linked, notices, put):
         )
         notices.append(f"| {name} (Rust crate) | {version} | {license_} | {listed} |")
     written = {}
-    texts_put = set()
     for component in native_components(source, module_commit):
         if component["bom-ref"] not in NOTICES or len(component["licenses"]) != 1:
             raise Failure(f"record the notice texts of {component['name']}")
         texts = []
         for path, name in NOTICES[component["bom-ref"]]:
-            if written.setdefault(name, path) != path:
-                raise Failure(f"licenses/native/{name} has two different sources")
-            if path not in texts_put:
+            if name not in written:
                 put(f"licenses/native/{name}", (source / path).read_bytes())
-                texts_put.add(path)
+                written[name] = path
+            elif written[name] != path:
+                raise Failure(f"licenses/native/{name} has two different sources")
             texts.append(f"`licenses/native/{name}`")
         (license_,) = component["licenses"]
         notices.append(

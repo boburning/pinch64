@@ -397,6 +397,14 @@ class Sbom(unittest.TestCase):
         bank = next(r for r in rows if r.startswith("| paraLLEl-RDP shader bank |"))
         self.assertIn("`licenses/native/parallel-rdp.txt`, `licenses/native/granite.txt`", bank)
 
+    def test_one_notice_name_with_two_sources_fails(self):
+        clash = {"native:volk": [("crates/pinch64-rdp/native/volk/LICENSE.md", "parallel-rdp.txt")]}
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(package_inputs.NOTICES, clash):
+            source = self.checkout(tmp)
+            with patch.object(package_inputs, "run", return_value=str(source / "sysroot")):
+                with self.assertRaises(package_inputs.Failure):
+                    package_inputs.collect(source, None, "3" * 40, [], [], lambda *_: None)
+
     def test_native_notice_paths_exist_in_the_repository(self):
         root = Path(__file__).resolve().parents[2]
         for notices in package_inputs.NOTICES.values():
