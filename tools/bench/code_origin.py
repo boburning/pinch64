@@ -91,44 +91,82 @@ def written(dram, length):
 
 
 class LoadMap:
-    """Image offsets for the ranges covered by the latest loads so far.
+    """Latest load covering each range between possible load boundaries.
 
-    For each range start, the parallel entry is the amount to add to a
-    DRAM address to find its image byte. None hides any earlier source.
+    A segment tree lets a load replace a long range without visiting every
+    boundary inside it. Leaves name elementary ranges in address order.
+    Each node remembers the last load covering that whole node.
     """
 
-    def __init__(self, image):
+    def __init__(self, image, loads):
         self.image = image
-        self.starts = []
-        self.offsets = []
+        self.cuts = sorted({at for _, _, dram, length in loads
+                            for at in (dram, dram + written(dram, length))})
+        # Leaf N + i covers addresses from cuts[i] to the next cut.
+        # The last leaf and all addresses before the first cut are gaps.
+        # The parent of each node is its index divided by two.
+        self.latest = [0] * (2 * len(self.cuts))
+        # A load number maps to the amount to add to a DRAM address
+        # to find the corresponding image byte. Load number zero means no load yet.
+        self.offsets = [None]
 
     def load(self, cartridge, dram, length):
         size = written(dram, length)
-        end = dram + size
         source = cartridge - CARTRIDGE_ROM
         valid = 0 <= source and source + size <= len(self.image) and dram % 8 == 0
-        # Replace the boundaries in [dram, end] and resume the previous
-        # mapping at end, including a range that started exactly there.
-        first = bisect.bisect_left(self.starts, dram)
-        after = bisect.bisect_right(self.starts, end)
-        resume = self.offsets[after - 1] if after else None
-        self.starts[first:after] = [dram, end]
-        self.offsets[first:after] = [source - dram if valid else None, resume]
+        order = len(self.offsets)
+        # A load without an image offset still hides earlier bytes.
+        self.offsets.append(source - dram if valid else None)
+        left = len(self.cuts) + bisect.bisect_left(self.cuts, dram)
+        right = len(self.cuts) + bisect.bisect_left(self.cuts, dram + size)
+        while left < right:
+            # Cover each unpaired end, then cover whole pairs one level up.
+            if left % 2:
+                self.latest[left] = order
+                left += 1
+            if right % 2:
+                right -= 1
+                self.latest[right] = order
+            left //= 2
+            right //= 2
 
-    def resolve(self, physical):
-        """Return the image bytes covering this line, with gaps left as None."""
-        result = [None] * LINE_BYTES
-        index = bisect.bisect_right(self.starts, physical)
+    def classify_line(self, physical, data):
+        """Compare covered spans in this line. Return None if all are gaps."""
+        covered = 0
+        matches = True
+        index = bisect.bisect_right(self.cuts, physical)
         start = physical
         end = physical + LINE_BYTES
         while start < end:
-            stop = min(end, self.starts[index]) if index < len(self.starts) else end
-            offset = self.offsets[index - 1] if index else None
+            stop = min(end, self.cuts[index]) if index < len(self.cuts) else end
+            # The most recent write on the path to the root wins.
+            node = len(self.cuts) + index - 1 if index else 0
+            order = 0
+            while node:
+                if self.latest[node] > order:
+                    order = self.latest[node]
+                node //= 2
+            offset = self.offsets[order]
             if offset is not None:
-                result[start - physical:stop - physical] = self.image[start + offset:stop + offset]
+                covered += stop - start
+                if self.image[start + offset:stop + offset] != data[start - physical:stop - physical]:
+                    matches = False
             start = stop
             index += 1
-        return result
+        if covered == LINE_BYTES:
+            return "loaded_verbatim" if matches else "loaded_differs"
+        return "partly_loaded" if covered else None
+
+
+def relevant_loads(loads, fetched):
+    """Keep only writes that reach at least one fetched line."""
+    starts = sorted({address for _, address, _ in fetched})
+    for load in loads:
+        _, _, dram, length = load
+        # Skip lines ending at or before the start of this load.
+        index = bisect.bisect_right(starts, dram - LINE_BYTES)
+        if index < len(starts) and starts[index] < dram + written(dram, length):
+            yield load
 
 
 def count_missing(image, lines):
@@ -147,24 +185,27 @@ def count_missing(image, lines):
 def classify(image, loads, fetched):
     # Keep record order among same-tick loads. All of them precede
     # a fetch at that tick, even when the input is out of time order.
-    pending = iter(sorted(loads, key=lambda load: load[0]))
+    loads = sorted(loads, key=lambda load: load[0])
+    fetched = sorted(fetched, key=lambda line: line[0])
+    # Sparse fetches can otherwise require a large tree just to look up
+    # one line. Only index the fetch addresses when they are fewer.
+    if len(fetched) < len(loads):
+        loads = list(relevant_loads(loads, fetched))
+    pending = iter(loads)
     next_load = next(pending, None)
-    active = LoadMap(image)
+    active = LoadMap(image, loads)
     counts = dict.fromkeys(CLASSES, 0)
     uncovered = Counter()
-    for ticks, physical, data in sorted(fetched, key=lambda line: line[0]):
+    for ticks, physical, data in fetched:
         if CARTRIDGE_ROM <= physical < CARTRIDGE_ROM_END:
             counts["cartridge_direct"] += 1
             continue
         while next_load is not None and next_load[0] <= ticks:
             active.load(*next_load[1:])
             next_load = next(pending, None)
-        sources = active.resolve(physical)
-        loaded = sum(source is not None for source in sources)
-        if loaded == LINE_BYTES:
-            counts["loaded_verbatim" if bytes(sources) == data else "loaded_differs"] += 1
-        elif loaded:
-            counts["partly_loaded"] += 1
+        kind = active.classify_line(physical, data)
+        if kind:
+            counts[kind] += 1
         else:
             uncovered[data] += 1
     total = sum(uncovered.values())

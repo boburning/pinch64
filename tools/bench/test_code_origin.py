@@ -161,6 +161,34 @@ class CodeOrigin(unittest.TestCase):
         ]
         self.assertEqual(self.run_tool(entries), only("loaded_verbatim"))
 
+    def test_sparse_filter_includes_the_conservative_unaligned_tail(self):
+        # The requested four bytes stop before this line. The additional
+        # eight bytes conservatively hide the start of the older load.
+        entries = [
+            load(1, 0x200, 0x800, 32),
+            load(2, 0x600, 0x7fc, 4),
+            line(2, 0x800, IMAGE[0x200:0x220]),
+        ]
+        self.assertEqual(self.run_tool(entries), only("partly_loaded"))
+
+    def test_small_writes_and_a_later_covering_load_in_a_sparse_record(self):
+        # Many descending writes miss the single fetched address. The
+        # ones that overlap replace the first four bytes of each doubleword.
+        entries = [load(1, 0x200, 0x400, 256)]
+        entries += [load(2, 0x900 + i, 0x400 + i, 4) for i in range(248, -1, -8)]
+        mixed = b"".join(IMAGE[0x900 + i:0x904 + i] + IMAGE[0x204 + i:0x208 + i]
+                         for i in range(64, 96, 8))
+        entries += [
+            line(2, 0x440, mixed),
+            load(3, 0x1100, 0x400, 256),
+            line(3, 0x440, IMAGE[0x1140:0x1160]),
+            load(4, SAVE_CHIP, 0x458, 8),
+            line(4, 0x440, CPU_MADE),
+        ]
+        expected = only("loaded_verbatim", 2)
+        expected["partly_loaded"] = 1
+        self.assertEqual(self.run_tool(entries), expected)
+
     def test_many_uncovered_lines_keep_counts_and_alignment(self):
         # Mix aligned and unaligned windows, including duplicates, the
         # last possible match and one pattern absent from the image.
