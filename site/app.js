@@ -31,12 +31,14 @@
   const fold = value => value.normalize("NFKD").replace(/\p{M}/gu, "").replace(/[’']/gu, "")
     .toLowerCase().match(/[\p{L}\p{N}]+/gu) || [];
   // Keep version components in order. The J in a title cannot satisfy NTSC-J.
+  const normalizeEdition = value => value.toLowerCase().replace(/\p{Pd}/gu, "-")
+    .replace(/\bntsc\s*\(\s*([aju])\s*\)/gu, "ntsc-$1");
   const editionTerm = /\b(?:ntsc[ -]?[aju]|pal|v?\d+(?:\.\d+)+[a-z]*|rev(?:ision)?\.? *\d+(?!\.\d))\b/gu;
   const key = term => term.replace(/^v(?=\d)/, "").replace(/^rev(?:ision)?\.? */, "rev")
     .replace(/^ntsc[ -]?/, "ntsc");
   const editions = new Map();
   for (const el of document.querySelectorAll("[data-identity]")) {
-    editions.set(el, (el.dataset.identity.toLowerCase().match(editionTerm) || []).map(key));
+    editions.set(el, (normalizeEdition(el.dataset.identity).match(editionTerm) || []).map(key));
   }
   const count = n => `${n} ${n === 1 ? "entry" : "entries"}`;
 
@@ -75,7 +77,7 @@
 
   const update = (userAction = false) => {
     const query = search.value.trim();
-    const normalized = query.toLowerCase().replace(/\p{Pd}/gu, "-");
+    const normalized = normalizeEdition(query);
     const required = (normalized.match(editionTerm) || []).map(key);
     const terms = fold(normalized.replace(editionTerm, " "));
     // A 4 Kibit query must not match the 4 in “64” on a different edition.
