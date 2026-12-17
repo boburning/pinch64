@@ -57,6 +57,13 @@ ICU_SOURCES = {
         "818a80712ed3caacd9b652305e01afc7fa167e6f2e94996da44b90c2ab604ce1",
     ),
 }
+# Statements that a license requires in the documentation, beyond its text.
+ACKNOWLEDGEMENTS = {
+    "IJG": "This software is based in part on the work of the Independent JPEG Group.",
+    "FTL": "Portions of this software are copyright The FreeType Project"
+    " (www.freetype.org). All rights reserved.",
+    "Imlib2": "This software uses code from Imlib2 (Qt's smooth scaling algorithm).",
+}
 # Microsoft files windeployqt places beside the Windows player.
 MICROSOFT_FILES = ("d3dcompiler_47.dll", "dxcompiler.dll", "dxil.dll", "vc_redist.x64.exe")
 
@@ -274,9 +281,12 @@ def notices(work, sdk, info, env, qt_sources=None):
         + next(r["url"] for r in c["externalReferences"] if r["type"] == "distribution")
         for c in qt_parts
     ]
-    for name in sorted(p.name for p in sdk.glob("config_*")):
-        if name.removeprefix("config_").partition(".")[0] in modules:
-            put("qt-sbom/" + name, (sdk / name).read_bytes())
+    configs = sorted(
+        p.name for p in sdk.glob("config_*")
+        if p.name.removeprefix("config_").partition(".")[0] in modules
+    )
+    for name in configs:
+        put("qt-sbom/" + name, (sdk / name).read_bytes())
     if qt_sources is None:
         rows += [
             "",
@@ -288,23 +298,27 @@ def notices(work, sdk, info, env, qt_sources=None):
         info["qt_sources"] = qt_licenses(sdk, info["qt"], modules, qt_sources, put)
         if not WINDOWS:
             icu = next(c for c in components if c["bom-ref"] == "icu")
-            name, data = icu_license(icu["version"], qt_sources)
-            info["qt_sources"][name] = sha256(qt_sources / name)
+            name, digest, data = icu_license(icu["version"], qt_sources)
+            info["qt_sources"][name] = digest
             put("licenses/ICU/LICENSE", data)
         rows += [
             "",
             "Qt is used under the GNU LGPL version 3 (licenses/Qt/LGPL-3.0-only.txt with",
-            "LICENSE, the GNU GPL version 3). licenses/Qt/NOTICES.md lists every component",
-            "in the deployed modules' SDK inventories with its license and copyright,",
-            "and licenses/Qt/ holds those license texts."
+            "LICENSE, the GNU GPL version 3)"
+            + ("; Qt's translations are BSD-3-Clause" if "qttranslations" in modules else "")
+            + ". licenses/Qt/NOTICES.md lists the components in the deployed modules' SDK",
+            "inventories, except system libraries the package does not ship, with their",
+            "licenses, copyrights and required acknowledgements, and licenses/Qt/ holds",
+            "those license texts."
             + (" licenses/ICU/LICENSE is ICU's." if not WINDOWS else ""),
             "These source archives, checked by SHA-256, are the corresponding Qt"
             + (" and ICU" if not WINDOWS else "") + " source:",
             "",
         ] + [f"- {name} {digest}" for name, digest in sorted(info["qt_sources"].items())]
-        rows.append(
-            "\nThe qt-sbom/config_* files record how the Qt binaries were configured."
-        )
+        if configs:
+            rows.append(
+                "\nqt-sbom/ " + ", ".join(configs) + " record how Qt configured its binaries."
+            )
     rows += [
         "",
         "## Shared libraries",
@@ -362,7 +376,7 @@ def qt_source(version, module, directory):
     path = directory / f"{module}-everywhere-src-{version}.tar.xz"
     if not path.is_file() or sha256(path) != pinned:
         raise Failure(f"{path}: expected the {module} {version} source, sha256 {pinned}")
-    return path
+    return path, pinned
 
 
 def license_ids(expression):
@@ -379,9 +393,12 @@ def qt_licenses(sdk, version, modules, directory, put):
     under its open-source terms, so the commercial license is left out.
     Returns the source archives by name and SHA-256."""
     texts, notices, archives, extracted, wanted = {}, ["# Qt components", ""], {}, {}, set()
-    paths = [qt_source(version, module, directory) for module in modules]
+    paths = []
+    for module in modules:
+        path, digest = qt_source(version, module, directory)
+        paths.append(path)
+        archives[path.name] = digest
     for module, path in zip(modules, paths):
-        archives[path.name] = sha256(path)
         spdx = json.loads((sdk / "sbom" / f"{module}-{version}.spdx.json").read_text(encoding="utf-8"))
         for entry in spdx.get("hasExtractedLicensingInfos", []):
             extracted.setdefault(entry["licenseId"], entry["extractedText"].encode())
@@ -391,8 +408,10 @@ def qt_licenses(sdk, version, modules, directory, put):
                 continue
             expression = package.get("licenseConcluded", "NOASSERTION")
             wanted |= license_ids(expression) - {"LicenseRef-Qt-Commercial"}
+            title = re.search(r"^\s*Name: (.+)$", package.get("comment", ""), re.M)
+            name = package["name"] + (f" ({title[1].strip()})" if title else "")
             notices.append(
-                f"- {package['name']} {package.get('versionInfo', '')}: {expression}".rstrip()
+                f"- {name} {package.get('versionInfo', '')}: {expression}".rstrip()
             )
             copyright_ = package.get("copyrightText", "NOASSERTION")
             if copyright_ not in ("NOASSERTION", "NONE"):
@@ -411,6 +430,9 @@ def qt_licenses(sdk, version, modules, directory, put):
         if license_id not in extracted:
             raise Failure(f"no license text for {license_id} in the Qt sources")
         texts[license_id] = extracted[license_id]
+    statements = [ACKNOWLEDGEMENTS[i] for i in sorted(wanted & ACKNOWLEDGEMENTS.keys())]
+    if statements:
+        notices[2:2] = ["## Acknowledgements", ""] + statements + [""]
     for license_id, text in sorted(texts.items()):
         put(f"licenses/Qt/{license_id}.txt", text)
     put("licenses/Qt/NOTICES.md", ("\n".join(notices)).encode())
@@ -426,7 +448,10 @@ def icu_license(version, directory):
     if not path.is_file() or sha256(path) != pinned:
         raise Failure(f"{path}: expected the ICU {version} source, sha256 {pinned}")
     with tarfile.open(path) as tar:
-        return name, tar.extractfile("icu/LICENSE").read()
+        try:
+            return name, pinned, tar.extractfile("icu/LICENSE").read()
+        except KeyError:
+            raise Failure(f"{path}: no icu/LICENSE") from None
 
 
 def deployed_modules(stage):

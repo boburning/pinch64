@@ -65,16 +65,18 @@ bundles. `THIRD_PARTY.md` names the same Qt sources. The command fails if
 the SDK lacks those SPDX documents, or if a shared library in `bin/` on
 Windows or `lib/` on Linux is not a Qt, ICU (Linux) or known Microsoft file.
 `qt-sbom/` also holds the SDK's `config_<module>.opt` and `.summary` files,
-which record how Qt configured its binaries.
+where the SDK has them, which record how Qt configured its binaries.
 
 `--qt-sources DIR` adds what a public Qt package needs beside its
 binaries. `DIR` holds the upstream source archives of the deployed Qt
 modules and, on Linux, of ICU; `qt.py` pins them by SHA-256
-(`QT_SOURCES`, `ICU_SOURCES`) and fails on any other file. From them it puts
+(`QT_SOURCES`, `ICU_SOURCES`) and fails if an expected archive is missing
+or differs from its pin. From them it puts
 the license texts named by the deployed modules' SDK inventories into
 `licenses/Qt/` (Qt is used under the LGPL, so the commercial license is left
-out), writes `licenses/Qt/NOTICES.md` with every inventoried component's
-license and copyright, adds ICU's license as `licenses/ICU/LICENSE`, and
+out), writes `licenses/Qt/NOTICES.md` with each inventoried component's
+license and copyright (system libraries the package does not ship aside)
+and the acknowledgements the IJG, FreeType and Imlib2 terms ask for, adds ICU's license as `licenses/ICU/LICENSE`, and
 lists the archives with their digests in `THIRD_PARTY.md` and
 `MANIFEST.json` (`qt_sources`). The archives themselves stay outside the
 package: they are the Qt and ICU corresponding source that the release must
