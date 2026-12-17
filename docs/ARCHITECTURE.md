@@ -4596,13 +4596,21 @@ time and at least one tick since issue.
 Uncached SI word accesses share the diagnostic transfer engine. WR64B
 latches the RDRAM frame at issue. When busy clears it publishes the frame
 to PIF RAM and configures Joybus if control bit 0 is set. With the IPL3
-CPU stall model, an upload takes 6,098 CPU ticks. The
-[n64-systembench measurement](https://github.com/rasky/n64-systembench/blob/845635c68c759c92595edaf5369e76332ebb321d/src/main.c#L196-L204)
-polls the SI busy bits. Its [PIF RAM baseline](https://github.com/rasky/n64-systembench/blob/845635c68c759c92595edaf5369e76332ebb321d/src/main.c#L597)
-is 4,065 RCP cycles, converted at 3/2 and rounded up. This is a nominal
-busy interval. [Raw MI.SI observations](https://github.com/rcombs/Accu64/blob/1feb217990a6db52aa145f0bcf7647f16bc00af0/docs/qualification/si.md#L1416-L1442)
-with a different setup and observer were shorter. The model does not
-resolve individual beats or a separate interrupt phase.
+CPU stall model, busy clears and raw MI.SI rises 4,700 CPU ticks
+(2,350 Count) after a timed upload starts. Accu64 brackets WR64B issue to
+raw MI.SI at [2,294–2,410 Count](https://github.com/rcombs/Accu64/blob/1feb217990a6db52aa145f0bcf7647f16bc00af0/docs/qualification/si.md#L1436-L1440),
+[2,300–2,938 and 2,317–3,129](https://github.com/rcombs/Accu64/blob/1feb217990a6db52aa145f0bcf7647f16bc00af0/docs/qualification/si.md#L211-L216),
+with busy and IRQ clearing together. The PIF then holds PIF RAM until
+6,098 ticks after the start: a direct read waits until then, and so does
+the start of a further upload. Fresh reads in
+[the read-history capture](https://github.com/rcombs/Accu64/blob/1feb217990a6db52aa145f0bcf7647f16bc00af0/docs/qualification/si.md#L511-L516)
+return 4,121–4,248 Count after the offer, about one settled read past
+this point. Back-to-back uploads in
+[n64-systembench](https://github.com/rasky/n64-systembench/blob/845635c68c759c92595edaf5369e76332ebb321d/src/main.c#L196-L204)
+average its [PIF RAM baseline](https://github.com/rasky/n64-systembench/blob/845635c68c759c92595edaf5369e76332ebb321d/src/main.c#L597)
+of 4,065 RCP cycles, which is 6,098 ticks rounded up. Joybus preparation
+starts at the IRQ, since its captures measure from raw MI.SI. The model does not resolve individual
+beats, and an isolated upload's hold length rests on the read capture.
 
 At timed WR64B completion, SI_DRAM_ADDR advances to the last
 eight-byte burst (+56), as checked before ACK in
@@ -4645,8 +4653,9 @@ supply settled service and short-gap reply ranges. The nominal waits
 exclude ACK and setup, so they are lower bounds on issue gaps. The
 stock READ interval of 39,775 Count from WR IRQ to RD IRQ fits the separate
 [short-gap raw IRQ observations](https://github.com/rcombs/Accu64/blob/1feb217990a6db52aa145f0bcf7647f16bc00af0/docs/qualification/si.md#L1427-L1451).
-This comparison excludes upload time. Our 3,049 Count upload exceeds the
-2,294–2,410 Count measured there. The preparation split is inferred.
+This comparison excludes upload time. Our 2,350 Count upload IRQ falls in
+the 2,294–2,410 Count measured there, so the issue-to-reply times now
+include it. The preparation split is inferred.
 Other padding uses the stock times.
 Both capacities and busy replies use the same estimates. Programming
 and busy sampling still start at RD64B issue. Retail chip timing and
