@@ -9,10 +9,17 @@ const READ_CARD: u32 = STATUS + 0x40;
 const READ_RUMBLE: u32 = STATUS + 0x80;
 const WRITE_CARD: u32 = STATUS + 0xc0;
 const START_MOTOR: u32 = STATUS + 0x100;
+const COPY: u32 = RESULTS + 0x20;
 
 /// Probe once per field, with all SI exchanges finished before the next
 /// scanout starts. Keep a count in RDRAM to observe uninterrupted execution.
 fn pak_probe(port: usize) -> Guest {
+    pak_probe_copying(port, false)
+}
+
+/// With `copy`, also copy the 32 card bytes to `COPY` in a counted loop
+/// after each card read, so that a compiled loop reads SI DMA data.
+fn pak_probe_copying(port: usize, copy: bool) -> Guest {
     let mut guest = Guest::default().video();
     guest.data.push((EXCHANGE, exchange_routine()));
     let skip = vec![0; port];
@@ -62,6 +69,34 @@ fn pak_probe(port: usize) -> Guest {
                 0xa1ae_0000 | result,                         // sb t6, result byte
             ]);
             result += 1;
+        }
+        if copy && frame == READ_CARD {
+            // The byte-copy shape that the native engine compiles, from
+            // cached RDRAM after the SI DMA, with every line resident.
+            let data = REPLY + port as u32 + 5;
+            let lines = [data & !15, (data & !15) + 16, (data & !15) + 32];
+            guest.code.push(0x3c05_8000); // a1 = cached RDRAM
+            for line in lines {
+                guest.code.push(0xbcb1_0000 | line); // cache hit invalidate D
+            }
+            for line in lines.into_iter().chain([COPY, COPY + 16]) {
+                guest.code.push(0x90a0_0000 | line); // lbu zero, refill line
+            }
+            guest.code.extend([
+                0x3c02_8000,        // lui v0, 0x8000
+                0x3442_0000 | data, // ori v0, v0, first card byte
+                0x3c06_8000,        // lui a2, 0x8000
+                0x34c6_0000 | COPY, // ori a2, a2, copy
+                0x240e_0020,        // addiu t6, zero, 32
+                0x9048_0000,        // loop: lbu t0, 0(v0)
+                0x2442_0001,        // addiu v0, v0, 1
+                0xa0c8_0000,        // sb t0, 0(a2)
+                0x25ce_ffff,        // addiu t6, t6, -1
+                0x1dc0_fffb,        // bgtz t6, loop
+                0x24c6_0001,        // addiu a2, a2, 1
+                0xbcb5_0000 | COPY, // cache hit writeback invalidate D
+                0xbcb5_0000 | (COPY + 16),
+            ]);
         }
     }
     guest.code.extend([
@@ -188,4 +223,58 @@ fn restore_refuses_another_game_boy_rom_before_replacing_its_save() {
     let digest = session.machine().state_digest();
     session.restore(&state).unwrap();
     assert_eq!(session.machine().state_digest(), digest);
+}
+
+/// The same Pak changes reach the guest identically on the reference
+/// interpreter and the native CPU engine, which players select by default.
+#[cfg(feature = "native-cpu")]
+#[test]
+fn reference_and_native_cpu_see_the_same_pak_changes() {
+    fn trace(native: bool) -> Vec<(Vec<u8>, Option<bool>, [u8; 32])> {
+        let mut session = pak_probe_copying(1, true).boot();
+        let mut engine = pinch64_core::NativeCpu::default();
+        let mut contents = Box::new([0x5a; CONTROLLER_PAK_BYTES]);
+        contents[PAK_COUNTER..].fill(0xfe);
+        let changes = [
+            PakChange::InsertController(&contents),
+            PakChange::Remove,
+            PakChange::InsertRumble,
+        ];
+        let mut seen = Vec::new();
+        for change in [None].into_iter().chain(changes.into_iter().map(Some)) {
+            if let Some(change) = change {
+                session.change_pak(1, change).unwrap();
+            }
+            let ports = [Some(ControllerState::default()); 4];
+            let field = if native {
+                session.run_native_field_with_ports(ports, &mut engine)
+            } else {
+                session.run_field_with_ports(ports)
+            };
+            assert_eq!(field, CartridgeField::Field);
+            let results = session
+                .machine()
+                .observe_bytes(PhysicalAddress(RESULTS), 0x40);
+            seen.push((
+                results.unwrap().to_vec(),
+                session.extra_rumble(1),
+                session.machine().state_digest(),
+            ));
+        }
+        // The comparison means nothing unless compiled code read card bytes.
+        assert!(
+            !native || engine.stats().byte_reads > 0,
+            "{:?}",
+            engine.stats()
+        );
+        seen
+    }
+    let reference = trace(false);
+    // The guest observes the inserted card, its removal and the Rumble Pak
+    // (see a_running_guest_sees_controller_pak_removal_and_rumble_insertion).
+    assert_eq!(reference[1].0[..8], [3, 1, 0xfe, 0xe1, 0, 0, 0xeb, 1]);
+    // The guest loop copied the 32 card bytes.
+    assert_eq!(reference[1].0[0x20..], [0xfe; 32]);
+    assert_eq!(reference[3].1, Some(true));
+    assert_eq!(trace(true), reference);
 }
