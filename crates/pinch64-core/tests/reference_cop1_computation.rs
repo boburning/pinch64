@@ -1822,3 +1822,70 @@ fn sqrt_invalid_result_and_precise_fpe_depend_on_the_guest_input_class() {
         assert_eq!(cpu.register(9), Some(old_destination));
     }
 }
+
+#[test]
+fn trunc_w_s_matches_console_conversion_exceptions() {
+    // Accu64 IDs 16-18 (19fdb25 docs/qualification/cpu.md L559-579 and
+    // docs/cpu.md "COP1 conversion exceptions"), measured on an NTSC N64.
+    // Out-of-range and nonfinite inputs trap with Unimplemented Operation
+    // whatever the enables and keep the destination; in-range inputs
+    // convert, and Inexact traps only when enabled.
+    const TRUNC_W_S: u32 = 0x4600_008d; // trunc.w.s f2, f0
+    const FS_INVALID: u32 = 0x0100_0800;
+    const PRIOR: u64 = 0x1122_3344_5566_7788;
+    for (input, control, result) in [
+        (0x4eff_ffff, FS_INVALID, Ok((0x7fff_ff80, 0))), // below +2^31
+        (0x4f00_0000, FS_INVALID, Err(0x0002_0000)),     // +2^31
+        (0x4f80_0000, FS_INVALID, Err(0x0002_0000)),     // +2^32
+        (0xcf00_0000, FS_INVALID, Ok((0x8000_0000, 0))), // -2^31
+        (0xcf00_0001, FS_INVALID, Err(0x0002_0000)),     // below -2^31
+        (0x4f00_0000, 0, Err(0x0002_0000)),              // +2^31, both cleared
+        (0x7f80_0000, 0, Err(0x0002_0000)),              // +infinity
+        (0xff80_0000, 0, Err(0x0002_0000)),              // -infinity
+        (0x7fbf_ffff, 0, Err(0x0002_0000)),              // legacy quiet NaN
+        (0x7fc0_0000, 0, Err(0x0002_0000)),              // legacy signaling NaN
+        (0x7f80_0000, 0x800, Err(0x0002_0000)),          // +infinity, Invalid enabled
+        (0x4214_0000, 0x80, Ok((37, 0))),                // 37, Inexact enabled
+        (0x4216_8000, 0, Ok((37, 0x1004))),              // 37.625, Inexact masked
+        (0x4216_8000, 0x80, Err(0x1000)),                // 37.625, Inexact enabled
+    ] {
+        let words = result_program(TRUNC_W_S, control);
+        let mut machine = load(&words, [input, PRIOR]);
+        let issue = words.len() as u64 - 3;
+        assert_eq!(run(&mut machine, None, issue).retired, issue);
+        let report = run(&mut machine, None, 1);
+        let case = format!("input {input:08x}, control {control:08x}");
+        match result {
+            Ok((value, flags)) => {
+                assert_eq!(report.retired, 1, "{case}");
+                assert_eq!(run(&mut machine, None, 2).retired, 2, "{case}");
+                let cpu = machine.observe_cpu();
+                assert_eq!(cpu.register(9), Some(value), "{case}");
+                assert_eq!(cpu.register(5), Some(u64::from(control | flags)), "{case}");
+            }
+            Err(cause) => {
+                assert_eq!(
+                    report,
+                    RunReport {
+                        exit: ExecutionExit::FloatingPointExceptionDelivered,
+                        retired: 0
+                    },
+                    "{case}"
+                );
+                assert_eq!(run(&mut machine, None, 4).retired, 4, "{case}");
+                let handler = machine.observe_cpu();
+                assert_eq!(
+                    handler.register(5),
+                    Some(u64::from(control | cause)),
+                    "{case}"
+                );
+                assert_eq!(
+                    handler.register(6).map(|c| c & 0x7c),
+                    Some(15 << 2),
+                    "{case}"
+                );
+                assert_eq!(handler.register(9), Some(PRIOR), "{case}");
+            }
+        }
+    }
+}
