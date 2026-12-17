@@ -9,6 +9,7 @@ import hashlib
 import json
 import os
 import platform
+import re
 import stat
 import subprocess
 import sys
@@ -39,6 +40,23 @@ QT_MODULES = ("qtbase", "qtdeclarative", "qtsvg")
 QT_LICENSE = "LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only"
 # The open-source terms the SDK's SPDX documents give modules outside QT_LICENSE.
 QT_MODULE_LICENSES = {"qttranslations": "BSD-3-Clause"}
+# Upstream source archives of the deployed Qt 6.12.1 modules and of the ICU
+# release the Linux SDK ships, by SHA-256 (Qt's md5sums.txt and ICU's
+# SHASUM512.txt agree with them). --qt-sources takes them from a directory.
+QT_SOURCES = {
+    "6.12.1": {
+        "qtbase": "cd837bb9fd631e20439a04eaa0c2f252f19ad92fdf5adf10229d0fbc2fab2d53",
+        "qtdeclarative": "91853e52d7ba958bfd85ea46b5efcf4a3b28b02e7bcd0e7c97a7b797ed6d1ecc",
+        "qtsvg": "6a7157a9a0556a129ae6582c7fbe57a0d6c0b83083cfcbd38d5d4a93b30c46e1",
+        "qttranslations": "5d537a0b849df9a0586fb20435ce232bc3e21e95025134f6ea8f5cc19622158a",
+    },
+}
+ICU_SOURCES = {
+    "73.2": (
+        "icu4c-73_2-src.tgz",
+        "818a80712ed3caacd9b652305e01afc7fa167e6f2e94996da44b90c2ab604ce1",
+    ),
+}
 # Microsoft files windeployqt places beside the Windows player.
 MICROSOFT_FILES = ("d3dcompiler_47.dll", "dxcompiler.dll", "dxil.dll", "vc_redist.x64.exe")
 
@@ -178,7 +196,7 @@ def build(repo, revision, sdk, work, tests):
     return info, env
 
 
-def notices(work, sdk, info, env):
+def notices(work, sdk, info, env, qt_sources=None):
     source, stage = work / "src", work / "stage"
 
     def put(name, data):
@@ -256,6 +274,37 @@ def notices(work, sdk, info, env):
         + next(r["url"] for r in c["externalReferences"] if r["type"] == "distribution")
         for c in qt_parts
     ]
+    for name in sorted(p.name for p in sdk.glob("config_*")):
+        if name.removeprefix("config_").partition(".")[0] in modules:
+            put("qt-sbom/" + name, (sdk / name).read_bytes())
+    if qt_sources is None:
+        rows += [
+            "",
+            "This build was made without --qt-sources, so it holds neither the Qt",
+            "license texts nor the notices of the third-party code Qt bundles.",
+        ]
+        info["qt_sources"] = None
+    else:
+        info["qt_sources"] = qt_licenses(sdk, info["qt"], modules, qt_sources, put)
+        if not WINDOWS:
+            icu = next(c for c in components if c["bom-ref"] == "icu")
+            name, data = icu_license(icu["version"], qt_sources)
+            info["qt_sources"][name] = sha256(qt_sources / name)
+            put("licenses/ICU/LICENSE", data)
+        rows += [
+            "",
+            "Qt is used under the GNU LGPL version 3 (licenses/Qt/LGPL-3.0-only.txt with",
+            "LICENSE, the GNU GPL version 3). licenses/Qt/NOTICES.md lists every component",
+            "in the deployed modules' SDK inventories with its license and copyright,",
+            "and licenses/Qt/ holds those license texts."
+            + (" licenses/ICU/LICENSE is ICU's." if not WINDOWS else ""),
+            "These source archives, checked by SHA-256, are the corresponding Qt"
+            + (" and ICU" if not WINDOWS else "") + " source:",
+            "",
+        ] + [f"- {name} {digest}" for name, digest in sorted(info["qt_sources"].items())]
+        rows.append(
+            "\nThe qt-sbom/config_* files record how the Qt binaries were configured."
+        )
     rows += [
         "",
         "## Shared libraries",
@@ -303,6 +352,81 @@ def check_deployed_libraries(stage):
     unknown = sorted(p.name for p in found if not any(k(p.name) for k in known))
     if unknown:
         raise Failure(f"the SBOM does not describe these deployed libraries: {unknown}")
+
+
+def qt_source(version, module, directory):
+    """The pinned upstream source archive of a Qt module, checked."""
+    pinned = QT_SOURCES.get(version, {}).get(module)
+    if pinned is None:
+        raise Failure(f"no pinned {module} {version} source archive")
+    path = directory / f"{module}-everywhere-src-{version}.tar.xz"
+    if not path.is_file() or sha256(path) != pinned:
+        raise Failure(f"{path}: expected the {module} {version} source, sha256 {pinned}")
+    return path
+
+
+def license_ids(expression):
+    """The license identifiers of an SPDX expression."""
+    return set(re.findall(r"[A-Za-z0-9.+-]+", expression)) - {
+        "AND", "OR", "WITH", "NOASSERTION", "NONE",
+    }
+
+
+def qt_licenses(sdk, version, modules, directory, put):
+    """Put the license texts and the notices of every component the deployed
+    modules' SDK inventories list (system libraries aside) under
+    licenses/Qt/, taking texts from the pinned source archives. Qt is used
+    under its open-source terms, so the commercial license is left out.
+    Returns the source archives by name and SHA-256."""
+    texts, notices, archives, extracted, wanted = {}, ["# Qt components", ""], {}, {}, set()
+    paths = [qt_source(version, module, directory) for module in modules]
+    for module, path in zip(modules, paths):
+        archives[path.name] = sha256(path)
+        spdx = json.loads((sdk / "sbom" / f"{module}-{version}.spdx.json").read_text(encoding="utf-8"))
+        for entry in spdx.get("hasExtractedLicensingInfos", []):
+            extracted.setdefault(entry["licenseId"], entry["extractedText"].encode())
+        notices += [f"## {module} {version}", ""]
+        for package in spdx["packages"]:
+            if "-system-" in package["SPDXID"]:
+                continue
+            expression = package.get("licenseConcluded", "NOASSERTION")
+            wanted |= license_ids(expression) - {"LicenseRef-Qt-Commercial"}
+            notices.append(
+                f"- {package['name']} {package.get('versionInfo', '')}: {expression}".rstrip()
+            )
+            copyright_ = package.get("copyrightText", "NOASSERTION")
+            if copyright_ not in ("NOASSERTION", "NONE"):
+                notices += ["  " + line for line in copyright_.strip().splitlines()]
+        notices.append("")
+    # A module's inventory can name a license whose text another module holds.
+    for module, path in zip(modules, paths):
+        prefix = f"{module}-everywhere-src-{version}/LICENSES/"
+        with tarfile.open(path) as tar:
+            for member in tar:
+                name = member.name.removeprefix(prefix)
+                if member.isfile() and name != member.name and name.endswith(".txt"):
+                    if name[:-4] in wanted - texts.keys():
+                        texts[name[:-4]] = tar.extractfile(member).read()
+    for license_id in sorted(wanted - texts.keys()):
+        if license_id not in extracted:
+            raise Failure(f"no license text for {license_id} in the Qt sources")
+        texts[license_id] = extracted[license_id]
+    for license_id, text in sorted(texts.items()):
+        put(f"licenses/Qt/{license_id}.txt", text)
+    put("licenses/Qt/NOTICES.md", ("\n".join(notices)).encode())
+    return archives
+
+
+def icu_license(version, directory):
+    """ICU's license text from its pinned source release."""
+    name, pinned = ICU_SOURCES.get(version, (None, None))
+    if name is None:
+        raise Failure(f"no pinned ICU {version} source archive")
+    path = directory / name
+    if not path.is_file() or sha256(path) != pinned:
+        raise Failure(f"{path}: expected the ICU {version} source, sha256 {pinned}")
+    with tarfile.open(path) as tar:
+        return name, tar.extractfile("icu/LICENSE").read()
 
 
 def deployed_modules(stage):
@@ -545,6 +669,11 @@ def main():
     parser.add_argument("--revision", default="HEAD", help="committed Pinch64 revision")
     parser.add_argument("--tests", action="store_true", help="also build the workflow test outside the package")
     parser.add_argument(
+        "--qt-sources", type=Path,
+        help="directory with the pinned Qt (and on Linux ICU) source archives, for"
+        " the license texts and notices a public package needs",
+    )
+    parser.add_argument(
         "--source", action="store_true",
         help="also write the corresponding source archive, as libretro.py --source does",
     )
@@ -554,7 +683,7 @@ def main():
     try:
         sdk, work = args.sdk.resolve(), args.out.resolve()
         info, env = build(REPO, args.revision, sdk, work, args.tests)
-        notices(work, sdk, info, env)
+        notices(work, sdk, info, env, args.qt_sources and args.qt_sources.resolve())
         pack(work, info)
         if args.source:
             from libretro import write_source
