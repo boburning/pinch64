@@ -666,7 +666,7 @@ mod tests {
             // (4 KiB) Count, up to 278 and 471. This is consistent with the
             // unmodeled LoadSync service (SFR1's delay after LoadSync).
             assert!(
-                raw + 2 * early <= 2 * raw_band[0] && raw + 2 * 280 > 2 * raw_band[0],
+                (2 * early..2 * early + 100).contains(&(2 * raw_band[0] - raw)),
                 "{bytes}: {raw}"
             );
             // Residual: the second fetch waits for the command holding the
