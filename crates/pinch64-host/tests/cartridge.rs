@@ -1862,9 +1862,21 @@ mod rendered {
             let renderer = Renderer::new().unwrap();
             eprintln!("paraLLEl-RDP device: {}", renderer.rdp().device());
             assert!(session.attach_renderer(renderer));
+            session.enable_rdp_draws();
             assert_eq!(
                 session.run_field(ControllerState::default()),
                 CartridgeField::Field
+            );
+            // The SP DMA runs while the fill is still unpublished. Deferred,
+            // all three submissions share one publication unless the DMA
+            // touches a draw's footprint, which publishes the fill first.
+            // Immediate publication adds one for the fill.
+            let immediate = std::env::var_os("PINCH64_RDP_DEFER").is_some_and(|v| v == "0");
+            let separate = dma != FB + 0x6000;
+            assert_eq!(
+                session.take_rdp_draws().unwrap().publications,
+                1 + u64::from(immediate) + u64::from(separate),
+                "publications with the DMA at {dma:#x}"
             );
             let machine = session.machine();
             let pixel = |row: u32, x: u32| {
