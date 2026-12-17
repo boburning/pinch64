@@ -1622,7 +1622,7 @@ fn full_sync_waits_only_for_preceding_work_across_stores_and_restore() {
         (cursor, 0x1000),
         (before, 0),
         (first, 0x20),
-        // The later commands are still running.
+        // The later commands are still pending.
         (running, STATUS_RUNNING | STATUS_CMD_BUSY),
         (before_duplicate, 0),
         (duplicate, 0x20),

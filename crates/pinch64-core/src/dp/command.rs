@@ -15,12 +15,14 @@
 //! (rdp-texture.md, paced END-only LoadBlock redirect) reads `0A0` with
 //! CURRENT at the prefix END while its final 512-byte LoadBlock is still
 //! running, and VYR1 (graphics-scheduling.md) never reads CMD_BUSY set
-//! after raw MI.DP and on 8 of 48 visits reads it clear 26..115 Count
+//! after raw MI.DP and on 8 of 48 visits reads it clear 25..115 Count
 //! before. The model clears it 30..32 Count before the edge of SFR1's short
 //! lists. #1023 (rdp-commands.md) reads `1A8`, CMD_BUSY clear, with
 //! CURRENT still at START. In the two-upload fixture the NoOps queued
 //! behind each upload keep CMD_BUSY set through it, as the console's `170`
-//! shows (see [`super::intake`]). Not modeled: #1124's list that settles
+//! shows (see [`super::intake`]). Not modeled: CMD_BUSY while drawing
+//! commands render (#1023's and #1035's CMD_BUSY at END), since raster
+//! time is not modeled; #1124's list that settles
 //! with CMD_BUSY and DMA_BUSY held after a FullSync (the model runs on to
 //! END), and #1144's frozen offer that reads CMD_BUSY set because hardware
 //! fetched while frozen. The DPC_CMD_BUSY counter reads zero: no counter
@@ -158,7 +160,7 @@ mod tests {
         // #1405's prefix: PipeSync, SetOtherModes, SetTextureImage,
         // SetTile, LoadSync and a 512-byte width-one RGBA16 LoadBlock.
         // With CURRENT at END, a STATUS read at or after +96 Count, before
-        // the append ends the load, reads `0A0`: CMD_BUSY clear.
+        // the append, while the load still runs, reads `0A0`: CMD_BUSY clear.
         let words = [
             0x2700_0000_0000_0000,
             0x2f00_0000_0000_0000,
@@ -230,6 +232,9 @@ mod tests {
         // is the same state, and a finished interval leaves no trace.
         assert_ne!(digest(&busy, 30), digest(&open, 30));
         assert_ne!(digest(&busy, 30), digest(&later, 30));
+        let mut longer = open.clone();
+        longer.extend_cmd(super::busy(40, 58, 0));
+        assert_ne!(digest(&busy, 50), digest(&longer, 50));
         assert_eq!(digest(&busy, 50), digest(&later, 50));
         assert_ne!(digest(&busy, 59), digest(&open, 59));
         assert_eq!(digest(&busy, 60), digest(&open, 60));
@@ -255,6 +260,29 @@ mod tests {
         assert!(restored(&[[10, 20], [21, 30]]).valid_completion(0));
         for bad in [&[[20, 20]][..], &[[10, 20], [20, 30]], &[[10, 20], [5, 8]]] {
             assert!(!restored(bad).valid_completion(0), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn the_digest_does_not_depend_on_when_intervals_retire() {
+        use sha2::Digest;
+        let digest = |dpc: &Dpc, now| {
+            let mut hash = sha2::Sha256::new();
+            dpc.hash_state(&mut hash, GuestTime::from_ticks(now));
+            hash.finalize()
+        };
+        let mut dpc = Dpc {
+            pipe_open: true,
+            ..Dpc::default()
+        };
+        dpc.extend_cmd(busy(10, 16, 0));
+        dpc.extend_cmd(busy(40, 56, 0));
+        assert!(dpc.valid_cmd());
+        for now in [16, 20, 30, 45, 56, 60] {
+            let mut retired = dpc.clone();
+            retired.retire_cmd(now);
+            assert!(retired.valid_cmd());
+            assert_eq!(digest(&dpc, now), digest(&retired, now), "{now}");
         }
     }
 

@@ -32,11 +32,10 @@
 //! (LIA1's +160 cut reads 109..112 for 1,024 bytes but 89..90 for 2,048,
 //! the model 103 for both); back-to-back 2 KiB uploads, where the
 //! two-upload sweep reads the bit clear at +989..1,005 Count after the
-//! second END but the model falls at +1,041; #1405's lone 512-byte load
-//! (paced END-only LoadBlock redirect), which reads the bit clear (`0A0`)
-//! at +96 Count or later, before its append, where the model sets it from
-//! +87; FREEZE, which on
-//! console (TFR1) keeps an early-frozen upload from starting and leaves a
+//! second END but the model falls at +1,041; Accu64 #1405's lone 512-byte
+//! load (paced END-only LoadBlock redirect), which reads the bit clear
+//! (`0A0`) at +96 Count or later, before its append, where the model sets
+//! it from +87; FREEZE, which on console (TFR1) keeps an early-frozen upload from starting and leaves a
 //! running one stuck busy, the counter still growing over 32,768 Count
 //! after END, but which this window ignores; PipeSync time; uploads the
 //! estimate does not cover (4-bit and 8-bit images, oversized loads) and
@@ -314,8 +313,8 @@ mod tests {
         let read = |register, tick| dpc.read(register, GuestTime::from_ticks(tick)).unwrap();
         // The window opens at END + 158 (the load's service starts at +8).
         assert_eq!(read(0x0c, end + 157) & 1 << 4, 0);
-        // With CMD_BUSY (6) for the running load; every doubleword has
-        // arrived, so DMA_BUSY (8) is clear.
+        // With CMD_BUSY (6) for the SyncFull queued behind the running load;
+        // every doubleword has arrived, so DMA_BUSY (8) is clear.
         assert_eq!(read(0x0c, end + 158) & 0x150, 0x50);
         assert_eq!(read(0x1c, end + 157), 0);
         assert_eq!(read(0x1c, end + 161), 2);
