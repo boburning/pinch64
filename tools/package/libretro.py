@@ -471,8 +471,9 @@ symbols (Linux debug information, the Windows linker map) in a separate
 symbols archive.
 
 The Qt player also needs a Qt 6.12 SDK, 6.12.1 or later (Qt Base, Qt
-Declarative and Qt SVG), CMake and Ninja; on Windows, use an x64 MSVC
-developer prompt. With `CARGO_NET_OFFLINE=true` set and QT_SDK standing for
+Declarative and Qt SVG), CMake and Ninja, and on Linux the host libraries
+that `frontend/qt/README.md` lists; on Windows, use an x64 MSVC developer
+prompt. With `CARGO_NET_OFFLINE=true` set and QT_SDK standing for
 the SDK prefix, build and deploy it with:
 
 ```sh

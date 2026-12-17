@@ -225,9 +225,8 @@ class Inventory(unittest.TestCase):
         svg = components["qtsvg"]
         refs = {r["type"]: r["url"] for r in svg["externalReferences"]}
         self.assertEqual(svg["version"], "6.12.1")
-        self.assertEqual(
-            refs["vcs"], "https://code.qt.io/cgit/qt/qtsvg.git/commit/?id=" + "c" * 40
-        )
+        self.assertEqual(refs["vcs"], "https://code.qt.io/cgit/qt/qtsvg.git/tag/?h=v6.12.1")
+        self.assertIn("records commit " + "c" * 40, svg["description"])
         self.assertEqual(
             refs["distribution"],
             "https://download.qt.io/archive/qt/6.12/6.12.1/submodules/"
@@ -256,6 +255,18 @@ class Inventory(unittest.TestCase):
         refs = {r["type"]: r["url"] for r in component["externalReferences"]}
         self.assertEqual(refs["vcs"], "https://code.qt.io/cgit/qt/qttranslations.git/tag/?h=v6.12.1")
         self.assertEqual(component["licenses"], [{"expression": "BSD-3-Clause"}])
+
+    @unittest.skipIf(qt.WINDOWS, "Linux deployment layout")
+    def test_unknown_deployed_libraries_fail(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            lib = Path(tmp) / "lib"
+            lib.mkdir()
+            for name in ("libQt6Core.so.6", "libicuuc.so.73.2"):
+                (lib / name).write_bytes(b"")
+            qt.check_deployed_libraries(Path(tmp))
+            (lib / "libGLX_mesa.so.0").write_bytes(b"")
+            with self.assertRaisesRegex(qt.Failure, "libGLX_mesa.so.0"):
+                qt.check_deployed_libraries(Path(tmp))
 
     def test_translations_join_the_modules_when_deployed(self):
         with tempfile.TemporaryDirectory() as tmp:

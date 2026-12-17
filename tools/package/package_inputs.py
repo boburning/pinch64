@@ -287,8 +287,9 @@ def cyclonedx(
     kind="library",
 ):
     """A CycloneDX 1.5 SBOM of one packaged binary of type `kind`: the crates
-    `linked` into it, the other components in `natives` and the Rust standard
-    library. The bytes depend only on the arguments."""
+    `linked` into it, the other components in `natives` (linked into it or,
+    for the Qt player, deployed beside it) and the Rust standard library. The
+    bytes depend only on the arguments."""
     components = []
     for (crate, version), (license_, _, local) in linked:
         if local:
@@ -342,11 +343,12 @@ def cyclonedx(
             "component": subject,
         },
         "components": components,
-        # Everything is linked into one file, so the graph is flat.
+        # Every library is linked into the binary or loaded by it, so the
+        # graph is flat. Files such as an installer are not dependencies.
         "dependencies": [
             {
                 "ref": file_name,
-                "dependsOn": [c["bom-ref"] for c in components],
+                "dependsOn": [c["bom-ref"] for c in components if c["type"] != "file"],
             }
         ],
     }

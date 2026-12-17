@@ -65,7 +65,7 @@ jobs:
           rustc -vV || exit /b 1
           set "CMAKE_BUILD_PARALLEL_LEVEL=3"
           set "CARGO_BUILD_JOBS=3"
-          python -I -B tools/package/qt.py --sdk "%QT_SDK%" --tests --out "%RUNNER_TEMP%\player"
+          python -I -B tools/package/qt.py --sdk "%QT_SDK%" --tests --source --out "%RUNNER_TEMP%\player"
       - name: Exercise keyboard, setup and card recovery without a guest GPU
         run: |
           $env:PATH = "$env:RUNNER_TEMP\sdk\bin;$env:PATH"

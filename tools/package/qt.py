@@ -227,6 +227,7 @@ def notices(work, sdk, info, env):
     checksums = lock_checksums((source / "Cargo.lock").read_text(encoding="utf-8"))
     components = native_components(source, info["parallel_rdp_export"])
     components.append(sdl_component(sdl, checksums))
+    check_deployed_libraries(stage)
     modules = deployed_modules(stage)
     qt_parts = qt_components(sdk, info["qt"], modules)
     components += qt_parts
@@ -289,6 +290,20 @@ def sdl_component(sdl, checksums):
     return component
 
 
+def check_deployed_libraries(stage):
+    """Fail on a deployed shared library the SBOM would not describe: only Qt,
+    ICU on Linux and the Microsoft files are expected beside the player."""
+    if WINDOWS:
+        found = [p for p in (stage / "bin").glob("*.dll")]
+        known = [lambda n: n.startswith("Qt6"), lambda n: n in MICROSOFT_FILES]
+    else:
+        found = [p for p in (stage / "lib").glob("*.so*")]
+        known = [lambda n: n.startswith(("libQt6", "libicu"))]
+    unknown = sorted(p.name for p in found if not any(k(p.name) for k in known))
+    if unknown:
+        raise Failure(f"the SBOM does not describe these deployed libraries: {unknown}")
+
+
 def deployed_modules(stage):
     """The Qt modules whose files the deployment placed beside the player:
     the three the player links, and Qt's translations where deployed."""
@@ -298,9 +313,9 @@ def deployed_modules(stage):
 
 
 def qt_components(sdk, version, modules=QT_MODULES):
-    """The Qt modules deployed beside the player, with the source commits that
-    the SDK's own SPDX documents record, or the release tag where a document
-    names no commit (qttranslations). The license covers Qt's own code;
+    """The Qt modules deployed beside the player, with their release tag and
+    the source commit the SDK's own SPDX document records, if any. The
+    license covers Qt's own code;
     the SPDX document, shipped in qt-sbom/, lists the third-party code each
     module bundles and its licenses."""
     components = []
@@ -317,12 +332,14 @@ def qt_components(sdk, version, modules=QT_MODULES):
         if len(sources) != 1:
             raise Failure(f"{spdx}: expected one {module} source location")
         commit = sources.pop().partition("@")[2]
-        if commit:
-            built = f"{module} commit {commit}"
-            vcs = f"https://code.qt.io/cgit/qt/{module}.git/commit/?id={commit}"
-        else:
-            built = f"{module} v{version} (the SDK's SPDX document names no commit)"
-            vcs = f"https://code.qt.io/cgit/qt/{module}.git/tag/?h=v{version}"
+        # The public release tag can differ from the commit the SDK records
+        # (qtdeclarative 6.12.1: only dependencies.yaml), so link the tag.
+        recorded = (
+            f"; the SDK's SPDX document records commit {commit}" if commit
+            else "; the SDK's SPDX document records no commit"
+        )
+        built = f"{module} v{version}{recorded}"
+        vcs = f"https://code.qt.io/cgit/qt/{module}.git/tag/?h=v{version}"
         release = ".".join(version.split(".")[:2])
         components.append({
             "type": "library",
@@ -362,9 +379,17 @@ def icu_component(stage):
         "name": "ICU",
         "version": version,
         "cpe": f"cpe:2.3:a:icu-project:international_components_for_unicode:{version}:*:*:*:*:*:*:*",
-        "description": "Shared libraries from the Qt SDK's ICU archive.",
+        "description": "Shared libraries from the Qt SDK's ICU archive, Qt's build of"
+        f" the ICU {version} release.",
         "licenses": [{"license": {"name": "ICU license (Unicode-DFS-2016 and others)"}}],
-        "externalReferences": [{"type": "website", "url": "https://icu.unicode.org/"}],
+        "externalReferences": [
+            {"type": "website", "url": "https://icu.unicode.org/"},
+            {
+                "type": "distribution",
+                "url": "https://github.com/unicode-org/icu/releases/tag/release-"
+                + version.replace(".", "-"),
+            },
+        ],
     }
 
 

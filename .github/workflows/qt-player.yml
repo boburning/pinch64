@@ -24,6 +24,8 @@ on:
       - "Cargo.lock"
       - "Cargo.toml"
       - "rust-toolchain.toml"
+      - "tools/package/qt.py"
+      - "tools/package/package_inputs.py"
   pull_request:
     paths:
       - ".github/workflows/qt-player.yml"
@@ -41,6 +43,8 @@ on:
       - "Cargo.lock"
       - "Cargo.toml"
       - "rust-toolchain.toml"
+      - "tools/package/qt.py"
+      - "tools/package/package_inputs.py"
   workflow_dispatch:
 
 permissions:
