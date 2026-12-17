@@ -827,7 +827,7 @@ kinds of complete tested merge diff.
   The [site tests](../tools/site/test_build.py) validate and render the live
   inventory. Mixing an inventory edit with any other change runs full CI.
 
-Whitespace, Python tool checks, workflow lint, Rust formatting and
+Whitespace, Python tool checks (including offline hook tests), workflow lint, Rust formatting and
 dependency/advisory policy still run on both paths.
 Unknown inputs, deletions, renames, nonregular files, an unexpected checkout or
 an unavailable diff select the full path. A new build or fixture consumer of an
@@ -955,6 +955,10 @@ coordinator outside disposable paths. Worktrees share Git metadata/configuration
 separate paths alone do not establish exclusive ownership.
 
 ### Start or resume
+
+The [optional local hooks](../tools/hooks/README.md) can supply local orientation,
+private handoffs and advisory check results. Verify current evidence and ownership
+when resuming. All steps work without these hooks.
 
 1. Inspect current issue/PR state, applicable instructions, repository/remote,
    branch, local changes, and `git worktree list --porcelain`. Establish task
