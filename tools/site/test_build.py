@@ -427,17 +427,25 @@ class PlayerView(unittest.TestCase):
 
     def test_history_lists_dated_checks_newest_first_and_names_changes(self):
         data = summarized()
-        before, after = data["revisions"][0]["observations"][0], data["revisions"][1]["observations"][0]
-        before.update(tested_at="2026-12-01", scenario="First try.")
-        after.update(tested_at="2026-12-09T10:00:00Z", scenario="Second try.", compared_with="case-before")
-        data["revisions"][1]["observations"].append(dict(observation("case-undated"), scenario="Undated."))
+        first, = data["revisions"][0]["observations"]
+        first.update(tested_at="2026-12-01", scenario="First <try>.")
+        pal = data["revisions"][1]["observations"]
+        pal[0].update(tested_at="2026-12-09T10:00:00Z", scenario="Other edition.", compared_with="case-before")
+        pal.append(dict(observation("case-rerun", "failed"), tested_at="2026-12-09T18:00:00Z",
+                        scenario="Same scenario.", compared_with="case-after"))
+        pal.append(dict(observation("case-same", "timed out"), tested_at="2026-12-09", scenario="Same scenario."))
+        pal.append(dict(observation("case-undated"), scenario="Undated."))
         source = build.render_compatibility(build.validate_inventory(data))
         history = source[source.index('<div class="game-part game-history">'):]
         history = history[:history.index("</div>")]
+        order = [history.index(f'<span class="record-id">{name}</span>')
+                 for name in ("case-rerun", "case-after", "case-same", "case-before")]
+        self.assertEqual(order, sorted(order))
         self.assertLess(history.index("9 Dec 2026"), history.index("1 Dec 2026"))
-        self.assertLess(history.index("Second try."), history.index("First try."))
-        self.assertIn("Now works where an earlier check failed", history)
-        self.assertIn('href="#observation-case-before"', history)
+        self.assertIn("First &lt;try&gt;.", history)
+        self.assertIn("Timed out", history)
+        self.assertIn('Failed; the check it reruns, <a href="#observation-case-after">case-after</a>, worked.', history)
+        self.assertEqual(history.count("the check it reruns"), 1)  # NTSC to PAL is not a rerun
         self.assertNotIn("Undated.", history)
         self.assertIn("1 check has no recorded date.", history)
 

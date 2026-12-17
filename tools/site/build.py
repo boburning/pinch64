@@ -771,11 +771,26 @@ def render_revision(revision, show_edition):
 
 
 def render_history(entry):
-    """List dated checks newest first, naming where a recheck changed the outcome."""
-    observations = [item for revision in entry["revisions"] for item in revision["observations"]]
-    outcomes = {item["id"]: item["outcome"] for item in observations}
-    dated = sorted((item for item in observations if item.get("tested_at")),
-                   key=lambda item: tested_on(item["tested_at"]), reverse=True)
+    """List dated checks newest first, naming where a rerun changed the outcome.
+
+    Only a rerun of a check on the same edition is compared, and the line
+    links the earlier check so a reader can see what was rerun.
+    """
+    observations, revision_of = [], {}
+    for number, revision in enumerate(entry["revisions"]):
+        for item in revision["observations"]:
+            observations.append(item)
+            revision_of[item["id"]] = number
+    by_id = {item["id"]: item for item in observations}
+
+    def moment(pair):
+        index, item = pair
+        value = item["tested_at"]
+        clock = timestamp(value, "tested_at").timestamp() if "T" in value else float("-inf")
+        return tested_on(value), clock, index
+
+    dated = [item for _, item in sorted(((index, item) for index, item in enumerate(observations) if item.get("tested_at")),
+                                        key=moment, reverse=True)]
     days = {}
     for item in dated:
         days.setdefault(tested_on(item["tested_at"]), []).append(item)
@@ -783,17 +798,21 @@ def render_history(entry):
     for day, items in days.items():
         checks = []
         for item in items:
-            outcome = {"passed": "Worked", "failed": "Failed"}.get(item["outcome"], item["outcome"].capitalize())
+            recorded = item["outcome"]
+            outcome = {"passed": "Worked", "failed": "Failed"}.get(recorded, recorded[:1].upper() + recorded[1:])
             change = ""
-            earlier = outcomes.get(item.get("compared_with"))
-            if earlier == "failed" and item["outcome"] == "passed":
-                change = '<span class="history-change" data-tone="good">Now works where an earlier check failed</span>'
-            elif earlier == "passed" and item["outcome"] == "failed":
-                change = '<span class="history-change" data-tone="warn">Failed where an earlier check worked</span>'
+            earlier = by_id.get(item.get("compared_with"))
+            if earlier and revision_of[earlier["id"]] == revision_of[item["id"]] and {earlier["outcome"], recorded} == {"passed", "failed"}:
+                worked = recorded == "passed"
+                earlier_link = f'<a href="#observation-{escape(earlier["id"])}">{escape(earlier["id"])}</a>'
+                change = (f'<span class="history-change" data-tone="{"good" if worked else "warn"}">'
+                          f'{"Worked" if worked else "Failed"}; the check it reruns, {earlier_link}, '
+                          f'{"failed" if worked else "worked"}.</span>')
             checks.append(
-                f'<li><span class="history-outcome" data-outcome="{escape(item["outcome"])}">{escape(outcome)}</span>'
+                f'<li><span class="history-outcome" data-outcome="{escape(recorded)}">{escape(outcome)}</span>'
                 f'<span class="history-level">&nbsp;· {escape(item["level"] or "No level established")}</span>'
-                f'<a href="#observation-{escape(item["id"])}">{display(item["scenario"])}</a>{change}</li>'
+                f'<a href="#observation-{escape(item["id"])}">{display(item["scenario"])} '
+                f'<span class="record-id">{escape(item["id"])}</span></a>{change}</li>'
             )
         lines.append(f'<li><time datetime="{day.isoformat()}">{day.day} {day.strftime("%b %Y")}</time>'
                      f'<ul class="history-checks">{"".join(checks)}</ul></li>')

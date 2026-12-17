@@ -38,8 +38,9 @@ qualification. Website enhancements add no beta prerequisite.
   opening sentence states from the labels whether any game is Playable.
   Unattended surveys get a limited description and links to their records.
   Other entries need a reviewed summary. A summarized game's History lists
-  its dated checks newest first and names where a recheck (`compared_with`)
-  changed the outcome. Undated checks are counted, not placed. The platform filter uses only
+  its dated checks newest first, each with its observation ID. Where a rerun
+  (`compared_with`) of a check on the same edition changed the outcome, it
+  links the earlier check. Undated checks are counted, not placed. The platform filter uses only
   named platform results and keeps the other platforms visible for context.
 - The generator derives every label from cited observations; an authored
   `label` is refused. Per platform, in order: `problem: true` with a cited

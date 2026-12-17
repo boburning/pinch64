@@ -253,7 +253,8 @@ summary.game-row:focus-visible { outline-offset: -3px; }
 .history-list time { font-size: var(--step--1); font-weight: 650; font-variant-numeric: tabular-nums; line-height: 1.6; }
 .history-checks { display: grid; gap: 0.6rem; margin: 0; padding: 0; list-style: none; font-size: var(--step--1); }
 .history-checks li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.15rem 0; }
-.history-checks a { flex-basis: 100%; color: var(--text); }
+.history-checks li > a { flex-basis: 100%; color: var(--text); }
+.history-checks .record-id { color: var(--secondary); white-space: nowrap; }
 .history-outcome { font-weight: 700; }
 .history-outcome[data-outcome="failed"] { color: var(--error); }
 .history-level { color: var(--secondary); }
