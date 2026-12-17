@@ -6,7 +6,8 @@
 //! to a detached device, so that stays physical-device evidence.
 //!
 //! SDL calls a device's `Rumble` only when the requested strength changes,
-//! so each device records transitions, not renewals. SDL also stops a motor
+//! so each device records transitions, not renewals (SDL re-sends a held
+//! strength every 2 s, beyond these checks' timescale). SDL also stops a motor
 //! once a request's 250 ms duration passes without renewal, so exact
 //! sequences hold only while consecutive polls stay well inside that.
 
@@ -134,9 +135,16 @@ pub(super) fn check_seat_rumble(io: DesktopIo) -> DesktopIo {
     let all = [true; gamepad::PORTS];
     run(&mut player, &mut tick, Phase::Playing, all);
     player.set_keys(0, false, false);
-    player.poll(true, |_| {});
     for device in 0..gamepad::PORTS {
         assert_eq!(take(device), [ON, OFF], "focus loss, device {device}");
+    }
+    player.poll(true, |_| {});
+    for device in 0..gamepad::PORTS {
+        assert_eq!(
+            take(device),
+            [],
+            "no motor after focus loss, device {device}"
+        );
     }
     player.set_keys(0, true, true);
 
