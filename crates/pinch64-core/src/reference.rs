@@ -2431,15 +2431,11 @@ impl Machine {
                 self.charge_stall(cpu_stall::MULTIPLY_DOUBLEWORD);
             }
             HiLoOperation::Divide { word, signed } => {
-                let (dividend, divisor) = match (word, signed) {
-                    (true, true) => {
-                        let divisor = word_operand(right).ok_or(unsupported)?;
-                        (sign_extend_word(left as u32), sign_extend_word(divisor))
-                    }
-                    (true, false) => (u64::from(left as u32), u64::from(right as u32)),
-                    _ => (left, right),
+                let (quotient, remainder) = match (word, signed) {
+                    (true, true) => divide_signed_word(left as i32, right).ok_or(unsupported)?,
+                    (true, false) => divide(u64::from(left as u32), u64::from(right as u32), false),
+                    (false, _) => divide(left, right, signed),
                 };
-                let (quotient, remainder) = divide(dividend, divisor, signed);
                 if word {
                     self.hi_lo.lo = sign_extend_word(quotient as u32);
                     self.hi_lo.hi = sign_extend_word(remainder as u32);
@@ -4530,6 +4526,49 @@ fn divide(dividend: u64, divisor: u64, signed: bool) -> (u64, u64) {
         }
         (_, false) => (dividend / divisor, dividend % divisor),
     }
+}
+
+fn divide_signed_word(dividend: i32, divisor: u64) -> Option<(u64, u64)> {
+    // Thar0's VR4300 probe (ba98a31f) uses the full signed divisor
+    // when its word and doubleword signs agree.
+    let negative = (divisor as i32).is_negative();
+    if negative == (divisor as i64).is_negative() {
+        return Some(divide(i64::from(dividend) as u64, divisor, true));
+    }
+
+    // Inferred from Thar0's div_data.bin (fca9f406). See the signed
+    // DIV contract in ARCHITECTURE.md for the interval and its limits.
+    // The leading magnitude bit is zero. Each next digit alternates
+    // unless the signed trial product falls in the repeat interval.
+    const UNIT: u128 = 1 << 64;
+    const START: u128 = 13 * UNIT;
+    let width = u128::from((divisor as i64).unsigned_abs());
+    let magnitude = UNIT - width; // negate according to bit 31
+    let end = START + width;
+    let mut quotient = 0u32;
+    for bit in (0..31).rev() {
+        let last = quotient & 1;
+        let trial = u128::from(2 * quotient + 1) * magnitude;
+        let position = if last == 0 {
+            trial
+        } else {
+            trial.wrapping_neg()
+        } & (16 * UNIT - 1);
+
+        // The recordings do not distinguish whether incoming dividend
+        // bits shift either boundary. Refuse before changing HI or LO.
+        let incoming = u128::from(dividend.unsigned_abs() >> bit);
+        if position.abs_diff(START) <= incoming || position.abs_diff(end) <= incoming {
+            return None;
+        }
+        let repeat = (START..end).contains(&position);
+        quotient = (quotient << 1) | (last ^ u32::from(!repeat));
+    }
+    if dividend.is_negative() != negative {
+        quotient = quotient.wrapping_neg();
+    }
+    let remainder = (dividend as u32).wrapping_sub((divisor as u32).wrapping_mul(quotient));
+    Some((u64::from(quotient), u64::from(remainder)))
 }
 
 fn word_product(left: u64, right: u64, signed: bool) -> [u64; 2] {

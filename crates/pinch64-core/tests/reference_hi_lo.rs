@@ -3,6 +3,7 @@
 use pinch64_core::{
     ExecutionExit, IntegerIrReport, Machine, PhysicalAddress, RunReport, RunRequest, VirtualAddress,
 };
+use sha2::{Digest, Sha256};
 
 const ENTRY: u64 = 0xffff_ffff_a000_1000;
 const MFHI_R3: u32 = 0x0000_1810;
@@ -260,6 +261,39 @@ fn division_preserves_quotient_and_remainder_across_restore() {
         (DIV, 0x1234_5678_8000_0000, u64::MAX, 0, WORD_MIN),
         (DIV, 0x0000_0000_8000_0000, 0, WORD_MIN, 1),
         (DIV, 0x8000_0000_0000_0003, 0, 3, u64::MAX),
+        // Matching divisor signs. A 35-bit divisor gives two in the
+        // first case. A low-word divisor gives zero in the second.
+        (DIV, 18, 0x8_0000_0002, 18, 0),
+        (DIV, 3, 0x1_0000_0000, 3, 0),
+        (DIV, 0x8000_0000, 0xffff_fff7_ffff_fffe, WORD_MIN, 0),
+        // Both measured pairs from Thar0/N64-IntegerMulDiv-Test
+        // ba98a31f README, with the divisor's sign bits disagreeing.
+        (DIV, 18, 0xffff_fffe, 0x5555_5568, 0xffff_ffff_aaaa_aaab),
+        (DIV, 18, 0x8000_0000_3333_3333, 0x1111_1123, 0x5555_5555),
+        // Inferred cases. Invert the dividend sign, vary its high word,
+        // exercise repeated digits, and approach the unresolved boundary.
+        (
+            DIV,
+            0x8000_0000,
+            0x1_ffff_ffff,
+            0xffff_ffff_d555_5555,
+            0x5555_5555,
+        ),
+        (
+            DIV,
+            0x1234_5678_0000_0012,
+            0x9400_0000_0000_0007,
+            0xffff_ffff_a857_a86c,
+            0x55aa_55aa,
+        ),
+        (DIV, 31, 0xffff_ffe8_0000_0030, 0x2f, 0x5555_5555),
+        (
+            DIV,
+            0x0400_0000,
+            0x9e79_e79e_79e7_9e7a,
+            0xffff_ffff_efef_befc,
+            0x52aa_aaaa,
+        ),
         (DIVU, u64::MAX, 2, 1, 0x7fff_ffff),
         (DIVU, u64::MAX, 1, 0, u64::MAX),
         (DIVU, u64::MAX - 1, u64::MAX, u64::MAX - 1, 0),
@@ -341,10 +375,44 @@ fn division_preserves_quotient_and_remainder_across_restore() {
 }
 
 #[test]
+fn signed_division_reproduces_the_recorded_vr4300_random_sweep() {
+    // Thar0's CC0 generator (ba98a31f), with reversed seeds and one
+    // advance before the first pair in div_data.bin (fca9f406). The
+    // digest is from the hardware file itself. See docs/TESTING.md.
+    let next = |n: u64| {
+        n.wrapping_mul(2_862_933_555_777_941_757)
+            .wrapping_add(3_037_000_493)
+    };
+    let (mut rs, mut rt) = (2, 65_521);
+    let mut digest = Sha256::new();
+    for row in 26..16_384 {
+        rs = next(rs);
+        rt = next(rt);
+        let mut machine = load(&[DIV, MFLO_R4, MFHI_R3], [rs, rt]);
+        let report = stop(&mut machine, 24, 6);
+        assert_eq!(report.exit, ExecutionExit::ReachedPc, "row {row}");
+        let cpu = machine.observe_cpu();
+        for index in [1, 2, 4, 3] {
+            digest.update(cpu.register(index).unwrap().to_be_bytes());
+        }
+    }
+    let recorded = [
+        0x99, 0x61, 0x3f, 0x9e, 0x70, 0xe2, 0x64, 0xe5, 0x85, 0x49, 0x46, 0x12, 0x9c, 0xa9, 0xe0,
+        0x7f, 0x1f, 0x70, 0x98, 0xfe, 0x4a, 0x86, 0xe4, 0xb6, 0x5c, 0xcd, 0xf7, 0x41, 0x44, 0x01,
+        0xae, 0x4c,
+    ];
+    let actual: [u8; 32] = digest.finalize().into();
+    assert_eq!(actual, recorded);
+}
+
+#[test]
 fn uncovered_division_inputs_exit_without_touching_hi_lo() {
     for (word, inputs) in [
-        (DIV, [0x8000_0000, 0x1_ffff_ffff]),
-        (DIV, [3, 0x1_0000_0000]),
+        // At and across the last-digit boundary, then an earlier one.
+        (DIV, [32, 0xffff_ffe8_0000_0030]),
+        (DIV, [33, 0xffff_ffe8_0000_0030]),
+        (DIV, [0x0800_0000, 0x9e79_e79e_79e7_9e7a]),
+        (DIV, [0x0c00_0000, 0x9e79_e79e_79e7_9e7a]),
         (DIV | 0x40, [2, 2]),
         (DIVU | 0x0800, [2, 2]),
         (DDIV | 0x40, [2, 2]),
@@ -353,6 +421,14 @@ fn uncovered_division_inputs_exit_without_touching_hi_lo() {
         let mut machine = load(&[0x0020_0011, 0x0040_0013, word], inputs);
         assert_eq!(stop(&mut machine, 20, 5).exit, ExecutionExit::ReachedPc);
         let before = machine.state_digest();
+        assert_eq!(
+            stop(&mut machine, 24, 1),
+            RunReport {
+                exit: ExecutionExit::UnsupportedInstruction { word },
+                retired: 0,
+            }
+        );
+        assert_eq!(machine.state_digest(), before);
         let report = stop_ir(&mut machine, 24, 1);
         assert_eq!(
             report.run,
