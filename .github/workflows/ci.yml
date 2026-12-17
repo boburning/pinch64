@@ -249,6 +249,17 @@ jobs:
           # The mirrored step below covers the fallback; this one imports.
           grep -q "RDRAM imported" "$log"
           if grep -q "RDRAM mirrored" "$log"; then exit 1; fi
+      - name: Fill a small disk under the profile save writer
+        if: steps.scope.outputs.native != 'false'
+        # Real ENOSPC while staging a save and while retaining its previous
+        # generation. The test needs a dedicated, empty 256 KiB tmpfs.
+        shell: bash
+        run: |
+          small="$RUNNER_TEMP/small-tmpfs"
+          mkdir "$small"
+          sudo mount -t tmpfs -o "size=256k,mode=0700,uid=$(id -u),gid=$(id -g)" tmpfs "$small"
+          trap 'sudo umount "$small"' EXIT
+          PINCH64_SMALL_TMPFS="$small" cargo test --locked -p pinch64-host --features rdp,native-cpu --test full_disk -- --ignored
       - name: Run the rendered host sessions with mirrored RDRAM
         if: steps.scope.outputs.native != 'false'
         # CPU and DMA writes reaching texture loads, hidden RDRAM, publication,
