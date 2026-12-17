@@ -536,8 +536,11 @@ the first word offset and the number of NOPs on a taken backedge.
 Check the first-only miss saving and offset against the console bands.
 Move the spill one instruction later as a model control. This must
 remove the extra cost on a first miss and have no effect on a last
-miss. The register-minus-spill last-only contrast can fall below the
-matched console band in a full phase sweep. Keep that bound open.
+miss. For the last-only register-minus-spill contrast, sum two runs
+three CPU clocks apart. That retains the same RCP phase and cancels
+half-Count rounding. Compare this sum in CPU clocks with twice the
+console band. Individual unpaired samples can still fall below the
+matched console band. Keep that bound open.
 Exercise a delay slot, a cut inside the stall, byte restore and a
 native exit into a cold line.
 

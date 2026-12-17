@@ -115,29 +115,40 @@ fn count(copy: CopyBase, phase: u64, gap: u32, offset: u32, cold: u32) -> i64 {
 #[test]
 fn refill_cost_follows_the_adjacent_spill_across_backedge_periods() {
     use CopyBase::{Register, Spaced, Spill};
-    for phase in 0..6 {
-        for gap in 0..3 {
-            let first = [0, 4].map(|offset| {
-                let measure = |mask| {
-                    [Register, Spill, Spaced].map(|copy| count(copy, phase, gap, offset, mask))
-                };
-                let warm = measure(0);
-                assert!(warm[0].abs_diff(warm[1]) <= 1);
-                assert_eq!(warm[1], warm[2]);
-                let cost = |mask| {
-                    let stamps = measure(mask);
-                    [0, 1, 2].map(|i| stamps[i] - warm[i])
-                };
-                let [register, spill, spaced] = cost(1);
-                // Console, both boots. The spaced arm is a placement
-                // control with the exact same warm period as the spill.
-                assert!((-49..=-46).contains(&(register - spill)));
-                assert_eq!(spaced - spill, -48);
-                let [_, late, delayed] = cost(4);
-                assert_eq!(late, delayed); // no spill price on a later miss
-                spill
-            });
-            assert!(first[0].abs_diff(first[1]) <= 2);
+    let sample = |phase, gap| {
+        let results = [0, 4].map(|offset| {
+            let measure =
+                |mask| [Register, Spill, Spaced].map(|copy| count(copy, phase, gap, offset, mask));
+            let warm = measure(0);
+            assert!(warm[0].abs_diff(warm[1]) <= 1);
+            assert_eq!(warm[1], warm[2]);
+            let cost = |mask| {
+                let stamps = measure(mask);
+                [0, 1, 2].map(|i| stamps[i] - warm[i])
+            };
+            let [register, spill, spaced] = cost(1);
+            // Console, both boots. The spaced arm is a placement
+            // control with the exact same warm period as the spill.
+            assert!((-49..=-46).contains(&(register - spill)));
+            assert_eq!(spaced - spill, -48);
+            let [copy, late, delayed] = cost(4);
+            assert_eq!(late, delayed); // no spill price on a later miss
+            (spill, copy - late)
+        });
+        let [(a, first), (b, second)] = results;
+        assert!(a.abs_diff(b) <= 2);
+        [first, second]
+    };
+    // A three-tick shift repeats the RCP phase but flips the Count
+    // half-phase. Adding both observations removes rounding from the
+    // four-stamp last-only contrast. Compare in CPU clocks (2 × Count).
+    for gap in 0..3 {
+        for phase in 0..3 {
+            let half = sample(phase, gap);
+            let other = sample(phase + 3, gap);
+            for (a, b) in half.into_iter().zip(other) {
+                assert!((-2..=4).contains(&(a + b)));
+            }
         }
     }
 }
