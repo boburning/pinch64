@@ -266,10 +266,12 @@ impl Machine {
                     }
                 }
             }
+            // Consume the edge even when its target must step. A DMEM
+            // wait can retire that target later, outside the step below.
+            let batch_edge = observed_edge.take().filter(|_| may_batch);
             #[cfg(feature = "native-cpu")]
             if NATIVE
-                && may_batch
-                && let Some(edge) = observed_edge.take()
+                && let Some(edge) = batch_edge
                 && let Some((count, next_edge)) = self.run_native_region(
                     &request,
                     retired,
@@ -298,8 +300,7 @@ impl Machine {
                 continue;
             }
             if !NATIVE
-                && may_batch
-                && let Some(edge) = observed_edge.take()
+                && let Some(edge) = batch_edge
                 && let Some(count) =
                     self.run_store_loop(&request, retired, edge, &mut store_loop_cache)
             {

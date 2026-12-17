@@ -1552,8 +1552,12 @@ at a warm line boundary with the long-pending ERET return. For MTC0
 Cause, clear the software request immediately and after one NOP. Check
 the marker, exception PC and BD, including a branch before interrupt
 entry. Cut at each tick and restore during a cold Count refill and a
-held DMEM load (`boot::tests::sp_dmem_read`). Keep the separate case of
-Compare becoming pending during the write stall.
+held DMEM load (`boot::tests::sp_dmem_read`). For a backedge that unmasks
+SP in the slot, let the RSP withdraw its request while the target LW
+waits. Compare the uninterrupted native and single-step runs. The LW
+must retire once even if its result makes the same lookup eligible for
+native execution. Keep the separate case of Compare becoming pending
+during the write stall.
 
 Test a working-set change after the budget fills. A productive block must
 survive a second-chance scan. A guard that retires nothing must not pin it.
