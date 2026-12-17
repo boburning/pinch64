@@ -30,8 +30,9 @@
 //! ([`super::tmem`]) runs on until just before the rise. That exception is
 //! fitted to the +142..166 calibration: a hold at the write gives +192.
 //! Reads during the hold see CMD_BUSY, TMEM_BUSY, DPC_TMEM and the SyncFull
-//! edges as of the hold point; intake, CURRENT, DMA_BUSY and CBUF_READY are
-//! not held. A thaw that would move an edge past guest time stops. FREEZE set while
+//! edges as of the hold point. Intakes already scheduled (CURRENT, DMA_BUSY,
+//! CBUF_READY) are not held; the next fetch group's start waits for the held
+//! commands. A thaw that would move an edge past guest time stops. FREEZE set while
 //! TMEM_BUSY reads set stalls the DPC for good: that window, and CMD_BUSY if
 //! set, never end, PIPE_BUSY stays set with START_GCLK clear, and nothing
 //! later runs or raises MI.DP. Against the model's TMS1 schedule (window
@@ -113,6 +114,7 @@ impl Dpc {
     pub(super) fn thaw_fits(&self, thaw: Thaw) -> bool {
         let last = [
             self.load_through,
+            self.syncs.back().copied().unwrap_or(0),
             self.intake_free,
             self.cmd_last_fall(),
             self.tmem_last_fall(),

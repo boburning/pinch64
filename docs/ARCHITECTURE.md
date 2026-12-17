@@ -3977,8 +3977,9 @@ past +32,768 Count. Pinch64 holds outstanding work at the FREEZE write,
 except that an upload whose service began runs on to just before its
 TMEM_BUSY rise, a choice fitted to the 142–166 calibration (a hold at the
 write gives 192); on the thaw every later edge moves by the hold, and a
-thaw that would move one past guest time stops. Command intake, CURRENT,
-DMA_BUSY and CBUF_READY are not held. CMD_BUSY, TMEM_BUSY, DPC_TMEM and
+thaw that would move one past guest time stops. Intakes already
+scheduled (CURRENT, DMA_BUSY, CBUF_READY) are not held; the next fetch
+group's start waits for the held commands. CMD_BUSY, TMEM_BUSY, DPC_TMEM and
 the SyncFull edges read as of the hold point. FREEZE
 set while the modeled TMEM_BUSY is set stalls the DPC: that window and
 any open CMD_BUSY interval never end, PIPE_BUSY stays set with
@@ -4489,8 +4490,10 @@ When a DPC counter origin or accumulated pipe count is nonzero,
 `DPCT` and a zero byte precede the 24-bit clock origin, pipe origin and
 accumulated pipe count (BE u32 each).
 While FREEZE holds command work, `DPLD`, `DPCB` and `DPTM` below are
-evaluated at the hold point instead of the current tick, the intake
-state's next group start too, and `DPHP` and a zero byte then the hold
+evaluated at the hold point instead of the current tick. `DPIN` then
+writes the next group's start if it is after the hold point and the
+current tick otherwise, and `DPTL` appears while that start is after the
+hold point. `DPHP` and a zero byte then the hold
 point (BE u64) follow the TMEM fields; after a stall, `DPHS` and a zero
 byte do.
 For outstanding command work, `DPLD` and a zero byte precede the work's
