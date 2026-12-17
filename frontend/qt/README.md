@@ -921,9 +921,10 @@ progress. When you end a session or close the window, it also checks the
 cartridge save and mounted cards that had files on disk, even if the game
 has made no further changes. A conflict keeps the game open. While paused,
 move the listed files to a safe location outside the profile, then choose
-**Retry save and end session** or resume to retry. A missing destination
-can be recreated. Other cards can still save. The file list stays out of
-diagnostic reports.
+**Retry save and end session** or resume to retry. If the save is still
+blocked, keyboard focus stays on **Retry save and end session** after you
+choose it. A missing destination can be recreated. Other cards can still
+save. The file list stays out of diagnostic reports.
 
 Use a local profile. Pinch64 coordinates its own writers with advisory locks.
 On Linux, if the SDL desktop names the same save or card, both players
