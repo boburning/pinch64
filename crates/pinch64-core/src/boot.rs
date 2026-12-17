@@ -1583,8 +1583,8 @@ mod tests {
     fn refused_division_neither_retires_nor_stalls() {
         let word = 0x014b_001a; // div zero, t2, t3
         let mut machine = stall_probe(CACHED_CODE, &[0, word]);
-        machine.cpu.gpr[10] = 21;
-        machine.cpu.gpr[11] = 0x1_0000_0000; // unsupported non-word divisor
+        machine.cpu.gpr[10] = 32;
+        machine.cpu.gpr[11] = 0xffff_ffe8_0000_0030; // unresolved final quotient digit
         let before = machine.cpu.time.ticks();
         let report = run_probe(&mut machine, 2);
         assert_eq!(report.exit, ExecutionExit::UnsupportedInstruction { word });

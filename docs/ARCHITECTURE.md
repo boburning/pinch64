@@ -520,12 +520,36 @@ defines the operand and result widths. A zero low-word divisor produces
 an all-ones LO and a sign-extended dividend in HI, including when the
 divisor's upper word is nonzero. The pinned VR4300 probes measure division
 by zero, and pinned ares corroborates the case where only the low word
-of the divisor is zero. Signed DIV uses the signed low word of the dividend
-with a sign-extended divisor. NEC U10504EJ7V0UM00 p. 416 and the pinned
-ares comparator agree on the dividend width. Noncanonical divisors
-remain outside the covered profile.
+of the divisor is zero.
 [Pinned VR4300 division cases](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/arithmetic/div.rs#L143-L179) ·
 [Pinned ares division](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cpu/interpreter-ipu.cpp#L304-L326)
+
+Signed DIV takes the signed low word of RS (NEC U10504EJ7V0UM00 p. 416).
+If RT bits 31 and 63 agree, use the **entire signed RT**, including for
+the zero test. The [earlier 35-bit description](https://n64brew.dev/wiki/VR4300?oldid=5486#Sign_extension_bugs)
+differs from [Thar0's later hardware comparator](https://github.com/Thar0/N64-IntegerMulDiv-Test/blob/ba98a31ff5491be866a94b69230589d235464b5e/src/test_main.c#L63-L79)
+and the [recorded results](https://github.com/Thar0/N64-CPU-Tests/blob/fca9f40600f3bad680235b55d5a6ada486094418/div_data.bin).
+
+When those bits differ, [measured quotients](https://github.com/Thar0/N64-IntegerMulDiv-Test/blob/ba98a31ff5491be866a94b69230589d235464b5e/README.md#L37-L63)
+often alternate bits in magnitude. Some digits repeat. The following
+behavioral rule is inferred from the recording. It makes no claim about
+the physical divider circuit.
+
+* Let `U = 2^64`, `D = abs(signed64(RT))` and `m = U - D`. This takes
+  the divisor magnitude using bit 31 as the sign. Start the quotient
+  magnitude with a leading zero.
+* For each remaining bit from 30 down to 0, let `v` be the prefix so far
+  and `b` its last bit. The odd multiplier `2v + 1` tests the midpoint
+  between the two possible extensions. Reduce
+  `(-1)^b (2v + 1) m` modulo `16U`. Repeat `b` in the interval
+  `[13U, 13U + D)`. Otherwise append the opposite bit.
+* The recording cannot resolve the effect of incoming dividend bits at
+  either endpoint. At bit `i`, if the distance to either endpoint is at
+  most `abs(signed32(RS)) >> i`, stop as unsupported before retirement,
+  HI/LO writes or divide waits. This covers either direction of a shift
+  by the dividend prefix.
+* Negate the magnitude when the operands' **word** signs differ.
+  The low word of `RS - RT × LO` supplies HI. Sign-extend both words.
 
 SYSCALL, BREAK and taken integer conditional traps deliver Cause.Sys,
 Cause.Bp or Cause.Tr through the same general vector in reference execution
@@ -763,7 +787,8 @@ uses SW to dirty a line and a conflicting SWL to trigger writeback.
 
 DIV, DIVU, DDIV and DDIVU put the quotient in LO and the remainder in HI
 at retirement. Both word results sign-extend, including for DIVU. Signed
-division truncates toward zero. Minimum signed dividend divided by -1
+division truncates toward zero except for the disagreeing DIV sign bits
+described above. Minimum signed dividend divided by -1
 returns the original dividend as quotient and zero remainder. For a zero
 divisor, the remainder is the dividend and the quotient is all ones
 except for a negative signed dividend, which gives 1. These edge cases

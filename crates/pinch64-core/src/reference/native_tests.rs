@@ -2425,6 +2425,10 @@ fn boot_read_only_leaf() -> Machine {
 }
 
 fn boot_dividing_leaf(after_load: u32) -> Machine {
+    boot_dividing_leaf_with_divisor(after_load, 0x8d0b_0020) // lw t3, 32(t0)
+}
+
+fn boot_dividing_leaf_with_divisor(after_load: u32, set_divisor: u32) -> Machine {
     boot_payload(&[
         0x3c08_8000, // lui t0, 0x8000
         0x3508_2000, // ori t0, t0, 0x2000
@@ -2445,7 +2449,7 @@ fn boot_dividing_leaf(after_load: u32) -> Machine {
         0x8d0a_0000, // leaf: lw t2, 0(t0)
         after_load,
         0x258c_0007, // addiu t4, t4, 7 (early branch slot)
-        0x8d0b_0020, // lw t3, 32(t0)
+        set_divisor,
         0x014b_001a, // div zero, t2, t3
         0x0160_0034, // teq t3, zero
         0x0000_6810, // mfhi t5
@@ -2598,6 +2602,60 @@ fn native_leaf_allows_only_complete_divisions_before_an_event() {
     assert_eq!(restored.cpu.time.ticks(), start + 148);
     assert_eq!(restored.cpu_stall.unwrap().pending, 0);
     assert_eq!(reference.run(budget(1)).retired, 1);
+    assert_eq!(restored.state_digest(), reference.state_digest());
+}
+
+#[test]
+fn native_leaf_declines_a_full_register_divisor_before_committing_div() {
+    let mut machine = boot_dividing_leaf_with_divisor(
+        0x1140_0005, // beq t2, zero, return
+        0x01c0_5825, // or t3, t6, zero
+    );
+    // The generated leaf would sign-extend this to -2 and produce 11.
+    machine.cpu.gpr[14] = 0xffff_fffe;
+    assert_eq!(machine.run(budget(13)).retired, 13);
+    assert_eq!(machine.cpu.pc, LOOP_PC);
+    let start = machine.cpu.time.ticks();
+    let mut reference = copy(&machine);
+    let mut engine = NativeCpu::default();
+    let edge = DelaySlot {
+        branch_pc: VirtualAddress(LOOP_PC.0 + 8),
+        resume_pc: LOOP_PC,
+    };
+    assert_eq!(
+        machine.try_native_loop(&budget(100), 0, edge, &mut engine),
+        None
+    );
+    assert_eq!(engine.stats().unsupported_region, 1);
+    assert_eq!(machine.state_digest(), reference.state_digest());
+
+    // One 50-clock warm lap (13 words, LW to BEQ, 36 divide waits).
+    // Seven more words, one load wait and seven clocks inside DIV.
+    let at = GuestTime::from_ticks(start + 65);
+    let request = RunRequest {
+        event_at: Some(at),
+        ..budget(100)
+    };
+    let report = machine.run_native(request, &mut engine);
+    assert_eq!(
+        report,
+        RunReport {
+            exit: ExecutionExit::EventDue { at },
+            retired: 20
+        }
+    );
+    assert_eq!(machine.cpu.pc, LEAF_TRAP);
+    assert_eq!(machine.cpu_stall.unwrap().pending, 29);
+    assert_eq!(machine.hi_lo.lo, 0x5555_5555);
+    assert_eq!(machine.hi_lo.hi, 0xffff_ffff_aaaa_aa94);
+    assert_eq!(reference.run(request), report);
+    assert_eq!(machine.state_digest(), reference.state_digest());
+
+    let mut restored = copy(&machine);
+    let resumed = restored.run_integer_ir(budget(2));
+    assert_eq!(resumed.run, reference.run(budget(2)));
+    assert_eq!(restored.cpu.time.ticks(), start + 96);
+    assert_eq!(restored.cpu.register(13), Some(0xffff_ffff_aaaa_aa94));
     assert_eq!(restored.state_digest(), reference.state_digest());
 }
 

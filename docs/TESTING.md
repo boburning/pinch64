@@ -2004,6 +2004,26 @@ and refusal if the return address can change. For up to four live cached
 inputs, reject even a pre-call change to a load base. Count the caller
 through the call slot on early exits from the leaf.
 
+The [HI/LO tests](../crates/pinch64-core/tests/reference_hi_lo.rs)
+exercise signed DIV with full-width operands. Run
+`cargo test --locked -p pinch64-core --test reference_hi_lo`. The random
+sweep regenerates inputs offline with the [CC0 generator](https://github.com/Thar0/N64-IntegerMulDiv-Test/blob/ba98a31ff5491be866a94b69230589d235464b5e/src/test_main.c#L8-L10)
+from seeds 2 and 65521, advancing both before each DIV. Check the four
+big-endian doublewords RS, RT, LO and HI per row against the SHA-256
+of the random portion of Thar0's [hardware recording](https://github.com/Thar0/N64-CPU-Tests/tree/fca9f40600f3bad680235b55d5a6ada486094418)
+([CC BY-SA 4.0](https://github.com/Thar0/N64-CPU-Tests/blob/fca9f40600f3bad680235b55d5a6ada486094418/LICENSE.txt)).
+To verify the expectation independently, hash `div_data.bin` from
+`0x803c0` through EOF (final image at `0x80080` plus 26 directed rows
+of 32 bytes). No download is needed to run the test.
+
+For a directed console check, hold RT at `0xffffffe800000030` and vary RS
+over 31, 32 and 33. The last quotient decision is 32 units from a repeat
+boundary. Capture both full registers for each pair. The first pair is
+covered. The other two remain unresolved. Preserve the pre-DIV state on
+refusal. A generated leaf may use its narrower lowering only with a proven
+sign-extended divisor. Compare a signed load with a full-register copy
+and resume in another engine partway through the wait.
+
 A signed word divide updates HI and LO and
 occupies 37 clocks in a warm cartridge loop. Count a delay from an
 immediately preceding load of the divisor separately. Check a deadline inside the
