@@ -11,6 +11,33 @@ use std::path::{Path, PathBuf};
 
 const SAVE: usize = 32 * 1024;
 const PAGE: u64 = 4096;
+const SMALL: u64 = 256 * 1024;
+
+/// Refuse anything but a small, empty tmpfs, so a wrong path cannot fill a
+/// real disk, and a page size that would change the space arithmetic.
+fn check_small_tmpfs(root: &Path) {
+    use std::os::unix::ffi::OsStrExt;
+    // SAFETY: sysconf takes no pointers.
+    let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+    assert_eq!(page, PAGE as libc::c_long, "this test assumes 4 KiB pages");
+    let path = std::ffi::CString::new(root.as_os_str().as_bytes()).unwrap();
+    let mut stats = std::mem::MaybeUninit::<libc::statfs>::uninit();
+    // SAFETY: a NUL-terminated path and a buffer of the right type.
+    assert_eq!(
+        unsafe { libc::statfs(path.as_ptr(), stats.as_mut_ptr()) },
+        0
+    );
+    // SAFETY: statfs succeeded, so it initialized the buffer.
+    let stats = unsafe { stats.assume_init() };
+    assert_eq!(stats.f_type, libc::TMPFS_MAGIC, "not a tmpfs");
+    #[allow(
+        clippy::unnecessary_cast,
+        reason = "statfs field widths vary by target"
+    )]
+    let size = stats.f_blocks as u64 * stats.f_bsize as u64;
+    assert!(size <= SMALL, "the tmpfs holds {size} bytes, over {SMALL}");
+    assert!(fs::read_dir(root).unwrap().next().is_none(), "not empty");
+}
 
 /// Fill the filesystem, then give back `free` bytes. tmpfs allocates whole
 /// pages, so up to two more pages may stay free.
@@ -61,6 +88,7 @@ fn a_full_disk_keeps_the_committed_save_and_its_recovery_copy() {
     let root = std::env::var_os("PINCH64_SMALL_TMPFS")
         .map(PathBuf::from)
         .expect("PINCH64_SMALL_TMPFS names an empty tmpfs of 256 KiB");
+    check_small_tmpfs(&root);
     let directory = root.join("profile");
     fs::create_dir(&directory).unwrap();
     let path = directory.join("game.sra");
