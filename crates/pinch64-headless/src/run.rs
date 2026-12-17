@@ -1039,7 +1039,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                         println!("Port {port} Rumble Pak motor on: {motor_on}");
                         if let (Some(first), Some(last)) = (requests.first_on, requests.last_on) {
                             println!(
-                                "Port {port} Rumble Pak motor on after {} requests, first {first}, last {last}",
+                                "Port {port} Rumble Pak motor on at the end of {} requests (first {first}, last {last})",
                                 requests.on_requests
                             );
                         }

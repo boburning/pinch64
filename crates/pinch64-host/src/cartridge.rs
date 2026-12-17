@@ -2201,7 +2201,7 @@ mod tests {
     }
 
     #[test]
-    fn only_the_shindou_reissue_of_super_mario_64_offers_rumble() {
+    fn the_shindou_reissue_of_super_mario_64_offers_rumble_and_the_original_does_not() {
         let shindou =
             pak_digest("f8807b5e28f1b1a31c5d3675d23ece73f949ccb553dcbb07972666a1e76adfa2");
         assert_eq!(AutoPak::for_cartridge(shindou), PORT_ONE_RUMBLE);
