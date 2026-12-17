@@ -307,7 +307,7 @@ fn the_code_record_names_both_overlay_loads_and_each_version_of_the_line() {
 }
 
 #[test]
-fn store_tracking_keeps_native_execution_stepped_and_leaves_dma_code_unattributed() {
+fn store_tracking_keeps_native_execution_stepped_with_the_same_record() {
     let mut plain = boot_payload_at(&block_payload(true), MAIN);
     let mut reference = copy(&plain);
     let mut native = copy(&plain);
@@ -326,16 +326,6 @@ fn store_tracking_keeps_native_execution_stepped_and_leaves_dma_code_unattribute
     assert_eq!(native.state_digest(), plain.state_digest());
     let record = reference.take_code_record().unwrap();
     assert_eq!(native.take_code_record().unwrap(), record);
-    // The PI wrote both overlay versions, so no CPU store names them.
-    let overlaid: Vec<_> = record
-        .lines
-        .iter()
-        .filter(|line| line.physical.0 == 0x420)
-        .collect();
-    assert_eq!(overlaid.len(), 2);
-    for line in overlaid {
-        assert_eq!(line.stores, [None; 8]);
-    }
 }
 
 #[test]

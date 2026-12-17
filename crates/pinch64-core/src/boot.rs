@@ -1669,6 +1669,39 @@ mod tests {
     }
 
     #[test]
+    fn uncached_and_delay_slot_stores_are_named() {
+        // KSEG1 stores reach RDRAM directly. The second is in a branch
+        // delay slot. The jump's own slot stays empty: a KSEG1 store there
+        // could race the target's fill.
+        let program = [
+            0xad2a_0000, // sw t2, 0(t1)
+            0x1000_0002, // b jump
+            0xad2b_0004, // sw t3, 4(t1)
+            0,
+            0x0100_0008, // jump: jr t0
+            0,
+        ];
+        let mut machine = stall_probe(CACHED_CODE, &program);
+        machine.cpu.gpr[8] = CACHED_CODE + 0x1000;
+        machine.cpu.gpr[9] = UNCACHED_CODE + 0x1000;
+        machine.cpu.gpr[10] = 0x3402_1234; // ori v0, zero, 0x1234
+        machine.cpu.gpr[11] = 0x3403_0056; // ori v1, zero, 0x56
+        machine.enable_code_store_record();
+        assert_eq!(run_probe(&mut machine, 7).retired, 7);
+        assert_eq!(machine.cpu.gpr[2..4], [0x1234, 0x56]);
+        let record = machine.take_code_record().unwrap();
+        let line = record
+            .lines
+            .iter()
+            .find(|line| line.physical.0 == 0x1000)
+            .unwrap();
+        let mut stores = [None; 8];
+        stores[0] = Some(CACHED_CODE as u32);
+        stores[1] = Some(CACHED_CODE as u32 + 8);
+        assert_eq!(line.stores, stores);
+    }
+
+    #[test]
     fn store_tracking_sees_a_loop_of_stores_and_leaves_the_guest_alike() {
         // A store loop that the resident path would otherwise batch fills a
         // line with addiu v0, v0, 1, which then runs. D-cache lines hold 16

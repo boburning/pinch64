@@ -16,8 +16,10 @@
 //! the state digest and snapshots, and it never changes timing or effects.
 //!
 //! Store tracking adds, for each word of a recorded line, the CPU store that
-//! last wrote it. Each RDRAM word keeps the PC of the last reference store to
-//! any of its bytes, the bytes stored and which of them were written. A
+//! last wrote it. Each word below the RDRAM size, keyed by CPU physical
+//! address, keeps the PC of the last reference store to any of its bytes,
+//! the bytes stored and which of them were written. Higher addresses and a
+//! store and fetch through different chip aliases are not attributed. A
 //! fetched word names that PC only if the CPU wrote all four bytes and the
 //! word as fetched still equals them, so a DMA, RSP or RDP write that changed
 //! it removes the attribution without a hook in each writer. A later write
@@ -34,7 +36,8 @@ use std::collections::HashSet;
 /// Entries kept in each list per drain. Later ones are only counted.
 const LIMIT: usize = 1 << 20;
 
-/// An instruction-cache line as filled, once per distinct contents.
+/// An instruction-cache line as filled, once per distinct contents and
+/// store attribution.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CodeLine {
     /// Guest time of the first fill with these bytes.
@@ -80,11 +83,11 @@ pub struct CodeRecord {
 #[derive(Default)]
 pub(crate) struct CodeObserver {
     record: CodeRecord,
-    seen: HashSet<(u32, [u8; LINE_BYTES])>,
+    seen: HashSet<(u32, [u8; LINE_BYTES], [Option<u32>; WORDS])>,
     stores: Option<StoreShadow>,
 }
 
-/// The last CPU store to each RDRAM word, indexed by physical word.
+/// The last CPU store to each word, indexed by CPU physical word address.
 struct StoreShadow {
     pcs: Vec<u32>,
     values: Vec<u32>,
@@ -133,18 +136,19 @@ impl CodeObserver {
         bytes: [u8; LINE_BYTES],
     ) {
         let line = PhysicalAddress(physical.0 & !(LINE_BYTES as u32 - 1));
-        if self.seen.contains(&(line.0, bytes)) {
+        let stores = self
+            .stores
+            .as_ref()
+            .map_or([None; WORDS], |shadow| shadow.writers(line, &bytes));
+        // The same bytes written by different stores are a new entry.
+        if self.seen.contains(&(line.0, bytes, stores)) {
             return;
         }
         if self.record.lines.len() == LIMIT {
             self.record.dropped += 1;
             return;
         }
-        self.seen.insert((line.0, bytes));
-        let stores = self
-            .stores
-            .as_ref()
-            .map_or([None; WORDS], |shadow| shadow.writers(line, &bytes));
+        self.seen.insert((line.0, bytes, stores));
         self.record.lines.push(CodeLine {
             at,
             physical: line,
