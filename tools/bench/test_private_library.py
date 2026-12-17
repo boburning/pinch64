@@ -35,10 +35,11 @@ class LibraryTests(unittest.TestCase):
             self.assertEqual(library.download(self.name), b"hello")
             request = build.return_value.open.call_args.args[0]
             self.assertEqual(request.full_url, "https://example.invalid/roms/gb/Test%20%231%20%2B%202.gb")
-            self.assertFalse(request.header_items())
+            self.assertEqual(dict(request.header_items()), {"User-agent": "pinch64-private-library/1"})
             os.environ.update(PINCH64_CF_CLIENT_ID="id", PINCH64_CF_CLIENT_SECRET="example")
-            library.download(self.name)
+            library.download(library.INDEX)
             headers = dict(build.return_value.open.call_args.args[0].header_items())
+            self.assertEqual(headers["User-agent"], "pinch64-private-library/1")
             self.assertEqual(headers["Cf-access-client-id"], "id")
             self.assertEqual(headers["Cf-access-client-secret"], "example")
             with self.assertRaises(ValueError):

@@ -34,6 +34,7 @@ def download(name):
     if not re.fullmatch(r"[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+", host):
         raise ValueError("set PINCH64_LIBRARY_HOST to your approved HTTPS hostname")
     request = urllib.request.Request("https://" + host + "/" + urllib.parse.quote(name))
+    request.add_header("User-Agent", "pinch64-private-library/1")
     client = os.environ.get("PINCH64_CF_CLIENT_ID")
     secret = os.environ.get("PINCH64_CF_CLIENT_SECRET")
     if bool(client) != bool(secret):
