@@ -345,6 +345,16 @@ const AUTO_PAKS_V1: &[([u8; 32], [AutoPak; 4])] = &[
         [AutoPak::OptionalRumble; 4],
     ),
     (DOOM_64_US_REV0, PORT_ONE_SAVE),
+    (
+        // Super Mario 64, Japan revision 3 (Shindou Edition), title and
+        // file select. The original Japan release has no rumble.
+        [
+            0xf8, 0x80, 0x7b, 0x5e, 0x28, 0xf1, 0xb1, 0xa3, 0x1c, 0x5d, 0x36, 0x75, 0xd2, 0x3e,
+            0xce, 0x73, 0xf9, 0x49, 0xcc, 0xb5, 0x53, 0xdc, 0xbb, 0x07, 0x97, 0x26, 0x66, 0xa1,
+            0xe7, 0x6a, 0xdf, 0xa2,
+        ],
+        PORT_ONE_RUMBLE,
+    ),
 ];
 
 impl AutoPak {
@@ -2188,6 +2198,17 @@ mod tests {
         );
         sha256[31] ^= 1;
         assert_eq!(AutoPak::for_cartridge(sha256), [AutoPak::Empty; 4]);
+    }
+
+    #[test]
+    fn the_shindou_reissue_of_super_mario_64_offers_rumble_and_the_original_does_not() {
+        let shindou =
+            pak_digest("f8807b5e28f1b1a31c5d3675d23ece73f949ccb553dcbb07972666a1e76adfa2");
+        assert_eq!(AutoPak::for_cartridge(shindou), PORT_ONE_RUMBLE);
+        // The original Japan release of the same game code.
+        let original =
+            pak_digest("9cf7a80db321b07a8d461fe536c02c87b7412433953891cdec9191bfad2db317");
+        assert_eq!(AutoPak::for_cartridge(original), [AutoPak::Empty; 4]);
     }
 
     #[test]

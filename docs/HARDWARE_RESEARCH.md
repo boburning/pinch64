@@ -68,7 +68,7 @@ to a present standard controller with an unassigned Auto
 slot. Honor explicit choices and existing media assignments first. Unknown
 digests leave unassigned Auto slots empty. Host vibration is a separate output
 route.
-Content SHA-256 `18e11651e053f12cc5eb156d4a3eaef831ed033da2ef8b694e32b1e38ae7de8a`.
+Content SHA-256 `e964d53ff5d4c0d20d6951e402abc4520f4a9ded3da74c9d9e49f7501356784c`.
 
 ### VoidStrider64 v0.6a rumble
 
@@ -111,6 +111,39 @@ Content SHA-256 `18e11651e053f12cc5eb156d4a3eaef831ed033da2ef8b694e32b1e38ae7de8
   attached and withholding the host callback preserved every frame, audio
   sample and save byte. This optional accessory has no bearing on the
   cartridge save board. Other revisions, multiplayer and physical vibration
+  need separate evidence.
+
+### Super Mario 64, Japan revision 3 (Shindou Edition)
+
+- **Identity and rights.** NSMJ revision 3, 8,388,608 bytes. The normalized
+  SHA-256 of the privately held cartridge image is
+  `f8807b5e28f1b1a31c5d3675d23ece73f949ccb553dcbb07972666a1e76adfa2`, which
+  matches the verified No-Intro record for the Shindou Edition. The matching
+  source, whose [Shindou checksum](https://github.com/n64decomp/sm64/blob/9921382a68bb0c865e5e45eb594d9c64db59b1af/sm64.sh.sha1)
+  equals that record's SHA-1, [enables rumble](https://github.com/n64decomp/sm64/blob/9921382a68bb0c865e5e45eb594d9c64db59b1af/include/config.h#L34-L35)
+  for this build and the iQue build, not the original Japanese, US or
+  European builds. It [queues rumble when Start is pressed at the title](https://github.com/n64decomp/sm64/blob/9921382a68bb0c865e5e45eb594d9c64db59b1af/src/menu/title_screen.c#L173-L176)
+  and on [file select clicks](https://github.com/n64decomp/sm64/blob/9921382a68bb0c865e5e45eb594d9c64db59b1af/src/menu/file_select.c#L661-L665).
+  Only measured identity and observations are included.
+- **Port 1.** On Pinch64 `5357eef`, use `pinch64 cartridge run --render
+  --fields 900 --rumble-pak --format json` from the headless RDP build on
+  Linux x86-64 with llvmpipe, reference CPU, 4 MiB (the headless default,
+  no `--expansion-pak`) and fresh EEPROM. In the `--input` script hold
+  controller 1 at rest and press Start (`0x1000`) on script fields 100–103,
+  200–203, … 800–803, counted from 0. Expect the motor on at the end of 48
+  requests, counted from 1, the first 604 and the last 753. The run reaches
+  the opening cutscene after file select without a halt.
+- **Control.** The original Japan release, normalized SHA-256
+  `9cf7a80db321b07a8d461fe536c02c87b7412433953891cdec9191bfad2db317`
+  with the same game code, run with the same script and Pak, never turns the
+  motor on, and every field's picture and audio equal its run with an empty
+  slot. The Shindou build's picture and audio do differ between a Rumble
+  Pak and an empty slot, so its evidence compares revisions, not slots.
+  With an empty slot the Shindou build still reaches the same opening
+  cutscene without a halt, and both of its runs write the cartridge EEPROM. [Pair observation](https://github.com/boburning/pinch64/issues/34#issuecomment-7824599591)
+- **Scope.** The accessory is optional, and the cartridge EEPROM stays the
+  save board. The evidence is the guest motor bit in menus. Gameplay rumble,
+  the frontends' host haptics route, other revisions and physical vibration
   need separate evidence.
 
 ### Driving Strikers 64 1.03
@@ -321,7 +354,7 @@ SHA-256 and protocol/game observations before enabling a shipped default.
 | --- | --- |
 | Cruis'n USA, US v1.0 | The GoodN64 and No-Intro z64 identities agree for US v1.0. Mupen and ares record 4 Kbit cartridge EEPROM and Controller Pak capability. Joey64's US v1.0 test targets the failure with a Rumble Pak, and its follow-up records the Controller Pak save notice and race. Exercise Auto selecting Controller Pak on the evidenced save path, with cartridge EEPROM still present. Determine which progress belongs to each medium by cold reload before recording the mode. Europe and the other US revisions have separate DAT rows. [Mupen data](https://github.com/mupen64plus/mupen64plus-core/blob/eb403312affbf1e17ad3338367e9a998b2dc90a0/data/mupen64plus.ini#L3198-L3260) · [Joey64 finding](https://github.com/JoeysRetroHandhelds/Joey64/blob/fab37cc9e386797db19f2d62d8068ca1ec3df150/gamedb/games.json#L40-L49) |
 | Majora's Mask, US v1.0 and Japanese retail | Nintendo's Japanese product page explicitly requires the Expansion Pak and lists Rumble Pak support. The US v1.0 matching project has its own FlashRAM and rumble code, and the Mupen US row specifies both. Qualify 8 MiB at boot with FlashRAM and optional rumble separately. Haptics availability cannot satisfy or change the memory requirement. Match each regional revision and avoid carrying the profile over to demos, ports or conversions on the name alone. [Nintendo Japan](https://www.nintendo.co.jp/n01/n64/software/nus_p_nzsj/normal/index.html) · [US v1.0 source](https://github.com/zeldaret/mm/tree/c632c7afa7c1501e44cff42e5f45f8ef14d40b69) · [US DB row](https://github.com/mupen64plus/mupen64plus-core/blob/eb403312affbf1e17ad3338367e9a998b2dc90a0/data/mupen64plus.ini#L7940-L7947) |
-| Super Mario 64 and Wave Race 64, initial Japanese releases and Japanese Shindou reissues | Super Mario 64 matching source builds rumble for Shindou and a separate iQue path, while the original JP/US/EU cartridge builds lack it. DAT identifies Shindou as Japan Rev 3 for Mario and Rev 2 for Wave Race. Mupen marks both respective Shindou revisions, and ares uses distinct region/revision conditions. Nintendo's original Wave Race page describes Controller Pak use for transferable tuning and records. Keep the Wave Race save and rumble choices independent and verify the Shindou saving mode before choosing a default. [Mario source](https://github.com/n64decomp/sm64/blob/9921382a68bb0c865e5e45eb594d9c64db59b1af/include/config.h#L34-L35) · [Wave Race original](https://www.nintendo.co.jp/n01/n64/software/nus_p_nwrj/index.html) · [Wave Race rows](https://github.com/mupen64plus/mupen64plus-core/blob/eb403312affbf1e17ad3338367e9a998b2dc90a0/data/mupen64plus.ini#L17443-L17482) |
+| Super Mario 64 and Wave Race 64, initial Japanese releases and Japanese Shindou reissues | Super Mario 64 matching source builds rumble for Shindou and a separate iQue path, while the original JP/US/EU cartridge builds lack it. DAT identifies Shindou as Japan Rev 3 for Mario and Rev 2 for Wave Race. Mupen marks both respective Shindou revisions, and ares uses distinct region/revision conditions. Nintendo's original Wave Race page describes Controller Pak use for transferable tuning and records. Keep the Wave Race save and rumble choices independent and verify the Shindou saving mode before choosing a default. The Mario Shindou default is [recorded above](#super-mario-64-japan-revision-3-shindou-edition). [Mario source](https://github.com/n64decomp/sm64/blob/9921382a68bb0c865e5e45eb594d9c64db59b1af/include/config.h#L34-L35) · [Wave Race original](https://www.nintendo.co.jp/n01/n64/software/nus_p_nwrj/index.html) · [Wave Race rows](https://github.com/mupen64plus/mupen64plus-core/blob/eb403312affbf1e17ad3338367e9a998b2dc90a0/data/mupen64plus.ini#L17443-L17482) |
 | Diddy Kong Racing and Top Gear Rally | The Diddy Kong Racing matching US v1.0 project shows menus that prompt to insert a Controller Pak or replace it with a Rumble Pak before returning to play. Use a prompt-to-manual-swap case with a save sentinel and the correct slot status. Mupen's Top Gear Rally US row lists both Paks and no cartridge save. Qualify its memory card progress before optional rumble, and verify other-region boards separately. An automatic hint can surface a documented expected swap. The game's accessory query alone cannot authorize it. [Diddy Kong Racing post-race menu](https://github.com/DavidSM64/Diddy-Kong-Racing/blob/a5eb080fa8f91b97d6f6495e0549ef7121ae7496/src/menu.c#L10802-L10836) · [Top Gear Rally US row](https://github.com/mupen64plus/mupen64plus-core/blob/eb403312affbf1e17ad3338367e9a998b2dc90a0/data/mupen64plus.ini#L16134-L16140) · [Nintendo SDK Pak insertion and error semantics](https://jrra.zone/n64/doc/n64man/os/osPfsInitPak.htm) |
 | Pokémon Stadium US v1.0 and Pokémon Stadium 2 US | Use rental/base scenarios separately from GB cartridge operations. Mupen identifies Transfer Pak and FlashRAM for the named US releases. Joey64's traces report Transfer Pak probes and no motor writes in the tested boot, Pak check and mini-game scopes. Nintendo64EVER lists Stadium as Rumble compatible. Keep the broader rumble claim unresolved without a matching use case and stronger evidence. Test compatible GB ROM/save selection, an empty Pak, wrong version/language and independent pairs only in M6-07's qualified scope. [US rows](https://github.com/mupen64plus/mupen64plus-core/blob/eb403312affbf1e17ad3338367e9a998b2dc90a0/data/mupen64plus.ini#L12523-L12622) · [Joey64 observations](https://github.com/JoeysRetroHandhelds/Joey64/blob/fab37cc9e386797db19f2d62d8068ca1ec3df150/gamedb/games.json#L469-L484) |
 | Pokémon Stadium Japanese sequence | Nintendo's 1998 original bundled the 64GB Pak, documents using it with the Pokémon GB cartridge and offers rentals under the stated conditions. This confirms original Japanese Transfer Pak support where Joey64's Auto generator left it uncertain. No-Intro's Pokémon Stadium 2 (Japan), CP2J, is the Japanese sequel in the lineage of the first Western Stadium. Japanese Kin Gin, NP3J, lists 64GB Pak support and explicitly lists Crystal as well as the previous GB releases. Treat these as separate N64 identities with region, language, media and mode-specific evidence. [Nintendo original](https://www.nintendo.co.jp/n01/n64/software/nus_p_npsj/index.html) · [Nintendo sequel](https://www.nintendo.co.jp/n01/n64/software/nus_p_cp2j/index.html) · [Nintendo Kin Gin](https://www.nintendo.co.jp/n01/n64/software/nus_p_np3j/index.html) |
