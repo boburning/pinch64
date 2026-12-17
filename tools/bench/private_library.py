@@ -4,6 +4,7 @@
 
 import argparse
 import hashlib
+import http.client
 import json
 import os
 from pathlib import Path
@@ -12,6 +13,7 @@ import shutil
 import subprocess
 import tempfile
 import threading
+import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
@@ -37,9 +39,18 @@ def download(name):
     if bool(client) != bool(secret):
         raise ValueError("incomplete library credential pair")
     if client:
+        if any(not value.isascii() or not value.isprintable() or value.strip() != value
+               for value in (client, secret)):
+            raise ValueError("invalid library credential format")
         request.add_unredirected_header("CF-Access-Client-Id", client)
         request.add_unredirected_header("CF-Access-Client-Secret", secret)
-    with urllib.request.build_opener(NoRedirect()).open(request, timeout=60) as response:
+    try:
+        response = urllib.request.build_opener(NoRedirect()).open(request, timeout=60)
+    except urllib.error.HTTPError as error:
+        raise ValueError(f"library request failed (HTTP {error.code})") from None
+    except (OSError, ValueError, http.client.HTTPException):
+        raise ValueError("library connection failed") from None
+    with response:
         if response.status != 200:
             raise ValueError("expected a complete HTTP 200 response")
         return read_limited(response, 4 * 1024 * 1024 if name == INDEX else LIMIT)
@@ -142,6 +153,17 @@ def prepare(cache, name, digest, offline):
     return output
 
 
+def private_cache():
+    cache = Path.home() / ".cache" / "pinch64" / "private-library"
+    checkout = Path(__file__).resolve().parents[2]
+    if cache.is_symlink() or cache.resolve().is_relative_to(checkout):
+        raise ValueError("private cache must be outside the checkout")
+    cache.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if cache.stat().st_mode & 0o077:
+        raise ValueError("use an owner-only private cache directory")
+    return cache
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--offline", action="store_true", help="only use cached inputs")
@@ -149,11 +171,8 @@ def main():
     commands.add_parser("list").add_argument("query", help="case-insensitive substring")
     commands.add_parser("get").add_argument("name", help="exact relative catalog path")
     args = parser.parse_args()
-    cache = Path.home() / ".cache" / "pinch64" / "private-library"
     try:
-        cache.mkdir(mode=0o700, parents=True, exist_ok=True)
-        if cache.is_symlink() or cache.stat().st_mode & 0o077:
-            raise ValueError("use an owner-only private cache directory")
+        cache = private_cache()
         entries = catalog(cache, args.offline)
         if args.command == "list":
             for name in sorted(entries):
@@ -163,9 +182,11 @@ def main():
             print(prepare(cache, args.name, entries[args.name], args.offline))
         else:
             parser.error("input absent from catalog")
-    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError,
-            zipfile.BadZipFile) as error:
+    except ValueError as error:
         parser.error(str(error))
+    except (OSError, RuntimeError, subprocess.SubprocessError, http.client.HTTPException,
+            zipfile.BadZipFile):
+        parser.error("could not read, unpack or cache the private input")
 
 
 if __name__ == "__main__":

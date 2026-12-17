@@ -29,7 +29,7 @@ class LibraryTests(unittest.TestCase):
     def test_auth_and_escaped_url(self):
         with patch.dict(os.environ, {"PINCH64_LIBRARY_HOST": "example.invalid"}, clear=True), \
                 patch.object(library.urllib.request, "build_opener") as build:
-            response = build.return_value.open.return_value.__enter__.return_value
+            response = build.return_value.open.return_value
             response.status = 200
             response.read.return_value = b"hello"
             self.assertEqual(library.download(self.name), b"hello")
@@ -43,6 +43,26 @@ class LibraryTests(unittest.TestCase):
             self.assertEqual(headers["Cf-access-client-secret"], "example")
             with self.assertRaises(ValueError):
                 build.call_args.args[0].redirect_request()
+
+    def test_private_cache_rejects_checkout_and_redirected_home_cache(self):
+        checkout = Path(library.__file__).resolve().parents[2]
+        with patch.object(Path, "home", return_value=checkout):
+            with self.assertRaisesRegex(ValueError, "outside"):
+                library.private_cache()
+        (self.cache / ".cache").symlink_to(checkout, target_is_directory=True)
+        with patch.object(Path, "home", return_value=self.cache):
+            with self.assertRaisesRegex(ValueError, "outside"):
+                library.private_cache()
+
+    def test_malformed_secret_is_never_echoed(self):
+        result = subprocess.run(
+            [os.sys.executable, "-I", library.__file__, "list", "sample"],
+            env={"HOME": str(self.cache), "PINCH64_LIBRARY_HOST": "example.invalid",
+                 "PINCH64_CF_CLIENT_ID": "id", "PINCH64_CF_CLIENT_SECRET": "sentinel\n"},
+            capture_output=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b"credential format", result.stderr)
+        self.assertNotIn(b"sentinel", result.stderr + result.stdout)
 
     def test_reuse_and_corruption(self):
         data = b"fixture"
