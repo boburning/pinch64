@@ -24,10 +24,32 @@ qualification. Website enhancements add no beta prerequisite.
 
 - `site/index.html` owns the short introduction and navigation. Its layout
   inherits the public Qt theme roles; it uses a text title and no private art.
-- `docs/compatibility.json` owns observations. Generation preserves game
-  revision, content identity, tested build, host, scenario, result, limitations
-  and evidence. A revision entry is not a count of compatible games. Multiple
-  observations remain separate, including failures and older results.
+- `docs/compatibility.json` owns observations and their player summaries.
+  Generation preserves game revision, content identity, tested build, host,
+  scenario, result, limitations and evidence. A revision entry is not a count
+  of compatible games. Multiple observations remain separate, including
+  failures and older results.
+- The compatibility view groups titles by player label: Played to the end,
+  Playable, Playable with a setting, Early test only, Known problem, Doesn't
+  start and Not tried yet. Each heading states the label's promise. Each title
+  shows its status, a one-sentence reason, players checked, saving, reaching
+  the end, the last dated check and the platforms tried. It opens to the plain
+  answer, setup, platform and edition results, and every observation. The
+  opening sentence states from the labels whether any game is Playable.
+  Unattended surveys get a limited description and links to their records.
+  Other entries need a reviewed summary. The platform filter uses only
+  named platform results and keeps the other platforms visible for context.
+- Playable requires a passed Playable observation with a build, evidence,
+  host and interactive adapter. Set its `platform` to the displayed platform
+  and `default_settings` to true for defaults or false for an explicit
+  setting. Cite that same ID for the players, save and any required setting.
+  Cite a passed Verified through completion observation, with its `platform`, for an ending.
+  An ending does not establish playable speed. Review the referenced
+  session, sound, edition and limits before publishing.
+- `site/not-tried.json` lists well-known titles without a record. They appear
+  under Not tried yet, which means unknown, not broken. The generator refuses
+  a listed title that has a record. Remove a title in the change that adds it
+  to the inventory.
 - GitHub Releases owns release dates, channels and uploaded package assets.
   Source archives, tags alone and draft releases do not establish downloads.
 - Issues and Project #3 own current work. The site links to them directly;
@@ -90,8 +112,11 @@ An empty release list exercises the genuine no-download state. To exercise
 current releases, use `gh api --paginate` and combine its arrays, as the workflow
 does. A failed request must remain a failure; do not replace it with `[]`.
 `--generated-at` accepts an explicit UTC timestamp for reproducible fixtures.
-Inspect wide and narrow viewports, keyboard navigation, filters, deep links,
-expanded observations and the page with JavaScript disabled.
+Inspect wide and narrow viewports in light and dark, keyboard navigation,
+search and the status filter, deep links to `#game-…` and `#observation-…`,
+expanded games and observations, and the page with JavaScript disabled.
+At 390 and 1440 px wide, at least two titles with a written status should be
+visible before any scroll.
 
 Output is disposable and belongs under `target/` or outside the checkout.
 The generator refuses source directories and unowned existing output. It
