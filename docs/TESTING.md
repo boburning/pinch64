@@ -427,6 +427,8 @@ CI also runs it and the rendered scenes with
 `PINCH64_RDP_DEFER=0` (immediate publication). CI also runs the host's
 rendered sessions (`rendered::`), its `render::` publication and readback
 tests, and its restore and frontend-device tests with mirrored RDRAM.
+The default pinch64-rdp and host steps must report imported RDRAM, and
+the default host step must report no mirroring.
 
 For [instruction refills before MFC0 Count](ARCHITECTURE.md#cartridge-cpu-timing), run
 `cargo test --locked -p pinch64-core --features native-cpu,rdp-output-window --lib -- count_refill a_count_sample_waits_for_publication`.
