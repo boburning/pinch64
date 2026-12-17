@@ -1,3 +1,7 @@
 {
-  "SessionStart": null
+  "SessionStart": null,
+  "PreCompact": null,
+  "PostCompact": null,
+  "Interrupt": null,
+  "SessionEnd": null
 }

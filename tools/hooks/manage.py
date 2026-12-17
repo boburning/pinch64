@@ -13,6 +13,7 @@ import zipfile
 
 SOURCE = Path(__file__).resolve().parent
 sys.path.insert(0, str(SOURCE))
+from checkpoint import manual
 from common import Repo, atomic, digest, git, locked, read, save
 
 
@@ -98,9 +99,13 @@ def activate(repo, old, new):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=["install", "update", "rollback", "status",
-                                         "doctor", "uninstall", "purge"])
+                                         "doctor", "uninstall", "purge", "checkpoint"])
     parser.add_argument("--codex", action="store_true")
     parser.add_argument("--git", action="store_true")
+    parser.add_argument("--session", default=os.environ.get("CODEX_THREAD_ID"))
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--show", action="store_true")
+    group.add_argument("--clear", action="store_true")
     args = parser.parse_args()
     if sys.platform not in ("linux", "darwin"):
         parser.error("Native qualification required before activating on this platform")
@@ -108,6 +113,8 @@ def main():
     with locked(repo.home):
         info = read(repo.home / "installation.json")
         old = info.get("current", {})
+        if args.action == "checkpoint":
+            return manual(repo, args)
         if args.action == "purge":
             sessions = repo.home / "sessions"
             if sessions.is_dir():

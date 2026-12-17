@@ -39,7 +39,7 @@ class Clone(unittest.TestCase):
     def fire(self, name, cwd=None, **fields):
         hooks = json.loads((self.root / ".codex/hooks.json").read_bytes())["hooks"]
         command = hooks[name][0]["hooks"][0]["command"]
-        event = dict(session_id="one", turn_id="turn", hook_event_name=name, **fields)
+        event = dict(session_id="one", turn_id="turn", hook_event_name=name) | fields
         return json.loads(self.call(*shlex.split(command), data=json.dumps(event), cwd=cwd) or "{}")
 
 

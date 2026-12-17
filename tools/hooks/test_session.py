@@ -21,3 +21,17 @@ class Session(Clone):
             self.assertIn(expected, summary)
         self.assertNotIn("sensitive", summary)
         self.assertIn("main checkout", str(self.fire("SessionStart")))
+
+    def test_recovery(self):
+        self.env["CODEX_THREAD_ID"] = "one"
+        self.manage("checkpoint", data='{"next":"reproduce failure"}')
+        for event in ("PreCompact", "PostCompact", "Interrupt", "SessionEnd"):
+            self.assertFalse(self.fire(event))
+        self.assertIn("reproduce failure", str(self.fire("SessionStart", source="compact")))
+        self.assertNotIn("reproduce failure", str(self.fire("SessionStart", session_id="two")))
+        (self.root / "edit").touch()
+        self.assertIn("Candidate changed", str(self.fire("SessionStart", source="resume")))
+        self.assertNotIn("reproduce failure", str(self.fire("SessionStart", source="fork")))
+        self.manage("checkpoint", data='{"transcript_path":"no"}', ok=False)
+        self.manage("purge")
+        self.assertEqual(self.manage("checkpoint", "--show").strip(), "{}")

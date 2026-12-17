@@ -4,12 +4,12 @@ import json
 import sys
 
 from common import Repo
-from workspace import context, status
+from checkpoint import lifecycle
 
 
 def event(repo, payload):
-    if payload["hook_event_name"] == "SessionStart":
-        return context("SessionStart", status(repo))
+    if payload["hook_event_name"] in ("SessionStart", "PreCompact", "PostCompact", "Interrupt", "SessionEnd"):
+        return lifecycle(repo, payload)
     return {}
 
 
