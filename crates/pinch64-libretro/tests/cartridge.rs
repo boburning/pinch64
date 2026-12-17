@@ -4891,17 +4891,19 @@ fn the_state_size_holds_from_load_to_unload_and_nothing_else_offers_a_state() {
         assert!(unserialize(&state));
         assert!(serialize() == state);
         assert!(serialize() == state);
+        let length = used(&state);
         previous = state;
+        length
     };
     // Insert a Controller Pak on every port, remove one card, insert a
     // Rumble Pak there live, then reset.
+    let mut four_cards = 0;
     for port in 0..4 {
-        step(&|| change_option(port, c"memory"), true, true);
+        four_cards = step(&|| change_option(port, c"memory"), true, true);
     }
-    let four_cards = used(&previous);
-    step(&|| change_option(1, c"none"), false, true);
+    let three_cards = step(&|| change_option(1, c"none"), false, true);
     assert!(
-        used(&previous) + PAK.len() / 2 <= four_cards,
+        three_cards + PAK.len() / 2 <= four_cards,
         "the card left the state"
     );
     step(&|| change_option(1, c"rumble"), false, true);
