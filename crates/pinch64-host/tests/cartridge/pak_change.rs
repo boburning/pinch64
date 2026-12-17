@@ -72,7 +72,8 @@ fn pak_probe_copying(port: usize, copy: bool) -> Guest {
         }
         if copy && frame == READ_CARD {
             // The byte-copy shape that the native engine compiles, from
-            // cached RDRAM after the SI DMA, with every line resident.
+            // cached RDRAM after the SI DMA. The refills make every line
+            // resident, so the loop compiles against live lines.
             let data = REPLY + port as u32 + 5;
             let lines = [data & !15, (data & !15) + 16, (data & !15) + 32];
             guest.code.push(0x3c05_8000); // a1 = cached RDRAM
@@ -261,11 +262,15 @@ fn reference_and_native_cpu_see_the_same_pak_changes() {
                 session.machine().state_digest(),
             ));
         }
-        // The comparison means nothing unless compiled code read card bytes.
+        // The comparison means nothing unless the compiled copy loop ran:
+        // it reads and writes one byte per iteration.
+        let stats = engine.stats();
         assert!(
-            !native || engine.stats().byte_reads > 0,
-            "{:?}",
-            engine.stats()
+            !native
+                || stats.iterations >= 62
+                    && stats.byte_reads >= 62
+                    && stats.byte_writes == stats.byte_reads,
+            "{stats:?}"
         );
         seen
     }
@@ -273,8 +278,11 @@ fn reference_and_native_cpu_see_the_same_pak_changes() {
     // The guest observes the inserted card, its removal and the Rumble Pak
     // (see a_running_guest_sees_controller_pak_removal_and_rumble_insertion).
     assert_eq!(reference[1].0[..8], [3, 1, 0xfe, 0xe1, 0, 0, 0xeb, 1]);
-    // The guest loop copied the 32 card bytes.
+    // The guest loop copied the 32 card bytes, then fresh replies after
+    // the card left: the invalidated lines did not keep the card's data.
     assert_eq!(reference[1].0[0x20..], [0xfe; 32]);
+    assert_eq!(reference[2].0[0x20..], [0; 32]);
+    assert_eq!(reference[3].0[0x20..], [0; 32]);
     assert_eq!(reference[3].1, Some(true));
     assert_eq!(trace(true), reference);
 }
