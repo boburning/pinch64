@@ -888,7 +888,11 @@ python3 -I tools/bench/code_origin.py "$work/code.jsonl" IMAGE.z64
 
 Use the same big-endian z64 image. With a `--code-stores` record the
 report adds `stores`: per class, the lines whose every word a CPU store
-wrote, and the producer store PCs ranked by words written. Keep the
+wrote, and the producer store PCs ranked by words written. It also adds
+`inputs`, which groups producer store PCs into routines and lists the
+cartridge extents that loads near each routine read. That link is a
+heuristic: PCs within `--window` bytes (default `0x100`) count as one
+routine, and nothing shows that a read value reached a store. Keep the
 record with other private game data. Report only authorized aggregate counts. They cannot identify
 the cause of a changed line. A rewrite, a fetch during the transfer
 and a canceled transfer can look alike. Dropped entries or a restore to

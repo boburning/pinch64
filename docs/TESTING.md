@@ -959,8 +959,15 @@ since, and the cases the
 RDRAM, chip aliases, MI Repeat). A later identical write or a restore can
 leave an older attribution. The run stays on the stepped CPU path, so it is
 slower, and native retirement cannot be required with it.
-`code_origin.py` then also counts the CPU-written lines and ranks the
-producer store PCs.
+The record then also has `read` entries: per CPU load PC (`pc`), merged
+cartridge extents (`cartridge`, `length`) of ROM bytes that loads read back
+from RDRAM after a PI copy, with the `ticks` of the earliest read in each.
+A byte counts only while it still holds the image byte the PI copied there
+and no CPU store has written it since; the
+[core notes](../crates/pinch64-core/src/code_record.rs) list the limits.
+`code_origin.py` then also counts the CPU-written lines, ranks the
+producer store PCs and links producer routines to the cartridge bytes read
+near them.
 
 For a scripted gameplay objective with a known RAM witness, add
 `--until-memory PHYSICAL:HEX`. For example, if the scenario's independently
@@ -1263,7 +1270,7 @@ the board's committed bytes at boot and after the last request), `eeprom_activit
 `save_written`, `paks` when accessories are mounted, `is_viewer` with
 `--is-viewer` and `sd_card` (`written_sectors`, `sha256` of the image with
 them applied, and `written` when export was requested) with `--sd-card`,
-and `code_record` (`lines`, `loads`, `dropped`, `written`, `stores`) with `--code-record`.
+and `code_record` (`lines`, `loads`, `reads`, `dropped`, `written`, `stores`) with `--code-record`.
 Opt-in native runs include the
 [`execution` counters](#opt-in-cranelift-cpu-diagnostic). Consumers ignore
 unknown fields. Removing or changing one needs a new version. Version 2 replaced version 1's per-field and halt

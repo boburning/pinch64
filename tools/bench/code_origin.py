@@ -32,8 +32,20 @@ load into an RDRAM address that is not 8-byte aligned counts as uncovered,
 because the PI skips and shifts bytes there. An odd length of 127 bytes or
 more, or one that crosses a 2 KiB RDRAM row, also writes the next byte.
 
-The output is JSON counts, plus the producer PCs with `stores`. It holds no
-game bytes, but those PCs are guest code addresses of that game.
+A `--code-stores` record also has `read` entries: the cartridge ROM bytes
+that CPU loads at each PC read back from RDRAM after a PI copy. The report
+then adds `inputs`, which links producers to the cartridge bytes they read.
+This link is a heuristic. Producer store PCs no more than `--window` bytes
+apart form one routine. A routine's inputs are the reads at PCs from
+`--window` bytes before its first store PC to `--window` bytes after its
+last. Nothing shows that a read value reached a store. A routine that reads
+a table nearby links it too, and a routine whose loads sit further from its
+stores than the window links nothing. Routines are listed by words written,
+each with its store and read PCs, and the merged cartridge extents read.
+
+The output is JSON counts, plus the producer PCs with `stores` and the read
+PCs and cartridge extents with `inputs`. It holds no game bytes, but those
+are guest code and cartridge addresses of that game.
 """
 import argparse
 import bisect
@@ -53,11 +65,17 @@ CLASSES = ("cartridge_direct", "loaded_verbatim", "loaded_differs", "partly_load
 
 
 def read_record(lines):
-    loads, fetched = [], []
+    loads, fetched, reads = [], [], []
     for number, text in enumerate(lines, 1):
         try:
             entry = json.loads(text)
-            if "load" in entry:
+            if "read" in entry:
+                read = entry["read"]
+                ticks, length = read["ticks"], read["length"]
+                if type(ticks) is not int or type(length) is not int or length <= 0:
+                    raise ValueError("a read needs integer ticks and a positive length")
+                reads.append((ticks, int(read["pc"], 16), int(read["cartridge"], 16), length))
+            elif "load" in entry:
                 load = entry["load"]
                 ticks, length = load["ticks"], load["length"]
                 if type(ticks) is not int or type(length) is not int or length <= 0:
@@ -78,7 +96,9 @@ def read_record(lines):
             raise ValueError(f"record line {number}: {error}") from None
     if len({stores is None for *_, stores in fetched}) > 1:
         raise ValueError("some lines name stores and others do not")
-    return loads, fetched
+    if reads and fetched and fetched[0][3] is None:
+        raise ValueError("reads need a record with stores")
+    return loads, fetched, reads
 
 
 def read_stores(line):
@@ -275,23 +295,73 @@ def classify(image, loads, fetched):
     return counts, stores
 
 
+def merge(extents):
+    """Sorted, merged (start, end) extents and their total length."""
+    merged = []
+    for start, end in sorted(extents):
+        if merged and start <= merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], end)
+        else:
+            merged.append([start, end])
+    return merged, sum(end - start for start, end in merged)
+
+
+def link_inputs(producers, reads, window):
+    """Group producer store PCs into routines and link nearby reads."""
+    by_pc = {}
+    for _, pc, cartridge, length in reads:
+        by_pc.setdefault(pc, []).append((cartridge, cartridge + length))
+    read_pcs = sorted(by_pc)
+    routines = []
+    for pc in sorted(producers):
+        if routines and pc - routines[-1]["last"] <= window:
+            routines[-1]["last"] = pc
+            routines[-1]["stores"].append(pc)
+        else:
+            routines.append({"first": pc, "last": pc, "stores": [pc]})
+    report = []
+    for routine in routines:
+        low = bisect.bisect_left(read_pcs, routine["first"] - window)
+        high = bisect.bisect_right(read_pcs, routine["last"] + window)
+        linked = read_pcs[low:high]
+        extents, total = merge(extent for pc in linked for extent in by_pc[pc])
+        report.append({
+            "store_pcs": [f"0x{pc:08X}" for pc in routine["stores"]],
+            "words": sum(producers[pc] for pc in routine["stores"]),
+            "read_pcs": [f"0x{pc:08X}" for pc in linked],
+            "bytes": total,
+            "extents": [{"cartridge": f"0x{start:08X}", "length": end - start}
+                        for start, end in extents],
+        })
+    report.sort(key=lambda routine: -routine["words"])
+    _, total = merge((cartridge, cartridge + length) for _, _, cartridge, length in reads)
+    return {"window": window, "reads": len(reads), "read_pcs": len(read_pcs),
+            "bytes": total, "routines": report}
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0], allow_abbrev=False)
     parser.add_argument("record", type=Path, help="a --code-record JSON-lines file")
     parser.add_argument("image", type=Path, help="the z64 image that was run")
+    parser.add_argument("--window", type=lambda text: int(text, 0), default=0x100,
+                        help="bytes between store and read PCs of one routine (default 0x100)")
     args = parser.parse_args(argv)
+    if args.window < 0:
+        parser.error("--window must not be negative")
     image = args.image.read_bytes()
     if image[:4] != Z64_MAGIC:
         parser.error(f"{args.image} is not a big-endian z64 image; convert v64 or n64 first")
     try:
         with args.record.open(encoding="utf-8") as record:
-            loads, fetched = read_record(record)
+            loads, fetched, reads = read_record(record)
     except ValueError as error:
         parser.error(str(error))
     counts, stores = classify(image, loads, fetched)
     report = {"lines": len(fetched), "loads": len(loads), "classes": counts}
     if stores is not None:
         report["stores"] = stores
+        producers = {int(producer["pc"], 16): producer["words"] for producer in stores["producers"]}
+        report["inputs"] = link_inputs(producers, reads, args.window)
     json.dump(report, sys.stdout)
     print()
 

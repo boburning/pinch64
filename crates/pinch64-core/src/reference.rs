@@ -946,7 +946,7 @@ impl Machine {
             && pi.due(time, self.cartridge_save.as_ref())
         {
             dma |= !pi.dma_idle();
-            pi.advance(
+            let from_rom = pi.advance(
                 time,
                 Rdram {
                     data: &mut self.ram,
@@ -960,6 +960,11 @@ impl Machine {
                 },
                 layout(),
             );
+            if let Some((range, cartridge)) = from_rom
+                && let Some(observer) = self.code_observer.as_mut()
+            {
+                observer.copied_from_rom(range, cartridge);
+            }
         }
         if let Some(rsp) = self.rsp.as_mut().filter(|rsp| rsp.dma_active()) {
             dma = true;
@@ -3321,7 +3326,9 @@ impl Machine {
         let TranslatedAddress { physical, cached } = mapped;
         if cached {
             let line = self.cached_data_line(address, physical, access)?;
-            return Ok(u32::from_be_bytes(line.read(physical)));
+            let bytes = line.read(physical);
+            self.observe_load(physical, &bytes);
+            return Ok(u32::from_be_bytes(bytes));
         }
         self.read_uncached_word(address, physical, access)
     }
@@ -3364,6 +3371,9 @@ impl Machine {
             }
             let mut bytes = [0; 4];
             layout.copy_read(&self.ram, range, &mut bytes);
+            if access == Access::Load {
+                self.observe_load(physical, &bytes);
+            }
             return Ok(u32::from_be_bytes(bytes));
         }
         // Register reads borrow SI, AI, VI and PI immutably, so they cannot
@@ -3955,6 +3965,7 @@ impl Machine {
         if cached {
             let line = self.cached_data_line(address, physical, access)?;
             bytes.copy_from_slice(line.read_bytes(physical, bytes.len()));
+            self.observe_load(physical, bytes);
             return Ok(());
         }
         // Loads other than LW with MI Upper or Repeat stay outside the model.
@@ -3976,6 +3987,7 @@ impl Machine {
                 ri.forget_read_row(range.start);
             }
             layout.copy_read(&self.ram, range, bytes);
+            self.observe_load(physical, bytes);
         } else if layout.unanswered(physical, bytes.len()) {
             bytes.fill(0);
             self.record_unacknowledged();
@@ -4115,8 +4127,32 @@ impl Machine {
     }
 
     fn observe_store(&mut self, physical: PhysicalAddress, bytes: &[u8]) {
-        if let Some(observer) = self.code_observer.as_mut() {
-            observer.stored(self.cpu.pc.0, physical, bytes);
+        if self
+            .code_observer
+            .as_ref()
+            .is_some_and(|observer| observer.tracks_stores())
+        {
+            let ram = self.rdram_map().range(physical, bytes.len());
+            let observer = self.code_observer.as_mut().expect("tracking stores");
+            observer.stored(self.cpu.pc.0, physical, ram, bytes);
+        }
+    }
+
+    /// A CPU load of RDRAM `bytes` at `physical`, as the CPU received them.
+    #[inline(always)]
+    fn observe_load(&mut self, physical: PhysicalAddress, bytes: &[u8]) {
+        if self.code_observer.is_some() {
+            self.observe_load_slow(physical, bytes);
+        }
+    }
+
+    #[inline(never)]
+    fn observe_load_slow(&mut self, physical: PhysicalAddress, bytes: &[u8]) {
+        let ram = self.rdram_map().range(physical, bytes.len());
+        if let (Some(observer), Some(rom), Some(ram)) =
+            (self.code_observer.as_mut(), self.cartridge.as_deref(), ram)
+        {
+            observer.read(self.cpu.time, self.cpu.pc.0, ram, bytes, rom);
         }
     }
 

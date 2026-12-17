@@ -961,6 +961,8 @@ impl Pi {
         .min()
     }
 
+    /// Returns the RDRAM bytes a ROM transfer buffer wrote and the
+    /// cartridge address of the first, for the code record.
     pub(crate) fn advance(
         &mut self,
         time: GuestTime,
@@ -969,11 +971,11 @@ impl Pi {
         mut save: Option<&mut ParallelSave>,
         boards: DevelopmentBoards<'_>,
         layout: RdramMap,
-    ) {
+    ) -> Option<(Range<usize>, u32)> {
         // Advancing is a no-op unless due. `advance_tick` also checks `due` first
         // to avoid the RDRAM decode, so this is the one guard for both.
         if !self.due(time, save.as_deref()) {
-            return;
+            return None;
         }
         if let Some(ParallelSave::Flash(flash)) = save.as_deref_mut() {
             flash.advance(time);
@@ -994,11 +996,9 @@ impl Pi {
                 },
             );
         }
-        let Some(mut transfer) = self.pending else {
-            return;
-        };
+        let mut transfer = self.pending?;
         if time.ticks() - transfer.start.ticks() < transfer.half_ticks.div_ceil(2) {
-            return;
+            return None;
         }
 
         let crate::hidden_rdram::Rdram { data: ram, hidden } = ram;
@@ -1098,6 +1098,10 @@ impl Pi {
             _ => unreachable!("pending PI transfer retains its selected cartridge device"),
         };
         self.bus_latch = u32::from(last) * 0x0001_0001;
+        let from_rom = written
+            .clone()
+            .filter(|_| transfer.kind == DmaKind::RomToRdram)
+            .map(|range| (range, self.cart));
         if let Some(range) = written {
             crate::hidden_rdram::bytewise(hidden, ram, range);
         }
@@ -1123,6 +1127,7 @@ impl Pi {
             transfer.schedule_buffer(self.dram, self.cart, &self.domains, false);
             self.pending = Some(transfer);
         }
+        from_rom
     }
 
     pub(crate) fn hash_state(&self, hash: &mut Sha256) {

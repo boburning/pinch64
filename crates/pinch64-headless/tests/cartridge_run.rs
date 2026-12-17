@@ -3439,6 +3439,106 @@ fn code_stores_name_the_cpu_store_behind_built_code_and_none_for_loaded_code() {
     }
 }
 
+/// Physical address the next test DMAs its encoded blob to.
+const BLOB_DRAM: u32 = 0x3000;
+/// The XOR key that decodes the blob.
+const BLOB_KEY: u32 = 0x5a5a_5a5a;
+
+#[test]
+fn code_stores_name_the_cartridge_bytes_a_decoder_read() {
+    let scratch = Scratch::new("code-reads");
+    // DMA an encoded blob from after the payload, XOR-decode it with a CPU
+    // loop into a code line, write the line back and run it.
+    let decoded = [IDLE[0], IDLE[1], 0, 0];
+    let mut code = vec![0x3c08_a460]; // lui t0, PI
+    code.extend(store(0x00, BLOB_DRAM)); // PI_DRAM_ADDR
+    let blob_cartridge = 0x1000_0000 + 0x1000 + (PAYLOAD_END - SEGMENT);
+    code.extend(store(0x04, blob_cartridge)); // PI_CART_ADDR
+    code.extend(store(0x0c, 4 * decoded.len() as u32 - 1)); // PI_WR_LEN
+    code.extend([
+        0x8d09_0010, // wait: lw t1, PI_STATUS(t0)
+        0x3129_0003, // andi t1, t1, 3 (DMA or I/O busy)
+        0x1520_fffd, // bne t1, zero, wait
+        0,
+        0x3c0a_8000, // t2 = KSEG0 BLOB_DRAM
+        0x354a_0000 | BLOB_DRAM,
+        0x3c0b_8000, // t3 = KSEG0 BUILT
+        0x356b_0000 | BUILT,
+        0x240c_0000 | decoded.len() as u32, // t4 = words
+        0x3c0d_0000 | BLOB_KEY >> 16,       // t5 = key
+        0x35ad_0000 | BLOB_KEY & 0xffff,
+    ]);
+    let read_pc = 0x8000_0000 | (SEGMENT + 4 * code.len() as u32);
+    code.extend([
+        0x8d4e_0000, // loop: lw t6, 0(t2)
+        0x01cd_7026, // xor t6, t6, t5
+        0xad6e_0000, // sw t6, 0(t3)
+        0x254a_0004, // addiu t2, t2, 4
+        0x256b_0004, // addiu t3, t3, 4
+        0x258c_ffff, // addiu t4, t4, -1
+        0x1580_fff9, // bne t4, zero, loop
+        0,
+    ]);
+    let store_pc = read_pc + 8;
+    code.extend([0x3c08_8000, 0x3508_0000 | BUILT]); // t0 = KSEG0 BUILT
+    code.extend([0xbd19_0000, 0x0100_0008, 0]); // cache 0x19, 0(t0); jr t0
+    let mut rom = image(&code, &[]);
+    assert_eq!(rom.len() as u32, blob_cartridge - 0x1000_0000);
+    rom.extend(
+        decoded
+            .iter()
+            .flat_map(|word| (word ^ BLOB_KEY).to_be_bytes()),
+    );
+    let rom = scratch.file("decoder.z64", &rom);
+    let record = scratch.0.join("code.jsonl");
+    let (output, json) = run_json(
+        &rom,
+        &[
+            "--fields",
+            "2",
+            "--code-record",
+            record.to_str().unwrap(),
+            "--code-stores",
+        ],
+    );
+    assert!(output.status.success(), "{json}");
+    let entries: Vec<Value> = std::fs::read_to_string(&record)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(
+        json["code_record"]["reads"],
+        entries
+            .iter()
+            .filter(|entry| entry.get("read").is_some())
+            .count()
+    );
+    let built = entries
+        .iter()
+        .filter_map(|entry| entry.get("line"))
+        .find(|line| hex_u32(&line["physical"]) == BUILT)
+        .unwrap_or_else(|| panic!("{entries:?}"));
+    let mut expected = vec![Value::Null; 8];
+    expected[..4].fill(format!("0x{store_pc:08X}").into());
+    assert_eq!(built["stores"], Value::from(expected), "{built}");
+    // The decoder's load read the whole blob, and only the blob.
+    let reads: Vec<&Value> = entries
+        .iter()
+        .filter_map(|entry| entry.get("read"))
+        .filter(|read| hex_u32(&read["pc"]) == read_pc)
+        .collect();
+    assert_eq!(reads.len(), 1, "{entries:?}");
+    assert_eq!(hex_u32(&reads[0]["cartridge"]), blob_cartridge);
+    assert_eq!(reads[0]["length"], 4 * decoded.len());
+    assert!(reads[0]["ticks"].as_u64() <= built["ticks"].as_u64());
+    // Recording leaves the guest alike.
+    let (plain, plain_json) = run_json(&rom, &["--fields", "2"]);
+    assert!(plain.status.success(), "{plain_json}");
+    assert!(json["state_digest"].is_string(), "{json}");
+    assert_eq!(plain_json["state_digest"], json["state_digest"]);
+}
+
 #[test]
 fn code_stores_need_a_code_record() {
     let scratch = Scratch::new("code-stores-alone");

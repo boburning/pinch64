@@ -28,10 +28,26 @@
 //! While tracking, the machine runs every instruction on the stepped path,
 //! whose stores all pass one funnel. The engines are equivalent, so this
 //! changes recording speed only.
+//!
+//! Store tracking also records which cartridge ROM bytes each CPU load PC
+//! read from RDRAM, to link a routine that writes code to its inputs. Each
+//! RDRAM byte, keyed by backing RAM index, keeps the cartridge address that
+//! the last PI ROM-to-RDRAM buffer copied into it, as actually written after
+//! the PI aligned or shortened the request. A CPU store to the byte clears
+//! it. A stepped CPU load from RDRAM, cached or not, counts a byte only if
+//! the value it received equals the image byte at that cartridge address.
+//! So a DMA, RSP or RDP write that changed the byte, or a stale data cache
+//! line, removes it without a hook in each writer; a later write of
+//! identical bytes by another device keeps it. Bytes from save chips, the
+//! SC64 buffer, open bus or beyond the image are not cartridge ROM bytes.
+//! Each load PC reports merged cartridge extents with the time of the
+//! earliest read in each. This names data a routine read, not a data flow
+//! into any particular store.
 
 use crate::icache::LINE_BYTES;
-use crate::{GuestTime, Machine, PhysicalAddress};
-use std::collections::HashSet;
+use crate::{CartridgeImage, GuestTime, Machine, PhysicalAddress};
+use std::collections::{BTreeMap, HashSet};
+use std::ops::Range;
 
 /// Entries kept in each list per drain. Later ones are only counted.
 const LIMIT: usize = 1 << 20;
@@ -68,6 +84,20 @@ pub struct CartridgeLoad {
     pub length: u32,
 }
 
+/// Cartridge ROM bytes that CPU loads at one PC read from RDRAM (see the
+/// module notes). Only recorded with store tracking.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CartridgeRead {
+    /// Guest time of the earliest read merged into this extent.
+    pub at: GuestTime,
+    /// The low 32 bits of the load's PC.
+    pub pc: u32,
+    /// The first physical cartridge address read.
+    pub cartridge: u32,
+    /// The extent's length in bytes. Every byte in it was read.
+    pub length: u32,
+}
+
 /// Fetched code and cartridge loads, in the order they happened.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct CodeRecord {
@@ -75,6 +105,9 @@ pub struct CodeRecord {
     pub lines: Vec<CodeLine>,
     /// Transfers started since the last drain.
     pub loads: Vec<CartridgeLoad>,
+    /// Cartridge bytes read since the last drain, by PC and then address.
+    /// Overlapping and adjacent extents of one PC are merged.
+    pub reads: Vec<CartridgeRead>,
     /// Events not kept because a list was full: each repeated fill of an
     /// unkept line counts again.
     pub dropped: u64,
@@ -85,13 +118,19 @@ pub(crate) struct CodeObserver {
     record: CodeRecord,
     seen: HashSet<(u32, [u8; LINE_BYTES], [Option<u32>; WORDS])>,
     stores: Option<StoreShadow>,
+    /// Read extents keyed by PC and first cartridge address, holding the
+    /// end address and the earliest read.
+    reads: BTreeMap<(u32, u32), (u32, GuestTime)>,
 }
 
-/// The last CPU store to each word, indexed by CPU physical word address.
+/// The last CPU store to each word, indexed by CPU physical word address,
+/// and the cartridge origin of each RDRAM byte, indexed by RAM index.
 struct StoreShadow {
     pcs: Vec<u32>,
     values: Vec<u32>,
     lanes: Vec<u8>,
+    /// Cartridge address of the ROM byte last copied here, or 0 (not ROM).
+    origins: Vec<u32>,
 }
 
 impl StoreShadow {
@@ -101,7 +140,13 @@ impl StoreShadow {
             pcs: vec![0; words],
             values: vec![0; words],
             lanes: vec![0; words],
+            origins: vec![0; bytes],
         }
+    }
+
+    fn origins(&mut self, ram: Range<usize>) -> &mut [u32] {
+        let end = ram.end.min(self.origins.len());
+        &mut self.origins[ram.start.min(end)..end]
     }
 
     fn stored(&mut self, pc: u32, physical: PhysicalAddress, bytes: &[u8]) {
@@ -161,10 +206,66 @@ impl CodeObserver {
         self.stores.is_some()
     }
 
-    /// A CPU store of `bytes` at `physical`, executed at `pc`.
-    pub(crate) fn stored(&mut self, pc: u64, physical: PhysicalAddress, bytes: &[u8]) {
+    /// A CPU store of `bytes` at `physical`, executed at `pc`, to backing
+    /// RAM `ram` if it maps there.
+    pub(crate) fn stored(
+        &mut self,
+        pc: u64,
+        physical: PhysicalAddress,
+        ram: Option<Range<usize>>,
+        bytes: &[u8],
+    ) {
         if let Some(shadow) = &mut self.stores {
             shadow.stored(pc as u32, physical, bytes);
+            if let Some(ram) = ram {
+                shadow.origins(ram).fill(0);
+            }
+        }
+    }
+
+    /// The PI copied cartridge ROM from `cartridge` onward into `ram`.
+    pub(crate) fn copied_from_rom(&mut self, ram: Range<usize>, cartridge: u32) {
+        if let Some(shadow) = &mut self.stores {
+            for (origin, address) in shadow.origins(ram).iter_mut().zip(cartridge..) {
+                *origin = address;
+            }
+        }
+    }
+
+    /// A CPU load at `pc` received `bytes` from backing RAM `ram`.
+    pub(crate) fn read(
+        &mut self,
+        at: GuestTime,
+        pc: u64,
+        ram: Range<usize>,
+        bytes: &[u8],
+        rom: &CartridgeImage,
+    ) {
+        let Self {
+            stores: Some(shadow),
+            reads,
+            record,
+            ..
+        } = self
+        else {
+            return;
+        };
+        let mut run: Option<Range<u32>> = None;
+        for (&origin, &byte) in shadow.origins(ram).iter().zip(bytes) {
+            let from_rom = origin != 0
+                && rom.read_bytes(PhysicalAddress(origin), 1) == Some(std::slice::from_ref(&byte));
+            match &mut run {
+                Some(extent) if from_rom && origin == extent.end => extent.end += 1,
+                _ => {
+                    if let Some(extent) = run.take() {
+                        add_read(reads, &mut record.dropped, at, pc as u32, extent);
+                    }
+                    run = from_rom.then_some(origin..origin + 1);
+                }
+            }
+        }
+        if let Some(extent) = run {
+            add_read(reads, &mut record.dropped, at, pc as u32, extent);
         }
     }
 
@@ -174,6 +275,37 @@ impl CodeObserver {
         } else {
             self.record.loads.push(load);
         }
+    }
+}
+
+/// Merge `extent` into the reads of `pc`.
+fn add_read(
+    reads: &mut BTreeMap<(u32, u32), (u32, GuestTime)>,
+    dropped: &mut u64,
+    at: GuestTime,
+    pc: u32,
+    extent: Range<u32>,
+) {
+    let (mut start, mut end, mut first) = (extent.start, extent.end, at);
+    // Join the extent that starts at or before this one, if it reaches it.
+    if let Some((&(_, before), &(reach, earliest))) = reads.range((pc, 0)..=(pc, start)).next_back()
+        && reach >= start
+    {
+        if reach >= end && earliest <= at {
+            return;
+        }
+        reads.remove(&(pc, before));
+        (start, end, first) = (before, end.max(reach), first.min(earliest));
+    }
+    // Absorb later extents that this one now reaches.
+    while let Some((&(_, next), &(reach, earliest))) = reads.range((pc, start)..=(pc, end)).next() {
+        reads.remove(&(pc, next));
+        (end, first) = (end.max(reach), first.min(earliest));
+    }
+    if reads.len() == LIMIT {
+        *dropped += 1;
+    } else {
+        reads.insert((pc, start), (end, first));
     }
 }
 
@@ -202,6 +334,110 @@ impl Machine {
     pub fn take_code_record(&mut self) -> Option<CodeRecord> {
         let observer = self.code_observer.as_mut()?;
         observer.seen.clear();
-        Some(std::mem::take(&mut observer.record))
+        let mut record = std::mem::take(&mut observer.record);
+        record.reads = std::mem::take(&mut observer.reads)
+            .into_iter()
+            .map(|((pc, cartridge), (end, at))| CartridgeRead {
+                at,
+                pc,
+                cartridge,
+                length: end - cartridge,
+            })
+            .collect();
+        Some(record)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ROM: u32 = 0x1000_0000;
+
+    fn observer(ram: usize) -> CodeObserver {
+        CodeObserver {
+            stores: Some(StoreShadow::new(ram)),
+            ..CodeObserver::default()
+        }
+    }
+
+    fn image() -> CartridgeImage {
+        let mut bytes: Vec<u8> = (0..0x1000u32).map(|index| index as u8).collect();
+        bytes[..4].copy_from_slice(&CartridgeImage::Z64_SIGNATURE);
+        CartridgeImage::from_bytes(bytes).unwrap()
+    }
+
+    fn at(ticks: u64) -> GuestTime {
+        GuestTime::from_ticks(ticks)
+    }
+
+    fn reads(observer: &mut CodeObserver) -> Vec<(u32, u32, u32, u64)> {
+        std::mem::take(&mut observer.reads)
+            .into_iter()
+            .map(|((pc, start), (end, first))| (pc, start, end - start, first.ticks()))
+            .collect()
+    }
+
+    #[test]
+    fn reads_merge_per_pc_and_keep_the_earliest_time() {
+        let mut observer = observer(0x100);
+        let mut dropped = 0;
+        for (ticks, pc, extent) in [
+            (5, 1, 0x20..0x24),
+            (6, 1, 0x24..0x28), // adjacent
+            (7, 1, 0x10..0x14), // disjoint, earlier address
+            (3, 1, 0x22..0x26), // inside, earlier time
+            (8, 2, 0x24..0x28), // another PC
+            (9, 1, 0x14..0x20), // bridges both
+        ] {
+            add_read(&mut observer.reads, &mut dropped, at(ticks), pc, extent);
+        }
+        assert_eq!(dropped, 0);
+        assert_eq!(reads(&mut observer), [(1, 0x10, 0x18, 3), (2, 0x24, 4, 8)]);
+    }
+
+    #[test]
+    fn a_read_names_rom_bytes_that_still_hold_their_copied_value() {
+        let rom = image();
+        let mut observer = observer(0x100);
+        observer.copied_from_rom(0x40..0x80, ROM + 0x200);
+        // RAM 0x40.. now holds image bytes 0x200.., which are 0x00, 0x01, ...
+        let ram: Vec<u8> = (0..0x40).collect();
+        // One byte differs, as if another device rewrote it.
+        let mut seen = ram[..8].to_vec();
+        seen[3] ^= 0xff;
+        observer.read(at(1), 7, 0x40..0x48, &seen, &rom);
+        // A CPU store clears the origin even when it writes the same value.
+        observer.stored(7, PhysicalAddress(0x50), Some(0x50..0x51), &[0x10]);
+        observer.read(at(2), 8, 0x4c..0x54, &ram[0xc..0x14], &rom);
+        // Bytes past the shadow are ignored.
+        observer.read(at(3), 9, 0xfc..0x104, &[0; 8], &rom);
+        assert_eq!(
+            reads(&mut observer),
+            [
+                (7, ROM + 0x200, 3, 1),
+                (7, ROM + 0x204, 4, 1),
+                (8, ROM + 0x20c, 4, 2),
+                (8, ROM + 0x211, 3, 2),
+            ]
+        );
+    }
+
+    #[test]
+    fn origins_past_the_image_are_not_rom_bytes() {
+        let rom = image();
+        let mut observer = observer(0x100);
+        observer.copied_from_rom(0..0x10, ROM + 0xffc);
+        observer.read(at(1), 1, 0..8, &[0xfc, 0xfd, 0xfe, 0xff, 0, 0, 0, 0], &rom);
+        assert_eq!(reads(&mut observer), [(1, ROM + 0xffc, 4, 1)]);
+    }
+
+    #[test]
+    fn without_store_tracking_nothing_is_read() {
+        let rom = image();
+        let mut observer = CodeObserver::default();
+        observer.copied_from_rom(0..0x10, ROM);
+        observer.read(at(1), 1, 0..4, &[0x80, 0x37, 0x12, 0x40], &rom);
+        assert!(observer.reads.is_empty());
     }
 }
