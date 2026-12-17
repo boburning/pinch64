@@ -1438,6 +1438,7 @@ fn byte_swapped_dumps_load_as_the_same_cartridge() {
         .flat_map(|&[a, b, c, d]| [d, c, b, a])
         .collect();
     // A state names the canonical image, so it restores under any dump.
+    // Each dump's run reaches the same save word, so save protection agrees.
     let state = {
         let mut core = Core::load(&image).unwrap();
         core.set_first_word(9);
@@ -4818,18 +4819,26 @@ fn a_state_brings_back_its_clock_unless_save_protection_refuses_it() {
 
 #[test]
 fn the_state_size_holds_from_load_to_unload_and_nothing_else_offers_a_state() {
-    let state_entry_points_refuse = || {
-        // SAFETY: each call passes a null or a valid buffer of its size.
-        unsafe {
-            let mut buffer = [0xa5_u8; 64];
-            assert!(!retro_serialize(std::ptr::null_mut(), 64));
-            assert!(!retro_unserialize(std::ptr::null(), 64));
-            if retro_serialize_size() == 0 {
-                assert!(!retro_serialize(buffer.as_mut_ptr().cast(), buffer.len()));
-                assert!(!retro_unserialize(buffer.as_ptr().cast(), buffer.len()));
-                assert!(buffer.iter().all(|&byte| byte == 0xa5));
-            }
-        }
+    // SAFETY (both helpers): each call passes a null pointer or a buffer
+    // valid for its size, while the caller holds the core's turn.
+    let null_buffers_refused = || unsafe {
+        assert!(!retro_serialize(std::ptr::null_mut(), 64));
+        assert!(!retro_unserialize(std::ptr::null(), 64));
+    };
+    let no_state_offered = |state: &[u8]| unsafe {
+        assert_eq!(retro_serialize_size(), 0);
+        let mut buffer = state.to_vec();
+        assert!(!retro_serialize(buffer.as_mut_ptr().cast(), buffer.len()));
+        assert!(buffer == state, "a refused save leaves the buffer alone");
+        assert!(!retro_unserialize(state.as_ptr().cast(), state.len()));
+        null_buffers_refused();
+    };
+    // The meaningful bytes of a zero-padded state.
+    let used = |state: &[u8]| {
+        state
+            .iter()
+            .rposition(|&byte| byte != 0)
+            .map_or(0, |at| at + 1)
     };
 
     // Before any content, no state is offered.
@@ -4838,17 +4847,14 @@ fn the_state_size_holds_from_load_to_unload_and_nothing_else_offers_a_state() {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         // SAFETY: this test holds the core's turn; no content is loaded.
-        unsafe {
-            retro_init();
-            assert_eq!(retro_serialize_size(), 0);
-            state_entry_points_refuse();
-            retro_deinit();
-        }
+        unsafe { retro_init() };
+        no_state_offered(&[0xa5; 64]);
+        // SAFETY: as above.
+        unsafe { retro_deinit() };
     }
 
-    // Loaded with no Paks, the size stays fixed while all four ports gain
-    // Controller Paks, swap one for a Rumble Pak and reset.
-    // Restoring older states over newer progress needs rollback consent.
+    // Allow rollback so that restores and refusals below depend on the Pak
+    // set, not on save protection.
     let core = Core::load_with(&counter(), || {
         allow_rollback();
         *PAK_OPTION.lock().unwrap() = [Some(c"none"); 4];
@@ -4857,47 +4863,53 @@ fn the_state_size_holds_from_load_to_unload_and_nothing_else_offers_a_state() {
     let core = PakCore(core.unwrap());
     // SAFETY: content is loaded.
     let size = unsafe { retro_serialize_size() };
-    state_entry_points_refuse();
-    // Each state restores at once and serializes to the same bytes again.
-    let check = || {
+    null_buffers_refused();
+    let mut previous = {
+        core.0.run(RUNS);
+        serialize()
+    };
+    // Each Pak change grows or changes the state, which still fits the size
+    // fixed at load, restores at once and serializes to the same bytes; a
+    // state from the previous Pak set is refused without changing anything.
+    let mut step = |change: &dyn Fn(), grows: bool, new_paks: bool| {
+        change();
+        core.0.run(RUNS);
         let state = serialize();
         assert_eq!(state.len(), size);
+        if grows {
+            assert!(
+                used(&state) >= used(&previous) + PAK.len() / 2,
+                "a 32 KiB card was added: {} -> {}",
+                used(&previous),
+                used(&state)
+            );
+        }
+        assert_eq!(unserialize(&previous), !new_paks);
+        if new_paks {
+            assert!(serialize() == state);
+        }
         assert!(unserialize(&state));
         assert!(serialize() == state);
         assert!(serialize() == state);
-        state
+        previous = state;
     };
-    core.0.run(RUNS);
-    let without_paks = check();
+    // Insert a Controller Pak on every port, remove one card, insert a
+    // Rumble Pak there live, then reset.
     for port in 0..4 {
-        change_option(port, c"memory");
-        core.0.run(RUNS);
-        check();
+        step(&|| change_option(port, c"memory"), true, true);
     }
-    change_option(1, c"rumble");
-    core.0.run(RUNS);
-    check();
-    core.0.reset();
-    core.0.run(RUNS);
-    let last = check();
+    step(&|| change_option(1, c"none"), false, true);
+    step(&|| change_option(1, c"rumble"), false, true);
+    // Reset keeps the Pak set, so the state before it still restores.
+    step(&|| core.0.reset(), false, false);
     // SAFETY: content is loaded.
     assert_eq!(unsafe { retro_serialize_size() }, size);
-    // A state from another Pak set is refused without changing this one.
-    assert!(!unserialize(&without_paks));
-    assert!(serialize() == last);
-    state_entry_points_refuse();
-    drop(core);
+    null_buffers_refused();
 
-    // After unload, the entry points refuse again until new content loads.
-    let _turn = INSTANCE
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    // SAFETY: this test holds the core's turn; the content was unloaded.
-    unsafe {
-        retro_init();
-        retro_unload_game();
-        assert_eq!(retro_serialize_size(), 0);
-        state_entry_points_refuse();
-        retro_deinit();
-    }
+    // Between unload and deinit, even the last valid state is refused.
+    // SAFETY: this test holds the core's turn.
+    unsafe { retro_unload_game() };
+    no_state_offered(&previous);
+    // Dropping unloads again, which does nothing, then deinitializes.
+    drop(core);
 }
