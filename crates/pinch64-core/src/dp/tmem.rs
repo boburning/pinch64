@@ -77,6 +77,11 @@ pub(super) fn plan_window(uploads: &mut Vec<Busy>, service: std::ops::Range<u64>
 
 impl Dpc {
     pub(super) fn tmem_busy(&self, now: u64) -> bool {
+        // A stall always caught an active upload. Even folding or clearing
+        // its last counter clock cannot release TMEM_BUSY.
+        if now == u64::MAX {
+            return self.stalled();
+        }
         self.tmem
             .iter()
             .any(|busy| busy.rise <= now && now < busy.fall)
