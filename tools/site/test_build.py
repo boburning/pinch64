@@ -425,6 +425,42 @@ class PlayerView(unittest.TestCase):
         self.assertIn("Saves with a setting", source)
         self.assertIn("Turn it on", source)
 
+    def test_history_lists_dated_checks_newest_first_and_names_changes(self):
+        data = summarized()
+        first, = data["revisions"][0]["observations"]
+        first.update(tested_at="2026-12-01", scenario="First <try>.")
+        pal = data["revisions"][1]["observations"]
+        pal[0].update(tested_at="2026-12-09T10:00:00Z", scenario="Other edition.", compared_with="case-before")
+        pal.append(dict(observation("case-rerun", "failed"), tested_at="2026-12-09T18:00:00Z",
+                        scenario="Same scenario.", compared_with="case-after"))
+        pal.append(dict(observation("case-same", "timed out on PAL"), tested_at="2026-12-09", scenario="Same scenario.",
+                        compared_with="case-rerun"))
+        pal.append(dict(observation("case-undated"), scenario="Undated."))
+        source = build.render_compatibility(build.validate_inventory(copy.deepcopy(data)))
+        history = source[source.index('<div class="game-part game-history">'):]
+        history = history[:history.index("</div>")]
+        order = [history.index(f'<span class="record-id">{name}</span>')
+                 for name in ("case-rerun", "case-after", "case-same", "case-before")]
+        self.assertEqual(order, sorted(order))
+        self.assertLess(history.index("9 Dec 2026"), history.index("1 Dec 2026"))
+        self.assertIn("First &lt;try&gt;.", history)
+        self.assertIn("Timed out on PAL", history)
+        self.assertIn('data-tone="warn">Compared with <a href="#observation-case-after">case-after</a>, which worked.', history)
+        # Not compared: NTSC to PAL crosses editions; timed out is neither passed nor failed.
+        self.assertEqual(history.count("Compared with"), 1)
+        pal[1]["outcome"], pal[0]["outcome"] = "passed", "failed"
+        pal[0]["compared_with"] = None
+        pal[1]["compared_with"] = "case-after"
+        data["games"][0]["saving"]["state"] = "not-checked"
+        source = build.render_compatibility(build.validate_inventory(data))
+        self.assertIn('data-tone="good">Compared with <a href="#observation-case-after">case-after</a>, which failed.', source)
+        self.assertNotIn("Undated.", history)
+        self.assertIn("1 check has no recorded date.", history)
+
+    def test_history_is_left_out_without_dated_checks(self):
+        source = build.render_compatibility(build.validate_inventory(summarized()))
+        self.assertNotIn("game-history", source)
+
     def test_differing_platform_results_sit_beside_the_headline(self):
         platforms = [
             {"name": "Linux", "problem": True, "note": "Lost scores.", "sources": ["case-before"]},
