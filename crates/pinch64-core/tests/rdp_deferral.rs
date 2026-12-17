@@ -459,10 +459,12 @@ fn new_submissions_forget_published_draws_and_texture_loads() {
     p.submit(&TEXTURE_LOAD);
     let (first_read, first) = p.lw(COLOR, 4);
 
-    // Neither load draws. The old color can be read before either publishes.
+    // Neither the CPU read nor a texture load from the published color
+    // page should force the unrelated loads to publish.
     p.submit(&TEXTURE_LOAD);
     p.submit(&TEXTURE_LOAD);
     let (_, again) = p.lw(COLOR, 4);
+    p.submit(&[[0x3d10_0000, COLOR_IMAGE], TEXTURE_LOAD[1]]);
     let store = p.store(TEXTURE, 0, 1);
 
     // The new draw uses no texture. Only reading its color must wait.
