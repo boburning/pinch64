@@ -262,6 +262,11 @@ jobs:
           } 2>&1 | tee "$log"
           grep -q "RDRAM mirrored" "$log"
           if grep -q "RDRAM imported" "$log"; then exit 1; fi
+          # Immediate publication with mirrored RDRAM (about 10 s).
+          log="$RUNNER_TEMP/host-mirrored-immediate.log"
+          PARALLEL_RDP_ALLOW_EXTERNAL_HOST=0 PINCH64_RDP_DEFER=0 "${host[@]}" --test cartridge -- rendered:: --nocapture 2>&1 | tee "$log"
+          grep -q "RDRAM mirrored" "$log"
+          if grep -q "RDRAM imported" "$log"; then exit 1; fi
       - name: Run the Qt player Rust adapter tests without the Qt SDK
         if: steps.scope.outputs.native != 'false'
         run: cargo test --locked -p pinch64-qt --features player --lib
@@ -288,6 +293,9 @@ jobs:
           test "$(grep -c "RDRAM mirrored" "$log")" -eq 3
           if grep -q "RDRAM imported" "$log"; then exit 1; fi
           PINCH64_RDP_DEFER=0 "${scenes[@]}"
+          PARALLEL_RDP_ALLOW_EXTERNAL_HOST=0 PINCH64_RDP_DEFER=0 "${scenes[@]}" 2>&1 | tee "$log"
+          test "$(grep -c "RDRAM mirrored" "$log")" -eq 3
+          if grep -q "RDRAM imported" "$log"; then exit 1; fi
       - name: Show the effective SDL configuration
         if: steps.scope.outputs.native != 'false'
         shell: bash
