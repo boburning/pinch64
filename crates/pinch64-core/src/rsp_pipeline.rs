@@ -276,11 +276,35 @@ pub(crate) struct Pipeline {
     after_branch: bool,
 }
 
+/// Complete pipeline state for entry and exit comparisons in the local
+/// block cache. Expand it only when leaving a chain of ready blocks.
+#[cfg(feature = "native-rsp")]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub(crate) struct PipelineKey([u32; 4]);
+
+#[cfg(feature = "native-rsp")]
+impl PipelineKey {
+    pub(crate) fn pipeline(self) -> Pipeline {
+        let [scalar, first, second, third] = self.0;
+        let [flags, a, b, c] = scalar.to_ne_bytes();
+        let issue = |scalar, vector| Issue {
+            scalar: Stage(scalar),
+            vector,
+        };
+        Pipeline {
+            previous: [issue(a, first), issue(b, second), issue(c, third)],
+            idle: flags & 3,
+            paid: flags & 4 != 0,
+            second: flags & 8 != 0,
+            after_taken: flags & 16 != 0,
+            after_branch: flags & 32 != 0,
+        }
+    }
+}
+
 impl Pipeline {
-    /// Compare the complete state at each block entry. This key stays in
-    /// the local block cache.
     #[cfg(feature = "native-rsp")]
-    pub(crate) fn key(&self) -> u128 {
+    pub(crate) fn key(&self) -> PipelineKey {
         let Self {
             previous: [first, second_issue, third],
             idle,
@@ -289,21 +313,15 @@ impl Pipeline {
             after_taken,
             after_branch,
         } = *self;
-        let flags = u32::from(idle)
-            | u32::from(paid) << 2
-            | u32::from(second) << 3
-            | u32::from(after_taken) << 4
-            | u32::from(after_branch) << 5;
-        let scalar = u32::from_ne_bytes([
-            flags as u8,
-            first.scalar.0,
-            second_issue.scalar.0,
-            third.scalar.0,
-        ]);
-        u128::from(scalar)
-            | u128::from(first.vector) << 32
-            | u128::from(second_issue.vector) << 64
-            | u128::from(third.vector) << 96
+        debug_assert!(idle <= 2);
+        let flags = idle
+            | u8::from(paid) << 2
+            | u8::from(second) << 3
+            | u8::from(after_taken) << 4
+            | u8::from(after_branch) << 5;
+        let scalar =
+            u32::from_ne_bytes([flags, first.scalar.0, second_issue.scalar.0, third.scalar.0]);
+        PipelineKey([scalar, first.vector, second_issue.vector, third.vector])
     }
 
     fn advance(previous: &mut [Issue; 3], issue: Issue) {
@@ -617,26 +635,49 @@ mod tests {
     #[test]
     fn block_entries_distinguish_each_stage_and_pending_clock() {
         let mut keys = std::collections::HashSet::new();
-        assert!(keys.insert(Pipeline::default().key()));
+        let mut check = |pipeline: Pipeline| {
+            let key = pipeline.key();
+            assert_eq!(key.pipeline(), pipeline);
+            assert!(keys.insert(key));
+        };
+        check(Pipeline::default());
         // Move one load through all three ages. Even the oldest stage
         // is visible when the guest stops at the entry.
         for register in 0..32 {
             let mut pipeline = Pipeline::default();
             issue(&mut pipeline, LW_ZERO | (register << 16), false);
             for _ in 0..3 {
-                assert!(keys.insert(pipeline.key()));
+                check(pipeline);
                 issue(&mut pipeline, NOP, false);
             }
         }
         let mut pipeline = Pipeline::default();
         issue(&mut pipeline, LW_1, false);
         assert!(pipeline.prepare(ADDU_1, 0, None, false).is_none());
-        assert!(keys.insert(pipeline.key()));
+        check(pipeline);
         let mut restarted = pipeline;
         restarted.restart();
-        assert!(keys.insert(restarted.key()));
+        check(restarted);
         pipeline.halt();
-        assert!(keys.insert(pipeline.key()));
+        check(pipeline);
+
+        // A partial pair, then a stage with both a scalar load and a
+        // vector write. Keep the branch and taken-slot flags distinct.
+        let mut paired = Pipeline::default()
+            .prepare(VXOR_5_1_2, 0, Some(LW_1), false)
+            .unwrap();
+        assert!(paired.owes_second());
+        check(paired);
+        issue(&mut paired, LW_1, false);
+        check(paired);
+        let mut waiting = paired;
+        assert!(waiting.prepare(VMADH_6_5_4, 0, None, false).is_none());
+        assert_eq!(waiting.idle, 2);
+        check(waiting);
+        issue(&mut paired, BNEZ_3, false);
+        check(paired);
+        issue(&mut paired, VXOR_6_3_4, true);
+        check(paired);
     }
 
     #[test]
@@ -855,6 +896,18 @@ mod tests {
             after_taken.pair(ADDIU_4, 8, Some(VXOR_5_1_2)),
             Some(VXOR_5_1_2)
         );
+    }
+
+    #[test]
+    fn clips_pair_against_the_encoded_control_index() {
+        // Indices 2 and 3 both access VCE. The pinned ares operand table
+        // assigns different pairing masks to the two encodings.
+        const VCH: u32 = 0x4a02_08e5; // vch v3, v1, v2
+        const VCL: u32 = 0x4a02_08e4; // vcl v3, v1, v2
+        assert_eq!(straight(&[VCH, 0x4841_1000]), 2); // cfc2 r1, 2
+        assert_eq!(straight(&[VCH, 0x4841_1800]), 1); // cfc2 r1, 3
+        assert_eq!(straight(&[0x48c1_1000, VCL]), 2); // ctc2 r1, 2
+        assert_eq!(straight(&[0x48c1_1800, VCL]), 1); // ctc2 r1, 3
     }
 
     #[test]
