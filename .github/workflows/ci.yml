@@ -186,8 +186,13 @@ jobs:
         run: cargo test --locked --workspace --exclude pinch64-rdp
       - name: Run the paraLLEl-RDP fixtures on a Vulkan device
         if: steps.scope.outputs.native != 'false'
-        # Each fixture prints the executing device; lavapipe is a CPU implementation.
-        run: cargo test --locked -p pinch64-rdp -- --nocapture
+        # Each fixture prints the executing device; lavapipe is a CPU
+        # implementation. It imports RDRAM, so this step covers that path.
+        shell: bash
+        run: |
+          log="$RUNNER_TEMP/rdp-imported.log"
+          cargo test --locked -p pinch64-rdp -- --nocapture 2>&1 | tee "$log"
+          grep -q "RDRAM imported" "$log"
       - name: Run the paraLLEl-RDP fixtures with mirrored RDRAM
         if: steps.scope.outputs.native != 'false'
         # Forces upstream's fallback for drivers without VK_EXT_external_memory_host.
@@ -232,9 +237,14 @@ jobs:
             cargo test --locked -p pinch64-rdp --test device_selection -- --ignored
       - name: Run the host cartridge sessions with paraLLEl-RDP
         if: steps.scope.outputs.native != 'false'
+        shell: bash
         run: |
           cargo test --locked -p pinch64-core --features rdp-output-window --lib
-          cargo test --locked -p pinch64-host --features rdp,native-cpu -- --nocapture
+          log="$RUNNER_TEMP/host-imported.log"
+          cargo test --locked -p pinch64-host --features rdp,native-cpu -- --nocapture 2>&1 | tee "$log"
+          # The mirrored step below covers the fallback; this one imports.
+          grep -q "RDRAM imported" "$log"
+          if grep -q "RDRAM mirrored" "$log"; then exit 1; fi
       - name: Run the rendered host sessions with mirrored RDRAM
         if: steps.scope.outputs.native != 'false'
         # CPU and DMA writes reaching texture loads, hidden RDRAM, publication,
