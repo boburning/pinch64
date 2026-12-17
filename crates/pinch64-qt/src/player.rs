@@ -3072,6 +3072,10 @@ mod tests {
         // An explicitly empty port keeps no Pak under either table.
         let empty = [None, None, None, Some(Presence::Empty)];
         assert_eq!(
+            resolve(saved, empty, old),
+            (codes([NoPak, Rumble, Controller, NoPak]), card)
+        );
+        assert_eq!(
             resolve(saved, empty, new),
             (codes([GameCard, Rumble, Controller, NoPak]), card)
         );
