@@ -96,6 +96,12 @@ fn run(seed: u64, check: impl Fn(u64, u64, u16) -> Result<(), TestCaseError>) {
             ]),
         ]
     }
+    fn immediate_value() -> impl Strategy<Value = u16> {
+        prop_oneof![
+            3 => any::<u16>(),
+            1 => prop::sample::select(vec![0, 1, 0x7fff, 0x8000, 0xffff]),
+        ]
+    }
     let mut runner = TestRunner::new(Config {
         cases: CASES,
         failure_persistence: None,
@@ -104,7 +110,7 @@ fn run(seed: u64, check: impl Fn(u64, u64, u16) -> Result<(), TestCaseError>) {
         ..Config::default()
     });
     runner
-        .run(&(operand(), operand(), any::<u16>()), |(l, r, i)| {
+        .run(&(operand(), operand(), immediate_value()), |(l, r, i)| {
             check(l, r, i)
         })
         .unwrap();
@@ -151,10 +157,10 @@ fn generated_logic_and_comparisons_match_their_definitions() {
             ),
             // SLTIU sign-extends, then compares unsigned.
             (immediate(0x0b, imm), u64::from(left < simm)),
-            (immediate(0x0f, imm), sext32(zimm << 16)), // lui
-            (special(0x2d), left.wrapping_add(right)),  // daddu
-            (special(0x2f), left.wrapping_sub(right)),  // dsubu
-            (immediate(0x19, imm), left.wrapping_add(simm)), // daddiu
+            (0x3c02_0000 | u32::from(imm), sext32(zimm << 16)), // lui v0 (rs = 0)
+            (special(0x2d), left.wrapping_add(right)),          // daddu
+            (special(0x2f), left.wrapping_sub(right)),          // dsubu
+            (immediate(0x19, imm), left.wrapping_add(simm)),    // daddiu
         ];
         for (word, expected) in cases {
             let [v0, ..] = execute(word, left, right)?;
