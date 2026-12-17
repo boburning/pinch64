@@ -3,6 +3,7 @@
 
 import copy
 import json
+import re
 import tempfile
 import unittest
 from html.parser import HTMLParser
@@ -62,6 +63,7 @@ def summarized(label="early-test", platforms=None):
         data["games"][0]["platforms"][0].update(problem=True, sources=["case-before", "case-after"])
     if label == "doesnt-start" and not platforms:
         data["games"][0]["platforms"][0]["sources"] = ["case-before"]
+        data["revisions"][0]["observations"][0]["level"] = "Boots"
     if label in ("playable", "playable-with-setting", "played-to-end"):
         game = data["games"][0]
         item = second["observations"][0]
@@ -265,9 +267,56 @@ class PlayerView(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "derived"):
             build.validate_inventory(data)
 
+    def test_playable_outranks_an_ending_on_the_same_platform(self):
+        data = summarized("playable")
+        ending = dict(copy.deepcopy(data["revisions"][1]["observations"][0]), id="case-end",
+                      level="Verified through completion")
+        data["revisions"][1]["observations"].append(ending)
+        game = data["games"][0]
+        game["sources"].append("case-end")
+        game["platforms"][0]["sources"].append("case-end")
+        game["ending"] = {"state": "reached", "note": "Credits.", "sources": ["case-end"]}
+        validated = build.validate_inventory(copy.deepcopy(data))
+        self.assertEqual(validated["games"][0]["label"], "playable")
+        self.assertIn("1 entry has earned Playable.", build.render_compatibility_summary(validated))
+        game["ending"]["sources"] = ["case-after"]
+        with self.assertRaisesRegex(ValueError, "must cite case-end for a reached ending"):
+            build.validate_inventory(data)
+
+    def test_only_failed_boots_mean_doesnt_start(self):
+        for level, label in (("Boots", "doesnt-start"), ("Gameplay demonstrated", "early-test"),
+                             (None, "early-test"), ("Title/menu", "early-test")):
+            data = summarized("doesnt-start")
+            data["revisions"][0]["observations"][0]["level"] = level
+            with self.subTest(level=level):
+                self.assertEqual(build.validate_inventory(data)["games"][0]["label"], label)
+
+    def test_a_problem_flag_must_be_newer_than_a_good_result(self):
+        data = summarized("playable")
+        data["revisions"][0]["observations"][0]["tested_at"] = "2026-12-01"
+        data["revisions"][1]["observations"][0]["tested_at"] = "2026-12-10"
+        platform = data["games"][0]["platforms"][0]
+        platform.update(problem=True, sources=["case-before", "case-after"])
+        with self.assertRaisesRegex(ValueError, "judge it again"):
+            build.validate_inventory(copy.deepcopy(data))
+        data["revisions"][0]["observations"][0]["tested_at"] = "2026-12-12"
+        self.assertEqual(build.validate_inventory(data)["games"][0]["label"], "known-problem")
+
+    def test_a_good_result_needs_the_summary_to_cite_it(self):
+        data = summarized("playable")
+        data["games"][0]["sources"] = ["case-before"]
+        with self.assertRaisesRegex(ValueError, "must cite case-after in its summary sources"):
+            build.validate_inventory(data)
+        data = summarized("playable")
+        data["games"][0]["saving"]["sources"] = ["case-before", "case-after"]
+        data["games"][0]["saving"]["state"] = "not-checked"
+        with self.assertRaisesRegex(ValueError, "must cite case-after for a working save"):
+            build.validate_inventory(data)
+
     def test_headline_prefers_a_good_result_then_a_problem(self):
         pick = lambda *labels: build.headline_label([{"label": label} for label in labels])
         self.assertEqual(pick("known-problem", "playable-with-setting"), "playable-with-setting")
+        self.assertEqual(pick("played-to-end", "playable"), "playable")
         self.assertEqual(pick("early-test", "known-problem"), "known-problem")
         self.assertEqual(pick("doesnt-start", "early-test"), "early-test")
         self.assertEqual(pick("doesnt-start"), "doesnt-start")
@@ -305,16 +354,28 @@ class PlayerView(unittest.TestCase):
                 build.validate_not_tried({"version": 1, "titles": [{"title": title}]}, data)
 
     def test_qualification_needs_a_matching_record(self):
-        for change in (dict(platform="Windows"), dict(level="Boots"), dict(outcome="failed"),
-                       dict(default_settings=False), dict(evidence=[]), dict(adapter="headless rdp")):
+        expected = {
+            "platform": (dict(platform="Windows"), "must list case-after under platform 'Windows'"),
+            "level": (dict(level="Boots"), "early-test"),
+            "outcome": (dict(outcome="failed"), "early-test"),
+            "defaults": (dict(default_settings=False), "must cite case-after for the setting"),
+            "evidence": (dict(evidence=[]), "early-test"),
+            "adapter": (dict(adapter="headless rdp"), "early-test"),
+            "defaults unknown": ({}, "must say whether it used default_settings"),
+        }
+        for name, (change, result) in expected.items():
             data = summarized("playable")
             data["revisions"][1]["observations"][0].update(change)
-            with self.subTest(change=change):
-                try:
-                    label = build.validate_inventory(data)["games"][0]["label"]
-                except ValueError:
-                    continue
-                self.assertNotIn(label, ("playable", "playable-with-setting", "played-to-end"))
+            if name == "outcome":
+                data["games"][0]["saving"]["state"] = "not-checked"
+            if name == "defaults unknown":
+                del data["revisions"][1]["observations"][0]["default_settings"]
+            with self.subTest(change=name):
+                if result in build.LABELS:
+                    self.assertEqual(build.validate_inventory(data)["games"][0]["label"], result)
+                else:
+                    with self.assertRaisesRegex(ValueError, re.escape(result)):
+                        build.validate_inventory(data)
         data = summarized("playable-with-setting")
         data["games"][0]["before_you_start"][0]["sources"] = ["case-before"]
         with self.assertRaisesRegex(ValueError, "must cite case-after for the setting"):

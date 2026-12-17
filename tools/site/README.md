@@ -40,14 +40,17 @@ qualification. Website enhancements add no beta prerequisite.
   Other entries need a reviewed summary. The platform filter uses only
   named platform results and keeps the other platforms visible for context.
 - The generator derives every label from cited observations; an authored
-  `label` is refused. Per platform: a qualifying completion observation
-  gives Played to the end; a qualifying Playable observation gives Playable
-  or Playable with a setting by its `default_settings`; `problem: true` with
-  a cited failed observation gives Known problem; no passed observation
-  gives Doesn't start; anything else is Early test only. The headline is the
-  best Playable-family result, else Known problem, else Early test only.
-  A qualifying observation that is not cited where it applies stops the
-  build, so a new result cannot stay hidden.
+  `label` is refused. Per platform, in order: `problem: true` with a cited
+  failed observation gives Known problem; a qualifying Playable observation
+  gives Playable, or Playable with a setting when `default_settings` is
+  false; a qualifying completion observation gives Played to the end; only
+  failed Boots observations give Doesn't start; anything else is Early test
+  only. The headline is Playable, then Playable with a setting, then Played
+  to the end on any platform, else Known problem, else Early test only, else
+  Doesn't start. A qualifying observation must be cited by the summary and
+  every answer it supports, or the build stops. A problem flag must cite a
+  failure no older than the newest qualifying observation on that platform,
+  so a newer good result forces the flag to be judged again.
 - Playable requires a passed Playable observation with a build, evidence,
   host and interactive adapter. Set its `platform` to the displayed platform
   and `default_settings` to true for defaults or false for an explicit

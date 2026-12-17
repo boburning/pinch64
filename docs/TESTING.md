@@ -2460,7 +2460,8 @@ cited observations. The site derives each player label from those records;
 do not write one. A platform sets `problem: true` for a known problem and
 cites a failed observation. Revisions join it with `game` and name their `edition`, with an
 optional `edition_note`. Each claim lists `sources`: observation IDs of that
-game. Boots, Title/menu and Gameplay demonstrated present as Early test only.
+game. Boots, Title/menu and Gameplay demonstrated present as Early test only,
+unless a platform marks a known problem or only failed Boots checks exist.
 Playable needs this table's Playable level on the named platform and edition.
 It covers one player unless more are listed and does not promise the ending.
 A Playable or Verified through completion observation also records its
