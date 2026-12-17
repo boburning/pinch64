@@ -3221,10 +3221,10 @@ mod rendered {
             guest.code.extend(store(offset, value));
         }
         guest.code.extend([
-            0x3c08_a430, // lui t0, MI
-            0x8d09_0008, // poll MI_INTR.AI
-            0x3129_0004,
-            0x1120_fffd,
+            // An empty FIFO interrupts on submission. Wait for AI_LEN
+            // to reach zero after the last sample before enabling video.
+            0x8d09_0004, // lw t1, AI_LEN(t0)
+            0x1520_fffe, // bnez t1, poll
             0,
         ]);
         let mut session = guest.video().idle().boot();
