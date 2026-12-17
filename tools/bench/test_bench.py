@@ -445,6 +445,27 @@ class BenchmarkDiagnostics(unittest.TestCase):
                 self.assertIsInstance(error, str)
                 self.assertIn("inconsistent RSP", error)
 
+    def test_rsp_pairs_need_a_scalar_word_even_with_spare_clocks(self):
+        # Two vector words per run. After promotion both show up in
+        # logic_words. Even treating *all* earlier helpers as SU words
+        # leaves only 4,094 scalar operations for 4,096 claimed pairs.
+        on = paired_report()
+        stats = on["rsp_blocks"]
+        stats.update(runs=4096, clocks=4098, block_words=8192, segment_calls=0,
+                     compiled=2, promotions=1, logic_words=4098, interpreted_words=4094,
+                     issued=dict(generated=4098, helpers=4094, jumps=0, outside=1),
+                     issue_pairs=4096)
+        with self.assertRaisesRegex(ValueError, "inconsistent RSP issue pairs"):
+            bench.rsp_evidence({"rsp_blocks": stats}, True, "on", False)
+
+        # ADDIU + VXOR throughout, with VXOR generated only on the last run.
+        stats.update(runs=2048, clocks=2048, block_words=4096, segment_calls=2048,
+                     logic_words=1, interpreted_words=2047,
+                     issued=dict(generated=2049, helpers=2047, jumps=0, outside=1),
+                     issue_pairs=2048)
+        result = bench.rsp_evidence({"rsp_blocks": stats}, True, "on", True)
+        self.assertEqual(result["rsp_total_issued"], 4097)
+
     def test_rsp_jump_can_pair_with_a_preceding_vector_word(self):
         # VXOR + J, then a scalar slot. Two discarded scalar words
         # costs two further clocks. Two more words issue outside in one clock.

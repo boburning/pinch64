@@ -251,14 +251,17 @@ def check_rsp_pairs(stats, vectors, total):
     if 1 in (inside, discarded) or max(bool(inside), jumps) + bool(discarded) > stats["runs"]:
         raise ValueError("inconsistent RSP block runs")
 
-    # Each pair needs one VU word. Transfers use the SU. Moves and
+    # Each pair needs one SU and one VU word. Transfers use the SU. Moves and
     # interpreted words can use either unit, so only bound their contribution.
     possible_vu = vectors - stats["transfer_words"]
     definite_vu = possible_vu - stats["move_words"]
+    discarded_helpers = stats["interpreted_words"] - issued["helpers"]
+    committed_su_limit = words - definite_vu - discarded_helpers
+    committed_vu_limit = min(issued["generated"], possible_vu) + issued["helpers"]
     # Each committed J has an unpaired slot. A J may pair with a preceding
     # vector operation, but each J and its slot still need distinct clocks.
-    block_pairs = min(pairs, (inside - jumps) // 2, inside - 2 * jumps,
-                      min(issued["generated"], possible_vu) + issued["helpers"])
+    block_pairs = min(pairs, committed_su_limit, committed_vu_limit,
+                      (inside - jumps) // 2, inside - 2 * jumps)
     # Discarded runs cannot use a committed clock. At most one operation
     # per unit can issue on any clock, including in those discarded runs.
     min_clocks = max(inside - block_pairs + (discarded + 1) // 2,
