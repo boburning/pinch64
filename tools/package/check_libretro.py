@@ -1,11 +1,17 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Verify and load the libretro core from a locally built Pinch64 archive."""
+"""Verify and load the libretro core from a locally built Pinch64 archive.
+
+With --symbols, also check that the symbols archive belongs to the core and
+that a debugger reads the source line of `retro_run` from it: GDB on Linux,
+llvm-symbolizer and llvm-readobj on Windows.
+"""
 
 import argparse
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -79,13 +85,76 @@ def check(package):
     print(f"verified and loaded {core} ({target})")
 
 
+def output(cmd):
+    return subprocess.run(
+        cmd, check=True, text=True, stdout=subprocess.PIPE, env={**os.environ, "LC_ALL": "C"}
+    ).stdout
+
+
+def retro_run_line(core, debug_dir):
+    """The source location a debugger gives for `retro_run`, with the
+    symbols in `debug_dir`."""
+    if core.suffix == ".so":
+        return output([
+            "gdb", "-batch", "-nx", "-iex", f"set debug-file-directory {debug_dir}",
+            "-ex", "info line retro_run", str(core),
+        ])
+    headers = output(["llvm-readobj", "--file-headers", str(core)])
+    exports = output(["llvm-readobj", "--coff-exports", str(core)])
+    base = re.search(r"ImageBase: (0x[0-9A-Fa-f]+)", headers)
+    rva = re.search(r"Name: retro_run\s+RVA: (0x[0-9A-Fa-f]+)", exports)
+    if not base or not rva:
+        raise ValueError("could not find retro_run in the DLL's exports")
+    address = int(base[1], 16) + int(rva[1], 16)
+    return output(["llvm-symbolizer", f"--obj={core}", hex(address)])
+
+
+def check_symbols(package, symbols):
+    with zipfile.ZipFile(package) as archive:
+        manifest = json.loads(archive.read("MANIFEST.json"))
+        core = CORES[manifest["target"]]
+        core_data = archive.read(core)
+    with tempfile.TemporaryDirectory(prefix="pinch64-libretro-symbols-") as tmp:
+        directory = Path(tmp).resolve()
+        with zipfile.ZipFile(symbols) as archive:
+            record = json.loads(archive.read("SYMBOLS.json"))
+            debug = archive.read(record["debug_file"])
+        expected = {
+            "core": core,
+            "commit": manifest["commit"],
+            "core_sha256": hashlib.sha256(core_data).hexdigest(),
+            "build_id": manifest["build_id"],
+            "debug_sha256": hashlib.sha256(debug).hexdigest(),
+        }
+        for key, value in expected.items():
+            if record.get(key) != value:
+                raise ValueError(f"the symbols archive's {key} does not match the package")
+        (directory / core).write_bytes(core_data)
+        # GDB searches the archive's layout; Windows tools look beside the DLL.
+        debug_file = directory / "debug" / record["debug_file"]
+        if core.endswith(".dll"):
+            debug_file = directory / Path(record["debug_file"]).name
+        debug_file.parent.mkdir(parents=True, exist_ok=True)
+        debug_file.write_bytes(debug)
+        line = retro_run_line(directory / core, directory / "debug")
+        if "frontend.rs" not in line:
+            raise ValueError(f"no source line for retro_run: {line.strip()!r}")
+    print(f"symbols {record['build_id']} match {core}: {line.strip().splitlines()[-1]}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("archive", type=Path, help="locally built libretro ZIP archive")
+    parser.add_argument("--symbols", type=Path, help="the package's symbols archive")
     args = parser.parse_args()
     try:
         check(args.archive)
-    except (KeyError, OSError, TypeError, ValueError, zipfile.BadZipFile) as error:
+        if args.symbols:
+            check_symbols(args.archive, args.symbols)
+    except (
+        KeyError, OSError, TypeError, ValueError, zipfile.BadZipFile,
+        subprocess.CalledProcessError,
+    ) as error:
         sys.exit(f"error: {error}")
 
 

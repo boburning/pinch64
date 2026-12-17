@@ -161,7 +161,11 @@ class BuildEnv(unittest.TestCase):
         self.assertNotIn("/EHsc", env["CFLAGS"])
         self.assertIn("-Clinker=lld-link", env["RUSTFLAGS"])
         self.assertIn("-Clink-arg=/Brepro", env["RUSTFLAGS"])
-        self.assertIn("-Clink-arg=/DEBUG:NONE", env["RUSTFLAGS"])
+        self.assertIn("-Clink-arg=/OPT:REF,ICF", env["RUSTFLAGS"])
+        self.assertNotIn("/DEBUG", env["RUSTFLAGS"])
+        for flags in (env["CFLAGS"], env["CXXFLAGS"]):
+            self.assertIn("/clang:-gline-tables-only", flags)
+            self.assertIn("/clang:-gno-codeview-command-line", flags)
 
     @patch.object(libretro, "WINDOWS", True)
     def test_windows_import_list_requires_recognized_output(self):
@@ -535,6 +539,65 @@ class Symbols(unittest.TestCase):
         self.assertEqual(record["build_id"], build_id)
         self.assertEqual(record["core_sha256"], "d" * 64)
         self.assertEqual(record["debug_sha256"], hashlib.sha256(b"dwarf").hexdigest())
+
+
+class CodeView(unittest.TestCase):
+    def image(self, records):
+        """A minimal PE32+ image with one section holding a debug directory
+        of CodeView `records`."""
+        image = bytearray(0x800)
+        image[0x3C:0x40] = (0x40).to_bytes(4, "little")
+        image[0x40:0x44] = b"PE\0\0"
+        image[0x46:0x48] = (1).to_bytes(2, "little")  # sections
+        image[0x54:0x56] = (240).to_bytes(2, "little")  # optional header size
+        optional = 0x58
+        image[optional:optional + 2] = (0x20B).to_bytes(2, "little")
+        directory = optional + 112 + 6 * 8
+        image[directory:directory + 8] = (0x1000).to_bytes(4, "little") + (
+            28 * len(records)
+        ).to_bytes(4, "little")
+        section = optional + 240
+        for at, value in ((8, 0x400), (12, 0x1000), (16, 0x400), (20, 0x400)):
+            image[section + at:section + at + 4] = value.to_bytes(4, "little")
+        data = 0x600
+        for i, record in enumerate(records):
+            entry = 0x400 + 28 * i
+            image[entry + 12:entry + 16] = (2).to_bytes(4, "little")
+            image[entry + 16:entry + 20] = len(record).to_bytes(4, "little")
+            image[entry + 24:entry + 28] = data.to_bytes(4, "little")
+            image[data:data + len(record)] = record
+            data += 0x80
+        return bytes(image)
+
+    def record(self, name=b"pinch64_libretro.pdb"):
+        return b"RSDS" + bytes(range(1, 17)) + (0x2A).to_bytes(4, "little") + name + b"\0"
+
+    def test_reads_the_symbol_server_id(self):
+        self.assertEqual(
+            libretro.codeview_id(self.image([self.record()])),
+            ("0403020106050807090A0B0C0D0E0F102A", "pinch64_libretro.pdb"),
+        )
+
+    def test_needs_exactly_one_record(self):
+        for records in ([], [self.record(), self.record()]):
+            with self.assertRaises(package_inputs.Failure):
+                libretro.codeview_id(self.image(records))
+
+    @patch.object(libretro, "WINDOWS", True)
+    def test_pdb_must_be_named_without_a_path(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            core = Path(tmp) / "pinch64_libretro.dll"
+            core.write_bytes(self.image([self.record(b"C:\\t\\pinch64_libretro.pdb")]))
+            (Path(tmp) / "pinch64_libretro.pdb").write_bytes(b"pdb")
+            with self.assertRaises(package_inputs.Failure):
+                libretro.pdb_symbols(core)
+
+    @patch.object(libretro, "WINDOWS", True)
+    def test_windows_symbols_use_the_symbol_server_layout(self):
+        self.assertEqual(
+            libretro.symbols_path("ABC1"),
+            "pinch64_libretro.pdb/ABC1/pinch64_libretro.pdb",
+        )
 
 
 if __name__ == "__main__":

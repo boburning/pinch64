@@ -41,8 +41,10 @@ jobs:
           clang-cl --version || exit /b 1
           lld-link --version || exit /b 1
           python -I tools/package/libretro.py --out "%RUNNER_TEMP%\package" --source --verify
-      - name: Load the extracted DLL outside the build environment
+      - name: Load the extracted DLL and resolve a line from its symbols
         run: |
-          $archives = @(Get-ChildItem -LiteralPath "$env:RUNNER_TEMP/package" -Filter *.zip)
-          if ($archives.Count -ne 1) { throw "Expected one archive" }
-          python -I tools/package/check_libretro.py $archives[0].FullName
+          $env:PATH = "$env:ProgramFiles\LLVM\bin;$env:PATH"
+          $archives = @(Get-ChildItem -LiteralPath "$env:RUNNER_TEMP/package" -Filter *-windows-x86_64.zip)
+          $symbols = @(Get-ChildItem -LiteralPath "$env:RUNNER_TEMP/package" -Filter *-windows-x86_64-symbols.zip)
+          if ($archives.Count -ne 1 -or $symbols.Count -ne 1) { throw "Expected one package and one symbols archive" }
+          python -I tools/package/check_libretro.py $archives[0].FullName --symbols $symbols[0].FullName
