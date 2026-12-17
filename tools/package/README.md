@@ -124,8 +124,8 @@ See [Qt obligations](../../docs/DEPENDENCIES.md) and
 `libretro.py` builds the Linux or Windows x86-64 libretro cartridge core
 (`pinch64-libretro --features rdp`) from a committed revision and writes a zip
 archive, and a separate symbols archive. Pass `--verify` to check that the
-same toolchain produces identical
-bytes under different checkout and Cargo target paths. Pass `--source` to
+same toolchain produces identical bytes under different checkout and Cargo
+target paths. Pass `--source` to
 also write the corresponding source archive. With both, the second build
 comes from that source archive without the network. The script publishes
 nothing. Part of [M5-05 #41](https://github.com/boburning/pinch64/issues/41).
@@ -160,7 +160,9 @@ The [Windows package workflow](../../.github/workflows/windows-libretro.yml)
 runs on demand and for changes to the Python package tools or the workflow
 itself. It rebuilds the DLL and zip, checks the hashes of the packaged core
 and info file, and loads the extracted DLL in a separate process to query the
-libretro API and system information. No package is uploaded.
+libretro API and system information. It then checks the symbols archive
+against the package and the DLL's own key, and finds `retro_run` in the
+linker map at the address the DLL exports. No package is uploaded.
 
 On either host you can run this load check on a trusted local build with
 `python -I tools/package/check_libretro.py PATH_TO_ZIP`. It executes the
@@ -256,12 +258,14 @@ does not run a game, initialize Vulkan or check the frontend's save path.
    On Windows it holds the linker map at
    `pinch64_libretro.dll/<key>/pinch64_libretro.map`, where the key is the
    DLL's symbol server key: its header time stamp, which `/Brepro` derives
-   from the contents, and its image size. `SYMBOLS.json` and `MANIFEST.json`
+   from the contents, as 8 uppercase hex digits, then its image size in
+   lowercase hex. `SYMBOLS.json` and `MANIFEST.json`
    record the key as the build ID. The map gives each function's address, not
    source lines.
    `check_libretro.py PACKAGE --symbols SYMBOLS` checks that a symbols archive
-   belongs to the package and locates `retro_run` with it: with GDB on Linux,
-   and on Windows at the address `llvm-readobj` finds exported.
+   belongs to the package, is filed under the key it reads from the core
+   (`readelf` on Linux, `llvm-readobj` on Windows), and locates `retro_run`
+   with it: with GDB on Linux, and on Windows at the address the DLL exports.
 6. With `--source`, also writes `pinch64-<commit>-source.tar.gz`, the
    corresponding source of the core. Its entries are sorted, dated at the
    commit time and owned by root, and the gzip header carries the same time.

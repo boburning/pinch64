@@ -549,7 +549,7 @@ class PeKey(unittest.TestCase):
         return bytes(image)
 
     def test_key_is_the_time_stamp_and_image_size(self):
-        self.assertEqual(libretro.pe_key(self.image(0x0123ABCD, 0x9A0000)), "0123ABCD9A0000")
+        self.assertEqual(libretro.pe_key(self.image(0x0123ABCD, 0x9A0000)), "0123ABCD9a0000")
 
     def test_needs_a_pe32_plus_image(self):
         with self.assertRaises(package_inputs.Failure):
@@ -559,9 +559,10 @@ class PeKey(unittest.TestCase):
     @patch.object(libretro, "CORE_FILE", "pinch64_libretro.dll")
     def test_windows_map_uses_the_symbol_server_key(self):
         self.assertEqual(
-            libretro.symbols_path("0123ABCD9A0000"),
-            "pinch64_libretro.dll/0123ABCD9A0000/pinch64_libretro.map",
+            libretro.symbols_path("0123ABCD9a0000"),
+            "pinch64_libretro.dll/0123ABCD9a0000/pinch64_libretro.map",
         )
+
 
 if __name__ == "__main__":
     unittest.main()

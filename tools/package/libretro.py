@@ -226,7 +226,7 @@ def pe_key(image):
         raise Failure("the core is not a PE32+ image")
     stamp = int.from_bytes(image[pe + 8:pe + 12], "little")
     size = int.from_bytes(image[pe + 24 + 56:pe + 24 + 60], "little")
-    return "%08X%X" % (stamp, size)
+    return "%08X%x" % (stamp, size)
 
 
 def symbols_path(build_id):
@@ -463,9 +463,9 @@ uses to apply the pinned paraLLEl-RDP patches:
 cargo build {command_line(["--offline", *CARGO_ARGS])}
 ```
 
-The command is quoted for the shell of the host that wrote this archive, and
-builds for that host. The package moves the core's debug information into a
-separate symbols archive.
+The command line is the one the host that wrote this archive used, and it
+builds for that host. The package keeps the core's symbols (Linux debug
+information, the Windows linker map) in a separate symbols archive.
 `tools/package/README.md` describes the reproducible package build and its
 host requirements.
 """.encode()

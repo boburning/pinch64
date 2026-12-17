@@ -117,6 +117,31 @@ def retro_run_line(core, debug):
     raise ValueError(f"the map has no retro_run at {address:#x}")
 
 
+def symbols_key(core):
+    """The build ID the symbols archive must be filed under, read from the
+    core with the toolchain's tools: the ELF build ID note on Linux; on
+    Windows the symbol server key, the header time stamp as 8 uppercase hex
+    digits followed by the image size in lowercase hex."""
+    if core.suffix == ".so":
+        found = re.search(r"Build ID: ([0-9a-f]+)", output(["readelf", "-n", str(core)]))
+        if not found:
+            raise ValueError("the core has no build ID")
+        return found[1]
+    headers = output(["llvm-readobj", "--file-headers", str(core)])
+    stamp = re.search(r"TimeDateStamp: .*\((0x[0-9A-Fa-f]+)\)", headers)
+    size = re.search(r"SizeOfImage: (\d+)", headers)
+    if not stamp or not size:
+        raise ValueError("could not read the DLL's time stamp and image size")
+    return "%08X%x" % (int(stamp[1], 16), int(size[1]))
+
+
+def debug_path(core, build_id):
+    """Where the symbols archive keeps the core's symbols."""
+    if core.endswith(".so"):
+        return f".build-id/{build_id[:2]}/{build_id[2:]}.debug"
+    return f"{core}/{build_id}/{Path(core).stem}.map"
+
+
 def check_symbols(package, symbols):
     with zipfile.ZipFile(package) as archive:
         manifest = json.loads(archive.read("MANIFEST.json"))
@@ -124,21 +149,28 @@ def check_symbols(package, symbols):
         core_data = archive.read(core)
     with tempfile.TemporaryDirectory(prefix="pinch64-libretro-symbols-") as tmp:
         directory = Path(tmp).resolve()
+        (directory / core).write_bytes(core_data)
+        build_id = symbols_key(directory / core)
         with zipfile.ZipFile(symbols) as archive:
             record = json.loads(archive.read("SYMBOLS.json"))
-            debug = archive.read(record["debug_file"])
+            path = debug_path(core, build_id)
+            debug = archive.read(path)
         expected = {
+            "format": "pinch64-libretro-symbols/v1",
             "core": core,
+            "target": manifest["target"],
             "commit": manifest["commit"],
             "core_sha256": hashlib.sha256(core_data).hexdigest(),
-            "build_id": manifest["build_id"],
+            "build_id": build_id,
+            "debug_file": path,
             "debug_sha256": hashlib.sha256(debug).hexdigest(),
         }
+        if manifest.get("build_id") != build_id:
+            raise ValueError("the package's build_id does not match its core")
         for key, value in expected.items():
             if record.get(key) != value:
                 raise ValueError(f"the symbols archive's {key} does not match the package")
-        (directory / core).write_bytes(core_data)
-        debug_file = directory / "debug" / record["debug_file"]
+        debug_file = directory / "debug" / path
         debug_file.parent.mkdir(parents=True)
         debug_file.write_bytes(debug)
         found = retro_run_line(
