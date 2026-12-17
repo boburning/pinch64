@@ -3821,15 +3821,16 @@ refill past 240 bytes at 58–98 Count, as 30 commands at four ticks would;
 LBC1's upload-minus-mask brackets check the upload estimate only. While
 the VI scans a picture line at the write, a 16-bit upload takes 7/8 tick
 more for each doubleword past the first 56. Accu64's visible-minus-closed
-DPC_TMEM contrasts for lone loads fix this: LBL1 +190–202 RCP clocks for
+DPC_TMEM contrasts for lone loads bound this: LBL1 +190–202 RCP clocks for
 3,200 bytes and +106–118 for 2,048, inside LBC1's +178–206 and +92–138,
 with LPO1's 2,048-byte grade bands at 800–860 closed and 900–1,024
 visible, and LIA1's visible 1,024-byte TMEM_BUSY clear at +418–497 Count.
-The fit uses these contrasts only. The model's command intake and NoOp
+Thresholds of 53–60 fit; the DPC_TMEM fit uses contrasts only, and the
+model's absolute values sit 13–45 above LBC1's. The command intake and NoOp
 tail take no contention, so in the visible LBI1 and LIA1 arms the refill
 reads up to 21 Count early, terminal CURRENT 5 and raw MI.DP 4. Repeated
-loads take less: in MTV2 and MTE1, 16 such 2 KiB loads per list add
-+1,068–1,660 DPC_TMEM where the model adds 1,867, and no per-upload cost
+loads take less: visible scanout adds +1,068–1,660 DPC_TMEM to MTV2's and
+MTE1's lists of 16 2 KiB loads where the model adds 1,867; no per-upload cost
 fits both. MTV2 adds 546–1,316 more when the scan plane shares the
 texture's 1 MiB group, which the model ignores. Each upload takes the line
 state at the write and is not split when it starts later or crosses into

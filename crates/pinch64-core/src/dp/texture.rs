@@ -92,9 +92,11 @@ fn upload_ticks(image: u32, [high, low]: [u32; 2], scanout: bool) -> Option<u64>
 /// are 800..860 closed and 900..1,024 visible. LIA1's visible 1,024-byte
 /// TMEM_BUSY clear (+418..497 Count) needs at least 59 ticks there. At
 /// 7/8 these allow thresholds of 53..60 doublewords; the model adds 301,
-/// 175 and 63 ticks for 400, 256 and 128. The fit uses contrasts only:
-/// the closed 3,200-byte DPC_TMEM is already 16..26 above LBC1's, and
-/// the visible one 13..45.
+/// 175 and 63 ticks for 400, 256 and 128. The DPC_TMEM fit uses
+/// contrasts only; the LIA1 bound compares the visible clear with the
+/// model's closed fall (777 ticks, inside LIA1's closed +386..433 Count).
+/// The closed 3,200-byte DPC_TMEM is already 16..26 above LBC1's, and the
+/// visible one 13..45.
 ///
 /// Residuals. The model's command intake and NoOp tail take no
 /// contention, so in the visible LBI1 and LIA1 arms the later refill
