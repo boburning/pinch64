@@ -43,7 +43,7 @@ qualification. Website enhancements add no beta prerequisite.
   host and interactive adapter. Set its `platform` to the displayed platform
   and `default_settings` to true for defaults or false for an explicit
   setting. Cite that same ID for the players, save and any required setting.
-  Cite a passed Verified through completion observation for an ending.
+  Cite a passed Verified through completion observation, with its `platform`, for an ending.
   An ending does not establish playable speed. Review the referenced
   session, sound, edition and limits before publishing.
 - `site/not-tried.json` lists well-known titles without a record. They appear

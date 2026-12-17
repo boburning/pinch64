@@ -980,8 +980,8 @@
       "title": "Mario Kart 64",
       "kind": "retail",
       "label": "early-test",
-      "summary": "The first lap started on Windows, but the start ran about 13% slow with gaps in the sound.",
-      "answer": "One driver raced through the pack on Luigi Raceway. The start ran slower than real time and the sound skipped. The test stopped during lap one, so a full race, saving and split-screen are untried.",
+      "summary": "Lap one started on Windows but ran about 13% slow, with gaps in the sound output.",
+      "answer": "One driver raced through the pack on Luigi Raceway. The start ran about 13% slower than real time, and the sound output came up short 34 times. Sound went to a file and was not listened to. The test stopped during lap one, so a full race, saving and split-screen are untried.",
       "sources": [
         "mk64-us-luigi-raceway-windows-player"
       ],

@@ -313,8 +313,12 @@ summary.game-row:focus-visible { outline-offset: -3px; }
   .game-body { grid-template-columns: minmax(0, 1fr); }
 }
 
+/* The sticky filters wrap onto two rows here; keep focused rows clear of them. */
+@media (max-width: 56rem) {
+  html { scroll-padding-block-start: 8.5rem; }
+}
+
 @media (max-width: 44rem) {
-  html { scroll-padding-block-start: 8rem; }
   .wrap { width: calc(100% - 2rem); }
   .site-header { flex-wrap: wrap; gap: 0 1rem; min-height: 0; padding-block: 0.5rem 0.25rem; }
   .wordmark { font-size: 1.4rem; }

@@ -2461,8 +2461,9 @@ optional `edition_note`. Each claim lists `sources`: observation IDs of that
 game. Boots, Title/menu and Gameplay demonstrated present as Early test only.
 Playable needs this table's Playable level on the named platform and edition.
 It covers one player unless more are listed and does not promise the ending.
-A Playable observation also records its displayed `platform` and whether it
-used `default_settings` (true or false). `players` is required except for
+A Playable or Verified through completion observation also records its
+displayed `platform`; a Playable one also records whether it used
+`default_settings` (true or false). `players` is required except for
 test programs. A `works` or `with-setting` saving state cites a passed
 observation, and `with-setting` lists the setting under `before_you_start`.
 For revisions with only automated survey records, the site generates a
