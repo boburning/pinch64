@@ -969,8 +969,11 @@ impl WriteTargets {
                     (yl.max(0) as usize).min(self.scissor_yhi).div_ceil(4),
                 )
             }
-            // Keep the conservative scissor span for rectangles.
-            0x24 | 0x25 | 0x36 => (0, (self.scissor_yhi >> 2) + 1),
+            // Keep the scissor span for rectangles. The renderer's deduced
+            // height ends at the last line before the scissor's lower bound
+            // (`update_deduced_height`), so a bound on a line boundary does
+            // not reach the next line.
+            0x24 | 0x25 | 0x36 => (0, self.scissor_yhi.div_ceil(4)),
             _ => return None,
         };
         (first_row < end_row).then_some((first_row, end_row))
@@ -1220,7 +1223,7 @@ mod tests {
 
     #[test]
     fn unaligned_images_start_at_the_pixel_containing_their_address() {
-        let one_line = [0x2d00_0000, 0];
+        let one_line = [0x2d00_0000, 1]; // lower bound 0.25: only line 0
         let color_16 = [0x3f10_0003, 0x0010_0001]; // RGBA16, width 4
         let depth = [0x3e00_0000, 0x0020_0003];
         assert_eq!(
@@ -1313,7 +1316,7 @@ mod tests {
             [0..2 * pixels - 0x10, 0x3f_fff0..RDRAM]
         );
         // Adjacent and overlapping ranges merge; others stay apart.
-        let one_line = [0x2d00_0000, 0];
+        let one_line = [0x2d00_0000, 1]; // lower bound 0.25: only line 0
         let i8_at = |address: u32| [0x3f08_0000, address];
         assert_eq!(
             targets(&[
@@ -1750,6 +1753,27 @@ mod tests {
             let (merged, flushes) = replay(fill, &first, &second, bytes, Passes::Merged);
             assert_eq!(merged, split);
             assert_eq!(flushes, [false]);
+        }
+    }
+
+    #[test]
+    fn images_that_touch_at_the_scissor_line_share_a_pass() {
+        // The 32×32 scissor ends on a line boundary, so 32 lines of RGBA16
+        // color and depth fill 2 KiB each and adjacent planes do not meet.
+        assert_eq!(
+            WriteTargets {
+                scissor_yhi: 0x80,
+                ..Default::default()
+            }
+            .pass_rows(&WHOLE),
+            Some((0, 32))
+        );
+        for depth in [0x000f_f800, 0x0010_0800] {
+            let [first, second] = fill_then_depth_tested(RGBA16, depth);
+            let (split, _) = replay([0, 0], &first, &second, 2, Passes::Split);
+            let (merged, flushes) = replay([0, 0], &first, &second, 2, Passes::Merged);
+            assert_eq!(merged, split, "depth {depth:#x}");
+            assert_eq!(flushes, [false], "depth {depth:#x}");
         }
     }
 
