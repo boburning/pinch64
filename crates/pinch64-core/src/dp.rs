@@ -9,7 +9,8 @@
 //! start pending), starts the pending transfer (none running, even under FREEZE),
 //! or marks the end pending behind the running one. DPC_CURRENT follows the
 //! command intake in guest time ([`intake`]) and reaches DPC_END after it.
-//! FREEZE suspends the DMA without blocking register writes. Command lengths follow N64brew "Reality Display
+//! FREEZE suspends the DMA without blocking register writes, and holds or
+//! stalls command work scheduled before it set ([`freeze`]). Command lengths follow N64brew "Reality Display
 //! Processor/Commands", revision 5947, as in the `pinch64-rdp` fixtures.
 //!
 //! The pinned nemu64-test RDP cases
@@ -47,8 +48,9 @@
 //! DPC_STATUS reads FREEZE, the pending bits, and PIPE_BUSY and START_GCLK
 //! as modeled (set from a transfer's start until SYNC_FULL). CMD_BUSY,
 //! DMA_BUSY and TMEM_BUSY are set, and CBUF_READY clear, only for work
-//! scheduled before the hold, which FREEZE does not stop, unlike the upload
-//! in Accu64 TFR1. Accu64 #1144 reads CMD_BUSY set (`062`, `0E2`) for a
+//! scheduled before the hold: DMA_BUSY and CBUF_READY follow its intake,
+//! and CMD_BUSY and TMEM_BUSY follow its hold ([`freeze`]).
+//! Accu64 #1144 reads CMD_BUSY set (`062`, `0E2`) for a
 //! frozen END-only offer that hardware fetched while frozen. The pinned ares RDP
 //! (<https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/rdp/io.cpp>)
 //! likewise fetches nothing while frozen, so its CURRENT stays put and it reports
@@ -92,6 +94,7 @@
 
 mod command;
 mod fill;
+mod freeze;
 mod intake;
 mod texture;
 mod tmem;
@@ -548,6 +551,8 @@ pub(crate) struct Dpc {
     footprint: RdpFootprint,
     /// A deferred submission must be published before a refused access retries.
     publish_requested: bool,
+    /// FREEZE's hold on work scheduled before it set.
+    hold: freeze::Hold,
 }
 
 /// A device DMA transfer that may still access RDRAM: its physical start
@@ -662,14 +667,14 @@ impl Dpc {
             0x0c if !unknown => Some(self.status(time.ticks())),
             0x10 => Some(counter_elapsed(rcp_counter_clock(time), self.clock_origin)),
             0x14 => Some(0), // The CMD_BUSY counter is not modeled.
-            0x1c => Some(self.tmem_counter(time.ticks())),
+            0x1c => Some(self.tmem_counter(self.work_now(time.ticks()))),
             0x18 => Some(self.pipe_counter(rcp_counter_clock(time))),
             _ => None,
         }
     }
 
     fn pipe_busy(&self) -> bool {
-        self.pipe_open || !self.syncs.is_empty()
+        self.pipe_open || !self.syncs.is_empty() || self.stalled()
     }
 
     fn pipe_counter(&self, now: u32) -> u32 {
@@ -682,13 +687,17 @@ impl Dpc {
     }
 
     fn status(&self, now: u64) -> u32 {
+        let work = self.work_now(now);
+        // TFR1 reads START_GCLK clear after a stall's thaw, PIPE_BUSY still
+        // set. During the stall's hold it is extrapolated.
+        let clock = self.pipe_busy() && !self.stalled();
         u32::from(self.xbus)
             | u32::from(self.freeze) << 1
             | u32::from(self.flush) << 2
-            | u32::from(self.pipe_busy()) << 3 // START_GCLK
-            | u32::from(self.tmem_busy(now)) << 4
+            | u32::from(clock) << 3 // START_GCLK
+            | u32::from(self.tmem_busy(work)) << 4
             | u32::from(self.pipe_busy()) << 5
-            | u32::from(self.cmd_busy(now)) << 6
+            | u32::from(self.cmd_busy(work)) << 6
             | u32::from(self.cbuf_ready(now)) << 7
             | u32::from(self.dma_busy(now)) << 8
             | u32::from(self.cursor.end_pending) << 9
@@ -735,6 +744,10 @@ impl Dpc {
         // FREEZE holds a transfer whose fetch-ahead is not qualified: a write whose
         // outcome depends on how far hardware fetched stops.
         let held = freeze && cursor.current < cursor.run_end;
+        // Nothing qualifies what a stalled DPC does with another transfer.
+        if self.stalled() && matches!(register, 0x00 | 0x04) {
+            return false;
+        }
         match register {
             // CPU stores to the read-only clock retire without changing its
             // origin or advancing command DMA. CLR_CLOCK lives in STATUS.
@@ -843,7 +856,16 @@ impl Dpc {
             return false;
         }
         let starts = self.cursor.start_pending && !cursor.start_pending;
-        let Some(plan) = self.plan(&data, time, scanout) else {
+        // Clearing FREEZE releases held work before the commands it fetches.
+        let thaw = (self.freeze && !freeze)
+            .then(|| self.thaw(time.ticks()))
+            .flatten();
+        // Held work that the thaw would push past guest time stops first.
+        if thaw.is_some_and(|thaw| !self.thaw_fits(thaw)) {
+            return false;
+        }
+        let shift = |tick| thaw.map_or(tick, |thaw| thaw.shift(tick));
+        let Some(plan) = self.plan(&data, time, scanout, shift(self.load_through)) else {
             return false;
         };
         let transfers = fetched
@@ -868,7 +890,13 @@ impl Dpc {
         // A late refill or the CMD_BUSY tail may exceed guest time even
         // when the commands themselves finish in time. Check before any
         // publication decision or guest-visible change.
-        let Some(intake) = self.plan_intake(&fetched, time.ticks(), &plan, cursor.current) else {
+        let Some(intake) = self.plan_intake(
+            &fetched,
+            time.ticks(),
+            &plan,
+            cursor.current,
+            shift(self.intake_free),
+        ) else {
             return false;
         };
         let rdram_access = plan.rdram_access;
@@ -966,7 +994,7 @@ impl Dpc {
         let pipe_total = self.pipe_counter(now);
         let clear_pipe_counter = register == 0x0c && value & CLEAR_PIPE_COUNTER != 0;
         if register == 0x0c && value & CLEAR_TMEM_COUNTER != 0 {
-            self.clear_tmem_counter(time.ticks());
+            self.clear_tmem_counter(self.work_now(time.ticks()));
         }
         if register == 0x0c && value & CLEAR_CLOCK != 0 {
             self.clock_origin = now;
@@ -977,8 +1005,12 @@ impl Dpc {
         }
         self.cursor = cursor;
         self.xbus = xbus;
+        let freezes = freeze && !self.freeze;
         self.freeze = freeze;
         self.flush = flush;
+        if let Some(thaw) = thaw {
+            self.apply_thaw(thaw);
+        }
         self.commit_intake(intake, time.ticks());
         // Even an empty or frozen new transfer ends the preceding group.
         if starts && transfers == 0 {
@@ -993,6 +1025,9 @@ impl Dpc {
         if pipe_before != self.pipe_busy() || clear_pipe_counter {
             self.pipe_accumulated = if clear_pipe_counter { 0 } else { pipe_total };
             self.pipe_origin = if self.pipe_busy() { now } else { 0 };
+        }
+        if freezes {
+            self.hold_on_freeze(time.ticks());
         }
         true
     }
@@ -1158,11 +1193,12 @@ impl Dpc {
     // A SyncFull due now can still be owed by an unfinished CPU store.
     pub(crate) fn snapshot(&self, now: GuestTime) -> Self {
         let mut saved = self.clone();
+        let work = self.work_now(now.ticks());
         saved.retire_intakes(now.ticks());
         if saved.syncs.is_empty() {
-            saved.load_through = self.work_through(now.ticks()).unwrap_or(0);
+            saved.load_through = self.work_through(work).unwrap_or(0);
         }
-        saved.retire_cmd(now.ticks());
+        saved.retire_cmd(work);
         saved
     }
 
@@ -1173,6 +1209,7 @@ impl Dpc {
         use sha2::Digest;
         let c = &self.cursor;
         let host = self.output == RdpOutput::Host;
+        let work = self.work_now(now.ticks());
         let counters = [self.clock_origin, self.pipe_origin, self.pipe_accumulated];
         if *c == Cursor::default()
             && !(self.xbus
@@ -1186,9 +1223,10 @@ impl Dpc {
             && counters == [0; 3]
             && self.state.is_power_on()
             && self.intake_idle(now.ticks())
-            && self.tmem_idle(now.ticks())
-            && self.tmem_counter(now.ticks()) == 0
-            && self.cmd_idle(now.ticks())
+            && self.tmem_idle(work)
+            && self.tmem_counter(work) == 0
+            && self.cmd_idle(work)
+            && self.hold == freeze::Hold::None
         {
             return;
         }
@@ -1228,7 +1266,7 @@ impl Dpc {
             }
         }
         // Work that ended by now is the same state whenever it was cleared.
-        let through = self.work_through(now.ticks());
+        let through = self.work_through(work);
         if through.is_some() || !self.syncs.is_empty() {
             hash.update(b"DPLD\0");
             hash.update(through.unwrap_or(0).to_be_bytes());
@@ -1237,9 +1275,10 @@ impl Dpc {
                 hash.update(due.to_be_bytes());
             }
         }
-        self.hash_cmd(hash, now.ticks());
+        self.hash_cmd(hash, work);
         self.hash_intakes(hash, now.ticks());
-        self.hash_tmem(hash, now.ticks());
+        self.hash_tmem(hash, work);
+        self.hash_hold(hash);
         self.state.hash(hash);
     }
 }

@@ -141,9 +141,10 @@ impl Dpc {
         data: &[[u8; 8]],
         time: GuestTime,
         scanout: bool,
+        through: u64,
     ) -> Option<Transfer> {
         let mut plan = Transfer {
-            through: self.load_through,
+            through,
             ..Transfer::default()
         };
         if data.is_empty() {
@@ -195,8 +196,10 @@ impl Dpc {
 
     /// The next guest-visible edge. Only a SyncFull raises MI.DP and closes
     /// the pipe, so the end of other outstanding work needs no event.
+    /// Held work has none until FREEZE clears.
     pub(crate) fn next_due(&self) -> Option<u64> {
-        self.syncs.front().copied()
+        let due = self.syncs.front().copied()?;
+        (self.work_now(due) == due).then_some(due)
     }
 
     /// Outstanding work that still delays later commands at `now`. An end at
@@ -206,12 +209,14 @@ impl Dpc {
     }
 
     pub(crate) fn valid_completion(&self, now: u64) -> bool {
-        if !self.valid_intakes(now) || !self.valid_tmem() || !self.valid_cmd() {
+        if !self.valid_intakes(now) || !self.valid_tmem() || !self.valid_cmd() || !self.valid_hold()
+        {
             return false;
         }
+        let work = self.work_now(now);
         let Some(&first) = self.syncs.front() else {
             // Work still running past its last SyncFull keeps the pipe open.
-            return self.load_through <= now || self.pipe_open;
+            return self.load_through <= work || self.pipe_open || self.stalled();
         };
         // A CPU store held for publication still owes its device tick.
         let tail_owed = matches!(
@@ -219,7 +224,7 @@ impl Dpc {
             OutputStage::Pending { tail_owed: true } | OutputStage::Applied
         );
         first != 0
-            && (first > now || (first == now && tail_owed))
+            && (first > work || (first == work && tail_owed))
             && self.syncs.len() <= MAX_PENDING_SYNCS
             && self.syncs.iter().is_sorted_by(|a, b| a < b)
             && self
@@ -230,14 +235,15 @@ impl Dpc {
     }
 
     pub(crate) fn advance(&mut self, time: GuestTime) {
+        let work = self.work_now(time.ticks());
         self.retire_intakes(time.ticks());
-        self.retire_tmem(time.ticks());
-        self.retire_cmd(time.ticks());
+        self.retire_tmem(work);
+        self.retire_cmd(work);
         if self.load_through == 0 {
             return;
         }
         while let Some(&due) = self.syncs.front() {
-            if due > time.ticks() {
+            if due > work {
                 return;
             }
             let now = rcp_counter_clock(GuestTime::from_ticks(due));
@@ -249,7 +255,7 @@ impl Dpc {
                 self.pipe_origin = 0;
             }
         }
-        if time.ticks() >= self.load_through {
+        if work >= self.load_through {
             self.load_through = 0;
         }
     }
@@ -351,10 +357,18 @@ mod tests {
         let image = 0x3d10_0000_0000_1000u64.to_be_bytes();
         let block = 0x3300_0000_0703_f400u64.to_be_bytes();
         let now = GuestTime::from_ticks(0);
-        assert!(dpc.plan(&[image, block], now, false).is_some()); // no new edge
-        assert!(dpc.plan(&[sync], now, false).is_none());
+        assert!(
+            dpc.plan(&[image, block], now, false, dpc.load_through)
+                .is_some()
+        ); // no new edge
+        assert!(dpc.plan(&[sync], now, false, dpc.load_through).is_none());
         dpc.advance(GuestTime::from_ticks(1));
-        let plan = dpc.plan(&[image, block, sync], GuestTime::from_ticks(1), false);
+        let plan = dpc.plan(
+            &[image, block, sync],
+            GuestTime::from_ticks(1),
+            false,
+            dpc.load_through,
+        );
         assert_eq!(
             plan.unwrap().syncs,
             [MAX_PENDING_SYNCS as u64 + 12 + 112 + 116]
