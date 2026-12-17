@@ -1,42 +1,35 @@
 ---
 name: pinch64-qml
-description: "Implement or review Pinch64 Qt Quick interactions involving reactive state, bindings, focus, dialogs, delegates or the native player bridge. Use for concrete QML behavior and integration defects; spelling changes, generic Rust work and guest-renderer semantics alone do not need it."
+description: "Implement or review Qt Quick behavior involving bindings, focus, dialogs, delegates or the native player bridge."
 ---
 
-# Review the native Qt Quick interaction
+# Check a Qt Quick interaction
 
-Use [the configured Qt build and QML tools](../../../frontend/qt/README.md#edit-and-check-qml)
-and [frontend qualification](../../../docs/TESTING.md#frontend-integration-qualification).
-Preserve the existing product/brand and machine/host boundary. Inspect the
-affected interaction, not every QML file.
+Trace the affected action from semantic control through QML, C++ and worker
+response. Direct session calls bypass keyboard, controller and picker routing.
+Preserve product styling and the machine/host boundary.
 
-1. Trace the user action through the semantic control, QML state, C++ bridge
-   and worker response. Identify which layer owns the observable failure.
-   A direct session call cannot prove actual keyboard/controller/picker routing.
-2. Trace bindings and notifications in both directions. An imperative value
-   assignment replaces a binding; retain declarative state ownership or restore
-   an intentional binding with `Qt.binding`. A `readonly` property can contain
-   a reactive binding: it is not automatically a one-time cached calculation.
-   Check pending, refusal, failure and retry transitions, not just success.
-3. Inspect actual `activeFocus`, window activation, modal ownership and accepted
-   key events. Test opening, closing and asynchronous completion; restore focus
-   to a live enabled control. Avoid letting the confirming input leak into play.
-   Preserve accessible names/actions and keyboard reachability.
-4. Where used, inspect Loader readiness/error/lifetime and stale callbacks;
-   inspect model role identity and pooled delegate state. Check real geometry,
-   visibility and layout ownership before attributing missing output to the GPU.
-   Do not introduce Loader, a new Controls style or component extraction without
-   a concrete benefit.
-5. Run the configured `pinch64_qmllint` target and inspect the JSON target's
-   per-file warnings when relevant. Use the same SDK and generated type metadata
-   as the player. Rebuild C++/module changes and use the existing native workflow
-   for behavior. If the SDK/display is unavailable, report static evidence and
-   the specific native check still needed; do not call a mock native qualification.
+- **State and retry.** Trace bindings and notifications through pending, refusal,
+  failure and retry. Imperative assignment replaces a binding. Keep ownership
+  declarative or restore the binding with `Qt.binding`. A `readonly` property
+  can still react to changes.
+- **Focus and dialogs.** Check window activation, `activeFocus`, modal ownership
+  and accepted keys across opening, closing and async completion. Return focus
+  to a live enabled control, preserve accessible actions, names and keyboard
+  access, and prevent confirming input from leaking into play.
+- **Missing or stale content.** Check geometry, visibility, layout ownership,
+  Loader readiness, errors and stale callbacks, model roles and pooled delegate
+  state where applicable.
+- **Performance.** Profile the interaction separately from guest RDP/VI work.
+  Clipping and ordinary opacity alone do not imply offscreen rendering.
+  Check layers and the actual scene-graph backend.
 
-For a performance suspicion, profile the affected interaction first. Clipping
-and ordinary item opacity do not universally create offscreen render passes;
-layers and the actual scene-graph backend matter. Keep QML/UI measurements
-separate from guest RDP/VI work.
+Run [configured pinch64_qmllint](../../../frontend/qt/README.md#edit-and-check-qml)
+with the player's SDK and generated types. Inspect per-file JSON warnings
+as needed. Rebuild changed C++ or modules and verify behavior through the
+[native frontend](../../../docs/TESTING.md#frontend-integration-qualification).
+If SDK or display access is missing, separate static findings from pending
+native checks.
 
 Verify uncertain API behavior in the applicable Qt documentation:
 [bindings](https://doc.qt.io/qt-6/qtqml-syntax-propertybinding.html),

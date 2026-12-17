@@ -1,42 +1,33 @@
 ---
 name: pinch64-divergence
-description: "Investigate reproducible CPU, RSP, execution-engine or restore disagreements in Pinch64. Use for a wrong guest observation, transient mismatch or backend continuation defect. Localize the first supported difference with bounded evidence; ordinary refactoring and documentation edits do not need this skill."
+description: "Localize a reproducible wrong guest observation or CPU, RSP, execution-engine or restore continuation mismatch."
 ---
 
 # Investigate a guest divergence
 
-Start from the failing command, exact source/build and public input identity.
-Use [case results](../../../cases/README.md#command) for declared cases or
-[reference diagnostics](../../../docs/REFERENCE_DIAGNOSTICS.md) for a directed
-machine test. Read only the relevant contract, source and result fields.
+Reproduce the failing command with the same build and public input.
+For [cases](../../../cases/README.md#command), `first_mismatch` identifies
+the first failed declared comparison at its observation boundary. Check the
+fixture derivation, actual stop, executed backend and omitted comparisons
+before attributing a fault to an instruction. For directed tests use
+[reference diagnostics](../../../docs/REFERENCE_DIAGNOSTICS.md).
 
-1. Establish what failed. Check the actual stop, required comparisons, executed
-   backend and omitted observations. A `first_mismatch` is the first failed
-   **declared comparison at its observation boundary**, not the first bad
-   instruction. Check the fixture's derivation before blaming the engine.
-2. Align the compared runs at the same guest boundary and input schedule.
-   Separate different initial state, content, execution coverage or unsupported
-   work from a semantic disagreement. An equal final digest does not rule out
-   a wrong intermediate observation. Shared lowering is not an independent oracle.
-3. Narrow the interval between the last agreeing and first disagreeing
-   observation. Prefer existing bounded execution and checkpoints; if restore is
-   unavailable or unqualified for this path, replay the same cold start. For
-   cases, use `--trace-from-retired N --trace-budget N`; PC traces identify
-   executed locations, not register/memory effects. Add the smallest missing
-   observation at its owning test boundary instead of dumping every step.
-4. At the suspect instruction/event, derive the expected operands, width,
-   extension, address view, delay-slot/exception state and ordered effects.
-   Distinguish a before-effect exit from a partially committed operation.
-   Compare continuation as well as the stop. Use the relevant
-   [independent expectation rules](../../../docs/TESTING.md#evidence-and-independent-expectations).
-5. For IR/native/prepared code, inspect actual entered work, fallback reasons,
-   instruction visibility, mapping/overlay lifetime and stale links under the
-   [shared execution contract](../../../docs/ARCHITECTURE.md#shared-compiler-and-code-lifetime).
-   A guard after an incorrect effect cannot repair it; a resumed prefix must not
-   repeat effects. Keep unsupported future paths explicitly unqualified.
+**Narrow the interval.** Align initial state, input schedule, execution coverage
+and guest boundaries. Matching final digests can hide transient disagreements.
+Between the last agreement and first difference, use qualified checkpoints or
+replay the cold start. Case traces (`--trace-from-retired N --trace-budget N`)
+pair PCs with pre-retirement counts. Check effects at the owning test boundary.
 
-Preserve the smallest public reproduction, the last agreeing/first differing
-observations, expectation provenance and rejected explanation. After a fix,
-exercise the affected boundary and a meaningful negative control. Report a
-localized interval or missing observation honestly when the first cause is not
-established. Use the existing issue/PR for handoff.
+**Check the cause.** [Independently derive](../../../docs/TESTING.md#evidence-and-independent-expectations)
+operands, widths, extension, address view, exception or delay-slot state and
+ordered effects. Shared lowering cannot corroborate itself. Compare continuation
+to distinguish before-effect exits from partial commits or repeated effects.
+
+**For compiled paths**, inspect actual entry, fallback, instruction visibility,
+mapping and overlay lifetimes and stale links under the
+[shared execution contract](../../../docs/ARCHITECTURE.md#shared-compiler-and-code-lifetime).
+A late guard cannot undo an incorrect effect.
+
+Preserve the smallest public reproduction, interval, expectation source and
+rejected explanation. Report missing observations when causality remains open.
+After a fix, exercise the affected boundary and a meaningful negative control.
