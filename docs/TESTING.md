@@ -2637,16 +2637,20 @@ python3 -I tools/catalog/save_boards.py /tmp/nintendo-64.cpp
 ```
 
 The memory requirements and controller accessory recommendations in
-`pinch64-host/src/cartridge.rs` have one cleared record each in
-[HARDWARE_RESEARCH.md](HARDWARE_RESEARCH.md#expansion-pak-requirements).
-The validator below checks both versions, key order and uniqueness, that
-every accessory entry recommends something, and that each table's keys and
-its section's record digests are the same set with no aliases. It prints the
-catalog in a canonical form with that text's SHA-256. CI runs it offline on
-the checked-in files. To reproduce the keys from the pinned inputs, add
-`--images DIR` with local release assets or lawful retail images in any
-byte order. It reports each record as reproduced or absent, by title only,
-and checks the documented size.
+[`pinch64-host/src/cartridge.rs`](../crates/pinch64-host/src/cartridge.rs)
+have one cleared record each in
+[HARDWARE_RESEARCH.md](HARDWARE_RESEARCH.md#automatic-hardware-configuration-research).
+The validator below checks that each table's version matches its section's
+link, that keys are strictly ordered and unique, and that every accessory
+entry recommends something. Each table's keys and its section's record digests
+must be the same set, with one identity per record and no aliases. Each
+section states the SHA-256 of its table's canonical keys and values, so a
+changed recommendation fails until the section is updated; review the value
+against its record by hand. The validator prints the catalog in canonical
+form. CI runs it offline on the checked-in files. To reproduce the keys from
+the pinned inputs, add `--images DIR` with local release assets or lawful
+retail images in any byte order. It reports each record as reproduced or
+absent, by title only, and checks the documented size.
 
 ```sh
 python3 -I tools/catalog/hardware_catalog.py

@@ -5,6 +5,14 @@ and [qualification plan](TESTING.md#automatic-hardware-qualification). Sources
 below establish observations or research leads at the stated boundaries. The
 audit did not run retail images or measure original hardware.
 
+The two embedded tables below each state the content SHA-256 of their
+canonical keys and values. Each table key has one record, whose single
+identity bullet names the digest or links to the record that does. The
+[catalog validator](TESTING.md#automatic-hardware-qualification) checks the
+versions, keys, records and content digests. Review a changed value against
+its record, update the content digest in the same PR, and decide whether the
+change needs a new table version.
+
 ## Expansion Pak requirements
 
 The shared host resolver embeds [memory requirements
@@ -14,10 +22,8 @@ an entry makes a manual 4 MiB choice report the requirement. Keys are strictly
 ordered unique SHA-256 values of complete normalized images. There are no
 aliases, revision groups or save assignments. Add a key only with a
 reproducible boot comparison, an unspecified memory declaration and a cleared
-source record here. Keep disputed facts out of the table. Each record's
-identity bullet names its digest directly or links to the record that does.
-[The catalog validator](TESTING.md#automatic-hardware-qualification) checks
-both tables against these records.
+source record here. Keep disputed facts out of the table.
+Content SHA-256 `5521cc354341140a080033c64e689051e6dd6f6eb5cd65666f1b0a9fe1dde158`.
 
 ### VoidStrider64 v0.6a
 
@@ -62,6 +68,7 @@ to a present standard controller with an unassigned Auto
 slot. Honor explicit choices and existing media assignments first. Unknown
 digests leave unassigned Auto slots empty. Host vibration is a separate output
 route.
+Content SHA-256 `18e11651e053f12cc5eb156d4a3eaef831ed033da2ef8b694e32b1e38ae7de8a`.
 
 ### VoidStrider64 v0.6a rumble
 

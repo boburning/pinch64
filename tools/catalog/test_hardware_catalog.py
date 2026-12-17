@@ -1,31 +1,52 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Check the hardware catalog validator on authored excerpts and the real files."""
 
-import contextlib
 import hashlib
 import importlib.util
-import io
+import os
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import unittest
 
-SPEC = importlib.util.spec_from_file_location(
-    "hardware_catalog", Path(__file__).with_name("hardware_catalog.py")
-)
+SCRIPT = Path(__file__).with_name("hardware_catalog.py")
+SPEC = importlib.util.spec_from_file_location("hardware_catalog", SCRIPT)
 catalog = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(catalog)
 
 A, B, C = "11" * 32, "22" * 32, "33" * 32
+RUMBLE_ONE = "OptionalRumble,Empty,Empty,Empty"
+RUMBLE_ALL = "OptionalRumble,OptionalRumble,OptionalRumble,OptionalRumble"
+
+
+def sha(text):
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+MEMORY_CONTENT = sha(f"{A}\n{B}\n")
+PAKS_CONTENT = sha(f"{A} {RUMBLE_ONE}\n{C} {RUMBLE_ALL}\n")
 
 
 def key(digest):
+    if digest.startswith("["):
+        return digest
     return "[" + ", ".join(f"0x{digest[i:i + 2]}" for i in range(0, 64, 2)) + "]"
 
 
 def rust(memory=(A, B), paks=((A, "PORT_ONE"), (C, "[AutoPak::OptionalRumble; 4]")), version=1):
-    memory_rows = "\n".join(f"    {key(d)}, // note" for d in memory)
+    memory_rows = "\n".join(f"    {key(d)}, // note; with a semicolon;" for d in memory)
     pak_rows = "\n".join(f"    ({key(d)}, {ports})," for d, ports in paks)
     return f"""\
+const NOTE: &str = "https://example.invalid/a;";
+const REQUIRED_MEMORY_V{version}: &[[u8; 32]] = &[
+{memory_rows}
+];
+/* A block comment; with a semicolon;
+   still part of the comment */
+const AUTO_PAKS_V1: &[([u8; 32], [AutoPak; 4])] = &[
+{pak_rows}
+];
 const NAMED: [u8; 32] = {key(A)};
 const PORT_ONE: [AutoPak; 4] = [
     AutoPak::OptionalRumble,
@@ -34,24 +55,26 @@ const PORT_ONE: [AutoPak; 4] = [
     AutoPak::Empty,
 ];
 const EMPTY: [AutoPak; 4] = [AutoPak::Empty; 4];
-const REQUIRED_MEMORY_V{version}: &[[u8; 32]] = &[
-{memory_rows}
-];
-const AUTO_PAKS_V1: &[([u8; 32], [AutoPak; 4])] = &[
-{pak_rows}
-];
 """
 
 
-def doc(memory=(("Alpha", A), ("Beta", B)), paks=(("Alpha rumble", None), ("Gamma", C)), version=1):
+def doc(
+    memory=(("Alpha", A), ("Beta", B)),
+    paks=(("Alpha rumble", None), ("Gamma", C)),
+    version=1,
+    memory_content=MEMORY_CONTENT,
+):
     def records(entries):
         text = ""
         for title, digest in entries:
             identity = (
-                f"Use the [same image](#alpha)." if digest is None
+                "Use the [same image](#alpha)." if digest is None
                 else f"Asset, 4,096 bytes,\n  SHA-256 `{digest}`."
             )
-            text += f"### {title}\n\n- **Identity.** {identity}\n- **Evidence.** `{C}`\n\n"
+            text += (
+                f"### {title}\n\n- **Identity.** {identity}\n"
+                f"- **Evidence.** See [above](#alpha) and `{C}`, 8 bytes.\n\n"
+            )
         return text
 
     return f"""\
@@ -61,11 +84,13 @@ def doc(memory=(("Alpha", A), ("Beta", B)), paks=(("Alpha rumble", None), ("Gamm
 
 The resolver embeds [memory requirements
 v{version}](../crates/pinch64-host/src/cartridge.rs). Keys are ordered.
+Content SHA-256 `{memory_content}`.
 
 {records(memory)}## Controller accessory recommendations
 
 The resolver embeds [controller accessory recommendations
 v1](../crates/pinch64-host/src/cartridge.rs).
+Content SHA-256 `{PAKS_CONTENT}`.
 
 {records(paks)}## Other
 
@@ -85,26 +110,27 @@ class CatalogTest(unittest.TestCase):
         self.assertEqual(problems, [])
         self.assertEqual(
             catalog.canonical(rows),
-            f"memory-requirements v1\n{A} Alpha\n{B} Beta\n"
-            "controller-accessories v1\n"
-            f"{A} OptionalRumble,Empty,Empty,Empty Alpha rumble\n"
-            f"{C} OptionalRumble,OptionalRumble,OptionalRumble,OptionalRumble Gamma\n",
+            f"memory-requirements v1 content {MEMORY_CONTENT}\n{A} Alpha\n{B} Beta\n"
+            f"controller-accessories v1 content {PAKS_CONTENT}\n"
+            f"{A} {RUMBLE_ONE} Alpha rumble\n{C} {RUMBLE_ALL} Gamma\n",
         )
         self.assertEqual([r["title"] for r in by_key[A]], ["Alpha", "Alpha rumble"])
         self.assertEqual(by_key[A][1]["size"], 4096)
 
-    def test_named_key_and_trailing_comment_parse(self):
-        text = rust().replace(f"    {key(A)}, // note", "    NAMED,", 1)
+    def test_named_key_parses(self):
+        text = rust().replace(f"    {key(A)}, // note; with a semicolon;", "    NAMED,", 1)
         self.assertEqual(check(text, doc())[2], [])
 
     def test_order_and_duplicates_are_reported(self):
         for memory in ((B, A), (A, A)):
             with self.subTest(memory=memory):
                 problems = check(rust(memory=memory), doc())[2]
-                self.assertIn("memory-requirements: keys are not strictly ordered and unique", problems)
+                self.assertIn(
+                    "memory-requirements: keys are not strictly ordered and unique", problems
+                )
 
     def test_table_and_records_must_be_the_same_set(self):
-        problems = check(rust(memory=(A,)), doc())[2]
+        problems = check(rust(memory=(A,)), doc(memory_content=sha(f"{A}\n")))[2]
         self.assertEqual(problems, ["memory-requirements: record 'Beta' is not in the table"])
         problems = check(rust(), doc(memory=(("Alpha", A),)))[2]
         self.assertEqual(problems, [f"memory-requirements: {B} has no record"])
@@ -119,13 +145,33 @@ class CatalogTest(unittest.TestCase):
         self.assertEqual(
             problems, [f"memory-requirements: {B} has records 'Beta' and 'Again'"]
         )
+        with self.assertRaisesRegex(ValueError, "two records are titled 'Beta'"):
+            catalog.parse_doc(doc(memory=(("Alpha", A), ("Beta", B), ("Beta", B))))
+
+    def test_changed_value_needs_a_documented_content_digest(self):
+        text = rust(paks=((A, "PORT_ONE"), (C, "[AutoPak::ControllerSave; 4]")))
+        changed = sha(f"{A} {RUMBLE_ONE}\n{C} " + ",".join(["ControllerSave"] * 4) + "\n")
+        self.assertEqual(
+            check(text, doc())[2],
+            [f"controller-accessories: content SHA-256 {changed}, documentation {PAKS_CONTENT}"],
+        )
+
+    def test_identity_bullet_is_found_by_label(self):
+        moved = doc().replace(
+            "### Beta\n\n- **Identity.**", f"### Beta\n\n- **Evidence.** `{C}`.\n- **Identity.**"
+        )
+        self.assertEqual(check(rust(), moved)[2], [])
+        missing = doc().replace("### Beta\n\n- **Identity.**", "### Beta\n\n- **Source.**")
+        self.assertIn(
+            "memory-requirements: record 'Beta' has 0 identity bullets", check(rust(), missing)[2]
+        )
 
     def test_record_without_one_digest_is_reported(self):
         both = doc(memory=(("Alpha", A), ("Beta", f"{B}` or `{C}")))
         self.assertIn(
             "memory-requirements: record 'Beta' names no single digest", check(rust(), both)[2]
         )
-        broken = doc().replace("(#alpha)", "(#missing)")
+        broken = doc().replace("[same image](#alpha)", "[same image](#missing)")
         self.assertIn(
             "controller-accessories: record 'Alpha rumble' names no single digest",
             check(rust(), broken)[2],
@@ -135,19 +181,34 @@ class CatalogTest(unittest.TestCase):
         problems = check(rust(version=2), doc())[2]
         self.assertEqual(problems, ["memory-requirements: Rust v2, documentation v1"])
 
-    def test_entry_must_recommend_something(self):
-        problems = check(rust(paks=((A, "PORT_ONE"), (C, "EMPTY"))), doc())[2]
-        self.assertEqual(problems, [f"controller-accessories: {C} recommends nothing"])
+    def test_entries_must_be_well_formed(self):
+        four = f"controller-accessories: {A} does not recommend four ports"
+        cases = (
+            ((A, "EMPTY"), four),
+            ((A, "[AutoPak::OptionalRumble; 3]"), four),
+            (("[0x11; 31]", "PORT_ONE"), "controller-accessories: key is not 32 bytes"),
+        )
+        for entry, expected in cases:
+            with self.subTest(entry=entry):
+                problems = check(rust(paks=(entry, (C, "PORT_ONE"))), doc())[2]
+                self.assertIn(expected, problems)
 
-    def test_missing_or_doubled_table_is_an_error(self):
-        with self.assertRaisesRegex(ValueError, "missing tables AUTO_PAKS"):
-            catalog.parse_rust(rust().split("const AUTO_PAKS_V1")[0])
-        doubled = rust() + rust(version=2).split("const EMPTY")[1].split("const AUTO")[0]
-        with self.assertRaisesRegex(ValueError, "more than one version"):
+    def test_unparseable_or_missing_tables_name_the_cause(self):
+        with self.assertRaisesRegex(ValueError, "AUTO_PAKS has 0 versions"):
+            catalog.parse_rust(rust().split("/* A block")[0])
+        doubled = rust() + "const REQUIRED_MEMORY_V2: &[[u8; 32]] = &[];\n"
+        with self.assertRaisesRegex(ValueError, "REQUIRED_MEMORY has 2 versions"):
             catalog.parse_rust(doubled)
+        broken = rust().replace("PORT_ONE),", "PORT_ONE + 1),", 1)
+        with self.assertRaisesRegex(ValueError, "AUTO_PAKS_V1: unrecognized Rust"):
+            catalog.parse_rust(broken)
+        with self.assertRaisesRegex(ValueError, "AUTO_PAKS_V1: unknown name OTHER"):
+            catalog.parse_rust(rust().replace("PORT_ONE),", "OTHER),", 1))
+        with self.assertRaisesRegex(ValueError, "expression ends early"):
+            catalog.parse_value(["[", "0x01", ","], lambda name: None)
 
     def test_byte_orders_normalize_to_the_same_digest(self):
-        z64 = bytes([0x80, 0x37, 0x12, 0x40]) + bytes(range(252))
+        z64 = bytes([0x80, 0x37, 0x12, 0x40]) + bytes(range(256)) * 16
         v64 = b"".join(z64[i:i + 2][::-1] for i in range(0, len(z64), 2))
         n64 = b"".join(z64[i:i + 4][::-1] for i in range(0, len(z64), 4))
         expected = hashlib.sha256(z64).hexdigest()
@@ -155,11 +216,15 @@ class CatalogTest(unittest.TestCase):
             self.assertEqual(catalog.normalized_digest(image), expected)
         self.assertIsNone(catalog.normalized_digest(b"\0\0\0\0" + z64[4:]))
         self.assertIsNone(catalog.normalized_digest(v64 + b"\0"))
+        self.assertIsNone(catalog.normalized_digest(z64[:0xFFC]))
 
     def test_images_reproduce_records_by_title_and_size(self):
         z64 = bytes([0x80, 0x37, 0x12, 0x40]) + bytes(4092)
         digest = hashlib.sha256(z64).hexdigest()
-        _, by_key, problems = check(rust(memory=(A, digest)), doc(memory=(("Alpha", A), ("Image", digest))))
+        memory_doc = doc(
+            memory=(("Alpha", A), ("Image", digest)), memory_content=sha(f"{A}\n{digest}\n")
+        )
+        _, by_key, problems = check(rust(memory=(A, digest)), memory_doc)
         self.assertEqual(problems, [])
         with tempfile.TemporaryDirectory() as directory:
             swapped = b"".join(z64[i:i + 2][::-1] for i in range(0, len(z64), 2))
@@ -176,18 +241,20 @@ class CatalogTest(unittest.TestCase):
                 ["Image: 4096 bytes, documented [8192]"],
             )
 
-    def test_repository_catalog_matches_its_records(self):
-        output = io.StringIO()
-        with contextlib.redirect_stdout(output):
-            status = catalog.main([])
-        self.assertEqual(status, 0, output.getvalue())
-        lines = output.getvalue().splitlines()
-        self.assertEqual(lines[0], "memory-requirements v1")
-        self.assertTrue(lines[-1].startswith("catalog sha256 "))
-        again = io.StringIO()
-        with contextlib.redirect_stdout(again):
-            catalog.main([])
-        self.assertEqual(again.getvalue(), output.getvalue())
+    def test_repository_catalog_matches_its_records_across_processes(self):
+        outputs = []
+        for seed in ("1", "2"):
+            result = subprocess.run(
+                [sys.executable, "-I", str(SCRIPT)],
+                capture_output=True,
+                text=True,
+                env={**os.environ, "PYTHONHASHSEED": seed},
+                check=False,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            outputs.append(result.stdout)
+        self.assertEqual(outputs[0], outputs[1])
+        self.assertTrue(outputs[0].startswith("memory-requirements v1 content "))
 
 
 if __name__ == "__main__":
