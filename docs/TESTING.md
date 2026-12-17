@@ -981,9 +981,16 @@ segment) and `external_addresses` it had to be given because they were
 neither cartridge bytes nor written from the range, `rom_bytes` copied,
 `register_mismatches`, `call_register_inputs` (caller-saved values taken
 after calls), `exit_mismatches`, and `words_checked` and `words_matched`:
-fetched words written from the range that the replay reproduced. The
-replay continues past a mismatch with captured values, so `words_matched`
-is evidence only when both mismatch counts are 0 and the step counts agree.
+fetched words attributed to stores inside the range and how many the
+replay reproduced. A match requires the replay CPU to have written all
+four bytes with no later input replacing them. Zeroed RAM, placed code,
+PI buffers and supplied external bytes cannot stand in for those stores.
+For example, a capture starting at SC can omit the LL that made the store
+succeed. Its replay may retire SC without writing anything. Compare against
+a capture that includes LL. The output alone cannot establish the exact
+writer PC or store sequence. Replay continues past a mismatch with
+captured values, so require both mismatch counts to be 0 and the step
+counts to agree.
 A replay with `dropped` capture or record entries is not attempted. The
 range must be KSEG0 code that needs no FPU, TLB or device, and the capture
 must start before the range first runs.

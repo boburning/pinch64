@@ -128,11 +128,18 @@ pub struct CodeRecord {
 pub(crate) struct CodeObserver {
     pub(crate) record: CodeRecord,
     seen: HashSet<(u32, [u8; LINE_BYTES], [Option<u32>; WORDS])>,
-    stores: Option<StoreShadow>,
+    stores: Option<Stores>,
     /// Read extents keyed by PC and first cartridge address, holding the
     /// end address and the earliest read.
     reads: BTreeMap<(u32, u32), (u32, GuestTime)>,
     pub(crate) capture: Option<Box<crate::code_replay::Capture>>,
+}
+
+enum Stores {
+    Record(StoreShadow),
+    /// The bare replay machine only needs to know which RAM bytes its
+    /// CPU wrote. It has no cartridge origins or fetched lines to record.
+    Replay(Vec<bool>),
 }
 
 /// The last CPU store to each word, indexed by CPU physical word address,
@@ -186,10 +193,30 @@ impl StoreShadow {
 }
 
 impl CodeObserver {
+    pub(crate) fn for_replay(ram: usize) -> Self {
+        Self {
+            stores: Some(Stores::Replay(vec![false; ram])),
+            ..Self::default()
+        }
+    }
+
+    /// Supplying a byte from the capture or the image replaces any CPU
+    /// store to it, even if it has the same value.
+    pub(crate) fn supplied(&mut self, ram: Range<usize>) {
+        if let Some(Stores::Replay(written)) = &mut self.stores {
+            written[ram].fill(false);
+        }
+    }
+
+    pub(crate) fn replay_wrote_word(&self, address: usize) -> bool {
+        matches!(&self.stores, Some(Stores::Replay(written))
+            if written.get(address..address + 4) == Some(&[true; 4]))
+    }
+
     /// Stores from a discarded continuation cannot explain a new fill.
     /// The lane mask gates both the PC and value until all bytes are new.
     pub(crate) fn rebase(&mut self, bytes: usize) {
-        if let Some(shadow) = &mut self.stores {
+        if let Some(Stores::Record(shadow)) = &mut self.stores {
             if shadow.lanes.len() == bytes / 4 && shadow.origins.len() == bytes {
                 shadow.lanes.fill(0);
                 shadow.origins.fill(0);
@@ -209,10 +236,10 @@ impl CodeObserver {
         bytes: [u8; LINE_BYTES],
     ) {
         let line = PhysicalAddress(physical.0 & !(LINE_BYTES as u32 - 1));
-        let stores = self
-            .stores
-            .as_ref()
-            .map_or([None; WORDS], |shadow| shadow.writers(line, &bytes));
+        let stores = match &self.stores {
+            Some(Stores::Record(shadow)) => shadow.writers(line, &bytes),
+            _ => [None; WORDS],
+        };
         // The same bytes written by different stores are a new entry.
         if self.seen.contains(&(line.0, bytes, stores)) {
             return;
@@ -243,20 +270,28 @@ impl CodeObserver {
         ram: Option<Range<usize>>,
         bytes: &[u8],
     ) {
-        if let Some(shadow) = &mut self.stores {
-            shadow.stored(pc as u32, physical, bytes);
-            if let Some(ram) = ram {
-                shadow.origins(ram.clone()).fill(0);
-                if let Some(capture) = &mut self.capture {
-                    capture.stored(pc, ram);
+        match &mut self.stores {
+            Some(Stores::Record(shadow)) => {
+                shadow.stored(pc as u32, physical, bytes);
+                if let Some(ram) = ram {
+                    shadow.origins(ram.clone()).fill(0);
+                    if let Some(capture) = &mut self.capture {
+                        capture.stored(pc, ram);
+                    }
                 }
             }
+            Some(Stores::Replay(written)) => {
+                if let Some(ram) = ram {
+                    written[ram].fill(true);
+                }
+            }
+            None => {}
         }
     }
 
     /// At `at` the PI copied cartridge ROM from `cartridge` onward into `ram`.
     pub(crate) fn copied_from_rom(&mut self, at: GuestTime, ram: Range<usize>, cartridge: u32) {
-        if let Some(shadow) = &mut self.stores {
+        if let Some(Stores::Record(shadow)) = &mut self.stores {
             for (origin, address) in shadow.origins(ram.clone()).iter_mut().zip(cartridge..) {
                 *origin = address;
             }
@@ -276,7 +311,7 @@ impl CodeObserver {
         rom: &CartridgeImage,
     ) {
         let Self {
-            stores: Some(shadow),
+            stores: Some(Stores::Record(shadow)),
             reads,
             record,
             capture,
@@ -377,7 +412,7 @@ impl Machine {
         let observer = self.code_observer.get_or_insert_with(Box::default);
         observer
             .stores
-            .get_or_insert_with(|| StoreShadow::new(bytes));
+            .get_or_insert_with(|| Stores::Record(StoreShadow::new(bytes)));
     }
 
     /// Drain the record. Each drain starts afresh, so a line fetched again
@@ -408,7 +443,7 @@ mod tests {
 
     fn observer(ram: usize) -> CodeObserver {
         CodeObserver {
-            stores: Some(StoreShadow::new(ram)),
+            stores: Some(Stores::Record(StoreShadow::new(ram))),
             ..CodeObserver::default()
         }
     }
