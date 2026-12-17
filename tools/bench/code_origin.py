@@ -159,14 +159,28 @@ class LoadMap:
 
 
 def relevant_loads(loads, fetched):
-    """Keep only writes that reach at least one fetched line."""
+    """Keep writes that may supply at least one fetched line, in order."""
+    if not fetched:
+        return []
     starts = sorted({address for _, address, _ in fetched})
-    for load in loads:
-        _, _, dram, length = load
+    keep = []
+    for load in reversed(loads):
+        ticks, _, dram, length = load
+        if ticks > fetched[-1][0]:
+            continue
         # Skip lines ending at or before the start of this load.
         index = bisect.bisect_right(starts, dram - LINE_BYTES)
-        if index < len(starts) and starts[index] < dram + written(dram, length):
-            yield load
+        if index == len(starts):
+            continue
+        end = dram + written(dram, length)
+        if starts[index] < end:
+            keep.append(load)
+            # A full replacement before the first fetch hides all older
+            # writes, even when this source lies outside the image.
+            if ticks <= fetched[0][0] and dram <= starts[0] and end >= starts[-1] + LINE_BYTES:
+                break
+    keep.reverse()
+    return keep
 
 
 def count_missing(image, lines):
@@ -190,7 +204,7 @@ def classify(image, loads, fetched):
     # Sparse fetches can otherwise require a large tree just to look up
     # one line. Only index the fetch addresses when they are fewer.
     if len(fetched) < len(loads):
-        loads = list(relevant_loads(loads, fetched))
+        loads = relevant_loads(loads, fetched)
     pending = iter(loads)
     next_load = next(pending, None)
     active = LoadMap(image, loads)

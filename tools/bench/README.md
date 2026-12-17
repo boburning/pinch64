@@ -912,7 +912,9 @@ extra byte if it is at least 127 bytes long or crosses a 2 KiB row.
 The tool indexes the ranges between load boundaries. Each load updates
 a segment tree so the lookup for a byte can find its latest load without
 walking back through the record. If there are more loads than fetches,
-the tool first excludes loads that cannot touch any fetched line.
+the tool first excludes writes that cannot touch any fetched line.
+It can stop looking back once a write at or before the earliest fetch
+overwrites the full range of fetched addresses.
 
 For fewer than 512 distinct uncovered patterns the tool searches for
 each one. For larger sets it scans the aligned windows once for all of

@@ -161,6 +161,30 @@ class CodeOrigin(unittest.TestCase):
         ]
         self.assertEqual(self.run_tool(entries), only("loaded_verbatim"))
 
+    def test_sparse_pruning_needs_full_coverage_before_the_first_fetch(self):
+        # Neither partial replacement at tick 2 hides the middle line.
+        # The complete overwrite at tick 3 cannot hide earlier fetches.
+        loads = [
+            load(1, 0x100, 0x400, 96),
+            load(1, 0x200, 0x400, 96),
+            load(2, 0x600, 0x400, 32),
+            load(2, 0x800, 0x440, 32),
+            load(3, SAVE_CHIP, 0x400, 96),
+            load(3, 0x900, 0x420, 32),
+            load(4, 0xb00, 0x400, 96),
+        ]
+        fetches = [
+            line(3, 0x400, CPU_MADE),
+            line(2, 0x400, IMAGE[0x600:0x620]),
+            line(2, 0x420, IMAGE[0x220:0x240]),
+            line(2, 0x440, IMAGE[0x800:0x820]),
+            line(3, 0x420, IMAGE[0x900:0x920]),
+        ]
+        expected = only("loaded_verbatim", 4)
+        expected["not_in_image"] = 1
+        self.assertEqual(self.run_tool(loads + fetches), expected)
+        self.assertEqual(self.run_tool(loads), only("loaded_verbatim", 0))
+
     def test_sparse_filter_includes_the_conservative_unaligned_tail(self):
         # The requested four bytes stop before this line. The additional
         # eight bytes conservatively hide the start of the older load.
