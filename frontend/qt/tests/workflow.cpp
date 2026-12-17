@@ -248,6 +248,7 @@ public:
 private slots:
     void keyboardProfile();
     void requestInputDigest();
+    void windowTransitionsKeepPlay();
     void playPauseAndReturn();
     void recoverAudioWhilePaused();
     void compactCardConfirmation();
@@ -735,6 +736,106 @@ void Workflow::requestInputDigest()
         QTRY_COMPARE(player.phase(), PlayerModel::Home);
         QVERIFY(!session().contains("input_sha256"));
     }
+}
+
+void Workflow::windowTransitionsKeepPlay()
+{
+    QTemporaryDir profile;
+    QVERIFY(profile.isValid());
+    const auto previous = qgetenv("PINCH64_INPUT_DIGEST");
+    const auto restore = qScopeGuard([previous] {
+        if (previous.isNull())
+            qunsetenv("PINCH64_INPUT_DIGEST");
+        else
+            qputenv("PINCH64_INPUT_DIGEST", previous);
+    });
+    qputenv("PINCH64_INPUT_DIGEST", "1");
+    qputenv("SDL_AUDIO_DRIVER", "disk");
+    qputenv("SDL_AUDIO_DISK_OUTPUT_FILE", QFile::encodeName(profile.filePath(QStringLiteral("audio.raw"))));
+    PlayerModel player(profile.path(), {});
+    QVERIFY(player.ready());
+    player.setPresence(0, PlayerModel::Connected);
+    for (int port = 1; port < 4; ++port)
+        player.setPresence(port, PlayerModel::Empty);
+    QQmlApplicationEngine engine;
+    engine.setInitialProperties({{QStringLiteral("player"), QVariant::fromValue(&player)}});
+    engine.loadFromModule(QStringLiteral("Pinch64.Player"), QStringLiteral("Main"));
+    QCOMPARE(engine.rootObjects().size(), 1);
+    auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst());
+    QVERIFY(window);
+    QVERIFY(QTest::qWaitForWindowExposed(window));
+    window->requestActivate();
+    QVERIFY(QTest::qWaitForWindowActive(window));
+    player.openGame(QUrl::fromLocalFile(QString::fromLocal8Bit(qgetenv("PINCH64_QT_FIXTURE"))));
+    QTRY_COMPARE_WITH_TIMEOUT(player.phase(), PlayerModel::Playing, 15000);
+    auto *view = item(window, "gameView");
+    QVERIFY(view);
+    QTRY_VERIFY(view->hasActiveFocus());
+
+    // The input-digest counterpart to exercise()'s pixel checks: each window
+    // change during play leaves the guest advancing in the same session, and
+    // none reaches the guest as controller input. A gamepad assigned to port
+    // 1 on a development machine would also enter the digest.
+    QSignalSpy phases(&player, &PlayerModel::phaseChanged);
+    QSignalSpy pendings(&player, &PlayerModel::pendingChanged);
+    const auto advances = [&] {
+        const auto before = player.guestTicks();
+        return QTest::qWaitFor([&] { return player.guestTicks() > before; }, 15000);
+    };
+    QVERIFY2(advances(), "the guest stopped advancing");
+    window->resize(420, 400);
+    QTRY_COMPARE(view->width(), 420);
+    QVERIFY2(advances(), "the guest stopped advancing");
+    QTest::keyClick(window, Qt::Key_F11);
+    QTRY_COMPARE(window->visibility(), QWindow::FullScreen);
+    QVERIFY2(advances(), "the guest stopped advancing");
+    QTest::keyClick(window, Qt::Key_F11);
+    QTRY_COMPARE(window->visibility(), QWindow::Windowed);
+    QVERIFY2(advances(), "the guest stopped advancing");
+    window->setPersistentSceneGraph(false);
+    window->setPersistentGraphics(false);
+    window->hide();
+    QTRY_VERIFY(!window->isExposed());
+    window->releaseResources();
+    QVERIFY2(advances(), "the guest stopped advancing");
+    window->show();
+    QVERIFY(QTest::qWaitForWindowExposed(window));
+    window->requestActivate();
+    QVERIFY(QTest::qWaitForWindowActive(window));
+    QTRY_VERIFY(view->hasActiveFocus());
+    QVERIFY2(advances(), "the guest stopped advancing");
+    QWindow other;
+    if (QGuiApplication::platformName() == QStringLiteral("xcb")) {
+        other.resize(160, 90);
+        other.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&other));
+        other.requestActivate();
+        QTRY_COMPARE(QGuiApplication::focusWindow(), &other);
+        QVERIFY2(advances(), "the guest stopped advancing");
+        window->requestActivate();
+        QTRY_COMPARE(QGuiApplication::focusWindow(), window);
+        QTRY_VERIFY(view->hasActiveFocus());
+        QVERIFY2(advances(), "the guest stopped advancing");
+    }
+
+    QCOMPARE(phases.count(), 0);
+    QCOMPARE(pendings.count(), 0);
+    QCOMPARE(player.phase(), PlayerModel::Playing);
+    QTest::keyClick(window, Qt::Key_Escape);
+    QTRY_COMPARE(player.phase(), PlayerModel::Paused);
+    const auto session = QJsonDocument::fromJson(player.diagnosticReport(nullptr).toUtf8())
+        .object().value("session").toObject();
+    const auto requests = session.value("worker_pacing").toObject().value("requests").toInteger();
+    QVERIFY(requests > 0);
+    // Every request saw controller 1 connected and neutral, then three
+    // absent ports: presence 1 and four zero bytes, then fifteen zeros.
+    QByteArray samples(requests * 20, '\0');
+    for (qint64 request = 0; request < requests; ++request)
+        samples[request * 20] = 1;
+    QCOMPARE(session.value("input_sha256").toString(),
+        QString::fromLatin1(QCryptographicHash::hash(samples, QCryptographicHash::Sha256).toHex()));
+    player.endSession();
+    QTRY_COMPARE(player.phase(), PlayerModel::Home);
 }
 
 void Workflow::titlePorts()
