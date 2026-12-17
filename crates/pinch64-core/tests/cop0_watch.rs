@@ -380,3 +380,41 @@ fn bootstrap_watch_executes_the_supplied_general_handler() {
     assert_eq!(machine.observe_cpu().register(10), Some(0x0040_0002));
     assert_eq!(machine.observe_word(PhysicalAddress(0x2014)), Some(42));
 }
+
+#[test]
+fn the_first_postponed_match_names_the_watch() {
+    // Inferred from NEC §6.4.17: Accu64 ID 9 measures one store only.
+    // A load and a later store both complete at EXL; the load is reported.
+    let setup = [
+        mtc0(18, 0x2013).as_slice(), // physical $2010, reads and writes
+        &mtc0(12, 2),                // Status.EXL set
+        &[0x3c04_a000, 0x2402_002a], // lui a0, $a000; addiu v0, zero, 42
+    ]
+    .concat();
+    let program = [
+        setup.as_slice(),
+        &[
+            0x8c83_2010, // lw v1, $2010(a0): first match
+            0xac82_2014, // sw v0, $2014(a0): second match
+            0x4080_6000, // mtc0 zero, Status
+            0x2413_0007, // addiu s3, zero, 7: Watch is taken here
+        ],
+    ]
+    .concat();
+    let mut machine = load(&program);
+    let pc = prime(&mut machine, &setup);
+    assert_eq!(
+        run(&mut machine, 8),
+        RunReport {
+            exit: ExecutionExit::WatchpointDelivered {
+                address: VirtualAddress(0xffff_ffff_a000_2010),
+                access: Access::Load,
+            },
+            retired: 3,
+        }
+    );
+    assert_eq!(machine.observe_cpu().register(3), Some(0));
+    assert_eq!(machine.observe_word(PhysicalAddress(0x2014)), Some(42));
+    assert_eq!(machine.observe_cpu().register(19), Some(0));
+    expect_handler(&mut machine, 23 << 2, pc + 12);
+}

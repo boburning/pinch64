@@ -424,7 +424,10 @@ effects. The comparator at the pinned ares revision exposes the fields
 but does not check CPU memory accesses for Watch. With EXL set, a matching
 access takes effect and its Watch is postponed. The first postponed match is
 part of COP0 state and is taken before the first instruction that issues with
-EXL clear, before batching resumes. Cause gains no pending bit. Accu64 ID 9
+EXL clear. The RDP draw window declines to step while one is pending, and
+batches stay off as a precaution, although no batch can clear EXL or match
+a watch. Cause gains no pending bit. When several accesses match at EXL,
+the first is reported (inferred). Accu64 ID 9
 measures this after MTC0 Status on the console. Delivery at an ERET target
 follows NEC §6.4.17 without a console measurement.
 
@@ -1267,7 +1270,7 @@ PC. The reference follows the NEC definitions for those differences.
 
 Snapshots share the test ROM and include the CPU state and RAM. The
 diagnostic fingerprint uses the kernel field order with the distinct
-`pinch64/bootstrap-test-state/v5` tag and the ROM bytes appended in
+`pinch64/bootstrap-test-state/v6` tag and the ROM bytes appended in
 address order.
 
 ### Cartridge IPL3 handoff
@@ -4310,7 +4313,7 @@ outstanding texture service and ordered SYNC_FULL deadlines, host command
 capture, RDP output mode and submission stage, RDP state record and TMEM,
 hidden RDRAM, and cartridge SI, AI, VI and save state when present. The
 fingerprint uses the kernel test field order with the installed RAM (4 MiB,
-or 8 MiB with the Expansion Pak) and tag `pinch64/cartridge-test-state/v55`
+or 8 MiB with the Expansion Pak) and tag `pinch64/cartridge-test-state/v56`
 plus a zero byte. After the Count offset, insert the divider origin
 (BE u64, initially zero). The offset now names Count at that origin.
 A cold cartridge Count write sets it to the written value and the origin

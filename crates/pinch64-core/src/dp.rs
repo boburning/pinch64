@@ -1288,6 +1288,14 @@ impl crate::Machine {
         {
             return false;
         }
+        // A postponed Watch is taken only at the run loop's issue boundary.
+        if self
+            .cop0
+            .as_ref()
+            .is_some_and(|cop0| cop0.watch_pending.is_some())
+        {
+            return false;
+        }
         // The caller must present this field before running the next tick.
         if self
             .vi
