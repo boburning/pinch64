@@ -959,6 +959,8 @@ since, and the cases the
 RDRAM, chip aliases, MI Repeat). A later identical write or a restore can
 leave an older attribution. The run stays on the stepped CPU path, so it is
 slower, and native retirement cannot be required with it.
+`code_origin.py` then also counts the CPU-written lines and ranks the
+producer store PCs.
 
 For a scripted gameplay objective with a known RAM witness, add
 `--until-memory PHYSICAL:HEX`. For example, if the scenario's independently

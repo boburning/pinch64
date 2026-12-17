@@ -23,8 +23,11 @@ def load(ticks, offset, dram, length):
                      "dram": f"0x{dram:08X}", "length": length}}
 
 
-def line(ticks, physical, data):
-    return {"line": {"ticks": ticks, "physical": f"0x{physical:08X}", "bytes": data.hex()}}
+def line(ticks, physical, data, stores=None):
+    entry = {"line": {"ticks": ticks, "physical": f"0x{physical:08X}", "bytes": data.hex()}}
+    if stores is not None:
+        entry["line"]["stores"] = [None if pc is None else f"0x{pc:08X}" for pc in stores]
+    return entry
 
 
 def only(kind, count=1):
@@ -46,6 +49,7 @@ class CodeOrigin(unittest.TestCase):
         report = json.loads(out.getvalue())
         self.assertEqual(report["lines"], sum(1 for entry in entries if "line" in entry))
         self.assertEqual(report["loads"], sum(1 for entry in entries if "load" in entry))
+        self.stores = report.get("stores")
         return report["classes"]
 
     def test_a_covered_line_matches_or_differs_from_its_load(self):
@@ -231,6 +235,54 @@ class CodeOrigin(unittest.TestCase):
         self.assertEqual(self.run_tool([line(1, 0x1000_0040, IMAGE[0x40:0x60])]),
                          only("cartridge_direct"))
         self.assertEqual(self.run_tool([line(1, 0x1fc0_07c0, CPU_MADE)]), only("not_in_image"))
+
+    def test_stores_count_written_lines_per_class_and_rank_producers(self):
+        everywhere = [0x8000_1000] * 8
+        classes = self.run_tool([
+            load(10, 0x1000, 0x400, 0x100),
+            # Decompressed over its load: differs, every word stored.
+            line(20, 0x400, CPU_MADE, everywhere),
+            # Verbatim, but copied by the CPU: still loaded_verbatim.
+            line(20, 0x420, IMAGE[0x1020:0x1040], [0x8000_2000] * 8),
+            # One word left by the load keeps the line out of written_lines.
+            line(20, 0x440, CPU_MADE, everywhere[:7] + [None]),
+            # Uncovered lines split by whether the image holds their bytes.
+            line(20, 0x2000, CPU_MADE, everywhere),
+            # The same bytes elsewhere, one word not stored.
+            line(20, 0x2060, CPU_MADE, [None] + everywhere[1:]),
+            # Fetched from the cartridge, copied there by stores in the record.
+            line(20, 0x1000_0000, IMAGE[:32], [0x8000_3000] * 8),
+            line(20, 0x2020, IMAGE[0x40:0x60], [0x8000_0FF0] * 8),
+            line(20, 0x2040, IMAGE[0x60:0x80], [None] * 8),
+        ])
+        expected = dict.fromkeys(origin["CLASSES"], 0)
+        expected.update(cartridge_direct=1, loaded_verbatim=1, loaded_differs=2,
+                        not_in_image=2, image_elsewhere=2)
+        self.assertEqual(classes, expected)
+        written = dict.fromkeys(origin["CLASSES"], 0)
+        written.update(cartridge_direct=1, loaded_verbatim=1, loaded_differs=1,
+                       not_in_image=1, image_elsewhere=1)
+        self.assertEqual(self.stores, {
+            "written_lines": written,
+            "words": 54,
+            "producers": [{"pc": "0x80001000", "words": 30},
+                          {"pc": "0x80000FF0", "words": 8},
+                          {"pc": "0x80002000", "words": 8},
+                          {"pc": "0x80003000", "words": 8}],
+        })
+
+    def test_a_record_without_stores_reports_none(self):
+        self.run_tool([load(10, 0x1000, 0x400, 0x100), line(20, 0x400, CPU_MADE)])
+        self.assertIsNone(self.stores)
+
+    def test_stores_on_some_lines_or_of_the_wrong_shape_are_refused(self):
+        for entries in ([line(20, 0x400, CPU_MADE, [None] * 8), line(30, 0x420, CPU_MADE)],
+                        [line(20, 0x400, CPU_MADE, [None] * 7)],
+                        [line(20, 0x400, CPU_MADE, [1 << 32] + [None] * 7)],
+                        [{"line": {**line(20, 0x400, CPU_MADE)["line"], "stores": [1] * 8}}]):
+            with self.subTest(entries=entries), self.assertRaises(SystemExit), \
+                    redirect_stderr(io.StringIO()):
+                self.run_tool(entries)
 
     def test_a_byteswapped_image_or_short_line_is_refused(self):
         swapped = b"".join(IMAGE[i + 1:i + 2] + IMAGE[i:i + 1] for i in range(0, len(IMAGE), 2))
