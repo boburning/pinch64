@@ -1437,11 +1437,21 @@ fn byte_swapped_dumps_load_as_the_same_cartridge() {
         .iter()
         .flat_map(|&[a, b, c, d]| [d, c, b, a])
         .collect();
+    // A state names the canonical image, so it restores under any dump.
+    // Each dump's run reaches the same save word, so save protection agrees.
+    let state = {
+        let mut core = Core::load(&image).unwrap();
+        core.set_first_word(9);
+        core.run(RUNS);
+        serialize()
+    };
     for dump in [v64, n64] {
         let mut core = Core::load(&dump).unwrap();
         core.set_first_word(9);
         core.run(RUNS);
         assert_eq!(core.first_word(), 10);
+        assert!(unserialize(&state));
+        assert!(serialize() == state);
     }
 }
 
@@ -4805,4 +4815,108 @@ fn a_state_brings_back_its_clock_unless_save_protection_refuses_it() {
     // The same clock at the same tick is accepted.
     let same = serialize();
     assert!(unserialize(&same));
+}
+
+#[test]
+fn the_state_size_holds_from_load_to_unload_and_nothing_else_offers_a_state() {
+    // SAFETY (both helpers): each call passes a null pointer or a buffer
+    // valid for its size, while the caller holds the core's turn.
+    let null_buffers_refused = || unsafe {
+        assert!(!retro_serialize(std::ptr::null_mut(), 64));
+        assert!(!retro_unserialize(std::ptr::null(), 64));
+    };
+    let no_state_offered = |state: &[u8]| unsafe {
+        assert_eq!(retro_serialize_size(), 0);
+        let mut buffer = state.to_vec();
+        assert!(!retro_serialize(buffer.as_mut_ptr().cast(), buffer.len()));
+        assert!(buffer == state, "a refused save leaves the buffer alone");
+        assert!(!retro_unserialize(state.as_ptr().cast(), state.len()));
+        null_buffers_refused();
+    };
+    // The meaningful bytes of a zero-padded state.
+    let used = |state: &[u8]| {
+        state
+            .iter()
+            .rposition(|&byte| byte != 0)
+            .map_or(0, |at| at + 1)
+    };
+
+    // Before any content, no state is offered.
+    {
+        let _turn = INSTANCE
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        // SAFETY: this test holds the core's turn; no content is loaded.
+        unsafe { retro_init() };
+        no_state_offered(&[0xa5; 64]);
+        // SAFETY: as above.
+        unsafe { retro_deinit() };
+    }
+
+    // Allow rollback so that restores and refusals below depend on the Pak
+    // set, not on save protection.
+    let core = Core::load_with(&counter(), || {
+        allow_rollback();
+        *PAK_OPTION.lock().unwrap() = [Some(c"none"); 4];
+        *OFFER_RUMBLE.lock().unwrap() = true;
+    });
+    let core = PakCore(core.unwrap());
+    // SAFETY: content is loaded.
+    let size = unsafe { retro_serialize_size() };
+    null_buffers_refused();
+    let mut previous = {
+        core.0.run(RUNS);
+        serialize()
+    };
+    // Each Pak change grows or changes the state, which still fits the size
+    // fixed at load, restores at once and serializes to the same bytes; a
+    // state from the previous Pak set is refused without changing anything.
+    let mut step = |change: &dyn Fn(), grows: bool, new_paks: bool| {
+        change();
+        core.0.run(RUNS);
+        let state = serialize();
+        assert_eq!(state.len(), size);
+        if grows {
+            assert!(
+                used(&state) >= used(&previous) + PAK.len() / 2,
+                "a 32 KiB card was added: {} -> {}",
+                used(&previous),
+                used(&state)
+            );
+        }
+        assert_eq!(unserialize(&previous), !new_paks);
+        if new_paks {
+            assert!(serialize() == state);
+        }
+        assert!(unserialize(&state));
+        assert!(serialize() == state);
+        assert!(serialize() == state);
+        let length = used(&state);
+        previous = state;
+        length
+    };
+    // Insert a Controller Pak on every port, remove one card, insert a
+    // Rumble Pak there live, then reset.
+    let mut four_cards = 0;
+    for port in 0..4 {
+        four_cards = step(&|| change_option(port, c"memory"), true, true);
+    }
+    let three_cards = step(&|| change_option(1, c"none"), false, true);
+    assert!(
+        three_cards + PAK.len() / 2 <= four_cards,
+        "the card left the state"
+    );
+    step(&|| change_option(1, c"rumble"), false, true);
+    // Reset keeps the Pak set, so the state before it still restores.
+    step(&|| core.0.reset(), false, false);
+    // SAFETY: content is loaded.
+    assert_eq!(unsafe { retro_serialize_size() }, size);
+    null_buffers_refused();
+
+    // Between unload and deinit, even the last valid state is refused.
+    // SAFETY: this test holds the core's turn.
+    unsafe { retro_unload_game() };
+    no_state_offered(&previous);
+    // Dropping unloads again, which does nothing, then deinitializes.
+    drop(core);
 }
