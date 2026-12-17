@@ -4044,9 +4044,9 @@ registers.
 The fingerprint omits the entire DMA extension at reset. It appends an
 `SPIR` marker plus a zero byte while an SP interrupt is pending.
 InterruptOnBreak is in the existing SP_STATUS field.
-While the RSP pipeline holds history, idle cycles, an owed second
-instruction, a passed or pending taken slot, the `SPPL` record described
-under the CPU clock follows.
+While the RSP pipeline holds history, idle cycles, a paid wait, an owed
+second instruction, an after-taken-slot or after-branch flag, or a pending
+taken slot, the `SPPL` record described under the CPU clock follows.
 Cold cartridge execution appends an `SPCK` marker plus a zero byte and a
 one-byte pending tick flag. Tick phase derives from the saved guest time.
 It appends the eight PI domain values as individual bytes in ascending

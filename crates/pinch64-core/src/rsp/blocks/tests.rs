@@ -1628,3 +1628,25 @@ fn a_block_entry_tells_apart_pending_vector_writes() {
     assert_eq!(after_vmudh.pc, 20);
     assert!(blocks.stats().runs > runs);
 }
+
+#[test]
+fn a_block_entry_tells_apart_the_issue_after_a_break() {
+    // An ADDIU and VXOR pair from an empty pipeline. The NOPs clear the
+    // history, so after BREAK only the single issue tells the entries
+    // apart: the same entry would issue the ADDIU alone.
+    let words = [ADDIU_4, 0x4a02_096c, ADDIU_4, 0, 0, BREAK]; // vxor v5, v1, v2
+    let mut blocks = enabled();
+    let first = same_window(&loaded(&words, 0), &mut blocks, 0, 40);
+    assert_eq!(first.pc, 20);
+    let runs = blocks.stats().runs;
+    assert!(runs > 0);
+    let mut restarted = first;
+    while !restarted.halted {
+        restarted.cpu_clock_tick(&mut NoLocalDpc).unwrap();
+    }
+    assert!(restarted.write_reg(PhysicalAddress(0x0408_0000), 0));
+    assert!(restarted.write_reg(PhysicalAddress(0x0404_0010), 1));
+    let second = same_window(&restarted, &mut blocks, 0, 40);
+    assert_eq!(second.pc, 20);
+    assert_eq!(second.registers[4], 4);
+}
