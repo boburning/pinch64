@@ -864,29 +864,47 @@ fn native_fallthrough_guards_the_suffix_and_stops_before_a_later_branch() {
 #[test]
 fn a_saved_native_block_stop_finishes_the_same_in_every_engine() {
     const REST: u64 = 9 * 40;
-    let completed = |resume| DelaySlot {
-        branch_pc: at(16),
-        resume_pc: at(resume),
+    let completed = |resume| {
+        Some(DelaySlot {
+            branch_pc: at(16),
+            resume_pc: at(resume),
+        })
     };
     // Fifteen passes, then a guard side exit to the taken target inside
     // the block. Four words of budget are left over.
-    check_saved_stop(160, 156, completed(32), 32, REST);
+    check_saved_stop(160, None, 156, completed(32), 32, REST);
     // The budget cuts the first pass after the untaken branch's slot.
-    check_saved_stop(6, 6, completed(24), 24, REST);
+    check_saved_stop(6, None, 6, completed(24), 24, REST);
+    // An event deadline five ticks away cuts the first pass before the
+    // branch; nine ticks away, after the untaken slot and the next two
+    // words. Both take the same prefix path as the budget cut.
+    check_saved_stop(1000, Some(5), 4, None, 16, REST);
+    check_saved_stop(1000, Some(9), 8, None, 32, REST);
 }
 
 /// One native block entry stops inside the block. The state saved there
 /// as bytes finishes identically on the reference path, integer IR, a
 /// fresh engine and the original engine, matching one unsplit run.
-fn check_saved_stop(limit: u64, count: u64, slot: DelaySlot, pc: u64, rest: u64) {
+fn check_saved_stop(
+    limit: u64,
+    event_after: Option<u64>,
+    count: u64,
+    slot: Option<DelaySlot>,
+    pc: u64,
+    rest: u64,
+) {
     let (mut machine, mut engine) = row_loop(SKIP_LAST, CLEAR, SUM, 15 * 10 + 8);
     let mut stepped = copy(&machine);
     let mut unsplit = copy(&machine);
     assert_eq!(unsplit.run(budget(count + rest)).retired, count + rest);
     let before = engine.stats();
+    let request = RunRequest {
+        event_at: event_after.map(|t| GuestTime::from_ticks(machine.cpu.time.ticks() + t)),
+        ..budget(limit)
+    };
     assert_eq!(
-        machine.run_native_block(&budget(limit), 0, &mut engine),
-        Some((count, Some(slot)))
+        machine.run_native_block(&request, 0, &mut engine),
+        Some((count, slot))
     );
     let stopped = engine.stats();
     assert_eq!(stopped.retired - before.retired, count, "{stopped:?}");
