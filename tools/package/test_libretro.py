@@ -1,8 +1,11 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Checks of the package script's parsing and archive steps (no build)."""
 
+import gzip
 import hashlib
+import io
 import os
+import tarfile
 import tempfile
 import unittest
 import zipfile
@@ -168,6 +171,34 @@ class BuildEnv(unittest.TestCase):
             with self.assertRaises(libretro.Failure):
                 libretro.runtime_floor(Path("core.dll"))
 
+    def test_vendored_crates_map_to_the_registry_path(self):
+        env = libretro.build_env(
+            Path("/s"), Path("/t"), 7, {"CARGO_HOME": "/c"}, "index.crates.io-0123"
+        )
+        registry = os.sep.join(["/cargo", "registry", "src", "index.crates.io-0123"])
+        vendored = f"{Path('/s/vendor')}={registry}"
+        # rustc and GCC apply the last matching prefix.
+        rust = [f for f in env["RUSTFLAGS"].split() if f.startswith("--remap-path-prefix=")]
+        self.assertEqual(rust[-1], f"--remap-path-prefix={vendored}")
+        self.assertEqual(env["CFLAGS"].split()[-1].removeprefix("/clang:"), f"-ffile-prefix-map={vendored}")
+        self.assertIn(f"--remap-path-prefix={Path('/s')}=/pinch64", rust)
+
+    @patch.object(libretro, "WINDOWS", True)
+    @patch.object(libretro.os, "sep", "\\")
+    def test_windows_vendored_crates_keep_the_cargo_home_separators(self):
+        env = libretro.build_env(
+            Path("s"), Path("t"), 7, {"CARGO_HOME": "c"}, "index.crates.io-0123"
+        )
+        flags = env["RUSTFLAGS"].split() + env["CFLAGS"].split()
+        self.assertIn(
+            f"--remap-path-prefix={Path('s/vendor')}=/cargo\\registry\\src\\index.crates.io-0123",
+            flags,
+        )
+        self.assertIn(
+            f"/clang:-ffile-prefix-map={Path('s/vendor')}=/cargo\\registry\\src\\index.crates.io-0123",
+            flags,
+        )
+
     def test_refuses_whitespace_in_paths(self):
         with self.assertRaises(libretro.Failure):
             libretro.build_env(Path("/a b"), Path("/t"), 7, {"CARGO_HOME": "/c"})
@@ -197,6 +228,90 @@ class Archive(unittest.TestCase):
                 self.assertEqual(zf.getinfo("b").external_attr >> 16, 0o100644)
                 self.assertEqual(zf.getinfo("b").date_time, (2023, 11, 14, 22, 13, 20))
         self.assertEqual(digests[0], digests[1])
+
+
+class SourceArchive(unittest.TestCase):
+    def test_bytes_depend_only_on_entries(self):
+        entries = {
+            "b/run.sh": (0o755, b"#!/bin/sh\n"),
+            "a.txt": (0o644, b"text"),
+        }
+        digests = []
+        with tempfile.TemporaryDirectory() as tmp:
+            for run, order in enumerate((entries, dict(reversed(entries.items())))):
+                out = Path(tmp) / f"out{run}.tar.gz"
+                digests.append(libretro.source_archive(order, "root", out, 1_700_000_000))
+                self.assertEqual(digests[-1], hashlib.sha256(out.read_bytes()).hexdigest())
+            data = out.read_bytes()
+        self.assertEqual(digests[0], digests[1])
+        with gzip.GzipFile(fileobj=io.BytesIO(data)) as gz:
+            gz.read()
+            self.assertEqual(gz.mtime, 1_700_000_000)
+        with tarfile.open(fileobj=io.BytesIO(data)) as tar:
+            members = tar.getmembers()
+            self.assertEqual([m.name for m in members], ["root/a.txt", "root/b/run.sh"])
+            self.assertEqual([m.mode for m in members], [0o644, 0o755])
+            self.assertTrue(all(m.mtime == 1_700_000_000 for m in members))
+            self.assertTrue(all((m.uid, m.gid, m.uname, m.gname) == (0, 0, "", "") for m in members))
+            self.assertEqual(tar.extractfile("root/a.txt").read(), b"text")
+
+    @staticmethod
+    def tar(files):
+        raw = io.BytesIO()
+        with tarfile.open(fileobj=raw, mode="w") as tar:
+            for name, data in files.items():
+                info = tarfile.TarInfo(name)
+                info.size = len(data)
+                tar.addfile(info, io.BytesIO(data))
+        return raw.getvalue()
+
+    def entries(self, commit_files):
+        trees = [self.tar(commit_files), self.tar({"LICENSE": b"mit"})]
+        with tempfile.TemporaryDirectory() as vendor, patch.object(
+            libretro, "git_tar", side_effect=trees
+        ):
+            (Path(vendor) / "log-0.4.29").mkdir()
+            (Path(vendor) / "log-0.4.29/lib.rs").write_text("")
+            return libretro.source_entries(Path("/repo"), "c" * 40, "d" * 40, Path(vendor))
+
+    def test_combines_the_commit_export_and_vendored_crates(self):
+        entries = self.entries({"Cargo.lock": b"lock"})
+        self.assertEqual(
+            sorted(entries),
+            [
+                ".cargo/config.toml",
+                "Cargo.lock",
+                "SOURCE.md",
+                f"{libretro.SUBMODULE}/LICENSE",
+                "vendor/log-0.4.29/lib.rs",
+            ],
+        )
+
+    def test_refuses_a_path_twice(self):
+        for name in ("SOURCE.md", ".cargo/config.toml", "vendor/log-0.4.29/lib.rs"):
+            with self.subTest(name), self.assertRaises(libretro.Failure):
+                self.entries({name: b"x"})
+
+
+class RegistryDir(unittest.TestCase):
+    def package(self, path, source="registry+https://github.com/rust-lang/crates.io-index"):
+        return {"manifest_path": path, "source": source}
+
+    def test_finds_the_one_crates_io_directory(self):
+        packages = [
+            self.package("/c/registry/src/index.crates.io-0123/log-0.4.29/Cargo.toml"),
+            self.package("/c/registry/src/index.crates.io-0123/zip-9.9.0/Cargo.toml"),
+            self.package("/s/crates/pinch64-core/Cargo.toml", None),
+        ]
+        self.assertEqual(libretro.registry_dir(packages), "index.crates.io-0123")
+
+    def test_refuses_more_than_one(self):
+        packages = [
+            self.package("/c/registry/src/index.crates.io-0123/log-0.4.29/Cargo.toml"),
+            self.package("/c/registry/src/other-4567/zip-9.9.0/Cargo.toml"),
+        ]
+        with self.assertRaises(libretro.Failure):
+            libretro.registry_dir(packages)
 
 
 if __name__ == "__main__":
