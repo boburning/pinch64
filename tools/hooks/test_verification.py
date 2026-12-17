@@ -89,3 +89,19 @@ class Verification(Clone):
             self.fire("PostToolUse", tool_name="apply_patch",
                       tool_input={"command": "patch"}, turn_id="another")
             self.assertNotIn("decision", self.fire("Stop", turn_id="another"))
+
+    def test_structured_status_and_conflicts(self):
+        for meta, expected in [
+                ({"metadata": {"exit_code": 1}}, "failed"),
+                ({"exitCode": 2}, "failed"),
+                ({"exitCode": None, "sessionId": 123}, "running"),
+                ({"exitCode": 0, "timedOut": True}, "interrupted"),
+                ({"exitCode": False}, "unknown"),
+                ({"metadata": {"exit_code": 1}, "exitCode": 0}, "unknown"),
+                ({"output": "Exit code: 0"}, "unknown")]:
+            self.start()
+            self.finish(**meta)
+            warning = str(self.fire("Stop"))
+            self.assertIn(expected, warning)
+            if expected == "unknown":
+                self.assertIn("tools/hooks/run.py", warning)

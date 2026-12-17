@@ -77,3 +77,22 @@ class GitHooks(Clone):
         self.assertIn("template", warnings)
         self.git("add", ".")
         self.assertFalse(self.hook())
+
+    def test_real_commit_and_local_push(self):
+        remote = self.root.parent / "offline.git"
+        self.git("init", "--bare", "-q", remote)
+
+        def run_git(*args):
+            proc = subprocess.run(["git", *args], cwd=self.root, env=self.env, text=True,
+                                  capture_output=True, timeout=15, check=True)
+            self.assertNotIn("hook unavailable", proc.stderr)
+            return proc.stderr
+
+        (self.root / "synthetic.sav").write_bytes(b"synthetic")
+        self.git("add", "synthetic.sav")
+        self.assertIn("private inputs", run_git("commit", "-qm", "test staged data"))
+        self.git("rm", "synthetic.sav")
+        self.git("commit", "-qm", "remove transient input")
+        self.assertIn("private inputs", run_git("push", "-q", remote, "HEAD:refs/heads/check"))
+        self.assertEqual(self.git("rev-parse", "HEAD"),
+                         self.git("rev-parse", "refs/heads/check", cwd=remote))

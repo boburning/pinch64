@@ -1,10 +1,12 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Conservative local advice. Never execute, echo or log proposed commands."""
+import os
 from pathlib import Path
 import re
 import shlex
+import stat
 
-from common import git
+from common import digest, git
 
 FIXTURES = {
     "crates/pinch64-core/tests/fixtures/libdragon-ipl3-compat.z64":
@@ -25,7 +27,8 @@ AMBIGUOUS = "Check destructive shell operations manually before proceeding."
 
 def sensitive(path):
     path = Path(path.lower())
-    return (path.suffix in MEDIA | {".key", ".p12", ".pem"} or
+    return (path.parts[-2:] == (".codex", "hooks.json") or
+            path.suffix in MEDIA | {".key", ".p12", ".pem"} or
             path.name in {".env", "id_rsa", "id_ed25519", "credentials.json", "pifdata.bin"} or
             path.name.startswith(".env.") or
             bool({"private-library", "private-exports", "private-diagnostics"} & set(path.parts)))
@@ -39,51 +42,168 @@ def destination(repo, cwd, target):
         return OUTSIDE
 
 
-def inspect(repo, payload):
-    tool = payload["tool_name"]
-    data = payload["tool_input"]
-    command = data["command"]
-    cwd = Path(data.get("cwd") or payload.get("cwd") or repo.root)
-    if tool == "apply_patch":
-        for target in re.findall(r"^\*\*\* (?:Add File|Update File|Delete File|Move to): (.+)$",
-                                 command, re.MULTILINE):
-            warning = destination(repo, cwd, target)
-            if warning:
-                return warning
-        return None
+def approved_fixture(root, path):
+    # Only examine exact public fixture paths. Never follow a replacement symlink.
+    name = path.relative_to(root).as_posix()
+    if name not in FIXTURES:
+        return False
     try:
-        words = shlex.split(command)
-    except ValueError:
-        return AMBIGUOUS
+        if path.resolve() != path or not stat.S_ISREG(path.lstat().st_mode):
+            return False
+        with open(path, "rb", opener=lambda p, flags: os.open(
+                p, flags | os.O_NOFOLLOW | os.O_NONBLOCK)) as stream:
+            mode = os.fstat(stream.fileno()).st_mode
+            if not stat.S_ISREG(mode) or mode & 0o111:
+                return False
+            return digest(stream.read(1024 * 1024)) == FIXTURES[name]
+    except (OSError, RuntimeError):
+        return False
+
+
+def staging(repo, cwd, args):
+    """Ask Git for candidate names only. Never invoke the proposed add command."""
+    if not cwd.is_relative_to(repo.root):
+        return OUTSIDE
+    paths = []
+    all_paths = update = force = literal = False
+    for arg in args:
+        if not literal and arg == "--":
+            literal = True
+        elif not literal and arg.startswith("-"):
+            if arg.startswith("--"):
+                all_paths |= arg == "--all"
+                update |= arg == "--update"
+                force |= arg == "--force"
+                if arg.startswith("--pathspec-from-file"):
+                    return "Check staging paths from the external pathspec for private inputs."
+            else:
+                all_paths |= "A" in arg
+                update |= "u" in arg
+                force |= "f" in arg
+        else:
+            paths.append(arg)
+    if not paths and not (all_paths or update):
+        return None
+    for target in paths:
+        path = Path(os.path.abspath(cwd / target))
+        if not path.is_relative_to(repo.root):
+            return OUTSIDE
+        ordinary = not target.startswith(":") and not any(c in target for c in "*?[")
+        if ordinary:
+            warning = destination(repo, cwd, target)
+            if warning and not approved_fixture(repo.root, path):
+                return warning
+    # -A/-u without a pathspec applies to the whole checkout, even below its root.
+    flags = ["--modified"]
+    if not update:
+        flags.append("--others")
+        if not force:
+            flags.append("--exclude-standard")
+    candidates = git("ls-files", "-z", "--full-name", *flags, "--", *paths,
+                     cwd=cwd if paths else repo.root, timeout=2)
+    for raw in candidates.split(b"\0"):
+        name = os.fsdecode(raw)
+        if not name or not sensitive(name):
+            continue
+        path = repo.root / name
+        if (path.is_symlink() or path.exists()) and not approved_fixture(repo.root, path):
+            return PRIVATE
+    return None
+
+
+def simple(repo, cwd, words):
     if not words:
         return None
-    if re.search(r"[;&|\n`]|\$\(", command):
-        if re.search(r"\b(rm|reset|clean|remove|add|mv|cp)\b", command):
-            return AMBIGUOUS
-        return None
     if words[0] == "git":
-        words.pop(0)
-        while words[:1] == ["-C"] and len(words) > 1:
-            cwd = (cwd / words[1]).resolve()
+        words = words[1:]
+        while len(words) > 1 and words[0] in ("-C", "-c"):
+            if words[0] == "-C":
+                cwd = (cwd / words[1]).resolve()
+            # Never execute proposed Git configuration.
             words = words[2:]
+        if words[:1] == ["add"]:
+            return staging(repo, cwd, words[1:])
         if words[:2] == ["worktree", "remove"] and set(words) & {"-f", "--force"}:
             return "Verify ownership and uncommitted changes before forced worktree removal."
         if words[:1] == ["reset"] and "--hard" in words:
             return "Verify checkout ownership and recoverable edits before hard reset."
         if words[:1] == ["clean"] and any(
                 re.fullmatch(r"-[dfxXq]*f[dfxXq]*|--force", arg) for arg in words):
-            if not cwd.resolve().is_relative_to(repo.root) or git(
+            if not cwd.is_relative_to(repo.root) or git(
                     "status", "--porcelain", "--ignored", cwd=cwd, timeout=2):
                 return "Forced cleanup may remove uncommitted or ignored files."
-        if words[:1] not in (["add"], ["rm"], ["mv"]):
+        if words[:1] not in (["rm"], ["mv"]):
             return None
-    elif words[0] in ("cp", "mv"):
-        words = words[:1] + words[-1:]
-    elif words[0] not in ("rm", "touch", "tee"):
-        words = ["redirect"] + re.findall(r">+\s*([^\s]+)", command)
-    for target in words[1:]:
-        if not target.startswith("-"):
+    elif words[0] not in ("cp", "mv", "rm", "touch", "tee"):
+        return None
+    positional = False
+    for index, target in enumerate(words[1:], 1):
+        if target == "--" and not positional:
+            positional = True
+        elif positional or not target.startswith("-"):
             warning = destination(repo, cwd, target)
+            if warning == OUTSIDE and words[0] == "cp" and index < len(words) - 1:
+                continue  # A read-only source can live outside the checkout.
             if warning:
                 return warning
     return None
+
+
+# Preserve quoted/escaped text while removing comments and descriptor prefixes
+# before shlex loses the distinction between "2026 >log" and "2>log".
+SHELL_PARTS = re.compile(
+    r"""(?P<quoted>\\.|'[^']*'|"(?:[^"\\]|\\.)*")"""
+    r"""|(?<![^\s;&|])(?:\#.*|[0-9]+(?=[<>]))"""
+)
+
+
+def inspect(repo, payload):
+    data = payload["tool_input"]
+    command = data["command"]
+    cwd = (repo.root / (data.get("cwd") or payload.get("cwd") or ".")).resolve()
+    if payload["tool_name"] == "apply_patch":
+        for target in re.findall(r"^\*\*\* (?:Add File|Update File|Delete File|Move to): (.+)$",
+                                 command, re.MULTILINE):
+            warning = destination(repo, cwd, target)
+            if warning:
+                return warning
+        return None
+    if re.search(r"[\n`]|\$\(", command):
+        if re.search(r"\b(rm|reset|clean|remove|add|mv|cp|tee|touch)\b|>", command):
+            return AMBIGUOUS
+        return None
+    try:
+        command = SHELL_PARTS.sub(lambda part: part["quoted"] or "", command)
+        lexer = shlex.shlex(command, posix=True, punctuation_chars=";&|<>")
+        lexer.whitespace_split = True
+        lexer.commenters = ""
+        tokens = list(lexer)
+    except ValueError:
+        return AMBIGUOUS
+    # Keep shell redirects out of Git pathspecs, including the descriptor in
+    # "2>&1". Treat descriptor duplication separately from file destinations.
+    words = []
+    redirected = None
+    stream = iter(tokens)
+    for token in stream:
+        if token in (">", ">>", "&>", "&>>", "<", ">&", "<&"):
+            target = next(stream, None)
+            if target is None:
+                return AMBIGUOUS
+            if token in (">&", "<&") and (target.isdigit() or target == "-"):
+                continue
+            if token != "<" and target != os.devnull:
+                warning = destination(repo, cwd, target)
+                if warning == PRIVATE:
+                    return warning
+                redirected = redirected or warning
+        elif token in ("&&", "||", ";", "|", "|&", "&"):
+            if words[:1] == ["cd"] and len(words) == 2:
+                cwd = (cwd / words[1]).resolve()
+            warning = simple(repo, cwd, words)
+            if warning:
+                return warning
+            words = []
+        else:
+            words.append(token)
+    return simple(repo, cwd, words) or redirected

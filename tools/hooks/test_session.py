@@ -89,3 +89,12 @@ with patch('common.os.replace', side_effect=OSError):
 assert p.read_bytes() == b'old'
 """
         self.call(sys.executable, "-I", "-B", "-c", program, SOURCE)
+
+    def test_review_profiles(self):
+        for name in ("reviewer", "code-reviewer", "independent_reviewer", "Review"):
+            message = self.fire("SubagentStart", agent_id=name, agent_type=name)
+            self.assertIn("Stay non-writing", str(message))
+            self.assertNotIn("checkout", str(message))
+        generic = self.fire("SubagentStart", agent_id="unknown", agent_type="other")
+        self.assertIn("If assigned to review, stay non-writing", str(generic))
+        self.assertNotIn("Stay non-writing", str(generic))
