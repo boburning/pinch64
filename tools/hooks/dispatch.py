@@ -10,6 +10,10 @@ from checkpoint import lifecycle
 def event(repo, payload):
     if payload["hook_event_name"] in ("SessionStart", "PreCompact", "PostCompact", "Interrupt", "SessionEnd"):
         return lifecycle(repo, payload)
+    if payload["hook_event_name"] == "PreToolUse":
+        from protection import inspect
+        warning = inspect(repo, payload)
+        return {"systemMessage": warning} if warning else {}
     return {}
 
 

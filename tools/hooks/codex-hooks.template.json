@@ -3,5 +3,6 @@
   "PreCompact": null,
   "PostCompact": null,
   "Interrupt": null,
-  "SessionEnd": null
+  "SessionEnd": null,
+  "PreToolUse": "^(Bash|apply_patch)$"
 }
