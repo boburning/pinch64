@@ -20,18 +20,20 @@ several loads.
   aligned offset in the image.
 
 A record made with `--code-stores` names, for each word of a line, the PC of
-the CPU store that wrote it, or null. The report then adds `stores`: per
-class, the lines whose every word names a store (`written_lines`); the
-words that name one (`words`); and each producer store PC with its word
-count (`producers`, most words first). A record names stores on every line or
-on none.
+the CPU store that wrote it, or null. If it has lines, the report adds
+`stores`: per class, the lines whose every word names a store
+(`written_lines`); the words that name one (`words`); and each producer
+store PC with its word count (`producers`, most words first). A record names
+stores on every line or on none.
 
 A load counts only if its whole source lies in the image; a load from a save
 chip or another cartridge-bus device hides the image bytes beneath it. A
 load into an RDRAM address that is not 8-byte aligned counts as uncovered,
 because the PI skips and shifts bytes there. An odd length of 127 bytes or
-more, or one that crosses a 2 KiB RDRAM row, also writes the next byte. The output is JSON counts only, so it can
-be shared without game content.
+more, or one that crosses a 2 KiB RDRAM row, also writes the next byte.
+
+The output is JSON counts, plus the producer PCs with `stores`. It holds no
+game bytes, but those PCs are guest code addresses of that game.
 """
 import argparse
 import bisect
@@ -88,7 +90,10 @@ def read_stores(line):
         raise ValueError(f"stores names {LINE_BYTES // 4} words")
     if any(pc is not None and type(pc) is not str for pc in stores):
         raise ValueError("a store is a hex PC or null")
-    return tuple(None if pc is None else int(pc, 16) for pc in stores)
+    pcs = tuple(None if pc is None else int(pc, 16) for pc in stores)
+    if any(pc is not None and not 0 <= pc < 1 << 32 for pc in pcs):
+        raise ValueError("a store PC has 32 bits")
+    return pcs
 
 
 def aligned_find(image, data, start=0):
@@ -240,7 +245,7 @@ def classify(image, loads, fetched):
     for ticks, physical, data, stores in fetched:
         if stores is not None:
             producers.update(pc for pc in stores if pc is not None)
-        written = stores is not None and None not in stores
+        all_stored = stores is not None and None not in stores
         if CARTRIDGE_ROM <= physical < CARTRIDGE_ROM_END:
             kind = "cartridge_direct"
         else:
@@ -250,10 +255,10 @@ def classify(image, loads, fetched):
             kind = active.classify_line(physical, data)
         if kind:
             counts[kind] += 1
-            written_lines[kind] += written
+            written_lines[kind] += all_stored
         else:
             uncovered[data] += 1
-            uncovered_written[data] += written
+            uncovered_written[data] += all_stored
     absent = missing(image, uncovered)
     for data, count in uncovered.items():
         kind = "not_in_image" if data in absent else "image_elsewhere"

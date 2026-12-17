@@ -877,7 +877,8 @@ count as reuse of an earlier rejected block.
 `cartridge run --code-record FILE` lists the instruction-cache lines a run
 fetched and the cartridge loads before them
 ([TESTING.md](../../docs/TESTING.md)). `code_origin.py` compares the
-record with the image that was run and prints counts only.
+record with the image that was run and prints counts (and, with stores,
+guest PCs) but no game bytes.
 
 ```sh
 target/release/pinch64 cartridge run --render --fields 1200 \
@@ -887,8 +888,8 @@ python3 -I tools/bench/code_origin.py "$work/code.jsonl" IMAGE.z64
 
 Use the same big-endian z64 image. With a `--code-stores` record the
 report adds `stores`: per class, the lines whose every word a CPU store
-wrote, and the producer store PCs ranked by words written. Keep the record with other private
-game data. Report only authorized aggregate counts. They cannot identify
+wrote, and the producer store PCs ranked by words written. Keep the
+record with other private game data. Report only authorized aggregate counts. They cannot identify
 the cause of a changed line. A rewrite, a fetch during the transfer
 and a canceled transfer can look alike. Dropped entries or a restore to
 an earlier tick leave the evidence incomplete.

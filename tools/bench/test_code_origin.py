@@ -248,20 +248,27 @@ class CodeOrigin(unittest.TestCase):
             line(20, 0x440, CPU_MADE, everywhere[:7] + [None]),
             # Uncovered lines split by whether the image holds their bytes.
             line(20, 0x2000, CPU_MADE, everywhere),
+            # The same bytes elsewhere, one word not stored.
+            line(20, 0x2060, CPU_MADE, [None] + everywhere[1:]),
+            # Fetched from the cartridge, copied there by stores in the record.
+            line(20, 0x1000_0000, IMAGE[:32], [0x8000_3000] * 8),
             line(20, 0x2020, IMAGE[0x40:0x60], [0x8000_0FF0] * 8),
             line(20, 0x2040, IMAGE[0x60:0x80], [None] * 8),
         ])
         expected = dict.fromkeys(origin["CLASSES"], 0)
-        expected.update(loaded_verbatim=1, loaded_differs=2, not_in_image=1, image_elsewhere=2)
+        expected.update(cartridge_direct=1, loaded_verbatim=1, loaded_differs=2,
+                        not_in_image=2, image_elsewhere=2)
         self.assertEqual(classes, expected)
         written = dict.fromkeys(origin["CLASSES"], 0)
-        written.update(loaded_verbatim=1, loaded_differs=1, not_in_image=1, image_elsewhere=1)
+        written.update(cartridge_direct=1, loaded_verbatim=1, loaded_differs=1,
+                       not_in_image=1, image_elsewhere=1)
         self.assertEqual(self.stores, {
             "written_lines": written,
-            "words": 39,
-            "producers": [{"pc": "0x80001000", "words": 23},
+            "words": 54,
+            "producers": [{"pc": "0x80001000", "words": 30},
                           {"pc": "0x80000FF0", "words": 8},
-                          {"pc": "0x80002000", "words": 8}],
+                          {"pc": "0x80002000", "words": 8},
+                          {"pc": "0x80003000", "words": 8}],
         })
 
     def test_a_record_without_stores_reports_none(self):
@@ -271,6 +278,7 @@ class CodeOrigin(unittest.TestCase):
     def test_stores_on_some_lines_or_of_the_wrong_shape_are_refused(self):
         for entries in ([line(20, 0x400, CPU_MADE, [None] * 8), line(30, 0x420, CPU_MADE)],
                         [line(20, 0x400, CPU_MADE, [None] * 7)],
+                        [line(20, 0x400, CPU_MADE, [1 << 32] + [None] * 7)],
                         [{"line": {**line(20, 0x400, CPU_MADE)["line"], "stores": [1] * 8}}]):
             with self.subTest(entries=entries), self.assertRaises(SystemExit), \
                     redirect_stderr(io.StringIO()):
