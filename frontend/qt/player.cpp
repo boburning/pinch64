@@ -31,6 +31,12 @@
 #include <utility>
 #include <vector>
 
+#ifdef Q_OS_LINUX
+#include <QAbstractNativeEventFilter>
+#include <bitset>
+#include <xcb/xcb.h>
+#endif
+
 void configurePlayerWindowUpdates()
 {
 #ifdef Q_OS_WIN
@@ -1487,9 +1493,62 @@ bool CartridgeDrop::eventFilter(QObject *watched, QEvent *event)
     return true;
 }
 
+#ifdef Q_OS_LINUX
+// Qt's XCB plugin delays focus loss and can cancel it on a quick return
+// to this window. A key released in the other application is then lost.
+class GameView::XcbFocusFilter final : public QObject, public QAbstractNativeEventFilter {
+public:
+    explicit XcbFocusFilter(GameView *view) : QObject(view), m_view(view)
+    {
+        qGuiApp->installNativeEventFilter(this);
+    }
+
+    bool stalePress(quint32 scan) const
+    {
+        return scan && scan < m_stale.size() && m_stale[scan];
+    }
+
+    bool nativeEventFilter(const QByteArray &type, void *message, qintptr *) override
+    {
+        if (type != "xcb_generic_event_t")
+            return false;
+        const auto kind = *static_cast<const quint8 *>(message) & 0x7f;
+        if (kind != XCB_FOCUS_OUT && kind != XCB_KEY_PRESS)
+            return false;
+        const auto *window = m_view->window();
+        if (!window || !window->handle())
+            return false;
+        if (kind == XCB_KEY_PRESS) {
+            const auto *key = static_cast<const xcb_key_press_event_t *>(message);
+            if (key->event == window->winId())
+                m_stale.reset(key->detail);
+            return false;
+        }
+        const auto *event = static_cast<const xcb_focus_out_event_t *>(message);
+        if (event->event != window->winId() || event->detail == XCB_NOTIFY_DETAIL_POINTER)
+            return false;
+        // Qt can still be queuing presses when we lose focus. Require
+        // a fresh native press per X keycode before accepting it again.
+        m_stale.set();
+        if (!m_view->m_heldKeys.isEmpty()) {
+            m_view->m_heldKeys.clear();
+            m_view->sendKeys();
+        }
+        return false;
+    }
+
+private:
+    GameView *m_view;
+    std::bitset<256> m_stale;
+};
+#endif
+
 GameView::GameView(QQuickItem *parent) : QQuickItem(parent)
 {
     setFlag(ItemHasContents);
+#ifdef Q_OS_LINUX
+    m_xcbFocus = new XcbFocusFilter(this);
+#endif
     connect(this, &QQuickItem::activeFocusChanged, this, &GameView::sendKeys);
     connect(qGuiApp, &QGuiApplication::focusWindowChanged, this, &GameView::windowFocusChanged);
     connect(this, &QQuickItem::windowChanged, this, &GameView::windowFocusChanged);
@@ -1604,6 +1663,12 @@ void GameView::handleKey(QKeyEvent *event, bool pressed)
         event->ignore();
         return;
     }
+#ifdef Q_OS_LINUX
+    if (pressed && m_xcbFocus->stalePress(event->nativeScanCode())) {
+        event->accept();
+        return;
+    }
+#endif
     if (!event->isAutoRepeat()) {
         if (pressed)
             m_heldKeys.insert(id, bit);

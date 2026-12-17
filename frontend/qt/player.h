@@ -334,6 +334,10 @@ protected:
     void keyReleaseEvent(QKeyEvent *event) override;
 
 private:
+#ifdef Q_OS_LINUX
+    class XcbFocusFilter;
+    XcbFocusFilter *m_xcbFocus;
+#endif
     void stageFrame();
     void sendKeys();
     void handleKey(QKeyEvent *event, bool pressed);
