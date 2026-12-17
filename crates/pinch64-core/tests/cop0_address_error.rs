@@ -67,7 +67,7 @@ fn cop0_registers(machine: &Machine) -> [u64; 4] {
 }
 
 #[test]
-fn extended_address_error_records_entry_hi_region_and_vpn2() {
+fn address_error_records_entry_hi_region_and_vpn2() {
     let handler = [
         0x4028_4000, // dmfc0 t0, BadVAddr
         0x4029_5000, // dmfc0 t1, EntryHi
@@ -76,7 +76,8 @@ fn extended_address_error_records_entry_hi_region_and_vpn2() {
         0x400c_6000, // mfc0 t4, Status
     ];
     // The pinned Nemu TLBAndAddressError64 probe reads EntryHi after AdEL.
-    // The store uses the same address capture with a different Cause code.
+    // Infer shared full-width capture for stores and sign-extended 32-bit
+    // addresses. The last address fails the 32-bit sign-extension check.
     for (status, address, word, access, cause, entry_hi) in [
         (
             0x80,
@@ -100,6 +101,22 @@ fn extended_address_error_records_entry_hi_region_and_vpn2() {
             0xac40_0000,
             Access::Store,
             0x14,
+            0xc000_00ff_8000_00a5,
+        ),
+        (
+            0,
+            0x0000_0000_0420_a0e2,
+            0x8c40_0000,
+            Access::Load,
+            0x10,
+            0x0000_0000_0420_a0a5,
+        ),
+        (
+            0,
+            0xffff_ffff_8000_1235,
+            0x8c40_0000,
+            Access::Load,
+            0x10,
             0xc000_00ff_8000_00a5,
         ),
         (
@@ -171,6 +188,66 @@ fn extended_address_error_records_entry_hi_region_and_vpn2() {
             [address, entry_hi, cause, fault_pc, u64::from(status | 2)],
             "address {address:#018x}, access {access:?}, status {status:#x}",
         );
+    }
+}
+
+#[test]
+fn conditional_store_in_a_jump_slot_records_entry_hi_even_in_exl() {
+    // Accu64 JSI1, jr_sc_ip2.c and jr_sc_ip2_program.S at 8099593e.
+    // The handler reads the low word. Seed the outer frame with BD clear.
+    let handler = [READ_COP0.as_slice(), &[0x400c_5000]].concat(); // mfc0 t4, EntryHi
+    for (status, cause, epc) in [
+        (0, 0xffff_ffff_8000_0014, ENTRY + 52),
+        (2, 0x14, 0xffff_ffff_801a_a048),
+    ] {
+        let mut machine = load(
+            ENTRY,
+            &[
+                0x3408_0000 | status, // ori t0, zero, EXL or 0
+                0x4088_6000,          // mtc0 t0, Status
+                0x3c04_0051,          // lui a0, $51
+                0x3484_e09c,          // ori a0, a0, $e09c
+                0x4084_5000,          // mtc0 a0, EntryHi
+                0x3c06_801a,          // lui a2, $801a
+                0x34c6_a048,          // ori a2, a2, $a048
+                0x4086_7000,          // mtc0 a2, EPC
+                0x3c05_0420,          // lui a1, $420
+                0x34a5_a0e2,          // ori a1, a1, $a0e2
+                0x3407_5a21,          // ori a3, zero, $5a21
+                0x3c18_8000,          // lui t8, $8000
+                0x400d_5000,          // mfc0 t5, EntryHi
+                0x0300_0008,          // jr t8
+                0xe0a7_0000,          // sc a3, 0(a1), no reservation
+            ],
+            &handler,
+        );
+        reached(&mut machine, ENTRY + 56, 14, 14);
+        assert_eq!(machine.observe_cpu().register(13), Some(0x0051_e09c));
+        let saved =
+            pinch64_core::Snapshot::from_bytes(&machine.snapshot_bytes(), &machine).unwrap();
+        delivered(&mut machine, 0x0420_a0e2, Access::Store, 0);
+        let fault = machine.state_digest();
+        machine.restore_owned(saved);
+        let result = machine.run_integer_ir(RunRequest {
+            stop_at: None,
+            instruction_budget: 1,
+            event_at: None,
+        });
+        assert_eq!(
+            result.run,
+            RunReport {
+                exit: ExecutionExit::AddressErrorDelivered {
+                    address: VirtualAddress(0x0420_a0e2),
+                    access: Access::Store,
+                },
+                retired: 0,
+            }
+        );
+        assert_eq!(machine.state_digest(), fault);
+        reached(&mut machine, VECTOR + 20, 5, 5);
+        assert_eq!(cop0_registers(&machine), [0x0420_a0e2, cause, epc, 2]);
+        assert_eq!(machine.observe_cpu().register(7), Some(0x5a21));
+        assert_eq!(machine.observe_cpu().register(12), Some(0x0420_a09c));
     }
 }
 

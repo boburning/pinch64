@@ -1602,7 +1602,7 @@ impl Machine {
         if address.kseg1_physical().is_some()
             || cop0.address_mode().1
             || cop0.error_level()
-            || address.0 != address.0 as i32 as i64 as u64
+            || !address.is_sign_extended_32()
         {
             return None;
         }
@@ -4547,7 +4547,7 @@ impl Machine {
                 cached: false,
             });
         }
-        if !extended && address.0 != address.0 as i32 as i64 as u64 {
+        if !extended && !address.is_sign_extended_32() {
             return Err(ExecutionExit::AddressError { address, access });
         }
         if mode != OperatingMode::Kernel {
