@@ -120,6 +120,10 @@ python3 -I tools/bench/bench.py --runs 4 "$comparison/compute.z64" \
   "$comparison/base/pinch64" "$comparison/candidate/pinch64"
 ```
 
+Keep both build directories until the copies, checksum checks and comparisons
+finish. Preserve the comparison directory and results before following
+[build output cleanup](../../docs/DEVELOPMENT.md#build-output-cleanup) in each checkout.
+
 `bench.py` rotates build order each round and uses the best wall time for
 each build. Treat that rate as a ceiling. For a performance decision,
 compare paired rounds and report the median difference and spread
@@ -887,11 +891,11 @@ Check RSP execution separately in `rsp_blocks`.
 An immediate successor can enter a vector block even when the first
 word is VMUDL. A new local window or a failed block attempt leaves
 vector starts on the ordinary path, including vector batching.
-On x86-64 check for a positive `promotions` count and more than 800,000
-`product_words` in each enabled run. Compare `issued.generated` with
-the handler build to count the change in committed work. For paired timing,
-omit the marker and observer, use the same 18 fields in both builds
-and compare equal guest work with RSP blocks enabled.
+On x86-64 and little-endian AArch64 check for a positive `promotions` count
+and more than 800,000 `product_words` in each enabled run. Compare
+`issued.generated` with the handler build to count the change in committed
+work. For paired timing, omit the marker and observer, use the same 18
+fields in both builds and compare equal guest work with RSP blocks enabled.
 
 ### RSP sum check
 
@@ -914,9 +918,10 @@ done
 Use a headless build with `native-rsp`. Require the marker, matching
 guest reports and the SHA-256 of eight zero bytes for the two cleared
 flags (`af5570f5a1810b7af78caf4bc70a660f0df51e42baf91d4de5b2328de0e83dfc`).
-On x86-64 require positive `sum_words` when enabled. The surrounding
-CTC2 writes and CFC2 reads exercise reloads and forwarding. Use
-`rsp-flag` to time consecutive VADD instructions without those moves.
+On x86-64 and little-endian AArch64 require positive `sum_words` when
+enabled. The surrounding CTC2 writes and CFC2 reads exercise reloads
+and forwarding. Use `rsp-flag` to time consecutive VADD instructions
+without those moves.
 
 ### RSP selection check
 
@@ -949,10 +954,11 @@ done
 
 Require the marker and matching guest reports. The SHA-256 of those 100
 bytes is `35d77e4961c5e685af99aef3dbe5bf1fb2de5eecb2ce7910816d7298443bef02`.
-With blocks on, require positive `select_words` on x86-64. Other hosts
-still run the selection handlers. Repeat with `--engine reference` and
-omit `--require-native-retirement`. To check continuation, replace the
-marker with `--roundtrip-after 1` and compare with an uninterrupted run.
+With blocks on, require positive `select_words` on x86-64 and little-endian
+AArch64. Other hosts still run the selection handlers. Repeat with
+`--engine reference` and omit `--require-native-retirement`. To check
+continuation, replace the marker with `--roundtrip-after 1` and compare
+with an uninterrupted run.
 
 ### RSP clipping check
 
@@ -989,11 +995,10 @@ done
 Require the marker, matching guest observations and SHA-256
 `470cfcb262e8a55b6698fb9c27fdb6f02ddccd97d4d0de963995c7ab06a15c41`
 for the 96 bytes. With blocks enabled, the hot loop has six CFC2 reads
-per three clips. Check positive `move_words` and twice as many moves as
-`select_words` on x86-64. Little-endian AArch64 generates the reads
-and uses the core for all three clips. Repeat with `--engine reference`
-and omit `--require-native-retirement`. For continuation replace the
-marker with `--roundtrip-after 1`.
+per three clips. On x86-64 and little-endian AArch64 require positive
+`select_words` and twice that many `move_words`. Repeat with
+`--engine reference` and omit `--require-native-retirement`. For
+continuation replace the marker with `--roundtrip-after 1`.
 
 ### RSP logic and move check
 
@@ -1021,10 +1026,11 @@ done
 
 Require the marker, matching guest reports and the SHA-256 of the 164
 bytes, `c002c1a0654bf1f574f4c42d108c5d5f8ef2b39a074f07520402f8d948b997f2`.
-On x86-64 require positive `logic_words` and `move_words` with blocks
-enabled. Other hosts continue through their core handlers. Repeat with
-`--engine reference` and omit `--require-native-retirement`. Replace the
-marker with `--roundtrip-after 1` to check continuation.
+On x86-64 and little-endian AArch64 require positive `logic_words` and
+`move_words` with blocks enabled. Other hosts continue through their
+core handlers. Repeat with `--engine reference` and omit
+`--require-native-retirement`. Replace the marker with
+`--roundtrip-after 1` to check continuation.
 
 ### RSP fractional product check
 
@@ -1052,8 +1058,8 @@ done
 Require the marker, equal guest observations and the SHA-256 of VMULF's
 `7fff800100010000ffff7ffe00002000`
 (`0341eaaa49bad9f3ab712b1ec58b42a4f44f378efe0c3071e6714e719af6941a`).
-These are the loop's only products. On x86-64 require positive
-`promotions` and `product_words` with blocks enabled.
+These are the loop's only products. On x86-64 and little-endian AArch64
+require positive `promotions` and `product_words` with blocks enabled.
 
 ### RSP transfer check
 
@@ -1302,6 +1308,98 @@ Check actual controller reads, guest output and audible continuity separately.
 Qt omits cartridge identity and original save bytes. Keep input fingerprints
 and local reports private. A lower shortage count alone cannot establish
 smoother playback.
+
+### Measure a continuous installed Windows interval
+
+Use the [three route markers](https://github.com/boburning/pinch64/issues/1264#issuecomment-7790325417)
+and [two-clock method](https://github.com/boburning/pinch64/issues/1264#issuecomment-7776006917)
+on the owner's PC. Record a named #41 installed candidate with
+[`worker_run`](../../frontend/qt/README.md#boundaries-and-qualification) for this check.
+Keep the [earlier installed baseline](https://github.com/boburning/pinch64/issues/1264#issuecomment-7790917686)
+separate. Its session counters cannot reconstruct a run's bursts.
+
+Before each start record the revision, route, endpoints, display mode,
+normal controls, cache conditions and planned duration privately. Check for
+other workloads, including WSL. Keep the normal window focused, normal
+priority and affinity, automatic memory, reference CPU, default RSP,
+demand compilation, native resolution and 1×. Use the real unmuted playback
+device and listen throughout. Clear diagnostic overrides, including SDL disk
+or dummy audio. Neither a callback nor this check can confirm audibility.
+
+| US revision 0 | Setup and separate controls | Demanding interval |
+| --- | --- | --- |
+| Mario Kart 64 | 150 cc Mushroom Cup, Luigi Raceway. Measure the grid through the opening pack for about 15 s. | Measure sustained traffic separately from the launch burst. Continue on the road for another 6–20 s. |
+| Super Mario 64 | Castle approach or course selection as a light control. Keep first movement separate. | Traverse Bob-omb Battlefield on foot for 15–30 s. |
+| Ocarina of Time | Separate leaving the house and descending from outdoor movement. | Move through Kokiri Forest toward a hut for 10–25 s. |
+
+Use fresh processes and isolated profiles. For Mario and Zelda start from
+copies of earned cartridge progress. Leave original saves alone. Use no
+snapshot. From the repository root, run the following in Windows PowerShell.
+Use a new private report directory outside the checkout for each pair.
+Set `$seconds` before starting. Open the game normally, reach the first
+marker, pause and save **Diagnostics…** to `before.json`. Close Diagnostics.
+Leave the pause menu showing **Resume game**. Press Enter in the console
+when prompted, then return focus to the player during the five-second lead.
+
+```powershell
+. .\tools\bench\windows-lease.ps1
+. .\tools\bench\windows-interval.ps1
+$exe = Read-Host 'Full path to the installed pinch64.exe'
+$gameProfile = Read-Host 'Full path to the disposable profile'
+$reports = Read-Host 'Full path to the empty report directory'
+$seconds = 15
+Invoke-Pinch64Benchmark {
+    $before = Join-Path $reports 'before.json'
+    $after = Join-Path $reports 'after.json'
+    if (!(Test-Path -LiteralPath $reports -PathType Container) -or
+        (Test-Path -LiteralPath $before) -or (Test-Path -LiteralPath $after)) {
+        throw 'Use a fresh report pair.'
+    }
+    $player = Start-Process -FilePath $exe -ArgumentList '--profile', ('"{0}"' -f $gameProfile) -PassThru -ErrorAction Stop
+    try {
+        $null = Read-Host 'Save before.json at the first marker. Close Diagnostics. Press Enter'
+        $sample = Measure-Pinch64Interval -Player $player -Seconds $seconds
+        $null = Read-Host 'Save after.json while still paused. Press Enter'
+        $ticks = $sample.Qpc
+        python -I tools/bench/player.py $before $after --qpc @ticks
+        if ($LASTEXITCODE) { throw 'Invalid interval.' }
+        Write-Host 'Player process CPU seconds' $sample.ProcessCpuSeconds
+    } finally {
+        Write-Host 'End the session and close the player normally.'
+        $player.WaitForExit()
+    }
+}
+```
+
+The helper invokes **Resume game** and **Pause** on that player's window
+through Windows UI Automation. You play between them. Check both actions,
+visible route markers, movement, response, audio gaps and recovery, save and
+clean exit. Keep interruptions, wrong routes, hidden controls or lost focus
+as invalid trials. If the helper stops early, check the player and pause
+manually. Never pair reports from different sessions. The game, starting
+progress and session identity cannot be proven from the reports.
+
+- The five `--qpc` integers are counter frequency, resume request, enabled
+  Pause acknowledgement, pause request and enabled Resume acknowledgement.
+  Active time lies between the two inner samples and the two outer samples.
+  Widen each bound by two counter ticks before converting to seconds.
+  This excludes deliberate pauses and report collection and retains stalls.
+- Pace divides the advance in guest ticks by 93,750,000 and then by the
+  long and short wall bounds. `below` means the entire interval is below
+  1×. A bound touching or straddling 1× is `unresolved`. Investigate
+  `above` for overspeed or short-window effects. No percentage allowance.
+- The final console number is total player process CPU seconds over the
+  outer action pair, including acknowledgement overhead. Worker `work_ns`
+  measures elapsed work, including blocking. Inspect waits, cost thresholds,
+  late bursts, rebases, short pulls, missing or dropped frames, trims,
+  startup and recovery silence and failed writes separately.
+
+Repeat a short deficit on a second crossing or a longer stretch. If no
+clear failure appears, extend each demanding route to at least a minute of
+continuous representative play and repeat in a fresh process. A repeated
+deficit, audible failure or lost progress prevents a pass. Keep the save,
+exit, cold reopen and fresh-action proof alongside the route evidence.
+An accepted report pair alone cannot qualify [#1264](https://github.com/boburning/pinch64/issues/1264).
 
 ### Carry ordinary progress through a fresh process
 

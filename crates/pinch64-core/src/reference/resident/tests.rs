@@ -6,6 +6,7 @@ mod arithmetic;
 mod backedges;
 mod count_refill;
 mod merge;
+mod nested;
 mod unmask;
 
 const ENTRY: VirtualAddress = VirtualAddress(0xffff_ffff_8000_1000);
@@ -204,6 +205,95 @@ fn dirty_bytes_and_interlocks_survive_a_cut_after_a_reload() {
     assert_eq!(guest.cpu.time.ticks(), 18);
     assert_eq!(guest.cpu.gpr[18], 0xef00_cdef_89ab_cdef);
     assert_eq!(guest.state_digest(), control.state_digest());
+}
+
+#[test]
+fn transfer_wait_at_a_cut_uses_the_live_successor_and_survives_restore() {
+    const USE: u32 = 0x252a_0001; // addiu t2, t1, 1
+    for (transfer, dependent, result) in [
+        (0x8d09_0000, USE, 0xffff_ffff_8000_0002), // lw t1, 0(t0)
+        (0x9109_0000, USE, 0x81),                  // lbu t1, 0(t0)
+        (0xad09_0000, 0x8d0a_0000, 0xffff_ffff_8000_0081), // sw t1 / lw t2
+        (0xa109_0000, 0x910a_0000, 0x81),          // sb t1 / lbu t2
+    ] {
+        // Put the dependent operation last in a line, first in the
+        // next line, or at a branch target beyond an independent word.
+        for (index, slot) in [(6, false), (7, false), (1, true)] {
+            for wait in [false, true] {
+                let mut code = [0; 10];
+                code[index] = transfer;
+                let successor = if slot {
+                    code[0] = 0x0800_0404; // j 0x80001010
+                    code[2] = if wait { 0 } else { dependent };
+                    4
+                } else {
+                    index + 1
+                };
+                if wait {
+                    code[successor] = dependent;
+                }
+                let mut m = warm(&code);
+                let issues = if slot { 2 } else { 1 };
+                if !slot {
+                    m.cpu.pc = VirtualAddress(ENTRY.0 + index as u64 * 4);
+                }
+                if dependent == USE {
+                    m.cached_data_line(DATA, WORD, Access::Load)
+                        .unwrap()
+                        .write(WORD, &0x8000_0001u32.to_be_bytes());
+                } else {
+                    m.cpu.gpr[9] = 0x8000_0081;
+                }
+                let mut ordinary = copy(&m);
+                let run = m.run_resident::<false>(&budget(issues), 0).unwrap();
+                assert_eq!(run.retired, issues);
+                assert_eq!(m.cpu.time.ticks(), issues);
+                assert_eq!(m.cpu.pc.0, ENTRY.0 + successor as u64 * 4);
+                assert_eq!(m.cpu_stall.unwrap().pending, u32::from(wait));
+                assert_eq!(ordinary.run_integer_ir(budget(issues)).run.retired, issues);
+                assert_eq!(m.state_digest(), ordinary.state_digest());
+
+                let mut resumed = copy(&m);
+                assert_eq!(
+                    resumed.run(budget(1)),
+                    ordinary.run_integer_ir(budget(1)).run
+                );
+                assert_eq!(resumed.cpu.time.ticks(), issues + u64::from(wait) + 1);
+                assert_eq!(resumed.cpu.gpr[10], if wait { result } else { 0 });
+                assert_eq!(resumed.state_digest(), ordinary.state_digest());
+            }
+        }
+    }
+}
+
+#[test]
+fn a_store_before_a_watched_load_leaves_the_fault_to_the_next_issue() {
+    let mut guest = warm(&[
+        0xa109_0000, // sb t1, 0(t0)
+        0x910a_0000, // lbu t2, 0(t0)
+    ]);
+    guest.cpu.gpr[9] = 0x81;
+    guest.cop0.as_mut().unwrap().watch_lo = WORD.0 | 2; // reads only
+    let mut control = copy(&guest);
+    let run = guest.run_resident::<false>(&budget(2), 0).unwrap();
+    assert_eq!(run.retired, 1);
+    assert_eq!(guest.cpu.time.ticks(), 1);
+    assert_eq!(guest.cpu_stall.unwrap().pending, 0);
+    assert_eq!(control.run_integer_ir(budget(1)).run.retired, 1);
+    assert_eq!(guest.state_digest(), control.state_digest());
+
+    let mut resumed = copy(&guest);
+    let report = resumed.run(budget(1));
+    assert_eq!(report.retired, 0);
+    assert_eq!(
+        report.exit,
+        ExecutionExit::WatchpointDelivered {
+            address: DATA,
+            access: Access::Load,
+        }
+    );
+    assert_eq!(report, control.run_integer_ir(budget(1)).run);
+    assert_eq!(resumed.state_digest(), control.state_digest());
 }
 
 #[test]

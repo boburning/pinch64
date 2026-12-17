@@ -55,7 +55,7 @@ impl Dpc {
     pub(super) fn cmd_busy(&self, now: u64) -> bool {
         self.cmd
             .iter()
-            .any(|busy| busy.rise <= now && now < busy.fall)
+            .any(|busy| busy.rise <= now && self.work_pending(busy.fall, now))
     }
 
     /// Whether the host budget holds one more interval.
@@ -72,8 +72,32 @@ impl Dpc {
     }
 
     pub(super) fn retire_cmd(&mut self, now: u64) {
-        while self.cmd.front().is_some_and(|busy| busy.fall <= now) {
+        while self
+            .cmd
+            .front()
+            .is_some_and(|busy| !self.work_pending(busy.fall, now))
+        {
             self.cmd.pop_front();
+        }
+    }
+
+    /// A stall at `now`: CMD_BUSY, if set, never clears, and no later
+    /// command issues.
+    pub(super) fn stall_cmd(&mut self, now: u64) {
+        self.cmd.retain(|busy| busy.rise <= now);
+        if let Some(open) = self.cmd.back_mut().filter(|busy| now < busy.fall) {
+            open.fall = u64::MAX;
+        }
+    }
+
+    pub(super) fn cmd_last_fall(&self) -> u64 {
+        self.cmd.back().map_or(0, |busy| busy.fall)
+    }
+
+    pub(super) fn shift_cmd(&mut self, thaw: super::freeze::Thaw) {
+        for busy in &mut self.cmd {
+            busy.rise = thaw.shift(busy.rise);
+            busy.fall = thaw.shift(busy.fall);
         }
     }
 
@@ -89,7 +113,9 @@ impl Dpc {
 
     /// Whether CMD_BUSY no longer changes after `now`.
     pub(super) fn cmd_idle(&self, now: u64) -> bool {
-        self.cmd.iter().all(|busy| busy.fall <= now)
+        self.cmd
+            .iter()
+            .all(|busy| !self.work_pending(busy.fall, now))
     }
 
     /// What can still change CMD_BUSY after `now`; the same whenever
@@ -100,7 +126,11 @@ impl Dpc {
             return;
         }
         hash.update(b"DPCB\0");
-        for busy in self.cmd.iter().filter(|busy| busy.fall > now) {
+        for busy in self
+            .cmd
+            .iter()
+            .filter(|busy| self.work_pending(busy.fall, now))
+        {
             hash.update(busy.rise.max(now).to_be_bytes());
             hash.update(busy.fall.to_be_bytes());
         }

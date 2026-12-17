@@ -21,6 +21,9 @@
 //! Save hardware on retail cartridge boards, keyed by the header's
 //! three-character game ID at 0x3b. Retail headers do not declare their
 //! save chip, so the board must be recognized.
+//!
+//! `tools/catalog/save_boards.py` reproduces `BOARDS` and the conditional
+//! IDs from a local copy of the pinned ares file.
 
 use crate::cartridge::{
     BANKED_SRAM_BYTES, EEPROM_4K_BYTES, EEPROM_16K_BYTES, SRAM_BYTES, SaveConfiguration,

@@ -27,6 +27,26 @@ const RDRAM_BEAT_BYTES: usize = 8;
 // Interpolate the Accu64 #553–556 first-data to IRQ interval of
 // approximately 1,344 Count over seven gaps. One Count is two ticks.
 const POLL_BEAT_TICKS: u64 = 384;
+
+/// CPU ticks from a timed WR64B store until SI busy clears and raw MI.SI
+/// rises. Accu64 1feb217 docs/qualification/si.md brackets WR64B issue to
+/// raw MI.SI at 2,294..2,410 Count (#589, L1438), 2,300..2,938 (#585 WRITE)
+/// and 2,317..3,129 (#585 STATUS, L213-215), with busy and IRQ coinciding.
+/// The common range is 4,634..4,820 ticks. Use 2,350 Count, which pinned
+/// Mupen64Plus (2,348..2,355) and ares (2,367..2,394) also bracket.
+const UPLOAD_IRQ_TICKS: u64 = 4_700;
+
+/// CPU ticks from the start of a timed upload until the PIF releases PIF RAM
+/// reads and a further upload. In the same captures a fresh LW issued just
+/// after ACK returns 4,121..4,248 Count after the offer (si.md L511-516).
+/// Less the model's settled PIF RAM load of 2,000 ticks, the release lies at
+/// 6,242..6,496 ticks. n64-systembench averages 4,065 RCP cycles (6,098
+/// ticks) per upload over ten back-to-back runs timed to busy clear, less
+/// the fastest (the first) and the slowest. Each later upload is issued roughly
+/// 120..300 ticks after the previous busy clear, which puts the release at
+/// 6,218..6,398 ticks. Use 6,320, in both ranges. No capture times a WR4B
+/// before a WR64B, so a WR4B hold does not delay an upload.
+const UPLOAD_HOLD_TICKS: u64 = 6_320;
 const LAST_BEAT: usize = PIF_BYTES / RDRAM_BEAT_BYTES - 1;
 const CONFIGURE_JOYBUS: u8 = 1;
 const CIC_CHALLENGE: u8 = 2;
@@ -153,6 +173,8 @@ struct CartridgeJoybus {
     word_write: Option<WordWrite>,
     // A direct RAM read can still be held after WR4B idle and IRQ.
     direct_read_ready: Option<u64>,
+    // After a timed upload's IRQ the PIF holds a further upload until this tick.
+    upload_hold: Option<u64>,
     awaiting_boot_termination: bool,
     // A CIC-NUS-6105/7105 answers the PIF challenge command.
     x105_challenge: bool,
@@ -766,6 +788,10 @@ impl Si {
             output.extend(b"SR4B\0");
             output.extend(ready.to_be_bytes());
         }
+        if let Some(hold) = cartridge.upload_hold {
+            output.extend(b"SUPH\0");
+            output.extend(hold.to_be_bytes());
+        }
         if let Some(beat) = self
             .pending
             .as_ref()
@@ -946,6 +972,9 @@ impl Si {
             let Some(ready) = time.ticks().checked_add(4096) else {
                 return false;
             };
+            // WR4B is refused while an upload is busy, so this hold always
+            // outlasts an upload's.
+            debug_assert!(cartridge.direct_read_ready.is_none_or(|held| held <= ready));
             cartridge.direct_read_ready = Some(ready);
         }
         cartridge.word_write = Some(WordWrite {
@@ -1003,13 +1032,27 @@ impl Si {
                     return false;
                 }
                 self.pending = if register == 0x10 {
-                    // n64-systembench's PIF RAM upload takes 4065 RCP cycles
-                    // to busy-clear. Round up to the next CPU clock.
-                    let ticks = if timed { (4065_u64 * 3).div_ceil(2) } else { 2 };
-                    let Some(due) = time.ticks().checked_add(ticks).map(GuestTime::from_ticks)
+                    // A timed upload starts once the PIF has finished with
+                    // the previous one, clears busy and raises MI.SI after
+                    // its transfer, and holds the PIF until a later point.
+                    let (begin, irq, hold) = if timed {
+                        let held = match &self.joybus {
+                            Joybus::Cartridge(cartridge) => cartridge.upload_hold,
+                            Joybus::Diagnostic => None,
+                        };
+                        (
+                            time.ticks().max(held.unwrap_or(0)),
+                            UPLOAD_IRQ_TICKS,
+                            UPLOAD_HOLD_TICKS,
+                        )
+                    } else {
+                        (time.ticks(), 2, 2)
+                    };
+                    let (Some(due), Some(hold)) = (begin.checked_add(irq), begin.checked_add(hold))
                     else {
                         return false;
                     };
+                    let due = GuestTime::from_ticks(due);
                     let mut bytes = [0; PIF_BYTES];
                     let (beats, _) = bytes.as_chunks_mut::<RDRAM_BEAT_BYTES>();
                     for (index, beat) in beats.iter_mut().enumerate() {
@@ -1026,10 +1069,18 @@ impl Si {
                                 && bytes[..3] == [1, 4, 1]
                                 && bytes[7] == 0xfe
                         }
+                        // Preparation counts from the IRQ, as the captures
+                        // that fit it measure from raw MI.SI.
                         Joybus::Cartridge(cartridge) => cartridge.begin_upload(&bytes, due, timed),
                     };
                     if !supported {
                         return false;
+                    }
+                    if timed && let Joybus::Cartridge(cartridge) = &mut self.joybus {
+                        // An earlier WR4B was accepted no later than this
+                        // store, so this hold outlasts its hold.
+                        cartridge.direct_read_ready = Some(hold);
+                        cartridge.upload_hold = Some(hold);
                     }
                     Some(Transfer {
                         due,
@@ -1061,6 +1112,7 @@ impl Si {
             && (cartridge
                 .direct_read_ready
                 .is_some_and(|end| end <= time.ticks())
+                || cartridge.upload_hold.is_some_and(|end| end <= time.ticks())
                 || cartridge
                     .joybus_ready
                     .is_some_and(|end| end <= time.ticks())
@@ -1088,6 +1140,7 @@ impl Si {
             for due in [
                 cartridge.joybus_ready,
                 cartridge.direct_read_ready,
+                cartridge.upload_hold,
                 cartridge.eeprom.as_ref().and_then(Eeprom::next_due),
                 cartridge.word_write.as_ref().map(|write| write.due.ticks()),
             ]
@@ -1116,6 +1169,7 @@ impl Si {
             cartridge
                 .direct_read_ready
                 .take_if(|end| *end <= time.ticks());
+            cartridge.upload_hold.take_if(|end| *end <= time.ticks());
             cartridge.joybus_ready.take_if(|end| *end <= time.ticks());
             if let Some(eeprom) = &mut cartridge.eeprom {
                 eeprom.advance(time);
@@ -1530,7 +1584,7 @@ impl Si {
 
 #[cfg(test)]
 mod tests {
-    use super::{GuestTime, RdramMap, Si};
+    use super::{GuestTime, RdramMap, Si, UPLOAD_IRQ_TICKS};
     use crate::m1::codec::Reader;
 
     #[test]
@@ -1612,47 +1666,157 @@ mod tests {
         let at = GuestTime::from_ticks;
         // Prime an acknowledged frame so the read can fail only on busy.
         assert!(si.write(0x10, 0x7c0, at(0), &ram, layout, true));
-        si.advance(at(6098), &mut ram, None, layout);
-        assert!(si.write(0x18, 0, at(6099), &ram, layout, true));
-        assert!(si.clone().write(4, 0x7c0, at(6100), &ram, layout, true));
+        si.advance(at(6320), &mut ram, None, layout);
+        assert!(si.write(0x18, 0, at(6321), &ram, layout, true));
+        assert!(si.clone().write(4, 0x7c0, at(6322), &ram, layout, true));
 
-        assert!(si.write(0, 0, at(6100), &ram, layout, true));
+        assert!(si.write(0, 0, at(6322), &ram, layout, true));
         ram[0] = 0x42;
-        assert!(si.write(0x10, 0x7c0, at(6100), &ram, layout, true));
+        assert!(si.write(0x10, 0x7c0, at(6322), &ram, layout, true));
         ram[0] = 0x99;
-        // 4065 RCP cycles at 62.5 MHz span 6097.5 CPU ticks at 93.75 MHz.
-        assert_eq!(si.next_due(), Some(12198));
-        si.advance(at(12197), &mut ram, None, layout);
+        // The previous upload's hold ended at 6,320, so this one starts at
+        // its store and clears busy 4,700 ticks later.
+        assert_eq!(si.next_due(), Some(11022));
+        si.advance(at(11021), &mut ram, None, layout);
         assert_eq!(si.read(0x18), Some(1));
         assert_eq!(si.pif.unwrap()[0], 0);
         assert_eq!(si.read(0), Some(0));
         // Unsupported PIF targets still fail without latching an error.
-        assert!(!si.write(0x10, 0x1fc0_0000, at(12197), &ram, layout, true));
+        assert!(!si.write(0x10, 0x1fc0_0000, at(11021), &ram, layout, true));
         assert_eq!(si.read(0x18), Some(1));
         // Neither strobe on the last busy tick can sample RAM again.
         for register in [4, 0x10] {
             let mut overlap = si.clone();
             assert!(overlap.requested_span(register, 0x7c0, true).is_none());
-            assert!(overlap.write(register, 0x7c0, at(12197), &ram, layout, true));
+            assert!(overlap.write(register, 0x7c0, at(11021), &ram, layout, true));
             assert_eq!(overlap.read(0x18), Some(9));
-            overlap.advance(at(12198), &mut ram, None, layout);
+            overlap.advance(at(11022), &mut ram, None, layout);
             assert_eq!(overlap.read(0x18), Some(0x1008));
             assert_eq!(overlap.pif.unwrap()[0], 0x42);
             assert_eq!(overlap.read(0), Some(56));
-            assert_eq!(overlap.next_due(), None);
+            // The hold still ends 6,320 ticks after the upload's start.
+            assert_eq!(overlap.next_due(), Some(12642));
         }
         let mut restored = si.clone();
         for pending in [&mut si, &mut restored] {
-            pending.advance(at(12198), &mut ram, None, layout);
+            pending.advance(at(11022), &mut ram, None, layout);
             assert_eq!(pending.read(0x18), Some(0x1000));
             assert_eq!(pending.pif.unwrap()[0], 0x42);
             assert_eq!(pending.read(0), Some(56));
-            assert_eq!(pending.next_due(), None);
-            assert!(pending.write(0x18, 0, at(12199), &ram, layout, true));
-            pending.advance(at(12200), &mut ram, None, layout);
+            assert_eq!(pending.next_due(), Some(12642));
+            assert!(pending.write(0x18, 0, at(11023), &ram, layout, true));
+            pending.advance(at(11024), &mut ram, None, layout);
             assert_eq!(pending.read(0x18), Some(0));
-            assert!(pending.write(4, 0x7c0, at(12200), &ram, layout, true));
+            assert!(pending.write(4, 0x7c0, at(11024), &ram, layout, true));
         }
+    }
+
+    #[test]
+    fn a_timed_upload_raises_its_irq_before_the_pif_hold_and_the_next_one_waits() {
+        use crate::PhysicalAddress;
+        // Accu64 1feb217 si.md: WR64B issue to raw MI.SI 2,317..2,410 Count
+        // where its captures intersect, and a fresh LW issued after ACK
+        // returns 4,121..4,248 Count after the offer.
+        assert!((2_317..=2_410).contains(&(super::UPLOAD_IRQ_TICKS / 2)));
+        let mut si = Si::cartridge(None);
+        let mut ram = [0; 128];
+        ram[4..8].copy_from_slice(&0x2468_ace0_u32.to_be_bytes());
+        let layout = RdramMap::Linear(ram.len());
+        let at = GuestTime::from_ticks;
+        assert!(si.write(0x10, 0x7c0, at(100), &ram, layout, true));
+        assert_eq!(si.next_due(), Some(4800));
+        si.advance(at(4799), &mut ram, None, layout);
+        assert_eq!(si.read(0x18), Some(1));
+        si.advance(at(4800), &mut ram, None, layout);
+        assert_eq!(si.read(0x18), Some(0x1000));
+        assert_eq!(si.next_due(), Some(6420));
+        // ACK about 20 Count after the IRQ, then the LW 22..25 Count later.
+        assert!(si.write(0x18, 0, at(4840), &ram, layout, true));
+        let word = PhysicalAddress(super::PIF_RAM_ADDRESS + 4);
+        let issue = 4_888;
+        let (value, wait) = si.read_pif_word(word, at(issue), true).unwrap();
+        assert_eq!(value, 0x2468_ace0);
+        let load = u64::from(crate::cpu_stall::PIF_RAM_LOAD) + 1;
+        let returned = issue + u64::from(wait) + load - 100;
+        assert!((4_121..=4_248).contains(&(returned / 2)), "{returned}");
+        // Issued during the hold, the next upload starts when it ends.
+        // n64-systembench issues each later upload about 120..300 ticks
+        // after the busy clear and averages 6,098 ticks to the next one.
+        let busy = |gap: u64| {
+            let mut next = si.clone();
+            assert!(next.write(0x10, 0x7c0, at(4800 + gap), &ram, layout, true));
+            next.next_due().unwrap() - (4800 + gap)
+        };
+        assert!(busy(300) <= 6_098 && 6_098 <= busy(120));
+        assert!(si.write(0x10, 0x7c0, at(4820), &ram, layout, true));
+        assert_eq!(si.read(0x18), Some(1));
+        assert_eq!(si.next_due(), Some(6420 + 4700));
+        si.advance(at(11119), &mut ram, None, layout);
+        assert_eq!(si.read(0x18), Some(1));
+        si.advance(at(11120), &mut ram, None, layout);
+        assert_eq!(si.read(0x18), Some(0x1000));
+        assert_eq!(si.next_due(), Some(6420 + 6320));
+        // An untimed upload keeps its two-tick diagnostic transfer.
+        let mut untimed = Si::cartridge(None);
+        assert!(untimed.write(0x10, 0x7c0, at(0), &ram, layout, false));
+        assert_eq!(untimed.next_due(), Some(2));
+    }
+
+    #[test]
+    fn a_wr4b_during_the_upload_hold_leaves_the_upload_hold_alone() {
+        let mut si = Si::cartridge(None);
+        let mut ram = [0; 128];
+        let layout = RdramMap::Linear(ram.len());
+        let at = GuestTime::from_ticks;
+        let encode = |si: &Si| {
+            let mut bytes = Vec::new();
+            si.encode_cartridge(&mut bytes);
+            bytes
+        };
+        let has = |bytes: &[u8], tag: &[u8]| bytes.windows(tag.len()).any(|w| w == tag);
+        assert!(si.write(0x10, 0x7c0, at(0), &ram, layout, true));
+        si.advance(at(4700), &mut ram, None, layout);
+        assert!(si.write(0x18, 0, at(4701), &ram, layout, true));
+        let word = crate::PhysicalAddress(super::PIF_RAM_ADDRESS + 4);
+        assert!(si.write_pif_word(word, 0x1357, at(4800), true));
+        assert_eq!(si.next_due(), Some(6320));
+        assert!(has(&encode(&si), b"SUPH\0"));
+        si.advance(at(6320), &mut ram, None, layout);
+        let super::Joybus::Cartridge(cartridge) = &si.joybus else {
+            unreachable!()
+        };
+        assert_eq!(cartridge.upload_hold, None);
+        assert_eq!(cartridge.direct_read_ready, Some(4800 + 4096));
+        let held = encode(&si);
+        assert!(has(&held, b"SR4B\0") && !has(&held, b"SUPH\0"));
+        si.advance(at(7000), &mut ram, None, layout);
+        assert!(si.write(0x18, 0, at(7001), &ram, layout, true));
+        assert!(si.write(0x10, 0x7c0, at(7100), &ram, layout, true));
+        assert_eq!(si.next_due(), Some(7100 + 4700));
+    }
+
+    #[test]
+    fn a_wr4b_hold_delays_reads_but_not_a_following_upload() {
+        let mut si = Si::cartridge(None);
+        let mut ram = [0; 128];
+        let layout = RdramMap::Linear(ram.len());
+        let at = GuestTime::from_ticks;
+        // Prime PIF RAM so the word store is accepted.
+        assert!(si.write(0x10, 0x7c0, at(0), &ram, layout, true));
+        si.advance(at(6320), &mut ram, None, layout);
+        assert!(si.write(0x18, 0, at(6321), &ram, layout, true));
+        let word = crate::PhysicalAddress(super::PIF_RAM_ADDRESS + 4);
+        assert!(si.write_pif_word(word, 0x1357, at(6400), true));
+        si.advance(at(6400 + 2_200), &mut ram, None, layout);
+        assert!(si.write(0x18, 0, at(8601), &ram, layout, true));
+        // The read hold lasts to 6,400 + 4,096; the upload starts at once.
+        assert!(si.write(0x10, 0x7c0, at(8700), &ram, layout, true));
+        assert_eq!(si.next_due(), Some(8700 + 4700));
+        let super::Joybus::Cartridge(cartridge) = &si.joybus else {
+            unreachable!()
+        };
+        assert_eq!(cartridge.upload_hold, Some(8700 + 6320));
+        assert_eq!(cartridge.direct_read_ready, Some(8700 + 6320));
     }
 
     #[test]
@@ -1674,22 +1838,33 @@ mod tests {
         let word = PhysicalAddress(super::PIF_RAM_ADDRESS + 4);
         assert_eq!(
             si.read_pif_word(word, at(150), true),
-            Some((0x1234_5678, 5948))
+            Some((0x1234_5678, 6170))
         );
         let control = PhysicalAddress(super::PIF_RAM_ADDRESS + 60);
-        assert_eq!(si.read_pif_word(control, at(6097), true), Some((0, 1)));
+        assert_eq!(si.read_pif_word(control, at(4699), true), Some((0, 1621)));
         assert_eq!(si.pif, None);
         assert_eq!(si.read(0x18), Some(9));
-        assert_eq!(si.next_due(), Some(6098));
+        assert_eq!(si.next_due(), Some(4700));
         assert_eq!(si.last_poll(0), None);
-        si.advance(at(6098), &mut ram, None, layout);
+        // Busy clears and MI.SI rises at 4,700 ticks, but the PIF still
+        // holds direct reads until 6,320.
+        si.advance(at(4700), &mut ram, None, layout);
         assert_eq!(si.read(0), Some(56));
         assert_eq!(si.read(0x18), Some(0x1008));
         assert_eq!(
-            si.read_pif_word(word, at(6098), true),
+            si.read_pif_word(word, at(4700), true),
+            Some((0x1234_5678, 1620))
+        );
+        assert_eq!(si.read_pif_word(control, at(6319), true), Some((0, 1)));
+        assert_eq!(si.next_due(), Some(6320));
+        si.advance(at(6320), &mut ram, None, layout);
+        // Preparation runs from the IRQ.
+        assert_eq!(si.next_due(), Some(4700 + 48_400));
+        assert_eq!(
+            si.read_pif_word(word, at(6320), true),
             Some((0x1234_5678, 0))
         );
-        assert!(si.write(0x18, 0, at(6099), &ram, layout, true));
+        assert!(si.write(0x18, 0, at(6321), &ram, layout, true));
         si.advance(at(200_000), &mut ram, None, layout);
         assert_eq!(si.read(0x18), Some(8));
         assert_eq!(si.last_poll(0), None);
@@ -1844,28 +2019,28 @@ mod tests {
         ram[..8].copy_from_slice(&[1, 4, 1, 0, 0, 0, 0, 0xfe]);
         ram[63] = 1;
         assert!(si.write(0x10, 0x7c0, at(0), &ram, layout, true));
-        si.advance(at(6098), &mut ram, None, layout);
-        assert!(si.write(0x18, 0, at(6099), &ram, layout, true));
+        si.advance(at(6320), &mut ram, None, layout);
+        assert!(si.write(0x18, 0, at(6321), &ram, layout, true));
         let mut edited = si.clone();
         // Even writing the same word leaves the full-upload timing cohort.
         assert!(edited.write_pif_word(
             crate::PhysicalAddress(super::PIF_RAM_ADDRESS),
             0x0104_0100,
-            at(6100),
+            at(6322),
             false
         ));
-        edited.advance(at(6102), &mut ram, None, layout);
-        assert!(edited.write(0x18, 0, at(6103), &ram, layout, true));
+        edited.advance(at(6324), &mut ram, None, layout);
+        assert!(edited.write(0x18, 0, at(6325), &ram, layout, true));
         assert_eq!(edited.next_due(), None);
         let encode = |si: &Si| {
             let mut bytes = Vec::new();
             si.encode_cartridge(&mut bytes);
             bytes
         };
-        assert_eq!(si.next_due(), Some(54_498));
-        si.advance(at(54_497), &mut ram, None, layout);
+        assert_eq!(si.next_due(), Some(53_100));
+        si.advance(at(53_099), &mut ram, None, layout);
         assert_ne!(encode(&si), encode(&edited));
-        si.advance(at(54_498), &mut ram, None, layout);
+        si.advance(at(53_100), &mut ram, None, layout);
         assert_eq!(si.next_due(), None);
         assert!(!si.interrupt_pending());
         assert_eq!(encode(&si), encode(&edited));
@@ -1886,15 +2061,34 @@ mod tests {
         ram[64..].fill(0xa5);
         assert!(si.write(0, 0, at(upload_at), &ram, layout, timed));
         assert!(si.write(0x10, 0x7c0, at(upload_at), &ram, layout, timed));
-        let upload_due = upload_at + if timed { 6_098 } else { 2 };
+        let upload_due = upload_at + if timed { UPLOAD_IRQ_TICKS } else { 2 };
         si.advance(at(upload_due), &mut ram, None, layout);
         assert!(si.write(0x18, 0, at(upload_due + 1), &ram, layout, timed));
         assert!(si.write(0, 64, at(read_at), &ram, layout, timed));
         assert!(si.write(4, 0x7c0, at(read_at), &ram, layout, timed));
+        if timed {
+            end_upload_hold(si, &mut ram);
+        }
         assert_eq!(si.read(0x18), Some(1));
         assert!(!si.interrupt_pending());
         assert_eq!(&ram[64..], &[0xa5; 64]);
         ram
+    }
+
+    /// Run past the PIF's post-upload hold, which only delays direct reads,
+    /// so that the next deadline is the transfer's.
+    pub(super) fn end_upload_hold(si: &mut Si, ram: &mut [u8]) {
+        let super::Joybus::Cartridge(cartridge) = &si.joybus else {
+            return;
+        };
+        let transfer = si.pending.as_ref().map(|transfer| transfer.due.ticks());
+        if let Some(hold) = cartridge
+            .direct_read_ready
+            .filter(|&hold| transfer.is_none_or(|due| hold < due))
+        {
+            let layout = RdramMap::Linear(ram.len());
+            si.advance(GuestTime::from_ticks(hold), ram, None, layout);
+        }
     }
 
     pub(super) fn complete_reply(si: &mut Si, ram: &mut [u8; 128], due: u64, reply: &[u8]) {
@@ -1922,7 +2116,7 @@ mod tests {
             let layout = RdramMap::Linear(ram.len());
             let at = GuestTime::from_ticks;
             let due = if timed {
-                6_098 + 25_050 + 35_500
+                UPLOAD_IRQ_TICKS + 25_050 + 35_500
             } else {
                 6_102
             };
@@ -1959,7 +2153,7 @@ mod tests {
             complete_reply(
                 &mut si,
                 &mut ram,
-                6_098 + 25_050 + 35_500,
+                UPLOAD_IRQ_TICKS + 25_050 + 35_500,
                 &[0, 0, 0, 0, 1, 3, 0, 0, id, 0, 0xfe],
             );
             assert_eq!(si.next_due(), None);
@@ -2007,7 +2201,7 @@ mod tests {
         ] {
             for (gap, observed) in [400, 8_275, 30_720].into_iter().zip(observations) {
                 let mut si = Si::cartridge(Some(vec![0; 512].into_boxed_slice()));
-                let read = 6_098 + 2 * gap;
+                let read = UPLOAD_IRQ_TICKS + 2 * gap;
                 let mut ram = issue_reply(&mut si, request, 0, read, true);
                 let end = si.next_due().unwrap();
                 assert!(observed.contains(&((end - read) / 2)));
@@ -2038,10 +2232,10 @@ mod tests {
             (49_195, 77_715..=77_806, 28_527..=28_606),
         ] {
             let mut si = Si::cartridge(Some(vec![0; 512].into_boxed_slice()));
-            let read = 6_098 + 2 * gap;
+            let read = UPLOAD_IRQ_TICKS + 2 * gap;
             let mut ram = issue_reply(&mut si, &request, 0, read, true);
             let end = si.next_due().unwrap();
-            assert!(from_upload.contains(&((end - 6_098) / 2)));
+            assert!(from_upload.contains(&((end - UPLOAD_IRQ_TICKS) / 2)));
             assert!(from_read.contains(&((end - read) / 2)));
             complete_reply(&mut si, &mut ram, end, &request);
             assert_eq!(si.next_due(), Some(read + 562_500));
@@ -2072,7 +2266,12 @@ mod tests {
             let mut restored = si.clone();
             for pending in [&mut si, &mut restored] {
                 let mut ram = ram;
-                complete_reply(pending, &mut ram, 6_098 + 25_050 + 57_100, &accepted);
+                complete_reply(
+                    pending,
+                    &mut ram,
+                    UPLOAD_IRQ_TICKS + 25_050 + 57_100,
+                    &accepted,
+                );
                 assert!(pending.eeprom_programming());
                 assert_eq!(pending.next_due(), Some(program_due));
 
@@ -2104,7 +2303,7 @@ mod tests {
                 complete_reply(
                     pending,
                     &mut ram,
-                    program_due - 7_000 + 6_098 + 25_050 + 57_100,
+                    program_due - 7_000 + UPLOAD_IRQ_TICKS + 25_050 + 57_100,
                     &busy_reply,
                 );
                 assert_eq!(pending.next_due(), None);
@@ -2125,7 +2324,7 @@ mod tests {
         let write = [10, 1, 5, 0xff, 1, 2, 3, 4, 5, 6, 7, 8, 0xaa, 0xfe];
         let read_at = 10_000;
         for (capacity, prefix, reply_due) in [
-            (512, &[0; 4][..], 6_098 + 25_050 + 57_100),
+            (512, &[0; 4][..], UPLOAD_IRQ_TICKS + 25_050 + 57_100),
             (2048, &[1, 3, 0, 0xaa, 0xaa, 0xaa, 0, 0, 0][..], read_at + 2),
         ] {
             let initial = vec![0x52; capacity];
@@ -2188,8 +2387,8 @@ mod tests {
         ];
         for (timed, attached, frame, reply) in cases {
             let mut si = Si::cartridge(attached.then(|| vec![0xff; 512].into_boxed_slice()));
-            let mut ram = issue_reply(&mut si, frame, 0, 6_100, timed);
-            complete_reply(&mut si, &mut ram, 6_102, reply);
+            let mut ram = issue_reply(&mut si, frame, 0, 6_400, timed);
+            complete_reply(&mut si, &mut ram, 6_402, reply);
             assert_eq!(si.next_due(), None);
         }
     }

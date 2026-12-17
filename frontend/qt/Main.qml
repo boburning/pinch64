@@ -743,7 +743,7 @@ ApplicationWindow {
                         ? qsTr("The stored card is incomplete. Pinch64 will keep its remaining bytes in the card’s history folder before restoring the whole card for all games. Your selected copy stays in place.")
                         : recoveryConfirmDialog.restoringCard
                         ? qsTr("This restores the entire Controller Pak, including saves for every game on it. If the copies differ, Pinch64 will keep the stored card as a previous copy. Your selected copy stays in place.")
-                        : qsTr("If the saves differ, Pinch64 will keep the stored save as a previous copy. Your selected copy stays in place.")
+                        : qsTr("If the saves differ, Pinch64 keeps the stored save in history. This import leaves your selected copy in place. Later saves can remove files from history.\n\nTo keep both, cancel now. Use Open paused… for this game, then Copy saves… before importing. After importing a .raw from history, use Open paused… and Copy saves… again before playing.")
                     color: Theme.text
                     wrapMode: Text.Wrap
                     Accessible.role: Accessible.Paragraph
@@ -1266,6 +1266,8 @@ ApplicationWindow {
             if (window.home && (focused === createCardButton || focused === importCardButton || focused === restoreCardButton)
                     && setupMessage.visible)
                 window.revealScrollItem(homeView, setupMessage)
+            if (window.home && focused === importSaveButton)
+                window.revealScrollItem(homeView, importSaveHint)
             if (window.home && [openButton, gameSetupButton, expansionPak, disconnectPause, slot1.mode, slot1.control, slot2.mode, slot2.control,
                                 slot3.mode, slot3.control, slot4.mode, slot4.control, saveSetupButton, resetSetupButton, clearControllerOverridesButton, restoreCardButton, importCardButton, createCardButton, importSaveButton, openPausedButton, openBufferedButton, homeDiagnosticButton].includes(focused))
                 window.revealScrollItem(homeView, focused)
@@ -1540,13 +1542,21 @@ ApplicationWindow {
                                         Qt.callLater(window.revealScrollItem, homeView, setupMessage)
                                     }
                                 }
+                                Basic.Label {
+                                    id: importSaveHint
+                                    objectName: "importSaveHint"
+                                    width: parent.width
+                                    text: qsTr("Cartridge import creates a missing save when you choose the game. It asks before replacing a stored save.")
+                                    color: Theme.secondary
+                                    wrapMode: Text.WordWrap
+                                }
                                 HomeButton {
                                     id: importSaveButton
                                     width: Math.min(implicitWidth, parent.width)
                                     wrapMode: Text.Wrap
                                     objectName: "importSaveButton"
                                     text: qsTr("Import cartridge save…")
-                                    Accessible.description: qsTr("Choose a completed copy or a previous cartridge save, then the matching game. Pinch64 asks before replacing a stored save.")
+                                    Accessible.description: qsTr("Choose a completed copy or a previous cartridge save, then the matching game. %1").arg(importSaveHint.text)
                                     enabled: window.canOpen
                                     onClicked: {
                                         window.setupFeedback = ""
@@ -1659,6 +1669,9 @@ ApplicationWindow {
     readonly property string memoryWarning: player.expansionConflict
         ? qsTr("This game requires the Expansion Pak. End the session, choose Auto in Game setup and reopen the game.") : ""
 
+    readonly property string speedLimitNote:
+        qsTr("Running below full speed. Pinch64 has no picture setting to change.")
+
     footer: Label {
         objectName: "playStatus"
         visible: !window.home && !window.paused
@@ -1678,6 +1691,7 @@ ApplicationWindow {
             : !window.fullscreen && window.player.missingGamepads ? qsTr("Gamepad disconnected · Esc, then Controllers to reconnect")
             : window.player.missingSaveCard
                 ? qsTr("Saving needs a Controller Pak on controller %1. Pause for setup.").arg(window.player.missingSaveCard)
+            : !window.fullscreen && window.player.speedLimited ? window.speedLimitNote
             : ""
         // Fullscreen visibility and the warning can change in the same update.
         // Let the bindings settle and leave paused recovery to the dialog.
@@ -1790,6 +1804,17 @@ ApplicationWindow {
                             : pak === PlayerModel.RumblePak ? qsTr(" · Rumble Pak on controller %1").arg(index + 1) : "").join("")
                         + (window.memoryWarning ? "\n" + window.memoryWarning : "")
                         + (window.cardSetup ? "\n" + window.cardSetup : "")
+                    color: Theme.secondary
+                    wrapMode: Text.WordWrap
+                    Accessible.role: Accessible.Paragraph
+                }
+                Label {
+                    objectName: "pictureQuality"
+                    Layout.fillWidth: true
+                    text: qsTr("Picture: native resolution, the only available setting")
+                        + (window.player.speedLimited
+                            ? "\n" + qsTr("Before pausing, the game was running below full speed. Pinch64 has no picture setting to change.")
+                            : "")
                     color: Theme.secondary
                     wrapMode: Text.WordWrap
                     Accessible.role: Accessible.Paragraph
@@ -1911,6 +1936,12 @@ ApplicationWindow {
                                 progressDialog.invoker = returnButton
                                 progressDialog.confirmEnd(false)
                             } else {
+                                // A fast refusal can finish between polls. Keep
+                                // Space on Retry whether or not we observed busy.
+                                if (window.player.saveBlocked) {
+                                    window.focusRestoreTarget = returnButton
+                                    window.requestFocusRestore()
+                                }
                                 window.player.endSession()
                             }
                         }

@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use super::tests::{complete_reply, issue_reply};
+use super::tests::{complete_reply, end_upload_hold, issue_reply};
 use super::{ControllerState, GuestTime, RdramMap, Si};
 
-const TIMED_UPLOAD_DONE: u64 = 6_098;
+const TIMED_UPLOAD_DONE: u64 = super::UPLOAD_IRQ_TICKS;
 const BURST_TICKS: u64 = 384;
 const FIRST_BURST_TO_IRQ: u64 = 7 * BURST_TICKS;
 const PAD_SLOT: [u8; 8] = [0xff, 1, 4, 1, 0x31, 0x3a, 0x43, 0x4c];
@@ -340,10 +340,10 @@ fn skipped_second_handshake_keeps_first_port_preparation() {
     let request = [
         1, 4, 1, 0xaa, 0xaa, 0xaa, 0xaa, 0x81, 4, 1, 1, 2, 3, 4, 0xfe,
     ];
-    let mut ram = issue_reply(&mut si, &request, 0, 6100, true);
+    let mut ram = issue_reply(&mut si, &request, 0, TIMED_UPLOAD_DONE + 2, true);
     let mut reply = request;
     reply[3..7].fill(0);
-    complete_poll(&mut si, &mut ram, 93_498, &reply);
+    complete_poll(&mut si, &mut ram, TIMED_UPLOAD_DONE + 87_400, &reply);
 }
 
 #[test]
@@ -513,6 +513,7 @@ fn busy_reads_preserve_destinations_and_the_implicit_cursor() {
             assert!(si.write(0, A, at(read_at), &ram, layout, true));
             assert!(si.requested_span(4, 0x7c0, true).is_some());
             assert!(si.write(4, 0x7c0, at(read_at), &ram, layout, true));
+            end_upload_hold(&mut si, &mut ram);
             assert_eq!(si.next_due(), Some(first));
 
             let attempt = if published == 0 {

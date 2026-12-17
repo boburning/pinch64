@@ -1,0 +1,12 @@
+{
+  "SessionStart": null,
+  "PreCompact": null,
+  "PostCompact": null,
+  "Interrupt": null,
+  "SessionEnd": null,
+  "SubagentStart": null,
+  "SubagentStop": null,
+  "Stop": null,
+  "PostToolUse": "^(Bash|apply_patch)$",
+  "PreToolUse": "^(Bash|apply_patch)$"
+}

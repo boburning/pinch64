@@ -69,6 +69,7 @@ pub use machine::{
     CpuObservation, DelaySlot, ExceptionRegisters, GuestTime, Machine, PhysicalAddress,
     VirtualAddress,
 };
+pub use rdp_footprint::rdp_texture_load_span;
 #[cfg(feature = "rdp-output-window")]
 pub use reference::RdpDrawProgress;
 

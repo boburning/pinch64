@@ -80,6 +80,20 @@ struct PinchPacingHealth {
     std::uint64_t requestedWaitNs;
     std::uint64_t elapsedWaitNs;
 };
+struct PinchWorkerRun {
+    std::uint64_t requests;
+    std::uint64_t workOverPeriod;
+    std::uint64_t workOverTwoPeriods;
+    std::uint64_t workOverFourPeriods;
+    std::uint64_t maxWorkNs;
+    std::uint64_t maxWorkRequest;
+    std::uint64_t lateRequests;
+    std::uint64_t lateBursts;
+    std::uint64_t consecutiveLate;
+    std::uint64_t longestLateBurst;
+    std::uint64_t maxLateNs;
+    std::uint64_t maxLateRequest;
+};
 struct PinchInputSampling {
     std::uint64_t samples;
     std::uint64_t superseded;
@@ -131,6 +145,7 @@ struct PinchView {
     bool audioUnavailable;
     PinchAudioHealth audioHealth;
     PinchPacingHealth pacingHealth;
+    PinchWorkerRun workerRun;
     bool inputDigestEnabled;
     std::uint8_t inputDigest[32];
     PinchInputSampling keyboardSampling;

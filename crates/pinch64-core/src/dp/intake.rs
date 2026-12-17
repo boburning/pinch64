@@ -139,14 +139,13 @@ impl Dpc {
         now: u64,
         work: &texture::Transfer,
         cursor: u32,
+        intake_free: u64,
     ) -> Option<Schedule> {
         let mut added = Vec::new();
-        let mut free = self.intake_free.max(now);
-        let mut used = if self.intake_free > now {
-            self.intake_used
-        } else {
-            0
-        };
+        // Held command work keeps its group, however late the write.
+        let held = intake_free > self.work_now(now);
+        let mut free = intake_free.max(now);
+        let mut used = if held { self.intake_used } else { 0 };
         // Only advance past the last arrival when another address really
         // needs to be shown. The last tick itself is a valid arrival.
         let mut last = self
@@ -222,6 +221,12 @@ impl Dpc {
                 doublewords: 0,
             });
         }
+        // Without a fetch the group is unchanged, also when FREEZE holds the
+        // commands that will release it.
+        if fetched.is_empty() {
+            free = intake_free;
+            used = if held { self.intake_used } else { 0 };
+        }
         let cmd = match first_arrival.zip(framed_arrival) {
             Some((first, framed)) => Some(command::busy(first, framed, work.cmd_through)?),
             None => None,
@@ -269,7 +274,7 @@ impl Dpc {
     pub(super) fn intake_room(&self, doublewords: usize, transfers: usize, now: u64) -> bool {
         let pending = self.intakes.len() - self.retired(now);
         // The first fetch may have less than a full group left.
-        let used = if pending == 0 && self.intake_free > now {
+        let used = if pending == 0 && self.intake_free > self.work_now(now) {
             usize::from(self.intake_used)
         } else {
             0
@@ -280,7 +285,7 @@ impl Dpc {
 
     /// Whether CURRENT no longer changes after `now`.
     pub(super) fn intake_idle(&self, now: u64) -> bool {
-        self.retired(now) == self.intakes.len() && self.intake_free <= now
+        self.retired(now) == self.intakes.len() && self.intake_free <= self.work_now(now)
     }
 
     /// How many leading intakes no longer change CURRENT at `now`: each is
@@ -297,7 +302,7 @@ impl Dpc {
 
     /// Forgets intakes that no longer change CURRENT at `now`.
     pub(super) fn retire_intakes(&mut self, now: u64) {
-        if self.intake_free <= now {
+        if self.intake_free <= self.work_now(now) {
             self.intake_used = 0;
         }
         let retired = self.retired(now);
@@ -332,7 +337,7 @@ impl Dpc {
             && (self.intake_used == 0
                 || usize::from(self.intake_used) < BUFFER_DOUBLEWORDS
                     && 8 * u32::from(self.intake_used) <= end
-                    && now < self.intake_free
+                    && self.work_now(now) < self.intake_free
                     && last.is_none_or(|at| at < self.intake_free)
                     && self.intake_free <= self.load_through)
     }
@@ -345,13 +350,19 @@ impl Dpc {
         let retired = self.retired(now);
         hash.update(b"DPIN\0");
         hash.update(self.reported_current(now).to_be_bytes());
-        hash.update(self.intake_free.max(now).to_be_bytes());
+        let work = self.work_now(now);
+        let free = if self.intake_free > work {
+            self.intake_free
+        } else {
+            now
+        };
+        hash.update(free.to_be_bytes());
         for intake in self.intakes.iter().skip(retired) {
             hash.update(intake.tick.to_be_bytes());
             hash.update(intake.first.to_be_bytes());
             hash.update(intake.doublewords.to_be_bytes());
         }
-        if self.intake_used != 0 && self.intake_free > now {
+        if self.intake_used != 0 && self.intake_free > work {
             hash.update(b"DPTL\0");
             hash.update([self.intake_used]);
         }

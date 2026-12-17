@@ -170,6 +170,7 @@ impl Machine {
         if limit < 3
             || !branch.is_kseg0()
             || cop0.tlb_shut_down()
+            || cop0.watch_pending.is_some()
             || cop0.interrupt_ready(self.rcp_interrupt_requested())
         {
             return (0, 0, false);
@@ -193,6 +194,7 @@ impl Machine {
             return false;
         };
         if cop0.tlb_shut_down()
+            || cop0.watch_pending.is_some()
             || cop0.interrupt_ready(self.rcp_interrupt_requested())
             || !self.cpu.pc.is_kseg0()
             || !self.cpu.pc.0.is_multiple_of(4)

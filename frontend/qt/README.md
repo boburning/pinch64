@@ -18,9 +18,10 @@ device regardless of the Qt scene-graph backend.
 See the [Qt supported configurations](https://doc.qt.io/qt-6.12/supported-platforms.html)
 and [Qt 6.12.1 release announcement](https://www.qt.io/blog/qt-6.12.1-released).
 
-Install the [source-built SDL prerequisites](../../crates/pinch64-desktop/README.md#building)
-and, on Debian/Ubuntu, the OpenGL development files (`libgl-dev`) used by Qt
-SDK discovery, including for the software scene-graph test.
+Install the [source-built SDL prerequisites](../../crates/pinch64-desktop/README.md#building).
+Linux builds use XCB headers (`libxcb1-dev` on Debian/Ubuntu) to handle X11
+keyboard focus. Qt SDK discovery also needs the OpenGL development files
+(`libgl-dev`), including for the software scene-graph test.
 
 From the repository root, set `QtSdk` to the Qt installation prefix and run:
 
@@ -397,9 +398,11 @@ offers Resume, Fullscreen and End session above the keyboard reference. The
 gamepad on controller port 1 can use Back to pause or resume, the D-pad to
 move between actions, and the bottom face button to activate the focused
 action. A menu button held when play resumes must be released before it
-can affect gameplay. Qt
-clears held gameplay input on loss of focus and waits for window activation
-before restoring gameplay focus after the chooser. The
+can affect gameplay. Qt clears held gameplay input on loss of focus and
+waits for window activation before restoring gameplay focus after the
+chooser. On X11 this includes brief switches away and back within Qt's
+focus delay. A key released in another application needs a fresh press
+in the game window. The
 [SDL diagnostic](../../crates/pinch64-desktop/README.md#agent-control) owns its
 existing agent endpoint. See the [evidence and limits](../../docs/TESTING.md#frontend-integration-qualification)
 for the Qt controls, packaging and platform scope.
@@ -880,15 +883,21 @@ player checks the enclosing folder name and the SHA-256 of the save
 bytes against the raw filename. Use trusted copies. Checksums detect
 accidental changes but cannot authenticate a file or its origin.
 
-If the destination is missing, import creates the save. If it contains a
-regular save of the expected size, **Replace cartridge save?** shows the
+If the destination is missing, **Import save** creates the save as soon
+as you choose the matching game or ZIP entry. If the destination contains
+a regular save of the expected size, **Replace cartridge save?** shows the
 game, selected copy and stored save path. Check which progress you want.
 The digest in the path identifies the game. It cannot tell which copy
 has better progress. Choose **Cancel** to leave both files alone, or
 **Replace cartridge save** to keep the selected file and restore its bytes.
 The player retains different displaced bytes in the save’s `.previous`
-folder before replacing the stored file. Recovery copies rotate during
-later saves.
+folder before replacing the stored file. Later saves can remove that copy.
+To keep both versions, cancel the replacement. Use **Open paused…** for
+the game, then **Copy saves…** to a separate folder. Check that the copy
+finished, end the session and import your original selection again.
+If you imported a `.raw` from history, use **Open paused…** and **Copy
+saves…** again before playing. Check the new copy. Otherwise later saves
+can remove the history file you selected, too.
 
 If the stored save is shorter than expected, including zero bytes, use
 a completed copy with `complete.sha256` or a retained generation.
@@ -918,9 +927,10 @@ progress. When you end a session or close the window, it also checks the
 cartridge save and mounted cards that had files on disk, even if the game
 has made no further changes. A conflict keeps the game open. While paused,
 move the listed files to a safe location outside the profile, then choose
-**Retry save and end session** or resume to retry. A missing destination
-can be recreated. Other cards can still save. The file list stays out of
-diagnostic reports.
+**Retry save and end session** or resume to retry. If the save is still
+blocked, keyboard focus stays on **Retry save and end session** after you
+choose it. A missing destination can be recreated. Other cards can still
+save. The file list stays out of diagnostic reports.
 
 Use a local profile. Pinch64 coordinates its own writers with advisory locks.
 On Linux, if the SDL desktop names the same save or card, both players
@@ -994,6 +1004,26 @@ shorten the wait and host scheduling can extend it. Paused idle time and
 opening a game are excluded. Totals last until the session ends. These
 worker deadlines do not measure display presentation or input latency.
 
+`session.worker_run` describes only the latest uninterrupted stretch of
+positive guest progress. It includes requests without a completed field.
+Pause keeps it available for inspection. Resume, restart, a successful
+state load, a halt or a step without clock progress clears it. The report
+omits it until the first qualifying request. A refused load leaves it intact.
+
+- `requests` counts steps in this stretch. `work_over_period`,
+  `work_over_two_periods` and `work_over_four_periods` count work strictly
+  longer than one, two and four times **that request's** guest period.
+  These counts overlap. A step over four periods contributes to all three.
+- `late_requests` counts late finishes. `late_bursts` counts groups of
+  consecutive late finishes, `longest_late_burst` their maximum length and
+  `consecutive_late` the length still open at the last request. An on-time
+  finish ends a burst. A deadline rebase alone does not. Several fast steps
+  can finish late after one long step.
+- `max_work_ns` and `max_late_ns` are the peaks within this stretch.
+  `max_work_request` and `max_late_request` identify the first occurrence
+  of each with one-based **session** request numbers. Both lateness fields
+  are zero when every step finished on time.
+
 `worker_pacing.guest_ticks` is the guest clock at the report, at 93,750,000
 ticks per guest second. It does not advance while paused and can move back
 on restart or state load. For a paced play interval, take the difference
@@ -1045,6 +1075,19 @@ Pause retains the observation for inspection. Resume, restart, successful
 state load, a halt or a step without guest progress clear it. The report
 omits the window until another full interval completes. This observation
 does not change any quality setting or the guest clock.
+
+During a game, `picture_quality` reports the effective picture setting
+for [#14](https://github.com/boburning/pinch64/issues/14). Native
+rendering is the only qualified scale and nothing changes during play
+([GRAPHICS_STRATEGY](../../docs/GRAPHICS_STRATEGY.md)), so `mode` is
+`fixed`, `scale` is `1` and `reason` is `only_qualified_setting`. There is
+no Auto mode yet. `limit` is `no_picture_setting_helps` exactly while
+`sustained_over_budget` is set, otherwise `null`. It inherits that flag's
+scope and hysteresis: it names no CPU, RSP or GPU cause, it can stay set for
+up to five windows after recovery, and it stays `null` for at least three
+windows after each resume. The pause dialog shows the setting. While the
+flag is set, the windowed footer says the game is running below full speed
+and the pause dialog says it was before pausing.
 
 During a game, the diagnostic report includes the session’s `audio_producer`
 totals. `batches` counts processed guest audio batches. `unavailable_batches`

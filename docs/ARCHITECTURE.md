@@ -414,15 +414,23 @@ IP0 and IP1 while preserving the remaining Cause fields.
 WatchLo enables read and write matches independently and selects a physical
 eight-byte block. WatchHi retains its low four bits for readback. Enabling
 a match requires WatchHi to be zero because the VR4300 physical address
-ends at bit 31. Data address and TLB faults take priority. A match precedes
-data cache, RAM, and device effects, leaves BadVAddr alone, and delivers
+ends at bit 31. Data address and TLB faults take priority. With EXL clear,
+a match precedes data cache, RAM, and device effects, leaves BadVAddr alone, and delivers
 Cause code 23 to the active general exception vector. EPC and BD follow
 the normal exception rules. Instruction fetch and CACHE do not match.
 The COP0 register and exception state are already part of snapshots.
 NEC U10504EJ7V0UM00 §§6.3.8, 6.4.3 and 6.4.17 define these fields and
 effects. The comparator at the pinned ares revision exposes the fields
-but does not check CPU memory accesses for Watch. A matching access with
-EXL set stops before effects because postponed delivery is not modeled.
+but does not check CPU memory accesses for Watch. With EXL set, a matching
+access takes effect and its Watch is postponed. Cause gains no pending bit.
+The first postponed match is part of COP0 state. It is taken before the
+first instruction that issues with EXL clear, ahead of an interrupt that is
+eligible there and of that instruction's fetch faults. It stays pending if
+WatchLo is disarmed. The RDP draw window refuses to open, step or project an
+idle loop while one is pending. Batches also stay off as a precaution,
+although no batch can clear EXL or match a watch. Accu64 ID 9 measures the
+MTC0 Status path on the console. Delivery at an ERET target, the choice of
+the first match and the priorities follow NEC §6.4.17 or are inferred.
 
 DMFC0 zero-extends the 32-bit Status and Cause values. MFC0 sign-extends
 them. Both write widths accept the same implemented fields and ignore
@@ -870,19 +878,39 @@ aliases because a branch retried after an exception may observe the new
 register value. The [pinned JALR probe](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/jumps/jr_and_jalr.rs#L148-L216)
 and [BGEZAL probe](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/jumps/conditionals.rs#L98-L146)
 anchor the VR4300-specific behavior. The [pinned ares interpreter](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cpu/interpreter-ipu.cpp)
-agrees on source ordering for these two forms. In the full CPU profile,
-J, JAL, JR and JALR in a live delay slot leave the scheduled outer
-destination in place when it differs from the slot's sequential successor.
-Inner JAL and JALR write that destination plus four to the link register.
-The [pinned J and JAL probes](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/jumps/j_and_jal.rs)
-and [pinned JR and JALR probes](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/jumps/jr_and_jalr.rs)
-exercise this sequence. [Pinned Gopher64](https://github.com/gopher64/gopher64/blob/f92a65bf9908401e74e47b90649e0737e71b29f3/src/device/cpu_instructions.rs)
-distinguishes taken and untaken outer branches. An inner unconditional
-jump whose recorded outer successor equals sequential flow remains
-uncovered. The pending record cannot distinguish a true fall-through
-from a taken branch to the same address.
+agrees on source ordering for these two forms.
 
-A non-likely relative branch can execute in a full-profile delay slot
+In the full CPU profile, a J, JAL, JR, JALR or non-likely relative branch
+in a taken transfer's delay slot uses the outer target as its own delay
+slot. That first outer-target word runs, then a taken inner transfer
+redirects. A relative inner branch counts its displacement from the outer
+target, and an inner link names the outer target plus four.
+[Accu64 row 2320](https://github.com/rcombs/Accu64/blob/165a09e81f4a26b0ef8cfff1f70ca0d927dbdf70/src/cpu_flow_semantics.c)
+checks this on silicon ([qualification](https://github.com/rcombs/Accu64/blob/165a09e81f4a26b0ef8cfff1f70ca0d927dbdf70/docs/qualification/nemu-completion.md)):
+J, JAL, JR and JALR outers crossed with J, JAL, JR, JALR, taken BEQ and
+untaken BNE inners, with a wrong-base marker for the relative branch.
+Rows 2323 and 2324 there also expect a JR in a JR's slot to redirect
+across mapped pages, although their source comment still calls it ignored.
+The [pinned Nemu J, JAL, JR, JALR](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/jumps/j_and_jal.rs)
+and [BEQ and BGEZAL probes](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/jumps/conditionals.rs)
+agree, including the untaken BEQ and BGEZAL of #391; their taken BGEZAL
+fixes the displacement base at the outer target. The chained Nemu layouts
+cannot tell this from an ignored inner jump, which Pinch64 modeled before.
+An untaken inner branch continues one word past the outer target. That
+is inferred: in both sources the lexical successor slides into the same
+markers. BC1T and BC1F share the conditional path without direct evidence.
+
+The displaced word runs with the inner transfer as its pending branch.
+EPC and BD for an exception there are unmeasured, so a fetch or execution
+fault or a watch match stops with an unsupported exit before any effect,
+including its fetch fill, FCSR cause and fault latency, and an interrupt
+waits for the next instruction. Likely inner branches, a third
+transfer in a displaced slot, a J or JAL whose outer target lies in
+another 256 MiB region than the next PC, and jumps after an untaken outer
+stay unsupported. The pending record cannot tell an untaken outer from a
+taken one whose target is the next word.
+
+A non-likely relative branch can also execute in a full-profile delay slot
 when the prior branch's recorded successor is the sequential next PC.
 The [pinned Nemu BEQ and BGEZAL probes](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/jumps/conditionals.rs)
 establish relative displacement from the scheduled outer successor and,
@@ -894,8 +922,7 @@ The inner branch owns the next slot and its restart PC in the reference,
 following the [pinned ares pipeline](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cpu/cpu.hpp),
 [ares exception entry](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cpu/exceptions.cpp)
 and NEC §6.1. This adjacent EPC/BD behavior is verified in the emulator.
-Inner likely branches, displaced relative slots and other REGIMM
-link-source aliases remain uncovered.
+Other REGIMM link-source aliases remain uncovered.
 
 #### Translation, caches and reservations
 
@@ -1152,11 +1179,20 @@ memory. EPC retains all 64 bits through MTC0/DMTC0, sign-extends its low
 word on MFC0, and reads in full on DMFC0. The handler can return to
 extended code via ERET.
 
-Status.KSU selects kernel, supervisor or user mode. EXL or ERL gives
-kernel access during a handler. ERET resumes with the resulting effective
-mode after clearing the relevant level. Status.RE selects reverse endian
-for user mode. Aligned RDRAM fetch and data paths check the original
-virtual address before translating and steering the physical lane with
+Status.KSU selects kernel, supervisor or user mode. Preserve the reserved
+encoding 3 on writes and exception entry. In the
+[Accu64 ID 1529 NTSC probes](https://github.com/rcombs/Accu64/blob/8099593ea067c76bcd0ee2c6c8698fc68bd07abf/docs/qualification/cpu.md#L1508-L1533),
+cached mapped code continued after the write, but a KSEG0 LW raised AdEL.
+The probes check the low 32 bits of BadVAddr and do not distinguish user
+from supervisor mode. Pinch64 follows the
+[ares mode decoder](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cpu/context.cpp#L1-L45)
+and uses user rules for encoding 3, including UX and RE. EXL or ERL gives
+kernel access for any KSU. ERET resumes with the resulting effective mode
+after clearing the relevant level.
+
+Status.RE selects reverse endian for user mode. Aligned RDRAM fetch and
+data paths check the original virtual address before translating and
+steering the physical lane with
 `address XOR (8 - width)`. The existing byte order within each aligned
 value and the underlying cache bytes stay big-endian. This covers word
 fetches, aligned integer and COP1 data, and cached linked transfers.
@@ -1201,10 +1237,11 @@ Random still follows the retirement sequence above. Doubleword moves
 of Index and PageMask and DMTC0 to Wired stop as unsupported.
 
 The in-memory snapshot includes the COP0 state. Its fingerprint uses the
-M0 field order with tag `pinch64/kernel-test-state/v19` plus a zero byte and
+M0 field order with tag `pinch64/kernel-test-state/v20` plus a zero byte and
 appends BadVAddr (u64), Status (u32), Cause (u32), EPC and ErrorEPC
 (u64 each), Count offset (u32), Compare (u32), WatchLo (u32),
-WatchHi and PErr (one byte each), the COP0 write latch (u64), HI (u64) and LO
+WatchHi (one byte), the postponed Watch (one byte: 0 none, 1 load, 2 store,
+then its address as u64 when present), PErr (one byte), the COP0 write latch (u64), HI (u64) and LO
 (u64), all big-endian. The offset is relative to the low
 32 bits of floor(ticks / 2), the guest time in nominal ticks. The TLB follows with Index (u32), Random,
 Wired and any pending Wired value (one byte each, pending absent as ff),
@@ -1262,7 +1299,7 @@ PC. The reference follows the NEC definitions for those differences.
 
 Snapshots share the test ROM and include the CPU state and RAM. The
 diagnostic fingerprint uses the kernel field order with the distinct
-`pinch64/bootstrap-test-state/v5` tag and the ROM bytes appended in
+`pinch64/bootstrap-test-state/v6` tag and the ROM bytes appended in
 address order.
 
 ### Cartridge IPL3 handoff
@@ -2367,6 +2404,19 @@ retirement, with one tick pending before target issue. Direct diagnostics
 keep their retirement clock. Applying this to all ERET redirects including
 ErrorEPC is an inference. Isolated latency, speculative fetch and the
 precise interrupt edge remain unqualified.
+
+One console tail favors this split. In
+[Accu64 SED1](https://github.com/rcombs/Accu64/blob/165a09e81f4a26b0ef8cfff1f70ca0d927dbdf70/docs/qualification/si.md#L1495-L1498)
+the warm cached [handler tail](https://github.com/rcombs/Accu64/blob/165a09e81f4a26b0ef8cfff1f70ca0d927dbdf70/src/si_eeprom_irq_program.S#L164-L172)
+stores a Count read to a resident line and returns with ERET to a
+resident Count read. The stored stamp trails that read by 2–3 Count
+across issue phases, so the path takes five clocks. With the store's
+extra clock described above, one clock for the read and two for ERET
+fit. The alternative split would take six clocks, a constant three
+Count. No MTC0 lies between the stamps. This assumes that the CTR1
+store interlock also holds in the handler and that the costs are fixed.
+Without the store's clock the alternative would fit instead. Isolated
+ERET latency stays unqualified. A `count_refill` test replays the tail.
 
 On cartridge an unusable COP1 or COP2 delivers CpU without retiring.
 The first handler instruction waits four clocks. In the pinned JustFire
@@ -3766,7 +3816,8 @@ upload, and DMA_BUSY, CBUF_READY and CMD_BUSY follow the intake and the
 command times (below). The model does not resolve other individual
 command stages.
 FREEZE defers fetches for a started transfer or frozen extension until it
-clears. PIPE_BUSY and START_GCLK during FREEZE extrapolate from the
+clears. It also holds command work scheduled before it set (see the
+FREEZE hold below). PIPE_BUSY and START_GCLK during FREEZE extrapolate from the
 unfrozen observations in the pinned cases. While FREEZE holds
 unfetched commands, hardware may fetch ahead, and how far is unqualified.
 Reads there, from the CPU and from RSP `$c10`/`$c11`, report this model,
@@ -3774,8 +3825,9 @@ which fetches nothing while frozen: DPC_CURRENT is the first unfetched
 address, and DPC_STATUS reads FREEZE, the pending bits, and
 PIPE_BUSY and START_GCLK as modeled (set from a transfer's start until
 SYNC_FULL), with CMD_BUSY, DMA_BUSY and TMEM_BUSY set, and CBUF_READY
-clear, only for work scheduled before the hold, which FREEZE does not
-stop (unlike the upload in Accu64 TFR1). Accu64 #1144 reads CMD_BUSY set
+clear, only for work scheduled before the hold: DMA_BUSY and CBUF_READY
+follow its intake, and CMD_BUSY and TMEM_BUSY follow the FREEZE hold
+below. Accu64 #1144 reads CMD_BUSY set
 (`062`, `0E2`) for a frozen END-only offer that hardware fetched while
 frozen. The
 [pinned ares RDP](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/rdp/io.cpp)
@@ -3839,7 +3891,19 @@ MI.DP over a matched no-load list.
   about five CPU clocks per doubleword. At that rate the joint intervals
   allow 11–20 whole Count per upload for setup. Use the rounded midpoint
   of 16 Count. The [aligned 4 KiB holdout](https://github.com/rcombs/Accu64/blob/8dd51ed714a91d6433e3308465411640b1952449/docs/qualification/rdp-texture.md#width-one-4-kib-loadblock-holdout)
-  tests the longer transfer independently.
+  tests the longer transfer independently. The raw-DP load-minus-NoOp
+  contrast fits at 2 and 4 KiB, and so does DPC_TMEM at 4 KiB. At 2 KiB,
+  DPC_TMEM reads 32 clocks low. The full holdout list leaves two
+  residuals:
+  - Raw DP comes at least 168 Count (2 KiB) and 114 Count (4 KiB) early.
+    That is consistent with the unmodeled LoadSync service.
+  - Terminal CURRENT comes at least 3,836 and 7,577 Count late. The
+    second fetch waits for the command holding the last buffered
+    doubleword, which is during the 14th upload. The console's CURRENT
+    reaches END during the eighth upload.
+
+  The test is `dp::texture`'s
+  `the_4_kib_holdout_checks_upload_cost_and_records_refill_residuals`.
 - [Programming Manual §13.9](https://ultra64.ca/files/documentation/online-manuals/man/pro-man/pro13/13-09.html)
   describes row padding and separate transfers. The [N64Research hardware runs](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/1_parallel_fix/4_rdp_timing_v3/hardware/rdp_timing_005.txt#L406-L413)
   give a median 1,108 and 1,107 extra Count for eight 32×32 and 64×32 tiles
@@ -3849,8 +3913,7 @@ MI.DP over a matched no-load list.
   [N64Research model](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/0002-n64-model-RDP-execution-time-so-frame-pacing-matches.patch#L1258-L1275)
   also accounts for 64-byte blocks. Pinch64 uses a nominal aligned cost.
   Actual address alignment, source stride, page crossings, concurrent
-  traffic, format-specific anomalies and active FREEZE stalls remain
-  unqualified. FREEZE still holds fetch only.
+  traffic and format-specific anomalies remain unqualified.
 
 The command time and drain come from [Accu64
 8dd51ed](https://github.com/rcombs/Accu64/blob/8dd51ed714a91d6433e3308465411640b1952449/docs/qualification/rdp-texture.md).
@@ -3908,9 +3971,38 @@ for 2,048, the model 103 for both); back-to-back 2 KiB uploads, which read
 the bit clear 989–1,005 Count after the second END while the model falls
 at +1,041. Accu64 #1405's lone 512-byte load reads the bit clear
 (`0A0`) before the +96 arm's append. Pinch64 sets it at +122.5 Count.
-The exact read time is unqualified. The model also omits active
-FREEZE stalls (TFR1 delays an upload frozen early and leaves a running
-one stuck busy with the counter growing) and other upload types. Loads whose
+The exact read time is unqualified. The model also omits other
+upload types.
+
+**FREEZE hold.** Accu64 TFR1 (VI stopped, SP halted, a primed 512-byte
+RGBA16 LoadBlock or a NoOp between LoadSync and FullSync, FREEZE at +48
+or +136 Count after END and cleared at +432) settles what FREEZE does to
+work already scheduled. Set early, before TMEM_BUSY rises, it keeps
+TMEM_BUSY clear, DPC_TMEM unchanged and raw MI.DP clear through the hold;
+TMEM_BUSY is set 64 Count after the thaw. In the calibration runs raw
+MI.DP rose 142–166 Count after the thaw (10–34 for the NoOp list); the
+score itself only requires it after the thaw. Set while TMEM_BUSY reads set,
+it stalls the upload for good: FROZEN and TMEM_BUSY stay set, DPC_TMEM
+gains 210 RCP clocks between cuts about 157 Count apart, and after the
+thaw STATUS reads `0x0F0`, CURRENT is at END and raw MI.DP stays clear
+past +32,768 Count. Pinch64 holds outstanding work at the FREEZE write,
+except that an upload whose service began runs on to just before its
+TMEM_BUSY rise, a choice fitted to the 142–166 calibration (a hold at the
+write gives 192); on the thaw every later edge moves by the hold, and a
+thaw that would move one past guest time stops. Intakes already
+scheduled (CURRENT, DMA_BUSY, CBUF_READY) are not held; the next fetch
+group's start waits for the held commands. CMD_BUSY, TMEM_BUSY, DPC_TMEM and
+the SyncFull edges read as of the hold point. FREEZE
+set while the modeled TMEM_BUSY is set stalls the DPC: that window and
+any open CMD_BUSY interval never end, PIPE_BUSY stays set with
+START_GCLK clear, no later work runs or raises MI.DP, and a later START
+or END stops. The hold point of PipeSync, fill and drain service other
+than TFR1's NoOp drain and FREEZE in an upload window's fall delay are
+extrapolated. The model's LoadSync list drains early (above), so an
+early FREEZE written 55 Count or more after END, still inside TFR1's
+24-Count write aperture, falls outside the NoOp calibration, and from
++64 finds the list already finished. START_GCLK during a stall's hold is
+extrapolated from the post-thaw `0x0F0`. See `crates/pinch64-core/src/dp/freeze.rs`. Loads whose
 modeled service is 61 ticks or less (a LoadBlock of 40 bytes or less) get
 no window. A status
 bit 6 clear inside a window restarts the count there, extrapolated from
@@ -4151,13 +4243,31 @@ reached, as the move does under immediate publication. The host publishes
 the whole batch with one sync and one readback at the first conflict,
 field presentation, budget exhaustion or halt. The renderer already starts
 a pass whenever the color or depth image changes. Across a recorded boundary
-with unchanged images, the host ends the current renderer pass only where
+with unchanged images, the host ends the current renderer pass where
 pass-local state can differ from a reload of the bytes an earlier
 submission stored. That is color other than RGBA16 or 32-bit, and color and
-depth images that meet in RDRAM over the lines those images draw in the
-batch, including at one raw base. A texture load that reads an earlier
-submission's output never shares its pass, because the footprint check
-above publishes before such a submission is accepted. The renderer worker
+depth images that meet in RDRAM over the lines the pass can initialize,
+including at one raw base. Bound this height across the batch for each
+image configuration. The renderer clips it at the exclusive scissor edge,
+so a fractional last line counts and an integral edge starts the first
+excluded line. Rectangles keep that full bound. For triangles the clipped
+lower edge contributes even if the triangle generates no spans. The
+separate rectangle readback allowance still covers the encoded edge row.
+A texture load that reads an earlier submission's output never shares its
+pass, because the footprint check above publishes before such a submission
+is accepted. Also start a fresh pass at a submission containing a draw
+followed by a texture or TLUT load. The renderer checks the declared
+texture base against the accumulated pass height. An earlier, taller draw
+can make the renderer flush before that load, changing whether it sees the
+new submission's own stores at an offset from the base. Keep the original
+submission intact so the renderer makes the same decision as under
+immediate publication. Upload and primitive limits also end a pass, so a
+longer merged pass can flush at a different point before the load. Only a
+load that reads the bytes of either image within the batch's bound height
+can see that difference. A load whose read, as the machine's footprint
+bounds it, misses both images up to that height leaves the boundary to the
+image rules. An unknown texture image keeps the boundary.
+The renderer worker
 can submit several complete passes together under its existing queue
 limits. Field and checkpoint observers see the published bytes in the same
 order as under immediate publication.
@@ -4305,7 +4415,7 @@ outstanding texture service and ordered SYNC_FULL deadlines, host command
 capture, RDP output mode and submission stage, RDP state record and TMEM,
 hidden RDRAM, and cartridge SI, AI, VI and save state when present. The
 fingerprint uses the kernel test field order with the installed RAM (4 MiB,
-or 8 MiB with the Expansion Pak) and tag `pinch64/cartridge-test-state/v55`
+or 8 MiB with the Expansion Pak) and tag `pinch64/cartridge-test-state/v56`
 plus a zero byte. After the Count offset, insert the divider origin
 (BE u64, initially zero). The offset now names Count at that origin.
 A cold cartridge Count write sets it to the written value and the origin
@@ -4397,6 +4507,13 @@ is excluded.
 When a DPC counter origin or accumulated pipe count is nonzero,
 `DPCT` and a zero byte precede the 24-bit clock origin, pipe origin and
 accumulated pipe count (BE u32 each).
+While FREEZE holds command work, `DPLD`, `DPCB` and `DPTM` below are
+evaluated at the hold point instead of the current tick. `DPIN` then
+writes the next group's start if it is after the hold point and the
+current tick otherwise, and `DPTL` appears while that start is after the
+hold point. `DPHP` and a zero byte then the hold
+point (BE u64) follow the TMEM fields; after a stall, `DPHS` and a zero
+byte do.
 For outstanding command work, `DPLD` and a zero byte precede the work's
 end (BE u64, zero once no later than the current tick), the number of
 future sync edges (BE u32), and each absolute deadline in order (BE u64).
@@ -4485,13 +4602,28 @@ time and at least one tick since issue.
 Uncached SI word accesses share the diagnostic transfer engine. WR64B
 latches the RDRAM frame at issue. When busy clears it publishes the frame
 to PIF RAM and configures Joybus if control bit 0 is set. With the IPL3
-CPU stall model, an upload takes 6,098 CPU ticks. The
-[n64-systembench measurement](https://github.com/rasky/n64-systembench/blob/845635c68c759c92595edaf5369e76332ebb321d/src/main.c#L196-L204)
-polls the SI busy bits. Its [PIF RAM baseline](https://github.com/rasky/n64-systembench/blob/845635c68c759c92595edaf5369e76332ebb321d/src/main.c#L597)
-is 4,065 RCP cycles, converted at 3/2 and rounded up. This is a nominal
-busy interval. [Raw MI.SI observations](https://github.com/rcombs/Accu64/blob/1feb217990a6db52aa145f0bcf7647f16bc00af0/docs/qualification/si.md#L1416-L1442)
-with a different setup and observer were shorter. The model does not
-resolve individual beats or a separate interrupt phase.
+CPU stall model, busy clears and raw MI.SI rises 4,700 CPU ticks
+(2,350 Count) after a timed upload starts. Accu64 brackets WR64B issue to
+raw MI.SI at [2,294–2,410 Count](https://github.com/rcombs/Accu64/blob/1feb217990a6db52aa145f0bcf7647f16bc00af0/docs/qualification/si.md#L1436-L1440),
+[2,300–2,938 and 2,317–3,129](https://github.com/rcombs/Accu64/blob/1feb217990a6db52aa145f0bcf7647f16bc00af0/docs/qualification/si.md#L211-L216),
+with busy and IRQ clearing together. The PIF then holds PIF RAM until
+6,320 ticks after the start: a direct read waits until then, and so does
+the start of a further upload. In
+[the read-history capture](https://github.com/rcombs/Accu64/blob/1feb217990a6db52aa145f0bcf7647f16bc00af0/docs/qualification/si.md#L511-L516)
+a fresh LW issued just after ACK returns 4,121–4,248 Count after the
+offer. Less the 2,000-tick settled load, the release lies at 6,242–6,496
+ticks. [n64-systembench](https://github.com/rasky/n64-systembench/blob/845635c68c759c92595edaf5369e76332ebb321d/src/main.c#L196-L204)
+times back-to-back uploads to busy clear and averages its
+[PIF RAM baseline](https://github.com/rasky/n64-systembench/blob/845635c68c759c92595edaf5369e76332ebb321d/src/main.c#L597)
+of 4,065 RCP cycles (6,098 ticks) over ten runs less the fastest (the
+first) and the slowest. With
+each later upload issued about 120–300 ticks after the previous busy
+clear, the release lies at 6,218–6,398 ticks. The hold is in the
+cartridge fingerprint as `SUPH`, a zero byte and the big-endian u64
+release tick, after any `SR4B`. A WR4B hold does not delay an upload,
+since no capture times that order. Joybus preparation starts at the IRQ,
+since its captures measure from raw MI.SI. The model does not resolve
+individual beats.
 
 At timed WR64B completion, SI_DRAM_ADDR advances to the last
 eight-byte burst (+56), as checked before ACK in
@@ -4534,8 +4666,9 @@ supply settled service and short-gap reply ranges. The nominal waits
 exclude ACK and setup, so they are lower bounds on issue gaps. The
 stock READ interval of 39,775 Count from WR IRQ to RD IRQ fits the separate
 [short-gap raw IRQ observations](https://github.com/rcombs/Accu64/blob/1feb217990a6db52aa145f0bcf7647f16bc00af0/docs/qualification/si.md#L1427-L1451).
-This comparison excludes upload time. Our 3,049 Count upload exceeds the
-2,294–2,410 Count measured there. The preparation split is inferred.
+This comparison excludes upload time. Our 2,350 Count upload IRQ falls in
+the 2,294–2,410 Count measured there, so the issue-to-reply times now
+include it. The preparation split is inferred.
 Other padding uses the stock times.
 Both capacities and busy replies use the same estimates. Programming
 and busy sampling still start at RD64B issue. Retail chip timing and
@@ -4708,7 +4841,7 @@ gamepad's `connect` and `disconnect`. `extra_controller_pak` and
 `extra_rumble_motor` observe the slots. Each filled slot appends `JPAK`, a zero
 byte, its API index and the accessory's port-1 encoding (the insertion
 latch and 32 KiB, or the `JRMB` fields) to the fingerprint, after any
-`JCFR`, `JPRD`, `SR4B`, `JPBT` and `JCHL`. The axis check covers every
+`JCFR`, `JPRD`, `SR4B`, `SUPH`, `JPBT` and `JCHL`. The axis check covers every
 polled port before any channel runs, and a poll of any connected port sets
 the controller sample time. A newly connected controller starts with a
 zero origin, as port 1 does at power-on; hardware latches the stick
@@ -4865,8 +4998,8 @@ of 979–1,051 Count across two NTSC SummerCart64 boots. A
 [second sequence](https://github.com/rcombs/Accu64/blob/d3a4e9e2ee9a00ea1154df95b0a03bf6633eb371/docs/qualification/si.md#L544-L570)
 saw 979–1,042 Count for settled reads. The same service time applies
 after waiting for an active DMA and to narrow loads through the word
-path. These are extrapolations. The model omits the longer intervals
-after recent WR64B uploads and the dependence on the opening sequence.
+path. These are extrapolations. Recent WR64B uploads hold reads as
+described above. The model omits the dependence on the opening sequence.
 SI register word reads use the RCP register service above; supplied
 PIF ROM reads keep the base cost.
 
@@ -4884,12 +5017,14 @@ show a 1,222–1,340 Count LW at the +1,792 opening with SI already idle,
 and 980–1,001 at +2,048. The nominal hold puts a load issued at +1,796
 at 1,252 Count. This approximates the transition between measured openings.
 Acknowledging SI leaves the hold in force. A later accepted RAM store
-renews it. An overlapping DMA and the hold delay the load until the later
-deadline. These ordering choices are extrapolations. The hold itself
-does not assert busy, block DMA or raise an interrupt. Snapshots preserve
-the hold until expiry. While pending, it adds `SR4B`, a zero byte and
-the big-endian u64 release tick to the cartridge fingerprint after any
-`JPRD` and before any `JPBT` or `JCHL`.
+renews it. An overlapping DMA and the
+hold delay the load until the later deadline. These ordering choices
+are extrapolations. The hold itself does not assert busy, block DMA or
+raise an interrupt. A later upload extends it to the upload's hold.
+Snapshots preserve the hold until expiry. While
+pending, it adds `SR4B`, a zero byte and the big-endian u64 release tick
+to the cartridge fingerprint after any `JPRD` and before any `SUPH`,
+`JPBT` or `JCHL`.
 
 [Accu64 direct stores](https://github.com/rcombs/Accu64/blob/d3a4e9e2ee9a00ea1154df95b0a03bf6633eb371/docs/qualification/si.md#L405-L429)
 preserved the first value against an adjacent store and accepted a later

@@ -99,6 +99,7 @@ fn decode_cpu(reader: &mut Reader<'_>) -> Option<CpuObservation> {
     let delay_slot = if reader.flag()? {
         let branch_pc = VirtualAddress(reader.u64()?);
         let resume_pc = VirtualAddress(reader.u64()?);
+        // M1 has no COP0, so it never runs a displaced nested slot.
         if branch_pc.0.wrapping_add(4) != pc.0 || time.ticks() == 0 {
             return None;
         }

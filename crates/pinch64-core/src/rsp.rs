@@ -574,44 +574,50 @@ impl Rsp {
         word: u32,
         dpc: &mut dyn DpcPort,
     ) -> Result<u64, ExecutionExit> {
-        // An interlock or a taken branch's idle cycle uses this tick.
         self.publication_owed = false;
-        let next = self.pair_candidate();
-        // A refused second word left its committed first word uncounted.
-        let mut words = 1 + u64::from(self.pipeline.owes_second());
-        let Some(mut issued) = self.pipeline.prepare(word, self.pc, next, self.taken_slot) else {
-            self.clock = ExecutionClock::CpuRetirement {
-                tick_pending: false,
-            };
-            return Ok(0);
-        };
-        let mut result = self.step(word, dpc);
-        if result.is_ok() && issued.owes_second() {
-            // The pair's second word issues in this tick. Commit the first,
-            // so that a refused second word is all a retry repeats.
-            self.pipeline = issued;
-            let second = self.memory.instruction(self.pc);
-            issued = self
-                .pipeline
-                .prepare(second, self.pc, None, false)
-                .expect("an owed second word issues at once");
-            words = 2;
-            result = self.step(second, dpc);
-        }
-        if result.is_ok() {
-            if self.halted {
-                issued.halt();
-            }
-            self.pipeline = issued;
-        }
+        let result = self.issue_words(word, dpc);
         self.clock = ExecutionClock::CpuRetirement {
             tick_pending: result.is_err(),
         };
-        result
-            .map(|_| words)
-            .map_err(|UnsupportedInstruction { pc, word }| {
-                ExecutionExit::RspUnsupportedInstruction { pc, word }
-            })
+        result.map_err(|UnsupportedInstruction { pc, word }| {
+            ExecutionExit::RspUnsupportedInstruction { pc, word }
+        })
+    }
+
+    fn issue_words(
+        &mut self,
+        word: u32,
+        dpc: &mut dyn DpcPort,
+    ) -> Result<u64, UnsupportedInstruction> {
+        // A branch idle or interlock can take the whole clock without
+        // fetching a possible partner.
+        if self.pipeline.spend_idle() {
+            return Ok(0);
+        }
+        let Some(issue) = self.pipeline.pending(word, self.pc, self.pair_candidate()) else {
+            return Ok(0);
+        };
+        // A refused second word left its committed first word uncounted.
+        let mut words = 1 + u64::from(self.pipeline.owes_second());
+        let slot = self.taken_slot;
+        self.step(word, dpc)?;
+        self.pipeline.commit(issue, slot);
+        if self.pipeline.owes_second() {
+            // Commit each word separately. On refusal only the second
+            // retries, still using live IMEM and the same issue clock.
+            let word = self.memory.instruction(self.pc);
+            let partner = self
+                .pipeline
+                .pending(word, self.pc, None)
+                .expect("an owed second word issues at once");
+            self.step(word, dpc)?;
+            self.pipeline.commit(partner, false);
+            words = 2;
+        }
+        if self.halted {
+            self.pipeline.halt();
+        }
+        Ok(words)
     }
 
     #[inline]

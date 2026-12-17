@@ -30,6 +30,11 @@
 #include <algorithm>
 #include <limits>
 
+#ifdef Q_OS_LINUX
+#include <QAbstractEventDispatcher>
+#include <xcb/xcb.h>
+#endif
+
 namespace {
 constexpr int UseProfile = 3;
 
@@ -1343,6 +1348,71 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
         QTRY_COMPARE_WITH_TIMEOUT(staged, QStringLiteral("0,31,0"), 15000);
     }
     QTRY_COMPARE_WITH_TIMEOUT(center(window, view), QStringLiteral("0,31,0"), 15000);
+#ifdef Q_OS_LINUX
+    // XCB can deliver FocusOut and FocusIn before Qt announces a change
+    // of focus window. The release over another application never reaches us.
+    auto nativeFocus = [](quint8 type, WId id, quint8 detail) {
+        xcb_focus_out_event_t event{};
+        event.response_type = type;
+        event.event = id;
+        event.detail = detail;
+        qintptr result = 0;
+        return QAbstractEventDispatcher::instance()->filterNativeEvent(
+            QByteArrayLiteral("xcb_generic_event_t"), &event, &result);
+    };
+    const auto id = window->winId();
+    QVERIFY(!nativeFocus(XCB_FOCUS_OUT, id + 1, XCB_NOTIFY_DETAIL_NONLINEAR));
+    QVERIFY(!nativeFocus(XCB_FOCUS_OUT, id, XCB_NOTIFY_DETAIL_POINTER));
+    const auto before = player.fields();
+    QTRY_VERIFY(player.fields() > before + 4);
+    QCOMPARE(center(window, view), QStringLiteral("0,31,0"));
+    QVERIFY(!nativeFocus(XCB_FOCUS_OUT, id, XCB_NOTIFY_DETAIL_NONLINEAR));
+    QVERIFY(!nativeFocus(XCB_FOCUS_IN, id, XCB_NOTIFY_DETAIL_NONLINEAR));
+    QCOMPARE(QGuiApplication::focusWindow(), window);
+    QTRY_COMPARE_WITH_TIMEOUT(center(window, view), QStringLiteral("31,0,0"), 15000);
+
+    // The XCB plugin can drain all the native events before dispatching
+    // the original Qt key press. A new, different key cannot revive it.
+    auto nativePress = [id](quint8 code, quint16 state = 0) {
+        xcb_key_press_event_t event{};
+        event.response_type = XCB_KEY_PRESS;
+        event.event = id;
+        event.detail = code;
+        event.state = state;
+        qintptr result = 0;
+        return QAbstractEventDispatcher::instance()->filterNativeEvent(
+            QByteArrayLiteral("xcb_generic_event_t"), &event, &result);
+    };
+    auto qtPress = [window](bool shift = false) {
+        QKeyEvent press(QEvent::KeyPress, Qt::Key_X, shift ? Qt::ShiftModifier : Qt::NoModifier,
+                        53, 0, shift ? XCB_MOD_MASK_SHIFT : 0);
+        QGuiApplication::sendEvent(window, &press);
+    };
+    QVERIFY(!nativePress(53));
+    QVERIFY(!nativeFocus(XCB_FOCUS_OUT, id, XCB_NOTIFY_DETAIL_NONLINEAR));
+    QVERIFY(!nativeFocus(XCB_FOCUS_IN, id, XCB_NOTIFY_DETAIL_NONLINEAR));
+    QVERIFY(!nativePress(54));
+    qtPress();
+    const auto after = player.fields();
+    QTRY_VERIFY(player.fields() > after + 4);
+    QCOMPARE(center(window, view), QStringLiteral("31,0,0"));
+    // Even the same physical key can have a different meaning on return.
+    // X timestamps can coincide when all events arrive in one millisecond.
+    QVERIFY(!nativePress(53));
+    QVERIFY(!nativeFocus(XCB_FOCUS_OUT, id, XCB_NOTIFY_DETAIL_NONLINEAR));
+    QVERIFY(!nativeFocus(XCB_FOCUS_IN, id, XCB_NOTIFY_DETAIL_NONLINEAR));
+    QVERIFY(!nativePress(53, XCB_MOD_MASK_SHIFT));
+    qtPress();
+    qtPress(true);
+    const auto shifted = player.fields();
+    QTRY_VERIFY(player.fields() > shifted + 4);
+    QCOMPARE(center(window, view), QStringLiteral("31,0,0"));
+    QKeyEvent release(QEvent::KeyRelease, Qt::Key_X, Qt::ShiftModifier, 53, 0, XCB_MOD_MASK_SHIFT);
+    QGuiApplication::sendEvent(window, &release);
+    QVERIFY(!nativePress(53));
+    qtPress();
+    QTRY_COMPARE_WITH_TIMEOUT(center(window, view), QStringLiteral("0,31,0"), 15000);
+#endif
     // Leave the other window mapped after switching back. Closing it during
     // the focus test would also request activation changes from the WM.
     QWindow other;
@@ -1766,6 +1836,7 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     QTRY_VERIFY(visibleFocus(item(window, "reportCloseButton")));
     const auto reopenedReport = QJsonDocument::fromJson(preview->property("text").toString().toUtf8()).object();
     QCOMPARE(reopenedReport.value("session").toObject().value("worker_pacing").toObject(), pacing);
+    QCOMPARE(reopenedReport.value("session").toObject().value("worker_run"), session.value("worker_run"));
     QCOMPARE(reopenedReport.value("session").toObject().value("input_sampling").toObject(), sampling);
     auto *reportSave = item(window, "reportSaveButton");
     auto *reportPicker = window->findChild<QObject *>(QStringLiteral("reportPicker"));
@@ -1816,6 +1887,7 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     const auto homeReport = QJsonDocument::fromJson(player.diagnosticReport(window).toUtf8()).object();
     QVERIFY(!homeReport.value("session").toObject().contains("save_failures"));
     QVERIFY(!homeReport.value("session").toObject().contains("worker_pacing"));
+    QVERIFY(!homeReport.value("session").toObject().contains("worker_run"));
     QVERIFY(!homeReport.value("session").toObject().contains("input_sampling"));
     const auto homeBackend = homeReport.value("backend");
     QVERIFY(homeBackend.isObject());
@@ -2030,6 +2102,7 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     press(captureState);
     QTRY_COMPARE(player.stateResult(), PlayerModel::Captured);
     const auto capturedTicks = player.guestTicks();
+    const auto beforeResume = expandedSession.value("worker_pacing").toObject().value("requests").toInteger();
     press(closeProgress);
     press(resume);
     QTRY_COMPARE(player.phase(), PlayerModel::Playing);
@@ -2041,6 +2114,14 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     QTest::keyClick(window, Qt::Key_Escape);
     QTRY_COMPARE(player.phase(), PlayerModel::Paused);
     QVERIFY(player.guestTicks() > capturedTicks);
+    const auto afterResume = QJsonDocument::fromJson(player.diagnosticReport(window).toUtf8())
+                                 .object().value("session").toObject();
+    const auto resumedRequests = afterResume.value("worker_pacing").toObject().value("requests").toInteger();
+    QVERIFY(resumedRequests > beforeResume);
+    const auto run = afterResume.value("worker_run").toObject();
+    QCOMPARE(run.value("requests").toInteger(), resumedRequests - beforeResume);
+    QVERIFY(run.value("max_work_request").toInteger() > beforeResume);
+    QVERIFY(run.value("max_work_request").toInteger() <= resumedRequests);
     press(progressButton);
     QTRY_VERIFY(visibleFocus(closeProgress));
     press(loadState);
@@ -2049,6 +2130,7 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     QCOMPARE(player.guestTicks(), capturedTicks);
     const auto restoredReport = QJsonDocument::fromJson(player.diagnosticReport(window).toUtf8()).object();
     verifyGuestVulkan(restoredReport);
+    QVERIFY(!restoredReport.value("session").toObject().contains("worker_run"));
     verifyNativeCpu(restoredReport.value("session").toObject().value("native_cpu"), false);
     press(closeProgress);
     press(resume);
@@ -2741,9 +2823,44 @@ void Workflow::restartGame()
     const auto pausedCpu = pausedSession.value("native_cpu");
     verifyNativeCpu(pausedCpu, true);
     const auto measured = pausedSession.value("worker_window").toObject();
+    const auto firstRun = pausedSession.value("worker_run").toObject();
+    const auto totals = pausedSession.value("worker_pacing").toObject();
+    QCOMPARE(firstRun.value("requests"), totals.value("requests"));
+    QCOMPARE(firstRun.value("late_requests"), totals.value("late_requests"));
+    QCOMPARE(firstRun.value("max_late_ns"), totals.value("max_late_ns"));
+    QVERIFY(firstRun.value("max_work_ns").toInteger() > 0);
+    QVERIFY(firstRun.value("max_work_ns").toInteger() <= totals.value("work_ns").toInteger());
+    const auto late = firstRun.value("late_requests").toInteger();
+    const auto peak = firstRun.value("max_late_request").toInteger(-1);
+    QVERIFY(peak >= 0 && peak <= totals.value("requests").toInteger());
+    QCOMPARE(peak > 0, late > 0);
+    const auto consecutive = firstRun.value("consecutive_late").toInteger(-1);
+    QVERIFY(consecutive >= 0 && consecutive <= firstRun.value("longest_late_burst").toInteger());
+    for (const auto *key : {"late_bursts", "longest_late_burst"}) {
+        const auto count = firstRun.value(QLatin1StringView(key)).toInteger(-1);
+        QVERIFY(count >= 0 && count <= late);
+        QCOMPARE(count > 0, late > 0);
+    }
+    auto bound = firstRun.value("requests").toInteger();
+    for (const auto *key : {"work_over_period", "work_over_two_periods", "work_over_four_periods"}) {
+        const auto count = firstRun.value(QLatin1StringView(key)).toInteger(-1);
+        QVERIFY(count >= 0 && count <= bound);
+        bound = count;
+    }
     QVERIFY(measured.value("guest_ns").toInteger() >= 1000000000);
     QVERIFY(measured.value("work_ns").toInteger() > 0);
     QVERIFY(measured.value("sustained_over_budget").isBool());
+    // Native rendering is fixed. The limit follows the pressure signal.
+    const auto quality = pausedSession.value("picture_quality").toObject();
+    QCOMPARE(quality.value("mode").toString(), QStringLiteral("fixed"));
+    QCOMPARE(quality.value("scale").toInteger(), 1);
+    QCOMPARE(quality.value("reason").toString(), QStringLiteral("only_qualified_setting"));
+    if (measured.value("sustained_over_budget").toBool())
+        QCOMPARE(quality.value("limit").toString(), QStringLiteral("no_picture_setting_helps"));
+    else
+        QVERIFY(quality.value("limit").isNull());
+    QCOMPARE(player.speedLimited(), measured.value("sustained_over_budget").toBool());
+    QVERIFY(item(window, "pictureQuality")->property("text").toString().startsWith(QStringLiteral("Picture: native")));
     const auto pausedTicks = player.guestTicks();
     QVERIFY(pausedTicks > 0);
     QCOMPARE(guestTicks(pausedSession).toInteger(-1), qint64(pausedTicks));
@@ -2767,6 +2884,7 @@ void Workflow::restartGame()
     QCOMPARE(player.pending(), PlayerModel::None);
     QCOMPARE(player.guestTicks(), pausedTicks);
     QCOMPARE(readSave(), expectedSave);
+    QCOMPARE(sessionDiagnostic().value("worker_run").toObject(), firstRun);
     QVERIFY(player.hasState());
     QCOMPARE(sessionDiagnostic().value("native_cpu"), pausedCpu);
 
@@ -2795,6 +2913,7 @@ void Workflow::restartGame()
     QCOMPARE(player.pending(), PlayerModel::None);
     const auto restartedSession = sessionDiagnostic();
     QVERIFY(restartedSession.value("worker_window").isUndefined());
+    QVERIFY(!restartedSession.contains("worker_run"));
     QCOMPARE(guestTicks(restartedSession).toInteger(-1), qint64(0));
     verifyNativeCpu(restartedSession.value("native_cpu"), false);
     QCOMPARE(player.guestTicks(), qulonglong(0));
@@ -2815,6 +2934,9 @@ void Workflow::restartGame()
     QVERIFY(restartedTicks > 0);
     const auto continuedSession = sessionDiagnostic();
     QCOMPARE(guestTicks(continuedSession).toInteger(-1), qint64(restartedTicks));
+    const auto continuedRequests = continuedSession.value("worker_pacing").toObject().value("requests").toInteger();
+    QCOMPARE(continuedSession.value("worker_run").toObject().value("requests").toInteger(),
+             continuedRequests - totals.value("requests").toInteger());
     const auto restartedCpu = continuedSession.value("native_cpu");
     verifyNativeCpu(restartedCpu, true, true);
     press(progress);
@@ -3259,14 +3381,40 @@ void Workflow::closeWithExternallyEditedProgress()
     QCOMPARE(readBytes(savePath), editCard ? expectedSave : external);
     QCOMPARE(readBytes(cardPath), editCard ? external : expectedCard);
 
-    const auto kept = editedPath + QStringLiteral(".external");
-    QVERIFY(QFile::rename(editedPath, kept));
     auto *retry = item(window, "returnButton");
     QVERIFY(retry);
     QCOMPARE(retry->property("text").toString(), QStringLiteral("Retry save and end session"));
+    // Retrying while the conflict remains must not put Resume under Space.
+    auto *resume = item(window, "resumeButton");
+    QVERIFY(resume);
+    QTRY_VERIFY(!window->property("focusRestorePending").toBool() && visibleFocus(resume));
+    QTest::keyClick(window, Qt::Key_Tab);
+    QTest::keyClick(window, Qt::Key_Tab);
+    QTRY_VERIFY(visibleFocus(retry));
+    QSignalSpy clicks(retry, SIGNAL(clicked()));
+    QVERIFY(clicks.isValid());
+    // Repeat without navigating back. Each tap must still reach Retry.
+    for (int attempt = 1; attempt <= 2; ++attempt) {
+        QTest::keyClick(window, Qt::Key_Space);
+        QTRY_COMPARE(clicks.count(), attempt);
+        QTRY_COMPARE(player.pending(), PlayerModel::None);
+        QTRY_VERIFY(!window->property("focusRestorePending").toBool() && visibleFocus(retry));
+        QCOMPARE(player.phase(), PlayerModel::Paused);
+        QVERIFY(player.saveBlocked() && player.saveConflict() && player.returnFailed());
+        QCOMPARE(player.guestTicks(), pausedTicks);
+        QCOMPARE(player.problem(), problem);
+        QCOMPARE(readBytes(savePath), editCard ? expectedSave : external);
+        QCOMPARE(readBytes(cardPath), editCard ? external : expectedCard);
+    }
+
+    const auto kept = editedPath + QStringLiteral(".external");
+    QVERIFY(QFile::rename(editedPath, kept));
     press(retry);
     QTRY_COMPARE(player.phase(), PlayerModel::Home);
     QCOMPARE(player.pending(), PlayerModel::None);
+    auto *open = item(window, "openGameButton");
+    QVERIFY(open);
+    verifySetupFocus(window, open);
     QVERIFY(!player.saveBlocked() && !player.saveConflict() && !player.returnFailed());
     QCOMPARE(readBytes(savePath), expectedSave);
     QCOMPARE(readBytes(cardPath), expectedCard);
@@ -3762,6 +3910,24 @@ void Workflow::createControllerCards()
     // With feedback visible the next action must still be reachable.
     QTest::keyClick(window, Qt::Key_Tab);
     QTRY_VERIFY(visibleFocus(importSave, viewport));
+    auto *hint = item(window, "importSaveHint");
+    const auto *importSaveAction = QAccessible::queryAccessibleInterface(importSave);
+    QVERIFY(hint && importSaveAction);
+    const auto hintText = hint->property("text").toString();
+    QVERIFY(hintText.contains(QStringLiteral("creates a missing save")));
+    QVERIFY(hintText.contains(QStringLiteral("asks before replacing")));
+    QVERIFY(importSaveAction->text(QAccessible::Description).contains(hintText));
+    const auto hintInView = [&] {
+        return visibleFocus(importSave, viewport) && hint->isVisible() && hint->height() > 0
+            && viewport->boundingRect().contains(hint->mapRectToItem(viewport, hint->boundingRect()));
+    };
+    QTRY_VERIFY(hintInView());
+    QTest::keyClick(window, Qt::Key_Tab);
+    auto *openPaused = item(window, "openPausedButton");
+    QVERIFY(openPaused);
+    QTRY_VERIFY(visibleFocus(openPaused, viewport));
+    QTest::keyClick(window, Qt::Key_Backtab);
+    QTRY_VERIFY(hintInView());
     QTest::keyClick(window, Qt::Key_Backtab);
     QTRY_VERIFY(resultInView(create));
     // All numbered slots are full. The default picker must still offer
@@ -4230,6 +4396,17 @@ void Workflow::importRecoverySave()
         QVERIFY(to->property("text").toString().contains(nativeSavePath));
         verifyRecoveryDescriptions(window, cancel, replace, fixture.fileName(),
                                    QStringLiteral("If the saves differ"));
+        const auto *warning = item(window, "recoveryConfirmationWarning");
+        QVERIFY(warning);
+        const auto text = warning->property("text").toString();
+        QVERIFY(text.contains(QStringLiteral("Later saves can remove")));
+        const auto steps = text.split(QStringLiteral("After importing a .raw from history"));
+        QCOMPARE(steps.size(), 2);
+        for (const auto &step : steps) {
+            QVERIFY(step.contains(QStringLiteral("Open paused")));
+            QVERIFY(step.contains(QStringLiteral("Copy saves")));
+        }
+        QVERIFY(steps.last().contains(QStringLiteral("before playing")));
         QCOMPARE(readBytes(source.fileName()), original);
         QCOMPARE(readBytes(receipt.fileName()), expectedReceipt);
     };
@@ -4309,9 +4486,18 @@ void Workflow::importRecoverySave()
     press(item(window, "returnButton"));
     QTRY_COMPARE(player.phase(), PlayerModel::Home);
 
-    // Exercise the separate missing-save path with the guest's retained copy.
+    // The selected generation can itself rotate out of history after play.
     source.setFileName(retained(original));
     QCOMPARE(readBytes(source.fileName()), original);
+    selectRecoveryGame(fixture);
+    checkChoice();
+    press(cancel);
+    QTRY_COMPARE(player.pending(), PlayerModel::None);
+    QTRY_VERIFY(!confirm->property("visible").toBool());
+    QCOMPARE(readBytes(savePath), advanced);
+    QCOMPARE(readBytes(source.fileName()), original);
+
+    // Exercise the separate missing-save path with the guest's retained copy.
     const auto kept = recovery.filePath(QStringLiteral("kept.sav"));
     QVERIFY(QFile::rename(savePath, kept));
     player.openPaused(fixture);

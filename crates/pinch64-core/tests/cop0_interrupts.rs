@@ -212,8 +212,22 @@ fn disabled_or_exl_masked_lines_do_not_interrupt_guest_work() {
 }
 
 #[test]
+fn exception_and_error_levels_override_reserved_ksu_without_erasing_it() {
+    for status in [0x18_u32 | 2, 0x18 | 4] {
+        let program = [
+            0x3408_0000 | status, // ori t0, zero, Status bits
+            0x40a8_6000,          // dmtc0 t0, Status
+            0x4002_6000,          // mfc0 v0, Status in KSEG1 with CU0 clear
+        ];
+        let mut machine = load(&program, &[]);
+        assert_eq!(run(&mut machine, None, 3).retired, 3);
+        assert_eq!(machine.observe_cpu().register(2), Some(u64::from(status)));
+    }
+}
+
+#[test]
 fn unsupported_status_mode_changes_stop_before_effects() {
-    for value in [0x18, 0x0800_0000] {
+    for value in [0x0800_0000, 0x0800_0018] {
         let word = 0x4088_6000; // mtc0 t0, Status
         let mut machine = load(
             &[

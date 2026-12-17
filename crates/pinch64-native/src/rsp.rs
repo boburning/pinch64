@@ -971,7 +971,10 @@ mod tests {
         }
     }
 
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(
+        target_arch = "x86_64",
+        all(target_arch = "aarch64", target_endian = "little")
+    ))]
     #[test]
     fn products_match_signed_48_bit_lane_arithmetic() {
         use ProductKind::*;
@@ -1034,7 +1037,10 @@ mod tests {
         }
     }
 
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(
+        target_arch = "x86_64",
+        all(target_arch = "aarch64", target_endian = "little")
+    ))]
     #[test]
     fn sums_saturate_after_carry_and_keep_the_wrapping_low_slice() {
         let left = [0x7fff, 0x8000, 0x8000, 0x7fff, 0, 0xffff, 0x8000, 0x7fff];
@@ -1081,7 +1087,10 @@ mod tests {
         }
     }
 
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(
+        target_arch = "x86_64",
+        all(target_arch = "aarch64", target_endian = "little")
+    ))]
     #[test]
     fn sums_consume_only_the_latest_low_flags_once() {
         use VectorOp::{Add, AddCarry, Subtract, SubtractCarry};
@@ -1166,7 +1175,10 @@ mod tests {
         assert_eq!(&regs[1..=4], &[0xffff_afa0, 0x1234, 0x80, 1]);
     }
 
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(
+        target_arch = "x86_64",
+        all(target_arch = "aarch64", target_endian = "little")
+    ))]
     #[test]
     fn clips_publish_flags_before_a_call_and_read_the_new_bank() {
         // RSP Programmer's Guide pp. 37–38 and 70–72. The signed inputs
@@ -1245,7 +1257,10 @@ mod tests {
         assert_eq!((second.vco, second.vcc, second.vce), (0, 0x87cd, 0));
     }
 
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(
+        target_arch = "x86_64",
+        all(target_arch = "aarch64", target_endian = "little")
+    ))]
     #[test]
     fn carry_is_consumed_once_and_reloaded_from_the_new_bank() {
         let mut host = Swap {
@@ -1292,7 +1307,10 @@ mod tests {
         assert_eq!(second.accumulator[2], [1, 1, 1, 1, 1, 1, 1, 0]);
     }
 
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(
+        target_arch = "x86_64",
+        all(target_arch = "aarch64", target_endian = "little")
+    ))]
     #[test]
     fn comparison_consumes_pending_borrows_and_merge_reads_the_new_bank() {
         let mut host = Swap {
@@ -1349,7 +1367,10 @@ mod tests {
         assert_eq!(second.vco, 0);
     }
 
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(
+        target_arch = "x86_64",
+        all(target_arch = "aarch64", target_endian = "little")
+    ))]
     #[test]
     fn accumulator_reads_and_an_aliased_move_follow_a_bank_change() {
         let mut host = Swap {
@@ -1424,7 +1445,10 @@ mod tests {
         );
     }
 
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(
+        target_arch = "x86_64",
+        all(target_arch = "aarch64", target_endian = "little")
+    ))]
     #[test]
     fn products_publish_and_reload_both_lane_banks_at_a_call() {
         let mut host = Swap {
@@ -1472,15 +1496,18 @@ mod tests {
         );
     }
 
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(
+        target_arch = "x86_64",
+        all(target_arch = "aarch64", target_endian = "little")
+    ))]
     #[test]
-    fn all_arithmetic_selectors_compile_without_libcalls_on_baseline_x64() {
+    fn all_arithmetic_selectors_compile_without_libcalls_on_baseline_isa() {
         use cranelift_codegen::settings::{self, Configurable};
         use cranelift_jit::JITBuilder;
         use cranelift_module::default_libcall_names;
 
-        // Do not infer instruction extensions from the test machine. The
-        // JIT has no implementation of Cranelift's X86Pshufb libcall.
+        // Use only baseline instructions even on a host with extra features.
+        // For example, the JIT has no X86Pshufb libcall for pre-SSSE3 hosts.
         let mut flags = settings::builder();
         flags.set("opt_level", "speed").unwrap();
         flags.set("use_colocated_libcalls", "false").unwrap();
@@ -1713,7 +1740,10 @@ mod tests {
         assert_eq!(bank.dmem[0], 0xf2);
     }
 
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(
+        target_arch = "x86_64",
+        all(target_arch = "aarch64", target_endian = "little")
+    ))]
     #[test]
     fn quads_share_pending_vector_results_with_arithmetic_and_short_transfers() {
         if !TransferKind::Load(16).supported() {

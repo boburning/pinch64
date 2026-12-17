@@ -180,6 +180,50 @@ that an assertion works. Preserve a reproducible diagnostic or input and describ
 the affected contract. Unknown or unsupported behavior must not silently report
 success.
 
+### Resolve a hardware question
+
+Start with the first disputed observation. For example, a total cache refill
+cost cannot establish whether an interrupt can land during the refill.
+
+1. Check [existing timing measurements](#timing-model-qualification), including
+   Accu64, and the [nemu64-test baseline](#nemu64-test-baseline). Match the
+   initial state, stimulus, units and observation point. Distinguish a test
+   author's expectation from a measured console result. The
+   [signed DIV regression](../crates/pinch64-core/tests/reference_hi_lo.rs)
+   shows how to reuse a recording offline.
+2. For a gap, reduce the failure to a public case or authored probe. Consult
+   [Peter Lemon's examples](https://github.com/PeterLemon/N64) where relevant.
+   Reuse [headless output capture](#cold-cartridge-boot-diagnostic) for guests
+   that support IS-Viewer. Compare reference and optimized execution at the
+   same boundary, confirming which operations actually ran natively. Exercise
+   a known wrong result or nearby control to check that the case distinguishes
+   the competing explanations.
+3. When a comparison would guide the next experiment, pick one relevant path.
+   Examples include ares for system behavior, CEN64 for a timing hypothesis,
+   MAME for a trace where supported, or Angrylion for a raster result.
+   Gopher64, Project64 or Mupen64Plus can help isolate a gameplay difference.
+   Record revision, settings and shared components such as paraLLEl-RDP.
+   Agreement through the same renderer adds no independent pixel evidence.
+   Avoid recurring comparisons across the whole list.
+
+For unresolved console timing or video questions, check
+[#1421](https://github.com/boburning/pinch64/issues/1421) before requesting
+a new run. Give contributors a redistributable probe, setup, control and
+exact observation to return. Record source and reuse terms, probe revision
+or hash, console region and relevant hardware, boot state, capture method,
+raw values or digest, and variation across repeats. Keep private inputs out
+of Git. Cite the record on the owning issue. If it contradicts the model,
+reopen the behavior there and preserve a minimal offline regression.
+
+**Optional future console runs.** A local runner could upload a probe over
+[SummerCart64 USB](https://github.com/Polprzewodnikowy/SummerCart64/blob/main/docs/00_quick_startup_guide.md)
+and collect results from an instrumented guest. Buffer timing observations
+until the measured interval ends. Record firmware and distinguish flashcart
+save and bus behavior from retail cartridges. A framebuffer digest cannot
+qualify final VI output. Verify reset, timeout and hang recovery before
+unattended runs. Share permitted results for offline replay by local and
+cloud runners. Keep the device outside CI.
+
 ### Check the changed and preserved behavior
 
 Turn the [intended change](DEVELOPMENT.md#specify-the-change) into a concrete
@@ -424,9 +468,11 @@ The ported CVR1 case runs with
 `cargo test --locked -p pinch64-headless --features rdp --test cartridge_run coverage_restore`.
 CI also runs it and the rendered scenes with
 `PARALLEL_RDP_ALLOW_EXTERNAL_HOST=0` (mirrored RDRAM) and with
-`PINCH64_RDP_DEFER=0` (immediate publication). CI also runs the host's
-rendered sessions (`rendered::`), its `render::` publication and readback
-tests, and its restore and frontend-device tests with mirrored RDRAM.
+`PINCH64_RDP_DEFER=0` (immediate publication), separately and together.
+CI also runs the host's rendered sessions (`rendered::`), its `render::`
+publication and readback tests, and its restore and frontend-device tests
+with mirrored RDRAM. The rendered sessions also run with mirrored RDRAM and
+immediate publication together.
 The default pinch64-rdp and host steps must report imported RDRAM, and
 the default host step must report no mirroring.
 
@@ -2494,6 +2540,20 @@ no writable saves.
 
 ```sh
 cargo test --locked -p pinch64-host --features archive-content same_header_and_board
+```
+
+The [retail save-board table](../crates/pinch64-core/src/save_boards.rs) is
+taken from ares `mia/medium/nintendo-64.cpp` at `99a40a4`, lines 292–749.
+Reproduce it from a local copy of that file. The script checks the file's
+SHA-256, then compares each unconditional board and the set of IDs that
+ares handles in a multi-line block or with an extra condition. It prints the
+differences and exits 1, or exits 2 for a different input file. Review the
+chips and conditions of those IDs in `retail_save` by hand. CI runs only the script's own tests, so a public
+check never downloads ares.
+
+```sh
+curl -fLo /tmp/nintendo-64.cpp https://raw.githubusercontent.com/ares-emulator/ares/99a40a48677075c4b6b120ef69c656fe48fbed98/mia/medium/nintendo-64.cpp
+python3 -I tools/catalog/save_boards.py /tmp/nintendo-64.cpp
 ```
 
 Choose a representative retail case for each meaningful mechanism, such as a

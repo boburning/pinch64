@@ -91,7 +91,9 @@ pub enum ExecutionExit {
         address: VirtualAddress,
         access: Access,
     },
-    /// A data watch selected the general exception vector before the access.
+    /// A data watch selected the general exception vector before the access,
+    /// or, for a match postponed at EXL, before the first instruction after
+    /// EXL clears. `address` names the matching access.
     WatchpointDelivered {
         address: VirtualAddress,
         access: Access,

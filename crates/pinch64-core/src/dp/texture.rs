@@ -141,9 +141,10 @@ impl Dpc {
         data: &[[u8; 8]],
         time: GuestTime,
         scanout: bool,
+        through: u64,
     ) -> Option<Transfer> {
         let mut plan = Transfer {
-            through: self.load_through,
+            through,
             ..Transfer::default()
         };
         if data.is_empty() {
@@ -195,23 +196,28 @@ impl Dpc {
 
     /// The next guest-visible edge. Only a SyncFull raises MI.DP and closes
     /// the pipe, so the end of other outstanding work needs no event.
+    /// Held work has none until FREEZE clears.
     pub(crate) fn next_due(&self) -> Option<u64> {
-        self.syncs.front().copied()
+        let due = self.syncs.front().copied()?;
+        (self.work_now(due) == due).then_some(due)
     }
 
-    /// Outstanding work that still delays later commands at `now`. An end at
-    /// or before `now` no longer matters, whenever `advance` clears it.
+    /// Outstanding work that still delays later commands at `now`. A finite
+    /// end at or before `now` no longer matters, whenever `advance` clears it.
     pub(super) fn work_through(&self, now: u64) -> Option<u64> {
-        (self.load_through > now).then_some(self.load_through)
+        self.work_pending(self.load_through, now)
+            .then_some(self.load_through)
     }
 
     pub(crate) fn valid_completion(&self, now: u64) -> bool {
-        if !self.valid_intakes(now) || !self.valid_tmem() || !self.valid_cmd() {
+        if !self.valid_intakes(now) || !self.valid_tmem() || !self.valid_cmd() || !self.valid_hold()
+        {
             return false;
         }
+        let work = self.work_now(now);
         let Some(&first) = self.syncs.front() else {
             // Work still running past its last SyncFull keeps the pipe open.
-            return self.load_through <= now || self.pipe_open;
+            return self.load_through <= work || self.pipe_open || self.stalled();
         };
         // A CPU store held for publication still owes its device tick.
         let tail_owed = matches!(
@@ -219,7 +225,7 @@ impl Dpc {
             OutputStage::Pending { tail_owed: true } | OutputStage::Applied
         );
         first != 0
-            && (first > now || (first == now && tail_owed))
+            && (first > work || (first == work && tail_owed))
             && self.syncs.len() <= MAX_PENDING_SYNCS
             && self.syncs.iter().is_sorted_by(|a, b| a < b)
             && self
@@ -230,14 +236,15 @@ impl Dpc {
     }
 
     pub(crate) fn advance(&mut self, time: GuestTime) {
+        let work = self.work_now(time.ticks());
         self.retire_intakes(time.ticks());
-        self.retire_tmem(time.ticks());
-        self.retire_cmd(time.ticks());
+        self.retire_tmem(work);
+        self.retire_cmd(work);
         if self.load_through == 0 {
             return;
         }
         while let Some(&due) = self.syncs.front() {
-            if due > time.ticks() {
+            if due > work {
                 return;
             }
             let now = rcp_counter_clock(GuestTime::from_ticks(due));
@@ -249,7 +256,7 @@ impl Dpc {
                 self.pipe_origin = 0;
             }
         }
-        if time.ticks() >= self.load_through {
+        if self.work_through(work).is_none() {
             self.load_through = 0;
         }
     }
@@ -351,10 +358,18 @@ mod tests {
         let image = 0x3d10_0000_0000_1000u64.to_be_bytes();
         let block = 0x3300_0000_0703_f400u64.to_be_bytes();
         let now = GuestTime::from_ticks(0);
-        assert!(dpc.plan(&[image, block], now, false).is_some()); // no new edge
-        assert!(dpc.plan(&[sync], now, false).is_none());
+        assert!(
+            dpc.plan(&[image, block], now, false, dpc.load_through)
+                .is_some()
+        ); // no new edge
+        assert!(dpc.plan(&[sync], now, false, dpc.load_through).is_none());
         dpc.advance(GuestTime::from_ticks(1));
-        let plan = dpc.plan(&[image, block, sync], GuestTime::from_ticks(1), false);
+        let plan = dpc.plan(
+            &[image, block, sync],
+            GuestTime::from_ticks(1),
+            false,
+            dpc.load_through,
+        );
         assert_eq!(
             plan.unwrap().syncs,
             [MAX_PENDING_SYNCS as u64 + 12 + 112 + 116]
@@ -554,5 +569,115 @@ mod tests {
         }
         assert!((800..=860).contains(&settled(1_024, false)));
         assert!((900..=1_024).contains(&settled(1_024, true)));
+    }
+
+    /// Accu64 8dd51ed7 width-one 4 KiB LoadBlock holdout (rdp-texture.md,
+    /// ROM `baf677c9…`, `timed_list` in src/rdp_loadblock_4k.inc): 16
+    /// LoadSync pairs, each followed by an RGBA16 LoadBlock or, in the
+    /// NoOp arm, a NoOp. Aligned source, scanout closed (H_START zero).
+    /// Returns terminal CURRENT and raw MI.DP in ticks after END, and the
+    /// settled DPC_TMEM count.
+    fn holdout(bytes: u64, dxt: u64, load: bool) -> [u64; 3] {
+        let block = if load {
+            0xf300_0000_0700_0000 | (bytes / 2 - 1) << 12 | dxt
+        } else {
+            0
+        };
+        let mut words = vec![
+            0xe700_0000_0000_0000,
+            0xfd10_0000_0002_8800,
+            0xf510_0000_0700_0000,
+        ];
+        for _ in 0..16 {
+            words.extend([0xe600_0000_0000_0000, block]);
+        }
+        words.extend([
+            0xe600_0000_0000_0000,
+            0xe700_0000_0000_0000,
+            0xff10_001f_0010_0000,
+            0xed00_0000_0008_0010,
+            0xf510_0000_0008_0200 | (2_048 / dxt) << 41,
+            0xf200_0000_0001_c004,
+            0xef20_0000_0000_0000,
+            0,
+            0,
+            0,
+            0,
+            0xe900_0000_0000_0000,
+        ]);
+        let end = 8 * words.len() as u32;
+        let mut dpc = Dpc {
+            output: RdpOutput::Host,
+            ..Dpc::default()
+        };
+        let fetch = |address: u32, _| Some(words[address as usize / 8].to_be_bytes());
+        let source = Source {
+            submitter: Submitter::Cpu,
+            scanout: false,
+        };
+        let time = GuestTime::from_ticks(0);
+        assert!(dpc.write(0, 0, time, fetch, source, None));
+        assert!(dpc.write(4, end, time, fetch, source, None));
+        let terminal = (0..100_000)
+            .find(|&t| dpc.read(8, GuestTime::from_ticks(t)).unwrap() == end)
+            .unwrap();
+        let raw = dpc.next_due().unwrap();
+        dpc.advance(GuestTime::from_ticks(100_000));
+        [terminal, raw, u64::from(dpc.tmem_counter(100_000))]
+    }
+
+    #[test]
+    fn the_4_kib_holdout_checks_upload_cost_and_records_refill_residuals() {
+        // Console bands for the load arm, Count after END: terminal CURRENT
+        // and raw MI.DP, then DPC_TMEM in RCP clocks. The raw-DP
+        // load-minus-NoOp contrast is checked end to end by
+        // tests/dp_registers.rs `texture_upload_cost_is_visible_at_raw_dp`.
+        // Each arm also gives the model's DPC_TMEM shortfall and the Count
+        // by which raw DP is early and CURRENT late (the residuals below).
+        for (bytes, dxt, [current_band, raw_band], tmem, short, early, late) in [
+            (
+                2_048,
+                256,
+                [[4_668, 4_829], [10_887, 10_997]],
+                [13_376, 13_460],
+                32,
+                168,
+                3_836,
+            ),
+            (
+                4_096,
+                128,
+                [[9_175, 9_408], [21_073, 21_430]],
+                [26_902, 27_296],
+                0,
+                114,
+                7_577,
+            ),
+        ] {
+            let [current, raw, counted] = holdout(bytes, dxt, true);
+            // DPC_TMEM matches at 4 KiB. The 2 KiB count reads 32 clocks
+            // (0.24%) low.
+            assert!(
+                (tmem[0] - short..=tmem[1]).contains(&counted),
+                "{bytes}: {counted}"
+            );
+            // A model invariant: LoadSync and NoOps open no TMEM window.
+            assert_eq!(holdout(bytes, dxt, false)[2], 0);
+            // Residual: raw DP is early by at least 168 (2 KiB) and 114
+            // (4 KiB) Count, up to 278 and 471. This is consistent with the
+            // unmodeled LoadSync service (SFR1's delay after LoadSync).
+            assert!(
+                (2 * early..2 * early + 100).contains(&(2 * raw_band[0] - raw)),
+                "{bytes}: {raw}"
+            );
+            // Residual: the second fetch waits for the command holding the
+            // last buffered doubleword, so CURRENT reaches END during the
+            // 14th upload. The console reaches it during the eighth, at
+            // least 3,836 (2 KiB) and 7,577 (4 KiB) Count earlier.
+            assert!(
+                (2 * late..2 * late + 100).contains(&(current - 2 * current_band[1])),
+                "{bytes}: {current}"
+            );
+        }
     }
 }

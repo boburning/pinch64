@@ -584,6 +584,65 @@ mod tests {
     use super::*;
     use std::fs;
 
+    #[cfg(windows)]
+    #[test]
+    fn a_reader_without_delete_sharing_holds_the_previous_save() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        // Editors, backup tools and scanners can open a save without
+        // FILE_SHARE_DELETE. Windows then refuses to rename over it.
+        const FILE_SHARE_READ: u32 = 1;
+        let dir = std::env::temp_dir().join(format!("pinch64-held-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("save");
+        let copy = path
+            .with_added_extension("previous")
+            .join(previous_save_name(b"old"));
+        let names = || {
+            let mut names: Vec<_> = fs::read_dir(&dir)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name())
+                .collect();
+            names.sort();
+            names
+        };
+        fs::write(&path, b"old").unwrap();
+        let reader = File::options()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .open(&path)
+            .unwrap();
+
+        // Both writers report the failure before replacement, keep the
+        // previous bytes and remove their staging file.
+        assert!(matches!(
+            write_state(&path, b"new"),
+            Err(WriteStateError::BeforeReplacement(_))
+        ));
+        assert_eq!(fs::read(&path).unwrap(), b"old");
+        assert_eq!(names(), ["save"]);
+        let mut history = SaveHistory::default();
+        for _ in 0..2 {
+            assert!(matches!(
+                history.write(&path, b"new", Some(b"old")),
+                Err(WriteStateError::BeforeReplacement(_))
+            ));
+            assert_eq!(fs::read(&path).unwrap(), b"old");
+            assert_eq!(fs::read(&copy).unwrap(), b"old");
+            assert_eq!(names(), ["save", "save.previous"]);
+        }
+
+        // The same writes succeed once the reader closes.
+        drop(reader);
+        history.write(&path, b"new", Some(b"old")).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"new");
+        assert_eq!(fs::read(&copy).unwrap(), b"old");
+        write_state(&path, b"newer").unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"newer");
+        assert_eq!(names(), ["save", "save.previous"]);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn a_failed_directory_sync_advances_history_without_pruning() {
         let dir = std::env::temp_dir().join(format!("pinch64-history-{}", std::process::id()));
