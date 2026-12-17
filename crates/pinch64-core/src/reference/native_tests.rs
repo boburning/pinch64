@@ -65,6 +65,8 @@ mod poll;
 mod receive_service_tests;
 #[path = "native_tests/region_restart.rs"]
 mod region_restart;
+#[path = "native_tests/region_spares.rs"]
+mod region_spares;
 #[path = "native_tests/register_prefix.rs"]
 mod register_prefix;
 #[path = "native_tests/replacement.rs"]
