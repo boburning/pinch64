@@ -1,20 +1,21 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Loop plans that share one primary region slot. Each new compiled loop
-//! displaces the previous one into the spares. Once every spare holds a
-//! ready plan, the next displacement drops the oldest: that loop must
-//! compile again on its next visit, while a surviving spare is reused.
+//! displaces the previous one into the spares, newest first. Once every
+//! spare holds a ready plan, the next displacement drops the last spare:
+//! that loop must compile again on its next visit, while surviving spares
+//! are reused. A spare hit trades places with the primary plan.
 
 use super::{
     ExecutionExit, LOOP_PC, NativeCpu, RunReport, RunRequest, VirtualAddress, boot_payload, budget,
     check_prefix, copy,
 };
 
-// A 32-word stride maps every loop to the same primary slot.
-const STRIDE: usize = 32;
+// This stride maps every loop to the same primary slot.
+const STRIDE: usize = super::super::REGION_SLOTS;
 
 #[test]
-fn a_full_set_of_ready_spares_drops_the_oldest_plan() {
+fn a_full_set_of_ready_spares_drops_the_last_spare() {
     let spares = NativeCpu::default().displaced.len();
     // One loop in the primary slot, one per spare, and one more.
     let loops = spares + 2;
@@ -32,8 +33,11 @@ fn a_full_set_of_ready_spares_drops_the_oldest_plan() {
     let mut native = NativeCpu::default();
     let head = |i: usize| VirtualAddress(LOOP_PC.0 + (4 * i * STRIDE) as u64);
 
-    // Visit every loop once, then the oldest survivor, then the dropped one.
-    let visits = (0..loops).map(|i| (i, true)).chain([(1, false), (0, true)]);
+    // Visit every loop once, which drops loop 0. Loop 1 then trades places
+    // with loop 13, so loop 13 must still be a spare. Loop 0 compiles again.
+    let visits = (0..loops)
+        .map(|i| (i, true))
+        .chain([(1, false), (loops - 1, false), (0, true)]);
     for (i, compiles) in visits {
         let pc = head(i);
         for state in [&mut machine, &mut reference] {
