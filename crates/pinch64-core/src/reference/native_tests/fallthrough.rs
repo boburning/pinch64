@@ -860,3 +860,66 @@ fn native_fallthrough_guards_the_suffix_and_stops_before_a_later_branch() {
     assert_eq!(machine.state_digest(), digest);
     assert_eq!(engine.stats().changed_code, before.changed_code + 1);
 }
+
+#[test]
+fn a_saved_native_block_stop_finishes_the_same_in_every_engine() {
+    const REST: u64 = 9 * 40;
+    let completed = |resume| DelaySlot {
+        branch_pc: at(16),
+        resume_pc: at(resume),
+    };
+    // Fifteen passes, then a guard side exit to the taken target inside
+    // the block. Four words of budget are left over.
+    check_saved_stop(160, 156, completed(32), 32, REST);
+    // The budget cuts the first pass after the untaken branch's slot.
+    check_saved_stop(6, 6, completed(24), 24, REST);
+}
+
+/// One native block entry stops inside the block. The state saved there
+/// as bytes finishes identically on the reference path, integer IR, a
+/// fresh engine and the original engine, matching one unsplit run.
+fn check_saved_stop(limit: u64, count: u64, slot: DelaySlot, pc: u64, rest: u64) {
+    let (mut machine, mut engine) = row_loop(SKIP_LAST, CLEAR, SUM, 15 * 10 + 8);
+    let mut stepped = copy(&machine);
+    let mut unsplit = copy(&machine);
+    assert_eq!(unsplit.run(budget(count + rest)).retired, count + rest);
+    let before = engine.stats();
+    assert_eq!(
+        machine.run_native_block(&budget(limit), 0, &mut engine),
+        Some((count, Some(slot)))
+    );
+    let stopped = engine.stats();
+    assert_eq!(stopped.retired - before.retired, count, "{stopped:?}");
+    assert_eq!(stopped.side_exits, before.side_exits + 1, "{stopped:?}");
+    assert_eq!(machine.cpu.pc, at(pc));
+    assert_eq!(machine.observe_cpu().delay_slot, None);
+    // Every register at the stop, dead ones included, matches stepping.
+    assert_eq!(stepped.run(budget(count)).retired, count);
+    assert_eq!(machine.state_digest(), stepped.state_digest());
+
+    let bytes = machine.snapshot_bytes();
+    let restore = || {
+        let mut state = copy(&machine);
+        state.restore_owned(crate::Snapshot::from_bytes(&bytes, &machine).unwrap());
+        assert_eq!(state.cpu.pc, at(pc));
+        state
+    };
+    let mut reference = restore();
+    let finished = reference.run(budget(rest));
+    assert_eq!(finished.retired, rest);
+    assert_eq!(reference.state_digest(), unsplit.state_digest());
+
+    let mut ir = restore();
+    assert_eq!(ir.run_integer_ir(budget(rest)).run, finished);
+    assert_eq!(ir.state_digest(), unsplit.state_digest());
+
+    // A fresh engine starts without generated code and warms up again.
+    let mut native = restore();
+    let mut fresh = NativeCpu::default();
+    assert_eq!(native.run_native(budget(rest), &mut fresh), finished);
+    assert_eq!(native.state_digest(), unsplit.state_digest());
+
+    // The engine that stopped keeps its block and finishes the same way.
+    assert_eq!(machine.run_native(budget(rest), &mut engine), finished);
+    assert_eq!(machine.state_digest(), unsplit.state_digest());
+}
