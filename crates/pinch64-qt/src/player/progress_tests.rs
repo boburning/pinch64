@@ -173,15 +173,13 @@ fn a_damaged_title_binding_refuses_a_card_before_opening_any_media() {
     let bytes = guest::rom(guest::vi_ntsc(0x2000));
     let game = profile.join("game.z64");
     fs::write(&game, &bytes).unwrap();
-    let digest: String = CartridgeImage::from_bytes(bytes.clone())
-        .unwrap()
-        .sha256()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
-    let ports = profile.join(format!("ports-{digest}.bin"));
-    let damaged = b"P64PRT\x09unreadable".to_vec();
+    let digest = CartridgeImage::from_bytes(bytes.clone()).unwrap().sha256();
+    let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+    let ports = profile.join(format!("ports-{hex}.bin"));
+    let damaged = b"P64PRT\xffunreadable".to_vec();
     fs::write(&ports, &damaged).unwrap();
+    let refusal = GamePorts::load(profile, digest).unwrap_err();
+    assert_eq!(refusal.kind(), std::io::ErrorKind::InvalidData);
     let listing = || {
         let mut names: Vec<_> = fs::read_dir(profile)
             .unwrap()
@@ -203,7 +201,13 @@ fn a_damaged_title_binding_refuses_a_card_before_opening_any_media() {
             presence: [Presence::Auto; gamepad::PORTS],
             session_ports: 0,
             session_paks: 0,
-            requested_paks: [PakPreference::Manual(pak); gamepad::PORTS],
+            // Only port 1 asks for the pak, so exactly one card is at stake.
+            requested_paks: [
+                PakPreference::Manual(pak),
+                PakPreference::Manual(PakChoice::NoPak),
+                PakPreference::Manual(PakChoice::NoPak),
+                PakPreference::Manual(PakChoice::NoPak),
+            ],
         };
         let image = CartridgeImage::from_bytes(bytes.clone()).unwrap();
         let plan = LaunchHardware::for_play(&image, None, false);
@@ -214,8 +218,11 @@ fn a_damaged_title_binding_refuses_a_card_before_opening_any_media() {
         assert_eq!(listing(), before);
         assert_eq!(fs::read(&ports).unwrap(), damaged);
     }
-    // No card is at stake with a Rumble Pak, so the damaged file is only
-    // left alone and the title settings are unavailable.
-    assert!(matches!(open(PakChoice::Rumble), Ok(None)));
+    // No card is at stake with a Rumble Pak, so the binding does not stop
+    // the launch. Whether it then plays depends on the host renderer.
+    assert!(!matches!(
+        open(PakChoice::Rumble),
+        Err(Problem::UnreadableCardBinding)
+    ));
     assert_eq!(fs::read(&ports).unwrap(), damaged);
 }
