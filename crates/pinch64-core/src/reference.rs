@@ -760,7 +760,7 @@ impl Machine {
         let issued = rsp
             .cpu_clock_tick(&mut dpc)
             .map_err(|exit| self.rsp_exit(exit))?;
-        self.rsp_blocks.record_outside(u64::from(issued));
+        self.rsp_blocks.record_outside(issued);
         Ok(())
     }
 
@@ -1216,9 +1216,9 @@ impl Machine {
                     finish_rsp_tick = true;
                     break;
                 }
-                Some(Ok(words)) => {
-                    issued += words;
-                    if words > 1 {
+                Some(Ok(issue)) => {
+                    issued += issue.words;
+                    if issue.poll {
                         // A whole poll includes this tick. Never consume
                         // the tick of the next read or cross a request cut.
                         debug_assert!(next - 1 <= ticks);

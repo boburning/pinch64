@@ -69,27 +69,50 @@ fn compare(
 }
 
 #[test]
-fn local_vector_run_admits_three_live_words() {
-    let mut candidate = load(&[VMUDH, VMADH, VSAW_MID, CLEAR_SEMAPHORE]);
+fn local_vector_run_admits_three_live_words_through_a_vector_wait() {
+    // VMADH waits three clocks for VMUDH's v3. VNOP would pair with the
+    // scalar word after it, so the run stops before it.
+    let mut candidate = load(&[VMUDH, VMADH, VSAW_MID, VNOP, CLEAR_SEMAPHORE]);
     operands(&mut candidate);
     let mut raw = candidate.clone();
+    let mut short = candidate.clone();
     let mut next = 2;
     let mut step = 1;
     assert_eq!(
-        candidate.try_local_vector_run(VMUDH, &mut next, &mut step, 5),
+        candidate.try_local_vector_run(VMUDH, &mut next, &mut step, 9),
         (3, None)
     );
-    assert_eq!((next, step, candidate.pc), (6, 2, 12));
+    assert_eq!((next, step, candidate.pc), (11, 1, 12));
     assert_eq!(lanes(&candidate, 4), [42, 0xffff_ff88]);
     assert_eq!(
         raw.run_local_clocks_mode::<false>(
             GuestTime::from_ticks(30),
-            5,
+            9,
             &mut crate::rsp::Blocks::interpreter()
         ),
-        (5, None)
+        (9, None)
     );
     assert_eq!(digest(&raw), digest(&candidate));
+
+    // Without room for the wait, VMADH is left to the raw driver.
+    let (mut next, mut step) = (2, 1);
+    assert_eq!(
+        short.try_local_vector_run(VMUDH, &mut next, &mut step, 5),
+        (1, Some(VMADH))
+    );
+    assert_eq!((next, step, short.pc), (3, 2, 4));
+    // With room for all words, the run still stops before the pair.
+    let mut paired = raw.clone();
+    let mut fresh = load(&[VMUDH, VMADH, VSAW_MID, VNOP, CLEAR_SEMAPHORE]);
+    operands(&mut fresh);
+    let (mut next, mut step) = (2, 1);
+    assert_eq!(
+        fresh.try_local_vector_run(VMUDH, &mut next, &mut step, 20),
+        (3, Some(VNOP))
+    );
+    assert_eq!(digest(&fresh), digest(&paired));
+    assert_eq!(paired.cpu_clock_tick(&mut NoLocalDpc), Ok(2));
+    assert!(!paired.semaphore);
 
     let mut short = load(&[VMUDH, VMADH, CLEAR_SEMAPHORE]);
     operands(&mut short);
@@ -107,14 +130,23 @@ fn local_vector_run_admits_three_live_words() {
 #[test]
 fn local_vector_run_preserves_all_clock_phases_and_accumulator_cuts() {
     // A status write still requires a full tick after the vector slice.
-    let mut template = load(&[VMUDH, VMADH, VSAW_MID, VSAW_HIGH, VSAW_LOW, 0x4080_2000]);
+    // VMADH waits three clocks for v3. VNOP pairs with the status write.
+    let mut template = load(&[
+        VMUDH,
+        VMADH,
+        VSAW_MID,
+        VSAW_HIGH,
+        VSAW_LOW,
+        VNOP,
+        0x4080_2000,
+    ]);
     operands(&mut template);
     for (start, due, cop0) in [
-        (30, [2, 3, 5, 6, 8], 9),
-        (31, [1, 2, 4, 5, 7], 8),
-        (32, [1, 3, 4, 6, 7], 9),
+        (30, [2, 8, 9, 11, 12], 14),
+        (31, [1, 7, 8, 10, 11], 13),
+        (32, [1, 7, 9, 10, 12], 13),
     ] {
-        for limit in 0..=11 {
+        for limit in 0..=15 {
             let mut raw = template.clone();
             let mut candidate = template.clone();
             compare(
@@ -165,14 +197,15 @@ fn local_vector_run_can_clear_the_semaphore_before_break() {
     operands(&mut template);
     template.semaphore = true;
     let mut stepped = template.clone();
-    for _ in 0..5 {
+    for _ in 0..7 {
         stepped.cpu_clock_tick(&mut NoLocalDpc).unwrap();
     }
     let before = digest(&stepped);
-    stepped.cpu_clock_tick(&mut NoLocalDpc).unwrap();
-    // The sixth issue clears the semaphore. Leave the seventh to the
-    // real clock even when the remaining budget includes BREAK.
-    for (start, clear, stop) in [(30, 9, 11), (31, 8, 10), (32, 9, 10)] {
+    assert_eq!(stepped.cpu_clock_tick(&mut NoLocalDpc), Ok(2));
+    // VMADH waits three clocks. The eighth clock issues VSAW_LOW with the
+    // semaphore clear. Leave the ninth to the real clock even when the
+    // remaining budget includes BREAK.
+    for (start, clear, stop) in [(30, 12, 14), (31, 11, 13), (32, 12, 13)] {
         let mut candidate = template.clone();
         let mut blocks = Default::default();
         assert_eq!(
@@ -214,14 +247,15 @@ fn local_vector_run_leaves_branch_slot_idle_clock_and_break_on_the_raw_path() {
     compare(&mut raw, &mut candidate, 33, 2, (2, None));
     assert_eq!(candidate.pc, 12); // The taken-slot bubble consumes tick 35.
 
-    compare(&mut raw, &mut candidate, 35, 5, (5, None));
-    assert_eq!(candidate.pc, 24); // The local run issues at 36, 38 and 39.
+    compare(&mut raw, &mut candidate, 35, 5, (3, None));
+    // The local run issues at 36 and 38. The last VNOP pairs with BREAK.
+    assert_eq!(candidate.pc, 20);
     assert_eq!(candidate.registers[4], 0);
-    compare(&mut raw, &mut candidate, 40, 3, (0, None));
+    compare(&mut raw, &mut candidate, 38, 3, (0, None));
     assert!(!candidate.halted);
     assert!(!candidate.broke);
     for rsp in [&mut raw, &mut candidate] {
-        assert_eq!(rsp.cpu_clock_tick(&mut NoLocalDpc), Ok(true));
+        assert_eq!(rsp.cpu_clock_tick(&mut NoLocalDpc), Ok(2));
         assert!(rsp.halted);
         assert!(rsp.broke);
     }
@@ -234,15 +268,15 @@ fn local_vector_run_observes_imem_replacement_and_an_owed_retry() {
         0x8c01_0000, // 32: lw r1, 0(r0)
         0x0021_1021, // 33: first of two clocks waiting for the late result
         VMUDH,       // 38
-        VMADH,       // 39
-        UNKNOWN,     // 41: raw refusal with the faulting clock still owed
+        VMADH,       // 44, after waiting for v3 at 39, 41 and 42
+        UNKNOWN,     // 44, paired: raw refusal with the faulting clock still owed
         BREAK,
     ]);
     operands(&mut candidate);
     let mut raw = candidate.clone();
     compare(&mut raw, &mut candidate, 30, 3, (3, None));
     assert_eq!(candidate.pc, 4);
-    assert!(!candidate.pipeline.empty_issues_ready());
+    assert!(!candidate.pipeline.issue_ready());
 
     // An intervening CPU mirror write changes the word without canceling the
     // second idle clock at 35. At 36 the vector issues with the paid bit set.
@@ -253,7 +287,8 @@ fn local_vector_run_observes_imem_replacement_and_an_owed_retry() {
         pc: 16,
         word: UNKNOWN,
     };
-    compare(&mut raw, &mut candidate, 33, 20, (8, Some(exit)));
+    // VMADH waits three clocks for v3, then pairs with the refused word.
+    compare(&mut raw, &mut candidate, 33, 20, (11, Some(exit)));
     assert_eq!(candidate.pc, 16);
     assert_eq!(lanes(&candidate, 3), [42, 0xffff_ff88]);
     assert!(candidate.cpu_clock_tick_pending());
@@ -265,7 +300,8 @@ fn local_vector_run_observes_imem_replacement_and_an_owed_retry() {
         assert_eq!(rsp.pc, 16);
         assert!(rsp.cpu_clock_tick_pending());
         assert!(rsp.write_local_word(PhysicalAddress(0x0402_1010), VSAW_MID));
-        assert_eq!(rsp.cpu_clock_tick(&mut NoLocalDpc), Ok(true));
+        // The retried second word also counts VMADH, committed but unreported.
+        assert_eq!(rsp.cpu_clock_tick(&mut NoLocalDpc), Ok(2));
         assert_eq!(rsp.pc, 20);
         assert!(!rsp.cpu_clock_tick_pending());
         assert_eq!(lanes(rsp, 4), [42, 0xffff_ff88]);
@@ -275,12 +311,13 @@ fn local_vector_run_observes_imem_replacement_and_an_owed_retry() {
 
 #[test]
 fn local_vector_run_reads_live_words_across_imem_wrap() {
-    let mut candidate = load(&[VMADH, VSAW_MID, BREAK]);
+    let mut candidate = load(&[VMADH, VSAW_MID, VNOP, BREAK]);
     operands(&mut candidate);
     assert!(candidate.write_local_word(PhysicalAddress(0x0400_1ffc), VMUDH));
     candidate.pc = 0xffc;
     let mut raw = candidate.clone();
-    compare(&mut raw, &mut candidate, 30, 12, (5, None));
+    // VMADH waits three clocks for v3. VNOP pairs with BREAK at 41.
+    compare(&mut raw, &mut candidate, 30, 12, (10, None));
     assert_eq!(candidate.pc, 8);
     assert_eq!(lanes(&candidate, 4), [42, 0xffff_ff88]);
 }
@@ -299,29 +336,39 @@ fn replacing_a_refused_load_leaves_no_late_result() {
     );
     assert!(rsp.cpu_clock_tick_pending());
     assert!(rsp.write_local_word(PhysicalAddress(0x0400_1000), 0)); // NOP.
-    assert_eq!(rsp.cpu_clock_tick(&mut NoLocalDpc), Ok(true));
+    assert_eq!(rsp.cpu_clock_tick(&mut NoLocalDpc), Ok(1));
     assert_eq!(rsp.pc, 4);
-    assert_eq!(rsp.cpu_clock_tick(&mut NoLocalDpc), Ok(true));
+    assert_eq!(rsp.cpu_clock_tick(&mut NoLocalDpc), Ok(1));
     assert_eq!(rsp.pc, 8);
     assert_eq!(rsp.registers[2], 26);
 }
 
 #[test]
-fn local_vector_run_commits_partial_pipeline_history_after_a_paid_wait() {
+fn vector_issues_match_raw_waits_from_a_ready_pipeline() {
     use crate::rsp_pipeline::Pipeline;
 
+    // lw r1 leaves a scalar stage, then dependent and independent vector words.
     let mut entry = Pipeline::default();
-    entry = entry.prepare(0x8c01_0000, false).unwrap(); // lw r1, 0(r0)
-    assert!(entry.prepare(VNOP, false).is_some()); // Marks the interlock paid.
-    assert!(!entry.is_idle());
-    for issued in 0..=4 {
-        let mut raw = entry.clone();
-        let mut candidate = entry.clone();
-        for _ in 0..issued {
-            raw = raw.prepare(VNOP, false).unwrap();
+    entry = entry.prepare(0x8c01_0000, 0, None, false).unwrap();
+    for words in [
+        &[VMUDH, VMADH, VSAW_MID][..],
+        &[VMUDH, VNOP, VMADH, VSAW_HIGH],
+        &[VSAW_LOW, VNOP, VNOP, VMADH],
+    ] {
+        let mut raw = entry;
+        let mut candidate = entry;
+        for &word in words {
+            let mut clocks = 1;
+            raw = loop {
+                if let Some(issued) = raw.prepare(word, 0, None, false) {
+                    break issued;
+                }
+                clocks += 1;
+            };
+            assert!(candidate.issue_ready());
+            assert_eq!(candidate.vector_clocks(word), clocks);
+            assert_eq!(candidate.issue_vector(word), clocks);
+            assert_eq!(candidate, raw);
         }
-        candidate.commit_empty_issues(issued);
-        assert_eq!(candidate, raw);
-        assert_eq!(candidate.is_idle(), issued >= 3);
     }
 }

@@ -791,8 +791,9 @@ fn a_sum_alone_in_a_jump_slot_consumes_vco_without_counting_a_scalar_call() {
     rsp.enable_cpu_clock();
     assert!(rsp.write_reg(PhysicalAddress(0x0404_0010), 1));
     let mut blocks = enabled();
+    // From the second lap, VSUB waits one clock for its own v2.
     for _ in 1..2048 {
-        rsp.try_block(&mut blocks, 3).unwrap();
+        rsp.try_block(&mut blocks, 4).unwrap();
     }
     assert_eq!(blocks.stats().promotions, 0);
     rsp.vector.write_scalar(1, 0, 0x8000);
@@ -803,9 +804,9 @@ fn a_sum_alone_in_a_jump_slot_consumes_vco_without_counting_a_scalar_call() {
     let mut ordinary = rsp.clone();
     let time = GuestTime::from_ticks(0);
     let mut single = Blocks::interpreter();
-    // At phase zero the next three RSP clocks fall at ticks 2, 3 and 5.
-    let expected = ordinary.run_local_clocks_mode::<false>(time, 5, &mut single);
-    assert_eq!(rsp.run_local_clocks(time, 5, &mut blocks), expected);
+    // At phase zero the next four RSP clocks fall at ticks 2, 3, 5 and 6.
+    let expected = ordinary.run_local_clocks_mode::<false>(time, 6, &mut single);
+    assert_eq!(rsp.run_local_clocks(time, 6, &mut blocks), expected);
     assert_eq!(digest(&rsp), digest(&ordinary));
 
     // Lane 0 computes -65536, the rest -32767. The high VCO bits
@@ -1184,7 +1185,7 @@ fn entry_pipelines_share_code_compiled_on_first_fit() {
     let mut idle = rsp.clone();
     idle.pc = 4;
     let mut waiting = rsp.clone();
-    assert_eq!(waiting.cpu_clock_tick(&mut NoLocalDpc), Ok(true));
+    assert_eq!(waiting.cpu_clock_tick(&mut NoLocalDpc), Ok(1));
     assert_eq!(waiting.pc, 4);
     assert_ne!(waiting.pipeline, idle.pipeline);
 
@@ -1226,7 +1227,7 @@ fn returning_blocks_check_the_entry_pipeline_and_stopping_word() {
     idle.enable_cpu_clock();
     assert!(idle.write_reg(PhysicalAddress(0x0404_0010), 1));
     let mut waiting = idle.clone();
-    assert_eq!(waiting.cpu_clock_tick(&mut NoLocalDpc), Ok(true));
+    assert_eq!(waiting.cpu_clock_tick(&mut NoLocalDpc), Ok(1));
     idle.pc = 4;
     idle.registers[1] = 7;
 
@@ -1322,7 +1323,8 @@ fn vector_targets_follow_blocks_only_in_the_same_local_window() {
         (0xffc, VMUDH),       // v3 = v1 * v2
         (0, 0x4a01_18d0),     // VADD v3, v3, v1
         (4, 0x4a01_18d0),     // VADD v3, v3, v1
-        (8, BREAK),
+        (8, 0x4a00_0037),     // VNOP, which pairs with BREAK
+        (12, BREAK),
     ] {
         assert!(rsp.write_local_word(PhysicalAddress(0x0400_1000 + pc), word));
     }
@@ -1357,24 +1359,28 @@ fn vector_targets_follow_blocks_only_in_the_same_local_window() {
         );
     };
 
-    // Jump, slot, idle, then three products/sums at ticks 6, 8 and 9.
-    // The new window after the slot still owes the idle clock, but its
-    // vector run stays outside blocks even with the target already cached.
-    check(&rsp, &[9], 8, 18, 3);
-    check(&rsp, &[3, 6], 8, 18, 0);
-    check(&rsp, &[8], 4, 15, 0);
-    check(&rsp, &[9], 8, 18, 3);
+    // Jump, slot, idle, then three products/sums at ticks 6, 12 and 18:
+    // each sum waits three clocks for v3. The new window after the slot
+    // still owes the idle clock, but its vector run stays outside blocks
+    // even with the target already cached.
+    check(&rsp, &[18], 8, 18, 3);
+    check(&rsp, &[3, 15], 8, 18, 0);
+    check(&rsp, &[17], 4, 15, 0);
+    check(&rsp, &[18], 8, 18, 3);
 
     // An interpreted SP move breaks the chain within the same window.
     // The two vector words after it still fit, but start outside blocks.
+    // The move at the odd-word jump target issues alone at tick 6. The
+    // first sum follows at 8, and the second waits for v3 until 14.
     let mut after_move = rsp.clone();
     assert!(after_move.write_local_word(PhysicalAddress(0x0400_1ffc), MTC0_SEMAPHORE));
     after_move.semaphore = true;
-    check(&after_move, &[9], 8, 6, 0);
+    check(&after_move, &[13], 4, 3, 0);
+    check(&after_move, &[14], 8, 6, 0);
 
     // Only the last word after the wrap changes to VSUB v3, v3, v1.
     assert!(rsp.write_local_word(PhysicalAddress(0x0400_1004), 0x4a01_18d1));
-    check(&rsp, &[9], 8, 12, 3);
+    check(&rsp, &[18], 8, 12, 3);
 }
 
 #[test]
@@ -1704,4 +1710,98 @@ fn a_restored_imem_runs_its_own_block() {
     assert_eq!(rsp.try_block(&mut blocks, 100), Some(2));
     assert_eq!(rsp.registers[1..3], [1, 2]);
     assert_eq!(blocks.stats().builds, 2);
+}
+
+/// Load `words` from IMEM 0 and start at `pc` on the CPU clock.
+fn loaded(words: &[u32], pc: u16) -> Rsp {
+    let mut rsp = Rsp::default();
+    for (index, &word) in words.iter().enumerate() {
+        let address = PhysicalAddress(0x0400_1000 + 4 * index as u32);
+        assert!(rsp.write_local_word(address, word));
+    }
+    rsp.pc = pc;
+    rsp.enable_cpu_clock();
+    assert!(rsp.write_reg(PhysicalAddress(0x0404_0010), 1));
+    rsp
+}
+
+/// Run one local window from `start` with `blocks` and without, and
+/// require the same result and state.
+fn same_window(start: &Rsp, blocks: &mut Blocks, ticks: u64, limit: u64) -> Rsp {
+    let mut raw = start.clone();
+    let mut candidate = start.clone();
+    let time = GuestTime::from_ticks(ticks);
+    let expected = raw.run_local_clocks_mode::<false>(time, limit, &mut Blocks::interpreter());
+    assert_eq!(candidate.run_local_clocks(time, limit, blocks), expected);
+    assert_eq!(
+        digest(&candidate),
+        digest(&raw),
+        "phase {ticks}, limit {limit}"
+    );
+    candidate
+}
+
+const ADDIU_4: u32 = 0x2484_0001; // addiu r4, r4, 1
+
+#[test]
+fn a_full_block_leaves_out_a_last_word_that_pairs_after_it() {
+    // Words 45 and 46 pair inside the block. Word 47, the last a block
+    // can hold, pairs with word 48 outside it.
+    let mut words = vec![ADDIU_4; 46];
+    words.extend([0x4a02_096c, 0x4a04_19ac, ADDIU_4, BREAK]); // vxor v5; vxor v6
+    let start = loaded(&words, 0);
+    let mut blocks = enabled();
+    for ticks in 0..3 {
+        for limit in 66..=72 {
+            same_window(&start, &mut blocks, ticks, limit);
+        }
+        let rsp = same_window(&start, &mut blocks, ticks, 200);
+        assert_eq!(rsp.registers[4], 47);
+        assert_eq!(rsp.pc, 49 * 4);
+    }
+    assert!(blocks.stats().runs > 0);
+}
+
+#[test]
+fn a_block_entry_tells_apart_pending_vector_writes() {
+    let words = [
+        VMUDH,       // 0: v3, paired with the next word
+        ADDIU_4,     // 4
+        ADDIU_4,     // 8: a block starts here
+        0x4a01_19d0, // 12: vadd v7, v3, v1, waits for v3 after VMUDH
+        ADDIU_4,     // 16
+        BREAK,       // 20
+    ];
+    let mut blocks = enabled();
+    // Build and run the block at 8 from an empty pipeline first.
+    let direct = same_window(&loaded(&words, 8), &mut blocks, 0, 40);
+    assert_eq!(direct.pc, 20);
+    let runs = blocks.stats().runs;
+    assert!(runs > 0);
+    // Reaching 8 after VMUDH must not reuse that entry's timing.
+    let after_vmudh = same_window(&loaded(&words, 0), &mut blocks, 0, 40);
+    assert_eq!(after_vmudh.pc, 20);
+    assert!(blocks.stats().runs > runs);
+}
+
+#[test]
+fn a_block_entry_tells_apart_the_issue_after_a_break() {
+    // An ADDIU and VXOR pair from an empty pipeline. The NOPs clear the
+    // history, so after BREAK only the single issue tells the entries
+    // apart: the same entry would issue the ADDIU alone.
+    let words = [ADDIU_4, 0x4a02_096c, ADDIU_4, 0, 0, BREAK]; // vxor v5, v1, v2
+    let mut blocks = enabled();
+    let first = same_window(&loaded(&words, 0), &mut blocks, 0, 40);
+    assert_eq!(first.pc, 20);
+    let runs = blocks.stats().runs;
+    assert!(runs > 0);
+    let mut restarted = first;
+    while !restarted.halted {
+        restarted.cpu_clock_tick(&mut NoLocalDpc).unwrap();
+    }
+    assert!(restarted.write_reg(PhysicalAddress(0x0408_0000), 0));
+    assert!(restarted.write_reg(PhysicalAddress(0x0404_0010), 1));
+    let second = same_window(&restarted, &mut blocks, 0, 40);
+    assert_eq!(second.pc, 20);
+    assert_eq!(second.registers[4], 4);
 }

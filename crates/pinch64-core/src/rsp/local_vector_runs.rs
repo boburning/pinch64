@@ -14,6 +14,8 @@ fn sequential_pc(pc: u16) -> u16 {
 impl Rsp {
     /// Return the number of successful issues and the next live word for the
     /// raw driver, or `None` when every due clock fits inside the vector run.
+    /// Each word waits for the vector registers it reads. The run leaves a
+    /// word that would pair with a following scalar word to the raw driver.
     pub(super) fn try_local_vector_run(
         &mut self,
         first: u32,
@@ -32,34 +34,31 @@ impl Rsp {
         }
 
         let available = super::clocks_until(limit, *next, *step);
+        let mut clocks = 0;
         let mut issued = 0;
-        let mut pc = self.pc;
-        let mut fallback = None;
-        for word in [first, second, third] {
-            if !self.vector.execute(word) {
-                fallback = Some(word);
-                break;
+        let mut word = first;
+        let fallback = loop {
+            if clocks == available {
+                break None;
             }
+            let following = self.memory.instruction(sequential_pc(self.pc));
+            if !vector_compute(word) || self.pipeline.pair(word, self.pc, Some(following)).is_some()
+            {
+                break Some(word);
+            }
+            let cost = self.pipeline.vector_clocks(word);
+            if clocks + cost > available || !self.vector.execute(word) {
+                // A refused vector word has made no changes. Leave its
+                // clocks and the canonical refusal/retry to the raw driver.
+                break Some(word);
+            }
+            self.pipeline.issue_vector(word);
+            clocks += cost;
             issued += 1;
-            pc = sequential_pc(pc);
-        }
-        if fallback.is_none() {
-            while issued < available {
-                let word = self.memory.instruction(pc);
-                if !vector_compute(word) || !self.vector.execute(word) {
-                    fallback = Some(word);
-                    break;
-                }
-                issued += 1;
-                pc = sequential_pc(pc);
-            }
-        }
-
-        // A refused vector word has made no changes. Leave its clock and
-        // the canonical refusal/retry to the raw driver.
-        self.pipeline.commit_empty_issues(issued);
-        self.pc = pc;
-        super::advance_clocks(next, step, issued);
+            self.pc = sequential_pc(self.pc);
+            word = following;
+        };
+        super::advance_clocks(next, step, clocks);
         (issued, fallback)
     }
 }

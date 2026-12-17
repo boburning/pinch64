@@ -1985,9 +1985,10 @@ ticks of each group of three. The ratio follows the [VR4300's 93.75 MHz
 PClock](https://n64brew.dev/wiki/VR4300?oldid=5928) and [RSP's 62.5 MHz
 clock](https://n64brew.dev/wiki/Reality_Signal_Processor?oldid=4813). A guest
 tick is one nominal PClock. A CPU retirement takes one tick, the CPU stalls
-below add ticks in which nothing retires, and at most one RSP instruction
-issues per tick. CPU accesses and the existing device advances,
-including SP DMA, precede the RSP tick. HALT suppresses issue without changing
+below add ticks in which nothing retires, and at most one RSP issue,
+a single instruction or a scalar/vector pair, falls on each tick. CPU
+accesses and the existing device advances, including SP DMA, precede the
+RSP tick. HALT suppresses issue without changing
 the phase. BREAK or self-halt settles RSP state before the next CPU boundary.
 If the RSP instruction is unsupported, the CPU retirement remains committed.
 The run reports the IMEM PC and word and preserves the pending tick for
@@ -2920,7 +2921,8 @@ Integer IR continues to step one CPU tick at a time.
 Inside that service or a cached CPU wait, the RSP can repeat a
 [busy poll](../crates/pinch64-core/src/rsp.rs) while its code and
 the busy bit are stable. Start at MFC0 of SP_DMA_BUSY into a nonzero
-register with an empty pipeline and single-step off. Check the live
+register with no history, wait or owed word in the pipeline and
+single-step off. A lap sets the flag its last issue leaves. Check the live
 IMEM words for BNE of that register against zero in one of two loops.
 
 - Outside a slot, BNE returns to the read and has a NOP slot.
@@ -2995,6 +2997,7 @@ memory and RSP state. They include MFC0 from SP registers 0–7, including
 the semaphore test and set, and MTC0 to the two DMA address registers and
 the semaphore. Length writes start DMA and status writes can halt or
 signal, so both require a full tick, as do all DPC moves and BREAK.
+A local word that pairs with one of these also waits for that full tick.
 
 A CPU read of SP_STATUS, including through a mirror, sees the same bits
 throughout a lead. No local issue can change HALT, BROKE, DMA state,
@@ -3013,27 +3016,63 @@ registers. Active SP DMA still prevents entry. Ordinary stepping handles
 the next external RSP issue, including BREAK and any resulting interrupt.
 Integer IR stays in lockstep as the oracle for this equivalence.
 
-Under the CPU clock, scalar-unit interlocks use RSP ticks without issuing:
+Under the CPU clock, an RSP tick issues one instruction or a pair, and
+pipeline waits use ticks without issuing:
 
+- A scalar-unit (SU) instruction and a vector-unit (VU) instruction at
+  the next PC issue together, in either order, when the second neither
+  reads nor writes a vector register or vector control flag that the
+  first writes. SU covers scalar work, loads, stores, LWC2/SWC2 and the
+  COP0/COP2 moves. Two false conflicts also prevent a pair: a VNOP after
+  an MTC2 or LTV that writes the register in VNOP's VD field, and VMOV
+  or any VRCP or VRSQ variant after a write to the register in its VS
+  field. A branch, jump or BREAK never starts a pair, but can complete
+  one, and the next issue is alone: a delay slot, or after BREAK the
+  first issue of the next task, even across a halt or a new SP_PC. So
+  is the first issue after a taken slot when its PC is an odd word.
 - A result from a scalar load, MFC0, MFC2 or CFC2 delays an instruction
   that reads it by two ticks when it issues in the next cycle, and by
   one tick when it issues one cycle later. Interlock and idle cycles
   count as cycles. ALU results and links bypass.
-- A store, a vector store or a COP0/COP2 move waits while the instruction
+- A vector register written by an issue delays a read of it, including
+  by a vector store or MFC2, by three, two or one ticks in the next three
+  cycles. Vector control flags and the accumulator add no wait.
+- A store, a vector store or a COP0/COP2 move waits while the issue
   two stages back was a load or a COP0/COP2 move.
 - The delay slot of a taken branch is followed by one idle tick.
 
-The interlock elapses before the dependent instruction issues. Idle ticks
-are dropped when the RSP halts, and a new SP_PC restarts the check. The
-issue history, the idle count and the taken-slot flag are guest state:
-when any of them is set, the digest appends `SPPL`, a zero, three stages
-of a load flag and a 32-bit late-write mask, the idle count, the
-interlock-paid flag and the taken-slot flag, with big-endian masks.
+The waits apply in that order to the whole issue and elapse before it.
+The pair's first instruction executes first. If the second is refused,
+the first stays committed and the retry issues only the second, in the
+same tick. Single-step issues one instruction. Idle ticks and an owed
+second instruction are dropped when the RSP halts, and a new SP_PC
+restarts the wait. The issue history, the idle count, the wait-paid,
+owed-second, after-taken-slot and after-branch flags, and the
+taken-slot flag are guest state: when any of them is set, the digest
+appends `SPPL`, a zero, three stages of a load flag, a 32-bit late GPR
+mask and a 32-bit vector-write mask, then the idle count and the five
+flags in that order, with big-endian masks.
 The manual test driver counts instructions and keeps no history. These
 rules follow the
-pinned ares [pipeline](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/rsp/rsp.hpp#L163-L261),
-[operand table](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/rsp/decoder.cpp) and
-[branch epilogue](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/rsp/rsp.cpp#L49-L104).
+pinned ares [pairing check and pipeline](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/rsp/rsp.hpp#L154-L261),
+[operand table](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/rsp/decoder.cpp),
+[issue loop and branch epilogue](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/rsp/rsp.cpp#L49-L104).
+Ares runs the second instruction of a pair after a self-halting MTC0
+as well. Pinch64 follows it. Pinch64 charges a wait before the issue,
+where ares charges it after, so the waiting instruction's effects reach
+the CPU up to three RSP clocks later than in ares. Total clocks are the
+same, and no console evidence separates the two.
+
+Accu64 RVI1 console captures confirm the pairing and vector waits. Its
+twelve [resident loop bodies](https://github.com/rcombs/Accu64/blob/2546d50423723e879ed77f3d6879a3136830b1e9/src/fixture_rsp_vector_issue.S)
+run 512 times before a SIG0 write. The [signed differences](https://github.com/rcombs/Accu64/blob/2546d50423723e879ed77f3d6879a3136830b1e9/docs/qualification/rsp-execution.md#resident-vector-issue-and-local-dependencies)
+put a mixed scalar/vector body about eight clocks per iteration ahead
+of a scalar body, a dependent VMADN/VMADH body 24 behind an
+independent one, and an LQV used by the next word four behind a spaced
+use. Reversed orders take the same time.
+`rsp::issue_timing_tests` runs the same worker and bodies on the CPU
+clock and checks each difference against the console interval. It also
+checks that local windows with blocks reach the same state.
 
 They matter for the X105 IPL3. Its RSP stage waits for the CPU to
 release SP_SEMAPHORE after the 1 MiB game-code PI DMA, giving up after
@@ -3043,11 +3082,7 @@ four without them. The four-cycle loop gives up before the modeled DMA
 completes, and the game later finds the RDRAM words that the stage
 should have written missing. See the
 [N64-IPL decomp](https://github.com/decompals/N64-IPL/blob/928f59089c18a95cbffa59938a18fa6032c5d78c/src/ipl3.s).
-Vector-register dependencies, dual issue and simultaneous bus
-arbitration need separate timing evidence. Because the model only adds
-cycles, vector-heavy microcode runs longer than the pinned ares model
-where ares would dual-issue, and shorter where ares would stall on a
-vector register.
+Simultaneous bus arbitration needs separate timing evidence.
 
 Both CPUs can set and acknowledge the latched SP interrupt with
 SP_STATUS and control InterruptOnBreak. BREAK sets the interrupt only
@@ -4082,8 +4117,9 @@ registers.
 The fingerprint omits the entire DMA extension at reset. It appends an
 `SPIR` marker plus a zero byte while an SP interrupt is pending.
 InterruptOnBreak is in the existing SP_STATUS field.
-While the scalar pipeline holds history, idle cycles or a taken slot,
-the `SPPL` record described under the CPU clock follows.
+While the RSP pipeline holds history, idle cycles, a paid wait, an owed
+second instruction, an after-taken-slot or after-branch flag, or a pending
+taken slot, the `SPPL` record described under the CPU clock follows.
 Cold cartridge execution appends an `SPCK` marker plus a zero byte and a
 one-byte pending tick flag. Tick phase derives from the saved guest time.
 It appends the eight PI domain values as individual bytes in ascending
