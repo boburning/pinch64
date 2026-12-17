@@ -149,6 +149,14 @@ def simple(repo, cwd, words):
     return None
 
 
+# Preserve quoted/escaped text while removing comments and descriptor prefixes
+# before shlex loses the distinction between "2026 >log" and "2>log".
+SHELL_PARTS = re.compile(
+    r"""(?P<quoted>\\.|'[^']*'|"(?:[^"\\]|\\.)*")"""
+    r"""|(?<![^\s;&|])(?:\#.*|[0-9]+(?=[<>]))"""
+)
+
+
 def inspect(repo, payload):
     data = payload["tool_input"]
     command = data["command"]
@@ -165,6 +173,7 @@ def inspect(repo, payload):
             return AMBIGUOUS
         return None
     try:
+        command = SHELL_PARTS.sub(lambda part: part["quoted"] or "", command)
         lexer = shlex.shlex(command, posix=True, punctuation_chars=";&|<>")
         lexer.whitespace_split = True
         lexer.commenters = ""
@@ -178,8 +187,6 @@ def inspect(repo, payload):
     stream = iter(tokens)
     for token in stream:
         if token in (">", ">>", "&>", "&>>", "<", ">&", "<&"):
-            if words and words[-1].isdigit():
-                words.pop()
             target = next(stream, None)
             if target is None:
                 return AMBIGUOUS
@@ -197,8 +204,6 @@ def inspect(repo, payload):
             if warning:
                 return warning
             words = []
-        elif token == "#":
-            break
         else:
             words.append(token)
     return simple(repo, cwd, words) or redirected

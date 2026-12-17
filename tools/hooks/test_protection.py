@@ -87,7 +87,8 @@ class Protection(Clone):
     def test_bulk_staging_with_redirection(self):
         commands = ["git add -A 2>&1", "git status && git add -A 2>&1 | head",
                     "git add --all >log", "git add -A >/dev/null 2>&1",
-                    "git add --all # stage changes"]
+                    "git add --all # stage changes", "git add -A #comment",
+                    "echo '#' && git add -A"]
         for command in commands:
             self.assertFalse(self.advice(command), command)
         self.assertIn("private inputs", self.advice("git add -A 2> file.sav"))
@@ -95,3 +96,10 @@ class Protection(Clone):
         (self.root / "untracked.sav").touch()
         for command in commands:
             self.assertIn("private inputs", self.advice(command), command)
+
+    def test_numeric_directory_is_not_a_descriptor(self):
+        directory = self.root / "2026"
+        directory.mkdir()
+        (directory / "synthetic.sav").touch()
+        self.assertIn("private inputs", self.advice("git add -- 2026 >log"))
+        self.assertFalse(self.advice("git add README.md 2>log"))
