@@ -4,6 +4,7 @@ use super::*;
 
 mod arithmetic;
 mod backedges;
+mod blocks;
 mod count_refill;
 mod merge;
 mod nested;

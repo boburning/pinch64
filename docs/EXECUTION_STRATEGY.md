@@ -347,7 +347,17 @@ extends this approach beyond loop shapes. It counts recurring entry PCs after
 completed branch slots and longer stalls, behind the existing accelerators.
 The stall check can identify an entry even when a request or a restore
 resumes partway through the wait. All outstanding clocks are still due.
-It lowers a resident prefix through the shared decoder, including
+
+Within the [resident interpreter](../crates/pinch64-core/src/reference/resident.rs),
+a block miss can use the same entry history without returning to dispatch.
+Record the miss here only if the whole wait and another resident entry
+fit before the next observation. Leave idle probes, backward edges,
+active slots and one-clock slot waits to dispatch. A paused block spends
+one pause count. An unpaused block or a visit that would trigger discovery
+returns to dispatch with its visit count intact. The next instruction
+still needs a live fetch.
+
+Discovery lowers a resident prefix through the shared decoder, including
 integer operations, selected COP1 operations and memory accesses whose
 addresses depend on earlier loads. A long path can use the backend's full
 32-word block capacity. Both spans, including branch slots, share that

@@ -337,7 +337,18 @@ impl Machine {
             }
             // Integer IR keeps the single-step path. Give an observed
             // backedge and the native engine first choice of the work.
-            if may_batch && let Some(run) = self.run_resident::<NATIVE>(&request, retired) {
+            #[cfg(feature = "native-cpu")]
+            let miss = |pc| {
+                native
+                    .as_deref_mut()
+                    .expect("native engine")
+                    .record_block_miss(pc)
+            };
+            #[cfg(not(feature = "native-cpu"))]
+            let miss = |_| false;
+            if may_batch
+                && let Some(run) = self.run_resident_until::<NATIVE>(&request, retired, miss)
+            {
                 retired += run.retired;
                 let completed = match run.completed_slot {
                     Ok(slot) => slot,

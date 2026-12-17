@@ -45,6 +45,9 @@ by a small original guest that programs the VI before its main loop, so
 | `overlay.z64`, `overlay-same.z64` | Replace a branch slot by PI DMA, run once before invalidation and then restore the first image | Distinguish RAM contents from the visible instruction on the next page |
 | `indirect.z64`, `indirect-same.z64` | Make four calls from one JALR through a table | Withhold two destinations while keeping a one-target control |
 | `phases.z64` | Changes from many short-lived counting loops to a single repeated sum | Warmup, replacement, compilation cost and late native coverage |
+| `lanes.z64` | Weigh bits at 768 forward branches per row | Block lookups after taken and untaken slots |
+| `mixchain.z64` | Chain 640 products per row through LO | Block lookups after multiply waits |
+| `masked-dot.z64` | Load 320 odd weights per row and select products by row bits | Mixed waits and forward slots with live data |
 | `ring.z64` | Follows 64 cached node offsets, increments each visited count and reloads it into a running sum | Generated transfers with load-dependent addresses, store visibility and interlocks |
 | `ring-unrolled.z64` | Visit four successive nodes in a 31-word loop | Generated execution through the fourth visit and backedge |
 | `streams.z64` | Fills 256 cached bytes in descending order, flips the low 16 bits of each word and copies the result back one byte at a time | Native cursor increments, interlocks and revalidation across live cache lines |
@@ -461,6 +464,39 @@ Subtract the shorter run's generated and ordinary counts from the
 longer run's. This isolates work in the repeated sum even when the
 initial fill compiled successfully. Record compilation time and peak
 memory separately. Compiled regions and bytes are lifetime totals.
+
+For [resident fallback](../../docs/EXECUTION_STRATEGY.md) use three
+unrolled loops with row numbers 8,191 down to zero. They publish a count
+and a low word, then spin.
+
+* `lanes` counts 768 slots per row. Each of the weights 1 through 768
+  contributes on 4,096 rows, for a sum of `4096 × 768 × 769 / 2`.
+* `mixchain` starts at 3. Each row maps `x` to `a × x + b` modulo 2³²,
+  with `a = 257^640` and `b = sum(i × 257^(640 − i), i = 1…640)`.
+  Replace `(a, b)` by `(a², (a + 1) × b)` thirteen times to get the
+  transform for all rows. Expect 8,192 × 640 products.
+* `masked-dot` counts all 320 products per row. For column `i` from 0
+  through 319, set `m = 1 << (i mod 13)`. The rows with that bit set
+  form 2,048 pairs summing to `8191 + m` each. Multiply that total by
+  the column weight `2 × i + 1` and sum across columns.
+
+```sh
+for engine in reference native; do
+  pinch64 cartridge run --fields 40 --engine "$engine" --format json \
+    --until-memory 0x300000:0060000048180000 lanes.z64
+  pinch64 cartridge run --fields 40 --engine "$engine" --format json \
+    --until-memory 0x300000:005000009c280003 mixchain.z64
+  pinch64 cartridge run --fields 40 --engine "$engine" --format json \
+    --until-memory 0x300000:0028000036769800 masked-dot.z64
+done
+```
+
+Flip one low bit of each objective and require a failure. Compare fixed
+4- and 24-field runs without an objective. Check the entire guest report
+and, within each engine, the amount of work and all fallback counters.
+Report compilation time separately. Verify actual generated retirement
+before treating a run as mixed execution. Some guests reach the final spin
+before field 24, so keep the same endpoint on both sides.
 
 For `filter`, exclude the first and last value of each row from the
 integers 1 through 16,384. The remaining values form 7,168 pairs that
