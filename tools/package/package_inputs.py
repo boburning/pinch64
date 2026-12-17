@@ -1,9 +1,12 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Shared build inputs and notices for Pinch64 packages."""
 
+import datetime
+import hashlib
 import json
 import re
 import subprocess
+import uuid
 from pathlib import Path
 
 # Crates published without a license file whose upstream repository's
@@ -200,3 +203,164 @@ def collect(source, env, module_commit, linked, notices, put):
         f"MIT OR Apache-2.0, see COPYRIGHT-library.html | {rust_texts} |"
     )
     return missing, rustc
+
+
+def lock_checksums(lock):
+    """The crates.io SHA-256 of each (name, version) in `Cargo.lock` text."""
+    found = {}
+    for block in lock.split("[[package]]")[1:]:
+        fields = dict(re.findall(r'^(name|version|checksum) = "([^"]*)"$', block, re.M))
+        if "checksum" in fields:
+            found[(fields["name"], fields["version"])] = fields["checksum"]
+    return found
+
+
+def spdx_expression(license_):
+    """Cargo's license field as an SPDX expression; `/` is the legacy OR."""
+    if not license_.strip():
+        raise Failure("a linked crate declares no license expression")
+    return " OR ".join(part.strip() for part in license_.split("/"))
+
+
+def native_components(source, module_commit):
+    """CycloneDX components for the native sources built into the renderer,
+    read from the checkout at `source`. Fails if a record no longer matches
+    the files it describes."""
+    patched = "Pinch64 applies the patches in crates/pinch64-rdp/native at build time."
+    header = (
+        source / "third_party/parallel-rdp-standalone/vulkan-headers/include/vulkan/vulkan_core.h"
+    ).read_text()
+    complete = re.search(
+        r"#define VK_HEADER_VERSION_COMPLETE VK_MAKE_API_VERSION\(0, (\d+), (\d+), VK_HEADER_VERSION\)",
+        header,
+    )
+    patch = re.search(r"#define VK_HEADER_VERSION (\d+)", header)
+    volk = re.search(
+        r"#define VOLK_HEADER_VERSION (\d+)",
+        (source / "crates/pinch64-rdp/native/volk/volk.h").read_text(),
+    )
+    bank = source / "crates/pinch64-rdp/generated"
+    record = (bank / "README.md").read_text()
+    inputs = re.search(
+        r"slangmosh` at\s+`([0-9a-f]{40})` from paraLLEl-RDP\s+`([0-9a-f]{40})`", record
+    )
+    recorded = re.search(r"SHA-256 is `([0-9a-f]{64})`", record)
+    if not (complete and patch and volk and inputs and recorded):
+        raise Failure("could not read a native version or the shader bank record")
+    granite, upstream = inputs.groups()
+    bank_sha256 = hashlib.sha256((bank / "slangmosh.hpp").read_bytes()).hexdigest()
+    if bank_sha256 != recorded[1]:
+        raise Failure("crates/pinch64-rdp/generated/README.md does not record the current bank")
+    volk_version = next(version for name, version, *_ in NATIVE if name == "Volk")
+    if not volk_version.endswith(f".{volk[1]}.0"):
+        raise Failure(f"Volk {volk_version} does not match VOLK_HEADER_VERSION {volk[1]}")
+
+    def component(ref, name, version, license_, url, **extra):
+        return {
+            "type": "library",
+            "bom-ref": f"native:{ref}",
+            "name": name,
+            "version": version,
+            "licenses": [{"expression": license_}],
+            "externalReferences": [{"type": "vcs", "url": url}],
+            **extra,
+        }
+
+    return [
+        component(
+            "parallel-rdp-standalone", "parallel-rdp-standalone", module_commit, "MIT",
+            "https://github.com/Themaister/parallel-rdp-standalone",
+            description=f"Export of paraLLEl-RDP {upstream}. {patched}",
+        ),
+        component(
+            "granite", "Granite", granite, "MIT", "https://github.com/Themaister/Granite",
+            description=f"The Granite files in parallel-rdp-standalone {module_commit}. {patched}",
+        ),
+        component(
+            "vulkan-headers", "Vulkan-Headers", f"{complete[1]}.{complete[2]}.{patch[1]}",
+            "Apache-2.0", "https://github.com/KhronosGroup/Vulkan-Headers",
+            copyright="Copyright The Khronos Group Inc.",
+        ),
+        component("volk", "Volk", volk_version, "MIT", "https://github.com/zeux/volk"),
+        component(
+            "shader-bank", "paraLLEl-RDP shader bank", upstream, "MIT",
+            "https://github.com/Themaister/parallel-rdp",
+            hashes=[{"alg": "SHA-256", "content": bank_sha256}],
+            description=f"SPIR-V that Granite's slangmosh at {granite} generated from "
+            "paraLLEl-RDP's shaders and Granite's include files, with the patches and "
+            "the generation record in crates/pinch64-rdp/generated. Its build tools "
+            "contribute no code.",
+        ),
+    ]
+
+
+def cyclonedx(name, commit, file_name, file_sha256, linked, checksums, natives, rustc, epoch):
+    """A CycloneDX 1.5 SBOM of one packaged binary: the crates `linked` into it,
+    the native components and the Rust standard library. The bytes depend
+    only on the arguments."""
+    components = []
+    for (crate, version), (license_, _, local) in linked:
+        if local:
+            continue
+        purl = f"pkg:cargo/{crate}@{version.replace('+', '%2B')}"
+        component = {
+            "type": "library",
+            "bom-ref": purl,
+            "name": crate,
+            "version": version,
+            "purl": purl,
+            "licenses": [{"expression": spdx_expression(license_)}],
+        }
+        if (crate, version) in checksums:
+            component["hashes"] = [
+                {"alg": "SHA-256", "content": checksums[(crate, version)]}
+            ]
+        components.append(component)
+    components += natives
+    components.append(
+        {
+            "type": "library",
+            "bom-ref": "rust-std",
+            "name": "Rust standard library",
+            "version": rustc.split()[1] if rustc.startswith("rustc ") else rustc,
+            "description": rustc,
+            # Several licenses cover the parts linked in; the package carries them.
+            "licenses": [
+                {"license": {"name": "See licenses/rust-std/COPYRIGHT-library.html"}}
+            ],
+        }
+    )
+    subject = {
+        "type": "library",
+        "bom-ref": file_name,
+        "name": name,
+        "version": commit,
+        "licenses": [{"expression": "GPL-3.0-or-later"}],
+        "hashes": [{"alg": "SHA-256", "content": file_sha256}],
+        "externalReferences": [
+            {"type": "vcs", "url": f"https://github.com/boburning/pinch64/tree/{commit}"}
+        ],
+    }
+    when = datetime.datetime.fromtimestamp(epoch, datetime.timezone.utc)
+    bom = {
+        "bomFormat": "CycloneDX",
+        "specVersion": "1.5",
+        "version": 1,
+        "metadata": {
+            "timestamp": when.strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "component": subject,
+        },
+        "components": components,
+        # Everything is linked into one file, so the graph is flat.
+        "dependencies": [
+            {
+                "ref": file_name,
+                "dependsOn": [c["bom-ref"] for c in components],
+            }
+        ],
+    }
+    body = json.dumps(bom, sort_keys=True)
+    # Derived from the contents rather than random, so the package stays reproducible.
+    serial = uuid.uuid5(uuid.NAMESPACE_URL, f"urn:pinch64-sbom:{body}")
+    bom = {"serialNumber": f"urn:uuid:{serial}", **bom}
+    return (json.dumps(bom, indent=2) + "\n").encode()

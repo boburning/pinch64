@@ -201,6 +201,27 @@ does not run a game, initialize Vulkan or check the frontend's save path.
      its license texts, and the source of each: the Pinch64 commit, the
      paraLLEl-RDP export commit and crates.io. Proc-macro crates run in the
      compiler and are not listed;
+   - `SBOM.cdx.json`: a CycloneDX 1.5 software bill of materials. Its subject
+     is the core with its SHA-256 and commit. Its components are:
+     - the same linked crates, with package URLs, SPDX license expressions
+       and the SHA-256 of each `.crate` archive from `Cargo.lock`;
+     - parallel-rdp-standalone, Granite, Vulkan-Headers and Volk, at their
+       exact versions, noting the patches applied to the first two;
+     - the shader bank, with its SHA-256 and the paraLLEl-RDP and Granite
+       commits it was generated from. Its generation tools, such as
+       SPIRV-Tools, are not listed because they contribute no code;
+     - the Rust standard library, whose license entry points to
+       `licenses/rust-std/`.
+
+     The script fails if the shader bank's SHA-256 differs from its record in
+     `crates/pinch64-rdp/generated/README.md`, or if Volk's recorded version
+     differs from its header.
+
+     The dependency graph is flat, because everything is linked into one
+     file. The timestamp is the commit time, and the serial number is
+     derived from the contents, so the package stays reproducible. The bill
+     does not cover the system or compiler runtimes that are linked or
+     loaded, or std's own internal crates;
    - `MANIFEST.json`: the commit, the paraLLEl-RDP export commit, the
      `rustc`, `cargo`, C, C++, `ld`, Python and zlib versions, the build
      command, every file's
@@ -259,9 +280,8 @@ The parsing and archive steps have unit tests:
   and C++ runtimes dynamically. They are not part of the package.
 - Before publishing a package, publish the source archive from `--source` for
   the same commit beside it. `THIRD_PARTY.md` only links to the sources.
-  Also decide whether to keep separate debug symbols, and add an SBOM if a
-  distribution channel needs one. On Dec 17, 2026 the compressed source
-  archive written on Linux was about 62 MB.
+  Also decide whether to keep separate debug symbols. On Dec 17, 2026 the
+  compressed source archive written on Linux was about 62 MB.
 - On Dec 13, 2026, on Ubuntu 24.04 x86-64 (GCC 13.3.0, binutils 2.42,
   Rust 1.100.1), two builds in different directories were byte-identical
   (core SHA-256 `aaae61d5…87b76b` at `cf52cbc` and later script revisions).

@@ -4,6 +4,7 @@
 import gzip
 import hashlib
 import io
+import json
 import os
 import tarfile
 import tempfile
@@ -291,6 +292,111 @@ class SourceArchive(unittest.TestCase):
         for name in ("SOURCE.md", ".cargo/config.toml", "vendor/log-0.4.29/lib.rs"):
             with self.subTest(name), self.assertRaises(libretro.Failure):
                 self.entries({name: b"x"})
+
+
+class Sbom(unittest.TestCase):
+    LINKED = [
+        (("log", "0.4.29"), ("MIT/Apache-2.0", Path("/c/log"), False)),
+        (("rustc_apfloat", "0.2.3+llvm-1"), ("Apache-2.0 WITH LLVM-exception", Path("/c/a"), False)),
+        (("pinch64-core", "0.1.0"), ("GPL-3.0-or-later", Path("/s/core"), True)),
+    ]
+    NATIVES = [
+        {"type": "library", "bom-ref": "native:a", "name": "a", "version": "1"},
+        {"type": "library", "bom-ref": "native:b", "name": "b", "version": "1"},
+    ]
+
+    def bom(self, linked=LINKED):
+        return json.loads(
+            package_inputs.cyclonedx(
+                "core", "c" * 40, "core.so", "f" * 64, linked,
+                {("log", "0.4.29"): "a" * 64}, self.NATIVES, "rustc 1.100.1", 1_700_000_000,
+            )
+        )
+
+    def test_reads_crates_io_checksums_from_the_lockfile(self):
+        lock = (
+            'version = 4\n\n[[package]]\nname = "log"\nversion = "0.4.29"\n'
+            'source = "registry+https://github.com/rust-lang/crates.io-index"\n'
+            'checksum = "abc"\n\n[[package]]\nname = "pinch64-core"\nversion = "0.1.0"\n'
+        )
+        self.assertEqual(package_inputs.lock_checksums(lock), {("log", "0.4.29"): "abc"})
+
+    def test_lists_linked_crates_natives_and_std_but_not_workspace_crates(self):
+        bom = self.bom()
+        self.assertEqual(bom["specVersion"], "1.5")
+        self.assertEqual(bom["metadata"]["timestamp"], "2023-11-14T22:13:20Z")
+        self.assertEqual(bom["metadata"]["component"]["hashes"][0]["content"], "f" * 64)
+        log, apfloat = bom["components"][:2]
+        self.assertEqual(log["purl"], "pkg:cargo/log@0.4.29")
+        self.assertEqual(log["licenses"], [{"expression": "MIT OR Apache-2.0"}])
+        self.assertEqual(log["hashes"], [{"alg": "SHA-256", "content": "a" * 64}])
+        self.assertEqual(apfloat["purl"], "pkg:cargo/rustc_apfloat@0.2.3%2Bllvm-1")
+        self.assertNotIn("hashes", apfloat)
+        names = [c["name"] for c in bom["components"]]
+        self.assertEqual(names, ["log", "rustc_apfloat", "a", "b", "Rust standard library"])
+        self.assertEqual(
+            bom["dependencies"][0]["dependsOn"],
+            [c["bom-ref"] for c in bom["components"]],
+        )
+        std = bom["components"][-1]
+        self.assertEqual((std["version"], std["description"]), ("1.100.1", "rustc 1.100.1"))
+
+    def test_refuses_a_crate_without_a_license_expression(self):
+        with self.assertRaises(package_inputs.Failure):
+            self.bom([(("x", "1.0.0"), ("", Path("/c/x"), False))])
+
+    def test_serial_number_follows_the_contents(self):
+        self.assertEqual(self.bom()["serialNumber"], self.bom()["serialNumber"])
+        self.assertNotEqual(self.bom()["serialNumber"], self.bom(self.LINKED[1:])["serialNumber"])
+
+    def checkout(self, root, bank=b"spirv", volk="350"):
+        source = Path(root)
+        header = source / "third_party/parallel-rdp-standalone/vulkan-headers/include/vulkan"
+        header.mkdir(parents=True)
+        (header / "vulkan_core.h").write_text(
+            "#define VK_HEADER_VERSION 278\n"
+            "#define VK_HEADER_VERSION_COMPLETE VK_MAKE_API_VERSION(0, 1, 3, VK_HEADER_VERSION)\n"
+        )
+        native = source / "crates/pinch64-rdp/native/volk"
+        native.mkdir(parents=True)
+        (native / "volk.h").write_text(f"#define VOLK_HEADER_VERSION {volk}\n")
+        generated = source / "crates/pinch64-rdp/generated"
+        generated.mkdir(parents=True)
+        (generated / "README.md").write_text(
+            f"Granite's `slangmosh` at\n`{'1' * 40}` from paraLLEl-RDP\n`{'2' * 40}` with x.\n"
+            f"SHA-256 is `{hashlib.sha256(b'spirv').hexdigest()}`.\n"
+        )
+        (generated / "slangmosh.hpp").write_bytes(bank)
+        return source
+
+    def test_native_components_come_from_the_checkout(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            natives = package_inputs.native_components(self.checkout(tmp), "3" * 40)
+        natives = {c["name"]: c for c in natives}
+        self.assertEqual(
+            sorted(natives),
+            ["Granite", "Volk", "Vulkan-Headers", "paraLLEl-RDP shader bank", "parallel-rdp-standalone"],
+        )
+        self.assertEqual(natives["Vulkan-Headers"]["version"], "1.3.278")
+        self.assertEqual(natives["Volk"]["version"], "vulkan-sdk-1.4.350.0")
+        self.assertEqual(natives["parallel-rdp-standalone"]["version"], "3" * 40)
+        self.assertIn("2" * 40, natives["parallel-rdp-standalone"]["description"])
+        self.assertEqual(natives["Granite"]["version"], "1" * 40)
+        bank = natives["paraLLEl-RDP shader bank"]
+        self.assertEqual(bank["version"], "2" * 40)
+        self.assertEqual(bank["hashes"][0]["content"], hashlib.sha256(b"spirv").hexdigest())
+        self.assertTrue(all(c["externalReferences"][0]["type"] == "vcs" for c in natives.values()))
+
+    def test_native_components_refuse_stale_records(self):
+        for args in ({"bank": b"regenerated"}, {"volk": "351"}):
+            with self.subTest(args), tempfile.TemporaryDirectory() as tmp:
+                with self.assertRaises(package_inputs.Failure):
+                    package_inputs.native_components(self.checkout(tmp, **args), "3" * 40)
+        with tempfile.TemporaryDirectory() as tmp:
+            source = self.checkout(tmp)
+            (source / "crates/pinch64-rdp/generated/README.md").write_text("reworded")
+            with self.assertRaises(package_inputs.Failure):
+                package_inputs.native_components(source, "3" * 40)
 
 
 class RegistryDir(unittest.TestCase):
