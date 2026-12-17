@@ -569,4 +569,122 @@ mod tests {
         assert!((800..=860).contains(&settled(1_024, false)));
         assert!((900..=1_024).contains(&settled(1_024, true)));
     }
+
+    /// Accu64 width-one 4 KiB LoadBlock holdout (rdp-texture.md, ROM
+    /// `baf677c9…`): the ROM's timed list with 16 LoadSync pairs, each
+    /// followed by an RGBA16 LoadBlock or, in the control, a NoOp. Scanout
+    /// is closed (H_START zero). Returns terminal CURRENT, raw MI.DP in
+    /// ticks after END and the settled DPC_TMEM count.
+    fn holdout(bytes: u64, load: bool) -> [u64; 3] {
+        const SOURCE: u64 = 0x0002_8800; // the aligned placement
+        let block = if load {
+            0xf300_0000_0700_0000 | (bytes / 2 - 1) << 12 | 128
+        } else {
+            0
+        };
+        let mut words = vec![
+            0xe700_0000_0000_0000,
+            0xfd10_0000 << 32 | SOURCE,
+            0xf510_0000_0700_0000,
+        ];
+        for _ in 0..16 {
+            words.extend([0xe600_0000_0000_0000, block]);
+        }
+        words.extend([
+            0xe600_0000_0000_0000,
+            0xe700_0000_0000_0000,
+            0xff10_001f_0010_0000,
+            0xed00_0000_0008_0010,
+            0xf510_2000_0008_0200,
+            0xf200_0000_0001_c004,
+            0xef20_0000_0000_0000,
+            0,
+            0,
+            0,
+            0,
+            0xe900_0000_0000_0000,
+        ]);
+        let end = 8 * words.len() as u32;
+        let mut dpc = Dpc {
+            output: RdpOutput::Host,
+            ..Dpc::default()
+        };
+        let fetch = |address: u32, _| Some(words[address as usize / 8].to_be_bytes());
+        let source = Source {
+            submitter: Submitter::Cpu,
+            scanout: false,
+        };
+        let time = GuestTime::from_ticks(0);
+        assert!(dpc.write(0, 0, time, fetch, source, None));
+        assert!(dpc.write(4, end, time, fetch, source, None));
+        let terminal = (0..100_000)
+            .find(|&t| dpc.read(8, GuestTime::from_ticks(t)).unwrap() == end)
+            .unwrap();
+        let raw = dpc.next_due().unwrap();
+        dpc.advance(GuestTime::from_ticks(100_000));
+        [terminal, raw, u64::from(dpc.tmem_counter(100_000))]
+    }
+
+    #[test]
+    fn the_4_kib_holdout_checks_upload_cost_and_records_refill_residuals() {
+        // Console bands, Count after END, aligned source: load terminal
+        // CURRENT, load raw MI.DP, their load-minus-control contrasts,
+        // then the load list's DPC_TMEM in RCP clocks. 4 KiB uses DXT 128;
+        // the 2 KiB timing control uses DXT 256, which the model ignores.
+        // The upload estimate was fitted to 128- and 2,048-byte loads
+        // (#1128), so the 4 KiB arm is held out.
+        for (bytes, [current_band, raw_band, current_contrast, raw_contrast], tmem) in [
+            (
+                2_048,
+                [
+                    [4_668, 4_829],
+                    [10_887, 10_997],
+                    [4_410, 4_662],
+                    [10_355, 10_549],
+                ],
+                [13_376, 13_460],
+            ),
+            (
+                4_096,
+                [
+                    [9_175, 9_408],
+                    [21_073, 21_430],
+                    [8_932, 9_224],
+                    [20_556, 20_966],
+                ],
+                [26_902, 27_296],
+            ),
+        ] {
+            let [current, raw, counted] = holdout(bytes, true);
+            let [control_current, control_raw, control_counted] = holdout(bytes, false);
+            // Upload cost: raw DP over the control and DPC_TMEM match. The
+            // 2 KiB count reads 32 clocks (0.24%) low.
+            assert!(within(raw - control_raw, raw_contrast), "{bytes}: {raw}");
+            assert!(
+                (tmem[0] - 32..=tmem[1]).contains(&counted),
+                "{bytes}: {counted}"
+            );
+            assert_eq!(control_counted, 0);
+            // Residual: LoadSync service is unmodeled (#29), so the control
+            // and with it the load list raise raw DP 114..278 Count early.
+            assert!(
+                within(raw, [raw_band[0] - 170, raw_band[1]]),
+                "{bytes}: {raw}"
+            );
+            assert!(!within(raw, raw_band), "{bytes}: {raw}");
+            // Residual: the second fetch waits for the command holding the
+            // last buffered doubleword. On the console, CURRENT reaches END
+            // while the eighth of 16 uploads runs; here it waits for the
+            // 14th, about 3,900 (2 KiB) and 7,600 (4 KiB) Count late.
+            let upload = 32 + 5 * bytes / 8;
+            assert!(
+                current > 2 * current_band[1] + 5 * upload,
+                "{bytes}: {current}"
+            );
+            assert!(
+                current - control_current > 2 * current_contrast[1],
+                "{bytes}"
+            );
+        }
+    }
 }
