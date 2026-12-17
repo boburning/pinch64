@@ -252,6 +252,11 @@ enum CartridgeAction {
         /// at 2000-01-01 unless the boot names one.
         #[arg(long, value_name = "SCRIPT")]
         input: Option<PathBuf>,
+        /// Replay a poll-input-v1 script on port one. Advance only on observed
+        /// reads. Implies --controller-polls and --input-digest. Refuse
+        /// unobservable reads or input changes inside one field request.
+        #[arg(long, value_name = "SCRIPT", conflicts_with_all = ["input", "roundtrip_after", "save_out", "pak_out", "until_memory"])]
+        poll_input: Option<PathBuf>,
         /// Report the SHA-256 of the controller states supplied to each request.
         #[arg(long)]
         input_digest: bool,
@@ -458,6 +463,7 @@ fn main() -> ExitCode {
                     is_viewer,
                     until_output,
                     input,
+                    poll_input,
                     input_digest,
                     sd_card,
                     sd_card_out,
@@ -480,7 +486,7 @@ fn main() -> ExitCode {
                     rdp_draws,
                     replay_trace,
                     roundtrip_after,
-                    controller_polls,
+                    controller_polls: controller_polls || poll_input.is_some(),
                     cpu_exceptions,
                     ai_activity,
                     memory: &memory,
@@ -501,7 +507,8 @@ fn main() -> ExitCode {
                     },
                     until_output: until_output.as_deref(),
                     input: input.as_deref(),
-                    input_digest,
+                    poll_input: poll_input.as_deref(),
+                    input_digest: input_digest || poll_input.is_some(),
                     sd_card: sd_card.as_deref(),
                     sd_card_out: sd_card_out.as_deref(),
                     code_record: code.code_record.as_deref(),

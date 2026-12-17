@@ -2589,6 +2589,115 @@ fn repeated_polls_report_the_count_and_both_ends_of_the_request() {
 }
 
 #[test]
+fn poll_input_waits_for_the_first_read() {
+    let scratch = Scratch::new("poll-gap");
+    // Delay the first poll past the short first VI field.
+    let delay = [0x3c0b_0001, 0x256b_ffff, 0x1560_fffe, 0];
+    let code = [video(), delay.to_vec(), poll_four_ports(), IDLE.to_vec()].concat();
+    let bytes = image(&code, &poll_frame());
+    let rom = scratch.file("gap.z64", &bytes);
+    let text = format!(
+        "poll-input-v1\nprogram {}\nstart boot\n0 0x1000 0 0\n1 0x8000 0 0\nend 2\n",
+        sha256_hex(&bytes)
+    );
+    let file = scratch.file("gap.poll", text.as_bytes());
+    let (out, r) = run_json(
+        &rom,
+        &["--fields", "2", "--poll-input", file.to_str().unwrap()],
+    );
+    assert!(out.status.success(), "{r}");
+    assert_eq!(r["input"]["consumed"], 1);
+    assert_eq!(r["fields"][0]["polls"][0], Value::Null);
+    assert_eq!(
+        r["fields"][1]["polls"][0]["bytes"],
+        serde_json::json!([16, 0, 0, 0])
+    );
+    assert!(
+        !run_json(&rom, &["--fields", "2", "--input", file.to_str().unwrap()])
+            .0
+            .status
+            .success()
+    );
+}
+
+#[test]
+fn poll_input_follows_reads_and_keeps_the_failed_request() {
+    let scratch = Scratch::new("poll-input");
+    // Two identical reads before the first field, then one after the
+    // short first field. The final request has no SI traffic.
+    let delay = [0x3c0b_0001, 0x256b_ffff, 0x1560_fffe, 0];
+    let code = [
+        poll_four_ports().repeat(2),
+        video(),
+        delay.to_vec(),
+        poll_four_ports(),
+        IDLE.to_vec(),
+    ]
+    .concat();
+    let bytes = image(&code, &poll_frame());
+    let rom = scratch.file("reads.z64", &bytes);
+    let header = format!(
+        "poll-input-v1\nprogram {}\nstart boot\n",
+        sha256_hex(&bytes)
+    );
+    let run = |text: &str| {
+        let file = scratch.file("input.poll", text.as_bytes());
+        run_json(
+            &rom,
+            &["--fields", "3", "--poll-input", file.to_str().unwrap()],
+        )
+    };
+    let text = format!("{header}2 0x8001 -2 9\n3 0x4000 1 -128\nend 4\n");
+    let (out, r) = run(&text);
+    assert!(out.status.success(), "{r}");
+    assert_eq!(
+        r["input"],
+        serde_json::json!({"source":"poll_script","script_sha256":sha256_hex(text.as_bytes()),"consumed":3,"error":null})
+    );
+    let first = &r["fields"][0]["polls"][0];
+    assert_eq!(first["count"], 2);
+    assert_eq!(first["first"]["bytes"], serde_json::json!([0, 0, 0, 0]));
+    assert_eq!(first["bytes"], first["first"]["bytes"]);
+    assert_eq!(
+        r["fields"][1]["polls"][0]["bytes"],
+        serde_json::json!([128, 1, 254, 9])
+    );
+    assert_eq!(r["fields"][2]["polls"][0], Value::Null);
+    let mut offered = [0; 60];
+    offered[0] = 1;
+    offered[20..25].copy_from_slice(&[1, 128, 1, 254, 9]);
+    offered[40..45].copy_from_slice(&[1, 64, 0, 1, 128]);
+    assert_eq!(r["input_sha256"], sha256_hex(&offered));
+    for (body, requests, reason) in [
+        ("1 0x1000 0 0\nend 3", 1, "distinct input at sample 1"),
+        ("end 1", 1, "exhausted at sample 1"),
+        ("end 2", 1, "request 1: poll input exhausted"),
+        ("end 3", 2, "request 2: poll input exhausted"),
+    ] {
+        let (out, r) = run(&format!("{header}{body}"));
+        assert!(!out.status.success());
+        assert_eq!(r["fields"].as_array().unwrap().len(), requests);
+        assert!(
+            r["input"]["error"].as_str().unwrap().contains(reason),
+            "{r}"
+        );
+        assert_eq!(r["fields"][0]["polls"][0], *first);
+    }
+    for invalid in [
+        text.replace("poll-input-v1\n", ""),
+        text.replace("start boot", "start boot expansion-pak"),
+        text.replace(&sha256_hex(&bytes), &"0".repeat(64)),
+        text.replace("start boot", ""),
+        text.replace("end 4", ""),
+        text.replace("end 4", "end 2049"),
+        text.replace("end 4", "3 port 2 0 0 0\nend 4"),
+        text.replace("2 0x8001 -2 9", "2 none"),
+    ] {
+        assert!(!run(&invalid).0.status.success(), "{invalid}");
+    }
+}
+
+#[test]
 fn an_input_script_drives_controllers_per_field() {
     let scratch = Scratch::new("input");
     let rom_bytes = controller_image();
