@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use crate::{
-    ExecutionExit, GuestTime, PhysicalAddress, rsp_pipeline::Pipeline, rsp_vector::VectorUnit,
-    sp_dma::SpDma, sp_memory::SpLocalMemory,
+    ExecutionExit, GuestTime, PhysicalAddress,
+    rsp_pipeline::{Pipeline, vector_compute},
+    rsp_vector::VectorUnit,
+    sp_dma::SpDma,
+    sp_memory::SpLocalMemory,
 };
 use sha2::{Digest, Sha256};
 
@@ -647,12 +650,16 @@ impl Rsp {
     }
 
     /// Whether `word` at the PC, with any word paired with it, is local.
+    #[inline]
     fn local_issue(&self, word: u32) -> bool {
-        Self::local_word(word)
-            && self
-                .pipeline
-                .pair(word, self.pc, self.pair_candidate())
-                .is_none_or(Self::local_word)
+        // A local scalar can only pair with a VU computation, which is
+        // always local. A VU computation may pair with a non-local SU.
+        if !vector_compute(word) {
+            return Self::local_word(word);
+        }
+        self.pair_candidate().is_none_or(|next| {
+            Self::local_word(next) || self.pipeline.pair(word, self.pc, Some(next)).is_none()
+        })
     }
 
     /// Whether [`Self::run_local_clocks`] would clock the next issue.
@@ -691,7 +698,7 @@ impl Rsp {
                 // Leave other vector starts to batching so short windows
                 // don't fill the cache with suffixes of the same loop.
                 if blocks::may_start(word)
-                    && (follows_block || !local_vector_runs::vector_compute(word))
+                    && (follows_block || !vector_compute(word))
                     && self.resume_pc.is_none()
                     && !self.taken_slot
                     && let Some(clocks) = self.try_block(blocks, clocks_until(limit, next, step))
@@ -703,7 +710,7 @@ impl Rsp {
                 follows_block = false;
             }
             if BATCH_VECTORS
-                && local_vector_runs::vector_compute(word)
+                && vector_compute(word)
                 && limit - next >= 3
                 && self.resume_pc.is_none()
                 && !self.taken_slot
