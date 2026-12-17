@@ -241,6 +241,32 @@ def execution_evidence(report, requested_engine, interval):
     return result
 
 
+def check_rsp_pairs(stats, vectors, total):
+    issued = stats["issued"]
+    words, pairs = stats["block_words"], stats["issue_pairs"]
+    outside, jumps = issued["outside"], issued["jumps"]
+    inside = total - outside
+    discarded = words - inside
+    # A block and its issues are committed or discarded as a whole.
+    if 1 in (inside, discarded) or max(bool(inside), jumps) + bool(discarded) > stats["runs"]:
+        raise ValueError("inconsistent RSP block runs")
+
+    # Each pair needs one VU word. Transfers use the SU. Moves and
+    # interpreted words can use either unit, so only bound their contribution.
+    possible_vu = vectors - stats["transfer_words"]
+    definite_vu = possible_vu - stats["move_words"]
+    # Each committed J has an unpaired slot. A J may pair with a preceding
+    # vector operation, but each J and its slot still need distinct clocks.
+    block_pairs = min(pairs, (inside - jumps) // 2, inside - 2 * jumps,
+                      min(issued["generated"], possible_vu) + issued["helpers"])
+    # Discarded runs cannot use a committed clock. At most one operation
+    # per unit can issue on any clock, including in those discarded runs.
+    min_clocks = max(inside - block_pairs + (discarded + 1) // 2,
+                     words - possible_vu - stats["interpreted_words"], definite_vu)
+    if pairs - block_pairs > outside // 2 or min_clocks > stats["clocks"]:
+        raise ValueError("inconsistent RSP issue pairs")
+
+
 def rsp_evidence(report, requested, mode, require_segment):
     """Host block work can include discarded leads. Only issued words give coverage."""
     stats = report.get("rsp_blocks", MISSING)
@@ -276,7 +302,7 @@ def rsp_evidence(report, requested, mode, require_segment):
         clocks = stats["clocks"]
         words = stats.get("block_words", clocks)
         if (not stats["enabled"] and any(stats[name] for name in counters - {"issue_pairs"})
-                or bool(runs) != bool(stats["clocks"]) or bool(runs) != bool(initial)
+                or bool(runs) != bool(clocks) or bool(runs) != bool(initial)
                 or initial > stats["builds"] or stats["compiled"] > runs
                 or promotions > min(initial, vectors, helpers)
                 or bool(vectors) != bool(promotions)
@@ -302,14 +328,7 @@ def rsp_evidence(report, requested, mode, require_segment):
                     or max(host_min, generated) + helpers + jumps > words):
                 raise ValueError("inconsistent RSP issue accounting")
             if "issue_pairs" in stats:
-                # A block never splits a pair. Each committed J costs an
-                # unpaired slot, even if the J pairs with the preceding word.
-                outside = issued["outside"]
-                inside = total - outside
-                pairs = stats["issue_pairs"]
-                if (words + jumps > 2 * clocks or inside - pairs > clocks
-                        or pairs > (inside - jumps) // 2 + outside // 2):
-                    raise ValueError("inconsistent RSP issue pairs")
+                check_rsp_pairs(stats, vectors, total)
             if total:
                 fraction = issued["generated"] / total
         del report["rsp_blocks"]

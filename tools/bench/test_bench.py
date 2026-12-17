@@ -421,6 +421,40 @@ class BenchmarkDiagnostics(unittest.TestCase):
             with self.subTest(changes=changes), self.assertRaisesRegex(ValueError, "inconsistent RSP"):
                 bench.rsp_evidence({"rsp_blocks": dict(stats, **changes)}, True, "on", False)
 
+    def test_rsp_pairs_need_both_units_and_separate_clocks_for_discarded_work(self):
+        for reason, changes in (
+            # Four committed single issues use all four clocks.
+            ("discarded", dict(runs=2, builds=2, compiled=2, clocks=4, block_words=7,
+                               interpreted_words=3, issue_pairs=0,
+                               issued=dict(generated=4, helpers=0, jumps=0, outside=1))),
+            # No VU operations among the four generated scalar words.
+            ("scalar only", dict(interpreted_words=0,
+                                 issued=dict(generated=4, helpers=0, jumps=0, outside=1))),
+            # Neither J can share its clock with the other J or either slot.
+            ("two jumps", dict(runs=2, clocks=3, segment_calls=0, issue_pairs=1,
+                               issued=dict(generated=0, helpers=2, jumps=2, outside=1))),
+            # Two more scalar words on a discarded run need two more clocks.
+            ("discarded scalars", dict(runs=2, builds=2, compiled=2, segment_calls=2,
+                                       clocks=3, block_words=6)),
+        ):
+            off, on = paired_report(False), paired_report()
+            on["rsp_blocks"].update(changes)
+            off["rsp_blocks"]["issue_pairs"] = on["rsp_blocks"]["issue_pairs"]
+            with self.subTest(reason=reason):
+                error = self.run_comparison(off, on, ("--rsp-blocks", "off", "--rsp-blocks", "on"))
+                self.assertIsInstance(error, str)
+                self.assertIn("inconsistent RSP", error)
+
+    def test_rsp_jump_can_pair_with_a_preceding_vector_word(self):
+        # VXOR + J, then a scalar slot. Two discarded scalar words
+        # costs two further clocks. Two more words issue outside in one clock.
+        on = paired_report()
+        on["rsp_blocks"].update(runs=2, builds=2, compiled=2, segment_calls=2,
+                                clocks=4, block_words=5, interpreted_words=1,
+                                issued=dict(generated=1, helpers=1, jumps=1, outside=2))
+        result = self.run_comparison(paired_report(False), on, ("--arg=--rsp-block-stats",))
+        self.assertEqual(result["builds"][1]["execution_samples"][0]["rsp_total_issued"], 5)
+
     def test_same_executable_cannot_lose_its_rsp_issues_between_rounds(self):
         legacy = rsp_report()
         del legacy["rsp_blocks"]["issued"]
