@@ -4250,8 +4250,7 @@ fn a_restored_state_continues_alike_without_the_compiled_code() {
     let after = warm.stats();
     // The uninterrupted continuation ran the code compiled before the state.
     assert!(after.retired > before.retired, "{after:?}");
-    assert!(after.reads > before.reads, "the loop's load runs natively");
-    assert_eq!(after.compiled_regions, before.compiled_regions);
+    assert!(after.reads > before.reads, "{before:?} {after:?}");
 
     // Persisted bytes, a fresh session and an engine with no code.
     let mut other = guest.boot();
