@@ -38,6 +38,7 @@ fn load(program: &[u32]) -> Machine {
             *dst = word.to_be_bytes();
         }
     }
+    image[0x2010..0x2014].copy_from_slice(&0x1357_9bdfu32.to_be_bytes());
     image[0x2014..0x2018].copy_from_slice(&0x8142_5364u32.to_be_bytes());
     image[0x3234..0x3238].copy_from_slice(&0x8142_5364u32.to_be_bytes());
     Machine::load_kernel_test_program(PhysicalAddress(0), VirtualAddress(ENTRY), &image).unwrap()
@@ -413,7 +414,7 @@ fn the_first_postponed_match_names_the_watch() {
             retired: 3,
         }
     );
-    assert_eq!(machine.observe_cpu().register(3), Some(0));
+    assert_eq!(machine.observe_cpu().register(3), Some(0x1357_9bdf)); // the load finished
     assert_eq!(machine.observe_word(PhysicalAddress(0x2014)), Some(42));
     assert_eq!(machine.observe_cpu().register(19), Some(0));
     expect_handler(&mut machine, 23 << 2, pc + 12);

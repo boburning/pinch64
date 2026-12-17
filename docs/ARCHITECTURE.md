@@ -414,22 +414,23 @@ IP0 and IP1 while preserving the remaining Cause fields.
 WatchLo enables read and write matches independently and selects a physical
 eight-byte block. WatchHi retains its low four bits for readback. Enabling
 a match requires WatchHi to be zero because the VR4300 physical address
-ends at bit 31. Data address and TLB faults take priority. A match precedes
-data cache, RAM, and device effects, leaves BadVAddr alone, and delivers
+ends at bit 31. Data address and TLB faults take priority. With EXL clear,
+a match precedes data cache, RAM, and device effects, leaves BadVAddr alone, and delivers
 Cause code 23 to the active general exception vector. EPC and BD follow
 the normal exception rules. Instruction fetch and CACHE do not match.
 The COP0 register and exception state are already part of snapshots.
 NEC U10504EJ7V0UM00 §§6.3.8, 6.4.3 and 6.4.17 define these fields and
 effects. The comparator at the pinned ares revision exposes the fields
 but does not check CPU memory accesses for Watch. With EXL set, a matching
-access takes effect and its Watch is postponed. The first postponed match is
-part of COP0 state and is taken before the first instruction that issues with
-EXL clear. The RDP draw window declines to step while one is pending, and
-batches stay off as a precaution, although no batch can clear EXL or match
-a watch. Cause gains no pending bit. When several accesses match at EXL,
-the first is reported (inferred). Accu64 ID 9
-measures this after MTC0 Status on the console. Delivery at an ERET target
-follows NEC §6.4.17 without a console measurement.
+access takes effect and its Watch is postponed. Cause gains no pending bit.
+The first postponed match is part of COP0 state. It is taken before the
+first instruction that issues with EXL clear, ahead of an interrupt that is
+eligible there and of that instruction's fetch faults. It stays pending if
+WatchLo is disarmed. The RDP draw window refuses to open, step or project an
+idle loop while one is pending. Batches also stay off as a precaution,
+although no batch can clear EXL or match a watch. Accu64 ID 9 measures the
+MTC0 Status path on the console. Delivery at an ERET target, the choice of
+the first match and the priorities follow NEC §6.4.17 or are inferred.
 
 DMFC0 zero-extends the 32-bit Status and Cause values. MFC0 sign-extends
 them. Both write widths accept the same implemented fields and ignore
