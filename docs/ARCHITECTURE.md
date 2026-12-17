@@ -421,8 +421,12 @@ the normal exception rules. Instruction fetch and CACHE do not match.
 The COP0 register and exception state are already part of snapshots.
 NEC U10504EJ7V0UM00 §§6.3.8, 6.4.3 and 6.4.17 define these fields and
 effects. The comparator at the pinned ares revision exposes the fields
-but does not check CPU memory accesses for Watch. A matching access with
-EXL set stops before effects because postponed delivery is not modeled.
+but does not check CPU memory accesses for Watch. With EXL set, a matching
+access takes effect and its Watch is postponed. The first postponed match is
+part of COP0 state and is taken before the first instruction that issues with
+EXL clear, before batching resumes. Cause gains no pending bit. Accu64 ID 9
+measures this after MTC0 Status on the console. Delivery at an ERET target
+follows NEC §6.4.17 without a console measurement.
 
 DMFC0 zero-extends the 32-bit Status and Cause values. MFC0 sign-extends
 them. Both write widths accept the same implemented fields and ignore
@@ -1201,10 +1205,11 @@ Random still follows the retirement sequence above. Doubleword moves
 of Index and PageMask and DMTC0 to Wired stop as unsupported.
 
 The in-memory snapshot includes the COP0 state. Its fingerprint uses the
-M0 field order with tag `pinch64/kernel-test-state/v19` plus a zero byte and
+M0 field order with tag `pinch64/kernel-test-state/v20` plus a zero byte and
 appends BadVAddr (u64), Status (u32), Cause (u32), EPC and ErrorEPC
 (u64 each), Count offset (u32), Compare (u32), WatchLo (u32),
-WatchHi and PErr (one byte each), the COP0 write latch (u64), HI (u64) and LO
+WatchHi (one byte), the postponed Watch (one byte: 0 none, 1 load, 2 store,
+then its address as u64 when present), PErr (one byte), the COP0 write latch (u64), HI (u64) and LO
 (u64), all big-endian. The offset is relative to the low
 32 bits of floor(ticks / 2), the guest time in nominal ticks. The TLB follows with Index (u32), Random,
 Wired and any pending Wired value (one byte each, pending absent as ff),
