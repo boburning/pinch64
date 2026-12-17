@@ -64,6 +64,34 @@ document, copied to `qt-sbom/`, lists the third-party code each module
 bundles. `THIRD_PARTY.md` names the same Qt sources. The command fails if
 the SDK lacks those SPDX documents, or if a shared library in `bin/` on
 Windows or `lib/` on Linux is not a Qt, ICU (Linux) or known Microsoft file.
+`qt-sbom/` also holds the SDK's `config_<module>.opt` and `.summary` files,
+where the SDK has them, which record how Qt configured its binaries.
+
+`--qt-sources DIR` adds the Qt license texts, notices and source list that
+a public Qt package needs. `DIR` holds the upstream source archives of the
+deployed Qt modules and, on Linux, of ICU; `qt.py` pins them by SHA-256
+(`QT_SOURCES`, `ICU_SOURCES`) and fails if an expected archive is missing or
+differs from its pin. From them it puts the license texts named by the
+deployed modules' SDK inventories into `licenses/Qt/` (Qt is used under the
+LGPL, so the commercial license is left out) and writes
+`licenses/Qt/NOTICES.md` with each inventoried component's license and
+copyright (system libraries aside) and the acknowledgements the IJG,
+FreeType and Imlib2 terms ask for. ICU, which the Linux package ships, gets
+`licenses/ICU/LICENSE`. `THIRD_PARTY.md` and `MANIFEST.json` (`qt_sources`)
+list the archives with their digests. The archives stay outside the
+package: the Qt ones are the corresponding Qt source that the release must
+offer beside it, and ICU's is its upstream release, offered for convenience.
+Without the option, `THIRD_PARTY.md` says the texts are missing. Fetch them
+once with
+
+```sh
+for m in qtbase qtdeclarative qtsvg qttranslations; do
+  curl -fLO https://download.qt.io/archive/qt/6.12/6.12.1/submodules/$m-everywhere-src-6.12.1.tar.xz
+done
+curl -fLO https://github.com/unicode-org/icu/releases/download/release-73-2/icu4c-73_2-src.tgz
+```
+
+`qttranslations` is used on Windows only and ICU on Linux only.
 
 `--source` also writes `pinch64-<commit>-source.tar.gz` into the output
 directory. It is the same archive that `libretro.py --source` writes for the
@@ -72,8 +100,9 @@ player builds from the unpacked archive without the network
 (`CARGO_NET_OFFLINE=true`). Writing it runs `cargo vendor` offline, so the
 Cargo registry must hold every locked crate, as after `cargo fetch --locked`.
 It does not hold the Qt sources, nor ICU's on
-Linux; how a public distribution of the Qt package provides the Qt sources
-is the release owner's decision. See
+Linux; `--qt-sources` names the Qt archives a public release must offer
+beside the Qt package. Where the release publishes them is the release
+owner's decision. See
 [Qt obligations](../../docs/DEPENDENCIES.md#native-qt-player) and
 [M5-05 #41](https://github.com/boburning/pinch64/issues/41).
 
