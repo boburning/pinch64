@@ -368,7 +368,40 @@ class Sbom(unittest.TestCase):
             f"SHA-256 is `{hashlib.sha256(b'spirv').hexdigest()}`.\n"
         )
         (generated / "slangmosh.hpp").write_bytes(bank)
+        for notices in package_inputs.NOTICES.values():
+            for path, name in notices:
+                (source / path).write_text(f"{name} notice\n")
         return source
+
+    def test_native_notices_are_listed_once_with_their_sbom_versions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            source = self.checkout(tmp)
+            written, rows = {}, []
+
+            def put(name, data):
+                # Like qt.py, which creates each package file exclusively.
+                self.assertNotIn(name, written)
+                written[name] = data
+
+            with patch.object(package_inputs, "run", return_value=str(source / "sysroot")):
+                package_inputs.collect(source, None, "3" * 40, [], rows, put)
+            natives = package_inputs.native_components(source, "3" * 40)
+        self.assertEqual(
+            {name for name in written if name.startswith("licenses/native/")},
+            {f"licenses/native/{name}" for notices in package_inputs.NOTICES.values()
+             for _, name in notices},
+        )
+        for component in natives:
+            row = next(r for r in rows if r.startswith(f"| {component['name']} |"))
+            self.assertIn(f"| {component['version']} | {component['licenses'][0]['expression']} |", row)
+        bank = next(r for r in rows if r.startswith("| paraLLEl-RDP shader bank |"))
+        self.assertIn("`licenses/native/parallel-rdp.txt`, `licenses/native/granite.txt`", bank)
+
+    def test_native_notice_paths_exist_in_the_repository(self):
+        root = Path(__file__).resolve().parents[2]
+        for notices in package_inputs.NOTICES.values():
+            for path, _ in notices:
+                self.assertTrue((root / path).is_file(), path)
 
     def test_native_components_come_from_the_checkout(self):
         with tempfile.TemporaryDirectory() as tmp:

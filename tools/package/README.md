@@ -199,8 +199,8 @@ does not run a game, initialize Vulkan or check the frontend's save path.
      bundled native sources (paraLLEl-RDP, Granite, Vulkan-Headers, Volk and
      the paraLLEl-RDP shader bank, with the versions the SBOM records) and the
      Rust standard library, each with its license texts, and the source of
-     each: the Pinch64 commit, the paraLLEl-RDP export commit and crates.io. Proc-macro crates run in the
-     compiler and are not listed;
+     each: the Pinch64 commit, the paraLLEl-RDP export commit and crates.io.
+     Proc-macro crates run in the compiler and are not listed;
    - `SBOM.cdx.json`: a CycloneDX 1.5 software bill of materials. Its subject
      is the core with its SHA-256 and commit. Its components are:
      - the same linked crates, with package URLs, SPDX license expressions
@@ -213,9 +213,10 @@ does not run a game, initialize Vulkan or check the frontend's save path.
      - the Rust standard library, whose license entry points to
        `licenses/rust-std/`.
 
-     The script fails if the shader bank's SHA-256 differs from its record in
-     `crates/pinch64-rdp/generated/README.md`, or if Volk's recorded version
-     differs from its header.
+     The script fails if the shader bank's SHA-256 or upstream paraLLEl-RDP
+     commit differs from its record in `crates/pinch64-rdp/generated/README.md`
+     (the commit is checked against `third_party/parallel-rdp-standalone/COMMIT`),
+     or if Volk's recorded version differs from its header.
 
      The dependency graph is flat, because everything is linked into one
      file. The timestamp is the commit time, and the serial number is
