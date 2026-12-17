@@ -302,6 +302,48 @@ fn a_timer_interrupt_during_a_slot_waits_for_its_load() {
 }
 
 #[test]
+fn the_successor_of_a_cause_write_waits_for_its_dmem_grant() {
+    let mut m = stall_probe(CACHED_CODE, &[0, 0, 0x408b_6800, LW, 0]); // mtc0 t3, Cause
+    assert_eq!(run_probe(&mut m, 2).retired, 2);
+    m.cpu.gpr[8] = 0xffff_ffff_a400_043c;
+    m.cpu.gpr[9] = 17;
+    m.cpu.gpr[11] = 0x100;
+    m.cop0.as_mut().unwrap().status = 0x101;
+    m.ram[0x203c..0x2040].copy_from_slice(&0x89ab_cdef_u32.to_be_bytes());
+    transfer(&mut m, 0x2000, 0x400, 63, 8);
+    // The write at +23 places the load at the first beat (+25).
+    m.cpu_stall.as_mut().unwrap().pending = 23;
+    let start = m.cpu.time.ticks();
+    let at = GuestTime::from_ticks(start + 35);
+    let part = m.run(RunRequest {
+        instruction_budget: 3,
+        stop_at: None,
+        event_at: Some(at),
+    });
+    assert_eq!(
+        part,
+        RunReport {
+            exit: ExecutionExit::EventDue { at },
+            retired: 1
+        }
+    );
+    assert_eq!(m.cpu.gpr[9], 17);
+    assert!(m.cpu_stall.unwrap().dmem_read.is_some());
+    let saved = crate::Snapshot::from_bytes(&m.snapshot_bytes(), &m).unwrap();
+    m.restore(&saved);
+    assert_eq!(
+        run_probe(&mut m, 2),
+        RunReport {
+            exit: ExecutionExit::InterruptDelivered,
+            retired: 1
+        }
+    );
+    assert_eq!(m.cpu.time.ticks(), start + 39 + 27);
+    assert_eq!(m.cpu.gpr[9], 0xffff_ffff_89ab_cdef);
+    assert_eq!(m.cop0.as_ref().unwrap().epc.0, CACHED_CODE + 16);
+}
+
+#[test]
 fn narrow_and_cop1_loads_use_the_same_dmem_word_grant() {
     for (word, expected) in [
         (0x8109_0000, 0xffff_ffff_ffff_ff89), // LB

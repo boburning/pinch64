@@ -342,8 +342,8 @@ impl Cop0 {
         }
     }
 
-    /// A block may only change IE and must stop before a write that
-    /// would require interrupt delivery before the following instruction.
+    /// A block may only change IE. Leave writes that expose a pending
+    /// interrupt and the following instruction to ordinary stepping.
     #[cfg(feature = "native-cpu")]
     pub(crate) fn try_write_interrupt_enable(&mut self, source: u64, rcp_interrupt: bool) -> bool {
         let Some(status) = self.written_status(source as u32) else {
