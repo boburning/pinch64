@@ -123,7 +123,7 @@ See [Qt obligations](../../docs/DEPENDENCIES.md) and
 
 `libretro.py` builds the Linux or Windows x86-64 libretro cartridge core
 (`pinch64-libretro --features rdp`) from a committed revision and writes a zip
-archive. Pass `--verify` to check that the same toolchain produces identical
+archive, and on Linux a separate symbols archive. Pass `--verify` to check that the same toolchain produces identical
 bytes under different checkout and Cargo target paths. Pass `--source` to
 also write the corresponding source archive. With both, the second build
 comes from that source archive without the network. The script publishes
@@ -244,8 +244,11 @@ does not run a game, initialize Vulkan or check the frontend's save path.
    debuggers look for it by the core's build ID, and `SYMBOLS.json`, which
    records the commit, the core's SHA-256, the build ID and the debug file's
    SHA-256. The package's `MANIFEST.json` also records the build ID. To read a
-   crash in the packaged core, unpack the symbols archive and point the
-   debugger at it, for example `gdb -ex 'set debug-file-directory DIR'`.
+   crash in the packaged core, unpack the symbols archive to `DIR` and set the
+   debugger's search path before it loads the core, for example
+   `gdb -iex 'set debug-file-directory /usr/lib/debug:DIR'`. Source paths read
+   `/pinch64/...`; `set substitute-path /pinch64 CHECKOUT` maps them to a
+   checkout of the commit.
    The Windows DLL is linked with `/DEBUG:NONE` and has no symbols archive.
 6. With `--source`, also writes `pinch64-<commit>-source.tar.gz`, the
    corresponding source of the core. Its entries are sorted, dated at the
@@ -303,8 +306,9 @@ The parsing and archive steps have unit tests:
   compressed source archive written on Linux was about 62 MB.
 - On Dec 13, 2026, on Ubuntu 24.04 x86-64 (GCC 13.3.0, binutils 2.42,
   Rust 1.100.1), two builds in different directories were byte-identical
-  (core SHA-256 `aaae61d5…87b76b` at `cf52cbc` and later script revisions).
-  RetroArch 1.18 loaded the packaged core and drew the same final frame as an
-  ordinary release build.
+  (core SHA-256 `aaae61d5…87b76b` at `cf52cbc` and script revisions up to
+  `5ffa5bf`, before the core was stripped). RetroArch 1.18 loaded that core and
+  drew the same final frame as an ordinary release build. The stripped core
+  needs its own frontend check.
   The Windows DLL needs separate frontend and device qualification.
   macOS and Android have no package here.

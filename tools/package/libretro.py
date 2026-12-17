@@ -156,6 +156,12 @@ def build_env(source, target, epoch, environ=os.environ, registry=None):
         rust_maps.extend(
             ["-Clinker=lld-link", "-Clink-arg=/Brepro", "-Clink-arg=/DEBUG:NONE"]
         )
+    else:
+        # Cargo passes DEBUG=true to build scripts, which cc turns into -g;
+        # flags from the environment come later and keep line tables only.
+        # The symbols archive is matched by the build ID, so request one.
+        c_maps.insert(0, "-g1")
+        rust_maps.insert(0, "-Clink-arg=-Wl,--build-id=sha1")
     env.update(
         LC_ALL="C",
         CARGO_HOME=str(cargo_home),
@@ -183,13 +189,17 @@ def build(source, target, epoch, environ=os.environ, registry=None):
     except subprocess.CalledProcessError as error:
         raise Failure(f"cargo build exited with {error.returncode}") from None
     library = CORE_FILE if WINDOWS else f"lib{CORE}.so"
-    return target.joinpath(*TARGET_ARGS[1:], "release", library), env
+    triple = [TARGET] if TARGET_ARGS else []
+    return target.joinpath(*triple, "release", library), env
 
 
 def split_symbols(library, dest):
     """On Linux, the stripped core and its separate debug file, which a
     debugger finds under `.build-id/` by the core's GNU build ID."""
-    found = re.findall(r"Build ID: ([0-9a-f]{40})\b", run(["readelf", "-n", str(library)]))
+    if not library.is_file():
+        raise Failure(f"the build did not write {library}")
+    notes = run(["readelf", "-n", str(library)], env={**os.environ, "LC_ALL": "C"})
+    found = re.findall(r"Build ID: ([0-9a-f]{40})\b", notes)
     if len(found) != 1:
         raise Failure("the core needs exactly one GNU build ID")
     build_id = found[0]
@@ -352,6 +362,7 @@ def stage(source, library, env, commit, module_commit, epoch, stage_dir, build_i
     if not WINDOWS:
         manifest["rustflags"] += ", line tables moved to the symbols archive"
         manifest["c_flags"] += ", -g1 moved to the symbols archive"
+        manifest["ldflags"] = "--build-id=sha1"
     if WINDOWS:
         manifest["rustflags"] += ", lld-link /Brepro /DEBUG:NONE"
         manifest["c_flags"] += ", /EHsc for C++"
