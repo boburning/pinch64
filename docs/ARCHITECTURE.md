@@ -3816,7 +3816,8 @@ upload, and DMA_BUSY, CBUF_READY and CMD_BUSY follow the intake and the
 command times (below). The model does not resolve other individual
 command stages.
 FREEZE defers fetches for a started transfer or frozen extension until it
-clears. PIPE_BUSY and START_GCLK during FREEZE extrapolate from the
+clears. It also holds command work scheduled before it set (see the
+FREEZE hold below). PIPE_BUSY and START_GCLK during FREEZE extrapolate from the
 unfrozen observations in the pinned cases. While FREEZE holds
 unfetched commands, hardware may fetch ahead, and how far is unqualified.
 Reads there, from the CPU and from RSP `$c10`/`$c11`, report this model,
@@ -3824,8 +3825,8 @@ which fetches nothing while frozen: DPC_CURRENT is the first unfetched
 address, and DPC_STATUS reads FREEZE, the pending bits, and
 PIPE_BUSY and START_GCLK as modeled (set from a transfer's start until
 SYNC_FULL), with CMD_BUSY, DMA_BUSY and TMEM_BUSY set, and CBUF_READY
-clear, only for work scheduled before the hold, which FREEZE does not
-stop (unlike the upload in Accu64 TFR1). Accu64 #1144 reads CMD_BUSY set
+clear, only for work scheduled before the hold, as that work stood when
+the hold began. Accu64 #1144 reads CMD_BUSY set
 (`062`, `0E2`) for a frozen END-only offer that hardware fetched while
 frozen. The
 [pinned ares RDP](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/rdp/io.cpp)
@@ -3899,8 +3900,7 @@ MI.DP over a matched no-load list.
   [N64Research model](https://github.com/Nekokabu/N64Research/blob/ac4def44fa49bde4f99747e404e682fc0f2b50dd/3_DK64_Desync/0002-n64-model-RDP-execution-time-so-frame-pacing-matches.patch#L1258-L1275)
   also accounts for 64-byte blocks. Pinch64 uses a nominal aligned cost.
   Actual address alignment, source stride, page crossings, concurrent
-  traffic, format-specific anomalies and active FREEZE stalls remain
-  unqualified. FREEZE still holds fetch only.
+  traffic and format-specific anomalies remain unqualified.
 
 The command time and drain come from [Accu64
 8dd51ed](https://github.com/rcombs/Accu64/blob/8dd51ed714a91d6433e3308465411640b1952449/docs/qualification/rdp-texture.md).
@@ -3958,9 +3958,30 @@ for 2,048, the model 103 for both); back-to-back 2 KiB uploads, which read
 the bit clear 989–1,005 Count after the second END while the model falls
 at +1,041. Accu64 #1405's lone 512-byte load reads the bit clear
 (`0A0`) before the +96 arm's append. Pinch64 sets it at +122.5 Count.
-The exact read time is unqualified. The model also omits active
-FREEZE stalls (TFR1 delays an upload frozen early and leaves a running
-one stuck busy with the counter growing) and other upload types. Loads whose
+The exact read time is unqualified. The model also omits other
+upload types.
+
+**FREEZE hold.** Accu64 TFR1 (VI stopped, SP halted, a primed 512-byte
+RGBA16 LoadBlock or a NoOp between LoadSync and FullSync, FREEZE at +48
+or +136 Count after END and cleared at +432) settles what FREEZE does to
+work already scheduled. Set early, before TMEM_BUSY rises, it keeps
+TMEM_BUSY clear, DPC_TMEM unchanged and raw MI.DP clear through the hold;
+after the thaw TMEM_BUSY is set by +64 Count and raw MI.DP rises +142–166
+Count later (+10–34 for the NoOp list). Set while TMEM_BUSY reads set,
+it stalls the upload for good: FROZEN and TMEM_BUSY stay set, DPC_TMEM
+gains 210 RCP clocks between cuts about 157 Count apart, and after the
+thaw STATUS reads `0x0F0`, CURRENT is at END and raw MI.DP stays clear
+past +32,768 Count. Pinch64 holds outstanding work at the FREEZE write,
+except that an upload whose service began runs on to just before its
+TMEM_BUSY rise; on the thaw every later edge moves by the hold. FREEZE
+set while the modeled TMEM_BUSY is set stalls the DPC: that window and
+any open CMD_BUSY interval never end, PIPE_BUSY stays set with
+START_GCLK clear, no later work runs or raises MI.DP, and a later START
+or END stops. The hold point of PipeSync, fill and drain service other
+than TFR1's NoOp drain and FREEZE in an upload window's fall delay are
+extrapolated. The model's LoadSync list drains early (above), so an
+early FREEZE late in TFR1's 24-Count write aperture finds it already
+finished. See `crates/pinch64-core/src/dp/freeze.rs`. Loads whose
 modeled service is 61 ticks or less (a LoadBlock of 40 bytes or less) get
 no window. A status
 bit 6 clear inside a window restarts the count there, extrapolated from

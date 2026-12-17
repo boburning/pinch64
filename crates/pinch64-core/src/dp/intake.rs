@@ -139,10 +139,11 @@ impl Dpc {
         now: u64,
         work: &texture::Transfer,
         cursor: u32,
+        intake_free: u64,
     ) -> Option<Schedule> {
         let mut added = Vec::new();
-        let mut free = self.intake_free.max(now);
-        let mut used = if self.intake_free > now {
+        let mut free = intake_free.max(now);
+        let mut used = if intake_free > now {
             self.intake_used
         } else {
             0

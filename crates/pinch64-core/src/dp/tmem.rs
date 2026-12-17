@@ -37,10 +37,9 @@
 //! load (paced END-only LoadBlock redirect) reads the bit clear (`0A0`)
 //! before the +96 arm's append. The model sets it at +122.5 Count after
 //! the prefix END. The exact read tick is unqualified.
-//! FREEZE on console (TFR1) keeps an early-frozen upload from starting and leaves a
-//! running one stuck busy, the counter still growing over 32,768 Count
-//! after END. This window ignores FREEZE and uploads the estimate does
-//! not cover (4-bit and 8-bit images, oversized loads and TLUT loads).
+//! FREEZE holds or stalls the window ([`super::freeze`]). It ignores
+//! uploads the estimate does not cover (4-bit and 8-bit images, oversized
+//! loads and TLUT loads).
 //! Loads whose modeled service is 61 ticks or less (a
 //! LoadBlock of 40 bytes or less) get no window.
 
@@ -115,6 +114,31 @@ impl Dpc {
             let elapsed = counter_elapsed(rcp(busy.fall), rcp(busy.rise));
             self.tmem_accumulated = self.tmem_accumulated.wrapping_add(elapsed) & COUNTER_MASK;
             self.tmem.pop_front();
+        }
+    }
+
+    /// The TMEM_BUSY rise of an upload whose service began by `now` but
+    /// whose window has not opened yet.
+    pub(super) fn tmem_rise_after(&self, now: u64) -> Option<u64> {
+        self.tmem
+            .iter()
+            .find(|busy| busy.rise - RISE_TICKS <= now && now < busy.rise)
+            .map(|busy| busy.rise)
+    }
+
+    /// FREEZE caught the window open at `now`: it never closes, and no
+    /// later upload runs.
+    pub(super) fn stall_tmem(&mut self, now: u64) {
+        self.tmem.retain(|busy| busy.rise <= now);
+        if let Some(open) = self.tmem.back_mut().filter(|busy| now < busy.fall) {
+            open.fall = u64::MAX;
+        }
+    }
+
+    pub(super) fn shift_tmem(&mut self, thaw: super::freeze::Thaw) {
+        for busy in &mut self.tmem {
+            busy.rise = thaw.shift(busy.rise);
+            busy.fall = thaw.shift(busy.fall);
         }
     }
 

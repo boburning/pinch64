@@ -77,6 +77,22 @@ impl Dpc {
         }
     }
 
+    /// A stall at `now`: CMD_BUSY, if set, never clears, and no later
+    /// command issues.
+    pub(super) fn stall_cmd(&mut self, now: u64) {
+        self.cmd.retain(|busy| busy.rise <= now);
+        if let Some(open) = self.cmd.back_mut().filter(|busy| now < busy.fall) {
+            open.fall = u64::MAX;
+        }
+    }
+
+    pub(super) fn shift_cmd(&mut self, thaw: super::freeze::Thaw) {
+        for busy in &mut self.cmd {
+            busy.rise = thaw.shift(busy.rise);
+            busy.fall = thaw.shift(busy.fall);
+        }
+    }
+
     pub(super) fn valid_cmd(&self) -> bool {
         self.cmd.len() <= MAX_INTERVALS
             && self.cmd.iter().all(|busy| busy.rise < busy.fall)
