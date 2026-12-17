@@ -3048,10 +3048,16 @@ pipeline waits use ticks without issuing:
   the next PC issue together, in either order, when the second neither
   reads nor writes a vector register or vector control flag that the
   first writes. SU covers scalar work, loads, stores, LWC2/SWC2 and the
-  COP0/COP2 moves. Two false conflicts also prevent a pair: a VNOP after
-  an MTC2 or LTV that writes the register in VNOP's VD field, and VMOV
-  or any VRCP or VRSQ variant after a write to the register in its VS
-  field. A branch, jump or BREAK never starts a pair, but can complete
+  COP0/COP2 moves. For pairing, CFC2 and CTC2 use the low two bits of
+  the encoded control index. Indices 2 and 3 both access VCE, but only
+  index 2 conflicts with the VCE mask of VCH, VCL or VCR. This follows
+  the pinned [ares operand table](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/rsp/decoder.cpp#L22-L24).
+  The console timing checks below do not distinguish those indices.
+  Two false conflicts also prevent pairing. VNOP cannot follow an MTC2
+  or LTV that writes the register in VNOP's VD field in the same tick.
+  VMOV and all VRCP and VRSQ variants cannot follow a write to the
+  register in their VS field in the same tick.
+  A branch, jump or BREAK never starts a pair, but can complete
   one, and the next issue is alone: a delay slot, or after BREAK the
   first issue of the next task, even across a halt or a new SP_PC. So
   is the first issue after a taken slot when its PC is an odd word.

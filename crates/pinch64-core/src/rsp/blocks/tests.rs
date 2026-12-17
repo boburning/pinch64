@@ -1803,6 +1803,49 @@ fn a_full_block_leaves_out_a_last_word_that_pairs_after_it() {
 }
 
 #[test]
+fn two_paths_to_the_same_pc_keep_distinct_exit_pipelines() {
+    let words = [
+        BREAK,
+        0x1440_0001, // 4: bne r2, r0, 12 (the fall-through PC too)
+        0x4881_f800, // 8: mtc2 r1, v31[0]
+        0x4a00_f96c, // 12: vxor v5, v31, v0
+        ADDIU_4,
+        BREAK,
+    ];
+    let mut start = loaded(&words, 4);
+    start.registers[1] = 0x1234;
+    let mut blocks = enabled();
+    // Fall-through waits three clocks for v31, then issues the pair.
+    // Taken uses one of those clocks as the slot's idle, but the odd-word
+    // target must issue alone, so ADDIU takes a fifth clock.
+    for (r2, clocks) in [(0, 4), (1, 5), (0, 4)] {
+        start.registers[2] = r2;
+        let mut split = start.clone();
+        // No successor yet, or the other path's timing is first.
+        assert_eq!(split.try_block(&mut blocks, 7), Some(2));
+        assert_eq!(split.pc, 12);
+        let mut reference = start.clone();
+        for _ in 0..2 {
+            assert_eq!(reference.cpu_clock_tick(&mut NoLocalDpc), Ok(1));
+        }
+        assert_eq!(digest(&split), digest(&reference));
+        assert_eq!(split.try_block(&mut blocks, clocks), Some(clocks));
+
+        let mut short = start.clone();
+        assert_eq!(short.try_block(&mut blocks, 2 + clocks - 1), Some(2));
+        assert_eq!(digest(&short), digest(&reference));
+        let mut chained = start.clone();
+        assert_eq!(chained.try_block(&mut blocks, 2 + clocks), Some(2 + clocks));
+        for _ in 0..clocks {
+            reference.cpu_clock_tick(&mut NoLocalDpc).unwrap();
+        }
+        assert_eq!((chained.pc, chained.registers[4]), (20, 1));
+        assert_eq!(digest(&chained), digest(&reference));
+        assert_eq!(digest(&split), digest(&reference));
+    }
+}
+
+#[test]
 fn a_block_entry_tells_apart_pending_vector_writes() {
     let words = [
         VMUDH,       // 0: v3, paired with the next word

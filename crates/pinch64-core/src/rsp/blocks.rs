@@ -26,7 +26,7 @@
 //! the window.
 
 use super::Rsp;
-use crate::rsp_pipeline::{Pipeline, vector_compute};
+use crate::rsp_pipeline::{Pipeline, PipelineKey, vector_compute};
 use crate::rsp_vector::VectorUnit;
 use crate::sp_memory::{ImemGeneration, SpLocalMemory};
 use pinch64_native::rsp::{
@@ -137,15 +137,16 @@ struct Timed {
     /// Indexed by the generated condition. Only conditional branches
     /// distinguish the outcomes. Register jumps supply their PC at run time.
     targets: [Option<u16>; 2],
-    /// Both entries for an unconditional jump include the taken-slot wait.
-    pipelines: [Pipeline; 2],
+    /// Compare each exit directly with the next block's entry. Both
+    /// exits of an unconditional jump include the taken-slot wait.
+    exits: [PipelineKey; 2],
     /// The position of its code in the PC slot's [`Blocks::code`], once
     /// compiled. Valid until [`Blocks::clear`], which drops this entry too.
     code: Option<usize>,
 }
 
 struct Entry {
-    pipeline_key: u128,
+    pipeline_key: PipelineKey,
     /// The covered words, then any words that stopped the block.
     words: Box<[u32]>,
     /// The IMEM generation at which IMEM last held the words.
@@ -161,10 +162,10 @@ impl Entry {
     fn ready(
         &self,
         generation: ImemGeneration,
-        pipeline: &Pipeline,
+        pipeline_key: PipelineKey,
         available: u64,
     ) -> Option<(&Timed, usize)> {
-        if self.held != generation || self.pipeline_key != pipeline.key() {
+        if self.held != generation || self.pipeline_key != pipeline_key {
             return None;
         }
         let block = self.block.as_ref()?;
@@ -901,7 +902,8 @@ fn build(rsp: &Rsp, pipeline: &Pipeline) -> Entry {
             let slot = words[body];
             let slot_clocks = issue(otherwise, slot, word_pc, None, unconditional);
             debug_assert!(slot_clocks > 0);
-            // A taken slot differs only in the idle clock after it.
+            // The taken-slot idle advances history and affects pairing
+            // at the target, but does not change the slot's own cost.
             let taken_clocks = issue(taken, slot, word_pc, None, true);
             debug_assert_eq!(slot_clocks, taken_clocks);
             clocks += slot_clocks;
@@ -911,7 +913,7 @@ fn build(rsp: &Rsp, pipeline: &Pipeline) -> Entry {
             clocks,
             pairs,
             targets,
-            pipelines,
+            exits: pipelines.map(|pipeline| pipeline.key()),
             code: None,
         })
     };
@@ -1005,7 +1007,7 @@ impl Rsp {
         // A CPU write ends a lead and the next entry samples again.
         let status = u32::from(self.status());
         let mut pc = self.pc;
-        let pipeline = loop {
+        let exit = loop {
             let plan = blocks.code[index][code].prepare(pc, &mut blocks.totals);
             let mut host = BlockHost {
                 vector: &mut self.vector,
@@ -1023,23 +1025,23 @@ impl Rsp {
                 issued.pairs += block.pairs;
             }
             elapsed += block.clocks;
-            let pipeline = &block.pipelines[path];
+            let exit = block.exits[path];
             let remaining = available - elapsed;
             if remaining < MIN_WORDS as u64 {
-                break pipeline;
+                break exit;
             }
 
             index = usize::from(pc >> 2);
             let Some(ready) = blocks.entries[index]
                 .first()
-                .and_then(|entry| entry.ready(generation, pipeline, remaining))
+                .and_then(|entry| entry.ready(generation, exit, remaining))
             else {
-                break pipeline;
+                break exit;
             };
             (block, code) = ready;
         };
         self.pc = pc;
-        self.pipeline.clone_from(pipeline);
+        self.pipeline = exit.pipeline();
         self.publication_owed = false;
         blocks.totals.clocks += elapsed;
         Some(elapsed)
