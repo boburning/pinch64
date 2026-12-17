@@ -4,9 +4,12 @@ import json
 import sys
 
 from common import Repo
+from workspace import context, status
 
 
 def event(repo, payload):
+    if payload["hook_event_name"] == "SessionStart":
+        return context("SessionStart", status(repo))
     return {}
 
 
