@@ -326,10 +326,12 @@ public:
     PlayerModel *player() const { return m_player; }
     void setPlayer(PlayerModel *player);
     bool windowFocused() const;
+    Q_INVOKABLE void guardMenuEnter(QQuickItem *button);
 
 signals:
     void playerChanged();
     void windowFocusChanged();
+    void cancelMenuEnter();
 
 protected:
     QSGNode *updatePaintNode(QSGNode *old, UpdatePaintNodeData *) override;

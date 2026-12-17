@@ -1549,6 +1549,19 @@ public:
         return false;
     }
 
+    // Only Home and Pause actions opt in. QML's KeyEvent lacks the X
+    // timestamp and state needed to distinguish a queued press.
+    bool eventFilter(QObject *, QEvent *event) override
+    {
+        if (event->type() != QEvent::KeyPress)
+            return false;
+        auto *key = static_cast<QKeyEvent *>(event);
+        if ((key->key() != Qt::Key_Return && key->key() != Qt::Key_Enter) || !stalePress(*key))
+            return false;
+        key->accept();
+        return true;
+    }
+
     bool nativeEventFilter(const QByteArray &type, void *message, qintptr *) override
     {
         if (type != "xcb_generic_event_t")
@@ -1572,6 +1585,7 @@ public:
         // a fresh native press per X keycode before accepting it again.
         m_stale.set();
         m_firstPress.clear();
+        emit m_view->cancelMenuEnter();
         if (!m_view->m_heldKeys.isEmpty()) {
             m_view->m_heldKeys.clear();
             m_view->sendKeys();
@@ -1600,6 +1614,16 @@ GameView::GameView(QQuickItem *parent) : QQuickItem(parent)
     connect(qGuiApp, &QGuiApplication::focusWindowChanged, this, &GameView::windowFocusChanged);
     connect(this, &QQuickItem::windowChanged, this, &GameView::windowFocusChanged);
     connect(this, &GameView::windowFocusChanged, this, &GameView::sendKeys);
+}
+
+void GameView::guardMenuEnter(QQuickItem *button)
+{
+#ifdef Q_OS_LINUX
+    if (button)
+        button->installEventFilter(m_xcbFocus);
+#else
+    Q_UNUSED(button);
+#endif
 }
 
 void GameView::setPlayer(PlayerModel *player)

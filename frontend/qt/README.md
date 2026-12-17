@@ -401,8 +401,8 @@ sharing would need qualified shared device and queue ownership, producer and
 consumer synchronization, and a tested per-surface lifecycle.
 
 On Home and in the pause menu, use Tab or Shift+Tab to focus an action.
-Press and release Space or Enter to activate it. In gameplay, Enter is
-the default Start button.
+Press and release Space or Enter to activate it. Moving focus cancels a
+held Enter. In gameplay, Enter is the default Start button.
 Use `Esc` to pause or resume and `F11` to toggle fullscreen. The pause overlay
 offers Resume, Fullscreen and End session above the keyboard reference. The
 gamepad on controller port 1 can use Back to pause or resume, the D-pad to

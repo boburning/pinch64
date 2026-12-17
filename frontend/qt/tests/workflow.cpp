@@ -1475,12 +1475,13 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
 
     // The XCB plugin can drain all the native events before dispatching
     // the original Qt key press. A new, different key cannot revive it.
-    auto nativePress = [id](quint8 code, quint16 state = 0) {
+    auto nativePress = [id](quint8 code, quint16 state = 0, quint32 time = 0) {
         xcb_key_press_event_t event{};
         event.response_type = XCB_KEY_PRESS;
         event.event = id;
         event.detail = code;
         event.state = state;
+        event.time = time;
         qintptr result = 0;
         return QAbstractEventDispatcher::instance()->filterNativeEvent(
             QByteArrayLiteral("xcb_generic_event_t"), &event, &result);
@@ -1550,6 +1551,42 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     }
     QCOMPARE(pauseDialogs, 1);
     QTest::keyRelease(window, Qt::Key_X);
+#ifdef Q_OS_LINUX
+    // Even if Qt keeps Resume focused, a native switch cancels a held
+    // Return and disqualifies a press still waiting in the Qt event queue.
+    auto sendReturn = [window](QEvent::Type type, quint32 time) {
+        QKeyEvent key(type, Qt::Key_Return, Qt::NoModifier, 36, 0, 0);
+        key.setTimestamp(time);
+        QGuiApplication::sendEvent(window, &key);
+    };
+    QSignalSpy resumeClicks(resume, SIGNAL(clicked()));
+    QVERIFY(resumeClicks.isValid());
+    QVERIFY(!nativePress(36, 0, 10));
+    sendReturn(QEvent::KeyPress, 10);
+    QVERIFY(resume->property("down").toBool());
+    QVERIFY(!nativeFocus(XCB_FOCUS_OUT, id, XCB_NOTIFY_DETAIL_POINTER));
+    QVERIFY(!nativeFocus(XCB_FOCUS_OUT, id + 1, XCB_NOTIFY_DETAIL_NONLINEAR));
+    QVERIFY(resume->property("down").toBool());
+    QVERIFY(!nativeFocus(XCB_FOCUS_OUT, id, XCB_NOTIFY_DETAIL_NONLINEAR));
+    QVERIFY(!nativeFocus(XCB_FOCUS_IN, id, XCB_NOTIFY_DETAIL_NONLINEAR));
+    QVERIFY(visibleFocus(resume) && !resume->property("down").toBool());
+    sendReturn(QEvent::KeyRelease, 11);
+    QCOMPARE(resumeClicks.count(), 0);
+
+    QVERIFY(!nativePress(36, 0, 20));
+    QVERIFY(!nativeFocus(XCB_FOCUS_OUT, id, XCB_NOTIFY_DETAIL_NONLINEAR));
+    QVERIFY(!nativeFocus(XCB_FOCUS_IN, id, XCB_NOTIFY_DETAIL_NONLINEAR));
+    QVERIFY(!nativePress(36, 0, 30));
+    sendReturn(QEvent::KeyPress, 20);
+    QVERIFY(!resume->property("down").toBool());
+    sendReturn(QEvent::KeyRelease, 21);
+    QCOMPARE(resumeClicks.count(), 0);
+    sendReturn(QEvent::KeyPress, 30);
+    QVERIFY(resume->property("down").toBool());
+    QVERIFY(!nativeFocus(XCB_FOCUS_OUT, id, XCB_NOTIFY_DETAIL_NONLINEAR));
+    sendReturn(QEvent::KeyRelease, 31);
+    QCOMPARE(resumeClicks.count(), 0);
+#endif
     window->resize(640, 440);
     QTRY_COMPARE(view->width(), 640);
     QCOMPARE(player.guestTicks(), pausedAt);

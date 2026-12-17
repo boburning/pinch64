@@ -1629,6 +1629,10 @@ ApplicationWindow {
             anchors.fill: parent
             activeFocusOnTab: true
             onWindowFocusChanged: if (windowFocused) Qt.callLater(window.restoreFocus)
+            // XCB can switch away and back while Qt keeps the button focused.
+            readonly property ActionButton focusedAction: window.activeFocusItem as ActionButton
+            onFocusedActionChanged: if (focusedAction) guardMenuEnter(focusedAction)
+            onCancelMenuEnter: if (focusedAction) focusedAction.heldEnter = 0
             Accessible.name: qsTr("Gameplay")
             Accessible.role: Accessible.Pane
             TapHandler { onTapped: gameView.forceActiveFocus(Qt.MouseFocusReason) }
