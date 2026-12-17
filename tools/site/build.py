@@ -109,11 +109,14 @@ def timestamp(value, where):
     return parsed.astimezone(timezone.utc)
 
 
+DATE_ONLY = re.compile(r"\d{4}-\d{2}-\d{2}")
+
+
 def test_date(value, where):
     if value is None:
         return
     text(value, where)
-    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+    if DATE_ONLY.fullmatch(value):
         date.fromisoformat(value)
     else:
         timestamp(value, where)
@@ -552,13 +555,13 @@ def slug(value):
 def tested_before(earlier, later):
     """Compare test times, using the clock only when both records have one."""
     first, second = earlier["tested_at"], later["tested_at"]
-    if "T" in first and "T" in second:
+    if not DATE_ONLY.fullmatch(first) and not DATE_ONLY.fullmatch(second):
         return timestamp(first, "tested_at") < timestamp(second, "tested_at")
     return tested_on(first) < tested_on(second)
 
 
 def tested_on(value):
-    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+    if DATE_ONLY.fullmatch(value):
         return date.fromisoformat(value)
     return timestamp(value, "tested_at").date()
 
@@ -787,7 +790,7 @@ def render_history(entry):
     def moment(pair):
         index, item = pair
         value = item["tested_at"]
-        clock = timestamp(value, "tested_at").timestamp() if "T" in value else float("-inf")
+        clock = float("-inf") if DATE_ONLY.fullmatch(value) else timestamp(value, "tested_at").timestamp()
         return tested_on(value), clock, index
 
     dated = [item for _, item in sorted(((index, item) for index, item in enumerate(observations) if item.get("tested_at")),

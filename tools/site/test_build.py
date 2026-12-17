@@ -309,6 +309,7 @@ class PlayerView(unittest.TestCase):
         for failure, good, result in (
                 ("2026-12-12", "2026-12-10", "known-problem"),
                 ("2026-12-10T09:00:00Z", "2026-12-10T17:00:00Z", "judge it again"),
+                ("2026-12-10 09:00:00Z", "2026-12-10t17:00:00+00:00", "judge it again"),
                 ("2026-12-10", "2026-12-10T17:00:00Z", "known-problem"),
                 (None, "2026-12-10", "judge it again"),
                 ("2026-12-12", None, "needs tested_at")):
