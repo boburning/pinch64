@@ -3899,6 +3899,24 @@ void Workflow::createControllerCards()
     // With feedback visible the next action must still be reachable.
     QTest::keyClick(window, Qt::Key_Tab);
     QTRY_VERIFY(visibleFocus(importSave, viewport));
+    auto *hint = item(window, "importSaveHint");
+    const auto *importSaveAction = QAccessible::queryAccessibleInterface(importSave);
+    QVERIFY(hint && importSaveAction);
+    const auto hintText = hint->property("text").toString();
+    QVERIFY(hintText.contains(QStringLiteral("creates a missing save")));
+    QVERIFY(hintText.contains(QStringLiteral("asks before replacing")));
+    QVERIFY(importSaveAction->text(QAccessible::Description).contains(hintText));
+    const auto hintInView = [&] {
+        return visibleFocus(importSave, viewport) && hint->isVisible() && hint->height() > 0
+            && viewport->boundingRect().contains(hint->mapRectToItem(viewport, hint->boundingRect()));
+    };
+    QTRY_VERIFY(hintInView());
+    QTest::keyClick(window, Qt::Key_Tab);
+    auto *openPaused = item(window, "openPausedButton");
+    QVERIFY(openPaused);
+    QTRY_VERIFY(visibleFocus(openPaused, viewport));
+    QTest::keyClick(window, Qt::Key_Backtab);
+    QTRY_VERIFY(hintInView());
     QTest::keyClick(window, Qt::Key_Backtab);
     QTRY_VERIFY(resultInView(create));
     // All numbered slots are full. The default picker must still offer
@@ -4367,6 +4385,17 @@ void Workflow::importRecoverySave()
         QVERIFY(to->property("text").toString().contains(nativeSavePath));
         verifyRecoveryDescriptions(window, cancel, replace, fixture.fileName(),
                                    QStringLiteral("If the saves differ"));
+        const auto *warning = item(window, "recoveryConfirmationWarning");
+        QVERIFY(warning);
+        const auto text = warning->property("text").toString();
+        QVERIFY(text.contains(QStringLiteral("Later saves can remove")));
+        const auto steps = text.split(QStringLiteral("After importing a .raw from history"));
+        QCOMPARE(steps.size(), 2);
+        for (const auto &step : steps) {
+            QVERIFY(step.contains(QStringLiteral("Open paused")));
+            QVERIFY(step.contains(QStringLiteral("Copy saves")));
+        }
+        QVERIFY(steps.last().contains(QStringLiteral("before playing")));
         QCOMPARE(readBytes(source.fileName()), original);
         QCOMPARE(readBytes(receipt.fileName()), expectedReceipt);
     };
@@ -4446,9 +4475,18 @@ void Workflow::importRecoverySave()
     press(item(window, "returnButton"));
     QTRY_COMPARE(player.phase(), PlayerModel::Home);
 
-    // Exercise the separate missing-save path with the guest's retained copy.
+    // The selected generation can itself rotate out of history after play.
     source.setFileName(retained(original));
     QCOMPARE(readBytes(source.fileName()), original);
+    selectRecoveryGame(fixture);
+    checkChoice();
+    press(cancel);
+    QTRY_COMPARE(player.pending(), PlayerModel::None);
+    QTRY_VERIFY(!confirm->property("visible").toBool());
+    QCOMPARE(readBytes(savePath), advanced);
+    QCOMPARE(readBytes(source.fileName()), original);
+
+    // Exercise the separate missing-save path with the guest's retained copy.
     const auto kept = recovery.filePath(QStringLiteral("kept.sav"));
     QVERIFY(QFile::rename(savePath, kept));
     player.openPaused(fixture);

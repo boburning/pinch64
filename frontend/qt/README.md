@@ -883,15 +883,21 @@ player checks the enclosing folder name and the SHA-256 of the save
 bytes against the raw filename. Use trusted copies. Checksums detect
 accidental changes but cannot authenticate a file or its origin.
 
-If the destination is missing, import creates the save. If it contains a
-regular save of the expected size, **Replace cartridge save?** shows the
+If the destination is missing, **Import save** creates the save as soon
+as you choose the matching game or ZIP entry. If the destination contains
+a regular save of the expected size, **Replace cartridge save?** shows the
 game, selected copy and stored save path. Check which progress you want.
 The digest in the path identifies the game. It cannot tell which copy
 has better progress. Choose **Cancel** to leave both files alone, or
 **Replace cartridge save** to keep the selected file and restore its bytes.
 The player retains different displaced bytes in the save’s `.previous`
-folder before replacing the stored file. Recovery copies rotate during
-later saves.
+folder before replacing the stored file. Later saves can remove that copy.
+To keep both versions, cancel the replacement. Use **Open paused…** for
+the game, then **Copy saves…** to a separate folder. Check that the copy
+finished, end the session and import your original selection again.
+If you imported a `.raw` from history, use **Open paused…** and **Copy
+saves…** again before playing. Check the new copy. Otherwise later saves
+can remove the history file you selected, too.
 
 If the stored save is shorter than expected, including zero bytes, use
 a completed copy with `complete.sha256` or a retained generation.
