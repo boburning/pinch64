@@ -93,6 +93,7 @@ fn a_refused_sw_undoes_its_fetch_before_a_restored_retry() {
                 at: m.cpu.time,
                 physical: physical(0),
                 bytes,
+                stores: [None; 8],
             });
         }
         let request = RunRequest {

@@ -307,6 +307,38 @@ fn the_code_record_names_both_overlay_loads_and_each_version_of_the_line() {
 }
 
 #[test]
+fn store_tracking_keeps_native_execution_stepped_and_leaves_dma_code_unattributed() {
+    let mut plain = boot_payload_at(&block_payload(true), MAIN);
+    let mut reference = copy(&plain);
+    let mut native = copy(&plain);
+    reference.enable_code_store_record();
+    native.enable_code_store_record();
+    let request = RunRequest {
+        stop_at: Some(FINISH),
+        ..budget(1_000_000)
+    };
+    let report = plain.run(request);
+    assert_eq!(reference.run(request), report);
+    let mut engine = NativeCpu::default();
+    assert_eq!(native.run_native(request, &mut engine), report);
+    assert_eq!(engine.stats().retired, 0);
+    assert_eq!(reference.state_digest(), plain.state_digest());
+    assert_eq!(native.state_digest(), plain.state_digest());
+    let record = reference.take_code_record().unwrap();
+    assert_eq!(native.take_code_record().unwrap(), record);
+    // The PI wrote both overlay versions, so no CPU store names them.
+    let overlaid: Vec<_> = record
+        .lines
+        .iter()
+        .filter(|line| line.physical.0 == 0x420)
+        .collect();
+    assert_eq!(overlaid.len(), 2);
+    for line in overlaid {
+        assert_eq!(line.stores, [None; 8]);
+    }
+}
+
+#[test]
 fn the_code_record_ignores_a_length_write_while_the_pi_is_busy() {
     // Start one transfer, then write PI_WR_LEN again before it finishes.
     // The second write starts nothing, so only the first is a load.

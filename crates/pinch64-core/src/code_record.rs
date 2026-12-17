@@ -14,6 +14,18 @@
 //!
 //! The record observes only. It is not machine state: it is excluded from
 //! the state digest and snapshots, and it never changes timing or effects.
+//!
+//! Store tracking adds, for each word of a recorded line, the CPU store that
+//! last wrote it. Each RDRAM word keeps the PC of the last reference store to
+//! any of its bytes, the bytes stored and which of them were written. A
+//! fetched word names that PC only if the CPU wrote all four bytes and the
+//! word as fetched still equals them, so a DMA, RSP or RDP write that changed
+//! it removes the attribution without a hook in each writer. A later write
+//! of identical bytes cannot be told apart and keeps it, as does a restore,
+//! which the shadow does not follow. MI Repeat stores are not attributed.
+//! While tracking, the machine runs every instruction on the stepped path,
+//! whose stores all pass one funnel. The engines are equivalent, so this
+//! changes recording speed only.
 
 use crate::icache::LINE_BYTES;
 use crate::{GuestTime, Machine, PhysicalAddress};
@@ -31,7 +43,12 @@ pub struct CodeLine {
     pub physical: PhysicalAddress,
     /// The line as filled, in RDRAM (big-endian) order.
     pub bytes: [u8; LINE_BYTES],
+    /// With store tracking, the low 32 bits of the PC of the CPU store that
+    /// wrote each word as fetched (see the module notes). Otherwise `None`.
+    pub stores: [Option<u32>; WORDS],
 }
+
+const WORDS: usize = LINE_BYTES / 4;
 
 /// A PI DMA request from the cartridge bus into RDRAM, as the CPU wrote
 /// the registers. The source may be ROM, a save chip, an SC64 buffer or
@@ -64,6 +81,48 @@ pub struct CodeRecord {
 pub(crate) struct CodeObserver {
     record: CodeRecord,
     seen: HashSet<(u32, [u8; LINE_BYTES])>,
+    stores: Option<StoreShadow>,
+}
+
+/// The last CPU store to each RDRAM word, indexed by physical word.
+struct StoreShadow {
+    pcs: Vec<u32>,
+    values: Vec<u32>,
+    lanes: Vec<u8>,
+}
+
+impl StoreShadow {
+    fn new(bytes: usize) -> Self {
+        let words = bytes / 4;
+        Self {
+            pcs: vec![0; words],
+            values: vec![0; words],
+            lanes: vec![0; words],
+        }
+    }
+
+    fn stored(&mut self, pc: u32, physical: PhysicalAddress, bytes: &[u8]) {
+        for (address, &byte) in (physical.0 as usize..).zip(bytes) {
+            let word = address / 4;
+            let Some(value) = self.values.get_mut(word) else {
+                return;
+            };
+            let shift = 8 * (3 - address % 4);
+            *value = *value & !(0xff << shift) | u32::from(byte) << shift;
+            self.lanes[word] |= 1 << (address % 4);
+            self.pcs[word] = pc;
+        }
+    }
+
+    fn writers(&self, line: PhysicalAddress, bytes: &[u8; LINE_BYTES]) -> [Option<u32>; WORDS] {
+        let first = line.0 as usize / 4;
+        std::array::from_fn(|index| {
+            let word = first + index;
+            let fetched = u32::from_be_bytes(bytes[4 * index..][..4].try_into().unwrap());
+            (self.lanes.get(word) == Some(&0xf) && self.values[word] == fetched)
+                .then(|| self.pcs[word])
+        })
+    }
 }
 
 impl CodeObserver {
@@ -82,11 +141,27 @@ impl CodeObserver {
             return;
         }
         self.seen.insert((line.0, bytes));
+        let stores = self
+            .stores
+            .as_ref()
+            .map_or([None; WORDS], |shadow| shadow.writers(line, &bytes));
         self.record.lines.push(CodeLine {
             at,
             physical: line,
             bytes,
+            stores,
         });
+    }
+
+    pub(crate) fn tracks_stores(&self) -> bool {
+        self.stores.is_some()
+    }
+
+    /// A CPU store of `bytes` at `physical`, executed at `pc`.
+    pub(crate) fn stored(&mut self, pc: u64, physical: PhysicalAddress, bytes: &[u8]) {
+        if let Some(shadow) = &mut self.stores {
+            shadow.stored(pc as u32, physical, bytes);
+        }
     }
 
     pub(crate) fn loaded(&mut self, load: CartridgeLoad) {
@@ -104,6 +179,18 @@ impl Machine {
     /// across a restore too, so entry times can step back after one.
     pub fn enable_code_record(&mut self) {
         self.code_observer.get_or_insert_with(Box::default);
+    }
+
+    /// Begin recording as [`Self::enable_code_record`] does, and also track
+    /// CPU stores to name the store that wrote each fetched word. Stores
+    /// before this call are not known. Execution stays on the stepped path
+    /// from now on (see the module notes).
+    pub fn enable_code_store_record(&mut self) {
+        let bytes = self.ram.len();
+        let observer = self.code_observer.get_or_insert_with(Box::default);
+        observer
+            .stores
+            .get_or_insert_with(|| StoreShadow::new(bytes));
     }
 
     /// Drain the record. Each drain starts afresh, so a line fetched again
