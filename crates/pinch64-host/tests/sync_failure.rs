@@ -7,7 +7,8 @@
 //! `LD_PRELOAD` library that makes `fsync` fail with EIO for one path, after
 //! skipping a given number of calls on it. The library is compiled from the
 //! source below with the system C compiler, `CC` (one program, default `cc`).
-//! The parent, which did not run the failing publication, then checks the files. The
+//! The parent, which did not run the failing publication, then checks the
+//! files. The
 //! library fails the call without reaching the kernel, so this checks the
 //! writer's results and visible files, not what failing media retains.
 //! `LD_PRELOAD` needs a dynamically linked glibc binary.
@@ -222,7 +223,6 @@ fn assert_unreplaced_with_reusable_copy(case: &Case) {
 
     // Reusing the copy syncs its directory again before the rename.
     case.publish_failing(&case.save.with_added_extension("previous"), 0, "before");
-    assert_eq!(fs::read(&case.save).unwrap(), [SECOND; SAVE]);
     case.assert_files(SECOND, &[FIRST, SECOND]);
     SaveHistory::default()
         .write(&case.save, &[THIRD; SAVE], Some(&[SECOND; SAVE]))
