@@ -4609,7 +4609,8 @@ offer. Less the 2,000-tick settled load, the release lies at 6,242–6,496
 ticks. [n64-systembench](https://github.com/rasky/n64-systembench/blob/845635c68c759c92595edaf5369e76332ebb321d/src/main.c#L196-L204)
 times back-to-back uploads to busy clear and averages its
 [PIF RAM baseline](https://github.com/rasky/n64-systembench/blob/845635c68c759c92595edaf5369e76332ebb321d/src/main.c#L597)
-of 4,065 RCP cycles (6,098 ticks) without the fastest, first run. With
+of 4,065 RCP cycles (6,098 ticks) over ten runs less the fastest (the
+first) and the slowest. With
 each later upload issued about 120–300 ticks after the previous busy
 clear, the release lies at 6,218–6,398 ticks. The hold is in the
 cartridge fingerprint as `SUPH`, a zero byte and the big-endian u64
@@ -4834,7 +4835,7 @@ gamepad's `connect` and `disconnect`. `extra_controller_pak` and
 `extra_rumble_motor` observe the slots. Each filled slot appends `JPAK`, a zero
 byte, its API index and the accessory's port-1 encoding (the insertion
 latch and 32 KiB, or the `JRMB` fields) to the fingerprint, after any
-`JCFR`, `JPRD`, `SR4B`, `JPBT` and `JCHL`. The axis check covers every
+`JCFR`, `JPRD`, `SR4B`, `SUPH`, `JPBT` and `JCHL`. The axis check covers every
 polled port before any channel runs, and a poll of any connected port sets
 the controller sample time. A newly connected controller starts with a
 zero origin, as port 1 does at power-on; hardware latches the stick
@@ -5010,11 +5011,11 @@ show a 1,222–1,340 Count LW at the +1,792 opening with SI already idle,
 and 980–1,001 at +2,048. The nominal hold puts a load issued at +1,796
 at 1,252 Count. This approximates the transition between measured openings.
 Acknowledging SI leaves the hold in force. A later accepted RAM store
-renews it, keeping any longer upload hold. An overlapping DMA and the
+renews it. An overlapping DMA and the
 hold delay the load until the later deadline. These ordering choices
 are extrapolations. The hold itself does not assert busy, block DMA or
-raise an interrupt. A later upload extends it to the upload's hold and
-never shortens it. Snapshots preserve the hold until expiry. While
+raise an interrupt. A later upload extends it to the upload's hold.
+Snapshots preserve the hold until expiry. While
 pending, it adds `SR4B`, a zero byte and the big-endian u64 release tick
 to the cartridge fingerprint after any `JPRD` and before any `SUPH`,
 `JPBT` or `JCHL`.

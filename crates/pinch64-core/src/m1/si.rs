@@ -41,8 +41,8 @@ const UPLOAD_IRQ_TICKS: u64 = 4_700;
 /// after ACK returns 4,121..4,248 Count after the offer (si.md L511-516).
 /// Less the model's settled PIF RAM load of 2,000 ticks, the release lies at
 /// 6,242..6,496 ticks. n64-systembench averages 4,065 RCP cycles (6,098
-/// ticks) per upload over back-to-back loops timed to busy clear, after
-/// dropping the fastest, first run. Each later upload is issued roughly
+/// ticks) per upload over ten back-to-back runs timed to busy clear, less
+/// the fastest (the first) and the slowest. Each later upload is issued roughly
 /// 120..300 ticks after the previous busy clear, which puts the release at
 /// 6,218..6,398 ticks. Use 6,320, in both ranges. No capture times a WR4B
 /// before a WR64B, so a WR4B hold does not delay an upload.
@@ -972,12 +972,10 @@ impl Si {
             let Some(ready) = time.ticks().checked_add(4096) else {
                 return false;
             };
-            // Never shorten a longer hold left by an upload.
-            cartridge.direct_read_ready = Some(
-                cartridge
-                    .direct_read_ready
-                    .map_or(ready, |held| held.max(ready)),
-            );
+            // WR4B is refused while an upload is busy, so this hold always
+            // outlasts an upload's.
+            debug_assert!(cartridge.direct_read_ready.is_none_or(|held| held <= ready));
+            cartridge.direct_read_ready = Some(ready);
         }
         cartridge.word_write = Some(WordWrite {
             due,
@@ -1079,7 +1077,8 @@ impl Si {
                         return false;
                     }
                     if timed && let Joybus::Cartridge(cartridge) = &mut self.joybus {
-                        // The start is never before an earlier WR4B hold.
+                        // An earlier WR4B was accepted no later than this
+                        // store, so this hold outlasts its hold.
                         cartridge.direct_read_ready = Some(hold);
                         cartridge.upload_hold = Some(hold);
                     }
@@ -1743,12 +1742,12 @@ mod tests {
         // Issued during the hold, the next upload starts when it ends.
         // n64-systembench issues each later upload about 120..300 ticks
         // after the busy clear and averages 6,098 ticks to the next one.
-        for gap in [120, 300] {
+        let busy = |gap: u64| {
             let mut next = si.clone();
             assert!(next.write(0x10, 0x7c0, at(4800 + gap), &ram, layout, true));
-            let busy = next.next_due().unwrap() - (4800 + gap);
-            assert!((5_800..=6_400).contains(&busy), "{busy}");
-        }
+            next.next_due().unwrap() - (4800 + gap)
+        };
+        assert!(busy(300) <= 6_098 && 6_098 <= busy(120));
         assert!(si.write(0x10, 0x7c0, at(4820), &ram, layout, true));
         assert_eq!(si.read(0x18), Some(1));
         assert_eq!(si.next_due(), Some(6420 + 4700));
@@ -1761,6 +1760,39 @@ mod tests {
         let mut untimed = Si::cartridge(None);
         assert!(untimed.write(0x10, 0x7c0, at(0), &ram, layout, false));
         assert_eq!(untimed.next_due(), Some(2));
+    }
+
+    #[test]
+    fn a_wr4b_during_the_upload_hold_leaves_the_upload_hold_alone() {
+        let mut si = Si::cartridge(None);
+        let mut ram = [0; 128];
+        let layout = RdramMap::Linear(ram.len());
+        let at = GuestTime::from_ticks;
+        let encode = |si: &Si| {
+            let mut bytes = Vec::new();
+            si.encode_cartridge(&mut bytes);
+            bytes
+        };
+        let has = |bytes: &[u8], tag: &[u8]| bytes.windows(tag.len()).any(|w| w == tag);
+        assert!(si.write(0x10, 0x7c0, at(0), &ram, layout, true));
+        si.advance(at(4700), &mut ram, None, layout);
+        assert!(si.write(0x18, 0, at(4701), &ram, layout, true));
+        let word = crate::PhysicalAddress(super::PIF_RAM_ADDRESS + 4);
+        assert!(si.write_pif_word(word, 0x1357, at(4800), true));
+        assert_eq!(si.next_due(), Some(6320));
+        assert!(has(&encode(&si), b"SUPH\0"));
+        si.advance(at(6320), &mut ram, None, layout);
+        let super::Joybus::Cartridge(cartridge) = &si.joybus else {
+            unreachable!()
+        };
+        assert_eq!(cartridge.upload_hold, None);
+        assert_eq!(cartridge.direct_read_ready, Some(4800 + 4096));
+        let held = encode(&si);
+        assert!(has(&held, b"SR4B\0") && !has(&held, b"SUPH\0"));
+        si.advance(at(7000), &mut ram, None, layout);
+        assert!(si.write(0x18, 0, at(7001), &ram, layout, true));
+        assert!(si.write(0x10, 0x7c0, at(7100), &ram, layout, true));
+        assert_eq!(si.next_due(), Some(7100 + 4700));
     }
 
     #[test]
