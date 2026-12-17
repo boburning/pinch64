@@ -133,6 +133,100 @@ class CodeOrigin(unittest.TestCase):
         self.assertEqual(self.run_tool([line(1, 0x400, IMAGE[0x44:0x64])]),
                          only("image_elsewhere"))
 
+    def test_split_spans_and_restore_the_source_on_the_right(self):
+        # Both patches start inside the old load. The later of two
+        # equal-tick loads wins only where they overlap. The first patch
+        # ends in the next line, which must resume the original source.
+        first = IMAGE[0x200:0x210] + IMAGE[0x900:0x908] + IMAGE[0x600:0x608]
+        second = IMAGE[0x910:0x918] + IMAGE[0x228:0x240]
+        entries = [
+            load(30, SAVE_CHIP, 0x410, 24),
+            load(10, 0x200, 0x400, 64),
+            load(20, 0x900, 0x410, 24),
+            load(20, 0x600, 0x418, 8),
+            line(30, 0x420, second),
+            line(20, 0x400, first),
+            line(20, 0x420, second),
+            line(19, 0x400, IMAGE[0x200:0x220]),
+        ]
+        expected = only("loaded_verbatim", 3)
+        expected["partly_loaded"] = 1
+        self.assertEqual(self.run_tool(entries), expected)
+
+    def test_a_load_ending_at_another_start_leaves_that_source_visible(self):
+        entries = [
+            load(1, 0x300, 0x410, 16),
+            load(2, 0x500, 0x400, 16),
+            line(3, 0x400, IMAGE[0x500:0x510] + IMAGE[0x300:0x310]),
+        ]
+        self.assertEqual(self.run_tool(entries), only("loaded_verbatim"))
+
+    def test_sparse_pruning_needs_full_coverage_before_the_first_fetch(self):
+        # Neither partial replacement at tick 2 hides the middle line.
+        # The complete overwrite at tick 3 cannot hide earlier fetches.
+        loads = [
+            load(1, 0x100, 0x400, 96),
+            load(1, 0x200, 0x400, 96),
+            load(2, 0x600, 0x400, 32),
+            load(2, 0x800, 0x440, 32),
+            load(3, SAVE_CHIP, 0x400, 96),
+            load(3, 0x900, 0x420, 32),
+            load(4, 0xb00, 0x400, 96),
+        ]
+        fetches = [
+            line(3, 0x400, CPU_MADE),
+            line(2, 0x400, IMAGE[0x600:0x620]),
+            line(2, 0x420, IMAGE[0x220:0x240]),
+            line(2, 0x440, IMAGE[0x800:0x820]),
+            line(3, 0x420, IMAGE[0x900:0x920]),
+        ]
+        expected = only("loaded_verbatim", 4)
+        expected["not_in_image"] = 1
+        self.assertEqual(self.run_tool(loads + fetches), expected)
+        self.assertEqual(self.run_tool(loads), only("loaded_verbatim", 0))
+
+    def test_sparse_filter_includes_the_conservative_unaligned_tail(self):
+        # The requested four bytes stop before this line. The additional
+        # eight bytes conservatively hide the start of the older load.
+        entries = [
+            load(1, 0x200, 0x800, 32),
+            load(2, 0x600, 0x7fc, 4),
+            line(2, 0x800, IMAGE[0x200:0x220]),
+        ]
+        self.assertEqual(self.run_tool(entries), only("partly_loaded"))
+
+    def test_small_writes_and_a_later_covering_load_in_a_sparse_record(self):
+        # Many descending writes miss the single fetched address. The
+        # ones that overlap replace the first four bytes of each doubleword.
+        entries = [load(1, 0x200, 0x400, 256)]
+        entries += [load(2, 0x900 + i, 0x400 + i, 4) for i in range(248, -1, -8)]
+        mixed = b"".join(IMAGE[0x900 + i:0x904 + i] + IMAGE[0x204 + i:0x208 + i]
+                         for i in range(64, 96, 8))
+        entries += [
+            line(2, 0x440, mixed),
+            load(3, 0x1100, 0x400, 256),
+            line(3, 0x440, IMAGE[0x1140:0x1160]),
+            load(4, SAVE_CHIP, 0x458, 8),
+            line(4, 0x440, CPU_MADE),
+        ]
+        expected = only("loaded_verbatim", 2)
+        expected["partly_loaded"] = 1
+        self.assertEqual(self.run_tool(entries), expected)
+
+    def test_many_uncovered_lines_keep_counts_and_alignment(self):
+        # Mix aligned and unaligned windows, including duplicates, the
+        # last possible match and one pattern absent from the image.
+        entries = []
+        for start in range(0, 4096, 4):
+            for shift in (0, 1):
+                data = IMAGE[start + shift:start + shift + 32]
+                entries.append(line(1, 32 * len(entries), data))
+        entries += [line(1, 0x20000, IMAGE[-32:]), line(1, 0x20020, IMAGE[:32]),
+                    line(1, 0x20040, IMAGE[1:33]), line(1, 0x20060, CPU_MADE)]
+        expected = only("image_elsewhere", 1026)
+        expected["not_in_image"] = 1026
+        self.assertEqual(self.run_tool(entries), expected)
+
     def test_a_cartridge_fetch_is_its_own_class(self):
         self.assertEqual(self.run_tool([line(1, 0x1000_0040, IMAGE[0x40:0x60])]),
                          only("cartridge_direct"))
