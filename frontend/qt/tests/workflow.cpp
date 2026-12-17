@@ -1586,6 +1586,16 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     QVERIFY(!nativeFocus(XCB_FOCUS_OUT, id, XCB_NOTIFY_DETAIL_NONLINEAR));
     sendReturn(QEvent::KeyRelease, 31);
     QCOMPARE(resumeClicks.count(), 0);
+
+    // A held key can keep repeating into the menu after focus returns.
+    // Qt may miss the repeat flag on both halves of the X11 pair.
+    QVERIFY(!nativeFocus(XCB_FOCUS_IN, id, XCB_NOTIFY_DETAIL_NONLINEAR));
+    sendReturn(QEvent::KeyRelease, 40);
+    QVERIFY(!nativePress(36, 0, 40));
+    sendReturn(QEvent::KeyPress, 40);
+    QVERIFY(!resume->property("down").toBool());
+    sendReturn(QEvent::KeyRelease, 41);
+    QCOMPARE(resumeClicks.count(), 0);
 #endif
     window->resize(640, 440);
     QTRY_COMPARE(view->width(), 640);

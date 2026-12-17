@@ -19,9 +19,10 @@ See the [Qt supported configurations](https://doc.qt.io/qt-6.12/supported-platfo
 and [Qt 6.12.1 release announcement](https://www.qt.io/blog/qt-6.12.1-released).
 
 Install the [source-built SDL prerequisites](../../crates/pinch64-desktop/README.md#building).
-Linux builds use XCB headers (`libxcb1-dev` on Debian/Ubuntu) to handle X11
-keyboard focus. Qt SDK discovery also needs the OpenGL development files
-(`libgl-dev`), including for the software scene-graph test.
+Linux builds use the XCB library and headers (`libxcb1-dev` on Debian/Ubuntu)
+to handle X11 keyboard focus and repeats. Qt SDK discovery also needs the
+OpenGL development files (`libgl-dev`), including for the software
+scene-graph test.
 
 From the repository root, set `QtSdk` to the Qt installation prefix and run:
 
