@@ -106,15 +106,17 @@ def build_env(source, target, epoch, environ=os.environ, registry=None):
         f"--remap-path-prefix={target}=/target",
         f"--remap-path-prefix={cargo_home}=/cargo",
     ]
-    if registry:
-        # The last matching prefix wins, so this one overrides the checkout's.
-        rust_maps.append(
-            f"--remap-path-prefix={source / 'vendor'}=/cargo/registry/src/{registry}"
-        )
     c_maps = [
         f"-ffile-prefix-map={source}=/pinch64",
         f"-ffile-prefix-map={target}=/target",
+        f"-ffile-prefix-map={cargo_home}=/cargo",
     ]
+    if registry:
+        # rustc and the C compilers apply the last matching prefix, so this
+        # one overrides the checkout's.
+        vendored = f"{source / 'vendor'}=/cargo/registry/src/{registry}"
+        rust_maps.append(f"--remap-path-prefix={vendored}")
+        c_maps.append(f"-ffile-prefix-map={vendored}")
     if WINDOWS:
         # Build the native dependencies with the MSVC ABI. Select the
         # compiler explicitly so the prefix maps cannot be ignored by cl.
@@ -316,12 +318,14 @@ from commit `{commit}` of {REPOSITORY}. It contains:
   `.cargo/config.toml` selecting them.
 
 Build the core without the network, using the Rust toolchain that
-`rust-toolchain.toml` names, a C and C++ compiler and Python 3:
+`rust-toolchain.toml` names, a C and C++ compiler and Git, which the build
+uses to apply the pinned paraLLEl-RDP patches:
 
 ```sh
 cargo build {" ".join(["--offline", *CARGO_ARGS])}
 ```
 
+The command names the target of the host that wrote this archive.
 `tools/package/README.md` describes the reproducible package build and its
 host requirements.
 """.encode()
@@ -361,6 +365,8 @@ def source_entries(repo, commit, module_commit, vendor_dir):
     entries = {}
 
     def add(path, executable, data):
+        if path in entries:
+            raise Failure(f"{path}: the source archive would contain it twice")
         entries[path] = (0o755 if executable else 0o644, data)
 
     def from_tar(data, prefix):
@@ -380,31 +386,24 @@ def source_entries(repo, commit, module_commit, vendor_dir):
             raise Failure(f"{name}: not a regular file")
         if path.is_file():
             add(name, path.stat().st_mode & 0o111, path.read_bytes())
-    for name, data in (
-        (".cargo/config.toml", VENDOR_CONFIG.encode()),
-        ("SOURCE.md", source_note(commit, module_commit)),
-    ):
-        if name in entries:
-            raise Failure(f"the commit already contains {name}")
-        add(name, False, data)
+    add(".cargo/config.toml", False, VENDOR_CONFIG.encode())
+    add("SOURCE.md", False, source_note(commit, module_commit))
     return entries
 
 
 def source_archive(entries, root, out, epoch):
     """A gzip tar whose bytes depend only on the entries, `root`, the epoch
     and the zlib version."""
-    raw = io.BytesIO()
-    with tarfile.open(fileobj=raw, mode="w", format=tarfile.PAX_FORMAT) as tar:
-        for path in sorted(entries):
-            mode, data = entries[path]
-            info = tarfile.TarInfo(f"{root}/{path}")
-            info.mtime = epoch
-            info.mode = mode
-            info.size = len(data)
-            tar.addfile(info, io.BytesIO(data))
     with open(out, "wb") as f:
         with gzip.GzipFile(filename="", mode="wb", fileobj=f, mtime=epoch) as gz:
-            gz.write(raw.getvalue())
+            with tarfile.open(fileobj=gz, mode="w", format=tarfile.PAX_FORMAT) as tar:
+                for path in sorted(entries):
+                    mode, data = entries[path]
+                    info = tarfile.TarInfo(f"{root}/{path}")
+                    info.mtime = epoch
+                    info.mode = mode
+                    info.size = len(data)
+                    tar.addfile(info, io.BytesIO(data))
     return hashlib.sha256(out.read_bytes()).hexdigest()
 
 

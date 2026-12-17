@@ -240,6 +240,44 @@ class SourceArchive(unittest.TestCase):
             self.assertEqual(tar.extractfile("root/a.txt").read(), b"text")
 
 
+    @staticmethod
+    def tar(files):
+        raw = io.BytesIO()
+        with tarfile.open(fileobj=raw, mode="w") as tar:
+            for name, data in files.items():
+                info = tarfile.TarInfo(name)
+                info.size = len(data)
+                tar.addfile(info, io.BytesIO(data))
+        return raw.getvalue()
+
+    def entries(self, commit_files):
+        trees = [self.tar(commit_files), self.tar({"LICENSE": b"mit"})]
+        with tempfile.TemporaryDirectory() as vendor, patch.object(
+            libretro, "git_tar", side_effect=trees
+        ):
+            (Path(vendor) / "log-0.4.29").mkdir()
+            (Path(vendor) / "log-0.4.29/lib.rs").write_text("")
+            return libretro.source_entries(Path("/repo"), "c" * 40, "d" * 40, Path(vendor))
+
+    def test_combines_the_commit_export_and_vendored_crates(self):
+        entries = self.entries({"Cargo.lock": b"lock"})
+        self.assertEqual(
+            sorted(entries),
+            [
+                ".cargo/config.toml",
+                "Cargo.lock",
+                "SOURCE.md",
+                f"{libretro.SUBMODULE}/LICENSE",
+                "vendor/log-0.4.29/lib.rs",
+            ],
+        )
+
+    def test_refuses_a_path_twice(self):
+        for name in ("SOURCE.md", ".cargo/config.toml", "vendor/log-0.4.29/lib.rs"):
+            with self.subTest(name), self.assertRaises(libretro.Failure):
+                self.entries({name: b"x"})
+
+
 class RegistryDir(unittest.TestCase):
     def package(self, path, source="registry+https://github.com/rust-lang/crates.io-index"):
         return {"manifest_path": path, "source": source}

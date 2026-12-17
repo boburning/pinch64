@@ -152,7 +152,7 @@ From the checkout run
 
 ```bat
 cargo fetch --locked
-python -I tools/package/libretro.py --out dist --verify
+python -I tools/package/libretro.py --out dist --source --verify
 ```
 
 The [Windows package workflow](../../.github/workflows/windows-libretro.yml)
@@ -221,8 +221,12 @@ does not run a game, initialize Vulkan or check the frontend's save path.
    - `.cargo/config.toml`, which builds from `vendor/` instead of crates.io;
    - `SOURCE.md`, which names the commits and gives the offline build command.
 
-   The script refuses a commit that already has either of the last two files,
-   and any symlink or special file.
+   The script refuses any path that would appear twice, such as a commit
+   that already has either of the last two files, and any symlink or special
+   file. `cargo vendor` runs offline, so the Cargo registry must hold every
+   locked crate for every target, as after `cargo fetch --locked`. The archive
+   reflects the host that writes it: on Windows, Git's line-ending settings
+   and the missing executable bits change some entries.
 5. With `--verify`, repeats the build under other checkout and target
    directory names and fails unless the second archive is byte-identical.
    Without `--source`, Cargo home is mapped but stays the same in both builds.
@@ -231,7 +235,8 @@ does not run a game, initialize Vulkan or check the frontend's save path.
    the same `/cargo/registry/src/` path as the registry's, so a matching core
    shows that the archive alone reproduces it.
 
-It prints the archive's SHA-256 and the core's, and with `--source` the source archive's. The core's digest is the
+It prints the archive's SHA-256 and the core's, and with `--source` the
+source archive's. The core's digest is the
 stable identity of a build. The archive's also depends on the zlib version
 and on the tool versions that `MANIFEST.json` records.
 Exit status is 0 on success, 1 when a step fails or the builds differ, and 2
