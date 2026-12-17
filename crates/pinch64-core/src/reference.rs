@@ -136,6 +136,11 @@ impl Machine {
         #[cfg(feature = "native-cpu")]
         let mut block_start = false;
         let mut store_loop_cache = store_loop::Cache::default();
+        // Store tracking sees only stepped stores (see `code_record`).
+        let tracking_stores = self
+            .code_observer
+            .as_ref()
+            .is_some_and(|observer| observer.tracks_stores());
         let mut idle_probes = poll::Probes::default();
         let mut retired = 0;
         let mut ir_retired = 0;
@@ -241,7 +246,8 @@ impl Machine {
             // Keep it out of every batch, including a jump's resume PC.
             let deferred = self.cpu_stall.is_some_and(|s| s.interrupt_delay);
             // A displaced slot word also holds a ready interrupt back.
-            let may_batch = !INTEGER_IR && !deferred && !displaced && !watch_pending;
+            let may_batch =
+                !INTEGER_IR && !deferred && !displaced && !watch_pending && !tracking_stores;
             // Evaluating every RCP source is costly; skip it when COP0 would
             // ignore the line anyway.
             let rcp_interrupt = self
@@ -4089,6 +4095,7 @@ impl Machine {
         if cached {
             self.cached_data_line(address, physical, access)?
                 .write(physical, bytes);
+            self.observe_store(physical, bytes);
         } else if self.mi_upper_active() || self.mi_repeat_active() {
             return Err(ExecutionExit::UnsupportedAddress { address, access });
         } else {
@@ -4096,6 +4103,7 @@ impl Machine {
             if let Some(range) = layout.range(physical, bytes.len()) {
                 self.publish_before_access(&range, Access::Store)?;
                 self.post_ram_store(address, physical, range, bytes)?;
+                self.observe_store(physical, bytes);
             } else if layout.unanswered(physical, bytes.len()) {
                 self.charge_stall(cpu_stall::UNCACHED_ACCESS);
                 self.record_unacknowledged();
@@ -4104,6 +4112,12 @@ impl Machine {
             }
         }
         Ok(())
+    }
+
+    fn observe_store(&mut self, physical: PhysicalAddress, bytes: &[u8]) {
+        if let Some(observer) = self.code_observer.as_mut() {
+            observer.stored(self.cpu.pc.0, physical, bytes);
+        }
     }
 
     /// The RDP barrier and chip selection precede this store. Only a

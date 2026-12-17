@@ -1636,6 +1636,112 @@ mod tests {
     }
 
     #[test]
+    fn the_store_record_names_the_store_behind_each_fetched_word() {
+        // Store three words of a line, write it back, then run it. The
+        // halfword store leaves word 1 partly written, and another writer
+        // replaces word 2 before the fetch.
+        let program = [
+            0xad0a_0000, // sw t2, 0(t0)
+            0xa50b_0004, // sh t3, 4(t0)
+            0xad0c_0008, // sw t4, 8(t0)
+            0xbd19_0000, // cache Hit Writeback D, 0(t0)
+            0x0100_0008, // jr t0
+            0,
+        ];
+        let mut machine = stall_probe(CACHED_CODE, &program);
+        machine.cpu.gpr[8] = CACHED_CODE + 0x1000;
+        machine.cpu.gpr[10] = 0x3402_1234; // ori v0, zero, 0x1234
+        machine.cpu.gpr[11] = 0x3403; // upper half of ori v1, zero, 0x56
+        machine.cpu.gpr[12] = 0x2404_0007; // addiu a0, zero, 7
+        machine.ram[0x1004..0x1008].copy_from_slice(&0x56u32.to_be_bytes());
+        machine.enable_code_store_record();
+        assert_eq!(run_probe(&mut machine, 4).retired, 4);
+        machine.ram[0x1008..0x100c].copy_from_slice(&0x2404_0009u32.to_be_bytes());
+        assert_eq!(run_probe(&mut machine, 5).retired, 5);
+        assert_eq!(machine.cpu.gpr[2..5], [0x1234, 0x56, 9]);
+        let record = machine.take_code_record().unwrap();
+        let lines: Vec<_> = record.lines.iter().map(|line| line.physical.0).collect();
+        assert_eq!(lines, [0, 0x1000]);
+        assert_eq!(record.lines[0].stores, [None; 8]);
+        let mut stores = [None; 8];
+        stores[0] = Some(CACHED_CODE as u32);
+        assert_eq!(record.lines[1].stores, stores);
+    }
+
+    #[test]
+    fn uncached_and_delay_slot_stores_are_named() {
+        // KSEG1 stores reach RDRAM directly. The second is in a branch
+        // delay slot. The jump's own slot stays empty: a KSEG1 store there
+        // could race the target's fill.
+        let program = [
+            0xad2a_0000, // sw t2, 0(t1)
+            0x1000_0002, // b jump
+            0xad2b_0004, // sw t3, 4(t1)
+            0,
+            0x0100_0008, // jump: jr t0
+            0,
+        ];
+        let mut machine = stall_probe(CACHED_CODE, &program);
+        machine.cpu.gpr[8] = CACHED_CODE + 0x1000;
+        machine.cpu.gpr[9] = UNCACHED_CODE + 0x1000;
+        machine.cpu.gpr[10] = 0x3402_1234; // ori v0, zero, 0x1234
+        machine.cpu.gpr[11] = 0x3403_0056; // ori v1, zero, 0x56
+        machine.enable_code_store_record();
+        assert_eq!(run_probe(&mut machine, 7).retired, 7);
+        assert_eq!(machine.cpu.gpr[2..4], [0x1234, 0x56]);
+        let record = machine.take_code_record().unwrap();
+        let line = record
+            .lines
+            .iter()
+            .find(|line| line.physical.0 == 0x1000)
+            .unwrap();
+        let mut stores = [None; 8];
+        stores[0] = Some(CACHED_CODE as u32);
+        stores[1] = Some(CACHED_CODE as u32 + 8);
+        assert_eq!(line.stores, stores);
+    }
+
+    #[test]
+    fn store_tracking_sees_a_loop_of_stores_and_leaves_the_guest_alike() {
+        // A store loop that the resident path would otherwise batch fills a
+        // line with addiu v0, v0, 1, which then runs. D-cache lines hold 16
+        // bytes, so two writebacks cover it.
+        let program = [
+            0x2509_0020, // addiu t1, t0, 32
+            0xad0a_0000, // loop: sw t2, 0(t0)
+            0x2508_0004, // addiu t0, t0, 4
+            0x1509_fffd, // bne t0, t1, loop
+            0,
+            0x2508_ffe0, // addiu t0, t0, -32
+            0xbd19_0000, // cache Hit Writeback D, 0(t0)
+            0xbd19_0010, // cache Hit Writeback D, 16(t0)
+            0x0100_0008, // jr t0
+            0,
+        ];
+        let run = |track: bool| {
+            let mut machine = stall_probe(CACHED_CODE, &program);
+            machine.cpu.gpr[8] = CACHED_CODE + 0x1000;
+            machine.cpu.gpr[10] = 0x2442_0001;
+            if track {
+                machine.enable_code_store_record();
+            }
+            assert_eq!(run_probe(&mut machine, 1 + 8 * 4 + 5 + 8).retired, 46);
+            assert_eq!(machine.cpu.gpr[2], 8);
+            (machine.state_digest(), machine.take_code_record())
+        };
+        let (tracked, record) = run(true);
+        let (untracked, _) = run(false);
+        assert_eq!(tracked, untracked);
+        let record = record.unwrap();
+        let line = record
+            .lines
+            .iter()
+            .find(|line| line.physical.0 == 0x1000)
+            .unwrap();
+        assert_eq!(line.stores, [Some(CACHED_CODE as u32 + 4); 8]);
+    }
+
+    #[test]
     fn explicit_fill_publishes_once_before_a_resumable_stall() {
         // Jump to the newly filled line after the service window.
         let mut machine = stall_probe(CACHED_CODE, &[0, 0xbd14_0000, 0x0120_0008, 0]);
