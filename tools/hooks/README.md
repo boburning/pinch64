@@ -84,8 +84,11 @@ inactive days. Compaction records a candidate fingerprint and restores context
 through the next SessionStart. Fork and clear start with fresh records.
 Interrupt and session end are best effort.
 
-Codex can supply plain text without exit status. Use the explicit runner when
-a check needs a reliable process result. It runs the exact argument vector,
+Structured tool results can supply an integer exit code. Conflicting codes
+and plain terminal text (even JSON printed by a command) remain unknown.
+The tested Linux CLI supplies text for direct commands even when its client
+UI knows the exit status. Hooks never rewrite commands to obtain it. Use
+the explicit runner when a check needs a reliable process result. It runs the exact argument vector,
 forwards the terminal streams and records only metadata locally. It needs
 write access to the private state location. If unavailable, run the original
 command and assess the output directly.
@@ -112,13 +115,25 @@ turn. A current failed explicit check after a
 patch can then request one continuation. Avoid this option for investigations,
 planned pauses, known blockers or expected failures. Plan mode, CI waits,
 the known mismatch control and already continued turns are excluded.
-Subagent hints use supplied role names. Report headings such as Checks and
+Subagent hints use supplied role names. Reviewer and code-review profiles
+receive non-writing guidance. If the client only provides a generic role,
+the guidance is conditional on the actual assignment. No hook infers a
+reviewer's identity from a conversation. Report headings such as Checks and
 Blockers help identify gaps. They never prove independence or approval.
 
 ## Protection coverage
 
 PreToolUse recognizes common Git operations, simple file commands and patch
-paths. Shell parsing is partial. Shell aliases, compound operations, other
+paths. Simple command chains are checked individually. Copy and move
+checks include sources. For bulk staging, Git lists modified and untracked
+candidate names within the requested scope. Only exact public fixture paths
+are opened to check their worktree bytes and mode before staging. Git hooks
+still inspect the staged and outgoing objects independently. A save already
+renamed to an ordinary extension cannot be identified by name alone.
+
+Routine shell reads such as `git status` skip repository discovery and
+state access. Commands with shell operators still take the inspection path.
+Shell parsing is partial. Shell aliases, compound operations, other
 clients and tools outside the hook path can evade detection. Use normal
 sandboxing and keep private inputs outside development paths.
 

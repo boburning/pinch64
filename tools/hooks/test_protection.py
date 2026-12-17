@@ -4,7 +4,6 @@ from test_install import Clone
 
 class Protection(Clone):
     def test_advice(self):
-        self.manage("install", "--codex")
         (self.root / "link").symlink_to(self.root.parent)
 
         def check(command, tool="Bash"):
@@ -20,3 +19,67 @@ class Protection(Clone):
         self.assertIn("systemMessage", check("*** Move to: ../other", "apply_patch"))
         for command in ("git status", "cargo build", "touch local", "git add src/lib.rs"):
             self.assertFalse(check(command))
+
+    def setUp(self):
+        super().setUp()
+        self.manage("install", "--codex")
+        (self.root / ".codex/.gitignore").write_text("/hooks.json\n")
+
+    def advice(self, command):
+        result = self.fire("PreToolUse", tool_name="Bash", tool_input={"command": command})
+        self.assertLessEqual(result.keys(), {"systemMessage"})
+        message = result.get("systemMessage", "")
+        self.assertNotIn("unavailable", message)
+        return message
+
+    def test_staging_scope(self):
+        sub = self.root / "sub"
+        sub.mkdir()
+        (self.root / ".gitignore").write_text("*.eep\n")
+        (sub / "private.eep").touch()
+        self.assertFalse(self.advice("git add -A"))
+        self.assertIn("private inputs", self.advice("git add -f sub"))
+        save = self.root / "user file.sav"
+        save.touch()
+        for command in ("git add .", "git add -A", "git add --all", "git -C sub add -A",
+                        "git status && git add .", "git add -- '*.sav'"):
+            self.assertIn("private inputs", self.advice(command), command)
+        for command in ("git add -u", "git add sub", "git -C sub add .",
+                        "git status && git add README.md", "git add . ':!*.sav'"):
+            self.assertFalse(self.advice(command), command)
+        self.git("add", "user file.sav")
+        save.write_bytes(b"synthetic")
+        self.assertIn("private inputs", self.advice("git add -u"))
+        save.unlink()
+        self.assertFalse(self.advice("git add -A"))
+
+    def test_sources_and_redirection(self):
+        for command in ("cp 'file name.SAV' ordinary.dat", "mv -- -input.eep safe.txt",
+                        "git mv private.mpk renamed", "git status && cp x.sav out",
+                        "cat safe > 'private file.z64'", "git status; git reset --hard"):
+            self.assertTrue(self.advice(command), command)
+        for command in ("cp ../public.txt local", "git diff && git add README.md",
+                        "rg 'add' README.md", "git status --short", "git add 'a;b.md'"):
+            self.assertFalse(self.advice(command), command)
+
+    def test_fixture_provenance(self):
+        from test_install import SOURCE
+        root = SOURCE.parents[1]
+        for original in root.glob("crates/*/tests/fixtures/**/*.z64"):
+            relative = original.relative_to(root)
+            path = self.root / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(original.read_bytes())
+            command = f"git add -- {relative}"
+            self.assertFalse(self.advice(command))
+            self.assertFalse(self.advice("git add -A"))
+            path.chmod(0o755)
+            self.assertIn("private inputs", self.advice(command))
+            path.chmod(0o644)
+            path.write_bytes(b"modified")
+            self.assertIn("private inputs", self.advice(command))
+            self.assertIn("private inputs", self.advice("git add ."))
+            path.unlink()
+            path.symlink_to(original)
+            self.assertIn("private inputs", self.advice(command))
+            path.unlink()

@@ -9,7 +9,6 @@ from checkpoint import candidate, record
 from common import digest, git, locked, read, save
 
 
-
 def classify(command):
     if re.search(r"[;&|<>\n`$]", command):
         return None
@@ -52,15 +51,25 @@ def category_for(args):
 def outcome(response):
     if not isinstance(response, dict):
         return "unknown"
-    meta = response.get("metadata", response)
-    if not isinstance(meta, dict):
-        return "unknown"
-    if meta.get("interrupted") is True or meta.get("timed_out") is True:
+    # Some clients send only terminal text. Never parse it as status, even
+    # when the check prints a structured response of its own.
+    fields = [response]
+    if "metadata" in response:
+        if not isinstance(response["metadata"], dict):
+            return "unknown"
+        fields.append(response["metadata"])
+    if any(item.get(key) is True for item in fields
+           for key in ("interrupted", "timed_out", "timedOut")):
         return "interrupted"
-    code = meta.get("exit_code")
-    if type(code) is int:
-        return "failed" if code else "passed"
-    return "running" if meta.get("session_id") is not None else "unknown"
+    codes = [item[key] for item in fields for key in ("exit_code", "exitCode")
+             if key in item and item[key] is not None]
+    if codes:
+        if any(type(code) is not int or code != codes[0] for code in codes):
+            return "unknown"
+        return "failed" if codes[0] else "passed"
+    if any(item.get(key) is not None for item in fields for key in ("session_id", "sessionId")):
+        return "running"
+    return "unknown"
 
 
 def check_key(cwd, args):
@@ -190,4 +199,7 @@ def completion(repo, payload):
             save(path, obj)
             return {"decision": "block", "reason": "Recheck the observed local failure within task scope."}
         summary = ", ".join(sorted(outstanding)) or "No observed check for these edits"
+        if any(item.endswith(" unknown") for item in outstanding):
+            return {"systemMessage": summary + ". Check the process exit status directly. "
+                    "For recorded results use python3 -I tools/hooks/run.py -- COMMAND."}
         return {"systemMessage": summary + ". " + suggest(repo)}

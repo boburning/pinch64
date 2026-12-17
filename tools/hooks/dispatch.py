@@ -3,8 +3,21 @@
 import json
 import sys
 
-from common import Repo
-from checkpoint import lifecycle
+
+def routine_read(payload):
+    """Skip discovery only when neither observer has work. Never skip shell composition."""
+    if payload.get("tool_name") != "Bash" or payload["hook_event_name"] not in (
+            "PreToolUse", "PostToolUse"):
+        return False
+    command = payload["tool_input"]["command"]
+    if any(c in command for c in ";&|<>\n`$\\"):
+        return False
+    words = command.split(None, 2)
+    if words[:1] == ["git"]:
+        return len(words) > 1 and words[1] in {
+            "status", "log", "diff", "show", "rev-parse", "ls-files", "grep",
+        }
+    return bool(words) and words[0] in {"pwd", "ls", "cat", "head", "tail", "wc", "rg", "grep"}
 
 
 def event(repo, payload):
@@ -12,6 +25,7 @@ def event(repo, payload):
         from review import delegate
         return delegate(repo, payload)
     if payload["hook_event_name"] in ("SessionStart", "PreCompact", "PostCompact", "Interrupt", "SessionEnd"):
+        from checkpoint import lifecycle
         return lifecycle(repo, payload)
     if payload["hook_event_name"] in ("PreToolUse", "PostToolUse"):
         from verification import observe
@@ -29,13 +43,17 @@ def event(repo, payload):
 def main():
     key, action = sys.argv[1:3]
     try:
-        repo = Repo()
-        if repo.key != key:
-            raise ValueError("Different clone")
         if action == "codex":
             payload = json.loads(sys.stdin.buffer.read(8 * 1024 * 1024))
             if not isinstance(payload, dict):
                 raise ValueError("Invalid event")
+            if routine_read(payload):
+                return 0
+        from common import Repo
+        repo = Repo()
+        if repo.key != key:
+            raise ValueError("Different clone")
+        if action == "codex":
             result = event(repo, payload)
             if result:
                 print(json.dumps(result))

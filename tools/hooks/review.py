@@ -4,7 +4,7 @@ import re
 
 from checkpoint import record
 from common import digest, locked, read, save
-from workspace import context, status
+from workspace import context
 
 ROLES = {
     "reviewer": "Stay non-writing. Assess the exact candidate against accepted policy. Report findings and limits.",
@@ -22,10 +22,15 @@ def delegate(repo, payload):
         parent = record(repo, payload["session_id"])
         path = parent.with_name(parent.stem + "-" + agent + ".json")
         if event == "SubagentStart":
-            role = payload.get("agent_type")
+            role = (payload.get("agent_type") or "").strip().lower().replace("-", "_")
+            if role in {"review", "code_review", "code_reviewer", "independent_reviewer"}:
+                role = "reviewer"
             save(path, {"role": role if role in ROLES else "other"})
-            instructions = ROLES.get(role, "Follow the assigned scope and respect worktree ownership.")
-            return context(event, status(repo) + " " + instructions)
+            # A generic agent can receive a review assignment solely in its prompt.
+            # Don't read prompts or infer approval from a profile name.
+            instructions = ROLES.get(role, "Respect assigned scope. If assigned to review, "
+                                     "stay non-writing and assess the exact candidate independently.")
+            return context(event, instructions)
         state = read(path)
         report = payload.get("last_assistant_message") or ""
         fields = {item.lower() for item in re.findall(

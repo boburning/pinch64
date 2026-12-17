@@ -45,7 +45,7 @@ def files(repo, config):
         return saved
     if digest(artifact.read_bytes()) != config["version"]:
         raise ValueError("Installed archive changed")
-    command = shlex.join([config["python"], "-I", "-B", str(artifact), repo.key])
+    command = shlex.join([config["python"], "-I", "-B", "-S", str(artifact), repo.key])
     output = {}
     if config["codex"]:
         with zipfile.ZipFile(artifact) as archive:
