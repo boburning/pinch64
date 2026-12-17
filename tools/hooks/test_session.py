@@ -35,3 +35,19 @@ class Session(Clone):
         self.manage("checkpoint", data='{"transcript_path":"no"}', ok=False)
         self.manage("purge")
         self.assertEqual(self.manage("checkpoint", "--show").strip(), "{}")
+
+    def test_delegation(self):
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            jobs = [pool.submit(self.fire, "SubagentStart", agent_id=name, agent_type=name)
+                    for name in ("reviewer", "worker")]
+            self.assertIn("non-writing", str(jobs[0].result()))
+            self.assertIn("assigned paths", str(jobs[1].result()))
+        result = self.fire("SubagentStop", agent_id="reviewer",
+                           last_assistant_message="Findings\nprivate note")
+        self.assertIn("systemMessage", result)
+        self.assertFalse(self.fire("SubagentStop", agent_id="worker",
+                                   last_assistant_message="Checks\nNone\nBlockers\nNone"))
+        entries = list(self.root.parent.glob("pinch64-hooks/*/sessions/*/*.json"))
+        self.assertEqual(len(entries), 2)
+        self.assertNotIn("private note", str([p.read_text() for p in entries]))

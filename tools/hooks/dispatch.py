@@ -8,6 +8,9 @@ from checkpoint import lifecycle
 
 
 def event(repo, payload):
+    if payload["hook_event_name"] in ("SubagentStart", "SubagentStop"):
+        from review import delegate
+        return delegate(repo, payload)
     if payload["hook_event_name"] in ("SessionStart", "PreCompact", "PostCompact", "Interrupt", "SessionEnd"):
         return lifecycle(repo, payload)
     if payload["hook_event_name"] in ("PreToolUse", "PostToolUse"):
