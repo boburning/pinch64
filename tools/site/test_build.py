@@ -37,7 +37,10 @@ def inventory():
 
 
 def summarized(label="early-test", platforms=None):
-    """Return an inventory whose two editions share one player summary."""
+    """Return an inventory whose two editions share one player summary.
+
+    The records are arranged so that the generator derives `label`.
+    """
     data = inventory()
     second = copy.deepcopy(data["revisions"][0])
     second["region"] = "PAL"
@@ -48,13 +51,17 @@ def summarized(label="early-test", platforms=None):
         revision["edition"] = edition
     answer = lambda value: {"state": value, "note": "Recorded note.", "sources": ["case-after"]}
     data["games"] = [{
-        "id": "authored-fixture", "title": "Authored fixture", "kind": "homebrew", "label": label,
+        "id": "authored-fixture", "title": "Authored fixture", "kind": "homebrew",
         "summary": "A one-sentence reason.", "answer": "A plain answer.", "sources": ["case-after"],
         "players": {"checked": 1, "max": 4, "note": "One player.", "sources": ["case-after"]},
         "saving": answer("with-setting"), "ending": answer("not-checked"),
         "before_you_start": [{"kind": "setting", "title": "Turn it on", "body": "Off by default.", "sources": ["case-before"]}],
-        "platforms": platforms or [{"name": "Linux", "label": label, "note": "Automated run.", "sources": ["case-after"]}],
+        "platforms": platforms or [{"name": "Linux", "note": "Automated run.", "sources": ["case-after"]}],
     }]
+    if label == "known-problem" and not platforms:
+        data["games"][0]["platforms"][0].update(problem=True, sources=["case-before", "case-after"])
+    if label == "doesnt-start" and not platforms:
+        data["games"][0]["platforms"][0]["sources"] = ["case-before"]
     if label in ("playable", "playable-with-setting", "played-to-end"):
         game = data["games"][0]
         item = second["observations"][0]
@@ -235,21 +242,44 @@ class PlayerView(unittest.TestCase):
             self.assertIn(build.escape(promise), guide)
 
     def test_verdict_is_derived_from_labels(self):
-        self.assertIn("No game has earned Playable yet.", build.render_compatibility_summary(summarized("playable-with-setting")))
-        self.assertIn("No game has earned Playable yet.", build.render_compatibility_summary(summarized("played-to-end")))
-        self.assertIn("1 entry has earned Playable.", build.render_compatibility_summary(summarized("playable")))
+        self.assertIn("No game has earned Playable yet.", build.render_compatibility_summary(build.validate_inventory(summarized("playable-with-setting"))))
+        self.assertIn("No game has earned Playable yet.", build.render_compatibility_summary(build.validate_inventory(summarized("played-to-end"))))
+        self.assertIn("1 entry has earned Playable.", build.render_compatibility_summary(build.validate_inventory(summarized("playable"))))
 
     def test_platform_scope_reads_as_a_list(self):
         entry = {"label": "early-test", "platforms": [
             {"name": name, "label": "early-test"} for name in ("Windows", "Linux", "libretro")]}
         self.assertIn("on Windows, Linux and libretro", build.render_status(entry))
 
-    def test_a_label_edit_cannot_promote_an_early_test(self):
+    def test_labels_come_from_records_not_from_authors(self):
+        for label in build.LABELS:
+            if label == "not-tried":
+                continue
+            with self.subTest(label=label):
+                game = build.validate_inventory(summarized(label))["games"][0]
+                self.assertEqual(game["label"], label)
+                self.assertEqual(game["platforms"][0]["label"], label)
         data = build.read_json(build.ROOT / "docs/compatibility.json")
         mario = next(game for game in data["games"] if game["id"] == "super-mario-64")
         mario["label"] = "playable-with-setting"
-        next(p for p in mario["platforms"] if p["name"] == "Windows")["label"] = mario["label"]
-        with self.assertRaisesRegex(ValueError, "no qualifying observation"):
+        with self.assertRaisesRegex(ValueError, "derived"):
+            build.validate_inventory(data)
+
+    def test_headline_prefers_a_good_result_then_a_problem(self):
+        pick = lambda *labels: build.headline_label([{"label": label} for label in labels])
+        self.assertEqual(pick("known-problem", "playable-with-setting"), "playable-with-setting")
+        self.assertEqual(pick("early-test", "known-problem"), "known-problem")
+        self.assertEqual(pick("doesnt-start", "early-test"), "early-test")
+        self.assertEqual(pick("doesnt-start"), "doesnt-start")
+
+    def test_a_qualifying_record_cannot_be_left_unshown(self):
+        data = summarized("playable")
+        data["games"][0]["platforms"][0]["sources"] = ["case-before"]
+        with self.assertRaisesRegex(ValueError, "must list case-after"):
+            build.validate_inventory(data)
+        data = summarized("playable")
+        data["games"][0]["players"]["sources"] = ["case-before"]
+        with self.assertRaisesRegex(ValueError, "must cite case-after"):
             build.validate_inventory(data)
 
     def test_completion_badge_needs_evidence_even_under_early_test(self):
@@ -263,7 +293,7 @@ class PlayerView(unittest.TestCase):
         items = data["revisions"][1]["observations"]
         items[0]["tested_at"] = "2026-12-14"
         items.append(dict(observation("survey-newer"), tested_at="2026-12-16"))
-        self.assertEqual(build.player_entries(data)[0]["last_checked"].isoformat(), "2026-12-14")
+        self.assertEqual(build.player_entries(build.validate_inventory(data))[0]["last_checked"].isoformat(), "2026-12-14")
 
     def test_header_aliases_and_unicode(self):
         self.assertEqual(build.fold("日本語"), "日本語")
@@ -279,12 +309,15 @@ class PlayerView(unittest.TestCase):
                        dict(default_settings=False), dict(evidence=[]), dict(adapter="headless rdp")):
             data = summarized("playable")
             data["revisions"][1]["observations"][0].update(change)
-            with self.subTest(change=change), self.assertRaisesRegex(
-                    ValueError, "no qualifying observation|without a passed observation"):
-                build.validate_inventory(data)
+            with self.subTest(change=change):
+                try:
+                    label = build.validate_inventory(data)["games"][0]["label"]
+                except ValueError:
+                    continue
+                self.assertNotIn(label, ("playable", "playable-with-setting", "played-to-end"))
         data = summarized("playable-with-setting")
         data["games"][0]["before_you_start"][0]["sources"] = ["case-before"]
-        with self.assertRaisesRegex(ValueError, "no qualifying observation"):
+        with self.assertRaisesRegex(ValueError, "must cite case-after for the setting"):
             build.validate_inventory(data)
 
     def test_survey_failure_is_not_a_diagnosis(self):
@@ -313,8 +346,8 @@ class PlayerView(unittest.TestCase):
 
     def test_differing_platform_results_sit_beside_the_headline(self):
         platforms = [
-            {"name": "Linux", "label": "known-problem", "note": "Lost scores.", "sources": ["case-before"]},
-            {"name": "libretro", "label": "early-test", "note": "Kept scores.", "sources": ["case-after"]},
+            {"name": "Linux", "problem": True, "note": "Lost scores.", "sources": ["case-before"]},
+            {"name": "libretro", "note": "Kept scores.", "sources": ["case-after"]},
         ]
         source = build.render_compatibility(build.validate_inventory(summarized("known-problem", platforms)))
         self.assertIn("<strong>Known problem</strong> on Linux", source)
@@ -324,11 +357,12 @@ class PlayerView(unittest.TestCase):
         changes = {
             "foreign source": lambda data: data["games"][0]["saving"].update(sources=["elsewhere"]),
             "missing source": lambda data: data["games"][0].update(sources=[]),
-            "unknown label": lambda data: data["games"][0].update(label="works-great"),
-            "not tried with records": lambda data: data["games"][0].update(label="not-tried"),
+            "authored label": lambda data: data["games"][0].update(label="early-test"),
+            "authored platform label": lambda data: data["games"][0]["platforms"][0].update(label="early-test"),
+            "problem without a failure": lambda data: data["games"][0]["platforms"][0].update(problem=True),
             "unknown game": lambda data: data["revisions"][0].update(game="nothing"),
             "edition without game": lambda data: (data["revisions"][1].pop("game"), None),
-            "label holds nowhere": lambda data: data["games"][0]["platforms"][0].update(label="playable"),
+            "problem flag not true": lambda data: data["games"][0]["platforms"][0].update(problem=False),
             "too many players": lambda data: data["games"][0]["players"].update(checked=5),
             "game without players": lambda data: data["games"][0].pop("players"),
             "saving from a failed check": lambda data: data["games"][0]["saving"].update(sources=["case-before"]),

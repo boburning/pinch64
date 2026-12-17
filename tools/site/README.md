@@ -39,6 +39,15 @@ qualification. Website enhancements add no beta prerequisite.
   Unattended surveys get a limited description and links to their records.
   Other entries need a reviewed summary. The platform filter uses only
   named platform results and keeps the other platforms visible for context.
+- The generator derives every label from cited observations; an authored
+  `label` is refused. Per platform: a qualifying completion observation
+  gives Played to the end; a qualifying Playable observation gives Playable
+  or Playable with a setting by its `default_settings`; `problem: true` with
+  a cited failed observation gives Known problem; no passed observation
+  gives Doesn't start; anything else is Early test only. The headline is the
+  best Playable-family result, else Known problem, else Early test only.
+  A qualifying observation that is not cited where it applies stops the
+  build, so a new result cannot stay hidden.
 - Playable requires a passed Playable observation with a build, evidence,
   host and interactive adapter. Set its `platform` to the displayed platform
   and `default_settings` to true for defaults or false for an explicit

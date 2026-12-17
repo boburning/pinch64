@@ -5,7 +5,6 @@
       "id": "super-mario-64",
       "title": "Super Mario 64",
       "kind": "retail",
-      "label": "early-test",
       "summary": "One star survived a restart. A later Windows run slowed down and missed audio samples.",
       "answer": "The Windows player reopened a star earned on an earlier build. Mario could jump and move again. Another run reached the battlefield but ended before the star. Sustained speed and audible playback remain unverified.",
       "sources": [
@@ -44,7 +43,6 @@
       "platforms": [
         {
           "name": "Windows",
-          "label": "early-test",
           "note": "First star on one build and a successful return on another. A separate attempt ended at Game Over.",
           "sources": [
             "sm64-us-first-star-windows-player",
@@ -55,7 +53,6 @@
         },
         {
           "name": "Linux",
-          "label": "early-test",
           "note": "Automated tests earned the star. A desktop session also reopened that progress.",
           "sources": [
             "sm64-us-first-star",
@@ -66,7 +63,6 @@
         },
         {
           "name": "libretro",
-          "label": "early-test",
           "note": "RetroArch reopened a star on Windows and under WSL2. One older build lost progress with inherited settings. Check the build and save protection before loading a state.",
           "sources": [
             "sm64-us-first-star-libretro",
@@ -82,7 +78,6 @@
       "id": "paper-mario",
       "title": "Paper Mario",
       "kind": "retail",
-      "label": "early-test",
       "summary": "Swapping partners and saving worked from a mid-game save. The opening chapters have not been played.",
       "answer": "Too early to count on. A short route from an existing mid-game save worked on Linux, and the new save loaded after a restart. The start of the game, speed and sound are unchecked.",
       "sources": [
@@ -114,7 +109,6 @@
       "platforms": [
         {
           "name": "Linux",
-          "label": "early-test",
           "note": "Automated runs under WSL2 without a window, including the desktop save writer.",
           "sources": [
             "paper-mario-us-partner",
@@ -128,7 +122,6 @@
       "id": "free64doom",
       "title": "Free64Doom",
       "kind": "homebrew",
-      "label": "early-test",
       "summary": "The first level plays, and saving to a Controller Pak worked in the desktop app and in RetroArch.",
       "answer": "Promising for a quick look. The first level starts, and save and load work across a restart with a Controller Pak plugged in. Later levels, speed and sound are unchecked.",
       "sources": [
@@ -185,7 +178,6 @@
       "platforms": [
         {
           "name": "Linux",
-          "label": "early-test",
           "note": "Desktop app with keyboard input: play, save, close and load. Also a libretro test frontend.",
           "sources": [
             "free64doom-qt-card",
@@ -195,7 +187,6 @@
         },
         {
           "name": "libretro",
-          "label": "early-test",
           "note": "RetroArch 1.20.0: save, exit, reopen and load. One cold run stopped at the slot menu; another restored the level.",
           "sources": [
             "free64doom-retroarch-auto"
@@ -207,7 +198,6 @@
       "id": "pandemonium",
       "title": "Pandemonium",
       "kind": "homebrew",
-      "label": "early-test",
       "summary": "Reached the first boss fight and paused and resumed twice. A volume setting was saved.",
       "answer": "Promising for a quick look. The opening boss encounter runs, and a changed setting is still there after a restart. Nobody has beaten the boss, listened to the sound or measured speed.",
       "sources": [
@@ -240,7 +230,6 @@
       "platforms": [
         {
           "name": "Linux",
-          "label": "early-test",
           "note": "Automated runs without a window. Memory size was chosen by hand, not by Auto.",
           "sources": [
             "pandemonium-volume-4m",
@@ -255,7 +244,6 @@
       "id": "voidstrider64",
       "title": "VoidStrider64",
       "kind": "homebrew",
-      "label": "early-test",
       "summary": "A short arena run worked in the desktop app, including pause. A setting survived a restart.",
       "answer": "Promising for a quick look. Moving, firing and pausing work in the desktop app with keyboard controls. A full run, speed and sound are unchecked.",
       "sources": [
@@ -287,7 +275,6 @@
       "platforms": [
         {
           "name": "Linux",
-          "label": "early-test",
           "note": "Desktop app with keyboard: options, a short arena and pause.",
           "sources": [
             "voidstrider-qt-auto-options",
@@ -296,7 +283,6 @@
         },
         {
           "name": "libretro",
-          "label": "early-test",
           "note": "RetroArch 1.20.0 reached the title screen. Nothing was played.",
           "sources": [
             "voidstrider-retroarch-auto-title"
@@ -308,7 +294,6 @@
       "id": "doom-64",
       "title": "Doom 64",
       "kind": "retail",
-      "label": "early-test",
       "summary": "Loaded level 2 from a saved Controller Pak and walked around, including with keyboard controls.",
       "answer": "Too early to count on. One level loads from an existing Controller Pak and movement works on Linux. Finishing a level, making a new save, speed and sound are all unchecked.",
       "sources": [
@@ -341,7 +326,6 @@
       "platforms": [
         {
           "name": "Linux",
-          "label": "early-test",
           "note": "Automated runs under WSL2, plus the SDL desktop player with keyboard on a virtual display.",
           "sources": [
             "doom-64-us-terraformer-native",
@@ -355,7 +339,6 @@
       "id": "star-fox-64",
       "title": "Star Fox 64",
       "kind": "retail",
-      "label": "early-test",
       "summary": "Flew the opening of Corneria in Expert mode. The rest of the game is untried.",
       "answer": "Too early to count on. The opening of one mission flies as expected on Linux. Finishing a mission, versus mode, saving, speed and sound are unchecked.",
       "sources": [
@@ -387,7 +370,6 @@
       "platforms": [
         {
           "name": "Linux",
-          "label": "early-test",
           "note": "Automated runs under WSL2 without a window.",
           "sources": [
             "star-fox-64-us-expert-native",
@@ -398,9 +380,8 @@
     },
     {
       "id": "yoshis-story",
-      "title": "Yoshi’s Story",
+      "title": "Yoshi\u2019s Story",
       "kind": "retail",
-      "label": "early-test",
       "summary": "Picked up fruit in one Trial Mode stage. Nothing else has been tried.",
       "answer": "Too early to count on. A few seconds of one stage work on Linux, starting from a save that already had stages unlocked.",
       "sources": [
@@ -432,7 +413,6 @@
       "platforms": [
         {
           "name": "Linux",
-          "label": "early-test",
           "note": "Automated runs under WSL2 without a window.",
           "sources": [
             "yoshis-story-us-magma-native",
@@ -445,7 +425,6 @@
       "id": "tetris-64",
       "title": "Tetris 64",
       "kind": "retail",
-      "label": "early-test",
       "summary": "Cleared a first line. Saving and longer play are untried.",
       "answer": "Too early to count on. Pieces drop, a line clears and the stack falls as it should on Linux. Nothing longer has been tried.",
       "sources": [
@@ -477,7 +456,6 @@
       "platforms": [
         {
           "name": "Linux",
-          "label": "early-test",
           "note": "Automated runs under WSL2 without a window.",
           "sources": [
             "tetris64-jp-first-line",
@@ -488,9 +466,8 @@
     },
     {
       "id": "power-rangers-lightspeed-rescue",
-      "title": "Power Rangers – Lightspeed Rescue",
+      "title": "Power Rangers \u2013 Lightspeed Rescue",
       "kind": "retail",
-      "label": "early-test",
       "summary": "Walked through part of the first training room. Nothing else has been tried.",
       "answer": "Too early to count on. Movement and one collision work on Linux. The training objective was not finished.",
       "sources": [
@@ -522,7 +499,6 @@
       "platforms": [
         {
           "name": "Linux",
-          "label": "early-test",
           "note": "Automated runs under WSL2 without a window.",
           "sources": [
             "power-rangers-lightspeed-rescue-us-street-native",
@@ -535,7 +511,6 @@
       "id": "zelda-ocarina-of-time",
       "title": "The Legend of Zelda: Ocarina of Time",
       "kind": "retail",
-      "label": "early-test",
       "summary": "Saved progress returned. The forest ran slowly in both tested Windows routes.",
       "answer": "Link returned with six rupees and collected five more. The later forest check took about 10.25 seconds for 9.11 seconds of game time. It used silent output. The earlier speed result belongs to a different run.",
       "sources": [
@@ -568,7 +543,6 @@
       "platforms": [
         {
           "name": "Windows",
-          "label": "early-test",
           "note": "The earlier outdoor segment ran at 43% speed. The later route also fell behind. These runs used different settings or routes and cannot establish a speedup.",
           "sources": [
             "oot-room",
@@ -582,7 +556,6 @@
       "id": "n64brew-game-jam-2024",
       "title": "N64brew Game Jam 2024",
       "kind": "homebrew",
-      "label": "known-problem",
       "summary": "Four players can join one minigame and two at a time scored, but with default save timing the next launch opens a crash-recovery prompt.",
       "answer": "Fine for one sitting, with a catch. Four players joined 64Beats and two at a time scored, in an automated Linux run and in RetroArch. With default save timing the game acts as if it crashed when you come back, and choosing Yes at that prompt led to an error screen in testing. Turning on buffered save writes avoided this.",
       "sources": [
@@ -641,7 +614,7 @@
       "platforms": [
         {
           "name": "Linux",
-          "label": "known-problem",
+          "problem": true,
           "note": "Automated runs: restarting showed the recovery prompt with default save timing.",
           "sources": [
             "jam-restart",
@@ -652,7 +625,6 @@
         },
         {
           "name": "libretro",
-          "label": "early-test",
           "note": "RetroArch 1.20.0: the four-player 64Beats test matched the Linux run. Restarting was not checked there.",
           "sources": [
             "jam-64beats-retroarch"
@@ -664,7 +636,6 @@
       "id": "driving-strikers-64",
       "title": "Driving Strikers 64",
       "kind": "homebrew",
-      "label": "known-problem",
       "summary": "A full match plays, but saved options are lost after a restart unless buffered save writes are on.",
       "answer": "Works for one match, with a catch. A whole match ran to the final whistle on Linux. Options you save are back to their defaults next time unless buffered save writes are on.",
       "sources": [
@@ -691,7 +662,7 @@
       },
       "ending": {
         "state": "not-applicable",
-        "note": "Match-based game. One full match finished 5–2, mostly with neutral input.",
+        "note": "Match-based game. One full match finished 5\u20132, mostly with neutral input.",
         "sources": [
           "strikers-castle-match"
         ]
@@ -710,7 +681,7 @@
       "platforms": [
         {
           "name": "Linux",
-          "label": "known-problem",
+          "problem": true,
           "note": "Automated runs: a full match completed, but options were lost on restart with default save timing.",
           "sources": [
             "strikers-castle-match",
@@ -719,7 +690,7 @@
         },
         {
           "name": "libretro",
-          "label": "known-problem",
+          "problem": true,
           "note": "libretro core in a test frontend: with one menu input timing the sound stopped and the stadium menu never appeared. A recheck with the same inputs did not repeat it, and the cause is still open.",
           "sources": [
             "strikers-highpri-timeout",
@@ -730,9 +701,8 @@
     },
     {
       "id": "juicn-64",
-      "title": "JUIC’N 64",
+      "title": "JUIC\u2019N 64",
       "kind": "homebrew",
-      "label": "known-problem",
       "summary": "Plays, but high scores did not save correctly with default save timing. Buffered save writes fixed it.",
       "answer": "It plays, but your scores may not stick. With default save timing a new high score did not rank in the desktop app, and automated runs left the score table with an invalid checksum. With buffered save writes the scores were kept on both editions.",
       "sources": [
@@ -790,7 +760,7 @@
       "platforms": [
         {
           "name": "Linux",
-          "label": "known-problem",
+          "problem": true,
           "note": "Desktop app and automated runs: scores not kept with default save timing, kept with buffered writes.",
           "sources": [
             "juicin-ntsc-qt-ranked-timed",
@@ -800,7 +770,6 @@
         },
         {
           "name": "libretro",
-          "label": "early-test",
           "note": "PAL edition through a libretro test frontend and RetroArch 1.20.0, with buffered writes: the new score survived a restart. Default timing was not tried there.",
           "sources": [
             "juicin-pal-ranked-libretro",
@@ -813,7 +782,6 @@
       "id": "superbounce64",
       "title": "Superbounce64",
       "kind": "homebrew",
-      "label": "known-problem",
       "summary": "Plays and rumbles, but your best score does not come back after a restart. The records point at the game itself.",
       "answer": "Works for one sitting. The game writes your best score to a Controller Pak and then does not find it next time. The records point at how this alpha release names its save, not at Pinch64, but no rebuilt game or real console has confirmed it.",
       "sources": [
@@ -848,7 +816,7 @@
       "platforms": [
         {
           "name": "Linux",
-          "label": "known-problem",
+          "problem": true,
           "note": "Automated run: best score not found after a restart.",
           "sources": [
             "superbounce-raw-reload"
@@ -856,7 +824,7 @@
         },
         {
           "name": "libretro",
-          "label": "known-problem",
+          "problem": true,
           "note": "libretro core in a test frontend: the same result. Rumble signals reached the frontend.",
           "sources": [
             "superbounce-pak-reload",
@@ -869,8 +837,7 @@
       "id": "legend-of-blob-64",
       "title": "Legend of Blob 64",
       "kind": "homebrew",
-      "label": "known-problem",
-      "summary": "Enemies are invisible. The records trace this to the game’s own positioning, not the emulator.",
+      "summary": "Enemies are invisible. The records trace this to the game\u2019s own positioning, not the emulator.",
       "answer": "Not worth it yet. You can move and use powers, but you cannot see the enemies. Three separate checks traced this to how this early release positions them, which agrees with its published source. No real console has been compared.",
       "sources": [
         "blob-frost-8m",
@@ -913,7 +880,7 @@
       "platforms": [
         {
           "name": "Linux",
-          "label": "known-problem",
+          "problem": true,
           "note": "Automated runs without a window.",
           "sources": [
             "blob-expansion-4m",
@@ -929,7 +896,6 @@
       "id": "libdragon-eepromfs-test",
       "title": "libdragon EEPROMFS Test",
       "kind": "test program",
-      "label": "early-test",
       "summary": "A save-chip test program, not a game. Both chip sizes passed in an automated run and in RetroArch.",
       "answer": "This is a test program for developers. It writes files to a cartridge save chip and reads them back after a restart. Both chip sizes passed.",
       "sources": [
@@ -959,7 +925,6 @@
       "platforms": [
         {
           "name": "Linux",
-          "label": "early-test",
           "note": "Automated SDL runs without a window.",
           "sources": [
             "eepromfs-4k-sdl",
@@ -968,7 +933,6 @@
         },
         {
           "name": "libretro",
-          "label": "early-test",
           "note": "RetroArch 1.20.0 with recorded input.",
           "sources": [
             "eepromfs-4k-retroarch",
@@ -981,7 +945,6 @@
       "id": "mario-kart-64",
       "title": "Mario Kart 64",
       "kind": "retail",
-      "label": "early-test",
       "summary": "Lap one started on Windows but ran about 13% slow, with gaps in the sound output.",
       "answer": "One driver raced through the pack on Luigi Raceway. The start ran about 13% slower than real time, and the sound output came up short 34 times. Sound went to a file and was not listened to. The test stopped during lap one, so a full race, saving and split-screen are untried.",
       "sources": [
@@ -1012,7 +975,6 @@
       "platforms": [
         {
           "name": "Windows",
-          "label": "early-test",
           "note": "The start took 14.85 seconds for 12.94 seconds of game time.",
           "sources": [
             "mk64-us-luigi-raceway-windows-player"
@@ -1060,7 +1022,7 @@
           "scenario": "Cold boot to first rendered output.",
           "level": "Boots",
           "outcome": "passed",
-          "result": "The game ran its entropy sampler and returned an empty field on request 2. The first 640 × 240 scanout arrived on request 15. The 22-request report matched the opt-in native run apart from execution statistics.",
+          "result": "The game ran its entropy sampler and returned an empty field on request 2. The first 640 \u00d7 240 scanout arrived on request 15. The 22-request report matched the opt-in native run apart from execution statistics.",
           "limits": "The native run retired only 48 generated instructions. Physical Row and PI latch values remain unverified.",
           "evidence": [
             "https://github.com/boburning/pinch64/issues/39#issuecomment-7655650618",
@@ -1099,7 +1061,7 @@
           "scenario": "Cold boot to first rendered output.",
           "level": "Boots",
           "outcome": "passed",
-          "result": "The game ran its entropy sampler and returned an empty field on request 2. The first 640 × 240 scanout arrived on request 15. The 22-request report matched the opt-in native run apart from execution statistics.",
+          "result": "The game ran its entropy sampler and returned an empty field on request 2. The first 640 \u00d7 240 scanout arrived on request 15. The 22-request report matched the opt-in native run apart from execution statistics.",
           "limits": "The native run retired only 48 generated instructions. Physical Row and PI latch values remain unverified.",
           "evidence": [
             "https://github.com/boburning/pinch64/issues/39#issuecomment-7655650618",
@@ -1300,7 +1262,7 @@
           "scenario": "Cold boot to the first rendered output.",
           "level": "Boots",
           "outcome": "passed",
-          "result": "Request 2 produced a 640 × 480 scanout. The first 120 requests delivered 94,391 audio frames and matched the opt-in native run outside execution statistics.",
+          "result": "Request 2 produced a 640 \u00d7 480 scanout. The first 120 requests delivered 94,391 audio frames and matched the opt-in native run outside execution statistics.",
           "limits": "The running SP_PC value is a deterministic model choice. No physical GPU or audio playback qualification.",
           "evidence": [
             "https://github.com/boburning/pinch64/pull/786",
@@ -1358,7 +1320,7 @@
           "scenario": "Quick Match as Frozen Thunder against Flaming Wheels, with random stadium selection yielding Blue Sky Beach. Start the match, drive to the ball, then pause and resume.",
           "level": "Gameplay demonstrated",
           "outcome": "passed",
-          "result": "After kickoff at 1:59, forward plus Z brought the player car to the ball. The ball moved toward goal as the car steered right. Start opened the pause menu and A resumed play at 1:57. Quit normally at 1:56, 0–0, after 2,507 requests with 2,506 fields and 2,000,277 guest stereo frames. No halt or incomplete guest audio. The EEPROM copy was unchanged.",
+          "result": "After kickoff at 1:59, forward plus Z brought the player car to the ball. The ball moved toward goal as the car steered right. Start opened the pause menu and A resumed play at 1:57. Quit normally at 1:56, 0\u20130, after 2,507 requests with 2,506 fields and 2,000,277 guest stereo frames. No halt or incomplete guest audio. The EEPROM copy was unchanged.",
           "limits": "Short route only. Options still showed two minutes from the copied save. Dummy audio had underruns. Full match, audible quality, speed, physical devices and title-wide playability unverified.",
           "evidence": [
             "https://github.com/boburning/pinch64/issues/39#issuecomment-7663259049"
@@ -1433,7 +1395,7 @@
           "scenario": "Repeat Quick Match. Wait 877 calls, Start 9, wait 85, A 10, wait 88, A 10, wait 155, A 10, wait 181. Accept Random with A for 10 calls and wait 168. Save state before joining players.",
           "level": "Title/menu",
           "outcome": "passed",
-          "result": "Changing input timing reached Choose Stadium at call 1425 and Team Assign at 1603. Players 2–4 joined together with Start. Only their ports requested strong vibration at 1606 and a stop at 1613. After restore, pressing Start only on controller 3 joined only player 3 and repeated the pulse on that port alone.",
+          "result": "Changing input timing reached Choose Stadium at call 1425 and Team Assign at 1603. Players 2\u20134 joined together with Start. Only their ports requested strong vibration at 1606 and a stop at 1613. After restore, pressing Start only on controller 3 joined only player 3 and repeated the pulse on that port alone.",
           "limits": "Menu inputs and libretro callbacks only. No physical feedback, frontend device mapping or sustained gameplay qualification.",
           "evidence": [
             "https://github.com/boburning/pinch64/issues/39#issuecomment-7673791438"
@@ -1490,7 +1452,7 @@
           "scenario": "Quick Match as Frozen Thunder against Flaming Wheels. Accept Random for Cobblestone Castle, drive and steer, pause and resume, then leave input neutral through regulation.",
           "level": "Gameplay demonstrated",
           "outcome": "passed",
-          "result": "Repeated goals and restarts led to a 5–2 goal at 0:00 and Match Stats at request 12344. All 12342 fields after two initial no-field requests completed without a halt. The guest produced 9883877 stereo frames with no incomplete batches. EEPROM reported 10 accepted writes and 54 busy replies at startup.",
+          "result": "Repeated goals and restarts led to a 5\u20132 goal at 0:00 and Match Stats at request 12344. All 12342 fields after two initial no-field requests completed without a halt. The guest produced 9883877 stereo frames with no incomplete batches. EEPROM reported 10 accepted writes and 54 busy replies at startup.",
           "limits": "Build predates #1025 and #1030. One match with mostly neutral input. Dummy audio, no listening or real-time check. No physical GPU, controller, Windows or title-wide qualification.",
           "evidence": [
             "https://github.com/boburning/pinch64/issues/39#issuecomment-7696296058"
@@ -1541,7 +1503,7 @@
           "scenario": "Initialize erased media, write scores, settings and one slot, then choose A to keep data on a new process launch.",
           "level": "Title/menu",
           "outcome": "passed",
-          "result": "The guest accepted the signature. Each file’s first read screen on restart matched its earlier readback. All 512 bytes matched the expected layout and both cycles completed.",
+          "result": "The guest accepted the signature. Each file\u2019s first read screen on restart matched its earlier readback. All 512 bytes matched the expected layout and both cycles completed.",
           "limits": "Scripted filesystem test only. No retail game or physical EEPROM qualification.",
           "evidence": [
             "https://github.com/boburning/pinch64/issues/39#issuecomment-7659225582"
@@ -1589,7 +1551,7 @@
           "scenario": "Initialize erased media, write scores, settings and all four slots, then choose A to keep data on a new process launch.",
           "level": "Title/menu",
           "outcome": "passed",
-          "result": "The guest accepted the signature. Each file’s first read screen on restart matched its earlier readback. All 2048 bytes matched the expected layout and both cycles completed.",
+          "result": "The guest accepted the signature. Each file\u2019s first read screen on restart matched its earlier readback. All 2048 bytes matched the expected layout and both cycles completed.",
           "limits": "Scripted filesystem test only. No retail game or physical EEPROM qualification.",
           "evidence": [
             "https://github.com/boburning/pinch64/issues/39#issuecomment-7659225582"
@@ -1691,7 +1653,7 @@
           "cpu": "reference",
           "rdram_mib": 8,
           "setup": "Create file A in a new profile. Auto memory and controllers, port 1 keyboard, no Pak. Sent keys to the player on a private desktop.",
-          "scenario": "Open two chests in Mido’s House and save. Quit, relaunch with the same profile, check the chests and open a third.",
+          "scenario": "Open two chests in Mido\u2019s House and save. Quit, relaunch with the same profile, check the chests and open a third.",
           "level": "Gameplay demonstrated",
           "outcome": "passed",
           "result": "File A reopened with six rupees and the same two chests empty. A blue rupee brought the balance to 11. The game confirmed the new save and the previous SRAM survived as a backup. Crossing the forest took about 10.25 seconds for 9.11 guest seconds with 20 short audio pulls missing 2,992 frames.",
@@ -1726,7 +1688,7 @@
           "scenario": "Boot to the title, enable Reduce Flash in Options, check About, and reopen Options after a cold restart.",
           "level": "Title/menu",
           "outcome": "passed",
-          "result": "About reported v0.6a, NTSC 320 × 240, 8192K (Expansion Pak), Rumble No Pak, EEPROM OK and Cold Boot. Reduce Flash changed from OFF to ON and was still ON in the new process. Both processes exited normally and the 512-byte EEPROM matched across exits.",
+          "result": "About reported v0.6a, NTSC 320 \u00d7 240, 8192K (Expansion Pak), Rumble No Pak, EEPROM OK and Cold Boot. Reduce Flash changed from OFF to ON and was still ON in the new process. Both processes exited normally and the 512-byte EEPROM matched across exits.",
           "limits": "Keyboard input and one option on the tested Linux path. Gameplay, audible quality, speed, Windows and physical hardware unverified.",
           "evidence": [
             "https://github.com/boburning/pinch64/issues/39#issuecomment-7663408000"
@@ -1744,7 +1706,7 @@
           "scenario": "Boot with Auto hardware to the title and compare the final scanout and initialized EEPROM with a headless run using explicit expansion and four neutral pads.",
           "level": "Title/menu",
           "outcome": "passed",
-          "result": "The boot log confirmed 8 MiB RDRAM and a 512-byte EEPROM. The 640 × 240 title scanout matched headless request 1,450 pixel for pixel. The first 512 bytes of the frontend save matched the headless EEPROM.",
+          "result": "The boot log confirmed 8 MiB RDRAM and a 512-byte EEPROM. The 640 \u00d7 240 title scanout matched headless request 1,450 pixel for pixel. The first 512 bytes of the frontend save matched the headless EEPROM.",
           "limits": "Neutral input through the title screen. Menu interaction, cold reload, save interchange, audible quality, speed, Windows and physical hardware unverified on this path.",
           "evidence": [
             "https://github.com/boburning/pinch64/issues/39#issuecomment-7663408000"
@@ -1806,7 +1768,7 @@
           "adapter": "Headless cartridge run, rdp and native-cpu enabled, one llvmpipe worker",
           "cpu": "reference",
           "rdram_mib": 8,
-          "setup": "Port 1 scripted controller, no Pak. Cold start with the 4 MiB run’s saved volume.",
+          "setup": "Port 1 scripted controller, no Pak. Cold start with the 4 MiB run\u2019s saved volume.",
           "scenario": "Open Settings and Audio, then check Master Volume without editing it.",
           "level": "Title/menu",
           "outcome": "passed",
@@ -1969,7 +1931,7 @@
       "edition": "v0.0.1a"
     },
     {
-      "title": "JUIC’N 64",
+      "title": "JUIC\u2019N 64",
       "revision": "v1.0",
       "region": "NTSC",
       "image": "https://github.com/kivan117/juicin64/releases/tag/v1.0",
@@ -2003,11 +1965,11 @@
           "adapter": "headless rdp",
           "cpu": "reference",
           "rdram_mib": 4,
-          "setup": "Port 1 connected, no Paks. Erased EEPROM for Pause and that run’s save for the movement comparison.",
+          "setup": "Port 1 connected, no Paks. Erased EEPROM for Pause and that run\u2019s save for the movement comparison.",
           "scenario": "Advance with A, move right in the gym and pause with Start. Compare against neutral movement.",
           "level": "Gameplay demonstrated",
           "outcome": "passed",
-          "result": "At request 588 the player moved right of the neutral position. At 640 the gym displayed Paused at 640×240. The run produced 207,216 guest stereo frames without incomplete audio. Modeled field rate was 59.83 Hz.",
+          "result": "At request 588 the player moved right of the neutral position. At 640 the gym displayed Paused at 640\u00d7240. The run produced 207,216 guest stereo frames without incomplete audio. Modeled field rate was 59.83 Hz.",
           "limits": "Scripted input. EEPROM initialization failed. No listening, speed or playability claim.",
           "evidence": [
             "https://github.com/boburning/pinch64/issues/39#issuecomment-7668626842",
@@ -2096,7 +2058,7 @@
       "edition_note": "The desktop app needed buffered writes. Not tried through libretro."
     },
     {
-      "title": "JUIC’N 64",
+      "title": "JUIC\u2019N 64",
       "revision": "v1.0",
       "region": "PAL",
       "image": "https://github.com/kivan117/juicin64/releases/tag/v1.0",
@@ -2130,11 +2092,11 @@
           "adapter": "headless rdp",
           "cpu": "reference",
           "rdram_mib": 4,
-          "setup": "Port 1 connected, no Paks. Erased EEPROM for Pause and that run’s save for the movement comparison.",
+          "setup": "Port 1 connected, no Paks. Erased EEPROM for Pause and that run\u2019s save for the movement comparison.",
           "scenario": "Advance with A, move right in the gym and pause with Start. Compare against neutral movement.",
           "level": "Gameplay demonstrated",
           "outcome": "passed",
-          "result": "At request 588 the player moved right of the neutral position. At 640 the gym displayed Paused at 640×288. The run produced 277,404 guest stereo frames without incomplete audio. Modeled field rate was 49.92 Hz.",
+          "result": "At request 588 the player moved right of the neutral position. At 640 the gym displayed Paused at 640\u00d7288. The run produced 277,404 guest stereo frames without incomplete audio. Modeled field rate was 49.92 Hz.",
           "limits": "Scripted input. EEPROM initialization failed. No listening, speed or playability claim.",
           "evidence": [
             "https://github.com/boburning/pinch64/issues/39#issuecomment-7668626842",
@@ -2469,7 +2431,7 @@
           "cpu": "reference",
           "rdram_mib": 8,
           "setup": "Cold boot with erased EEPROM and the Expansion Pak enabled. Scripted controller on port 1, no Pak, other ports empty.",
-          "scenario": "Start file A, enter Bob-omb Battlefield, pound the post three times, collect Behind Chain Chomp’s Gate, return to the castle and choose Save and Continue.",
+          "scenario": "Start file A, enter Bob-omb Battlefield, pound the post three times, collect Behind Chain Chomp\u2019s Gate, return to the castle and choose Save and Continue.",
           "level": "Gameplay demonstrated",
           "outcome": "passed",
           "result": "Completed 10,511 requests with 10,504 video fields and 5,593,926 stereo frames. The two checksummed copies of file A agreed on one star and two coins.",
@@ -2488,7 +2450,7 @@
           "cpu": "Cranelift with reference fallback",
           "rdram_mib": 8,
           "setup": "Cold boot with erased EEPROM and the Expansion Pak enabled. Scripted controller on port 1, no Pak, other ports empty.",
-          "scenario": "Start file A, enter Bob-omb Battlefield, pound the post three times, collect Behind Chain Chomp’s Gate, return to the castle and choose Save and Continue.",
+          "scenario": "Start file A, enter Bob-omb Battlefield, pound the post three times, collect Behind Chain Chomp\u2019s Gate, return to the castle and choose Save and Continue.",
           "level": "Gameplay demonstrated",
           "outcome": "passed",
           "result": "Controller polls, RGB and PCM observations agreed with reference execution across 10,511 requests. The final state digest, EEPROM export and image also matched. Generated code retired 64,383,999 instructions and ordinary execution accounted for 11,133,292,618.",
@@ -2508,7 +2470,7 @@
           "cpu": "Cranelift with reference fallback",
           "rdram_mib": 8,
           "setup": "Cold boot with erased EEPROM and the Expansion Pak enabled. Scripted controller on port 1, no Pak, other ports empty.",
-          "scenario": "Start file A, enter Bob-omb Battlefield, pound the post three times, collect Behind Chain Chomp’s Gate, return to the castle and choose Save and Continue.",
+          "scenario": "Start file A, enter Bob-omb Battlefield, pound the post three times, collect Behind Chain Chomp\u2019s Gate, return to the castle and choose Save and Continue.",
           "level": "Gameplay demonstrated",
           "outcome": "passed",
           "result": "Controller polls, RGB and PCM observations agreed with the Linux run across 10,511 requests. The final state digest, EEPROM export and image also matched. Generated code retired 64,383,999 instructions and ordinary execution accounted for 11,133,292,618.",
@@ -2547,10 +2509,10 @@
           "cpu": "reference",
           "rdram_mib": 8,
           "setup": "Open the cartridge from the command line with an empty profile, Auto memory and default controller settings. Send keyboard events directly to the player window on a private desktop.",
-          "scenario": "Start a new file A. In Bob-omb Battlefield, free the Chain Chomp and collect Behind Chain Chomp’s Gate. Choose Save and Continue, close the player normally and reopen the game in a fresh process with the same profile.",
+          "scenario": "Start a new file A. In Bob-omb Battlefield, free the Chain Chomp and collect Behind Chain Chomp\u2019s Gate. Choose Save and Continue, close the player normally and reopen the game in a fresh process with the same profile.",
           "level": "Gameplay demonstrated",
           "outcome": "passed",
-          "result": "The result screen showed one star and two coins. Both copies of file A recorded them. All ten checksums passed and the 512-byte EEPROM matched a separate headless run. On restart, file A showed one star and B–D showed New.",
+          "result": "The result screen showed one star and two coins. Both copies of file A recorded them. All ten checksums passed and the 512-byte EEPROM matched a separate headless run. On restart, file A showed one star and B\u2013D showed New.",
           "limits": "Same objective as the headless run with different input timing. The route included pauses. No physical input, audible output, real-time speed or further progress claim.",
           "evidence": [
             "https://github.com/boburning/pinch64/issues/31#issuecomment-7732824199",
@@ -2568,7 +2530,7 @@
           "cpu": "reference",
           "rdram_mib": 8,
           "setup": "Enable the Expansion Pak, connect only port 1 and start with erased EEPROM. The frontend omitted the Pak option, so the core attached a Controller Pak. Use RetroPad buttons and the left stick. The host crate includes native CPU support for the state comparison.",
-          "scenario": "Start file A, free the Chain Chomp in Bob-omb Battlefield and collect Behind Chain Chomp’s Gate. Choose Save and Continue. Supply the resulting save RAM to a new process.",
+          "scenario": "Start file A, free the Chain Chomp in Bob-omb Battlefield and collect Behind Chain Chomp\u2019s Gate. Choose Save and Continue. Supply the resulting save RAM to a new process.",
           "level": "Gameplay demonstrated",
           "outcome": "passed",
           "result": "The game saved one star and two coins. All ten EEPROM checksums passed and the 512 bytes matched the headless and Windows player saves. The file selector showed one star after 910 requests in the new process. Save RAM stayed unchanged on reload.",
@@ -2610,7 +2572,7 @@
           "cpu": "Cranelift with reference fallback",
           "rdram_mib": 8,
           "setup": "Cold boot with erased EEPROM, Expansion Pak enabled and a scripted controller on port 1 without a Pak.",
-          "scenario": "Collect Behind Chain Chomp’s Gate and choose Save and Continue. Compare the pickup music and voice with Gopher64 1.2.4 and with a run that stops before the last jump.",
+          "scenario": "Collect Behind Chain Chomp\u2019s Gate and choose Save and Continue. Compare the pickup music and voice with Gopher64 1.2.4 and with a run that stops before the last jump.",
           "level": "Gameplay demonstrated",
           "outcome": "passed",
           "result": "The pickup run produced 5,487,423 stereo frames over 10,312 requests. All 22 successive 160 ms windows from 0.48 to 4 seconds after pickup matched Gopher64 more closely than the control did. The control stayed at zero stars.",
@@ -2631,7 +2593,7 @@
           "cpu": "reference",
           "rdram_mib": 8,
           "setup": "Auto memory, default x64 RSP blocks, controller on port 1, no Pak and timed EEPROM. Start with an empty profile and use controller replays for gameplay and navigation.",
-          "scenario": "Earn Behind Chain Chomp’s Gate in file A. Save and Continue, reopen the ordinary save without auto-load, then return to Bob-omb Battlefield and compare an ordinary jump with a long jump.",
+          "scenario": "Earn Behind Chain Chomp\u2019s Gate in file A. Save and Continue, reopen the ordinary save without auto-load, then return to Bob-omb Battlefield and compare an ordinary jump with a long jump.",
           "level": "Gameplay demonstrated",
           "outcome": "passed",
           "result": "The 296,960-byte save matched the reference. File A showed one star on reopening. Changing just 14 Z samples changed the jump pose and displacement. Neither route changed the save.",
@@ -2693,7 +2655,7 @@
           "cpu": "reference",
           "rdram_mib": 8,
           "setup": "Cold start in a fresh profile with Auto memory and default RSP selection. Send keyboard events directly to the player on a private desktop. Pause to collect input and timing diagnostics.",
-          "scenario": "Earn Behind Chain Chomp’s Gate in file A and save the star.",
+          "scenario": "Earn Behind Chain Chomp\u2019s Gate in file A and save the star.",
           "level": "Title/menu",
           "outcome": "failed",
           "result": "Reached the post in Bob-omb Battlefield several times. The attempt ended at Game Over before collecting the star. Near the cannon, 887 of 945 worker requests were late and 83 audio pulls came up short.",
@@ -2856,7 +2818,7 @@
           "adapter": "headless rdp",
           "cpu": "reference",
           "rdram_mib": 4,
-          "setup": "Cold boot from a copy of the normalized RetroPie chapters 1–4 FlashRAM pack. Scripted controller on port 1 without a Pak, other ports empty. RSP blocks off.",
+          "setup": "Cold boot from a copy of the normalized RetroPie chapters 1\u20134 FlashRAM pack. Scripted controller on port 1 without a Pak, other ports empty. RSP blocks off.",
           "scenario": "Load file four with Bow. Switch to Parakarry in the party menu, jump into the save block and confirm Save.",
           "level": "Gameplay demonstrated",
           "outcome": "passed",
@@ -2875,7 +2837,7 @@
           "adapter": "headless rdp",
           "cpu": "Cranelift with reference fallback",
           "rdram_mib": 4,
-          "setup": "Cold boot from a copy of the normalized RetroPie chapters 1–4 FlashRAM pack. Scripted controller on port 1 without a Pak, other ports empty. Local RSP blocks enabled.",
+          "setup": "Cold boot from a copy of the normalized RetroPie chapters 1\u20134 FlashRAM pack. Scripted controller on port 1 without a Pak, other ports empty. Local RSP blocks enabled.",
           "scenario": "Load file four with Bow. Switch to Parakarry in the party menu, jump into the save block and confirm Save.",
           "level": "Gameplay demonstrated",
           "outcome": "passed",
@@ -2931,7 +2893,7 @@
       "edition": "USA, original release"
     },
     {
-      "title": "Yoshi’s Story",
+      "title": "Yoshi\u2019s Story",
       "revision": "0",
       "region": "NTSC-U",
       "image": "Privately held retail cartridge image",
@@ -3168,7 +3130,7 @@
       "edition": "USA, revision 1"
     },
     {
-      "title": "Power Rangers – Lightspeed Rescue",
+      "title": "Power Rangers \u2013 Lightspeed Rescue",
       "revision": "0",
       "region": "NTSC-U",
       "image": "Privately held retail cartridge image",
@@ -12569,7 +12531,7 @@
       ]
     },
     {
-      "title": "ﾃﾞﾝﾘｭｳｲﾗｲﾗﾎﾞｳ",
+      "title": "\uff83\uff9e\uff9d\uff98\uff6d\uff73\uff72\uff97\uff72\uff97\uff8e\uff9e\uff73",
       "revision": "0",
       "region": "NTSC-J",
       "image": "Privately held retail cartridge image",
@@ -12598,7 +12560,7 @@
       ]
     },
     {
-      "title": "ﾄﾞﾗｴﾓﾝ ﾐｯﾂﾉｾｲﾚｲｾｷ",
+      "title": "\uff84\uff9e\uff97\uff74\uff93\uff9d \uff90\uff6f\uff82\uff89\uff7e\uff72\uff9a\uff72\uff7e\uff77",
       "revision": "0",
       "region": "NTSC-J",
       "image": "Privately held retail cartridge image",
@@ -12627,7 +12589,7 @@
       ]
     },
     {
-      "title": "ﾊﾞｰﾁｬﾙ ﾌﾟﾛﾚｽ 2",
+      "title": "\uff8a\uff9e\uff70\uff81\uff6c\uff99 \uff8c\uff9f\uff9b\uff9a\uff7d 2",
       "revision": "0",
       "region": "NTSC-J",
       "image": "Privately held retail cartridge image",
@@ -12656,7 +12618,7 @@
       ]
     },
     {
-      "title": "ﾊﾞｰﾁｬﾙ ﾌﾟﾛﾚｽﾘﾝｸﾞ 64",
+      "title": "\uff8a\uff9e\uff70\uff81\uff6c\uff99 \uff8c\uff9f\uff9b\uff9a\uff7d\uff98\uff9d\uff78\uff9e 64",
       "revision": "0",
       "region": "NTSC-J",
       "image": "Privately held retail cartridge image",

@@ -164,37 +164,64 @@ def matches_platform(observation, name):
             and observation["evidence"])
 
 
-def check_qualification(game, platform, known):
-    """Keep a summary from promoting a different build, platform or edition."""
-    label = platform["label"]
-    if label not in ("playable", "playable-with-setting", "played-to-end"):
-        return
-    candidates = set(platform["sources"])
-    if label == game["label"]:
-        candidates.intersection_update(game["sources"])
-    for identifier in candidates:
-        observation = known[identifier]
-        if not matches_platform(observation, platform["name"]):
+QUALIFYING_LEVELS = ("Playable", "Verified through completion")
+
+
+def derive_platform_label(game, platform, known):
+    """Work out one platform's player label from its cited observations.
+
+    Playable and completion results come only from a qualifying observation
+    on this platform, which the related answers must cite. A known problem is
+    the contributor's judgment and must cite a failed observation.
+    """
+    name, cited = platform["name"], [known[item] for item in platform["sources"]]
+    if platform.get("problem"):
+        if not any(item["outcome"] != "passed" for item in cited):
+            fail(f"{game['id']} marks a problem on {name} without citing a failed observation")
+        return "known-problem"
+    qualifying = [item for item in cited if item["level"] in QUALIFYING_LEVELS and matches_platform(item, name)]
+    for observation in qualifying:
+        identifier = observation["id"]
+        if observation["level"] == "Verified through completion":
+            if game["ending"]["state"] != "reached" or identifier not in game["ending"]["sources"]:
+                fail(f"{game['id']} must cite {identifier} for a reached ending")
             continue
-        if label == "played-to-end":
-            if (observation["level"] == "Verified through completion"
-                    and game["ending"]["state"] == "reached" and identifier in game["ending"]["sources"]):
-                return
-            continue
-        defaults = label == "playable"
-        if (observation["level"] != "Playable" or observation.get("default_settings") is not defaults
-                or identifier not in game.get("players", {}).get("sources", [])
+        defaults = observation.get("default_settings")
+        if type(defaults) is not bool:
+            fail(f"{identifier} must say whether it used default_settings")
+        if (identifier not in game.get("players", {}).get("sources", [])
                 or identifier not in game["saving"]["sources"]
                 or game["saving"]["state"] not in (("works",) if defaults else ("works", "with-setting"))):
-            continue
-        if defaults or any(item["kind"] == "setting" and identifier in item["sources"]
-                           for item in game.get("before_you_start", [])):
-            return
-    fail(f"{game['id']} has no qualifying observation for {label} on {platform['name']}")
+            fail(f"{game['id']} must cite {identifier} for players and a working save")
+        if not defaults and not any(item["kind"] == "setting" and identifier in item["sources"]
+                                    for item in game.get("before_you_start", [])):
+            fail(f"{game['id']} must cite {identifier} for the setting under before_you_start")
+    if any(item["level"] == "Verified through completion" for item in qualifying):
+        return "played-to-end"
+    playable = [item for item in qualifying if item["level"] == "Playable"]
+    if any(item["default_settings"] for item in playable):
+        return "playable"
+    if playable:
+        return "playable-with-setting"
+    if not any(item["outcome"] == "passed" for item in cited):
+        return "doesnt-start"
+    return "early-test"
+
+
+def headline_label(platforms):
+    """Lead with the best result anywhere, else a known problem, else early checks."""
+    labels = {platform["label"] for platform in platforms}
+    for label in ("played-to-end", "playable", "playable-with-setting", "known-problem", "early-test"):
+        if label in labels:
+            return label
+    return "doesnt-start"
 
 
 def validate_games(value, revisions):
-    """Validate optional player summaries; version 1 inventories without them stay valid."""
+    """Validate optional player summaries and derive their labels in place.
+
+    Version 1 inventories without summaries stay valid.
+    """
     games = {}
     for index, game in enumerate(sequence(value, "games")):
         where = f"game {index + 1}"
@@ -226,8 +253,8 @@ def validate_games(value, revisions):
             text(game.get(key), f"{where}.{key}")
         if game.get("kind") not in KINDS:
             fail(f"{where}.kind must be one of {', '.join(KINDS)}")
-        if game.get("label") not in LABELS or game["label"] == "not-tried":
-            fail(f"{where}.label must be a recorded player label")
+        if "label" in game:
+            fail(f"{where}.label is derived from the records; remove it")
         known = owned[identifier]
         sources(game.get("sources"), where, known)
         if "players" not in game and game["kind"] != "test program":
@@ -267,11 +294,13 @@ def validate_games(value, revisions):
             if name in names:
                 fail(f"{where} lists platform {name!r} twice")
             names.add(name)
-            if platform.get("label") not in LABELS or platform["label"] == "not-tried":
-                fail(f"{where} platform {name!r} needs a recorded player label")
+            if "label" in platform:
+                fail(f"{where} platform {name!r} label is derived from the records; remove it")
+            if "problem" in platform and platform["problem"] is not True:
+                fail(f"{where} platform {name!r} problem must be true when present")
             text(platform.get("note"), f"{where} platform.note")
             sources(platform.get("sources"), f"{where} platform {name!r}", known)
-            check_qualification(game, platform, known)
+            platform["label"] = derive_platform_label(game, platform, known)
         if game["ending"]["state"] == "reached" and not any(
                 known[key]["level"] == "Verified through completion"
                 and matches_platform(known[key], platform["name"])
@@ -280,8 +309,13 @@ def validate_games(value, revisions):
             fail(f"{where} needs verified completion evidence for its ending")
         if not names:
             fail(f"{where}.platforms must name where it was tried")
-        if game["label"] not in {platform["label"] for platform in game["platforms"]}:
-            fail(f"{where}.label must hold on at least one listed platform")
+        for observation in known.values():
+            if (observation["level"] in QUALIFYING_LEVELS and observation.get("platform")
+                    and matches_platform(observation, observation["platform"])
+                    and not any(observation["id"] in platform["sources"] for platform in game["platforms"]
+                                if platform["name"] == observation["platform"])):
+                fail(f"{where} must list {observation['id']} under platform {observation['platform']!r}")
+        game["label"] = headline_label(game["platforms"])
     return games
 
 
