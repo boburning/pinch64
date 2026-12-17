@@ -425,6 +425,26 @@ class PlayerView(unittest.TestCase):
         self.assertIn("Saves with a setting", source)
         self.assertIn("Turn it on", source)
 
+    def test_history_lists_dated_checks_newest_first_and_names_changes(self):
+        data = summarized()
+        before, after = data["revisions"][0]["observations"][0], data["revisions"][1]["observations"][0]
+        before.update(tested_at="2026-12-01", scenario="First try.")
+        after.update(tested_at="2026-12-09T10:00:00Z", scenario="Second try.", compared_with="case-before")
+        data["revisions"][1]["observations"].append(dict(observation("case-undated"), scenario="Undated."))
+        source = build.render_compatibility(build.validate_inventory(data))
+        history = source[source.index('<div class="game-part game-history">'):]
+        history = history[:history.index("</div>")]
+        self.assertLess(history.index("9 Dec 2026"), history.index("1 Dec 2026"))
+        self.assertLess(history.index("Second try."), history.index("First try."))
+        self.assertIn("Now works where an earlier check failed", history)
+        self.assertIn('href="#observation-case-before"', history)
+        self.assertNotIn("Undated.", history)
+        self.assertIn("1 check has no recorded date.", history)
+
+    def test_history_is_left_out_without_dated_checks(self):
+        source = build.render_compatibility(build.validate_inventory(summarized()))
+        self.assertNotIn("game-history", source)
+
     def test_differing_platform_results_sit_beside_the_headline(self):
         platforms = [
             {"name": "Linux", "problem": True, "note": "Lost scores.", "sources": ["case-before"]},

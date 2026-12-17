@@ -247,6 +247,19 @@ summary.game-row:focus-visible { outline-offset: -3px; }
 .where-list p, .where-list .basis { grid-column: 2; }
 .edition-list { gap: 0.6rem; font-size: var(--step--1); }
 
+.game-body > .game-history { grid-column: 1 / -1; }
+.history-list { display: grid; gap: 1rem; margin: 0; padding: 0; list-style: none; }
+.history-list > li { display: grid; grid-template-columns: 7rem minmax(0, 1fr); gap: 0.25rem 1rem; }
+.history-list time { font-size: var(--step--1); font-weight: 650; font-variant-numeric: tabular-nums; line-height: 1.6; }
+.history-checks { display: grid; gap: 0.6rem; margin: 0; padding: 0; list-style: none; font-size: var(--step--1); }
+.history-checks li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.15rem 0; }
+.history-checks a { flex-basis: 100%; color: var(--text); }
+.history-outcome { font-weight: 700; }
+.history-outcome[data-outcome="failed"] { color: var(--error); }
+.history-level { color: var(--secondary); }
+.history-change { flex-basis: 100%; font-weight: 600; }
+.history-note { margin-block: 0.75rem 0; color: var(--secondary); font-size: var(--step--1); }
+
 .records { margin-block-start: 2rem; border-block-start: 1px solid var(--divider); }
 .records > summary { display: flex; align-items: center; gap: 0.5rem; min-height: 2.75rem; padding-block: 0.5rem; font-weight: 650; color: var(--text); }
 .records > summary:hover { color: var(--action); }
@@ -356,7 +369,7 @@ summary.game-row:focus-visible { outline-offset: -3px; }
   .game-details:not([open]) .answer { font-size: 0.8rem; }
   .game-body { padding: 0.25rem 0 1.25rem; }
   .game-answer { font-size: var(--step-0); }
-  .checked-list > div, .where-list li { grid-template-columns: minmax(0, 1fr); }
+  .checked-list > div, .where-list li, .history-list > li { grid-template-columns: minmax(0, 1fr); }
   .where-list p, .where-list .basis { grid-column: 1; }
   .record-fields { gap: 0.8rem; }
   .record-fields > div { grid-template-columns: minmax(0, 1fr); gap: 0.2rem; }

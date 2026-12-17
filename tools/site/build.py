@@ -770,6 +770,40 @@ def render_revision(revision, show_edition):
     )
 
 
+def render_history(entry):
+    """List dated checks newest first, naming where a recheck changed the outcome."""
+    observations = [item for revision in entry["revisions"] for item in revision["observations"]]
+    outcomes = {item["id"]: item["outcome"] for item in observations}
+    dated = sorted((item for item in observations if item.get("tested_at")),
+                   key=lambda item: tested_on(item["tested_at"]), reverse=True)
+    days = {}
+    for item in dated:
+        days.setdefault(tested_on(item["tested_at"]), []).append(item)
+    lines = []
+    for day, items in days.items():
+        checks = []
+        for item in items:
+            outcome = {"passed": "Worked", "failed": "Failed"}.get(item["outcome"], item["outcome"].capitalize())
+            change = ""
+            earlier = outcomes.get(item.get("compared_with"))
+            if earlier == "failed" and item["outcome"] == "passed":
+                change = '<span class="history-change" data-tone="good">Now works where an earlier check failed</span>'
+            elif earlier == "passed" and item["outcome"] == "failed":
+                change = '<span class="history-change" data-tone="warn">Failed where an earlier check worked</span>'
+            checks.append(
+                f'<li><span class="history-outcome" data-outcome="{escape(item["outcome"])}">{escape(outcome)}</span>'
+                f'<span class="history-level">&nbsp;· {escape(item["level"] or "No level established")}</span>'
+                f'<a href="#observation-{escape(item["id"])}">{display(item["scenario"])}</a>{change}</li>'
+            )
+        lines.append(f'<li><time datetime="{day.isoformat()}">{day.day} {day.strftime("%b %Y")}</time>'
+                     f'<ul class="history-checks">{"".join(checks)}</ul></li>')
+    undated = len(observations) - len(dated)
+    note = f'<p class="history-note">{plural(undated, "check has", "checks have")} no recorded date.</p>' if undated else ""
+    if not lines:
+        return ""
+    return f'<div class="game-part game-history"><h4>History</h4><ol class="history-list">{"".join(lines)}</ol>{note}</div>'
+
+
 def render_game_body(entry):
     output = [f'<p class="game-answer">{escape(entry["answer"])}</p>', basis(entry["sources"])]
     if entry.get("before_you_start"):
@@ -811,6 +845,7 @@ def render_game_body(entry):
             f'<div class="game-part"><h4>Where it was tried</h4><ul class="where-list">{places}</ul>'
             f'<h5>{"Edition" if len(entry["revisions"]) == 1 else "Editions"}</h5><ul class="edition-list">{editions}</ul></div>'
         )
+        output.append(render_history(entry))
     count = sum(len(revision["observations"]) for revision in entry["revisions"])
     records = "".join(render_revision(revision, entry["summarized"]) for revision in entry["revisions"])
     output.append(
