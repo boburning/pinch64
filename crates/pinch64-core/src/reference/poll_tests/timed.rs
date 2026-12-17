@@ -353,8 +353,9 @@ fn timed_poll_leaves_a_recent_status_write_to_ordinary_execution() {
 fn timed_poll_leaves_the_dmem_turnaround_to_ordinary_execution() {
     // One CPU-issued beat rewrites the polled DMEM word with its own
     // value on the tick that ends at the loop head. The RSP and DMA are
-    // idle, but the DMEM read in the first lap still waits for the
-    // turnaround.
+    // idle, but the turnaround is still open, so the projection declines
+    // (conservatively: this lap's DMEM load issues after it closes) and
+    // ordinary execution agrees with a projection started after it.
     let before = warm(program());
     let mut m = copy(&before);
     m.ram[0x3000..0x3004].copy_from_slice(&0x7654_321a_u32.to_be_bytes());
