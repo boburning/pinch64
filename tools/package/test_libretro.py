@@ -349,10 +349,11 @@ class Sbom(unittest.TestCase):
         self.assertEqual(self.bom()["serialNumber"], self.bom()["serialNumber"])
         self.assertNotEqual(self.bom()["serialNumber"], self.bom(self.LINKED[1:])["serialNumber"])
 
-    def checkout(self, root, bank=b"spirv", volk="350"):
+    def checkout(self, root, bank=b"spirv", volk="350", export="2" * 40):
         source = Path(root)
         header = source / "third_party/parallel-rdp-standalone/vulkan-headers/include/vulkan"
         header.mkdir(parents=True)
+        (source / "third_party/parallel-rdp-standalone/COMMIT").write_text(export + "\n")
         (header / "vulkan_core.h").write_text(
             "#define VK_HEADER_VERSION 278\n"
             "#define VK_HEADER_VERSION_COMPLETE VK_MAKE_API_VERSION(0, 1, 3, VK_HEADER_VERSION)\n"
@@ -386,9 +387,15 @@ class Sbom(unittest.TestCase):
         self.assertEqual(bank["version"], "2" * 40)
         self.assertEqual(bank["hashes"][0]["content"], hashlib.sha256(b"spirv").hexdigest())
         self.assertTrue(all(c["externalReferences"][0]["type"] == "vcs" for c in natives.values()))
+        self.assertEqual(
+            {f"native:{ref}" for ref in (
+                "parallel-rdp-standalone", "granite", "vulkan-headers", "volk", "shader-bank"
+            )},
+            set(package_inputs.NOTICES),
+        )
 
     def test_native_components_refuse_stale_records(self):
-        for args in ({"bank": b"regenerated"}, {"volk": "351"}):
+        for args in ({"bank": b"regenerated"}, {"volk": "351"}, {"export": "4" * 40}):
             with self.subTest(args), tempfile.TemporaryDirectory() as tmp:
                 with self.assertRaises(package_inputs.Failure):
                     package_inputs.native_components(self.checkout(tmp, **args), "3" * 40)

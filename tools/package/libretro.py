@@ -238,7 +238,7 @@ def stage(source, library, env, commit, module_commit, epoch, stage_dir):
             CORE_FILE,
             files[CORE_FILE],
             linked,
-            lock_checksums((source / "Cargo.lock").read_text()),
+            lock_checksums((source / "Cargo.lock").read_text(encoding="utf-8")),
             native_components(source, module_commit),
             rustc,
             epoch,

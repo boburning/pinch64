@@ -196,10 +196,10 @@ does not run a game, initialize Vulkan or check the frontend's save path.
      GPL-3.0 text;
    - `THIRD_PARTY.md` and `licenses/`: every crate linked into the core
      (`cargo tree -e normal,no-proc-macro` for the core and its features), the
-     bundled native sources (paraLLEl-RDP, Granite, Vulkan-Headers, the shader
-     bank's SPIRV-Tools build, Volk) and the Rust standard library, each with
-     its license texts, and the source of each: the Pinch64 commit, the
-     paraLLEl-RDP export commit and crates.io. Proc-macro crates run in the
+     bundled native sources (paraLLEl-RDP, Granite, Vulkan-Headers, Volk and
+     the paraLLEl-RDP shader bank, with the versions the SBOM records) and the
+     Rust standard library, each with its license texts, and the source of
+     each: the Pinch64 commit, the paraLLEl-RDP export commit and crates.io. Proc-macro crates run in the
      compiler and are not listed;
    - `SBOM.cdx.json`: a CycloneDX 1.5 software bill of materials. Its subject
      is the core with its SHA-256 and commit. Its components are:
