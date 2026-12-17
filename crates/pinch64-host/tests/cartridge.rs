@@ -4201,3 +4201,64 @@ fn the_sd_card_keeps_guest_writes_across_a_reset() {
     );
     assert_eq!(sector_count(&session), Some(1));
 }
+
+/// A state restored into a fresh session and a cold native engine continues
+/// exactly like the uninterrupted run whose engine kept its compiled code.
+#[cfg(feature = "native-cpu")]
+#[test]
+fn a_restored_state_continues_alike_without_the_compiled_code() {
+    use pinch64_core::NativeCpu;
+    const BEFORE: usize = 6;
+    const AFTER: usize = 6;
+    // A cached loop the native engine compiles: count through memory at
+    // 0x80300000, wrapping over four words.
+    let guest = Guest::default().video().tap(|code| {
+        code.extend([
+            0x3c08_8030, // lui t0, 0x8030
+            0xad00_0000, // sw zero, 0(t0)
+            0x0100_5821, // addu t3, t0, zero
+            0x8d69_0000, // loop: lw t1, 0(t3)
+            0x2529_0001, // addiu t1, t1, 1
+            0x312a_000c, // andi t2, t1, 12
+            0x010a_5821, // addu t3, t0, t2
+            0xad69_0000, // sw t1, 0(t3)
+            0x1000_fffb, // b loop
+            0,
+        ])
+    });
+    let ports = [Some(ControllerState::default()), None, None, None];
+    let run = |session: &mut CartridgeSession, engine: &mut NativeCpu, fields: usize| {
+        (0..fields)
+            .map(|_| {
+                assert_eq!(
+                    session.run_native_field_with_ports(ports, engine),
+                    CartridgeField::Field
+                );
+                session.machine().state_digest()
+            })
+            .collect::<Vec<_>>()
+    };
+
+    let mut session = guest.boot();
+    let mut warm = NativeCpu::default();
+    run(&mut session, &mut warm, BEFORE);
+    let bytes = session.snapshot().unwrap().to_bytes();
+    let compiled = warm.stats().compiled_regions;
+    assert!(
+        compiled > 0,
+        "the uninterrupted engine has code: {:?}",
+        warm.stats()
+    );
+    let expected = run(&mut session, &mut warm, AFTER);
+    assert!(warm.stats().retired > 0, "{:?}", warm.stats());
+
+    let mut other = guest.boot();
+    let state = CartridgeSnapshot::from_bytes(&bytes, &other).unwrap();
+    other.restore_owned(state).unwrap();
+    let mut cold = NativeCpu::default();
+    assert!(run(&mut other, &mut cold, AFTER) == expected);
+    // The cold engine compiled its own code rather than reusing any.
+    assert!(cold.stats().compiled_regions > 0, "{:?}", cold.stats());
+    assert!(cold.stats().retired > 0, "{:?}", cold.stats());
+    assert_eq!(cold.stats().reused_blocks, 0);
+}
