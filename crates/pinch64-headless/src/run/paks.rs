@@ -13,7 +13,8 @@ pub struct PakOptions {
     /// writes affect the copy only.
     #[arg(long, value_name = "FILE")]
     controller_pak: Option<PathBuf>,
-    /// Mount a Rumble Pak on port 1 and report its final guest motor state.
+    /// Mount a Rumble Pak on port 1 and report its final guest motor state
+    /// and which requests ended with the motor on.
     #[arg(long, conflicts_with = "controller_pak")]
     rumble_pak: bool,
     /// Mount an independent copy of an existing 32 KiB Controller Pak on
@@ -167,6 +168,31 @@ pub fn identities(session: &CartridgeSession) -> [Option<Pak>; 4] {
     })
 }
 
+/// Requests, counted from 1, that ended with a port's guest motor on. A
+/// pulse that starts and stops within one request is not seen.
+#[derive(Clone, Copy, Default, serde::Serialize)]
+pub struct MotorRequests {
+    pub on_requests: u32,
+    pub first_on: Option<u32>,
+    pub last_on: Option<u32>,
+}
+
+#[derive(Default)]
+pub struct MotorLog([MotorRequests; 4]);
+
+impl MotorLog {
+    /// Note the motor state of every Rumble Pak after `request`.
+    pub fn sample(&mut self, session: &CartridgeSession, request: u32) {
+        for (port, log) in self.0.iter_mut().enumerate() {
+            if motor(session, port) == Some(true) {
+                log.on_requests += 1;
+                log.first_on.get_or_insert(request);
+                log.last_on = Some(request);
+            }
+        }
+    }
+}
+
 #[derive(serde::Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Report {
@@ -179,6 +205,8 @@ pub enum Report {
     },
     Rumble {
         motor_on: bool,
+        #[serde(flatten)]
+        requests: MotorRequests,
     },
 }
 
@@ -186,6 +214,7 @@ pub fn reports(
     session: &CartridgeSession,
     mut initial: [Option<Pak>; 4],
     written: [Option<bool>; 4],
+    motors: &MotorLog,
 ) -> [Option<Report>; 4] {
     std::array::from_fn(|port| {
         Some(match initial[port].take()? {
@@ -200,6 +229,7 @@ pub fn reports(
             }
             Pak::Rumble => Report::Rumble {
                 motor_on: motor(session, port).expect("mounted Rumble Pak"),
+                requests: motors.0[port],
             },
             Pak::Transfer { .. } => {
                 unreachable!("headless runs mount only Controller or Rumble Paks")

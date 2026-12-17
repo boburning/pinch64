@@ -68,7 +68,7 @@ to a present standard controller with an unassigned Auto
 slot. Honor explicit choices and existing media assignments first. Unknown
 digests leave unassigned Auto slots empty. Host vibration is a separate output
 route.
-Content SHA-256 `18e11651e053f12cc5eb156d4a3eaef831ed033da2ef8b694e32b1e38ae7de8a`.
+Content SHA-256 `e964d53ff5d4c0d20d6951e402abc4520f4a9ded3da74c9d9e49f7501356784c`.
 
 ### VoidStrider64 v0.6a rumble
 
@@ -112,6 +112,32 @@ Content SHA-256 `18e11651e053f12cc5eb156d4a3eaef831ed033da2ef8b694e32b1e38ae7de8
   sample and save byte. This optional accessory has no bearing on the
   cartridge save board. Other revisions, multiplayer and physical vibration
   need separate evidence.
+
+### Super Mario 64, Japan revision 3 (Shindou Edition)
+
+- **Identity and rights.** NSMJ revision 3, 8,388,608 bytes. The normalized
+  SHA-256 of the privately held cartridge image is
+  `f8807b5e28f1b1a31c5d3675d23ece73f949ccb553dcbb07972666a1e76adfa2`, which
+  matches the verified No-Intro record for the Shindou Edition. The matching
+  source [enables rumble only for this build](https://github.com/n64decomp/sm64/blob/9921382a68bb0c865e5e45eb594d9c64db59b1af/include/config.h#L34-L35)
+  and [queues it when Start is pressed at the title](https://github.com/n64decomp/sm64/blob/9921382a68bb0c865e5e45eb594d9c64db59b1af/src/menu/title_screen.c#L173-L176)
+  and on file select clicks. Only measured identity and observations are
+  included.
+- **Port 1.** Use `pinch64 cartridge run --render --fields 900 --rumble-pak
+  --format json` from the headless RDP build on Linux x86-64 with llvmpipe,
+  reference CPU, Auto 8 MiB and fresh EEPROM. In the `--input` script hold
+  controller 1 at rest and press Start (`0x1000`) for four fields from
+  fields 100, 200, … 800. Expect the motor on at the end of 48 requests, the
+  first at request 604 and the last at 753.
+- **Control.** The original Japan release, normalized SHA-256
+  `9cf7a80db321b07a8d461fe536c02c87b7412433953891cdec9191bfad2db317`
+  with the same game code, run with the same script and Pak, never turns the
+  motor on, and every field's picture and audio equal its run with an empty
+  slot. The Shindou build's picture and audio do differ between a Rumble
+  Pak and an empty slot, so its evidence compares revisions, not slots. [Pair observation](https://github.com/boburning/pinch64/issues/34)
+- **Scope.** The accessory is optional, and the cartridge EEPROM stays the
+  save board. Gameplay rumble, host haptics, other revisions and physical
+  vibration need separate evidence.
 
 ### Driving Strikers 64 1.03
 
