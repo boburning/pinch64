@@ -28,7 +28,7 @@ const MAX_PENDING_SYNCS: usize = (1 << 24) / 8;
 /// masks refill past 240 bytes at +58..98 Count, as 30 commands at 4
 /// ticks would. Drawing commands' raster time is not modeled, so this
 /// is a lower bound for them.
-const COMMAND_TICKS: u64 = 4;
+pub(super) const COMMAND_TICKS: u64 = 4;
 
 /// Further guest CPU ticks before a SyncFull completes, over its command
 /// time. Accu64 8dd51ed7 rdp-texture.md, VI stopped: SFR1 raises raw MI.DP
@@ -85,6 +85,9 @@ fn upload_ticks(image: u32, [high, low]: [u32; 2]) -> Option<u64> {
 pub(super) struct Transfer {
     pub(super) rdram_access: bool,
     pub(super) through: u64,
+    /// When the last command's own work ends, before a final SyncFull
+    /// drains the pipe. Zero without commands.
+    pub(super) cmd_through: u64,
     pub(super) syncs: Vec<u64>,
     /// When each framed command starts, in order.
     pub(super) starts: Vec<u64>,
@@ -119,15 +122,16 @@ impl Dpc {
                         plan.uploads.extend(super::tmem::busy(start..plan.through));
                     }
                 }
-                // Every command takes time, so each SyncFull has its own edge.
-                SYNC_FULL => {
-                    plan.through = plan.through.checked_add(SYNC_DRAIN_TICKS)?;
-                    if self.syncs.len() + plan.syncs.len() >= MAX_PENDING_SYNCS {
-                        return None;
-                    }
-                    plan.syncs.push(plan.through);
-                }
                 _ => {}
+            }
+            plan.cmd_through = plan.through;
+            // Every command takes time, so each SyncFull has its own edge.
+            if opcode == SYNC_FULL {
+                plan.through = plan.through.checked_add(SYNC_DRAIN_TICKS)?;
+                if self.syncs.len() + plan.syncs.len() >= MAX_PENDING_SYNCS {
+                    return None;
+                }
+                plan.syncs.push(plan.through);
             }
         }
         Some(plan)
@@ -139,6 +143,17 @@ impl Dpc {
         self.syncs.front().copied()
     }
 
+    /// CMD_BUSY at `now`: from the first doubleword of commands started
+    /// from idle in DPC_CURRENT until their own work ends, but not before
+    /// [`COMMAND_TICKS`] after the last of them arrives. A final SyncFull's
+    /// drain is not included: Accu64 VYR1 (graphics-scheduling.md) never
+    /// reads CMD_BUSY set after raw MI.DP and on 8 of 48 visits reads it
+    /// clear 26..115 Count before. The model clears it 30..32 Count before
+    /// a short list's edge.
+    pub(super) fn cmd_busy(&self, now: u64) -> bool {
+        (self.cmd_from..self.cmd_through).contains(&now)
+    }
+
     /// Outstanding work that still delays later commands at `now`. An end at
     /// or before `now` no longer matters, whenever `advance` clears it.
     pub(super) fn work_through(&self, now: u64) -> Option<u64> {
@@ -146,7 +161,10 @@ impl Dpc {
     }
 
     pub(crate) fn valid_completion(&self, now: u64) -> bool {
-        if !self.valid_intakes(self.cursor.current) || !self.valid_tmem() {
+        if !self.valid_intakes(self.cursor.current)
+            || !self.valid_tmem()
+            || (self.cmd_through > now && self.cmd_from > self.cmd_through)
+        {
             return false;
         }
         let Some(&first) = self.syncs.front() else {
@@ -172,6 +190,9 @@ impl Dpc {
     pub(crate) fn advance(&mut self, time: GuestTime) {
         self.retire_intakes(time.ticks());
         self.retire_tmem(time.ticks());
+        if time.ticks() >= self.cmd_through {
+            (self.cmd_from, self.cmd_through) = (0, 0);
+        }
         if self.load_through == 0 {
             return;
         }
@@ -327,5 +348,75 @@ mod tests {
         assert!(!closed.valid_completion(49));
         assert!(closed.valid_completion(50));
         assert!(Dpc::default().valid_completion(60));
+    }
+
+    #[test]
+    fn cmd_busy_clears_before_the_syncfull_raises_mi_dp() {
+        // Accu64 VYR1 (graphics-scheduling.md): CMD_BUSY never reads set
+        // after raw MI.DP, and on 8 of 48 visits cleared before it by
+        // 26..115 Count (the rest overlap zero). SFR1's lists: a bare
+        // FullSync and NoOp, NoOp, FullSync.
+        for words in [
+            &[0x2900_0000_0000_0000u64][..],
+            &[0, 0, 0x2900_0000_0000_0000],
+        ] {
+            let mut dpc = Dpc {
+                output: RdpOutput::Host,
+                ..Dpc::default()
+            };
+            let fetch = |address: u32, _| Some(words[address as usize / 8].to_be_bytes());
+            let time = GuestTime::from_ticks(1_000);
+            assert!(dpc.write(0, 0, time, fetch, Submitter::Cpu, None));
+            assert!(dpc.write(4, 8 * words.len() as u32, time, fetch, Submitter::Cpu, None));
+            let edge = dpc.next_due().unwrap();
+            let busy: Vec<u64> = (1_000..edge + 100).filter(|&t| dpc.cmd_busy(t)).collect();
+            let cleared = busy.last().unwrap() + 1;
+            assert!(
+                (2 * 26..=2 * 115).contains(&(edge - cleared)),
+                "{words:x?} {cleared} {edge}"
+            );
+            // Set only once the list has reached DPC_CURRENT.
+            let first = GuestTime::from_ticks(busy[0]);
+            assert_ne!(dpc.read(8, first), Some(0));
+        }
+    }
+
+    #[test]
+    fn cmd_busy_reaches_snapshots_the_digest_and_restore_checks() {
+        use sha2::Digest;
+        let digest = |dpc: &Dpc, now| {
+            let mut hash = sha2::Sha256::new();
+            dpc.hash_state(&mut hash, GuestTime::from_ticks(now));
+            hash.finalize()
+        };
+        let busy = Dpc {
+            cmd_from: 40,
+            cmd_through: 60,
+            ..Dpc::default()
+        };
+        let idle = Dpc::default();
+        // Pending and running CMD_BUSY reach the digest; the rise is the
+        // same state once passed, and a finished interval leaves no trace.
+        assert_ne!(digest(&busy, 30), digest(&idle, 30));
+        let later = Dpc {
+            cmd_from: 45,
+            ..busy.clone()
+        };
+        assert_ne!(digest(&busy, 30), digest(&later, 30));
+        assert_eq!(digest(&busy, 50), digest(&later, 50));
+        assert_eq!(digest(&busy, 60), digest(&idle, 60));
+        let mut cleared = busy.clone();
+        cleared.advance(GuestTime::from_ticks(60));
+        assert_eq!((cleared.cmd_from, cleared.cmd_through), (0, 0));
+        let saved = busy.snapshot(GuestTime::from_ticks(60));
+        assert_eq!((saved.cmd_from, saved.cmd_through), (0, 0));
+        assert_eq!(busy.snapshot(GuestTime::from_ticks(59)).cmd_through, 60);
+        // A rise after the fall cannot be restored while it matters.
+        let reversed = Dpc {
+            cmd_from: 61,
+            ..busy
+        };
+        assert!(!reversed.valid_completion(59));
+        assert!(reversed.valid_completion(60));
     }
 }

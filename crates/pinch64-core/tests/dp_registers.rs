@@ -39,7 +39,9 @@ const STATUS_FREEZE: u32 = 1 << 1;
 const STATUS_FLUSH: u32 = 1 << 2;
 const STATUS_START_GCLK: u32 = 1 << 3;
 const STATUS_PIPE_BUSY: u32 = 1 << 5;
+const STATUS_CMD_BUSY: u32 = 1 << 6;
 const STATUS_CBUF_READY: u32 = 1 << 7;
+const STATUS_DMA_BUSY: u32 = 1 << 8;
 /// A started transfer before SYNC_FULL (nemu64-test StatusFlagsDuringRun).
 const STATUS_RUNNING: u32 = STATUS_CBUF_READY | STATUS_PIPE_BUSY | STATUS_START_GCLK;
 const STATUS_END_PENDING: u32 = 1 << 9;
@@ -278,11 +280,15 @@ fn a_command_crossing_end_waits_for_an_incremental_end_and_survives_restore() {
         let remaining = p.words.len() - split;
         assert_eq!(run(&mut machine, remaining).retired, remaining as u64);
         // Fetched doublewords reach CURRENT 56 ticks after a fetch begins
-        // (dp/intake.rs), so both reads still see START.
+        // (dp/intake.rs), so both reads still see START, with the fetch
+        // in flight.
         assert_eq!(reg(&machine, current), 0x2000);
-        assert_eq!(reg(&machine, status), STATUS_RUNNING);
+        assert_eq!(reg(&machine, status), STATUS_RUNNING | STATUS_DMA_BUSY);
         assert_eq!(reg(&machine, resumed), 0x2000);
-        assert_eq!(reg(&machine, resumed_status), STATUS_RUNNING);
+        assert_eq!(
+            reg(&machine, resumed_status),
+            STATUS_RUNNING | STATUS_DMA_BUSY
+        );
         assert_eq!(
             machine.take_rdp_commands().unwrap().commands,
             vec![command(&TEXTURE_RECTANGLE)]
@@ -1616,7 +1622,8 @@ fn full_sync_waits_only_for_preceding_work_across_stores_and_restore() {
         (cursor, 0x1000),
         (before, 0),
         (first, 0x20),
-        (running, STATUS_RUNNING),
+        // The later commands are still running.
+        (running, STATUS_RUNNING | STATUS_CMD_BUSY),
         (before_duplicate, 0),
         (duplicate, 0x20),
         (between, 0),
