@@ -26,7 +26,8 @@
   }));
   const total = groups.reduce((sum, group) => sum + group.games.length, 0);
   if (!total || !form || !columns || !relax) return;
-  const catalog = new Map(Object.entries(JSON.parse(form.dataset.editions)));
+  // An older cached page can load this script before it has the release index.
+  const catalog = new Map(Object.entries(JSON.parse(form.dataset.editions || "{}")));
 
   // Match the generator's folding: case, accents and punctuation do not matter.
   const fold = value => value.normalize("NFKD").replace(/\p{M}/gu, "").replace(/[’']/gu, "")
