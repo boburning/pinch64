@@ -1003,6 +1003,57 @@
           ]
         }
       ]
+    },
+    {
+      "id": "smash-remix",
+      "title": "Smash Remix",
+      "kind": "hack",
+      "summary": "Bowser finished a one-stock match against a CPU opponent on Crateria.",
+      "answer": "Wolf won the match twice with the same inputs. The test used a virtual controller and software rendering. Speed and audible sound remain unverified.",
+      "sources": [
+        "smash-remix-201-crateria"
+      ],
+      "players": {
+        "checked": 1,
+        "max": 4,
+        "note": "One virtual controller against a level-3 CPU.",
+        "sources": [
+          "smash-remix-201-crateria"
+        ]
+      },
+      "saving": {
+        "state": "not-checked",
+        "note": "Saving and resuming were not tested.",
+        "sources": [
+          "smash-remix-201-crateria"
+        ]
+      },
+      "ending": {
+        "state": "not-checked",
+        "note": "Only one versus match was tested.",
+        "sources": [
+          "smash-remix-201-crateria"
+        ]
+      },
+      "before_you_start": [
+        {
+          "kind": "setting",
+          "title": "Use 8 MiB of memory",
+          "body": "Auto selected the Expansion Pak. The SDL test enabled it explicitly.",
+          "sources": [
+            "smash-remix-201-crateria"
+          ]
+        }
+      ],
+      "platforms": [
+        {
+          "name": "Linux",
+          "note": "On WSL2 with software Vulkan, the match reached the results screen twice. Audio went to a dummy device.",
+          "sources": [
+            "smash-remix-201-crateria"
+          ]
+        }
+      ]
     }
   ],
   "revisions": [
@@ -12664,6 +12715,40 @@
           "limits": "Unattended and unpaced with generic input. Picture correctness, audio quality, speed, controls, saving and gameplay remain unverified. A failure can be a silent screen these routes cannot leave.",
           "evidence": [
             "https://github.com/boburning/pinch64/issues/39#issuecomment-7775388435"
+          ]
+        }
+      ]
+    },
+    {
+      "title": "Smash Remix",
+      "game": "smash-remix",
+      "edition": "2.0.1 (NTSC)",
+      "edition_note": "Smash Remix team, organized by The_Smashfather. Verified standard release based on Super Smash Bros. (USA) revision 0.",
+      "revision": "2.0.1",
+      "region": "NTSC-U",
+      "image": "https://github.com/JSsixtyfour/smashremix/releases/tag/2.0.1",
+      "sha256": "7efec9e0983656bb0219a23c511cd1505a5f84d524e50ad4284dc1c7eb4d1403",
+      "save_board": "SRAM 32 KiB",
+      "observations": [
+        {
+          "id": "smash-remix-201-crateria",
+          "origin": "project",
+          "tested_at": "2026-12-17",
+          "build": "7ed04b6f7df01cca6bb0631b2567fa29396e96fd",
+          "platform": "Linux",
+          "host": "WSL2 Ubuntu 24.04 x86-64, Rust 1.100.1 release, Mesa 25.2.8 lavapipe (LLVM 20.1.2), imported RDRAM",
+          "adapter": "SDL3 control, dummy video and audio, presented-window readback, paraLLEl-RDP Vulkan",
+          "cpu": "Native with reference fallback, native RSP enabled",
+          "rdram_mib": 8,
+          "default_settings": false,
+          "setup": "Cold boot, fresh progress, virtual controller on port 1, no accessories, other ports empty. SDL explicitly enabled the Expansion Pak. Player Auto selected 8 MiB for both images.",
+          "scenario": "Compare startup with the original on the same build and settings. In Remix, finish a one-stock VS match as Bowser against level-3 CPU Wolf on Crateria (page 2).",
+          "level": "Gameplay demonstrated",
+          "outcome": "passed",
+          "result": "Both games reached Mode Select. Both fighters took damage and Wolf won. A fresh-profile replay matched controller polls across 3,553 fields, guest PCM frame count and final presented pixels.",
+          "limits": "No real-time speed, audible output, physical controller, hardware GPU, saving, multiplayer or completion check.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7819909722"
           ]
         }
       ]

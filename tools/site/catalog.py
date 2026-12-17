@@ -72,6 +72,36 @@ def load_catalog(root):
     return manifest, rows
 
 
+# (system, exact DAT SHA-256, archive) -> (normalized SHA-256, existing observation).
+# Verification: https://github.com/boburning/pinch64/issues/39#issuecomment-7819909722
+REVIEWED = {
+    ("24", "6b5a122af8f0d5f3b1124e0d40dbf35d54c0540c8e345a20ea3d638e07695b81", "0351"):
+        ("b7a2db013ff1e0628fec4dd87399eb01ede4a3f185be2e7653ff2e072bf42f6c", "survey-b7a2db013ff1-aee3efa-8mib"),
+}
+
+
+def reviewed_rows(manifest, rows, revisions):
+    """Resolve publication identities without changing the DAT used by private identification."""
+    result = []
+    for row in rows:
+        match = REVIEWED.get((manifest["system_id"], manifest["sha256"], row["id"]))
+        if match:
+            digest, observation = match
+            targets = [r["sha256"] for r in revisions
+                       if any(o["id"] == observation for o in r["observations"])]
+            if not targets:
+                # A partial inventory cannot establish the reviewed association.
+                result.append(row)
+                continue
+            if (row["sha256"] or targets != [digest]
+                    or any(other is not row and (other["sha1"] == row["sha1"] or other["sha256"] == digest)
+                           for other in rows)):
+                raise ValueError(f'Conflicting reviewed identity for archive {row["id"]}')
+            row = dict(row, sha256=digest, reviewed=digest)
+        result.append(row)
+    return result
+
+
 def report(rows, revisions, link):
     """Return publication data separately so inventory hashes and anchors stay stable."""
     indexed = {r["sha256"]: r for r in revisions if r["sha256"] and r["observations"]}
@@ -82,7 +112,8 @@ def report(rows, revisions, link):
     output = io.StringIO(newline="")
     writer = csv.writer(output, lineterminator="\n")
     writer.writerow(["no_intro_name", "evidence", "observations", "record", "archive_id", "parent_id",
-                     "categories", "filename", "size", "serial", "dump_status", "crc", "md5", "sha1", "sha256"])
+                     "categories", "filename", "size", "serial", "dump_status", "crc", "md5", "sha1", "sha256",
+                     "reviewed_sha256"])
     for row in rows:
         digest = row["sha256"]
         revision = indexed.get(digest)
@@ -98,7 +129,7 @@ def report(rows, revisions, link):
         writer.writerow([row["name"], state, len(revision["observations"]) if revision else "",
                          link(revision) if revision else "", row["id"], row["parent"], row["categories"],
                          row["filename"], row["size"], row["serial"], row["status"], row["crc"], row["md5"],
-                         row["sha1"], digest])
+                         row["sha1"], "" if "reviewed" in row else digest, row.get("reviewed", "")])
     totals = dict(archives=len(rows), linked_archives=states[LINKED], no_record=states[ABSENT],
                   pending=states[PENDING], linked_revisions=len(aliases), unlinked_revisions=len(revisions) - len(aliases),
                   linked_observations=sum(len(indexed[key]["observations"]) for key in aliases),
@@ -122,19 +153,23 @@ def changes(before, after, inventory):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("candidate", type=Path, nargs="?", help="unpacked replacement BigEndian DAT")
-    parser.add_argument("--unlinked", action="store_true", help="list public revisions without a direct match")
+    parser.add_argument("--unlinked", action="store_true", help="list public revisions without a confirmed match")
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[2]
     try:
         manifest, rows = load_catalog(root)
         inventory = json.loads((root / "docs/compatibility.json").read_text(encoding="utf-8"))
         revisions = inventory["revisions"]
+        rows = reviewed_rows(manifest, rows, revisions)
         candidate = rows
         if args.candidate:
             data = args.candidate.read_bytes()
             version, candidate = parse_dat(data)
             print(f'{manifest["version"]} -> {version} ({len(rows)} -> {len(candidate)} archives)')
-            print("Candidate SHA-256", hashlib.sha256(data).hexdigest())
+            fingerprint = hashlib.sha256(data).hexdigest()
+            print("Candidate SHA-256", fingerprint)
+            if fingerprint == manifest["sha256"]:
+                candidate = rows
             indexed = {r["sha256"]: r["sha256"] for r in revisions if r["sha256"] and r["observations"]}
             for line in changes(rows, candidate, indexed):
                 print(line)

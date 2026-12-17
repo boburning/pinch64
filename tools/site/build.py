@@ -1287,6 +1287,7 @@ def build_site(root, releases_path, source_revision, output, generated_at=None):
     # Isolated execution and the survey loader both omit this script's directory.
     catalog = runpy.run_path(str(Path(__file__).with_name("catalog.py")))
     manifest, rows = catalog["load_catalog"](root)
+    rows = catalog["reviewed_rows"](manifest, rows, inventory["revisions"])
     totals, aliases, report = catalog["report"](
         rows, inventory["revisions"], lambda r: "https://boburning.github.io/pinch64/#game-" + record_id(r))
     # Only the rendered view gets aliases. Preserve the evidence and its fingerprint.
@@ -1306,7 +1307,7 @@ def build_site(root, releases_path, source_revision, output, generated_at=None):
         "@@CATALOG@@": (
             f'No-Intro {manifest["version"]} lists {totals["archives"]:,} entries including demos, BIOS and aftermarket releases. '
             f'Exact matches to our observations cover {totals["linked_archives"]:,} entries. '
-            f'{totals["no_record"]:,} have no matching record and {totals["pending"]:,} lack a source SHA-256. '
+            f'{totals["no_record"]:,} have no matching record and {totals["pending"]:,} await a confirmed SHA-256. '
             'A match can include a failed test.'
         ),
         "@@REFRESH@@": render_refresh(source_revision, generated_at),
