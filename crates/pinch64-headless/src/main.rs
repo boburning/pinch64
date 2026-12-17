@@ -215,6 +215,12 @@ enum CartridgeAction {
         /// applied to this new file, whatever ended the run.
         #[arg(long, value_name = "FILE", requires = "sd_card")]
         sd_card_out: Option<PathBuf>,
+        /// Record the code the CPU fetches into its instruction cache and the
+        /// cartridge DMA requests into RDRAM, from boot to the end of the run,
+        /// and write them as JSON lines to this new file. Code already cached
+        /// at boot and uncached fetches are not recorded.
+        #[arg(long, value_name = "FILE")]
+        code_record: Option<PathBuf>,
         /// Replay this per-field controller script, in the desktop's
         /// `--input` format, for controllers 1–4. Without it every request
         /// holds controller 1 at rest and ports 2–4 empty. A script that
@@ -433,6 +439,7 @@ fn main() -> ExitCode {
                     input_digest,
                     sd_card,
                     sd_card_out,
+                    code_record,
                     format,
                 } => run::run(&run::RunOptions {
                     image: &image,
@@ -475,6 +482,7 @@ fn main() -> ExitCode {
                     input_digest,
                     sd_card: sd_card.as_deref(),
                     sd_card_out: sd_card_out.as_deref(),
+                    code_record: code_record.as_deref(),
                     format,
                 }),
             };

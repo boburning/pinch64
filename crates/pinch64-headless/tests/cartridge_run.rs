@@ -3302,3 +3302,61 @@ fn a_replay_boots_the_clock_its_recording_names() {
         "{stderr}"
     );
 }
+
+#[test]
+fn the_code_record_names_the_boot_load_and_the_lines_that_ran() {
+    let scratch = Scratch::new("code-record");
+    let rom = scratch.file("green.z64", &green_image());
+    let record = scratch.0.join("code.jsonl");
+    let record_arg = record.to_str().unwrap();
+    let (output, json) = run_json(&rom, &["--fields", "2", "--code-record", record_arg]);
+    assert!(output.status.success(), "{json}");
+    let text = std::fs::read_to_string(&record).unwrap();
+    let entries: Vec<Value> = text
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let ticks: Vec<u64> = entries
+        .iter()
+        .map(|entry| {
+            let body = entry.get("load").or_else(|| entry.get("line")).unwrap();
+            body["ticks"].as_u64().unwrap()
+        })
+        .collect();
+    assert!(ticks.is_sorted(), "{ticks:?}");
+    let loads: Vec<&Value> = entries
+        .iter()
+        .filter_map(|entry| entry.get("load"))
+        .collect();
+    let lines: Vec<&Value> = entries
+        .iter()
+        .filter_map(|entry| entry.get("line"))
+        .collect();
+    // IPL3 copies the payload from the cartridge to RDRAM before jumping to it.
+    assert!(
+        loads
+            .iter()
+            .any(|load| load["dram"] == format!("0x{SEGMENT:08x}").as_str()),
+        "{loads:?}"
+    );
+    assert!(lines.iter().all(|line| {
+        let physical = line["physical"].as_str().unwrap();
+        u32::from_str_radix(&physical[2..], 16).unwrap() % 32 == 0
+            && line["bytes"].as_str().unwrap().len() == 64
+    }));
+    assert_eq!(
+        json["code_record"],
+        serde_json::json!({"lines": lines.len(), "loads": loads.len(), "dropped": 0})
+    );
+    assert!(!lines.is_empty());
+
+    // The record never replaces an earlier one.
+    let (output, json) = run_json(&rom, &["--fields", "1", "--code-record", record_arg]);
+    assert!(!output.status.success(), "{json}");
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("--code-record"),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(std::fs::read_to_string(&record).unwrap(), text);
+}

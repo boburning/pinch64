@@ -109,6 +109,8 @@ pub struct RunOptions<'a> {
     pub sd_card: Option<&'a Path>,
     /// A new file for the SD card image with the guest's writes applied.
     pub sd_card_out: Option<&'a Path>,
+    /// A new file for the fetched code lines and cartridge loads, as JSON lines.
+    pub code_record: Option<&'a Path>,
     pub format: Format,
 }
 
@@ -501,6 +503,9 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     if options.ai_activity {
         session.enable_ai_activity();
     }
+    if options.code_record.is_some() {
+        session.enable_code_record();
+    }
     #[cfg(feature = "native-rsp")]
     let track_rsp = options.rsp_block_stats || options.require_rsp_segment;
     #[cfg(feature = "native-rsp")]
@@ -782,6 +787,15 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         }
     }
 
+    let mut code_record = None;
+    if let Some(path) = options.code_record {
+        let record = session.take_code_record().expect("enabled at boot");
+        match write_code_record(path, &record) {
+            Ok(()) => code_record = Some(record),
+            Err(error) => problems.push(format!("--code-record {}: {error}", path.display())),
+        }
+    }
+
     let pcm_sha256 = lower_hex(&pcm.finalize());
     let eeprom_activity = session.machine().eeprom_activity();
     let save = initial_save.map(|initial_sha256| {
@@ -955,6 +969,14 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                     sha256.as_deref().unwrap_or("unobservable")
                 );
             }
+            if let Some(record) = &code_record {
+                println!(
+                    "Code record {} lines {} loads {} dropped",
+                    record.lines.len(),
+                    record.loads.len(),
+                    record.dropped
+                );
+            }
             println!("State digest {state_digest}");
             #[cfg(feature = "native-rsp")]
             if let Some(stats) = rsp_blocks {
@@ -1082,6 +1104,13 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             });
             if let Some(report) = checkpoint_report {
                 json["roundtrip"] = report;
+            }
+            if let Some(record) = &code_record {
+                json["code_record"] = serde_json::json!({
+                    "lines": record.lines.len(),
+                    "loads": record.loads.len(),
+                    "dropped": record.dropped,
+                });
             }
             if let Some(sha256) = input_sha256 {
                 json["input_sha256"] = sha256.into();
@@ -1284,6 +1313,51 @@ fn save_board(session: &CartridgeSession) -> Option<(&'static str, &[u8])> {
     };
     debug_assert_eq!(session.save(), Some(bytes));
     Some((kind, bytes))
+}
+
+/// One JSON object per line, sorted by guest tick, a load before a fill at
+/// the same tick. Addresses and bytes are lowercase hexadecimal.
+fn write_code_record(path: &Path, record: &pinch64_core::CodeRecord) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut entries: Vec<(u64, serde_json::Value)> = record
+        .loads
+        .iter()
+        .map(|load| {
+            let ticks = load.at.ticks();
+            let json = serde_json::json!({
+                "load": {
+                    "ticks": ticks,
+                    "cartridge": hex32(load.cartridge),
+                    "dram": hex32(load.dram),
+                    "length": load.length,
+                }
+            });
+            (ticks, json)
+        })
+        .chain(record.lines.iter().map(|line| {
+            let ticks = line.at.ticks();
+            let json = serde_json::json!({
+                "line": {
+                    "ticks": ticks,
+                    "physical": hex32(line.physical.0),
+                    "bytes": lower_hex(&line.bytes),
+                }
+            });
+            (ticks, json)
+        }))
+        .collect();
+    // Stable: a load and a fill at the same tick keep the load first.
+    entries.sort_by_key(|&(ticks, _)| ticks);
+    let mut file = std::io::BufWriter::new(
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)?,
+    );
+    for (_, json) in entries {
+        writeln!(file, "{json}")?;
+    }
+    file.flush()
 }
 
 fn write_save(path: &Path, bytes: &[u8]) -> Result<(), String> {

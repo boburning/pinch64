@@ -938,6 +938,14 @@ fails the command even if the new frame is already visible.
 request. It reads RDRAM as the VI, RDP and DMA see it, so dirty CPU data-cache
 lines are not included. The command also prints the machine state digest.
 
+`--code-record FILE` writes the run's observed code as JSON lines, ordered by
+guest ticks: each `load` names a cartridge-to-RDRAM PI DMA (`cartridge`,
+`dram`, `length`) and each `line` is an instruction-cache fill (`physical`
+32-byte line and its `bytes` in hex), once per distinct content. It refuses
+an existing file. The report adds `code_record` counts (`lines`, `loads`,
+`dropped`). Uncached KSEG1 fetches and lines already cached when recording
+starts are not listed. The file can hold game code, so keep it private.
+
 For a scripted gameplay objective with a known RAM witness, add
 `--until-memory PHYSICAL:HEX`. For example, if the scenario's independently
 specified counter occupies four big-endian bytes at physical `0xc00`, wait
