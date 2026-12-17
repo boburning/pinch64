@@ -3545,11 +3545,13 @@ impl Machine {
             return Ok(());
         }
         let layout = self.rdram_map();
-        let load = self
-            .code_observer
-            .as_ref()
-            .and(self.pi.as_ref())
-            .and_then(|pi| pi.requested_cartridge_load(physical, value, self.cpu.time));
+        let load = if self.code_observer.is_some() {
+            self.pi
+                .as_ref()
+                .and_then(|pi| pi.requested_cartridge_load(physical, value, self.cpu.time))
+        } else {
+            None
+        };
         if let (Some(pi), Some(cartridge)) = (self.pi.as_mut(), self.cartridge.as_deref())
             && pi.write_word(
                 physical,
@@ -3564,6 +3566,7 @@ impl Machine {
                 },
             )
         {
+            // Only a write that started a transfer leaves the PI busy.
             if let Some(load) = load.filter(|_| self.pi.as_ref().is_some_and(|pi| !pi.dma_idle()))
                 && let Some(observer) = self.code_observer.as_mut()
             {

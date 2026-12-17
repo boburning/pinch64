@@ -305,3 +305,41 @@ fn the_code_record_names_both_overlay_loads_and_each_version_of_the_line() {
         assert_eq!(plain.take_code_record(), None);
     }
 }
+
+#[test]
+fn the_code_record_ignores_a_length_write_while_the_pi_is_busy() {
+    // Start one transfer, then write PI_WR_LEN again before it finishes.
+    // The second write starts nothing, so only the first is a load.
+    let program = [
+        0x3c0c_a460, // lui t4, $a460 (PI)
+        0x240d_0420, // addiu t5, zero, $0420
+        0xad8d_0000, // sw t5, PI_DRAM_ADDR
+        0x3c04_1000, // lui a0, $1000
+        0x3484_1120, // ori a0, a0, $1120
+        0xad84_0004, // sw a0, PI_CART_ADDR
+        0x240d_001f, // addiu t5, zero, 31
+        0xad8d_000c, // sw t5, PI_WR_LEN: starts a transfer
+        0xad8d_000c, // sw t5, PI_WR_LEN: the PI is still busy
+        0x8d8e_0010, // poll: lw t6, PI_STATUS
+        0x31ce_0003, // andi t6, t6, 3
+        0x15c0_fffd, // bne t6, zero, poll
+        0,
+        0x1000_ffff, // finish: b finish
+        0,
+    ];
+    let start = VirtualAddress(0xffff_ffff_8000_0400);
+    let mut machine = boot_payload_at(&overlays(program.to_vec(), A, B), start);
+    machine.enable_code_record();
+    let report = machine.run(RunRequest {
+        stop_at: Some(VirtualAddress(0xffff_ffff_8000_0434)),
+        ..budget(100_000)
+    });
+    assert_eq!(report.exit, ExecutionExit::ReachedPc);
+    let record = machine.take_code_record().unwrap();
+    let loads: Vec<_> = record
+        .loads
+        .iter()
+        .map(|load| (load.cartridge, load.dram, load.length))
+        .collect();
+    assert_eq!(loads, [(0x1000_1120, 0x420, 32)]);
+}
