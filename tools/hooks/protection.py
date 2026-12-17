@@ -65,28 +65,33 @@ def staging(repo, cwd, args):
     if not cwd.is_relative_to(repo.root):
         return OUTSIDE
     paths = []
-    external = False
+    external = dry_run = False
     all_paths = update = force = literal = False
-    for arg in args:
+    options = iter(args)
+    for arg in options:
         if not literal and arg == "--":
             literal = True
         elif not literal and arg.startswith("-"):
             if arg.startswith("--"):
-                if arg == "--dry-run":
-                    return None
+                if arg in ("--dry-run", "--no-dry-run"):
+                    dry_run = arg == "--dry-run"
                 all_paths |= arg == "--all"
                 update |= arg == "--update"
                 force |= arg == "--force"
-                if arg.startswith("--pathspec-from-file"):
+                if arg == "--pathspec-from-file":
+                    next(options, None)  # The filename itself can be "-n".
+                    external = True
+                elif arg.startswith("--pathspec-from-file="):
                     external = True
             else:
-                if "n" in arg:
-                    return None
+                dry_run |= "n" in arg
                 all_paths |= "A" in arg
                 update |= "u" in arg
                 force |= "f" in arg
         else:
             paths.append(arg)
+    if dry_run:
+        return None
     if external:
         return "Check staging paths from the external pathspec for private inputs."
     if not paths and not (all_paths or update):

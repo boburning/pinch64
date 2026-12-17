@@ -169,11 +169,22 @@ class Verification(Clone):
     def test_ambiguous_completion(self):
         for response in (dict(session_id=321, exit_code=None, metadata={"exit_code": 0}),
                          dict(exitCode=0, metadata={"sessionId": 2}),
+                         dict(session_id=False, exit_code=None),
+                         dict(session_id="", exit_code=None),
+                         dict(session_id={}, exit_code=None),
+                         dict(session_id=4, metadata={"sessionId": 5}),
                          dict(exit_code=0, timedOut="true"),
                          dict(exit_code=None, exitCode=0)):
             self.start()
             self.finish(**response)
             self.assertEqual(self.check()["status"], "unknown")
+            self.finish(exit_code=0)
+            self.assertEqual(self.check()["status"], "unknown")
+        self.start()
+        self.finish(session_id=4)
+        self.finish(session_id=5)
+        self.finish(exit_code=0)
+        self.assertEqual(self.check()["status"], "unknown")
 
     def test_interrupted_completion(self):
         self.start()

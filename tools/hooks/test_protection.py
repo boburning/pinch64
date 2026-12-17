@@ -113,3 +113,14 @@ class Protection(Clone):
         for command in ("echo '>' >|x.sav", "git add --dry-run -A >x.sav",
                         "git add -- --dry-run x.sav", "echo ';' && cp 'x.sav' out"):
             self.assertIn("private inputs", self.advice(command), command)
+
+    def test_dry_run_override_and_pathspec_argument(self):
+        (self.root / "x.sav").touch()
+        (self.root / "-n").write_text("x.sav\n")
+        for args in (["-n", "--no-dry-run", "-A"], ["--dry-run", "--no-dry-run", "x.sav"],
+                     ["--pathspec-from-file", "-n"]):
+            self.assertIn("private inputs", self.advice("git add " + " ".join(args)))
+            self.git("add", *args)
+            self.assertIn("x.sav", self.git("diff", "--cached", "--name-only"))
+            self.git("reset", "-q")
+        self.assertFalse(self.advice("git add --no-dry-run -nA"))

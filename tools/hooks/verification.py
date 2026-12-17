@@ -48,7 +48,7 @@ def category_for(args):
     return None
 
 
-def outcome(response):
+def outcome(response, check):
     if not isinstance(response, dict):
         return "unknown"
     # Some clients send only terminal text. Never parse it as status, even
@@ -64,7 +64,17 @@ def outcome(response):
         return "interrupted"
     if any(flag is not False for flag in flags):
         return "unknown"
-    live = any(item.get(key) is not None for item in fields for key in ("session_id", "sessionId"))
+    sessions = [item[key] for item in fields for key in ("session_id", "sessionId")
+                if key in item]
+    live = any(value is not None for value in sessions)
+    if live:
+        for value in sessions:
+            if not ((type(value) is int and value >= 0) or
+                    (isinstance(value, str) and value.strip())):
+                return "unknown"
+            identity = digest(repr(value).encode())
+            if check.setdefault("process", identity) != identity:
+                return "unknown"
     codes = [item[key] for item in fields for key in ("exit_code", "exitCode")
              if key in item]
     if any(code is not None for code in codes):
@@ -157,7 +167,7 @@ def observe(repo, payload):
                 return
             refresh(repo, obj)
             if check["status"] == "running":
-                result = outcome(payload.get("tool_response"))
+                result = outcome(payload.get("tool_response"), check)
                 if category == "negative control" and result in ("passed", "failed"):
                     result = "inspect expected mismatch"
                 check["status"] = result
