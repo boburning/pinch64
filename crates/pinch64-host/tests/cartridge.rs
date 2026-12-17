@@ -3255,8 +3255,8 @@ mod rendered {
     fn a_playing_ai_buffer_reads_a_fill_over_its_unread_frames() {
         // The AI starts a silent buffer at the framebuffer, then a fill
         // covers it while it plays. The guest records AI_LEN right after
-        // the DP interrupt: every frame the AI reads after that point plays
-        // the fill. The fill joins no deferred output while the AI's unread
+        // the DP interrupt: every frame after that point (AI_LEN rounds up
+        // to eight bytes, so possibly one more) plays the fill. The fill joins no deferred output while the AI's unread
         // frames overlap it.
         const COLOR: u32 = 0x1234_8765;
         const FRAMES: u32 = 1000;
@@ -3301,10 +3301,72 @@ mod rendered {
         // either value; the rest must not see RAM from before the fill.
         let read = (FRAMES - remaining) as usize;
         assert!(read > 0, "the buffer started before the fill completed");
+        assert!(
+            remaining > 0,
+            "the buffer was still playing at the interrupt"
+        );
         assert_eq!(
             played[read..],
             vec![[0x1234, 0x8765_u16 as i16]; FRAMES as usize - read]
         );
+    }
+
+    #[test]
+    fn a_queued_ai_buffer_reads_a_fill_that_completes_before_it_starts() {
+        // A silent buffer plays elsewhere while a second one waits in the
+        // AI's queue at the framebuffer. A fill covers the queued buffer and
+        // completes while the first still plays, so the whole queued buffer
+        // plays the fill. The fill joins no deferred output while the
+        // queued buffer overlaps it.
+        const COLOR: u32 = 0x1234_8765;
+        const ACTIVE: u32 = 0x4000;
+        const ACTIVE_FRAMES: u32 = 200;
+        const QUEUED_FRAMES: u32 = 100;
+        let mut guest = Guest::default();
+        guest.code.push(0x3c08_a450); // lui t0, AI
+        for (offset, value) in [
+            (0x10, PCM_DACRATE),
+            (0x14, 15),
+            (0x08, 1), // AI_CONTROL: DMA on
+            (0x00, ACTIVE),
+            (0x04, 4 * ACTIVE_FRAMES),
+            (0x00, FB),
+            (0x04, 4 * QUEUED_FRAMES),
+        ] {
+            guest.code.extend(store(offset, value));
+        }
+        let mut guest = guest.fill(COLOR);
+        guest.code.extend(WAIT_FOR_DP);
+        guest.code.extend([
+            0x3c08_a450,         // lui t0, AI
+            0x8d09_0004,         // lw t1, AI_LEN(t0)
+            0x3c0a_a000,         // t2 = uncached RDRAM
+            0xad49_0000 | REPLY, // sw t1, REPLY(t2)
+            // Wait for both buffers to end before enabling video.
+            0x8d09_0004, // poll: lw t1, AI_LEN(t0)
+            0x1520_fffe, // bnez t1, poll
+            0,
+        ]);
+        let mut session = guest.video().idle().boot();
+        assert!(session.attach_renderer(Renderer::new().unwrap()));
+        let played: Vec<[i16; 2]> = pcm_fields(&mut session, 2)
+            .into_iter()
+            .flatten()
+            .flat_map(|batch| batch.samples)
+            .collect();
+        // AI_LEN still counted the first buffer at the interrupt.
+        let remaining = session
+            .machine()
+            .observe_bytes(PhysicalAddress(REPLY), 4)
+            .map(|bytes| u32::from_be_bytes(bytes.try_into().unwrap()) / 4)
+            .unwrap();
+        assert!(
+            (1..ACTIVE_FRAMES).contains(&remaining),
+            "{remaining} frames left"
+        );
+        let silent = vec![[0, 0]; ACTIVE_FRAMES as usize];
+        let fill = vec![[0x1234, 0x8765_u16 as i16]; QUEUED_FRAMES as usize];
+        assert_eq!(played, [silent, fill].concat());
     }
 }
 
