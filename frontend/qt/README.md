@@ -18,9 +18,10 @@ device regardless of the Qt scene-graph backend.
 See the [Qt supported configurations](https://doc.qt.io/qt-6.12/supported-platforms.html)
 and [Qt 6.12.1 release announcement](https://www.qt.io/blog/qt-6.12.1-released).
 
-Install the [source-built SDL prerequisites](../../crates/pinch64-desktop/README.md#building)
-and, on Debian/Ubuntu, the OpenGL development files (`libgl-dev`) used by Qt
-SDK discovery, including for the software scene-graph test.
+Install the [source-built SDL prerequisites](../../crates/pinch64-desktop/README.md#building).
+Linux builds use XCB headers (`libxcb1-dev` on Debian/Ubuntu) to handle X11
+keyboard focus. Qt SDK discovery also needs the OpenGL development files
+(`libgl-dev`), including for the software scene-graph test.
 
 From the repository root, set `QtSdk` to the Qt installation prefix and run:
 
@@ -397,9 +398,11 @@ offers Resume, Fullscreen and End session above the keyboard reference. The
 gamepad on controller port 1 can use Back to pause or resume, the D-pad to
 move between actions, and the bottom face button to activate the focused
 action. A menu button held when play resumes must be released before it
-can affect gameplay. Qt
-clears held gameplay input on loss of focus and waits for window activation
-before restoring gameplay focus after the chooser. The
+can affect gameplay. Qt clears held gameplay input on loss of focus and
+waits for window activation before restoring gameplay focus after the
+chooser. On X11 this includes brief switches away and back within Qt's
+focus delay. A key released in another application needs a fresh press
+in the game window. The
 [SDL diagnostic](../../crates/pinch64-desktop/README.md#agent-control) owns its
 existing agent endpoint. See the [evidence and limits](../../docs/TESTING.md#frontend-integration-qualification)
 for the Qt controls, packaging and platform scope.

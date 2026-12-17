@@ -30,6 +30,11 @@
 #include <algorithm>
 #include <limits>
 
+#ifdef Q_OS_LINUX
+#include <QAbstractEventDispatcher>
+#include <xcb/xcb.h>
+#endif
+
 namespace {
 constexpr int UseProfile = 3;
 
@@ -1343,6 +1348,71 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
         QTRY_COMPARE_WITH_TIMEOUT(staged, QStringLiteral("0,31,0"), 15000);
     }
     QTRY_COMPARE_WITH_TIMEOUT(center(window, view), QStringLiteral("0,31,0"), 15000);
+#ifdef Q_OS_LINUX
+    // XCB can deliver FocusOut and FocusIn before Qt announces a change
+    // of focus window. The release over another application never reaches us.
+    auto nativeFocus = [](quint8 type, WId id, quint8 detail) {
+        xcb_focus_out_event_t event{};
+        event.response_type = type;
+        event.event = id;
+        event.detail = detail;
+        qintptr result = 0;
+        return QAbstractEventDispatcher::instance()->filterNativeEvent(
+            QByteArrayLiteral("xcb_generic_event_t"), &event, &result);
+    };
+    const auto id = window->winId();
+    QVERIFY(!nativeFocus(XCB_FOCUS_OUT, id + 1, XCB_NOTIFY_DETAIL_NONLINEAR));
+    QVERIFY(!nativeFocus(XCB_FOCUS_OUT, id, XCB_NOTIFY_DETAIL_POINTER));
+    const auto before = player.fields();
+    QTRY_VERIFY(player.fields() > before + 4);
+    QCOMPARE(center(window, view), QStringLiteral("0,31,0"));
+    QVERIFY(!nativeFocus(XCB_FOCUS_OUT, id, XCB_NOTIFY_DETAIL_NONLINEAR));
+    QVERIFY(!nativeFocus(XCB_FOCUS_IN, id, XCB_NOTIFY_DETAIL_NONLINEAR));
+    QCOMPARE(QGuiApplication::focusWindow(), window);
+    QTRY_COMPARE_WITH_TIMEOUT(center(window, view), QStringLiteral("31,0,0"), 15000);
+
+    // The XCB plugin can drain all the native events before dispatching
+    // the original Qt key press. A new, different key cannot revive it.
+    auto nativePress = [id](quint8 code, quint16 state = 0) {
+        xcb_key_press_event_t event{};
+        event.response_type = XCB_KEY_PRESS;
+        event.event = id;
+        event.detail = code;
+        event.state = state;
+        qintptr result = 0;
+        return QAbstractEventDispatcher::instance()->filterNativeEvent(
+            QByteArrayLiteral("xcb_generic_event_t"), &event, &result);
+    };
+    auto qtPress = [window](bool shift = false) {
+        QKeyEvent press(QEvent::KeyPress, Qt::Key_X, shift ? Qt::ShiftModifier : Qt::NoModifier,
+                        53, 0, shift ? XCB_MOD_MASK_SHIFT : 0);
+        QGuiApplication::sendEvent(window, &press);
+    };
+    QVERIFY(!nativePress(53));
+    QVERIFY(!nativeFocus(XCB_FOCUS_OUT, id, XCB_NOTIFY_DETAIL_NONLINEAR));
+    QVERIFY(!nativeFocus(XCB_FOCUS_IN, id, XCB_NOTIFY_DETAIL_NONLINEAR));
+    QVERIFY(!nativePress(54));
+    qtPress();
+    const auto after = player.fields();
+    QTRY_VERIFY(player.fields() > after + 4);
+    QCOMPARE(center(window, view), QStringLiteral("31,0,0"));
+    // Even the same physical key can have a different meaning on return.
+    // X timestamps can coincide when all events arrive in one millisecond.
+    QVERIFY(!nativePress(53));
+    QVERIFY(!nativeFocus(XCB_FOCUS_OUT, id, XCB_NOTIFY_DETAIL_NONLINEAR));
+    QVERIFY(!nativeFocus(XCB_FOCUS_IN, id, XCB_NOTIFY_DETAIL_NONLINEAR));
+    QVERIFY(!nativePress(53, XCB_MOD_MASK_SHIFT));
+    qtPress();
+    qtPress(true);
+    const auto shifted = player.fields();
+    QTRY_VERIFY(player.fields() > shifted + 4);
+    QCOMPARE(center(window, view), QStringLiteral("31,0,0"));
+    QKeyEvent release(QEvent::KeyRelease, Qt::Key_X, Qt::ShiftModifier, 53, 0, XCB_MOD_MASK_SHIFT);
+    QGuiApplication::sendEvent(window, &release);
+    QVERIFY(!nativePress(53));
+    qtPress();
+    QTRY_COMPARE_WITH_TIMEOUT(center(window, view), QStringLiteral("0,31,0"), 15000);
+#endif
     // Leave the other window mapped after switching back. Closing it during
     // the focus test would also request activation changes from the WM.
     QWindow other;
