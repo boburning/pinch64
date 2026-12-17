@@ -22,6 +22,7 @@ import io
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import tarfile
@@ -54,7 +55,17 @@ SUBMODULE = "third_party/parallel-rdp-standalone"
 REPOSITORY = "https://github.com/boburning/pinch64"
 EXPORT_REPOSITORY = "https://github.com/Themaister/parallel-rdp-standalone"
 PACKAGE_ARGS = ["-p", "pinch64-libretro", "--features", "rdp"]
-CARGO_ARGS = ["--locked", "--release", "--target", TARGET, *PACKAGE_ARGS]
+# On Linux, build line tables for the separate symbols; split_symbols strips
+# the core. With debug information the core depends on the proc-macro crates'
+# paths, so the Linux build names no --target: RUSTFLAGS, and with them the
+# path maps, then reach proc macros and build scripts too. build() checks
+# that the host is the target.
+SYMBOL_ARGS = [] if WINDOWS else [
+    "--config", 'profile.release.debug="line-tables-only"',
+    "--config", 'profile.release.strip="none"',
+]
+TARGET_ARGS = ["--target", TARGET] if WINDOWS else []
+CARGO_ARGS = ["--locked", "--release", *TARGET_ARGS, *PACKAGE_ARGS, *SYMBOL_ARGS]
 
 
 def checkout(repo, commit, dest):
@@ -160,6 +171,8 @@ def build_env(source, target, epoch, environ=os.environ, registry=None):
 
 def build(source, target, epoch, environ=os.environ, registry=None):
     env = build_env(source, target, epoch, environ, registry)
+    if run(["rustc", "--print", "host-tuple"], cwd=source, env=env).strip() != TARGET:
+        raise Failure(f"build on a {TARGET} host")
     offline = ["--offline"] if registry else []
     try:
         subprocess.run(
@@ -170,7 +183,43 @@ def build(source, target, epoch, environ=os.environ, registry=None):
     except subprocess.CalledProcessError as error:
         raise Failure(f"cargo build exited with {error.returncode}") from None
     library = CORE_FILE if WINDOWS else f"lib{CORE}.so"
-    return target / TARGET / "release" / library, env
+    return target.joinpath(*TARGET_ARGS[1:], "release", library), env
+
+
+def split_symbols(library, dest):
+    """On Linux, the stripped core and its separate debug file, which a
+    debugger finds under `.build-id/` by the core's GNU build ID."""
+    found = re.findall(r"Build ID: ([0-9a-f]{40})\b", run(["readelf", "-n", str(library)]))
+    if len(found) != 1:
+        raise Failure("the core needs exactly one GNU build ID")
+    build_id = found[0]
+    dest.mkdir(parents=True)
+    debug = dest / f"{build_id[2:]}.debug"
+    stripped = dest / CORE_FILE
+    run(["objcopy", "--only-keep-debug", str(library), str(debug)])
+    run(["objcopy", "--strip-all", str(library), str(stripped)])
+    return stripped, debug, build_id
+
+
+def symbols_archive(debug, build_id, manifest, work, out):
+    """A zip holding the debug file at `.build-id/xx/rest.debug` and
+    SYMBOLS.json, which ties it to the package's core."""
+    stage_dir = work / "symbols"
+    path = stage_dir / ".build-id" / build_id[:2] / f"{build_id[2:]}.debug"
+    path.parent.mkdir(parents=True)
+    path.write_bytes(debug.read_bytes())
+    record = {
+        "format": "pinch64-libretro-symbols/v1",
+        "commit": manifest["commit"],
+        "target": TARGET,
+        "core": CORE_FILE,
+        "core_sha256": manifest["files"][CORE_FILE],
+        "build_id": build_id,
+        "debug_file": path.relative_to(stage_dir).as_posix(),
+        "debug_sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+    }
+    (stage_dir / "SYMBOLS.json").write_bytes((json.dumps(record, indent=2) + "\n").encode())
+    return archive(stage_dir, out, manifest["source_date_epoch"])
 
 
 def parse_floor(dynamic, symbols):
@@ -200,7 +249,7 @@ def runtime_floor(library):
     )
 
 
-def stage(source, library, env, commit, module_commit, epoch, stage_dir):
+def stage(source, library, env, commit, module_commit, epoch, stage_dir, build_id=None):
     files = {}
 
     def put(name, data):
@@ -296,9 +345,13 @@ def stage(source, library, env, commit, module_commit, epoch, stage_dir):
         "rustflags": "path prefixes mapped to /pinch64, /target and /cargo",
         "c_flags": "path prefixes mapped to /pinch64 and /target",
         "runtime_floor": runtime_floor(library),
+        "build_id": build_id,
         "missing_license_texts": missing,
         "files": dict(sorted(files.items())),
     }
+    if not WINDOWS:
+        manifest["rustflags"] += ", line tables moved to the symbols archive"
+        manifest["c_flags"] += ", -g1 moved to the symbols archive"
     if WINDOWS:
         manifest["rustflags"] += ", lld-link /Brepro /DEBUG:NONE"
         manifest["c_flags"] += ", /EHsc for C++"
@@ -352,10 +405,12 @@ Build the core without the network, using the Rust toolchain that
 uses to apply the pinned paraLLEl-RDP patches:
 
 ```sh
-cargo build {" ".join(["--offline", *CARGO_ARGS])}
+cargo build {shlex.join(["--offline", *CARGO_ARGS])}
 ```
 
-The command names the target of the host that wrote this archive.
+The command names the target of the host that wrote this archive. On Linux
+the package moves the core's debug information into a separate symbols
+archive.
 `tools/package/README.md` describes the reproducible package build and its
 host requirements.
 """.encode()
@@ -471,15 +526,12 @@ def package(repo, commit, epoch, work, out_dir, with_source=False):
     try:
         pinned = checkout(repo, commit, source)
         library, env = build(source, work / "target", epoch)
-        stage_dir = work / "stage"
-        manifest = stage(source, library, env, commit, pinned, epoch, stage_dir)
+        result = finish(source, library, env, commit, pinned, epoch, work, out_dir)
         if with_source:
             vendor(source, env, work / "vendor")
             registry = registry_dir(metadata(source, env, "--offline"))
     finally:
         remove_checkout(repo, source)
-    out = out_dir / f"{CORE}-{commit[:12]}-{PLATFORM}.zip"
-    result = (out, archive(stage_dir, out, epoch), manifest)
     if not with_source:
         return result, None
     root = f"pinch64-{commit[:12]}"
@@ -498,10 +550,26 @@ def package_from_source(source_out, registry, module_commit, commit, epoch, work
     home.mkdir()
     environ = {**os.environ, "CARGO_HOME": str(home), "CARGO_NET_OFFLINE": "true"}
     library, env = build(source, work / "target", epoch, environ, registry)
-    stage_dir = work / "stage"
-    manifest = stage(source, library, env, commit, module_commit, epoch, stage_dir)
-    out = out_dir / f"{CORE}-{commit[:12]}-{PLATFORM}.zip"
-    return out, archive(stage_dir, out, epoch), manifest
+    return finish(source, library, env, commit, module_commit, epoch, work, out_dir)
+
+
+def finish(source, library, env, commit, module_commit, epoch, work, out_dir):
+    """Stage and archive the core. On Linux the core is stripped and its
+    symbols go to a separate archive. Returns the package's path, digest and
+    manifest, and the symbols archive's path and digest or None."""
+    name = f"{CORE}-{commit[:12]}-{PLATFORM}"
+    build_id = symbols = None
+    if not WINDOWS:
+        library, debug, build_id = split_symbols(library, work / "split")
+    manifest = stage(
+        source, library, env, commit, module_commit, epoch, work / "stage", build_id
+    )
+    out = out_dir / f"{name}.zip"
+    digest = archive(work / "stage", out, epoch)
+    if build_id:
+        symbols_out = out_dir / f"{name}-symbols.zip"
+        symbols = (symbols_out, symbols_archive(debug, build_id, manifest, work, symbols_out))
+    return out, digest, manifest, symbols
 
 
 def report(out, digest, manifest):
@@ -550,10 +618,12 @@ def main():
 
     with tempfile.TemporaryDirectory(prefix="pinch64-package-") as tmp:
         work = Path(tmp).resolve() / "a"
-        (out, digest, manifest), source = package(
+        (out, digest, manifest, symbols), source = package(
             repo, commit, epoch, work, out_dir, args.source
         )
         report(out, digest, manifest)
+    if symbols:
+        print(f"{symbols[0]}  sha256 {symbols[1]}  build id {manifest['build_id']}")
     if source:
         print(f"{source[0]}  sha256 {source[1]}")
     if args.verify:
@@ -562,16 +632,18 @@ def main():
             (other / "out").mkdir()
             if source:
                 source_out, _, registry, module_commit = source
-                _, second, _ = package_from_source(
+                _, second, _, second_symbols = package_from_source(
                     source_out, registry, module_commit, commit, epoch,
                     other / "elsewhere/b", other / "out",
                 )
             else:
-                (_, second, _), _ = package(
+                (_, second, _, second_symbols), _ = package(
                     repo, commit, epoch, other / "elsewhere/b", other / "out"
                 )
         if second != digest:
             raise Failure(f"not reproducible: second build sha256 {second}")
+        if symbols and second_symbols[1] != symbols[1]:
+            raise Failure(f"not reproducible: second symbols sha256 {second_symbols[1]}")
         if source:
             print(
                 "verified: an offline build from the source archive in other "

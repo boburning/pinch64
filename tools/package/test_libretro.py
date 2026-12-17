@@ -6,6 +6,9 @@ import hashlib
 import io
 import json
 import os
+import shutil
+import subprocess
+import sys
 import tarfile
 import tempfile
 import unittest
@@ -466,6 +469,72 @@ class RegistryDir(unittest.TestCase):
         ]
         with self.assertRaises(libretro.Failure):
             libretro.registry_dir(packages)
+
+
+@unittest.skipUnless(
+    sys.platform == "linux" and all(shutil.which(t) for t in ("cc", "readelf", "objcopy")),
+    "needs a Linux C compiler and binutils",
+)
+class Symbols(unittest.TestCase):
+    def library(self, tmp, build_id="sha1"):
+        source = Path(tmp) / "core.c"
+        source.write_text("int retro_api_version(void) { return 1; }\n")
+        library = Path(tmp) / "libcore.so"
+        subprocess.run(
+            ["cc", "-shared", "-fPIC", "-g", f"-Wl,--build-id={build_id}", "-o", library, source],
+            check=True,
+        )
+        return library
+
+    def sections(self, path):
+        return subprocess.run(
+            ["readelf", "-SW", path], check=True, text=True, stdout=subprocess.PIPE
+        ).stdout
+
+    def test_split_strips_the_core_and_keeps_its_build_id(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            library = self.library(tmp)
+            stripped, debug, build_id = libretro.split_symbols(library, Path(tmp) / "split")
+            notes = subprocess.run(
+                ["readelf", "-n", stripped], check=True, text=True, stdout=subprocess.PIPE
+            ).stdout
+            self.assertIn(f"Build ID: {build_id}", notes)
+            self.assertEqual(debug.name, build_id[2:] + ".debug")
+            self.assertNotRegex(self.sections(stripped), r"\.debug_|\.symtab")
+            self.assertIn(".debug_line", self.sections(debug))
+            self.assertIn(".symtab", self.sections(debug))
+
+    def test_split_needs_a_build_id(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            library = self.library(tmp, "none")
+            with self.assertRaises(package_inputs.Failure):
+                libretro.split_symbols(library, Path(tmp) / "split")
+
+    def test_symbols_archive_records_the_core(self):
+        build_id = "ab" + "1" * 38
+        manifest = {
+            "commit": "c" * 40,
+            "source_date_epoch": 1700000000,
+            "files": {libretro.CORE_FILE: "d" * 64},
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            debug = Path(tmp) / "debug"
+            debug.write_bytes(b"dwarf")
+            digests = []
+            for name in ("one", "two"):
+                out = Path(tmp) / f"{name}.zip"
+                digests.append(
+                    libretro.symbols_archive(debug, build_id, manifest, Path(tmp) / name, out)
+                )
+            with zipfile.ZipFile(out) as zf:
+                self.assertEqual(
+                    zf.namelist(), [f".build-id/ab/{'1' * 38}.debug", "SYMBOLS.json"]
+                )
+                record = json.loads(zf.read("SYMBOLS.json"))
+        self.assertEqual(digests[0], digests[1])
+        self.assertEqual(record["build_id"], build_id)
+        self.assertEqual(record["core_sha256"], "d" * 64)
+        self.assertEqual(record["debug_sha256"], hashlib.sha256(b"dwarf").hexdigest())
 
 
 if __name__ == "__main__":
