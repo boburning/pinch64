@@ -124,7 +124,13 @@ def retro_run_line(core, debug):
     symbols = {}
     for line in text.splitlines():
         fields = line.split()
-        if len(fields) >= 3 and re.fullmatch(r"[0-9a-fA-F]{4}:[0-9a-fA-F]{8}", fields[0]):
+        # Symbol lines; the section table's lines have a length and a name
+        # where symbols have a name and a 64-bit address.
+        if (
+            len(fields) >= 3
+            and re.fullmatch(r"[0-9a-fA-F]{4}:[0-9a-fA-F]{8}", fields[0])
+            and re.fullmatch(r"[0-9a-fA-F]{16}", fields[2])
+        ):
             symbols.setdefault(fields[1], {})[int(fields[2], 16)] = line.strip()
     for name, rva in exports:
         if base + int(rva, 16) not in symbols.get(name, {}):

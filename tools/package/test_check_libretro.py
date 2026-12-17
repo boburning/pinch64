@@ -19,6 +19,9 @@ MAP = """ pinch64_libretro
 
  Preferred load address is 0000000180000000
 
+ Start         Length     Name                   Class
+ 0001:00000000 0012a000H .text                   CODE
+
   Address         Publics by Value              Rva+Base               Lib:Object
 
  0001:0000c2c0       retro_reset                000000018000d2c0     a.o
