@@ -112,9 +112,11 @@ def build_env(source, target, epoch, environ=os.environ, registry=None):
         f"-ffile-prefix-map={cargo_home}=/cargo",
     ]
     if registry:
-        # rustc and the C compilers apply the last matching prefix, so this
-        # one overrides the checkout's.
-        vendored = f"{source / 'vendor'}=/cargo/registry/src/{registry}"
+        # The last matching prefix wins in rustc and GCC; clang prefers the
+        # longer key. Either way this one overrides the checkout's. The
+        # remainder keeps host separators, as under the Cargo home map.
+        registry_src = os.sep.join(["/cargo", "registry", "src", registry])
+        vendored = f"{source / 'vendor'}={registry_src}"
         rust_maps.append(f"--remap-path-prefix={vendored}")
         c_maps.append(f"-ffile-prefix-map={vendored}")
     if WINDOWS:
@@ -361,7 +363,8 @@ def vendor(source, env, dest):
 
 
 def source_entries(repo, commit, module_commit, vendor_dir):
-    """Every path of the source archive, with its mode and contents."""
+    """Every path of the source archive, with its mode and its contents as
+    bytes or as the file to read them from."""
     entries = {}
 
     def add(path, executable, data):
@@ -385,7 +388,7 @@ def source_entries(repo, commit, module_commit, vendor_dir):
         if path.is_symlink() or not (path.is_file() or path.is_dir()):
             raise Failure(f"{name}: not a regular file")
         if path.is_file():
-            add(name, path.stat().st_mode & 0o111, path.read_bytes())
+            add(name, path.stat().st_mode & 0o111, path)
     add(".cargo/config.toml", False, VENDOR_CONFIG.encode())
     add("SOURCE.md", False, source_note(commit, module_commit))
     return entries
@@ -393,12 +396,14 @@ def source_entries(repo, commit, module_commit, vendor_dir):
 
 def source_archive(entries, root, out, epoch):
     """A gzip tar whose bytes depend only on the entries, `root`, the epoch
-    and the zlib version."""
+    and the Python tarfile, gzip and zlib versions."""
     with open(out, "wb") as f:
         with gzip.GzipFile(filename="", mode="wb", fileobj=f, mtime=epoch) as gz:
             with tarfile.open(fileobj=gz, mode="w", format=tarfile.PAX_FORMAT) as tar:
                 for path in sorted(entries):
                     mode, data = entries[path]
+                    if isinstance(data, Path):
+                        data = data.read_bytes()
                     info = tarfile.TarInfo(f"{root}/{path}")
                     info.mtime = epoch
                     info.mode = mode

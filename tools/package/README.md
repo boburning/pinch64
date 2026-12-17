@@ -236,9 +236,10 @@ does not run a game, initialize Vulkan or check the frontend's save path.
    shows that the archive alone reproduces it.
 
 It prints the archive's SHA-256 and the core's, and with `--source` the
-source archive's. The core's digest is the
-stable identity of a build. The archive's also depends on the zlib version
-and on the tool versions that `MANIFEST.json` records.
+source archive's. The core's digest is the stable identity of a build. The
+archive's also depends on the zlib version and on the tool versions that
+`MANIFEST.json` records. The source archive's also depends on the Python
+version that writes it.
 Exit status is 0 on success, 1 when a step fails or the builds differ, and 2
 for a usage error.
 
@@ -260,7 +261,7 @@ The parsing and archive steps have unit tests:
   the same commit beside it. `THIRD_PARTY.md` only links to the sources.
   Also decide whether to keep separate debug symbols, and add an SBOM if a
   distribution channel needs one. On Dec 17, 2026 the compressed source
-  archive was about 62 MB.
+  archive written on Linux was about 62 MB.
 - On Dec 13, 2026, on Ubuntu 24.04 x86-64 (GCC 13.3.0, binutils 2.42,
   Rust 1.100.1), two builds in different directories were byte-identical
   (core SHA-256 `aaae61d5…87b76b` at `cf52cbc` and later script revisions).

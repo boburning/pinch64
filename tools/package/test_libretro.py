@@ -175,13 +175,29 @@ class BuildEnv(unittest.TestCase):
         env = libretro.build_env(
             Path("/s"), Path("/t"), 7, {"CARGO_HOME": "/c"}, "index.crates.io-0123"
         )
-        maps = env["RUSTFLAGS"].split()
-        # rustc applies the last matching prefix.
-        self.assertEqual(
-            maps[-1],
-            f"--remap-path-prefix={Path('/s/vendor')}=/cargo/registry/src/index.crates.io-0123",
+        registry = os.sep.join(["/cargo", "registry", "src", "index.crates.io-0123"])
+        vendored = f"{Path('/s/vendor')}={registry}"
+        # rustc and GCC apply the last matching prefix.
+        rust = [f for f in env["RUSTFLAGS"].split() if f.startswith("--remap-path-prefix=")]
+        self.assertEqual(rust[-1], f"--remap-path-prefix={vendored}")
+        self.assertEqual(env["CFLAGS"].split()[-1].removeprefix("/clang:"), f"-ffile-prefix-map={vendored}")
+        self.assertIn(f"--remap-path-prefix={Path('/s')}=/pinch64", rust)
+
+    @patch.object(libretro, "WINDOWS", True)
+    @patch.object(libretro.os, "sep", "\\")
+    def test_windows_vendored_crates_keep_the_cargo_home_separators(self):
+        env = libretro.build_env(
+            Path("s"), Path("t"), 7, {"CARGO_HOME": "c"}, "index.crates.io-0123"
         )
-        self.assertIn(f"--remap-path-prefix={Path('/s')}=/pinch64", maps)
+        flags = env["RUSTFLAGS"].split() + env["CFLAGS"].split()
+        self.assertIn(
+            f"--remap-path-prefix={Path('s/vendor')}=/cargo\\registry\\src\\index.crates.io-0123",
+            flags,
+        )
+        self.assertIn(
+            f"/clang:-ffile-prefix-map={Path('s/vendor')}=/cargo\\registry\\src\\index.crates.io-0123",
+            flags,
+        )
 
     def test_refuses_whitespace_in_paths(self):
         with self.assertRaises(libretro.Failure):
@@ -238,7 +254,6 @@ class SourceArchive(unittest.TestCase):
             self.assertTrue(all(m.mtime == 1_700_000_000 for m in members))
             self.assertTrue(all((m.uid, m.gid, m.uname, m.gname) == (0, 0, "", "") for m in members))
             self.assertEqual(tar.extractfile("root/a.txt").read(), b"text")
-
 
     @staticmethod
     def tar(files):
