@@ -2438,9 +2438,11 @@ scenario, and host path. A lower level is useful during development.
 | Playable | A representative session meets its predefined objectives with usable video, sound, input and progress handling, without blocking faults. Record whether stock settings sufficed, the tested modes and the session limits. |
 | Verified through completion | A recorded playthrough reaches the declared ending or completion objective from a specified start, with material issues and settings recorded. This covers the paths played. |
 
-Keep outcome separate from level. Record passed, failed and the first failing
-boundary, unsupported hardware/mode, skipped, timed out, harness error or
-untested as applicable. Record effective defaults and any changes needed for
+Keep outcome separate from level. A failed objective at Boots can mean the
+game started and a later check failed. Diagnose a startup failure only with
+direct evidence of the failing boundary. Record passed, failed and the first
+failing boundary, unsupported hardware/mode, skipped, timed out, harness error
+or untested as applicable. Record effective defaults and any changes needed for
 launch, play, or recovery. A run with a manual workaround can supply useful
 evidence while remaining outside the default-playable cohort. Reaching an
 ending with a blocking failure elsewhere does not qualify that other mode.
@@ -2471,19 +2473,30 @@ with `jq -r '.revisions[] | .title as $t | .observations[] | [$t, .id, .level, .
 Player summaries are optional. A `games` entry gives a title its
 one-sentence `summary`, plain `answer`, `players` checked of `max`, `saving`
 and `ending` states, `before_you_start` items and `platforms` with their
-cited observations. The site derives each player label from those records;
-do not write one. A platform sets `problem: true` for a known problem and
-cites a failed observation. Revisions join it with `game` and name their `edition`, with an
-optional `edition_note`. Each claim lists `sources`: observation IDs of that
-game. Boots, Title/menu and Gameplay demonstrated present as Early test only,
-unless a platform marks a known problem or only failed Boots checks exist.
-Playable needs this table's Playable level on the named platform and edition.
-It covers one player unless more are listed and does not promise the ending.
-A Playable or Verified through completion observation also records its
-displayed `platform`; a Playable one also records whether it used
-`default_settings` (true or false). `players` is required except for
-test programs. A `works` or `with-setting` saving state cites a passed
-observation, and `with-setting` lists the setting under `before_you_start`.
+cited observations. Revisions join a game with `game` and name their
+`edition`, with an optional `edition_note`. Each claim cites observation IDs
+of that game in `sources`. Each platform note covers one revision. Repeat a
+platform name for a different revision, keeping the citations separate.
+Only apply a claim about players, settings, saving or completion where the
+evidence covers the selected edition and setup.
+
+The site derives player labels. Boots, Title/menu and Gameplay demonstrated
+give Early test only unless a reviewer marks a Known problem with
+`problem: true` and cites the matching failure. Playable requires the
+representative session above on the named edition and platform. It covers
+one player unless more are listed and makes no completion claim. Record
+`platform` on Playable and Verified through completion observations and
+`default_settings` (true or false) on Playable. Cite the qualifying run in
+the summary and the answers it supports. Include `players` except for test
+programs. A `works` or `with-setting` saving state cites a passed observation.
+List the required setting under `before_you_start` for `with-setting`.
+
+Review contrary retests and changed defaults in the same PR, including
+failures outside the original citations. Preserve the earlier test date and
+build with the result they support. Narrow the current claim or explain the
+different setup or objective with both records. A comparison link alone
+cannot establish a fix or a regression.
+
 For revisions with only automated survey records, the site generates a
 limited description of the check. For other revisions, write or update the
 summary in the same change. Player judgments require human review. The

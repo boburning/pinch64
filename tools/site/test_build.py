@@ -56,14 +56,11 @@ def summarized(label="early-test", platforms=None):
         "summary": "A one-sentence reason.", "answer": "A plain answer.", "sources": ["case-after"],
         "players": {"checked": 1, "max": 4, "note": "One player.", "sources": ["case-after"]},
         "saving": answer("with-setting"), "ending": answer("not-checked"),
-        "before_you_start": [{"kind": "setting", "title": "Turn it on", "body": "Off by default.", "sources": ["case-before"]}],
+        "before_you_start": [{"kind": "setting", "title": "Turn it on", "body": "Off by default.", "sources": ["case-after"]}],
         "platforms": platforms or [{"name": "Linux", "note": "Automated run.", "sources": ["case-after"]}],
     }]
     if label == "known-problem" and not platforms:
-        data["games"][0]["platforms"][0].update(problem=True, sources=["case-before", "case-after"])
-    if label == "doesnt-start" and not platforms:
-        data["games"][0]["platforms"][0]["sources"] = ["case-before"]
-        data["revisions"][0]["observations"][0]["level"] = "Boots"
+        data["games"][0]["platforms"][0].update(problem=True, sources=["case-before"])
     if label in ("playable", "playable-with-setting", "played-to-end"):
         game = data["games"][0]
         item = second["observations"][0]
@@ -121,7 +118,6 @@ class Evidence(unittest.TestCase):
                 self.assertIn(f'href="#observation-{item["compared_with"]}"', source)
         self.assertIn("Privately held retail cartridge image", source)
         self.assertIn("<dt>Test date</dt><dd>Not recorded</dd>", source)
-        self.assertNotIn(WHEN, source)
 
     def test_real_summaries_trace_to_observations_of_the_same_game(self):
         data = build.validate_inventory(build.read_json(build.ROOT / "docs/compatibility.json"))
@@ -138,7 +134,10 @@ class Evidence(unittest.TestCase):
                 self.assertIn(f'href="#observation-{identifier}"', game)
                 self.assertIn(f'id="observation-{identifier}"', game)
         summary = build.render_compatibility_summary(data, build.read_json(build.ROOT / "site/not-tried.json")["titles"])
-        self.assertIn("No game has earned Playable yet.", summary)
+        count = sum(entry["label"] == "playable" for entry in build.player_entries(data))
+        earned = re.search(r"<strong>(No game|\d+ entr(?:y|ies)) (?:has|have) earned Playable", summary)
+        self.assertIsNotNone(earned)
+        self.assertEqual(0 if earned[1] == "No game" else int(earned[1].split()[0]), count)
 
     def test_revision_duplicates_keep_separate_observations_and_outcomes(self):
         data = inventory()
@@ -188,7 +187,8 @@ class Evidence(unittest.TestCase):
         self.assertNotIn("Highest level", source)
         observations.append(dict(observation("boot", "passed"), level="Boots"))
         source = build.render_compatibility(build.validate_inventory(data))
-        self.assertIn("across all revisions · <strong>Boots</strong>", source)
+        self.assertIn("Recorded level · Boots", source)
+        self.assertNotIn("Highest level", source)
         self.assertIn("Scenario passed", source)
 
     def test_bad_evidence_and_broken_ids_refuse_publication(self):
@@ -247,6 +247,12 @@ class PlayerView(unittest.TestCase):
         self.assertIn("No game has earned Playable yet.", build.render_compatibility_summary(build.validate_inventory(summarized("playable-with-setting"))))
         self.assertIn("No game has earned Playable yet.", build.render_compatibility_summary(build.validate_inventory(summarized("played-to-end"))))
         self.assertIn("1 entry has earned Playable.", build.render_compatibility_summary(build.validate_inventory(summarized("playable"))))
+        data = summarized("playable")
+        other = json.loads(json.dumps(data).replace("authored-fixture", "other-fixture")
+                           .replace("Authored fixture", "Other fixture").replace("case-", "other-"))
+        data["games"].extend(other["games"])
+        data["revisions"].extend(other["revisions"])
+        self.assertIn("2 entries have earned Playable.", build.render_compatibility_summary(build.validate_inventory(data)))
 
     def test_platform_scope_reads_as_a_list(self):
         entry = {"label": "early-test", "platforms": [
@@ -283,16 +289,19 @@ class PlayerView(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "must cite case-end for a reached ending"):
             build.validate_inventory(data)
 
-    def test_only_failed_boots_mean_doesnt_start(self):
-        for level, label in (("Boots", "doesnt-start"), ("Gameplay demonstrated", "early-test"),
-                             (None, "early-test"), ("Title/menu", "early-test")):
-            data = summarized("doesnt-start")
-            data["revisions"][0]["observations"][0]["level"] = level
-            with self.subTest(level=level):
-                self.assertEqual(build.validate_inventory(data)["games"][0]["label"], label)
-        data = summarized("doesnt-start")
-        data["revisions"][0]["observations"][0]["outcome"] = "harness error"
-        self.assertEqual(build.validate_inventory(data)["games"][0]["label"], "early-test")
+    def test_failed_objectives_do_not_diagnose_startup(self):
+        data = build.read_json(build.ROOT / "docs/compatibility.json")
+        known = {item["id"]: item for revision in data["revisions"] for item in revision["observations"]}
+        # These reached game code, then failed checksum and visibility checks.
+        for identifier in ("juicin-ntsc-initialize", "blob-enemy-visibility-8m"):
+            with self.subTest(identifier=identifier):
+                platform = {"name": "Linux", "sources": [identifier]}
+                self.assertEqual(build.derive_platform_label({}, platform, known), "early-test")
+        for outcome in ("failed", "harness error", "timed out", "skipped"):
+            with self.subTest(outcome=outcome):
+                data = summarized(platforms=[{"name": "Linux", "note": "Test.", "sources": ["case-before"]}])
+                data["revisions"][0]["observations"][0].update(level="Boots", outcome=outcome)
+                self.assertEqual(build.validate_inventory(data)["games"][0]["label"], "early-test")
         data = summarized("known-problem")
         data["revisions"][0]["observations"][0]["outcome"] = "skipped"
         with self.assertRaisesRegex(ValueError, "without citing a failed observation"):
@@ -300,10 +309,11 @@ class PlayerView(unittest.TestCase):
 
     def test_a_problem_flag_must_be_newer_than_a_good_result(self):
         data = summarized("playable")
-        data["revisions"][0]["observations"][0]["tested_at"] = "2026-12-01"
-        data["revisions"][1]["observations"][0]["tested_at"] = "2026-12-10"
+        pal = data["revisions"][1]["observations"]
+        pal[0]["tested_at"] = "2026-12-10"
+        pal.append(dict(observation("case-failure"), platform="Linux", tested_at="2026-12-01"))
         platform = data["games"][0]["platforms"][0]
-        platform.update(problem=True, sources=["case-before", "case-after"])
+        platform.update(problem=True, sources=["case-failure", "case-after"])
         with self.assertRaisesRegex(ValueError, "judge it again"):
             build.validate_inventory(copy.deepcopy(data))
         for failure, good, result in (
@@ -314,7 +324,7 @@ class PlayerView(unittest.TestCase):
                 (None, "2026-12-10", "judge it again"),
                 ("2026-12-12", None, "needs tested_at")):
             case = copy.deepcopy(data)
-            case["revisions"][0]["observations"][0]["tested_at"] = failure
+            case["revisions"][1]["observations"][1]["tested_at"] = failure
             case["revisions"][1]["observations"][0]["tested_at"] = good
             with self.subTest(failure=failure, good=good):
                 if result == "known-problem":
@@ -322,6 +332,96 @@ class PlayerView(unittest.TestCase):
                 else:
                     with self.assertRaisesRegex(ValueError, result):
                         build.validate_inventory(case)
+
+    def test_platform_notes_cover_a_single_distinct_edition(self):
+        data = summarized("playable")
+        platforms = data["games"][0]["platforms"]
+        platforms.append({"name": "Linux", "note": "NTSC only.", "problem": True, "sources": ["case-before"]})
+        data["revisions"][0]["observations"][0].update(platform="Linux", tested_at="2026-12-15")
+        game = build.validate_inventory(copy.deepcopy(data))["games"][0]
+        self.assertEqual([p["label"] for p in game["platforms"]], ["playable", "known-problem"])
+        self.assertEqual(game["label"], "playable")
+        platforms[1]["sources"].append("case-after")
+        with self.assertRaisesRegex(ValueError, "split .* by edition"):
+            build.validate_inventory(copy.deepcopy(data))
+        platforms[1]["sources"] = ["case-after"]
+        with self.assertRaisesRegex(ValueError, "twice for the same edition"):
+            build.validate_inventory(data)
+
+    def test_wrong_platform_cannot_supply_a_problem(self):
+        data = summarized("known-problem")
+        data["revisions"][0]["observations"][0]["platform"] = "Windows"
+        with self.assertRaisesRegex(ValueError, "case-before .*'Linux'"):
+            build.validate_inventory(data)
+
+    def test_legacy_evidence_maps_to_only_one_setup(self):
+        data = summarized("playable")
+        data["revisions"][1]["observations"].append(dict(observation("legacy"), compared_with="case-after"))
+        platforms = data["games"][0]["platforms"]
+        platforms.append({"name": "Windows", "note": "Title only.", "sources": ["legacy"]})
+        for _ in range(2):
+            self.assertEqual(build.validate_inventory(copy.deepcopy(data))["games"][0]["label"], "playable")
+            platforms.reverse()
+        platforms[0]["sources"].append("legacy")
+        with self.assertRaisesRegex(ValueError, "cannot use legacy"):
+            build.validate_inventory(data)
+
+    def test_a_failed_recheck_needs_review_even_when_uncited(self):
+        data = summarized("playable")
+        game = data["games"][0]
+        pal = data["revisions"][1]["observations"]
+        pal[0]["tested_at"] = "2026-12-10"
+        failed = dict(observation("failed-recheck"), tested_at="2026-12-11", adapter="Qt", platform="Linux")
+        pal.append(failed)
+        with self.assertRaisesRegex(ValueError, "failed-recheck conflicts with case-after"):
+            build.validate_inventory(copy.deepcopy(data))
+        failed["scenario"] = "Different objective."
+        build.validate_inventory(copy.deepcopy(data))
+        failed["compared_with"] = "case-after"
+        with self.assertRaisesRegex(ValueError, "failed-recheck conflicts with case-after"):
+            build.validate_inventory(copy.deepcopy(data))
+        failed["platform"] = "Windows"
+        build.validate_inventory(copy.deepcopy(data))
+        failed["platform"] = "Linux"
+        game["platforms"][0]["sources"].append("failed-recheck")
+        with self.assertRaisesRegex(ValueError, "failed-recheck conflicts with case-after"):
+            build.validate_inventory(copy.deepcopy(data))
+        game["before_you_start"].append({"kind": "caution", "title": "Different mode",
+                                        "body": "Avoid the second mode.", "sources": ["case-after", "failed-recheck"]})
+        platform = build.validate_inventory(data)["games"][0]["platforms"][0]
+        self.assertEqual(platform["label"], "playable")
+        self.assertEqual(build.platform_evidence(platform, {item["id"]: item for item in pal}), [pal[0]])
+
+    def test_a_survey_cannot_support_player_claims(self):
+        for label in ("playable", "played-to-end"):
+            with self.subTest(label=label):
+                data = json.loads(json.dumps(summarized(label)).replace("case-after", "survey-only"))
+                with self.assertRaisesRegex(ValueError, "survey"):
+                    build.validate_inventory(data)
+        for field in ("players", "saving", "platforms"):
+            with self.subTest(field=field):
+                data = summarized()
+                data["revisions"][1]["observations"].append(dict(observation("survey-test", "passed"), level="Boots"))
+                claim = data["games"][0][field]
+                (claim[0] if field == "platforms" else claim)["sources"] = ["survey-test"]
+                with self.assertRaises(ValueError):
+                    build.validate_inventory(data)
+
+    def test_later_workaround_does_not_resolve_a_failed_default_recheck(self):
+        data = summarized("playable")
+        game = data["games"][0]
+        pal = data["revisions"][1]["observations"]
+        pal[0]["tested_at"] = "2026-12-10"
+        pal.append(dict(pal[0], id="retry", tested_at="2026-12-11", outcome="failed"))
+        pal.append(dict(pal[0], id="workaround", tested_at="2026-12-12", default_settings=False))
+        for part in (game, game["players"], game["saving"], game["platforms"][0]):
+            part["sources"].append("workaround")
+        game["before_you_start"] = [{"kind": "setting", "title": "Use 8 MiB", "body": "Require more memory.",
+                                     "sources": ["workaround"]}]
+        with self.assertRaisesRegex(ValueError, "retry conflicts with case-after"):
+            build.validate_inventory(copy.deepcopy(data))
+        pal[2]["default_settings"] = True
+        self.assertEqual(build.validate_inventory(data)["games"][0]["label"], "playable")
 
     def test_a_good_result_needs_the_summary_to_cite_it(self):
         data = summarized("playable")
@@ -335,12 +435,11 @@ class PlayerView(unittest.TestCase):
             build.validate_inventory(data)
 
     def test_headline_prefers_a_good_result_then_a_problem(self):
-        pick = lambda *labels: build.headline_label([{"label": label} for label in labels])
+        pick = lambda *labels: build.best_label(labels)
         self.assertEqual(pick("known-problem", "playable-with-setting"), "playable-with-setting")
         self.assertEqual(pick("played-to-end", "playable"), "playable")
         self.assertEqual(pick("early-test", "known-problem"), "known-problem")
-        self.assertEqual(pick("doesnt-start", "early-test"), "early-test")
-        self.assertEqual(pick("doesnt-start"), "doesnt-start")
+        self.assertEqual(pick("early-test"), "early-test")
 
     def test_a_qualifying_record_cannot_be_left_unshown(self):
         data = summarized("playable")
@@ -375,8 +474,12 @@ class PlayerView(unittest.TestCase):
                 build.validate_not_tried({"version": 1, "titles": [{"title": title}]}, data)
 
     def test_qualification_needs_a_matching_record(self):
+        data = summarized("playable")
+        del data["revisions"][1]["observations"][0]["platform"]
+        with self.assertRaisesRegex(ValueError, "needs a platform"):
+            build.validate_inventory(data)
         expected = {
-            "platform": (dict(platform="Windows"), "must list case-after under platform 'Windows'"),
+            "platform": (dict(platform="Windows"), "cannot use case-after as evidence for platform 'Linux'"),
             "level": (dict(level="Boots"), "early-test"),
             "outcome": (dict(outcome="failed"), "early-test"),
             "defaults": (dict(default_settings=False), "must cite case-after for the setting"),
@@ -471,6 +574,70 @@ class PlayerView(unittest.TestCase):
         self.assertIn("<strong>Known problem</strong> on Linux", source)
         self.assertIn("Early test only on libretro", source)
 
+    def test_filtered_answers_keep_title_terms_but_never_cross_editions(self):
+        data = summarized(platforms=[
+            {"name": "Linux", "problem": True, "note": "Lost scores.", "sources": ["case-before"]},
+            {"name": "Windows", "note": "Kept scores.", "sources": ["case-after"]},
+        ])
+        first, second = data["revisions"]
+        first.update(edition="Alpha", title="First")
+        second.update(edition="Beta", title="Second")
+        header = build.render_compatibility(build.validate_inventory(data)).split("</summary>")[0]
+        linux, windows = classes(Elements(header).elements, "platform-result")
+        for result, platform, edition, other, label in (
+            (linux, "Linux", "alpha", "beta", "known-problem"),
+            (windows, "Windows", "beta", "alpha", "early-test"),
+        ):
+            self.assertIn("authored fixture", result["data-search"])
+            self.assertIn(edition, result["data-search"])
+            self.assertNotIn(other, result["data-search"])
+            self.assertEqual(result["data-platform"], platform)
+            self.assertEqual(result["data-label"], label)
+        self.assertNotEqual(linux["data-revision"], windows["data-revision"])
+
+    def test_matching_setting_and_date_are_rendered_with_their_own_result(self):
+        data = summarized("playable-with-setting")
+        data["revisions"][1]["observations"][0].update(tested_at="2026-12-10")
+        data["revisions"][0]["observations"][0].update(tested_at="2026-12-11")
+        data["games"][0]["platforms"].append(
+            {"name": "Windows", "problem": True, "note": "Blocked.", "sources": ["case-before"]})
+        source = build.render_compatibility(build.validate_inventory(data))
+        header = source.split("</summary>")[0]
+        windows, linux = header.split('class="platform-result"')[1:]
+        self.assertIn("11 Dec 2026", windows)
+        self.assertNotIn("8 MiB", windows)
+        self.assertIn("10 Dec 2026", linux)
+        self.assertNotIn("11 Dec 2026", linux)
+        self.assertIn("Select 8 MiB.", linux)
+        self.assertIn("Build " + TESTED[:8], linux)
+
+    def test_promotion_preserves_links_and_rejects_ambiguous_aliases(self):
+        data = summarized()
+        raw = copy.deepcopy(data["revisions"])
+        for revision in raw:
+            del revision["game"], revision["edition"]
+        old = {entry["anchor"] for entry in build.player_entries({"revisions": raw})}
+        source = build.render_compatibility(build.validate_inventory(data))
+        ids = [item["id"] for item in classes(Elements(source).elements, "record-revision")]
+        self.assertCountEqual(ids, old)
+        raw[0].update(sha256="a" * 64)
+        raw[1].update(sha256="a" * 8 + "b" * 56, region=raw[0]["region"])
+        with self.assertRaisesRegex(ValueError, "ambiguous revision link"):
+            build.player_entries({"revisions": raw})
+
+    def test_mixed_survey_results_and_twin_names(self):
+        data = inventory()
+        first = data["revisions"][0]
+        first.update(sha256="a" * 64, observations=[dict(observation("survey-a", "passed"), level="Boots"),
+                                                    observation("survey-b")])
+        data["revisions"].append(dict(first, sha256="b" * 64, observations=[observation("survey-c")]))
+        source = build.render_compatibility(build.validate_inventory(data))
+        self.assertIn("Mixed automated results", source)
+        self.assertNotIn("game-answers", source)
+        names = [item["aria-label"] for item in classes(Elements(source).elements, "game-row")]
+        self.assertEqual(len(set(names)), 2)
+        self.assertTrue(all("NTSC" in name and "image" in name for name in names))
+
     def test_invalid_summaries_refuse_publication(self):
         changes = {
             "foreign source": lambda data: data["games"][0]["saving"].update(sources=["elsewhere"]),
@@ -540,7 +707,8 @@ class PlayerView(unittest.TestCase):
 
 class Releases(unittest.TestCase):
     def test_no_releases_is_an_honest_source_build_route(self):
-        source = build.render_downloads(build.public_releases([]))
+        action, source = build.render_downloads(build.public_releases([]))
+        self.assertEqual(action, "Build from source")
         self.assertIn("No public releases", source)
         self.assertIn("frontend/qt/README.md", source)
         self.assertNotIn("/releases/latest", source)
@@ -552,9 +720,11 @@ class Releases(unittest.TestCase):
         preview["assets"].append({"name": "pinch64-source.zip", "label": None})
         preview["assets"].append({"name": "symbols.zip", "label": "Debug symbols"})
         values = build.public_releases([draft, release(), preview])
-        source = build.render_downloads(values)
+        action, source = build.render_downloads(values)
+        self.assertEqual(action, "View downloads")
         self.assertIn("<h3>Stable</h3>", source)
         self.assertIn("<h3>Preview</h3>", source)
+        self.assertLess(source.index("<h3>Stable</h3>"), source.index("<h3>Preview</h3>"))
         self.assertIn("v0.2-preview", source)
         self.assertIn("v0.1.0", source)
         for secret in ("Unannounced", "not-for-publication", "pinch64-source.zip", "symbols.zip"):
@@ -564,18 +734,33 @@ class Releases(unittest.TestCase):
         previous = release("v1", published="2026-12-12T12:00:00Z")
         newer = release("v2", published="2026-12-13T12:00:00Z", packages=False)
         previous["created_at"] = "2026-12-14T12:00:00Z"
-        source = build.render_downloads(build.public_releases([newer, previous]))
-        self.assertIn("Newer release", source)
+        _, source = build.render_downloads(build.public_releases([newer, previous]))
+        self.assertLess(source.index("Newer release"), source.index("/releases/download/"))
         self.assertIn("These downloads belong to v1", source)
         self.assertIn("/releases/download/v1/pinch64-linux.tar.gz", source)
         self.assertNotIn("/releases/download/v2/", source)
+
+    def test_withdrawing_an_asset_only_exposes_still_approved_packages(self):
+        previous = release("v1")
+        latest = release("v2", published="2026-12-14T12:00:00Z")
+        for exposed in ("v2", "v1", None):
+            action, source = build.render_downloads(build.public_releases([previous, latest]))
+            if exposed is None:
+                self.assertEqual(action, "Build from source")
+                self.assertNotIn("/releases/download/", source)
+                self.assertNotIn("download-channel", source)
+            else:
+                self.assertIn(f"/releases/download/{exposed}/", source)
+                self.assertEqual(source.count("/releases/download/"), 1)
+                (latest if exposed == "v2" else previous)["assets"][0]["label"] = None
 
     def test_empty_or_unfinished_package_is_not_downloadable(self):
         for field, value in (("size", 0), ("state", "starter")):
             with self.subTest(field=field):
                 data = release()
                 data["assets"][0][field] = value
-                source = build.render_downloads(build.public_releases([data]))
+                action, source = build.render_downloads(build.public_releases([data]))
+                self.assertEqual(action, "Build from source")
                 self.assertIn("No application downloads are listed", source)
                 self.assertNotIn("/releases/download/", source)
 
@@ -587,7 +772,7 @@ class Releases(unittest.TestCase):
         unfinished["assets"][0]["state"] = "starter"
         for data in (empty, unmarked, unfinished):
             with self.subTest(assets=data["assets"]):
-                source = build.render_downloads(build.public_releases([data]))
+                _, source = build.render_downloads(build.public_releases([data]))
                 links = {attrs.get("href") for tag, attrs in Elements(source).elements if tag == "a"}
                 self.assertIn(f"{build.REPO}/blob/main/frontend/qt/README.md", links)
                 self.assertFalse(any("/releases/download/" in url for url in links))
@@ -622,7 +807,7 @@ class Releases(unittest.TestCase):
                     build.public_releases([data])
         safe = release()
         safe["assets"][0]["label"] = 'Pinch64 package: Linux <img src=x onerror="alert(1)">'
-        source = build.render_downloads(build.public_releases([safe]))
+        _, source = build.render_downloads(build.public_releases([safe]))
         self.assertFalse(any(tag == "img" for tag, attrs in Elements(source).elements))
 
 
@@ -638,11 +823,7 @@ class Publication(unittest.TestCase):
         self.releases_path = Path(self.temporary.name) / "releases.json"
         self.releases_path.write_text("[]", encoding="utf-8")
         (self.root / "site/not-tried.json").write_text('{"version": 1, "titles": [{"title": "Mario Kart 64", "players": 4}]}', encoding="utf-8")
-        (self.root / "site/index.html").write_text(
-            '<!doctype html><html><body data-source="@@SOURCE_REVISION@@">@@DOWNLOADS@@@@COMPATIBILITY_SUMMARY@@'
-            '@@COMPATIBILITY@@@@REFRESH@@</body></html>',
-            encoding="utf-8",
-        )
+        (self.root / "site/index.html").write_bytes((build.ROOT / "site/index.html").read_bytes())
         (self.root / "site/style.css").write_text("body { color: black; }", encoding="utf-8")
         (self.root / "site/app.js").write_text('"use strict";', encoding="utf-8")
         self.output = self.root / "target/public-site"
@@ -652,6 +833,59 @@ class Publication(unittest.TestCase):
 
     def snapshot(self):
         return {path.name: path.read_bytes() for path in self.output.iterdir()}
+
+    def test_inventory_alone_can_promote_the_first_playable_game(self):
+        for label, verdict in (("early-test", "No game has earned Playable yet."),
+                               ("playable", "1 entry has earned Playable.")):
+            self.inventory_path.write_text(json.dumps(summarized(label)), encoding="utf-8")
+            metadata = self.generate()
+            source = self.snapshot()["index.html"].decode()
+            self.assertNotRegex(source, r"@@[A-Z_]+@@")
+            self.assertIn(verdict, source)
+            self.assertIn(f'data-label="{label}"', source)
+            self.assertIn('href="#observation-case-after"', source)
+            self.assertIn('id="observation-case-after"', source)
+            self.assertEqual(metadata["player_entries"], 1)
+            self.assertEqual(metadata["observations"], 2)
+
+    def test_package_label_controls_navigation_and_downloads_together(self):
+        preview = release("v1-preview", preview=True)
+        preview["assets"][0]["label"] = "Pinch64 package: Linux libretro core"
+        for records, action in (([], "Build from source"), ([preview], "View preview"),
+                                ([preview, release()], "View downloads"), ([release(packages=False)], "Build from source")):
+            self.releases_path.write_text(json.dumps(records), encoding="utf-8")
+            self.generate()
+            source = self.snapshot()["index.html"].decode()
+            self.assertIn(f'<a href="#downloads">{action}</a>', source)
+            self.assertIn(f'<h2 id="downloads-heading">{action}</h2>', source)
+            self.assertEqual(source.count(f'href="{build.REPO}/releases"'), 1)
+            if action == "Build from source":
+                self.assertEqual(source.count("frontend/qt/README.md"), 1)
+                self.assertNotIn("/releases/download/", source)
+            elif action == "View preview":
+                self.assertNotIn("<h3>Stable</h3>", source)
+                self.assertIn("Linux libretro core", source)
+                self.assertNotIn("desktop player", source)
+
+    def test_asset_digest_is_optional_but_changes_the_release_snapshot(self):
+        data = release()
+        hashes = set()
+        for digest in (None, "sha256:" + "a" * 64, "sha256:" + "b" * 64):
+            data["assets"][0]["digest"] = digest
+            self.releases_path.write_text(json.dumps([data]), encoding="utf-8")
+            hashes.add(self.generate()["release_snapshot_sha256"])
+            source = self.snapshot()["index.html"].decode()
+            if digest:
+                self.assertIn(f"SHA-256 <code>{digest[7:]}</code>", source)
+            else:
+                self.assertNotIn("SHA-256 <code>", source)
+        self.assertEqual(len(hashes), 3)
+        previous = self.snapshot()
+        data["assets"][0]["digest"] = "sha256:broken"
+        self.releases_path.write_text(json.dumps([data]), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "asset.digest"):
+            self.generate()
+        self.assertEqual(previous, self.snapshot())
 
     def test_reproducible_output_and_literal_tokens_in_evidence(self):
         data = inventory()

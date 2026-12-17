@@ -17,7 +17,7 @@
       <a class="wordmark" href="#top" aria-label="Pinch64 home">Pinch<span>64</span></a>
       <nav aria-label="Main navigation">
         <a href="#compatibility">Compatibility</a>
-        <a href="#downloads">Try Pinch64</a>
+        <a href="#downloads">@@DOWNLOAD_ACTION@@</a>
         <a href="#development">Contribute</a>
         <a href="https://github.com/boburning/pinch64">GitHub</a>
       </nav>
@@ -28,16 +28,16 @@
         <div class="compat-intro">
           <h1 id="intro-heading">Will your game play on Pinch64?</h1>
           <div class="compat-lede">
-            <p class="intro">Pinch64 is a Nintendo 64 emulator<span class="intro-more"> built in Rust, in early development for Windows and Linux</span>.</p>
+            <p class="intro">Nintendo 64 emulator<span class="intro-more"> built in Rust</span>. In early development for Windows and Linux.</p>
             @@COMPATIBILITY_SUMMARY@@
           </div>
         </div>
 
         <form id="compatibility-filters" class="filters" role="search" aria-label="Find a game" hidden>
           <div class="search-field">
-            <label class="visually-hidden" for="game-search">Search by title</label>
+            <label class="visually-hidden" for="game-search">Search by title or edition</label>
             <svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-search"/></svg>
-            <input id="game-search" name="game" type="search" placeholder="Search by title" autocomplete="off" spellcheck="false" enterkeyhint="search" aria-controls="compatibility-records" aria-keyshortcuts="/">
+            <input id="game-search" name="game" type="search" placeholder="Search by title or edition" autocomplete="off" spellcheck="false" enterkeyhint="search" aria-controls="compatibility-records">
           </div>
           <div class="status-field">
             <label for="status-filter">Show</label>
@@ -62,6 +62,7 @@
           <h2 id="filter-empty-heading">No recorded result</h2>
           <p id="filter-empty-text">Try another spelling or a shorter title. A missing result means unknown, not broken.</p>
           <p class="filter-empty-actions">
+            <button id="relax-filters" class="button secondary" type="button" hidden>Search all results for this title</button>
             <button id="empty-clear-filters" class="button secondary" type="button">Show every result</button>
             <a href="https://github.com/boburning/pinch64/issues/new?template=bug_report.yml">Report what happened if you try it</a>
           </p>
@@ -72,10 +73,9 @@
       <section id="downloads" class="downloads-section section" aria-labelledby="downloads-heading">
         <div class="wrap section-columns">
           <div class="section-intro">
-            <h2 id="downloads-heading">Try Pinch64</h2>
-            <p>Find a published package or follow the build guide. Each release carries its own requirements and limitations.</p>
+            <h2 id="downloads-heading">@@DOWNLOAD_ACTION@@</h2>
             <a href="https://github.com/boburning/pinch64/releases">All releases on GitHub</a>
-            <p class="scope-note">Windows and Linux are the first desktop targets. <a href="https://github.com/boburning/pinch64/blob/main/docs/TESTING.md#current-host-verification-scope">Understand the current scope</a></p>
+            <p class="scope-note"><a href="https://github.com/boburning/pinch64/blob/main/docs/TESTING.md#current-host-verification-scope">See which systems have been tested</a></p>
           </div>
           <div class="download-content">
             @@DOWNLOADS@@
@@ -88,7 +88,7 @@
           <div class="section-intro">
             <h2 id="development-heading">Help shape what comes next.</h2>
             <p>The goal is to open a local game and play with sensible defaults, dependable saves, and no required account.</p>
-            <p>The long-term work brings program analysis, recompilation, and native execution onto the same foundation. Follow the <a href="https://github.com/boburning/pinch64/blob/main/docs/PRODUCT_ROADMAP.md">product roadmap</a> and <a href="https://github.com/boburning/pinch64/blob/main/docs/EXECUTION_STRATEGY.md">execution strategy</a>.</p>
+            <p>We’re testing whether translating more game code to run directly on your computer can improve speed while preserving how the game behaves. Follow the <a href="https://github.com/boburning/pinch64/blob/main/docs/PRODUCT_ROADMAP.md">product roadmap</a> and <a href="https://github.com/boburning/pinch64/blob/main/docs/EXECUTION_STRATEGY.md">execution strategy</a>.</p>
           </div>
           <ul class="link-list">
             <li>

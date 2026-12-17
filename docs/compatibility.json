@@ -43,7 +43,7 @@
       "platforms": [
         {
           "name": "Windows",
-          "note": "First star on one build and a successful return on another. A separate attempt ended at Game Over.",
+          "note": "The desktop player reopened a star earned on an earlier build. The long jump ran slightly slow with missing audio samples. A separate attempt ended at Game Over.",
           "sources": [
             "sm64-us-first-star-windows-player",
             "sm64-us-first-star-windows",
@@ -53,7 +53,7 @@
         },
         {
           "name": "Linux",
-          "note": "Automated tests earned the star. A desktop session also reopened that progress.",
+          "note": "Automated runs under WSL2 earned a star. The desktop player reopened it with a warm cache. One cold ZIP launch timed out.",
           "sources": [
             "sm64-us-first-star",
             "sm64-us-first-star-native",
@@ -109,7 +109,7 @@
       "platforms": [
         {
           "name": "Linux",
-          "note": "Automated runs under WSL2 without a window, including the desktop save writer.",
+          "note": "Automated runs under WSL2 started from a mid-game save. A partner change survived a normal exit and restart. The opening chapters are untested.",
           "sources": [
             "paper-mario-us-partner",
             "paper-mario-us-partner-native",
@@ -178,17 +178,17 @@
       "platforms": [
         {
           "name": "Linux",
-          "note": "Desktop app with keyboard input: play, save, close and load. Also a libretro test frontend.",
+          "note": "The desktop player saved the first level to a Controller Pak and reloaded it after restart using keyboard controls. The game can format a damaged Pak.",
           "sources": [
             "free64doom-qt-card",
-            "free64doom-qt-auto-return",
-            "free64doom-manual-card"
+            "free64doom-qt-auto-return"
           ]
         },
         {
           "name": "libretro",
-          "note": "RetroArch 1.20.0: save, exit, reopen and load. One cold run stopped at the slot menu; another restored the level.",
+          "note": "RetroArch 1.20.0 restored the first level from a Controller Pak after confirming the slot. Another run stopped at the slot menu. The game can format a damaged Pak.",
           "sources": [
+            "free64doom-manual-card",
             "free64doom-retroarch-auto"
           ]
         }
@@ -230,7 +230,7 @@
       "platforms": [
         {
           "name": "Linux",
-          "note": "Automated runs without a window. Memory size was chosen by hand, not by Auto.",
+          "note": "Automated runs paused and resumed the first boss fight twice. The volume setting survived a restart. Memory size was selected manually.",
           "sources": [
             "pandemonium-volume-4m",
             "pandemonium-volume-8m",
@@ -275,7 +275,7 @@
       "platforms": [
         {
           "name": "Linux",
-          "note": "Desktop app with keyboard: options, a short arena and pause.",
+          "note": "The desktop player accepted keyboard movement and firing in a short arena test. Pause and resume worked. Reduce Flash stayed on after restart.",
           "sources": [
             "voidstrider-qt-auto-options",
             "voidstrider-qt-arena"
@@ -326,7 +326,7 @@
       "platforms": [
         {
           "name": "Linux",
-          "note": "Automated runs under WSL2, plus the SDL desktop player with keyboard on a virtual display.",
+          "note": "On WSL2, scripted and keyboard input loaded level 2 from an existing Controller Pak and moved through the level. Creating a save is untested.",
           "sources": [
             "doom-64-us-terraformer-native",
             "doom-64-us-terraformer",
@@ -370,7 +370,7 @@
       "platforms": [
         {
           "name": "Linux",
-          "note": "Automated runs under WSL2 without a window.",
+          "note": "A scripted flight under WSL2 covered the opening of Corneria with Expert mode already unlocked. The mission was unfinished.",
           "sources": [
             "star-fox-64-us-expert-native",
             "star-fox-64-us-expert"
@@ -413,7 +413,7 @@
       "platforms": [
         {
           "name": "Linux",
-          "note": "Automated runs under WSL2 without a window.",
+          "note": "A scripted run under WSL2 collected a banana in Magma Castle. The supplied save already unlocked stage selection.",
           "sources": [
             "yoshis-story-us-magma-native",
             "yoshis-story-us-magma"
@@ -456,7 +456,7 @@
       "platforms": [
         {
           "name": "Linux",
-          "note": "Automated runs under WSL2 without a window.",
+          "note": "A scripted run under WSL2 cleared one line. Saving and longer play are untested.",
           "sources": [
             "tetris64-jp-first-line",
             "tetris64-jp-first-line-native"
@@ -499,7 +499,7 @@
       "platforms": [
         {
           "name": "Linux",
-          "note": "Automated runs under WSL2 without a window.",
+          "note": "A scripted run under WSL2 moved the yellow Ranger through part of the first training room and triggered one collision.",
           "sources": [
             "power-rangers-lightspeed-rescue-us-street-native",
             "power-rangers-lightspeed-rescue-us-street"
@@ -543,7 +543,7 @@
       "platforms": [
         {
           "name": "Windows",
-          "note": "The earlier outdoor segment ran at 43% speed. The later route also fell behind. These runs used different settings or routes and cannot establish a speedup.",
+          "note": "The desktop player reopened a save with six rupees. Reloading the eleven-rupee save was untested. Both forest runs were slow, one at 43% speed. The routes differed.",
           "sources": [
             "oot-room",
             "oot-forest",
@@ -615,8 +615,9 @@
         {
           "name": "Linux",
           "problem": true,
-          "note": "Automated runs: restarting showed the recovery prompt with default save timing.",
+          "note": "Four scripted players joined 64Beats and two scored at a time. Default save timing led to a recovery prompt on restart. Buffered writes avoided it.",
           "sources": [
+            "jam-64beats-four-players",
             "jam-restart",
             "jam-recovery-choice",
             "jam-restart-timed",
@@ -625,7 +626,7 @@
         },
         {
           "name": "libretro",
-          "note": "RetroArch 1.20.0: the four-player 64Beats test matched the Linux run. Restarting was not checked there.",
+          "note": "In RetroArch 1.20.0, four scripted players joined 64Beats and two scored at a time. Restarting was not checked.",
           "sources": [
             "jam-64beats-retroarch"
           ]
@@ -682,16 +683,17 @@
         {
           "name": "Linux",
           "problem": true,
-          "note": "Automated runs: a full match completed, but options were lost on restart with default save timing.",
+          "note": "One player finished a match. The Duration setting reverted on restart with default save timing. Buffered writes preserved it.",
           "sources": [
             "strikers-castle-match",
-            "strikers-restart-timed"
+            "strikers-restart-timed",
+            "strikers-restart-buffered"
           ]
         },
         {
           "name": "libretro",
           "problem": true,
-          "note": "libretro core in a test frontend: with one menu input timing the sound stopped and the stadium menu never appeared. A recheck with the same inputs did not repeat it, and the cause is still open.",
+          "note": "The test frontend lost audio and never reached the stadium menu on one run. The same inputs reached it on recheck. The cause remains open.",
           "sources": [
             "strikers-highpri-timeout",
             "strikers-stadium-recheck"
@@ -761,16 +763,24 @@
         {
           "name": "Linux",
           "problem": true,
-          "note": "Desktop app and automated runs: scores not kept with default save timing, kept with buffered writes.",
+          "note": "Default save timing left the score unranked. Choosing “Open buffered” in the desktop player saved it. Back up your save before switching.",
           "sources": [
             "juicin-ntsc-qt-ranked-timed",
-            "juicin-ntsc-qt-ranked-buffered",
-            "juicin-pal-ranked-timed"
+            "juicin-ntsc-qt-ranked-buffered"
+          ]
+        },
+        {
+          "name": "Linux",
+          "problem": true,
+          "note": "Default save timing left the old scores and an invalid checksum. With buffered writes, the new score survived an automated restart. Back up your save first.",
+          "sources": [
+            "juicin-pal-ranked-timed",
+            "juicin-pal-ranked-buffered"
           ]
         },
         {
           "name": "libretro",
-          "note": "PAL edition through a libretro test frontend and RetroArch 1.20.0, with buffered writes: the new score survived a restart. Default timing was not tried there.",
+          "note": "The new score survived a restart with buffered writes in a test frontend and RetroArch 1.20.0. Default timing was not tested.",
           "sources": [
             "juicin-pal-ranked-libretro",
             "juicin-pal-ranked-retroarch"
@@ -825,7 +835,7 @@
         {
           "name": "libretro",
           "problem": true,
-          "note": "libretro core in a test frontend: the same result. Rumble signals reached the frontend.",
+          "note": "After restart, BEST showed 0 instead of 530. A separate run sent rumble signals to the test frontend. Physical feedback is untested.",
           "sources": [
             "superbounce-pak-reload",
             "superbounce-rumble"
@@ -881,7 +891,7 @@
         {
           "name": "Linux",
           "problem": true,
-          "note": "Automated runs without a window.",
+          "note": "An automated run needed the Expansion Pak. At 8 MiB the player could absorb Frost, but the enemies were invisible.",
           "sources": [
             "blob-expansion-4m",
             "blob-frost-8m",
@@ -925,17 +935,29 @@
       "platforms": [
         {
           "name": "Linux",
-          "note": "Automated SDL runs without a window.",
+          "note": "After restart, the automated SDL test read back all files and all 512 bytes matched the expected layout.",
           "sources": [
-            "eepromfs-4k-sdl",
+            "eepromfs-4k-sdl"
+          ]
+        },
+        {
+          "name": "libretro",
+          "note": "In RetroArch 1.20.0 both test cycles finished and all 512 save bytes matched the SDL run. Intermediate reads were unverified.",
+          "sources": [
+            "eepromfs-4k-retroarch"
+          ]
+        },
+        {
+          "name": "Linux",
+          "note": "After restart, the automated SDL test read back all files and all 2,048 bytes matched the expected layout.",
+          "sources": [
             "eepromfs-16k-sdl"
           ]
         },
         {
           "name": "libretro",
-          "note": "RetroArch 1.20.0 with recorded input.",
+          "note": "In RetroArch 1.20.0 both test cycles finished and all 2,048 save bytes matched the SDL run. Intermediate reads were unverified.",
           "sources": [
-            "eepromfs-4k-retroarch",
             "eepromfs-16k-retroarch"
           ]
         }
@@ -975,7 +997,7 @@
       "platforms": [
         {
           "name": "Windows",
-          "note": "The start took 14.85 seconds for 12.94 seconds of game time.",
+          "note": "One driver started Luigi Raceway. The test took 14.85 seconds for 12.94 seconds of game time and missed audio samples. It stopped before lap one ended.",
           "sources": [
             "mk64-us-luigi-raceway-windows-player"
           ]

@@ -131,7 +131,6 @@ LABELS = {
     "played-to-end": ("Played to the end", "Someone finished the game in Pinch64 on the platform shown.", "flag", "good"),
     "early-test": ("Early test only", "Only limited checks are recorded. Open a title for the result.", "flask", "early"),
     "known-problem": ("Known problem", "Someone found a specific problem. Read what it is before you start.", "alert", "warn"),
-    "doesnt-start": ("Doesn’t start", "It did not reach play on the platform shown.", "cross", "bad"),
     "not-tried": ("Not tried yet", "Nobody has recorded a result. That means unknown, not broken.", "dashed", "unknown"),
 }
 SAVING = {
@@ -161,29 +160,80 @@ def sources(value, where, known):
     return value
 
 
-def matches_platform(observation, name):
-    return (observation["outcome"] == "passed" and observation["build"]
-            and observation.get("platform") == name and observation["host"]
-            and observation["adapter"] and "headless" not in observation["adapter"].casefold()
-            and observation["evidence"])
-
-
 QUALIFYING_LEVELS = ("Playable", "Verified through completion")
 
 
+def qualifying_label(item, name):
+    """Only an interactive pass on this platform can support a player claim."""
+    if not (item["level"] in QUALIFYING_LEVELS and item["outcome"] == "passed"
+            and item.get("platform") == name and item["build"] and item["host"] and item["evidence"]
+            and item["adapter"] and "headless" not in item["adapter"].casefold()):
+        return None
+    if item["level"] == "Verified through completion":
+        return "played-to-end"
+    if type(item.get("default_settings")) is not bool:
+        fail(f"{item['id']} must say whether it used default_settings")
+    return "playable" if item["default_settings"] else "playable-with-setting"
+
+
+def platform_evidence(platform, known):
+    """A date for a verdict must come from a run supporting that verdict."""
+    cited = [known[key] for key in platform["sources"]]
+    if platform["label"] == "early-test":
+        return cited
+    if platform["label"] == "known-problem":
+        return [item for item in cited if item["outcome"] == "failed"]
+    return [item for item in cited if qualifying_label(item, platform["name"]) == platform["label"]]
+
+
+def check_rechecks(game, platform, qualifying, observations):
+    """Look beyond the summary for conflicting checks of this edition."""
+    # A new workaround cannot clear a failed recheck of the defaults.
+    def same_claim(a, b):
+        return all(a.get(field) == b.get(field) for field in
+                   ("scenario", "level", "default_settings", "setup", "adapter"))
+
+    for failure in observations:
+        if failure["outcome"] != "failed" or failure["id"].startswith("survey-"):
+            continue
+        key = failure["id"]
+        same_platform = key in platform["sources"] or failure.get("platform") == platform["name"]
+        for item in qualifying:
+            linked = failure.get("compared_with") == item["id"] or item.get("compared_with") == key
+            if not linked and not (same_platform and failure["scenario"] and failure["scenario"] == item["scenario"]):
+                continue
+            if failure.get("tested_at") and any(
+                    good.get("tested_at") and tested_before(failure, good) and same_claim(good, item)
+                    for good in qualifying):
+                continue
+            # A reviewed setting or caution can explain why the two outcomes differ.
+            if key in platform["sources"] and any(
+                    note["kind"] in ("setting", "caution") and key in note["sources"] and item["id"] in note["sources"]
+                    for note in game.get("before_you_start", [])):
+                continue
+            fail(f"{key} conflicts with {item['id']} on {platform['name']}. "
+                 "Review the problem or cite both checks in a setting or caution.")
+
+
 def derive_platform_label(game, platform, known):
-    """Work out one platform's player label from its cited observations.
+    """Work out one edition and platform's label from its cited observations.
 
     Playable and completion results come only from a qualifying observation
     on this platform, which the summary and related answers must cite.
     A known problem is the contributor's judgment: it cites a failed
     observation no older than any qualifying one, so a newer good result
-    forces the flag to be judged again. Order: problem, Playable, Playable
-    with a setting, Played to the end, Doesn't start, Early test only.
+    forces the flag to be judged again. A failed objective after reaching
+    Boots cannot diagnose a startup failure.
     """
     name, cited = platform["name"], [known[item] for item in platform["sources"]]
-    qualifying = [item for item in cited if item["level"] in QUALIFYING_LEVELS and matches_platform(item, name)]
-    for observation in qualifying:
+    qualifying = []
+    labels = set()
+    for observation in cited:
+        label = qualifying_label(observation, name)
+        if not label:
+            continue
+        qualifying.append(observation)
+        labels.add(label)
         identifier = observation["id"]
         if identifier not in game["sources"]:
             fail(f"{game['id']} must cite {identifier} in its summary sources")
@@ -191,9 +241,7 @@ def derive_platform_label(game, platform, known):
             if game["ending"]["state"] != "reached" or identifier not in game["ending"]["sources"]:
                 fail(f"{game['id']} must cite {identifier} for a reached ending")
             continue
-        defaults = observation.get("default_settings")
-        if type(defaults) is not bool:
-            fail(f"{identifier} must say whether it used default_settings")
+        defaults = observation["default_settings"]
         if identifier not in game.get("players", {}).get("sources", []):
             fail(f"{game['id']} must cite {identifier} for players")
         if (identifier not in game["saving"]["sources"]
@@ -213,25 +261,17 @@ def derive_platform_label(game, platform, known):
                                   for item in failures):
             fail(f"{game['id']} marks a problem on {name} older than its newest qualifying record; judge it again")
         return "known-problem"
-    playable = [item for item in qualifying if item["level"] == "Playable"]
-    if any(item["default_settings"] for item in playable):
-        return "playable"
-    if playable:
-        return "playable-with-setting"
     if qualifying:
-        return "played-to-end"
-    if all(item["outcome"] == "failed" and item["level"] == "Boots" for item in cited):
-        return "doesnt-start"
-    return "early-test"
+        check_rechecks(game, platform, qualifying, known.values())
+    return best_label(labels)
 
 
-def headline_label(platforms):
+def best_label(labels):
     """Lead with the best result anywhere, else a known problem, else early checks."""
-    labels = {platform["label"] for platform in platforms}
-    for label in ("playable", "playable-with-setting", "played-to-end", "known-problem", "early-test"):
+    for label in ("playable", "playable-with-setting", "played-to-end", "known-problem"):
         if label in labels:
             return label
-    return "doesnt-start"
+    return "early-test"
 
 
 def validate_games(value, revisions):
@@ -250,6 +290,7 @@ def validate_games(value, revisions):
             fail(f"invalid, reserved or duplicate game ID: {identifier}")
         games[identifier] = game
     owned = {identifier: {} for identifier in games}
+    revision_of = {}
     for index, revision in enumerate(revisions):
         where = f"revision {index + 1}"
         if "game" not in revision:
@@ -263,7 +304,9 @@ def validate_games(value, revisions):
         text(revision.get("edition"), f"{where}.edition")
         if "edition_note" in revision:
             text(revision["edition_note"], f"{where}.edition_note")
-        owned[game].update({item["id"]: item for item in revision["observations"]})
+        for item in revision["observations"]:
+            owned[game][item["id"]] = item
+            revision_of[item["id"]] = index
     for identifier, game in games.items():
         where = f"game {identifier}"
         if not owned[identifier]:
@@ -287,6 +330,8 @@ def validate_games(value, revisions):
                 fail(f"{where}.players.max must be null or at least the checked count")
             text(players.get("note"), f"{where}.players.note")
             sources(players.get("sources"), f"{where}.players", known)
+            if any(key.startswith("survey-") for key in players["sources"]):
+                fail(f"{where}.players cannot use a survey as evidence")
         for key, states in (("saving", SAVING), ("ending", ENDING)):
             answer = record(game.get(key), f"{where}.{key}")
             if answer.get("state") not in states:
@@ -294,7 +339,7 @@ def validate_games(value, revisions):
             text(answer.get("note"), f"{where}.{key}.note")
             sources(answer.get("sources"), f"{where}.{key}", known)
             if answer["state"] in ("works", "with-setting", "reached") and not any(
-                    known[item]["outcome"] == "passed" for item in answer["sources"]):
+                    not item.startswith("survey-") and known[item]["outcome"] == "passed" for item in answer["sources"]):
                 fail(f"{where}.{key} claims {answer['state']} without a passed observation")
         for item in sequence(game.get("before_you_start", []), f"{where}.before_you_start"):
             record(item, f"{where} preparation")
@@ -306,35 +351,47 @@ def validate_games(value, revisions):
         if game["saving"]["state"] == "with-setting" and not any(
                 item["kind"] == "setting" for item in game.get("before_you_start", [])):
             fail(f"{where}.saving needs the setting under before_you_start")
-        names = set()
+        scopes = set()
+        platform_of = {key: item["platform"] for key, item in known.items() if "platform" in item}
         for platform in sequence(game.get("platforms"), f"{where}.platforms"):
             record(platform, f"{where} platform")
             name = text(platform.get("name"), f"{where} platform.name")
-            if name in names:
-                fail(f"{where} lists platform {name!r} twice")
-            names.add(name)
             if "label" in platform:
                 fail(f"{where} platform {name!r} label is derived from the records; remove it")
             if "problem" in platform and platform["problem"] is not True:
                 fail(f"{where} platform {name!r} problem must be true when present")
             text(platform.get("note"), f"{where} platform.note")
-            sources(platform.get("sources"), f"{where} platform {name!r}", known)
-            platform["label"] = derive_platform_label(game, platform, known)
+            keys = sources(platform.get("sources"), f"{where} platform {name!r}", known)
+            index = revision_of[keys[0]]
+            if (name, index) in scopes:
+                fail(f"{where} lists platform {name!r} twice for the same edition")
+            scopes.add((name, index))
+            for key in keys:
+                if revision_of[key] != index:
+                    fail(f"{where} must split {name!r} notes by edition")
+                if key.startswith("survey-") or platform_of.setdefault(key, name) != name:
+                    fail(f"{where} cannot use {key} as evidence for platform {name!r}")
+        # Resolve every legacy citation before checking comparisons, so a link
+        # to another setup cannot disqualify this one based on input order.
+        for platform in game["platforms"]:
+            name = platform["name"]
+            index = revision_of[platform["sources"][0]]
+            edition = {item["id"]: item for item in revisions[index]["observations"]
+                       if platform_of.get(item["id"], name) == name}
+            platform["label"] = derive_platform_label(game, platform, edition)
         if game["ending"]["state"] == "reached" and not any(
-                known[key]["level"] == "Verified through completion"
-                and matches_platform(known[key], platform["name"])
+                qualifying_label(known[key], platform["name"]) == "played-to-end"
                 for platform in game["platforms"]
                 for key in set(game["ending"]["sources"]).intersection(platform["sources"])):
             fail(f"{where} needs verified completion evidence for its ending")
-        if not names:
+        if not scopes:
             fail(f"{where}.platforms must name where it was tried")
         for observation in known.values():
-            if (observation["level"] in QUALIFYING_LEVELS and observation.get("platform")
-                    and matches_platform(observation, observation["platform"])
+            if (observation.get("platform") and qualifying_label(observation, observation["platform"])
                     and not any(observation["id"] in platform["sources"] for platform in game["platforms"]
                                 if platform["name"] == observation["platform"])):
                 fail(f"{where} must list {observation['id']} under platform {observation['platform']!r}")
-        game["label"] = headline_label(game["platforms"])
+        game["label"] = best_label({platform["label"] for platform in game["platforms"]})
     return games
 
 
@@ -379,6 +436,11 @@ def validate_inventory(value):
                 fail(f"{identifier}.build must be an exact commit SHA or null")
             text(observation["level"], f"{identifier}.level", nullable=True)
             text(observation.get("outcome"), f"{identifier}.outcome")
+            if observation["level"] in QUALIFYING_LEVELS and observation["outcome"] == "passed":
+                if identifier.startswith("survey-"):
+                    fail(f"{identifier} cannot supply player qualification from a survey")
+                if "platform" not in observation:
+                    fail(f"{identifier} needs a platform for player qualification")
             memory = observation["rdram_mib"]
             if memory is not None and (type(memory) is not int or memory <= 0):
                 fail(f"{identifier}.rdram_mib must be a positive integer or null")
@@ -402,6 +464,9 @@ def validate_inventory(value):
 
 # Cartridge headers used for search only. Keep every original revision intact.
 SEARCH_ALIASES = {
+    "Super Mario 64": "SM64",
+    "MARIOKART64": "MK64",
+    "The Legend of Zelda: Ocarina of Time": "OoT",
     "GOLDENEYE": "GoldenEye 007",
     "ZELDA MAJORA'S MASK": "The Legend of Zelda: Majora’s Mask",
     "SMASH BROTHERS": "Super Smash Bros.",
@@ -481,7 +546,13 @@ def public_releases(value):
                 asset.get("browser_download_url"), f"download/{tag}/{filename}", f"{where} asset URL"
             )
             if asset["state"] == "uploaded" and asset["size"] > 0:
-                packages.append({"name": filename, "label": display_name, "url": download, "size": asset["size"]})
+                package = {"name": filename, "label": display_name, "url": download, "size": asset["size"]}
+                if asset.get("digest") is not None:
+                    digest = text(asset["digest"], f"{where} asset.digest")
+                    if not digest.startswith("sha256:") or not HASH.fullmatch(digest[7:]):
+                        fail(f"{where} asset.digest must be a SHA-256 digest")
+                    package["sha256"] = digest[7:]
+                packages.append(package)
         releases.append({
             "tag": tag, "name": name or tag, "prerelease": release["prerelease"],
             "published_at": published, "url": url, "packages": packages,
@@ -512,7 +583,6 @@ ICONS = {
     "sliders": '<path d="M1.75 4.5H8m3 0h3.25M1.75 11.5h2m3 0h7.5"/><circle cx="9.5" cy="4.5" r="1.5"/><circle cx="5.25" cy="11.5" r="1.5"/>',
     "flask": '<path d="M5.75 1.75h4.5M6.5 1.75v4.1l-3.6 6.7a1.2 1.2 0 0 0 1.05 1.7h8.1a1.2 1.2 0 0 0 1.05-1.7L9.5 5.85v-4.1M4.6 9.75h6.8"/>',
     "alert": '<path d="M8 2.1 14.4 13.4H1.6Z"/><path d="M8 6.4v3.2M8 11.4v.1"/>',
-    "cross": '<circle cx="8" cy="8" r="6.25"/><path d="m5.75 5.75 4.5 4.5m0-4.5-4.5 4.5"/>',
     "dashed": '<circle cx="8" cy="8" r="6.25" stroke-dasharray="2.45 2.46"/>',
     "minus": '<path d="M4.25 8h7.5"/>',
     "person": '<circle cx="8" cy="5.25" r="2.75"/><path d="M2.75 14.25c.5-2.9 2.6-4.5 5.25-4.5s4.75 1.6 5.25 4.5"/>',
@@ -531,7 +601,6 @@ COUNT_PHRASES = {
     "played-to-end": ("was played to the end", "were played to the end"),
     "early-test": ("has only early checks", "have only early checks"),
     "known-problem": ("has a known problem", "have a known problem"),
-    "doesnt-start": ("doesn’t start", "don’t start"),
 }
 UNSUMMARIZED = "No player summary has been written for this record yet. The recorded observations below are the only description."
 UNTRIED_REASON = "No recorded result yet. Unknown, not broken."
@@ -575,6 +644,17 @@ def series(items):
     return items[0] if len(items) == 1 else ", ".join(items[:-1]) + " and " + items[-1]
 
 
+def record_id(revision):
+    """Keep a survey link even when its image becomes an edition of a reviewed title."""
+    return "record-" + slug(" ".join(filter(None, (
+        revision["title"], revision["region"], revision["revision"] and f"r{revision['revision']}",
+        (revision["sha256"] or "")[:8]))))
+
+
+def last_date(observations):
+    return max((tested_on(item["tested_at"]) for item in observations if item.get("tested_at")), default=None)
+
+
 def player_entries(inventory):
     """Group revisions into player-facing entries, keeping ungrouped revisions separate.
 
@@ -583,8 +663,13 @@ def player_entries(inventory):
     """
     games = {game["id"]: game for game in inventory.get("games", [])}
     entries = {}
-    for index, revision in enumerate(inventory["revisions"]):
-        key = revision.get("game") or f"record-{index + 1}"
+    anchors = set()
+    for revision in inventory["revisions"]:
+        identifier = record_id(revision)
+        if identifier in anchors:
+            fail(f"ambiguous revision link game-{identifier}")
+        anchors.add(identifier)
+        key = revision.get("game") or identifier
         entry = entries.get(key)
         if entry is None:
             game = games.get(key)
@@ -592,15 +677,15 @@ def player_entries(inventory):
                 observations = revision["observations"]
                 summary = UNSUMMARIZED
                 if observations and all(item["id"].startswith("survey-") for item in observations):
-                    summary = ("An automated run reached boot, leaving interactive play unverified."
-                               if any(item["outcome"] == "passed" and item["level"] == "Boots"
-                                      for item in observations)
-                               else "The automated check was inconclusive about play.")
+                    boots = [item["outcome"] == "passed" and item["level"] == "Boots" for item in observations]
+                    if all(boots):
+                        summary = "An automated run reached boot. Play remains unverified."
+                    elif any(boots):
+                        summary = "Mixed automated results. At least one run reached boot. Play remains unverified."
+                    else:
+                        summary = "The automated check was inconclusive about play."
                 game = {
-                    # The content hash keeps the anchor fixed when another dump of the same title is re-dated.
-                    "id": "record-" + slug(" ".join(filter(None, (
-                        revision["title"], revision["region"], revision["revision"] and f"r{revision['revision']}",
-                        (revision["sha256"] or "")[:8])))),
+                    "id": identifier,
                     "title": revision["title"], "kind": None,
                     "label": "early-test",
                     "summary": summary, "answer": summary, "sources": [item["id"] for item in observations],
@@ -620,31 +705,34 @@ def player_entries(inventory):
         if seen[entry["title"], entry["edition_label"]] > 1 and sha:
             entry["edition_label"] += f" · image {sha[:8]}"
     for entry in result:
-        cited = set(entry["sources"])
-        for platform in entry["platforms"]:
-            cited.update(platform["sources"])
-        dates = [tested_on(item["tested_at"]) for revision in entry["revisions"]
-                 for item in revision["observations"] if item["id"] in cited and item.get("tested_at")]
-        entry["last_checked"] = max(dates) if dates else None
+        entry["anchor"] = "game-" + entry["id"]
+        revisions = {item["id"]: rev for rev in entry["revisions"] for item in rev["observations"]}
+        known = {item["id"]: item for rev in entry["revisions"] for item in rev["observations"]}
+        # Validation ties each platform note to one edition. Keep the join out of the source inventory.
+        entry["platforms"] = [
+            dict(place, revision=revisions[place["sources"][0]], supporting=platform_evidence(place, known))
+            for place in entry["platforms"]
+        ]
+        if entry["platforms"]:
+            entry["last_checked"] = last_date(item for place in entry["platforms"]
+                                              if place["label"] == entry["label"] for item in place["supporting"])
+        else:
+            entry["last_checked"] = last_date(known.values())
     order = list(LABELS)
     result.sort(key=lambda entry: (
         order.index(entry["label"]), not entry["summarized"], -(entry["last_checked"] or date.min).toordinal(), fold(entry["title"])
     ))
-    used = set()
-    for entry in result:
-        anchor, suffix = entry["id"], 2
-        while anchor in used:
-            anchor, suffix = f'{entry["id"]}-{suffix}', suffix + 1
-        used.add(anchor)
-        entry["anchor"] = f"game-{anchor}"
     return result
 
 
 def basis(identifiers):
     if not identifiers:
         return ""
-    links = ", ".join(f'<a class="record-id" href="#observation-{escape(item)}">{escape(item)}</a>' for item in identifiers)
-    return f'<p class="basis">Based on {links}.</p>'
+    links = ", ".join(
+        f'<a href="#observation-{escape(item)}" aria-label="Test {index} · {escape(item)}">Test {index}</a>'
+        for index, item in enumerate(identifiers, 1)
+    )
+    return f'<p class="basis">Evidence · {links}</p>'
 
 
 def state(text_value, icon_name, tone, css="answer"):
@@ -676,23 +764,28 @@ def mark(title):
     )
 
 
-def checked_html(last_checked, platforms):
-    when = (f'Checked <time datetime="{last_checked.isoformat()}">{last_checked.day} {last_checked.strftime("%b %Y")}</time>'
-            if last_checked else "No dated check")
-    where = ", ".join(platforms) if platforms else "Platforms not summarized"
-    return f'<span class="game-checked"><span class="checked-date">{when}</span><span class="checked-platforms">{escape(where)}</span></span>'
+def check_date(last_checked):
+    if not last_checked:
+        return "No dated check"
+    return f'Checked <time datetime="{last_checked.isoformat()}">{last_checked.day} {last_checked.strftime("%b %Y")}</time>'
+
+
+def place_name(entry, platform):
+    if len(entry.get("revisions", [])) > 1:
+        return f'{platform["name"]} ({platform["revision"]["edition"]})'
+    return platform["name"]
 
 
 def render_status(entry):
     name, _, symbol, tone = LABELS[entry["label"]]
-    headline = [platform["name"] for platform in entry["platforms"] if platform["label"] == entry["label"]]
+    headline = [place_name(entry, platform) for platform in entry["platforms"] if platform["label"] == entry["label"]]
     others = [platform for platform in entry["platforms"] if platform["label"] != entry["label"]]
     scope = f" on {series(headline)}" if headline else ""
     output = [f'<span class="status" data-tone="{tone}">{icon(symbol)}<span><strong>{escape(name)}</strong>{escape(scope)}</span></span>']
     for platform in others:
         other_name, _, other_symbol, other_tone = LABELS[platform["label"]]
         output.append(f'<span class="status status-other" data-tone="{other_tone}">{icon(other_symbol)}'
-                      f'<span>{escape(other_name)} on {escape(platform["name"])}</span></span>')
+                      f'<span>{escape(other_name)} on {escape(place_name(entry, platform))}</span></span>')
     return "".join(output)
 
 
@@ -701,24 +794,27 @@ def render_row(entry, title_tag, untried_players=None):
     editions = ([entry["edition_label"]] if "edition_label" in entry else
                 [revision.get("edition") or f'{revision["region"] or "Region not recorded"}' for revision in entry["revisions"]])
     meta = f"{kind} · {editions[0]}" if len(editions) == 1 else f"{kind} · {len(editions)} editions" if editions else kind
+    answers = ""
     if entry["label"] == "not-tried":
         players = players_state(None, untried_players)
-        saving, ending = SAVING["not-checked"], ENDING["not-checked"]
+        answers = f'<span class="game-answers">{state(*players)}{state(*SAVING["not-checked"])}{state(*ENDING["not-checked"])}</span>'
         status = state(LABELS["not-tried"][0], "dashed", "unknown", "status")
         checked = '<span class="game-checked"><span class="checked-date">No check recorded</span></span>'
     else:
-        players = players_state(entry.get("players"), None) if entry.get("players") or entry["summarized"] else ("Players not summarized", "dashed", "unknown")
-        saving = SAVING[entry["saving"]["state"]] if entry["saving"] else ("Saving not summarized", "dashed", "unknown")
-        ending = ENDING[entry["ending"]["state"]] if entry["ending"] else ("Ending not summarized", "dashed", "unknown")
         status = render_status(entry)
-        checked = checked_html(entry["last_checked"], [platform["name"] for platform in entry["platforms"]])
+        names = ", ".join(dict.fromkeys(p["name"] for p in entry["platforms"]))
+        where = f'<span class="checked-platforms">{escape(names)}</span>' if names else ""
+        checked = f'<span class="game-checked"><span class="checked-date">{check_date(entry["last_checked"])}</span>{where}</span>'
+        if entry["summarized"]:
+            players = players_state(entry.get("players"))
+            saving, ending = SAVING[entry["saving"]["state"]], ENDING[entry["ending"]["state"]]
+            answers = f'<span class="game-answers">{state(*players)}{state(*saving)}{state(*ending)}</span>'
     return (
         f'{mark(entry["title"])}'
         f'<span class="game-name"><{title_tag} class="game-title">{escape(entry["title"])}</{title_tag}>'
         f'<span class="game-meta"{"" if entry.get("summarized", True) else " data-keep"}>{escape(meta)}</span></span>'
         f'<span class="game-status">{status}<span class="game-reason">{escape(entry["summary"])}</span></span>'
-        f'<span class="game-answers">{state(*players)}{state(*saving)}{state(*ending)}</span>'
-        f'{checked}'
+        f'{answers}{checked}'
     )
 
 
@@ -764,8 +860,9 @@ def render_revision(revision, show_edition):
     meta = [field("Image source", source_html), field("SHA-256", f'<code>{display(revision["sha256"])}</code>'),
             field("Save hardware", display(revision["save_board"]))]
     heading = revision.get("edition") if show_edition and revision.get("edition") else revision["title"]
+    alias = f' id="game-{record_id(revision)}"' if show_edition else ""
     return (
-        f'<section class="record-revision"><h5>{escape(heading)}</h5>'
+        f'<section class="record-revision"{alias}><h5>{escape(heading)}</h5>'
         f'<p class="game-meta">{escape(revision["title"])} · Revision {display(revision["revision"])} · {display(revision["region"])} · '
         f'{plural(len(revision["observations"]), "recorded observation")}</p>'
         f'<dl class="record-fields game-identity">{"".join(meta)}</dl>'
@@ -827,7 +924,11 @@ def render_history(entry):
 
 
 def render_game_body(entry):
-    output = [f'<p class="game-answer">{escape(entry["answer"])}</p>', basis(entry["sources"])]
+    output = []
+    if entry["summarized"]:
+        output.extend(['<h4 class="all-tests" hidden>All tests for this title</h4>',
+                       f'<p class="game-answer">{escape(entry["answer"])}</p>'])
+    output.append(basis(entry["sources"]))
     if entry.get("before_you_start"):
         items = "".join(
             f'<li data-kind="{escape(item["kind"])}">{icon(PREPARATION[item["kind"]])}<div>'
@@ -851,9 +952,9 @@ def render_game_body(entry):
         )
         output.append(f'<div class="game-part"><h4>What was checked</h4><dl class="checked-list">{checked}</dl></div>')
         places = "".join(
-            f'<li><span class="where-name">{escape(platform["name"])}</span>'
+            f'<li><span class="where-name">{escape(place_name(entry, platform))}</span>'
             f'{state(LABELS[platform["label"]][0], LABELS[platform["label"]][2], LABELS[platform["label"]][3], "status")}'
-            f'<p>{escape(platform["note"])}</p>{basis(platform["sources"])}</li>'
+            f'<p>{escape(platform["note"])}</p><p>{supporting_check(platform)}</p>{basis(platform["sources"])}</li>'
             for platform in entry["platforms"]
         )
         editions = "".join(
@@ -878,22 +979,62 @@ def render_game_body(entry):
     return "".join(output)
 
 
-def search_text(entry):
-    parts = [entry["title"], KINDS.get(entry.get("kind"), ""), LABELS[entry["label"]][0]]
-    parts += [platform["name"] for platform in entry.get("platforms", [])]
-    for revision in entry.get("revisions", []):
-        parts += [revision["title"], SEARCH_ALIASES.get(revision["title"]), revision.get("edition") or "", revision["revision"] or "", revision["region"] or ""]
+def search_text(entry, revision=None):
+    """Keep common title terms separate from one edition's identity."""
+    parts = [entry["title"], SEARCH_ALIASES.get(entry["title"])]
+    if revision is None and not entry.get("summarized", True):
+        revision = entry["revisions"][0]
+    if revision:
+        parts += [revision["title"], SEARCH_ALIASES.get(revision["title"]), revision.get("edition"),
+                  revision["revision"], revision["region"]]
     return " ".join(dict.fromkeys(fold(part) for part in parts if part))
 
 
+def supporting_check(place):
+    evidence = place["supporting"]
+    when = last_date(evidence)
+    builds = {item["build"] for item in evidence if item["build"] and
+              (not when or item.get("tested_at") and tested_on(item["tested_at"]) == when)}
+    suffix = f" · Build {next(iter(builds))[:8]}" if len(builds) == 1 else ""
+    return check_date(when) + suffix
+
+
+def render_matches(entry):
+    """Render each review with the search terms for its own edition."""
+    rows = []
+    for revision in entry["revisions"]:
+        identity = f'data-search="{escape(search_text(entry, revision))}" data-revision="game-{record_id(revision)}"'
+        places = [place for place in entry["platforms"] if place["revision"] is revision]
+        if not places:
+            rows.append(f'<span class="platform-result" {identity}>{escape(revision["edition"])} · No platform summary.</span>')
+        for place in places:
+            name, _, symbol, tone = LABELS[place["label"]]
+            title = f'{name} on {place["name"]} · {revision["edition"]}'
+            details = [place["note"]]
+            if place["label"] == "playable-with-setting":
+                ids = {item["id"] for item in place["supporting"]}
+                details.extend(step["body"] for step in entry["before_you_start"]
+                               if step["kind"] == "setting" and ids.intersection(step["sources"]))
+            rows.append(
+                f'<span class="platform-result" {identity} data-platform="{escape(place["name"])}" '
+                f'data-label="{place["label"]}" data-name="{escape(name)}">{state(title, symbol, tone, "status")}'
+                f'<span class="game-reason">{escape(" ".join(details))}</span>'
+                f'<span class="checked-date">{supporting_check(place)}</span></span>'
+            )
+    return f'<span class="matched-results" hidden>{"".join(rows)}</span>'
+
+
 def render_entry(entry):
-    verdicts = [f'{LABELS[item["label"]][0]} on {item["name"]}' for item in entry["platforms"]]
-    name = escape(entry["title"] + " · " + (", ".join(verdicts) or LABELS[entry["label"]][0]))
-    platforms = {item["name"]: item["label"] for item in entry["platforms"]}
+    verdicts = [f'{LABELS[item["label"]][0]} on {place_name(entry, item)}' for item in entry["platforms"]]
+    title = entry["title"]
+    if "edition_label" in entry:
+        title += " · " + entry["edition_label"]
+    name = escape(title + " · " + (", ".join(verdicts) or LABELS[entry["label"]][0]))
+    css = "game" if entry["summarized"] else "game game-survey"
     return (
-        f'<li class="game" id="{escape(entry["anchor"])}" data-label="{entry["label"]}" data-platforms="{escape(json.dumps(platforms))}" data-search="{escape(search_text(entry))}">'
+        f'<li class="{css}" id="{escape(entry["anchor"])}" data-label="{entry["label"]}" data-search="{escape(search_text(entry))}">'
         f'<details class="game-details"><summary class="game-row" aria-label="{name}">{render_row(entry, "h3")}'
-        f'{icon("chevron", "icon chevron")}</summary>'
+        f'{render_matches(entry) if entry["summarized"] else ""}{icon("chevron", "icon chevron")}</summary>'
         f'<div class="game-body">{render_game_body(entry)}</div></details></li>'
     )
 
@@ -955,7 +1096,9 @@ def render_compatibility_summary(inventory, not_tried=()):
 
 def render_compatibility(inventory, not_tried=()):
     entries = player_entries(inventory)
-    untried = untried_entries(not_tried, {entry["anchor"] for entry in entries})
+    used = {entry["anchor"] for entry in entries}
+    used.update("game-" + record_id(revision) for revision in inventory["revisions"])
+    untried = untried_entries(not_tried, used)
     output = [
         '<div class="list-columns" aria-hidden="true"><span></span><span>Game</span><span>Status and why</span>'
         '<span>Players</span><span>Saving</span><span>Reaching the end</span><span>Last check</span><span></span></div>'
@@ -981,51 +1124,44 @@ def render_compatibility(inventory, not_tried=()):
         )
     if len(output) == 1:
         output.append('<p class="compatibility-empty">No compatibility results have been published yet.</p>')
-    revisions = inventory["revisions"]
-    passed = {item["level"] for revision in revisions for item in revision["observations"]
-              if item["outcome"] == "passed"}
-    for level in ("Verified through completion", "Playable", "Gameplay demonstrated", "Title/menu", "Boots"):
-        if level in passed:
-            output.append(f'<p>Highest level on a passed scenario across all revisions · <strong>{level}</strong></p>')
-            break
     return "\n".join(output)
 
 
 def render_downloads(releases):
-    if not releases:
-        return (
-            '<div class="download-empty"><h3>Build from source</h3>'
-            '<p>No public releases have been published. The current build instructions describe the development player and its requirements.</p>'
-            f'{link(f"{REPO}/blob/main/frontend/qt/README.md", "Build the desktop player", "button")}'
-            f' {link(f"{REPO}/releases", "View releases")}</div>'
-        )
+    """Choose the opening action and downloads together from newest-first public releases."""
     output = []
     for preview, title in ((False, "Stable"), (True, "Preview")):
         channel = [release for release in releases if release["prerelease"] == preview]
-        output.append(f'<article class="download-channel"><h3>{title}</h3>')
-        if not channel:
-            output.append(f'<p>No {title.lower()} releases have been published.</p></article>')
+        selected = next((release for release in channel if release["packages"]), None)
+        if not selected:
             continue
+        if not output:
+            action = "View preview" if preview else "View downloads"
+        output.append(f'<article class="download-channel"><h3>{title}</h3>')
         latest = channel[0]
-        selected = next((release for release in channel if release["packages"]), latest)
-        output.append(f'<p class="release-title">{link(selected["url"], selected["name"])}</p>')
+        if selected is not latest:
+            output.append(
+                f'<p class="release-followup">Newer release {link(latest["url"], latest["tag"])} has no listed application packages. '
+                f'These downloads belong to {escape(selected["tag"])}.</p>'
+            )
+        output.append(f'<p class="release-title">{link(selected["url"], "Release notes for " + selected["name"])}</p>')
         published = timestamp(selected["published_at"], "published_at").strftime("%Y-%m-%d")
         output.append(f'<p class="release-meta">{escape(selected["tag"])} · Published <time datetime="{escape(selected["published_at"])}">{published}</time></p>')
-        if selected["packages"]:
-            output.append('<ul class="download-assets">')
-            for package in selected["packages"]:
-                size = f'{package["size"] / (1024 * 1024):.1f} MiB' if package["size"] >= 1024 * 1024 else f'{package["size"]:,} bytes'
-                output.append(f'<li>{link(package["url"], package["label"], "button")}<span class="asset-meta"><code>{escape(package["name"])}</code> · {size}</span></li>')
-            output.append('</ul><p>Read the release notes for tested platforms, setup and limitations.</p>')
-        else:
-            output.append(
-                '<p>No application downloads are listed for this channel yet. See the release notes or '
-                f'{link(f"{REPO}/blob/main/frontend/qt/README.md", "build from source")}.</p>'
-            )
-        if selected is not latest:
-            output.append(f'<p class="release-followup">Newer release {link(latest["url"], latest["tag"])} has no listed application packages. These downloads belong to {escape(selected["tag"])}.</p>')
-        output.append('</article>')
-    return "\n".join(output)
+        output.append('<p>Check the release notes for requirements, setup and limitations.</p><ul class="download-assets">')
+        for package in selected["packages"]:
+            size = f'{package["size"] / (1024 * 1024):.1f} MiB' if package["size"] >= 1024 * 1024 else f'{package["size"]:,} bytes'
+            output.append(f'<li>{link(package["url"], package["label"], "button")}<span class="asset-meta"><code>{escape(package["name"])}</code> · {size}</span>')
+            if "sha256" in package:
+                output.append(f'<span class="asset-meta">SHA-256 <code>{package["sha256"]}</code></span>')
+            output.append('</li>')
+        output.append('</ul></article>')
+    if output:
+        return action, "\n".join(output)
+    message = "No application downloads are listed." if releases else "No public releases have been published."
+    return "Build from source", (
+        f'<div class="download-empty"><p>{message} The build guide covers setup and requirements.</p>'
+        f'{link(f"{REPO}/blob/main/frontend/qt/README.md", "Build the desktop player", "button")}</div>'
+    )
 
 
 def render_refresh(source_revision, generated_at):
@@ -1082,9 +1218,11 @@ def build_site(root, releases_path, source_revision, output, generated_at=None):
     inventory = validate_inventory(read_json(root / "docs" / "compatibility.json"))
     not_tried = validate_not_tried(read_json(root / "site" / "not-tried.json"), inventory)
     releases = public_releases(read_json(releases_path))
+    action, downloads = render_downloads(releases)
     template = (root / "site" / "index.html").read_text(encoding="utf-8")
     replacements = {
-        "@@DOWNLOADS@@": render_downloads(releases),
+        "@@DOWNLOAD_ACTION@@": action,
+        "@@DOWNLOADS@@": downloads,
         "@@COMPATIBILITY_SUMMARY@@": render_compatibility_summary(inventory, not_tried),
         "@@COMPATIBILITY@@": render_compatibility(inventory, not_tried),
         "@@REFRESH@@": render_refresh(source_revision, generated_at),

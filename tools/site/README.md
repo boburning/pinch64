@@ -1,119 +1,99 @@
 # Public site
 
-[The public site](https://boburning.github.io/pinch64/) presents the project,
-published application downloads and recorded compatibility evidence. The
-[owner-authorized scope](https://github.com/boburning/pinch64/issues/1101) is
-automatic documentation-site publication. Software release acceptance and
-publication keep their existing requirements.
+[The public site](https://boburning.github.io/pinch64/) publishes compatibility
+evidence and links to approved packages. [#1101](https://github.com/boburning/pinch64/issues/1101)
+authorizes automatic documentation deployment. Software publication stays
+with the release owner.
 
 ## Delivery ownership
 
 The [product roadmap](../../docs/PRODUCT_ROADMAP.md#public-presence-and-release-delivery)
-owns the sequence and triggers for future site work. M5-02
-[#39](https://github.com/boburning/pinch64/issues/39) owns compatibility evidence
-and release-scope traceability. M5-05
-[#41](https://github.com/boburning/pinch64/issues/41) owns the public release
-handoff: check package/channel presentation, release guidance and refresh using
-the procedure below. M4-09 [#370](https://github.com/boburning/pinch64/issues/370)
-owns the standalone journey that the guidance describes. Keep site defects and
-remaining presentation checks bounded under their own acceptance; #1101 records
-the initial delivery. Publishing failures need repair, independently of emulator
-qualification. Website enhancements add no beta prerequisite.
+owns the triggers for future work. M5-02 [#39](https://github.com/boburning/pinch64/issues/39)
+owns evidence and release traceability. [#1242](https://github.com/boburning/pinch64/issues/1242)
+tracks presentation checks. M5-05 [#41](https://github.com/boburning/pinch64/issues/41)
+owns release handoff using M4-09 [#370](https://github.com/boburning/pinch64/issues/370)'s
+installed player journey. Site improvements add no beta prerequisite.
 
 ## Sources and evidence
 
-- `site/index.html` owns the short introduction and navigation. Its layout
-  inherits the public Qt theme roles; it uses a text title and no private art.
-- `docs/compatibility.json` owns observations and their player summaries.
-  Generation preserves game revision, content identity, tested build, host,
-  scenario, result, limitations and evidence. A revision entry is not a count
-  of compatible games. Multiple observations remain separate, including
-  failures and older results.
-- The compatibility view groups titles by player label: Playable, Playable
-  with a setting, Played to the end, Early test only, Known problem, Doesn't
-  start and Not tried yet. Each heading states the label's promise. Each title
-  shows its status, a one-sentence reason, players checked, saving, reaching
-  the end, the last dated check and the platforms tried. It opens to the plain
-  answer, setup, platform and edition results, and every observation. The
-  opening sentence states from the labels whether any game is Playable.
-  Unattended surveys get a limited description and links to their records.
-  Other entries need a reviewed summary. A summarized game's History lists
-  its dated checks newest first, each with its observation ID. Where a check's
-  `compared_with` on the same edition passed while it failed, or the
-  reverse, the line links that check; the reader judges whether the
-  objectives match. Undated checks are counted, not placed. The platform filter uses only
-  named platform results and keeps the other platforms visible for context.
-- The generator derives every label from cited observations; an authored
-  `label` is refused. Per platform, in order: `problem: true` with a cited
-  failed observation gives Known problem; a qualifying Playable observation
-  gives Playable, or Playable with a setting when `default_settings` is
-  false; a qualifying completion observation gives Played to the end; only
-  failed Boots observations give Doesn't start; anything else is Early test
-  only. The headline is Playable, then Playable with a setting, then Played
-  to the end on any platform, else Known problem, else Early test only, else
-  Doesn't start. A qualifying observation must be cited by the summary and
-  every answer it supports, or the build stops. A problem flag must cite a
-  failure no older than the newest qualifying observation on that platform,
-  so a newer good result forces the flag to be judged again. Both records
-  then need `tested_at`; times are compared when both have one, otherwise
-  dates.
-- Playable requires a passed Playable observation with a build, evidence,
-  host and interactive adapter. Set its `platform` to the displayed platform
-  and `default_settings` to true for defaults or false for an explicit
-  setting. Cite that same ID for the players, save and any required setting.
-  Cite a passed Verified through completion observation, with its `platform`, for an ending.
-  An ending does not establish playable speed. Review the referenced
-  session, sound, edition and limits before publishing.
-- `site/not-tried.json` lists well-known titles without a record. They appear
-  under Not tried yet, which means unknown, not broken. The generator refuses
-  a listed title that has a record. Remove a title in the change that adds it
-  to the inventory.
-- GitHub Releases owns release dates, channels and uploaded package assets.
-  Source archives, tags alone and draft releases do not establish downloads.
-- Issues and Project #3 own current work. The site links to them directly;
-  issue status-request labels are not a second status source.
-- Existing repository guides own build instructions, plans and contracts.
-  The site links to those guides without maintaining another documentation copy.
+Record a retest once in the PR that establishes it. The generator rebuilds
+the page, counts, labels, links and dated history from those inputs.
 
-The displayed refresh time describes the successful publication snapshot. The
-source revision identifies the repository contents used to generate it. Each
-observation retains its own tested build and evidence level. The page shows
-an observation’s `tested_at` date when recorded. It leaves missing dates
-unreported instead of inferring them from Git history. Add new observations
-in the engineering or qualification PR that establishes them.
+| When | Who changes what |
+| --- | --- |
+| New test or retest | The tester adds cleared evidence to [docs/compatibility.json](../../docs/compatibility.json) under the tested revision. Keep older observations and their IDs. Remove a matching [Not tried yet](../../site/not-tried.json) entry in that PR. This optional list can stay empty. |
+| Unattended survey | The tester runs the [survey merge](../bench/README.md#survey-a-private-collection) with its evidence link and reviews the diff. Keep images, paths and unsettled runs private. The site generates a description only for entries backed entirely by surveys. A survey proves at most boot. |
+| New or changed player claim, contrary result or changed default | The author and reviewer check the affected summary, setup, players, saves and ending against the [evidence rules](../../docs/TESTING.md#compatibility-evidence-levels). Write player advice in the inventory. Explain changed claims with the relevant IDs in the PR. |
+| Stage, target, policy, navigation or link destination changes | The site maintainer updates the affected text or link in [site/index.html](../../site/index.html) or [build.py](build.py). Keep the public Qt theme and text wordmark. Leave private art out. |
+| Presentation or filtering defect | The site maintainer fixes the template, style, script or generator and checks the affected behavior using [local verification](#local-verification). |
+| Package or channel changes | The release owner updates [assets, labels and notes](#application-download-labels) on GitHub Releases. The site selects the corresponding build or download action. |
+| Ordinary code change, issue closure, Project #3 update or guide edit at a stable URL | Update only the source of that information. These changes need no separate website edit or manual refresh. |
+
+### Review a player answer
+
+Write a self-contained platform note for each tested edition and setup.
+Its `sources` identify the revision. Use the platform named by the
+observation when present. A survey cannot support a platform note,
+player count or successful save. A filtered answer must match the edition,
+platform and status together, even when a different platform earned the
+title's headline. Count each visible entry once. Keep the other tests
+available for context.
+
+Never enter a `label`. A reviewed problem takes precedence on that setup.
+Otherwise the generator prefers Playable on defaults, Playable with a
+setting, Played to the end, then Early test only. The title leads with
+the strongest qualifying result across setups, then Known problem or
+Early test only. An ending alone establishes no speed claim. For Playable,
+review the session, sound and limits, and cite the same interactive run for
+the platform, players, working save and any required setting.
+
+A failed recheck can challenge a qualifying result even when omitted from
+the summary. Review direct comparisons and matching scenarios on the same
+edition and platform. A later pass with a workaround cannot clear a failure
+on defaults. For an applicable problem, cite the failure and mark
+`problem: true`. When a qualifying result exists on that setup, the
+failure must be at least as recent as the newest qualifying result. Supply
+`tested_at` for both. Compare times only when both have them. If the results
+differ because of objectives or settings, cite both in the platform note
+and a `before_you_start` caution or setting explaining the difference.
+
+Preserve both observations and leave missing dates unknown. Date the
+verdict from supporting evidence. When a game has dated checks, History
+lists them newest first, counts undated checks separately and links
+opposite outcomes via `compared_with`.
 
 ## Application download labels
 
-On a published release, mark each application package with a GitHub release
-asset **label** beginning with `Pinch64 package: `, followed by a reader-facing
-description, for example `Pinch64 package: Linux x86-64 libretro core`.
-The filename stays unchanged. The generator uses this explicit publication
-decision, the uploaded state and a nonempty asset; it does not guess whether
-an arbitrary ZIP contains the application. Keep source, symbols, logs and
-checksums outside this package label. The release notes own requirements,
-qualification and limitations.
+Follow the [preview criteria](../../docs/IMPLEMENTATION_PLAN.md#december-15-audit-follow-through)
+and [package handoff](../package/README.md#tag-build-and-handoff). Candidate
+tags only rehearse builds. Before publication, attach the approved application
+assets and give each a GitHub release **label** starting with
+`Pinch64 package: ` and a clear description of target, architecture and type,
+for example `Pinch64 package: Linux x86-64 libretro core`. Keep that prefix
+off source, symbols, logs and checksum files. In the release notes provide
+or link to source, notices, requirements, limitations, trusted digests and
+version-matched [player guidance](../package/PLAYER.md).
 
-Preview and stable releases are presented separately. Drafts are excluded even
-when the API credential can read them. No suitable package means build
-instructions and release links, not an invented platform download. Select
-published previews explicitly; GitHub's latest-release endpoint excludes them.
+Each channel shows its newest published release with an eligible uploaded,
+nonempty package. Stable leads and preview remains separate. Drafts and
+tags alone cannot supply downloads. With no package, the site offers the
+source build. A newer release without packages can leave an older one
+visible with a warning. **A label is continuing approval.** Before a
+withdrawal, review older fallbacks and remove obsolete labels. Take unsafe
+bytes down at the source immediately, even if the site is stale.
 
-Publish after attaching the intended assets and labels. After any later asset
-change, refresh the site. A release workflow using `GITHUB_TOKEN` must explicitly
-dispatch the site after successful publication because its release event does
-not start another workflow. With the caller's scoped `actions: write` permission
-and `GH_TOKEN` available, the supported command is:
-
-```sh
-gh workflow run pages.yml --ref main --repo boburning/pinch64
-```
-
-This command refreshes documentation; it does not publish a software release.
+After [publication](#publication-and-recovery), follow the public link and
+check the channel, target and version. The site displays a SHA-256 digest
+when GitHub provides one. Verify the downloaded bytes against the approved
+digest even when the API supplies none. For each new or changed package,
+repeat extraction, first launch, controls, sound, save, quit, reopen,
+profile backup and recovery on each advertised target.
+For a notes-only edit, verify the guidance and destination.
 
 ## Local verification
 
 Use Python 3.11 or newer. There are no Python package or frontend dependencies.
-Run from the repository root:
+Run these commands from the repository root.
 
 ```sh
 python3 -I -B -m unittest discover -s tools/site
@@ -128,13 +108,23 @@ python3 -m http.server 8000 --directory target/public-site
 
 An empty release list exercises the genuine no-download state. To exercise
 current releases, use `gh api --paginate` and combine its arrays, as the workflow
-does. A failed request must remain a failure; do not replace it with `[]`.
+does. Reserve `[]` for a known empty list.
 `--generated-at` accepts an explicit UTC timestamp for reproducible fixtures.
-Inspect wide and narrow viewports in light and dark, keyboard navigation,
-search and the status filter, deep links to `#game-…` and `#observation-…`,
-expanded games and observations, and the page with JavaScript disabled.
-At 390 and 1440 px wide, at least two titles with a written status should be
-visible before any scroll.
+For generator changes, compare two builds with fixed inputs and check
+local links and unique IDs. For interface changes, exercise these cases.
+
+- With a fixture where only PAL has libretro evidence, try the same title
+  with NTSC and libretro. Expect no match, even if the NTSC edition has
+  the selected status elsewhere. Relax filters without losing the query.
+  Check focus and the announced count.
+- Open `#game-…` and `#observation-…` links directly and twice, then try Back
+  and reload. Filtering a target away must leave no stale destination.
+  Preserve a former `#game-record-…` link when grouping a survey into a
+  written entry. A changed date must never move the link to another image.
+- Check light and dark, keyboard, zoom and reading without JavaScript.
+  Fit two short written verdicts at 390 × 664 and 1440 × 900 before scrolling.
+  Read the complete reasons on scroll. Try expanded evidence and a long
+  query at 320 px and across the wide layout breakpoint.
 
 Output is disposable and belongs under `target/` or outside the checkout.
 The generator refuses source directories and unowned existing output. It
@@ -143,11 +133,33 @@ deployed as one Pages artifact and never committed back into `main`.
 
 ## Publication and recovery
 
-The [Public site workflow](../../.github/workflows/pages.yml) refreshes on
-relevant main pushes and public release changes, and supports manual dispatch.
-Release events dispatch a fresh main-branch run so the `github-pages` environment
-can remain restricted to `main`. A manual run on another branch cannot publish.
-There is no scheduled polling, private Project credential or runtime backend.
+The [Public site workflow](../../.github/workflows/pages.yml) builds current
+`main` when the run starts. Only `main` can publish. There is no polling,
+private Project credential or runtime backend.
+
+| Event | Refresh and verification |
+| --- | --- |
+| Push to `main` affecting `site/**`, `tools/site/**`, `docs/compatibility.json` or `.github/workflows/pages.yml` | The workflow tests the generator, fetches releases and deploys one artifact. The PR owner checks the changed result. |
+| Release published, released, prereleased, edited, unpublished or deleted | The event requests a fresh `main` run. The release owner checks deployment, including the final assets and labels. |
+| Asset or label edited separately, older tag or missed event | If no run covers the final change, dispatch once on `main`. A release workflow using `GITHUB_TOKEN` must explicitly dispatch after successful publication. |
+| Validation, release fetch or generation fails | The last successful site remains. Inspect the failure, repair the input or service and let the fix deploy or dispatch once after recovery. Never substitute an empty list for a failed fetch. |
+| Incorrect claim or withdrawal | Correct the original evidence or revert the faulty site change. For a withdrawal, follow the [package procedure](#application-download-labels). Verify the public page and the direct link after refresh. |
+
+Run **Public site** on `main` in Actions or dispatch with `actions: write`
+and `GH_TOKEN` available. This refreshes documentation only.
+
+```sh
+gh workflow run pages.yml --ref main --repo boburning/pinch64
+```
+
+Check the [deployment](https://github.com/boburning/pinch64/actions/workflows/pages.yml)
+and [site.json](https://boburning.github.io/pinch64/site.json). Confirm that
+`source_revision` includes the change, then check `generated_at`, the relevant
+counts or tags, the affected public result and a preserved link. The hashes
+cover normalized inputs. Verify archive bytes separately. Generation time,
+release date and individual test dates describe different events.
+
+### Deployment settings
 
 Enable Pages with **Settings → Pages → Source → GitHub Actions**, and restrict
 the `github-pages` environment's deployment branches to `main`. Keep the default
@@ -162,14 +174,6 @@ Pages and OIDC write permissions; only the release-event routing job can
 dispatch the workflow. No PR code gets deployment permissions. Publishing runs
 do not compile the emulator or rerun hardware qualification. `Required` checks
 the generator alongside the repository's existing focused tooling checks.
-
-If fetching metadata, validating data or generating the page fails, no new
-artifact is deployed and the previous successful site remains available with
-its original refresh context. Inspect the failing run, fix the input or service
-problem, and run **Public site** on `main` again. The same refresh command
-reconciles release edits or removals that lacked a usable event, including
-releases made from tags predating this workflow. A successful refresh is not a
-claim of new emulator qualification.
 
 GitHub references: [Pages workflows](https://docs.github.com/en/pages/getting-started-with-github-pages/using-custom-workflows-with-github-pages),
 [workflow token events](https://docs.github.com/en/actions/concepts/security/github_token),
