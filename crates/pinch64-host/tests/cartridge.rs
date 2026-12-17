@@ -3074,9 +3074,10 @@ mod rendered {
 
     #[test]
     fn pi_dma_is_the_first_observer_of_a_fill() {
-        // After the DP interrupt, PI DMA copies eight fill bytes to SRAM,
-        // then copies eight cartridge bytes over the next eight. No CPU
-        // load touches the framebuffer before either transfer.
+        // Each PI transfer follows its own fill and DP interrupt, with no
+        // CPU load of the framebuffer between. PI_RD_LEN copies the first
+        // eight fill bytes to SRAM; after a second fill, PI_WR_LEN copies
+        // eight cartridge bytes over the next eight.
         const SOURCE: u32 = SRAM_RECORD;
         // The IPL3 copies cartridge 0x1000 onward to SEGMENT.
         const SOURCE_PI: u32 = 0x1000_1000 + SOURCE - SEGMENT;
@@ -3099,16 +3100,22 @@ mod rendered {
                 0xad0c_0010, // clear the PI interrupt
             ]
         };
-        let mut guest = Guest::default().video().fill(0xf801_07c0);
-        guest.save_code = Some(SRAM_32K);
-        guest.code.extend([
+        let wait_for_dp = [
             0x3c08_a430, // lui t0, MI
             0x8d09_0008, // poll MI_INTR.DP
             0x3129_0020,
             0x1120_fffd,
             0,
-        ]);
+            0x3409_0800, // MI_MODE: clear the DP interrupt
+            0xad09_0000,
+        ];
+        let submit = Guest::default().fill(0xf801_07c0).code;
+        let mut guest = Guest::default().video().fill(0xf801_07c0);
+        guest.save_code = Some(SRAM_32K);
+        guest.code.extend(wait_for_dp);
         guest.code.extend(pi_copy(FB, 0x0800_0000, 0x08)); // PI_RD_LEN: RDRAM to SRAM
+        guest.code.extend(&submit);
+        guest.code.extend(wait_for_dp);
         guest.code.extend(pi_copy(FB + 8, SOURCE_PI, 0x0c)); // PI_WR_LEN: cartridge to RDRAM
         guest.data.push((SOURCE, vec![0x1023_4567, 0x89ab_cdef]));
         let mut session = guest.idle().boot();
@@ -3127,9 +3134,10 @@ mod rendered {
             Some([fill, record].concat().as_slice())
         );
         // The fill gives each pixel both hidden bits of its alpha (3, 0).
-        // PI DMA writes bytes one at a time, as ares does: an even byte
-        // clears the high bit and an odd byte sets the low bit to its LSB,
-        // which is 1 for every odd record byte.
+        // The DMA bytes follow ares' PI DMA (comparator evidence, ares
+        // 99a40a4 `n64/pi/dma.cpp` `write<Byte>`, `n64/rdram/hidden.hpp`):
+        // an even byte clears the high bit and an odd byte sets the low bit
+        // to its LSB, which is 1 for every odd record byte.
         let mut hidden = [9; 8];
         assert!(machine.read_hidden_rdram_for_rdp(FB, &mut hidden));
         assert_eq!(hidden, [3, 0, 3, 0, 1, 1, 1, 1]);
