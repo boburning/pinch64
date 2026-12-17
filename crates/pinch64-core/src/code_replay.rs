@@ -1,0 +1,540 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Capture one code range while store tracking runs, then replay it on a
+//! bare machine from cartridge bytes, to test whether the code it wrote
+//! follows from the image, its register inputs and a counted set of other
+//! bytes.
+//!
+//! The capture splits execution inside the range into segments. A segment
+//! starts when the stepped CPU is about to run an instruction in the range
+//! and ends when it is about to run one outside. Each keeps the number of
+//! instructions it retired in the range, the entry time,
+//! PC, integer registers and HI/LO, and how it ended: a call (the link
+//! register holds the address after the last delay slot), an exception (the
+//! next PC is an exception vector) or a departure. Every byte that a load in
+//! the range reads is one of three kinds:
+//! - a cartridge byte, as the code record's origin shadow verifies it;
+//! - a byte whose last CPU store came from inside the range;
+//! - otherwise an external byte, kept with its value and segment.
+//!
+//! The capture also logs each RDRAM range a PI ROM buffer wrote.
+//!
+//! Replay uses a machine with only RDRAM and COP0, whose reset state maps
+//! KSEG0 uncached, so no cache stands between the code and RDRAM. It holds
+//! the first fetched version of each recorded code line in the range. Before
+//! each segment it copies every ROM buffer logged up to the segment's start
+//! from the image, then writes that segment's external bytes. A first
+//! segment and one after a departure take every register from the capture.
+//! After a call only caller-saved registers come from the capture, and the
+//! callee-saved ones (`s0`-`s7`, `gp`, `sp`, `fp`) must already match. After
+//! an exception every register except `k0` and `k1` must match. A mismatch
+//! is counted and the captured value is used. The replay then steps until
+//! the PC leaves the range or it has retired as many instructions as the
+//! capture did. A call or departure must then leave at the captured PC.
+//! After an exception the next segment supplies the PC.
+//!
+//! The result compares each word of a recorded fetched line whose store PC
+//! lies in the range with replay RDRAM just before the next segment after
+//! that fetch. Its premises are that RDRAM indexes equal physical addresses,
+//! that a PI transfer does not land in the middle of a segment, and that no
+//! other device rewrites a byte that the range wrote. A broken premise shows
+//! up as a mismatch, not a silent pass. Exceptions that the replay machine
+//! cannot raise, such as interrupts, only shorten its segments.
+
+use crate::code_record::{CodeLine, LIMIT};
+use crate::icache::LINE_BYTES;
+use crate::{
+    CartridgeImage, ExecutionExit, GuestTime, Machine, PhysicalAddress, RunRequest, VirtualAddress,
+};
+use std::ops::Range;
+
+/// Low 32 bits of the general, TLB refill, XTLB refill and cache error
+/// vectors at reset and after boot.
+const VECTORS: [u32; 6] = [
+    0x8000_0000,
+    0x8000_0080,
+    0x8000_0100,
+    0x8000_0180,
+    0xbfc0_0200,
+    0xbfc0_0380,
+];
+
+/// Callee-saved registers in the o32 convention that N64 code uses.
+const CALLEE_SAVED: [usize; 11] = [16, 17, 18, 19, 20, 21, 22, 23, 28, 29, 30];
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Exit {
+    Open,
+    Call,
+    Exception,
+    Departure,
+}
+
+struct Segment {
+    at: GuestTime,
+    pc: u64,
+    gpr: [u64; 32],
+    hi: u64,
+    lo: u64,
+    exit: Exit,
+    to: u32,
+    steps: u64,
+}
+
+pub(crate) struct Capture {
+    range: Range<u32>,
+    segments: Vec<Segment>,
+    /// External bytes: segment index, RAM index and value, once per
+    /// segment and address.
+    external: Vec<(usize, usize, u8)>,
+    /// The segment that last read each external address.
+    external_seen: std::collections::HashMap<usize, usize>,
+    /// PI ROM buffers: time, RAM range and first cartridge address.
+    copies: Vec<(GuestTime, Range<usize>, u32)>,
+    /// Whether the last CPU store to each RAM byte ran inside the range.
+    written: Vec<bool>,
+    last_pc: u32,
+    dropped: u64,
+}
+
+impl Capture {
+    pub(crate) fn new(range: Range<u32>, ram: usize) -> Self {
+        Self {
+            range,
+            segments: Vec::new(),
+            external: Vec::new(),
+            external_seen: std::collections::HashMap::new(),
+            copies: Vec::new(),
+            written: vec![false; ram],
+            last_pc: 0,
+            dropped: 0,
+        }
+    }
+
+    fn inside(&self, pc: u64) -> bool {
+        self.range.contains(&(pc as u32))
+    }
+
+    fn open(&self) -> bool {
+        self.segments.last().is_some_and(|s| s.exit == Exit::Open)
+    }
+
+    /// The stepped CPU is about to run the instruction at `pc`.
+    pub(crate) fn before_step(&mut self, machine_at: GuestTime, cpu: StepState) {
+        let inside = self.inside(cpu.pc);
+        if inside && !self.open() {
+            if self.segments.len() == LIMIT {
+                self.dropped += 1;
+            } else {
+                self.segments.push(Segment {
+                    at: machine_at,
+                    pc: cpu.pc,
+                    gpr: *cpu.gpr,
+                    hi: cpu.hi,
+                    lo: cpu.lo,
+                    exit: Exit::Open,
+                    to: 0,
+                    steps: 0,
+                });
+            }
+        } else if !inside && self.open() {
+            let to = cpu.pc as u32;
+            let exit = if VECTORS.contains(&to) {
+                Exit::Exception
+            } else if cpu.gpr[31] as u32 == self.last_pc.wrapping_add(4) {
+                Exit::Call
+            } else {
+                Exit::Departure
+            };
+            let segment = self.segments.last_mut().expect("open segment");
+            (segment.exit, segment.to) = (exit, to);
+        }
+        if inside {
+            self.last_pc = cpu.pc as u32;
+        }
+    }
+
+    /// The stepped CPU retired the instruction at `pc`.
+    pub(crate) fn retired(&mut self, pc: u64) {
+        if self.inside(pc)
+            && let Some(segment) = self.segments.last_mut().filter(|s| s.exit == Exit::Open)
+        {
+            segment.steps += 1;
+        }
+    }
+
+    pub(crate) fn stored(&mut self, pc: u64, ram: Range<usize>) {
+        let inside = self.inside(pc);
+        let end = ram.end.min(self.written.len());
+        self.written[ram.start.min(end)..end].fill(inside);
+    }
+
+    pub(crate) fn copied_from_rom(&mut self, at: GuestTime, ram: Range<usize>, cartridge: u32) {
+        if self.copies.len() == LIMIT {
+            self.dropped += 1;
+        } else {
+            self.copies.push((at, ram, cartridge));
+        }
+    }
+
+    /// Bytes a load at `pc` received from RAM `ram`; `from_rom` says which
+    /// of them the origin shadow verified.
+    pub(crate) fn read(&mut self, pc: u64, ram: Range<usize>, bytes: &[u8], from_rom: &[bool]) {
+        if !self.inside(pc) || !self.open() {
+            return;
+        }
+        let segment = self.segments.len() - 1;
+        for ((index, &byte), &rom) in ram.zip(bytes).zip(from_rom) {
+            if rom
+                || self.written.get(index) == Some(&true)
+                || self.external_seen.insert(index, segment) == Some(segment)
+            {
+                continue;
+            }
+            if self.external.len() == LIMIT {
+                self.dropped += 1;
+            } else {
+                self.external.push((segment, index, byte));
+            }
+        }
+    }
+
+    /// Forget which bytes the range wrote, as a restore discards them.
+    pub(crate) fn rebase(&mut self, ram: usize) {
+        self.written = vec![false; ram];
+    }
+}
+
+/// CPU state seen before a stepped instruction.
+pub(crate) struct StepState<'a> {
+    pub(crate) pc: u64,
+    pub(crate) gpr: &'a [u64; 32],
+    pub(crate) hi: u64,
+    pub(crate) lo: u64,
+}
+
+/// The outcome of replaying a captured code range (see the module notes).
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct CodeReplay {
+    /// Segments captured and replayed.
+    pub segments: u64,
+    /// Instructions the capture saw start inside the range.
+    pub captured_steps: u64,
+    /// Instructions the replay retired.
+    pub replayed_steps: u64,
+    /// External bytes the replay was given, counted once per segment.
+    pub external_bytes: u64,
+    /// Distinct RAM bytes among them.
+    pub external_addresses: u64,
+    /// ROM bytes the replay copied from the image.
+    pub rom_bytes: u64,
+    /// Register values that differed where the replay expected its own.
+    pub register_mismatches: u64,
+    /// Caller-saved register values taken from the capture after a call
+    /// that differed from the replay's own, such as return values.
+    pub call_register_inputs: u64,
+    /// Segments whose replay left the range at another PC or stopped.
+    pub exit_mismatches: u64,
+    /// Fetched words written from inside the range, and how many the replay
+    /// reproduced.
+    pub words_checked: u64,
+    pub words_matched: u64,
+    /// Capture entries not kept because a list was full. A replay with
+    /// dropped entries is not attempted.
+    pub dropped: u64,
+}
+
+impl Machine {
+    /// Capture execution in `range` of low 32-bit PCs for
+    /// [`Self::replay_code_capture`]. Enables store tracking (see
+    /// [`Self::enable_code_store_record`]).
+    pub fn enable_code_capture(&mut self, range: Range<u32>) {
+        self.enable_code_store_record();
+        let ram = self.ram.len();
+        let observer = self.code_observer.as_mut().expect("enabled");
+        observer.capture = Some(Box::new(Capture::new(range, ram)));
+    }
+
+    /// Replay the capture so far (see the module notes). `None` without a
+    /// capture or a cartridge. This does not drain the record.
+    pub fn replay_code_capture(&self) -> Option<CodeReplay> {
+        let observer = self.code_observer.as_ref()?;
+        let capture = observer.capture.as_deref()?;
+        let image = self.cartridge.as_deref()?;
+        Some(replay(
+            capture,
+            &observer.record.lines,
+            image,
+            self.ram.len(),
+        ))
+    }
+}
+
+fn replay(capture: &Capture, lines: &[CodeLine], image: &CartridgeImage, ram: usize) -> CodeReplay {
+    let mut report = CodeReplay {
+        segments: capture.segments.len() as u64,
+        captured_steps: capture.segments.iter().map(|s| s.steps).sum(),
+        dropped: capture.dropped,
+        ..CodeReplay::default()
+    };
+    if capture.dropped != 0 {
+        return report;
+    }
+    let mut machine = Machine::with_ram(VirtualAddress(0), ram);
+    machine.cop0 = Some(crate::cop0::Cop0::default());
+    let range = &capture.range;
+    let code_line = |line: &&CodeLine| {
+        let start = line.physical.0 | 0x8000_0000;
+        start < range.end && start + LINE_BYTES as u32 > range.start
+    };
+    let mut placed = std::collections::HashSet::new();
+    for line in lines.iter().filter(code_line) {
+        if placed.insert(line.physical.0) {
+            write(&mut machine, line.physical.0 as usize, &line.bytes);
+        }
+    }
+    // Fetched words the range wrote, in fetch order.
+    let mut produced: Vec<(GuestTime, usize, [u8; 4])> = lines
+        .iter()
+        .flat_map(|line| {
+            line.stores
+                .iter()
+                .enumerate()
+                .filter_map(move |(word, pc)| {
+                    pc.filter(|pc| range.contains(pc)).map(|_| {
+                        let bytes = line.bytes[4 * word..][..4].try_into().unwrap();
+                        (line.at, line.physical.0 as usize + 4 * word, bytes)
+                    })
+                })
+        })
+        .collect();
+    produced.sort_by_key(|&(at, ..)| at);
+    let mut produced = produced.into_iter().peekable();
+    let mut copies = capture.copies.iter().peekable();
+    let mut external = capture.external.iter().peekable();
+    let mut addresses = std::collections::HashSet::new();
+    let mut previous = Exit::Departure;
+    for (index, segment) in capture.segments.iter().enumerate() {
+        while let Some((_, address, bytes)) = produced.next_if(|&(at, ..)| at <= segment.at) {
+            check(&machine, address, &bytes, &mut report);
+        }
+        while let Some((_, ram, cartridge)) = copies.next_if(|(at, ..)| *at <= segment.at) {
+            if let Some(bytes) = image.read_bytes(PhysicalAddress(*cartridge), ram.len()) {
+                write(&mut machine, ram.start, bytes);
+                report.rom_bytes += bytes.len() as u64;
+            }
+        }
+        while let Some(&(_, ram, byte)) = external.next_if(|(segment, ..)| *segment == index) {
+            write(&mut machine, ram, &[byte]);
+            report.external_bytes += 1;
+            addresses.insert(ram);
+        }
+        for register in 1..32 {
+            let own = match previous {
+                Exit::Call => CALLEE_SAVED.contains(&register),
+                // Handlers may clobber k0 and k1.
+                Exit::Exception => register != 26 && register != 27,
+                Exit::Open | Exit::Departure => false,
+            };
+            if machine.cpu.gpr[register] != segment.gpr[register] {
+                if own {
+                    report.register_mismatches += 1;
+                } else if previous == Exit::Call {
+                    report.call_register_inputs += 1;
+                }
+            }
+            machine.cpu.gpr[register] = segment.gpr[register];
+        }
+        if previous == Exit::Exception
+            && (machine.hi_lo.hi, machine.hi_lo.lo) != (segment.hi, segment.lo)
+        {
+            report.register_mismatches += 1;
+        }
+        (machine.hi_lo.hi, machine.hi_lo.lo) = (segment.hi, segment.lo);
+        machine.cpu.pc = VirtualAddress(segment.pc);
+        machine.cpu.delay_slot = None;
+        let exited = run_segment(&mut machine, range, segment.steps, &mut report);
+        // The replay cannot take the captured exception, so it stops after
+        // the same retirements and the next segment supplies the PC.
+        let expected = match segment.exit {
+            Exit::Call | Exit::Departure => Some(segment.to),
+            Exit::Exception | Exit::Open => exited,
+        };
+        if exited.is_none() || exited != expected {
+            report.exit_mismatches += 1;
+        }
+        previous = segment.exit;
+    }
+    for (_, address, bytes) in produced {
+        check(&machine, address, &bytes, &mut report);
+    }
+    report.external_addresses = addresses.len() as u64;
+    report
+}
+
+/// Retire up to `steps` instructions while the PC stays in `range`. Returns
+/// the low 32 bits of the PC after them, or `None` if an instruction could
+/// not complete.
+fn run_segment(
+    machine: &mut Machine,
+    range: &Range<u32>,
+    steps: u64,
+    report: &mut CodeReplay,
+) -> Option<u32> {
+    for _ in 0..steps {
+        if !range.contains(&(machine.cpu.pc.0 as u32)) {
+            break;
+        }
+        let run = machine.run(RunRequest {
+            stop_at: None,
+            instruction_budget: 1,
+            event_at: None,
+        });
+        report.replayed_steps += run.retired;
+        if run.exit != ExecutionExit::BudgetExhausted {
+            return None;
+        }
+    }
+    Some(machine.cpu.pc.0 as u32)
+}
+
+fn write(machine: &mut Machine, start: usize, bytes: &[u8]) {
+    let end = (start + bytes.len()).min(machine.ram.len());
+    if start < end {
+        machine.ram[start..end].copy_from_slice(&bytes[..end - start]);
+    }
+}
+
+fn check(machine: &Machine, address: usize, bytes: &[u8; 4], report: &mut CodeReplay) {
+    report.words_checked += 1;
+    report.words_matched += u64::from(machine.ram.get(address..address + 4) == Some(&bytes[..]));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const CODE: u32 = 0x8000_1000;
+
+    fn image(byte: u8) -> CartridgeImage {
+        let mut bytes = vec![0; 0x1000];
+        bytes[..4].copy_from_slice(&CartridgeImage::Z64_SIGNATURE);
+        bytes[0x800..0x804].fill(byte);
+        CartridgeImage::from_bytes(bytes).unwrap()
+    }
+
+    /// `lw t2, 0(t1); sw t2, 0(s1)` over a ROM word that the PI copied to
+    /// RAM 0x2000 before the segment, writing RAM 0x3000.
+    fn capture() -> (Capture, Vec<CodeLine>) {
+        let mut capture = Capture::new(CODE..CODE + 8, 0x4000);
+        capture
+            .copies
+            .push((GuestTime::from_ticks(1), 0x2000..0x2004, 0x1000_0800));
+        let mut gpr = [0; 32];
+        gpr[9] = 0xffff_ffff_8000_2000; // t1
+        gpr[17] = 0xffff_ffff_8000_3000; // s1
+        capture.segments.push(Segment {
+            at: GuestTime::from_ticks(2),
+            pc: 0xffff_ffff_8000_1000,
+            gpr,
+            hi: 0,
+            lo: 0,
+            exit: Exit::Departure,
+            to: CODE + 8,
+            steps: 2,
+        });
+        let mut code = [0; LINE_BYTES];
+        code[..8].copy_from_slice(&[0x8d, 0x2a, 0, 0, 0xae, 0x2a, 0, 0]);
+        let mut produced = [0; LINE_BYTES];
+        produced[..4].fill(0x5a);
+        let mut stores = [None; 8];
+        stores[0] = Some(CODE + 4);
+        let lines = vec![
+            CodeLine {
+                at: GuestTime::from_ticks(2),
+                physical: PhysicalAddress(0x1000),
+                bytes: code,
+                stores: [None; 8],
+            },
+            CodeLine {
+                at: GuestTime::from_ticks(9),
+                physical: PhysicalAddress(0x3000),
+                bytes: produced,
+                stores,
+            },
+        ];
+        (capture, lines)
+    }
+
+    #[test]
+    fn replay_rebuilds_output_from_the_image_and_notices_another_image() {
+        let (capture, lines) = capture();
+        let matched = replay(&capture, &lines, &image(0x5a), 0x4000);
+        assert_eq!(
+            (
+                matched.replayed_steps,
+                matched.rom_bytes,
+                matched.exit_mismatches
+            ),
+            (2, 4, 0)
+        );
+        assert_eq!((matched.words_checked, matched.words_matched), (1, 1));
+        // The same capture over other cartridge bytes builds other code.
+        let other = replay(&capture, &lines, &image(0xa5), 0x4000);
+        assert_eq!((other.words_checked, other.words_matched), (1, 0));
+    }
+
+    #[test]
+    fn an_external_byte_is_supplied_and_counted_once_per_segment() {
+        let (mut capture, lines) = capture();
+        capture.copies.clear();
+        // Two reads while the segment runs; it then departs.
+        capture.segments[0].exit = Exit::Open;
+        for _ in 0..2 {
+            capture.read(
+                0xffff_ffff_8000_1000,
+                0x2000..0x2004,
+                &[0x5a; 4],
+                &[false; 4],
+            );
+        }
+        capture.segments[0].exit = Exit::Departure;
+        let result = replay(&capture, &lines, &image(0), 0x4000);
+        assert_eq!((result.external_bytes, result.external_addresses), (4, 4));
+        assert_eq!(result.words_matched, 1);
+    }
+
+    #[test]
+    fn segments_end_by_call_exception_or_departure() {
+        let mut capture = Capture::new(CODE..CODE + 0x100, 0x4000);
+        let mut gpr = [0; 32];
+        let mut step = |capture: &mut Capture, pc: u32, ra: u32| {
+            gpr[31] = u64::from(ra);
+            capture.before_step(
+                GuestTime::default(),
+                StepState {
+                    pc: u64::from(pc),
+                    gpr: &gpr,
+                    hi: 0,
+                    lo: 0,
+                },
+            );
+            capture.retired(u64::from(pc));
+        };
+        // A jal at CODE and its delay slot, then the callee.
+        step(&mut capture, CODE, 0);
+        step(&mut capture, CODE + 4, CODE + 8);
+        step(&mut capture, 0x8000_2000, CODE + 8);
+        // Back, then an interrupt.
+        step(&mut capture, CODE + 8, CODE + 8);
+        step(&mut capture, 0x8000_0180, CODE + 8);
+        // Back, then a jump elsewhere.
+        step(&mut capture, CODE + 8, CODE + 8);
+        step(&mut capture, 0x8000_3000, CODE + 8);
+        let exits: Vec<_> = capture.segments.iter().map(|s| (s.exit, s.steps)).collect();
+        assert_eq!(
+            exits,
+            [(Exit::Call, 2), (Exit::Exception, 1), (Exit::Departure, 1)]
+        );
+    }
+}
