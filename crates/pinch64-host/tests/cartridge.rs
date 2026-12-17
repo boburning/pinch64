@@ -3219,12 +3219,13 @@ mod rendered {
     fn a_pending_si_read_lands_over_a_later_fill() {
         // SI_PIF_AD_RD64B starts a controller read into the framebuffer,
         // then a one-line fill covers that destination. Issued right after
-        // the WR64B interrupt, a one-controller RD64B takes 42,254-42,558
+        // the WR64B completes, a one-controller RD64B takes 42,254-42,558
         // Count to MI.SI on the console, and never under 17,267 (Accu64
-        // 19fdb25 docs/qualification/si.md L1370-1382). That is far longer
-        // than this fill, so the PIF frame replaces every fill byte it
-        // overlaps and the fill stays around it. A neutral pad replies
-        // with zeros.
+        // 19fdb25 docs/qualification/si.md L1370-1382). Its eight RDRAM
+        // bursts land in the last ~1.7k Count before the IRQ (L766-772).
+        // This fill ends long before, so the PIF frame replaces every fill
+        // byte it overlaps and the fill stays around it. A neutral pad
+        // replies with zeros.
         const FIRST: u32 = 0x5a3c_9600;
         const SECOND: u32 = 0xf801_07c0;
         let submit = Guest::default().fill(FIRST).code;
@@ -3264,12 +3265,7 @@ mod rendered {
             0,
             0xad00_0018, // acknowledge SI
         ]);
-        // Channel 0: send one byte, receive four, command 0x01 (read
-        // buttons), then the end marker and the PIF configure bit.
-        let mut frame = vec![0x0104_0100, 0x0000_00fe];
-        frame.resize(15, 0);
-        frame.push(1);
-        guest.data.push((POLL_FRAME, frame));
+        guest.data.push((POLL_FRAME, pif_frame(&[1, 4, 1], 4))); // read buttons
         let mut session = guest.video().idle().boot();
         assert!(session.attach_renderer(Renderer::new().unwrap()));
         assert_eq!(
