@@ -11,11 +11,12 @@
 //! uses the emulator's own floating-point helpers.
 //!
 //! Operand exponents stay well inside the normal range, so every result
-//! and residual is normal or exactly zero. Subnormal, infinite and NaN
-//! operands, the other rounding modes and FS are checked against the
-//! console in `console_cop1_hashes.rs`, with every enable clear. The last
-//! test here relates trapping runs, with enables set, to that masked
-//! outcome.
+//! and residual is normal or exactly zero. Subnormal and NaN operands,
+//! the other rounding modes and FS are checked against the console in
+//! `console_cop1_hashes.rs`, with every enable clear. Its random bits
+//! never form a zero or an infinity, so a test here covers those
+//! operands. The last test relates trapping runs, with enables set, to
+//! the masked outcome.
 
 use pinch64_core::{
     ExecutionExit, Machine, PhysicalAddress, RunReport, RunRequest, VirtualAddress,
@@ -210,6 +211,127 @@ format_checks!(
     DOUBLE as u64
 );
 
+/// Zero and infinity operands, which the console hashes never draw, in
+/// every rounding mode with and without FS. Paired with a zero, an
+/// infinity or a normal value, every IEEE 754 result is exact (IEEE
+/// 754-2019 §§6.1, 6.3, 7.2 and 7.3), so the host's arithmetic gives it
+/// in any rounding mode. The one exception is an exact zero sum of
+/// opposite signs, which is -0 only when rounding toward negative. An
+/// invalid operation produces the console's default NaN (nemu64-test
+/// `9a8b9f7`, `COP1_RESULT_NAN_32/64` in `src/tests/cop1/mod.rs`) and a
+/// finite nonzero dividend over zero raises Divide by Zero.
+macro_rules! zero_infinity_checks {
+    ($name:ident, $float:ty, $bits:ty, $fmt:expr, $nan:expr, $seed:expr) => {
+        #[test]
+        fn $name() {
+            const INVALID: u32 = 0x10;
+            const DIVIDE_BY_ZERO: u32 = 0x8;
+            let sign = 1 << (<$bits>::BITS - 1);
+            let exponent_shift = <$float>::MANTISSA_DIGITS - 1;
+            let max_exponent: $bits = (<$float>::MAX_EXP * 2 - 1) as $bits;
+            let special = (any::<bool>(), any::<bool>()).prop_map(move |(negative, infinite)| {
+                let magnitude = if infinite {
+                    max_exponent << exponent_shift
+                } else {
+                    0
+                };
+                if negative {
+                    magnitude | sign
+                } else {
+                    magnitude
+                }
+            });
+            let normal = (any::<bool>(), 1..max_exponent, any::<$bits>()).prop_map(
+                move |(negative, exponent, bits)| {
+                    let mantissa = bits & ((1 << exponent_shift) - 1);
+                    (if negative { sign } else { 0 }) | exponent << exponent_shift | mantissa
+                },
+            );
+            let other = prop_oneof![special.clone(), normal];
+            runner($seed)
+                .run(
+                    &(special, other, any::<bool>(), 0..8u32),
+                    |(special, other, swap, mode)| {
+                        let (left, right) = if swap {
+                            (other, special)
+                        } else {
+                            (special, other)
+                        };
+                        let control = (mode & 4) << 22 | mode & 3;
+                        let (a, b) = (<$float>::from_bits(left), <$float>::from_bits(right));
+                        let zero_sum = |result: $float, b: $float| {
+                            if result == 0.0 && a.is_sign_negative() != b.is_sign_negative() {
+                                if mode & 3 == 3 { -0.0 } else { 0.0 }
+                            } else {
+                                result
+                            }
+                        };
+                        let divide_by_zero = b == 0.0 && a != 0.0 && a.is_finite();
+                        let cases = [
+                            ($fmt | 0x0002_0080, [left, right], zero_sum(a + b, b), false),
+                            (
+                                $fmt | 0x0002_0081,
+                                [left, right],
+                                zero_sum(a - b, -b),
+                                false,
+                            ),
+                            ($fmt | 0x0002_0082, [left, right], a * b, false),
+                            ($fmt | 0x0002_0083, [left, right], a / b, divide_by_zero),
+                            (
+                                $fmt | 0x0000_0084,
+                                [special, right],
+                                <$float>::from_bits(special).sqrt(),
+                                false,
+                            ),
+                        ];
+                        for (word, operands, value, zero_divisor) in cases {
+                            let outcome =
+                                execute_with_fcsr(word, operands.map(u64::from), control)?;
+                            let (expected, flags) = if value.is_nan() {
+                                ($nan, INVALID)
+                            } else if zero_divisor {
+                                (value.to_bits(), DIVIDE_BY_ZERO)
+                            } else {
+                                (value.to_bits(), 0)
+                            };
+                            let context = format!(
+                                "word {word:08x} operands {:x} {:x} FCSR {control:08x}",
+                                operands[0], operands[1]
+                            );
+                            prop_assert_eq!(outcome.cause, 0, "{}", context);
+                            prop_assert_eq!(outcome.f2 as $bits, expected, "{}", context);
+                            prop_assert_eq!(
+                                outcome.fcsr,
+                                u64::from(control | flags << 12 | flags << 2),
+                                "{}",
+                                context
+                            );
+                        }
+                        Ok(())
+                    },
+                )
+                .unwrap();
+        }
+    };
+}
+
+zero_infinity_checks!(
+    generated_single_zero_and_infinity_operands,
+    f32,
+    u32,
+    SINGLE,
+    0x7fbf_ffffu32,
+    0x5e10
+);
+zero_infinity_checks!(
+    generated_double_zero_and_infinity_operands,
+    f64,
+    u64,
+    DOUBLE,
+    0x7ff7_ffff_ffff_ffffu64,
+    0xd0e1
+);
+
 /// Underflow and Inexact in an enable, cause or flag field, and the
 /// unmaskable Unimplemented Operation cause.
 const UNDERFLOW_INEXACT: u32 = 0x3;
@@ -270,7 +392,9 @@ fn execute_with_fcsr(word: u32, operands: [u64; 2], fcsr: u32) -> Result<Outcome
                 event_at: None,
             };
             let exit = if integer_ir {
-                machine.run_integer_ir(request).run.exit
+                let report = machine.run_integer_ir(request);
+                prop_assert_eq!(report.ir_retired, report.run.retired, "word {:08x}", word);
+                report.run.exit
             } else {
                 machine.run(request).exit
             };
@@ -345,8 +469,9 @@ fn special(double: bool) -> impl Strategy<Value = u64> {
 ///
 /// The console cases enable either every cause or exactly the raised
 /// ones. When only some of the raised causes are enabled, this test
-/// checks the trap, causes and destination but not the flag bits, which
-/// no console case decides.
+/// checks the trap, the enabled causes and the destination. It does not
+/// check whether the other raised causes reach the cause or flag bits,
+/// which no console case decides.
 #[test]
 fn generated_enabled_traps_follow_the_masked_outcome() {
     const SINGLE_FMT: u32 = SINGLE;
@@ -367,8 +492,6 @@ fn generated_enabled_traps_follow_the_masked_outcome() {
                 (fmt | 0x0000_00a5, double),                      // cvt.l.fmt
             ]
         })
-        .filter(|&(word, double)| word & 0x3f != 0x20 || double)
-        .filter(|&(word, double)| word & 0x3f != 0x21 || !double)
         .collect();
     for (index, &(word, double)) in operations.iter().enumerate() {
         runner(0xe0ab1e + index as u64)
@@ -406,10 +529,16 @@ fn generated_enabled_traps_follow_the_masked_outcome() {
                         prop_assert_eq!(trapped.cause, FPE, "{}", context);
                         prop_assert_eq!(trapped.f2, right, "{}", context);
                         let fcsr = trapped.fcsr as u32;
-                        prop_assert_eq!((fcsr >> 12) & 0x3f, causes, "{}", context);
+                        let raised = (fcsr >> 12) & 0x3f;
                         prop_assert_eq!(fcsr & !0x3_f07c, control | enables << 7, "{}", context);
                         if causes & !enables == 0 {
+                            prop_assert_eq!(raised, causes, "{}", context);
                             prop_assert_eq!(fcsr & 0x7c, 0, "{}", context);
+                        } else {
+                            // No console case decides the masked causes or the
+                            // flags here: only that the enabled causes trap.
+                            prop_assert_eq!(raised & enables, causes & enables, "{}", context);
+                            prop_assert_eq!(raised & !causes, 0, "{}", context);
                         }
                     } else {
                         let expected = Outcome {

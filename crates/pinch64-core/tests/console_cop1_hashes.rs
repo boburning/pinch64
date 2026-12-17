@@ -3,8 +3,8 @@
 //! The console-measured COP1 hash checks from nemu64-test.
 //!
 //! nemu64-test `9a8b9f7` (`src/tests/cop1/randomized.rs`) runs each
-//! instruction below on operands with uniformly random bits, so NaNs,
-//! infinities, subnormals and zeros occur among normal values. Each
+//! instruction below on operands with uniformly random bits, so NaNs and
+//! subnormals occur among normal values. Each
 //! iteration selects one of the four rounding modes and toggles FS. Every
 //! exception enable stays clear, so only Unimplemented Operation traps.
 //! The ROM folds each raw result and FCSR into a hash and compares it with
@@ -13,9 +13,17 @@
 //! the FCSR with the trap's cause.
 //!
 //! These tests reproduce the ROM's operand stream (oorandom 11.1.5, seed
-//! 0) and its hash, and expect the ROM's console values. The quick hashes
-//! run in both engines. The stress hashes run millions of iterations, so
-//! they are ignored by default:
+//! 0) and its hash, and expect the ROM's values, which its author checks
+//! on the console. The ROM records no per-iteration values. Each fold step
+//! is a bijection, so one wrong iteration always changes the hash.
+//!
+//! Exact zeros and infinities are 2 of 2^32 (or 2^64) bit patterns, so
+//! these streams never contain them and never raise Divide by Zero;
+//! `generated_cop1.rs` covers those operands. A double operand is NaN or
+//! subnormal about once per 2,000, so the quick double hashes see only a
+//! few; the stress hashes see thousands. The quick hashes run in both
+//! engines. The stress hashes run millions of iterations, so they are
+//! ignored by default:
 //!
 //! ```sh
 //! cargo test --release -p pinch64-core --test console_cop1_hashes -- --ignored
@@ -183,7 +191,12 @@ fn run_chunk(
         };
         let report = match engine {
             Engine::Reference => machine.run(request),
-            Engine::IntegerIr => machine.run_integer_ir(request).run,
+            Engine::IntegerIr => {
+                let report = machine.run_integer_ir(request);
+                // Every instruction here, the handler included, has IR.
+                assert_eq!(report.ir_retired, report.run.retired, "word {word:08x}");
+                report.run
+            }
         };
         budget -= report.retired;
         match report.exit {
