@@ -134,14 +134,27 @@ class PlayerComparison(unittest.TestCase):
                              ["relative_to_1x"], outcome)
 
     def test_interval_checks_work_against_the_resumed_schedule(self):
-        # 1.06 s of guest time plus a rebase and a last late completion,
-        # both 70 ms late, can just cover the 1.2 s of work. A final wait
-        # for Pause can extend beyond that last completion.
-        self.assertEqual(self.compare(*markers(99_375_000), qpc=QPC)["relative_to_1x"], "below")
+        # A late last request cannot have waited for Pause. 1.76 s of
+        # guest time plus a rebase and final lateness, each 70 ms,
+        # can just cover 1.2 s of work and 0.7 s of waits.
+        self.assertEqual(self.compare(*markers(165_000_000), qpc=QPC)["relative_to_1x"], "below")
         # Twelve fewer ticks remove 128 ns, more than one ns per request.
-        for ticks in (99_375_000 - 12, 120):
+        for ticks in (165_000_000 - 12, 99_375_000, 120):
             with self.subTest(ticks=ticks):
                 self.compare(*markers(ticks), qpc=QPC, error="schedule")
+
+    def test_on_time_finish_allows_a_final_wait_but_no_extra_lateness(self):
+        for ticks, valid in [(109_687_500, True), (103_125_000, False)]:
+            a, b = markers(ticks)
+            b["session"]["worker_run"]["consecutive_late"] = 0
+            b["session"]["worker_pacing"].update(requested_wait_ns=970_000_000,
+                                                  elapsed_wait_ns=1_050_000_000)
+            # Through completion: 1.2 s of work, with at most 70 ms
+            # from the rebase. The 80 ms wait can end after completion.
+            if valid:
+                self.assertEqual(self.compare(a, b, qpc=QPC)["relative_to_1x"], "below")
+            else:
+                self.compare(a, b, qpc=QPC, error="schedule")
 
     def test_interval_accepts_eeprom_writes_and_one_low_sample_per_step(self):
         a, b = markers()
@@ -160,6 +173,7 @@ class PlayerComparison(unittest.TestCase):
             ("worker_pacing.guest_ticks", 375_000_000), ("worker_run.requests", 119),
             ("worker_pacing.guest_ticks", 375_000_119),
             ("worker_run.max_late_request", 240), ("worker_run.max_work_request", 361),
+            ("worker_run.max_late_request", 359),  # on-time separator before the tail
             ("worker_run.late_bursts", 0), ("worker_run.consecutive_late", 6),
             ("worker_run.consecutive_late", 2), ("worker_run.max_work_ns", 1),
             ("worker_run.work_over_period", 1), ("worker_run.late_requests", 6),
@@ -184,6 +198,9 @@ class PlayerComparison(unittest.TestCase):
         a, b = markers()
         for key in ("worker_run", "worker_pacing"):
             b["session"][key]["max_late_ns"] = 2_100_000_000
+        self.compare(a, b, qpc=QPC, error=".")
+        a, b = markers()
+        b["session"]["worker_run"].update(late_bursts=1, longest_late_burst=5, consecutive_late=5)
         self.compare(a, b, qpc=QPC, error=".")
         a, b = markers()
         b["build"]["executable_sha256"] = "b" * 64

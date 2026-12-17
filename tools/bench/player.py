@@ -220,6 +220,10 @@ def worker_interval(start, end, run):
                 and 0 <= closed <= requests - late and closed <= remaining <= closed * longest
                 and (tail == longest or remaining >= longest + closed - 1),
                 "inconsistent late bursts")
+        # Immediately before the tail (or at the final on-time step)
+        # is a separator. Only a closed burst can hold an earlier peak.
+        require(peak > last - tail or (closed and peak < last - tail),
+                "lateness peak outside a burst")
     else:
         require(not (bursts or longest or tail), "unexpected late bursts")
     # Session maxima cannot be subtracted. Use the run's own peak.
@@ -265,11 +269,16 @@ def measure(reports, qpc):
     observed_ns = max(worker["work_ns"] + worker["elapsed_wait_ns"], worker["max_late_ns"])
     require(observed_ns * frequency <= outer * 1_000_000_000, "worker time exceeds active wall bound")
     # Pacer::advance_at adds each guest period and moves a rebased
-    # deadline by its lateness. Bound work through the last completion
-    # by these advances plus its own lateness. Allow a nanosecond per
-    # rounded period. The final wait for Pause can finish later.
-    allowance = (worker["rebases"] + 1) * worker["max_late_ns"] + worker["requests"]
-    require((worker["work_ns"] - allowance) * GUEST_RATE <= ticks * 1_000_000_000,
+    # deadline by its lateness. A late last completion can exceed the
+    # deadline but leaves zero delay. Only an on-time finish can have
+    # a wait for Pause outside this bound. Allow 1 ns per rounded period.
+    through_finish = worker["work_ns"]
+    extensions = worker["rebases"]
+    if worker["consecutive_late"]:
+        through_finish += worker["elapsed_wait_ns"]
+        extensions = min(extensions + 1, worker["late_requests"])
+    allowance = extensions * worker["max_late_ns"] + worker["requests"]
+    require((through_finish - allowance) * GUEST_RATE <= ticks * 1_000_000_000,
             "worker time exceeds the resumed schedule")
 
     audio = changes({**producer_a, **pulls_a}, {**producer_b, **pulls_b})
