@@ -30,6 +30,14 @@
   // Match the generator's folding: case, accents and punctuation do not matter.
   const fold = value => value.normalize("NFKD").replace(/\p{M}/gu, "").replace(/[’']/gu, "")
     .toLowerCase().match(/[\p{L}\p{N}]+/gu) || [];
+  // Keep version components in order. The J in a title cannot satisfy NTSC-J.
+  const editionTerm = /\b(?:ntsc[ -]?[aju]|pal|v?\d+(?:\.\d+)+[a-z]*|rev(?:ision)?\.? *\d+(?!\.\d))\b/gu;
+  const key = term => term.replace(/^v(?=\d)/, "").replace(/^rev(?:ision)?\.? */, "rev")
+    .replace(/^ntsc[ -]?/, "ntsc");
+  const editions = new Map();
+  for (const el of document.querySelectorAll("[data-identity]")) {
+    editions.set(el, (el.dataset.identity.toLowerCase().match(editionTerm) || []).map(key));
+  }
   const count = n => `${n} ${n === 1 ? "entry" : "entries"}`;
 
   // A status can exist on just one edition, without its own headline group.
@@ -67,11 +75,14 @@
 
   const update = (userAction = false) => {
     const query = search.value.trim();
-    const terms = fold(query);
+    const normalized = query.toLowerCase().replace(/\p{Pd}/gu, "-");
+    const required = (normalized.match(editionTerm) || []).map(key);
+    const terms = fold(normalized.replace(editionTerm, " "));
     // A 4 Kibit query must not match the 4 in “64” on a different edition.
-    const matches = el => terms.every(term => /^\d+$/.test(term)
-      ? el.dataset.search.match(/\d+/g)?.includes(term)
-      : el.dataset.search.includes(term));
+    const matches = el => required.every(term => editions.get(el)?.includes(term))
+      && terms.every(term => /^\d+$/.test(term)
+        ? el.dataset.search.match(/\d+/g)?.includes(term)
+        : el.dataset.search.includes(term));
     const label = status.value;
     const route = platform.value;
     const constrained = Boolean(label || route);

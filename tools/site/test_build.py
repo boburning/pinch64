@@ -392,6 +392,35 @@ class PlayerView(unittest.TestCase):
         self.assertEqual(platform["label"], "playable")
         self.assertEqual(build.platform_evidence(platform, {item["id"]: item for item in pal}), [pal[0]])
 
+    def test_matched_timeout_requires_review_on_the_original_setup(self):
+        data = summarized("playable")
+        game = data["games"][0]
+        runs = data["revisions"][1]["observations"]
+        runs[0].update(tested_at="2026-12-10", rdram_mib=4)
+        runs.append(dict(runs[0], id="timeout", tested_at="2026-12-11", outcome="timed out", compared_with="case-after"))
+        with self.assertRaisesRegex(ValueError, "timeout conflicts with case-after"):
+            build.validate_inventory(copy.deepcopy(data))
+        runs.append(dict(runs[0], id="retry", tested_at="2026-12-12"))
+        for claim in (game, game["players"], game["saving"], game["platforms"][0]):
+            claim["sources"].append("retry")
+        build.validate_inventory(copy.deepcopy(data))
+        for field, value in (("host", "Other host"), ("rdram_mib", 8), ("cpu", "Other engine")):
+            with self.subTest(field=field):
+                runs[2][field] = value
+                with self.assertRaisesRegex(ValueError, "timeout conflicts with case-after"):
+                    build.validate_inventory(copy.deepcopy(data))
+                runs[2][field] = runs[0][field]
+
+    def test_problem_date_and_build_are_separate_from_dated_recheck(self):
+        data = summarized("known-problem")
+        items = data["revisions"][0]["observations"]
+        items[0].pop("tested_at", None)
+        items.append(dict(observation("recheck", "passed"), tested_at="2026-12-14", build="c" * 40))
+        data["games"][0]["platforms"][0]["sources"].append("recheck")
+        source = build.render_compatibility(build.validate_inventory(data))
+        self.assertIn("Problem date unknown · Build bbbbbbbb · Last check", source)
+        self.assertIn("14 Dec 2026</time> · Build cccccccc", source)
+
     def test_a_survey_cannot_support_player_claims(self):
         for label in ("playable", "played-to-end"):
             with self.subTest(label=label):
@@ -859,8 +888,8 @@ class Publication(unittest.TestCase):
             self.assertIn(f'<a href="#downloads">{action}</a>', source)
             self.assertIn(f'<h2 id="downloads-heading">{action}</h2>', source)
             self.assertEqual(source.count(f'href="{build.REPO}/releases"'), 1)
+            self.assertEqual(source.count("frontend/qt/README.md"), 1)
             if action == "Build from source":
-                self.assertEqual(source.count("frontend/qt/README.md"), 1)
                 self.assertNotIn("/releases/download/", source)
             elif action == "View preview":
                 self.assertNotIn("<h3>Stable</h3>", source)

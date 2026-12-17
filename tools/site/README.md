@@ -47,10 +47,11 @@ Early test only. An ending alone establishes no speed claim. For Playable,
 review the session, sound and limits, and cite the same interactive run for
 the platform, players, working save and any required setting.
 
-A failed recheck can challenge a qualifying result even when omitted from
-the summary. Review direct comparisons and matching scenarios on the same
-edition and platform. A later pass with a workaround cannot clear a failure
-on defaults. For an applicable problem, cite the failure and mark
+A failed or timed-out recheck can challenge a qualifying result even when
+omitted from the summary. Review direct comparisons and matching scenarios
+on the same edition and platform. A later pass with different settings,
+host, CPU or memory size cannot clear the original failure. A timeout alone
+cannot establish a problem. For a confirmed problem, cite the failure and mark
 `problem: true`. When a qualifying result exists on that setup, the
 failure must be at least as recent as the newest qualifying result. Supply
 `tested_at` for both. Compare times only when both have them. If the results
@@ -58,8 +59,9 @@ differ because of objectives or settings, cite both in the platform note
 and a `before_you_start` caution or setting explaining the difference.
 
 Preserve both observations and leave missing dates unknown. Date the
-verdict from supporting evidence. When a game has dated checks, History
-lists them newest first, counts undated checks separately and links
+verdict from supporting evidence. Show a later dated check separately.
+When a game has dated checks, History lists them newest first, counts
+undated checks separately and links
 opposite outcomes via `compared_with`.
 
 ## Application download labels
@@ -117,6 +119,8 @@ local links and unique IDs. For interface changes, exercise these cases.
   with NTSC and libretro. Expect no match, even if the NTSC edition has
   the selected status elsewhere. Relax filters without losing the query.
   Check focus and the announced count.
+- Keep version and region searches intact. For example, a v1.0 result must
+  not appear for v1.1, and the J in a title cannot match an NTSC-J filter.
 - Open `#game-…` and `#observation-…` links directly and twice, then try Back
   and reload. Filtering a target away must leave no stale destination.
   Preserve a former `#game-record-…` link when grouping a survey into a

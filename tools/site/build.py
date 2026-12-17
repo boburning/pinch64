@@ -191,10 +191,10 @@ def check_rechecks(game, platform, qualifying, observations):
     # A new workaround cannot clear a failed recheck of the defaults.
     def same_claim(a, b):
         return all(a.get(field) == b.get(field) for field in
-                   ("scenario", "level", "default_settings", "setup", "adapter"))
+                   ("scenario", "level", "default_settings", "setup", "adapter", "rdram_mib", "cpu", "host"))
 
     for failure in observations:
-        if failure["outcome"] != "failed" or failure["id"].startswith("survey-"):
+        if failure["outcome"] not in ("failed", "timed out", "timeout") or failure["id"].startswith("survey-"):
             continue
         key = failure["id"]
         same_platform = key in platform["sources"] or failure.get("platform") == platform["name"]
@@ -710,7 +710,8 @@ def player_entries(inventory):
         known = {item["id"]: item for rev in entry["revisions"] for item in rev["observations"]}
         # Validation ties each platform note to one edition. Keep the join out of the source inventory.
         entry["platforms"] = [
-            dict(place, revision=revisions[place["sources"][0]], supporting=platform_evidence(place, known))
+            dict(place, revision=revisions[place["sources"][0]], supporting=platform_evidence(place, known),
+                 checks=[known[key] for key in place["sources"]])
             for place in entry["platforms"]
         ]
         if entry["platforms"]:
@@ -764,10 +765,10 @@ def mark(title):
     )
 
 
-def check_date(last_checked):
+def check_date(last_checked, label="Checked"):
     if not last_checked:
-        return "No dated check"
-    return f'Checked <time datetime="{last_checked.isoformat()}">{last_checked.day} {last_checked.strftime("%b %Y")}</time>'
+        return "Problem date unknown" if label == "Problem" else "No dated check"
+    return f'{label} <time datetime="{last_checked.isoformat()}">{last_checked.day} {last_checked.strftime("%b %Y")}</time>'
 
 
 def place_name(entry, platform):
@@ -804,7 +805,9 @@ def render_row(entry, title_tag, untried_players=None):
         status = render_status(entry)
         names = ", ".join(dict.fromkeys(p["name"] for p in entry["platforms"]))
         where = f'<span class="checked-platforms">{escape(names)}</span>' if names else ""
-        checked = f'<span class="game-checked"><span class="checked-date">{check_date(entry["last_checked"])}</span>{where}</span>'
+        label = "Problem" if entry["label"] == "known-problem" else "Checked"
+        when = check_date(entry["last_checked"], label)
+        checked = f'<span class="game-checked"><span class="checked-date">{when}</span>{where}</span>'
         if entry["summarized"]:
             players = players_state(entry.get("players"))
             saving, ending = SAVING[entry["saving"]["state"]], ENDING[entry["ending"]["state"]]
@@ -990,20 +993,36 @@ def search_text(entry, revision=None):
     return " ".join(dict.fromkeys(fold(part) for part in parts if part))
 
 
-def supporting_check(place):
-    evidence = place["supporting"]
+def edition_identity(revision):
+    # Keep the punctuation in version numbers and region codes for exact searches.
+    return escape(" ".join(filter(None, (revision["region"], revision.get("edition"),
+                                         "revision " + (revision["revision"] or "")))))
+
+
+def dated_build(evidence, label):
     when = last_date(evidence)
-    builds = {item["build"] for item in evidence if item["build"] and
-              (not when or item.get("tested_at") and tested_on(item["tested_at"]) == when)}
-    suffix = f" · Build {next(iter(builds))[:8]}" if len(builds) == 1 else ""
-    return check_date(when) + suffix
+    builds = {item["build"] for item in evidence
+              if not when or item.get("tested_at") and tested_on(item["tested_at"]) == when}
+    commit = next(iter(builds)) if len(builds) == 1 else None
+    return check_date(when, label) + (f" · Build {commit[:8]}" if commit else "")
+
+
+def supporting_check(place):
+    primary = place["supporting"]
+    label = "Problem" if place["label"] == "known-problem" else "Checked"
+    result = dated_build(primary, label)
+    latest = last_date(place["checks"])
+    if latest and latest != last_date(primary):
+        result += " · " + dated_build(place["checks"], "Last check")
+    return result
 
 
 def render_matches(entry):
     """Render each review with the search terms for its own edition."""
     rows = []
     for revision in entry["revisions"]:
-        identity = f'data-search="{escape(search_text(entry, revision))}" data-revision="game-{record_id(revision)}"'
+        identity = (f'data-search="{escape(search_text(entry, revision))}" data-identity="{edition_identity(revision)}" '
+                    f'data-revision="game-{record_id(revision)}"')
         places = [place for place in entry["platforms"] if place["revision"] is revision]
         if not places:
             rows.append(f'<span class="platform-result" {identity}>{escape(revision["edition"])} · No platform summary.</span>')
@@ -1031,8 +1050,9 @@ def render_entry(entry):
         title += " · " + entry["edition_label"]
     name = escape(title + " · " + (", ".join(verdicts) or LABELS[entry["label"]][0]))
     css = "game" if entry["summarized"] else "game game-survey"
+    identity = "" if entry["summarized"] else f' data-identity="{edition_identity(entry["revisions"][0])}"'
     return (
-        f'<li class="{css}" id="{escape(entry["anchor"])}" data-label="{entry["label"]}" data-search="{escape(search_text(entry))}">'
+        f'<li class="{css}" id="{escape(entry["anchor"])}" data-label="{entry["label"]}" data-search="{escape(search_text(entry))}"{identity}>'
         f'<details class="game-details"><summary class="game-row" aria-label="{name}">{render_row(entry, "h3")}'
         f'{render_matches(entry) if entry["summarized"] else ""}{icon("chevron", "icon chevron")}</summary>'
         f'<div class="game-body">{render_game_body(entry)}</div></details></li>'
@@ -1101,7 +1121,7 @@ def render_compatibility(inventory, not_tried=()):
     untried = untried_entries(not_tried, used)
     output = [
         '<div class="list-columns" aria-hidden="true"><span></span><span>Game</span><span>Status and why</span>'
-        '<span>Players</span><span>Saving</span><span>Reaching the end</span><span>Last check</span><span></span></div>'
+        '<span>Players</span><span>Saving</span><span>Reaching the end</span><span>Verdict date</span><span></span></div>'
     ]
     for label, (name, promise, symbol, tone) in LABELS.items():
         group = [entry for entry in entries if entry["label"] == label]
@@ -1156,6 +1176,7 @@ def render_downloads(releases):
             output.append('</li>')
         output.append('</ul></article>')
     if output:
+        output.append(f'<p>{link(f"{REPO}/blob/main/frontend/qt/README.md", "Desktop build instructions")}</p>')
         return action, "\n".join(output)
     message = "No application downloads are listed." if releases else "No public releases have been published."
     return "Build from source", (
