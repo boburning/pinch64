@@ -1825,11 +1825,12 @@ fn sqrt_invalid_result_and_precise_fpe_depend_on_the_guest_input_class() {
 
 #[test]
 fn trunc_w_s_matches_console_conversion_exceptions() {
-    // Accu64 IDs 16-18 (19fdb25 docs/qualification/cpu.md L559-579 and
+    // Accu64 IDs 16-18 (19fdb25 docs/qualification/cpu.md L559-577 and
     // docs/cpu.md "COP1 conversion exceptions"), measured on an NTSC N64.
     // Out-of-range and nonfinite inputs trap with Unimplemented Operation
     // whatever the enables and keep the destination; in-range inputs
-    // convert, and Inexact traps only when enabled.
+    // convert, and Inexact traps only when enabled. Clearing the high
+    // word of f2 is Pinch64's raw-register rule; the console read MFC1.
     const TRUNC_W_S: u32 = 0x4600_008d; // trunc.w.s f2, f0
     const FS_INVALID: u32 = 0x0100_0800;
     const PRIOR: u64 = 0x1122_3344_5566_7788;
@@ -1872,7 +1873,7 @@ fn trunc_w_s_matches_console_conversion_exceptions() {
                     },
                     "{case}"
                 );
-                assert_eq!(run(&mut machine, None, 4).retired, 4, "{case}");
+                assert_eq!(run(&mut machine, None, 5).retired, 5, "{case}");
                 let handler = machine.observe_cpu();
                 assert_eq!(
                     handler.register(5),
@@ -1884,7 +1885,9 @@ fn trunc_w_s_matches_console_conversion_exceptions() {
                     Some(15 << 2),
                     "{case}"
                 );
+                assert_eq!(handler.register(7), Some(ENTRY + 4 * issue), "{case}");
                 assert_eq!(handler.register(9), Some(PRIOR), "{case}");
+                assert_eq!(handler.register(10), Some(input), "{case}");
             }
         }
     }
