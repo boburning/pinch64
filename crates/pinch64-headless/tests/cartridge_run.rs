@@ -3367,6 +3367,7 @@ fn the_code_record_names_the_boot_load_and_the_lines_that_ran() {
         serde_json::json!({
             "lines": lines.len(),
             "loads": loads.len(),
+            "reads": 0,
             "dropped": 0,
             "written": true,
             "stores": false,

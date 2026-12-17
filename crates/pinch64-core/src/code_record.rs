@@ -41,8 +41,10 @@
 //! identical bytes by another device keeps it. Bytes from save chips, the
 //! SC64 buffer, open bus or beyond the image are not cartridge ROM bytes.
 //! Each load PC reports merged cartridge extents with the time of the
-//! earliest read in each. This names data a routine read, not a data flow
-//! into any particular store.
+//! earliest read in each. A decoder often reads one stream from several
+//! PCs in turn, so extents of one PC that leave at most [`READ_GAP`] unread
+//! bytes between them merge, and an extent can hold such unread bytes. This
+//! names data a routine read, not a data flow into any particular store.
 
 use crate::icache::LINE_BYTES;
 use crate::{CartridgeImage, GuestTime, Machine, PhysicalAddress};
@@ -51,6 +53,9 @@ use std::ops::Range;
 
 /// Entries kept in each list per drain. Later ones are only counted.
 const LIMIT: usize = 1 << 20;
+
+/// The most unread bytes between two merged read extents of one PC.
+pub const READ_GAP: u32 = 64;
 
 /// An instruction-cache line as filled, once per distinct contents and
 /// store attribution.
@@ -94,7 +99,8 @@ pub struct CartridgeRead {
     pub pc: u32,
     /// The first physical cartridge address read.
     pub cartridge: u32,
-    /// The extent's length in bytes. Every byte in it was read.
+    /// The extent's length in bytes. It starts and ends with a byte read,
+    /// and no more than [`READ_GAP`] bytes in a row went unread.
     pub length: u32,
 }
 
@@ -106,7 +112,8 @@ pub struct CodeRecord {
     /// Transfers started since the last drain.
     pub loads: Vec<CartridgeLoad>,
     /// Cartridge bytes read since the last drain, by PC and then address.
-    /// Overlapping and adjacent extents of one PC are merged.
+    /// Extents of one PC that overlap or come within [`READ_GAP`] bytes
+    /// are merged.
     pub reads: Vec<CartridgeRead>,
     /// Events not kept because a list was full: each repeated fill of an
     /// unkept line counts again.
@@ -287,9 +294,9 @@ fn add_read(
     extent: Range<u32>,
 ) {
     let (mut start, mut end, mut first) = (extent.start, extent.end, at);
-    // Join the extent that starts at or before this one, if it reaches it.
+    // Join the extent that starts at or before this one, if it comes close.
     if let Some((&(_, before), &(reach, earliest))) = reads.range((pc, 0)..=(pc, start)).next_back()
-        && reach >= start
+        && reach.saturating_add(READ_GAP) >= start
     {
         if reach >= end && earliest <= at {
             return;
@@ -297,8 +304,11 @@ fn add_read(
         reads.remove(&(pc, before));
         (start, end, first) = (before, end.max(reach), first.min(earliest));
     }
-    // Absorb later extents that this one now reaches.
-    while let Some((&(_, next), &(reach, earliest))) = reads.range((pc, start)..=(pc, end)).next() {
+    // Absorb later extents that this one now comes close to.
+    while let Some((&(_, next), &(reach, earliest))) = reads
+        .range((pc, start)..=(pc, end.saturating_add(READ_GAP)))
+        .next()
+    {
         reads.remove(&(pc, next));
         (end, first) = (end.max(reach), first.min(earliest));
     }
@@ -382,18 +392,28 @@ mod tests {
     fn reads_merge_per_pc_and_keep_the_earliest_time() {
         let mut observer = observer(0x100);
         let mut dropped = 0;
+        let gap = READ_GAP;
         for (ticks, pc, extent) in [
-            (5, 1, 0x20..0x24),
-            (6, 1, 0x24..0x28), // adjacent
-            (7, 1, 0x10..0x14), // disjoint, earlier address
-            (3, 1, 0x22..0x26), // inside, earlier time
-            (8, 2, 0x24..0x28), // another PC
-            (9, 1, 0x14..0x20), // bridges both
+            (5, 1, 0x200..0x204),
+            (6, 1, 0x204..0x208),                     // adjacent
+            (7, 1, 0x100..0x104),                     // too far before
+            (3, 1, 0x202..0x206),                     // inside, earlier time
+            (8, 2, 0x204..0x208),                     // another PC
+            (9, 1, 0x208 + gap..0x20a + gap),         // just close enough after
+            (4, 1, 0x20b + 2 * gap..0x20c + 2 * gap), // too far after
+            (9, 1, 0x104 + gap..0x200 - gap),         // bridges the first two
         ] {
             add_read(&mut observer.reads, &mut dropped, at(ticks), pc, extent);
         }
         assert_eq!(dropped, 0);
-        assert_eq!(reads(&mut observer), [(1, 0x10, 0x18, 3), (2, 0x24, 4, 8)]);
+        assert_eq!(
+            reads(&mut observer),
+            [
+                (1, 0x100, 0x10a + gap, 3),
+                (1, 0x20b + 2 * gap, 1, 4),
+                (2, 0x204, 4, 8)
+            ]
+        );
     }
 
     #[test]
@@ -412,14 +432,10 @@ mod tests {
         observer.read(at(2), 8, 0x4c..0x54, &ram[0xc..0x14], &rom);
         // Bytes past the shadow are ignored.
         observer.read(at(3), 9, 0xfc..0x104, &[0; 8], &rom);
+        // Unread bytes inside the gap stay in each extent.
         assert_eq!(
             reads(&mut observer),
-            [
-                (7, ROM + 0x200, 3, 1),
-                (7, ROM + 0x204, 4, 1),
-                (8, ROM + 0x20c, 4, 2),
-                (8, ROM + 0x211, 3, 2),
-            ]
+            [(7, ROM + 0x200, 8, 1), (8, ROM + 0x20c, 8, 2)]
         );
     }
 

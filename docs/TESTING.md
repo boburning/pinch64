@@ -962,6 +962,8 @@ slower, and native retirement cannot be required with it.
 The record then also has `read` entries: per CPU load PC (`pc`), merged
 cartridge extents (`cartridge`, `length`) of ROM bytes that loads read back
 from RDRAM after a PI copy, with the `ticks` of the earliest read in each.
+Extents of one PC merge when at most 64 unread bytes separate them, because
+a decoder often reads one stream from several PCs in turn.
 A byte counts only while it still holds the image byte the PI copied there
 and no CPU store has written it since; the
 [core notes](../crates/pinch64-core/src/code_record.rs) list the limits.
