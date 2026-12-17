@@ -109,6 +109,8 @@ pub struct RunOptions<'a> {
     pub sd_card: Option<&'a Path>,
     /// A new file for the SD card image with the guest's writes applied.
     pub sd_card_out: Option<&'a Path>,
+    /// A new file for the fetched code lines and cartridge loads, as JSON lines.
+    pub code_record: Option<&'a Path>,
     pub format: Format,
 }
 
@@ -380,6 +382,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         options.save_out.map(|p| ("--save-out", p)),
         options.scanout.map(|p| ("--scanout", p.as_path())),
         options.sd_card_out.map(|p| ("--sd-card-out", p)),
+        options.code_record.map(|p| ("--code-record", p)),
     ]
     .into_iter()
     .flatten()
@@ -387,14 +390,19 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     .collect();
     pinch64_host::check_output_paths(&inputs, &outputs)
         .inspect_err(|_| options.format.startup_failure(StartupStage::OutputPaths))?;
-    if let Some(out) = options.sd_card_out
-        && out.symlink_metadata().is_ok()
-    {
-        options.format.startup_failure(StartupStage::OutputPaths);
-        return Err(format!(
-            "--sd-card-out: {} already exists; name a new file",
-            out.display()
-        ));
+    for (flag, out) in [
+        ("--sd-card-out", options.sd_card_out),
+        ("--code-record", options.code_record),
+    ] {
+        if let Some(out) = out
+            && out.symlink_metadata().is_ok()
+        {
+            options.format.startup_failure(StartupStage::OutputPaths);
+            return Err(format!(
+                "{flag}: {} already exists; name a new file",
+                out.display()
+            ));
+        }
     }
     let sd_card = match options.sd_card {
         Some(path) => Some(
@@ -500,6 +508,9 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
 
     if options.ai_activity {
         session.enable_ai_activity();
+    }
+    if options.code_record.is_some() {
+        session.enable_code_record();
     }
     #[cfg(feature = "native-rsp")]
     let track_rsp = options.rsp_block_stats || options.require_rsp_segment;
@@ -782,6 +793,24 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         }
     }
 
+    let code_record = options.code_record.map(|path| {
+        let record = session.take_code_record().expect("enabled at boot");
+        let written = match write_code_record(path, &record) {
+            Ok(()) => true,
+            Err(error) => {
+                problems.push(format!("--code-record {}: {error}", path.display()));
+                false
+            }
+        };
+        if record.dropped > 0 {
+            eprintln!(
+                "--code-record: {} entries past the record limit were dropped",
+                record.dropped
+            );
+        }
+        (record, written)
+    });
+
     let pcm_sha256 = lower_hex(&pcm.finalize());
     let eeprom_activity = session.machine().eeprom_activity();
     let save = initial_save.map(|initial_sha256| {
@@ -955,6 +984,15 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                     sha256.as_deref().unwrap_or("unobservable")
                 );
             }
+            if let Some((record, written)) = &code_record {
+                println!(
+                    "Code record {} lines {} loads {} dropped{}",
+                    record.lines.len(),
+                    record.loads.len(),
+                    record.dropped,
+                    if *written { "" } else { " not written" }
+                );
+            }
             println!("State digest {state_digest}");
             #[cfg(feature = "native-rsp")]
             if let Some(stats) = rsp_blocks {
@@ -1082,6 +1120,14 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             });
             if let Some(report) = checkpoint_report {
                 json["roundtrip"] = report;
+            }
+            if let Some((record, written)) = &code_record {
+                json["code_record"] = serde_json::json!({
+                    "lines": record.lines.len(),
+                    "loads": record.loads.len(),
+                    "dropped": record.dropped,
+                    "written": written,
+                });
             }
             if let Some(sha256) = input_sha256 {
                 json["input_sha256"] = sha256.into();
@@ -1284,6 +1330,68 @@ fn save_board(session: &CartridgeSession) -> Option<(&'static str, &[u8])> {
     };
     debug_assert_eq!(session.save(), Some(bytes));
     Some((kind, bytes))
+}
+
+/// One JSON object per line in guest-tick order, a load before a fill at
+/// the same tick. Addresses are `0x` hex as in the report's `memory`; line
+/// bytes are lowercase hex. A failed write removes the file this run created.
+fn write_code_record(path: &Path, record: &pinch64_core::CodeRecord) -> std::io::Result<()> {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let file = options.open(path)?;
+    let written = write_code_entries(&file, record).and_then(|()| file.sync_all());
+    if written.is_err() {
+        drop(file);
+        let _ = std::fs::remove_file(path);
+    }
+    written
+}
+
+fn write_code_entries(
+    file: &std::fs::File,
+    record: &pinch64_core::CodeRecord,
+) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut out = std::io::BufWriter::new(file);
+    // Order small keys rather than whole entries. A stable sort keeps each
+    // list's own order and puts a load before a fill at the same tick, even
+    // if a restore made the record's times step back.
+    let mut order: Vec<(u64, bool, usize)> = record
+        .loads
+        .iter()
+        .enumerate()
+        .map(|(index, load)| (load.at.ticks(), false, index))
+        .chain(
+            record
+                .lines
+                .iter()
+                .enumerate()
+                .map(|(index, line)| (line.at.ticks(), true, index)),
+        )
+        .collect();
+    order.sort_by_key(|&(ticks, is_line, _)| (ticks, is_line));
+    for (_, is_line, index) in order {
+        let json = if is_line {
+            let line = &record.lines[index];
+            serde_json::json!({"line": {
+                "ticks": line.at.ticks(),
+                "physical": hex32(line.physical.0),
+                "bytes": lower_hex(&line.bytes),
+            }})
+        } else {
+            let load = &record.loads[index];
+            serde_json::json!({"load": {
+                "ticks": load.at.ticks(),
+                "cartridge": hex32(load.cartridge),
+                "dram": hex32(load.dram),
+                "length": load.length,
+            }})
+        };
+        writeln!(out, "{json}")?;
+    }
+    out.flush()
 }
 
 fn write_save(path: &Path, bytes: &[u8]) -> Result<(), String> {

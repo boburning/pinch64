@@ -1472,6 +1472,16 @@ impl CartridgeSession {
         self.machine.take_ai_activity()
     }
 
+    /// Record fetched code lines and cartridge loads from now on.
+    pub fn enable_code_record(&mut self) {
+        self.machine.enable_code_record();
+    }
+
+    /// Drain the code record started by [`Self::enable_code_record`].
+    pub fn take_code_record(&mut self) -> Option<pinch64_core::CodeRecord> {
+        self.machine.take_code_record()
+    }
+
     pub fn machine(&self) -> &Machine {
         &self.machine
     }
