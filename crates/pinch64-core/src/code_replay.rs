@@ -19,9 +19,9 @@
 //!
 //! The capture also logs each RDRAM range a PI ROM buffer wrote.
 //!
-//! Replay uses a machine with only RDRAM and COP0, whose reset state maps
-//! KSEG0 uncached, so no cache stands between the code and RDRAM. It holds
-//! the first fetched version of each recorded code line in the range. Before
+//! Replay uses a machine with only RDRAM and COP0. KSEG0 starts uncached
+//! but code can enable caching via Config. Replay places the first fetched
+//! version of each recorded code line in the range into RDRAM. Before
 //! each segment it copies every ROM buffer logged up to the segment's start
 //! from the image, then writes that segment's external bytes. A first
 //! segment and one after a departure take every register from the capture.
@@ -35,10 +35,11 @@
 //!
 //! The result compares each word of a recorded fetched line whose store PC
 //! lies in the range with replay RDRAM just before the next segment after
-//! that fetch. A match requires CPU stores in replay to account for all
-//! four bytes. Placed lines, ROM copies and supplied external bytes do not
-//! count as stores. The replay compares output without checking the
-//! exact writer PC or how often it ran.
+//! that fetch, or at the end of replay. For a match, the last replay
+//! CPU store to each of the four bytes must also agree. Placed lines,
+//! ROM copies and external bytes revoke credit for the bytes they supply.
+//! Only inputs applied before the check affect it. Replay compares
+//! output without checking the exact writer PC or how often it ran.
 //!
 //! The premises are that RDRAM indexes equal physical addresses,
 //! that a PI transfer does not land in the middle of a segment, and that no
@@ -266,7 +267,7 @@ pub struct CodeReplay {
     pub exit_mismatches: u64,
     /// Fetched words attributed to a store inside the range.
     pub words_checked: u64,
-    /// Checked words whose four bytes the replay CPU wrote and reproduced.
+    /// Checked words matching both the replay CPU stores and replay RAM.
     /// Replay continues past a mismatch with captured registers, so this is
     /// evidence only when both mismatch counts are 0 and `replayed_steps`
     /// equals `captured_steps`.
@@ -456,7 +457,7 @@ fn check(machine: &Machine, address: usize, bytes: &[u8; 4], report: &mut CodeRe
     report.words_checked += 1;
     let observer = machine.code_observer.as_ref().expect("replay observer");
     report.words_matched += u64::from(
-        observer.replay_wrote_word(address)
+        observer.replay_wrote(address, *bytes)
             && machine.ram.get(address..address + 4) == Some(&bytes[..]),
     );
 }
@@ -553,6 +554,28 @@ mod tests {
         let half = replay(&capture, &lines, 0, &image(0), 0x4000);
         assert_eq!(half.exit_mismatches, 0);
         assert_eq!((half.words_checked, half.words_matched), (1, 0));
+    }
+
+    #[test]
+    fn replay_requires_the_last_stored_value_and_ram_to_agree() {
+        let (mut capture, mut lines) = capture();
+        capture.range.end += 4;
+        capture.segments[0].steps = 3;
+        capture.segments[0].to += 4;
+        capture.segments[0].gpr[10] = 0x8003;
+        // SW zero, 0(s1) reaches RAM. MTC0 t2, Config makes KSEG0
+        // cached, so the next SW t3, 0(s1) only dirties a cache line.
+        lines[0].bytes[..12]
+            .copy_from_slice(&[0xae, 0x20, 0, 0, 0x40, 0x8a, 0x80, 0, 0xae, 0x2b, 0, 0]);
+        lines[1].stores[0] = Some(CODE + 8);
+        for (last, fetched, expected) in [(1, 0_u32, 0), (1, 1, 0), (0, 0, 1)] {
+            capture.segments[0].gpr[11] = last;
+            lines[1].bytes[..4].copy_from_slice(&fetched.to_be_bytes());
+            let report = replay(&capture, &lines, 0, &image(0), 0x4000);
+            assert_eq!(report.replayed_steps, 3);
+            assert_eq!(report.exit_mismatches, 0);
+            assert_eq!((report.words_checked, report.words_matched), (1, expected));
+        }
     }
 
     #[test]

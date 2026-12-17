@@ -982,9 +982,10 @@ neither cartridge bytes nor written from the range, `rom_bytes` copied,
 `register_mismatches`, `call_register_inputs` (caller-saved values taken
 after calls), `exit_mismatches`, and `words_checked` and `words_matched`:
 fetched words attributed to stores inside the range and how many the
-replay reproduced. A match requires the replay CPU to have written all
-four bytes with no later input replacing them. Zeroed RAM, placed code,
-PI buffers and supplied external bytes cannot stand in for those stores.
+replay reproduced. All four bytes must agree with both the last replay
+CPU stores and replay RAM. The values can differ if code enables caching.
+Placed code, PI buffers and external bytes clear store evidence for the
+bytes they supply. Only inputs applied before the check affect it.
 For example, a capture starting at SC can omit the LL that made the store
 succeed. Its replay may retire SC without writing anything. Compare against
 a capture that includes LL. The output alone cannot establish the exact

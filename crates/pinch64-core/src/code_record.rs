@@ -137,9 +137,9 @@ pub(crate) struct CodeObserver {
 
 enum Stores {
     Record(StoreShadow),
-    /// The bare replay machine only needs to know which RAM bytes its
-    /// CPU wrote. It has no cartridge origins or fetched lines to record.
-    Replay(Vec<bool>),
+    /// Last CPU store value per RAM byte on the bare replay machine.
+    /// A dirty data cache can hold a different value from replay RAM.
+    Replay(Vec<Option<u8>>),
 }
 
 /// The last CPU store to each word, indexed by CPU physical word address,
@@ -195,7 +195,7 @@ impl StoreShadow {
 impl CodeObserver {
     pub(crate) fn for_replay(ram: usize) -> Self {
         Self {
-            stores: Some(Stores::Replay(vec![false; ram])),
+            stores: Some(Stores::Replay(vec![None; ram])),
             ..Self::default()
         }
     }
@@ -204,13 +204,15 @@ impl CodeObserver {
     /// store to it, even if it has the same value.
     pub(crate) fn supplied(&mut self, ram: Range<usize>) {
         if let Some(Stores::Replay(written)) = &mut self.stores {
-            written[ram].fill(false);
+            written[ram].fill(None);
         }
     }
 
-    pub(crate) fn replay_wrote_word(&self, address: usize) -> bool {
-        matches!(&self.stores, Some(Stores::Replay(written))
-            if written.get(address..address + 4) == Some(&[true; 4]))
+    pub(crate) fn replay_wrote(&self, address: usize, word: [u8; 4]) -> bool {
+        let Some(Stores::Replay(written)) = &self.stores else {
+            return false;
+        };
+        written.get(address..address + 4) == Some(&word.map(Some))
     }
 
     /// Stores from a discarded continuation cannot explain a new fill.
@@ -238,7 +240,8 @@ impl CodeObserver {
         let line = PhysicalAddress(physical.0 & !(LINE_BYTES as u32 - 1));
         let stores = match &self.stores {
             Some(Stores::Record(shadow)) => shadow.writers(line, &bytes),
-            _ => [None; WORDS],
+            Some(Stores::Replay(_)) => return,
+            None => [None; WORDS],
         };
         // The same bytes written by different stores are a new entry.
         if self.seen.contains(&(line.0, bytes, stores)) {
@@ -282,7 +285,9 @@ impl CodeObserver {
             }
             Some(Stores::Replay(written)) => {
                 if let Some(ram) = ram {
-                    written[ram].fill(true);
+                    for (value, &byte) in written[ram].iter_mut().zip(bytes) {
+                        *value = Some(byte);
+                    }
                 }
             }
             None => {}
