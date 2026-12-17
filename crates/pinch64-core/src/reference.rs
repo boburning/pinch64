@@ -3405,7 +3405,9 @@ impl Machine {
                     Some(rsp) if physical.0 & 0x1000 == 0 => rsp.dmem_turnaround(now),
                     _ => 0,
                 };
-                turnaround + cpu_stall::RcpReadPort::SpLocal.word_read(now + u64::from(turnaround))
+                // Only the RCP phase prices the read; avoid now + turnaround.
+                let start = now % 3 + u64::from(turnaround);
+                turnaround + cpu_stall::RcpReadPort::SpLocal.word_read(start)
             } else if self.rsp_or_dma_active() {
                 cpu_stall::UNCACHED_ACCESS
             } else {
