@@ -37,9 +37,17 @@
 //! lies in the range with replay RDRAM just before the next segment after
 //! that fetch. Its premises are that RDRAM indexes equal physical addresses,
 //! that a PI transfer does not land in the middle of a segment, and that no
-//! other device rewrites a byte that the range wrote. A broken premise shows
-//! up as a mismatch, not a silent pass. Exceptions that the replay machine
-//! cannot raise, such as interrupts, only shorten its segments.
+//! other device rewrites a byte that the range wrote. A broken premise can
+//! show up as a mismatch; it does not make an unaffected word match.
+//! Exceptions that the replay machine cannot raise, such as interrupts,
+//! only shorten its segments.
+//!
+//! Known limits: replay RAM starts at zero and holds the placed code lines,
+//! so a produced word that is zero or lies in a placed line can match
+//! without a replayed store. The PC after an exception exit is not
+//! compared. A held SP memory load is not counted as a retirement, and a
+//! ROM copy that runs past the image is not replayed; both show only as
+//! mismatches.
 //!
 //! The range must be KSEG0 code. The replay machine has no FPU, TLB or
 //! devices, so code that needs them stops early and counts as an exit
@@ -215,8 +223,9 @@ impl Capture {
     }
 
     /// Forget which bytes the range wrote, as a restore discards them. The
-    /// segments stay, so a capture across a restore no longer replays; the
-    /// replay reports that as register or exit mismatches.
+    /// segments stay, and later reads of bytes the range wrote before the
+    /// restore count as external bytes, or show as mismatches if the
+    /// restored state differs.
     pub(crate) fn rebase(&mut self, ram: usize) {
         self.written = vec![false; ram];
     }

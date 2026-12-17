@@ -59,7 +59,7 @@ struct CodeRecordArgs {
     code_stores: bool,
     /// With --code-stores, capture execution between two virtual PCs,
     /// START:END in hex with END exclusive, and after the run replay it
-    /// on a bare machine from cartridge bytes. The summary reports how
+    /// on a bare machine from cartridge bytes. The JSON summary reports how
     /// many fetched words written from that range the replay reproduced.
     #[arg(long, value_name = "START:END", requires = "code_stores", value_parser = parse_pc_range)]
     code_replay: Option<std::ops::Range<u32>>,
