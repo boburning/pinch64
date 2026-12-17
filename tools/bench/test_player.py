@@ -133,6 +133,24 @@ class PlayerComparison(unittest.TestCase):
             self.assertEqual(self.compare(*markers(ticks), qpc=(93_750_000, 0, 0, edge + 2, edge + 2))
                              ["relative_to_1x"], outcome)
 
+    def test_interval_checks_work_against_the_resumed_schedule(self):
+        # 1.06 s of guest time plus a rebase and a last late completion,
+        # both 70 ms late, can just cover the 1.2 s of work. A final wait
+        # for Pause can extend beyond that last completion.
+        self.assertEqual(self.compare(*markers(99_375_000), qpc=QPC)["relative_to_1x"], "below")
+        # Twelve fewer ticks remove 128 ns, more than one ns per request.
+        for ticks in (99_375_000 - 12, 120):
+            with self.subTest(ticks=ticks):
+                self.compare(*markers(ticks), qpc=QPC, error="schedule")
+
+    def test_interval_accepts_eeprom_writes_and_one_low_sample_per_step(self):
+        a, b = markers()
+        for value in (a, b):
+            value["session"]["eeprom_activity"]["buffered"] = True
+        b["session"]["eeprom_activity"]["writes_accepted"] += 1
+        b["session"]["audio_callback"]["low_at_step_start"] += 120
+        self.assertEqual(self.compare(a, b, qpc=QPC)["audio"]["low_at_step_start"], 120)
+
     def test_interval_refuses_invalid_cuts_and_inconsistent_evidence(self):
         for qpc in [(0, *QPC[1:]), (10, 2, 1, 40, 41), (10, 1, 2, 4, 5),
                     (10, 0, 1, 33, 32), (10, 1, 2, 11, 12)]:
@@ -150,6 +168,10 @@ class PlayerComparison(unittest.TestCase):
             ("audio_callback.trimmed_frames", 9), ("audio_callback.missing_frames", 130),
             ("audio_callback.failed_writes", 1), ("audio_callback.failed_write_frames", 1),
             ("audio_producer.dry_restarts", 123), ("audio_producer.recovery_silence_frames", 9100),
+            ("audio_callback.low_at_step_start", 123),
+            ("eeprom_activity.writes_accepted", 0), ("eeprom_activity.writes_busy", 1),
+            ("eeprom_activity.reads_busy", 2), ("eeprom_activity.buffered", True),
+            ("eeprom_activity.buffered", None),
         ]:
             with self.subTest(key=key):
                 a, b = markers()

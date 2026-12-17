@@ -12,6 +12,9 @@ from pathlib import Path
 import re
 import sys
 
+GUEST_RATE = 93_750_000
+EEPROM_COUNTS = "writes_accepted writes_busy reads_busy"
+
 
 def require(condition, message):
     if not condition:
@@ -68,7 +71,7 @@ def observation(report):
                 and board["source"] in ("header_hint", "homebrew"), "invalid save board")
         counters(board, "bytes")
         if board["device"] == "eeprom":
-            counters(session["eeprom_activity"], "writes_accepted writes_busy reads_busy")
+            counters(session["eeprom_activity"], EEPROM_COUNTS)
 
     pacing = counters(session["worker_pacing"], "requests late_requests max_late_ns rebases "
                       "work_ns requested_wait_ns elapsed_wait_ns")
@@ -241,6 +244,12 @@ def measure(reports, qpc):
             "expected paused reports from the same build, backend and setup")
     for report in reports:
         require("native_cpu" not in report["session"], "expected the reference CPU player")
+    if a["save_board"] and a["save_board"]["device"] == "eeprom":
+        old, new = (report["session"]["eeprom_activity"] for report in reports)
+        require(("buffered" in old) == ("buffered" in new)
+                and all("buffered" not in item or item["buffered"] is True for item in (old, new)),
+                "inconsistent EEPROM mode")
+        changes(counters(old, EEPROM_COUNTS), counters(new, EEPROM_COUNTS))
     clock = [counters(r["session"]["worker_pacing"], "guest_ticks")["guest_ticks"] for r in reports]
     ticks = clock[1] - clock[0]
     require(ticks > 0, "no forward guest progress")
@@ -255,6 +264,14 @@ def measure(reports, qpc):
     require(ticks >= worker["requests"], "insufficient guest ticks for worker requests")
     observed_ns = max(worker["work_ns"] + worker["elapsed_wait_ns"], worker["max_late_ns"])
     require(observed_ns * frequency <= outer * 1_000_000_000, "worker time exceeds active wall bound")
+    # Pacer::advance_at adds each guest period and moves a rebased
+    # deadline by its lateness. Bound work through the last completion
+    # by these advances plus its own lateness. Allow a nanosecond per
+    # rounded period. The final wait for Pause can finish later.
+    allowance = (worker["rebases"] + 1) * worker["max_late_ns"] + worker["requests"]
+    require((worker["work_ns"] - allowance) * GUEST_RATE <= ticks * 1_000_000_000,
+            "worker time exceeds the resumed schedule")
+
     audio = changes({**producer_a, **pulls_a}, {**producer_b, **pulls_b})
     del audio["peak_queued_frames"]  # Another session maximum.
     short = audio["short_pulls"]
@@ -264,20 +281,20 @@ def measure(reports, qpc):
             and short <= audio["missing_frames"] and bool(short) == bool(audio["missing_frames"])
             and audio["recovery_silence_frames"] <= short * producer_b["peak_queued_frames"]
             and audio["dry_restarts"] <= audio["batches"]
+            and audio["low_at_step_start"] <= worker["requests"]
             and audio["failed_writes"] <= audio["failed_write_frames"]
             and bool(audio["failed_writes"]) == bool(audio["failed_write_frames"]),
             "inconsistent audio interval")
 
     # Decide on integers. Rounded display ratios can coincide at a boundary.
-    rate = 93_750_000
     scaled = ticks * frequency
     return {
         "scope": "Single interval only. Verify route, playback device and audible continuity separately.",
-        "guest_ticks": ticks, "guest_seconds": ticks / rate,
+        "guest_ticks": ticks, "guest_seconds": ticks / GUEST_RATE,
         "elapsed_seconds": [inner / frequency, outer / frequency],
-        "pace": [scaled / (outer * rate), scaled / (inner * rate)],
-        "relative_to_1x": "below" if scaled < inner * rate else
-                          "above" if scaled > outer * rate else "unresolved",
+        "pace": [scaled / (outer * GUEST_RATE), scaled / (inner * GUEST_RATE)],
+        "relative_to_1x": "below" if scaled < inner * GUEST_RATE else
+                          "above" if scaled > outer * GUEST_RATE else "unresolved",
         "worker": worker, "audio": audio,
     }
 
