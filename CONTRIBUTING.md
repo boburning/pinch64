@@ -23,8 +23,33 @@ ownership, dependencies, and acceptance.
    target-branch policy, including post-merge verification and cleanup.
 
 Humans and AI-assisted contributors share responsibility for provenance,
-verification, and review. Follow the upstream project's contribution policy when
-submitting there.
+verification, and review.
+
+## Contributing upstream
+
+Consider upstream work when necessary Pinch64 engineering produces a useful
+correction, test, documentation improvement or independently reproducible finding.
+Use the [dependency guidance](docs/DEPENDENCIES.md#upstream-findings) to choose
+between contribution, compatible adoption, local ownership, deferral and no action.
+This is not a required investigation for every issue or PR.
+
+Before preparing a submission, check the destination's current contribution and
+AI policies and the rights for each patch and test, including original additions.
+Follow restrictions on generated work, disclosure and the human's own
+communication. Review or rewriting does not make prohibited work eligible.
+
+Internal research and local preparation do not authorize external publication,
+maintainer contact, contributor agreements, rights certifications or commitments.
+Use existing explicit owner authorization within its scope; otherwise prepare a
+concrete, reviewable proposal before requesting it. Name one responsible submission
+owner for authorized follow-up and coordinate runners through the
+[existing claim](docs/DEVELOPMENT.md#claim-and-hand-off-a-slice). Recheck for
+duplicates before posting; after an uncertain write, read current state before
+retrying. Do not accept a CLA or certify another person's rights on their behalf.
+
+Handle suspected security findings through [private coordination](SECURITY.md).
+Keep their details and reproducers out of public claims, issues, documentation
+and site evidence while triage and disclosure remain unresolved.
 
 ## Build and test
 
