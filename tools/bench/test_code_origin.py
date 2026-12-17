@@ -90,11 +90,31 @@ class CodeOrigin(unittest.TestCase):
                                         line(3, 0x400, IMAGE[0x40:0x60])]),
                          only("image_elsewhere"))
 
-    def test_an_unaligned_load_leaves_its_first_buffer_uncovered(self):
-        self.assertEqual(self.run_tool([load(1, 0x102, 0x402, 0x200),
-                                        line(2, 0x420, IMAGE[0x120:0x140]),
-                                        line(3, 0x4a0, IMAGE[0x1a0:0x1c0])]),
-                         {**only("not_in_image", 0), "image_elsewhere": 1, "loaded_verbatim": 1})
+    def test_an_unaligned_load_covers_nothing(self):
+        for dram in (0x402, 0x404, 0x7fc):
+            start = dram + 0x9e & ~0x1f
+            # Covered, these would be the linearly copied image bytes.
+            source = 0x100 + start - dram
+            found = "image_elsewhere" if source % 4 == 0 else "not_in_image"
+            self.assertEqual(self.run_tool([load(1, 0x100, dram, 0x200),
+                                            line(2, start, IMAGE[source:source + 0x20])]),
+                             only(found), hex(dram))
+
+    def test_an_odd_length_over_one_buffer_writes_one_more_byte(self):
+        # 0x7d bytes end in a short first buffer; 0x81 bytes need two
+        # buffers, so the PI also writes the byte after the length.
+        self.assertEqual(self.run_tool([load(1, 0x200, 0x460, 0x20), load(2, 0x0, 0x400, 0x7d),
+                                        line(3, 0x460, IMAGE[0x60:0x7d] + IMAGE[0x21d:0x220])]),
+                         only("loaded_verbatim"))
+        self.assertEqual(self.run_tool([load(1, 0x200, 0x420, 0x80), load(2, 0x0, 0x400, 0x81),
+                                        line(3, 0x480, IMAGE[0x80:0x82] + IMAGE[0x262:0x280])]),
+                         only("loaded_verbatim"))
+
+    def test_a_load_may_end_at_the_image_end(self):
+        end = len(IMAGE) - 0x20
+        self.assertEqual(self.run_tool([load(1, end, 0x400, 0x20),
+                                        line(2, 0x400, IMAGE[end:])]),
+                         only("loaded_verbatim"))
 
     def test_only_aligned_image_bytes_count(self):
         self.assertEqual(self.run_tool([line(1, 0x400, IMAGE[0x41:0x61])]), only("not_in_image"))
@@ -104,6 +124,7 @@ class CodeOrigin(unittest.TestCase):
     def test_a_cartridge_fetch_is_its_own_class(self):
         self.assertEqual(self.run_tool([line(1, 0x1000_0040, IMAGE[0x40:0x60])]),
                          only("cartridge_direct"))
+        self.assertEqual(self.run_tool([line(1, 0x1fc0_07c0, CPU_MADE)]), only("not_in_image"))
 
     def test_a_byteswapped_image_or_short_line_is_refused(self):
         swapped = b"".join(IMAGE[i + 1:i + 2] + IMAGE[i:i + 1] for i in range(0, len(IMAGE), 2))

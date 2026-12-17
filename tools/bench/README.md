@@ -894,14 +894,15 @@ at a 4-byte-aligned image offset, `not_in_image` otherwise, and
 `cartridge_direct` when the line was fetched from cartridge space. The
 record cannot say why a covered line differs: rewritten code, a fetch while
 its transfer was still running and a transfer cut short look alike. Loads
-from save chips or past the image end hide the image bytes beneath them, and
-the first 128 bytes of a load into an RDRAM address that is not 8-byte
-aligned count as uncovered. The image must be big-endian z64. If the run
+from save chips or past the image end hide the image bytes beneath them. A
+load into an RDRAM address that is not 8-byte aligned counts as uncovered,
+because the PI skips and shifts bytes there, and an odd length that spans
+more than one 128-byte PI buffer also writes the next byte. The image must be big-endian z64. If the run
 reported dropped record entries, or restored to an earlier time, the counts
 are incomplete. The record holds game code, so keep it with other private
-inputs; the counts can be published. Uncovered lines are searched in the
-whole image, which takes about half a minute for 1,500 lines of a 64 MiB
-image.
+inputs; the counts can be published. Each line not fully covered scans
+the earlier loads and then searches the whole image: about half a minute for
+OoT's 1,500 uncovered lines and 4,000 loads at 1,200 fields.
 
 ### Recover capacity after instruction changes
 
