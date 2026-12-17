@@ -1867,10 +1867,12 @@ mod rendered {
                 session.run_field(ControllerState::default()),
                 CartridgeField::Field
             );
-            // The SP DMA runs while the fill is still unpublished. Deferred,
-            // all three submissions share one publication unless the DMA
-            // touches a draw's footprint, which publishes the fill first.
-            // Immediate publication adds one for the fill.
+            // Deferred, the fill stays unpublished across the SP DMA, which
+            // is outside every pending footprint in both arms. All three
+            // submissions share a publication unless the load reads a page
+            // the blend writes (the load source follows the DMA). Immediate,
+            // a load never joins a draw window, and a DMA into the blend's
+            // page keeps the blend out of the fill's window.
             let immediate = std::env::var_os("PINCH64_RDP_DEFER").is_some_and(|v| v == "0");
             let separate = dma != FB + 0x6000;
             assert_eq!(
