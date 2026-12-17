@@ -3905,7 +3905,6 @@ mod tests {
         check_primary_reconnect(&mut io);
         io.pump(None, false, None, false);
         let mut io = rumble_tests::check_seat_rumble(io);
-        io.pump(None, false, None, false);
         check_reconnect(&mut io);
         io.open_audio(Arc::clone(&buffer));
         assert!(!buffer.available());

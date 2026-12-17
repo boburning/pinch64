@@ -1,10 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Guest motors reach only their own seat's device and stop on pause, focus
-//! loss and detach. SDL's virtual driver calls `Rumble` only when a request
-//! changes, so each device records its motor transitions, not renewals.
+//! Guest motors reach only their own seat's device and stop on pause and
+//! focus loss. Detaching a running seat's device keeps the seat reserved
+//! without redirecting its motor. SDL's virtual driver cannot report a stop
+//! to a detached device, so that stays physical-device evidence.
+//!
+//! SDL calls a device's `Rumble` only when the requested strength changes,
+//! so each device records transitions, not renewals. SDL also stops a motor
+//! once a request's 250 ms duration passes without renewal, so exact
+//! sequences hold only while consecutive polls stay well inside that.
 
 use std::ffi::c_void;
+use std::time::Instant;
 
 use sdl3::sys::joystick::{
     SDL_AttachVirtualJoystick, SDL_DetachVirtualJoystick, SDL_JOYSTICK_TYPE_GAMEPAD,
@@ -16,6 +23,8 @@ use super::*;
 const DEVICES: usize = gamepad::PORTS + 1;
 const ON: (u16, u16) = (0xffff, 0xffff);
 const OFF: (u16, u16) = (0, 0);
+/// Well inside the player's 250 ms motor request, so no request expires.
+const EXPIRY_MARGIN: Duration = Duration::from_millis(150);
 
 static MOTORS: [Mutex<Vec<(u16, u16)>>; DEVICES] = [const { Mutex::new(Vec::new()) }; DEVICES];
 
@@ -60,6 +69,11 @@ fn run(player: &mut Player, tick: &mut u64, phase: Phase, motors: [bool; gamepad
     player.poll(true, |_| {});
 }
 
+fn port_of(player: &Player, id: SDL_JoystickID) -> Option<usize> {
+    let pads = player.sdl.as_ref().unwrap().gamepads.as_ref().unwrap();
+    pads.port_of(JoystickId::from(id))
+}
+
 pub(super) fn check_seat_rumble(io: DesktopIo) -> DesktopIo {
     extern "C" fn no_wake(_: *mut c_void) {}
 
@@ -69,7 +83,7 @@ pub(super) fn check_seat_rumble(io: DesktopIo) -> DesktopIo {
     })
     .unwrap();
     player.sdl = Some(io);
-    // A disconnect may ask the worker to pause. Keep that request here.
+    // Pausing on disconnect is off. This only guards the real worker.
     let (send, _requests) = mpsc::channel();
     let worker = player.requests.replace(send);
     player.set_pause_on_disconnect(false);
@@ -81,26 +95,31 @@ pub(super) fn check_seat_rumble(io: DesktopIo) -> DesktopIo {
 
     let mut ids: Vec<_> = (0..gamepad::PORTS).map(attach).collect();
     let mut tick = 0;
-    run(
-        &mut player,
-        &mut tick,
-        Phase::Playing,
-        [false; gamepad::PORTS],
-    );
-    {
-        let pads = player.sdl.as_ref().unwrap().gamepads.as_ref().unwrap();
-        for (port, id) in ids.iter().enumerate() {
-            assert_eq!(pads.port_of(JoystickId::from(*id)), Some(port));
-        }
+    let idle = [false; gamepad::PORTS];
+    run(&mut player, &mut tick, Phase::Playing, idle);
+    for (port, id) in ids.iter().enumerate() {
+        assert_eq!(port_of(&player, *id), Some(port));
     }
 
     // Each seat's motor drives only its own device, renews without another
     // transition, and stops when play pauses.
     for seat in 0..gamepad::PORTS {
         let motors = std::array::from_fn(|port| port == seat);
-        run(&mut player, &mut tick, Phase::Playing, motors);
-        run(&mut player, &mut tick, Phase::Playing, motors);
-        run(&mut player, &mut tick, Phase::Paused, motors);
+        // Retry a section that a stalled runner let expire.
+        let fast = (0..3).any(|_| {
+            for device in 0..gamepad::PORTS {
+                take(device);
+            }
+            let start = Instant::now();
+            run(&mut player, &mut tick, Phase::Playing, motors);
+            run(&mut player, &mut tick, Phase::Playing, motors);
+            run(&mut player, &mut tick, Phase::Paused, motors);
+            start.elapsed() < EXPIRY_MARGIN
+        });
+        assert!(
+            fast,
+            "the runner stalled past SDL's motor expiry three times"
+        );
         for device in 0..gamepad::PORTS {
             let expected = if device == seat {
                 vec![ON, OFF]
@@ -112,12 +131,8 @@ pub(super) fn check_seat_rumble(io: DesktopIo) -> DesktopIo {
     }
 
     // All four can run together; losing window focus stops every one.
-    run(
-        &mut player,
-        &mut tick,
-        Phase::Playing,
-        [true; gamepad::PORTS],
-    );
+    let all = [true; gamepad::PORTS];
+    run(&mut player, &mut tick, Phase::Playing, all);
     player.set_keys(0, false, false);
     player.poll(true, |_| {});
     for device in 0..gamepad::PORTS {
@@ -126,7 +141,7 @@ pub(super) fn check_seat_rumble(io: DesktopIo) -> DesktopIo {
     player.set_keys(0, true, true);
 
     // Detach seat 4's device while its motor runs. The seat stays reserved,
-    // so a new device is not driven, and the other seats keep their own.
+    // a new device is not driven, and the other seats keep their own motors.
     run(
         &mut player,
         &mut tick,
@@ -136,41 +151,30 @@ pub(super) fn check_seat_rumble(io: DesktopIo) -> DesktopIo {
     assert_eq!(take(3), [ON]);
     detach(ids.pop().unwrap());
     let spare = attach(gamepad::PORTS);
+    let seats_2_and_4 = [false, true, false, true];
     for _ in 0..3 {
-        run(
-            &mut player,
-            &mut tick,
-            Phase::Playing,
-            [false, true, false, true],
-        );
+        run(&mut player, &mut tick, Phase::Playing, seats_2_and_4);
     }
     assert_eq!(player.sdl.as_ref().unwrap().missing, 1 << 3);
-    let spare_port = player
-        .sdl
-        .as_ref()
-        .unwrap()
-        .gamepads
-        .as_ref()
-        .unwrap()
-        .port_of(JoystickId::from(spare));
     assert_eq!(
-        spare_port, None,
-        "a new device does not take a reserved seat"
+        port_of(&player, spare),
+        None,
+        "a new device takes no reserved seat"
     );
-    assert!(
-        take(gamepad::PORTS).iter().all(|&motor| motor == OFF),
+    assert_eq!(
+        take(gamepad::PORTS),
+        [],
         "the unassigned device never vibrates"
     );
-    assert_eq!(take(1), [ON]);
+    // An expiry on a stalled runner can add OFF and ON after the first ON.
+    assert_eq!(take(1).first(), Some(&ON));
     assert_eq!(take(0), []);
     assert_eq!(take(2), []);
-    run(
-        &mut player,
-        &mut tick,
-        Phase::Paused,
-        [false, true, false, true],
-    );
-    assert_eq!(take(1), [OFF]);
+    run(&mut player, &mut tick, Phase::Paused, seats_2_and_4);
+    assert!(!take(1).contains(&ON));
+    let pads = player.sdl.as_ref().unwrap().gamepads.as_ref().unwrap();
+    assert_eq!(pads.rumble_state(1), (false, false), "seat 2 stopped");
+    assert_eq!(pads.rumble_state(3), (false, false), "no device on seat 4");
 
     detach(spare);
     for id in ids {
@@ -179,5 +183,8 @@ pub(super) fn check_seat_rumble(io: DesktopIo) -> DesktopIo {
     player.exchange.output.lock().unwrap().phase = Phase::Home;
     player.poll(true, |_| {});
     player.requests = worker;
-    player.sdl.take().unwrap()
+    let mut io = player.sdl.take().unwrap();
+    // Leave no motor tick behind for the next check.
+    io.rumble_tick = None;
+    io
 }
