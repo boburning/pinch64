@@ -37,6 +37,8 @@ RENDERER = "third_party/parallel-rdp-standalone"
 REPO = Path(__file__).resolve().parents[2]
 QT_MODULES = ("qtbase", "qtdeclarative", "qtsvg")
 QT_LICENSE = "LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only"
+# The open-source terms the SDK's SPDX documents give modules outside QT_LICENSE.
+QT_MODULE_LICENSES = {"qttranslations": "BSD-3-Clause"}
 # Microsoft files windeployqt places beside the Windows player.
 MICROSOFT_FILES = ("d3dcompiler_47.dll", "dxcompiler.dll", "dxil.dll", "vc_redist.x64.exe")
 
@@ -297,7 +299,8 @@ def deployed_modules(stage):
 
 def qt_components(sdk, version, modules=QT_MODULES):
     """The Qt modules deployed beside the player, with the source commits that
-    the SDK's own SPDX documents record. The license covers Qt's own code;
+    the SDK's own SPDX documents record, or the release tag where a document
+    names no commit (qttranslations). The license covers Qt's own code;
     the SPDX document, shipped in qt-sbom/, lists the third-party code each
     module bundles and its licenses."""
     components = []
@@ -306,13 +309,20 @@ def qt_components(sdk, version, modules=QT_MODULES):
         if not spdx.is_file():
             raise Failure(f"{spdx}: the SDK needs its SBOM to name the {module} source")
         packages = json.loads(spdx.read_text(encoding="utf-8"))["packages"]
+        repository = f"git://code.qt.io/qt/{module}.git"
         sources = {
             p["downloadLocation"] for p in packages
-            if p.get("downloadLocation", "").startswith(f"git://code.qt.io/qt/{module}.git@")
+            if p.get("downloadLocation", "").partition("@")[0] == repository
         }
         if len(sources) != 1:
-            raise Failure(f"{spdx}: expected one {module} source commit")
-        commit = sources.pop().rpartition("@")[2]
+            raise Failure(f"{spdx}: expected one {module} source location")
+        commit = sources.pop().partition("@")[2]
+        if commit:
+            built = f"{module} commit {commit}"
+            vcs = f"https://code.qt.io/cgit/qt/{module}.git/commit/?id={commit}"
+        else:
+            built = f"{module} v{version} (the SDK's SPDX document names no commit)"
+            vcs = f"https://code.qt.io/cgit/qt/{module}.git/tag/?h=v{version}"
         release = ".".join(version.split(".")[:2])
         components.append({
             "type": "library",
@@ -320,12 +330,12 @@ def qt_components(sdk, version, modules=QT_MODULES):
             "name": module,
             "version": version,
             "cpe": f"cpe:2.3:a:qt:qt:{version}:*:*:*:*:*:*:*",
-            "description": f"Files built from {module} commit {commit}. The license"
+            "description": f"Files built from {built}. The license"
             " covers Qt's own code; the bundled third-party code and its licenses are"
             f" in qt-sbom/{spdx.name}.",
-            "licenses": [{"expression": QT_LICENSE}],
+            "licenses": [{"expression": QT_MODULE_LICENSES.get(module, QT_LICENSE)}],
             "externalReferences": [
-                {"type": "vcs", "url": f"https://code.qt.io/cgit/qt/{module}.git/commit/?id={commit}"},
+                {"type": "vcs", "url": vcs},
                 {
                     "type": "distribution",
                     "url": "https://download.qt.io/archive/qt/"

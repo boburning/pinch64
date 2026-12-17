@@ -238,6 +238,25 @@ class Inventory(unittest.TestCase):
             svg["licenses"], [{"expression": "LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only"}]
         )
 
+    def test_a_module_without_a_commit_names_its_release_tag(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sbom = Path(tmp) / "sbom"
+            sbom.mkdir()
+            # As in the Qt 6.12.1 MSVC SDK's sbom/qttranslations-6.12.1.spdx.json.
+            packages = [
+                {"name": "qttranslations", "downloadLocation": "git://code.qt.io/qt/qttranslations.git",
+                 "versionInfo": "6.12.1", "licenseConcluded": "NOASSERTION"},
+                {"name": "Translations", "downloadLocation": "git://code.qt.io/qt/qttranslations.git",
+                 "versionInfo": "6.12.1",
+                 "licenseConcluded": "LicenseRef-Qt-Commercial OR BSD-3-Clause"},
+                {"name": "CMake", "downloadLocation": "NOASSERTION", "versionInfo": "4.3.2"},
+            ]
+            (sbom / "qttranslations-6.12.1.spdx.json").write_text(json.dumps({"packages": packages}))
+            [component] = qt.qt_components(Path(tmp), "6.12.1", ("qttranslations",))
+        refs = {r["type"]: r["url"] for r in component["externalReferences"]}
+        self.assertEqual(refs["vcs"], "https://code.qt.io/cgit/qt/qttranslations.git/tag/?h=v6.12.1")
+        self.assertEqual(component["licenses"], [{"expression": "BSD-3-Clause"}])
+
     def test_translations_join_the_modules_when_deployed(self):
         with tempfile.TemporaryDirectory() as tmp:
             stage = Path(tmp)
