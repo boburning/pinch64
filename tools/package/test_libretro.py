@@ -113,6 +113,7 @@ class BuildEnv(unittest.TestCase):
             "RUSTC": "/other/rustc",
             "CFLAGS_x86_64-unknown-linux-gnu": "-march=native",
             "CARGO_TARGET_DIR": "/old",
+            "CARGO_BUILD_BUILD_DIR": "/shared",
             "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER": "clang",
         }
         env = libretro.build_env(Path("/s"), Path("/t"), 7, environ)
@@ -129,6 +130,7 @@ class BuildEnv(unittest.TestCase):
             self.assertNotIn(name, env)
         self.assertEqual(env["PATH"], "/bin")
         self.assertEqual(env["CARGO_TARGET_DIR"], str(Path("/t")))
+        self.assertEqual(env["CARGO_BUILD_BUILD_DIR"], str(Path("/t")))
         self.assertEqual(env["SOURCE_DATE_EPOCH"], "7")
         self.assertEqual(env["LC_ALL"], "C")
         self.assertNotIn("native", env["RUSTFLAGS"])

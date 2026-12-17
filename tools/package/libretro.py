@@ -121,6 +121,7 @@ def build_env(source, target, epoch, environ=os.environ):
         LC_ALL="C",
         CARGO_HOME=str(cargo_home),
         CARGO_TARGET_DIR=str(target),
+        CARGO_BUILD_BUILD_DIR=str(target),
         SOURCE_DATE_EPOCH=str(epoch),
         RUSTFLAGS=" ".join(rust_maps),
         CFLAGS=" ".join(c_maps),
