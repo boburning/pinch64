@@ -32,7 +32,17 @@ from pathlib import Path
 
 # -I omits the sibling module's directory.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from package_inputs import Failure, build_variables, collect, crates, metadata, run, tool_version
+from package_inputs import (
+    Failure,
+    build_variables,
+    collect,
+    crates,
+    cyclonedx,
+    lock_checksums,
+    metadata,
+    run,
+    tool_version,
+)
 
 WINDOWS = sys.platform == "win32"
 TARGET = "x86_64-pc-windows-msvc" if WINDOWS else "x86_64-unknown-linux-gnu"
@@ -219,6 +229,20 @@ def stage(source, library, env, commit, module_commit, epoch, stage_dir):
     packages = metadata(source, env, "--offline")
     linked = crates(source, env, TARGET, PACKAGE_ARGS, packages)
     missing, rustc = collect(source, env, module_commit, linked, notices, put)
+    put(
+        "SBOM.cdx.json",
+        cyclonedx(
+            CORE,
+            commit,
+            CORE_FILE,
+            files[CORE_FILE],
+            linked,
+            lock_checksums((source / "Cargo.lock").read_text()),
+            module_commit,
+            rustc,
+            epoch,
+        ),
+    )
     if WINDOWS:
         notices += [
             "",

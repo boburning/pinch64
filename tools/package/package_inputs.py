@@ -1,9 +1,11 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Shared build inputs and notices for Pinch64 packages."""
 
+import datetime
 import json
 import re
 import subprocess
+import uuid
 from pathlib import Path
 
 # Crates published without a license file whose upstream repository's
@@ -200,3 +202,97 @@ def collect(source, env, module_commit, linked, notices, put):
         f"MIT OR Apache-2.0, see COPYRIGHT-library.html | {rust_texts} |"
     )
     return missing, rustc
+
+
+def lock_checksums(lock):
+    """The crates.io SHA-256 of each (name, version) in `Cargo.lock` text."""
+    found = {}
+    for block in lock.split("[[package]]")[1:]:
+        fields = dict(re.findall(r'^(name|version|checksum) = "([^"]*)"$', block, re.M))
+        if "checksum" in fields:
+            found[(fields["name"], fields["version"])] = fields["checksum"]
+    return found
+
+
+def spdx_expression(license_):
+    """Cargo's license field as an SPDX expression; `/` is the legacy OR."""
+    return " OR ".join(part.strip() for part in license_.split("/"))
+
+
+def cyclonedx(name, commit, file_name, file_sha256, linked, checksums, module_commit, rustc, epoch):
+    """A CycloneDX 1.5 SBOM of one packaged binary: the crates `linked` into it,
+    the bundled native sources and the Rust standard library. The bytes depend
+    only on the arguments."""
+    components = []
+    for (crate, version), (license_, _, local) in linked:
+        if local:
+            continue
+        purl = f"pkg:cargo/{crate}@{version}"
+        component = {
+            "type": "library",
+            "bom-ref": purl,
+            "name": crate,
+            "version": version,
+            "purl": purl,
+            "licenses": [{"expression": spdx_expression(license_)}],
+        }
+        if (crate, version) in checksums:
+            component["hashes"] = [
+                {"alg": "SHA-256", "content": checksums[(crate, version)]}
+            ]
+        components.append(component)
+    for component, version, license_, _, _ in NATIVE:
+        if version == "export":
+            version = f"paraLLEl-RDP export {module_commit}"
+        components.append(
+            {
+                "type": "library",
+                "bom-ref": f"native:{component}",
+                "name": component,
+                "version": version,
+                # Build tools contribute no code to the binary.
+                "scope": "excluded" if "build tool only" in component else "required",
+                "licenses": [{"expression": license_}],
+            }
+        )
+    components.append(
+        {
+            "type": "library",
+            "bom-ref": "rust-std",
+            "name": "Rust standard library",
+            "version": rustc,
+            "licenses": [{"expression": "MIT OR Apache-2.0"}],
+        }
+    )
+    subject = {
+        "type": "library",
+        "bom-ref": file_name,
+        "name": name,
+        "version": commit,
+        "licenses": [{"expression": "GPL-3.0-or-later"}],
+        "hashes": [{"alg": "SHA-256", "content": file_sha256}],
+        "externalReferences": [
+            {"type": "vcs", "url": f"https://github.com/boburning/pinch64/tree/{commit}"}
+        ],
+    }
+    when = datetime.datetime.fromtimestamp(epoch, datetime.timezone.utc)
+    bom = {
+        "bomFormat": "CycloneDX",
+        "specVersion": "1.5",
+        "version": 1,
+        "metadata": {
+            "timestamp": when.strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "component": subject,
+        },
+        "components": components,
+        "dependencies": [
+            {
+                "ref": file_name,
+                "dependsOn": [c["bom-ref"] for c in components if c.get("scope") != "excluded"],
+            }
+        ],
+    }
+    body = json.dumps(bom, sort_keys=True)
+    serial = uuid.uuid5(uuid.NAMESPACE_URL, f"urn:pinch64-sbom:{body}")
+    bom = {"serialNumber": f"urn:uuid:{serial}", **bom}
+    return (json.dumps(bom, indent=2) + "\n").encode()

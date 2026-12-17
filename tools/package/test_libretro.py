@@ -4,6 +4,7 @@
 import gzip
 import hashlib
 import io
+import json
 import os
 import tarfile
 import tempfile
@@ -291,6 +292,51 @@ class SourceArchive(unittest.TestCase):
         for name in ("SOURCE.md", ".cargo/config.toml", "vendor/log-0.4.29/lib.rs"):
             with self.subTest(name), self.assertRaises(libretro.Failure):
                 self.entries({name: b"x"})
+
+
+class Sbom(unittest.TestCase):
+    LINKED = [
+        (("log", "0.4.29"), ("MIT/Apache-2.0", Path("/c/log"), False)),
+        (("pinch64-core", "0.1.0"), ("GPL-3.0-or-later", Path("/s/core"), True)),
+    ]
+
+    def bom(self, linked=LINKED):
+        return json.loads(
+            package_inputs.cyclonedx(
+                "core", "c" * 40, "core.so", "f" * 64, linked,
+                {("log", "0.4.29"): "a" * 64}, "d" * 40, "rustc 1.100.1", 1_700_000_000,
+            )
+        )
+
+    def test_reads_crates_io_checksums_from_the_lockfile(self):
+        lock = (
+            'version = 4\n\n[[package]]\nname = "log"\nversion = "0.4.29"\n'
+            'source = "registry+https://github.com/rust-lang/crates.io-index"\n'
+            'checksum = "abc"\n\n[[package]]\nname = "pinch64-core"\nversion = "0.1.0"\n'
+        )
+        self.assertEqual(package_inputs.lock_checksums(lock), {("log", "0.4.29"): "abc"})
+
+    def test_lists_linked_crates_natives_and_std_but_not_workspace_crates(self):
+        bom = self.bom()
+        self.assertEqual(bom["specVersion"], "1.5")
+        self.assertEqual(bom["metadata"]["timestamp"], "2023-11-14T22:13:20Z")
+        self.assertEqual(bom["metadata"]["component"]["hashes"][0]["content"], "f" * 64)
+        log = bom["components"][0]
+        self.assertEqual(log["purl"], "pkg:cargo/log@0.4.29")
+        self.assertEqual(log["licenses"], [{"expression": "MIT OR Apache-2.0"}])
+        self.assertEqual(log["hashes"], [{"alg": "SHA-256", "content": "a" * 64}])
+        names = [c["name"] for c in bom["components"]]
+        self.assertNotIn("pinch64-core", names)
+        self.assertEqual(names[-1], "Rust standard library")
+        self.assertEqual(len(names), 1 + len(package_inputs.NATIVE) + 1)
+        excluded = [c["bom-ref"] for c in bom["components"] if c.get("scope") == "excluded"]
+        self.assertEqual(len(excluded), 1)
+        self.assertNotIn(excluded[0], bom["dependencies"][0]["dependsOn"])
+        self.assertIn(f"paraLLEl-RDP export {'d' * 40}", [c["version"] for c in bom["components"]])
+
+    def test_serial_number_follows_the_contents(self):
+        self.assertEqual(self.bom()["serialNumber"], self.bom()["serialNumber"])
+        self.assertNotEqual(self.bom()["serialNumber"], self.bom(self.LINKED[1:])["serialNumber"])
 
 
 class RegistryDir(unittest.TestCase):
