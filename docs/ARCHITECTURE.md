@@ -4261,7 +4261,13 @@ texture base against the accumulated pass height. An earlier, taller draw
 can make the renderer flush before that load, changing whether it sees the
 new submission's own stores at an offset from the base. Keep the original
 submission intact so the renderer makes the same decision as under
-immediate publication. The renderer worker
+immediate publication. Upload and primitive limits also end a pass, so a
+longer merged pass can flush at a different point before the load. Only a
+load that reads the bytes of either image within the batch's bound height
+can see that difference. A load whose read, as the machine's footprint
+bounds it, misses both images up to that height leaves the boundary to the
+image rules. An unknown texture image keeps the boundary.
+The renderer worker
 can submit several complete passes together under its existing queue
 limits. Field and checkpoint observers see the published bytes in the same
 order as under immediate publication.

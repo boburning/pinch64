@@ -78,39 +78,51 @@ impl ImageRegisters {
                 }
             }
             0x30 | 0x33 | 0x34 => {
-                let (address, width, size) = self.texture;
-                let width = u64::from(width);
-                let [slo, tlo] = [u64::from(high >> 12 & 0xfff), u64::from(high & 0xfff)];
-                let [shi, thi] = [u64::from(low >> 12 & 0xfff), u64::from(low & 0xfff)];
-                let (first, end) = if opcode == 0x33 {
-                    let count = shi.wrapping_sub(slo).wrapping_add(1) & 0xfff;
-                    if count == 0 {
-                        return;
-                    }
-                    (slo + width * (tlo >> 2), slo + width * tlo + count)
-                } else {
-                    let count = (shi >> 2).wrapping_sub(slo >> 2).wrapping_add(1) & 0xfff;
-                    if thi >> 2 < tlo >> 2 || count == 0 {
-                        return;
-                    }
-                    let columns = (shi >> 2).wrapping_sub(slo >> 2) & 0xfff;
-                    let first = (slo >> 2) + width * (tlo >> 2);
-                    (
-                        first,
-                        first + ((thi >> 2) - (tlo >> 2)) * width + columns + 1,
-                    )
-                };
-                let bits = 4u64 << size;
-                let start = (first * bits / 8) & !7;
-                // paraLLEl-RDP reads each line in doublewords from its own
-                // unaligned start, and an odd-address TLUT up to 6 bytes
-                // further, so allow for bytes past the last texel.
-                let end = ((end * bits).div_ceil(8) + LOAD_TAIL_BYTES).next_multiple_of(8);
-                footprint.load(u64::from(address) + start, end - start);
+                if let Some((address, bytes)) = rdp_texture_load_span(self.texture, [high, low]) {
+                    footprint.load(address, bytes);
+                }
             }
             _ => {}
         }
     }
+}
+
+/// The RDRAM that a Load TLUT, Load Block or Load Tile command reads, as a
+/// start address and byte count before wrapping at the RDRAM size, or `None`
+/// for a load that reads nothing. `texture` holds Set Texture Image's
+/// address, width in texels and size code (0 = 4-bit).
+pub fn rdp_texture_load_span(
+    (address, width, size): (u32, u32, u32),
+    [high, low]: [u32; 2],
+) -> Option<(u64, u64)> {
+    let width = u64::from(width);
+    let [slo, tlo] = [u64::from(high >> 12 & 0xfff), u64::from(high & 0xfff)];
+    let [shi, thi] = [u64::from(low >> 12 & 0xfff), u64::from(low & 0xfff)];
+    let (first, end) = if high >> 24 & 0x3f == 0x33 {
+        let count = shi.wrapping_sub(slo).wrapping_add(1) & 0xfff;
+        if count == 0 {
+            return None;
+        }
+        (slo + width * (tlo >> 2), slo + width * tlo + count)
+    } else {
+        let count = (shi >> 2).wrapping_sub(slo >> 2).wrapping_add(1) & 0xfff;
+        if thi >> 2 < tlo >> 2 || count == 0 {
+            return None;
+        }
+        let columns = (shi >> 2).wrapping_sub(slo >> 2) & 0xfff;
+        let first = (slo >> 2) + width * (tlo >> 2);
+        (
+            first,
+            first + ((thi >> 2) - (tlo >> 2)) * width + columns + 1,
+        )
+    };
+    let bits = 4u64 << size;
+    let start = (first * bits / 8) & !7;
+    // paraLLEl-RDP reads each line in doublewords from its own unaligned
+    // start, and an odd-address TLUT up to 6 bytes further, so allow for
+    // bytes past the last texel.
+    let end = ((end * bits).div_ceil(8) + LOAD_TAIL_BYTES).next_multiple_of(8);
+    Some((u64::from(address) + start, end - start))
 }
 
 /// How an access or a deferred command uses RDRAM.
