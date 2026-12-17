@@ -1735,6 +1735,22 @@ mod tests {
         ]
     }
 
+    /// RGBA32 color with depth at the same base. Upstream's alias
+    /// specialization has no 32-bit conversion and stores no depth, so
+    /// pixel p reads its depth from bytes 2p..2p + 2, inside another
+    /// pixel's color word and usually another tile. Tiles run in no fixed
+    /// order within a pass, so the first draw only updates Z: no pixel
+    /// compares against bytes a concurrent tile may still be storing.
+    fn aliased_rgba32_without_first_compare() -> [Vec<[u32; 2]>; 2] {
+        let [mut first, second] = fill_then_depth_tested(RGBA32, 0x0010_0000);
+        let modes = first
+            .iter_mut()
+            .find(|command| **command == Z_TEST)
+            .unwrap();
+        *modes = [0x2f00_00f0, 0x000f_0024]; // Z_TEST with update only
+        [first, second]
+    }
+
     #[test]
     fn aliased_color_and_depth_keep_their_pass_boundary() {
         // Depth that wraps onto the color image in 4 MiB, depth one byte past
@@ -1743,7 +1759,7 @@ mod tests {
         let cases = [
             (fill_then_depth_tested(RGBA16, 0x0050_0000), [0, 0], 2),
             (fill_then_depth_tested(RGBA16, 0x0010_0001), [0, 0], 2),
-            (fill_then_depth_tested(RGBA32, 0x0010_0000), [0xff, 0xff], 4),
+            (aliased_rgba32_without_first_compare(), [0xff, 0xff], 4),
             (coverage_then_decal(0x0010_0000), [0, 1], 2),
         ];
         for (index, ([first, second], fill, bytes)) in cases.into_iter().enumerate() {
@@ -1755,17 +1771,10 @@ mod tests {
             let pixel = start..start + bytes;
             assert_ne!(
                 flattened[pixel.clone()],
-                split[pixel.clone()],
+                split[pixel],
                 "case {index} needs a pass boundary"
             );
-            if index == 2 {
-                // Here the color and depth planes share bytes within one
-                // pass. The renderer's tiles store and reload them in no
-                // fixed order, so even two split runs differ elsewhere.
-                assert_eq!(merged[pixel.clone()], split[pixel], "case {index}");
-            } else {
-                assert_eq!(merged, split, "case {index}");
-            }
+            assert_eq!(merged, split, "case {index}");
             assert_eq!(flushes, [true], "case {index}");
         }
     }
