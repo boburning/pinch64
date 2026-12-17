@@ -877,8 +877,11 @@ pinch64 cartridge run --fields 180 --input play.script --controller-pak start.pa
 With any Pak mounted, JSON includes `paks` in port order 1–4. An empty
 slot is `null`. A `controller` entry reports `initial_sha256`, `final_sha256`
 and `changed` for the entire card. A `rumble` entry reports the guest's
-final `motor_on` bit. The bit does not capture earlier pulses or establish
-physical vibration. Both entries identify their type in `kind`.
+final `motor_on` bit and, sampled after every request, `on_requests` (how
+many ended with the motor on) and the first and last such request, counted
+from 1 (`first_on` and `last_on`, `null` if none). A pulse that starts and
+stops within one request is not seen, and none of this establishes physical
+vibration. Both entries identify their type in `kind`.
 
 To carry a Controller Pak into another cold boot, use `--pak-out PORT=FILE`
 once per card you want to keep. For example, write on port 1 and reopen

@@ -2927,9 +2927,9 @@ fn a_mixed_pak_replay_uses_the_recorded_ports_and_bytes() {
         report["paks"],
         serde_json::json!([
             {"kind": "controller", "initial_sha256": primary_sha, "final_sha256": primary_sha, "changed": false},
-            {"kind": "rumble", "motor_on": true},
+            {"kind": "rumble", "motor_on": true, "on_requests": 1, "first_on": 1, "last_on": 1},
             {"kind": "controller", "initial_sha256": third_sha, "final_sha256": sha256_hex(&final_third), "changed": true},
-            {"kind": "rumble", "motor_on": false},
+            {"kind": "rumble", "motor_on": false, "on_requests": 0, "first_on": null, "last_on": null},
         ])
     );
     let json = String::from_utf8(output.stdout).unwrap();
@@ -2977,7 +2977,12 @@ fn a_primary_rumble_recording_reports_only_its_own_pak() {
     assert!(output.status.success(), "{report}");
     assert_eq!(
         report["paks"],
-        serde_json::json!([{"kind": "rumble", "motor_on": false}, null, null, null])
+        serde_json::json!([
+            {"kind": "rumble", "motor_on": false, "on_requests": 0, "first_on": null, "last_on": null},
+            null,
+            null,
+            null
+        ])
     );
 }
 

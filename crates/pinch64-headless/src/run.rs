@@ -543,6 +543,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     let mut audio_frames = 0usize;
     let mut audio_incomplete = false;
     let mut checkpoint = None;
+    let mut motors = paks::MotorLog::default();
     for index in 0..options.fields {
         // Only restore if the run actually continues past this boundary.
         // Do not consume input or count a request on a restore failure.
@@ -672,6 +673,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             audio,
             ai_activity,
         });
+        motors.sample(&session, index + 1);
         memory_sample = options
             .until_memory
             .map(|objective| objective.sample(&session, index + 1, halt.is_some()));
@@ -900,7 +902,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         (kind, detail, hex64(cpu.pc.0), cpu.time.ticks())
     });
     let exported = options.paks.export(&session, &mut problems);
-    let paks = paks::reports(&session, initial_paks, exported);
+    let paks = paks::reports(&session, initial_paks, exported, &motors);
     match options.format {
         Format::Text => {
             println!("Cartridge SHA-256 {cartridge_sha256}");
@@ -1033,8 +1035,14 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                             println!("Port {port} Controller Pak written: {written}");
                         }
                     }
-                    Some(paks::Report::Rumble { motor_on }) => {
-                        println!("Port {port} Rumble Pak motor on: {motor_on}")
+                    Some(paks::Report::Rumble { motor_on, requests }) => {
+                        println!("Port {port} Rumble Pak motor on: {motor_on}");
+                        if let (Some(first), Some(last)) = (requests.first_on, requests.last_on) {
+                            println!(
+                                "Port {port} Rumble Pak motor on at the end of {} requests (first {first}, last {last})",
+                                requests.on_requests
+                            );
+                        }
                     }
                     None => {}
                 }
