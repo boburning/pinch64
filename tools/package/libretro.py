@@ -55,17 +55,26 @@ SUBMODULE = "third_party/parallel-rdp-standalone"
 REPOSITORY = "https://github.com/boburning/pinch64"
 EXPORT_REPOSITORY = "https://github.com/Themaister/parallel-rdp-standalone"
 PACKAGE_ARGS = ["-p", "pinch64-libretro", "--features", "rdp"]
-# On Linux, build line tables for the separate symbols; split_symbols strips
-# the core. With debug information the core depends on the proc-macro crates'
-# paths, so the Linux build names no --target: RUSTFLAGS, and with them the
+# On Linux, build line tables for the separate symbols archive
+# (debug_symbols). With debug information the core depends on the proc-macro
+# crates' paths, so the build names no --target: RUSTFLAGS, and with them the
 # path maps, then reach proc macros and build scripts too. build() checks
-# that the host is the target.
+# that the host is the target. On Windows lld would derive the DLL's PDB
+# signature from a hash of the PDB, which holds build paths, so the DLL keeps
+# /DEBUG:NONE and its symbols are the linker map. Windows also builds without
+# --target, so both hosts use one layout and the linker flags reach every
+# artifact the same way.
 SYMBOL_ARGS = [] if WINDOWS else [
     "--config", 'profile.release.debug="line-tables-only"',
     "--config", 'profile.release.strip="none"',
 ]
-TARGET_ARGS = ["--target", TARGET] if WINDOWS else []
-CARGO_ARGS = ["--locked", "--release", *TARGET_ARGS, *PACKAGE_ARGS, *SYMBOL_ARGS]
+CARGO_ARGS = ["--locked", "--release", *PACKAGE_ARGS, *SYMBOL_ARGS]
+MAP_FILE = CORE + ".map"
+
+
+def command_line(args):
+    """A command line for the host's shell."""
+    return subprocess.list2cmdline(args) if WINDOWS else shlex.join(args)
 
 
 def checkout(repo, commit, dest):
@@ -153,9 +162,12 @@ def build_env(source, target, epoch, environ=os.environ, registry=None):
                 del env[key]
         env.update(CC="clang-cl", CXX="clang-cl")
         c_maps = ["/clang:" + flag for flag in c_maps]
-        rust_maps.extend(
-            ["-Clinker=lld-link", "-Clink-arg=/Brepro", "-Clink-arg=/DEBUG:NONE"]
-        )
+        # /MAP writes <output>.map beside each linked file. It names objects
+        # by their file names only, and /Brepro keeps the time out of it.
+        rust_maps[:0] = [
+            "-Clinker=lld-link", "-Clink-arg=/Brepro", "-Clink-arg=/DEBUG:NONE",
+            "-Clink-arg=/MAP",
+        ]
     else:
         # Cargo passes DEBUG=true to build scripts, which cc turns into -g;
         # flags from the environment come later and keep line tables only.
@@ -189,15 +201,47 @@ def build(source, target, epoch, environ=os.environ, registry=None):
     except subprocess.CalledProcessError as error:
         raise Failure(f"cargo build exited with {error.returncode}") from None
     library = CORE_FILE if WINDOWS else f"lib{CORE}.so"
-    triple = [TARGET] if TARGET_ARGS else []
-    return target.joinpath(*triple, "release", library), env
+    return target / "release" / library, env
+
+
+def debug_symbols(library, dest):
+    """The core to package, its debug file and its build ID. On Linux the
+    core is stripped and the debug file split from it; on Windows the core is
+    unchanged and the debug file is its linker map."""
+    if not library.is_file():
+        raise Failure(f"the build did not write {library}")
+    if WINDOWS:
+        # lld names the map after the DLL that rustc linked.
+        maps = sorted(library.parent.rglob(MAP_FILE))
+        if len(maps) != 1:
+            found = [p.relative_to(library.parent).as_posix() for p in maps]
+            raise Failure(f"expected one linker map of the core, found {found}")
+        return library, maps[0], pe_key(library.read_bytes())
+    return split_symbols(library, dest)
+
+
+def pe_key(image):
+    """The key Windows symbol servers file a PE image under: its header
+    time stamp, which /Brepro derives from the contents, and its image size."""
+    pe = int.from_bytes(image[0x3C:0x40], "little")
+    if image[pe:pe + 4] != b"PE\0\0" or image[pe + 24:pe + 26] != b"\x0b\x02":
+        raise Failure("the core is not a PE32+ image")
+    stamp = int.from_bytes(image[pe + 8:pe + 12], "little")
+    size = int.from_bytes(image[pe + 24 + 56:pe + 24 + 60], "little")
+    return "%08X%x" % (stamp, size)
+
+
+def symbols_path(build_id):
+    """Where the debug file goes in the symbols archive: GDB looks under
+    .build-id/; on Windows the map is filed under the DLL's symbol server key."""
+    if WINDOWS:
+        return f"{CORE_FILE}/{build_id}/{MAP_FILE}"
+    return f".build-id/{build_id[:2]}/{build_id[2:]}.debug"
 
 
 def split_symbols(library, dest):
     """On Linux, the stripped core and its separate debug file, which a
     debugger finds under `.build-id/` by the core's GNU build ID."""
-    if not library.is_file():
-        raise Failure(f"the build did not write {library}")
     notes = run(["readelf", "-n", str(library)], env={**os.environ, "LC_ALL": "C"})
     found = re.findall(r"Build ID: ([0-9a-f]{40})\b", notes)
     if len(found) != 1:
@@ -212,10 +256,10 @@ def split_symbols(library, dest):
 
 
 def symbols_archive(debug, build_id, manifest, work, out):
-    """A zip holding the debug file at `.build-id/xx/rest.debug` and
-    SYMBOLS.json, which ties it to the package's core."""
+    """A zip holding the debug file at symbols_path and SYMBOLS.json, which
+    ties it to the package's core."""
     stage_dir = work / "symbols"
-    path = stage_dir / ".build-id" / build_id[:2] / f"{build_id[2:]}.debug"
+    path = stage_dir / symbols_path(build_id)
     path.parent.mkdir(parents=True)
     path.write_bytes(debug.read_bytes())
     record = {
@@ -344,7 +388,7 @@ def stage(source, library, env, commit, module_commit, epoch, stage_dir, build_i
         "parallel_rdp_export": module_commit,
         "source_date_epoch": epoch,
         "target": TARGET,
-        "cargo_command": shlex.join(["cargo", "build", *CARGO_ARGS]),
+        "cargo_command": command_line(["cargo", "build", *CARGO_ARGS]),
         "rustc": rustc,
         "cargo": version("cargo", "--version"),
         "cc": version(env.get("CC", "cc"), "--version"),
@@ -364,7 +408,9 @@ def stage(source, library, env, commit, module_commit, epoch, stage_dir, build_i
         manifest["c_flags"] += ", -g1 moved to the symbols archive"
         manifest["ldflags"] = "--build-id=sha1"
     if WINDOWS:
-        manifest["rustflags"] += ", lld-link /Brepro /DEBUG:NONE"
+        manifest["rustflags"] += (
+            ", lld-link /Brepro /DEBUG:NONE, /MAP moved to the symbols archive"
+        )
         manifest["c_flags"] += ", /EHsc for C++"
         manifest["msvc_tools"] = env.get("VCTOOLSVERSION", "unavailable")
         manifest["windows_sdk"] = env.get("WINDOWSSDKVERSION", "unavailable")
@@ -416,12 +462,12 @@ Build the core without the network, using the Rust toolchain that
 uses to apply the pinned paraLLEl-RDP patches:
 
 ```sh
-cargo build {shlex.join(["--offline", *CARGO_ARGS])}
+cargo build {command_line(["--offline", *CARGO_ARGS])}
 ```
 
-The command names the target of the host that wrote this archive. On Linux
-the package moves the core's debug information into a separate symbols
-archive.
+The command line is the one the host that wrote this archive used, and it
+builds for that host. The package keeps the core's symbols (Linux debug
+information, the Windows linker map) in a separate symbols archive.
 `tools/package/README.md` describes the reproducible package build and its
 host requirements.
 """.encode()
@@ -565,22 +611,47 @@ def package_from_source(source_out, registry, module_commit, commit, epoch, work
 
 
 def finish(source, library, env, commit, module_commit, epoch, work, out_dir):
-    """Stage and archive the core. On Linux the core is stripped and its
-    symbols go to a separate archive. Returns the package's path, digest and
-    manifest, and the symbols archive's path and digest or None."""
+    """Stage and archive the core, and write its symbols to a separate
+    archive. Returns the package's path, digest and manifest, and the symbols
+    archive's path and digest."""
     name = f"{CORE}-{commit[:12]}-{PLATFORM}"
-    build_id = symbols = None
-    if not WINDOWS:
-        library, debug, build_id = split_symbols(library, work / "split")
+    library, debug, build_id = debug_symbols(library, work / "split")
     manifest = stage(
         source, library, env, commit, module_commit, epoch, work / "stage", build_id
     )
     out = out_dir / f"{name}.zip"
     digest = archive(work / "stage", out, epoch)
-    if build_id:
-        symbols_out = out_dir / f"{name}-symbols.zip"
-        symbols = (symbols_out, symbols_archive(debug, build_id, manifest, work, symbols_out))
+    symbols_out = out_dir / f"{name}-symbols.zip"
+    symbols = (symbols_out, symbols_archive(debug, build_id, manifest, work, symbols_out))
     return out, digest, manifest, symbols
+
+
+def first_difference(first, second, regions=6):
+    """Where two zips' entries differ, with the printable text around the
+    first few differing regions, to find the input that leaked."""
+    with zipfile.ZipFile(first) as a, zipfile.ZipFile(second) as b:
+        if a.namelist() != b.namelist():
+            return f"entries {a.namelist()} and {b.namelist()}"
+        found = []
+        for name in a.namelist():
+            x, y = a.read(name), b.read(name)
+            if x == y:
+                continue
+            found.append(f"{name} ({len(x)} and {len(y)} bytes)")
+            at, shown = 0, 0
+            while shown < regions:
+                at = next((i for i in range(at, min(len(x), len(y))) if x[i] != y[i]), None)
+                if at is None:
+                    break
+
+                def text(data):
+                    window = data[max(0, at - 48):at + 48]
+                    return "".join(chr(c) if 32 <= c < 127 else "." for c in window)
+
+                found.append(f"  at {at}: {text(x)!r} / {text(y)!r}")
+                shown += 1
+                at += 128
+        return "\n".join(found) or "no entry differs"
 
 
 def report(out, digest, manifest):
@@ -633,8 +704,7 @@ def main():
             repo, commit, epoch, work, out_dir, args.source
         )
         report(out, digest, manifest)
-    if symbols:
-        print(f"{symbols[0]}  sha256 {symbols[1]}  build id {manifest['build_id']}")
+    print(f"{symbols[0]}  sha256 {symbols[1]}  build id {manifest['build_id']}")
     if source:
         print(f"{source[0]}  sha256 {source[1]}")
     if args.verify:
@@ -643,18 +713,26 @@ def main():
             (other / "out").mkdir()
             if source:
                 source_out, _, registry, module_commit = source
-                _, second, _, second_symbols = package_from_source(
+                second_out, second, _, second_symbols = package_from_source(
                     source_out, registry, module_commit, commit, epoch,
                     other / "elsewhere/b", other / "out",
                 )
             else:
-                (_, second, _, second_symbols), _ = package(
+                (second_out, second, _, second_symbols), _ = package(
                     repo, commit, epoch, other / "elsewhere/b", other / "out"
                 )
-        if second != digest:
-            raise Failure(f"not reproducible: second build sha256 {second}")
-        if symbols and second_symbols[1] != symbols[1]:
-            raise Failure(f"not reproducible: second symbols sha256 {second_symbols[1]}")
+            if second != digest:
+                raise Failure(
+                    f"not reproducible: second build sha256 {second}; "
+                    + first_difference(out, second_out)
+                    + "; symbols: "
+                    + first_difference(symbols[0], second_symbols[0])
+                )
+            if second_symbols[1] != symbols[1]:
+                raise Failure(
+                    f"not reproducible: second symbols sha256 {second_symbols[1]}; "
+                    + first_difference(symbols[0], second_symbols[0])
+                )
         if source:
             print(
                 "verified: an offline build from the source archive in other "

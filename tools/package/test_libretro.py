@@ -162,6 +162,7 @@ class BuildEnv(unittest.TestCase):
         self.assertIn("-Clinker=lld-link", env["RUSTFLAGS"])
         self.assertIn("-Clink-arg=/Brepro", env["RUSTFLAGS"])
         self.assertIn("-Clink-arg=/DEBUG:NONE", env["RUSTFLAGS"])
+        self.assertIn("-Clink-arg=/MAP", env["RUSTFLAGS"])
 
     @patch.object(libretro, "WINDOWS", True)
     def test_windows_import_list_requires_recognized_output(self):
@@ -535,6 +536,32 @@ class Symbols(unittest.TestCase):
         self.assertEqual(record["build_id"], build_id)
         self.assertEqual(record["core_sha256"], "d" * 64)
         self.assertEqual(record["debug_sha256"], hashlib.sha256(b"dwarf").hexdigest())
+
+
+class PeKey(unittest.TestCase):
+    def image(self, stamp, size):
+        image = bytearray(0x200)
+        image[0x3C:0x40] = (0x80).to_bytes(4, "little")
+        image[0x80:0x84] = b"PE\0\0"
+        image[0x88:0x8C] = stamp.to_bytes(4, "little")
+        image[0x98:0x9A] = (0x20B).to_bytes(2, "little")
+        image[0x98 + 56:0x98 + 60] = size.to_bytes(4, "little")
+        return bytes(image)
+
+    def test_key_is_the_time_stamp_and_image_size(self):
+        self.assertEqual(libretro.pe_key(self.image(0x0123ABCD, 0x9A0000)), "0123ABCD9a0000")
+
+    def test_needs_a_pe32_plus_image(self):
+        with self.assertRaises(package_inputs.Failure):
+            libretro.pe_key(b"MZ" + bytes(0x200))
+
+    @patch.object(libretro, "WINDOWS", True)
+    @patch.object(libretro, "CORE_FILE", "pinch64_libretro.dll")
+    def test_windows_map_uses_the_symbol_server_key(self):
+        self.assertEqual(
+            libretro.symbols_path("0123ABCD9a0000"),
+            "pinch64_libretro.dll/0123ABCD9a0000/pinch64_libretro.map",
+        )
 
 
 if __name__ == "__main__":

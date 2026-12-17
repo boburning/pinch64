@@ -123,8 +123,9 @@ See [Qt obligations](../../docs/DEPENDENCIES.md) and
 
 `libretro.py` builds the Linux or Windows x86-64 libretro cartridge core
 (`pinch64-libretro --features rdp`) from a committed revision and writes a zip
-archive, and on Linux a separate symbols archive. Pass `--verify` to check that the same toolchain produces identical
-bytes under different checkout and Cargo target paths. Pass `--source` to
+archive, and a separate symbols archive. Pass `--verify` to check that the
+same toolchain produces identical bytes under different checkout and Cargo
+target paths. Pass `--source` to
 also write the corresponding source archive. With both, the second build
 comes from that source archive without the network. The script publishes
 nothing. Part of [M5-05 #41](https://github.com/boburning/pinch64/issues/41).
@@ -159,7 +160,9 @@ The [Windows package workflow](../../.github/workflows/windows-libretro.yml)
 runs on demand and for changes to the Python package tools or the workflow
 itself. It rebuilds the DLL and zip, checks the hashes of the packaged core
 and info file, and loads the extracted DLL in a separate process to query the
-libretro API and system information. No package is uploaded.
+libretro API and system information. It then checks the symbols archive
+against the package and the DLL's own key, and finds `retro_run` in the
+linker map at the address the DLL exports. No package is uploaded.
 
 On either host you can run this load check on a trusted local build with
 `python -I tools/package/check_libretro.py PATH_TO_ZIP`. It executes the
@@ -172,14 +175,18 @@ does not run a game, initialize Vulkan or check the frontend's save path.
    fills in the submodule at its pinned commit with `git archive`.
    Uncommitted changes are not packaged, hooks do not run, and the
    repository's configuration is not changed.
-2. Builds with `cargo build --locked --release` on an x86-64 Linux host, with
-   line tables (`profile.release.debug="line-tables-only"`) for the separate
-   symbols, or with `--target x86_64-pc-windows-msvc` on Windows. The Linux
-   build names no `--target`, so that the path maps below also reach the
+2. Builds with `cargo build --locked --release` on an x86-64 Linux or Windows
+   host. On Linux it adds line tables
+   (`profile.release.debug="line-tables-only"`) for the separate symbols.
+   The build names no `--target`, so that the path maps below also reach the
    proc macros and build scripts: with debug information the core otherwise
-   depends on where the proc-macro crates were built. The Windows build
-   uses clang-cl with C++ exceptions and prefix maps and lld-link with `/Brepro`
-   and `/DEBUG:NONE` to avoid embedding a per-build PDB path in the DLL.
+   depends on where the proc-macro crates were built. Windows omits it too,
+   for one layout on both hosts. The Windows build
+   uses clang-cl with C++ exceptions and prefix maps and lld-link with
+   `/Brepro`, `/DEBUG:NONE` and `/MAP`. lld derives a DLL's PDB signature
+   from a hash of the PDB, which holds absolute object and temporary paths,
+   so a DLL with a PDB would differ between build directories. The linker
+   map names objects by file name only.
    Rust panic locations and the native sources' `__FILE__` strings would embed
    the build's absolute paths, so `--remap-path-prefix` and
    `-ffile-prefix-map` map the checkout to `/pinch64`, the target directory
@@ -238,8 +245,8 @@ does not run a game, initialize Vulkan or check the frontend's save path.
      These do not establish a minimum Windows version. On Linux the runtime floor is the shared libraries the core needs
      and the newest `GLIBC`, `GLIBCXX`, `CXXABI` and `GCC` symbol versions it
      uses.
-5. On Linux, also writes `pinch64_libretro-<commit>-linux-x86_64-symbols.zip`,
-   to keep beside the package and not install. It holds the debug file at
+5. Also writes `pinch64_libretro-<commit>-<platform>-symbols.zip`, to keep
+   beside the package and not install. On Linux it holds the debug file at
    `.build-id/<first two hex digits>/<rest>.debug`, where GDB and other
    debuggers look for it by the core's build ID, and `SYMBOLS.json`, which
    records the commit, the core's SHA-256, the build ID and the debug file's
@@ -249,7 +256,20 @@ does not run a game, initialize Vulkan or check the frontend's save path.
    `gdb -iex 'set debug-file-directory /usr/lib/debug:DIR'`. Source paths read
    `/pinch64/...`; `set substitute-path /pinch64 CHECKOUT` maps them to a
    checkout of the commit.
-   The Windows DLL is linked with `/DEBUG:NONE` and has no symbols archive.
+   On Windows it holds the linker map at
+   `pinch64_libretro.dll/<key>/pinch64_libretro.map`, where the key is the
+   DLL's symbol server key: its header time stamp, which `/Brepro` derives
+   from the contents, as 8 uppercase hex digits, then its image size in
+   lowercase hex. `SYMBOLS.json` and `MANIFEST.json`
+   record the key as the build ID. The map gives each function's address, not
+   source lines.
+   `check_libretro.py PACKAGE --symbols SYMBOLS` checks that a symbols archive
+   belongs to the package, is filed under the key it reads from the core
+   (`readelf` on Linux, `llvm-readobj` on Windows), and locates `retro_run`
+   with it: with GDB on Linux, after checking that the core itself has no
+   debug information, and on Windows at the address the DLL exports. On
+   Windows every export must sit in the map at its address and the map's load
+   address must be the DLL's image base; the map holds no key of its own.
 6. With `--source`, also writes `pinch64-<commit>-source.tar.gz`, the
    corresponding source of the core. Its entries are sorted, dated at the
    commit time and owned by root, and the gzip header carries the same time.
@@ -269,16 +289,18 @@ does not run a game, initialize Vulkan or check the frontend's save path.
    reflects the host that writes it: on Windows, Git's line-ending settings
    and the missing executable bits change some entries.
 7. With `--verify`, repeats the build under other checkout and target
-   directory names and fails unless the second archive, and on Linux the
-   second symbols archive, is byte-identical.
+   directory names and fails unless the second archive and the second symbols
+   archive are byte-identical. On failure it prints where their entries
+   differ.
    Without `--source`, Cargo home is mapped but stays the same in both builds.
    With `--source`, the second build unpacks the source archive and builds it
    with `--offline` and an empty Cargo home. The vendored crates are mapped to
    the same `/cargo/registry/src/` path as the registry's, so a matching core
    shows that the archive alone reproduces it.
 
-It prints the archive's SHA-256 and the core's, on Linux the symbols
-archive's and the build ID, and with `--source` the source archive's. The core's digest is the stable identity of a build. The
+It prints the archive's SHA-256 and the core's, the symbols archive's and
+the build ID, and with `--source` the source archive's. The core's digest is
+the stable identity of a build. The
 archive's also depends on the zlib version and on the tool versions that
 `MANIFEST.json` records. The source archive's also depends on the Python
 version that writes it.
@@ -301,8 +323,8 @@ The parsing and archive steps have unit tests:
   and C++ runtimes dynamically. They are not part of the package.
 - Before publishing a package, publish the source archive from `--source` for
   the same commit beside it. `THIRD_PARTY.md` only links to the sources.
-  Keep the symbols archive of every published Linux package with it, unpublished
-  or published separately. On Dec 17, 2026 the
+  Keep the symbols archive of every published package with it, unpublished or
+  published separately. On Dec 17, 2026 the
   compressed source archive written on Linux was about 62 MB.
 - On Dec 13, 2026, on Ubuntu 24.04 x86-64 (GCC 13.3.0, binutils 2.42,
   Rust 1.100.1), two builds in different directories were byte-identical
