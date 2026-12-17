@@ -29,8 +29,8 @@ qualification. Website enhancements add no beta prerequisite.
   scenario, result, limitations and evidence. A revision entry is not a count
   of compatible games. Multiple observations remain separate, including
   failures and older results.
-- The compatibility view groups titles by player label: Played to the end,
-  Playable, Playable with a setting, Early test only, Known problem, Doesn't
+- The compatibility view groups titles by player label: Playable, Playable
+  with a setting, Played to the end, Early test only, Known problem, Doesn't
   start and Not tried yet. Each heading states the label's promise. Each title
   shows its status, a one-sentence reason, players checked, saving, reaching
   the end, the last dated check and the platforms tried. It opens to the plain
@@ -39,6 +39,20 @@ qualification. Website enhancements add no beta prerequisite.
   Unattended surveys get a limited description and links to their records.
   Other entries need a reviewed summary. The platform filter uses only
   named platform results and keeps the other platforms visible for context.
+- The generator derives every label from cited observations; an authored
+  `label` is refused. Per platform, in order: `problem: true` with a cited
+  failed observation gives Known problem; a qualifying Playable observation
+  gives Playable, or Playable with a setting when `default_settings` is
+  false; a qualifying completion observation gives Played to the end; only
+  failed Boots observations give Doesn't start; anything else is Early test
+  only. The headline is Playable, then Playable with a setting, then Played
+  to the end on any platform, else Known problem, else Early test only, else
+  Doesn't start. A qualifying observation must be cited by the summary and
+  every answer it supports, or the build stops. A problem flag must cite a
+  failure no older than the newest qualifying observation on that platform,
+  so a newer good result forces the flag to be judged again. Both records
+  then need `tested_at`; times are compared when both have one, otherwise
+  dates.
 - Playable requires a passed Playable observation with a build, evidence,
   host and interactive adapter. Set its `platform` to the displayed platform
   and `default_settings` to true for defaults or false for an explicit

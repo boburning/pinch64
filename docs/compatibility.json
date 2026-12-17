@@ -5,7 +5,6 @@
       "id": "super-mario-64",
       "title": "Super Mario 64",
       "kind": "retail",
-      "label": "early-test",
       "summary": "One star survived a restart. A later Windows run slowed down and missed audio samples.",
       "answer": "The Windows player reopened a star earned on an earlier build. Mario could jump and move again. Another run reached the battlefield but ended before the star. Sustained speed and audible playback remain unverified.",
       "sources": [
@@ -44,7 +43,6 @@
       "platforms": [
         {
           "name": "Windows",
-          "label": "early-test",
           "note": "First star on one build and a successful return on another. A separate attempt ended at Game Over.",
           "sources": [
             "sm64-us-first-star-windows-player",
@@ -55,7 +53,6 @@
         },
         {
           "name": "Linux",
-          "label": "early-test",
           "note": "Automated tests earned the star. A desktop session also reopened that progress.",
           "sources": [
             "sm64-us-first-star",
@@ -66,7 +63,6 @@
         },
         {
           "name": "libretro",
-          "label": "early-test",
           "note": "RetroArch reopened a star on Windows and under WSL2. One older build lost progress with inherited settings. Check the build and save protection before loading a state.",
           "sources": [
             "sm64-us-first-star-libretro",
@@ -82,7 +78,6 @@
       "id": "paper-mario",
       "title": "Paper Mario",
       "kind": "retail",
-      "label": "early-test",
       "summary": "Swapping partners and saving worked from a mid-game save. The opening chapters have not been played.",
       "answer": "Too early to count on. A short route from an existing mid-game save worked on Linux, and the new save loaded after a restart. The start of the game, speed and sound are unchecked.",
       "sources": [
@@ -114,7 +109,6 @@
       "platforms": [
         {
           "name": "Linux",
-          "label": "early-test",
           "note": "Automated runs under WSL2 without a window, including the desktop save writer.",
           "sources": [
             "paper-mario-us-partner",
@@ -128,7 +122,6 @@
       "id": "free64doom",
       "title": "Free64Doom",
       "kind": "homebrew",
-      "label": "early-test",
       "summary": "The first level plays, and saving to a Controller Pak worked in the desktop app and in RetroArch.",
       "answer": "Promising for a quick look. The first level starts, and save and load work across a restart with a Controller Pak plugged in. Later levels, speed and sound are unchecked.",
       "sources": [
@@ -185,7 +178,6 @@
       "platforms": [
         {
           "name": "Linux",
-          "label": "early-test",
           "note": "Desktop app with keyboard input: play, save, close and load. Also a libretro test frontend.",
           "sources": [
             "free64doom-qt-card",
@@ -195,7 +187,6 @@
         },
         {
           "name": "libretro",
-          "label": "early-test",
           "note": "RetroArch 1.20.0: save, exit, reopen and load. One cold run stopped at the slot menu; another restored the level.",
           "sources": [
             "free64doom-retroarch-auto"
@@ -207,7 +198,6 @@
       "id": "pandemonium",
       "title": "Pandemonium",
       "kind": "homebrew",
-      "label": "early-test",
       "summary": "Reached the first boss fight and paused and resumed twice. A volume setting was saved.",
       "answer": "Promising for a quick look. The opening boss encounter runs, and a changed setting is still there after a restart. Nobody has beaten the boss, listened to the sound or measured speed.",
       "sources": [
@@ -240,7 +230,6 @@
       "platforms": [
         {
           "name": "Linux",
-          "label": "early-test",
           "note": "Automated runs without a window. Memory size was chosen by hand, not by Auto.",
           "sources": [
             "pandemonium-volume-4m",
@@ -255,7 +244,6 @@
       "id": "voidstrider64",
       "title": "VoidStrider64",
       "kind": "homebrew",
-      "label": "early-test",
       "summary": "A short arena run worked in the desktop app, including pause. A setting survived a restart.",
       "answer": "Promising for a quick look. Moving, firing and pausing work in the desktop app with keyboard controls. A full run, speed and sound are unchecked.",
       "sources": [
@@ -287,7 +275,6 @@
       "platforms": [
         {
           "name": "Linux",
-          "label": "early-test",
           "note": "Desktop app with keyboard: options, a short arena and pause.",
           "sources": [
             "voidstrider-qt-auto-options",
@@ -296,7 +283,6 @@
         },
         {
           "name": "libretro",
-          "label": "early-test",
           "note": "RetroArch 1.20.0 reached the title screen. Nothing was played.",
           "sources": [
             "voidstrider-retroarch-auto-title"
@@ -308,7 +294,6 @@
       "id": "doom-64",
       "title": "Doom 64",
       "kind": "retail",
-      "label": "early-test",
       "summary": "Loaded level 2 from a saved Controller Pak and walked around, including with keyboard controls.",
       "answer": "Too early to count on. One level loads from an existing Controller Pak and movement works on Linux. Finishing a level, making a new save, speed and sound are all unchecked.",
       "sources": [
@@ -341,7 +326,6 @@
       "platforms": [
         {
           "name": "Linux",
-          "label": "early-test",
           "note": "Automated runs under WSL2, plus the SDL desktop player with keyboard on a virtual display.",
           "sources": [
             "doom-64-us-terraformer-native",
@@ -355,7 +339,6 @@
       "id": "star-fox-64",
       "title": "Star Fox 64",
       "kind": "retail",
-      "label": "early-test",
       "summary": "Flew the opening of Corneria in Expert mode. The rest of the game is untried.",
       "answer": "Too early to count on. The opening of one mission flies as expected on Linux. Finishing a mission, versus mode, saving, speed and sound are unchecked.",
       "sources": [
@@ -387,7 +370,6 @@
       "platforms": [
         {
           "name": "Linux",
-          "label": "early-test",
           "note": "Automated runs under WSL2 without a window.",
           "sources": [
             "star-fox-64-us-expert-native",
@@ -400,7 +382,6 @@
       "id": "yoshis-story",
       "title": "Yoshi’s Story",
       "kind": "retail",
-      "label": "early-test",
       "summary": "Picked up fruit in one Trial Mode stage. Nothing else has been tried.",
       "answer": "Too early to count on. A few seconds of one stage work on Linux, starting from a save that already had stages unlocked.",
       "sources": [
@@ -432,7 +413,6 @@
       "platforms": [
         {
           "name": "Linux",
-          "label": "early-test",
           "note": "Automated runs under WSL2 without a window.",
           "sources": [
             "yoshis-story-us-magma-native",
@@ -445,7 +425,6 @@
       "id": "tetris-64",
       "title": "Tetris 64",
       "kind": "retail",
-      "label": "early-test",
       "summary": "Cleared a first line. Saving and longer play are untried.",
       "answer": "Too early to count on. Pieces drop, a line clears and the stack falls as it should on Linux. Nothing longer has been tried.",
       "sources": [
@@ -477,7 +456,6 @@
       "platforms": [
         {
           "name": "Linux",
-          "label": "early-test",
           "note": "Automated runs under WSL2 without a window.",
           "sources": [
             "tetris64-jp-first-line",
@@ -490,7 +468,6 @@
       "id": "power-rangers-lightspeed-rescue",
       "title": "Power Rangers – Lightspeed Rescue",
       "kind": "retail",
-      "label": "early-test",
       "summary": "Walked through part of the first training room. Nothing else has been tried.",
       "answer": "Too early to count on. Movement and one collision work on Linux. The training objective was not finished.",
       "sources": [
@@ -522,7 +499,6 @@
       "platforms": [
         {
           "name": "Linux",
-          "label": "early-test",
           "note": "Automated runs under WSL2 without a window.",
           "sources": [
             "power-rangers-lightspeed-rescue-us-street-native",
@@ -535,7 +511,6 @@
       "id": "zelda-ocarina-of-time",
       "title": "The Legend of Zelda: Ocarina of Time",
       "kind": "retail",
-      "label": "early-test",
       "summary": "Saved progress returned. The forest ran slowly in both tested Windows routes.",
       "answer": "Link returned with six rupees and collected five more. The later forest check took about 10.25 seconds for 9.11 seconds of game time. It used silent output. The earlier speed result belongs to a different run.",
       "sources": [
@@ -568,7 +543,6 @@
       "platforms": [
         {
           "name": "Windows",
-          "label": "early-test",
           "note": "The earlier outdoor segment ran at 43% speed. The later route also fell behind. These runs used different settings or routes and cannot establish a speedup.",
           "sources": [
             "oot-room",
@@ -582,7 +556,6 @@
       "id": "n64brew-game-jam-2024",
       "title": "N64brew Game Jam 2024",
       "kind": "homebrew",
-      "label": "known-problem",
       "summary": "Four players can join one minigame and two at a time scored, but with default save timing the next launch opens a crash-recovery prompt.",
       "answer": "Fine for one sitting, with a catch. Four players joined 64Beats and two at a time scored, in an automated Linux run and in RetroArch. With default save timing the game acts as if it crashed when you come back, and choosing Yes at that prompt led to an error screen in testing. Turning on buffered save writes avoided this.",
       "sources": [
@@ -641,7 +614,7 @@
       "platforms": [
         {
           "name": "Linux",
-          "label": "known-problem",
+          "problem": true,
           "note": "Automated runs: restarting showed the recovery prompt with default save timing.",
           "sources": [
             "jam-restart",
@@ -652,7 +625,6 @@
         },
         {
           "name": "libretro",
-          "label": "early-test",
           "note": "RetroArch 1.20.0: the four-player 64Beats test matched the Linux run. Restarting was not checked there.",
           "sources": [
             "jam-64beats-retroarch"
@@ -664,7 +636,6 @@
       "id": "driving-strikers-64",
       "title": "Driving Strikers 64",
       "kind": "homebrew",
-      "label": "known-problem",
       "summary": "A full match plays, but saved options are lost after a restart unless buffered save writes are on.",
       "answer": "Works for one match, with a catch. A whole match ran to the final whistle on Linux. Options you save are back to their defaults next time unless buffered save writes are on.",
       "sources": [
@@ -710,7 +681,7 @@
       "platforms": [
         {
           "name": "Linux",
-          "label": "known-problem",
+          "problem": true,
           "note": "Automated runs: a full match completed, but options were lost on restart with default save timing.",
           "sources": [
             "strikers-castle-match",
@@ -719,7 +690,7 @@
         },
         {
           "name": "libretro",
-          "label": "known-problem",
+          "problem": true,
           "note": "libretro core in a test frontend: with one menu input timing the sound stopped and the stadium menu never appeared. A recheck with the same inputs did not repeat it, and the cause is still open.",
           "sources": [
             "strikers-highpri-timeout",
@@ -732,7 +703,6 @@
       "id": "juicn-64",
       "title": "JUIC’N 64",
       "kind": "homebrew",
-      "label": "known-problem",
       "summary": "Plays, but high scores did not save correctly with default save timing. Buffered save writes fixed it.",
       "answer": "It plays, but your scores may not stick. With default save timing a new high score did not rank in the desktop app, and automated runs left the score table with an invalid checksum. With buffered save writes the scores were kept on both editions.",
       "sources": [
@@ -790,7 +760,7 @@
       "platforms": [
         {
           "name": "Linux",
-          "label": "known-problem",
+          "problem": true,
           "note": "Desktop app and automated runs: scores not kept with default save timing, kept with buffered writes.",
           "sources": [
             "juicin-ntsc-qt-ranked-timed",
@@ -800,7 +770,6 @@
         },
         {
           "name": "libretro",
-          "label": "early-test",
           "note": "PAL edition through a libretro test frontend and RetroArch 1.20.0, with buffered writes: the new score survived a restart. Default timing was not tried there.",
           "sources": [
             "juicin-pal-ranked-libretro",
@@ -813,7 +782,6 @@
       "id": "superbounce64",
       "title": "Superbounce64",
       "kind": "homebrew",
-      "label": "known-problem",
       "summary": "Plays and rumbles, but your best score does not come back after a restart. The records point at the game itself.",
       "answer": "Works for one sitting. The game writes your best score to a Controller Pak and then does not find it next time. The records point at how this alpha release names its save, not at Pinch64, but no rebuilt game or real console has confirmed it.",
       "sources": [
@@ -848,7 +816,7 @@
       "platforms": [
         {
           "name": "Linux",
-          "label": "known-problem",
+          "problem": true,
           "note": "Automated run: best score not found after a restart.",
           "sources": [
             "superbounce-raw-reload"
@@ -856,7 +824,7 @@
         },
         {
           "name": "libretro",
-          "label": "known-problem",
+          "problem": true,
           "note": "libretro core in a test frontend: the same result. Rumble signals reached the frontend.",
           "sources": [
             "superbounce-pak-reload",
@@ -869,7 +837,6 @@
       "id": "legend-of-blob-64",
       "title": "Legend of Blob 64",
       "kind": "homebrew",
-      "label": "known-problem",
       "summary": "Enemies are invisible. The records trace this to the game’s own positioning, not the emulator.",
       "answer": "Not worth it yet. You can move and use powers, but you cannot see the enemies. Three separate checks traced this to how this early release positions them, which agrees with its published source. No real console has been compared.",
       "sources": [
@@ -913,7 +880,7 @@
       "platforms": [
         {
           "name": "Linux",
-          "label": "known-problem",
+          "problem": true,
           "note": "Automated runs without a window.",
           "sources": [
             "blob-expansion-4m",
@@ -929,7 +896,6 @@
       "id": "libdragon-eepromfs-test",
       "title": "libdragon EEPROMFS Test",
       "kind": "test program",
-      "label": "early-test",
       "summary": "A save-chip test program, not a game. Both chip sizes passed in an automated run and in RetroArch.",
       "answer": "This is a test program for developers. It writes files to a cartridge save chip and reads them back after a restart. Both chip sizes passed.",
       "sources": [
@@ -959,7 +925,6 @@
       "platforms": [
         {
           "name": "Linux",
-          "label": "early-test",
           "note": "Automated SDL runs without a window.",
           "sources": [
             "eepromfs-4k-sdl",
@@ -968,7 +933,6 @@
         },
         {
           "name": "libretro",
-          "label": "early-test",
           "note": "RetroArch 1.20.0 with recorded input.",
           "sources": [
             "eepromfs-4k-retroarch",
@@ -981,7 +945,6 @@
       "id": "mario-kart-64",
       "title": "Mario Kart 64",
       "kind": "retail",
-      "label": "early-test",
       "summary": "Lap one started on Windows but ran about 13% slow, with gaps in the sound output.",
       "answer": "One driver raced through the pack on Luigi Raceway. The start ran about 13% slower than real time, and the sound output came up short 34 times. Sound went to a file and was not listened to. The test stopped during lap one, so a full race, saving and split-screen are untried.",
       "sources": [
@@ -1012,7 +975,6 @@
       "platforms": [
         {
           "name": "Windows",
-          "label": "early-test",
           "note": "The start took 14.85 seconds for 12.94 seconds of game time.",
           "sources": [
             "mk64-us-luigi-raceway-windows-player"
