@@ -1617,6 +1617,25 @@ mod tests {
     }
 
     #[test]
+    fn the_code_record_reports_a_miss_and_an_explicit_fill() {
+        // The fetch of line 0 misses. CACHE Fill I loads 0x1000 before the
+        // jump, so executing it later is a hit with nothing new to record.
+        let mut machine = stall_probe(CACHED_CODE, &[0, 0xbd14_0000, 0x0120_0008, 0]);
+        machine.cpu.gpr[8] = CACHED_CODE + 0x1000;
+        machine.cpu.gpr[9] = CACHED_CODE + 0x1000;
+        machine.ram[0x1000..0x1004].copy_from_slice(&0x3402_1234u32.to_be_bytes());
+        machine.enable_code_record();
+        assert_eq!(run_probe(&mut machine, 5).retired, 5);
+        assert_eq!(machine.cpu.gpr[2], 0x1234);
+        let record = machine.take_code_record().unwrap();
+        let lines: Vec<_> = record.lines.iter().map(|line| line.physical.0).collect();
+        assert_eq!(lines, [0, 0x1000]);
+        assert_eq!(record.lines[0].bytes[4..8], 0xbd14_0000u32.to_be_bytes());
+        assert_eq!(record.lines[1].bytes[..4], 0x3402_1234u32.to_be_bytes());
+        assert!(record.loads.is_empty());
+    }
+
+    #[test]
     fn explicit_fill_publishes_once_before_a_resumable_stall() {
         // Jump to the newly filled line after the service window.
         let mut machine = stall_probe(CACHED_CODE, &[0, 0xbd14_0000, 0x0120_0008, 0]);

@@ -236,3 +236,72 @@ fn a_dma_overlay_without_invalidation_keeps_the_old_block() {
     assert_eq!(stats.changed_code, 0, "{stats:?}");
     assert!(stats.reads > CALLS, "{stats:?}");
 }
+
+/// Big-endian bytes of an instruction line, as RDRAM holds them.
+fn line_bytes(words: [u32; 8]) -> [u8; 32] {
+    let bytes: Vec<u8> = words.into_iter().flat_map(u32::to_be_bytes).collect();
+    bytes.try_into().unwrap()
+}
+
+#[test]
+fn the_code_record_names_both_overlay_loads_and_each_version_of_the_line() {
+    for (payload, a, b) in [
+        (payload(true), A, B),
+        (block_payload(true), leaf(3), leaf(11)),
+    ] {
+        let mut plain = boot_payload_at(&payload, MAIN);
+        let mut reference = copy(&plain);
+        let mut native = copy(&plain);
+        reference.enable_code_record();
+        native.enable_code_record();
+        let request = RunRequest {
+            stop_at: Some(FINISH),
+            ..budget(1_000_000)
+        };
+        let report = plain.run(request);
+        assert_eq!(report.exit, ExecutionExit::ReachedPc);
+        assert_eq!(reference.run(request), report);
+        assert_eq!(
+            native.run_native(request, &mut NativeCpu::default()),
+            report
+        );
+        // Observation changes nothing the guest or the digest can see.
+        assert_eq!(reference.state_digest(), plain.state_digest());
+        assert_eq!(native.state_digest(), plain.state_digest());
+
+        let record = reference.take_code_record().unwrap();
+        // Generated code runs only from filled lines, so both engines
+        // fetch the same lines at the same guest times.
+        assert_eq!(native.take_code_record().unwrap(), record);
+        assert_eq!(record.dropped, 0);
+        // The DMA routine writes PI_DRAM_ADDR 0x420, PI_CART_ADDR a0 and
+        // PI_WR_LEN 31: B first, then A back.
+        let loads: Vec<_> = record
+            .loads
+            .iter()
+            .map(|load| (load.cartridge, load.dram, load.length))
+            .collect();
+        assert_eq!(loads, [(0x1000_1120, 0x420, 32), (0x1000_1100, 0x420, 32)]);
+        // A fills first, B only after the invalidation that follows its
+        // load. A's return is the same bytes, so it is not repeated.
+        let overlaid: Vec<_> = record
+            .lines
+            .iter()
+            .filter(|line| line.physical.0 == 0x420)
+            .collect();
+        assert_eq!(
+            overlaid.iter().map(|line| line.bytes).collect::<Vec<_>>(),
+            [line_bytes(a), line_bytes(b)]
+        );
+        assert!(overlaid[0].at < record.loads[0].at);
+        assert!(record.loads[0].at < overlaid[1].at);
+        assert!(overlaid[1].at < record.loads[1].at);
+        // Every fetched line is reported once, aligned, with its bytes.
+        for line in &record.lines {
+            assert_eq!(line.physical.0 % 32, 0);
+        }
+        // A drained record starts empty.
+        assert_eq!(reference.take_code_record(), Some(Default::default()));
+        assert_eq!(plain.take_code_record(), None);
+    }
+}

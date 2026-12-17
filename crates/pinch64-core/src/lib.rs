@@ -9,6 +9,8 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 mod ai_activity;
 pub use ai_activity::AiActivity;
+mod code_record;
+pub use code_record::{CartridgeLoad, CodeLine, CodeRecord};
 mod boot;
 mod cartridge;
 mod cop0;
