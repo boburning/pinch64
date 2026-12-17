@@ -430,6 +430,17 @@ tests, and its restore and frontend-device tests with mirrored RDRAM.
 The default pinch64-rdp and host steps must report imported RDRAM, and
 the default host step must report no mirroring.
 
+For fill service, run `cargo test --locked -p pinch64-core --lib dp::`
+and `cargo test --locked -p pinch64-headless --features rdp,native-cpu --test cartridge_run restore_between_terminal_current`.
+Check [raw DP and terminal CURRENT](https://github.com/rcombs/Accu64/blob/3aba06e2173b5bddb12b716178bccd17b81b027b/docs/qualification/rdp-raster.md#rdp-rectangle-fill-completion-cost)
+separately. Vary draw count at equal area, stride at equal shape, PipeSync
+without draws and the pacing of END writes. The authored cartridge checks
+that the full framebuffer is already readable at a checkpoint with the
+interrupt still pending delivery. Compare the guest's before and after
+samples and the complete continuation on a fresh renderer. The native
+run must retire generated work between device reads. The choice of field
+boundary in this cartridge is specific to the emulator's boot and VI timing.
+
 For [instruction refills before MFC0 Count](ARCHITECTURE.md#cartridge-cpu-timing), run
 `cargo test --locked -p pinch64-core --features native-cpu,rdp-output-window --lib -- count_refill a_count_sample_waits_for_publication`.
 Compare warm and cold entry at both Count phases. Test sequential

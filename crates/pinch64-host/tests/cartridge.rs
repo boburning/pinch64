@@ -3087,7 +3087,9 @@ mod rendered {
     }
 
     /// Poll MI_INTR.DP, then clear the DP interrupt through MI_MODE, so that
-    /// the next wait observes a later fill.
+    /// the next wait observes a later fill. Keep the VI off in these DMA
+    /// tests until the copies finish. A field start during a fill can
+    /// publish the deferred pixels before the DMA gets to observe them.
     const WAIT_FOR_DP: [u32; 7] = [
         0x3c08_a430, // lui t0, MI
         0x8d09_0008, // poll MI_INTR.DP
@@ -3127,7 +3129,7 @@ mod rendered {
             ]
         };
         let submit = Guest::default().fill(0xf801_07c0).code;
-        let mut guest = Guest::default().video().fill(0xf801_07c0);
+        let mut guest = Guest::default().fill(0xf801_07c0);
         guest.save_code = Some(SRAM_32K);
         guest.code.extend(WAIT_FOR_DP);
         guest.code.extend(pi_copy(FB, 0x0800_0000, 0x08)); // PI_RD_LEN: RDRAM to SRAM
@@ -3135,7 +3137,7 @@ mod rendered {
         guest.code.extend(WAIT_FOR_DP);
         guest.code.extend(pi_copy(FB + 8, SOURCE_PI, 0x0c)); // PI_WR_LEN: cartridge to RDRAM
         guest.data.push((SOURCE, vec![0x1023_4567, 0x89ab_cdef]));
-        let mut session = guest.idle().boot();
+        let mut session = guest.video().idle().boot();
         assert!(session.attach_renderer(Renderer::new().unwrap()));
         assert_eq!(
             session.run_field(ControllerState::default()),
@@ -3187,7 +3189,7 @@ mod rendered {
             ]
         };
         let submit = Guest::default().fill(FIRST).code;
-        let mut guest = Guest::default().video().fill(FIRST);
+        let mut guest = Guest::default().fill(FIRST);
         guest.code.extend(WAIT_FOR_DP);
         guest.code.extend(si_copy(FB, 0x10)); // SI_PIF_AD_WR64B: RDRAM to PIF RAM
         guest.code.push(0x3c08_a000); // lui t0, uncached RDRAM
@@ -3195,7 +3197,7 @@ mod rendered {
         guest.code.extend(&submit);
         guest.code.extend(WAIT_FOR_DP);
         guest.code.extend(si_copy(FB + 64, 0x04)); // SI_PIF_AD_RD64B: PIF RAM to RDRAM
-        let mut session = guest.idle().boot();
+        let mut session = guest.video().idle().boot();
         assert!(session.attach_renderer(Renderer::new().unwrap()));
         assert_eq!(
             session.run_field(ControllerState::default()),
@@ -3220,7 +3222,7 @@ mod rendered {
         // frame is the color's two pixels as left and right samples.
         const COLOR: u32 = 0x1234_8765;
         const FRAMES: u32 = 100;
-        let mut guest = Guest::default().video().fill(COLOR);
+        let mut guest = Guest::default().fill(COLOR);
         guest.code.extend(WAIT_FOR_DP);
         guest.code.push(0x3c08_a450); // lui t0, AI
         for (offset, value) in [
@@ -3232,7 +3234,14 @@ mod rendered {
         ] {
             guest.code.extend(store(offset, value));
         }
-        let mut session = guest.idle().boot();
+        guest.code.extend([
+            // An empty FIFO interrupts on submission. Wait for AI_LEN
+            // to reach zero after the last sample before enabling video.
+            0x8d09_0004, // lw t1, AI_LEN(t0)
+            0x1520_fffe, // bnez t1, poll
+            0,
+        ]);
+        let mut session = guest.video().idle().boot();
         assert!(session.attach_renderer(Renderer::new().unwrap()));
         let played: Vec<[i16; 2]> = pcm_fields(&mut session, 2)
             .into_iter()
