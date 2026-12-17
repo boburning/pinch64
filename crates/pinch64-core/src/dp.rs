@@ -48,7 +48,8 @@
 //! DPC_STATUS reads FREEZE, the pending bits, and PIPE_BUSY and START_GCLK
 //! as modeled (set from a transfer's start until SYNC_FULL). CMD_BUSY,
 //! DMA_BUSY and TMEM_BUSY are set, and CBUF_READY clear, only for work
-//! scheduled before the hold, as that work stood when the hold began.
+//! scheduled before the hold: DMA_BUSY and CBUF_READY follow its intake,
+//! and CMD_BUSY and TMEM_BUSY follow its hold ([`freeze`]).
 //! Accu64 #1144 reads CMD_BUSY set (`062`, `0E2`) for a
 //! frozen END-only offer that hardware fetched while frozen. The pinned ares RDP
 //! (<https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/rdp/io.cpp>)
@@ -687,7 +688,8 @@ impl Dpc {
 
     fn status(&self, now: u64) -> u32 {
         let work = self.work_now(now);
-        // TFR1 reads START_GCLK clear after a stall, PIPE_BUSY still set.
+        // TFR1 reads START_GCLK clear after a stall's thaw, PIPE_BUSY still
+        // set. During the stall's hold it is extrapolated.
         let clock = self.pipe_busy() && !self.stalled();
         u32::from(self.xbus)
             | u32::from(self.freeze) << 1
@@ -858,6 +860,10 @@ impl Dpc {
         let thaw = (self.freeze && !freeze)
             .then(|| self.thaw(time.ticks()))
             .flatten();
+        // Held work that the thaw would push past guest time stops first.
+        if thaw.is_some_and(|thaw| !self.thaw_fits(thaw)) {
+            return false;
+        }
         let shift = |tick| thaw.map_or(tick, |thaw| thaw.shift(tick));
         let Some(plan) = self.plan(&data, time, scanout, shift(self.load_through)) else {
             return false;

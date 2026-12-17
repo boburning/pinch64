@@ -3825,8 +3825,9 @@ which fetches nothing while frozen: DPC_CURRENT is the first unfetched
 address, and DPC_STATUS reads FREEZE, the pending bits, and
 PIPE_BUSY and START_GCLK as modeled (set from a transfer's start until
 SYNC_FULL), with CMD_BUSY, DMA_BUSY and TMEM_BUSY set, and CBUF_READY
-clear, only for work scheduled before the hold, as that work stood when
-the hold began. Accu64 #1144 reads CMD_BUSY set
+clear, only for work scheduled before the hold: DMA_BUSY and CBUF_READY
+follow its intake, and CMD_BUSY and TMEM_BUSY follow the FREEZE hold
+below. Accu64 #1144 reads CMD_BUSY set
 (`062`, `0E2`) for a frozen END-only offer that hardware fetched while
 frozen. The
 [pinned ares RDP](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/rdp/io.cpp)
@@ -3966,22 +3967,29 @@ RGBA16 LoadBlock or a NoOp between LoadSync and FullSync, FREEZE at +48
 or +136 Count after END and cleared at +432) settles what FREEZE does to
 work already scheduled. Set early, before TMEM_BUSY rises, it keeps
 TMEM_BUSY clear, DPC_TMEM unchanged and raw MI.DP clear through the hold;
-after the thaw TMEM_BUSY is set by +64 Count and raw MI.DP rises +142–166
-Count later (+10–34 for the NoOp list). Set while TMEM_BUSY reads set,
+TMEM_BUSY is set 64 Count after the thaw. In the calibration runs raw
+MI.DP rose 142–166 Count after the thaw (10–34 for the NoOp list); the
+score itself only requires it after the thaw. Set while TMEM_BUSY reads set,
 it stalls the upload for good: FROZEN and TMEM_BUSY stay set, DPC_TMEM
 gains 210 RCP clocks between cuts about 157 Count apart, and after the
 thaw STATUS reads `0x0F0`, CURRENT is at END and raw MI.DP stays clear
 past +32,768 Count. Pinch64 holds outstanding work at the FREEZE write,
 except that an upload whose service began runs on to just before its
-TMEM_BUSY rise; on the thaw every later edge moves by the hold. FREEZE
+TMEM_BUSY rise, a choice fitted to the 142–166 calibration (a hold at the
+write gives 192); on the thaw every later edge moves by the hold, and a
+thaw that would move one past guest time stops. Command intake, CURRENT,
+DMA_BUSY and CBUF_READY are not held. CMD_BUSY, TMEM_BUSY, DPC_TMEM and
+the SyncFull edges read as of the hold point. FREEZE
 set while the modeled TMEM_BUSY is set stalls the DPC: that window and
 any open CMD_BUSY interval never end, PIPE_BUSY stays set with
 START_GCLK clear, no later work runs or raises MI.DP, and a later START
 or END stops. The hold point of PipeSync, fill and drain service other
 than TFR1's NoOp drain and FREEZE in an upload window's fall delay are
 extrapolated. The model's LoadSync list drains early (above), so an
-early FREEZE late in TFR1's 24-Count write aperture finds it already
-finished. See `crates/pinch64-core/src/dp/freeze.rs`. Loads whose
+early FREEZE written 55 Count or more after END, still inside TFR1's
+24-Count write aperture, falls outside the NoOp calibration, and from
++64 finds the list already finished. START_GCLK during a stall's hold is
+extrapolated from the post-thaw `0x0F0`. See `crates/pinch64-core/src/dp/freeze.rs`. Loads whose
 modeled service is 61 ticks or less (a LoadBlock of 40 bytes or less) get
 no window. A status
 bit 6 clear inside a window restarts the count there, extrapolated from
@@ -4480,6 +4488,11 @@ is excluded.
 When a DPC counter origin or accumulated pipe count is nonzero,
 `DPCT` and a zero byte precede the 24-bit clock origin, pipe origin and
 accumulated pipe count (BE u32 each).
+While FREEZE holds command work, `DPLD`, `DPCB` and `DPTM` below are
+evaluated at the hold point instead of the current tick, the intake
+state's next group start too, and `DPHP` and a zero byte then the hold
+point (BE u64) follow the TMEM fields; after a stall, `DPHS` and a zero
+byte do.
 For outstanding command work, `DPLD` and a zero byte precede the work's
 end (BE u64, zero once no later than the current tick), the number of
 future sync edges (BE u32), and each absolute deadline in order (BE u64).

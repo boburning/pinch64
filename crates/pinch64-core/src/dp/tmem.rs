@@ -122,7 +122,7 @@ impl Dpc {
     pub(super) fn tmem_rise_after(&self, now: u64) -> Option<u64> {
         self.tmem
             .iter()
-            .find(|busy| busy.rise - RISE_TICKS <= now && now < busy.rise)
+            .find(|busy| busy.rise.saturating_sub(RISE_TICKS) <= now && now < busy.rise)
             .map(|busy| busy.rise)
     }
 
@@ -133,6 +133,10 @@ impl Dpc {
         if let Some(open) = self.tmem.back_mut().filter(|busy| now < busy.fall) {
             open.fall = u64::MAX;
         }
+    }
+
+    pub(super) fn tmem_last_fall(&self) -> u64 {
+        self.tmem.back().map_or(0, |busy| busy.fall)
     }
 
     pub(super) fn shift_tmem(&mut self, thaw: super::freeze::Thaw) {

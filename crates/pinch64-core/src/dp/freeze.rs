@@ -12,10 +12,10 @@
 //!
 //! - Early, upload: TMEM_BUSY stays clear and DPC_TMEM unchanged at the
 //!   +176 and +336 cuts, and raw MI.DP is still clear at +400. After thaw
-//!   TMEM_BUSY is set at +496 and raw MI.DP rises +142..166 Count after the
-//!   thaw.
-//! - Early, NoOp list: raw MI.DP is clear at +400 and rises +10..34 Count
-//!   after the thaw.
+//!   TMEM_BUSY is set at +496. Raw MI.DP must rise after the thaw; the
+//!   calibration runs put it +142..166 Count after the thaw.
+//! - Early, NoOp list: raw MI.DP is clear at +400 and rises after the thaw,
+//!   +10..34 Count in the calibration runs.
 //! - Active, upload (TMEM_BUSY already set at +104): FROZEN and TMEM_BUSY
 //!   stay set through the hold, DPC_TMEM gains 210 RCP clocks between cuts
 //!   near +181 and +338 (the unfrozen control 52..68, then finished). After
@@ -27,7 +27,11 @@
 //! from a hold point until FREEZE clears, then every later edge moves by the
 //! length of the hold. The hold point is the FREEZE write, except that an
 //! upload whose service began but whose TMEM_BUSY has not risen
-//! ([`super::tmem`]) runs on until just before the rise. FREEZE set while
+//! ([`super::tmem`]) runs on until just before the rise. That exception is
+//! fitted to the +142..166 calibration: a hold at the write gives +192.
+//! Reads during the hold see CMD_BUSY, TMEM_BUSY, DPC_TMEM and the SyncFull
+//! edges as of the hold point; intake, CURRENT, DMA_BUSY and CBUF_READY are
+//! not held. A thaw that would move an edge past guest time stops. FREEZE set while
 //! TMEM_BUSY reads set stalls the DPC for good: that window, and CMD_BUSY if
 //! set, never end, PIPE_BUSY stays set with START_GCLK clear, and nothing
 //! later runs or raises MI.DP. Against the model's TMS1 schedule (window
@@ -39,10 +43,12 @@
 //! fill-cycle and SyncFull drain service other than TFR1's NoOp list (they
 //! stand still at the write as that drain does); FREEZE set in the window's
 //! 89-tick fall after the service ended (it stalls, as TMEM_BUSY reads set);
-//! a START or END written after a stall, which stops. The model's LoadSync
+//! START_GCLK during a stall's hold (TFR1 reads it only after the thaw); a
+//! START or END written after a stall, which stops. The model's LoadSync
 //! list drains early (SFR1's further LoadSync delay is not modeled), so an
-//! early FREEZE landing late in TFR1's 24-Count write aperture finds the
-//! NoOp list already finished; the nominal +48 write holds it. Command fetch and
+//! early FREEZE written +55 Count or later, inside TFR1's 24-Count write
+//! aperture, falls outside the NoOp calibration, and from +64 finds the list
+//! already finished. Command fetch and
 //! DPC_CURRENT keep their own FREEZE rules in [`super`]. One TFR1
 //! calibration read DPC_TMEM still zero 23..38 Count after a thaw, where the
 //! model counts from the thaw; the scored cuts at +64 agree.
@@ -71,7 +77,8 @@ impl Thaw {
     /// `tick` after the thaw.
     pub(super) fn shift(self, tick: u64) -> u64 {
         if tick > self.at {
-            tick.saturating_add(self.delay)
+            // [`Dpc::thaw_fits`] has checked the latest edge.
+            tick + self.delay
         } else {
             tick
         }
@@ -100,6 +107,20 @@ impl Dpc {
             }),
             Hold::None | Hold::Stalled => None,
         }
+    }
+
+    /// Whether every held edge still fits in guest time after `thaw`.
+    pub(super) fn thaw_fits(&self, thaw: Thaw) -> bool {
+        let last = [
+            self.load_through,
+            self.intake_free,
+            self.cmd_last_fall(),
+            self.tmem_last_fall(),
+        ]
+        .into_iter()
+        .max()
+        .unwrap_or(0);
+        last <= thaw.at || last.checked_add(thaw.delay).is_some()
     }
 
     /// Moves every edge after the hold point and releases the hold.
@@ -228,9 +249,7 @@ mod tests {
         let (mut dpc, base) = offered(list);
         for count in 0..40_000 {
             let tick = 2 * (base + count);
-            for t in [tick, tick + 1] {
-                dpc.advance(GuestTime::from_ticks(t));
-            }
+            dpc.advance(GuestTime::from_ticks(tick));
             if dpc.interrupt_pending() {
                 return Some(count);
             }
@@ -239,6 +258,10 @@ mod tests {
             }
             if set.is_some() && count == THAW {
                 assert!(write(&mut dpc, 0x0c, CLEAR_FREEZE, base + count, &list));
+            }
+            dpc.advance(GuestTime::from_ticks(tick + 1));
+            if dpc.interrupt_pending() {
+                return Some(count);
             }
         }
         None
@@ -285,8 +308,13 @@ mod tests {
 
     #[test]
     fn an_early_freeze_holds_the_syncfull_drain() {
-        let edge = mi_dp(NOOP, Some(EARLY)).unwrap() - THAW;
-        assert!((10..=34).contains(&edge), "+{edge}");
+        // The model's LoadSync list drains early: from +55 the edge falls
+        // below the calibration, and from +64 the list has finished.
+        for set in EARLY..=EARLY + 6 {
+            let edge = mi_dp(NOOP, Some(set)).unwrap() - THAW;
+            assert!((10..=34).contains(&edge), "{set}: +{edge}");
+        }
+        assert!(mi_dp(NOOP, Some(EARLY + 16)).unwrap() < THAW);
         let held = run(NOOP, Some(EARLY), 400);
         assert!(!held.interrupt_pending());
         assert_eq!(tmem(&held, 400), 0);
@@ -346,6 +374,62 @@ mod tests {
             &UPLOAD
         ));
         assert_eq!(dpc.next_due(), Some(2 * (base + normal)));
+    }
+
+    #[test]
+    fn retiring_during_a_hold_does_not_change_the_thawed_future() {
+        const LIST: [u64; 4] = [LOAD_SYNC, LOAD_BLOCK, SYNC_FULL, NO_OP];
+        let (mut dpc, base) = offered([LIST[0], LIST[1], LIST[2]]);
+        dpc.advance(GuestTime::from_ticks(2 * (base + EARLY)));
+        assert!(write(&mut dpc, 0x0c, SET_FREEZE, base + EARLY, &LIST));
+        let untouched = dpc.clone();
+        let mut advanced = dpc.clone();
+        advanced.advance(at(300));
+        let restored = dpc.snapshot(at(300));
+        let digest = |dpc: &Dpc| {
+            use sha2::Digest;
+            let mut hash = sha2::Sha256::new();
+            dpc.hash_state(&mut hash, at(300));
+            hash.finalize()
+        };
+        assert_eq!(digest(&advanced), digest(&untouched));
+        assert_eq!(digest(&restored), digest(&untouched));
+        assert!(restored.valid_completion(at(300).ticks()));
+        let future = |mut dpc: Dpc| {
+            assert!(write(&mut dpc, 0x0c, CLEAR_FREEZE, base + THAW, &LIST));
+            assert!(write(&mut dpc, 4, 0x8020, base + THAW + 5, &LIST));
+            let reads: Vec<_> = (THAW + 5..THAW + 400)
+                .map(|count| dpc.read(0x08, at(count)).zip(dpc.read(0x0c, at(count))))
+                .collect();
+            (reads, dpc.next_due())
+        };
+        let expected = future(untouched);
+        assert_eq!(future(advanced), expected);
+        assert_eq!(future(restored), expected);
+    }
+
+    #[test]
+    fn a_thaw_past_guest_time_stops_before_any_effect() {
+        let mut dpc = Dpc {
+            output: RdpOutput::Host,
+            ..Dpc::default()
+        };
+        let words = [IMAGE, TILE, LOAD_SYNC, LOAD_BLOCK, SYNC_FULL];
+        let fetch = |address: u32, _| Some(words[(address - 0x8000) as usize / 8].to_be_bytes());
+        let end = u64::MAX - 2_000;
+        let write = |dpc: &mut Dpc, register, value, tick| {
+            let time = GuestTime::from_ticks(tick);
+            let ok = dpc.write(register, value, time, fetch, Submitter::Cpu.into(), None);
+            dpc.stage = crate::dp::OutputStage::Idle;
+            ok
+        };
+        assert!(write(&mut dpc, 0, 0x8000, end));
+        assert!(write(&mut dpc, 4, 0x8028, end));
+        assert!(write(&mut dpc, 0x0c, SET_FREEZE, end + 100));
+        let before = dpc.clone();
+        assert!(!write(&mut dpc, 0x0c, CLEAR_FREEZE, u64::MAX - 100));
+        assert!(dpc.freeze && dpc.hold == before.hold && dpc.syncs == before.syncs);
+        assert!(write(&mut dpc, 0x0c, CLEAR_FREEZE, end + 200));
     }
 
     #[test]

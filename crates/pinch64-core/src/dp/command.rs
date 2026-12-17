@@ -86,6 +86,10 @@ impl Dpc {
         }
     }
 
+    pub(super) fn cmd_last_fall(&self) -> u64 {
+        self.cmd.back().map_or(0, |busy| busy.fall)
+    }
+
     pub(super) fn shift_cmd(&mut self, thaw: super::freeze::Thaw) {
         for busy in &mut self.cmd {
             busy.rise = thaw.shift(busy.rise);
