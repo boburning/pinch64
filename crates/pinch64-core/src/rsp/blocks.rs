@@ -17,9 +17,10 @@
 //! from and runs only while IMEM still holds them, so microcode swaps keep
 //! each program's blocks.
 //!
-//! Timing is exact and static: the block runs the scalar [`Pipeline`] over
-//! its words from the entry pipeline, so it knows how many RSP clocks it
-//! takes and the exit pipeline for each branch outcome. A block runs only
+//! Timing is exact and static: the block runs the [`Pipeline`] over its
+//! words from the entry pipeline, pairing them as ordinary issue does, so
+//! it knows how many RSP clocks it takes and the exit pipeline for each
+//! branch outcome. It never ends inside a pair. A block runs only
 //! when all its clocks fit in the local window. Its effects reach only the
 //! RSP's scalar and vector state and DMEM, which nothing else observes inside
 //! the window.

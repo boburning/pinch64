@@ -8,6 +8,8 @@ use sha2::{Digest, Sha256};
 
 #[cfg(feature = "native-rsp")]
 mod blocks;
+#[cfg(test)]
+mod issue_timing_tests;
 mod local_vector_runs;
 
 #[cfg(feature = "native-rsp")]

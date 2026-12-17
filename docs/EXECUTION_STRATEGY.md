@@ -172,7 +172,8 @@ the differential and session tests. `PINCH64_NATIVE_RSP` set to exactly `0` or
   window. This covers loops that jump back to vector work. At a new
   window or after falling back to the interpreter, vector runs keep
   their batching path so short windows do not compile many overlapping
-  suffixes. COP0 cannot start a block. Inside one, including its delay
+  suffixes. A vector run charges each word's vector-register wait and
+  stops before a word that would pair with the scalar word after it. COP0 cannot start a block. Inside one, including its delay
   slot, a canonical MFC0 from SP_STATUS reads a scalar input to generated
   code. A block stops before other COP0 moves, BREAK, a refused word or a
   branch whose delay slot it cannot carry. The interpreter runs that word.
@@ -183,8 +184,11 @@ the differential and session tests. `PINCH64_NATIVE_RSP` set to exactly `0` or
   SP_STATUS once at entry to a chain of blocks. A CPU write during a lead
   discards future issues before applying the write. The next chain samples
   again, even if it reuses the same code. At build time the block runs the
-  scalar pipeline model over its words from its entry pipeline. This
-  gives its exact clock count and its exit pipeline for each branch outcome.
+  RSP pipeline model over its words from its entry pipeline, pairing
+  words as ordinary issue does. This gives its exact clock count and its
+  exit pipeline for each branch outcome. The block also keeps the word
+  after a sequential exit, which decides whether its last word pairs. A
+  block never ends inside a pair.
   Cache the next PC for each outcome except a register jump, which
   uses the target captured before the slot. Both entries for an
   unconditional jump include the taken-slot wait.
