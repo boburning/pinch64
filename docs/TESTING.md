@@ -2865,8 +2865,18 @@ For [taken branches](../crates/pinch64-core/src/reference/resident/tests/backedg
 check that a register loop crosses both taken slots in one reference run.
 Compare each budget and event cut with integer IR. A load in the slot
 can still owe its consumer a clock on the next lap. Require a return to
-dispatch for an idle hint, a possible store loop or any native slot.
-Check the store itself with `cached_store_loop` as described above.
+dispatch for an idle hint, a possible reference store loop or a native
+backedge. Check the store itself with `cached_store_loop` as described above.
+
+For a [native block miss](../crates/pinch64-core/src/reference/resident/tests/blocks.rs),
+require one lookup after a forward slot and another after a dependent
+multiply wait. Both misses can stay in one resident run. Keep the full
+debt pending at a refused entry or a cut inside the wait. Compare each
+event, interrupt and restored continuation with integer IR. In the
+[block cache](../crates/pinch64-core/src/reference/native/block.rs),
+check the first discovery and generated retirement, including a multiply
+in the slot. Skipping or doubling a visit must fail the test. Check paused
+entries, compilation stop, aliases and capacity denials separately.
 
 For [cached LWL and LWR](../crates/pinch64-core/src/reference/resident/tests/merge.rs),
 check each byte offset against dirty data with a distinct upper register

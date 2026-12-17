@@ -19,12 +19,23 @@ pub(super) struct Run {
 }
 
 impl Machine {
-    /// Called after checking the request, outstanding debt and interrupts.
-    /// Leave the first scheduled observation to ordinary stepping.
+    /// Model a dispatcher that needs every eligible native entry.
+    #[cfg(test)]
     pub(super) fn run_resident<const NATIVE: bool>(
         &mut self,
         request: &RunRequest,
         retired: u64,
+    ) -> Option<Run> {
+        self.run_resident_until::<NATIVE>(request, retired, |_| false)
+    }
+
+    /// Called after checking the request, outstanding debt and interrupts.
+    /// Leave the first scheduled observation to ordinary stepping.
+    pub(super) fn run_resident_until<const NATIVE: bool>(
+        &mut self,
+        request: &RunRequest,
+        retired: u64,
+        mut block_missed: impl FnMut(VirtualAddress) -> bool,
     ) -> Option<Run> {
         if request.stop_at.is_some()
             || self.devices.is_some()
@@ -186,18 +197,36 @@ impl Machine {
             count += 1;
             elapsed += 1;
             // Only idle and store-loop probes need a slot boundary in
-            // reference execution. Native dispatch sees every slot.
-            if let Some(slot) = slot
-                && (NATIVE || self.idle_hint || self.store_loop_path(slot, word).is_some())
+            // reference execution.
+            if !NATIVE
+                && let Some(slot) = slot
+                && (self.idle_hint || self.store_loop_path(slot, word).is_some())
             {
                 completed_slot = Ok(Some(slot));
                 break;
             }
-            // Consume only complete waits. If a cut might land inside
-            // one, leave the entire debt to the ordinary stall path.
             let stall = self.cpu_stall.as_mut().expect("timed CPU");
             let wait = u64::from(stall.pending);
-            if count == budget || wait >= room - elapsed || NATIVE && wait >= 2 {
+            // Dispatch probes a block after a slot or a longer wait.
+            // Record a miss here only if nothing else has priority and
+            // there is room to re-enter after the complete wait. A lone
+            // stall tick after a slot still goes through advance_tick.
+            if NATIVE
+                && (slot.is_some() || wait >= 2)
+                && (self.idle_hint
+                    || slot.is_some_and(|s| s.resume_pc.0 < s.branch_pc.0)
+                    || self.cpu.delay_slot.is_some()
+                    || stall.count_writeback.is_some()
+                    || count == budget
+                    || wait == 1
+                    || room - elapsed < wait + 2
+                    || !block_missed(self.cpu.pc))
+            {
+                completed_slot = Ok(slot);
+                break;
+            }
+            // If a cut can split a wait, leave the entire debt pending.
+            if count == budget || wait >= room - elapsed {
                 break;
             }
             elapsed += wait;

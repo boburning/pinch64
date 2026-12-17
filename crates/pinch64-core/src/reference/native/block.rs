@@ -221,6 +221,17 @@ impl Cache {
     }
 
     fn site(&mut self, pc: VirtualAddress, compilation_stopped: bool) -> Option<usize> {
+        self.visit(pc, compilation_stopped, true)
+    }
+
+    // A miss is final. For a live block or the threshold visit, leave
+    // everything unchanged until dispatch can attempt the entry.
+    fn visit(
+        &mut self,
+        pc: VirtualAddress,
+        compilation_stopped: bool,
+        dispatch: bool,
+    ) -> Option<usize> {
         if self.sites.is_empty() {
             if compilation_stopped {
                 return None;
@@ -268,8 +279,19 @@ impl Cache {
         }
         // Unsupported or temporarily unavailable sites get another
         // discovery attempt after a full counter cycle.
-        site.hits = site.hits.wrapping_add(1);
-        (site.hits == HOT).then_some(index)
+        let hits = site.hits.wrapping_add(1);
+        if dispatch || hits != HOT {
+            site.hits = hits;
+        }
+        (hits == HOT).then_some(index)
+    }
+}
+
+impl NativeCpu {
+    pub(in crate::reference) fn record_block_miss(&mut self, pc: VirtualAddress) -> bool {
+        self.blocks
+            .visit(pc, !self.compilation.enabled(), false)
+            .is_none()
     }
 }
 
@@ -1154,6 +1176,102 @@ impl Machine {
 #[cfg(test)]
 mod tests {
     use super::{Cache, HOT, History, VirtualAddress};
+
+    #[test]
+    fn a_cold_record_yields_the_first_hot_visit_to_dispatch() {
+        let mut engine = super::NativeCpu::default();
+        let pc = VirtualAddress(0xffff_ffff_8000_0420);
+        let alias = VirtualAddress(pc.0 ^ 0x8004);
+        assert_eq!(Cache::index(pc), Cache::index(alias));
+        for _ in 0..HOT - 1 {
+            assert!(engine.record_block_miss(pc));
+        }
+        assert!(engine.record_block_miss(alias));
+        assert!(engine.record_block_miss(pc));
+        assert!(!engine.record_block_miss(pc));
+        assert_eq!(engine.blocks.site(pc, false), Some(Cache::index(pc)));
+        assert_eq!(engine.blocks.history(pc), History::AwaitingRetry);
+        assert!(engine.record_block_miss(pc));
+        engine.stop_compiling();
+        let index = Cache::index(pc);
+        let hits = engine.blocks.sites[index].hits;
+        assert!(engine.record_block_miss(pc));
+        assert_eq!(engine.blocks.sites[index].hits, hits);
+    }
+
+    #[test]
+    fn a_capacity_miss_spends_exactly_one_denial() {
+        let pc = VirtualAddress(0xffff_ffff_8000_0420);
+        let mut engine = super::NativeCpu::default();
+        engine.blocks.exhaust_compilation_budget();
+        engine.blocks.denied = u16::MAX;
+        engine.blocks.invalidated = 1;
+        assert!(engine.record_block_miss(pc));
+        assert_eq!(engine.blocks.charges, super::MAX_BLOCKS - 1);
+        assert_eq!(engine.blocks.denied, 0);
+        assert_eq!(engine.blocks.invalidated, 0);
+        assert_eq!(engine.blocks.history(pc), History::Cold);
+        assert_eq!(engine.blocks.sites[Cache::index(pc)].hits, 0);
+    }
+
+    #[test]
+    fn the_live_entry_after_a_slot_sees_one_visit_even_with_a_wait() {
+        use crate::{Machine, NativeCpu, PhysicalAddress, RunRequest};
+
+        for (slot, debt) in [(0x2529_0001_u32, 0), (0x0129_0019, 4)] {
+            // Forward branch, addiu or multu in its slot, then eight
+            // additions at the target. The skipped increment is poison.
+            let entry = VirtualAddress(0xffff_ffff_8000_1000);
+            let pc = VirtualAddress(entry.0 + 12);
+            let words = [0x1000_0002, slot, 0x258c_0001];
+            // Stop discovery after the additions. ERET must never run.
+            let code: Vec<_> = words
+                .into_iter()
+                .chain([0x254a_0001; 8])
+                .chain([0x4200_0018])
+                .flat_map(u32::to_be_bytes)
+                .collect();
+            let mut m =
+                Machine::load_kernel_test_program(PhysicalAddress(0x1000), entry, &code).unwrap();
+            m.cop0.as_mut().unwrap().config |= 1;
+            for offset in [0, 32] {
+                m.fetch_instruction(VirtualAddress(entry.0 + offset))
+                    .unwrap();
+            }
+            // Block entry needs a D-cache even on a register-only path.
+            m.cached_data_line(entry, PhysicalAddress(0x1000), crate::Access::Load)
+                .unwrap();
+            m.cpu_stall = Some(Default::default());
+            let mut engine = NativeCpu::default();
+            for _ in 0..HOT - 2 {
+                assert!(engine.blocks.site(pc, false).is_none());
+            }
+            let index = Cache::index(pc);
+            // The threshold visit discovers, the next one enters. A
+            // paused hit must count down once even after compilation stops.
+            for (lap, generated) in [0, 0, 8, 8, 16].into_iter().enumerate() {
+                if lap == 3 {
+                    engine.stop_compiling();
+                    engine.blocks.sites[index].pause = 1;
+                }
+                m.cpu.pc = entry;
+                let req = RunRequest {
+                    stop_at: None,
+                    instruction_budget: 10,
+                    event_at: None,
+                };
+                assert_eq!(m.run_native(req, &mut engine).retired, 10);
+                let runs = lap as u64 + 1;
+                assert_eq!(m.cpu.time.ticks(), runs * (10 + debt));
+                assert_eq!(m.cpu.gpr[10], 8 * runs);
+                assert_eq!(m.cpu.gpr[12], 0);
+                assert_eq!(engine.blocks.sites[index].pause, 0);
+                assert_eq!(engine.stats().compiled_regions, u64::from(lap > 0));
+                assert_eq!(engine.stats().retired, generated);
+                assert_eq!(engine.stats().reference_retired, runs * 10 - generated);
+            }
+        }
+    }
 
     #[test]
     fn fallthrough_history_uses_real_visits_to_the_same_pc() {

@@ -34,6 +34,9 @@ Each image is the repository's libdragon compatibility IPL3 fixture
 - overlay.z64 and overlay-same.z64: copy the next slot by PI DMA before invalidation.
 - indirect.z64 and indirect-same.z64: vary destinations behind one JALR.
 - phases.z64: fills four bins from many sites, then repeatedly sums them.
+- lanes.z64: checks 768 forward branches per row and counts their slots.
+- mixchain.z64: chains 640 word products per row through LO.
+- masked-dot.z64: selects products by row bits and sums the low words.
 - ring.z64: follows a ring of cached nodes, updating their visit counts.
 - ring-unrolled.z64: visits the same sequence of nodes four at a time.
 - ring-next.z64: loads the next offset in the branch slot for immediate use.
@@ -714,6 +717,48 @@ def phases():
     return code + [0] * 16
 
 
+def lanes():
+    # Count every delay slot. For each set bit add a position-dependent weight.
+    code = program_vi() + [lui(T7, 0xA030), ori(T0, 0, 8192), ori(T1, 0, 0), ori(T2, 0, 0)]
+    top = len(code)
+    code += [addiu(T0, T0, -1)]
+    for i in range(768):
+        code += [andi(T3, T0, 1 << (i % 13)), beq(T3, 0, 2),
+                 addiu(T1, T1, 1), addiu(T2, T2, i + 1)]
+    code += [bne(T0, 0, top - len(code) - 1), NOP, sw(T1, 0, T7), sw(T2, 4, T7)]
+    return code + [beq(0, 0, -1), NOP] + [0] * 16
+
+
+def mixchain():
+    # Each MULTU supplies the next MFLO. Keep the low half for the next product.
+    code = program_vi() + [lui(T7, 0xA030), ori(T0, 0, 8192), ori(T1, 0, 0),
+                          ori(T2, 0, 3), ori(T3, 0, 257)]
+    top = len(code)
+    code += [addiu(T0, T0, -1)]
+    for i in range(640):
+        code += [r_type(T2, T3, 0, 0, 0x19), r_type(0, 0, T2, 0, 0x12),
+                 addiu(T2, T2, i + 1), addiu(T1, T1, 1)]
+    code += [bne(T0, 0, top - len(code) - 1), NOP, sw(T1, 0, T7), sw(T2, 4, T7)]
+    return code + [beq(0, 0, -1), NOP] + [0] * 16
+
+
+def masked_dot():
+    # Fill a row with odd weights. Count even the products the mask discards.
+    code = program_vi() + [lui(T7, 0xA030), lui(T6, 0x8020), ori(T0, 0, 320),
+                          ori(T4, 0, 1), addu(T5, T6, 0)]
+    code += [sw(T4, 0, T5), addiu(T0, T0, -1), addiu(T4, T4, 2),
+             bne(T0, 0, -4), addiu(T5, T5, 4)]
+    code += [ori(T0, 0, 8192), ori(T1, 0, 0), ori(T3, 0, 0)]
+    top = len(code)
+    code += [addiu(T0, T0, -1)]
+    for i in range(320):
+        code += [lw(T4, 4 * i, T6), andi(T5, T0, 1 << (i % 13)),
+                 r_type(T4, T0, 0, 0, 0x19), r_type(0, 0, T2, 0, 0x12),
+                 beq(T5, 0, 2), addiu(T3, T3, 1), addu(T1, T1, T2)]
+    code += [bne(T0, 0, top - len(code) - 1), NOP, sw(T3, 0, T7), sw(T1, 4, T7)]
+    return code + [beq(0, 0, -1), NOP] + [0] * 16
+
+
 def ring(width=4, *, cop1=False, slot_load=False, unrolled=False):
     # 64 nodes spaced one cache line apart. Node i points to
     # 17(i+1) mod 64. Every four links advance 36 nodes modulo 64.
@@ -1297,6 +1342,7 @@ def main():
                         ("dot", dot), ("scale", scale),
                         ("ties", ties), ("ties-zero", lambda: ties(toward_zero=True)),
                         ("folded", folded), ("phases", phases), ("ring", ring),
+                        ("lanes", lanes), ("mixchain", mixchain), ("masked-dot", masked_dot),
                         ("replacement", replacement),
                         ("replacement-alias", lambda: replacement(alias=True)),
                         ("overlay", overlay), ("overlay-same", lambda: overlay(same=True)),
