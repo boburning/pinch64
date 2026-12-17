@@ -215,12 +215,11 @@ the differential and session tests. `PINCH64_NATIVE_RSP` set to exactly `0` or
   LDV and the corresponding stores directly. On x86-64 with SSSE3 and
   little-endian AArch64, the plan can also generate LQV, SQV, LRV, LPV and LUV.
   MFC2 and MTC2 can use live lanes on x86-64 even without SSSE3 and on
-  little-endian AArch64. Both targets can also generate CFC2. CTC2
-  still calls the core.
-  On x86-64 the same plan
-  can also generate VMUDL/M/N/H, VMADL/M/N/H, VMULF, VMACF, VADD, VSUB,
+  little-endian AArch64. On both targets the same plan can generate
+  CFC2, VMUDL/M/N/H, VMADL/M/N/H, VMULF, VMACF, VADD, VSUB,
   VADDC, VSUBC, VLT, VEQ, VNE, VGE, VCL, VCH, VCR, VMRG, VAND, VNAND, VOR, VNOR,
   VXOR, VNXOR, VMOV and VSAR.
+  CTC2 still calls the core. RSP blocks remain opt-in on AArch64.
   Building larger code for seldom-used sequences can cost more than it saves.
   The threshold counts actual host runs, including discarded leads.
   Recompilation is synchronous after the usual IMEM and timing checks.

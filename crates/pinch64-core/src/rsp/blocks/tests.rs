@@ -13,6 +13,10 @@ const MTC0_SEMAPHORE: u32 = 0x4080_3800;
 const BREAK: u32 = 0x0000_000d;
 const UNKNOWN: u32 = 0xfc00_0000;
 const PROGRAM_WORDS: u32 = 48;
+const VECTOR_ARITHMETIC: bool = cfg!(any(
+    target_arch = "x86_64",
+    all(target_arch = "aarch64", target_endian = "little")
+));
 
 struct Random(u64);
 
@@ -515,7 +519,10 @@ fn issues_count_words_even_when_a_jump_emits_zero_or_two_operations() {
     );
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(
+    target_arch = "x86_64",
+    all(target_arch = "aarch64", target_endian = "little")
+))]
 #[test]
 fn promote_only_matching_runs_and_replay_discarded_products() {
     let mut rsp = Rsp::default();
@@ -657,7 +664,7 @@ fn carry_producers_publish_both_flag_halves_to_a_read_and_a_taken_slot() {
         assert_eq!(rsp.vector.read_scalar(2, lane * 2) as u16, sum[lane]);
         assert_eq!(rsp.vector.read_scalar(0, lane * 2) as u16, sum[lane]);
     }
-    let generated = if cfg!(target_arch = "x86_64") { 2 } else { 0 };
+    let generated = 2 * u64::from(VECTOR_ARITHMETIC);
     assert_eq!(blocks.stats().sum_words, generated * 2); // includes discarded lead
     let committed = blocks.issue_stats().unwrap();
     let read = u64::from(super::VectorByte::SUPPORTED);
@@ -724,7 +731,7 @@ fn compare_forwards_ties_to_merge_and_publishes_vcc_in_the_slot() {
             assert_eq!(rsp.vector.read_scalar(2, lane * 2), selected);
             assert_eq!(rsp.vector.read_scalar(0, lane * 2), selected);
         }
-        let generated = if cfg!(target_arch = "x86_64") { 2 } else { 0 };
+        let generated = 2 * u64::from(VECTOR_ARITHMETIC);
         assert_eq!(blocks.stats().select_words, generated * 2); // includes discarded lead
         let after = blocks.issue_stats().unwrap();
         let read = u64::from(super::VectorByte::SUPPORTED);
@@ -781,7 +788,7 @@ fn logic_and_a_move_publish_different_lanes_through_a_discarded_lead() {
     assert_eq!(rsp.vector.read_control(0) as u16, 0x81a5);
     assert_eq!(rsp.vector.read_control(1) as u16, 0x8103);
     assert_eq!(rsp.vector.read_control(2), 0x65);
-    let promoted = u64::from(cfg!(target_arch = "x86_64"));
+    let promoted = u64::from(VECTOR_ARITHMETIC);
     let after = blocks.issue_stats().unwrap();
     assert_eq!(after.generated - before.generated, 4 * promoted);
     assert_eq!(after.helpers - before.helpers, 4 * (1 - promoted));
@@ -827,7 +834,7 @@ fn a_sum_alone_in_a_jump_slot_consumes_vco_without_counting_a_scalar_call() {
     assert!(rsp.vector.execute(0x4b40_001d)); // VSAR v0, ACC_LO
     assert_eq!(rsp.vector.read_scalar(0, 0), 0);
     assert_eq!(rsp.vector.read_scalar(0, 14) as u16, 0x8001);
-    let generated = u64::from(cfg!(target_arch = "x86_64"));
+    let generated = u64::from(VECTOR_ARITHMETIC);
     assert_eq!(blocks.stats().segment_calls, 0);
     assert_eq!(blocks.stats().promotions, generated);
     assert_eq!(blocks.stats().sum_words, generated);
@@ -872,7 +879,7 @@ fn fractional_accumulation_in_a_jump_slot_wraps_before_saturation() {
     assert_eq!(rsp.vector.read_control(0) as u16, 0xff01);
     assert_eq!(rsp.vector.read_control(1), 0x5aa5);
     assert_eq!(rsp.vector.read_control(2), 0x65);
-    let generated = u64::from(cfg!(target_arch = "x86_64")) * (65_535 - 2_047);
+    let generated = u64::from(VECTOR_ARITHMETIC) * (65_535 - 2_047);
     assert_eq!(blocks.stats().product_words, generated);
     assert_eq!(blocks.issue_stats().unwrap().generated, generated);
 }
@@ -921,7 +928,10 @@ fn control_reads_alone_promote_and_preserve_aliases_and_interlocks() {
     }
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(
+    target_arch = "x86_64",
+    all(target_arch = "aarch64", target_endian = "little")
+))]
 #[test]
 fn clipping_forwards_both_flag_halves_and_preserves_the_taken_slot() {
     let mut random = Random(0x2425_2627);
@@ -980,7 +990,10 @@ fn clipping_forwards_both_flag_halves_and_preserves_the_taken_slot() {
     }
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(
+    target_arch = "x86_64",
+    all(target_arch = "aarch64", target_endian = "little")
+))]
 #[test]
 fn hot_logic_move_and_accumulator_selectors_match_single_issues() {
     let mut random = Random(0xa1f0_181d);
@@ -1027,21 +1040,30 @@ fn hot_logic_move_and_accumulator_selectors_match_single_issues() {
     }
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(
+    target_arch = "x86_64",
+    all(target_arch = "aarch64", target_endian = "little")
+))]
 #[test]
 fn compare_hot_products_across_calls_and_dmem_wrap() {
     // VMADL must reload the accumulator written by the VABS handler.
     compare_hot_arithmetic(false);
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(
+    target_arch = "x86_64",
+    all(target_arch = "aarch64", target_endian = "little")
+))]
 #[test]
 fn compare_hot_sums_across_calls_and_products() {
     // This time VMADL consumes the wrapping low slice of a generated sum.
     compare_hot_arithmetic(true);
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(
+    target_arch = "x86_64",
+    all(target_arch = "aarch64", target_endian = "little")
+))]
 fn compare_hot_arithmetic(with_sums: bool) {
     let mut random = Random(0xcc03_bb41);
     let mut blocks = enabled();
