@@ -4,9 +4,9 @@
 hardware test ROM for the CPU, COP0/COP1, TLB, caches, RSP, RDP and the
 memory-mapped interfaces. Pinch64 runs the whole ROM as one headless session,
 and [`baseline.json`](baseline.json) records the per-test result. Every test
-the ROM starts or skips has its own entry, in ROM order. A mechanism Pinch64
-does not model yet shows up as a `blocked` test or a `fail`, so gaps are
-visible.
+the ROM starts or skips in a completed walk has its own entry, in ROM order.
+Use the unmodified source for normal runs and the [diagnostic hook](#diagnose-a-guest-stop)
+to continue past a guest stop.
 
 ## What is tracked
 
@@ -14,7 +14,7 @@ visible.
 | --- | --- |
 | [`baseline.json`](baseline.json) | `pinch64-nemu64-baseline` v2: the input identity, final-round observations, ROM summary and `tests[]` in ROM order. |
 | [`walk.py`](walk.py) | The runner (Python 3 standard library only). |
-| [`skip.patch`](skip.patch) | A 14-line runner hook for the pinned ROM source. |
+| [`skip.patch`](skip.patch) | Optional progress and filtering hook for diagnosing guest stops. |
 
 The ROM is not committed. Each `tests[]` entry has a `name` and a `status`.
 Some names belong to more than one test, so a repeated name also carries
@@ -22,7 +22,7 @@ Some names belong to more than one test, so a repeated name also carries
 
 - `pass`: the test ran and reported no failure.
 - `fail`: the test ran and reported a failure. `failures[]` lists the input and the ROM's message for each failure, including any continuation lines, and `kind` when the failure was an exception.
-- `blocked`: the test was skipped because Pinch64 stopped inside a test with this name, with an unsupported exit or no summary within the field budget. `stop` gives the halt kind, detail and guest PC. The ROM never ran the test to completion, so the result says nothing about its expectations. When two tests share a name, both are skipped and both carry the stop, although only one of them caused it.
+- `blocked` (diagnostic walk only): a guest stop or exhausted field budget was attributed to this name. `stop` gives the reason and, for a halt, the guest PC. A skip says nothing about the test's expectations. When two tests share a name, both are skipped and both carry the stop, although only one of them caused it.
 
 The ROM's summary counts its own checks (parameterized inputs count
 separately). It does not count blocked tests, because they were skipped. The
@@ -30,43 +30,29 @@ walk stops with an error if its failure count disagrees with that summary,
 if a failure report does not name the running test, or if a stop comes after
 a skipped test instead of inside a running one.
 
-## How the walk works
-
-`cartridge run` stops at the first unsupported operation, so one stop would
-hide every test after it. `walk.py` repeats these steps until the ROM prints its summary:
-
-1. Build the ROM with the tests that have stopped Pinch64 so far listed in the build-time variable `NEMU64_SKIP_TESTS`.
-2. Run it with the Expansion Pak (the ROM assumes an 8 MiB heap), an IS-Viewer 64 for its text output, and the paraLLEl-RDP renderer.
-3. If Pinch64 stops, record the test that printed `Running ...` last as blocked, together with the stop.
-
-`skip.patch` makes the ROM print `Skipping NAME...` for a listed test instead
-of running it. It also waits for PI idle after each `Running NAME...` line, so
-the name reaches the host before the test can stop the machine. The test
-bodies and their expectations are unchanged. A skip matches by name, so it
-also skips any other test with the same name. A skipped test also leaves out
-its side effects, so a later test's result can depend on which tests were
-skipped.
-
 ## Reproduce
 
-Check the parser, round handling and host deadlines without building the ROM:
+Check the parser, identity, round handling and host deadlines with Python
+3.11+ without building the ROM.
 
 ```sh
 python3 -I -B -m unittest discover -s conformance/nemu64-test
 ```
 
-Requirements: the nemu64-test toolchain (the nightly pinned in its
-`rust-toolchain.toml`, with `rust-src`), and `nust64` 0.4.1 on `PATH`
-(`cargo +stable install nust64 --version 0.4.1 --locked`). You also need a
-Vulkan device; lavapipe works. Each round takes about 30 seconds on a cloud
-container. The walk on e83988d took 10 rounds.
+Install the nightly pinned in nemu64-test's `rust-toolchain.toml` with
+`rust-src`. Put `nust64` 0.4.1 on `PATH` (`cargo +stable install nust64
+--version 0.4.1 --locked`). You also need a Vulkan device such as lavapipe
+and the [renderer build inputs](../../docs/DEVELOPMENT.md#parallel-rdp-fixtures).
+Start with the unmodified pin. The runner builds the ROM and runs it once
+with the Expansion Pak (the ROM assumes an 8 MiB heap), IS-Viewer 64 text
+output and paraLLEl-RDP.
 
 ```sh
 git clone https://github.com/thelemmy/nemu64-test /tmp/nemu64-test
 git -C /tmp/nemu64-test checkout 9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c
-git -C /tmp/nemu64-test apply "$PWD/conformance/nemu64-test/skip.patch"
 cargo build --locked --release -p pinch64-headless --features rdp
-python3 -I conformance/nemu64-test/walk.py /tmp/nemu64-test target/release/pinch64 /tmp/nemu64-walk
+python3 -I conformance/nemu64-test/walk.py /tmp/nemu64-test target/release/pinch64 /tmp/nemu64-walk \
+    --pinch64-source "$(git rev-parse HEAD)"
 ```
 
 Compare the ordered `tests` arrays to the checked-in baseline; v2's input
@@ -75,6 +61,38 @@ copy from the historical run. Pass `--engine native` for a build with
 `native-cpu`; this uses the production option directly. Use the actual staged
 executable, not a forwarding script whose digest cannot identify its target.
 Bare executable names refer to files in the current directory, not `PATH`.
+Supply the commit only for a binary built from that revision.
+
+### Diagnose a guest stop
+
+Without the hook a missing summary ends the run with an error, the last
+report and text, no attributed skip and no new baseline. The pinned
+[runner](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/mod.rs#L711-L714)
+sends each progress line in three pieces. Its [IS-Viewer writer](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/isviewer.rs#L44-L50)
+waits **before** the length store. The last piece can still be in flight at
+a stop, so the last complete line may describe an earlier test.
+
+First check the halt or increase an insufficient field budget in a fresh
+directory. To walk past a reproducible blocker, use a separate patched
+checkout and output directory. Keep the original report for comparison.
+
+```sh
+git -C /tmp/nemu64-test worktree add --detach /tmp/nemu64-diagnostic 9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c
+git -C /tmp/nemu64-diagnostic apply "$PWD/conformance/nemu64-test/skip.patch"
+python3 -I conformance/nemu64-test/walk.py /tmp/nemu64-diagnostic target/release/pinch64 /tmp/nemu64-stops \
+    --pinch64-source "$(git rev-parse HEAD)"
+```
+
+The hook waits for PI idle after `Running NAME...` and before entering the
+test. Only this walk records attributed stops in `skips.json` and rebuilds
+with those names in `NEMU64_SKIP_TESTS`. Each listed test prints
+`Skipping NAME...` instead of running. A partial line, a stop before any
+test or a stop after a skip cannot be charged to a previous test. A field
+budget alone does not prove an unsupported operation. Synchronization
+changes guest timing and skipped tests omit their side effects. Compare
+ordered results and keep the two runs' evidence separate.
+
+### Outputs and resume
 
 Use a fresh output directory outside the ROM source checkout for each walk.
 Existing walk outputs are refused unless `--resume` is explicit; a failed
@@ -83,8 +101,8 @@ fresh run cannot leave an older baseline looking like its result. Each readable 
 A failed rebuild or host timeout leaves that last report available.
 `report.json` retains the last validated, unchanged-input production report,
 including the exact ROM digest and any actual execution counters. Its scope is
-that round. `skips.json` records attributed guest stops, including exhausted field
-budgets. Running a test already in the skip set ends the walk with a
+that round. `skips.json` records the run identity even for an empty skip set.
+Running a test already in the skip set ends the walk with a
 no-progress error. Build failures, malformed reports, renderer errors and
 host timeouts do not add guest skips. Only a completed walk produces a
 new baseline.
@@ -101,13 +119,16 @@ descendants remain unqualified.
 `--resume` starts from a versioned `skips.json`, so an interrupted walk can
 continue, and a finished one can be parsed again in one round. The record binds
 skips to executable content, the pinned revision and actual tracked/nonignored
-ROM source files, the applied skip patch, walker content, guest field/render/engine
+ROM source files, hook state, walker content, guest field/render/engine
 options, host OS/architecture/release and hashed compiler/renderer overrides.
-The patch must pass a reverse-application check. Source edits beyond the patch
-are fingerprinted, not certified as upstream expectations. Use the documented
-pin and patch for baseline refreshes. Ignored build output is excluded.
+When `src/tests/mod.rs` matches the pinned Git blob, `skip_patch_sha256` is
+`null` and nonempty skip records are refused. For a changed runner the
+walker checks that the patch applies in reverse and records the patch's
+SHA-256. Other source edits are
+fingerprinted without certifying their expectations. Ignored build output
+is excluded. Use a clean, unmodified pin for ordinary baseline refreshes.
 
-A changed binary, source, patch, relevant override or option refuses resume
+A changed binary, source, applied patch, relevant override or option refuses resume
 before executing the ROM or changing existing output. Inputs are checked again
 around each round before publishing skips or a baseline. Host deadlines may
 change because host timeouts never become guest skips. Legacy bare skip maps
@@ -152,7 +173,7 @@ python3 -I conformance/nemu64-test/walk.py /tmp/nemu64-test target/release/pinch
     --explain-stops "$reader"
 ```
 
-After recording a blocked test the walker looks for a CPU
+At an unpatched stop or after recording a blocked test the walker looks for a CPU
 `unsupported_instruction` with a PC and word. It checks the round's ROM
 SHA-256 against the run report and passes the first aligned embedded ELF to
 LLVM. This covers the pinned uncompressed big-endian MIPS ELF64 layout,
@@ -172,7 +193,8 @@ earlier rounds and therefore omits their annotations.
 
 ## Current result
 
-The walk used the nested-transfer change for #391 at `5ebfa1cc80ecf56b21e16ed87942742a0a404a43`
+The checked-in walk used `skip.patch` and the nested-transfer change for
+#391 at `5ebfa1cc80ecf56b21e16ed87942742a0a404a43`
 on Linux x86_64 with lavapipe and the reference engine. The record is v2 and
 carries the run identity.
 
@@ -189,11 +211,13 @@ nested branch cases on a console.
 ## Provenance and license
 
 nemu64-test is MIT-licensed (Copyright (c) 2021 lemmy-64). `skip.patch`
-modifies that source and is offered under the same MIT terms. The patch exists
-because the ROM has no way to skip a test. It is owned with this runner under
-[#28](https://github.com/boburning/pinch64/issues/28). Remove it once no test
-is blocked, or when the ROM gains its own skip list. `walk.py` is
-original Pinch64 code (GPL-3.0-or-later). `baseline.json` holds test names and
+modifies that source and is offered under the same MIT terms.
+[#38](https://github.com/boburning/pinch64/issues/38) owns this runner and
+the diagnostic hook. Retire the corresponding part when upstream supplies
+reliable progress synchronization or per-test filtering. Verify a forced
+early stop and the ordered results after recovery before removing either.
+`walk.py` is original Pinch64 code (GPL-3.0-or-later).
+`baseline.json` holds test names and
 failure messages that the ROM printed, and is compared against Pinch64's
 behavior. Its expectations come from nemu64-test, not from Pinch64.
 

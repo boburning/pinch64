@@ -1357,9 +1357,11 @@ one request; the test expects all 128 frames and both segments.
 
 The pinned [nemu64-test](https://github.com/thelemmy/nemu64-test) ROM runs
 as one `cartridge run` session with the Expansion Pak, an IS-Viewer and the
-renderer. The [conformance runner](../conformance/nemu64-test/README.md)
-skips each test that stops Pinch64 and runs the ROM again, until the ROM
-prints its summary. The tracked `baseline.json` lists every test as `pass`,
+renderer. Start the [conformance runner](../conformance/nemu64-test/README.md)
+with the unmodified ROM source. Without a summary it keeps the report and
+refuses to attribute a skip. A separate [diagnostic walk](../conformance/nemu64-test/README.md#diagnose-a-guest-stop)
+uses the optional hook to synchronize progress, skip blocked tests and
+rebuild until the ROM finishes. The tracked `baseline.json` lists every test as `pass`,
 `fail` or `blocked`, with the stop for each blocked test. The expectations
 come from the ROM, not from Pinch64. The walk needs the ROM's own toolchain
 and a Vulkan device, so CI does not run it. A PR that changes a listed result

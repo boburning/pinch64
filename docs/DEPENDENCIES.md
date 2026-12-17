@@ -461,7 +461,7 @@ execution.
 | Android SDK | Command-line tools 24.0, `platforms;android-37.0`, AGP's default build-tools (36.0.0, which AGP downloaded); NDK r30 `30.0.16248370` (pinned as `ndkVersion`). Installing them requires accepting the Android SDK License Agreement, which the owner accepted on 2026-12-08 ([#24](https://github.com/boburning/pinch64/issues/24)) | `dl.google.com` | Building the Android app and its native libraries; the [Android cross-build check](../crates/pinch64-libretro/README.md#android-cross-build-check) of the libretro core |
 | cargo-ndk | 4.1.2 (Apache-2.0 OR MIT), `cargo install --locked` | crates.io | Building `libpinch64_android.so` for `arm64-v8a` and `x86_64` from the Gradle build |
 | cargo-deny | 0.22.3, CI archive SHA-256 in `ci.yml` | GitHub Releases in CI, crates.io for local installation | Dependency policy check |
-| nemu64-test source, its nightly toolchain, nust64 | nemu64-test `9a8b9f7` (MIT) with `conformance/nemu64-test/skip.patch`; the nightly in its `rust-toolchain.toml` (`nightly-2026-07-16` with `rust-src`); nust64 0.4.1 (`cargo +stable install --locked`) | github.com; Rustup; crates.io | Building the ROM for the optional [nemu64-test baseline](../conformance/nemu64-test/README.md); not needed to build or test Pinch64 |
+| nemu64-test source, its nightly toolchain, nust64 | nemu64-test `9a8b9f7` (MIT), `nightly-2026-07-16` with `rust-src` from its `rust-toolchain.toml`, nust64 0.4.1 (`cargo +stable install --locked`) | github.com, Rustup, crates.io | Building the optional [nemu64-test baseline](../conformance/nemu64-test/README.md). Only [diagnostic walks past guest stops](../conformance/nemu64-test/README.md#diagnose-a-guest-stop) use `skip.patch`. |
 | `llvm-readobj` | Optional LLVM tool, exercised with 23.1.5 from Rust 1.100.1 (`llvm-tools`, Apache-2.0 WITH LLVM-exception) | Rustup | Reading embedded ELF headers, sections and demangled symbols for the [nemu64-test stop annotation](../conformance/nemu64-test/README.md#explain-an-unsupported-instruction) |
 | Renovate | Hosted GitHub app | Mend | Sole dependency-update PR provider. See [automation coverage](#automation-coverage) and the [Dependency Dashboard](https://github.com/boburning/pinch64/issues/43). |
 
@@ -488,7 +488,7 @@ execution.
   Checked-in fixtures require only the repository's Rust toolchain at build
   and test time. [Provenance and regeneration](../crates/pinch64-core/tests/fixtures/README.md)
 - [`conformance/nemu64-test`](../conformance/nemu64-test/README.md) commits
-  no ROM. It holds an original runner, a narrow MIT patch to the pinned
+  no ROM. It holds an original runner, an optional MIT patch to the pinned
   nemu64-test source and the per-test results the ROM printed. The README
   records the patch's reason, owner and removal condition.
 - [`libdragon-rdp-scene`](../crates/pinch64-headless/tests/fixtures/libdragon-rdp-scene/README.md)

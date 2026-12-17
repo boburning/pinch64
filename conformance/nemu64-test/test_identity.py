@@ -26,7 +26,8 @@ class IdentityTests(unittest.TestCase):
         self.source.mkdir()
         self.git("init", "-q")
         (self.source / ".gitignore").write_text("target/\n")
-        self.probe = self.source / "probe.rs"
+        self.probe = self.source / "src/tests/mod.rs"
+        self.probe.parent.mkdir(parents=True)
         self.probe.write_text("original expectation\n")
         self.git("add", ".")
         self.git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
@@ -58,6 +59,17 @@ class IdentityTests(unittest.TestCase):
                 "--fields", "2", "--no-render", *extra]
         with patch.object(sys, "argv", argv), contextlib.redirect_stdout(io.StringIO()):
             walk.main()
+
+    def assert_resume_refused(self):
+        for name in ("output.txt", "report.json", "baseline.json"):
+            (self.out / name).write_text("retained evidence")
+        before = {p.name: p.read_bytes() for p in self.out.iterdir()}
+        with patch.object(walk, "run_rom") as run, self.assertRaisesRegex(
+            SystemExit, "cannot resume.*fresh output directory"
+        ):
+            self.main("--resume")
+        run.assert_not_called()
+        self.assertEqual({p.name: p.read_bytes() for p in self.out.iterdir()}, before)
 
     def report(self, output="Running Good...\n"):
         return {
@@ -101,15 +113,79 @@ class IdentityTests(unittest.TestCase):
                 changed = walk.run_identity(args)
                 self.assertNotEqual(changed["options"], original["options"])
 
-    def test_missing_patch_is_refused_and_environment_values_are_not_published(self):
-        with patch.dict(os.environ, {"RUSTFLAGS": "private-path", "CARGO_REGISTRY_TOKEN": "secret"}):
+    def test_environment_values_are_not_published(self):
+        with patch.dict(os.environ, {"RUSTFLAGS": "private-path", "CARGO_REGISTRY_TOKEN": "secret",
+                                     "PINCH64_LIBRARY_HOST": "private-service",
+                                     "PINCH64_RDP_DEFER": "0", "PINCH64_NATIVE_RSP": "1"}):
             identity = self.identity()
         self.assertNotIn("private-path", json.dumps(identity))
-        self.assertNotIn("CARGO_REGISTRY_TOKEN", identity["environment_sha256"])
+        overrides = identity["environment_sha256"]
+        self.assertNotIn("CARGO_REGISTRY_TOKEN", overrides)
+        self.assertNotIn("PINCH64_LIBRARY_HOST", overrides)
+        self.assertIn("PINCH64_RDP_DEFER", overrides)
+        self.assertIn("PINCH64_NATIVE_RSP", overrides)
         self.assertNotEqual(identity, self.identity())
-        self.probe.write_text("original expectation\n")
+
+    def test_upstream_runner_needs_no_patch_and_partial_hook_is_refused(self):
+        hooked = self.identity()
+        self.assertIsNotNone(hooked["skip_patch_sha256"])
+        self.probe.write_text("original expectation\npartial hook\n")
         with self.assertRaisesRegex(SystemExit, "cannot check ROM source"):
             self.identity()
+        self.probe.write_text("original expectation\n")
+        self.patch_file.unlink()
+        upstream = self.identity()
+        self.assertIsNone(upstream["skip_patch_sha256"])
+        self.assertNotEqual(upstream["nemu64_source_sha256"], hooked["nemu64_source_sha256"])
+
+    def test_switching_to_hook_during_an_upstream_run_cannot_publish_results(self):
+        patched = self.probe.read_text()
+        self.probe.write_text("original expectation\n")
+
+        def changed(*_):
+            self.probe.write_text(patched)
+            return [], self.report()
+
+        with patch.object(walk, "run_rom", side_effect=changed), self.assertRaisesRegex(
+            SystemExit, "walk inputs changed"
+        ):
+            self.main()
+        self.assertEqual({p.name for p in self.out.iterdir()}, {"skips.json"})
+        record = json.loads((self.out / "skips.json").read_text())
+        self.assertIsNone(record["identity"]["skip_patch_sha256"])
+        self.assertEqual(record["skips"], {})
+
+    def test_upstream_walk_and_resume_record_no_hook(self):
+        self.probe.write_text("original expectation\n")
+        report = self.report("Running Good...\n"
+                             "Finished in 0.12s. Base: Failed 0 of 1 tests (100% success rate)\n")
+        with patch.object(walk, "run_rom", return_value=([], report)) as run:
+            self.main()
+            before = {p.name: p.read_bytes() for p in self.out.iterdir()}
+            self.main("--resume")
+        self.assertEqual([call.args[1] for call in run.call_args_list], [{}, {}])
+        self.assertEqual({p.name: p.read_bytes() for p in self.out.iterdir()}, before)
+        baseline = json.loads(before["baseline.json"])
+        self.assertIsNone(baseline["identity"]["skip_patch_sha256"])
+        self.assertIsNone(baseline["nemu64_test"]["skip_patch_sha256"])
+        self.assertEqual(baseline["tests"], [{"name": "Good", "status": "pass"}])
+
+    def test_resume_cannot_switch_hooks_or_supply_skips_to_upstream(self):
+        patched = self.probe.read_text()
+        original = "original expectation\n"
+        hooked = self.identity()
+        self.probe.write_text(original)
+        upstream = self.identity()
+        for source, identity, skips in [
+            (original, hooked, {}),
+            (patched, upstream, {}),
+            (original, upstream, {"Bad": "fabricated stop"}),
+        ]:
+            with self.subTest(source=source, skips=skips):
+                self.probe.write_text(source)
+                self.git("add", "src/tests/mod.rs")
+                walk.save_skips(self.out / "skips.json", identity, skips)
+                self.assert_resume_refused()
 
     def test_incompatible_and_legacy_resume_preserve_all_outputs_without_running(self):
         path = self.out / "skips.json"
@@ -123,15 +199,7 @@ class IdentityTests(unittest.TestCase):
         for record in ({"Blocked": "legacy stop"}, wrong, malformed):
             with self.subTest(record=record):
                 path.write_text(json.dumps(record))
-                for name in ("output.txt", "report.json", "baseline.json"):
-                    (self.out / name).write_text("retained evidence")
-                before = {p.name: p.read_bytes() for p in self.out.iterdir()}
-                with patch.object(walk, "run_rom") as run, self.assertRaisesRegex(
-                    SystemExit, "cannot resume.*fresh output directory"
-                ):
-                    self.main("--resume")
-                run.assert_not_called()
-                self.assertEqual({p.name: p.read_bytes() for p in self.out.iterdir()}, before)
+                self.assert_resume_refused()
 
     def test_compatible_resume_keeps_stop_and_reports_observed_identity(self):
         identity = self.identity()

@@ -2,16 +2,15 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Walk the pinned nemu64-test ROM through `pinch64 cartridge run`.
 
-Each round builds the ROM with the tests that stopped Pinch64 so far listed
-in NEMU64_SKIP_TESTS (see skip.patch), runs it until the ROM prints its
-summary, and on a halt or a missing summary records the test that was
-running as blocked. The walk ends when the summary appears. It writes
-baseline.json (per-test results), output.txt (the latest IS-Viewer text) and
-skips.json (the stops so far).
+Run the unmodified suite once. For a diagnostic walk past guest stops,
+apply skip.patch to a separate checkout and use a fresh output directory.
+Only that hook synchronizes progress and implements NEMU64_SKIP_TESTS.
+Keep output.txt, report.json and skips.json for diagnosis. Only a complete
+summary produces baseline.json.
 
 Usage: walk.py NEMU_DIR PINCH64_BIN OUT_DIR [--fields N] [--no-render] [--resume]
-NEMU_DIR is a checkout of the pinned revision with skip.patch applied and
-nust64 on PATH. PINCH64_BIN is a headless build with the `rdp` feature
+NEMU_DIR is a checkout of the pinned revision. Put nust64 on PATH.
+PINCH64_BIN is a headless build with the `rdp` feature
 unless --no-render is given.
 """
 
@@ -53,8 +52,13 @@ def git_source(args):
     revision = git("rev-parse", "HEAD").strip()
     if revision != REVISION:
         sys.exit(f"{args.nemu_dir} is at {revision}, not the pinned {REVISION}")
-    # A digest of the intended patch alone does not show that it was applied.
-    git("apply", "--reverse", "--check", str(PATCH.resolve()))
+    # Compare the actual runner with the pinned blob, including staged edits.
+    # A failed reverse check must never turn a partial hook into a stock run.
+    runner = "src/tests/mod.rs"
+    patch_sha256 = None
+    if git("hash-object", runner) != git("rev-parse", f"HEAD:{runner}"):
+        git("apply", "--reverse", "--check", str(PATCH.resolve()))
+        patch_sha256 = sha256_file(PATCH)
     names = git("ls-files", "--cached", "--others", "--exclude-standard", "-z")
     digest = hashlib.sha256()
     for name in sorted(set(names.rstrip("\0").split("\0"))):
@@ -66,7 +70,7 @@ def git_source(args):
         entry = [name, sha256_file(path) if path.exists() else None,
                  path.stat().st_mode & 0o111 if path.exists() else None]
         digest.update(json.dumps(entry, ensure_ascii=True).encode("ascii") + b"\n")
-    return digest.hexdigest()
+    return digest.hexdigest(), patch_sha256
 
 
 def run_identity(args):
@@ -78,17 +82,18 @@ def run_identity(args):
                     "RUSTUP_TOOLCHAIN", "RUSTFLAGS", "RUSTC", "RUSTC_WRAPPER",
                     "RUSTC_WORKSPACE_WRAPPER"}
         or name.startswith(("CARGO_BUILD_", "CARGO_TARGET_", "CARGO_PROFILE_",
-                            "PINCH64_", "PARALLEL_RDP_", "VK_", "MESA_",
+                            "PINCH64_RDP_", "PINCH64_NATIVE_", "PARALLEL_RDP_", "VK_", "MESA_",
                             "LP_", "LD_", "DYLD_"))
     }
     try:
+        source_sha256, patch_sha256 = git_source(args)
         return {
             "pinch64_sha256": sha256_file(args.pinch64),
             "pinch64_source": args.pinch64_source,
             "source_provenance": "caller-supplied" if args.pinch64_source else "unavailable",
             "nemu64_revision": REVISION,
-            "nemu64_source_sha256": git_source(args),
-            "skip_patch_sha256": sha256_file(PATCH),
+            "nemu64_source_sha256": source_sha256,
+            "skip_patch_sha256": patch_sha256,
             "walker_sha256": sha256_file(__file__),
             "options": {"fields": args.fields, "render": args.render, "engine": args.engine},
             "host": {"os": platform.system(), "arch": platform.machine(), "release": platform.release()},
@@ -132,6 +137,8 @@ def load_skips(path, identity):
             for name, reason in skips.items()
         ):
             raise ValueError("malformed skip entries")
+        if skips and identity["skip_patch_sha256"] is None:
+            raise ValueError("unpatched ROM cannot skip tests")
         return skips
     except (OSError, ValueError, KeyError) as error:
         sys.exit(f"cannot resume: {error}; keep these results and start a fresh output directory")
@@ -389,6 +396,19 @@ def describe(report, fields):
     return f"{halt['kind']}{detail} (PC {halt['pc']})"
 
 
+def explain_stop(args, report):
+    if not args.explain_stops:
+        return
+    location = stop_location(report, Path(args.nemu_dir) / ROM, args.explain_stops)
+    if location:
+        symbol, displacement, offset = location
+        print(f"static candidate {json.dumps(symbol)} +{displacement:#x} "
+              f"at ROM offset {offset:#x} (SHA-256 {report['cartridge_sha256']})",
+              flush=True)
+    else:
+        print("no verified static location for this stop", flush=True)
+
+
 # What follows `Test 'NAME'` in the ROM's three failure reports
 # (src/tests/mod.rs): optional arguments, then the kind of failure. The
 # arguments are matched greedily, so a message containing `' failed: ` would
@@ -514,13 +534,15 @@ def main():
              ("skips.json", "baseline.json", "output.txt", "report.json")):
         sys.exit("walk results already exist; use --resume or a fresh output directory")
     save_skips(skips_path, identity, skips)
+    hooked = identity["skip_patch_sha256"] is not None
+    print("ROM runner: " + ("skip.patch" if hooked else "unpatched"), flush=True)
     while True:
         check_identity(args, identity)
         command, report = run_rom(args, skips)
         check_identity(args, identity)
         write_json(os.path.join(args.out_dir, "report.json"), report)
         output = report["is_viewer"]["output"]
-        started = re.findall(r"^(Running|Skipping) (.*)\.\.\.$", output, re.M)
+        started = re.findall(r"^(Running|Skipping) (.*)\.\.\.\n", output, re.M)
         print(
             f"round {len(skips) + 1}: {len(report['fields'])} requests, "
             f"{len(started)} tests started or skipped, halt {report['halt']}",
@@ -529,25 +551,23 @@ def main():
         for action, name in started:
             if action == "Running" and name in skips:
                 sys.exit(f"no progress: the ROM ran an already skipped test: {name}")
+            if action == "Skipping" and name not in skips:
+                sys.exit(f"unexpected skip: {name}")
         if report["is_viewer"]["output_found"]:
             break
-        # A stop after a skipped test, or before any test, is outside every
-        # test, so charging it to an earlier test would be wrong.
-        if not started or started[-1][0] != "Running":
-            sys.exit("the stop cannot be attributed to a test")
         reason = describe(report, args.fields)
+        if not hooked:
+            # Upstream can enter a test with the final PI write still pending.
+            explain_stop(args, report)
+            sys.exit(f"unpatched ROM: {reason}; no test attributed. "
+                     "For a diagnostic walk apply skip.patch and use a fresh output directory")
+        # Even the hook can stop partway through the next progress message.
+        if not started or started[-1][0] != "Running" or not output.endswith("\n"):
+            sys.exit("the stop cannot be attributed to a test")
         print(f"blocked {started[-1][1]}: {reason}", flush=True)
         skips[started[-1][1]] = reason
         save_skips(skips_path, identity, skips)
-        if args.explain_stops:
-            location = stop_location(report, Path(args.nemu_dir) / ROM, args.explain_stops)
-            if location:
-                symbol, displacement, offset = location
-                print(f"static candidate {json.dumps(symbol)} +{displacement:#x} "
-                      f"at ROM offset {offset:#x} (SHA-256 {report['cartridge_sha256']})",
-                      flush=True)
-            else:
-                print("no verified static location for this stop", flush=True)
+        explain_stop(args, report)
 
     tests = results(output, skips)
     summary = re.search(r"^Finished in .*$", output, re.M)[0]
