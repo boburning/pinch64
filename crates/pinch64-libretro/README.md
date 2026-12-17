@@ -408,9 +408,13 @@ by a new frame of the same size with different pixels.
 
 In RetroArch 1.18.0, state saves and loads need a core info file declaring
 save states, or `core_info_savestate_bypass`. The supplied info file declares
-`savestate_features = "basic"`: save and load. Rewind, run-ahead and netplay
-over cartridge states are not qualified. RetroArch wraps this core's buffer in
-a `RASTATE` `MEM ` block.
+`savestate_features = "serialized"`: save, load and rewind. RetroArch requires
+`deterministic` for run-ahead, preemptive frames and netplay, so it keeps them
+off. Those modes are deferred, and rewind is adopted for its own scope
+([#37](https://github.com/boburning/pinch64/issues/37)). Under the default
+save protection, rewind stops at the guest's last save write and shows the
+protection notice, and "allow rollback" lets it continue past that write.
+RetroArch wraps this core's buffer in a `RASTATE` `MEM ` block.
 
 `tests/cartridge.rs` drives cartridge content through the C entry points with
 authored images booted by libdragon's compatibility IPL3:
@@ -440,7 +444,10 @@ authored images booted by libdragon's compatibility IPL3:
   damaged or truncated bytes and another cartridge without changing the
   session, and every restore of it (in place after a reset, or in a newly
   loaded core before its first run) replays the same frames, audio and save,
-  which reaches save memory at the next run.
+  which reaches save memory at the next run;
+- rewinding through one state per run, newest first, continues the same
+  timeline from each state. Under save protection it stops at the guest's save
+  write and changes nothing.
 
 `tests/vulkan.rs` drives the hardware context with a fake frontend on a
 Vulkan instance of its own (lavapipe in CI): negotiation version 0 or a
