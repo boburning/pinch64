@@ -640,7 +640,7 @@
         {
           "name": "Linux",
           "label": "known-problem",
-          "note": "Automated runs: four players scored, but restarting showed the recovery prompt with default save timing.",
+          "note": "Automated runs: restarting showed the recovery prompt with default save timing.",
           "sources": [
             "jam-restart",
             "jam-recovery-choice",
