@@ -334,7 +334,7 @@ def stage(source, library, env, commit, module_commit, epoch, stage_dir, build_i
         "parallel_rdp_export": module_commit,
         "source_date_epoch": epoch,
         "target": TARGET,
-        "cargo_command": " ".join(["cargo", "build", *CARGO_ARGS]),
+        "cargo_command": shlex.join(["cargo", "build", *CARGO_ARGS]),
         "rustc": rustc,
         "cargo": version("cargo", "--version"),
         "cc": version(env.get("CC", "cc"), "--version"),
