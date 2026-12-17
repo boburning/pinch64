@@ -1355,30 +1355,38 @@ fn write_code_entries(
 ) -> std::io::Result<()> {
     use std::io::Write;
     let mut out = std::io::BufWriter::new(file);
-    // Each list is already in time order; merge them, loads first on a tie.
-    let mut loads = record.loads.iter().peekable();
-    let mut lines = record.lines.iter().peekable();
-    loop {
-        let take_load = match (loads.peek(), lines.peek()) {
-            (Some(load), Some(line)) => load.at.ticks() <= line.at.ticks(),
-            (Some(_), None) => true,
-            (None, Some(_)) => false,
-            (None, None) => break,
-        };
-        let json = if take_load {
-            let load = loads.next().unwrap();
+    // Order small keys rather than whole entries. A stable sort keeps each
+    // list's own order and puts a load before a fill at the same tick, even
+    // if a restore made the record's times step back.
+    let mut order: Vec<(u64, bool, usize)> = record
+        .loads
+        .iter()
+        .enumerate()
+        .map(|(index, load)| (load.at.ticks(), false, index))
+        .chain(
+            record
+                .lines
+                .iter()
+                .enumerate()
+                .map(|(index, line)| (line.at.ticks(), true, index)),
+        )
+        .collect();
+    order.sort_by_key(|&(ticks, is_line, _)| (ticks, is_line));
+    for (_, is_line, index) in order {
+        let json = if is_line {
+            let line = &record.lines[index];
+            serde_json::json!({"line": {
+                "ticks": line.at.ticks(),
+                "physical": hex32(line.physical.0),
+                "bytes": lower_hex(&line.bytes),
+            }})
+        } else {
+            let load = &record.loads[index];
             serde_json::json!({"load": {
                 "ticks": load.at.ticks(),
                 "cartridge": hex32(load.cartridge),
                 "dram": hex32(load.dram),
                 "length": load.length,
-            }})
-        } else {
-            let line = lines.next().unwrap();
-            serde_json::json!({"line": {
-                "ticks": line.at.ticks(),
-                "physical": hex32(line.physical.0),
-                "bytes": lower_hex(&line.bytes),
             }})
         };
         writeln!(out, "{json}")?;

@@ -3370,6 +3370,12 @@ fn the_code_record_names_the_boot_load_and_the_lines_that_ran() {
             "written": true,
         })
     );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&record).unwrap().permissions().mode();
+        assert_eq!(mode & 0o077, 0, "{mode:o}");
+    }
 }
 
 #[test]
@@ -3402,5 +3408,7 @@ fn the_code_record_refuses_an_existing_file_or_another_output_before_running() {
     );
     assert!(!output.status.success(), "{json}");
     assert_eq!(json["stage"], "output_paths", "{json}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("both name"), "{stderr}");
     assert!(!shared.exists());
 }
