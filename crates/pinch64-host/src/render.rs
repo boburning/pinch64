@@ -551,40 +551,50 @@ impl Renderer {
     /// Whether each submission boundary of `capture` needs its own renderer
     /// pass. paraLLEl-RDP already starts a pass whenever the color or depth
     /// image changes, so a boundary only matters inside a pass whose images
-    /// stay the same across it. Such a pass is equivalent to separate passes
-    /// unless its in-pass framebuffer state differs from what a reload from
-    /// RDRAM gives: color other than RGBA16 or 32-bit, and color and depth
-    /// images that meet in RDRAM. A texture load reading what an earlier
-    /// submission drew is also not equivalent, because the renderer checks
-    /// only the texture base; the machine never batches such a load, as its
-    /// footprint refuses a submission that reads the batch's writes.
+    /// stay the same across it. Preserve the boundary when local framebuffer
+    /// state can differ from a reload, or earlier work can affect feedback
+    /// within the next submission. The machine separately refuses to batch
+    /// a texture load that reads an earlier submission's writes.
     fn boundary_flushes(&self, capture: &RdpCapture) -> Vec<bool> {
         let rdram = self.rdram.len();
         let mut state = self.targets.clone();
         state.pending.clear();
-        // The rows each image configuration draws anywhere in the capture.
+        // Bound the pass height for each image configuration across the capture.
         let mut rows: HashMap<PassImages, usize> = HashMap::new();
         let mut at_boundaries = Vec::with_capacity(capture.submission_boundaries.len());
         let mut boundaries = capture.submission_boundaries.iter().peekable();
+        let mut drew = false;
         for (index, command) in capture.commands.iter().enumerate() {
             while boundaries.next_if(|&&boundary| boundary == index).is_some() {
-                at_boundaries.push(state.images);
+                at_boundaries.push((state.images, false));
+                drew = false;
             }
             state.observe(command);
-            if let (Some(images), Some((_, end))) = (state.images, state.pass_rows(command)) {
+            if let (Some(images), Some(end)) = (state.images, state.pass_height(command)) {
+                drew = true;
                 let most = rows.entry(images).or_default();
                 *most = (*most).max(end);
+            } else if drew
+                && matches!((command[0] >> 24) & 0x3f, 0x30 | 0x33 | 0x34)
+                && let Some((_, feedback)) = at_boundaries.last_mut()
+            {
+                // tmem_upload_needs_flush tests the texture base against
+                // the current pass height. A taller preceding pass could
+                // expose this submission's own draw to an offset load.
+                // Start fresh at the submission, never between its commands.
+                *feedback = true;
             }
         }
         // A boundary at the end of the capture splits nothing.
-        at_boundaries.resize(capture.submission_boundaries.len(), None);
+        at_boundaries.resize(capture.submission_boundaries.len(), (None, false));
         at_boundaries
             .into_iter()
-            .map(|images| {
-                images.is_some_and(|images| {
-                    rows.get(&images)
-                        .is_some_and(|&end| !images.merges_passes(end, rdram))
-                })
+            .map(|(images, feedback)| {
+                feedback
+                    || images.is_some_and(|images| {
+                        rows.get(&images)
+                            .is_some_and(|&end| !images.merges_passes(end, rdram))
+                    })
             })
             .collect()
     }
@@ -939,41 +949,42 @@ impl WriteTargets {
     }
 
     fn write_rows(&self, words: &[u32]) -> Option<(usize, usize)> {
-        let span = self.pass_rows(words)?;
-        if matches!((words[0] >> 24) & 0x3f, 0x24 | 0x25 | 0x36) {
-            // rdp_device.cpp decodes unsigned quarter-line YH and YL.
-            // COPY and FILL set the low two bits of YL. Include its whole
-            // row in every mode, even when the encoded edge is integral.
-            let top = ((words[1] & 0xfff) as usize).max(self.scissor_ylo) / 4;
-            let bottom = ((words[0] & 0xfff) as usize).min(self.scissor_yhi) / 4;
-            if top <= bottom {
-                return Some((top, bottom + 1));
-            }
-            // Keep the original bound for inverted or fully clipped spans.
+        let end = self.pass_height(words)?;
+        if matches!((words[0] >> 24) & 0x3f, 0x08..=0x0f) {
+            // The renderer clips triangle spans at the signed YH and the scissor.
+            let yh = ((words[1] << 18) as i32) >> 18;
+            let first = (yh.max(0) as usize).max(self.scissor_ylo) / 4;
+            return (first < end).then_some((first, end));
         }
-        Some(span)
+
+        // Rectangle YH and YL are unsigned. COPY and FILL set the low two
+        // bits of YL. Keep the whole edge row in the readback allowance.
+        let top = ((words[1] & 0xfff) as usize).max(self.scissor_ylo) / 4;
+        let bottom = ((words[0] & 0xfff) as usize).min(self.scissor_yhi) / 4;
+        if top <= bottom {
+            Some((top, bottom + 1))
+        } else {
+            // Keep the original bound for inverted or fully clipped spans.
+            Some((0, (self.scissor_yhi >> 2) + 1))
+        }
     }
 
-    /// Pass overlap checks also cover tile initialization, which can read
-    /// outside the rows a rectangle writes. Keep their full scissor bound.
-    fn pass_rows(&self, words: &[u32]) -> Option<(usize, usize)> {
-        let opcode = (words[0] >> 24) & 0x3f;
-        let (first_row, end_row) = match opcode {
+    /// Tile initialization can read outside the write span, but init_tile
+    /// and finish_tile both enforce the pass height. In rdp_renderer.cpp,
+    /// update_deduced_height uses the last quarter line *before* YL and
+    /// scissor.yhi, even when allocate_span_jobs finds no active spans.
+    fn pass_height(&self, words: &[u32]) -> Option<usize> {
+        match (words[0] >> 24) & 0x3f {
             0x08..=0x0f => {
-                // YH and YL are signed 14-bit quarter-scanline bounds.
-                // The renderer clips both before computing active spans.
-                let yh = ((words[1] << 18) as i32) >> 18;
+                // Triangle YL is a signed 14-bit quarter-line bound.
                 let yl = ((words[0] << 18) as i32) >> 18;
-                (
-                    (yh.max(0) as usize).max(self.scissor_ylo) / 4,
-                    (yl.max(0) as usize).min(self.scissor_yhi).div_ceil(4),
-                )
+                Some((yl.max(0) as usize).min(self.scissor_yhi).div_ceil(4))
             }
-            // Keep the conservative scissor span for rectangles.
-            0x24 | 0x25 | 0x36 => (0, (self.scissor_yhi >> 2) + 1),
-            _ => return None,
-        };
-        (first_row < end_row).then_some((first_row, end_row))
+            // Bound every rectangle mode by the full scissor, retaining
+            // the conservative first row for an empty scissor.
+            0x24 | 0x25 | 0x36 => Some(self.scissor_yhi.div_ceil(4).max(1)),
+            _ => None,
+        }
     }
 
     /// The submission's targets, wrapped to `rdram` bytes, sorted and merged.
@@ -1132,7 +1143,7 @@ mod tests {
 
     #[test]
     fn a_draw_targets_the_color_and_depth_images_down_to_the_scissor() {
-        // 241 lines: one past the scissor's last partial line.
+        // Keep a readback allowance for the row at the integral edge.
         let pixels = 320 * 241;
         assert_eq!(
             targets(&[&COLOR_16, &SCISSOR_240, &DEPTH, &FILL]),
@@ -1167,7 +1178,7 @@ mod tests {
         let mut tracker = WriteTargets::default();
         tracker.observe(&[0x2d00_0009, 17]); // scissor from 2.25 to 4.25
         assert_eq!(tracker.write_rows(&FILL), Some((2, 5)));
-        assert_eq!(tracker.pass_rows(&FILL), Some((0, 5)));
+        assert_eq!(tracker.pass_height(&FILL), Some(5));
         assert_eq!(tracker.write_rows(&[0x3600_0000, 20]), Some((0, 5)));
     }
 
@@ -1595,24 +1606,13 @@ mod tests {
         Flattened,
     }
 
-    /// Draw two command lists over `fill` bytes at `BASE` and read the pixel
-    /// at (10, 10), with the boundary decisions of a merged capture.
-    fn replay(
-        fill: [u8; 2],
+    fn submit_lists(
+        renderer: &mut Renderer,
         first: &[[u32; 2]],
         second: &[[u32; 2]],
-        bytes_per_pixel: usize,
         mode: Passes,
-    ) -> (Vec<u8>, Vec<bool>) {
-        const BASE: usize = 0x0010_0000;
+    ) -> Vec<bool> {
         let commands = |list: &[[u32; 2]]| list.iter().copied().map(Box::<[u32]>::from).collect();
-        let mut renderer = Renderer::new().unwrap();
-        renderer
-            .rdp
-            .rdram()
-            .unwrap()
-            .write(BASE, &fill.repeat(32 * 32 * 2))
-            .unwrap();
         let mut flushes = Vec::new();
         if mode == Passes::Split {
             for list in [first, second] {
@@ -1637,13 +1637,31 @@ mod tests {
             flushes = renderer.boundary_flushes(&capture);
             renderer.enqueue_capture(&capture).unwrap();
         }
-        let mut bytes = vec![0; bytes_per_pixel];
+        flushes
+    }
+
+    /// Replay two lists over a 32×32 image. Read back enough for 32-bit
+    /// color and adjacent depth, followed by all their hidden values.
+    fn replay(
+        fill: [u8; 2],
+        first: &[[u32; 2]],
+        second: &[[u32; 2]],
+        mode: Passes,
+    ) -> (Vec<u8>, Vec<bool>) {
+        const BASE: usize = 0x0010_0000;
+        const HALFWORDS: usize = 32 * 32 * 3;
+        let mut renderer = Renderer::new().unwrap();
         renderer
             .rdp
             .rdram()
             .unwrap()
-            .read(BASE + (10 * 32 + 10) * bytes_per_pixel, &mut bytes)
+            .write(BASE, &fill.repeat(HALFWORDS))
             .unwrap();
+        let flushes = submit_lists(&mut renderer, first, second, mode);
+        let mut bytes = vec![0; 3 * HALFWORDS];
+        let (data, hidden) = bytes.split_at_mut(2 * HALFWORDS);
+        renderer.rdp.rdram().unwrap().read(BASE, data).unwrap();
+        renderer.rdp.read_hidden_rdram(BASE / 2, hidden).unwrap();
         (bytes, flushes)
     }
 
@@ -1729,11 +1747,17 @@ mod tests {
             (coverage_then_decal(0x0010_0000), [0, 1], 2),
         ];
         for (index, ([first, second], fill, bytes)) in cases.into_iter().enumerate() {
-            let run = |mode| replay(fill, &first, &second, bytes, mode);
+            let run = |mode| replay(fill, &first, &second, mode);
             let (split, _) = run(Passes::Split);
             let (flattened, _) = run(Passes::Flattened);
             let (merged, flushes) = run(Passes::Merged);
-            assert_ne!(flattened, split, "case {index} needs a pass boundary");
+            let start = (10 * 32 + 10) * bytes;
+            let pixel = start..start + bytes;
+            assert_ne!(
+                flattened[pixel.clone()],
+                split[pixel],
+                "case {index} needs a pass boundary"
+            );
             assert_eq!(merged, split, "case {index}");
             assert_eq!(flushes, [true], "case {index}");
         }
@@ -1741,15 +1765,121 @@ mod tests {
 
     #[test]
     fn separate_rgba_images_share_a_pass() {
-        for ([first, second], fill, bytes) in [
-            (fill_then_depth_tested(RGBA16, 0x0020_0000), [0, 0], 2),
-            (coverage_then_decal(0x0020_0000), [0, 1], 2),
-            (fill_then_depth_tested(RGBA32, 0x0020_0000), [0xff, 0xff], 4),
+        for ([first, second], fill) in [
+            (fill_then_depth_tested(RGBA16, 0x0020_0000), [0, 0]),
+            (coverage_then_decal(0x0020_0000), [0, 1]),
+            (fill_then_depth_tested(RGBA32, 0x0020_0000), [0xff, 0xff]),
         ] {
-            let (split, _) = replay(fill, &first, &second, bytes, Passes::Split);
-            let (merged, flushes) = replay(fill, &first, &second, bytes, Passes::Merged);
+            let (split, _) = replay(fill, &first, &second, Passes::Split);
+            let (merged, flushes) = replay(fill, &first, &second, Passes::Merged);
             assert_eq!(merged, split);
             assert_eq!(flushes, [false]);
+        }
+    }
+
+    #[test]
+    fn adjacent_color_and_depth_match_a_reload_including_hidden_bits() {
+        for (color, bytes) in [(RGBA16, 2), (RGBA32, 4)] {
+            let depth = 32 * 32 * bytes;
+            let [first, second] = fill_then_depth_tested(color, color[1] + depth as u32);
+            // Start at far Z. Both the color and depth of an interior
+            // pixel must have changed in the split control.
+            let run = |mode| replay([0xff; 2], &first, &second, mode);
+            let (split, _) = run(Passes::Split);
+            let pixel = 10 * 32 + 10;
+            let z = depth + pixel * 2;
+            assert_ne!(split[pixel * bytes..][..2], [0xff; 2]);
+            assert_ne!(split[z..][..2], [0xff; 2]);
+
+            let (merged, flushes) = run(Passes::Merged);
+            assert_eq!(merged, split);
+            assert_eq!(flushes, [false]);
+        }
+    }
+
+    #[test]
+    fn pass_overlap_stops_at_the_exclusive_scissor_edge() {
+        // The 320×240 RGBA16 image ends exactly at the RDRAM wrap.
+        // Depth at zero starts on the next line.
+        let renderer = Renderer::new().unwrap();
+        let color = [COLOR_16[0], RDRAM as u32 - 153_600];
+        let partial = [SCISSOR_240[0], SCISSOR_240[1] + 1];
+        let split = |depth, scissor: [u32; 2], draw: &[u32]| {
+            let depth = [DEPTH[0], depth];
+            let list = [&color[..], &depth, &SCISSOR_240, &FILL, &scissor, draw];
+            renderer.boundary_flushes(&RdpCapture {
+                commands: list.into_iter().map(Box::from).collect(),
+                submission_boundaries: vec![4],
+                incomplete: false,
+            })
+        };
+        assert_eq!(split(0, SCISSOR_240, &FILL), [false]);
+        // A quarter line in the second submission or a single shared
+        // halfword is enough to require the boundary.
+        assert_eq!(split(0, partial, &FILL), [true]);
+        assert_eq!(split(RDRAM as u32 - 2, SCISSOR_240, &FILL), [true]);
+
+        // Even a triangle with no spans contributes to the height used
+        // for tile initialization. YL = 240.25, YH = 241.
+        let inverted = [0x0800_03c1, 0x0000_03c4, 0, 0, 0, 0, 0, 0];
+        assert_eq!(split(0, partial, &inverted), [true]);
+    }
+
+    #[test]
+    fn a_tall_earlier_draw_cannot_change_offset_texture_feedback() {
+        const COLOR: u32 = 0x10_0000;
+        const LOADED: usize = COLOR as usize + 8192;
+        let run = |depth, tile: u32, load, mode| {
+            let first = [
+                [0x3f10_007f, COLOR], // RGBA16, width 128
+                [0x3e00_0000, depth],
+                [0x2d00_0000, 0x0020_0078], // 128×30
+                [0x2f30_0000, 0],           // Fill, Z disabled
+                [0x3700_0000, 0xfffc_fffc],
+                [0x361f_c074, 0],
+            ];
+            let second = [
+                [0x2700_0000, 0],
+                PRIMITIVE,
+                Z_TEST,
+                [0x2e00_0000, 0x4000_0000],
+                [0x3a00_0000, 0x0000_ffff],
+                [0x3610_0020, 0], // blue with Z update, rows 0..8
+                [0x3d10_007f, COLOR + 4096],
+                [0x3510_0200 | tile, 0],
+                load,
+            ];
+            let mut renderer = Renderer::new().unwrap();
+            renderer
+                .rdp
+                .rdram()
+                .unwrap()
+                .write(depth as usize, &[0xff; 8 * 256])
+                .unwrap();
+            submit_lists(&mut renderer, &first, &second, mode);
+            let mut z = [0; 8];
+            renderer.rdp.rdram().unwrap().read(LOADED, &mut z).unwrap();
+            let tmem = renderer.rdp.tmem().unwrap();
+            let start = tile as usize * 8;
+            (z, tmem[start..start + 8].to_vec())
+        };
+        // The load starts on the page after the first fill. Its declared
+        // base is inside that fill but outside the second draw. Keeping the
+        // fill in the same pass forces a flush before the load, exposing the
+        // new Z. Check both adjacent images and one row of separation.
+        for (row, tile, load) in [
+            (30, 0, [0x3400_0040, 0x0000_c040]),     // Load Tile, (0, 16)
+            (31, 0, [0x3380_0000, 0x0080_3000]),     // Load Block, texels 2048..=2051
+            (31, 0x100, [0x3000_0040, 0x0000_c040]), // Load TLUT, (0, 16)
+        ] {
+            let draw = |mode| run(COLOR + row * 256, tile, load, mode);
+            let split = draw(Passes::Split);
+            assert_ne!(split.0, [0xff; 8]);
+            assert_eq!(split.1, [0xff; 8]);
+            let flat = draw(Passes::Flattened);
+            assert_eq!(flat.0, split.0);
+            assert_ne!(flat.1, split.1);
+            assert_eq!(draw(Passes::Merged), split);
         }
     }
 
