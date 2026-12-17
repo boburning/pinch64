@@ -202,12 +202,23 @@ does not run a game, initialize Vulkan or check the frontend's save path.
      paraLLEl-RDP export commit and crates.io. Proc-macro crates run in the
      compiler and are not listed;
    - `SBOM.cdx.json`: a CycloneDX 1.5 software bill of materials. Its subject
-     is the core with its SHA-256 and commit. Its components are the same
-     linked crates, with package URLs, SPDX license expressions and the
-     `Cargo.lock` SHA-256 of each crate, the bundled native sources and the
-     Rust standard library. The shader bank's SPIRV-Tools build is listed with
-     scope `excluded`, because it contributes no code. The bill names what
-     the build linked. It does not cover the system runtimes the core loads;
+     is the core with its SHA-256 and commit. Its components are:
+     - the same linked crates, with package URLs, SPDX license expressions
+       and the SHA-256 of each `.crate` archive from `Cargo.lock`;
+     - paraLLEl-RDP, Granite, Vulkan-Headers and Volk, noting the build's
+       patches;
+     - the shader bank, with its SHA-256 and the paraLLEl-RDP and Granite
+       commits it was generated from;
+     - SPIRV-Tools, with scope `excluded`, because it optimized the bank but
+       contributes no code;
+     - the Rust standard library, whose license entry points to
+       `licenses/rust-std/`.
+
+     The dependency graph is flat, because everything is linked into one
+     file. The timestamp is the commit time, and the serial number is
+     derived from the contents, so the package stays reproducible. The bill
+     does not cover the system or compiler runtimes that are linked or
+     loaded, or std's own internal crates;
    - `MANIFEST.json`: the commit, the paraLLEl-RDP export commit, the
      `rustc`, `cargo`, C, C++, `ld`, Python and zlib versions, the build
      command, every file's

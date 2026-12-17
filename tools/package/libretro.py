@@ -40,6 +40,7 @@ from package_inputs import (
     cyclonedx,
     lock_checksums,
     metadata,
+    native_components,
     run,
     tool_version,
 )
@@ -238,7 +239,7 @@ def stage(source, library, env, commit, module_commit, epoch, stage_dir):
             files[CORE_FILE],
             linked,
             lock_checksums((source / "Cargo.lock").read_text()),
-            module_commit,
+            native_components(source, module_commit),
             rustc,
             epoch,
         ),

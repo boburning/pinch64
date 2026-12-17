@@ -297,14 +297,19 @@ class SourceArchive(unittest.TestCase):
 class Sbom(unittest.TestCase):
     LINKED = [
         (("log", "0.4.29"), ("MIT/Apache-2.0", Path("/c/log"), False)),
+        (("rustc_apfloat", "0.2.3+llvm-1"), ("Apache-2.0 WITH LLVM-exception", Path("/c/a"), False)),
         (("pinch64-core", "0.1.0"), ("GPL-3.0-or-later", Path("/s/core"), True)),
+    ]
+    NATIVES = [
+        {"type": "library", "bom-ref": "native:a", "name": "a", "version": "1"},
+        {"type": "library", "bom-ref": "native:b", "name": "b", "version": "1", "scope": "excluded"},
     ]
 
     def bom(self, linked=LINKED):
         return json.loads(
             package_inputs.cyclonedx(
                 "core", "c" * 40, "core.so", "f" * 64, linked,
-                {("log", "0.4.29"): "a" * 64}, "d" * 40, "rustc 1.100.1", 1_700_000_000,
+                {("log", "0.4.29"): "a" * 64}, self.NATIVES, "rustc 1.100.1", 1_700_000_000,
             )
         )
 
@@ -321,22 +326,49 @@ class Sbom(unittest.TestCase):
         self.assertEqual(bom["specVersion"], "1.5")
         self.assertEqual(bom["metadata"]["timestamp"], "2023-11-14T22:13:20Z")
         self.assertEqual(bom["metadata"]["component"]["hashes"][0]["content"], "f" * 64)
-        log = bom["components"][0]
+        log, apfloat = bom["components"][:2]
         self.assertEqual(log["purl"], "pkg:cargo/log@0.4.29")
         self.assertEqual(log["licenses"], [{"expression": "MIT OR Apache-2.0"}])
         self.assertEqual(log["hashes"], [{"alg": "SHA-256", "content": "a" * 64}])
+        self.assertEqual(apfloat["purl"], "pkg:cargo/rustc_apfloat@0.2.3%2Bllvm-1")
+        self.assertNotIn("hashes", apfloat)
         names = [c["name"] for c in bom["components"]]
-        self.assertNotIn("pinch64-core", names)
-        self.assertEqual(names[-1], "Rust standard library")
-        self.assertEqual(len(names), 1 + len(package_inputs.NATIVE) + 1)
-        excluded = [c["bom-ref"] for c in bom["components"] if c.get("scope") == "excluded"]
-        self.assertEqual(len(excluded), 1)
-        self.assertNotIn(excluded[0], bom["dependencies"][0]["dependsOn"])
-        self.assertIn(f"paraLLEl-RDP export {'d' * 40}", [c["version"] for c in bom["components"]])
+        self.assertEqual(names, ["log", "rustc_apfloat", "a", "b", "Rust standard library"])
+        self.assertNotIn("native:b", bom["dependencies"][0]["dependsOn"])
+        self.assertIn("native:a", bom["dependencies"][0]["dependsOn"])
+
+    def test_refuses_a_crate_without_a_license_expression(self):
+        with self.assertRaises(package_inputs.Failure):
+            self.bom([(("x", "1.0.0"), ("", Path("/c/x"), False))])
 
     def test_serial_number_follows_the_contents(self):
         self.assertEqual(self.bom()["serialNumber"], self.bom()["serialNumber"])
         self.assertNotEqual(self.bom()["serialNumber"], self.bom(self.LINKED[1:])["serialNumber"])
+
+    def test_native_components_come_from_the_checkout(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp)
+            header = source / "third_party/parallel-rdp-standalone/vulkan-headers/include/vulkan"
+            header.mkdir(parents=True)
+            (header / "vulkan_core.h").write_text(
+                "#define VK_HEADER_VERSION 278\n"
+                "#define VK_HEADER_VERSION_COMPLETE VK_MAKE_API_VERSION(0, 1, 3, VK_HEADER_VERSION)\n"
+            )
+            bank = source / "crates/pinch64-rdp/generated"
+            bank.mkdir(parents=True)
+            (bank / "README.md").write_text(
+                f"Granite's `slangmosh` at\n`{'1' * 40}` from paraLLEl-RDP\n`{'2' * 40}` with"
+            )
+            (bank / "slangmosh.hpp").write_bytes(b"spirv")
+            natives = {c["name"]: c for c in package_inputs.native_components(source, "3" * 40)}
+        self.assertEqual(natives["Vulkan-Headers"]["version"], "1.3.278")
+        self.assertEqual(natives["paraLLEl-RDP"]["version"], "3" * 40)
+        bank = natives["paraLLEl-RDP shader bank"]
+        self.assertEqual(bank["version"], "2" * 40)
+        self.assertIn("1" * 40, bank["description"])
+        self.assertEqual(bank["hashes"][0]["content"], hashlib.sha256(b"spirv").hexdigest())
+        self.assertNotIn("scope", bank)
+        self.assertEqual(natives["SPIRV-Tools"]["scope"], "excluded")
 
 
 class RegistryDir(unittest.TestCase):
