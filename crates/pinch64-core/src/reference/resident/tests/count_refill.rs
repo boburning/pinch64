@@ -400,3 +400,36 @@ fn a_native_entry_can_resume_a_paid_refill_across_a_count_wrap() {
         assert_eq!(m.cpu.gpr[11], 1);
     }
 }
+
+#[test]
+fn a_stored_stamp_before_eret_trails_the_resumed_read_as_on_hardware() {
+    // Accu64 SED1 handler tail: the stored pre-ERET Count and the first
+    // read after ERET differ by 2-3 Count across issue phases.
+    let code = [
+        READ,
+        0xad09_0000, // sw t1, 0(t0)
+        0x4200_0018, // eret
+        0,
+        0x400a_4800, // mfc0 t2, Count
+    ];
+    let mut seen = Vec::new();
+    for phase in 0..2 {
+        let mut m = warm(&code);
+        let cop0 = m.cop0.as_mut().unwrap();
+        cop0.status = 0x2; // EXL
+        cop0.epc = VirtualAddress(ENTRY.0 + 16);
+        m.cpu.time = GuestTime::from_ticks(phase);
+        m.advance_tick(m.cpu.time, false);
+        let mut ir = copy(&m);
+        let request = budget(4);
+        let report = m.run(request);
+        assert_eq!(report.retired, 4);
+        let line = m.dcache.as_ref().unwrap().hit(DATA, WORD).unwrap();
+        let stored = u64::from(u32::from_be_bytes(line.read(WORD)));
+        seen.push(m.cpu.gpr[10] - stored);
+        assert_eq!(ir.run_integer_ir(request).run, report);
+        assert_eq!(ir.state_digest(), m.state_digest());
+    }
+    seen.sort_unstable();
+    assert_eq!(seen, [2, 3]);
+}

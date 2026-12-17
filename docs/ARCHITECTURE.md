@@ -2396,15 +2396,17 @@ keep their retirement clock. Applying this to all ERET redirects including
 ErrorEPC is an inference. Isolated latency, speculative fetch and the
 precise interrupt edge remain unqualified.
 
-One console tail bounds the split without isolating it. In
+One console tail favors this split. In
 [Accu64 SED1](https://github.com/rcombs/Accu64/blob/165a09e81f4a26b0ef8cfff1f70ca0d927dbdf70/docs/qualification/si.md#L1495-L1498)
-the warm cached [handler tail](https://github.com/rcombs/Accu64/blob/165a09e81f4a26b0ef8cfff1f70ca0d927dbdf70/src/si_eeprom_irq_program.S#L163-L173)
-reads Count, stores that register to a resident line, and returns with
-ERET to a resident Count read. The two reads differ by 2–3 Count across
-issue phases, so the path takes five clocks. The model takes four in
-every phase. The missing clock belongs to ERET, as in the alternative
-split, or to an MFC0-to-store-data interlock, which no pinned probe
-isolates. Neither is modeled.
+the warm cached [handler tail](https://github.com/rcombs/Accu64/blob/165a09e81f4a26b0ef8cfff1f70ca0d927dbdf70/src/si_eeprom_irq_program.S#L164-L172)
+stores a Count read to a resident line and returns with ERET to a
+resident Count read. The stored stamp trails that read by 2–3 Count
+across issue phases, so the path takes five clocks. With the store's
+extra clock described above, one clock for the read and two for ERET
+fit. The alternative split would take six clocks, a constant three
+Count. This assumes that the CTR1 store interlock also holds in the
+handler and that the costs are fixed. A `count_refill` test replays
+the tail.
 
 On cartridge an unusable COP1 or COP2 delivers CpU without retiring.
 The first handler instruction waits four clocks. In the pinned JustFire
