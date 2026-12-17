@@ -45,7 +45,8 @@ assertions and overflow checks. Use a checkout-owned target directory to
 keep the optimized artifacts available for subsequent focused runs.
 
 ```sh
-cargo --config profile.test.opt-level=1 test --locked --target-dir target/host-opt1 \
+CARGO_BUILD_BUILD_DIR="$PWD/target/host-opt1" \
+    cargo --config profile.test.opt-level=1 test --locked --target-dir target/host-opt1 \
     -p pinch64-host --test cartridge \
     skipped_idle_loops_match_the_stepping_ir_engine_at_every_boundary -- --exact
 ```
@@ -970,13 +971,56 @@ when resuming. All steps work without these hooks.
 3. Keep temporary files, fixtures, profiles, and databases in disposable task
    paths, separate from ordinary user games/saves. Track process/session handles
    or process groups when starting background work. Keep mutable build/install
-   outputs specific to their checkout; retain reusable download/tool caches.
+   outputs specific to their checkout. Plan [build output cleanup](#build-output-cleanup)
+   and retain reusable download/tool caches.
 4. Before a planned pause, retain a concise checkpoint in existing client state:
    issue/PR, branch/worktree/candidate, review/check status, owned active resources,
    remaining acceptance, unresolved hypotheses, rejected approaches and why, and
    the next evidence-producing authorized action. Link actual results rather than
    copying a success claim. Keep private operational details private and safe
    delivery evidence in the existing issue/PR.
+
+### Build output cleanup
+
+Choose the lifetime of the output before building. Keep both Cargo directories
+and native build trees [local to the checkout](#portable-local-and-cloud-development).
+Reuse them for focused runs. Keep evidence, deliverables and profiles separate.
+At task completion the runner handles cleanup after the last consumer exits.
+For example, wait for linking, CTest, package checks and benchmark comparisons,
+then preserve the required binaries, digests and results outside disposable paths.
+
+- **Disposable worktree.** Leave its build outputs in place for the
+  [verified removal of the worktree](#complete-a-merged-pr). A separate clean
+  would duplicate work. Keep the worktree on pause or uncertain delivery.
+- **Persistent checkout.** Keep reusable targets warm. An optional local cache
+  tool may trim stale artifacts in a dedicated Cargo directory. Preserve the
+  host's disk safeguards. Never require a wrapper for a normal build.
+- **Temporary build.** Prefer the workflow's own temporary directory and let
+  its owner release it. For a standalone Cargo run in a retained checkout,
+  use the one-shot command below on Linux or macOS. It runs a synchronous
+  check, test, Clippy or run command in a private Cargo target, then uses
+  Cargo to release it on success. Failures leave the printed location for
+  diagnosis. On other hosts set both Cargo directories to a fresh task-local
+  path and clean that same path after verification.
+
+  ```sh
+  sh tools/ci/cargo-scratch.sh run -p pinch64-headless -- --version
+  ```
+
+For repeated commands or a later consumer, keep the target for the entire
+task. Do not use the one-shot command for background work, external consumers,
+tests that leave processes running or tests that store evidence inside Cargo
+output. Retain compact verification records outside the target. Do not copy
+a whole target into the evidence folder as a routine closeout step. If a
+reproduction needs build files, record ownership and when they can be removed.
+
+Use [Cargo clean](https://doc.rust-lang.org/cargo/commands/cargo-clean.html)
+only on an idle, exclusively owned, disposable Cargo directory. It can delete
+everything there. Never infer ownership from a name, ignore rule or cache tag.
+Inspect existing paths for other users, links and unexpected contents. Skip
+mixed, shared or uncertain paths. Never sweep other checkouts or shared
+download caches. On failure or interruption, preserve recovery evidence and
+record retained paths privately. Report cleanup separately from verification.
 
 ### Context and effort
 

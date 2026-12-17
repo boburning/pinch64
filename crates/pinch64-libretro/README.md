@@ -54,7 +54,9 @@ in a separate target directory and use an isolated frontend profile with
 copies of your saves.
 
 ```sh
-cargo build --release --locked -p pinch64-libretro --features rdp,native-cpu --target-dir target/libretro-native
+CARGO_BUILD_BUILD_DIR="$PWD/target/libretro-native" \
+    cargo build --release --locked -p pinch64-libretro --features rdp,native-cpu \
+    --target-dir target/libretro-native
 ```
 
 Install the core from `target/libretro-native/release` using the names

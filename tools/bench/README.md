@@ -120,6 +120,10 @@ python3 -I tools/bench/bench.py --runs 4 "$comparison/compute.z64" \
   "$comparison/base/pinch64" "$comparison/candidate/pinch64"
 ```
 
+Keep both build directories until the copies, checksum checks and comparisons
+finish. Preserve the comparison directory and results before following
+[build output cleanup](../../docs/DEVELOPMENT.md#build-output-cleanup) in each checkout.
+
 `bench.py` rotates build order each round and uses the best wall time for
 each build. Treat that rate as a ceiling. For a performance decision,
 compare paired rounds and report the median difference and spread

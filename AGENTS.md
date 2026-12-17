@@ -20,6 +20,10 @@ and [claim and handoff](docs/DEVELOPMENT.md#claim-and-hand-off-a-slice).
 [Triage dependency updates and alerts](docs/DEPENDENCIES.md#triage-and-ownership)
 at natural work boundaries.
 
+Plan [build output cleanup](docs/DEVELOPMENT.md#build-output-cleanup) before
+building. Use the disposable Cargo recipe for one-off checks. At closeout,
+report what was released and what still needs to be kept.
+
 For implementation tasks, run relevant local checks in isolation, inspect
 results, fix regressions you introduce and rerun affected checks without
 asking at each step. Continue through the authorized outcome. If blocked,

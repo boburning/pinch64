@@ -63,6 +63,14 @@ The recipe checks the configured linker flags and rejects literal roots
 found in the staged executable before archiving it. Check the whole package
 for private data before distributing any files.
 
+Keep the build through linking, packaging, CTest and any other checks that
+use it. Save the archive, digests and verification evidence outside the output
+tree before [cleanup](../../docs/DEVELOPMENT.md#build-output-cleanup).
+Treat the fresh output directory as one temporary package build. It includes
+source, staged files and CMake outputs. CMake can create `build/rust` before
+Cargo runs, so it may lack a Cargo cache tag. Never add a tag to bypass a
+cleanup refusal. Release the verified temporary directory through its owner.
+
 ### Verify the installed player
 
 Extract the archive again to a new path outside the build. Move the build,
