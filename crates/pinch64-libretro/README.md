@@ -216,6 +216,9 @@ identifies cartridge or Controller Pak progress, Game Boy progress, or
 the cartridge clock. Other refusals keep a generic warning. The frontend
 controls visibility.
 Reported runahead, rollback and managed loads do not request this warning.
+RetroArch reports rewind loads as ordinary loads. The same refusal repeated
+before every run, as while rewind is held, warns only once, until a run
+happens without a refusal before it or a load succeeds.
 
 ### Controller Pak checks
 
@@ -411,9 +414,16 @@ save states, or `core_info_savestate_bypass`. The supplied info file declares
 `savestate_features = "serialized"`: save, load and rewind. RetroArch requires
 `deterministic` for run-ahead, preemptive frames and netplay, so it keeps them
 off. Those modes are deferred, and rewind is adopted for its own scope
-([#37](https://github.com/boburning/pinch64/issues/37)). Under the default
-save protection, rewind stops at the guest's last save write and shows the
-protection notice, and "allow rollback" lets it continue past that write.
+([#37](https://github.com/boburning/pinch64/issues/37)). Rewind loads go
+through the same save protection as other state loads, and RetroArch reports
+them as ordinary loads:
+- Under the default protection, rewind cannot go back past the guest's last
+  save write. RetroArch keeps playing forward while rewind is held. The
+  protection notice appears once per held rewind, not on every refused frame.
+- A session with a cartridge clock, or a Transfer Pak cartridge with an MBC3
+  timer, refuses every older state (see above), so it cannot rewind at all.
+- "Allow rollback" lifts both limits and rolls progress back with the
+  state.
 RetroArch wraps this core's buffer in a `RASTATE` `MEM ` block.
 
 `tests/cartridge.rs` drives cartridge content through the C entry points with
@@ -446,8 +456,10 @@ authored images booted by libdragon's compatibility IPL3:
   loaded core before its first run) replays the same frames, audio and save,
   which reaches save memory at the next run;
 - rewinding through one state per run, newest first, continues the same
-  timeline from each state. Under save protection it stops at the guest's save
-  write and changes nothing.
+  timeline from each state. Save protection refuses the state from before the
+  guest's save write and changes nothing. Repeating that refusal before each
+  run reports it once, and an attempt after a run without a refusal is
+  reported again.
 
 `tests/vulkan.rs` drives the hardware context with a fake frontend on a
 Vulkan instance of its own (lavapipe in CI): negotiation version 0 or a

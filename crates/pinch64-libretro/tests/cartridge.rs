@@ -2602,7 +2602,19 @@ fn rewinding_steps_back_one_state_at_a_time_until_a_save_write() {
                 let current = &timeline[step + 1].0;
                 assert!(serialize() == *current, "a refused rewind changes nothing");
                 assert_eq!(step + 1, written, "only the save write stops rewind");
-                // The player sees why at the next visible run.
+                // The player sees why at the next visible run. A frontend
+                // keeps loading the refused state before each run while
+                // rewind is held; that reports nothing more.
+                core.run(1);
+                assert_protection_notice("save");
+                for _ in 0..3 {
+                    assert!(!unserialize(state));
+                    core.run(1);
+                }
+                assert!(take_state_notices().is_empty());
+                // After a run without a refusal, a new attempt is reported.
+                core.run(1);
+                assert!(!unserialize(state));
                 core.run(1);
                 assert_protection_notice("save");
                 break;
@@ -2620,7 +2632,7 @@ fn rewinding_steps_back_one_state_at_a_time_until_a_save_write() {
                 assert_eq!(core.first_word(), timeline[1].1);
             }
         }
-        // Return to the newest state, as a frontend does when rewind ends.
+        // Matching progress still loads.
         assert!(unserialize(&latest));
     }
 }
