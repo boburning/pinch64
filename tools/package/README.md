@@ -67,21 +67,22 @@ Windows or `lib/` on Linux is not a Qt, ICU (Linux) or known Microsoft file.
 `qt-sbom/` also holds the SDK's `config_<module>.opt` and `.summary` files,
 where the SDK has them, which record how Qt configured its binaries.
 
-`--qt-sources DIR` adds what a public Qt package needs beside its
-binaries. `DIR` holds the upstream source archives of the deployed Qt
-modules and, on Linux, of ICU; `qt.py` pins them by SHA-256
-(`QT_SOURCES`, `ICU_SOURCES`) and fails if an expected archive is missing
-or differs from its pin. From them it puts
-the license texts named by the deployed modules' SDK inventories into
-`licenses/Qt/` (Qt is used under the LGPL, so the commercial license is left
-out), writes `licenses/Qt/NOTICES.md` with each inventoried component's
-license and copyright (system libraries the package does not ship aside)
-and the acknowledgements the IJG, FreeType and Imlib2 terms ask for, adds ICU's license as `licenses/ICU/LICENSE`, and
-lists the archives with their digests in `THIRD_PARTY.md` and
-`MANIFEST.json` (`qt_sources`). The archives themselves stay outside the
-package: they are the Qt and ICU corresponding source that the release must
-offer beside it. Without the option, `THIRD_PARTY.md` says the texts are
-missing. Fetch them once with
+`--qt-sources DIR` adds the Qt license texts, notices and source list that
+a public Qt package needs. `DIR` holds the upstream source archives of the
+deployed Qt modules and, on Linux, of ICU; `qt.py` pins them by SHA-256
+(`QT_SOURCES`, `ICU_SOURCES`) and fails if an expected archive is missing or
+differs from its pin. From them it puts the license texts named by the
+deployed modules' SDK inventories into `licenses/Qt/` (Qt is used under the
+LGPL, so the commercial license is left out) and writes
+`licenses/Qt/NOTICES.md` with each inventoried component's license and
+copyright (system libraries aside) and the acknowledgements the IJG,
+FreeType and Imlib2 terms ask for. ICU, which the Linux package ships, gets
+`licenses/ICU/LICENSE`. `THIRD_PARTY.md` and `MANIFEST.json` (`qt_sources`)
+list the archives with their digests. The archives stay outside the
+package: the Qt ones are the corresponding Qt source that the release must
+offer beside it, and ICU's is its upstream release, offered for convenience.
+Without the option, `THIRD_PARTY.md` says the texts are missing. Fetch them
+once with
 
 ```sh
 for m in qtbase qtdeclarative qtsvg qttranslations; do
@@ -99,7 +100,7 @@ player builds from the unpacked archive without the network
 (`CARGO_NET_OFFLINE=true`). Writing it runs `cargo vendor` offline, so the
 Cargo registry must hold every locked crate, as after `cargo fetch --locked`.
 It does not hold the Qt sources, nor ICU's on
-Linux; `--qt-sources` names the archives a public release must offer
+Linux; `--qt-sources` names the Qt archives a public release must offer
 beside the Qt package. Where the release publishes them is the release
 owner's decision. See
 [Qt obligations](../../docs/DEPENDENCIES.md#native-qt-player) and

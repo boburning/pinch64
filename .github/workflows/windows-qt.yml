@@ -75,7 +75,8 @@ jobs:
           rustc -vV || exit /b 1
           set "CMAKE_BUILD_PARALLEL_LEVEL=3"
           set "CARGO_BUILD_JOBS=3"
-          python -I -B tools/package/qt.py --sdk "%QT_SDK%" --tests --source --qt-sources "%RUNNER_TEMP%\qtsrc" --out "%RUNNER_TEMP%\player"
+          python -I -B tools/package/qt.py --sdk "%QT_SDK%" --tests --source --qt-sources "%RUNNER_TEMP%\qtsrc" --out "%RUNNER_TEMP%\player" || exit /b 1
+          python -I -c "import sys; t = open(sys.argv[1], encoding='utf-8').read(); print(t[t.index('## qttranslations'):])" "%RUNNER_TEMP%\player\stage\licenses\Qt\NOTICES.md"
       - name: Exercise keyboard, setup and card recovery without a guest GPU
         run: |
           $env:PATH = "$env:RUNNER_TEMP\sdk\bin;$env:PATH"

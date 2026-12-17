@@ -182,7 +182,14 @@ jobs:
             -o Dir::Etc::SourceParts=- install --yes -q --no-install-recommends \
             xvfb xauth libx11-xcb1 libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 \
             libxcb-keysyms1 libxcb-randr0 libxcb-shape0 libxcb-sync1 libxcb-xfixes0
-          python3 -I -B tools/package/qt.py --sdk "$QT_SDK" --tests --out "$RUNNER_TEMP/player"
+          mkdir -p "$RUNNER_TEMP/qtsrc"
+          for m in qtbase qtdeclarative qtsvg; do
+            curl --fail --location --silent --show-error --retry 2 -o "$RUNNER_TEMP/qtsrc/$m-everywhere-src-6.12.1.tar.xz" \
+              "https://download.qt.io/archive/qt/6.12/6.12.1/submodules/$m-everywhere-src-6.12.1.tar.xz"
+          done
+          curl --fail --location --silent --show-error --retry 2 -o "$RUNNER_TEMP/qtsrc/icu4c-73_2-src.tgz" \
+            https://github.com/unicode-org/icu/releases/download/release-73-2/icu4c-73_2-src.tgz
+          python3 -I -B tools/package/qt.py --sdk "$QT_SDK" --tests --qt-sources "$RUNNER_TEMP/qtsrc" --out "$RUNNER_TEMP/player"
           echo "QT_TEST_DIR=$RUNNER_TEMP/player/build" >> "$GITHUB_ENV"
       - name: Run the native player workflow offscreen
         env:

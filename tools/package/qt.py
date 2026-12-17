@@ -60,7 +60,8 @@ ICU_SOURCES = {
 # Statements that a license requires in the documentation, beyond its text.
 ACKNOWLEDGEMENTS = {
     "IJG": "This software is based in part on the work of the Independent JPEG Group.",
-    "FTL": "Portions of this software are copyright The FreeType Project"
+    # The year range of the FreeType rasterizer Qt bundles, per its inventory.
+    "FTL": "Portions of this software are copyright \u00a9 2000-2016 The FreeType Project"
     " (www.freetype.org). All rights reserved.",
     "Imlib2": "This software uses code from Imlib2 (Qt's smooth scaling algorithm).",
 }
@@ -307,14 +308,19 @@ def notices(work, sdk, info, env, qt_sources=None):
             "LICENSE, the GNU GPL version 3)"
             + ("; Qt's translations are BSD-3-Clause" if "qttranslations" in modules else "")
             + ". licenses/Qt/NOTICES.md lists the components in the deployed modules' SDK",
-            "inventories, except system libraries the package does not ship, with their",
-            "licenses, copyrights and required acknowledgements, and licenses/Qt/ holds",
-            "those license texts."
-            + (" licenses/ICU/LICENSE is ICU's." if not WINDOWS else ""),
-            "These source archives, checked by SHA-256, are the corresponding Qt"
-            + (" and ICU" if not WINDOWS else "") + " source:",
+            "inventories, except system libraries, with their licenses, copyrights and",
+            "required acknowledgements, and licenses/Qt/ holds those license texts."
+            + (" ICU, which this package ships, has licenses/ICU/LICENSE." if not WINDOWS else ""),
+            "These Qt source archives, checked by SHA-256, are the corresponding Qt source:",
             "",
-        ] + [f"- {name} {digest}" for name, digest in sorted(info["qt_sources"].items())]
+        ] + [
+            f"- {name} {digest}" for name, digest in sorted(info["qt_sources"].items())
+            if not name.startswith("icu4c-")
+        ]
+        rows += [
+            f"\nICU's upstream release source, offered for convenience: {name} {digest}"
+            for name, digest in sorted(info["qt_sources"].items()) if name.startswith("icu4c-")
+        ]
         if configs:
             rows.append(
                 "\nqt-sbom/ " + ", ".join(configs) + " record how Qt configured its binaries."
