@@ -465,19 +465,25 @@ uses to apply the pinned paraLLEl-RDP patches:
 cargo build {command_line(["--offline", *CARGO_ARGS])}
 ```
 
-The command line is the one the host that wrote this archive used, and it
-builds for that host. The package keeps the core's symbols (Linux debug
-information, the Windows linker map) in a separate symbols archive.
+This is the command line `libretro.py` uses on the host that wrote this
+archive, and it builds for that host. The libretro package keeps the core's
+symbols (Linux debug information, the Windows linker map) in a separate
+symbols archive.
 
-The Qt player also needs the Qt 6.12.1 SDK (Qt Base, Qt Declarative and Qt
-SVG) and CMake. With `CARGO_NET_OFFLINE=true` set, build it with:
+The Qt player also needs a Qt 6.12 SDK, 6.12.1 or later (Qt Base, Qt
+Declarative and Qt SVG), CMake and Ninja; on Windows, use an x64 MSVC
+developer prompt. With `CARGO_NET_OFFLINE=true` set and QT_SDK standing for
+the SDK prefix, build and deploy it with:
 
 ```sh
 cmake -S frontend/qt -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DPINCH64_QT_NATIVE_CPU=OFF -DQt6_ROOT=QT_SDK
 cmake --build build
+cmake --install build --prefix DEPLOY_DIR
 ```
 
-The Qt package's `THIRD_PARTY.md` and `SBOM.cdx.json` name the Qt sources.
+The installed layout in DEPLOY_DIR has the player beside its replaceable
+Qt libraries. The Qt sources are not in this archive; the Qt package's
+`THIRD_PARTY.md` and `SBOM.cdx.json` name them.
 `tools/package/README.md` describes the package builds and their host
 requirements.
 """.encode()

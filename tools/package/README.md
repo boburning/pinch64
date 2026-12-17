@@ -55,18 +55,24 @@ python -I -B tools/package/qt.py --sdk "%QtSdk%" --out target\pc --tests
 The package also holds `SBOM.cdx.json`, a CycloneDX 1.5 bill of materials
 for the player. It lists the linked crates, SDL, the bundled native sources
 and the Rust standard library as for the [libretro core](#libretro-core).
-It also lists the deployed Qt modules, with the source commits that the
-SDK's SPDX documents record, and on Linux ICU. `THIRD_PARTY.md` names the
-same Qt source commits. The command fails if the SDK lacks those SPDX
-documents.
+It also lists the deployed Qt modules (Qt's translations too where
+deployed), with the source commits that the SDK's SPDX documents record, and
+ICU on Linux or the Microsoft redistributables windeployqt adds on Windows.
+A Qt module's license expression covers Qt's own code; the SDK's SPDX
+document, copied to `qt-sbom/`, lists the third-party code each module
+bundles. `THIRD_PARTY.md` names the same Qt source commits and archives. The
+command fails if the SDK lacks those SPDX documents.
 
 `--source` also writes `pinch64-<commit>-source.tar.gz` into the output
 directory. It is the same archive that `libretro.py --source` writes for the
-commit, and the corresponding source of both packages: on Dec 17, 2026 both
-commands wrote byte-identical archives on Linux, and the Qt player built from
-the unpacked archive with an empty Cargo home and `CARGO_NET_OFFLINE=true`.
-The Qt sources are not in it. Qt publishes them for each release, and the
-SBOM gives their location.
+commit, and the corresponding source of Pinch64 for both packages: on
+Dec 17, 2026 both commands wrote byte-identical archives on Linux (at
+afef0af3), and the Qt player built from the unpacked archive with an empty
+Cargo home and `CARGO_NET_OFFLINE=true` (at 5f6c78b6). It does not hold the
+Qt sources, nor ICU's on Linux, which a public distribution of the Qt
+package must still provide; see
+[Qt obligations](../../docs/DEPENDENCIES.md) and
+[M5-05 #41](https://github.com/boburning/pinch64/issues/41).
 
 On Windows the recipe asks the PE linker for a content-derived stamp
 (`/Brepro`). The MSVC 14.44 compiler also needs `/d1trimfile` for the

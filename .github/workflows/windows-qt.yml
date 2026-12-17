@@ -8,6 +8,7 @@ on:
     paths:
       - ".github/workflows/windows-qt.yml"
       - "tools/package/qt.py"
+      - "tools/package/libretro.py"
       - "tools/package/package_inputs.py"
       - "tools/package/PLAYER.md"
 

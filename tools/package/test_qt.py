@@ -180,13 +180,39 @@ class Candidate(unittest.TestCase):
 
 
 class Inventory(unittest.TestCase):
-    def sdk(self, root, sources):
+    # Trimmed from the Qt 6.12.1 SDK's sbom/qtsvg-6.12.1.spdx.json: the module
+    # package, one of its targets and a package that is not Qt's.
+    SPDX = [
+        {
+            "name": "{module}",
+            "SPDXID": "SPDXRef-Package-{module}-f43523a93382",
+            "downloadLocation": "git://code.qt.io/qt/{module}.git@{commit}",
+            "versionInfo": "ce2d978+HEAD",
+            "licenseConcluded": "NOASSERTION",
+        },
+        {
+            "name": "Svg",
+            "SPDXID": "SPDXRef-Package-{module}-qt-module-Svg-f43523a93382",
+            "downloadLocation": "git://code.qt.io/qt/{module}.git@{commit}",
+            "versionInfo": "6.12.1",
+            "licenseConcluded": "LicenseRef-Qt-Commercial OR LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only",
+        },
+        {
+            "name": "Mozilla Public Suffix List",
+            "SPDXID": "SPDXRef-Package-qtbase-PublicSuffix",
+            "downloadLocation": "NOASSERTION",
+            "licenseConcluded": "MPL-2.0",
+        },
+    ]
+
+    def sdk(self, root, sources, modules=qt.QT_MODULES):
         sbom = root / "sbom"
         sbom.mkdir(parents=True)
-        for module in qt.QT_MODULES:
-            packages = [{"name": "other", "downloadLocation": "NOASSERTION"}] + [
-                {"name": module, "downloadLocation": f"git://code.qt.io/qt/{module}.git@{commit}"}
+        for module in modules:
+            packages = [self.SPDX[2]] + [
+                json.loads(json.dumps(p).replace("{module}", module).replace("{commit}", commit))
                 for commit in sources.get(module, ["a" * 40])
+                for p in self.SPDX[:2]
             ]
             (sbom / f"{module}-6.12.1.spdx.json").write_text(json.dumps({"packages": packages}))
         return root
@@ -197,12 +223,39 @@ class Inventory(unittest.TestCase):
             components = {c["name"]: c for c in qt.qt_components(sdk, "6.12.1")}
         self.assertEqual(sorted(components), sorted(qt.QT_MODULES))
         svg = components["qtsvg"]
+        refs = {r["type"]: r["url"] for r in svg["externalReferences"]}
         self.assertEqual(svg["version"], "6.12.1")
-        self.assertIn("c" * 40, svg["externalReferences"][0]["url"])
-        self.assertTrue(svg["externalReferences"][1]["url"].endswith(
-            "/qt/6.12/6.12.1/submodules/qtsvg-everywhere-src-6.12.1.tar.xz"
-        ))
-        self.assertEqual(svg["licenses"], [{"expression": qt.QT_LICENSE}])
+        self.assertEqual(
+            refs["vcs"], "https://code.qt.io/cgit/qt/qtsvg.git/commit/?id=" + "c" * 40
+        )
+        self.assertEqual(
+            refs["distribution"],
+            "https://download.qt.io/archive/qt/6.12/6.12.1/submodules/"
+            "qtsvg-everywhere-src-6.12.1.tar.xz",
+        )
+        self.assertEqual(refs["bom"], "qt-sbom/qtsvg-6.12.1.spdx.json")
+        self.assertEqual(
+            svg["licenses"], [{"expression": "LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only"}]
+        )
+
+    def test_translations_join_the_modules_when_deployed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            stage = Path(tmp)
+            self.assertEqual(qt.deployed_modules(stage), ("qtbase", "qtdeclarative", "qtsvg"))
+            (stage / "translations").mkdir()
+            (stage / "translations/qt_de.qm").write_bytes(b"")
+            self.assertEqual(qt.deployed_modules(stage)[-1], "qttranslations")
+
+    def test_microsoft_files_are_listed_with_hashes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            stage = Path(tmp)
+            (stage / "bin").mkdir()
+            (stage / "bin/dxil.dll").write_bytes(b"dxil")
+            components = qt.microsoft_components(stage)
+        self.assertEqual([c["name"] for c in components], ["bin/dxil.dll"])
+        self.assertEqual(
+            components[0]["hashes"][0]["content"], hashlib.sha256(b"dxil").hexdigest()
+        )
 
     def test_qt_modules_need_one_source_commit(self):
         for sources in ({"qtbase": []}, {"qtbase": ["a" * 40, "b" * 40]}):
@@ -216,7 +269,7 @@ class Inventory(unittest.TestCase):
             with self.assertRaises(qt.Failure):
                 qt.qt_components(Path(tmp), "6.12.1")
 
-    def test_icu_version_comes_from_the_libraries(self):
+    def test_icu_version_comes_from_the_deployed_libraries(self):
         with tempfile.TemporaryDirectory() as tmp:
             lib = Path(tmp) / "lib"
             lib.mkdir()
