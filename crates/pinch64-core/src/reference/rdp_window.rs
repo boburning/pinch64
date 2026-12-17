@@ -209,7 +209,8 @@ impl Machine {
                     && !transfer.doubleword
                     && matches!(transfer.register, 9 | 12) =>
             {
-                true
+                // A Count read needing a refill may observe the pending draw.
+                transfer.register != 9 || self.count_refill_target().is_none()
             }
             Some(IntegerOp(Action::MoveCop0 { gpr, transfer }))
                 if transfer.write && !transfer.doubleword && transfer.register == 12 =>
