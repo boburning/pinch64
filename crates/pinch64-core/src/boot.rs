@@ -1784,8 +1784,9 @@ mod tests {
     #[test]
     fn instruction_index_invalidate_matches_accu64_sweeps() {
         // Accu64 #1524. Keep the four-instruction loop and both Count
-        // reads on line zero. Only the last sweep also invalidates
-        // that line. ADDIU is already fetched. BNEZ pays the demand miss.
+        // reads plus the closing read's successor on line zero. Only
+        // the last sweep also invalidates that line. ADDIU is already
+        // fetched. BNEZ pays the demand miss.
         for (op, first, expected) in [
             (0x0100_5025, 0x4020, [1022, 1023]), // or t2, t0, zero (control)
             (0xbd00_0000, 0x4020, [2300, 2300]), // cache Index Invalidate I, 0(t0)
@@ -1795,8 +1796,7 @@ mod tests {
                 let mut samples = [0; 2];
                 for (skip, sample) in samples.iter_mut().enumerate() {
                     let program = [
-                        0,
-                        0,           // warm the line, vary the Count phase
+                        0,           // vary the Count phase
                         0x400e_4800, // mfc0 t6, Count
                         op,
                         0x2529_ffff, // addiu t1, t1, -1
@@ -1816,7 +1816,7 @@ mod tests {
                             valid,
                         );
                     }
-                    let budget = 4 * 511 + 4 - skip as u64;
+                    let budget = 4 * 511 + 3 - skip as u64;
                     assert_eq!(run_probe(&mut machine, budget).retired, budget);
                     assert_eq!(machine.cpu.gpr[8], CACHED_CODE + first + 511 * 32);
                     *sample = machine.cpu.gpr[15].wrapping_sub(machine.cpu.gpr[14]) as u32;
@@ -2376,6 +2376,7 @@ mod tests {
                 program.push(access | (index * 16));
             }
             program.push(0xbd74_0820); // cache Fill I, $820(t3) warms the timed loop
+            program.push(0xbd74_0840); // also warm the closing Count's successor
             program.resize(0x820 / 4, 0);
             // Skip one final NOP after setup. Changing the phase before the
             // fills instead can be absorbed by their RCP admission times.
@@ -2514,7 +2515,7 @@ mod tests {
                     0xae4c_0000
                 }, // lw zero / sw t4, 0(s2)
                 0xbdb4_0020, // cache Fill I, 32(t5)
-                0,
+                0xbdb4_0040, // warm the successor of the closing Count
                 0x15c0_0002, // bnez t6, Count start (shift phase after fills)
                 0,
                 0,

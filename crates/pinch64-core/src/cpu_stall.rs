@@ -1,6 +1,7 @@
 //! Nominal VR4300 pipeline stalls for cold cartridge execution.
 //!
-//! Each cost is the ticks owed after the instruction's own tick.
+//! Costs are in addition to the instruction's own tick. Usually paid
+//! after retirement, instruction refills can also delay a Count read.
 //! Base memory costs are the pinned CEN64 VR4300 model's interlock constants
 //! (`cycles_to_stall`); see the architecture guide's CPU clock section for
 //! their provenance and status.
@@ -543,7 +544,7 @@ impl DmemRead {
 /// RSP keep running.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct CpuStall {
-    /// Ticks owed by a retirement or timed exception delivery.
+    /// Ticks owed by retirement, a Count refill or timed exception delivery.
     pub(crate) pending: u32,
     /// Encoded fd from the immediately preceding retiring computation.
     pub(crate) cop1_result: Option<u8>,

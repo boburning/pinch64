@@ -711,6 +711,10 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     });
     #[cfg(feature = "native-cpu")]
     crate::report_publication_failure(native.as_ref());
+    #[cfg(feature = "native-rsp")]
+    if let Some(reason) = session.machine().rsp_publication_failure() {
+        eprintln!("native RSP compilation stopped after code publication failed ({reason})");
+    }
     #[cfg(feature = "native-cpu")]
     if options.require_native_retirement {
         let stats = native.as_ref().expect("native engine required").stats();

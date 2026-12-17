@@ -28,7 +28,7 @@ const MAX_PENDING_SYNCS: usize = (1 << 24) / 8;
 /// masks refill past 240 bytes at +58..98 Count, as 30 commands at 4
 /// ticks would. Drawing commands' raster time is not modeled, so this
 /// is a lower bound for them.
-const COMMAND_TICKS: u64 = 4;
+pub(super) const COMMAND_TICKS: u64 = 4;
 
 /// Further guest CPU ticks before a SyncFull completes, over its command
 /// time. Accu64 8dd51ed7 rdp-texture.md, VI stopped: SFR1 raises raw MI.DP
@@ -85,6 +85,9 @@ fn upload_ticks(image: u32, [high, low]: [u32; 2]) -> Option<u64> {
 pub(super) struct Transfer {
     pub(super) rdram_access: bool,
     pub(super) through: u64,
+    /// When the last framed command has issued, before its upload service
+    /// or SyncFull drain. Zero without commands.
+    pub(super) cmd_through: u64,
     pub(super) syncs: Vec<u64>,
     /// When each framed command starts, in order.
     pub(super) starts: Vec<u64>,
@@ -110,6 +113,7 @@ impl Dpc {
             plan.through = plan.through.max(time.ticks());
             plan.starts.push(plan.through);
             plan.through = plan.through.checked_add(COMMAND_TICKS)?;
+            plan.cmd_through = plan.through;
             match opcode {
                 0x3d => image = header[0],
                 0x33 | 0x34 => {
@@ -119,15 +123,15 @@ impl Dpc {
                         plan.uploads.extend(super::tmem::busy(start..plan.through));
                     }
                 }
-                // Every command takes time, so each SyncFull has its own edge.
-                SYNC_FULL => {
-                    plan.through = plan.through.checked_add(SYNC_DRAIN_TICKS)?;
-                    if self.syncs.len() + plan.syncs.len() >= MAX_PENDING_SYNCS {
-                        return None;
-                    }
-                    plan.syncs.push(plan.through);
-                }
                 _ => {}
+            }
+            // Every command takes time, so each SyncFull has its own edge.
+            if opcode == SYNC_FULL {
+                plan.through = plan.through.checked_add(SYNC_DRAIN_TICKS)?;
+                if self.syncs.len() + plan.syncs.len() >= MAX_PENDING_SYNCS {
+                    return None;
+                }
+                plan.syncs.push(plan.through);
             }
         }
         Some(plan)
@@ -146,7 +150,7 @@ impl Dpc {
     }
 
     pub(crate) fn valid_completion(&self, now: u64) -> bool {
-        if !self.valid_intakes(self.cursor.current) || !self.valid_tmem() {
+        if !self.valid_intakes(self.cursor.current) || !self.valid_tmem() || !self.valid_cmd() {
             return false;
         }
         let Some(&first) = self.syncs.front() else {
@@ -172,6 +176,7 @@ impl Dpc {
     pub(crate) fn advance(&mut self, time: GuestTime) {
         self.retire_intakes(time.ticks());
         self.retire_tmem(time.ticks());
+        self.retire_cmd(time.ticks());
         if self.load_through == 0 {
             return;
         }

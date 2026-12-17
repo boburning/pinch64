@@ -1128,6 +1128,68 @@ fn compare_hot_arithmetic(with_sums: bool) {
 }
 
 #[test]
+fn only_publication_failure_stops_compilation_and_survives_cache_clear() {
+    use pinch64_native::CompileError;
+
+    let start = loaded(&[ADDIU_4, ADDIU_4, ADDIU_4, BREAK], 0);
+    let mut blocks = enabled();
+    // The first window builds a timing entry but is too short to compile it.
+    assert_eq!(start.clone().try_block(&mut blocks, 2), None);
+    assert_eq!(blocks.stats().builds, 1);
+    blocks
+        .compilation
+        .attempt(|| Err(CompileError::Code("plan".into())));
+    assert_eq!(blocks.publication_failure(), None);
+    blocks
+        .compilation
+        .attempt(|| Err(CompileError::Publication("denied".into())));
+    blocks.compilation.attempt(|| panic!("retried publication"));
+    assert_eq!(blocks.publication_failure(), Some("denied"));
+    let after = same_window(&start, &mut blocks, 0, 12);
+    assert_eq!(after.registers[4], 3);
+    assert_eq!(blocks.stats().compiled, 0);
+    blocks.set_enabled(false);
+    blocks.set_enabled(true);
+    same_window(&start, &mut blocks, 0, 12);
+    assert_eq!(blocks.publication_failure(), Some("denied"));
+    assert_eq!((blocks.stats().builds, blocks.stats().runs), (1, 0));
+    let mut fresh = enabled();
+    same_window(&start, &mut fresh, 0, 12);
+    assert_eq!(fresh.stats().compiled, 1);
+}
+
+#[test]
+fn stopped_compilation_keeps_guarded_code_without_promoting_it() {
+    let store = i_type(0x3a, 1, 3, 0x7f); // SBV v3[0], -1(r1)
+    let mut start = loaded(&[0x2421_0001, 0x0800_0000, store], 0);
+    start.vector.write_scalar(3, 0, 0x5ac0);
+    let mut blocks = enabled();
+    start.clone().try_block(&mut blocks, 4).unwrap();
+    let code = &mut blocks.code[0][0];
+    assert!(code.until_promotion > 0);
+    code.until_promotion = 1;
+    blocks
+        .compilation
+        .attempt(|| Err(pinch64_native::CompileError::Publication("denied".into())));
+
+    // Replaced IMEM must still miss, even at the same PC.
+    let mut changed = start.clone();
+    assert!(changed.write_local_word(PhysicalAddress(0x0400_1000), ADDIU_4));
+    assert_eq!(changed.try_block(&mut blocks, 4), None);
+    assert_eq!(blocks.stats().builds, 1);
+    let mut reference = start.clone();
+    let clocks = start.try_block(&mut blocks, 4).unwrap();
+    for _ in 0..clocks {
+        reference.cpu_clock_tick(&mut NoLocalDpc).unwrap();
+    }
+    assert_eq!(digest(&start), digest(&reference));
+    assert_eq!(start.memory.read_dmem::<1>(0), [0x5a]);
+    let stats = blocks.stats();
+    assert_eq!((stats.compiled, stats.runs, stats.promotions), (1, 2, 0));
+    assert_eq!(stats.interpreted, 2);
+}
+
+#[test]
 fn the_cache_discards_every_block_at_its_bound() {
     let mut blocks = enabled();
     let mut random = Random(7);

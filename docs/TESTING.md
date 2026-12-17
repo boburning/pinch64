@@ -428,6 +428,20 @@ CI also runs it and the rendered scenes with
 rendered sessions (`rendered::`), its `render::` publication and readback
 tests, and its restore and frontend-device tests with mirrored RDRAM.
 
+For [instruction refills before MFC0 Count](ARCHITECTURE.md#cartridge-cpu-timing), run
+`cargo test --locked -p pinch64-core --features native-cpu,rdp-output-window --lib -- count_refill a_count_sample_waits_for_publication`.
+Compare warm and cold entry at both Count phases. Test sequential
+crossings and delay slots targeting the first word and interior of a
+line. Check the first register or hot store, the delayed copy and the
+closing sample separately. Preserve the opening and closing instruction
+lines **and their successors** in unrelated warm timing controls.
+Cut during each fill, restore between engines and check deferred RDP
+publication. For independent console qualification vary a single cold
+line with the read immediately before it, at its start and later in it.
+Sweep Compare across the refill and record Cause, EPC, destination and
+entry Count. Keep timing placement, absolute service cost and interrupt
+acceptance separate.
+
 For CPU timing in SP local memory, run
 `cargo test --locked -p pinch64-core --features native-cpu --lib boot::tests::sp_clocks`.
 Compare both banks with warmed instruction lines for the load tests.
@@ -2114,6 +2128,16 @@ on x86-64. Compare separate processes with
 `PINCH64_NATIVE_RSP=0` and `1` on the [rsp cartridge](../tools/bench/README.md).
 Check that the guest reports agree after removing the optional top-level
 `rsp_blocks` object. Text mode prints the same object after `RSP blocks`.
+
+If code allocation or finalization returns an error, `cartridge run`
+reports the first RSP publication failure on standard error even without
+statistics. To check this separately from CPU compilation, use the default
+CPU and repeat a positive `rsp-compute` run with executable memory denied
+to that child from launch. Expect one diagnostic, zero compiled plans,
+all issues outside blocks and the same guest report as with blocks off.
+Ordinary playback can continue. `--require-rsp-segment` must still fail
+without generated scalar work. This check does not cover provider panics
+during instruction-cache synchronization.
 
 - `enabled` reports the runtime switch. Require positive `segment_calls`
   to establish that generated RSP scalar code ran. A block run makes at

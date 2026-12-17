@@ -460,3 +460,35 @@ fn projected_branch_consumes_a_prior_fpr_dependency() {
         assert_eq!(end.cpu_stall.unwrap().cop1_result, None);
     }
 }
+
+#[test]
+fn a_count_sample_waits_for_publication_before_an_instruction_refill() {
+    let target = VirtualAddress(BRANCH.0 + 32);
+    let mut machine = setup(1, 0, &[0; 8]);
+    machine.cpu_stall = Some(Default::default());
+    machine.cpu.pc = VirtualAddress(BRANCH.0 + 28);
+    let mut bytes = [0_u8; 32];
+    bytes[28..].copy_from_slice(&0x4009_4800_u32.to_be_bytes());
+    machine
+        .icache
+        .as_mut()
+        .unwrap()
+        .fill(BRANCH, PhysicalAddress(0x1000), bytes);
+    machine.cpu.gpr[9] = 0xaaaa;
+    let hit = machine.snapshot();
+    let mut warm = Machine::new(BRANCH);
+    warm.restore(&hit);
+    warm.icache
+        .as_mut()
+        .unwrap()
+        .fill(target, PhysicalAddress(0x1020), [0; 32]);
+    for cold in advance(machine, 2, 0) {
+        assert_eq!(cold.cpu.time.ticks(), 1);
+        assert_eq!(cold.cpu.gpr[9], 0xaaaa);
+        assert_eq!(cold.cached_kernel_instruction(target), None);
+    }
+    for ready in advance(warm, 2, 1) {
+        assert_eq!(ready.cpu.time.ticks(), 2);
+        assert_eq!(ready.cpu.gpr[9], 0);
+    }
+}
