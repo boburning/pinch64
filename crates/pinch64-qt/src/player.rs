@@ -2843,6 +2843,8 @@ mod center_tests;
 mod presence_tests;
 #[cfg(test)]
 mod progress_tests;
+#[cfg(test)]
+mod rumble_tests;
 
 #[cfg(test)]
 mod tests {
@@ -3902,6 +3904,7 @@ mod tests {
         check_gameplay_stick_range(&mut io);
         check_primary_reconnect(&mut io);
         io.pump(None, false, None, false);
+        let mut io = rumble_tests::check_seat_rumble(io);
         check_reconnect(&mut io);
         io.open_audio(Arc::clone(&buffer));
         assert!(!buffer.available());
