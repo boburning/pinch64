@@ -3687,9 +3687,10 @@ source page phase (LIA1's +160 cut reads 109–112 for 1,024 bytes and 89–90
 for 2,048, the model 103 for both); back-to-back 2 KiB uploads, which read
 the bit clear 989–1,005 Count after the second END while the model falls
 55–91 ticks later; FREEZE, which on console (TFR1) delays an upload frozen
-early and holds a running one busy with the counter growing; PipeSync
-time; and uploads the estimate does not cover, including loads of 40
-bytes or less, whose service is shorter than the window offset. A status
+early and leaves a running one stuck busy with the counter growing;
+PipeSync time; and uploads the estimate does not cover. Loads whose
+modeled service is 61 ticks or less (a LoadBlock of 40 bytes or less) get
+no window. A status
 bit 6 clear inside a window restarts the count there, extrapolated from
 the pipe counter. CMD_BUSY,
 DMA_BUSY, CBUF_READY and START_GCLK still differ from the two-upload

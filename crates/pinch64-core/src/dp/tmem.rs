@@ -33,11 +33,12 @@
 //! the model 103 for both); back-to-back 2 KiB uploads, where the
 //! two-upload sweep reads the bit clear at +989..1,005 Count after the
 //! second END but the model falls 55..91 ticks later; FREEZE, which on
-//! console (TFR1) keeps an early-frozen upload from starting and holds a
-//! running one busy while the counter grows, but which this window
-//! ignores; PipeSync time; uploads the estimate does not cover (4-bit and
-//! 8-bit images, oversized loads, loads of 40 bytes or less) and TLUT
-//! loads.
+//! console (TFR1) keeps an early-frozen upload from starting and leaves a
+//! running one stuck busy, the counter still growing over 32,768 Count
+//! after END, but which this window ignores; PipeSync time; uploads the
+//! estimate does not cover (4-bit and 8-bit images, oversized loads) and
+//! TLUT loads. Loads whose modeled service is 61 ticks or less (a
+//! LoadBlock of 40 bytes or less) get no window.
 
 use super::{COUNTER_MASK, Dpc, GuestTime, counter_elapsed, rcp_counter_clock};
 
@@ -60,8 +61,8 @@ fn rcp(tick: u64) -> u32 {
 }
 
 /// The TMEM_BUSY interval of an upload whose service spans `service`.
-/// Loads too short for the window (40 bytes or less), or past the end of
-/// guest time, get none.
+/// Loads whose service is at most RISE_TICKS - FALL_TICKS (a LoadBlock of
+/// 40 bytes or less), or past the end of guest time, get none.
 pub(super) fn busy(service: std::ops::Range<u64>) -> Option<Busy> {
     let busy = Busy {
         rise: service.start.checked_add(RISE_TICKS)?,
@@ -317,7 +318,7 @@ mod tests {
     }
 
     #[test]
-    fn loads_shorter_than_the_window_offset_add_none() {
+    fn loads_with_at_most_61_ticks_of_service_add_none() {
         for bytes in [8, 16, 40] {
             let end = 20_000;
             let mut dpc = primed(IMAGE_RGBA16);
@@ -365,5 +366,66 @@ mod tests {
         // The host budget refuses a write past it.
         assert!(dpc.tmem_room(MAX_INTERVALS - 1));
         assert!(!dpc.tmem_room(MAX_INTERVALS));
+    }
+
+    #[test]
+    fn tms1_counter_cuts_read_close_to_the_console() {
+        // +88 cut, opening +92..93 Count: console 19, model 17..19. 512-byte
+        // +197..198 cut: console 161, model 157..159 (module notes).
+        for (bytes, cut, model) in [(128, [92, 93], 17..=19), (512, [197, 198], 157..=159)] {
+            let end = 20_000;
+            let mut dpc = primed(IMAGE_RGBA16);
+            offer(&mut dpc, 0, &[LOAD_SYNC, load_block(bytes), SYNC_FULL], end);
+            for tick in 2 * cut[0]..=2 * cut[1] {
+                let count = dpc.tmem_counter(end + tick);
+                assert!(model.contains(&count), "{bytes} at {tick}: {count}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_full_budget_refuses_an_upload_before_any_effect() {
+        let mut dpc = primed(IMAGE_RGBA16);
+        dpc.tmem = (0..MAX_INTERVALS as u64)
+            .map(|n| Busy {
+                rise: 2 * n,
+                fall: 2 * n + 1,
+            })
+            .collect();
+        let words = [LOAD_SYNC, load_block(512), SYNC_FULL];
+        let fetch = |address: u32, _| Some(words[address as usize / 8].to_be_bytes());
+        let time = GuestTime::from_ticks(1);
+        assert!(dpc.write(0, 0, time, fetch, Submitter::Cpu, None));
+        let before = dpc.cursor;
+        assert!(!dpc.write(4, 24, time, fetch, Submitter::Cpu, None));
+        assert!(dpc.cursor == before);
+        assert_eq!(dpc.tmem.len(), MAX_INTERVALS);
+    }
+
+    #[test]
+    fn a_count_alone_keeps_the_dpc_out_of_its_reset_digest() {
+        use sha2::Digest;
+        let digest = |dpc: &Dpc| {
+            let mut hash = sha2::Sha256::new();
+            dpc.hash_state(&mut hash, GuestTime::from_ticks(0));
+            hash.finalize()
+        };
+        let counted = Dpc {
+            tmem_accumulated: 5,
+            ..Dpc::default()
+        };
+        assert_ne!(digest(&counted), digest(&Dpc::default()));
+    }
+
+    #[test]
+    fn a_clear_after_an_unretired_window_ends_drops_it() {
+        let end = 20_000;
+        let mut dpc = primed(IMAGE_RGBA16);
+        offer(&mut dpc, 0, &[LOAD_SYNC, load_block(128), SYNC_FULL], end);
+        let fetch = |_, _| None;
+        let clear = GuestTime::from_ticks(end + 1_000);
+        assert!(dpc.write(0xc, CLEAR, clear, fetch, Submitter::Cpu, None));
+        assert_eq!(dpc.tmem_counter(end + 2_000), 0);
+        assert!(dpc.valid_tmem());
     }
 }
