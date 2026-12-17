@@ -3250,6 +3250,62 @@ mod rendered {
             .collect();
         assert_eq!(played, vec![[0x1234, 0x8765_u16 as i16]; FRAMES as usize]);
     }
+
+    #[test]
+    fn a_playing_ai_buffer_reads_a_fill_over_its_unread_frames() {
+        // The AI starts a silent buffer at the framebuffer, then a fill
+        // covers it while it plays. The guest records AI_LEN right after
+        // the DP interrupt: every frame the AI reads after that point plays
+        // the fill. The fill joins no deferred output while the AI's unread
+        // frames overlap it.
+        const COLOR: u32 = 0x1234_8765;
+        const FRAMES: u32 = 1000;
+        let mut guest = Guest::default();
+        guest.code.push(0x3c08_a450); // lui t0, AI
+        for (offset, value) in [
+            (0x10, PCM_DACRATE),
+            (0x14, 15),
+            (0x08, 1), // AI_CONTROL: DMA on
+            (0x00, FB),
+            (0x04, 4 * FRAMES),
+        ] {
+            guest.code.extend(store(offset, value));
+        }
+        let mut guest = guest.fill(COLOR);
+        guest.code.extend(WAIT_FOR_DP);
+        guest.code.extend([
+            0x3c08_a450,         // lui t0, AI
+            0x8d09_0004,         // lw t1, AI_LEN(t0)
+            0x3c0a_a000,         // t2 = uncached RDRAM
+            0xad49_0000 | REPLY, // sw t1, REPLY(t2)
+            // Wait for the buffer to end before enabling video, as
+            // `ai_dma_is_the_first_observer_of_a_fill` does.
+            0x8d09_0004, // poll: lw t1, AI_LEN(t0)
+            0x1520_fffe, // bnez t1, poll
+            0,
+        ]);
+        let mut session = guest.video().idle().boot();
+        assert!(session.attach_renderer(Renderer::new().unwrap()));
+        let played: Vec<[i16; 2]> = pcm_fields(&mut session, 2)
+            .into_iter()
+            .flatten()
+            .flat_map(|batch| batch.samples)
+            .collect();
+        assert_eq!(played.len(), FRAMES as usize);
+        let remaining = session
+            .machine()
+            .observe_bytes(PhysicalAddress(REPLY), 4)
+            .map(|bytes| u32::from_be_bytes(bytes.try_into().unwrap()) / 4)
+            .unwrap();
+        // Frames read between the submission and the interrupt may hold
+        // either value; the rest must not see RAM from before the fill.
+        let read = (FRAMES - remaining) as usize;
+        assert!(read > 0, "the buffer started before the fill completed");
+        assert_eq!(
+            played[read..],
+            vec![[0x1234, 0x8765_u16 as i16]; FRAMES as usize - read]
+        );
+    }
 }
 
 fn pak_byte(session: &CartridgeSession) -> Option<u8> {
