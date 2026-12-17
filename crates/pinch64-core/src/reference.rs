@@ -368,9 +368,21 @@ impl Machine {
                 continue;
             }
             let prior_slot = self.cpu.delay_slot;
+            let stepped_pc = self.cpu.pc.0;
+            if tracking_stores {
+                self.observe_step();
+            }
             match self.step::<INTEGER_IR, false>(None) {
                 Ok(Step::Waiting) => continue,
                 Ok(Step::Retired { used_ir }) => {
+                    if tracking_stores
+                        && let Some(capture) = self
+                            .code_observer
+                            .as_mut()
+                            .and_then(|observer| observer.capture.as_mut())
+                    {
+                        capture.retired(stepped_pc);
+                    }
                     retired += 1;
                     ir_retired += u64::from(used_ir);
                     #[cfg(feature = "native-cpu")]
@@ -963,7 +975,7 @@ impl Machine {
             if let Some((range, cartridge)) = from_rom
                 && let Some(observer) = self.code_observer.as_mut()
             {
-                observer.copied_from_rom(range, cartridge);
+                observer.copied_from_rom(time, range, cartridge);
             }
         }
         if let Some(rsp) = self.rsp.as_mut().filter(|rsp| rsp.dma_active()) {
@@ -4135,6 +4147,25 @@ impl Machine {
             let ram = self.rdram_map().range(physical, bytes.len());
             let observer = self.code_observer.as_mut().expect("tracking stores");
             observer.stored(self.cpu.pc.0, physical, ram, bytes);
+        }
+    }
+
+    /// The stepped CPU is about to run the instruction at its PC.
+    fn observe_step(&mut self) {
+        if let Some(capture) = self
+            .code_observer
+            .as_mut()
+            .and_then(|observer| observer.capture.as_mut())
+        {
+            capture.before_step(
+                self.cpu.time,
+                crate::code_replay::StepState {
+                    pc: self.cpu.pc.0,
+                    gpr: &self.cpu.gpr,
+                    hi: self.hi_lo.hi,
+                    lo: self.hi_lo.lo,
+                },
+            );
         }
     }
 

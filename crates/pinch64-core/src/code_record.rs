@@ -55,7 +55,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::ops::Range;
 
 /// Entries kept in each list per drain. Later ones are only counted.
-const LIMIT: usize = 1 << 20;
+pub(crate) const LIMIT: usize = 1 << 20;
 
 /// The most unread bytes between two merged read extents of one PC.
 pub const READ_GAP: u32 = 64;
@@ -126,12 +126,13 @@ pub struct CodeRecord {
 
 #[derive(Default)]
 pub(crate) struct CodeObserver {
-    record: CodeRecord,
+    pub(crate) record: CodeRecord,
     seen: HashSet<(u32, [u8; LINE_BYTES], [Option<u32>; WORDS])>,
     stores: Option<StoreShadow>,
     /// Read extents keyed by PC and first cartridge address, holding the
     /// end address and the earliest read.
     reads: BTreeMap<(u32, u32), (u32, GuestTime)>,
+    pub(crate) capture: Option<Box<crate::code_replay::Capture>>,
 }
 
 /// The last CPU store to each word, indexed by CPU physical word address,
@@ -196,6 +197,9 @@ impl CodeObserver {
                 *shadow = StoreShadow::new(bytes);
             }
         }
+        if let Some(capture) = &mut self.capture {
+            capture.rebase(bytes);
+        }
     }
 
     pub(crate) fn filled(
@@ -242,17 +246,23 @@ impl CodeObserver {
         if let Some(shadow) = &mut self.stores {
             shadow.stored(pc as u32, physical, bytes);
             if let Some(ram) = ram {
-                shadow.origins(ram).fill(0);
+                shadow.origins(ram.clone()).fill(0);
+                if let Some(capture) = &mut self.capture {
+                    capture.stored(pc, ram);
+                }
             }
         }
     }
 
-    /// The PI copied cartridge ROM from `cartridge` onward into `ram`.
-    pub(crate) fn copied_from_rom(&mut self, ram: Range<usize>, cartridge: u32) {
+    /// At `at` the PI copied cartridge ROM from `cartridge` onward into `ram`.
+    pub(crate) fn copied_from_rom(&mut self, at: GuestTime, ram: Range<usize>, cartridge: u32) {
         if let Some(shadow) = &mut self.stores {
-            for (origin, address) in shadow.origins(ram).iter_mut().zip(cartridge..) {
+            for (origin, address) in shadow.origins(ram.clone()).iter_mut().zip(cartridge..) {
                 *origin = address;
             }
+        }
+        if let Some(capture) = &mut self.capture {
+            capture.copied_from_rom(at, ram, cartridge);
         }
     }
 
@@ -269,15 +279,23 @@ impl CodeObserver {
             stores: Some(shadow),
             reads,
             record,
+            capture,
             ..
         } = self
         else {
             return;
         };
         let mut run: Option<Range<u32>> = None;
-        for (&origin, &byte) in shadow.origins(ram).iter().zip(bytes) {
+        let mut verified = [false; 8];
+        for ((&origin, &byte), verified) in shadow
+            .origins(ram.clone())
+            .iter()
+            .zip(bytes)
+            .zip(&mut verified)
+        {
             let from_rom = origin != 0
                 && rom.read_bytes(PhysicalAddress(origin), 1) == Some(std::slice::from_ref(&byte));
+            *verified = from_rom;
             match &mut run {
                 Some(extent) if from_rom && origin == extent.end => extent.end += 1,
                 _ => {
@@ -290,6 +308,9 @@ impl CodeObserver {
         }
         if let Some(extent) = run {
             add_read(reads, &mut record.dropped, at, pc as u32, extent);
+        }
+        if let Some(capture) = capture {
+            capture.read(pc, ram, bytes, &verified[..bytes.len()]);
         }
     }
 
@@ -441,7 +462,7 @@ mod tests {
     fn a_read_names_rom_bytes_that_still_hold_their_copied_value() {
         let rom = image();
         let mut observer = observer(0x100);
-        observer.copied_from_rom(0x40..0x80, ROM + 0x200);
+        observer.copied_from_rom(at(0), 0x40..0x80, ROM + 0x200);
         // RAM 0x40.. now holds image bytes 0x200.., which are 0x00, 0x01, ...
         let ram: Vec<u8> = (0..0x40).collect();
         // One byte differs, as if another device rewrote it.
@@ -464,7 +485,7 @@ mod tests {
     fn origins_past_the_image_are_not_rom_bytes() {
         let rom = image();
         let mut observer = observer(0x100);
-        observer.copied_from_rom(0..0x10, ROM + 0xffc);
+        observer.copied_from_rom(at(0), 0..0x10, ROM + 0xffc);
         observer.read(at(1), 1, 0..8, &[0xfc, 0xfd, 0xfe, 0xff, 0, 0, 0, 0], &rom);
         assert_eq!(reads(&mut observer), [(1, ROM + 0xffc, 4, 1)]);
     }
@@ -477,7 +498,7 @@ mod tests {
         let snapshot = machine.snapshot();
         machine.enable_code_store_record();
         let observer = machine.code_observer.as_mut().unwrap();
-        observer.copied_from_rom(0..4, ROM + 0x10);
+        observer.copied_from_rom(at(0), 0..4, ROM + 0x10);
         observer.read(at(1), 1, 0..4, &[0x10, 0x11, 0x12, 0x13], &rom);
         machine.restore(&snapshot);
         // The restored bytes may equal the image, but no copy put them there.
@@ -499,7 +520,7 @@ mod tests {
     fn without_store_tracking_nothing_is_read() {
         let rom = image();
         let mut observer = CodeObserver::default();
-        observer.copied_from_rom(0..0x10, ROM);
+        observer.copied_from_rom(at(0), 0..0x10, ROM);
         observer.read(at(1), 1, 0..4, &[0x80, 0x37, 0x12, 0x40], &rom);
         assert!(observer.reads.is_empty());
     }

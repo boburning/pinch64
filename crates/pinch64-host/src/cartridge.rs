@@ -1483,6 +1483,18 @@ impl CartridgeSession {
         self.machine.enable_code_store_record();
     }
 
+    /// Also capture execution in `range` of low 32-bit PCs for
+    /// [`Self::replay_code_capture`] (see `pinch64_core::CodeReplay`).
+    pub fn enable_code_capture(&mut self, range: std::ops::Range<u32>) {
+        self.machine.enable_code_capture(range);
+    }
+
+    /// Replay the capture from [`Self::enable_code_capture`] on a bare
+    /// machine. Call it before draining the code record.
+    pub fn replay_code_capture(&self) -> Option<pinch64_core::CodeReplay> {
+        self.machine.replay_code_capture()
+    }
+
     /// Drain the code record started by [`Self::enable_code_record`] or
     /// [`Self::enable_code_store_record`].
     pub fn take_code_record(&mut self) -> Option<pinch64_core::CodeRecord> {

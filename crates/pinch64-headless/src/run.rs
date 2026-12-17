@@ -113,6 +113,8 @@ pub struct RunOptions<'a> {
     pub code_record: Option<&'a Path>,
     /// Name the CPU store behind each recorded word (needs `code_record`).
     pub code_stores: bool,
+    /// Capture and replay this PC range (needs `code_stores`).
+    pub code_replay: Option<std::ops::Range<u32>>,
     pub format: Format,
 }
 
@@ -511,7 +513,9 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     if options.ai_activity {
         session.enable_ai_activity();
     }
-    if options.code_stores {
+    if let Some(range) = options.code_replay.clone() {
+        session.enable_code_capture(range);
+    } else if options.code_stores {
         session.enable_code_store_record();
     } else if options.code_record.is_some() {
         session.enable_code_record();
@@ -797,6 +801,10 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         }
     }
 
+    let code_replay = options
+        .code_replay
+        .as_ref()
+        .and_then(|_| session.replay_code_capture());
     let code_record = options.code_record.map(|path| {
         let record = session.take_code_record().expect("enabled at boot");
         let written = match write_code_record(path, &record, options.code_stores) {
@@ -1134,6 +1142,22 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                     "dropped": record.dropped,
                     "written": written,
                     "stores": options.code_stores,
+                });
+            }
+            if let Some(replay) = &code_replay {
+                json["code_replay"] = serde_json::json!({
+                    "segments": replay.segments,
+                    "captured_steps": replay.captured_steps,
+                    "replayed_steps": replay.replayed_steps,
+                    "external_bytes": replay.external_bytes,
+                    "external_addresses": replay.external_addresses,
+                    "rom_bytes": replay.rom_bytes,
+                    "register_mismatches": replay.register_mismatches,
+                    "call_register_inputs": replay.call_register_inputs,
+                    "exit_mismatches": replay.exit_mismatches,
+                    "words_checked": replay.words_checked,
+                    "words_matched": replay.words_matched,
+                    "dropped": replay.dropped,
                 });
             }
             if let Some(sha256) = input_sha256 {

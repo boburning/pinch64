@@ -971,6 +971,22 @@ and no CPU store has written it since; the
 `code_origin.py` then also counts the CPU-written lines, ranks the
 producer store PCs and links producer routines to the cartridge bytes read
 near them.
+Add `--code-replay START:END` (hex virtual PCs, END exclusive) to capture
+execution in that range and, after the run, replay it on a bare machine that
+starts from the range's fetched code and copies every PI ROM buffer from the
+image; the [replay notes](../crates/pinch64-core/src/code_replay.rs) give the
+rules and premises. The summary's `code_replay` reports `segments`,
+`captured_steps` and `replayed_steps`, the `external_bytes` (once per
+segment) and `external_addresses` it had to be given because they were
+neither cartridge bytes nor written from the range, `rom_bytes` copied,
+`register_mismatches`, `call_register_inputs` (caller-saved values taken
+after calls), `exit_mismatches`, and `words_checked` and `words_matched`:
+fetched words written from the range that the replay reproduced. The
+replay continues past a mismatch with captured values, so `words_matched`
+is evidence only when both mismatch counts are 0 and the step counts agree.
+A replay with `dropped` capture or record entries is not attempted. The
+range must be KSEG0 code that needs no FPU, TLB or device, and the capture
+must start before the range first runs.
 
 For a scripted gameplay objective with a known RAM witness, add
 `--until-memory PHYSICAL:HEX`. For example, if the scenario's independently
@@ -1273,7 +1289,7 @@ the board's committed bytes at boot and after the last request), `eeprom_activit
 `save_written`, `paks` when accessories are mounted, `is_viewer` with
 `--is-viewer` and `sd_card` (`written_sectors`, `sha256` of the image with
 them applied, and `written` when export was requested) with `--sd-card`,
-and `code_record` (`lines`, `loads`, `reads`, `dropped`, `written`, `stores`) with `--code-record`.
+and `code_record` (`lines`, `loads`, `reads`, `dropped`, `written`, `stores`) with `--code-record`, and `code_replay` with `--code-replay`.
 Opt-in native runs include the
 [`execution` counters](#opt-in-cranelift-cpu-diagnostic). Consumers ignore
 unknown fields. Removing or changing one needs a new version. Version 2 replaced version 1's per-field and halt
