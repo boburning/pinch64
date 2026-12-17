@@ -212,14 +212,20 @@ format_checks!(
 );
 
 /// Zero and infinity operands, which the console hashes never draw, in
-/// every rounding mode with and without FS. Paired with a zero, an
-/// infinity or a normal value, every IEEE 754 result is exact (IEEE
-/// 754-2019 §§6.1, 6.3, 7.2 and 7.3), so the host's arithmetic gives it
-/// in any rounding mode. The one exception is an exact zero sum of
-/// opposite signs, which is -0 only when rounding toward negative. An
-/// invalid operation produces the console's default NaN (nemu64-test
-/// `9a8b9f7`, `COP1_RESULT_NAN_32/64` in `src/tests/cop1/mod.rs`) and a
-/// finite nonzero dividend over zero raises Divide by Zero.
+/// every rounding mode with and without FS. These expectations are
+/// inferred from IEEE 754-2019 (§§6.1, 6.3, 7.2 and 7.3). Paired with a
+/// zero, an infinity or a normal value, every result is exact, so the
+/// host's arithmetic gives it in any rounding mode. The one exception is
+/// an exact zero sum of opposite signs, x + (-x) included, which is -0
+/// only when rounding toward negative. An invalid operation produces the
+/// default NaN and a finite nonzero dividend over zero raises Divide by
+/// Zero.
+///
+/// Console anchors: nemu64-test `9a8b9f7` (`src/tests/cop1/mod.rs`)
+/// checks the default NaN (`COP1_RESULT_NAN_32/64`), 0/0, ±2/±0 with
+/// Divide by Zero, inf/inf, inf ± inf and 0 × inf on the console. No
+/// console case covers the opposite-sign zero sum when rounding toward
+/// negative, or FS with these operands.
 macro_rules! zero_infinity_checks {
     ($name:ident, $float:ty, $bits:ty, $fmt:expr, $nan:expr, $seed:expr) => {
         #[test]
@@ -267,7 +273,17 @@ macro_rules! zero_infinity_checks {
                             }
                         };
                         let divide_by_zero = b == 0.0 && a != 0.0 && a.is_finite();
+                        // x + (-x) for the other operand, which can be normal.
+                        let x = <$float>::from_bits(other);
+                        let cancelled = if x.is_infinite() {
+                            <$float>::NAN
+                        } else if mode & 3 == 3 {
+                            -0.0
+                        } else {
+                            0.0
+                        };
                         let cases = [
+                            ($fmt | 0x0002_0080, [other, other ^ sign], cancelled, false),
                             ($fmt | 0x0002_0080, [left, right], zero_sum(a + b, b), false),
                             (
                                 $fmt | 0x0002_0081,

@@ -15,14 +15,15 @@
 //! These tests reproduce the ROM's operand stream (oorandom 11.1.5, seed
 //! 0) and its hash, and expect the ROM's values, which its author checks
 //! on the console. The ROM records no per-iteration values. Each fold step
-//! is a bijection, so one wrong iteration always changes the hash.
+//! is a bijection, so a single wrong result or FCSR always changes the
+//! hash.
 //!
-//! Exact zeros and infinities are 2 of 2^32 (or 2^64) bit patterns, so
-//! these streams never contain them and never raise Divide by Zero;
-//! `generated_cop1.rs` covers those operands. A double operand is NaN or
-//! subnormal about once per 2,000, so the quick double hashes see only a
-//! few; the stress hashes see thousands. The quick hashes run in both
-//! engines. The stress hashes run millions of iterations, so they are
+//! Zero and infinity each have two bit patterns, so these streams never
+//! contain them and never raise Divide by Zero; `generated_cop1.rs` covers
+//! those operands. A double operand is NaN, or subnormal, about once per
+//! 2,048. The quick double streams hold one or two NaN operands and no
+//! subnormal one, so only the stress hashes check double subnormal
+//! operands on the console. The quick hashes run in both engines. The stress hashes run millions of iterations, so they are
 //! ignored by default:
 //!
 //! ```sh
