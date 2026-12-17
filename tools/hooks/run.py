@@ -3,7 +3,6 @@
 import argparse
 import os
 from pathlib import Path
-import shlex
 import subprocess
 import sys
 import time
@@ -11,8 +10,8 @@ import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from checkpoint import candidate, record
-from common import Repo, digest, locked, read, save
-from verification import category_for
+from common import Repo, locked, read, save
+from verification import category_for, check_key
 
 
 def main():
@@ -28,15 +27,17 @@ def main():
     if not kind or not args.session:
         parser.error("Supply a recognized check and a Codex session ID")
     repo = Repo()
-    key = digest((str(Path.cwd()) + "\0" + shlex.join(command)).encode())
+    key = check_key(Path.cwd(), command)
     call = uuid.uuid4().hex
     with locked(repo.home):
         path = record(repo, args.session)
         obj = read(path)
         checks = obj.setdefault("checks", {})
         fingerprint = candidate(repo)
+        wrapper = obj.get("wrappers", {}).pop(check_key(Path.cwd(), sys.argv[1:]), {})
         checks[key] = dict(kind=kind, status="running", input=fingerprint,
-                           time=time.time(), call=call, turn="explicit")
+                           time=time.time(), call=call, turn=wrapper.get("turn"),
+                           wrapper=wrapper.get("call"), continue_once=args.continue_once)
         if len(checks) > 48:
             del checks[min(checks, key=lambda k: checks[k]["time"])]
         save(path, obj)
@@ -55,7 +56,7 @@ def main():
             if current and current["call"] == call:
                 if fingerprint != candidate(repo):
                     result = "stale"
-                current.update(status=result, continue_once=args.continue_once)
+                current["status"] = result
                 save(path, obj)
 
 

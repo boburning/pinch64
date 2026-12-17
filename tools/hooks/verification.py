@@ -63,13 +63,34 @@ def outcome(response):
     return "running" if meta.get("session_id") is not None else "unknown"
 
 
+def check_key(cwd, args):
+    return digest((str(Path(cwd).resolve()) + "\0" + shlex.join(args)).encode())
+
+
+def wrapper_args(command):
+    if "tools/hooks/run.py" not in command or re.search(r"[;&|<>\n`$]", command):
+        return None
+    try:
+        args = shlex.split(command)
+    except ValueError:
+        return None
+    if not args or Path(args.pop(0)).name not in ("python", "python3"):
+        return None
+    while args and args[0] in ("-I", "-B"):
+        args.pop(0)
+    if args[:1] != ["tools/hooks/run.py"]:
+        return None
+    return args[1:]
+
+
 def observe(repo, payload):
     tool = payload["tool_name"]
     before = payload["hook_event_name"] == "PreToolUse"
     command = payload["tool_input"]["command"]
     edit = tool == "apply_patch"
     category = None if edit else classify(command)
-    if not category and (not edit or before):
+    wrapper = None if edit else wrapper_args(command)
+    if not wrapper and not category and (not edit or before):
         return
     cwd = payload["tool_input"].get("cwd") or payload.get("cwd") or repo.root
     if not Path(cwd).resolve().is_relative_to(repo.root):
@@ -78,10 +99,21 @@ def observe(repo, payload):
     with locked(repo.home):
         path = record(repo, payload["session_id"])
         obj = read(path)
-        if edit:
+        if wrapper:
+            key = check_key(cwd, wrapper)
+            call = payload["tool_use_id"]
+            pending = obj.setdefault("wrappers", {})
+            if before:
+                pending[key] = {"call": call, "turn": turn}
+            elif pending.get(key, {}).get("call") == call:
+                pending.pop(key)
+            for check in obj.get("checks", {}).values():
+                if check.get("wrapper") == call and check["turn"] == turn and not before:
+                    check["observed"] = True
+        elif edit:
             obj["edit_turn"] = turn
         else:
-            key = digest((str(cwd) + "\0" + shlex.join(shlex.split(command))).encode())
+            key = check_key(cwd, shlex.split(command))
             checks = obj.setdefault("checks", {})
             prior = checks.get(key, {})
             call = payload["tool_use_id"]
@@ -124,19 +156,20 @@ def suggest(repo):
 
 
 def completion(repo, payload):
-    if payload.get("permission_mode") == "plan" or payload.get("stop_hook_active"):
-        return {}
     turn = payload["turn_id"]
     with locked(repo.home):
         path = record(repo, payload["session_id"])
         obj = read(path)
         checks = list(obj.get("checks", {}).values())
         edited = obj.get("edit_turn") == turn
-        explicit = [check for check in checks if check["turn"] == "explicit"]
-        for check in explicit:
-            check["turn"] = turn
-        if explicit:
+        explicit = [c for c in checks if c.get("observed") and c["turn"] == turn
+                    and c.get("continue_once")]
+        if obj.pop("wrappers", None) or explicit:
+            for check in explicit:
+                check.pop("continue_once")
             save(path, obj)
+        if payload.get("permission_mode") == "plan" or payload.get("stop_hook_active"):
+            return {}
         if not edited and not any(check["turn"] == turn for check in checks):
             return {}
         current = candidate(repo)
@@ -150,7 +183,7 @@ def completion(repo, payload):
             outstanding.add("review findings recorded")
         if not outstanding and checks:
             return {}
-        requested = any(c.get("continue_once") and c["status"] == "failed" and c["input"] == current
+        requested = any(c["status"] == "failed" and c["input"] == current
                         and c["kind"] not in ("CI wait", "negative control") for c in explicit)
         if edited and requested and obj.get("continued") != turn:
             obj["continued"] = turn

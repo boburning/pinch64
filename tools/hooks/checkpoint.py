@@ -84,7 +84,9 @@ def lifecycle(repo, payload):
         if event == "PreCompact":
             obj["compact_candidate"] = candidate(repo)
         if event in ("Interrupt", "SessionEnd"):
+            obj.pop("wrappers", None)
             for check in obj.get("checks", {}).values():
+                check.pop("continue_once", None)
                 if check["status"] == "running":
                     check["status"] = "interrupted"
         save(path, obj)

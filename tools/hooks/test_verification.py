@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 import sys
+import shlex
 from test_install import Clone, SOURCE
 
 
@@ -44,9 +45,9 @@ class Verification(Clone):
         self.start()
         self.finish(exit_code=1)
         self.assertNotIn("decision", self.fire("Stop"))
-        self.call(sys.executable, "-I", SOURCE / "run.py", "--session", "one",
-                  "--continue-once", "--", sys.executable, "-m", "unittest", "absent", ok=False)
+        self.request()
         self.assertEqual(self.fire("Stop")["decision"], "block")
+        self.request()
         self.assertFalse(self.fire("Stop", stop_hook_active=True))
         self.assertNotIn("decision", self.fire("Stop"))
 
@@ -69,3 +70,22 @@ class Verification(Clone):
         self.assertIn("unittest passed", str(self.fire("SessionStart")))
         self.assertFalse(self.fire("Stop"))
         self.assertNotIn("test_example", self.manage("checkpoint", "--session", "one", "--show"))
+
+    def request(self, turn="turn"):
+        args = ["--session", "one", "--continue-once", "--", sys.executable,
+                "-m", "unittest", "absent"]
+        command = shlex.join(["python3", "-I", "tools/hooks/run.py", *args])
+        payload = dict(tool_name="Bash", tool_input={"command": command},
+                       tool_use_id="wrapper", turn_id=turn)
+        self.assertFalse(self.fire("PreToolUse", **payload))
+        self.call(sys.executable, "-I", SOURCE / "run.py", *args, ok=False)
+        self.assertFalse(self.fire("PostToolUse", **payload))
+
+    def test_no_carryover(self):
+        for event in ("Interrupt", "SessionEnd", "Stop", None):
+            self.request()
+            if event:
+                self.fire(event, permission_mode="plan")
+            self.fire("PostToolUse", tool_name="apply_patch",
+                      tool_input={"command": "patch"}, turn_id="another")
+            self.assertNotIn("decision", self.fire("Stop", turn_id="another"))

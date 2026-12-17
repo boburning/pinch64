@@ -101,7 +101,9 @@ unobserved inputs require manual assessment. No hook starts a test suite.
 
 Stop gives advisory feedback on observed checks or patch activity. Only use
 `run.py --continue-once -- ...` in an active implementation turn when one
-additional attempt is appropriate. A current failed explicit check after a
+additional attempt is appropriate. Invoke the runner from the root with the exact
+relative path above. Both tool events must match the invocation in the same
+turn. A current failed explicit check after a
 patch can then request one continuation. Avoid this option for investigations,
 planned pauses, known blockers or expected failures. Plan mode, CI waits,
 the known mismatch control and already continued turns are excluded.
