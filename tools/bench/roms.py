@@ -57,6 +57,7 @@ Each image is the repository's libdragon compatibility IPL3 fixture
 - rsp-fractional.z64: signed fractional rounding, accumulation and saturation.
 - rsp-transfers.z64: cross the end of DMEM and update selected bytes of a vector.
 - rsp-quad.z64: vary LQV alignment, clip the load and wrap SQV in a branch slot.
+- rsp-bytes.z64: combine LRV with scalar moves at odd and wrapping byte elements.
 - rsp-packed.z64: rotate LPV and LUV across a load window and the end of DMEM.
 - rsp-status.z64: polls SP_STATUS for BREAK and restarts a counted RSP task.
 - rsp-signal.z64: the RSP polls SP_STATUS until the CPU changes signals.
@@ -1070,6 +1071,41 @@ def rsp_quad():
     return repeat_rsp(code, output, work=cpu_sum(32))
 
 
+def rsp_bytes():
+    task = [
+        0xC8012002, 0xC8022002,  # LQV v1 and v2 from DMEM 32
+        addiu(T0, 0, -4096), ori(T2, 0, 0x81A5), ori(T4, 0, 0x7E12),
+    ]
+    loop = len(task)
+    task += [
+        andi(T1, T0, 7), addiu(T1, T1, 17), addiu(T0, T0, 1),
+        0xC9212800,  # LRV v1, 0(r9) loads one through eight bytes
+        0x480B0B80,  # MFC2 r11, v1[7] straddles the final merge
+        0x488B1180,  # MTC2 r11, v2[3] consumes the load
+        0x488C1000,  # MTC2 r12, v2[0]
+        0x488A1780,  # MTC2 r10, v2[15] writes a single byte
+        0x480D1780,  # MFC2 r13, v2[15] wraps to byte zero
+        0x480E1000,  # MFC2 r14, v2[0]
+    ]
+    task += [
+        bne(T0, 0, loop - len(task) - 1),
+        0x480F0F00,  # MFC2 r15, v1[14] in the slot
+        0xE8012004, 0xE8022005,  # SQV v1 and v2 into DMEM 64..95
+        sw(T3, 96, 0), sw(T5, 100, 0), sw(T6, 104, 0), sw(T7, 108, 0),
+        0x0000000D,  # BREAK
+    ]
+    code = program_vi() + load_rsp(task)
+    for address, value in [
+        (16, 0x10111213), (20, 0x14151617),
+        (32, 0xA0A1A2A3), (36, 0xA4A5A6A7), (40, 0xA8A9AAAB), (44, 0xACADAEAF),
+    ]:
+        code += store(T0, address, value)
+    output = []
+    for offset in range(44, -1, -4):
+        output += [lw(T7, 64 + offset, T0), sw(T7, offset, T4)]
+    return repeat_rsp(code, output, work=cpu_sum(48))
+
+
 def rsp_packed():
     task = [addiu(T0, 0, 4096)]
     loop = len(task)
@@ -1239,6 +1275,7 @@ def main():
                         ("rsp-fractional", rsp_fractional),
                         ("rsp-transfers", rsp_transfers),
                         ("rsp-quad", rsp_quad),
+                        ("rsp-bytes", rsp_bytes),
                         ("rsp-packed", rsp_packed),
                         ("rsp-status", rsp_status), ("rsp-signal", rsp_signal),
                         ("rsp-flag", rsp_flag),

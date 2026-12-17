@@ -85,11 +85,14 @@ pub enum Condition {
 
 /// Contiguous transfers use their nominal width in bytes. Loads stop
 /// at the vector end and stores wrap their source. At width 16 both
-/// stop at the DMEM row end. Packed loads replace all eight lanes.
+/// stop at the DMEM row end. LRV takes bytes before the address in that
+/// row. Packed loads replace all eight lanes.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TransferKind {
     Load(u8),
     Store(u8),
+    /// Load from the beginning of the row into the tail of the vector.
+    Lrv,
     Lpv,
     Luv,
 }
@@ -99,7 +102,7 @@ impl TransferKind {
     /// SSSE3. This JIT does not install that libcall.
     pub fn supported(self) -> bool {
         match self {
-            Self::Load(16) | Self::Store(16) | Self::Lpv | Self::Luv => {
+            Self::Load(16) | Self::Store(16) | Self::Lrv | Self::Lpv | Self::Luv => {
                 #[cfg(target_arch = "x86_64")]
                 {
                     std::is_x86_feature_detected!("ssse3")
@@ -127,6 +130,27 @@ pub struct Transfer {
 impl Transfer {
     fn is_store(self) -> bool {
         matches!(self.kind, TransferKind::Store(_))
+    }
+}
+
+/// Start of an MFC2 or MTC2 halfword, in guest byte order.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct VectorByte {
+    pub register: u8,
+    pub element: u8,
+}
+
+impl VectorByte {
+    pub const SUPPORTED: bool = cfg!(any(
+        target_arch = "x86_64",
+        all(target_arch = "aarch64", target_endian = "little")
+    ));
+
+    fn validate(self) -> Result<(), String> {
+        if !Self::SUPPORTED || self.register >= 32 || self.element >= 16 {
+            return Err("invalid RSP scalar move".to_owned());
+        }
+        Ok(())
     }
 }
 
@@ -171,6 +195,10 @@ pub enum Operation {
     Vector(Vector),
     /// Move bytes between DMEM and a vector register.
     Transfer(Transfer),
+    /// Read two bytes, wrapping at the vector end, and sign-extend.
+    ReadVector { output: u8, source: VectorByte },
+    /// Write the low halfword, stopping at the vector end.
+    WriteVector { input: u8, destination: VectorByte },
     /// Call [`Host::call`] with `index` and the value of `input`, then
     /// write its result to `output`. Register zero reads zero and discards.
     Call { index: u32, input: u8, output: u8 },
@@ -410,6 +438,15 @@ fn define(
                 op.validate()?;
                 continue;
             }
+            Operation::ReadVector { output, source } => {
+                source.validate()?;
+                output
+            }
+            Operation::WriteVector { input, destination } => {
+                destination.validate()?;
+                read(input)?;
+                continue;
+            }
             Operation::ReadStatus { output } => output,
             Operation::Call { input, output, .. } => {
                 read(input)?;
@@ -506,7 +543,7 @@ fn define(
                     let halves = [emitter.dmem_address(first), emitter.dmem_address(next)];
                     vectors.packed(&mut emitter.builder, frame, halves, address, op);
                 }
-                TransferKind::Load(16) | TransferKind::Store(16) => {
+                TransferKind::Load(16) | TransferKind::Store(16) | TransferKind::Lrv => {
                     let address = emitter.address(op.base, op.offset);
                     let row = emitter.builder.ins().band_imm_u(address, DMEM_MASK & !15);
                     let dmem = emitter.dmem_address(row);
@@ -519,6 +556,14 @@ fn define(
             },
             Operation::Vector(op) => {
                 vectors.emit(&mut emitter.builder, frame, op);
+            }
+            Operation::ReadVector { output, source } => {
+                let value = vectors.read_scalar(&mut emitter.builder, frame, source);
+                emitter.write(output, value);
+            }
+            Operation::WriteVector { input, destination } => {
+                let value = emitter.register(input);
+                vectors.write_scalar(&mut emitter.builder, frame, destination, value);
             }
             Operation::Call {
                 index,
@@ -682,6 +727,8 @@ impl Emitter<'_> {
             | Operation::Decide { .. }
             | Operation::Target { .. }
             | Operation::Call { .. }
+            | Operation::ReadVector { .. }
+            | Operation::WriteVector { .. }
             | Operation::Transfer(_)
             | Operation::Vector(_) => {
                 unreachable!("emitted by the block")
@@ -1658,6 +1705,107 @@ mod tests {
                 0x3b80, 0x4400, 0x4c80, 0x5500, 0x5d80, 0x6600, 0x0880, 0x1100
             ]
         );
+    }
+
+    #[test]
+    fn scalar_moves_wrap_only_reads_and_use_the_new_bank_after_a_call() {
+        // Literal end-byte expectations from the pinned scalar move test
+        // in pinch64-core/tests/rsp_reference.rs.
+        let at = |element| VectorByte {
+            register: 31,
+            element,
+        };
+        let write = |input, element| Operation::WriteVector {
+            input,
+            destination: at(element),
+        };
+        let read = |output, element| Operation::ReadVector {
+            output,
+            source: at(element),
+        };
+        let block = CompiledBlock::compile(&[
+            write(1, 0),
+            write(2, 15),
+            read(3, 15),
+            read(4, 0),
+            Operation::Call {
+                index: 0,
+                input: 0,
+                output: 0,
+            },
+            read(5, 15),
+            write(3, 1),
+            read(6, 1),
+        ]);
+        if !VectorByte::SUPPORTED {
+            assert!(block.is_err());
+            return;
+        }
+        let mut host = Swap {
+            banks: [Bank::new(), Bank::new()],
+            active: 0,
+        };
+        host.banks[0].vectors[31] = [0x55aa; 8];
+        host.banks[1].vectors[31] = [0x6443; 8];
+        let mut regs = [0; 32];
+        regs[1] = 0x7e12;
+        regs[2] = 0xabcd_81a5;
+        block.unwrap().run(&mut regs, &mut host, 0);
+        assert_eq!(regs[3..=6], [0xffff_817e, 0x7e12, 0x4364, 0xffff_817e]);
+        assert_eq!(host.banks[0].vectors[31][0], 0x7e12);
+        assert_eq!(host.banks[0].vectors[31][7], 0x5581);
+        assert_eq!(host.banks[1].vectors[31][..2], [0x6481, 0x7e43]);
+    }
+
+    #[test]
+    fn right_load_merges_the_front_of_the_last_row_into_the_vector_tail() {
+        // Same DMEM and vector bytes as the pinned LRV case, relocated
+        // to the last DMEM row. The load must leave byte 7 alone.
+        let op = Transfer {
+            base: 1,
+            offset: -16,
+            vector: 31,
+            element: 0,
+            kind: TransferKind::Lrv,
+        };
+        let block = CompiledBlock::compile(&[Operation::Transfer(op)]);
+        if !op.kind.supported() {
+            assert!(block.is_err());
+            return;
+        }
+        let mut bank = Bank::new();
+        bank.dmem[4080..].copy_from_slice(&std::array::from_fn::<_, 16, _>(|i| 0x10 + i as u8));
+        bank.vectors[31] = [
+            0xa0a1, 0xa2a3, 0xa4a5, 0xa6a7, 0xa8a9, 0xaaab, 0xacad, 0xaeaf,
+        ];
+        let mut regs = [0; 32];
+        regs[1] = 8;
+        block.unwrap().run(&mut regs, &mut bank, 0);
+        assert_eq!(
+            bank.vectors[31],
+            [
+                0xa0a1, 0xa2a3, 0xa4a5, 0xa6a7, 0x1011, 0x1213, 0x1415, 0x1617
+            ]
+        );
+    }
+
+    #[test]
+    fn reject_invalid_scalar_moves_before_emission() {
+        for (scalar, register, element) in [(32, 0, 0), (0, 32, 0), (0, 0, 16)] {
+            let byte = VectorByte { register, element };
+            for op in [
+                Operation::ReadVector {
+                    output: scalar,
+                    source: byte,
+                },
+                Operation::WriteVector {
+                    input: scalar,
+                    destination: byte,
+                },
+            ] {
+                assert!(CompiledBlock::compile(&[op]).is_err());
+            }
+        }
     }
 
     #[test]

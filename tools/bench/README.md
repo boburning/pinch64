@@ -65,6 +65,7 @@ by a small original guest that programs the VI before its main loop, so
 | `rsp-fractional.z64` | VMULF and VMACF with a counted restart | Signed rounding, saturation and all three accumulator slices |
 | `rsp-transfers.z64` | Copy a changing count across the DMEM boundary while the CPU sums a series | Generated vector loads and stores, clipping, wrap and a branch slot |
 | `rsp-quad.z64` | Load from every DMEM alignment and store two rows while the CPU sums a series | LQV and SQV row limits, partial vector updates and a branch slot |
+| `rsp-bytes.z64` | Read the tail of a partially loaded vector and pass it through scalar registers | LRV, odd elements, sign extension, end-byte wrap and truncation |
 | `rsp-packed.z64` | Read four packed vectors on each trip around DMEM and combine two of them | LPV and LUV window wrap, lane shifts and a branch slot |
 | `rsp-status.z64` | Polls SP_STATUS until BREAK, reads the DMEM count and restarts the RSP | CPU status polls while the RSP runs a local task |
 | `rsp-signal.z64` | The RSP polls SP_STATUS while the CPU sums a series and changes signals | A status read in a branch slot and a CPU write between local windows |
@@ -1069,6 +1070,40 @@ Use the [transfer check](#rsp-transfer-check) comparisons. With native
 RSP blocks enabled, expect generated quad transfers on x86-64 with SSSE3
 and little-endian AArch64. Other hosts can run these through handlers.
 
+### RSP vector byte check
+
+`rsp-bytes` combines the [LRV and scalar move cases](../../crates/pinch64-core/tests/rsp_reference.rs).
+Both vectors start with bytes `a0` through `af`. LRV reads from DMEM 16
+through a varying endpoint. The last trip replaces the tail of v1 with
+bytes `10` through `17`. A read across the join at byte 7 feeds a write
+to v2 at byte 3. Two more writes to v2 put `7e12` at the start and only
+the high byte of `81a5` at the end. The read at byte 15 wraps to byte 0.
+
+| Offset from `0x300000` | Expected bytes | Origin |
+| --- | --- | --- |
+| 0 | `a0a1 a2a3 a4a5 a6a7 1011 1213 1415 1617` | v1 |
+| 16 | `7e12 a2a7 10a5 a6a7 a8a9 aaab acad ae81` | v2 |
+| 32 | `ffffa710 ffff817e 00007e12 00001617` | MFC2 at v1[7], v2[15], v2[0] and v1[14] in the slot |
+| 48 | `00800800` | CPU sum of 1 through 4,096 |
+
+```sh
+for rsp in 0 1; do
+  PINCH64_NATIVE_RSP=$rsp pinch64 cartridge run --engine native --fields 4 \
+    --require-native-retirement --format json --rsp-block-stats \
+    --until-memory 0x300000:a0a1a2a3a4a5a6a71011121314151617 \
+    --memory 0x300000:52 rsp-bytes.z64
+done
+```
+
+Require the marker, matching guest observations and the SHA-256 of the
+52 bytes, `097fd550fb49540ef69471ed774bce4a9f860396a2fca497939e041313a06a88`.
+With blocks on, the hot loop has seven scalar moves per LRV. On x86-64
+with SSSE3 or little-endian AArch64, check positive `transfer_words`
+and seven times as many `move_words`. Without SSSE3 on x86-64 only
+the moves can run directly in that loop. Repeat with `--engine reference`
+and omit `--require-native-retirement`. For continuation replace the
+marker with `--roundtrip-after 1`.
+
 ### RSP packed load check
 
 `rsp-packed` visits all 4,096 DMEM addresses. On the last trip, LPV
@@ -1139,6 +1174,7 @@ The current format adds `logic_words` and `move_words` together.
 On builds predating generated VMULF and VMACF, `product_words` covers
 only VMUD and VMAD.
 Before generated VADDC and VSUBC, `sum_words` covers only VADD and VSUB.
+Before generated MFC2 and MTC2, `move_words` covers only VSAR and VMOV.
 The available counters must stay consistent across runs of the same executable.
 Keep raw samples for helper and jump counts. This aggregate cannot identify
 IMEM variants, individual task costs or which instructions survived host
