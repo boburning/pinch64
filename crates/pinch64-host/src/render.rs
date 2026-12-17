@@ -1673,7 +1673,7 @@ mod tests {
     const WHOLE: [u32; 2] = [0x3607_c07c, 0];
     const INTERIOR: [u32; 2] = [0x3604_0040, 0x0002_0020];
 
-    /// A fill, then a Z-tested blue rectangle at a nearer depth.
+    /// Establish depth, then draw a Z-tested blue rectangle.
     fn fill_then_depth_tested(color: [u32; 2], depth: u32) -> [Vec<[u32; 2]>; 2] {
         let first = if color == RGBA16 {
             vec![
@@ -1686,12 +1686,22 @@ mod tests {
                 WHOLE,
             ]
         } else {
-            // Over far depth, a red draw stores a near Z. The color word
-            // holds the reloaded depth in its upper halfword.
+            // Over far depth, a red draw sets a near Z. With equal bases
+            // RGBA32 keeps that Z only within the pass. A reload sees far Z.
+            let scissor = if depth == color[1] {
+                // Color at pixel p can race a Z read at 2p or 2p+1, even
+                // within a single draw. Clip both draws to rows [8, 16).
+                // At width 32 this keeps all Z reads below byte 1024 and
+                // all color writes at or above it, including the
+                // corresponding halfwords in hidden memory.
+                [0x2d00_0020, 0x0008_0040]
+            } else {
+                SCISSOR
+            };
             vec![
                 color,
                 [0x3e00_0000, depth],
-                SCISSOR,
+                scissor,
                 Z_TEST,
                 [0x2e00_0000, 0x1000_0000],
                 [0x3a00_0000, 0xff00_00ff],
@@ -1753,6 +1763,15 @@ mod tests {
             let (merged, flushes) = run(Passes::Merged);
             let start = (10 * 32 + 10) * bytes;
             let pixel = start..start + bytes;
+            if bytes == 4 {
+                // Equal-base RGBA32. At both even and odd pixels the
+                // farther blue draw must lose to retained Z and win after
+                // a reload. Both colors have full coverage (7 << 5).
+                for offset in [start, start + bytes] {
+                    assert_eq!(flattened[offset..offset + bytes], [0xff, 0, 0, 0xe0]);
+                    assert_eq!(split[offset..offset + bytes], [0, 0, 0xff, 0xe0]);
+                }
+            }
             assert_ne!(
                 flattened[pixel.clone()],
                 split[pixel],
