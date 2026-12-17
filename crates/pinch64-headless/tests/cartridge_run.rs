@@ -3303,10 +3303,15 @@ fn a_replay_boots_the_clock_its_recording_names() {
     );
 }
 
+fn hex_u32(value: &Value) -> u32 {
+    u32::from_str_radix(value.as_str().unwrap().trim_start_matches("0x"), 16).unwrap()
+}
+
 #[test]
 fn the_code_record_names_the_boot_load_and_the_lines_that_ran() {
     let scratch = Scratch::new("code-record");
-    let rom = scratch.file("green.z64", &green_image());
+    let image = green_image();
+    let rom = scratch.file("green.z64", &image);
     let record = scratch.0.join("code.jsonl");
     let record_arg = record.to_str().unwrap();
     let (output, json) = run_json(&rom, &["--fields", "2", "--code-record", record_arg]);
@@ -3332,31 +3337,70 @@ fn the_code_record_names_the_boot_load_and_the_lines_that_ran() {
         .iter()
         .filter_map(|entry| entry.get("line"))
         .collect();
-    // IPL3 copies the payload from the cartridge to RDRAM before jumping to it.
+    // IPL3 copies the payload, which follows the 4 KiB header and boot code,
+    // from the cartridge to RDRAM before jumping to it.
+    let boot_load = loads
+        .iter()
+        .find(|load| hex_u32(&load["dram"]) == SEGMENT)
+        .unwrap_or_else(|| panic!("{loads:?}"));
+    assert_eq!(hex_u32(&boot_load["cartridge"]), 0x1000_1000);
+    let first_payload_line: String = image[0x1000..0x1020]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
     assert!(
-        loads
+        lines
             .iter()
-            .any(|load| load["dram"] == format!("0x{SEGMENT:08x}").as_str()),
-        "{loads:?}"
+            .any(|line| hex_u32(&line["physical"]) == SEGMENT
+                && line["bytes"] == first_payload_line.as_str()),
+        "{lines:?}"
     );
-    assert!(lines.iter().all(|line| {
-        let physical = line["physical"].as_str().unwrap();
-        u32::from_str_radix(&physical[2..], 16).unwrap() % 32 == 0
-            && line["bytes"].as_str().unwrap().len() == 64
-    }));
+    assert!(
+        lines
+            .iter()
+            .all(|line| hex_u32(&line["physical"]).is_multiple_of(32)
+                && line["bytes"].as_str().unwrap().len() == 64)
+    );
     assert_eq!(
         json["code_record"],
-        serde_json::json!({"lines": lines.len(), "loads": loads.len(), "dropped": 0})
+        serde_json::json!({
+            "lines": lines.len(),
+            "loads": loads.len(),
+            "dropped": 0,
+            "written": true,
+        })
     );
-    assert!(!lines.is_empty());
+}
 
-    // The record never replaces an earlier one.
-    let (output, json) = run_json(&rom, &["--fields", "1", "--code-record", record_arg]);
-    assert!(!output.status.success(), "{json}");
-    assert!(
-        String::from_utf8_lossy(&output.stderr).contains("--code-record"),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
+#[test]
+fn the_code_record_refuses_an_existing_file_or_another_output_before_running() {
+    let scratch = Scratch::new("code-record-refusal");
+    let rom = scratch.file("green.z64", &green_image());
+    let existing = scratch.file("code.jsonl", b"earlier");
+    let (output, json) = run_json(
+        &rom,
+        &["--fields", "1", "--code-record", existing.to_str().unwrap()],
     );
-    assert_eq!(std::fs::read_to_string(&record).unwrap(), text);
+    assert!(!output.status.success(), "{json}");
+    assert_eq!(json["stage"], "output_paths", "{json}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("--code-record"), "{stderr}");
+    assert_eq!(std::fs::read(&existing).unwrap(), b"earlier");
+
+    let shared = scratch.0.join("shared");
+    let shared_arg = shared.to_str().unwrap();
+    let (output, json) = run_json(
+        &rom,
+        &[
+            "--fields",
+            "1",
+            "--save-out",
+            shared_arg,
+            "--code-record",
+            shared_arg,
+        ],
+    );
+    assert!(!output.status.success(), "{json}");
+    assert_eq!(json["stage"], "output_paths", "{json}");
+    assert!(!shared.exists());
 }

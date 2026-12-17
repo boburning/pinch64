@@ -941,10 +941,14 @@ lines are not included. The command also prints the machine state digest.
 `--code-record FILE` writes the run's observed code as JSON lines, ordered by
 guest ticks: each `load` names a cartridge-to-RDRAM PI DMA (`cartridge`,
 `dram`, `length`) and each `line` is an instruction-cache fill (`physical`
-32-byte line and its `bytes` in hex), once per distinct content. It refuses
-an existing file. The report adds `code_record` counts (`lines`, `loads`,
-`dropped`). Uncached KSEG1 fetches and lines already cached when recording
-starts are not listed. The file can hold game code, so keep it private.
+32-byte line and its `bytes`), once per distinct content. Addresses use the
+same `0x` hex as `memory[]`; bytes are lowercase hex. The command refuses an
+existing file before the first request. Uncached KSEG1 fetches and lines
+already cached when recording starts are not listed. `dropped` counts
+entries past the core's limit of 2^20 per list; the file then misses them
+and stderr says so. The file can hold game code, so keep it private; on
+Unix it is created with mode 0600 subject to umask, and a failed write
+removes it.
 
 For a scripted gameplay objective with a known RAM witness, add
 `--until-memory PHYSICAL:HEX`. For example, if the scenario's independently
@@ -1185,7 +1189,8 @@ or sync failed (`scanout_written` is `false`), a requested `--pak-out`
 with `written` set to `false`, an SD export with `sd_card.written` set to
 `false`, or a `--save-out` file that
 was not written, because the image has no save board or the write failed
-(`save_written` is `false`); the reason is also written to stderr.
+(`save_written` is `false`), or a `--code-record` file that was not
+written (`code_record.written` is `false`); the reason is also written to stderr.
 
 A failure before the first request also exits 1. Text mode writes only to
 stderr. With `--format json`, stdout contains a separate startup result.
@@ -1197,7 +1202,7 @@ For example, when the build lacks the requested renderer, the result is
 
 Check `format` before interpreting a report. Startup stages are
 `output_paths` (destination checks, including an existing
-`--sd-card-out`), `read_image` (also the `--sd-card` image), `read_save`,
+`--sd-card-out` or `--code-record`), `read_image` (also the `--sd-card` image), `read_save`,
 `read_pak` (Pak files or conflicting assignments), `boot`
 (including image or save rejection), `input` (script loading or validation, or
 a roundtrip boundary outside the request budget)
@@ -1245,7 +1250,8 @@ the board's committed bytes at boot and after the last request), `eeprom_activit
 (`null` without EEPROM, otherwise `{writes_accepted, writes_busy, reads_busy}`),
 `save_written`, `paks` when accessories are mounted, `is_viewer` with
 `--is-viewer` and `sd_card` (`written_sectors`, `sha256` of the image with
-them applied, and `written` when export was requested) with `--sd-card`.
+them applied, and `written` when export was requested) with `--sd-card`,
+and `code_record` (`lines`, `loads`, `dropped`, `written`) with `--code-record`.
 Opt-in native runs include the
 [`execution` counters](#opt-in-cranelift-cpu-diagnostic). Consumers ignore
 unknown fields. Removing or changing one needs a new version. Version 2 replaced version 1's per-field and halt
