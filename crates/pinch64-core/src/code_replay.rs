@@ -40,6 +40,12 @@
 //! other device rewrites a byte that the range wrote. A broken premise shows
 //! up as a mismatch, not a silent pass. Exceptions that the replay machine
 //! cannot raise, such as interrupts, only shorten its segments.
+//!
+//! The range must be KSEG0 code. The replay machine has no FPU, TLB or
+//! devices, so code that needs them stops early and counts as an exit
+//! mismatch. Enable the capture before the range first runs: a later start
+//! misses its earlier stores and shows as mismatched words. The replay is a
+//! diagnostic, never a source of guest state.
 
 use crate::code_record::{CodeLine, LIMIT};
 use crate::icache::LINE_BYTES;
@@ -48,14 +54,16 @@ use crate::{
 };
 use std::ops::Range;
 
-/// Low 32 bits of the general, TLB refill, XTLB refill and cache error
-/// vectors at reset and after boot.
-const VECTORS: [u32; 6] = [
+/// Low 32 bits of the R4300 TLB refill, XTLB refill, cache error and
+/// general exception vectors, with BEV clear and then set.
+const VECTORS: [u32; 8] = [
     0x8000_0000,
     0x8000_0080,
-    0x8000_0100,
+    0xa000_0100,
     0x8000_0180,
     0xbfc0_0200,
+    0xbfc0_0280,
+    0xbfc0_0300,
     0xbfc0_0380,
 ];
 
@@ -94,6 +102,8 @@ pub(crate) struct Capture {
     /// Whether the last CPU store to each RAM byte ran inside the range.
     written: Vec<bool>,
     last_pc: u32,
+    /// Inside the range while the segment list is full.
+    skipping: bool,
     dropped: u64,
 }
 
@@ -107,6 +117,7 @@ impl Capture {
             copies: Vec::new(),
             written: vec![false; ram],
             last_pc: 0,
+            skipping: false,
             dropped: 0,
         }
     }
@@ -122,9 +133,13 @@ impl Capture {
     /// The stepped CPU is about to run the instruction at `pc`.
     pub(crate) fn before_step(&mut self, machine_at: GuestTime, cpu: StepState) {
         let inside = self.inside(cpu.pc);
-        if inside && !self.open() {
+        if !inside {
+            self.skipping = false;
+        }
+        if inside && !self.open() && !self.skipping {
             if self.segments.len() == LIMIT {
                 self.dropped += 1;
+                self.skipping = true;
             } else {
                 self.segments.push(Segment {
                     at: machine_at,
@@ -199,7 +214,9 @@ impl Capture {
         }
     }
 
-    /// Forget which bytes the range wrote, as a restore discards them.
+    /// Forget which bytes the range wrote, as a restore discards them. The
+    /// segments stay, so a capture across a restore no longer replays; the
+    /// replay reports that as register or exit mismatches.
     pub(crate) fn rebase(&mut self, ram: usize) {
         self.written = vec![false; ram];
     }
@@ -233,10 +250,13 @@ pub struct CodeReplay {
     /// Caller-saved register values taken from the capture after a call
     /// that differed from the replay's own, such as return values.
     pub call_register_inputs: u64,
-    /// Segments whose replay left the range at another PC or stopped.
+    /// Segments whose replay left the range at another PC, retired fewer
+    /// instructions than the capture or stopped on an exit it cannot take.
     pub exit_mismatches: u64,
     /// Fetched words written from inside the range, and how many the replay
-    /// reproduced.
+    /// reproduced. The replay continues past a mismatch with the captured
+    /// registers, so this is evidence only when both mismatch counts are 0
+    /// and `replayed_steps` equals `captured_steps`.
     pub words_checked: u64,
     pub words_matched: u64,
     /// Capture entries not kept because a list was full. A replay with
@@ -264,20 +284,27 @@ impl Machine {
         Some(replay(
             capture,
             &observer.record.lines,
+            observer.record.dropped,
             image,
             self.ram.len(),
         ))
     }
 }
 
-fn replay(capture: &Capture, lines: &[CodeLine], image: &CartridgeImage, ram: usize) -> CodeReplay {
+fn replay(
+    capture: &Capture,
+    lines: &[CodeLine],
+    dropped_lines: u64,
+    image: &CartridgeImage,
+    ram: usize,
+) -> CodeReplay {
     let mut report = CodeReplay {
         segments: capture.segments.len() as u64,
         captured_steps: capture.segments.iter().map(|s| s.steps).sum(),
-        dropped: capture.dropped,
+        dropped: capture.dropped + dropped_lines,
         ..CodeReplay::default()
     };
-    if capture.dropped != 0 {
+    if report.dropped != 0 {
         return report;
     }
     let mut machine = Machine::with_ram(VirtualAddress(0), ram);
@@ -353,14 +380,16 @@ fn replay(capture: &Capture, lines: &[CodeLine], image: &CartridgeImage, ram: us
         (machine.hi_lo.hi, machine.hi_lo.lo) = (segment.hi, segment.lo);
         machine.cpu.pc = VirtualAddress(segment.pc);
         machine.cpu.delay_slot = None;
+        let before = report.replayed_steps;
         let exited = run_segment(&mut machine, range, segment.steps, &mut report);
+        let short = report.replayed_steps - before < segment.steps;
         // The replay cannot take the captured exception, so it stops after
         // the same retirements and the next segment supplies the PC.
         let expected = match segment.exit {
             Exit::Call | Exit::Departure => Some(segment.to),
             Exit::Exception | Exit::Open => exited,
         };
-        if exited.is_none() || exited != expected {
+        if short || exited.is_none() || exited != expected {
             report.exit_mismatches += 1;
         }
         previous = segment.exit;
@@ -469,7 +498,7 @@ mod tests {
     #[test]
     fn replay_rebuilds_output_from_the_image_and_notices_another_image() {
         let (capture, lines) = capture();
-        let matched = replay(&capture, &lines, &image(0x5a), 0x4000);
+        let matched = replay(&capture, &lines, 0, &image(0x5a), 0x4000);
         assert_eq!(
             (
                 matched.replayed_steps,
@@ -480,7 +509,7 @@ mod tests {
         );
         assert_eq!((matched.words_checked, matched.words_matched), (1, 1));
         // The same capture over other cartridge bytes builds other code.
-        let other = replay(&capture, &lines, &image(0xa5), 0x4000);
+        let other = replay(&capture, &lines, 0, &image(0xa5), 0x4000);
         assert_eq!((other.words_checked, other.words_matched), (1, 0));
     }
 
@@ -499,7 +528,7 @@ mod tests {
             );
         }
         capture.segments[0].exit = Exit::Departure;
-        let result = replay(&capture, &lines, &image(0), 0x4000);
+        let result = replay(&capture, &lines, 0, &image(0), 0x4000);
         assert_eq!((result.external_bytes, result.external_addresses), (4, 4));
         assert_eq!(result.words_matched, 1);
     }

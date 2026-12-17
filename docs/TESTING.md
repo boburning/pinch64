@@ -981,8 +981,12 @@ segment) and `external_addresses` it had to be given because they were
 neither cartridge bytes nor written from the range, `rom_bytes` copied,
 `register_mismatches`, `call_register_inputs` (caller-saved values taken
 after calls), `exit_mismatches`, and `words_checked` and `words_matched`:
-fetched words written from the range that the replay reproduced. A
-replay with `dropped` capture entries is not attempted.
+fetched words written from the range that the replay reproduced. The
+replay continues past a mismatch with captured values, so `words_matched`
+is evidence only when both mismatch counts are 0 and the step counts agree.
+A replay with `dropped` capture or record entries is not attempted. The
+range must be KSEG0 code that needs no FPU, TLB or device, and the capture
+must start before the range first runs.
 
 For a scripted gameplay objective with a known RAM witness, add
 `--until-memory PHYSICAL:HEX`. For example, if the scenario's independently

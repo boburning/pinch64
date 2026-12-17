@@ -1328,6 +1328,14 @@ impl crate::Machine {
     /// continuation. CPU submissions first publish before paying their tick tail.
     #[cfg(feature = "rdp-output-window")]
     pub fn can_extend_pending_draw(&self) -> bool {
+        // Store tracking and code capture observe only the run loop's steps.
+        if self
+            .code_observer
+            .as_ref()
+            .is_some_and(|observer| observer.tracks_stores())
+        {
+            return false;
+        }
         // A transfer can finish on the tick that submitted this draw.
         // Use ordinary issue for a latched read or interrupt successor.
         if self

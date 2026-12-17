@@ -3708,7 +3708,8 @@ fn streamed_decoder(key: u32, blob: &[u32]) -> (Vec<u8>, std::ops::Range<u32>, u
 #[test]
 fn code_replay_rebuilds_streamed_code_from_cartridge_bytes() {
     let scratch = Scratch::new("code-replay");
-    let built = [IDLE[0], IDLE[1], 0, 0];
+    // Non-zero words after the idle loop, so a zero RAM cannot match them.
+    let built = [IDLE[0], IDLE[1], 0x2401_1234, 0x2402_5678];
     let (rom, range, _, _) = streamed_decoder(0x5a5a_5a5a, &built);
     let rom = scratch.file("streamed.z64", &rom);
     let record = scratch.0.join("code.jsonl");
@@ -3729,6 +3730,7 @@ fn code_replay_rebuilds_streamed_code_from_cartridge_bytes() {
     let replay = &json["code_replay"];
     // One entry, then one re-entry after each of the two refills.
     assert_eq!(replay["segments"], 3, "{replay}");
+    assert_eq!(replay["captured_steps"], 37, "{replay}");
     assert_eq!(
         replay["captured_steps"], replay["replayed_steps"],
         "{replay}"
