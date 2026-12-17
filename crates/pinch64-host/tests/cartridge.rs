@@ -3216,6 +3216,83 @@ mod rendered {
     }
 
     #[test]
+    fn a_pending_si_read_lands_over_a_later_fill() {
+        // SI_PIF_AD_RD64B starts a controller read into the framebuffer,
+        // then a one-line fill covers that destination. Issued right after
+        // the WR64B interrupt, a one-controller RD64B takes 42,254-42,558
+        // Count to MI.SI on the console, and never under 17,267 (Accu64
+        // 19fdb25 docs/qualification/si.md L1370-1382). That is far longer
+        // than this fill, so the PIF frame replaces every fill byte it
+        // overlaps and the fill stays around it. A neutral pad replies
+        // with zeros.
+        const FIRST: u32 = 0x5a3c_9600;
+        const SECOND: u32 = 0xf801_07c0;
+        let submit = Guest::default().fill(FIRST).code;
+        let mut guest = Guest::default().fill(FIRST);
+        guest.code.extend(WAIT_FOR_DP);
+        guest.code.extend([
+            0x3c08_a480,              // lui t0, SI
+            0x3409_0000 | POLL_FRAME, // t1 = frame
+            0xad09_0000,              // SI_DRAM_ADDR
+            0x3c0a_1fc0,              // t2 = PIF RAM
+            0x354a_07c0,
+            0xad0a_0010, // SI_PIF_AD_WR64B: frame to PIF RAM
+            0x8d09_0018, // poll SI busy bits
+            0x3129_0003,
+            0x1520_fffd,
+            0,
+            0xad00_0018, // acknowledge SI
+            0x3c09_0000 | (FB + 64) >> 16,
+            0x3529_0000 | (FB + 64) & 0xffff,
+            0xad09_0000, // SI_DRAM_ADDR = FB + 64
+            0xad0a_0004, // SI_PIF_AD_RD64B: left running
+        ]);
+        guest.code.push(0x3c08_a000); // lui t0, uncached RDRAM
+        guest.code.extend(store(RDP_LIST + 28, SECOND)); // SET_FILL_COLOR data
+        // FILL_RECTANGLE (0, 0) to (95, 0): the first 192 bytes only.
+        guest.code.extend(store(RDP_LIST + 32, 0x3617_c000));
+        guest.code.extend(&submit);
+        guest.code.extend(WAIT_FOR_DP);
+        guest.code.extend([
+            0x3c08_a480,         // lui t0, SI
+            0x8d09_0018,         // read SI_STATUS after the DP interrupt
+            0x3c0a_a000,         // t2 = uncached RDRAM
+            0xad49_0000 | REPLY, // sw t1, REPLY(t2): the read is still busy
+            0x8d09_0018,         // poll SI busy bits
+            0x3129_0003,
+            0x1520_fffd,
+            0,
+            0xad00_0018, // acknowledge SI
+        ]);
+        // Channel 0: send one byte, receive four, command 0x01 (read
+        // buttons), then the end marker and the PIF configure bit.
+        let mut frame = vec![0x0104_0100, 0x0000_00fe];
+        frame.resize(15, 0);
+        frame.push(1);
+        guest.data.push((POLL_FRAME, frame));
+        let mut session = guest.video().idle().boot();
+        assert!(session.attach_renderer(Renderer::new().unwrap()));
+        assert_eq!(
+            session.run_field(ControllerState::default()),
+            CartridgeField::Field
+        );
+
+        let busy = session.machine().observe_word(PhysicalAddress(REPLY));
+        assert!(busy.is_some_and(|status| status & 3 != 0), "{busy:x?}");
+        let bytes = session
+            .machine()
+            .observe_bytes(PhysicalAddress(FB), 256)
+            .unwrap();
+        let fill = |color: u32| color.to_be_bytes().repeat(16);
+        assert_eq!(bytes[..64], fill(SECOND));
+        // The reply, then zeros through byte 62. Byte 63 holds PIF status.
+        assert_eq!(bytes[64..72], [1, 4, 1, 0, 0, 0, 0, 0xfe]);
+        assert_eq!(bytes[72..127], [0; 55]);
+        assert_eq!(bytes[128..192], fill(SECOND));
+        assert_eq!(bytes[192..], fill(FIRST));
+    }
+
+    #[test]
     fn ai_dma_is_the_first_observer_of_a_fill() {
         // The AI's only buffer follows a fill and its DP interrupt, with no
         // CPU load of the framebuffer between, and plays the fill: each
