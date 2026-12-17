@@ -1569,6 +1569,16 @@ snapshot through ordinary execution. The [direct call tests](../crates/pinch64-c
 also square the newly written link in the slot. Check the independently
 derived weight and address totals in the [weighted workload](../tools/bench/README.md).
 
+Run the [cached LWC1 timing cases](../crates/pinch64-core/src/boot/tests/lwc1.rs)
+with `cargo test --locked -p pinch64-core --features native-cpu --lib -- lwc1 hot_cop1`.
+Check the resident CLS1, DTI1 and CLA1 contrasts at both Count half
+phases. For CLA1 also compare the load-only and spaced absolute times.
+Use the destination, consumer fields and cache path as negative controls.
+Cut a cold slot load after the fill and restore its pending wait.
+Check a generated block's consecutive loads and MFC1, the outstanding
+wait on a refused multiply and the separate wait from a slot into the
+next lap.
+
 The [COP1 block tests](../crates/pinch64-core/src/reference/native_tests/hot_cop1.rs)
 change CU1, FR and rounding mode after compilation. Check the raw paired
 register halves, dirty word, Inexact cause and flag, and a dependent ADD

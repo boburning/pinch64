@@ -2210,7 +2210,30 @@ boundaries and snapshots preserve adjacency. The extra clock delays the
 next issue under this model. See NEC §7.5.6, Figure 7-9 and the
 [pinned adjacent pairs](https://github.com/thelemmy/nemu64-test/blob/9a8b9f7d94ee2f6f57d7feed70c98c22cdc30e6c/src/tests/timing/mod.rs#L11360-L12592).
 This does not model physical pipeline visibility, extra FR=0 alias
-dependencies, load hazards, condition forwarding or faulting consumers.
+dependencies, condition forwarding or general faulting consumers.
+
+A cached LWC1 has a separate one-clock interlock. Charge it at the
+load for the following resident instruction in kernel mode. Inspect
+the actual successor of a delay slot without fetching. Compare the
+encoded FPR, including register zero. Count a match only once.
+
+* [CLS1](https://github.com/rcombs/Accu64/blob/6a09a8d557ec492ae14854cdc2965377d8167a75/docs/qualification/cpu.md#L1739-L1779)
+  found 15–17 more Count for two adjacent loads to the same FPR
+  over 32 iterations and 47–49 for four. Distinct FPRs and a load
+  followed by an independent SWC1 were within one Count.
+* [DTI1](https://github.com/rcombs/Accu64/blob/6a09a8d557ec492ae14854cdc2965377d8167a75/docs/qualification/cpu.md#L1800-L1829)
+  saves 16 Count by spacing a matching MFC1 in 32 resident records.
+* [CLA1](https://github.com/rcombs/Accu64/blob/6a09a8d557ec492ae14854cdc2965377d8167a75/docs/qualification/cpu.md#L1937-L1963)
+  adds 32 Count in 64 iterations when ADD.S or MUL.S uses the last
+  loaded operand. Model either input symmetrically. The probe varies
+  the left input.
+
+The wait is additional to a miss. Native blocks account for internal
+pairs and leave the last load's wait pending if its successor did
+not retire. The timing of the split, effects on a refused successor
+and generalization across register modes are inferred. Other transfer
+widths, operations and uncached producers retain their prior timing.
+This does not resolve cold triple spacing or scanout contention.
 
 On cartridge, integer overflow, taken trap instructions, misaligned loads
 and load TLB misses deliver synchronously without retiring. The first

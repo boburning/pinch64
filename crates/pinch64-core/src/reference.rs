@@ -2289,6 +2289,18 @@ impl Machine {
         })
     }
 
+    fn finish_lwc1(&mut self, ft: usize, full: bool, value: u32, cached: bool) {
+        self.cop1.write_word(ft, full, value);
+        if cached
+            && self.cpu_stall.is_some()
+            && self
+                .cached_kernel_instruction(self.successor_pc())
+                .is_some_and(|word| cpu_stall::lwc1_interlocks(word, ft))
+        {
+            self.stall_accrued += cpu_stall::READ_INTERLOCK;
+        }
+    }
+
     fn execute_cop1_memory(
         &mut self,
         operation: Cop1MemoryOp,
@@ -2306,8 +2318,9 @@ impl Machine {
                 if self.wait_for_dmem(&mapped) {
                     return Ok(InstructionFlow::WaitForDmem);
                 }
+                let cached = mapped.cached;
                 let word = self.read_word(address, mapped)?;
-                self.cop1.write_word(ft, full, word);
+                self.finish_lwc1(ft, full, word, cached);
             }
             Cop1MemoryOp::LoadDoubleword => {
                 let mapped = self.data_address(address, 8, Access::Load)?;
