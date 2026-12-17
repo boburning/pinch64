@@ -154,6 +154,17 @@ impl RdpFootprint {
         }
     }
 
+    /// Begin a new submission, retaining the page maps for the same RAM size.
+    pub(crate) fn clear_for(&mut self, ram_bytes: usize) {
+        if self.ram_bytes == ram_bytes {
+            self.read.fill(0);
+            self.write.fill(0);
+            self.planes = Some(Default::default());
+        } else {
+            *self = Self::new(ram_bytes);
+        }
+    }
+
     pub(crate) fn ram_bytes(&self) -> usize {
         self.ram_bytes
     }

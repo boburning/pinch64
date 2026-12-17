@@ -7,7 +7,8 @@
 //! measures a different interval on hardware.
 
 use super::{
-    Dpc, GuestTime, OutputStage, SYNC_FULL, accesses_rdram, fill, framed_headers, rcp_counter_clock,
+    Dpc, GuestTime, OutputStage, SYNC_FULL, accesses_rdram, fill, framed_commands, intake,
+    rcp_counter_clock,
 };
 
 // Host budget in distinct future edges. Every framed SyncFull takes one,
@@ -127,8 +128,6 @@ pub(super) struct Transfer {
     /// service or SyncFull drain. Zero without commands.
     pub(super) cmd_through: u64,
     pub(super) syncs: Vec<u64>,
-    /// When each framed command starts, in order.
-    pub(super) starts: Vec<u64>,
     /// TMEM_BUSY for each modeled upload, in order.
     pub(super) uploads: Vec<super::tmem::Busy>,
 }
@@ -138,7 +137,7 @@ impl Dpc {
     /// [`scanout_ticks`] contention too.
     pub(super) fn plan(
         &self,
-        data: &[[u8; 8]],
+        data: &mut [intake::Fetched],
         time: GuestTime,
         scanout: bool,
         through: u64,
@@ -154,13 +153,15 @@ impl Dpc {
         let mut color = self.state.register(0x3f).unwrap_or_default();
         let mut modes = self.state.register(0x2f).unwrap_or_default();
         let mut scissor = self.state.register(0x2d).unwrap_or_default();
-        for header in framed_headers(&self.partial, data) {
+        for (header, words) in framed_commands(&self.partial, data) {
             let opcode = header[0] >> 24 & 63;
             plan.rdram_access |= accesses_rdram(opcode);
             // Each command waits for the work before it, then takes its own
             // issue cost and any additional service.
             plan.through = plan.through.max(time.ticks());
-            plan.starts.push(plan.through);
+            for word in words {
+                word.consumed = Some(plan.through);
+            }
             plan.through = plan.through.checked_add(COMMAND_TICKS)?;
             plan.cmd_through = plan.through;
             match opcode {
@@ -358,14 +359,23 @@ mod tests {
         let image = 0x3d10_0000_0000_1000u64.to_be_bytes();
         let block = 0x3300_0000_0703_f400u64.to_be_bytes();
         let now = GuestTime::from_ticks(0);
+        let fetched = |bytes| intake::Fetched::new(0, false, bytes);
         assert!(
-            dpc.plan(&[image, block], now, false, dpc.load_through)
-                .is_some()
+            dpc.plan(
+                &mut [image, block].map(fetched),
+                now,
+                false,
+                dpc.load_through
+            )
+            .is_some()
         ); // no new edge
-        assert!(dpc.plan(&[sync], now, false, dpc.load_through).is_none());
+        assert!(
+            dpc.plan(&mut [sync].map(fetched), now, false, dpc.load_through)
+                .is_none()
+        );
         dpc.advance(GuestTime::from_ticks(1));
         let plan = dpc.plan(
-            &[image, block, sync],
+            &mut [image, block, sync].map(fetched),
             GuestTime::from_ticks(1),
             false,
             dpc.load_through,
