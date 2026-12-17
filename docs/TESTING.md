@@ -2485,6 +2485,20 @@ no writable saves.
 cargo test --locked -p pinch64-host --features archive-content same_header_and_board
 ```
 
+The [retail save-board table](../crates/pinch64-core/src/save_boards.rs) is
+taken from ares `mia/medium/nintendo-64.cpp` at `99a40a4`, lines 292–749.
+Reproduce it from a local copy of that file. The script checks the file's
+SHA-256, then compares each unconditional board and the set of IDs that
+ares handles in a multi-line block or with an extra condition. It prints the
+differences and exits 1, or exits 2 for a different input file. Review the
+chips and conditions of those IDs in `retail_save` by hand. CI runs only the script's own tests, so a public
+check never downloads ares.
+
+```sh
+curl -fLo /tmp/nintendo-64.cpp https://raw.githubusercontent.com/ares-emulator/ares/99a40a48677075c4b6b120ef69c656fe48fbed98/mia/medium/nintendo-64.cpp
+python3 -I tools/catalog/save_boards.py /tmp/nintendo-64.cpp
+```
+
 Choose a representative retail case for each meaningful mechanism, such as a
 verified Pak save workflow, required expanded memory, or a matched revision
 pair with changed rumble behavior. Use the [research cases](HARDWARE_RESEARCH.md#representative-revisions-and-modes)
