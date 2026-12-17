@@ -135,6 +135,33 @@ class Catalog(unittest.TestCase):
                 generate()
             self.assertEqual(previous, report.read_bytes())
 
+    def test_reviewed_identity_is_scoped_to_the_source_and_observed_digest(self):
+        manifest, rows = catalog.load_catalog(build.ROOT)
+        revisions = build.read_json(build.ROOT / "docs/compatibility.json")["revisions"]
+        original = next(r for r in rows if r["id"] == "0351")
+        digest = "b7a2db013ff1e0628fec4dd87399eb01ede4a3f185be2e7653ff2e072bf42f6c"
+        revision = next(r for r in revisions if r["sha256"] == digest)
+        resolved = catalog.reviewed_rows(manifest, rows, revisions)
+        self.assertEqual([r["id"] for a, r in zip(rows, resolved) if a != r], ["0351"])
+        self.assertEqual(original["sha256"], "")
+        index = build.edition_index(resolved, revisions)
+        self.assertEqual(index["john romero's daikatana (usa)"], "game-" + build.record_id(revision))
+        totals, _, report = catalog.report(resolved, revisions, build.record_id)
+        prior, _, _ = catalog.report(rows, revisions, build.record_id)
+        self.assertEqual(totals["linked_observations"] - prior["linked_observations"],
+                         len(revision["observations"]))
+        entry, = [r for r in exported(report) if r["reviewed_sha256"]]
+        self.assertEqual((entry["archive_id"], entry["sha256"], entry["reviewed_sha256"]), ("0351", "", digest))
+
+        for changed in (dict(manifest, sha256="0" * 64), dict(manifest, system_id="25")):
+            self.assertEqual(catalog.reviewed_rows(changed, rows, revisions), rows)
+        self.assertEqual(catalog.reviewed_rows(manifest, rows, []), rows)
+        for source, evidence in (([original], [dict(revision, sha256="e" * 64)]),
+                                 ([dict(original, sha256="f" * 64)], revisions),
+                                 ([original, dict(original, id="9999")], revisions)):
+            with self.assertRaisesRegex(ValueError, "Conflicting reviewed identity"):
+                catalog.reviewed_rows(manifest, source, evidence)
+
     def test_checked_in_catalog_builds_from_current_public_records(self):
         _, rows = catalog.load_catalog(build.ROOT)
         data = build.validate_inventory(build.read_json(build.ROOT / "docs/compatibility.json"))
