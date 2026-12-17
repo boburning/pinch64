@@ -4154,8 +4154,14 @@ a pass whenever the color or depth image changes. Across a recorded boundary
 with unchanged images, the host ends the current renderer pass only where
 pass-local state can differ from a reload of the bytes an earlier
 submission stored. That is color other than RGBA16 or 32-bit, and color and
-depth images that meet in RDRAM over the lines those images draw in the
-batch, including at one raw base. A texture load that reads an earlier
+depth images that meet in RDRAM over the lines the pass can initialize,
+including at one raw base. Bound this height across the batch for each
+image configuration. The renderer clips it at the exclusive scissor edge,
+so a fractional last line counts and an integral edge starts the first
+excluded line. Rectangles keep that full bound. For triangles the clipped
+lower edge contributes even if the triangle generates no spans. The
+separate rectangle readback allowance still covers the encoded edge row.
+A texture load that reads an earlier
 submission's output never shares its pass, because the footprint check
 above publishes before such a submission is accepted. The renderer worker
 can submit several complete passes together under its existing queue
