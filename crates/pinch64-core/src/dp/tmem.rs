@@ -28,9 +28,10 @@
 //! estimate's 5 ticks per doubleword, slightly above the counters' slope,
 //! leaves 512 bytes at 194 (console 190 or 192). DPC_STATUS bit 6 restarts
 //! the count also inside a window, as for the pipe counter; that is
-//! extrapolated. Not modeled: visible scanout; the source page phase
-//! (LIA1's +160 cut reads 109..112 for 1,024 bytes but 89..90 for 2,048,
-//! the model 103 for both); back-to-back 2 KiB uploads, where the
+//! extrapolated. Visible scanout lengthens the service
+//! ([`super::texture`]) and the window with it. Not modeled: the source
+//! page phase (LIA1's +160 cut reads 109..112 for 1,024 bytes but 89..90
+//! for 2,048, the model 103 for both); back-to-back 2 KiB uploads, where the
 //! two-upload sweep reads the bit clear at +989..1,005 Count after the
 //! second END but the model falls at +1,041. Accu64 #1405's lone 512-byte
 //! load (paced END-only LoadBlock redirect) reads the bit clear (`0A0`)
@@ -171,9 +172,9 @@ mod tests {
     fn offer(dpc: &mut Dpc, start: u32, words: &[u64], tick: u64) {
         let fetch = |address: u32, _| Some(words[(address - start) as usize / 8].to_be_bytes());
         let time = GuestTime::from_ticks(tick);
-        assert!(dpc.write(0, start, time, fetch, Submitter::Cpu, None));
+        assert!(dpc.write(0, start, time, fetch, Submitter::Cpu.into(), None));
         let end = start + 8 * words.len() as u32;
-        assert!(dpc.write(4, end, time, fetch, Submitter::Cpu, None));
+        assert!(dpc.write(4, end, time, fetch, Submitter::Cpu.into(), None));
         // As if the host had applied the load's effects.
         dpc.stage = crate::dp::OutputStage::Idle;
     }
@@ -276,7 +277,7 @@ mod tests {
         );
         let fetch = |_, _| None;
         let clear = GuestTime::from_ticks(next + 300);
-        assert!(dpc.write(0xc, CLEAR, clear, fetch, Submitter::Cpu, None));
+        assert!(dpc.write(0xc, CLEAR, clear, fetch, Submitter::Cpu.into(), None));
         assert_eq!(dpc.tmem_counter(next + 300), 0);
         assert_eq!(dpc.tmem_counter(next + 303), 2);
         // Only the rest of the second interval counts: it rose 158 ticks
@@ -400,9 +401,9 @@ mod tests {
         let words = [LOAD_SYNC, load_block(512), SYNC_FULL];
         let fetch = |address: u32, _| Some(words[address as usize / 8].to_be_bytes());
         let time = GuestTime::from_ticks(1);
-        assert!(dpc.write(0, 0, time, fetch, Submitter::Cpu, None));
+        assert!(dpc.write(0, 0, time, fetch, Submitter::Cpu.into(), None));
         let before = dpc.cursor;
-        assert!(!dpc.write(4, 24, time, fetch, Submitter::Cpu, None));
+        assert!(!dpc.write(4, 24, time, fetch, Submitter::Cpu.into(), None));
         assert!(dpc.cursor == before);
         assert_eq!(dpc.tmem.len(), MAX_INTERVALS);
     }
@@ -429,7 +430,7 @@ mod tests {
         offer(&mut dpc, 0, &[LOAD_SYNC, load_block(128), SYNC_FULL], end);
         let fetch = |_, _| None;
         let clear = GuestTime::from_ticks(end + 1_000);
-        assert!(dpc.write(0xc, CLEAR, clear, fetch, Submitter::Cpu, None));
+        assert!(dpc.write(0xc, CLEAR, clear, fetch, Submitter::Cpu.into(), None));
         assert_eq!(dpc.tmem_counter(end + 2_000), 0);
         assert!(dpc.valid_tmem());
     }

@@ -3856,10 +3856,26 @@ per command these bound the drain to 110–120 ticks. Solved jointly, the
 brackets allow 3.71–4.08 ticks per command, so four is the only whole value.
 Pinch64 uses a 58-Count drain. In LBI1 the no-upload LBC1 and LBL1 masks
 refill past 240 bytes at 58–98 Count, as 30 commands at four ticks would;
-LBC1's upload-minus-mask brackets check the upload estimate only. Not
-modeled: visible scanout, which adds about 100–190 Count to the upload
-lists; the further delay SFR1 shows after LoadSync; TMS1's
-512-byte arm, 6–28 Count later than the model; and the much larger shortfall
+LBC1's upload-minus-mask brackets check the upload estimate only. While
+the VI scans a picture line at the write, a 16-bit upload takes 7/8 tick
+more for each doubleword past the first 56. Accu64's visible-minus-closed
+DPC_TMEM contrasts for lone loads bound this: LBL1 +190–202 RCP clocks for
+3,200 bytes and +106–118 for 2,048, inside LBC1's +178–206 and +92–138,
+with LPO1's 2,048-byte grade bands at 800–860 closed and 900–1,024
+visible, and LIA1's visible 1,024-byte TMEM_BUSY clear at +418–497 Count.
+Thresholds of 53–60 fit; the DPC_TMEM fit uses contrasts only, and the
+model's absolute values sit 13–45 above LBC1's. The command intake and NoOp
+tail take no contention, so in the visible LBI1 and LIA1 arms the refill
+reads up to 21 Count early, terminal CURRENT 5 and raw MI.DP 4. Repeated
+loads take less: visible scanout adds +1,068–1,660 DPC_TMEM to MTV2's and
+MTE1's lists of 16 2 KiB loads where the model adds 1,867; no per-upload cost
+fits both. MTV2 adds 546–1,316 more when the scan plane shares the
+texture's 1 MiB group, which the model ignores. Each upload takes the line
+state at the write and is not split when it starts later or crosses into
+or out of the picture. Other VI widths and formats, interlace, PAL, LoadTile
+and most IA16 loads take the same cost without evidence. Not modeled: the
+further delay SFR1 shows after LoadSync; TMS1's 512-byte arm,
+6–28 Count later than the model; and the much larger shortfall
 of #1408's lists of 16 LoadSyncs.
 
 TMEM_BUSY is set from 150 ticks after a modeled 16-bit upload's service
@@ -3875,7 +3891,8 @@ cuts (19 at +92–93 Count, 161 at the 512-byte +197–198 cut; the model reads
 17–19 and 157–159) hold the rise near 150, and the settled increments (34
 or 36 for 128 bytes, 190 or 192 for 512) place the fall 61 ticks before the
 rise plus the service. The estimate's five ticks per doubleword leaves the
-512-byte count 2–4 RCP cycles high. Not modeled: visible scanout; the
+512-byte count 2–4 RCP cycles high. Visible scanout lengthens the service
+as above, and the window with it. Not modeled: the
 source page phase (LIA1's +160 cut reads 109–112 for 1,024 bytes and 89–90
 for 2,048, the model 103 for both); back-to-back 2 KiB uploads, which read
 the bit clear 989–1,005 Count after the second END while the model falls

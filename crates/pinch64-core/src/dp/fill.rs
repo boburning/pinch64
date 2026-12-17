@@ -97,7 +97,14 @@ mod tests {
     fn submit(dp: &mut Dpc, tick: u64, list: &[u64]) {
         let fetch = |at: u32, _| Some(list[at as usize / 8].to_be_bytes());
         let time = GuestTime::from_ticks(tick);
-        assert!(dp.write(4, list.len() as u32 * 8, time, fetch, Submitter::Cpu, None));
+        assert!(dp.write(
+            4,
+            list.len() as u32 * 8,
+            time,
+            fetch,
+            Submitter::Cpu.into(),
+            None
+        ));
         // This tests the interface only. Complete the publication handshake.
         dp.stage = OutputStage::Idle;
     }
@@ -112,7 +119,7 @@ mod tests {
             0,
             GuestTime::from_ticks(0),
             |_, _| None,
-            Submitter::Cpu,
+            Submitter::Cpu.into(),
             None
         ));
         dp
@@ -188,7 +195,7 @@ mod tests {
             list.len() as u32 * 8,
             now,
             |at, _| Some(list[at as usize / 8].to_be_bytes()),
-            Submitter::Cpu,
+            Submitter::Cpu.into(),
             None,
         ));
         assert!(dp.cursor.start_pending);

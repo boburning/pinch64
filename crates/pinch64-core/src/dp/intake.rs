@@ -29,7 +29,8 @@
 //! doubleword: the IA16 1,024-byte refill bounds it below, and SFR1's
 //! three-command list and the +64 cut above. Over that range the +240
 //! bracket and the +64 cut bound the rate to about 0.62..2.76 ticks.
-//! Not modeled: visible-scanout delays, command execution waiting for
+//! Not modeled: visible-scanout delays to the intake itself (uploads take
+//! theirs in [`super::texture`]), command execution waiting for
 //! intake, fetch-ahead while FREEZE holds a transfer, and FREEZE set after
 //! a fetch (CURRENT still runs through the intakes already scheduled). A
 //! fetch never joins doublewords from different DPC writes or transfers.
@@ -375,7 +376,7 @@ mod tests {
                 value,
                 GuestTime::from_ticks(0),
                 |address, _| Some(words[address as usize / 8].to_be_bytes()),
-                Submitter::Cpu,
+                Submitter::Cpu.into(),
                 None,
             )
         };
@@ -468,7 +469,7 @@ mod tests {
                         .to_be_bytes(),
                 )
             },
-            Submitter::Cpu,
+            Submitter::Cpu.into(),
             None,
         )
     }
@@ -669,13 +670,20 @@ mod tests {
     fn a_transfer_through_the_whole_address_range_fits_the_budget() {
         let mut dpc = Dpc::default();
         let noop = |_, _| Some([0; 8]);
-        assert!(dpc.write(0, 0, GuestTime::from_ticks(0), noop, Submitter::Cpu, None));
+        assert!(dpc.write(
+            0,
+            0,
+            GuestTime::from_ticks(0),
+            noop,
+            Submitter::Cpu.into(),
+            None
+        ));
         assert!(dpc.write(
             4,
             0xff_fff8,
             GuestTime::from_ticks(0),
             noop,
-            Submitter::Cpu,
+            Submitter::Cpu.into(),
             None
         ));
         assert_eq!(
