@@ -2,6 +2,8 @@
 
 #include "player.h"
 
+#include <QDirIterator>
+#include <QMap>
 #include <QAccessible>
 #include <QColor>
 #include <QCryptographicHash>
@@ -251,6 +253,7 @@ private slots:
     void windowTransitionsKeepPlay();
     void playPauseAndReturn();
     void explainMissingPicture();
+    void retryAfterRendererFailure();
     void recoverAudioWhilePaused();
     void compactCardConfirmation();
     void compactArchiveChoice();
@@ -675,6 +678,64 @@ void Workflow::declaredExpansionPak()
     QVERIFY(!reopened.expansionConflict());
     reopened.endSession();
     QTRY_COMPARE(reopened.phase(), PlayerModel::Home);
+}
+
+void Workflow::retryAfterRendererFailure()
+{
+    QTemporaryDir profile;
+    QVERIFY(profile.isValid());
+    qputenv("SDL_AUDIO_DRIVER", "disk");
+    qputenv("SDL_AUDIO_DISK_OUTPUT_FILE", QFile::encodeName(profile.filePath(QStringLiteral("audio.raw"))));
+    const auto game = QUrl::fromLocalFile(QString::fromLocal8Bit(qgetenv("PINCH64_QT_FIXTURE")));
+    const auto contents = [&profile] {
+        QMap<QString, QByteArray> files;
+        QDirIterator it(profile.path(), QDir::Files | QDir::Hidden, QDirIterator::Subdirectories);
+        while (it.hasNext()) {
+            QFile file(it.next());
+            // Advisory lock files stay by design (crates/pinch64-qt/src/progress.rs).
+            if (file.fileName().endsWith(QStringLiteral("audio.raw"))
+                || file.fileName().endsWith(QStringLiteral(".lock")))
+                continue;
+            const auto name = QDir(profile.path()).relativeFilePath(file.fileName());
+            files.insert(name, file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray("unreadable"));
+        }
+        return files;
+    };
+    PlayerModel player(profile.path(), {});
+    const auto before = contents();
+    {
+        // The Vulkan loader finds no driver, as on a host without one.
+        const QByteArrayList names{"VK_DRIVER_FILES", "VK_ICD_FILENAMES"};
+        QList<QByteArray> previous;
+        for (const auto &name : names)
+            previous.append(qgetenv(name));
+        const auto restore = qScopeGuard([&] {
+            for (qsizetype i = 0; i < names.size(); ++i) {
+                if (previous[i].isNull())
+                    qunsetenv(names[i]);
+                else
+                    qputenv(names[i], previous[i]);
+            }
+        });
+        const auto missing = QFile::encodeName(profile.filePath(QStringLiteral("no-driver.json")));
+        for (const auto &name : names)
+            qputenv(name, missing);
+        player.openGame(game);
+        QTRY_VERIFY_WITH_TIMEOUT(!player.problem().isEmpty(), 15000);
+        QCOMPARE(player.phase(), PlayerModel::Home);
+        QVERIFY(player.problem().contains(QStringLiteral("Graphics couldn’t start")));
+        QCOMPARE(player.fields(), 0ull);
+        // The failed attempt leaves the profile as it was.
+        QCOMPARE(contents().keys(), before.keys());
+        QCOMPARE(contents(), before);
+    }
+    // One attempt, no automatic retry. The player's own retry opens normally.
+    player.openGame(game);
+    QTRY_COMPARE_WITH_TIMEOUT(player.phase(), PlayerModel::Playing, 15000);
+    QTRY_COMPARE_WITH_TIMEOUT(player.picture(), PlayerModel::PictureShown, 15000);
+    QCOMPARE(player.problem(), QString());
+    player.endSession();
+    QTRY_COMPARE_WITH_TIMEOUT(player.phase(), PlayerModel::Home, 15000);
 }
 
 void Workflow::explainMissingPicture()
