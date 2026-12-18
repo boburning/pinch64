@@ -4944,8 +4944,9 @@ request, including CPU validation. Its
 [pulse-limit loop](https://github.com/rcombs/Accu64/blob/1feb217990a6db52aa145f0bcf7647f16bc00af0/docs/si.md#L228-L232)
 took 0.46 ms per four-byte READ against the model's 0.42 ms. The Pak
 loop's residual (0.17 ms) is larger and unexplained, so the model may be
-a few percent short. The sweep's 60-byte reply rows give 30–33 µs per
-added byte, bracketing the nominal 32. With a new WR64B per request the
+up to about 10% short. The sweep's 60-byte reply row gives 30 µs per
+added byte against Pak READ and 33 µs against the READ loop, bracketing
+the nominal 32. With a new WR64B per request the
 Pak loop took 1.81 ms. Upload and preparation together therefore cost
 about 0.23 ms, against the model's 0.05 ms upload. That sum is not
 decomposed, so preparation stays unmodelled. A Teensy answered the
