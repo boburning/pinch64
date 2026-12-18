@@ -3389,25 +3389,30 @@ void Workflow::openPausedAndCopySaves()
     // This fixture's header title is plain ASCII. Mupen64Plus stores four
     // cards in port order. Port 1 holds card 2 and the other ports are empty.
     const auto title = QString::fromLatin1(rom.mid(0x20, 20)).trimmed();
+    const auto sraName = title + QStringLiteral(".sra");
+    const auto mpkName = title + QStringLiteral(".mpk");
     const QDir mupen(recovery.filePath(QStringLiteral("Pinch64-for-Mupen64Plus-1")));
-    QCOMPARE(mupen.entryList(QDir::Files).size(), 2);
-    QCOMPARE(readBytes(mupen.filePath(title + QStringLiteral(".sra"))), reversed);
-    QCOMPARE(readBytes(mupen.filePath(title + QStringLiteral(".mpk"))), card2 + QByteArray(3 * 32 * 1024, '\0'));
+    QCOMPARE(mupen.entryList(QDir::Files, QDir::Name), (QStringList{mpkName, sraName}));
+    QCOMPARE(readBytes(mupen.filePath(sraName)), reversed);
+    QCOMPARE(readBytes(mupen.filePath(mpkName)), card2 + QByteArray(3 * 32 * 1024, '\0'));
 
+    const auto portName = title + QStringLiteral("_Cont_1.mpk");
     const QDir pj64(recovery.filePath(QStringLiteral("Pinch64-for-Project64-1")));
-    QCOMPARE(pj64.entryList(QDir::Files).size(), 2);
-    QCOMPARE(readBytes(pj64.filePath(title + QStringLiteral(".sra"))), reversed);
-    QCOMPARE(readBytes(pj64.filePath(title + QStringLiteral("_Cont_1.mpk"))), card2);
+    QCOMPARE(pj64.entryList(QDir::Files, QDir::Name), (QStringList{sraName, portName}));
+    QCOMPARE(readBytes(pj64.filePath(sraName)), reversed);
+    QCOMPARE(readBytes(pj64.filePath(portName)), card2);
 
+    const auto srmName = title + QStringLiteral(".srm");
     const QDir retroArch(recovery.filePath(QStringLiteral("Pinch64-for-RetroArch-1")));
-    QCOMPARE(retroArch.entryList(QDir::Files).size(), 1);
-    const auto srmBytes = readBytes(retroArch.filePath(title + QStringLiteral(".srm")));
+    QCOMPARE(retroArch.entryList(QDir::Files), QStringList{srmName});
+    const auto srmBytes = readBytes(retroArch.filePath(srmName));
     QCOMPARE(srmBytes.size(), 0x48800);
     QCOMPARE(srmBytes.mid(0x800, 32 * 1024), card2);
     QCOMPARE(srmBytes.mid(0x20800, 32 * 1024), reversed);
     QCOMPARE(readBytes(savePath), original);
     QCOMPARE(readBytes(card1Path), card1);
     QCOMPARE(readBytes(card2Path), card2);
+    QCOMPARE(readBytes(thirdPath), third);
     QCOMPARE(player.phase(), PlayerModel::Paused);
     QCOMPARE(player.guestTicks(), qulonglong(0));
 
