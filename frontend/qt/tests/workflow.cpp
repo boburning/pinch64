@@ -358,6 +358,7 @@ private slots:
     void createControllerCards();
     void refuseCartridgeSaveAsCard();
     void importRecoverySave();
+    void importForeignSave();
     void endWithExternallyEditedClock();
     void pseudoLocale_data();
     void pseudoLocale();
@@ -5205,6 +5206,98 @@ void Workflow::importRecoverySave()
     QVERIFY(player.recoveryFeedback().isEmpty());
     QCOMPARE(readBytes(savePath), competing);
     QCOMPARE(readBytes(source.fileName()), original);
+}
+
+void Workflow::importForeignSave()
+{
+    if (QQuickStyle::name() != QStringLiteral("Basic"))
+        QQuickStyle::setStyle(QStringLiteral("Basic"));
+    QTemporaryDir profile;
+    QTemporaryDir other;
+    QVERIFY(profile.isValid() && other.isValid());
+    qputenv("SDL_AUDIO_DRIVER", "disk");
+    qputenv("SDL_AUDIO_DISK_OUTPUT_FILE", QFile::encodeName(profile.filePath(QStringLiteral("playback.raw"))));
+    const auto fixture = QUrl::fromLocalFile(QString::fromLocal8Bit(qgetenv("PINCH64_QT_FIXTURE")));
+    const auto readBytes = [](const QString &path) {
+        QFile file(path);
+        return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray{};
+    };
+    const auto write = [](const QString &path, const QByteArray &bytes) {
+        QFile file(path);
+        return file.open(QIODevice::WriteOnly | QIODevice::NewOnly) && file.write(bytes) == bytes.size();
+    };
+    // Mupen64Plus stores 32-bit SRAM words in host order: reversed bytes on
+    // little-endian hosts. The profile keeps cartridge order.
+    const auto swapped = [](QByteArray bytes) {
+        for (qsizetype i = 0; i + 4 <= bytes.size(); i += 4)
+            std::reverse(bytes.begin() + i, bytes.begin() + i + 4);
+        return bytes;
+    };
+    const auto digest = QCryptographicHash::hash(readBytes(fixture.toLocalFile()), QCryptographicHash::Sha256).toHex();
+    const auto savePath = QDir(profile.filePath(QStringLiteral("saves")))
+                              .absoluteFilePath(QString::fromLatin1(digest) + QStringLiteral(".sav"));
+    QByteArray first(32 * 1024, char(0x5a));
+    first.replace(0, 4, QByteArray::fromHex("0000002a"));
+    QByteArray second(32 * 1024, char(0x3c));
+    second.replace(0, 4, QByteArray::fromHex("00000061"));
+    const auto sra = other.filePath(QStringLiteral("FILL INPUT.SRA"));
+    QVERIFY(write(sra, swapped(first)));
+    // Mupen64Plus-Next keeps every medium in one .srm. SRAM starts at 0x20800.
+    QByteArray srm(0x48800, char(0xff));
+    srm.replace(0x20800, second.size(), swapped(second));
+    const auto combined = other.filePath(QStringLiteral("fill-input.srm"));
+    QVERIFY(write(combined, srm));
+
+    PlayerModel player(profile.path(), {});
+    QVERIFY(player.ready());
+    QQmlApplicationEngine engine;
+    engine.setInitialProperties({{QStringLiteral("player"), QVariant::fromValue(&player)}});
+    engine.loadFromModule(QStringLiteral("Pinch64.Player"), QStringLiteral("Main"));
+    QCOMPARE(engine.rootObjects().size(), 1);
+    auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst());
+    QVERIFY(window);
+    QVERIFY(QTest::qWaitForWindowExposed(window));
+    auto *picker = window->findChild<QObject *>(QStringLiteral("recoveryPicker"));
+    QVERIFY(picker);
+    const auto filters = picker->property("nameFilters").toStringList().join(QLatin1Char(' '));
+    for (const auto *pattern : {"*.eep", "*.sra", "*.fla", "*.srm", "*.SRA"})
+        QVERIFY2(filters.contains(QLatin1String(pattern)), pattern);
+
+    // A save for another board is refused before anything is written.
+    const auto eeprom = other.filePath(QStringLiteral("fill-input.eep"));
+    QVERIFY(write(eeprom, QByteArray(0x800, char(0x11))));
+    QVERIFY(player.recoverSave(fixture, QUrl::fromLocalFile(eeprom)));
+    QTRY_VERIFY(player.recoveryFeedback().startsWith(QStringLiteral("This save doesn’t fit")));
+    QVERIFY(!QFile::exists(savePath));
+
+    // An empty profile takes the converted save without a decision.
+    QVERIFY(player.recoverSave(fixture, QUrl::fromLocalFile(sra)));
+    QTRY_VERIFY(player.recoveryFeedback().startsWith(QStringLiteral("Cartridge save imported")));
+    QCOMPARE(readBytes(savePath), first);
+    QCOMPARE(readBytes(sra), swapped(first));
+
+    // An occupied save names the conversion and keeps the stored save.
+    auto *confirm = window->findChild<QObject *>(QStringLiteral("recoveryConfirmDialog"));
+    auto *replace = item(window, "replaceRecoveryButton");
+    QVERIFY(confirm && replace);
+    QVERIFY(player.recoverSave(fixture, QUrl::fromLocalFile(combined)));
+    QTRY_COMPARE(player.pending(), PlayerModel::ConfirmingRecovery);
+    QTRY_VERIFY(confirm->property("opened").toBool());
+    QVERIFY(player.recoveringForeignSave());
+    const auto *from = item(window, "recoveryConfirmationSource");
+    QVERIFY(from);
+    const auto label = from->property("text").toString();
+    QVERIFY2(label.contains(QStringLiteral("another emulator")), qPrintable(label));
+    QVERIFY(label.contains(QDir::toNativeSeparators(combined)));
+    QTRY_VERIFY(replace->isEnabled());
+    press(replace);
+    QTRY_VERIFY(player.recoveryFeedback().startsWith(QStringLiteral("Cartridge save imported")));
+    QCOMPARE(readBytes(savePath), second);
+    const auto hash = QCryptographicHash::hash(first, QCryptographicHash::Sha256).toHex();
+    QCOMPARE(readBytes(QDir(savePath + QStringLiteral(".previous"))
+                           .filePath(QStringLiteral("pinch64-%1.raw").arg(QString::fromLatin1(hash)))),
+             first);
+    QCOMPARE(readBytes(combined), srm);
 }
 
 void Workflow::endWithExternallyEditedClock()

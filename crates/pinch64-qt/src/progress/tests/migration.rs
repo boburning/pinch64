@@ -1,0 +1,140 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Another emulator's cartridge save through the ordinary recovery path
+//! (#418). Byte orders follow `mupen64plus-core` at `eb403312`: `.eep` is
+//! bytewise, `.sra` holds host-order words (`mem[(addr + i) ^ 3]`), and the
+//! combined `.srm` keeps EEPROM at 0 and SRAM at `0x20800`.
+
+use super::*;
+
+struct Game {
+    _scratch: Scratch,
+    dir: PathBuf,
+    game: PathBuf,
+    profile: PathBuf,
+    image: CartridgeImage,
+    paths: SavePaths,
+}
+
+impl Game {
+    /// `board` is the ED header's save byte: 0x10 for 4 Kbit EEPROM,
+    /// 0x30 for 32 KiB SRAM.
+    fn new(label: &str, board: u8) -> Self {
+        let scratch = scratch(label);
+        let dir = scratch.0.clone();
+        let game = dir.join("game.z64");
+        fs::write(&game, cartridge_bytes(board)).unwrap();
+        let image = open_image(&game);
+        let profile = dir.join("profile");
+        let paths = SavePaths::cartridge(&profile, &image);
+        Self {
+            _scratch: scratch,
+            dir,
+            game,
+            profile,
+            image,
+            paths,
+        }
+    }
+
+    fn source(&self, name: &str, bytes: &[u8]) -> PathBuf {
+        let path = self.dir.join(name);
+        fs::write(&path, bytes).unwrap();
+        path
+    }
+
+    fn recover(&self, source: &Path, confirmed: Option<&Replacement>) -> Result<(), RecoveryError> {
+        recover_cartridge(&self.profile, &self.game, &self.image, source, confirmed)
+    }
+
+    fn cold_save(&self) -> Vec<u8> {
+        let (session, _owner) = boot(
+            &self.game,
+            &self.profile,
+            LaunchHardware::default(),
+            NO_PAKS,
+        )
+        .unwrap();
+        session.save().unwrap().to_vec()
+    }
+}
+
+fn eeprom_record() -> Vec<u8> {
+    let mut eeprom = vec![0xff; 0x200];
+    eeprom[..4].copy_from_slice(&[0x12, 0x34, 0x56, 0x78]);
+    eeprom
+}
+
+#[test]
+fn a_mupen64plus_eeprom_imports_into_an_empty_profile_and_cold_loads() {
+    let game = Game::new("migrate-eep", 0x10);
+    // A 4 Kbit game's .eep can be 0x800 bytes with an erased rest.
+    let mut file = eeprom_record();
+    file.resize(0x800, 0xff);
+    let source = game.source("Game.EEP", &file);
+    game.recover(&source, None).unwrap();
+    assert_eq!(fs::read(&game.paths.data).unwrap(), eeprom_record());
+    assert_eq!(fs::read(&source).unwrap(), file, "source untouched");
+    assert_eq!(game.cold_save(), eeprom_record());
+}
+
+#[test]
+fn an_occupied_save_needs_confirmation_and_keeps_the_previous_generation() {
+    let game = Game::new("migrate-occupied", 0x10);
+    fs::create_dir_all(game.paths.data.parent().unwrap()).unwrap();
+    fs::write(&game.paths.data, [0x25; 0x200]).unwrap();
+    let mut srm = vec![0xff; 0x4_8800];
+    srm[..0x200].copy_from_slice(&eeprom_record());
+    let source = game.source("Game.srm", &srm);
+    let Err(RecoveryError::Confirm(choice)) = game.recover(&source, None) else {
+        panic!("expected an explicit replacement choice");
+    };
+    assert_eq!(fs::read(&game.paths.data).unwrap(), [0x25; 0x200]);
+    game.recover(&source, Some(&choice)).unwrap();
+    assert_eq!(fs::read(&game.paths.data).unwrap(), eeprom_record());
+    let previous = game
+        .paths
+        .data
+        .with_added_extension("previous")
+        .join(pinch64_host::previous_save_name(&[0x25; 0x200]));
+    assert_eq!(fs::read(previous).unwrap(), [0x25; 0x200]);
+    assert_eq!(fs::read(&source).unwrap(), srm);
+    assert_eq!(game.cold_save(), eeprom_record());
+}
+
+#[test]
+fn sram_words_return_to_cartridge_order() {
+    let game = Game::new("migrate-sra", 0x30);
+    let mut sra = vec![0xff; 0x8000];
+    sra[..8].copy_from_slice(&[0x67, 0x45, 0x23, 0x10, 0xef, 0xcd, 0xab, 0x89]);
+    let source = game.source("Game.sra", &sra);
+    game.recover(&source, None).unwrap();
+    let mut expected = vec![0xff; 0x8000];
+    expected[..8].copy_from_slice(&[0x10, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef]);
+    assert_eq!(fs::read(&game.paths.data).unwrap(), expected);
+    assert_eq!(game.cold_save(), expected);
+}
+
+#[test]
+fn a_save_for_another_board_is_refused_without_writing() {
+    let game = Game::new("migrate-refused", 0x10);
+    let mut tail = eeprom_record();
+    tail.resize(0x800, 0xff);
+    tail[0x7ff] = 0;
+    for (name, bytes) in [
+        ("Game.sra", vec![0xff; 0x8000]),
+        ("Game.fla", vec![0xff; 0x2_0000]),
+        ("Game.eep", vec![0xff; 0x400]),
+        ("Game.eep", tail),
+        ("Game.srm", vec![0xff; 0x4_8000]),
+    ] {
+        let source = game.source(name, &bytes);
+        assert_eq!(
+            game.recover(&source, None),
+            Err(RecoveryError::Invalid),
+            "{name}"
+        );
+        assert!(!game.paths.data.exists(), "{name}");
+        assert_eq!(fs::read(&source).unwrap(), bytes);
+    }
+}

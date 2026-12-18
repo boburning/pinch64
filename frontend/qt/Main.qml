@@ -435,8 +435,9 @@ ApplicationWindow {
     FileDialog {
         id: recoveryPicker
         objectName: "recoveryPicker"
-        title: qsTr("Choose a copied .sav or a previous .raw cartridge save")
-        nameFilters: [qsTr("Cartridge saves") + " (*.sav *.raw)"]
+        title: qsTr("Choose a copied .sav, a previous .raw, or a save from Mupen64Plus or RetroArch")
+        // Keep the extensions in step with foreign_profile in progress.rs.
+        nameFilters: [qsTr("Cartridge saves") + " (*.sav *.raw *.eep *.sra *.fla *.srm *.EEP *.SRA *.FLA *.SRM)"]
         onAccepted: recoveryGamePicker.open()
         onRejected: {
             window.focusRestoreTarget = importSaveButton
@@ -770,6 +771,8 @@ ApplicationWindow {
                     Layout.fillWidth: true
                     text: recoveryConfirmDialog.restoringCard
                         ? qsTr("Selected card copy\n%1").arg(window.player.recoverySourcePath)
+                        : window.player.recoveringForeignSave
+                        ? qsTr("Selected save from another emulator, converted for this game\n%1").arg(window.player.recoverySourcePath)
                         : qsTr("Selected save copy\n%1").arg(window.player.recoverySourcePath)
                     textFormat: Text.PlainText
                     color: Theme.text
