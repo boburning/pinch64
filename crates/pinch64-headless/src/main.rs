@@ -184,6 +184,12 @@ enum CartridgeAction {
         #[cfg(feature = "native-cpu")]
         #[arg(long, value_name = "POLICY:N", value_parser = run::parse_cpu_interval)]
         cpu_interval: Option<run::CpuInterval>,
+        /// Report each request's CPU compilation, retirements and wall time
+        /// under `fields[].execution` in JSON output. Times vary between
+        /// runs. Requires --engine native.
+        #[cfg(feature = "native-cpu")]
+        #[arg(long)]
+        cpu_requests: bool,
         /// Report RSP host block work and successful CPU-clocked RSP issues.
         #[cfg(feature = "native-rsp")]
         #[arg(long)]
@@ -439,6 +445,17 @@ fn main() -> ExitCode {
                 #[cfg(feature = "native-cpu")]
                 CartridgeAction::Run {
                     engine: FieldEngine::Reference,
+                    cpu_requests: true,
+                    ..
+                } => Cli::command()
+                    .error(
+                        clap::error::ErrorKind::ArgumentConflict,
+                        "--cpu-requests requires --engine native",
+                    )
+                    .exit(),
+                #[cfg(feature = "native-cpu")]
+                CartridgeAction::Run {
+                    engine: FieldEngine::Reference,
                     require_native_retirement: true,
                     ..
                 } => Cli::command()
@@ -456,6 +473,8 @@ fn main() -> ExitCode {
                     require_native_retirement,
                     #[cfg(feature = "native-cpu")]
                     cpu_interval,
+                    #[cfg(feature = "native-cpu")]
+                    cpu_requests,
                     #[cfg(feature = "native-rsp")]
                     rsp_block_stats,
                     #[cfg(feature = "native-rsp")]
@@ -492,6 +511,8 @@ fn main() -> ExitCode {
                     require_native_retirement,
                     #[cfg(feature = "native-cpu")]
                     cpu_interval,
+                    #[cfg(feature = "native-cpu")]
+                    cpu_requests,
                     #[cfg(feature = "native-rsp")]
                     rsp_block_stats,
                     #[cfg(feature = "native-rsp")]

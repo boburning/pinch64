@@ -919,6 +919,78 @@ fn stopping_cpu_compilation_requires_a_continuation_and_excludes_warmup_credit()
 
 #[cfg(feature = "native-cpu")]
 #[test]
+fn cpu_requests_split_native_work_by_request() {
+    let scratch = Scratch::new("cpu-requests");
+    let rom = scratch.file("green.z64", &green_image());
+    let args = ["--fields", "3", "--engine", "native"];
+    let (plain, mut baseline) = run_json(&rom, &args);
+    assert!(plain.status.success(), "{baseline}");
+    let (split, mut report) = run_json(&rom, &[args.as_slice(), &["--cpu-requests"]].concat());
+    assert!(split.status.success(), "{report}");
+    let total = report["execution"].clone();
+    let keys = [
+        "compiled_regions",
+        "compilation_attempts",
+        "compilation_ns",
+        "native_retired",
+        "reference_retired",
+    ];
+    let requests: Vec<Value> = report["fields"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .map(|field| field.as_object_mut().unwrap().remove("execution").unwrap())
+        .collect();
+    assert_eq!(requests.len(), 3);
+    for request in &requests {
+        assert_eq!(
+            request.as_object().unwrap().len(),
+            keys.len() + 1,
+            "{request}"
+        );
+        assert!(request["elapsed_ns"].as_u64().unwrap() > 0);
+    }
+    // The outer report has no attempt count; the interval's has.
+    for key in keys.iter().filter(|&&key| key != "compilation_attempts") {
+        let sum: u64 = requests.iter().map(|r| r[key].as_u64().unwrap()).sum();
+        assert_eq!(sum, total[key].as_u64().unwrap(), "{key}");
+    }
+    // The fill loop's 76,800 stores run, and compile, in the first request.
+    // The later requests only idle.
+    assert!(requests[0]["compiled_regions"].as_u64().unwrap() > 0);
+    assert!(
+        requests[0]["compilation_attempts"].as_u64().unwrap()
+            >= requests[0]["compiled_regions"].as_u64().unwrap()
+    );
+    assert!(requests[0]["native_retired"].as_u64().unwrap() >= 76_800);
+    for request in &requests[1..] {
+        assert_eq!(request["compilation_attempts"], 0, "{request}");
+    }
+    // The option changes nothing else, apart from compile times.
+    for report in [&mut report, &mut baseline] {
+        report["execution"]
+            .as_object_mut()
+            .unwrap()
+            .remove("compilation_ns");
+    }
+    assert_eq!(report, baseline);
+
+    let output = pinch64(&[
+        "cartridge",
+        "run",
+        "--fields",
+        "1",
+        "--cpu-requests",
+        rom.to_str().unwrap(),
+    ]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("--cpu-requests requires --engine native")
+    );
+}
+
+#[cfg(feature = "native-cpu")]
+#[test]
 fn stopping_cpu_compilation_rejects_reference_or_no_remaining_request() {
     let scratch = Scratch::new("stop-cpu-invalid");
     let rom = scratch.file("idle.z64", &image(&IDLE, &[]));
