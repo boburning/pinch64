@@ -984,7 +984,10 @@ segment) and `external_addresses` it had to be given because they were
 neither cartridge bytes nor written from the range, `rom_bytes` copied,
 `register_mismatches`, `call_register_inputs` (caller-saved values taken
 after calls), `exit_mismatches`, and `words_checked` and `words_matched`:
-fetched words written from the range that the replay reproduced. The
+fetched words written from the range that a replayed store from the same
+PC reproduced. `words_unstored` counts checked words that replay RAM held
+without such a store, such as a zero word or one in a placed code line;
+they are not matches. The
 replay continues past a mismatch with captured values, so `words_matched`
 is evidence only when both mismatch counts are 0 and the step counts agree.
 A replay with `dropped` capture or record entries is not attempted. The

@@ -33,18 +33,20 @@
 //! capture did. A call or departure must then leave at the captured PC.
 //! After an exception the next segment supplies the PC.
 //!
-//! The result compares each word of a recorded fetched line whose store PC
-//! lies in the range with replay RDRAM just before the next segment after
-//! that fetch. Its premises are that RDRAM indexes equal physical addresses,
+//! The result checks each word of a recorded fetched line whose store PC
+//! lies in the range just before the next segment after that fetch. The
+//! word matches only if replay RDRAM holds it and the replay's last CPU
+//! stores to all four of its bytes ran at the same store PC. Bytes that
+//! the replay placed, copied or was given without a store don't count, so
+//! a zero word or one in a placed code line can't match by being there
+//! already. Its premises are that RDRAM indexes equal physical addresses,
 //! that a PI transfer does not land in the middle of a segment, and that no
 //! other device rewrites a byte that the range wrote. A broken premise can
 //! show up as a mismatch; it does not make an unaffected word match.
 //! Exceptions that the replay machine cannot raise, such as interrupts,
 //! only shorten its segments.
 //!
-//! Known limits: replay RAM starts at zero and holds the placed code lines,
-//! so a produced word that is zero or lies in a placed line can match
-//! without a replayed store. The PC after an exception exit is not
+//! Known limits: the PC after an exception exit is not
 //! compared. A held SP memory load is not counted as a retirement, and a
 //! ROM copy that runs past the image is not replayed; both show only as
 //! mismatches.
@@ -262,12 +264,16 @@ pub struct CodeReplay {
     /// Segments whose replay left the range at another PC, retired fewer
     /// instructions than the capture or stopped on an exit it cannot take.
     pub exit_mismatches: u64,
-    /// Fetched words written from inside the range, and how many the replay
-    /// reproduced. The replay continues past a mismatch with the captured
-    /// registers, so this is evidence only when both mismatch counts are 0
-    /// and `replayed_steps` equals `captured_steps`.
+    /// Fetched words written from inside the range, and how many a replayed
+    /// store from the same PC reproduced. The replay continues past a
+    /// mismatch with the captured registers, so this is evidence only when
+    /// both mismatch counts are 0 and `replayed_steps` equals
+    /// `captured_steps`.
     pub words_checked: u64,
     pub words_matched: u64,
+    /// Checked words that replay RDRAM held without such a store, such as a
+    /// zero word or one already in a placed code line. They are not matches.
+    pub words_unstored: u64,
     /// Capture entries not kept because a list was full. A replay with
     /// dropped entries is not attempted.
     pub dropped: u64,
@@ -318,6 +324,9 @@ fn replay(
     }
     let mut machine = Machine::with_ram(VirtualAddress(0), ram);
     machine.cop0 = Some(crate::cop0::Cop0::default());
+    // Tracks which store last wrote each word, so a check can tell a
+    // replayed store from bytes that were already there.
+    machine.enable_code_store_record();
     let range = &capture.range;
     let code_line = |line: &&CodeLine| {
         let start = line.physical.0 | 0x8000_0000;
@@ -330,16 +339,16 @@ fn replay(
         }
     }
     // Fetched words the range wrote, in fetch order.
-    let mut produced: Vec<(GuestTime, usize, [u8; 4])> = lines
+    let mut produced: Vec<(GuestTime, usize, [u8; 4], u32)> = lines
         .iter()
         .flat_map(|line| {
             line.stores
                 .iter()
                 .enumerate()
                 .filter_map(move |(word, pc)| {
-                    pc.filter(|pc| range.contains(pc)).map(|_| {
+                    pc.filter(|pc| range.contains(pc)).map(|pc| {
                         let bytes = line.bytes[4 * word..][..4].try_into().unwrap();
-                        (line.at, line.physical.0 as usize + 4 * word, bytes)
+                        (line.at, line.physical.0 as usize + 4 * word, bytes, pc)
                     })
                 })
         })
@@ -351,8 +360,8 @@ fn replay(
     let mut addresses = std::collections::HashSet::new();
     let mut previous = Exit::Departure;
     for (index, segment) in capture.segments.iter().enumerate() {
-        while let Some((_, address, bytes)) = produced.next_if(|&(at, ..)| at <= segment.at) {
-            check(&machine, address, &bytes, &mut report);
+        while let Some((_, address, bytes, pc)) = produced.next_if(|&(at, ..)| at <= segment.at) {
+            check(&machine, address, bytes, pc, &mut report);
         }
         while let Some((_, ram, cartridge)) = copies.next_if(|(at, ..)| *at <= segment.at) {
             if let Some(bytes) = image.read_bytes(PhysicalAddress(*cartridge), ram.len()) {
@@ -403,8 +412,8 @@ fn replay(
         }
         previous = segment.exit;
     }
-    for (_, address, bytes) in produced {
-        check(&machine, address, &bytes, &mut report);
+    for (_, address, bytes, pc) in produced {
+        check(&machine, address, bytes, pc, &mut report);
     }
     report.external_addresses = addresses.len() as u64;
     report
@@ -436,16 +445,31 @@ fn run_segment(
     Some(machine.cpu.pc.0 as u32)
 }
 
+/// Place bytes without a CPU store, so they explain no checked word.
 fn write(machine: &mut Machine, start: usize, bytes: &[u8]) {
     let end = (start + bytes.len()).min(machine.ram.len());
     if start < end {
         machine.ram[start..end].copy_from_slice(&bytes[..end - start]);
+        if let Some(observer) = machine.code_observer.as_mut() {
+            observer.forget_stores(start..end);
+        }
     }
 }
 
-fn check(machine: &Machine, address: usize, bytes: &[u8; 4], report: &mut CodeReplay) {
+fn check(machine: &Machine, address: usize, bytes: [u8; 4], pc: u32, report: &mut CodeReplay) {
     report.words_checked += 1;
-    report.words_matched += u64::from(machine.ram.get(address..address + 4) == Some(&bytes[..]));
+    if machine.ram.get(address..address + 4) != Some(&bytes[..]) {
+        return;
+    }
+    let stored = machine
+        .code_observer
+        .as_ref()
+        .and_then(|observer| observer.last_store(address));
+    if stored == Some((pc, u32::from_be_bytes(bytes))) {
+        report.words_matched += 1;
+    } else {
+        report.words_unstored += 1;
+    }
 }
 
 #[cfg(test)]
@@ -520,6 +544,36 @@ mod tests {
         // The same capture over other cartridge bytes builds other code.
         let other = replay(&capture, &lines, 0, &image(0xa5), 0x4000);
         assert_eq!((other.words_checked, other.words_matched), (1, 0));
+    }
+
+    #[test]
+    fn a_word_already_in_replay_ram_is_not_a_match() {
+        let (mut capture, mut lines) = capture();
+        // The producer wrote zero, but the replay stops before its store:
+        // zeroed RAM holds the word without a replayed store.
+        lines[1].bytes[..4].fill(0);
+        capture.segments[0].steps = 1;
+        let zero = replay(&capture, &lines, 0, &image(0), 0x4000);
+        assert_eq!(
+            (zero.words_checked, zero.words_matched, zero.words_unstored),
+            (1, 0, 1)
+        );
+        // With the store replayed, the same zero word matches.
+        capture.segments[0].steps = 2;
+        let stored = replay(&capture, &lines, 0, &image(0), 0x4000);
+        assert_eq!((stored.words_matched, stored.words_unstored), (1, 0));
+        // A word of a placed code line that the capture says the range
+        // wrote is there from the start, so it is not a match either.
+        lines[0].stores[1] = Some(CODE + 4);
+        let placed = replay(&capture, &lines, 0, &image(0), 0x4000);
+        assert_eq!(
+            (
+                placed.words_checked,
+                placed.words_matched,
+                placed.words_unstored
+            ),
+            (2, 1, 1)
+        );
     }
 
     #[test]

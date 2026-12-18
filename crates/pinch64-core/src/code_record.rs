@@ -230,6 +230,24 @@ impl CodeObserver {
         });
     }
 
+    /// The PC and value of the last CPU store to the word at physical
+    /// `address`, if stores since the last [`Self::forget_stores`] wrote all
+    /// four of its bytes.
+    pub(crate) fn last_store(&self, address: usize) -> Option<(u32, u32)> {
+        let shadow = self.stores.as_ref()?;
+        let word = address / 4;
+        (shadow.lanes.get(word) == Some(&0xf)).then(|| (shadow.pcs[word], shadow.values[word]))
+    }
+
+    /// Bytes at physical `range` changed without a CPU store, so no store
+    /// explains the words they touch.
+    pub(crate) fn forget_stores(&mut self, range: Range<usize>) {
+        if let Some(shadow) = &mut self.stores {
+            let end = range.end.div_ceil(4).min(shadow.lanes.len());
+            shadow.lanes[(range.start / 4).min(end)..end].fill(0);
+        }
+    }
+
     pub(crate) fn tracks_stores(&self) -> bool {
         self.stores.is_some()
     }

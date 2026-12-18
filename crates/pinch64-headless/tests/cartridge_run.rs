@@ -3750,6 +3750,7 @@ fn code_replay_rebuilds_streamed_code_from_cartridge_bytes() {
     assert!(replay["rom_bytes"].as_u64().unwrap() >= 16, "{replay}");
     assert_eq!(replay["words_checked"], 4, "{replay}");
     assert_eq!(replay["words_matched"], 4, "{replay}");
+    assert_eq!(replay["words_unstored"], 0, "{replay}");
     // The guest itself decoded the blob, so the replay matched real output.
     let line = std::fs::read_to_string(&record)
         .unwrap()

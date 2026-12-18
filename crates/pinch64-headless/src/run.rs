@@ -1165,6 +1165,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                     "exit_mismatches": replay.exit_mismatches,
                     "words_checked": replay.words_checked,
                     "words_matched": replay.words_matched,
+                    "words_unstored": replay.words_unstored,
                     "dropped": replay.dropped,
                 });
             }
