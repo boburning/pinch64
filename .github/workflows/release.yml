@@ -1,9 +1,9 @@
 name: Release
 
 # Publishes a preview pre-release of the Qt player and the libretro cores. The nightly run takes
-# the next `v<version>-preview.<n>` tag for main when main has a commit that no
-# preview has released yet. A manual run releases main with the next preview
-# number. Pushing a `v*` tag releases that tag's commit under its own name.
+# the next `v<version>-preview.<n>` tag for the newest main commit whose
+# Required run passed, when no preview has released it or a later commit yet.
+# A manual run releases that commit with the next preview number. Pushing a `v*` tag releases that tag's commit under its own name.
 # Nothing is published unless every gate below passes on the exact commit.
 # See docs/DEVELOPMENT.md#preview-releases.
 on:
@@ -38,7 +38,7 @@ jobs:
       commit: ${{ steps.plan.outputs.commit }}
       build: ${{ steps.plan.outputs.build }}
     steps:
-      - name: Check out the release commit
+      - name: Check out the release tools
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -51,39 +51,18 @@ jobs:
           REPOSITORY: ${{ github.repository }}
         run: |
           set -euo pipefail
-          commit=$(git rev-parse HEAD)
-          git ls-remote --tags "https://github.com/$REPOSITORY" 'v*' > "$RUNNER_TEMP/tags.txt"
-          python3 -I -B tools/package/release.py plan --event "$EVENT" --ref "$REF" \
-            --commit "$commit" --tags "$RUNNER_TEMP/tags.txt" > "$RUNNER_TEMP/plan.txt"
-          cat "$RUNNER_TEMP/plan.txt"
-          tag=$(sed -n 's/^tag=//p' "$RUNNER_TEMP/plan.txt")
-          build=$(sed -n 's/^build=//p' "$RUNNER_TEMP/plan.txt")
-          {
-            echo "commit=$commit"
-            echo "tag=$tag"
-          } >> "$GITHUB_OUTPUT"
-          if [[ $build != true ]]; then
-            echo "No release: the latest preview already has commit $commit." >> "$GITHUB_STEP_SUMMARY"
-            echo "build=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
           failed=0
           fail() {
             echo "::error::$1"
             echo "- $1" >> "$GITHUB_STEP_SUMMARY"
             failed=1
           }
-          # Gate: the commit is on main.
-          position=$(gh api "repos/$REPOSITORY/compare/$commit...main" --jq .status)
-          if [[ $position != identical && $position != ahead ]]; then
-            fail "Commit $commit is not on main."
-          fi
-          # Gate: Required passed on this commit as pushed to main. A pull
-          # request's run tested its merge ref, not this commit. Wait for a
-          # run that is still going, such as one right after a merge.
+          # The state of Required on commit $1 as pushed to main: success,
+          # running, failed or missing. A pull request's run tested its merge
+          # ref, not the commit, so only main's push runs count.
           required() {
             local runs id suite status conclusion
-            runs=$(gh api "repos/$REPOSITORY/commits/$commit/check-runs?check_name=Required&per_page=100" \
+            runs=$(gh api "repos/$REPOSITORY/commits/$1/check-runs?check_name=Required&per_page=100" \
               --jq '.check_runs[] | select(.app.slug == "github-actions") | "\(.check_suite.id) \(.status) \(.conclusion)"')
             state=missing
             while read -r id status conclusion; do
@@ -95,16 +74,67 @@ jobs:
               elif [[ $state == missing ]]; then state=failed; fi
             done <<< "$runs"
           }
-          # A run may not have started yet right after a merge.
-          for attempt in $(seq 40); do
-            required
-            [[ $state == running || ($state == missing && $attempt -le 5) ]] || break
-            [[ $attempt -lt 40 ]] || break
-            echo "Required is $state on main for $commit (check $attempt)."
-            sleep 60
-          done
-          if [[ $state != success ]]; then
-            fail "Required has not passed on main for $commit ($state). Re-run CI on that commit, then run this workflow again."
+          if [[ $EVENT == push ]]; then
+            # A pushed tag names its commit. Wait for its Required run, which
+            # may not have started yet right after a merge.
+            commit=$(git rev-parse HEAD)
+            for attempt in $(seq 40); do
+              required "$commit"
+              [[ $state == running || ($state == missing && $attempt -le 5) ]] || break
+              [[ $attempt -lt 40 ]] || break
+              echo "Required is $state on main for $commit (check $attempt)."
+              sleep 60
+            done
+            if [[ $state != success ]]; then
+              fail "Required has not passed on main for $commit ($state). Re-run CI on that commit, then push the tag again."
+            fi
+          else
+            # Main moves often and CI cancels superseded runs, so release the
+            # newest of main's recent commits whose Required run passed.
+            commit=
+            for candidate in $(gh api "repos/$REPOSITORY/commits?sha=main&per_page=50" --jq '.[].sha'); do
+              required "$candidate"
+              if [[ $state == success ]]; then commit=$candidate; break; fi
+              echo "Skipping $candidate: Required is $state on main."
+            done
+            if [[ -z $commit ]]; then
+              echo "::error::None of main's latest 50 commits has passed Required; nothing was published."
+              echo "No release: no recent main commit has passed Required." >> "$GITHUB_STEP_SUMMARY"
+              exit 1
+            fi
+          fi
+          git ls-remote --tags "https://github.com/$REPOSITORY" 'v*' > "$RUNNER_TEMP/tags.txt"
+          python3 -I -B tools/package/release.py plan --event "$EVENT" --ref "$REF" \
+            --commit "$commit" --tags "$RUNNER_TEMP/tags.txt" > "$RUNNER_TEMP/plan.txt"
+          cat "$RUNNER_TEMP/plan.txt"
+          tag=$(sed -n 's/^tag=//p' "$RUNNER_TEMP/plan.txt")
+          build=$(sed -n 's/^build=//p' "$RUNNER_TEMP/plan.txt")
+          latest=$(sed -n 's/^latest=//p' "$RUNNER_TEMP/plan.txt")
+          {
+            echo "commit=$commit"
+            echo "tag=$tag"
+          } >> "$GITHUB_OUTPUT"
+          if [[ $build == true && $EVENT != push && -n $latest && $latest != "$commit" ]]; then
+            # Never release a commit older than the latest preview's.
+            newer=$(gh api "repos/$REPOSITORY/compare/$commit...$latest" --jq .status)
+            if [[ $newer == ahead ]]; then
+              if [[ $EVENT == schedule ]]; then
+                build=false
+              else
+                echo "::error::The latest preview has a newer commit than $commit, main's newest with Required passed."
+                exit 1
+              fi
+            fi
+          fi
+          if [[ $build != true ]]; then
+            echo "No release: the latest preview already has commit $commit or a newer one." >> "$GITHUB_STEP_SUMMARY"
+            echo "build=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # Gate: the commit is on main.
+          position=$(gh api "repos/$REPOSITORY/compare/$commit...main" --jq .status)
+          if [[ $position != identical && $position != ahead ]]; then
+            fail "Commit $commit is not on main."
           fi
           # Gate: no open issue is labelled release-blocker.
           blockers=$(gh api "repos/$REPOSITORY/issues?state=open&labels=release-blocker&per_page=100" \

@@ -1222,12 +1222,16 @@ version in `Cargo.toml`. The owner decided this
 
 It also has `SHA256SUMS` over those files.
 
-**Nightly.** At 06:30 UTC the workflow releases `main` with the next preview
-number. It skips the night when the latest preview already has that commit.
+**Nightly.** At 06:30 UTC the workflow releases the newest of `main`'s last 50
+commits whose `Required` push run passed, with the next preview number. CI
+cancels superseded `main` runs and `main` moves often, so this is often not
+the tip. It skips the night when the latest preview already has that commit
+or a later one.
 GitHub turns a schedule off after 60 days without repository activity.
 
 **Manual.** Run the workflow on `main` from the Actions tab
-(`workflow_dispatch`) to release with the next preview number now. Pushing a
+(`workflow_dispatch`) to release that same commit with the next preview
+number now. It fails if the latest preview already has a later commit. Pushing a
 tag such as `v0.1.0-preview.9` releases that tag's commit under the tag's name.
 Other tag names fail. Wait for `Required` on `main` before tagging.
 
@@ -1235,9 +1239,9 @@ Other tag names fail. Wait for `Required` on `main` before tagging.
 exact commit:
 - The commit is on `main`.
 - `Required` passed on it in a `main` push run. A pull request's run tested its
-  merge ref instead. The workflow waits up to 40 minutes for a run in progress.
-  CI cancels superseded `main` runs, so an older commit may first need its CI
-  run again.
+  merge ref instead. For a pushed tag, the workflow waits up to 40 minutes for
+  a run in progress; CI cancels superseded `main` runs, so an older tagged
+  commit may first need its CI run again.
 - No open issue carries `release-blocker`. While one does, every nightly fails
   red on purpose.
 - Both core packages rebuild byte-identically offline from the source archive.

@@ -5,7 +5,8 @@
 `plan` chooses the tag for a release workflow run. A pushed tag must be a
 preview of the workspace version, such as `v0.1.0-preview.4`, and names itself.
 A scheduled or manual run must be on `main` and takes the next preview number,
-such as `v0.1.0-preview.3` after `v0.1.0-preview.2`. A scheduled run is skipped
+such as `v0.1.0-preview.3` after `v0.1.0-preview.2`, for the commit the
+workflow chose. `latest=` names the latest preview's commit. A scheduled run is skipped
 when the latest preview of that version already points at the commit.
 
 `assemble` collects the packages built for one commit into a release folder,
@@ -223,9 +224,12 @@ def main():
                     capture_output=True,
                     text=True,
                 ).stdout
-            tag, build = plan(args.event, args.ref, args.commit, version, remote_tags(listing))
+            tags = remote_tags(listing)
+            tag, build = plan(args.event, args.ref, args.commit, version, tags)
+            found = previews(version, tags)
             print(f"tag={tag}")
             print(f"build={'true' if build else 'false'}")
+            print(f"latest={found[max(found)] if found else ''}")
         else:
             for path in assemble(args.commit, args.tag, args.out, args.inputs):
                 print(path.name)
