@@ -20,7 +20,8 @@ Button {
         id: label
         text: control.text
         font: control.font
-        color: !control.enabled ? Theme.secondary : control.primary ? Theme.actionText : Theme.text
+        color: !control.enabled ? Theme.disabledText : control.primary ? Theme.actionText
+            : control.down ? Theme.selectionText : Theme.text
         verticalAlignment: Text.AlignVCenter
         horizontalAlignment: Text.AlignHCenter
     }

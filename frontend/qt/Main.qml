@@ -116,7 +116,7 @@ ApplicationWindow {
         palette.dark: Theme.secondary
         palette.mid: Theme.controlLine
         palette.highlight: Theme.selection
-        palette.highlightedText: Theme.text
+        palette.highlightedText: Theme.selectionText
         textRole: "label"
         valueRole: "choice"
         background: Rectangle {
@@ -615,7 +615,7 @@ ApplicationWindow {
                     // also makes screen readers read unrelated rows as dialog text.
                     Accessible.ignored: true
                     text: archiveRow.text
-                    color: Theme.text
+                    color: archiveRow.highlighted ? Theme.selectionText : Theme.text
                     font.weight: Font.Medium
                     textFormat: Text.PlainText
                     // Revisions can differ only in the middle of the path.
@@ -1674,7 +1674,7 @@ ApplicationWindow {
                 : qsTr("Starting game…")
             wrapMode: Text.Wrap
             horizontalAlignment: Text.AlignHCenter
-            color: "#f7ecdf"
+            color: Theme.gameNote
             Accessible.role: Accessible.StaticText
             // Announce only the note. A late field hides it without speech.
             function announceMissing() {
