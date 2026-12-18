@@ -1035,11 +1035,29 @@ differ if code enables caching. Placed code, PI buffers and external bytes
 clear store evidence for the bytes they supply. Only inputs applied before
 the check affect it. For example, a capture starting at SC can omit the LL
 that made the store succeed. Its replay may retire SC without writing
-anything. Compare against a capture that includes LL. The output alone
-cannot establish the exact writer PC or store sequence. Replay continues
-past a mismatch with captured values, so require both mismatch counts to be
-0 and the step counts to agree. A replay with `dropped` capture or record
-entries is not attempted. The range must be KSEG0 code that needs no FPU,
+anything. Compare against a capture that includes LL.
+
+A restore ends the current segment. Replay checks earlier fills on their
+own path, even if guest ticks repeat. It starts again with a fresh machine.
+Earlier stores and reservations cannot establish a match for a newly
+recorded word. Even an exact round trip may therefore reduce coverage.
+A pending load from SP memory counts once when it retires. The first
+segment on the new path supplies its entry registers and any pending branch.
+
+On each path replay places the first recorded fills overlapping the range,
+then the first instruction retired at each PC. A cached or pending word
+can retire without a new fill. Each segment also compares a digest of its
+ordered retired PCs and instruction words. If data placed over code makes
+replay run a different instruction, the segment counts toward
+`exit_mismatches` even when the final PC and output agree.
+
+The output alone cannot establish the writer PC or store sequence.
+Replay continues past a mismatch with captured values, so require both
+mismatch counts to be 0 and the step counts to agree. Any `dropped`
+capture or record entries prevent replay, even after a record drain.
+Replay checks only undrained fills since capture began. Restoring a
+different cartridge cancels capture.
+The range must be KSEG0 code that needs no FPU,
 TLB or device other than SP memory byte, halfword and word loads, and the
 capture must start before the range first runs. A segment that accesses an
 SP register or stores to SP memory counts as an exit mismatch.
