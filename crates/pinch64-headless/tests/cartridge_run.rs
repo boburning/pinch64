@@ -3500,7 +3500,7 @@ fn the_code_record_names_the_boot_load_and_the_lines_that_ran() {
                 && line["bytes"].as_str().unwrap().len() == 64
                 && line.get("stores").is_none())
     );
-    // Each distinct line was a change at least once.
+    // Without store attribution, each listed line was a change at least once.
     let changes = json["code_record"]["changes"].as_u64().unwrap();
     assert!(changes >= lines.len() as u64, "{json}");
     assert_eq!(
@@ -3984,6 +3984,8 @@ fn code_replay_out_lists_reproduced_lines_and_code_verify_checks_a_later_run() {
     assert_eq!(report["status"], "accepted", "{report}");
     assert_eq!(report["verified"], 1, "{report}");
     assert_eq!(report["outside_lifetime"], 0, "{report}");
+    // Built once, so its only change had no earlier fill to judge.
+    assert_eq!(report["verified_by_bytes"], 1, "{report}");
     assert_eq!(report["changed"], 0, "{report}");
     assert_eq!(report["record_dropped"], 0, "{report}");
     // The check never changes execution.

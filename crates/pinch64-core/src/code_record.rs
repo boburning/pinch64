@@ -81,9 +81,14 @@ const WORDS: usize = LINE_BYTES / 4;
 /// previous fill of that line, or no fill of the line was seen since
 /// recording began or since the last restore. Unlike [`CodeLine`], a line
 /// that returns to earlier contents is listed again, so the changes of one
-/// line, in order, give the span in which each version was the one filled.
-/// A line can stay valid in the cache after RAM changes, so a version can
-/// run after its bytes in RAM were replaced, until the next change.
+/// line, in order, give the span in which each version was the line's last
+/// fill. A line can stay valid in the cache after RAM changes, so a version
+/// can run after its bytes in RAM were replaced. The span does not show that
+/// the version stayed cached or ran: the cache is indexed by virtual
+/// address, so an alias can hold an older version past the next change,
+/// and a line made valid without a fill is not seen. Both this list and
+/// [`CodeRecord::lines`] count entries past their limit in
+/// [`CodeRecord::dropped`].
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct LineChange {
     /// Guest time of the fill.
@@ -141,7 +146,8 @@ pub struct CodeRecord {
     /// are merged.
     pub reads: Vec<CartridgeRead>,
     /// Events not kept because a list was full: each repeated fill of an
-    /// unkept line counts again.
+    /// unkept line counts again, and one fill can count for both `lines`
+    /// and `changes`.
     pub dropped: u64,
 }
 

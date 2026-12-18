@@ -24,8 +24,8 @@
 //! that overlap. Otherwise it classifies each distinct fetched line version
 //! (line and bytes) of the run as:
 //!
-//! - verified: listed, and each time the run changed the line to it, the
-//!   line's previous fill was a version the file lists it as replacing;
+//! - verified: listed, and each judged change of the line to it replaced
+//!   a version the file lists it as replacing;
 //! - outside lifetime: listed, but the run changed the line to it from a
 //!   version the file never saw it replace;
 //! - changed: its line is listed, but not with these bytes, such as
@@ -33,9 +33,15 @@
 //! - not covered.
 //!
 //! A change with no earlier fill of the line since recording began or the
-//! last restore cannot be judged and is counted apart. The order of changes
-//! on a line is compared, not guest times, which other input can shift, so
-//! lifetime times are informational.
+//! last restore cannot be judged and is counted apart. A version whose
+//! changes were all unjudged is verified by its bytes alone, and is also
+//! counted as such. Each change is judged by the version it replaced:
+//! neither guest times, which other input can shift, nor the sequence or
+//! number of changes are compared, so lifetime times are informational.
+//! A lifetime is the span in which a version was the physical line's last
+//! fill. It does not show that the version stayed in the cache or ran: a
+//! line cached under another virtual alias, or made valid without a fill
+//! (a restore or `CACHE Index Store Tag`), is not seen.
 
 use pinch64_core::{CodeRecord, LineChange};
 use serde::{Deserialize, Serialize};
@@ -290,6 +296,7 @@ pub(super) fn verify(path: &Path, image_sha256: &str, record: &CodeRecord) -> se
     };
     // Changes of the run to a listed version, judged by what they replaced.
     let mut outside = BTreeSet::<(u32, String)>::new();
+    let mut judged_versions = BTreeSet::<(u32, String)>::new();
     let (mut judged, mut unjudged) = (0_u64, 0_u64);
     for change in &record.changes {
         let digest = line_sha256(&change.bytes);
@@ -304,9 +311,11 @@ pub(super) fn verify(path: &Path, image_sha256: &str, record: &CodeRecord) -> se
             continue;
         };
         judged += 1;
+        let version = (change.physical.0, digest);
         if !listed.replaced.contains(&line_sha256(&replaced)) {
-            outside.insert((change.physical.0, digest));
+            outside.insert(version.clone());
         }
+        judged_versions.insert(version);
     }
     // The record can list one version under several store attributions.
     let fetched: BTreeSet<(u32, String)> = record
@@ -314,14 +323,17 @@ pub(super) fn verify(path: &Path, image_sha256: &str, record: &CodeRecord) -> se
         .iter()
         .map(|line| (line.physical.0, line_sha256(&line.bytes)))
         .collect();
-    let (mut verified, mut changed, mut uncovered) = (0_u64, 0_u64, 0_u64);
+    let (mut verified, mut by_bytes, mut out, mut changed, mut uncovered) = (0_u64, 0, 0, 0, 0);
     let mut reused = BTreeMap::<u32, usize>::new();
     for version @ (physical, digest) in &fetched {
         match versions.get(physical) {
             None => uncovered += 1,
             Some(listed) if listed.contains_key(digest) => {
-                if !outside.contains(version) {
+                if outside.contains(version) {
+                    out += 1;
+                } else {
                     verified += 1;
+                    by_bytes += u64::from(!judged_versions.contains(version));
                 }
                 *reused.entry(*physical).or_default() += 1;
             }
@@ -336,7 +348,8 @@ pub(super) fn verify(path: &Path, image_sha256: &str, record: &CodeRecord) -> se
         "fetched_versions": fetched.len(),
         "record_dropped": record.dropped,
         "verified": verified,
-        "outside_lifetime": outside.len(),
+        "verified_by_bytes": by_bytes,
+        "outside_lifetime": out,
         "changed": changed,
         "uncovered": uncovered,
         "changes_judged": judged,
@@ -490,6 +503,7 @@ mod tests {
             let report = verify(&path, IMAGE, &record);
             [
                 "verified",
+                "verified_by_bytes",
                 "outside_lifetime",
                 "changed",
                 "uncovered",
@@ -504,13 +518,15 @@ mod tests {
             change(50, 2, Some(1)),
             change(60, 1, Some(2)),
         ];
-        assert_eq!(run(same), [2, 0, 0, 0, 2, 1]);
+        assert_eq!(run(same), [2, 0, 0, 0, 0, 2, 1]);
+        // A version fetched only once, with nothing before it, is checked by its bytes.
+        assert_eq!(run(vec![change(1, 1, None)]), [1, 1, 0, 0, 0, 0, 1]);
         // B never replaced C, and C is not listed.
         let reordered = vec![change(1, 3, None), change(2, 2, Some(3))];
-        assert_eq!(run(reordered), [0, 1, 1, 0, 1, 0]);
+        assert_eq!(run(reordered), [0, 0, 1, 1, 0, 1, 0]);
         // A change from an unlisted D to A is outside A's lifetimes.
         let from_d = vec![change(1, 4, None), change(2, 1, Some(4))];
-        assert_eq!(run(from_d), [0, 1, 1, 0, 1, 0]);
+        assert_eq!(run(from_d), [0, 0, 1, 1, 0, 1, 0]);
         std::fs::remove_file(&path).unwrap();
     }
 
