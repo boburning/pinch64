@@ -1,7 +1,15 @@
 # Pinch64 Qt player
 
-[M4-09 / #370](https://github.com/boburning/pinch64/issues/370) owns the first
-standalone player. See the [product design and brand handoff](../../docs/FRONTEND.md#product-design-and-brand-sources).
+**Frozen baseline — December 18, 2026.** The maintainer approved the
+[Slint big-bang replacement](../../docs/SLINT_MIGRATION.md) under
+[M4-09 / #370](https://github.com/boburning/pinch64/issues/370). Stop new Qt/QML
+features, bridge/tooling expansion and Qt-only qualification. Checkpoint active
+work and carry reusable Rust changes, fixtures and behavior into the migration.
+The commands and descriptions below document the currently implemented player
+for baseline inspection and porting. Existing builds, CI and published source
+remain until the migration replaces their active consumers; this notice does
+not claim Slint is already implemented. See the
+[product design and brand handoff](../../docs/FRONTEND.md#product-design-and-brand-sources).
 
 ## Build and stage
 

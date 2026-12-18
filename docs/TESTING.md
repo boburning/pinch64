@@ -3495,10 +3495,15 @@ dependency or an upstream emulator's numerical latency target.
 
 ## Frontend integration qualification
 
-Run the [Qt native workflow](../frontend/qt/README.md#build-and-stage) for
-changes to the player. The early evidence uses Qt 6.8.3. The current build
-uses [Qt 6.12.1](../frontend/qt/README.md#build-and-stage). These records use
-a redistributable cartridge fixture with real paraLLEl-RDP.
+The approved [Slint migration](SLINT_MIGRATION.md) owns new frontend work under
+#370; stop new Qt-specific product work. Use its [W4 test plan](SLINT_MIGRATION.md#5-work-packages-and-execution-order)
+and [A01–A20](SLINT_MIGRATION.md#6-final-acceptance-matrix) for replacement evidence.
+The [Qt native workflow](../frontend/qt/README.md#build-and-stage) remains the
+check for the currently implemented Qt path until cutover. Preserve its existing
+gates and useful assertions; do not count its results as Slint qualification.
+The early evidence below uses Qt 6.8.3 and the current baseline uses
+[Qt 6.12.1](../frontend/qt/README.md#build-and-stage), with a redistributable
+cartridge fixture and real paraLLEl-RDP.
 
 | Evidence | Scope |
 | --- | --- |
@@ -3515,16 +3520,16 @@ screen-reader and audio endpoint behavior, and representative presentation
 performance. Android, shipped packages/upgrades, and compatibility claims
 retain their own acceptance.
 
-M4-09 owns the first [D13 integration slice](FRONTEND.md) before broad desktop
-screen work. Use the real renderer/session or a representative redistributable
+M4-09 owns the [Slint integration slice](FRONTEND.md) before porting the remaining
+desktop screens. Use the real renderer/session or a representative redistributable
 fixture, the intended presentation path and an isolated profile. Record the
-candidate, Qt/modules/Rust bridge/native inputs, host/backend, configuration,
+candidate, toolkit/features/native inputs, host/backend, configuration,
 actual operations and remaining gaps. A fixture result does not claim retail
 compatibility, renderer-backed restore or release qualification.
 
 | Boundary | Evidence required for the evaluated slice |
 | --- | --- |
-| Build and deployment | Reproduce setup and build on the scoped authorized environment. Launch a package outside the development environment with its intended runtime/plugins; no user SDK installation. Inspect dependency boundaries so core/headless/libretro do not acquire Qt. Record component licenses, build inputs and platform-specific gaps under M5-05. |
+| Build and deployment | Reproduce setup and build on the scoped authorized environment. Launch a package outside the development environment with its intended resources/runtime; no user SDK installation. Inspect dependency boundaries so core/headless/libretro and player-service tests do not acquire Slint. Record component licenses, build inputs and platform-specific gaps under M5-05. |
 | Graphics and ownership | Show renderer-produced output in the intended game view with a UI overlay. Verify device/queue/image requirements, synchronization, lifetime and resource generations. Exercise resize, fullscreen, hide/return and supported surface recreation. Identify CPU readback/upload or sharing actually used; measure transfers, frame timing, memory and UI contention using the existing player protocol. Do not infer zero-copy or efficient presentation from a visible pixel-buffer demo. |
 | Session, input and audio | Exercise Open/Play/Pause/Return and applicable failure/cancellation with explicit operation completion. Verify one application/window/event owner, SDL pumping where retained, keyboard/controller focus across UI/game/modal transitions, input release and healthy output. Reuse M4-02's multiport/device scenarios and M4-04's audio/pacing evidence instead of a second mapper or clock. Protect progress through shutdown and failed transitions. |
 | Access and automation | Check keyboard/controller navigation, visible focus, text scaling, role/name/state/action semantics and an applicable real assistive path on the claimed host. Use stable semantic/test identifiers and observable completion; avoid coordinate, fixed-sleep, incidental copy or tab-count assertions. Reuse Rust service tests and D20 agent operations, plus a small set of real UI journeys. Service/headless success alone does not qualify visible interaction or screen-reader behavior. |
@@ -3539,12 +3544,14 @@ that work. Existing diagnostics remain usable while a replacement is qualified.
 Use [player measurements](#player-experience-measurement-and-release-budgets)
 and a matched existing host path where applicable; do not invent universal FPS,
 latency, memory or package-size thresholds from toolkit marketing. Classify
-missing capabilities as unverified rather than a passing fallback. Record an
-adopt/narrow/reconsider result under [D13](FRONTEND.md#decision-checkpoint).
+missing capabilities as unverified rather than a passing fallback. Record
+actual acceptance and outstanding checks under [D13](FRONTEND.md#decision-checkpoint);
+the toolkit migration decision is already approved.
 
 Keep most policy/state verification in Rust and UI checks focused on actual
-interaction risk. Qt Quick Test is a candidate for component checks; headless
-component tests do not replace native presentation/lifecycle evidence. Run
+interaction risk. The Slint semantic testing backend has no pixels; its
+development MCP headless route supplies software screenshots. Keep those
+separate from native presentation, input, dialog and device evidence. Run
 affected integration checks when their contracts or dependencies change, and
 release checks for the declared artifact scope. This plan adds no broad CI
 matrix, paid testing service, screenshot-golden suite or new per-PR report.

@@ -970,6 +970,10 @@ The [optional local hooks](../tools/hooks/README.md) can supply local orientatio
 private handoffs and advisory check results. Verify current evidence and ownership
 when resuming. All steps work without these hooks.
 
+For frontend claims, reconcile the [current Slint migration](SLINT_MIGRATION.md#immediate-runner-direction)
+and #370 before resuming: an old Qt claim or build recipe is not current product
+direction. Preserve useful work and record the handoff instead of extending Qt.
+
 1. Inspect current issue/PR state, applicable instructions, repository/remote,
    branch, local changes, and `git worktree list --porcelain`. Establish task
    ownership of paths and processes before reusing them.
