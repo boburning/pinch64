@@ -62,14 +62,19 @@ def load(path):
         validate_notes(data["notes"])
         obj["notes"] = data["notes"]
     for key in ("candidate", "compact_candidate"):
-        if fingerprint(data.get(key)):
+        if key in data:
+            if not fingerprint(data[key]):
+                raise ValueError("Invalid candidate fingerprint")
             obj[key] = data[key]
-    if data.get("last_event") in EVENTS:
-        obj["last_event"] = data["last_event"]
-    if data.get("cancelled") in ("Interrupt", "SessionEnd"):
-        obj["cancelled"] = data["cancelled"]
-    elif obj.get("last_event") in ("Interrupt", "SessionEnd"):
+    for key, allowed in (("last_event", EVENTS), ("cancelled", ("Interrupt", "SessionEnd"))):
+        if key in data:
+            if not isinstance(data[key], str) or data[key] not in allowed:
+                raise ValueError("Invalid lifecycle marker")
+            obj[key] = data[key]
+    if obj.get("last_event") in ("Interrupt", "SessionEnd"):
         obj["cancelled"] = obj["last_event"]
+    if "retired" in data and type(data["retired"]) is not bool:
+        raise ValueError("Invalid retirement marker")
     if data.get("checks") or data.get("wrappers") or data.get("retired"):
         obj["retired"] = True
     activity = data.get("activity", [])
@@ -91,7 +96,8 @@ def load(path):
                 or run.get("status") not in ("running", "finished", "stale", "interrupted")
                 or ("exit_code" in run and (type(run["exit_code"]) is not int
                                              or "ended" not in run))
-                or ("after_cancel" in run and run["after_cancel"] not in ("Interrupt", "SessionEnd"))
+                or ("after_cancel" in run and ("cancelled" not in obj or
+                                               run["after_cancel"] not in ("Interrupt", "SessionEnd")))
                 or (run["status"] == "finished" and "exit_code" not in run)
                 or (run["status"] == "running" and "ended" in run)):
             raise ValueError("Invalid process record")

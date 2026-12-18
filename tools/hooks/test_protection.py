@@ -130,3 +130,14 @@ class Protection(Clone):
                         "git add --dr -A", "git add --renormalize .",
                         "git add $FILES", "cp \"$SAVE\" ordinary", "env git add x.sav"):
             self.assertIn("Uncertain", self.advice(command), command)
+
+    def test_config_override_changes_ignores(self):
+        excludes = self.root.parent / "excludes"
+        excludes.write_text("*.sav\n")
+        self.git("config", "core.excludesFile", str(excludes))
+        (self.root / "synthetic.sav").touch()
+        self.assertFalse(self.advice("git add -A"))
+        args = ["-c", "core.excludesFile=/dev/null", "add", "-A"]
+        self.assertIn("Uncertain", self.advice("git " + " ".join(args)))
+        self.git(*args)
+        self.assertIn("synthetic.sav", self.git("diff", "--cached", "--name-only"))

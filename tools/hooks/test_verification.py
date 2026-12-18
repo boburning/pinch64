@@ -277,3 +277,21 @@ raise TimeoutError()
         self.assertFalse(self.fire("Stop", permission_mode="plan"))
         self.assertFalse(self.fire("Stop", stop_hook_active=True))
         self.assertFalse(self.fire("Stop", turn_id="another"))
+
+    def test_malformed_cancellation_cannot_clear_barrier(self):
+        self.fire("Interrupt")
+        self.finish(self.runner())
+        self.fire("PreCompact")
+        path, = self.root.parent.glob("pinch64-hooks/*/sessions/*/*.json")
+        original = json.loads(path.read_bytes())
+        for marker in (None, "invalid"):
+            obj = original.copy()
+            if marker is None:
+                del obj["cancelled"]
+            else:
+                obj["cancelled"] = marker
+            data = json.dumps(obj)
+            path.write_text(data)
+            self.assertIn("unavailable", str(self.fire("SessionStart", source="resume")))
+            self.manage("checkpoint", "--session", "one", "--show", ok=False)
+            self.assertEqual(path.read_text(), data)

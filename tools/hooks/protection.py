@@ -134,15 +134,17 @@ def simple(repo, cwd, words):
         return None
     if words[0] == "git":
         words = words[1:]
+        configured = False
         while len(words) > 1 and words[0] in ("-C", "-c"):
             if words[0] == "-C":
                 cwd = (cwd / words[1]).resolve()
-            # Never execute proposed Git configuration.
+            else:
+                configured = True  # Never execute proposed Git configuration.
             words = words[2:]
         if words and words[0].startswith("-") and set(words) & {"add", "rm", "mv", "reset", "clean"}:
             return AMBIGUOUS
         if words[:1] == ["add"]:
-            return staging(repo, cwd, words[1:])
+            return AMBIGUOUS if configured else staging(repo, cwd, words[1:])
         if words[:2] == ["worktree", "remove"] and set(words) & {"-f", "--force"}:
             return "Verify ownership and uncommitted changes before forced worktree removal."
         if words[:1] == ["reset"] and "--hard" in words:
