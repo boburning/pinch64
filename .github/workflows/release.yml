@@ -297,6 +297,12 @@ jobs:
               echo "No release: $QT_TAG does not hold exactly the pinned Qt and ICU sources." >> "$GITHUB_STEP_SUMMARY"
               exit 1
             fi
+            # Keep its title and notes current; its files stay as they are.
+            # They are not part of the source, so a failed edit only warns.
+            if ! gh release edit "$QT_TAG" --repo "$REPOSITORY" --title "$QT_TITLE" \
+              --notes-file NOTES.md > /dev/null; then
+              echo "::warning::Could not update the title and notes of $QT_TAG."
+            fi
           elif [[ $error == *"HTTP 404"* ]]; then
             gh release create "$QT_TAG" --repo "$REPOSITORY" --target "$COMMIT" --prerelease \
               --title "$QT_TITLE" --notes-file NOTES.md "${sources[@]}"
