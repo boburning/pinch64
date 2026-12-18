@@ -1112,13 +1112,26 @@ for [#14](https://github.com/boburning/pinch64/issues/14). Native
 rendering is the only qualified scale and nothing changes during play
 ([GRAPHICS_STRATEGY](../../docs/GRAPHICS_STRATEGY.md)), so `mode` is
 `fixed`, `scale` is `1` and `reason` is `only_qualified_setting`. There is
-no Auto mode yet. `limit` is `no_picture_setting_helps` exactly while
+no Auto mode in the first beta
+([D32](../../docs/DECISIONS.md#d32-delivery-boundaries)). `limit` is `no_picture_setting_helps` exactly while
 `sustained_over_budget` is set, otherwise `null`. It inherits that flag's
 scope and hysteresis: it names no CPU, RSP or GPU cause, it can stay set for
 up to five windows after recovery, and it stays `null` for at least three
 windows after each resume. The pause dialog shows the setting. While the
 flag is set, the windowed footer says the game is running below full speed
 and the pause dialog says it was before pausing.
+
+`picture` reports whether the current run has started a VI field, for
+#14's bounded startup. A run begins at open, Restart game or a temporary
+state load. `starting` covers a slow first step such as cold compilation,
+which advances no guest time. Any field ends the wait, including a dark one,
+because the game owns its picture. After 10 seconds of guest time without
+a field the value is `missing` and the play view replaces "Starting game…"
+with a note that the file may not be a working game or may need other
+hardware settings, and that the player can keep waiting or end the session.
+Retail games measured for #14 started their first field within about one
+second of guest time. The session keeps running, and nothing retries or
+changes a setting. Guest time cannot reach the bound early on a slow host.
 
 During a game, the diagnostic report includes the session’s `audio_producer`
 totals. `batches` counts processed guest audio batches. `unavailable_batches`

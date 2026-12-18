@@ -193,6 +193,7 @@ struct PinchView {
     bool copyFailed;
     std::uint64_t fields;
     std::uint64_t guestTicks;
+    std::uint32_t picture;
     std::uint32_t width;
     std::uint32_t height;
     const std::uint8_t *rgba;
