@@ -107,7 +107,7 @@ pub struct ChangeReport {
     pub outcome: &'static str,
 }
 
-fn port_file(text: &str) -> Result<(usize, PathBuf), String> {
+pub(crate) fn port_file(text: &str) -> Result<(usize, PathBuf), String> {
     let (port, file) = text
         .split_once('=')
         .filter(|(_, file)| !file.is_empty())

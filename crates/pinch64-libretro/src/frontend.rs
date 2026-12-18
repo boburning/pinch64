@@ -815,7 +815,7 @@ impl Cartridge {
         game_boy: Option<GameBoyMemory>,
         protect_saves: bool,
     ) -> Self {
-        let mut save_memory = SaveMemory::new(save::Layout::of(session.machine()));
+        let mut save_memory = SaveMemory::new(save::layout_of(session.machine()));
         let clock = session.cartridge_clock().map(|_| ClockMemory::new());
         // Erased boards read all ones, as `SaveMemory::new` starts; publishing
         // keeps save memory equal to the core's blank board whatever it holds.
