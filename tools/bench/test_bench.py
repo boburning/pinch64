@@ -817,5 +817,226 @@ class BenchmarkDiagnostics(unittest.TestCase):
         self.assertEqual(bench.preview({"payload": "x" * 10_000}), "<1 object members>")
 
 
+class PairedBenchmarkSummaries(unittest.TestCase):
+    def run_timed(self, elapsed, *, options=(), builds=("base", "candidate"),
+                  reports=None, output_format="json", fingerprints=None, check_report=None):
+        """Feed authored process times/reports in invocation order through the real CLI."""
+        reports = reports if reports is not None else [report() for _ in elapsed]
+        completed = [SimpleNamespace(returncode=0, stdout=json.dumps(value).encode(), stderr=b"")
+                     for value in reports]
+        clocks = [value for index, seconds in enumerate(elapsed)
+                  for value in (index * 1000, index * 1000 + seconds)]
+        arguments = ["--runs", str(len(elapsed) // len(builds)), "--fields", "2",
+                     "--format", output_format, *options, "probe.z64", *builds]
+        output = io.StringIO()
+        with (patch.object(bench, "executable_sha256",
+                           side_effect=fingerprints or (lambda path: path.name)),
+              patch.object(bench.subprocess, "run", side_effect=completed) as run,
+              patch.object(bench.time, "perf_counter", side_effect=clocks),
+              redirect_stdout(output)):
+            try:
+                bench.main(arguments, check_report=check_report)
+            except SystemExit:
+                self.assertEqual(output.getvalue(), "")
+                raise
+        self.assertEqual(run.call_count, len(elapsed))
+        result = output.getvalue()
+        return (json.loads(result) if output_format == "json" else result), run.call_args_list
+
+    def test_best_improves_while_paired_median_worsens_and_legacy_fields_are_preserved(self):
+        # Invocation order: base, candidate; candidate, base; base, candidate.
+        elapsed = (10, 5, 11, 10, 10, 12)
+        legacy, _ = self.run_timed(elapsed)
+        result, calls = self.run_timed(elapsed, options=("--baseline", "1"))
+        self.assertEqual(set(legacy), {"format", "version", "requested_fields", "completed_requests",
+                                      "completed_vi_fields", "guest_ticks", "halted", "builds"})
+        self.assertEqual(result["version"], 1)
+        self.assertEqual({key: value for key, value in result.items() if key != "paired_comparisons"},
+                         legacy)
+        self.assertEqual(set(legacy["builds"][0]), {
+            "path", "executable_sha256", "requested_engine", "requested_rsp_blocks",
+            "wall_seconds", "execution_samples", "best_wall_seconds", "vi_fields_per_second",
+            "guest_ticks_per_second", "guest_clock_ratio",
+        })
+        self.assertEqual([Path(call.args[0][0]).name for call in calls],
+                         ["base", "candidate", "candidate", "base", "base", "candidate"])
+        self.assertEqual([build["wall_seconds"] for build in result["builds"]],
+                         [[10, 10, 10], [5, 11, 12]])
+        self.assertEqual([build["best_wall_seconds"] for build in result["builds"]], [10, 5])
+        self.assertEqual(result["paired_comparisons"], [{
+            "baseline_build_index": 1, "build_index": 2, "sample_count": 3,
+            "descriptive_only": True,
+            "process_wall": {
+                "change_seconds": {"samples": [-5, 1, 2], "median": 1, "min": -5, "max": 2},
+                "relative_change": {"samples": [-0.5, 0.1, 0.2], "median": 0.1,
+                                    "min": -0.5, "max": 0.2},
+            },
+        }])
+        old_text, _ = self.run_timed(elapsed, output_format="text")
+        text, _ = self.run_timed(elapsed, options=("--baseline", "1"), output_format="text")
+        self.assertNotIn("Paired", old_text)
+        self.assertTrue(text.startswith(old_text))
+        self.assertIn("3 same-round pairs, descriptive only", text)
+        self.assertIn("process wall: median change +1 s; range [-5, +2] s; "
+                      "median relative change +10.00%; range [-50.00%, +20.00%]", text)
+
+    def test_relative_summary_uses_each_round_denominator_and_even_medians(self):
+        changes = bench.paired_elapsed_changes([1, 10, 100], [2, 8, 90])
+        self.assertEqual(changes["change_seconds"],
+                         {"samples": [1, -2, -10], "median": -2, "min": -10, "max": 1})
+        # Dividing either median by median(baseline) would incorrectly give -20%.
+        self.assertEqual(changes["relative_change"],
+                         {"samples": [1, -0.2, -0.1], "median": -0.1, "min": -0.2, "max": 1})
+        changes = bench.paired_elapsed_changes([2, 4], [3, 2])
+        self.assertEqual(changes["change_seconds"]["median"], -0.5)
+        self.assertEqual(changes["relative_change"]["median"], 0)
+
+    def test_second_baseline_pairs_rotated_positions_even_for_one_path_and_different_modes(self):
+        a, b, c = rsp_report(False), native_report(), rsp_report()
+        b.update(rsp_report(False))
+        checked = []
+        result, calls = self.run_timed(
+            (4, 8, 12, 10, 5, 15, 18, 9, 6), builds=("same", "same", "same"),
+            reports=(a, b, c, b, c, a, c, a, b), options=(
+                "--baseline", "2", "--engine", "reference", "--engine", "native",
+                "--engine", "reference", "--rsp-blocks", "off", "--rsp-blocks", "off",
+                "--rsp-blocks", "on",
+            ), check_report=lambda guest, evidence: checked.append((guest, evidence)),
+        )
+        self.assertEqual(len(checked), 9)
+        self.assertEqual([build["wall_seconds"] for build in result["builds"]],
+                         [[4, 15, 9], [8, 10, 6], [12, 5, 18]])
+        self.assertEqual([call.kwargs["env"]["PINCH64_NATIVE_RSP"] for call in calls],
+                         ["0", "0", "1", "0", "1", "0", "1", "0", "0"])
+        first, third = result["paired_comparisons"]
+        self.assertEqual([item["baseline_build_index"] for item in (first, third)], [2, 2])
+        self.assertEqual([item["build_index"] for item in (first, third)], [1, 3])
+        self.assertEqual(first["process_wall"]["change_seconds"],
+                         {"samples": [-4, 5, 3], "median": 3, "min": -4, "max": 5})
+        self.assertEqual(third["process_wall"]["change_seconds"],
+                         {"samples": [4, -5, 12], "median": 4, "min": -5, "max": 12})
+        self.assertEqual(first["process_wall"]["relative_change"],
+                         {"samples": [-0.5, 0.5, 0.5], "median": 0.5, "min": -0.5, "max": 0.5})
+        self.assertEqual(third["process_wall"]["relative_change"],
+                         {"samples": [0.5, -0.5, 2], "median": 0.5, "min": -0.5, "max": 2})
+        for build, expected in zip(result["builds"], (None, b["execution"], None)):
+            self.assertEqual([entry["stats"] for entry in build["execution_samples"]], [expected] * 3)
+
+    def test_single_sample_is_explicitly_descriptive_in_text_and_json(self):
+        options = ("--baseline", "1")
+        result, _ = self.run_timed((8, 6), options=options)
+        pair = result["paired_comparisons"][0]
+        self.assertEqual(pair["sample_count"], 1)
+        self.assertIs(pair["descriptive_only"], True)
+        self.assertEqual(pair["process_wall"], {
+            "change_seconds": {"samples": [-2], "median": -2, "min": -2, "max": -2},
+            "relative_change": {"samples": [-0.25], "median": -0.25, "min": -0.25, "max": -0.25},
+        })
+        text, _ = self.run_timed((8, 6), options=options, output_format="text")
+        self.assertIn("single sample, descriptive only", text)
+        self.assertIn("candidate minus baseline; negative is less time", text)
+        self.assertIn("median relative change -25.00%", text)
+
+    def test_matching_cpu_interval_has_separate_changes_and_retains_raw_evidence(self):
+        options = ("--baseline", "1", "--arg=--engine=native",
+                   "--cpu-interval", "demand:1", "--cpu-interval", "stop:1")
+        reports = [interval_report(policy) for policy in ("demand", "stop", "stop", "demand")]
+        for value, nanoseconds in zip(reports, (20_000_000, 30_000_000, 20_000_000, 40_000_000)):
+            value["execution"]["interval"]["elapsed_ns"] = nanoseconds
+        result, _ = self.run_timed((8, 6, 5, 4), options=options, reports=reports,
+                                   builds=("same", "same"))
+        pair = result["paired_comparisons"][0]
+        self.assertEqual(pair["sample_count"], 2)
+        self.assertEqual(pair["process_wall"]["change_seconds"],
+                         {"samples": [-2, 1], "median": -0.5, "min": -2, "max": 1})
+        span = pair["cpu_interval"]
+        self.assertEqual((span["after_request"], span["baseline_policy"], span["candidate_policy"]),
+                         (1, "demand", "stop"))
+        self.assertAlmostEqual(span["change_seconds"]["median"], -0.005)
+        self.assertAlmostEqual(span["change_seconds"]["min"], -0.02)
+        self.assertAlmostEqual(span["change_seconds"]["max"], 0.01)
+        for actual, expected in zip(span["relative_change"]["samples"], (0.5, -0.5)):
+            self.assertAlmostEqual(actual, expected)
+        self.assertAlmostEqual(span["relative_change"]["median"], 0)
+        self.assertEqual([[entry["stats"]["interval"]["elapsed_ns"] for entry in build["execution_samples"]]
+                          for build in result["builds"]], [[20_000_000, 40_000_000], [30_000_000, 20_000_000]])
+        text, _ = self.run_timed((8, 6, 5, 4), options=options, reports=reports, output_format="text")
+        self.assertIn("CPU interval after request 1 (demand to stop)", text)
+        self.assertIn("process wall: median change -0.5 s", text)
+        self.assertIn("median change -0.005 s", text)
+
+    def test_invalid_baseline_and_incomparable_intervals_fail_before_launch(self):
+        bad_options = [("--baseline", value) for value in ("0", "-1", "3", "1.5", "base")]
+        bad_options.extend(("--baseline", "1", "--arg=--engine=native",
+                            "--cpu-interval", before, "--cpu-interval", after)
+                           for before, after in (("none", "stop:1"), ("demand:1", "none"),
+                                                 ("demand:0", "stop:1")))
+        for options, builds in [*((options, ("base", "candidate")) for options in bad_options),
+                                (("--baseline", "1"), ("base",))]:
+            with (self.subTest(options=options, builds=builds),
+                  patch.object(bench, "executable_sha256") as fingerprint,
+                  patch.object(bench.subprocess, "run") as run,
+                  redirect_stderr(io.StringIO()) as error_output,
+                  redirect_stdout(io.StringIO()) as output, self.assertRaises(SystemExit) as error):
+                bench.main([*options, "probe.z64", *builds])
+            self.assertEqual(error.exception.code, 2)
+            self.assertIn("--baseline", error_output.getvalue())
+            self.assertEqual(output.getvalue(), "")
+            fingerprint.assert_not_called()
+            run.assert_not_called()
+
+    def test_missing_or_inconsistent_cpu_interval_evidence_has_no_paired_summary(self):
+        options = ("--baseline", "1", "--arg=--engine=native",
+                   "--cpu-interval", "demand:1", "--cpu-interval", "stop:1")
+        bad = [report(), native_report()]
+        for change in ({"policy": "demand"}, {"after_request": 0}, {"status": "not_reached"},
+                       {"reference_retired": 9}, {"elapsed_ns": 3_000_000_000}):
+            candidate = interval_report()
+            candidate["execution"]["interval"].update(change)
+            bad.append(candidate)
+        for candidate in bad:
+            with self.subTest(candidate=candidate), self.assertRaises(SystemExit):
+                self.run_timed((1, 1), options=options, reports=(interval_report("demand"), candidate))
+        # Zero is representable in the old raw evidence but cannot support elapsed ratios.
+        for index in (0, 1):
+            reports = [interval_report("demand"), interval_report()]
+            reports[index]["execution"]["interval"]["elapsed_ns"] = 0
+            with self.subTest(zero_index=index), self.assertRaisesRegex(SystemExit, "finite positive"):
+                self.run_timed((1, 1), options=options, reports=reports)
+            result, _ = self.run_timed((1, 1), options=options[2:], reports=reports)
+            self.assertNotIn("paired_comparisons", result)
+
+    def test_invalid_process_times_and_invalid_pairs_fail_without_summary(self):
+        for value in (0, -1, float("nan"), float("inf"), -float("inf")):
+            for index in (0, 1):
+                elapsed = [1, 1]
+                elapsed[index] = value
+                with self.subTest(value=value, index=index), self.assertRaisesRegex(
+                        SystemExit, "process wall time must be finite and positive"):
+                    self.run_timed(elapsed, options=("--baseline", "1"))
+        for before, after in (([], []), ([1], []), ([1], [1, 2]), (None, [1])):
+            with self.subTest(before=before, after=after), self.assertRaisesRegex(ValueError, "count"):
+                bench.paired_elapsed_changes(before, after)
+        for value in (0, -1, float("nan"), float("inf"), True, "1"):
+            for before, after in (([value], [1]), ([1], [value])):
+                with self.subTest(before=before, after=after), self.assertRaisesRegex(ValueError, "finite positive"):
+                    bench.paired_elapsed_changes(before, after)
+        for before, after in (([1e-300], [1e300]), ([1, 1], [1e308, 1e308])):
+            with self.subTest(before=before, after=after), self.assertRaisesRegex(ValueError, "changes must be finite"):
+                bench.paired_elapsed_changes(before, after)
+
+    def test_baseline_selection_preserves_guest_identity_and_rsp_guards(self):
+        changed = report()
+        changed["fields"][1]["audio"]["sha256"] = "3333"
+        with self.assertRaisesRegex(SystemExit, "candidate: cartridge report differs from base"):
+            self.run_timed((1, 1), options=("--baseline", "2"), reports=(report(), changed))
+        with self.assertRaisesRegex(SystemExit, "executable changed"):
+            self.run_timed((1, 1), options=("--baseline", "1"),
+                           fingerprints=("base-hash", "candidate-hash", "base-hash", "changed"))
+        with self.assertRaisesRegex(SystemExit, "rsp_blocks.enabled disagrees"):
+            self.run_timed((1, 1), options=("--baseline", "1", "--rsp-blocks", "off", "--rsp-blocks", "on"),
+                           reports=(rsp_report(False), rsp_report(False)))
+
+
 if __name__ == "__main__":
     unittest.main()
