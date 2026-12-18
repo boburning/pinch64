@@ -1532,6 +1532,17 @@ public:
         qGuiApp->installNativeEventFilter(this);
     }
 
+    // While a screen reader listens, Qt's AT-SPI bridge delivers a copy
+    // of each key event without the X timestamp. Use the latest native
+    // event's time for that key instead. Callers check the keycode.
+    quint32 eventTime(const QKeyEvent &event) const
+    {
+        if (event.timestamp())
+            return quint32(event.timestamp());
+        const auto scan = event.nativeScanCode();
+        return event.type() == QEvent::KeyPress ? m_nativePress[scan] : m_nativeRelease[scan];
+    }
+
     bool stalePress(const QKeyEvent &event)
     {
         const auto scan = event.nativeScanCode();
@@ -1540,10 +1551,10 @@ public:
         const auto first = m_firstPress.constFind(scan);
         if (first == m_firstPress.cend())
             return true;
-        // Qt forwards the X timestamp and state. Compare in the wrapping
-        // X clock and distinguish e.g. X from Shift+X in the same ms.
-        // A shortcut or input method may have consumed the first press.
-        const auto elapsed = quint32(event.timestamp()) - first->time;
+        // Compare in the wrapping X clock and distinguish e.g. X from
+        // Shift+X in the same ms. A shortcut or input method may have
+        // consumed the first press.
+        const auto elapsed = eventTime(event) - first->time;
         if (elapsed > 0x7fff'ffff || (!elapsed && event.nativeModifiers() != first->state))
             return true;
         m_stale.reset(scan);
@@ -1565,7 +1576,7 @@ public:
 
         // X11 repeats are release/press pairs with the same timestamp.
         // Qt can miss the pair when the press isn't queued yet.
-        const auto time = quint32(key->timestamp());
+        const auto time = eventTime(*key);
         const bool enter = key->key() == Qt::Key_Return || key->key() == Qt::Key_Enter;
         if (pressed) {
             const bool repeat = scan == m_releaseScan && time == m_releaseTime;
@@ -1603,15 +1614,23 @@ public:
         if (type != "xcb_generic_event_t")
             return false;
         const auto kind = *static_cast<const quint8 *>(message) & 0x7f;
-        if (kind != XCB_FOCUS_OUT && kind != XCB_KEY_PRESS)
+        if (kind != XCB_FOCUS_OUT && kind != XCB_KEY_PRESS && kind != XCB_KEY_RELEASE)
             return false;
         m_xcb = true;
         const auto *window = m_view->window();
         if (!window || !window->handle())
             return false;
-        if (kind == XCB_KEY_PRESS) {
+        if (kind != XCB_FOCUS_OUT) {
+            // Key press and release events share one layout.
             const auto *key = static_cast<const xcb_key_press_event_t *>(message);
-            if (key->event == window->winId() && m_stale[key->detail])
+            if (key->event != window->winId())
+                return false;
+            if (kind == XCB_KEY_RELEASE) {
+                m_nativeRelease[key->detail] = key->time;
+                return false;
+            }
+            m_nativePress[key->detail] = key->time;
+            if (m_stale[key->detail])
                 m_firstPress.tryEmplace(key->detail, Press{key->time, key->state});
             return false;
         }
@@ -1663,6 +1682,9 @@ private:
     quint32 m_releaseTime = 0;
     std::bitset<256> m_stale;
     QHash<quint32, Press> m_firstPress;
+    // The latest native time of each X keycode's press and release.
+    std::array<quint32, 256> m_nativePress{};
+    std::array<quint32, 256> m_nativeRelease{};
 };
 #endif
 
