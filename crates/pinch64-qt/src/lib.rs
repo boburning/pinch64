@@ -597,15 +597,37 @@ enum CardImport {
     Storage,
     Unconfirmed,
     Cartridge,
+    /// Another emulator's file held several cards: `numbers` gives each
+    /// controller's new card, or zero.
+    Several,
+    Empty,
 }
 
+/// A 32 KiB card goes to `numbers[0]`. From a file with a card for each
+/// controller, `numbers` gives the cards copied by controller, also when
+/// a later card fails.
 #[unsafe(no_mangle)]
-unsafe extern "C" fn pinch_import_card(profile: Text, source: Text, number: &mut u8) -> CardImport {
+unsafe extern "C" fn pinch_import_card(
+    profile: Text,
+    source: Text,
+    numbers: &mut [u8; 4],
+) -> CardImport {
     let (Some(profile), Some(source)) = (unsafe { profile.path() }, unsafe { source.path() })
     else {
         return CardImport::Invalid;
     };
-    card_result(progress::import_card(&profile, &source), number)
+    *numbers = [0; 4];
+    let single = std::fs::symlink_metadata(&source)
+        .is_ok_and(|m| m.len() == pinch64_core::CONTROLLER_PAK_BYTES as u64);
+    if single {
+        return card_result(progress::import_card(&profile, &source), &mut numbers[0]);
+    }
+    let (copied, result) = progress::import_foreign_cards(&profile, &source);
+    *numbers = copied.map(|card| card.unwrap_or(0));
+    match result {
+        Ok(()) => CardImport::Several,
+        Err(error) => card_result(Err(error), &mut 0),
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -631,5 +653,6 @@ fn card_result(result: Result<u8, progress::ImportError>, number: &mut u8) -> Ca
             *number = card;
             CardImport::Unconfirmed
         }
+        Err(ImportError::Empty) => CardImport::Empty,
     }
 }

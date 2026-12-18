@@ -124,7 +124,7 @@ fn a_save_for_another_board_is_refused_without_writing() {
     for (name, bytes) in [
         ("Game.sra", vec![0xff; 0x8000]),
         ("Game.fla", vec![0xff; 0x2_0000]),
-        ("Game.eep", vec![0xff; 0x400]),
+        ("Game.eep", vec![0xff; 0x801]),
         ("Game.eep", tail),
         ("Game.srm", vec![0xff; 0x4_8000]),
     ] {
@@ -137,4 +137,100 @@ fn a_save_for_another_board_is_refused_without_writing() {
         assert!(!game.paths.data.exists(), "{name}");
         assert_eq!(fs::read(&source).unwrap(), bytes);
     }
+}
+
+/// Project64 (`Project64-core` at `0cb25d11`) writes SRAM in the same word
+/// order but only as far as the game wrote, and EEPROM one 8-byte line at
+/// a time. The player reads the rest as erased.
+#[test]
+fn a_short_project64_save_imports_with_an_erased_rest() {
+    let game = Game::new("migrate-pj64-sra", 0x30);
+    let source = game.source(
+        "GAME.sra",
+        &[0x67, 0x45, 0x23, 0x10, 0xef, 0xcd, 0xab, 0x89],
+    );
+    game.recover(&source, None).unwrap();
+    let mut expected = vec![0xff; 0x8000];
+    expected[..8].copy_from_slice(&[0x10, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef]);
+    assert_eq!(fs::read(&game.paths.data).unwrap(), expected);
+    assert_eq!(game.cold_save(), expected);
+
+    let game = Game::new("migrate-pj64-eep", 0x10);
+    let source = game.source("GAME.eep", &eeprom_record()[..8]);
+    game.recover(&source, None).unwrap();
+    assert_eq!(fs::read(&game.paths.data).unwrap(), eeprom_record());
+}
+
+/// A Project64 `.mpk` is one card, so the card import takes it as is.
+#[test]
+fn a_project64_card_imports_to_a_free_slot() {
+    let game = Game::new("migrate-pj64-mpk", 0x10);
+    let card = pinch64_host::new_controller_pak(9);
+    let source = game.source("GAME_Cont_2.mpk", card.as_slice());
+    assert_eq!(import_card(&game.profile, &source), Ok(1));
+    assert_eq!(
+        fs::read(SavePaths::pak(&game.profile, 0).data).unwrap(),
+        card.as_slice()
+    );
+}
+
+/// Mupen64Plus formats all four cards in its `.mpk`; RetroArch's combined
+/// `.srm` keeps four cards at `0x800`. Only cards with saves are copied.
+#[test]
+fn cards_with_saves_import_from_a_four_card_file() {
+    let game = Game::new("migrate-mpk", 0x10);
+    let empty = pinch64_host::new_controller_pak(1);
+    let mut saved = pinch64_host::new_controller_pak(2);
+    // One note of one page, game code "NTEA", at the first data page.
+    saved[0x300..0x308].copy_from_slice(b"NTEA01\x00\x05");
+    saved[0x308] = 2;
+    let table = |card: &mut [u8], offset: usize| {
+        card[offset + 10..offset + 12].copy_from_slice(&[0, 1]);
+        let sum = card[offset + 10..offset + 0x100]
+            .iter()
+            .skip(1)
+            .step_by(2)
+            .fold(0u8, |sum, &b| sum.wrapping_add(b));
+        card[offset + 1] = sum;
+    };
+    table(&mut saved[..], 0x100);
+    table(&mut saved[..], 0x200);
+    assert!(
+        pinch64_host::pak_directory(&saved).1[0].blocks != 0,
+        "the authored note is valid"
+    );
+    let mut mpk = Vec::new();
+    for card in [&empty, &saved, &empty, &saved] {
+        mpk.extend_from_slice(card.as_slice());
+    }
+    let source = game.source("Game.mpk", &mpk);
+    let (copied, result) = import_foreign_cards(&game.profile, &source);
+    assert_eq!(result, Ok(()));
+    assert_eq!(copied, [None, Some(1), None, Some(2)]);
+    for card in 0..2 {
+        assert_eq!(
+            fs::read(SavePaths::pak(&game.profile, card).data).unwrap(),
+            saved.as_slice()
+        );
+    }
+    assert_eq!(fs::read(&source).unwrap(), mpk, "source untouched");
+
+    let mut srm = vec![0xff; 0x4_8800];
+    srm[0x800..0x2_0800].fill(0);
+    srm[0x800..0x8800].copy_from_slice(saved.as_slice());
+    let source = game.source("Game.srm", &srm);
+    let (copied, result) = import_foreign_cards(&game.profile, &source);
+    assert_eq!(result, Ok(()));
+    assert_eq!(copied, [Some(3), None, None, None]);
+
+    let blank = game.source("Blank.mpk", &[0; 0x2_0000]);
+    assert_eq!(
+        import_foreign_cards(&game.profile, &blank),
+        ([None; PORTS], Err(ImportError::Empty))
+    );
+    let fla = game.source("Game.fla", &[0; 0x2_0000]);
+    assert_eq!(
+        import_foreign_cards(&game.profile, &fla),
+        ([None; PORTS], Err(ImportError::Invalid))
+    );
 }

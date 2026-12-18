@@ -933,14 +933,20 @@ stays on Home. Open the game normally after a successful import. Import
 cards separately.
 
 The same action imports a save from Mupen64Plus or a frontend built on
-it, such as RMG: select its `.eep`, `.sra` or `.fla`. From RetroArch's
+it, such as RMG, or from Project64: select its `.eep`, `.sra` or `.fla`.
+Project64 writes only what the game saved, so its files can be shorter;
+the player reads the rest as erased, as Project64 does. From RetroArch's
 Mupen64Plus-Next or ParaLLEl-N64 core, select the `.srm`. The player
 converts the file for the chosen game and checks that it holds that
 game's save type and size. It refuses a file for another save type, and
 a 4 Kbit game's `.eep` whose second half is not erased. It does not need
 a receipt and cannot tell which game wrote the file, so choose the game
-it came from. The selected file stays unchanged. Controller Paks in a
-`.mpk` or `.srm` are not imported here yet.
+it came from. The selected file stays unchanged. Import a Project64
+`<game>_Cont_<N>.mpk`, which holds one card, with **Import card to free
+slot…**. The same action takes a Mupen64Plus `.mpk` or a RetroArch
+`.srm`, which hold a card for each controller. It copies each card with
+saves to its own free slot and names the controller it came from. Blank
+cards, and formatted cards with no notes, stay out.
 
 Import checks the expected size and canonical game digest. For a completed
 copy it checks the save filename and completion receipt. Older copies with

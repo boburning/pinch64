@@ -14,6 +14,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QKeyEvent>
+#include <QLocale>
 #include <QMetaEnum>
 #include <QMimeData>
 #include <QQuickWindow>
@@ -760,7 +761,7 @@ QString PlayerModel::recoveryFeedback() const
     case Imported: return tr("Cartridge save imported. Open the game to continue. Controller Paks are imported separately.");
     case InvalidCopy:
         if (recoveringForeignSave())
-            return tr("This save doesn’t fit the chosen game. Choose the game it came from. A Mupen64Plus .eep, .sra or .fla, or a RetroArch .srm, must hold the save type this game uses.");
+            return tr("This save doesn’t fit the chosen game. Choose the game it came from. A Mupen64Plus or Project64 .eep, .sra or .fla, or a RetroArch .srm, must hold the save type this game uses.");
         return tr("Choose the matching game and an unchanged save. Keep the .sav with complete.sha256 or the older complete file or the .raw in its original .sav.previous folder.");
     case Occupied:
         return tr("This game already has a file or folder at the save location. Close all players first. "
@@ -828,9 +829,23 @@ QString PlayerModel::importCard(const QUrl &source)
         return tr("End the game before importing a card.");
     if (!source.isLocalFile() || !source.host().isEmpty())
         return tr("Choose a local Controller Pak file.");
-    std::uint8_t number = 0;
+    std::uint8_t numbers[4] = {};
     const auto path = source.toLocalFile().toUtf8();
-    switch (pinch_import_card(borrowed(m_profile.toUtf8()), borrowed(path), &number)) {
+    const auto result = pinch_import_card(borrowed(m_profile.toUtf8()), borrowed(path), &numbers);
+    // A Mupen64Plus .mpk or RetroArch .srm has a card per controller.
+    QStringList copied;
+    if (result != PinchCardImport::Imported) {
+        for (int port = 0; port < 4; ++port) {
+            if (numbers[port] != 0)
+                copied << tr("controller %1’s card to card %2").arg(port + 1).arg(int(numbers[port]));
+        }
+    }
+    const QString list = QLocale().createSeparatedList(copied);
+    const QString done = copied.isEmpty() ? QString() : tr("Copied %1. ").arg(list);
+    const std::uint8_t number = numbers[0];
+    switch (result) {
+    case PinchCardImport::Several:
+        return tr("Copied %1. To assign a card, choose Open paused, then Paks.").arg(list);
     case PinchCardImport::Imported:
         if (number == GameCard)
             return tr("Restored this game’s card. Reopen with Auto on controller 1.");
@@ -838,17 +853,21 @@ QString PlayerModel::importCard(const QUrl &source)
     case PinchCardImport::Cartridge:
         return tr("This looks like a cartridge save. Choose Import cartridge save… for a recovery copy, or select a Controller Pak file.");
     case PinchCardImport::Invalid:
-        return tr("Choose a separate 32 KiB raw Controller Pak file. Keep recovery files unchanged in their original folders. Check read access to the file and profile.");
+        return tr("Choose a separate 32 KiB raw Controller Pak file, a Mupen64Plus .mpk or a RetroArch .srm. Keep recovery files unchanged in their original folders. Check read access to the file and profile.");
+    case PinchCardImport::Empty:
+        return tr("The file’s Controller Paks hold no saves, so nothing was copied.");
     case PinchCardImport::Full:
-        return tr("No unused card is available. Close other sessions or use another profile.");
+        return done + tr("No unused card is available. Close other sessions or use another profile.");
     case PinchCardImport::Unconfirmed:
         if (number == GameCard)
             return tr("Restored this game’s card, but saving couldn’t be confirmed. Check the profile before trying again.");
+        if (!copied.isEmpty())
+            return tr("Copied %1, but saving the last card couldn’t be confirmed. Check the profile before trying again.").arg(list);
         return tr("Copied to card %1, but saving couldn’t be confirmed. Check the profile before trying again.").arg(int(number));
     case PinchCardImport::Storage:
         break;
     }
-    return tr("Couldn’t import the card. Check profile space, permissions and hard link support.");
+    return done + tr("Couldn’t import the card. Check profile space, permissions and hard link support.");
 }
 
 QString PlayerModel::saveSetup()
