@@ -97,17 +97,17 @@ def audio_frames(audio):
     return audio["frames"]
 
 
-def check_case(report, execution, image, args):
-    """Narrow bench.py to complete v2 reports from the selected paths."""
+def check_summary(report, image, expansion, renderer, requests):
+    """Validate the boot, audio and save evidence shared by sweeps and poll replays."""
     audio = report.get("audio")
     if (report.get("cartridge_sha256") != image
-            or report.get("expansion_pak") is not args.expansion_pak
+            or report.get("expansion_pak") is not expansion
             or report.get("halt", True) is not None
-            or report.get("renderer", True) != args.renderer
+            or report.get("renderer", True) != renderer
             or "eeprom_activity" not in report or "save" not in report
             or not isinstance(audio, dict) or audio.get("incomplete") is not False
             or type(audio.get("frames")) is not int or audio["frames"] < 0
-            or not isinstance(report.get("fields"), list) or len(report["fields"]) != args.fields):
+            or not isinstance(report.get("fields"), list) or len(report["fields"]) != requests):
         raise ValueError("incomplete or unexpected cartridge observations")
     digests = [report.get("input_sha256"), report.get("state_digest"), audio.get("pcm_sha256")]
     save, eeprom = report["save"], report["eeprom_activity"]
@@ -127,6 +127,11 @@ def check_case(report, execution, image, args):
     for digest in digests:
         if not isinstance(digest, str) or not re.fullmatch("[0-9a-f]{64}", digest):
             raise ValueError("missing or invalid digest")
+
+
+def check_case(report, execution, image, args):
+    """Narrow bench.py to complete v2 reports from the selected paths."""
+    check_summary(report, image, args.expansion_pak, args.renderer, args.fields)
     rendered = False
     start = frames = 0
     for field in report["fields"]:
@@ -147,7 +152,7 @@ def check_case(report, execution, image, args):
                     or not re.fullmatch("[0-9a-f]{64}", scanout["rgb_sha256"])):
                 raise ValueError("unexpected or invalid scanout")
             rendered = True
-    if frames != audio["frames"]:
+    if frames != report["audio"]["frames"]:
         raise ValueError("inconsistent total audio frames")
     if args.renderer and not rendered:
         raise ValueError("no rendered output")

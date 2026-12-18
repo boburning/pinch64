@@ -14,6 +14,7 @@ from unittest.mock import patch
 spec = importlib.util.spec_from_file_location("sm64_m64", Path(__file__).with_name("sm64_m64.py"))
 probe = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(probe)
+replay = probe.replay
 
 ZERO = bytes(4)
 START = b"\x10\0\0\0"
@@ -77,7 +78,8 @@ class OpeningTest(unittest.TestCase):
         run["input"] = dict(source="poll_script", script_sha256=sha(poll), consumed=137, error=None)
 
         def check(value):
-            return probe.delivered(value, probe.observations(value), SAMPLES)
+            return replay.delivered(value, replay.observations(value, probe.boot()), SAMPLES,
+                                    probe.boot(), {117: "start_request"})
 
         result = check(run)
         self.assertEqual(result["start_request"], 117)
@@ -91,7 +93,7 @@ class OpeningTest(unittest.TestCase):
             b"\x01" + state + bytes(15) for state in [ZERO] * 116 + [START, ZERO] + SAMPLES[118:]))
         self.assertEqual(check(shifted)["received_sha256"], result["received_sha256"])
         with self.assertRaisesRegex(ValueError, "request 116"):
-            probe.compare_fields(run, shifted, 137)
+            replay.compare_fields(run, shifted, 137)
 
         for change in (dict(consumed=136), dict(error="refused"), dict(script_sha256="wrong")):
             with self.assertRaises(ValueError):
@@ -122,7 +124,45 @@ class OpeningTest(unittest.TestCase):
             else:
                 del poll["first"]
             with self.assertRaises(ValueError):
-                probe.delivered(run, probe.observations(run), SAMPLES)
+                replay.delivered(run, replay.observations(run, probe.boot()), SAMPLES,
+                                 probe.boot(), {})
+
+    def test_neutral_stretch_can_hide_two_different_timing_regressions(self):
+        # Authored example with the historical discrepancy indices. Both
+        # consume 174 words. The early tick change precedes a missing poll.
+        a = b"\x80\0\0\0"
+        samples = [ZERO] * 117 + [START] + [ZERO] * 17 + [a] + [ZERO] * 39
+        script = (f"poll-input-v1\nprogram {probe.GAME}\nstart boot\n"
+                  "117 0x1000 0 0\n118 0x0000 0 0\n135 0x8000 0 0\n136 0x0000 0 0\nend 175\n")
+        offered = [ZERO] * 640
+        offered[117:482] = [START] * 365
+        offered[499] = a
+        original, shifted = report(), report()
+        for run in (original, shifted):
+            fields = []
+            for i in range(640):
+                poll = None
+                if i < 117 or 481 <= i <= 537:
+                    poll = dict(count=1, guest_ticks=i * 10 + 5, bytes=list(offered[i]))
+                fields.append(dict(index=i + 1, ticks=i * 10 + 10, outcome="field",
+                                   polls=[poll, None, None, None]))
+            run.update(requested_fields=640, fields=fields,
+                       input=dict(source="poll_script", consumed=174, error=None,
+                                  script_sha256=sha(script.encode())),
+                       input_sha256=sha(b"".join(b"\1" + w + bytes(15) for w in offered)))
+        fields = shifted["fields"]
+        fields[483]["polls"][0]["guest_ticks"] += 1
+        fields[519]["polls"][0] = None
+        fields[538]["polls"][0] = dict(count=1, guest_ticks=5385, bytes=list(ZERO))
+        for run in (original, shifted):
+            actual = replay.observations(run, probe.boot())
+            result = replay.delivered(run, actual, samples, probe.boot(), {})
+            self.assertEqual(result["received_sha256"], sha(b"".join(samples[:174])))
+        with self.assertRaisesRegex(ValueError, "request 483: changed polls"):
+            replay.compare_fields(original, shifted, 640)
+        fields[483]["polls"][0]["guest_ticks"] -= 1
+        with self.assertRaisesRegex(ValueError, "request 519: changed polls"):
+            replay.compare_fields(original, shifted, 640)
 
     def test_matching_images_or_stale_output_do_not_qualify_control(self):
         a, b = report(SCRIPT), report(CONTROL)
@@ -132,19 +172,19 @@ class OpeningTest(unittest.TestCase):
             run["scanout_written"] = True
             run["fields"][-1]["scanout"] = dict(
                 capture_stage="renderer_scanout", width=1, height=1, rgb_sha256=sha(b"abc"))
-            self.assertEqual(probe.final_image(run, image), sha(b"abc"))
+            self.assertEqual(replay.final_image(run, image), sha(b"abc"))
         with self.assertRaisesRegex(ValueError, "inconclusive"):
-            probe.check_control(a, b, 117)
+            replay.check_control(a, b, 117)
         b["fields"][-1]["scanout"]["rgb_sha256"] = sha(b"xyz")
-        probe.check_control(a, b, 117)
+        replay.check_control(a, b, 117)
         with self.assertRaisesRegex(ValueError, "image differs"):
-            probe.final_image(b, image)
+            replay.final_image(b, image)
         b["fields"][117]["polls"][0]["guest_ticks"] -= 1
         with self.assertRaisesRegex(ValueError, "matched timing"):
-            probe.check_control(a, b, 117)
+            replay.check_control(a, b, 117)
         a["fields"][-1]["scanout"] = None
         with self.assertRaisesRegex(ValueError, "missing final"):
-            probe.final_image(a, image)
+            replay.final_image(a, image)
 
     def test_pin_includes_tail(self):
         path = self.root / "movie"
@@ -179,20 +219,20 @@ class OpeningTest(unittest.TestCase):
         path = self.root / "duplicate"
         path.write_text('{"polls": null, "polls": []}', encoding="ascii")
         with self.assertRaisesRegex(ValueError, "duplicate"):
-            probe.load_run(path)
+            replay.load_run(path, probe.boot())
 
     def test_incomplete_evidence(self):
         for changes in ({"halt": {}}, {"requested_fields": 140}, {"cartridge_sha256": "wrong"},
                         {"save": {}}, {"paks": []}, {"renderer": None}):
             with self.subTest(changes=changes), self.assertRaises(ValueError):
-                probe.observations(dict(report(), **changes))
+                replay.observations(dict(report(), **changes), probe.boot())
         for poll in (dict(guest_ticks=1, bytes=list(ZERO)), dict(count=1, guest_ticks=1, bytes=[0]),
                      dict(count=3, guest_ticks=2, bytes=list(ZERO),
                           first=dict(guest_ticks=1, bytes=list(ZERO)))):
             run = report()
             run["fields"][0]["polls"][0] = poll
             with self.assertRaises(ValueError):
-                probe.observations(run)
+                replay.observations(run, probe.boot())
 
     def test_control_may_diverge_after_press(self):
         negative = report(CONTROL)
@@ -262,7 +302,10 @@ class CastleTest(unittest.TestCase):
         offered = words[:1] + words[2:1611] + [words[1611]] * 1905
         offered += [word for word in words[1612:1774] for _ in range(2)] + [words[1774]]
         run = report()
-        run.update(requested_fields=3840, fields=[], scanout_written=True,
+        run["save"].update(busy=False, changed=False, final_sha256=sha(b"\xff" * 512))
+        run.update(requested_fields=3840, fields=[], scanout_written=True, save_written=False,
+                   state_digest=sha(b"state"), audio=dict(frames=0, incomplete=False, pcm_sha256=sha(b"")),
+                   eeprom_activity=dict(reads_busy=0, writes_busy=0, writes_accepted=0),
                    input=dict(source="poll_script", consumed=1774, error=None,
                               script_sha256=sha(script.read_bytes())),
                    input_sha256=sha(b"".join(b"\x01" + w + bytes(15) for w in offered)))
@@ -277,7 +320,7 @@ class CastleTest(unittest.TestCase):
             rgb = b"abc" if centered or i < 3584 else b"xyz"
             shot = dict(capture_stage="renderer_scanout", width=1, height=1, rgb_sha256=sha(rgb))
             run["fields"].append(dict(index=i + 1, ticks=end, outcome="field",
-                                      polls=[poll, None, None, None], scanout=shot))
+                                      polls=[poll, None, None, None], scanout=shot, audio=None))
         image.write_bytes(b"P6\n1 1\n255\n" + rgb)
         self.edit(image.stem, run)
         stdout.write(json.dumps(run).encode())
@@ -288,7 +331,7 @@ class CastleTest(unittest.TestCase):
         args = SimpleNamespace(movie=None, run=[self.root / "exe", self.rom, self.root / name],
                                castle=True, baseline=baseline)
         with patch.object(probe, "opening", return_value=self.samples), \
-                patch.object(probe.subprocess, "run", self.simulate):
+                patch.object(replay.subprocess, "run", self.simulate):
             return probe.probe(args)
 
     def test_castle_pair_and_frozen_comparison(self):

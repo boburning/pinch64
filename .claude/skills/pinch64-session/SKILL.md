@@ -1,6 +1,6 @@
 ---
 name: pinch64-session
-description: "Qualify a public diagnostic or player session, or trace graphics, input or save recovery failures across guest and host."
+description: "Qualify a public diagnostic or player session, reproduce gameplay or trace graphics, input or save recovery failures across guest and host."
 ---
 
 # Qualify a session
@@ -16,6 +16,10 @@ for the claim. Match evidence by session, generation, guest boundary and stage.
 - **Public diagnostics.** For [cases](../../../cases/README.md), inspect outcome,
   executed backend, completion and performed or unavailable comparisons.
   Run the committed mismatch control too.
+- **Repeatable gameplay.** Prefer a focused probe, script or isolated save
+  when sufficient. For costly navigation, consider an [archived TAS](../../../tools/bench/README.md#test-gameplay-with-a-tas-recording).
+  Verify delivered inputs, timing and the effect of a control separately.
+  Establish hardware expectations independently of the recording.
 - **Player interaction.** Use the [SDL endpoint](../../../crates/pinch64-desktop/README.md#agent-control)
   or [Qt workflow](../../../frontend/qt/README.md#build-and-stage). Distinguish
   command receipt, applied state and guest sampling. Wait for readiness or

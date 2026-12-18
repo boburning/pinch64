@@ -1534,39 +1534,167 @@ read. Use a missed-action control to establish an input-dependent objective.
 This checks the headless cartridge session. Installed Qt and real RetroArch
 still need separate play, exit and resume observations.
 
-### Probe one archived Super Mario 64 opening
+### Test gameplay with a TAS recording
 
-Use the [#38 Start control](https://github.com/boburning/pinch64/issues/38#issuecomment-7823272884)
-to check a change affecting cold boot, input or an early rendered transition.
-Use the longer [castle movement check](#check-castle-movement) for analog
-control and sustained play. Both are optional. The synthetic checks need
-no game or recording.
+Use an existing tool-assisted speedrun (TAS) to reach a specific input,
+graphics, audio or execution boundary that would be costly to navigate.
+Prefer an authored [public case](../../cases/README.md) for hardware semantics,
+a short script for a known input sequence or an isolated save for a late scene.
+Choose **one** relevant workload. Skip gameplay during routine setup and CI.
+The recording supplies inputs. Establish correctness independently under the
+[testing contract](../../docs/TESTING.md#evidence-and-independent-expectations).
+
+#### Prepare a replay
+
+The offline checks need no cartridge, movie, account or renderer.
 
 ```sh
-python3 -I -B -m unittest discover -s tools/bench -p test_sm64_m64.py -v
+python3 -I -B -m unittest discover -s tools/bench -p '*m64*.py' -v
 cargo test --locked -p pinch64-headless --test cartridge_run poll_input
 ```
 
-**Prepare once.** Use a trusted checkout, [isolated build output](../../docs/DEVELOPMENT.md#build-output-cleanup)
-and a [working Vulkan renderer](../../docs/DEVELOPMENT.md#parallel-rdp-fixtures).
-Keep the target until all runs finish. Set `TAS_EXE` to the resulting absolute
-executable path. The reference build below omits the optional engine selector.
+For gameplay use a trusted checkout, [isolated build output](../../docs/DEVELOPMENT.md#build-output-cleanup)
+and [working Vulkan](../../docs/DEVELOPMENT.md#parallel-rdp-fixtures). Use
+the same steps locally or in a configured cloud environment. Keep public
+recording retrieval separate from [authorized private inputs](#private-test-inputs).
+Missing media, recording, renderer or build capability leaves the run untested.
+Report the specific gap and run the independent checks you can.
 
 ```sh
 git submodule update --init third_party/parallel-rdp-standalone
 cargo build --locked --release -p pinch64-headless --features rdp
 ```
 
-Set `TAS_ROM` to an authorized direct US image (big-endian DAT 0717). Configured
-Linux runners can use [private test inputs](#private-test-inputs) for that image.
-Keep public downloads separate. Set `TAS_MOVIE` to an existing local copy of the
+Keep the target for the runs. Set `TAS_EXE` to the absolute release `pinch64`
+path and `TAS_ROM` to an authorized cartridge file. This build uses reference
+CPU and RSP. Use a trusted private directory `TAS_HOME` outside all checkouts.
+The examples use a POSIX shell. Python also accepts direct paths.
+
+#### Choose a recording
+
+Use the [SM64 opening or castle approach](#probe-one-archived-super-mario-64-opening)
+for boot or movement. For the following cases use [m64.py](m64.py).
+All start cold with 4 MiB, one controller on port one, no accessory and
+erased media where applicable. These are Pinch64 settings. Original
+plugin, memory and save assumptions can differ.
+
+| Case and source | US DAT and save | Requests and reads per process | Isolated control and final scene to check privately |
+| --- | --- | --- | --- |
+| `raceway` · [Michael_Fried, Mario Kart 64](https://tasvideos.org/1515S) | 0413, 512 B EEPROM | 2,434 and 951 | Remove B only at samples 260–266, keeping A and X +80. In Mario Raceway Time Trials at 22.86, Yoshi reaches the stripe at speed versus stopped at the brick wall with REVERSE. Both say lap 1/3. |
+| `wetrix` · [Comicalflop, Wetrix](https://tasvideos.org/1529S) | 0843, no save | 1,280 and 703 vs 699 | Center X only at 425–435. Active board at 1,150 points versus GAME OVER at 1,130. |
+| `smash` · [Blaze, retail Super Smash Bros.](https://tasvideos.org/2077S) | 0722, 32 KiB SRAM | 1,100 and 1,088 | Remove A only at 990. Hyrule Castle at 04:58, green Link at 0%, red CPU Link at 10% versus 0%. Pinch64 selects Link despite the author's Yoshi route. |
+
+**Acquire once.** Use the submission's Download link or a verified local
+copy. Keep the original ZIP or raw M64 as the private cache. Record the
+source, authors, [TASVideos license](https://tasvideos.org/SiteLicense)
+(CC BY 2.0), member and reported `movie_sha256`. Never execute downloads.
+For example, after choosing 1515, fetch that file alone where permitted.
+Use a new directory, no credentials and a client enforcing the size cap.
+
+```sh
+umask 077
+cache=$(mktemp -d "$TAS_HOME/1515.XXXXXXXX")
+TAS_MOVIE="$cache/1515.zip"
+curl -q --proto '=https' --fail --silent --show-error --max-time 30 --max-filesize 4194304 \
+  --output "$TAS_MOVIE" 'https://tasvideos.org/1515S?handler=Download'
+python3 -I -B tools/bench/m64.py "$TAS_MOVIE" --case raceway
+```
+
+**Replay offline.** Set `TAS_MOVIE` to the cached file. Each invocation
+rechecks the SHA-256 pin of the entire M64. A changed upstream file needs
+separate investigation. Use a new output name and substitute the chosen case.
+
+```sh
+python3 -I -B tools/bench/m64.py "$TAS_MOVIE" --case raceway --run "$TAS_EXE" "$TAS_ROM" "$TAS_HOME/raceway"
+```
+
+This runs positive and control twice each, 480 seconds maximum per process.
+On shared WSL2 llvmpipe the four runs took about 218 s for Raceway, 308 s
+for Wetrix and 126 s for Smash. Cached preparation took under 0.1 s.
+**Inspect** `positive.ppm`, `control.ppm`, `repeat.ppm` and `control-repeat.ppm`
+against the table. The command verifies fresh final RGB, actual replies,
+the first changed read and scanout, counts and repeatability. A hash change
+alone cannot identify a scene. Reject ambiguous or equally advanced controls.
+Check the logs and unfinished media activity. For an equivalent build add
+`--baseline "$TAS_HOME/raceway"` and change the destination. See
+[frozen comparisons](#compare-a-frozen-run).
+
+#### Try a different recording
+
+1. Start with a concrete question, matching local game and a short objective.
+   Use [TASVideos](https://tasvideos.org/) or its [API](https://tasvideos.org/api/index.html).
+   Find the public ID in the [N64 games list](https://tasvideos.org/api/v1/games?Systems=N64&PageSize=100&CurrentPage=1&Fields=Id,DisplayName).
+   Advance the page as needed. Substitute the ID in the following queries.
+   Query [submissions including rejections](https://tasvideos.org/api/v1/submissions?Systems=N64&Games=921&PageSize=25&CurrentPage=1)
+   and [publications including obsolete runs](https://tasvideos.org/api/v1/publications?Systems=N64&GameIds=834&ShowObsoleted=true&PageSize=25&CurrentPage=1).
+   Follow the submission ID to `https://tasvideos.org/{id}S`. Check author notes and credits.
+   API start types can be missing. Rejected 1515 fits this tool while a
+   published BK2 for the game does not. Respect source rules and request
+   limits. Never send local identifiers or automate archive collection.
+2. Inspect the selected local file and the game separately. Use
+   `python3 -I -B tools/bench/m64.py "$TAS_MOVIE" --changes` for changes
+   indexed by **sample** and `python3 -I -B tools/bench/survey.py identify "$TAS_ROM"` for
+   canonical identity. Confirm revision and initial state independently.
+   The helper requires a direct verified DAT match and matching title, CRC
+   and country. Check byte order if external hashes differ. Movie filenames
+   and headers alone cannot establish identity.
+3. Accept a raw [M64](https://tasvideos.org/EmulatorResources/Mupen/M64) or
+   a plain flat single-member ZIP, up to 4 MiB each. Only v3, 60 Hz,
+   power-on, one port and no Pak. Convert at most 2,048 declared words,
+   excluding reported trailing bytes. Preserve both button bytes and signed
+   axes as recorded. Verify the menu direction for each pairing. With
+   N-Rage Direct-Input8 1.60 on 1515, negative Y at 76 reached Time Trials
+   and the map selection showed Mario Raceway. The other accepted label
+   is TAS Input Plugin 0.6.
+   Decline unknown plugins, reserved bits, resets and unsupported setups.
+4. Pin the reviewed whole movie in `TAS_SHA256`. Pick a bounded request count,
+   observable consequence and one mutation **before** running. For example,
+   this exploratory [Duke Nukem 64 submission by Mitjitsu (AKA)](https://tasvideos.org/1675S)
+   uses DAT 0196 with no save and centers X only at 668–774. Look for the
+   rooftop heading and explosion relative to the building. Its M64 pin is
+   `2633f35707e4047f56eebe6d57ecef05edd38d440558c06ce31580aecbbfd4c3`.
+
+```sh
+python3 -I -B tools/bench/m64.py "$TAS_MOVIE" --sha256 "$TAS_SHA256" --trial 0196 none 1120 \
+  --clear X 668 774 --run "$TAS_EXE" "$TAS_ROM" "$TAS_HOME/duke"
+```
+
+`--trial DAT SAVE REQUESTS` runs once per arm, positive only without `--clear`.
+See `--help` for supported saves, buttons and axes. Indices start at zero,
+ranges include both ends. Use `--expansion-pak` for a justified 8 MiB trial.
+Use short trials to verify preconditions or reduce investigation cost.
+For example, use the Raceway pin with `--trial 0413 eeprom4 521` to inspect
+Time Trials and 655 for the map. For Wetrix, 650 requests with the same X
+control show the first placement at the left edge versus center. Keep the
+longer case for differing read counts and game over.
+
+Require a single read on the first changed request. Inspect `input.error` on
+refusal and discard the session. Retain the first differing
+request, read, guest tick, last agreement and actual replies. Distinct inputs
+within one request, a hidden third read or exhaustion are playback limits.
+Never retime, append neutral words or relax an assertion to make a movie work.
+Keep unmet input or interchange needs with [#421](https://github.com/boburning/pinch64/issues/421).
+
+Before keeping a regression, check prior navigation and equivalent starting
+conditions, inspect the consequence of the isolated change, repeat both
+arms in fresh processes and obtain independent reproduction. Keep it only
+for distinct, useful coverage at reasonable cost. Prefer a cheaper replacement
+when it proves the same thing.
+
+### Probe one archived Super Mario 64 opening
+
+Use the [#38 Start control](https://github.com/boburning/pinch64/issues/38#issuecomment-7823272884)
+to check cold boot or an early rendered transition. Use the longer
+[castle movement check](#check-castle-movement) for sustained analog control.
+Follow [replay preparation](#prepare-a-replay) above.
+
+Set `TAS_ROM` to an authorized direct US image (big-endian DAT 0717).
+Set `TAS_MOVIE` to an existing local raw copy of the
 [pinned US 120-star recording](https://github.com/TimeTravelPenguin/SM64TASArchive/blob/cac7c52668ffe0c1f18488e03836cf4d7fb9c4ac/Full%20Game/120%20Stars/01h20m41s52ms/120%20Stars%20(U).m64),
 or download [that file alone](https://raw.githubusercontent.com/TimeTravelPenguin/SM64TASArchive/cac7c52668ffe0c1f18488e03836cf4d7fb9c4ac/Full%20Game/120%20Stars/01h20m41s52ms/120%20Stars%20(U).m64)
 once. See the [2012 submission and credits](https://tasvideos.org/3772S).
 The helper verifies all 562,892 bytes by SHA-256 and uses only the first 2,048
-[M64 samples](https://tasvideos.org/EmulatorResources/Mupen/M64). Missing authorized
-media, build tools or rendering capability leaves gameplay untested. Report
-the unavailable prerequisite and run the independent checks you can.
+[M64 samples](https://tasvideos.org/EmulatorResources/Mupen/M64).
 
 **Run offline.** Use a trusted private directory outside all checkouts. The
 examples use a POSIX shell. The Python command also accepts direct paths.
@@ -1635,12 +1763,14 @@ use the following command.
 python3 -I -B tools/bench/sm64_m64.py "$TAS_MOVIE" --run "$candidate" "$TAS_ROM" "$work/candidate" --baseline "$work/base"
 ```
 
-Keep the baseline directory unchanged. The helper checks frozen script bytes
-and compares every field including poll timing. A new read cadence can
+Keep the baseline directory unchanged. Both helpers check frozen script
+bytes, every field including poll timing, final state, audio and save
+evidence. A new read cadence can
 preserve the received bytes and still fail that comparison. Never retime a
 candidate. Keep inputs, JSON, logs, images and local paths private. Record
 revisions, build options, device, elapsed times, counts, script and reply
-digests and first discrepancy privately. Share cleared observations on #38.
+digests and first discrepancy privately. Preserve needed evidence outside
+temporary storage before cleanup. Share only cleared observations on #38.
 This does not establish Mupen synchronization, other backends or compatibility.
 
 #### Diagnose a frozen neutral schedule
@@ -1648,6 +1778,9 @@ This does not establish Mupen synchronization, other backends or compatibility.
 The older `--seed` experiment separately asks whether a neutral schedule
 predicts every replay poll count. It still [fails at request 519](https://github.com/boburning/pinch64/issues/38#issuecomment-7822990319)
 on the historical 640-request baseline despite matching the first 174 samples.
+The read tick first changed at request 483. The poll count first changed at
+519 during a long neutral stretch. The seed check tests counts, while
+`--baseline` compares the full observations of equivalent runs.
 Keep that failure. To investigate, use a separate fresh directory, choose a
 fixed window in advance and stop at the first failure. Here `movie`, `rom`
 and `work` are private paths, with a renderer-enabled `pinch64` on PATH.

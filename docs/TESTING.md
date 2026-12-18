@@ -398,10 +398,19 @@ Observe conditions with bounded deadlines under the reliability policy above.
 | The requested backend ran | Record executed work, actual backend/device, fallback and missing capabilities. Separate cold/warm, traced/untraced and paced/unpaced results; account for concurrent load in performance claims. |
 | A failure is reproducible | A second isolated session follows the report's command with declared public inputs and reproduces a deliberate mismatch, with explicit outcome, expected/actual values and bounded evidence. |
 
-For a bounded guest input and scene check, the optional
-[archived opening](../tools/bench/README.md#probe-one-archived-super-mario-64-opening)
-compares received inputs, the first changed read, a withheld-Start control
-and a fresh repeat. Use it when matching private media and Vulkan are available.
+For repeatable guest gameplay, consider a [short archived TAS](../tools/bench/README.md#test-gameplay-with-a-tas-recording)
+when a synthetic probe, script or save would miss the interaction. Separate
+input delivery, repeatability, a visible consequence of a deliberate control
+and agreement with a frozen build. Compare equivalent executions through
+guest timing, PCM and final state even when the same inputs arrive. A
+changed control can alter later timing. Compare renderer output under its
+actual contract and report host presentation separately.
+
+Treat a recording as input. Reference and native paths can share defects,
+and external emulators can disagree with hardware. Require independent
+technical evidence for an accuracy change. Never adjust guest behavior or
+retime inputs to synchronize a recording. Keep ordinary play in performance
+and release checks and leave compatibility ratings to their existing criteria.
 
 Use the [public SDL cold-return scenario](../crates/pinch64-desktop/README.md#reproduce-a-save-across-cold-launches)
 to check ordinary guest progress through shutdown and relaunch. Reproduce
@@ -1160,7 +1169,7 @@ that issued it. A reply alone does not establish that the game read it from
 memory or acted on it. The flag leaves guest execution unchanged and the
 fields are absent by default.
 
-For the [archived opening](../tools/bench/README.md#probe-one-archived-super-mario-64-opening),
+For [read-driven gameplay checks](../tools/bench/README.md#test-gameplay-with-a-tas-recording),
 `--poll-input SCRIPT` replaces `--input` and enables both reports. Use a
 literal `poll-input-v1` line with LF, followed immediately by `program SHA256`,
 a matching `start boot` line and the ordinary script syntax with zero-based
