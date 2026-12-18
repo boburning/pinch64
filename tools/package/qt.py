@@ -33,7 +33,9 @@ from package_inputs import (
 
 WINDOWS = sys.platform == "win32"
 TARGET = "x86_64-pc-windows-msvc" if WINDOWS else "x86_64-unknown-linux-gnu"
-PLAYER = "bin/pinch64.exe" if WINDOWS else "bin/pinch64"
+PLAYER = "pinch64.exe" if WINDOWS else "bin/pinch64"
+# The folder that holds the player, its qt.conf and, on Windows, its DLLs.
+BIN = "" if WINDOWS else "bin/"
 RENDERER = "third_party/parallel-rdp-standalone"
 REPO = Path(__file__).resolve().parents[2]
 QT_MODULES = ("qtbase", "qtdeclarative", "qtsvg")
@@ -66,7 +68,11 @@ ACKNOWLEDGEMENTS = {
     "Imlib2": "This software uses code from Imlib2 (Qt's smooth scaling algorithm).",
 }
 # Microsoft files windeployqt places beside the Windows player.
-MICROSOFT_FILES = ("d3dcompiler_47.dll", "dxcompiler.dll", "dxil.dll", "vc_redist.x64.exe")
+MICROSOFT_FILES = ("d3dcompiler_47.dll", "dxcompiler.dll", "dxil.dll")
+# The Visual C++ runtime DLLs CMake's InstallRequiredSystemLibraries places
+# beside it, and the two the player itself needs.
+MSVC_RUNTIME = re.compile(r"(msvcp140(_\w+)?|vcruntime140(_\d)?|concrt140|vccorlib140)\.dll", re.IGNORECASE)
+MSVC_REQUIRED = ("vcruntime140.dll", "msvcp140.dll")
 
 
 def sha256(path):
@@ -366,8 +372,8 @@ def check_deployed_libraries(stage):
     a Qt, ICU (Linux) or known Microsoft file, so the SBOM cannot silently
     miss one. Qt's plugins and QML modules are not checked here."""
     if WINDOWS:
-        found = [p for p in (stage / "bin").glob("*.dll")]
-        known = [lambda n: n.startswith("Qt6"), lambda n: n in MICROSOFT_FILES]
+        found = [p for p in stage.glob("*.dll")]
+        known = [lambda n: n.startswith("Qt6"), lambda n: n in MICROSOFT_FILES, MSVC_RUNTIME.fullmatch]
     else:
         found = [p for p in (stage / "lib").glob("*.so*")]
         known = [lambda n: n.startswith(("libQt6", "libicu"))]
@@ -554,7 +560,8 @@ def icu_component(stage):
 def microsoft_components(stage):
     """The Microsoft redistributable files deployed beside the Windows player."""
     components = []
-    for name in MICROSOFT_FILES:
+    runtime = sorted(p.name for p in stage.glob("*.dll") if MSVC_RUNTIME.fullmatch(p.name))
+    for name in MICROSOFT_FILES + tuple(runtime):
         found = sorted(stage.rglob(name))
         if len(found) > 1:
             raise Failure(f"expected at most one {name} in the package")
@@ -564,7 +571,7 @@ def microsoft_components(stage):
                 "bom-ref": "microsoft:" + name,
                 "name": path.relative_to(stage).as_posix(),
                 "supplier": {"name": "Microsoft"},
-                "description": "Microsoft redistributable placed by windeployqt.",
+                "description": "Microsoft redistributable deployed beside the player.",
                 "licenses": [{"license": {
                     "name": "Microsoft redistribution terms of Visual Studio or the Windows SDK"
                 }}],
@@ -618,9 +625,9 @@ def inventory(stage):
 
 def require_runtime(stage):
     """Check the supported deployment layout before writing any metadata."""
-    paths = [PLAYER, "bin/qt.conf", "qml/QtQuick/Controls/Basic/qmldir"]
+    paths = [PLAYER, BIN + "qt.conf", "qml/QtQuick/Controls/Basic/qmldir"]
     if WINDOWS:
-        paths += ["bin/Qt6Core.dll", "bin/Qt6Quick.dll", "plugins/platforms/qwindows.dll"]
+        paths += ["Qt6Core.dll", "Qt6Quick.dll", "plugins/platforms/qwindows.dll", *MSVC_REQUIRED]
     else:
         paths += ["lib/libQt6Core.so.6", "lib/libQt6Quick.so.6", "plugins/platforms/libqxcb.so"]
     for name in paths:

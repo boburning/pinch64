@@ -230,7 +230,7 @@ def notes(tag, commit):
 
 You need a graphics driver with Vulkan 1.1 and your own legally obtained games. Pinch64 needs no BIOS.
 
-- **Player:** extract the whole archive into a new folder, then follow `PLAYER.md` inside it. The [player guide]({REPOSITORY}/blob/{commit}/tools/package/PLAYER.md) covers setup, controls and saves.
+- **Player:** extract the whole archive into a new folder. On Windows, double-click `pinch64.exe`; on Linux, run `./bin/pinch64`. The [player guide]({REPOSITORY}/blob/{commit}/tools/package/PLAYER.md) covers setup, controls and saves.
 - **RetroArch core:** see the [libretro core guide]({REPOSITORY}/blob/{commit}/crates/pinch64-libretro/README.md) for setup, options and limits.
 
 The other files are for developers. You don't need them to play.
@@ -240,7 +240,7 @@ The other files are for developers. You don't need them to play.
 - Commit: [{c12}]({REPOSITORY}/commit/{commit}). Release tag: `{tag}`. The automated [release gates]({REPOSITORY}/blob/main/docs/DEVELOPMENT.md#preview-releases) passed on this commit.
 - `Pinch64-{v}-source.tar.gz`: the corresponding source, including vendored crates and the paraLLEl-RDP export. To rebuild a core, follow `SOURCE.md` inside it; for Windows see [the packaging guide]({REPOSITORY}/blob/{commit}/tools/package/README.md). Cores rebuild byte-identically on the same platform and toolchain, and players with the same Qt SDK and compiler; the release checked this with a second build of each.
 - `Pinch64-{v}-debug-symbols.zip`: debug symbols of both cores for crash reports, in `linux-x64/` and `windows-x64/`, matched to each core by build ID or link stamp.
-- Every package includes its licenses, notices and an SBOM. The Windows player also includes the Microsoft Visual C++ runtime installer.
+- Every package includes its licenses, notices and an SBOM. The Windows player also includes the Microsoft Visual C++ runtime DLLs.
 - The players use Qt {qt_version()}, and the Linux player also ICU. Their unmodified upstream sources are in the [{qt_tag} release]({qt}). To use your own Qt libraries, see "Replace the Qt libraries" in `PLAYER.md` inside the player package.
 - To check a download against `SHA256SUMS`, run `sha256sum -c --ignore-missing SHA256SUMS` beside it on Linux, or compare `Get-FileHash FILE` in PowerShell.
 """

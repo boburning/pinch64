@@ -51,11 +51,14 @@ class Manifest(unittest.TestCase):
 
     def test_complete_packages_pass(self):
         check_qt.check({"files": self.FILES}, windows=False)
-        check_qt.check({"files": {**self.FILES, check_qt.WINDOWS_RUNTIME: {}}}, windows=True)
+        runtime = {name: {} for name in check_qt.WINDOWS_RUNTIME}
+        check_qt.check({"files": {**self.FILES, **runtime}}, windows=True)
 
-    def test_windows_needs_the_runtime_installer(self):
-        with self.assertRaisesRegex(check_qt.Failure, "vc_redist"):
+    def test_windows_needs_the_runtime_beside_the_player(self):
+        with self.assertRaisesRegex(check_qt.Failure, "vcruntime140.dll, msvcp140.dll"):
             check_qt.check({"files": self.FILES}, windows=True)
+        with self.assertRaisesRegex(check_qt.Failure, "msvcp140.dll"):
+            check_qt.check({"files": {**self.FILES, "vcruntime140.dll": {}, "bin/msvcp140.dll": {}}}, windows=True)
 
     def test_missing_notices_or_license_texts_fail(self):
         files = dict(self.FILES)

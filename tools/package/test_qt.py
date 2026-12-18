@@ -27,12 +27,12 @@ class Candidate(unittest.TestCase):
     def stage(self, name):
         work = self.root / name
         files = [
-            "bin/qt.conf",
+            qt.BIN + "qt.conf",
             "qml/QtQuick/Controls/Basic/qmldir",
             qt.PLAYER,
         ]
         if qt.WINDOWS:
-            files += ["bin/Qt6Core.dll", "bin/Qt6Quick.dll", "plugins/platforms/qwindows.dll"]
+            files += ["Qt6Core.dll", "Qt6Quick.dll", "plugins/platforms/qwindows.dll", *qt.MSVC_REQUIRED]
         else:
             files += ["lib/libQt6Core.so.6", "lib/libQt6Quick.so.6", "plugins/platforms/libqxcb.so"]
         for file in files:
@@ -112,13 +112,15 @@ class Candidate(unittest.TestCase):
         self.assertEqual(builds[0], builds[1])
 
     @patch.object(qt, "WINDOWS", True)
-    @patch.object(qt, "PLAYER", "bin/pinch64.exe")
+    @patch.object(qt, "PLAYER", "pinch64.exe")
+    @patch.object(qt, "BIN", "")
     def test_windows_zip_has_deployed_runtime_and_not_the_build(self):
         work = self.stage("windows")
         (work / "test.z64").write_bytes(b"test fixture")
         with zipfile.ZipFile(self.package(work)) as z:
             self.assertIn("plugins/platforms/qwindows.dll", z.namelist())
-            self.assertIn("bin/pinch64.exe", z.namelist())
+            for name in ("pinch64.exe", "qt.conf", "Qt6Core.dll", "vcruntime140.dll", "msvcp140.dll"):
+                self.assertIn(name, z.namelist())
             self.assertNotIn("test.z64", z.namelist())
             self.assertIsNone(z.testzip())
 
@@ -268,6 +270,16 @@ class Inventory(unittest.TestCase):
             with self.assertRaisesRegex(qt.Failure, "libGLX_mesa.so.0"):
                 qt.check_deployed_libraries(Path(tmp))
 
+    @patch.object(qt, "WINDOWS", True)
+    def test_windows_accepts_its_top_level_qt_and_microsoft_libraries_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for name in ("Qt6Core.dll", "dxil.dll", "vcruntime140.dll", "VCRUNTIME140_1.dll", "msvcp140_atomic_wait.dll"):
+                (Path(tmp) / name).write_bytes(b"")
+            qt.check_deployed_libraries(Path(tmp))
+            (Path(tmp) / "vcruntime1400.dll").write_bytes(b"")
+            with self.assertRaisesRegex(qt.Failure, "vcruntime1400.dll"):
+                qt.check_deployed_libraries(Path(tmp))
+
     def test_translations_join_the_modules_when_deployed(self):
         with tempfile.TemporaryDirectory() as tmp:
             stage = Path(tmp)
@@ -279,10 +291,11 @@ class Inventory(unittest.TestCase):
     def test_microsoft_files_are_listed_with_hashes(self):
         with tempfile.TemporaryDirectory() as tmp:
             stage = Path(tmp)
-            (stage / "bin").mkdir()
-            (stage / "bin/dxil.dll").write_bytes(b"dxil")
+            (stage / "dxil.dll").write_bytes(b"dxil")
+            (stage / "vcruntime140_1.dll").write_bytes(b"crt")
+            (stage / "Qt6Core.dll").write_bytes(b"qt")
             components = qt.microsoft_components(stage)
-        self.assertEqual([c["name"] for c in components], ["bin/dxil.dll"])
+        self.assertEqual([c["name"] for c in components], ["dxil.dll", "vcruntime140_1.dll"])
         self.assertEqual(
             components[0]["hashes"][0]["content"], hashlib.sha256(b"dxil").hexdigest()
         )
