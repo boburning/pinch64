@@ -37,10 +37,23 @@ class Plan(unittest.TestCase):
         tags = {"v0.1.0-preview.1": A, "v0.1.0-preview.2": B}
         self.assertEqual(release.plan("schedule", "refs/heads/main", A, "0.1.0", tags), ("v0.1.0-preview.3", True))
 
-    def test_a_pushed_tag_names_itself(self):
+    def test_a_pushed_tag_names_itself_and_must_be_a_preview_of_this_version(self):
         self.assertEqual(release.plan("push", "refs/tags/v0.1.0-preview.7", A, "0.1.0", {}), ("v0.1.0-preview.7", True))
-        with self.assertRaises(release.Failure):
-            release.plan("push", "refs/heads/main", A, "0.1.0", {})
+        for ref in (
+            "refs/heads/main",
+            "refs/tags/v0.1.0",
+            "refs/tags/vtest",
+            "refs/tags/v0.2.0-preview.1",
+            "refs/tags/v0.1.0-preview.0",
+            "refs/tags/v0.1.0-preview.01",
+        ):
+            with self.assertRaises(release.Failure, msg=ref):
+                release.plan("push", ref, A, "0.1.0", {})
+
+    def test_numbered_previews_come_only_from_main(self):
+        for event in ("schedule", "workflow_dispatch"):
+            with self.assertRaises(release.Failure):
+                release.plan(event, "refs/heads/feature", A, "0.1.0", {})
 
     def test_ls_remote_prefers_the_peeled_commit(self):
         listing = f"{B}\trefs/tags/v0.1.0-preview.1\n{A}\trefs/tags/v0.1.0-preview.1^{{}}\n{B}\trefs/tags/v0.1.0-preview.2\n"

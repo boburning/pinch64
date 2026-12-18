@@ -2,10 +2,11 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Plan and assemble a Pinch64 preview release.
 
-`plan` chooses the tag for a release workflow run. A pushed `v*` tag names
-itself. Otherwise the next preview of the workspace version is used, such as
-`v0.1.0-preview.3` after `v0.1.0-preview.2`. A scheduled run is skipped when
-the latest preview of that version already points at the commit.
+`plan` chooses the tag for a release workflow run. A pushed tag must be a
+preview of the workspace version, such as `v0.1.0-preview.4`, and names itself.
+A scheduled or manual run must be on `main` and takes the next preview number,
+such as `v0.1.0-preview.3` after `v0.1.0-preview.2`. A scheduled run is skipped
+when the latest preview of that version already points at the commit.
 
 `assemble` collects the packages built for one commit into a release folder
 and writes SHA256SUMS and the release notes. See README.md.
@@ -74,13 +75,17 @@ def previews(version, tags):
 def plan(event, ref, commit, version, tags):
     """Return `(tag, build)` for a workflow run.
 
-    A tag push releases that tag. Any other run takes the next preview number.
-    A scheduled run builds only when the latest preview is on another commit.
+    A tag push releases that tag, which must be a preview of `version`. Any
+    other run must be on main and takes the next preview number. A scheduled
+    run builds only when the latest preview is on another commit.
     """
     if event == "push":
-        if not ref.startswith("refs/tags/v"):
-            raise Failure(f"a push release needs a v* tag, not {ref}")
-        return ref.removeprefix("refs/tags/"), True
+        tag = ref.removeprefix("refs/tags/")
+        if ref == tag or not previews(version, {tag: commit}):
+            raise Failure(f"a pushed release tag must be v{version}-preview.<n>, not {ref}")
+        return tag, True
+    if ref != "refs/heads/main":
+        raise Failure(f"previews are released from main, not {ref}")
     found = previews(version, tags)
     latest = max(found, default=0)
     tag = f"v{version}-preview.{latest + 1}"
@@ -129,18 +134,22 @@ def sha256sums(paths):
 
 def notes(tag, commit):
     c12 = commit[:12]
-    return f"""Automated preview build of Pinch64 at [{c12}]({REPOSITORY}/commit/{commit}). Previews are untested snapshots of `main`.
+    return f"""Preview build of Pinch64 at [{c12}]({REPOSITORY}/commit/{commit}) on `main`. Previews passed the automated [release gates]({REPOSITORY}/blob/main/docs/DEVELOPMENT.md#preview-releases), but have no manual testing. Expect missing features and bugs, and keep backups of your saves.
 
 **Packages**
 - `pinch64_libretro-{c12}-linux-x86_64.zip` and `pinch64_libretro-{c12}-windows-x86_64.zip`: the libretro core for RetroArch and other frontends. Each archive includes licenses, notices and an SBOM.
 - `pinch64-{c12}-source.tar.gz`: the corresponding source, including vendored crates and the paraLLEl-RDP export.
 - `*-symbols.zip`: debug symbols for crash reports, matched to each core by build ID or link stamp.
 
+**Use**
+- The core needs a libretro frontend with Vulkan, such as RetroArch, and a Vulkan 1.1 GPU driver. See the [libretro core guide]({REPOSITORY}/blob/{commit}/crates/pinch64-libretro/README.md) for setup, options and limits.
+- Bring your own legally obtained games. Pinch64 needs no BIOS.
+
 **Verify**
 - Download the files into one folder and run `sha256sum -c SHA256SUMS`.
-- To rebuild from source, follow `SOURCE.md` inside the source archive. On the same platform and toolchain the packages are byte-identical.
+- To rebuild from source, follow `SOURCE.md` inside the source archive. It gives the Linux command. For Windows, see [the packaging guide]({REPOSITORY}/blob/{commit}/tools/package/README.md). On the same platform and toolchain the packages are byte-identical.
 
-Bring your own legally obtained games. Pinch64 needs no BIOS. Release tag: `{tag}`.
+Release tag: `{tag}`.
 """
 
 

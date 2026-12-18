@@ -224,7 +224,7 @@ library. The archive's manifest cannot establish its origin. Without
 options, the check does not run a game, initialize Vulkan or check the
 frontend's save path.
 
-`--boot` also boots a small public guest in a separate process, as a frontend
+`--boot save` also boots a small public guest in a separate process, as a frontend
 without a hardware renderer would. The guest is libdragon's compatibility IPL3
 followed by code that saves a word to its 32 KiB SRAM through PI DMA, paints the
 framebuffer red through the CPU and starts the VI. The check requires that word
@@ -235,7 +235,10 @@ the host, because without one the core delivers no VI picture.
 `release.py` plans and assembles the [preview releases](../../docs/DEVELOPMENT.md#preview-releases).
 `release.py plan` chooses the next `v<version>-preview.<n>` tag from the
 remote tags. `release.py assemble` collects the five release assets for one
-commit and writes `SHA256SUMS` and the release notes.
+commit, writes `SHA256SUMS` and the release notes, and prints the asset names.
+The check also requires that the archive holds exactly the files its manifest
+lists, with matching digests, including `SBOM.cdx.json` and `THIRD_PARTY.md`,
+and that no license text is missing.
 
 ### What the libretro command does
 

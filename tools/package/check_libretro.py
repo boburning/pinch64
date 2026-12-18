@@ -242,11 +242,23 @@ def check(package, boot=None):
             if target not in CORES:
                 raise ValueError(f"unsupported libretro package target {target!r}")
             core = CORES[target]
-            for name in (core, INFO):
-                data = archive.read(name)
-                if hashlib.sha256(data).hexdigest() != manifest["files"][name]:
+            # Every file is listed with its digest, and nothing else is packaged.
+            files = manifest["files"]
+            if sorted(archive.namelist()) != sorted([*files, "MANIFEST.json"]):
+                raise ValueError("the archive's files differ from its manifest")
+            for name, digest in files.items():
+                if hashlib.sha256(archive.read(name)).hexdigest() != digest:
                     raise ValueError(f"SHA-256 mismatch for {name}")
-                (directory / name).write_bytes(data)
+            for name in ("SBOM.cdx.json", "THIRD_PARTY.md", core, INFO):
+                if name not in files:
+                    raise ValueError(f"the package has no {name}")
+            if manifest.get("missing_license_texts"):
+                raise ValueError(
+                    "license texts are missing for "
+                    + ", ".join(map(str, manifest["missing_license_texts"]))
+                )
+            for name in (core, INFO):
+                (directory / name).write_bytes(archive.read(name))
 
         env = os.environ.copy()
         for name in ("LD_LIBRARY_PATH", "LD_PRELOAD", "LD_AUDIT"):
@@ -269,6 +281,7 @@ def check(package, boot=None):
                 ],
                 cwd=directory,
                 env=env,
+                timeout=300,
             )
             if result.returncode:
                 raise ValueError(f"libretro boot check exited with status {result.returncode}")
@@ -398,10 +411,8 @@ def main():
     parser.add_argument("--symbols", type=Path, help="the package's symbols archive")
     parser.add_argument(
         "--boot",
-        nargs="?",
-        const="save",
         choices=["save", "picture"],
-        help="also boot a small guest and check its save (and picture)",
+        help="also boot a small guest and check its save, or its save and picture",
     )
     args = parser.parse_args()
     try:
@@ -410,7 +421,7 @@ def main():
             check_symbols(args.archive, args.symbols)
     except (
         KeyError, OSError, TypeError, ValueError, zipfile.BadZipFile,
-        subprocess.CalledProcessError,
+        subprocess.CalledProcessError, subprocess.TimeoutExpired,
     ) as error:
         sys.exit(f"error: {error}")
 

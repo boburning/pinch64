@@ -1203,25 +1203,49 @@ existing package and preserve evidence and responsibility during handoff.
 
 `.github/workflows/release.yml` publishes the libretro cores as GitHub
 pre-releases tagged `v<version>-preview.<n>`, with `<version>` the workspace
-version in `Cargo.toml`. Each release has five assets: the Linux and Windows
-x86-64 core packages, the Linux build's corresponding source archive, and both
-symbols archives (public, for crash reports). It also has `SHA256SUMS` over
-those files.
+version in `Cargo.toml`. The owner decided this
+[on December 18](https://github.com/boburning/pinch64/issues/41#issuecomment-7826749569).
 
-- **Nightly.** At 06:30 UTC the workflow releases `main` with the next preview
-  number. It skips the night when the latest preview already has that commit.
-- **Manual.** Run the workflow from the Actions tab (`workflow_dispatch`) to
-  release `main` with the next preview number now. Pushing a `v*` tag releases
-  that tag's commit under the tag's name. A tag with a suffix, such as
-  `-preview.4`, is a pre-release.
-- **Gates.** It publishes nothing unless all of these pass on the exact commit:
-  - `Required` passed on it.
-  - No open issue carries `release-blocker`.
-  - Both packages rebuild byte-identically offline from the source archive.
-  - Each package's files match its manifest and the core loads.
-  - Each symbols archive matches its core.
-  - Each extracted core boots the public guest in `check_libretro.py --boot`, and its save word reaches the frontend's save memory. On Linux the guest's picture is also checked. The Windows runner has no Vulkan device, so the picture is not checked there.
-- **Failure.** A failed gate leaves a red run and a summary, and no tag. Fix the cause, then run the workflow again or wait for the next night.
+**Assets.** Each release has five:
+- the Linux and Windows x86-64 core packages
+- the Linux build's corresponding source archive
+- both symbols archives, which are public for crash reports
+
+It also has `SHA256SUMS` over those files.
+
+**Nightly.** At 06:30 UTC the workflow releases `main` with the next preview
+number. It skips the night when the latest preview already has that commit.
+GitHub turns a schedule off after 60 days without repository activity.
+
+**Manual.** Run the workflow on `main` from the Actions tab
+(`workflow_dispatch`) to release with the next preview number now. Pushing a
+tag such as `v0.1.0-preview.9` releases that tag's commit under the tag's name.
+Other tag names fail. Wait for `Required` on `main` before tagging.
+
+**Gates.** The workflow publishes nothing unless all of these hold for the
+exact commit:
+- The commit is on `main`.
+- `Required` passed on it in a `main` push run. A pull request's run tested its
+  merge ref instead. The workflow waits up to 40 minutes for a run in progress.
+  CI cancels superseded `main` runs, so an older commit may first need its CI
+  run again.
+- No open issue carries `release-blocker`. While one does, every nightly fails
+  red on purpose.
+- Both packages rebuild byte-identically offline from the source archive.
+- Each package holds exactly the files its manifest lists, with matching
+  digests. This includes the SBOM and notices, and no license text may be
+  missing.
+- Each core loads, and each symbols archive matches its core.
+- Each extracted core boots the public guest of `check_libretro.py --boot`, and
+  the guest's saved word reaches the frontend's save memory. Linux also checks
+  the guest's picture. The Windows runner has no Vulkan device, so Windows
+  checks the save only.
+
+**Failure.** A failed gate leaves a red run with a summary and creates no tag.
+Fix the cause, then run the workflow again or wait for the next night.
+
+**Site.** Previews carry no `Pinch64 package:` labels. The
+[site](../tools/site/README.md) does not list them, and they do not refresh it.
 
 ## Improve the workflow from existing evidence
 

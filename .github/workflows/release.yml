@@ -18,15 +18,17 @@ permissions:
   contents: read
 
 concurrency:
-  # One release at a time, in order. Never cancel a run that may be publishing.
-  group: release
+  # Numbered previews run one at a time. A pushed tag has its own group, so a
+  # later nightly cannot displace it. Never cancel a run that may be publishing.
+  group: release-${{ github.event_name == 'push' && github.ref || 'next-preview' }}
   cancel-in-progress: false
 
 jobs:
   plan:
     name: Choose the tag and check the release gates
+    if: github.repository == 'boburning/pinch64'
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 50
     permissions:
       contents: read
       checks: read
@@ -66,21 +68,46 @@ jobs:
             exit 0
           fi
           failed=0
-          # Gate: Required passed on this exact commit.
-          required=$(gh api "repos/$REPOSITORY/commits/$commit/check-runs?check_name=Required&per_page=100" \
-            --jq '[.check_runs[] | select(.conclusion == "success")] | length')
-          if [[ $required -lt 1 ]]; then
-            echo "::error::Required has not passed on $commit."
-            echo "- Required has not passed on \`$commit\`." >> "$GITHUB_STEP_SUMMARY"
+          fail() {
+            echo "::error::$1"
+            echo "- $1" >> "$GITHUB_STEP_SUMMARY"
             failed=1
+          }
+          # Gate: the commit is on main.
+          position=$(gh api "repos/$REPOSITORY/compare/$commit...main" --jq .status)
+          if [[ $position != identical && $position != ahead ]]; then
+            fail "Commit $commit is not on main."
+          fi
+          # Gate: Required passed on this commit as pushed to main. A pull
+          # request's run tested its merge ref, not this commit. Wait for a
+          # run that is still going, such as one right after a merge.
+          required() {
+            local runs id suite
+            runs=$(gh api "repos/$REPOSITORY/commits/$commit/check-runs?check_name=Required&per_page=100" \
+              --jq '.check_runs[] | select(.app.slug == "github-actions") | "\(.check_suite.id) \(.status) \(.conclusion)"')
+            state=missing
+            while read -r id status conclusion; do
+              [[ -n $id ]] || continue
+              suite=$(gh api "repos/$REPOSITORY/check-suites/$id" --jq .head_branch)
+              [[ $suite == main ]] || continue
+              if [[ $conclusion == success ]]; then state=success; return; fi
+              if [[ $status != completed ]]; then state=running; fi
+            done <<< "$runs"
+          }
+          for attempt in $(seq 40); do
+            required
+            [[ $state == running ]] || break
+            echo "Required is still running on main for $commit (check $attempt)."
+            sleep 60
+          done
+          if [[ $state != success ]]; then
+            fail "Required has not passed on main for $commit ($state). Re-run CI on that commit, then run this workflow again."
           fi
           # Gate: no open issue is labelled release-blocker.
           blockers=$(gh api "repos/$REPOSITORY/issues?state=open&labels=release-blocker&per_page=100" \
             --jq '[.[] | select(.pull_request == null) | "#\(.number) \(.title)"] | join("; ")')
           if [[ -n $blockers ]]; then
-            echo "::error::Open release blockers: $blockers"
-            echo "- Open release blockers: $blockers" >> "$GITHUB_STEP_SUMMARY"
-            failed=1
+            fail "Open release blockers: $blockers"
           fi
           if [[ $failed != 0 ]]; then
             echo "No release of $tag: a gate failed." >> "$GITHUB_STEP_SUMMARY"
@@ -161,8 +188,10 @@ jobs:
           COMMIT: ${{ needs.plan.outputs.commit }}
           TAG: ${{ needs.plan.outputs.tag }}
         run: |
+          set -euo pipefail
           python3 -I -B tools/package/release.py assemble --commit "$COMMIT" --tag "$TAG" \
-            --out "$RUNNER_TEMP/release" "$RUNNER_TEMP/built/release-linux" "$RUNNER_TEMP/built/release-windows"
+            --out "$RUNNER_TEMP/release" "$RUNNER_TEMP/built/release-linux" "$RUNNER_TEMP/built/release-windows" \
+            > "$RUNNER_TEMP/assets.txt"
           cd "$RUNNER_TEMP/release" && sha256sum -c SHA256SUMS
       - name: Create the tag and the release
         env:
@@ -173,21 +202,27 @@ jobs:
           REPOSITORY: ${{ github.repository }}
         run: |
           set -euo pipefail
+          mapfile -t assets < "$RUNNER_TEMP/assets.txt"
           cd "$RUNNER_TEMP/release"
-          c12=${COMMIT:0:12}
-          assets=(
-            "pinch64_libretro-$c12-linux-x86_64.zip"
-            "pinch64_libretro-$c12-windows-x86_64.zip"
-            "pinch64-$c12-source.tar.gz"
-            "pinch64_libretro-$c12-linux-x86_64-symbols.zip"
-            "pinch64_libretro-$c12-windows-x86_64-symbols.zip"
-            SHA256SUMS
-          )
-          # A pushed tag already exists; otherwise the release creates it on the commit.
+          remote="https://github.com/$REPOSITORY"
+          # A pushed tag already exists. Otherwise the release creates the tag
+          # on the commit, and a tag that appeared since planning would make
+          # GitHub attach the release to another commit.
           target=(--target "$COMMIT")
-          if [[ $EVENT == push ]]; then target=(--verify-tag); fi
+          if [[ $EVENT == push ]]; then
+            target=(--verify-tag)
+          elif git ls-remote --exit-code --tags "$remote" "refs/tags/$TAG" > /dev/null; then
+            echo "::error::Tag $TAG appeared after planning; nothing was published."
+            exit 1
+          fi
           # A version with a suffix, such as -preview.3, is a pre-release.
           if [[ $TAG == *-* ]]; then target+=(--prerelease); fi
           gh release create "$TAG" --repo "$REPOSITORY" "${target[@]}" \
             --title "Pinch64 $TAG" --notes-file NOTES.md "${assets[@]}"
+          # An annotated tag lists its commit last, on the peeled line.
+          tagged=$(git ls-remote --tags "$remote" "refs/tags/$TAG" | cut -f1 | tail -n 1)
+          if [[ $tagged != "$COMMIT" ]]; then
+            echo "::error::Tag $TAG points at $tagged, not $COMMIT. Check the release."
+            exit 1
+          fi
           echo "Published [$TAG](https://github.com/$REPOSITORY/releases/tag/$TAG) from \`$COMMIT\`." >> "$GITHUB_STEP_SUMMARY"

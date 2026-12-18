@@ -158,10 +158,6 @@ class CheckSymbols(unittest.TestCase):
             self.check(manifest_id="0" * 14)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class BootImage(unittest.TestCase):
     def test_the_guest_follows_the_ipl3_and_declares_its_length_and_sram(self):
         ipl3 = check_libretro.IPL3.read_bytes()
@@ -183,3 +179,44 @@ class BootImage(unittest.TestCase):
         self.assertIn(0x3529_F801, words[:loop])
         # The VI starts last, before the idle loop.
         self.assertEqual(words[-5:], [0x3C09_0000, 0x3529_3302, 0xAD09_0000, 0x1000_FFFF, 0])
+
+
+class PackageFiles(unittest.TestCase):
+    """The manifest checks, which run before the core is extracted or loaded."""
+
+    def package(self, directory, extra=None, missing=()):
+        files = {
+            name: b"data " + name.encode()
+            for name in ("pinch64_libretro.so", "pinch64_libretro.info", "SBOM.cdx.json", "THIRD_PARTY.md")
+        }
+        manifest = {
+            "format": "pinch64-libretro-package/v1",
+            "target": "x86_64-unknown-linux-gnu",
+            "files": {name: hashlib.sha256(data).hexdigest() for name, data in files.items()},
+            "missing_license_texts": list(missing),
+        }
+        path = Path(directory) / "package.zip"
+        with zipfile.ZipFile(path, "w") as archive:
+            archive.writestr("MANIFEST.json", json.dumps(manifest))
+            for name, data in {**files, **(extra or {})}.items():
+                archive.writestr(name, data)
+        return path
+
+    def test_an_unlisted_file_is_refused(self):
+        with tempfile.TemporaryDirectory() as temp:
+            with self.assertRaisesRegex(ValueError, "differ from its manifest"):
+                check_libretro.check(self.package(temp, extra={"extra.txt": b"x"}))
+
+    def test_a_changed_notice_is_refused(self):
+        with tempfile.TemporaryDirectory() as temp:
+            with self.assertRaisesRegex(ValueError, "SHA-256 mismatch for THIRD_PARTY.md"):
+                check_libretro.check(self.package(temp, extra={"THIRD_PARTY.md": b"changed"}))
+
+    def test_missing_license_texts_are_refused(self):
+        with tempfile.TemporaryDirectory() as temp:
+            with self.assertRaisesRegex(ValueError, "license texts are missing for some-crate"):
+                check_libretro.check(self.package(temp, missing=["some-crate"]))
+
+
+if __name__ == "__main__":
+    unittest.main()
