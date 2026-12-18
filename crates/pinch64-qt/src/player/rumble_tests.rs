@@ -75,6 +75,49 @@ fn port_of(player: &Player, id: SDL_JoystickID) -> Option<usize> {
     pads.port_of(JoystickId::from(id))
 }
 
+/// Pads connected before a launch are present on Auto ports from the
+/// guest's first field, even when no GUI poll ran first.
+pub(super) fn check_launch_presence(io: DesktopIo) -> DesktopIo {
+    extern "C" fn no_wake(_: *mut c_void) {}
+    let mut player = Player::new(FrameReady {
+        context: std::ptr::null_mut(),
+        notify: no_wake,
+    })
+    .unwrap();
+    player.sdl = Some(io);
+    let (send, requests) = mpsc::channel();
+    let worker = player.requests.replace(send);
+    let ids: Vec<_> = (0..2).map(attach).collect();
+    assert!(player.open(
+        PathBuf::from("game.z64"),
+        PathBuf::from("profile"),
+        None,
+        false,
+        false,
+        0,
+    ));
+    let Ok(Action::Open(open)) = requests.try_recv() else {
+        panic!("the launch was requested");
+    };
+    let (input, _) = player.exchange.input.lock().unwrap().pickup();
+    let ports = input.gameplay(open.presence);
+    assert_eq!(open.presence[1], Presence::Auto);
+    assert_eq!(ports.map(|port| port.is_some()), [true, true, false, false]);
+    assert_eq!(ports[1], Some(ControllerState::default()), "a neutral pad");
+
+    for id in ids {
+        detach(id);
+    }
+    {
+        let mut output = player.exchange.output.lock().unwrap();
+        output.phase = Phase::Home;
+        output.pending = Pending::None;
+    }
+    player.poll(true, |_| {});
+    player.requests = worker;
+    player.sdl.take().unwrap()
+}
+
 pub(super) fn check_seat_rumble(io: DesktopIo) -> DesktopIo {
     extern "C" fn no_wake(_: *mut c_void) {}
 

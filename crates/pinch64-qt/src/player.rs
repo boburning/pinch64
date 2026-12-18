@@ -976,6 +976,7 @@ impl Player {
         if buffered && (recovery.is_some() || !start_paused) {
             return false;
         }
+        self.publish_connected_pads();
         self.request(Action::Open(OpenGame {
             card_serial,
             start_paused,
@@ -993,6 +994,26 @@ impl Player {
             session_paks: self.session_paks,
             requested_paks: self.requested_paks,
         }))
+    }
+
+    /// A launch can precede the first GUI poll, as a game named on the
+    /// command line does. Publish the pads SDL already reports, so Auto
+    /// ports are present from the guest's first field.
+    fn publish_connected_pads(&mut self) {
+        let home = {
+            let output = self.exchange.output.lock().unwrap();
+            output.phase == Phase::Home && output.pending == Pending::None
+        };
+        let Some(io) = self.sdl.as_mut().filter(|_| home) else {
+            return;
+        };
+        let (mut ports, _, _) = io.pump(None, false, None, false);
+        release_controls(&mut ports);
+        self.exchange
+            .input
+            .lock()
+            .unwrap()
+            .set_gamepads(ports, false);
     }
 
     pub(crate) fn cancel_open(&mut self) -> bool {
@@ -3904,6 +3925,7 @@ mod tests {
         check_gameplay_stick_range(&mut io);
         check_primary_reconnect(&mut io);
         io.pump(None, false, None, false);
+        let io = rumble_tests::check_launch_presence(io);
         let mut io = rumble_tests::check_seat_rumble(io);
         check_reconnect(&mut io);
         io.open_audio(Arc::clone(&buffer));
