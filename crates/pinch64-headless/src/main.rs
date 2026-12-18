@@ -152,6 +152,17 @@ enum CartridgeAction {
         /// Write the Controller Pak of controller PORT to this new file.
         #[arg(long, value_name = "PORT=FILE", value_parser = run::port_file)]
         pak_out: Vec<(usize, PathBuf)>,
+        /// A Pinch64 cartridge save for the image's board to write back.
+        #[arg(long, value_name = "FILE", requires_all = ["image", "write_back"])]
+        with_save: Option<PathBuf>,
+        /// A Pinch64 Controller Pak to write back for controller PORT.
+        #[arg(long, value_name = "PORT=FILE", value_parser = run::port_file, requires = "write_back")]
+        with_pak: Vec<(usize, PathBuf)>,
+        /// Write a new copy of the source with the --with-save and
+        /// --with-pak progress in the other emulator's layout and every
+        /// other byte unchanged.
+        #[arg(long, value_name = "FILE")]
+        write_back: Option<PathBuf>,
         /// Output encoding.
         #[arg(long, value_enum, default_value_t = Format::Text)]
         format: Format,
@@ -476,6 +487,9 @@ fn main() -> ExitCode {
                     image,
                     save_out,
                     pak_out,
+                    with_save,
+                    with_pak,
+                    write_back,
                     format,
                 } => migrate::migrate(&migrate::Request {
                     profile: profile.into(),
@@ -483,6 +497,9 @@ fn main() -> ExitCode {
                     image: image.as_deref(),
                     save_out: save_out.as_deref(),
                     pak_out: &pak_out,
+                    with_save: with_save.as_deref(),
+                    with_paks: &with_pak,
+                    write_back: write_back.as_deref(),
                     format,
                 }),
                 CartridgeAction::Boot {

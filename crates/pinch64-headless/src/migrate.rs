@@ -2,12 +2,13 @@
 
 //! `cartridge migrate-save`: preview another emulator's save file and,
 //! for a selected image, convert it into new files that `cartridge run`
-//! loads with `--save` and `--port-controller-pak`.
+//! loads with `--save` and `--port-controller-pak`. `--write-back` returns
+//! Pinch64 progress to the other emulator in a new copy of the source.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use pinch64_core::{CartridgeImage, SaveBoard};
+use pinch64_core::{CONTROLLER_PAK_BYTES, CartridgeImage, SaveBoard};
 use pinch64_host::PakSpace;
 use pinch64_host::save_migration::{self as migration, Medium, Profile, SourceFile};
 
@@ -41,6 +42,9 @@ pub struct Request<'a> {
     pub image: Option<&'a Path>,
     pub save_out: Option<&'a Path>,
     pub pak_out: &'a [(usize, PathBuf)],
+    pub with_save: Option<&'a Path>,
+    pub with_paks: &'a [(usize, PathBuf)],
+    pub write_back: Option<&'a Path>,
     pub format: Format,
 }
 
@@ -102,6 +106,13 @@ pub fn migrate(request: &Request) -> Result<ExitCode, String> {
         .unwrap_or("");
     let mut inputs = vec![("source save", request.source)];
     inputs.extend(request.image.map(|image| ("cartridge image", image)));
+    inputs.extend(request.with_save.map(|save| ("--with-save", save)));
+    inputs.extend(
+        request
+            .with_paks
+            .iter()
+            .map(|(_, path)| ("--with-pak", path.as_path())),
+    );
     let mut outputs: Vec<(&str, &Path)> = Vec::new();
     outputs.extend(request.save_out.map(|path| ("--save-out", path)));
     outputs.extend(
@@ -110,11 +121,20 @@ pub fn migrate(request: &Request) -> Result<ExitCode, String> {
             .iter()
             .map(|(_, path)| ("--pak-out", path.as_path())),
     );
+    outputs.extend(request.write_back.map(|path| ("--write-back", path)));
     pinch64_host::check_output_paths(&inputs, &outputs)?;
-    let mut ports = [false; migration::PAKS];
-    for &(port, _) in request.pak_out {
-        if std::mem::replace(&mut ports[port], true) {
-            return Err(format!("more than one --pak-out for port {}", port + 1));
+    if request.write_back.is_some() && request.with_save.is_none() && request.with_paks.is_empty() {
+        return Err("--write-back needs --with-save or --with-pak".into());
+    }
+    for (option, ports) in [
+        ("--pak-out", request.pak_out),
+        ("--with-pak", request.with_paks),
+    ] {
+        let mut seen = [false; migration::PAKS];
+        for &(port, _) in ports {
+            if std::mem::replace(&mut seen[port], true) {
+                return Err(format!("more than one {option} for port {}", port + 1));
+            }
         }
     }
 
@@ -137,6 +157,16 @@ pub fn migrate(request: &Request) -> Result<ExitCode, String> {
         .map(|path| crate::read_cartridge(path, Format::Text))
         .transpose()?;
     let board = image.as_ref().and_then(CartridgeImage::save_board);
+    let with_save = match (request.with_save, board.as_ref()) {
+        (None, _) => None,
+        (Some(path), Some(board)) => Some(read_exact(path, board.bytes, "--with-save")?),
+        (Some(_), None) => return Err("--with-save: the image has no recognized save board".into()),
+    };
+    let mut with_paks = [const { None }; migration::PAKS];
+    for (port, path) in request.with_paks {
+        let card = read_exact(path, CONTROLLER_PAK_BYTES, "--with-pak")?;
+        with_paks[*port] = Some(<[u8; CONTROLLER_PAK_BYTES]>::try_from(card).expect("exact size"));
+    }
     let converted = image
         .as_ref()
         .map(|_| migration::cartridge_save(file, &bytes, board.as_ref()));
@@ -177,6 +207,23 @@ pub fn migrate(request: &Request) -> Result<ExitCode, String> {
             Err(error) => problems.push(format!(
                 "--pak-out {}={}: {error}",
                 port + 1,
+                path.display()
+            )),
+        }
+    }
+
+    if let Some(path) = request.write_back {
+        let paks = with_paks.each_ref().map(Option::as_ref);
+        match migration::write_back(file, &bytes, board.as_ref(), with_save.as_deref(), &paks) {
+            Ok(copy) => match pinch64_host::create_owned_state(path, &copy) {
+                Ok(()) => written.push(Written {
+                    what: format!(".{} for {}", file.extension(), file.profile().name()),
+                    sha256: pinch64_host::sha256_hex(&copy),
+                }),
+                Err(error) => problems.push(format!("--write-back {}: {error}", path.display())),
+            },
+            Err(mismatch) => problems.push(format!(
+                "--write-back {} was not written: {mismatch}",
                 path.display()
             )),
         }
@@ -239,6 +286,19 @@ pub fn migrate(request: &Request) -> Result<ExitCode, String> {
     } else {
         ExitCode::FAILURE
     })
+}
+
+/// A Pinch64 save or card to write back. A save must fill the image's board.
+fn read_exact(path: &Path, bytes: usize, option: &str) -> Result<Vec<u8>, String> {
+    let data = crate::case::read_bounded(path, bytes as u64, option).map_err(|e| e.to_string())?;
+    if data.len() != bytes {
+        return Err(format!(
+            "{option} {}: {} bytes, but {bytes} are needed",
+            path.display(),
+            data.len()
+        ));
+    }
+    Ok(data)
 }
 
 fn describe_board(board: &SaveBoard) -> String {
