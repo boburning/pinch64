@@ -4837,6 +4837,8 @@ fn a_pak_change_swaps_the_slot_between_requests_and_reports_each_step() {
 /// `src/device/cart/sram.c` at `eb403312`), so the cartridge word
 /// `0x00000029` is the file bytes `29 00 00 00`. The combined `.srm` keeps
 /// the same words at `0x20800` (Mupen64Plus-Next `libretro_memory.h`).
+/// Project64 stores the same order (`Project64-core` `SaveType/Sram.cpp`
+/// at `0cb25d11`), but writes only what the game wrote, here one word.
 #[test]
 fn migrated_sram_progress_continues_in_a_cold_run() {
     let scratch = Scratch::new("migrate-sram");
@@ -4848,6 +4850,7 @@ fn migrated_sram_progress_continues_in_a_cold_run() {
     let sources = [
         ("mupen64plus", scratch.file("Counter.sra", &sra)),
         ("combined", scratch.file("Counter.srm", &srm)),
+        ("project64", scratch.file("COUNTER.sra", &sra[..4])),
     ];
     for (profile, source) in sources {
         let original = std::fs::read(&source).unwrap();
@@ -4869,6 +4872,12 @@ fn migrated_sram_progress_continues_in_a_cold_run() {
         assert!(output.status.success(), "{report}");
         assert_eq!(report["image"]["board"], "SRAM 32768 bytes");
         assert_eq!(report["image"]["mismatch"], Value::Null);
+        let ends_early = report["uncertainties"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|note| note.as_str().unwrap().contains("missing bytes as erased"));
+        assert_eq!(ends_early, profile == "project64", "{report}");
         assert_eq!(report["written"][0]["sha256"], sha256_hex(&sram_with(0x29)));
         assert_eq!(std::fs::read(&save).unwrap(), sram_with(0x29));
         assert_eq!(
@@ -4896,7 +4905,8 @@ fn migrated_sram_progress_continues_in_a_cold_run() {
         assert_eq!(std::fs::read(&after).unwrap(), sram_with(0x2a));
 
         // Writing the progress back changes only the SRAM words, in the
-        // source's word order. The unchanged save returns the source.
+        // source's word order. The unchanged save returns the source, which
+        // fills the board if it ended early.
         let extension = source.extension().unwrap().to_str().unwrap();
         for (save, word) in [(&save, 0x29), (&after, 0x2a)] {
             let back = scratch.0.join(format!("{profile}-{word:x}.{extension}"));
@@ -4915,6 +4925,7 @@ fn migrated_sram_progress_continues_in_a_cold_run() {
             ]);
             assert!(output.status.success(), "{output:?}");
             let mut expected = original.clone();
+            expected.resize(expected.len().max(SRAM_BYTES), 0xff);
             let offset = if profile == "combined" { 0x2_0800 } else { 0 };
             expected[offset] = word;
             assert_eq!(
@@ -5012,6 +5023,27 @@ fn migrate_save_refuses_mismatches_without_writing() {
     let mut expected = cards.clone();
     expected[0x1_0000..0x1_8000].fill(0x33);
     assert_eq!(std::fs::read(&back).unwrap(), expected);
+
+    // A Project64 .mpk is one card, whichever controller its name gives.
+    let one = scratch.file("COUNTER_Cont_2.mpk", &cards[0x8000..0x1_0000]);
+    for (port, written) in [(1, true), (2, false)] {
+        let card = scratch.0.join(format!("pj64-{port}.mpk"));
+        let output = pinch64(&[
+            "cartridge",
+            "migrate-save",
+            "--profile",
+            "project64",
+            "--format",
+            "json",
+            "--pak-out",
+            &format!("{port}={}", card.display()),
+            one.to_str().unwrap(),
+        ]);
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(output.status.success(), written, "{report}");
+        assert_eq!(report["controller_paks"].as_array().unwrap().len(), 1);
+        assert_eq!(card.exists(), written);
+    }
 
     // A save that does not fill the board, or a board the file lacks,
     // writes nothing.

@@ -13,6 +13,10 @@
 //! | | `.sra` | `0x8000` | 32 KiB SRAM, each 32-bit word byte-reversed |
 //! | | `.fla` | `0x20000` | FlashRAM, each 32-bit word byte-reversed |
 //! | | `.mpk` | `4 × 0x8000` | Controller Paks for controllers 1–4 |
+//! | Project64 | `.eep` | up to `0x800` | EEPROM, cartridge byte order |
+//! | | `.sra` | up to `0x2_0000` | SRAM banks, each 32-bit word byte-reversed |
+//! | | `.fla` | up to `0x2_0000` | FlashRAM, each 32-bit word byte-reversed |
+//! | | `.mpk` | `0x8000` | One Controller Pak |
 //! | Combined | `.srm` | `0x48800` or more | See [`combined`] |
 //!
 //! The Mupen64Plus files are those of `mupen64plus-core`
@@ -23,12 +27,23 @@
 //! `.eep` is `0x200` bytes when that core created it and `0x800` otherwise.
 //! Frontends built on the core, such as RMG, write the same files.
 //!
+//! The Project64 files are those of `Project64-core` at `0cb25d11`
+//! (`SaveType/Eeprom.cpp`, `Sram.cpp`, `FlashRam.cpp` and
+//! `Mips/Mempak.cpp`). SRAM and FlashRAM use the same word order as
+//! Mupen64Plus, and a banked SRAM board's banks follow each other. Project64
+//! creates an empty file and writes only what the game writes, so its files
+//! can end early. Its EEPROM and FlashRAM read missing bytes as erased, and
+//! the conversion pads every short file with erased bytes. Each controller
+//! has its own one-card `.mpk`, named `<game>_Cont_<N>.mpk` (older releases
+//! drop the suffix), stored bytewise.
+//!
 //! Nothing here guesses a profile from a length alone. Other emulators use
 //! the same extensions with other byte orders, so the caller names the
 //! profile and the extension must agree with it. A source never changes.
 //!
 //! [M6-18]: https://github.com/boburning/pinch64/issues/418
 
+use std::borrow::Cow;
 use std::fmt;
 use std::ops::Range;
 
@@ -56,6 +71,8 @@ const ERASED: u8 = 0xff;
 pub enum Profile {
     /// One file per medium from `mupen64plus-core` and its frontends.
     Mupen64Plus,
+    /// One file per medium, and one per Controller Pak, from Project64.
+    Project64,
     /// The libretro combined save of Mupen64Plus-Next, ParaLLEl-N64 and
     /// Pinch64.
     Combined,
@@ -65,6 +82,7 @@ impl Profile {
     pub fn name(self) -> &'static str {
         match self {
             Self::Mupen64Plus => "mupen64plus",
+            Self::Project64 => "project64",
             Self::Combined => "combined",
         }
     }
@@ -81,6 +99,10 @@ pub enum SourceFile {
     FlashRam,
     /// `.mpk`: four Controller Paks.
     Paks,
+    /// A Project64 `.eep`, `.sra` or `.fla`, which may end early.
+    Project64(Medium),
+    /// A Project64 `.mpk`: one Controller Pak.
+    Project64Pak,
     /// `.srm`, with `appended` bytes after the combined layout.
     Combined { appended: usize },
 }
@@ -89,18 +111,34 @@ impl SourceFile {
     pub fn profile(self) -> Profile {
         match self {
             Self::Combined { .. } => Profile::Combined,
-            _ => Profile::Mupen64Plus,
+            Self::Project64(_) | Self::Project64Pak => Profile::Project64,
+            Self::Eeprom | Self::Sram | Self::FlashRam | Self::Paks => Profile::Mupen64Plus,
         }
     }
 
     pub fn extension(self) -> &'static str {
         match self {
-            Self::Eeprom => "eep",
-            Self::Sram => "sra",
-            Self::FlashRam => "fla",
-            Self::Paks => "mpk",
+            Self::Eeprom | Self::Project64(Medium::Eeprom) => "eep",
+            Self::Sram | Self::Project64(Medium::Sram) => "sra",
+            Self::FlashRam | Self::Project64(Medium::FlashRam) => "fla",
+            Self::Paks | Self::Project64Pak => "mpk",
             Self::Combined { .. } => "srm",
         }
+    }
+
+    /// Where the source's Controller Paks start, and how many it holds.
+    fn paks(self) -> Option<(usize, usize)> {
+        match self {
+            Self::Paks => Some((0, PAKS)),
+            Self::Project64Pak => Some((0, 1)),
+            Self::Combined { .. } => Some((combined::PAKS.start, PAKS)),
+            _ => None,
+        }
+    }
+
+    /// Whether the source may end before the board does, the rest erased.
+    fn may_end_early(self) -> bool {
+        matches!(self, Self::Project64(_))
     }
 }
 
@@ -120,7 +158,7 @@ impl fmt::Display for IdentifyError {
                 "a {} save is not named .{extension}; expected {}",
                 profile.name(),
                 match profile {
-                    Profile::Mupen64Plus => ".eep, .sra, .fla or .mpk",
+                    Profile::Mupen64Plus | Profile::Project64 => ".eep, .sra, .fla or .mpk",
                     Profile::Combined => ".srm",
                 }
             ),
@@ -147,6 +185,10 @@ pub fn identify(
         (Profile::Mupen64Plus, "sra") => SourceFile::Sram,
         (Profile::Mupen64Plus, "fla") => SourceFile::FlashRam,
         (Profile::Mupen64Plus, "mpk") => SourceFile::Paks,
+        (Profile::Project64, "eep") => SourceFile::Project64(Medium::Eeprom),
+        (Profile::Project64, "sra") => SourceFile::Project64(Medium::Sram),
+        (Profile::Project64, "fla") => SourceFile::Project64(Medium::FlashRam),
+        (Profile::Project64, "mpk") => SourceFile::Project64Pak,
         (Profile::Combined, "srm") => SourceFile::Combined {
             appended: len.saturating_sub(combined::BYTES),
         },
@@ -162,6 +204,9 @@ pub fn identify(
         SourceFile::Sram => len == SRAM_32K,
         SourceFile::FlashRam => len == FLASHRAM,
         SourceFile::Paks => len == PAKS * CONTROLLER_PAK_BYTES,
+        // An empty file is one Project64 created before the game saved.
+        SourceFile::Project64(medium) => len <= medium.project64_bytes(),
+        SourceFile::Project64Pak => len == CONTROLLER_PAK_BYTES,
         // Only Pinch64 appends, and only a banked SRAM board.
         SourceFile::Combined { appended } => {
             len >= combined::BYTES && matches!(appended, 0 | 0x1_8000 | 0x2_0000)
@@ -188,6 +233,16 @@ impl Medium {
             Self::Eeprom => "EEPROM",
             Self::Sram => "SRAM",
             Self::FlashRam => "FlashRAM",
+        }
+    }
+
+    /// The longest Project64 file of this medium: `m_EEPROM[0x800]`, four
+    /// SRAM banks or one FlashRAM chip.
+    pub fn project64_bytes(self) -> usize {
+        match self {
+            Self::Eeprom => EEPROM_16K,
+            Self::Sram => 4 * SRAM_32K,
+            Self::FlashRam => FLASHRAM,
         }
     }
 
@@ -271,7 +326,11 @@ pub fn preview(file: SourceFile, bytes: &[u8]) -> Preview {
         SourceFile::Eeprom => (vec![region(Medium::Eeprom, 0..bytes.len(), false)], None),
         SourceFile::Sram => (vec![region(Medium::Sram, 0..bytes.len(), true)], None),
         SourceFile::FlashRam => (vec![region(Medium::FlashRam, 0..bytes.len(), true)], None),
-        SourceFile::Paks => (Vec::new(), Some(0)),
+        SourceFile::Project64(medium) => (
+            vec![region(medium, 0..bytes.len(), medium != Medium::Eeprom)],
+            None,
+        ),
+        SourceFile::Paks | SourceFile::Project64Pak => (Vec::new(), Some(0)),
         SourceFile::Combined { appended } => {
             let mut media = vec![
                 region(Medium::Eeprom, combined::EEPROM, false),
@@ -284,8 +343,9 @@ pub fn preview(file: SourceFile, bytes: &[u8]) -> Preview {
             (media, Some(combined::PAKS.start))
         }
     };
+    let cards = file.paks().map_or(0, |(_, cards)| cards);
     let paks = paks.map_or_else(Vec::new, |start| {
-        (0..PAKS)
+        (0..cards)
             .map(|port| {
                 let card = pak(bytes, start, port);
                 let (space, notes) = pak_directory(card);
@@ -311,14 +371,13 @@ fn pak(bytes: &[u8], start: usize, port: usize) -> &[u8; CONTROLLER_PAK_BYTES] {
         .expect("a Pak region holds one Pak")
 }
 
-/// The Controller Paks of a source in port order, or none.
+/// The Controller Paks of a source in port order, or none. A Project64
+/// `.mpk` holds one card, whatever controller its name gives.
 pub fn controller_paks(file: SourceFile, bytes: &[u8]) -> Vec<&[u8; CONTROLLER_PAK_BYTES]> {
-    let start = match file {
-        SourceFile::Paks => 0,
-        SourceFile::Combined { .. } => combined::PAKS.start,
-        _ => return Vec::new(),
+    let Some((start, cards)) = file.paks() else {
+        return Vec::new();
     };
-    (0..PAKS).map(|port| pak(bytes, start, port)).collect()
+    (0..cards).map(|port| pak(bytes, start, port)).collect()
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -327,7 +386,7 @@ pub enum Mismatch {
     NoBoard,
     /// The source holds Controller Paks only.
     NoCartridgeSave,
-    /// The source holds no Controller Paks.
+    /// The source holds no Controller Pak for the port.
     NoPaks,
     /// The source holds another medium than the board uses.
     Medium { source: Medium, board: Medium },
@@ -344,7 +403,7 @@ impl fmt::Display for Mismatch {
         match self {
             Self::NoBoard => f.write_str("the image has no recognized save board"),
             Self::NoCartridgeSave => f.write_str("the file holds Controller Paks only"),
-            Self::NoPaks => f.write_str("the file holds no Controller Paks"),
+            Self::NoPaks => f.write_str("the file holds no Controller Pak for that port"),
             Self::Medium { source, board } => write!(
                 f,
                 "the file holds {} but the game saves to {}",
@@ -371,9 +430,13 @@ pub fn cartridge_save(
     board: Option<&SaveBoard>,
 ) -> Result<Vec<u8>, Mismatch> {
     let board = board.ok_or(Mismatch::NoBoard)?;
+    let bytes = filled(file, bytes, board);
     let (range, reversed) = board_region(file, bytes.len(), board)?;
-    // A 4 Kbit game's `.eep` can be 16 Kbit long. Drop only an erased rest.
-    if file == SourceFile::Eeprom && Content::of(&bytes[range.end..]) != Content::Erased {
+    // A 4 Kbit game's `.eep` can be 16 Kbit long, and a Project64 file can
+    // be longer than a smaller board. Drop only an erased rest.
+    if matches!(file, SourceFile::Eeprom | SourceFile::Project64(_))
+        && Content::of(&bytes[range.end..]) != Content::Erased
+    {
         return Err(Mismatch::Size {
             source: bytes.len(),
             board: board.bytes,
@@ -386,6 +449,17 @@ pub fn cartridge_save(
     Ok(save)
 }
 
+/// A source that may end early, completed with erased bytes to `board`.
+fn filled<'a>(file: SourceFile, bytes: &'a [u8], board: &SaveBoard) -> Cow<'a, [u8]> {
+    if file.may_end_early() && bytes.len() < board.bytes {
+        let mut full = bytes.to_vec();
+        full.resize(board.bytes, ERASED);
+        Cow::Owned(full)
+    } else {
+        Cow::Borrowed(bytes)
+    }
+}
+
 /// Where `board`'s bytes are in a source of `len` bytes, and whether its
 /// words are reversed there. A 4 Kbit board in a 16 Kbit `.eep` uses its
 /// first `0x200` bytes when the rest is erased.
@@ -396,7 +470,8 @@ fn board_region(
 ) -> Result<(Range<usize>, bool), Mismatch> {
     let wanted = Medium::of(board.device);
     let (medium, range, reversed) = match file {
-        SourceFile::Paks => return Err(Mismatch::NoCartridgeSave),
+        SourceFile::Paks | SourceFile::Project64Pak => return Err(Mismatch::NoCartridgeSave),
+        SourceFile::Project64(medium) => (medium, 0..len, medium != Medium::Eeprom),
         SourceFile::Eeprom => (Medium::Eeprom, 0..len, false),
         SourceFile::Sram => (Medium::Sram, 0..len, true),
         SourceFile::FlashRam => (Medium::FlashRam, 0..len, true),
@@ -429,7 +504,7 @@ fn board_region(
 /// Write `save` (cartridge byte order) and any `paks` into a copy of the
 /// source `bytes`, leaving every other byte as it was. With the bytes
 /// [`cartridge_save`] and [`controller_paks`] returned, the copy equals
-/// the source.
+/// the source, except that a source which ended early now fills the board.
 pub fn write_back(
     file: SourceFile,
     bytes: &[u8],
@@ -441,21 +516,20 @@ pub fn write_back(
     if let Some(save) = save {
         let board = board.ok_or(Mismatch::NoBoard)?;
         assert_eq!(save.len(), board.bytes, "a save fills its board");
-        let (range, reversed) = board_region(file, bytes.len(), board)?;
+        copy = filled(file, bytes, board).into_owned();
+        let (range, reversed) = board_region(file, copy.len(), board)?;
         let mut stored = save.to_vec();
         if reversed {
             combined::reverse_words(&mut stored);
         }
         copy[range].copy_from_slice(&stored);
     }
-    let start = match file {
-        SourceFile::Paks => Some(0),
-        SourceFile::Combined { .. } => Some(combined::PAKS.start),
-        _ => None,
-    };
     for (port, card) in paks.iter().enumerate() {
         if let Some(card) = card {
-            let start = start.ok_or(Mismatch::NoPaks)?;
+            let start = match file.paks() {
+                Some((start, cards)) if port < cards => start,
+                _ => return Err(Mismatch::NoPaks),
+            };
             let offset = start + port * CONTROLLER_PAK_BYTES;
             copy[offset..offset + CONTROLLER_PAK_BYTES].copy_from_slice(*card);
         }

@@ -151,12 +151,19 @@ cargo test --locked -p pinch64-host --lib save_migration
 cargo test --locked -p pinch64-headless --test cartridge_run migrat
 ```
 
-[M6-18](https://github.com/boburning/pinch64/issues/418) starts with two
-source profiles, both read from their sources:
+[M6-18](https://github.com/boburning/pinch64/issues/418) has three
+source profiles, each read from its source:
 
 - `mupen64plus`: the `.eep`, `.sra`, `.fla` and `.mpk` files of
   [`mupen64plus-core`](https://github.com/mupen64plus/mupen64plus-core/blob/eb403312affbf1e17ad3338367e9a998b2dc90a0/src/main/main.c#L1118-L1180)
   and frontends built on it.
+- `project64`: the `.eep`, `.sra`, `.fla` and `.mpk` files of
+  [`Project64-core`](https://github.com/project64/project64/tree/0cb25d1130a5ab4fa0754df2d05ef3a15f8c795c/Source/Project64-core/N64System).
+  SRAM and FlashRAM have Mupen64Plus's word order, and a banked SRAM
+  board's banks follow each other. Project64 writes only what the game
+  wrote, so a file can end early; the conversion reads the rest as
+  erased and says so. Each `.mpk` is one Controller Pak, named for its
+  controller (`<game>_Cont_<N>.mpk`) and listed as port 1.
 - `combined`: the `.srm` of Mupen64Plus-Next and ParaLLEl-N64, which
   Pinch64's libretro core also writes.
 
@@ -177,8 +184,8 @@ host-order words. The conversion assumes a little-endian host and reports
 that assumption. The Qt player's
 **Import cartridge save…** accepts the same cartridge files (`.eep`,
 `.sra`, `.fla`, `.srm`) through its save history and confirmation.
-Project64 and other profiles, Controller Paks from these files in the
-player, and export from the player are later steps.
+Project64's short files in the player, Controller Paks from these files
+in the player, and export from the player are later steps.
 
 Checked with files that another emulator wrote, December 2026, x86_64
 Linux: Mupen64Plus 2.5.9 from Ubuntu 24.04 (`libmupen64plus2`
@@ -188,8 +195,18 @@ The converted Mupen64Plus file matched Pinch64's own save byte for byte
 for SRAM (Ocarina of Time USA), 4 Kbit EEPROM (Mario Kart 64 USA) and
 16 Kbit EEPROM (Banjo-Tooie USA). Writing each converted save back
 returned the Mupen64Plus file byte for byte. FlashRAM, Controller Paks
-and the combined `.srm` have only authored fixtures so far: no checked game
-wrote FlashRAM without input, and no RetroArch N64 core was run.
+and the combined `.srm` had only authored fixtures in that run: no checked
+game wrote FlashRAM without input, and no RetroArch N64 core was run.
+
+Checked with other players' saves published on archive.org (December
+2026; the files stay out of the repository). Project64's FlashRAM (WWF No
+Mercy USA Rev 1) and SRAM (WrestleMania 2000 USA) converted with
+`project64` matched SummerCart64 cartridge dumps of the same saves byte for
+byte, and the FlashRAM write-back returned the Project64 file. A Project64
+`.mpk` (WCW vs. NWO World Tour) matched the first Controller Pak of a
+RetroArch `.srm` of the same save. Ocarina of Time USA saves from
+Project64 (`.sra`) and RetroArch (`.srm`) converted with `ZELDAZ` at
+`0x3C`, and the game left each unchanged over 600 fields.
 
 For a positive check, run the command above on a local copy of
 [`boot/bin/ipl3_compat.z64`](https://github.com/DragonMinded/libdragon/blob/e356bf3f56f7afbf7e5246329562f145965cfdfc/boot/bin/ipl3_compat.z64).

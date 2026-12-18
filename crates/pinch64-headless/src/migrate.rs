@@ -22,6 +22,9 @@ pub enum ProfileArg {
     /// `mupen64plus-core` and frontends built on it, such as RMG:
     /// `.eep`, `.sra`, `.fla` and `.mpk` files.
     Mupen64plus,
+    /// Project64: `.eep`, `.sra` and `.fla` files, which may end early, and
+    /// a one-card `.mpk` per controller.
+    Project64,
     /// The `.srm` of Mupen64Plus-Next, ParaLLEl-N64 and Pinch64's libretro
     /// core.
     Combined,
@@ -31,6 +34,7 @@ impl From<ProfileArg> for Profile {
     fn from(arg: ProfileArg) -> Self {
         match arg {
             ProfileArg::Mupen64plus => Self::Mupen64Plus,
+            ProfileArg::Project64 => Self::Project64,
             ProfileArg::Combined => Self::Combined,
         }
     }
@@ -97,6 +101,8 @@ const HOST_ORDER: &str =
     "assumes a little-endian host wrote the byte-reversed words, as on x86 and ARM";
 const SHORT_EEPROM: &str =
     "a 0x800-byte .eep also fits a 4 Kbit game when its last 0x600 bytes are erased";
+const ENDS_EARLY: &str = "the file ends before the board does, and conversion reads the missing bytes as erased, as Project64 does for EEPROM and FlashRAM";
+const ONE_CARD: &str = "a Project64 .mpk holds one Controller Pak, listed as port 1; its file name gives the controller (_Cont_N)";
 
 pub fn migrate(request: &Request) -> Result<ExitCode, String> {
     let extension = request
@@ -148,8 +154,12 @@ pub fn migrate(request: &Request) -> Result<ExitCode, String> {
     if preview.cartridge.iter().any(|region| region.words_reversed) {
         uncertainties.push(HOST_ORDER);
     }
-    if file == SourceFile::Eeprom && bytes.len() == 0x800 {
-        uncertainties.push(SHORT_EEPROM);
+    match file {
+        SourceFile::Eeprom | SourceFile::Project64(Medium::Eeprom) if bytes.len() == 0x800 => {
+            uncertainties.push(SHORT_EEPROM);
+        }
+        SourceFile::Project64Pak => uncertainties.push(ONE_CARD),
+        _ => {}
     }
 
     let image = request
@@ -157,6 +167,20 @@ pub fn migrate(request: &Request) -> Result<ExitCode, String> {
         .map(|path| crate::read_cartridge(path, Format::Text))
         .transpose()?;
     let board = image.as_ref().and_then(CartridgeImage::save_board);
+    if let SourceFile::Project64(medium) = file {
+        // Without an image, compare with the medium's smallest board.
+        let needed = board.as_ref().map_or(
+            match medium {
+                Medium::Eeprom => 0x200,
+                Medium::Sram => 0x8000,
+                Medium::FlashRam => 0x2_0000,
+            },
+            |board| board.bytes,
+        );
+        if bytes.len() < needed {
+            uncertainties.push(ENDS_EARLY);
+        }
+    }
     let with_save = match (request.with_save, board.as_ref()) {
         (None, _) => None,
         (Some(path), Some(board)) => Some(read_exact(path, board.bytes, "--with-save")?),
