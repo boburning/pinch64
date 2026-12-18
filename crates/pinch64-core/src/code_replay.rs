@@ -8,11 +8,11 @@
 //! The capture splits execution inside the range into segments. A segment
 //! starts when the stepped CPU is about to run an instruction in the range
 //! and ends when it is about to run one outside. Each keeps the number of
-//! instructions it retired in the range, the entry time,
-//! PC, integer registers and HI/LO, and how it ended: a call (the link
-//! register holds the address after the last delay slot), an exception (the
-//! next PC is an exception vector) or a departure. Every byte that a load in
-//! the range reads is one of three kinds:
+//! instructions it retired in the range, the entry time, PC, integer
+//! registers and HI/LO, and how it ended: a call (the link register holds
+//! the address after the last delay slot), an exception (the next PC is an
+//! exception vector) or a departure. Every byte that a load in the range
+//! reads is one of three kinds:
 //! - a cartridge byte, as the code record's origin shadow verifies it;
 //! - a byte whose last CPU store came from inside the range;
 //! - otherwise an external byte, kept with its value and segment.
@@ -22,52 +22,54 @@
 //! image cannot supply). It keeps each SP memory word that a load in the
 //! range reads, once per segment, with its value: the RSP and SP DMA also
 //! write that memory, so these words are inputs like external bytes. It
-//! marks a segment in which the range accesses an SP register, stores to
-//! SP memory or fetches from it, which replay cannot check. A word the RSP
+//! marks a segment in which the range accesses an SP register, stores to SP
+//! memory or fetches from it, which replay cannot check. A word the RSP
 //! changes while a segment polls it replays with its first value, so it
-//! shows as a mismatch. A load that waits for SP memory
-//! counts as retired when its wait ends, as for the stepped CPU.
+//! shows as a mismatch. A load that waits for SP memory counts as retired
+//! when its wait ends, as for the stepped CPU.
 //!
-//! Replay uses a machine with only RDRAM, COP0 and SP memory. KSEG0 starts uncached but
-//! code can enable caching via Config. Replay places the first fetched
-//! version of each recorded code line in the range into RDRAM. Before each
-//! segment it copies every ROM buffer logged up to the segment's start from
-//! the image, takes the logged bytes past the image end, and then writes
-//! that segment's external bytes and SP memory words. A first segment and one after a departure
-//! take every register from the capture. After a call only caller-saved
-//! registers come from the capture, and the callee-saved ones (`s0`-`s7`,
-//! `gp`, `sp`, `fp`) must already match. After an exception every register
-//! except `k0` and `k1` must match. A mismatch is counted and the captured
-//! value is used. The replay then steps until the PC leaves the range or it
-//! has retired as many instructions as the capture did. A call or departure
-//! must then leave at the captured PC. The replay cannot take a captured
-//! exception, so it must stop where the CPU stood when it was taken: the PC
-//! that EPC (ErrorEPC for a cache error) saved, or the delay slot after a
-//! saved branch. The next segment then supplies the PC.
+//! Replay uses a machine with only RDRAM, COP0 and SP memory. KSEG0 starts
+//! uncached but code can enable caching via Config. Replay places the first
+//! fetched version of each recorded code line in the range into RDRAM.
+//! Before each segment it copies every ROM buffer logged up to the
+//! segment's start from the image, takes the logged bytes past the image
+//! end, and then writes that segment's external bytes and SP memory words.
+//! A first segment and one after a departure take every register from the
+//! capture. After a call only caller-saved registers come from the capture,
+//! and the callee-saved ones (`s0`-`s7`, `gp`, `sp`, `fp`) must already
+//! match. After an exception every register except `k0` and `k1` must
+//! match. A mismatch is counted and the captured value is used. The replay
+//! then steps until the PC leaves the range or it has retired as many
+//! instructions as the capture did. A call or departure must then leave at
+//! the captured PC. The replay cannot take a captured exception, so it must
+//! stop where the CPU stood when it was taken: the PC that EPC (ErrorEPC
+//! for a cache error) saved, or the delay slot after a saved branch. The
+//! next segment then supplies the PC.
 //!
 //! The result compares each word of a recorded fetched line whose store PC
 //! lies in the range with replay RDRAM just before the next segment after
-//! that fetch, or at the end of replay. For a match, the last replay
-//! CPU store to each of the four bytes must also agree. Placed lines,
-//! ROM copies and external bytes revoke credit for the bytes they supply.
-//! Only inputs applied before the check affect it. Replay compares
-//! output without checking the exact writer PC or how often it ran.
+//! that fetch, or at the end of replay. For a match, the last replay CPU
+//! store to each of the four bytes must also agree. Placed lines, ROM
+//! copies and external bytes revoke credit for the bytes they supply. Only
+//! inputs applied before the check affect it. Replay compares output
+//! without checking the exact writer PC or how often it ran.
 //!
-//! The premises are that RDRAM indexes equal physical addresses,
-//! that a PI transfer does not land in the middle of a segment, and that no
-//! other device rewrites a byte that the range wrote. A broken premise can
-//! show up as a mismatch; it does not make an unaffected word match.
-//! Exceptions that the replay machine cannot raise, such as interrupts,
-//! only shorten its segments.
+//! The premises are that RDRAM indexes equal physical addresses, that a PI
+//! transfer does not land in the middle of a segment, and that no other
+//! device rewrites a byte that the range wrote. A broken premise can show
+//! up as a mismatch; it does not make an unaffected word match. Exceptions
+//! that the replay machine cannot raise, such as interrupts, only shorten
+//! its segments.
 //!
 //! An exception taken while EXL was already set saves no new PC, so its
 //! exit can show as a mismatch.
 //!
 //! The range must be KSEG0 code. The replay machine has no FPU, TLB or
 //! devices other than the local memory of a halted RSP, so code that needs
-//! them stops early and counts as an exit mismatch. A marked SP segment also counts as one. Enable the capture before the range first runs: a later start
-//! misses its earlier stores and shows as mismatched words. The replay is a
-//! diagnostic, never a source of guest state.
+//! them stops early and counts as an exit mismatch. A marked SP segment
+//! also counts as one. Enable the capture before the range first runs: a
+//! later start misses its earlier stores and shows as mismatched words. The
+//! replay is a diagnostic, never a source of guest state.
 
 use crate::code_record::{CodeLine, CodeObserver, LIMIT};
 use crate::icache::LINE_BYTES;
@@ -858,13 +860,13 @@ mod tests {
     }
 
     /// Capture `code` at CODE (range CODE..CODE + 12) with t1 at `t1`, s1
-    /// at RAM 0x3000 and DMEM 0x10 holding 5a5a5a5a, and the line that
+    /// at RAM 0x3000 and DMEM 0x10 holding `word`, and the line that
     /// fetches RAM 0x3000 as stored by CODE + 8.
-    fn capture_sp(code: [u32; 4], t1: u64) -> (Capture, [CodeLine; 2], Machine) {
+    fn capture_sp(code: [u32; 4], t1: u64, word: u32) -> (Capture, [CodeLine; 2], Machine) {
         let mut machine = Machine::with_ram(VirtualAddress(0xffff_ffff_8000_1000), 0x4000);
         machine.cop0 = Some(crate::cop0::Cop0::default());
         let mut rsp = crate::rsp::Rsp::default();
-        assert!(rsp.write_local_word(PhysicalAddress(0x0400_0010), 0x5a5a_5a5a));
+        assert!(rsp.write_local_word(PhysicalAddress(0x0400_0010), word));
         machine.rsp = Some(rsp);
         machine.cpu.gpr[9] = t1;
         machine.cpu.gpr[17] = 0xffff_ffff_8000_3000;
@@ -908,16 +910,17 @@ mod tests {
     #[test]
     fn a_segment_that_loads_sp_memory_replays_the_words_it_read() {
         // Narrow loads read the aligned word and take their lanes from it:
-        // lhu t2, 2(t1); lbu t2, 1(t1); sw t2, 0(s1).
-        let narrow = [0x952a_0002, 0x912a_0001, 0xae2a_0000, 0];
-        let (capture, lines, machine) = capture_sp(narrow, DMEM_10);
-        assert_eq!(machine.ram[0x3000..0x3004], [0, 0, 0, 0x5a]);
-        assert_eq!(capture.sp_words, [(0, 0x10, 0x5a5a_5a5a)]);
+        // lhu t2, 2(t1); lbu t3, 1(t1); sw t2, 0(s1).
+        let narrow = [0x952a_0002, 0x912b_0001, 0xae2a_0000, 0];
+        let (capture, lines, machine) = capture_sp(narrow, DMEM_10, 0x1122_3344);
+        assert_eq!(machine.ram[0x3000..0x3004], [0, 0, 0x33, 0x44]);
+        assert_eq!(machine.cpu.gpr[11], 0x22);
+        assert_eq!(capture.sp_words, [(0, 0x10, 0x1122_3344)]);
         let report = replay(&capture, &lines, 0, &image(0), 0x4000);
         assert_eq!((report.exit_mismatches, report.words_matched), (0, 1));
         // lw t2, 0(t1) twice, then sw t2, 0(s1).
         let code = [0x8d2a_0000, 0x8d2a_0000, 0xae2a_0000, 0];
-        let (mut capture, lines, machine) = capture_sp(code, DMEM_10);
+        let (mut capture, lines, machine) = capture_sp(code, DMEM_10, 0x5a5a_5a5a);
         assert_eq!(machine.ram[0x3000..0x3004], [0x5a; 4]);
         assert_eq!(capture.sp_words, [(0, 0x10, 0x5a5a_5a5a)]);
         let report = replay(&capture, &lines, 0, &image(0), 0x4000);
@@ -947,7 +950,7 @@ mod tests {
             // sw zero, 0(t1) to DMEM
             ([0xad20_0000, 0, 0xae2a_0000, 0], DMEM_10),
         ] {
-            let (capture, lines, _) = capture_sp(code, t1);
+            let (capture, lines, _) = capture_sp(code, t1, 0);
             assert!(capture.segments[0].sp_device);
             let report = replay(&capture, &lines, 0, &image(0), 0x4000);
             assert_eq!(report.exit_mismatches, 1);
