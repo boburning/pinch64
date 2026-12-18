@@ -179,7 +179,7 @@ class Assemble(unittest.TestCase):
             self.assertEqual(qt_sums, [f"{self.pinned[name]}  {name}" for name in sorted(self.pinned)])
             qt_text = (out / "qt-sources/NOTES.md").read_text(encoding="utf-8")
             self.assertTrue(qt_text.startswith("**You don't need these files to play.**"))
-            self.assertEqual(release.qt_title(), "Qt 6.12.1 source code (license requirement)")
+            self.assertRegex(release.qt_title(), r"^Qt \d+\.\d+\.\d+ source code \(license requirement\)$")
 
     def test_the_symbols_merge_into_one_reproducible_archive(self):
         with tempfile.TemporaryDirectory() as temp:

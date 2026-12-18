@@ -13,7 +13,8 @@ when the latest preview of that version already points at the commit.
 names into `OUT/release`, merges the core symbols into one archive, puts the
 pinned Qt and ICU sources into `OUT/qt-sources`, writes SHA256SUMS and notes
 in each, and prints the asset paths relative to OUT. `qt-sources-tag` prints
-the tag of the release that holds the Qt and ICU sources, and
+the tag of the release that holds the Qt and ICU sources, `qt-sources-title`
+its title, and
 `check-qt-sources` checks that a published one holds exactly them. See README.md.
 
 Usage:
@@ -254,7 +255,7 @@ The other files are for developers. You don't need them to play.
 def qt_notes():
     return f"""**You don't need these files to play.** To download Pinch64, see the [releases]({REPOSITORY}/releases).
 
-The Pinch64 players include Qt libraries under the GNU LGPL, which requires their source to be available. These are the unmodified upstream source archives of the Qt modules and ICU release in the player packages, for every Pinch64 release that links here. `tools/package/qt.py` pins their SHA-256 digests, which `SHA256SUMS` repeats.
+The Pinch64 players include Qt libraries under the GNU LGPL, which requires their source to be available. These are the corresponding source of those libraries: the unmodified upstream archives of the Qt modules in the player packages and, for convenience, of the ICU release in the Linux player, for every Pinch64 release that links here. `tools/package/qt.py` pins their SHA-256 digests, which `SHA256SUMS` repeats.
 """
 
 
