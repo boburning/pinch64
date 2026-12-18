@@ -1039,6 +1039,30 @@ entries is not attempted. The range must be KSEG0 code that needs no FPU,
 TLB or device other than SP memory byte, halfword and word loads, and the
 capture must start before the range first runs. A segment that accesses an
 SP register or stores to SP memory counts as an exit mismatch.
+Add `--code-replay-out FILE` to write, after a clean replay (nothing
+dropped, no mismatch, every step replayed), the fetched line versions whose
+eight words the range wrote and the replay reproduced: physical line,
+SHA-256 of the line and first fetch time, with the image digest and range,
+ordered by first fetch. `code_replay.out` counts the `listed_versions` and
+the distinct `partial_versions` left out. A line the range rewrites with other code
+is listed once per version. The file holds no game bytes but fingerprints
+the image, so keep it private; like `--code-record` it must be a new file,
+created with mode 0600 on Unix. A later run with `--code-record` and
+`--code-verify FILE` checks its distinct fetched line versions against the
+file and reports `code_verify`: `status` (`accepted` or `rejected`), the
+file's `listed_versions` and `listed_lines`, the run's `fetched_versions`,
+`verified` (listed), `changed` (the line is listed, but not with these
+bytes, such as contents before the range wrote it), `uncovered`,
+`reused_lines` (lines with more than one verified version) and
+`record_dropped`. It rejects the whole file, with a `reason`
+and exit status 0, when it is absent, unreadable, too large or malformed,
+another format or version, written for another image, has an invalid
+range, or lists a malformed, duplicate or out-of-order version. The listed
+times are informational: the check does not verify when a version was
+loaded or replaced. The check runs after the last request and never
+changes execution; the [module
+notes](../crates/pinch64-headless/src/run/code_metadata.rs) give the rules.
+These results appear only in JSON output.
 
 For a scripted gameplay objective with a known RAM witness, add
 `--until-memory PHYSICAL:HEX`. For example, if the scenario's independently
@@ -1295,8 +1319,10 @@ or sync failed (`scanout_written` is `false`), a requested `--pak-out`
 with `written` set to `false`, an SD export with `sd_card.written` set to
 `false`, or a `--save-out` file that
 was not written, because the image has no save board or the write failed
-(`save_written` is `false`), or a `--code-record` file that was not
-written (`code_record.written` is `false`); the reason is also written to stderr.
+(`save_written` is `false`), a `--code-record` file that was not
+written (`code_record.written` is `false`), or a `--code-replay-out` file
+that was not written because the replay was not clean or the write failed
+(`code_replay.out` is absent); the reason is also written to stderr.
 
 A failure before the first request also exits 1. Text mode writes only to
 stderr. With `--format json`, stdout contains a separate startup result.
@@ -1357,7 +1383,7 @@ the board's committed bytes at boot and after the last request), `eeprom_activit
 `save_written`, `paks` when accessories are mounted, `is_viewer` with
 `--is-viewer` and `sd_card` (`written_sectors`, `sha256` of the image with
 them applied, and `written` when export was requested) with `--sd-card`,
-and `code_record` (`lines`, `loads`, `reads`, `dropped`, `written`, `stores`) with `--code-record`, and `code_replay` with `--code-replay`.
+and `code_record` (`lines`, `loads`, `reads`, `dropped`, `written`, `stores`) with `--code-record`, `code_replay` (with `out` after a written `--code-replay-out`) with `--code-replay`, and `code_verify` with `--code-verify`.
 Opt-in native runs include the
 [`execution` counters](#opt-in-cranelift-cpu-diagnostic). Consumers ignore
 unknown fields. Removing or changing one needs a new version. Version 2 replaced version 1's per-field and halt

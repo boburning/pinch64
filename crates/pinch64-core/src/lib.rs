@@ -14,7 +14,7 @@ mod cartridge;
 mod code_record;
 mod code_replay;
 pub use code_record::{CartridgeLoad, CartridgeRead, CodeLine, CodeRecord, READ_GAP};
-pub use code_replay::CodeReplay;
+pub use code_replay::{CodeReplay, ReplayedLine};
 mod cop0;
 mod cop1;
 mod cpu_stall;

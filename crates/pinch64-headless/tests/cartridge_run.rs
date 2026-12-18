@@ -3789,13 +3789,13 @@ fn streamed_decoder(key: u32, blob: &[u32]) -> (Vec<u8>, std::ops::Range<u32>, u
         0x3610_0000 | blob_cartridge & 0xffff,
         0x3c11_8000, // s1 = KSEG0 BUILT
         0x3631_0000 | BUILT,
-        0x2412_0000 | blob.len() as u32, // s2 = words
         jal(decoder),
-        0,
-        0x3c08_8000, // t0 = KSEG0 BUILT
-        0x3508_0000 | BUILT,
-        0xbd19_0000, // cache 0x19, 0(t0)
-        0x0100_0008, // jr t0
+        0x2412_0000 | blob.len() as u32, // s2 = words
+        0x3c08_8000,                     // lui t0, 0x8000
+        0xbd19_0000 | BUILT,             // cache 0x19, BUILT(t0)
+        0xbd19_0010 | BUILT,             // and its second data line
+        0x3508_0000 | BUILT,             // t0 = KSEG0 BUILT
+        0x0100_0008,                     // jr t0
         0,
     ];
     assert_eq!(code.len() as u32, main_words);
@@ -3907,6 +3907,108 @@ fn code_replay_rebuilds_streamed_code_from_cartridge_bytes() {
     for store in &line["stores"].as_array().unwrap()[..4] {
         assert!(range.contains(&hex_u32(store)), "{line}");
     }
+}
+
+#[test]
+fn code_replay_out_lists_reproduced_lines_and_code_verify_checks_a_later_run() {
+    let scratch = Scratch::new("code-replay-out");
+    // A whole decoded line, so the file can list it.
+    let built = [
+        IDLE[0],
+        IDLE[1],
+        0x2401_1234,
+        0x2402_5678,
+        0x2403_9abc,
+        0x2404_def0,
+        0x2405_1357,
+        0x2406_2468,
+    ];
+    let (rom, range, _, _) = streamed_decoder(0x5a5a_5a5a, &built);
+    let rom = scratch.file("streamed.z64", &rom);
+    let out = scratch.0.join("replay.json");
+    let (output, json) = run_json(
+        &rom,
+        &[
+            "--fields",
+            "2",
+            "--code-record",
+            scratch.0.join("a.jsonl").to_str().unwrap(),
+            "--code-stores",
+            "--code-replay",
+            &format!("{:x}:{:x}", range.start, range.end),
+            "--code-replay-out",
+            out.to_str().unwrap(),
+        ],
+    );
+    assert!(output.status.success(), "{json}");
+    let listed = &json["code_replay"]["out"];
+    assert_eq!(listed["listed_versions"], 1, "{json}");
+    assert_eq!(listed["partial_versions"], 0, "{json}");
+    let file: Value = serde_json::from_str(&std::fs::read_to_string(&out).unwrap()).unwrap();
+    assert_eq!(hex_u32(&file["lines"][0]["physical"]), BUILT);
+
+    // A later ordinary run, with and without the check.
+    let verify = |name: &str, rom: &Path, metadata: &Path| {
+        let (output, mut json) = run_json(
+            rom,
+            &[
+                "--fields",
+                "2",
+                "--code-record",
+                scratch.0.join(format!("{name}.jsonl")).to_str().unwrap(),
+                "--code-verify",
+                metadata.to_str().unwrap(),
+            ],
+        );
+        assert!(output.status.success(), "{json}");
+        (json["code_verify"].take(), json["state_digest"].take())
+    };
+    let plain_record = scratch.0.join("plain.jsonl");
+    let (_, mut plain) = run_json(
+        &rom,
+        &[
+            "--fields",
+            "2",
+            "--code-record",
+            plain_record.to_str().unwrap(),
+        ],
+    );
+    let (report, digest) = verify("b", &rom, &out);
+    assert_eq!(report["status"], "accepted", "{report}");
+    assert_eq!(report["verified"], 1, "{report}");
+    assert_eq!(report["changed"], 0, "{report}");
+    assert_eq!(report["record_dropped"], 0, "{report}");
+    // The check never changes execution.
+    assert_eq!(digest, plain["state_digest"].take());
+
+    // Edited bytes: the line is listed, but with another digest.
+    let edited = scratch.0.join("edited.json");
+    let text = std::fs::read_to_string(&out).unwrap();
+    let digest_at = text.find("\"sha256\": \"").unwrap() + 11;
+    let mut bytes = text.into_bytes();
+    bytes[digest_at] = if bytes[digest_at] == b'0' { b'1' } else { b'0' };
+    std::fs::write(&edited, bytes).unwrap();
+    let (report, _) = verify("c", &rom, &edited);
+    assert_eq!(report["status"], "accepted", "{report}");
+    assert_eq!(
+        (&report["verified"], &report["changed"]),
+        (&0.into(), &1.into())
+    );
+
+    // Another image, a missing file and a malformed file are rejected.
+    let (other, ..) = streamed_decoder(0x1234_5678, &built);
+    let other = scratch.file("other.z64", &other);
+    let (report, _) = verify("d", &other, &out);
+    assert_eq!(report["status"], "rejected", "{report}");
+    assert_eq!(report["reason"], "written for another image");
+    let (report, _) = verify("e", &rom, &scratch.0.join("absent.json"));
+    assert_eq!(report["reason"], "absent", "{report}");
+    let malformed = scratch.file("malformed.json", b"{\"format\":");
+    let (report, _) = verify("f", &rom, &malformed);
+    assert!(
+        report["reason"].as_str().unwrap().starts_with("malformed"),
+        "{report}"
+    );
 }
 
 #[test]
