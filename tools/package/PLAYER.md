@@ -116,8 +116,9 @@ use your own Qt build in their place. `MANIFEST.json` lists the deployed
 files, and the release offers the unmodified Qt and ICU sources beside the
 packages.
 
-- **Linux.** The player finds Qt in `lib/` through its RUNPATH
-  (`$ORIGIN/../lib`); `LD_LIBRARY_PATH` takes precedence over it.
+- **Linux.** The player finds Qt through its RUNPATH
+  (`$ORIGIN:$ORIGIN/../lib`), so `bin/` is searched before `lib/`;
+  `LD_LIBRARY_PATH` takes precedence over both.
   `bin/qt.conf` points Qt at the package root, so plugins load from
   `plugins/` and QML modules from `qml/`. Replace a library such as
   `lib/libQt6Core.so.6.12.1`, keeping its `.so.6` link, or the matching
@@ -126,8 +127,8 @@ packages.
   first. `bin/qt.conf` likewise points Qt at `plugins/` and `qml/` in the
   package root. Replace `bin/Qt6Core.dll` and the others in place.
 
-A replacement must be binary compatible with Qt 6.12, for example a build of
-6.12.x with the same modules. To build the player against a different Qt,
+A replacement must be a Qt 6.12.1 build with the same modules, such as a
+modified build of the published sources, because the player's compiled QML
+uses Qt private API. To build the player against a different Qt,
 use the source archive of the same release and its Qt player build guide,
 `frontend/qt/README.md`.
-
