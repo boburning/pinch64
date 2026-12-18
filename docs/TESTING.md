@@ -2401,6 +2401,12 @@ on x86-64. Compare separate processes with
 Check that the guest reports agree after removing the optional top-level
 `rsp_blocks` object. Text mode prints the same object after `RSP blocks`.
 
+To see where RSP compilation falls, add `--rsp-requests` with
+`--format json`. Each `fields[]` entry then has `rsp_blocks` with that
+request's `compiled` plans, including replacements, and `compilation_ns`,
+the host time in RSP compiler calls. Text output omits them. Times vary
+between runs. Without the option the report is unchanged.
+
 If code allocation or finalization returns an error, `cartridge run`
 reports the first RSP publication failure on standard error even without
 statistics. To check this separately from CPU compilation, use the default

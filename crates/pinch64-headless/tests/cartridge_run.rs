@@ -265,6 +265,47 @@ fn run_rsp_result(rom: &Path, native_rsp: &str, extra: &[&str]) -> (Output, Valu
 
 #[cfg(feature = "native-rsp")]
 #[test]
+fn rsp_requests_report_each_requests_compilation() {
+    let microcode = [
+        0x2401_0000, // addiu r1, zero, 0
+        0x2402_0040, // addiu r2, zero, 64
+        0x2421_0003, // loop: addiu r1, r1, 3
+        0x2442_ffff, // addiu r2, r2, -1
+        0x1440_fffd, // bne r2, zero, loop
+        0,           // nop
+        0xac01_0020, // sw r1, 0x20(zero)
+        0x0000_000d, // break
+    ];
+    let scratch = Scratch::new("rsp-requests");
+    let rom = scratch.file("rsp-scalar.z64", &rsp_result_image(&microcode, &[]));
+    for native in ["0", "1"] {
+        let (output, baseline) = run_rsp_result(&rom, native, &["--rsp-block-stats"]);
+        assert!(output.status.success(), "{baseline}");
+        let (output, mut report) =
+            run_rsp_result(&rom, native, &["--rsp-block-stats", "--rsp-requests"]);
+        assert!(output.status.success(), "{report}");
+        let request = report["fields"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("rsp_blocks")
+            .unwrap();
+        let keys = request.as_object().unwrap().keys().collect::<Vec<_>>();
+        assert_eq!(keys, ["compilation_ns", "compiled"], "{request}");
+        // The only request holds the whole run's compilations.
+        assert_eq!(request["compiled"], report["rsp_blocks"]["compiled"]);
+        let compiled = request["compiled"].as_u64().unwrap();
+        let nanos = request["compilation_ns"].as_u64().unwrap();
+        if native == "1" {
+            assert!(compiled > 0 && nanos > 0, "{request}");
+        } else {
+            assert_eq!((compiled, nanos), (0, 0));
+        }
+        assert_eq!(report, baseline);
+    }
+}
+
+#[cfg(feature = "native-rsp")]
+#[test]
 fn rsp_block_stats_are_opt_in_and_report_generated_execution() {
     // Keep the scalar loop running through several uncached CPU polls so it
     // has local clock windows in which to execute generated code.

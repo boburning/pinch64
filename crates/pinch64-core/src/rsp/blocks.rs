@@ -87,6 +87,9 @@ pub struct RspBlockStats {
     pub interpreted: u64,
     /// Times the cache was discarded at its size bound.
     pub flushes: u64,
+    /// Host time spent in compiler calls, including failed ones. It
+    /// varies between runs.
+    pub compilation_ns: u64,
 }
 
 /// Successfully issued words on the CPU clock while tracking is enabled.
@@ -246,6 +249,7 @@ const _: () = assert!(MAX_WORDS < u8::MAX as usize);
 #[derive(Default)]
 struct Compilation {
     publication_failure: Option<String>,
+    nanos: u64,
 }
 
 impl Compilation {
@@ -253,7 +257,10 @@ impl Compilation {
         if self.publication_failure.is_some() {
             return None;
         }
-        match emit() {
+        let begin = std::time::Instant::now();
+        let result = emit();
+        self.nanos += begin.elapsed().as_nanos() as u64;
+        match result {
             Ok(plan) => Some(plan),
             Err(CompileError::Code(_)) => None,
             Err(CompileError::Publication(reason)) => {
@@ -385,6 +392,7 @@ impl Blocks {
 
     pub(crate) fn stats(&self) -> RspBlockStats {
         let mut stats = self.totals;
+        stats.compilation_ns = self.compilation.nanos;
         for code in self.code.iter().flatten() {
             code.plan.add_work(&mut stats, code.words.len());
         }
