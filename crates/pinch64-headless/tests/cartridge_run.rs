@@ -950,13 +950,22 @@ fn cpu_requests_split_native_work_by_request() {
         );
         assert!(request["elapsed_ns"].as_u64().unwrap() > 0);
     }
-    for key in keys {
+    // The outer report has no attempt count; the interval's has.
+    for key in keys.iter().filter(|&&key| key != "compilation_attempts") {
         let sum: u64 = requests.iter().map(|r| r[key].as_u64().unwrap()).sum();
         assert_eq!(sum, total[key].as_u64().unwrap(), "{key}");
     }
-    // The fill loop of 38,400 stores runs, and compiles, in the first request.
+    // The fill loop's 76,800 stores run, and compile, in the first request.
+    // The later requests only idle.
     assert!(requests[0]["compiled_regions"].as_u64().unwrap() > 0);
-    assert!(requests[0]["native_retired"].as_u64().unwrap() >= 38_400);
+    assert!(
+        requests[0]["compilation_attempts"].as_u64().unwrap()
+            >= requests[0]["compiled_regions"].as_u64().unwrap()
+    );
+    assert!(requests[0]["native_retired"].as_u64().unwrap() >= 76_800);
+    for request in &requests[1..] {
+        assert_eq!(request["compilation_attempts"], 0, "{request}");
+    }
     // The option changes nothing else, apart from compile times.
     for report in [&mut report, &mut baseline] {
         report["execution"]

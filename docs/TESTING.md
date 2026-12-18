@@ -2384,10 +2384,11 @@ not exercise loading prepared code or operating-system restrictions on JITs.
 To see where compilation falls during a run, add `--cpu-requests` with
 `--format json`. Each `fields[]` entry then has `execution` with the CPU
 work of that request: `compiled_regions`, `compilation_attempts`,
-`compilation_ns`, `native_retired` and `reference_retired`, which sum to
-the outer counters of the same names (with an interval, the requests after
-the boundary sum to the interval's), and `elapsed_ns`, the wall time of
-the request's emulation. Text output omits them. Times vary between runs,
+`compilation_ns`, `native_retired` and `reference_retired`, and
+`elapsed_ns`, the wall time of the request's emulation including its
+compilation. Apart from `compilation_attempts`, the counters sum to the
+outer counters of the same names. With an interval, all five sum over the
+requests after the boundary to the interval's. Text output omits them. Times vary between runs,
 so compare a transition's compile burst across repeated runs, not one
 value. Without the option the report is unchanged.
 
