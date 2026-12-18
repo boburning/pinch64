@@ -2381,6 +2381,46 @@ fn refused_states_warn_once_on_visible_play() {
 }
 
 #[test]
+fn only_an_ordinary_retry_withdraws_a_pending_load_warning() {
+    for ordinary in [Some(0), None] {
+        let mut core = Core::load_with(&counter(), || {
+            capture_state_notices(true);
+            *STATE_CONTEXT.lock().unwrap() = ordinary;
+        })
+        .unwrap();
+        core.set_first_word(41);
+        let stale = serialize();
+        core.run(RUNS);
+        assert_eq!(core.first_word(), 42);
+        let retry = serialize();
+
+        // The refusal is still queued when the player tries a compatible
+        // state, even if the frontend has run an audio-only frame.
+        assert!(!unserialize(&stale));
+        *AUDIO_VIDEO_ENABLE.lock().unwrap() = Some(AV_AUDIO);
+        core.run(1);
+        *AUDIO_VIDEO_ENABLE.lock().unwrap() = None;
+        assert!(take_state_notices().is_empty());
+        assert!(serialize() != retry);
+        assert!(unserialize(&retry));
+        assert!(serialize() == retry);
+        core.run(1);
+        assert!(take_state_notices().is_empty(), "retry {ordinary:?}");
+        assert_eq!(core.first_word(), 42);
+
+        // Background restores say nothing about the player's last attempt.
+        for background in 1..=4 {
+            assert!(!unserialize(&stale));
+            *STATE_CONTEXT.lock().unwrap() = Some(background);
+            assert!(unserialize(&retry));
+            *STATE_CONTEXT.lock().unwrap() = ordinary;
+            core.run(1);
+            assert_protection_notice("save");
+        }
+    }
+}
+
+#[test]
 fn states_before_first_run_capture_frontend_sram_without_consuming_it() {
     let rom = counter();
     let mut core = Core::load_with(&rom, allow_rollback).unwrap();
