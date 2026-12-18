@@ -3777,6 +3777,57 @@ fn code_replay_rebuilds_streamed_code_from_cartridge_bytes() {
 }
 
 #[test]
+fn code_replay_needs_a_store_even_when_the_word_is_zero() {
+    let scratch = Scratch::new("code-replay-sc");
+    // Build an idle loop. LL reads its zero delay slot, SC writes it back.
+    let mut code = vec![0x3c08_8000, 0x3508_0000 | BUILT]; // t0 = KSEG0 BUILT
+    code.extend(store(0, IDLE[0]));
+    code.push(0xad00_0004); // sw zero, 4(t0)
+    let ll = 0x8000_0000 | (SEGMENT + 4 * code.len() as u32);
+    let sc = ll + 4;
+    code.extend([
+        0xc109_0004, // ll t1, 4(t0)
+        0xe109_0004, // sc t1, 4(t0)
+        0xbd19_0000, // cache 0x19, 0(t0)
+        0x0100_0008, // jr t0
+        0,
+    ]);
+    let rom = scratch.file("slot.z64", &image(&code, &[]));
+    let capture = |start, matched: u32| {
+        let record = scratch.0.join(format!("{start:x}.jsonl"));
+        let (output, mut json) = run_json(
+            &rom,
+            &[
+                "--fields",
+                "1",
+                "--code-record",
+                record.to_str().unwrap(),
+                "--code-stores",
+                "--code-replay",
+                &format!("{start:x}:{:x}", sc + 4),
+            ],
+        );
+        assert!(output.status.success(), "{json}");
+        let replay = json["code_replay"].take();
+        let steps = (sc + 4 - start) / 4;
+        assert_eq!(replay["segments"], 1, "{replay}");
+        assert_eq!(replay["captured_steps"], steps, "{replay}");
+        assert_eq!(replay["replayed_steps"], steps, "{replay}");
+        for key in ["register_mismatches", "exit_mismatches", "dropped"] {
+            assert_eq!(replay[key], 0, "{replay}");
+        }
+        // Only SC can give a checked word in either range. The guest
+        // wrote the slot even in the negative replay control.
+        assert_eq!(replay["words_checked"], 1, "{replay}");
+        assert_eq!(replay["words_matched"], matched, "{replay}");
+        (json, std::fs::read(record).unwrap())
+    };
+    // Starting replay at SC leaves LLBit clear. Both runs retire SC, but
+    // only the replay including LL writes the slot. The guest is unchanged.
+    assert_eq!(capture(ll, 1), capture(sc, 0));
+}
+
+#[test]
 fn code_stores_need_a_code_record() {
     let scratch = Scratch::new("code-stores-alone");
     let rom = scratch.file("green.z64", &green_image());
