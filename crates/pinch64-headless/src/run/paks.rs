@@ -84,7 +84,9 @@ pub struct Change {
     planned: u32,
     before: u32,
     done: bool,
-    /// The last attempt found the guest's serial work in flight.
+    /// An attempt found the guest's serial work in flight. A busy change
+    /// is retried before every later request until it is made or refused,
+    /// so if it is still pending at the end, its last attempt was busy.
     busy: bool,
     port: usize,
     card: Option<Box<[u8; CONTROLLER_PAK_BYTES]>>,
@@ -198,7 +200,7 @@ impl PakOptions {
                 })
             })
             .collect::<Result<Vec<_>, String>>()?;
-        changes.sort_by_key(|change| change.before);
+        changes.sort_by_key(|change| (change.before, change.port));
         for pair in changes.windows(2) {
             if pair[0].before == pair[1].before && pair[0].port == pair[1].port {
                 return Err(format!(
@@ -394,12 +396,17 @@ pub fn pending(changes: &[Change], ran: u32) -> impl Iterator<Item = String> + '
         .map(move |change| {
             let why = if change.busy {
                 "still waiting for the guest's serial work when the run ended"
-            } else if change.before < ran {
-                "waiting behind an earlier change on the port when the run ended"
+            } else if change.planned < ran {
+                "moved past the end by an earlier change's wait for the guest's serial work"
             } else {
                 "not reached before the run ended"
             };
-            format!("--pak-change {}:{}: {why}", change.planned, change.port + 1)
+            format!(
+                "--pak-change {}:{}={}: {why}",
+                change.planned,
+                change.port + 1,
+                change.kind()
+            )
         })
 }
 

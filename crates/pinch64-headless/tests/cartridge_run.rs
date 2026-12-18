@@ -3898,19 +3898,29 @@ fn a_pak_change_swaps_the_slot_between_requests_and_reports_each_step() {
     );
     assert_eq!(report["paks"][0]["kind"], "rumble");
 
-    // One port cannot be given two changes for the same request.
-    assert_startup_error(
+    // One port cannot be given two changes for the same request, even with
+    // another port's change between them.
+    let output = assert_startup_error(
         &rom,
         &[
             "--fields",
             "3",
             "--rumble-pak",
+            "--port-rumble-pak",
+            "2",
             "--pak-change",
             "1:1=none",
+            "--pak-change",
+            "1:2=none",
             "--pak-change",
             "1:1=rumble",
         ],
         "read_pak",
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("--pak-change 1:1 is given twice"),
+        "{stderr}"
     );
 
     // A guest that keeps SI busy at every boundary leaves the change
@@ -3926,6 +3936,29 @@ fn a_pak_change_swaps_the_slot_between_requests_and_reports_each_step() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
         stderr.contains("still waiting for the guest's serial work"),
+        "{stderr}"
+    );
+    // A later change on that port is moved back past the end, and says why.
+    let (output, report) = run_json(
+        &busy,
+        &[
+            "--fields",
+            "3",
+            "--rumble-pak",
+            "--pak-change",
+            "1:1=none",
+            "--pak-change",
+            "2:1=rumble",
+        ],
+    );
+    assert!(!output.status.success(), "{report}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("1:1=none: still waiting for the guest's serial work"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("2:1=rumble: moved past the end by an earlier change's wait"),
         "{stderr}"
     );
 
