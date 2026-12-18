@@ -107,6 +107,12 @@ private:
     QMetaObject::Connection m_connection;
 };
 
+// A temporary folder template with accents, CJK, an emoji and a space.
+QString unicodeTemplate(const QString &stem)
+{
+    return QDir::temp().filePath(QStringLiteral("pinch64 %1 ü ゲーム 🎮-XXXXXX").arg(stem));
+}
+
 qsizetype nonzeroAudioBytes(const QString &path)
 {
     QFile file(path);
@@ -363,7 +369,7 @@ private slots:
     void pseudoLocale();
 
 private:
-    void exercise(const QTemporaryDir &profile, const QString &pcm);
+    void exercise(const QTemporaryDir &profile, const QString &pcm, const QUrl &fixture, const QUrl &archive);
 };
 
 void Workflow::keyboardProfile()
@@ -536,12 +542,19 @@ void Workflow::compactCardConfirmation()
 void Workflow::playPauseAndReturn()
 {
     QQuickStyle::setStyle(QStringLiteral("Basic"));
-    QTemporaryDir profile;
+    // Players keep profiles and games under non-ASCII folders and names.
+    QTemporaryDir profile(unicodeTemplate(QStringLiteral("Profil")));
     QVERIFY(profile.isValid());
+    QTemporaryDir games(unicodeTemplate(QStringLiteral("Spiele")));
+    QVERIFY(games.isValid());
+    const auto fixture = games.filePath(QStringLiteral("Füll-Eingabe ゲーム.z64"));
+    const auto archive = games.filePath(QStringLiteral("Sammlung ñ 🎮.zip"));
+    QVERIFY(QFile::copy(QString::fromLocal8Bit(qgetenv("PINCH64_QT_FIXTURE")), fixture));
+    QVERIFY(QFile::copy(QString::fromLocal8Bit(qgetenv("PINCH64_QT_ZIP_FIXTURE")), archive));
     const auto pcm = profile.filePath(QStringLiteral("playback.raw"));
     qputenv("SDL_AUDIO_DRIVER", "disk");
     qputenv("SDL_AUDIO_DISK_OUTPUT_FILE", QFile::encodeName(pcm));
-    exercise(profile, pcm);
+    exercise(profile, pcm, QUrl::fromLocalFile(fixture), QUrl::fromLocalFile(archive));
 }
 
 void Workflow::recoverAudioWhilePaused()
@@ -1619,7 +1632,7 @@ void Workflow::refuseUnmatchedSave()
         QVERIFY(!QFile::exists(savePath));
 }
 
-void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
+void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm, const QUrl &fixture, const QUrl &archive)
 {
     PlayerModel player(profile.path(), {});
     QVERIFY(player.ready());
@@ -1662,8 +1675,6 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     QTRY_VERIFY(visibleFocus(open));
     QCOMPARE(player.phase(), PlayerModel::Home);
 
-    const auto fixture = QUrl::fromLocalFile(QString::fromLocal8Bit(qgetenv("PINCH64_QT_FIXTURE")));
-    const auto archive = QUrl::fromLocalFile(QString::fromLocal8Bit(qgetenv("PINCH64_QT_ZIP_FIXTURE")));
     QFile zip(archive.toLocalFile());
     QVERIFY(zip.open(QIODevice::ReadOnly));
     const auto originalZip = zip.readAll();
@@ -4416,7 +4427,8 @@ void Workflow::createControllerCards()
 {
     if (QQuickStyle::name() != QStringLiteral("Basic"))
         QQuickStyle::setStyle(QStringLiteral("Basic"));
-    QTemporaryDir profile;
+    // Windows CI runs this case, so card files cross UTF-16 paths there.
+    QTemporaryDir profile(unicodeTemplate(QStringLiteral("Profil")));
     QVERIFY(profile.isValid());
     const QDir paks(profile.filePath(QStringLiteral("paks")));
     QVERIFY(QDir().mkpath(paks.path()));
