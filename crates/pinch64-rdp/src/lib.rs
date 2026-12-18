@@ -45,6 +45,11 @@ const SCANOUT_CAPACITY: usize = 1024 * 1024 * 4;
 /// native width and the same height, because upstream's deinterlacing
 /// doubles lines only at native scale. Host Block and Tile uploads are off
 /// above native scale.
+///
+/// Scaled samples are not saved. A renderer created over existing memory,
+/// as on restore, starts them from replicated native pixels, so finer
+/// detail in a framebuffer the game shows again without redrawing it is
+/// lost after a restore at [`Self::Double`].
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum RenderScale {
     #[default]
