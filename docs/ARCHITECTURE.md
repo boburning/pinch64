@@ -4930,25 +4930,28 @@ Writes update the Pak at RD64B issue.
 
 On the timed path, a frame whose only active channel is one accessory
 read (`02`, 3/33 bytes) or write (`03`, 35/1 bytes) to a connected
-controller completes 132,000 CPU ticks (66,000 Count) after the later of
-RD64B issue and any preparation, and publishes its reply atomically. The
-estimate adds the 31 bytes such a block moves beyond a one-port READ to
-that READ's 19,500 Count service, at the nominal
+controller completes 132,000 CPU ticks (66,000 Count) after RD64B issue
+and publishes its reply atomically. These uploads reserve no preparation.
+The estimate adds the 31 bytes such a block moves beyond a one-port READ
+to that READ's 19,500 Count service, at the nominal
 [4 µs Joybus bit](https://n64brew.dev/wiki/Joybus_Protocol?oldid=5942):
-19,500 + 31 × 8 × 4 µs × 46.875 MHz = 66,000 Count, or 1.41 ms. In
-[Accu64's larger-reply sweep](https://github.com/rcombs/Accu64/blob/1feb217990a6db52aa145f0bcf7647f16bc00af0/docs/si.md#L277-L316)
-a console looping Pak READ on P1 at the 4 µs cell delivered 30 useful
-bytes per read at 19.01 kB/s, or 1.58 ms per request including CPU
-validation. Its
+19,500 + 31 × 8 × 4 µs × 46.875 MHz = 66,000 Count, or 1.41 ms. A write
+sends at the rate a read receives, which only read measurements support.
+
+In [Accu64's larger-reply sweep](https://github.com/rcombs/Accu64/blob/1feb217990a6db52aa145f0bcf7647f16bc00af0/docs/si.md#L277-L316),
+a console looping Pak READ on P1 at the 4 µs cell took 1.58 ms per
+request, including CPU validation. Its
 [pulse-limit loop](https://github.com/rcombs/Accu64/blob/1feb217990a6db52aa145f0bcf7647f16bc00af0/docs/si.md#L228-L232)
-took 0.46 ms per four-byte READ against the model's 0.42 ms. A Teensy
-answered the protocol there, so neither measures a Controller Pak's own
-storage latency. Preparation for these frames and any Pak-specific
-reply latency are unmeasured and not modelled. Other packet mixes and an
-absent controller keep the two-tick fallback. Before this, a block finished two ticks after
-RD64B. Diddy Kong Racing's ghost save then failed partway through 103
-pages after a live Pak swap
-([#1497](https://github.com/boburning/pinch64/issues/1497)).
+took 0.46 ms per four-byte READ against the model's 0.42 ms. The Pak
+loop's residual (0.17 ms) is larger and unexplained, so the model may be
+a few percent short. The sweep's 60-byte reply rows give 30–33 µs per
+added byte, bracketing the nominal 32. With a new WR64B per request the
+Pak loop took 1.81 ms. Upload and preparation together therefore cost
+about 0.23 ms, against the model's 0.05 ms upload. That sum is not
+decomposed, so preparation stays unmodelled. A Teensy answered the
+protocol in these runs, so a Controller Pak's own latency is not
+measured. Other packet mixes and an absent controller keep the two-tick
+fallback, although an absent port would also spend time on the wire.
 
 `cartridge_controller_pak` exposes
 committed bytes for a subsequent launch. Ports 2–4 have their own slots,

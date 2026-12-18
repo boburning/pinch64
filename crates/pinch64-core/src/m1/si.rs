@@ -2146,6 +2146,25 @@ mod tests {
         let mut ram = issue_reply(&mut si, &read, 200_000, 205_000, true);
         complete_reply(&mut si, &mut ram, 205_000 + SERVICE, &read_back);
 
+        // A controller without a Pak still answers the whole block, with a
+        // complemented CRC: 0x2e is !0xd1.
+        let mut si = Si::cartridge(None);
+        assert!(si.set_cartridge_controller(0, Some(ControllerState::default())));
+        let mut ram = issue_reply(&mut si, &write, 0, 10_000, true);
+        let mut absent = write;
+        absent[38] = 0x2e;
+        complete_reply(&mut si, &mut ram, 10_000 + SERVICE, &absent);
+
+        // Port 3, behind two channel skips, times the same.
+        let mut si = Si::cartridge(None);
+        assert!(si.set_cartridge_controller(2, Some(ControllerState::default())));
+        let mut third = [0; 42];
+        third[2..].copy_from_slice(&write);
+        let mut ram = issue_reply(&mut si, &third, 0, 10_000, true);
+        let mut answered = third;
+        answered[40] = 0x2e;
+        complete_reply(&mut si, &mut ram, 10_000 + SERVICE, &answered);
+
         // Without a controller, and on the untimed path, the reply keeps
         // the two-tick fallback.
         for (connected, timed) in [(false, true), (true, false)] {
