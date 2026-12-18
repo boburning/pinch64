@@ -8,10 +8,10 @@
 //! The capture splits execution inside the range into segments. A segment
 //! starts when the stepped CPU is about to run an instruction in the range
 //! and ends when it is about to run one outside. Each keeps the number of
-//! instructions it retired in the range, the entry time,
-//! PC, integer registers and HI/LO, and how it ended: a call (the link
-//! register holds the address after the last delay slot), an exception (the
-//! next PC is an exception vector) or a departure. Every byte that a load in
+//! instructions it retired in the range, the entry time, PC, pending
+//! branch, integer registers and HI/LO. It ends with a call (the link
+//! register holds the address after the last delay slot), an exception
+//! (the next PC is an exception vector) or a departure. Every byte a load in
 //! the range reads is one of three kinds:
 //! - a cartridge byte, as the code record's origin shadow verifies it;
 //! - a byte whose last CPU store came from inside the range;
@@ -38,8 +38,9 @@
 //! registers come from the capture, and the callee-saved ones (`s0`-`s7`,
 //! `gp`, `sp`, `fp`) must already match. After an exception every register
 //! except `k0` and `k1` must match. A mismatch is counted and the captured
-//! value is used. The replay then steps until the PC leaves the range or it
-//! has retired as many instructions as the capture did. A call or departure
+//! value is used. A segment that starts in a delay slot inherits the
+//! pending branch from the capture. Replay steps until the PC leaves the
+//! range or it retires as many instructions as the capture did. A call or departure
 //! must then leave at the captured PC. The replay cannot take a captured
 //! exception, so it must stop where the CPU stood when it was taken: the PC
 //! that EPC (ErrorEPC for a cache error) saved, or the delay slot after a
@@ -73,7 +74,8 @@
 use crate::code_record::{CodeLine, CodeObserver, LIMIT};
 use crate::icache::LINE_BYTES;
 use crate::{
-    CartridgeImage, ExecutionExit, GuestTime, Machine, PhysicalAddress, RunRequest, VirtualAddress,
+    CartridgeImage, DelaySlot, ExecutionExit, GuestTime, Machine, PhysicalAddress, RunRequest,
+    VirtualAddress,
 };
 use std::ops::Range;
 
@@ -109,6 +111,7 @@ enum Exit {
 struct Segment {
     at: GuestTime,
     pc: u64,
+    delay_slot: Option<DelaySlot>,
     gpr: [u64; 32],
     hi: u64,
     lo: u64,
@@ -193,6 +196,7 @@ impl Capture {
                 self.segments.push(Segment {
                     at: machine_at,
                     pc: cpu.pc,
+                    delay_slot: cpu.delay_slot,
                     gpr: *cpu.gpr,
                     hi: cpu.hi,
                     lo: cpu.lo,
@@ -334,6 +338,7 @@ impl Capture {
 /// CPU state seen before a stepped instruction.
 pub(crate) struct StepState<'a> {
     pub(crate) pc: u64,
+    pub(crate) delay_slot: Option<DelaySlot>,
     pub(crate) gpr: &'a [u64; 32],
     pub(crate) hi: u64,
     pub(crate) lo: u64,
@@ -515,7 +520,7 @@ fn replay(
         }
         (machine.hi_lo.hi, machine.hi_lo.lo) = (segment.hi, segment.lo);
         machine.cpu.pc = VirtualAddress(segment.pc);
-        machine.cpu.delay_slot = None;
+        machine.cpu.delay_slot = segment.delay_slot;
         let before = report.replayed_steps;
         let exited = run_segment(&mut machine, range, segment.steps, &mut report);
         let short = report.replayed_steps - before < segment.steps;
@@ -631,6 +636,7 @@ mod tests {
         capture.segments.push(Segment {
             at: GuestTime::from_ticks(2),
             pc: 0xffff_ffff_8000_1000,
+            delay_slot: None,
             gpr,
             hi: 0,
             lo: 0,
@@ -745,6 +751,7 @@ mod tests {
         capture.segments.push(Segment {
             at: GuestTime::from_ticks(6),
             pc: 0xffff_ffff_8000_1000,
+            delay_slot: None,
             gpr,
             hi: 0,
             lo: 0,
@@ -813,6 +820,50 @@ mod tests {
         capture.segments[0].resume = CODE;
         let other = replay(&capture, &lines, 0, &image(0x5a), 0x4000);
         assert_eq!(other.exit_mismatches, 1);
+    }
+
+    #[test]
+    fn an_entry_in_a_delay_slot_keeps_the_incoming_branch() {
+        // Only the slot and its target retire in the selected range.
+        // Falling through instead retires two instructions too, but
+        // stops before the store and leaves RAM unchanged.
+        let code: [u32; 5] = [
+            0x1000_0002, // beq zero, zero, +2
+            0x240a_0003, // addiu t2, zero, 3 (slot)
+            0x240a_0007, // addiu t2, zero, 7 (skipped)
+            0xae2a_0000, // sw t2, 0(s1)
+            0xbd14_0000, // cache Fill I, 0(t0)
+        ];
+        let mut machine = Machine::with_ram(VirtualAddress(0xffff_ffff_8000_1000), 0x4000);
+        let mut cop0 = crate::cop0::Cop0::default();
+        cop0.config |= 1; // Cache KSEG0 to record the fetched code.
+        machine.cop0 = Some(cop0);
+        machine.cpu.gpr[8] = 0xffff_ffff_8000_3000;
+        machine.cpu.gpr[17] = 0xffff_ffff_a000_3000;
+        for (dest, word) in machine.ram[0x1000..].chunks_exact_mut(4).zip(code) {
+            dest.copy_from_slice(&word.to_be_bytes());
+        }
+        machine.enable_code_capture(CODE + 4..CODE + 16);
+        let run = machine.run(RunRequest {
+            stop_at: None,
+            instruction_budget: 4,
+            event_at: None,
+        });
+        assert_eq!(run.retired, 4);
+        assert_eq!(machine.ram[0x3000..0x3004], 3u32.to_be_bytes());
+        let observer = machine.code_observer.as_mut().unwrap();
+        let capture = observer.capture.as_mut().unwrap();
+        let lines = &observer.record.lines;
+        assert_eq!(lines[1].stores[0], Some(CODE + 12));
+        let report = replay(capture, lines, 0, &image(0), 0x4000);
+        assert_eq!((report.captured_steps, report.replayed_steps), (2, 2));
+        assert_eq!(report.exit_mismatches, 0);
+        assert_eq!((report.words_checked, report.words_matched), (1, 1));
+
+        // The captured exit must still be checked independently.
+        capture.segments[0].to = CODE + 20;
+        let wrong = replay(capture, lines, 0, &image(0), 0x4000);
+        assert_eq!(wrong.exit_mismatches, 1);
     }
 
     #[test]
@@ -952,6 +1003,7 @@ mod tests {
         let mut capture = Capture::new(CODE..CODE + 8, 0x4000);
         let state = |pc| StepState {
             pc,
+            delay_slot: None,
             gpr: &[0; 32],
             hi: 0,
             lo: 0,
@@ -1007,6 +1059,7 @@ mod tests {
                 GuestTime::default(),
                 StepState {
                     pc: u64::from(pc),
+                    delay_slot: None,
                     gpr: &gpr,
                     hi: 0,
                     lo: 0,

@@ -4179,6 +4179,7 @@ impl Machine {
                 self.cpu.time,
                 crate::code_replay::StepState {
                     pc,
+                    delay_slot: self.cpu.delay_slot,
                     gpr: &self.cpu.gpr,
                     hi: self.hi_lo.hi,
                     lo: self.hi_lo.lo,
