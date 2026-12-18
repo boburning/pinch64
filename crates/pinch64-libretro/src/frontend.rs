@@ -2015,7 +2015,8 @@ pub unsafe extern "C" fn retro_run() {
                 (None, None, None)
             }
             Some(Content::Cartridge(cartridge)) => {
-                if !cartridge.started {
+                let first_run = !cartridge.started;
+                if first_run {
                     cartridge.adopt_memory(None);
                     cartridge.started = true;
                 }
@@ -2026,8 +2027,13 @@ pub unsafe extern "C" fn retro_run() {
                 let before = cartridge.pak;
                 let requested = updated_paks.unwrap_or(cartridge.pending_paks);
                 pak_notice = cartridge.change_paks(updated_paks);
+                // The first run also reports the Paks resolved at load, so the
+                // frontend log shows manual choices as well as Auto ones.
                 if log.is_some()
-                    && (updated_paks.is_some() || before != cartridge.pak || pak_notice.is_some())
+                    && (first_run
+                        || updated_paks.is_some()
+                        || before != cartridge.pak
+                        || pak_notice.is_some())
                 {
                     pak_report = Some((requested, cartridge.pak, cartridge.pending_paks));
                 }
