@@ -362,7 +362,7 @@ frontend-owned pacing with no core-owned quality control and reports no core-own
 A higher internal scale, including supersampling behind an optional M6-20 appearance option, waits
 for the revisit in the register.
 
-D22 and D23 are unchanged and govern the later controller. M6-27
+The D22 and D23 decisions are unchanged and govern the later controller. M6-27
 ([#1520](https://github.com/boburning/pinch64/issues/1520)) owns that controller, its hints and bounds
 and the Auto versus fixed comparison, with no beta gate. A 2× or higher scale is not a beta gate under
 D28. Enabling Auto in a later release restores the matching M5-04 comparison for that release.
