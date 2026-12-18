@@ -1723,8 +1723,8 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
         return QAbstractEventDispatcher::instance()->filterNativeEvent(
             QByteArrayLiteral("xcb_generic_event_t"), &event, &result);
     };
-    auto untimed = [window](QEvent::Type type, Qt::Key key, quint32 code) {
-        QKeyEvent event(type, key, Qt::NoModifier, code, 0, 0);
+    auto untimed = [window](QEvent::Type type, Qt::Key key, quint32 code, const QString &text = {}) {
+        QKeyEvent event(type, key, Qt::NoModifier, code, 0, 0, text);
         QCOMPARE(event.timestamp(), 0);
         QGuiApplication::sendEvent(window, &event);
     };
@@ -1739,6 +1739,49 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
         untimed(QEvent::KeyRelease, Qt::Key_Return, 36);
         QTRY_COMPARE(player.phase(), PlayerModel::Playing);
         QTRY_VERIFY(view->hasActiveFocus());
+    }
+    // Qt checks shortcuts before the AT-SPI listener can delay or
+    // consume a key. A new tap on the same key after a focus switch
+    // must not let a delayed copy of the cancelled press arm Resume.
+    auto checkShortcut = [window](const QString &text, quint32 time) {
+        QKeyEvent original(QEvent::ShortcutOverride, Qt::Key_Return, Qt::NoModifier, 36, 0, 0, text);
+        original.setTimestamp(time);
+        QGuiApplication::sendEvent(window, &original);
+    };
+    enum class Delay { Listener, NativeQueue, Consumed };
+    quint32 time = 74;
+    for (auto delay : {Delay::Listener, Delay::NativeQueue, Delay::Consumed}) {
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_COMPARE(player.phase(), PlayerModel::Paused);
+        QTRY_VERIFY(visibleFocus(resume));
+        const auto clicks = resumeClicks.count();
+        const QString oldTap(1, u'\r');
+        const QString newTap(1, u'\r');
+        QVERIFY(!nativeKey(XCB_KEY_PRESS, 36, time));
+        if (delay != Delay::NativeQueue)
+            checkShortcut(oldTap, time);
+        QVERIFY(!nativeKey(XCB_KEY_RELEASE, 36, time + 1));
+        QVERIFY(!nativeFocus(XCB_FOCUS_OUT, id, XCB_NOTIFY_DETAIL_NONLINEAR));
+        QVERIFY(!nativeFocus(XCB_FOCUS_IN, id, XCB_NOTIFY_DETAIL_NONLINEAR));
+        QVERIFY(!nativeKey(XCB_KEY_PRESS, 36, time + 3));
+        QVERIFY(!nativeKey(XCB_KEY_RELEASE, 36, time + 4));
+        // XCB can drain the entire batch before Qt checks any shortcut.
+        if (delay == Delay::NativeQueue)
+            checkShortcut(oldTap, time);
+        checkShortcut(newTap, time + 3);
+        if (delay != Delay::Consumed) {
+            untimed(QEvent::KeyPress, Qt::Key_Return, 36, oldTap);
+            QVERIFY(!resume->property("down").toBool());
+            untimed(QEvent::KeyRelease, Qt::Key_Return, 36);
+            QCOMPARE(resumeClicks.count(), clicks);
+        }
+        untimed(QEvent::KeyPress, Qt::Key_Return, 36, newTap);
+        QVERIFY(resume->property("down").toBool());
+        untimed(QEvent::KeyRelease, Qt::Key_Return, 36);
+        QTRY_COMPARE(player.phase(), PlayerModel::Playing);
+        QCOMPARE(resumeClicks.count(), clicks + 1);
+        QTRY_VERIFY(view->hasActiveFocus());
+        time += 5;
     }
     // An untimed X11 repeat pair that Qt didn't flag still can't arm Resume.
     QTest::keyClick(window, Qt::Key_Escape);

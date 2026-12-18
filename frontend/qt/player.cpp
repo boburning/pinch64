@@ -1534,8 +1534,8 @@ public:
 
     // While a screen reader listens, Qt's AT-SPI bridge delivers a copy
     // of each key event without the X timestamp, up to its 100 ms reply
-    // timeout later. Use the latest native event's time for that key
-    // instead. A screen reader can consume a key, so copies can't be
+    // timeout later. Fall back to the latest native time for that key.
+    // A screen reader can consume a key, so copies can't be
     // matched to native events one by one. If Qt missed the repeat flag
     // and another native repeat arrives between the two copies, a held
     // key can then pass as a new tap.
@@ -1549,23 +1549,49 @@ public:
         return event.type() == QEvent::KeyPress ? m_nativePress[scan] : m_nativeRelease[scan];
     }
 
-    bool stalePress(const QKeyEvent &event)
+    bool beforeFirstPress(const QKeyEvent &event) const
     {
-        const auto scan = event.nativeScanCode();
-        if (!scan || scan >= m_stale.size() || !m_stale[scan])
-            return false;
-        const auto first = m_firstPress.constFind(scan);
+        const auto first = m_firstPress.constFind(event.nativeScanCode());
         if (first == m_firstPress.cend())
             return true;
         // Compare in the wrapping X clock and distinguish e.g. X from
         // Shift+X in the same ms. A shortcut or input method may have
         // consumed the first press.
         const auto elapsed = eventTime(event) - first->time;
-        if (elapsed > 0x7fff'ffff || (!elapsed && event.nativeModifiers() != first->state))
+        return elapsed > 0x7fff'ffff || (!elapsed && event.nativeModifiers() != first->state);
+    }
+
+    bool stalePress(const QKeyEvent &event)
+    {
+        const auto scan = event.nativeScanCode();
+        if (!scan || scan >= m_stale.size() || !m_stale[scan])
+            return false;
+        if (beforeFirstPress(event))
             return true;
         m_stale.reset(scan);
         m_firstPress.remove(scan);
         return false;
+    }
+
+    void rememberReturn(const QKeyEvent &key)
+    {
+        // XCB looks up a new string per press. Qt 6.12 shares its storage
+        // between ShortcutOverride (before AT-SPI) and the untimed copy.
+        // Keep only Return tokens, never typed text. Without that link
+        // we still have the native time fallback.
+        const auto token = key.text();
+        if (!key.timestamp() || token != u'\r')
+            return;
+        // Drop consumed or delivered copies and reused tokens. Bound
+        // storage even if an input filter retains every string.
+        m_returns.removeIf([&](const auto &tap) {
+            return tap.token.isDetached() || tap.token.isSharedWith(token);
+        });
+        if (m_returns.size() == 32)
+            m_returns.removeFirst();
+        // XCB may already have delivered FocusOut and the next tap.
+        const auto scan = key.nativeScanCode();
+        m_returns.append({token, scan, m_stale[scan] && beforeFirstPress(key)});
     }
 
     // Only Home and Pause actions opt in. QML's KeyEvent lacks the X
@@ -1573,17 +1599,33 @@ public:
     bool eventFilter(QObject *, QEvent *event) override
     {
         const bool pressed = event->type() == QEvent::KeyPress;
-        if (!m_xcb || (!pressed && event->type() != QEvent::KeyRelease))
+        const bool shortcut = event->type() == QEvent::ShortcutOverride;
+        if (!m_xcb || (!pressed && !shortcut && event->type() != QEvent::KeyRelease))
             return false;
         auto *key = static_cast<QKeyEvent *>(event);
         const auto scan = key->nativeScanCode();
         if (!scan || scan >= m_stale.size())
             return false;
 
+        const bool enter = key->key() == Qt::Key_Return || key->key() == Qt::Key_Enter;
+        if (shortcut) {
+            if (enter)
+                rememberReturn(*key);
+            return false;
+        }
+        if (pressed && enter && !key->timestamp()) {
+            // A fresh native tap can arrive before the cancelled copy,
+            // even when the listener consumes that fresh tap.
+            for (const auto &tap : std::as_const(m_returns)) {
+                if (tap.cancelled && tap.scan == scan && tap.token.isSharedWith(key->text())) {
+                    key->accept();
+                    return true;
+                }
+            }
+        }
         // X11 repeats are release/press pairs with the same timestamp.
         // Qt can miss the pair when the press isn't queued yet.
         const auto time = eventTime(*key);
-        const bool enter = key->key() == Qt::Key_Return || key->key() == Qt::Key_Enter;
         if (pressed) {
             const bool repeat = scan == m_releaseScan && time == m_releaseTime;
             // The server may already be on the next tap. A distinct
@@ -1647,6 +1689,8 @@ public:
         // a fresh native press per X keycode before accepting it again.
         m_stale.set();
         m_firstPress.clear();
+        for (auto &tap : m_returns)
+            tap.cancelled = true;
         m_pendingKey = 0;
         emit m_view->cancelMenuEnter();
         if (!m_view->m_heldKeys.isEmpty()) {
@@ -1681,6 +1725,12 @@ private:
         quint32 time;
         quint16 state;
     };
+    struct MenuReturn {
+        QString token;
+        quint32 scan;
+        bool cancelled;
+    };
+    QList<MenuReturn> m_returns;
     GameView *m_view;
     bool m_xcb = false;
     int m_pendingKey = 0;
