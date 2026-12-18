@@ -589,8 +589,9 @@ adapter-specific behavior.
 M4-08 owns the beta's fixed native setting, its explanation and the bounded
 startup policy (D32). For the first beta, M4-06 keeps fixed native rendering with
 no core-owned quality control. For a release that enables Auto, M6-27 owns the
-automatic policy, which M4-06 and M4-05 then consume for their hosts. Android completion requires M4-05. For such a release,
-qualified fixed or startup-only resolution remains valid. M4-07 is optional.
+automatic policy, which M4-06 and M4-05 then consume for their hosts, and
+qualified fixed or startup-only resolution remains valid. Android completion
+requires M4-05. M4-07 is optional.
 
 ### M5 — Compatibility expansion and beta qualification
 
