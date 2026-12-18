@@ -3942,8 +3942,8 @@ fn code_replay_out_lists_reproduced_lines_and_code_verify_checks_a_later_run() {
     );
     assert!(output.status.success(), "{json}");
     let listed = &json["code_replay"]["out"];
-    assert_eq!(listed["listed_lines"], 1, "{json}");
-    assert_eq!(listed["partial_lines"], 0, "{json}");
+    assert_eq!(listed["listed_versions"], 1, "{json}");
+    assert_eq!(listed["partial_versions"], 0, "{json}");
     let file: Value = serde_json::from_str(&std::fs::read_to_string(&out).unwrap()).unwrap();
     assert_eq!(hex_u32(&file["lines"][0]["physical"]), BUILT);
 
@@ -3977,7 +3977,7 @@ fn code_replay_out_lists_reproduced_lines_and_code_verify_checks_a_later_run() {
     assert_eq!(report["status"], "accepted", "{report}");
     assert_eq!(report["verified"], 1, "{report}");
     assert_eq!(report["changed"], 0, "{report}");
-    assert_eq!(report["listed_seen"], 1, "{report}");
+    assert_eq!(report["record_dropped"], 0, "{report}");
     // The check never changes execution.
     assert_eq!(digest, plain["state_digest"].take());
 

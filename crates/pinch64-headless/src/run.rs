@@ -416,6 +416,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     for (flag, out) in [
         ("--sd-card-out", options.sd_card_out),
         ("--code-record", options.code_record),
+        ("--code-replay-out", options.code_replay_out),
     ] {
         if let Some(out) = out
             && out.symlink_metadata().is_ok()
@@ -868,7 +869,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         options.code_replay.as_ref(),
     ) {
         match code_metadata::export(replay, &image_sha256, range) {
-            Ok((text, listed, partial)) => match pinch64_host::write_state(path, text.as_bytes()) {
+            Ok((text, listed, partial)) => match write_new_private(path, text.as_bytes()) {
                 Ok(()) => replay_out = Some((listed, partial)),
                 Err(error) => {
                     problems.push(format!("--code-replay-out {}: {error}", path.display()));
@@ -1265,8 +1266,8 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                 });
                 if let Some((listed, partial)) = replay_out {
                     json["code_replay"]["out"] = serde_json::json!({
-                        "listed_lines": listed,
-                        "partial_lines": partial,
+                        "listed_versions": listed,
+                        "partial_versions": partial,
                     });
                 }
             }
@@ -1494,12 +1495,25 @@ fn write_code_record(
     record: &pinch64_core::CodeRecord,
     stores: bool,
 ) -> std::io::Result<()> {
+    write_new(path, |file| write_code_entries(file, record, stores))
+}
+
+fn write_new_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    write_new(path, |mut file| std::io::Write::write_all(&mut file, bytes))
+}
+
+/// Create a new file readable only by its owner on Unix, and remove it if
+/// writing fails.
+fn write_new(
+    path: &Path,
+    write: impl FnOnce(&std::fs::File) -> std::io::Result<()>,
+) -> std::io::Result<()> {
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
     let file = options.open(path)?;
-    let written = write_code_entries(&file, record, stores).and_then(|()| file.sync_all());
+    let written = write(&file).and_then(|()| file.sync_all());
     if written.is_err() {
         drop(file);
         let _ = std::fs::remove_file(path);
