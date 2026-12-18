@@ -188,6 +188,53 @@ fn repeated_fields_preserve_noise_phase_and_blank_transitions() {
     assert_eq!(repeats, 3);
 }
 
+/// At 2x, repeated fields after a draw must show the same scaled image as
+/// fresh scanouts.
+#[test]
+fn double_scale_repeats_match_fresh_scanouts_after_a_draw() {
+    use pinch64_rdp::{RdpDevice, RenderScale};
+
+    fn sequence(force_fresh: bool) -> (Vec<Scanout>, u32) {
+        let mut rdp = Rdp::scaled(RDRAM_BASE_BYTES, &RdpDevice::Own, RenderScale::Double).unwrap();
+        let mut readback = Readback::default();
+        // A 1-cycle red primitive rectangle over rows 0-7 and columns 11-19.
+        for words in [
+            [0x2700_0000, 0],           // SyncPipe
+            [0x3f10_013f, FB as u32],   // 16-bit color image, 320 wide
+            [0x2d00_0000, 0x0050_03c0], // scissor 320x240
+            [0x3cff_ffff, 0xfffd_f6fb], // primitive color and alpha
+            [0x2f00_0000, 0],           // 1-cycle
+            [0x3a00_0000, 0xff00_00ff], // red
+            [0x3605_0020, 0x0002_a000], // (10.5, 0) to (20, 8)
+            [0x2900_0000, 0],           // SyncFull
+        ] {
+            rdp.command(&words).unwrap();
+        }
+        readback.submitted();
+        let memory = vec![0; RDRAM_BASE_BYTES];
+        let mut frames = Vec::new();
+        for _ in 0..4 {
+            if force_fresh {
+                readback = Readback::default();
+            }
+            frames.push(field(&mut rdp, &mut readback, registers(), &memory));
+        }
+        (frames, readback.repeats)
+    }
+
+    let (expected, _) = sequence(true);
+    let frame = &expected[0];
+    assert_eq!((frame.width, frame.height), (1280, 480));
+    // Four output pixels per source column. The red drawing reaches the
+    // scaled scanout from column 11.
+    assert_eq!(frame.pixel(4 * 10, 8)[0], 0);
+    assert_eq!(frame.pixel(4 * 11 + 1, 8)[0], 248);
+    let (actual, repeats) = sequence(false);
+    assert!(actual == expected);
+    // The field after the draw and the next one scan out fresh.
+    assert_eq!(repeats, 2);
+}
+
 #[test]
 fn coverage_mode_wrap_and_rebuild() {
     use super::super::Renderer;
@@ -237,6 +284,15 @@ fn coverage_mode_wrap_and_rebuild() {
 
 #[test]
 fn cpu_writes_and_rdp_submissions_break_the_chain() {
+    cpu_writes_and_rdp_submissions_break_the_chain_at(pinch64_rdp::RenderScale::Native);
+}
+
+#[test]
+fn cpu_writes_and_rdp_submissions_break_the_chain_at_double_scale() {
+    cpu_writes_and_rdp_submissions_break_the_chain_at(pinch64_rdp::RenderScale::Double);
+}
+
+fn cpu_writes_and_rdp_submissions_break_the_chain_at(scale: pinch64_rdp::RenderScale) {
     use super::super::Renderer;
     use pinch64_core::{
         CartridgeImage, ExecutionExit, Machine, PhysicalAddress, RdpOutput, RunRequest,
@@ -284,7 +340,7 @@ fn cpu_writes_and_rdp_submissions_break_the_chain() {
     let mut machine =
         Machine::start_cartridge_ipl3(CartridgeImage::from_bytes(rom).unwrap()).unwrap();
     assert!(machine.set_rdp_output(RdpOutput::Host));
-    let mut renderer = Renderer::new().unwrap();
+    let mut renderer = Renderer::scaled(pinch64_rdp::RdpDevice::Own, false, scale).unwrap();
     let run = |machine: &mut Machine, stop_at| {
         machine
             .run(RunRequest {
@@ -296,7 +352,12 @@ fn cpu_writes_and_rdp_submissions_break_the_chain() {
     };
     let show = |renderer: &mut Renderer, machine: &mut Machine, red: u8, repeats| {
         renderer.scan_out(machine).unwrap();
-        assert_eq!(renderer.take_frame().unwrap().pixel(8, 3)[0], red);
+        let factor = scale.factor();
+        let frame = renderer.take_frame().unwrap();
+        // Every output pixel the red source pixel covers at this scale.
+        for (dx, dy) in [(0, 0), (factor - 1, factor - 1)] {
+            assert_eq!(frame.pixel(8 * factor + dx, 3 * factor + dy)[0], red);
+        }
         assert_eq!(renderer.readback.repeats, repeats);
     };
 

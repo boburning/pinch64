@@ -64,9 +64,11 @@ impl Readback {
     }
 }
 
-// At native scale, extract_vram.comp forces full coverage without AA.
-// With divot and dither filtering off, both vi_fetch.frag outputs then
-// depend only on the center texel. Hidden coverage and the extraction
+// Without coverage AA, extract_vram.comp forces full coverage at every
+// scale. With divot and dither filtering off, both vi_fetch.frag outputs
+// then depend only on the center texel. Above native scale its samples
+// come from the scaled copy, which changes only through draws (excluded
+// by `submitted`) or through native bytes that differ (compared here). Hidden coverage and the extraction
 // border cannot reach vi_scale.frag. Exclude its frame-dependent noise.
 fn source_bytes(registers: [u32; 14]) -> Option<Range<usize>> {
     let read = |reg: ViRegister| registers[reg as usize / 4];

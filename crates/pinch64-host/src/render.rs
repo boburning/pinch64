@@ -779,10 +779,8 @@ impl Renderer {
             .video_registers()
             .expect("a cartridge machine has a VI");
         let mut repeat = false;
-        // The repeat check assumes native sampling.
-        let native = self.rdp.scale() == RenderScale::Native;
         self.sync_before_upload(machine, |before, after| {
-            repeat = native && readback.matches(registers, before, after);
+            repeat = readback.matches(registers, before, after);
         })?;
         for (register, value) in VI_REGISTERS.into_iter().zip(registers) {
             self.rdp
