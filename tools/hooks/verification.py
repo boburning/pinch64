@@ -51,7 +51,8 @@ def hints(payload):
     if payload["tool_name"] == "apply_patch":
         return {"edit"} if payload["hook_event_name"] == "PostToolUse" else set()
     command = payload["tool_input"]["command"]
-    if "tools/hooks/run.py" in command:
+    if ("tools/hooks/run.py" in command or '"$hooks" run ' in command
+            or ("pinch64-hooks" in command and " run " in command)):
         return {"runner"}
     kind = classify(command)
     if not kind:

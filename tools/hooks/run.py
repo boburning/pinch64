@@ -8,18 +8,19 @@ import sys
 import time
 import uuid
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from checkpoint import load, record, refresh
+if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+from checkpoint import InvalidCheckpoint, load, record, refresh
 from common import Repo, locked, save
 from verification import category_for
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--session", default=os.environ.get("CODEX_THREAD_ID"))
     parser.add_argument("--continue-once", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("command", nargs=argparse.REMAINDER)
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     command = args.command
     if command[:1] == ["--"]:
         command = command[1:]
@@ -50,7 +51,7 @@ def main():
             current = runs.get(identity)
             if current:
                 refresh(repo, obj)
-                current["ended"] = time.time()
+                current["ended"] = max(current["started"], time.time())
                 if code is not None:
                     current["exit_code"] = code
                 if code is None or code < 0:
@@ -67,4 +68,7 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except InvalidCheckpoint as error:
+        sys.exit(str(error))
