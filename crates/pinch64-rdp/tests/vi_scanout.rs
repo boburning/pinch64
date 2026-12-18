@@ -293,6 +293,14 @@ fn double_scale_scanout_follows_hidden_only_changes() {
         .filter(|(a, b)| a != b)
         .count();
     assert_eq!(mismatches, 0);
+
+    // The first host write to a new renderer must follow its initial fill
+    // of the scaled hidden copy (all 3s) rather than be overwritten by it.
+    let mut first = double();
+    write_pattern(&mut first, 240);
+    program_vi(&mut first, TYPE_16 | AA_RESAMPLE_FETCH);
+    first.set_hidden_rdram(&partial).unwrap();
+    assert_eq!(first.scanout().unwrap().rgba, expected.rgba);
 }
 
 #[test]
