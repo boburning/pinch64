@@ -2,8 +2,8 @@ name: Release
 
 # Publishes a preview pre-release of the Qt player and the libretro cores. The nightly run takes
 # the next `v<version>-preview.<n>` tag for the newest main commit whose
-# Required run passed, when no preview has released it or a later commit yet.
-# A manual run releases that commit with the next preview number. Pushing a `v*` tag releases that tag's commit under its own name.
+# Required run passed, when no preview has released it or a later commit
+# yet. A manual run releases that commit with the next preview number. Pushing a `v*` tag releases that tag's commit under its own name.
 # Nothing is published unless every gate below passes on the exact commit.
 # See docs/DEVELOPMENT.md#preview-releases.
 on:
@@ -75,24 +75,14 @@ jobs:
             done <<< "$runs"
           }
           if [[ $EVENT == push ]]; then
-            # A pushed tag names its commit. Wait for its Required run, which
-            # may not have started yet right after a merge.
+            # A pushed tag names its commit.
             commit=$(git rev-parse HEAD)
-            for attempt in $(seq 40); do
-              required "$commit"
-              [[ $state == running || ($state == missing && $attempt -le 5) ]] || break
-              [[ $attempt -lt 40 ]] || break
-              echo "Required is $state on main for $commit (check $attempt)."
-              sleep 60
-            done
-            if [[ $state != success ]]; then
-              fail "Required has not passed on main for $commit ($state). Re-run CI on that commit, then push the tag again."
-            fi
           else
             # Main moves often and CI cancels superseded runs, so release the
             # newest of main's recent commits whose Required run passed.
             commit=
-            for candidate in $(gh api "repos/$REPOSITORY/commits?sha=main&per_page=50" --jq '.[].sha'); do
+            candidates=$(gh api "repos/$REPOSITORY/commits?sha=main&per_page=50" --jq '.[].sha')
+            for candidate in $candidates; do
               required "$candidate"
               if [[ $state == success ]]; then commit=$candidate; break; fi
               echo "Skipping $candidate: Required is $state on main."
@@ -104,8 +94,12 @@ jobs:
             fi
           fi
           git ls-remote --tags "https://github.com/$REPOSITORY" 'v*' > "$RUNNER_TEMP/tags.txt"
+          # The tag's version is the chosen commit's, which may predate the tip.
+          git fetch --quiet --depth=1 origin "$commit"
+          git show "$commit:Cargo.toml" > "$RUNNER_TEMP/Cargo.toml"
           python3 -I -B tools/package/release.py plan --event "$EVENT" --ref "$REF" \
-            --commit "$commit" --tags "$RUNNER_TEMP/tags.txt" > "$RUNNER_TEMP/plan.txt"
+            --commit "$commit" --tags "$RUNNER_TEMP/tags.txt" \
+            --cargo-toml "$RUNNER_TEMP/Cargo.toml" > "$RUNNER_TEMP/plan.txt"
           cat "$RUNNER_TEMP/plan.txt"
           tag=$(sed -n 's/^tag=//p' "$RUNNER_TEMP/plan.txt")
           build=$(sed -n 's/^build=//p' "$RUNNER_TEMP/plan.txt")
@@ -121,7 +115,8 @@ jobs:
               if [[ $EVENT == schedule ]]; then
                 build=false
               else
-                echo "::error::The latest preview has a newer commit than $commit, main's newest with Required passed."
+                echo "::error::The latest preview already has a later commit than $commit, the newest main commit with Required passed."
+                echo "No release: the latest preview already has a later commit than $commit." >> "$GITHUB_STEP_SUMMARY"
                 exit 1
               fi
             fi
@@ -130,6 +125,20 @@ jobs:
             echo "No release: the latest preview already has commit $commit or a newer one." >> "$GITHUB_STEP_SUMMARY"
             echo "build=false" >> "$GITHUB_OUTPUT"
             exit 0
+          fi
+          if [[ $EVENT == push ]]; then
+            # Wait for the tagged commit's Required run, which may not have
+            # started yet right after a merge.
+            for attempt in $(seq 40); do
+              required "$commit"
+              [[ $state == running || ($state == missing && $attempt -le 5) ]] || break
+              [[ $attempt -lt 40 ]] || break
+              echo "Required is $state on main for $commit (check $attempt)."
+              sleep 60
+            done
+            if [[ $state != success ]]; then
+              fail "Required has not passed on main for $commit ($state). Re-run CI on that commit, then push the tag again."
+            fi
           fi
           # Gate: the commit is on main.
           position=$(gh api "repos/$REPOSITORY/compare/$commit...main" --jq .status)

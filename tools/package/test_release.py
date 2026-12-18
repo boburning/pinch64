@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 import hashlib
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -69,6 +70,20 @@ class Plan(unittest.TestCase):
         for text in ('[workspace.package]\nversion = "0.1.0-rc.1"\n', "[package]\nversion = '1.0.0'\n"):
             with self.assertRaises(release.Failure):
                 release.workspace_version(text)
+
+
+class Cli(unittest.TestCase):
+    def test_plan_reads_the_given_version_and_reports_the_latest_preview(self):
+        with tempfile.TemporaryDirectory() as temp:
+            tags, cargo = Path(temp) / "tags", Path(temp) / "Cargo.toml"
+            tags.write_text(f"{B}\trefs/tags/v0.2.0-preview.1\n{A}\trefs/tags/v0.1.0-preview.4\n")
+            cargo.write_text('[workspace.package]\nversion = "0.2.0"\n')
+            out = subprocess.run(
+                [sys.executable, "-I", "-B", release.__file__, "plan", "--event", "schedule",
+                 "--ref", "refs/heads/main", "--commit", A, "--tags", tags, "--cargo-toml", cargo],
+                check=True, capture_output=True, text=True,
+            ).stdout
+        self.assertEqual(out.splitlines(), ["tag=v0.2.0-preview.2", "build=true", f"latest={B}"])
 
 
 QT_SOURCES = ("qtbase-everywhere-src-6.12.1.tar.xz", "icu4c-73_2-src.tgz")
