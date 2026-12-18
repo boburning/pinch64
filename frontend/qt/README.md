@@ -327,6 +327,8 @@ English as the source, not as two strings picked by the count. Then build the
 `update_translations` target, fill in both English forms in the `.ts` file
 and commit it. The `pluralForms` workflow case fails on a plural string with
 unfinished or identical forms, and checks that the player resolves each form.
+The Linux Qt workflow also runs `update_translations` and fails if the
+committed file changes, which catches a plural string missing from it.
 Text that only labels a number, such as `Free blocks: %1`, needs no plural.
 
 ## Boundaries and qualification
