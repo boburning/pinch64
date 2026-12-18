@@ -24,6 +24,8 @@ Button {
             : control.down ? Theme.selectionText : Theme.text
         verticalAlignment: Text.AlignVCenter
         horizontalAlignment: Text.AlignHCenter
+        // Large text or a long translation wraps when the row is too narrow.
+        wrapMode: Text.Wrap
     }
 
     background: Rectangle {
