@@ -14,8 +14,8 @@ names into `OUT/release`, merges the core symbols into one archive, puts the
 pinned Qt and ICU sources into `OUT/qt-sources`, writes SHA256SUMS and notes
 in each, and prints the asset paths relative to OUT. `qt-sources-tag` prints
 the tag of the release that holds the Qt and ICU sources, `qt-sources-title`
-its title, and
-`check-qt-sources` checks that a published one holds exactly them. See README.md.
+its title, and `check-qt-sources` checks that a published one holds exactly
+them. See README.md.
 
 Usage:
   release.py plan --event EVENT --ref REF --commit SHA [--tags FILE] [--cargo-toml FILE]

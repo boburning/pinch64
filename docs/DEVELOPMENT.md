@@ -1333,8 +1333,9 @@ and leaves the old one for the releases that link to it. The first preview
 with new pins creates it; later runs check that it still holds exactly the
 pinned files and publish nothing if it does not. Never delete a
 `qt-sources-*` release or change its files while a published release links to
-it: they are its corresponding source. Its title and notes are not checked and
-may be edited with `gh release edit`. The site lists only `v` tags, so it never appears there.
+it: they are the corresponding source of that release. The title and notes of
+a `qt-sources-*` release are not checked and may be edited with
+`gh release edit`. The site lists only `v` tags, so it never appears there.
 
 **Nightly.** At 06:30 UTC the workflow releases the newest of `main`'s last 50
 commits whose `Required` push run passed, with the next preview number. CI
