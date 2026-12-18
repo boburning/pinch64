@@ -3452,6 +3452,9 @@ impl Machine {
             .as_ref()
             .and_then(|rsp| rsp.read_local_word(physical))
         {
+            if access == Access::Load {
+                self.observe_sp_load(physical, value);
+            }
             // Charge the base read only once the port grants the load.
             // Fetches have no measured data-port hold.
             self.charge_stall(if access == Access::Load {
@@ -4193,6 +4196,16 @@ impl Machine {
             .is_some_and(|observer| observer.tracks_stores())
         {
             self.observe_load_slow(physical, bytes);
+        }
+    }
+
+    fn observe_sp_load(&mut self, physical: PhysicalAddress, word: u32) {
+        if let Some(capture) = self
+            .code_observer
+            .as_mut()
+            .and_then(|observer| observer.capture.as_mut())
+        {
+            capture.read_sp(self.cpu.pc.0, physical, word);
         }
     }
 
