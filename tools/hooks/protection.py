@@ -22,7 +22,7 @@ MEDIA = {".n64", ".z64", ".v64", ".ndd", ".d64", ".rom", ".bios", ".pif",
          ".mpk", ".sra", ".eep", ".fla", ".sav", ".srm", ".state", ".savestate"}
 PRIVATE = "Check private inputs and fixture provenance before writing or publishing."
 OUTSIDE = "Destination outside this checkout. Verify ownership and isolation."
-AMBIGUOUS = "Check destructive shell operations manually before proceeding."
+AMBIGUOUS = "Uncertain shell or Git scope. Check private inputs and destructive operations manually."
 
 
 def sensitive(path):
@@ -75,19 +75,25 @@ def staging(repo, cwd, args):
             if arg.startswith("--"):
                 if arg in ("--dry-run", "--no-dry-run"):
                     dry_run = arg == "--dry-run"
-                all_paths |= arg == "--all"
-                update |= arg == "--update"
-                force |= arg == "--force"
-                if arg == "--pathspec-from-file":
-                    next(options, None)  # The filename itself can be "-n".
+                elif arg == "--all":
+                    all_paths = True
+                elif arg == "--update":
+                    update = True
+                elif arg == "--force":
+                    force = True
+                elif arg.split("=", 1)[0] == "--pathspec-from-file":
+                    if "=" not in arg:
+                        next(options, None)
                     external = True
-                elif arg.startswith("--pathspec-from-file="):
-                    external = True
-            else:
+                else:
+                    return AMBIGUOUS
+            elif re.fullmatch("-[nAufqv]+", arg):
                 dry_run |= "n" in arg
                 all_paths |= "A" in arg
                 update |= "u" in arg
                 force |= "f" in arg
+            else:
+                return AMBIGUOUS
         else:
             paths.append(arg)
     if dry_run:
@@ -133,6 +139,8 @@ def simple(repo, cwd, words):
                 cwd = (cwd / words[1]).resolve()
             # Never execute proposed Git configuration.
             words = words[2:]
+        if words and words[0].startswith("-") and set(words) & {"add", "rm", "mv", "reset", "clean"}:
+            return AMBIGUOUS
         if words[:1] == ["add"]:
             return staging(repo, cwd, words[1:])
         if words[:2] == ["worktree", "remove"] and set(words) & {"-f", "--force"}:
@@ -147,6 +155,8 @@ def simple(repo, cwd, words):
         if words[:1] not in (["rm"], ["mv"]):
             return None
     elif words[0] not in ("cp", "mv", "rm", "touch", "tee"):
+        if ("git" in words and "add" in words and words[0] not in ("echo", "printf")):
+            return AMBIGUOUS
         return None
     positional = False
     for index, target in enumerate(words[1:], 1):
@@ -195,7 +205,7 @@ def inspect(repo, payload):
             if warning:
                 return warning
         return None
-    if re.search(r"[\n`]|\$\(", command):
+    if re.search(r"[\n`$(){}]", command):
         if re.search(r"\b(rm|reset|clean|remove|add|mv|cp|tee|touch)\b|>", command):
             return AMBIGUOUS
         return None

@@ -5,18 +5,19 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import time
 import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from checkpoint import record, refresh
-from common import Repo, locked, read, save
-from verification import begin, category_for, check_key
+from checkpoint import load, record, refresh
+from common import Repo, locked, save
+from verification import category_for
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--session", default=os.environ.get("CODEX_THREAD_ID"))
-    parser.add_argument("--continue-once", action="store_true")
+    parser.add_argument("--continue-once", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args()
     command = args.command
@@ -26,34 +27,42 @@ def main():
     if not kind or not args.session:
         parser.error("Supply a recognized check and a Codex session ID")
     repo = Repo()
-    key = check_key(Path.cwd(), command)
-    call = uuid.uuid4().hex
+    if args.continue_once:
+        print("Automatic continuation retired. Running once with advisory feedback.", file=sys.stderr)
+    identity = uuid.uuid4().hex
     with locked(repo.home):
         path = record(repo, args.session)
-        obj = read(path)
-        wrapper_key = check_key(Path.cwd(), sys.argv[1:])
-        wrapper = obj.get("wrappers", {}).pop(wrapper_key, {})
-        begin(repo, obj, key, kind, call, wrapper.get("turn"),
-              wrapper=wrapper.get("call"), wrapper_key=wrapper_key, continue_once=args.continue_once)
+        obj = load(path)
+        runs = obj.setdefault("runs", {})
+        run = dict(kind=kind, status="running", input=refresh(repo, obj), started=time.time())
+        if obj.get("cancelled"):
+            run["after_cancel"] = obj["cancelled"]
+        runs[identity] = run
         save(path, obj)
-    result = "interrupted"
+    code = None
     try:
         code = subprocess.run(command).returncode
-        if code >= 0:
-            result = "failed" if code else "passed"
-        if kind == "negative control":
-            result = "inspect expected mismatch"
         return code
     finally:
         with locked(repo.home):
-            obj = read(path)
-            current = obj.get("checks", {}).get(key)
-            if current and current["call"] == call:
+            obj = load(path)
+            runs = obj.get("runs", {})
+            current = runs.get(identity)
+            if current:
                 refresh(repo, obj)
-                if current["status"] == "running":
-                    current["status"] = result
-                else:
-                    current["process_status"] = result
+                current["ended"] = time.time()
+                if code is not None:
+                    current["exit_code"] = code
+                if code is None or code < 0:
+                    current["status"] = "interrupted"
+                elif current["status"] == "running":
+                    current["status"] = "finished"
+                # Only retire terminal processes. Losing an old result must
+                # never turn the retained history into an all-clear.
+                done = sorted((v["ended"], k) for k, v in runs.items() if "ended" in v)
+                for _, key in done[:-48]:
+                    del runs[key]
+                    obj["retired"] = True
                 save(path, obj)
 
 

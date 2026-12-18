@@ -58,7 +58,9 @@ def formatting(raw, deadline):
                     ["rustfmt", "--edition", "2024", "--emit", "stdout", "--config", "skip_children=true"],
                     input=data, capture_output=True, timeout=max(.01, deadline - time.monotonic()),
                     env=dict(os.environ, RUSTUP_AUTO_INSTALL="0"))
-                if result.returncode or result.stdout != data:
+                if result.returncode:
+                    warnings.add("Rust formatting check failed to run. Check rustfmt and source syntax.")
+                elif result.stdout != data:
                     warnings.add("Check Rust formatting on the proposed snapshot.")
             except (OSError, subprocess.TimeoutExpired):
                 warnings.add("Rust formatting unavailable. Run cargo fmt --all -- --check separately.")

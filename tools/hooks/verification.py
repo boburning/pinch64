@@ -1,12 +1,11 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Observe identifiable commands. Only trust structured execution metadata."""
+"""Tool notifications supply advisory hints only. No process or turn verdicts."""
 import re
 import shlex
-import time
 from pathlib import Path
 
-from checkpoint import record, refresh
-from common import digest, git, locked, read, save
+from checkpoint import history, load, record, refresh
+from common import digest, git, locked, save
 
 
 def classify(command):
@@ -48,129 +47,55 @@ def category_for(args):
     return None
 
 
-def outcome(response, check):
-    if not isinstance(response, dict):
-        return "unknown"
-    # Some clients send only terminal text. Never parse it as status, even
-    # when the check prints a structured response of its own.
-    fields = [response]
-    if "metadata" in response:
-        if not isinstance(response["metadata"], dict):
-            return "unknown"
-        fields.append(response["metadata"])
-    flags = [item[key] for item in fields for key in ("interrupted", "timed_out", "timedOut")
-             if key in item]
-    if any(flag is True for flag in flags):
-        return "interrupted"
-    if any(flag is not False for flag in flags):
-        return "unknown"
-    sessions = [item[key] for item in fields for key in ("session_id", "sessionId")
-                if key in item]
-    live = any(value is not None for value in sessions)
-    if live:
-        for value in sessions:
-            if not ((type(value) is int and value >= 0) or
-                    (isinstance(value, str) and value.strip())):
-                return "unknown"
-            identity = digest(repr(value).encode())
-            if check.setdefault("process", identity) != identity:
-                return "unknown"
-    codes = [item[key] for item in fields for key in ("exit_code", "exitCode")
-             if key in item]
-    if any(code is not None for code in codes):
-        if live or any(type(code) is not int or code != codes[0] for code in codes):
-            return "unknown"
-        return "failed" if codes[0] else "passed"
-    return "running" if live else "unknown"
-
-
-def check_key(cwd, args):
-    return digest((str(Path(cwd).resolve()) + "\0" + shlex.join(args)).encode())
-
-
-def wrapper_args(command):
-    if "tools/hooks/run.py" not in command or re.search(r"[;&|<>\n`$]", command):
-        return None
-    try:
-        args = shlex.split(command)
-    except ValueError:
-        return None
-    if not args or Path(args.pop(0)).name not in ("python", "python3"):
-        return None
-    while args and args[0] in ("-I", "-B"):
-        args.pop(0)
-    if args[:1] != ["tools/hooks/run.py"]:
-        return None
-    return args[1:]
-
-
-def begin(repo, obj, key, kind, call, turn, **extra):
-    checks = obj.setdefault("checks", {})
-    original = refresh(repo, obj)
-    checks[key] = dict(version=2, kind=kind, status="running", input=original,
-                       time=time.time(), call=call, turn=turn, **extra)
-    if len(checks) > 48:
-        del checks[min(checks, key=lambda k: checks[k]["time"])]
+def hints(payload):
+    if payload["tool_name"] == "apply_patch":
+        return {"edit"} if payload["hook_event_name"] == "PostToolUse" else set()
+    command = payload["tool_input"]["command"]
+    if "tools/hooks/run.py" in command:
+        return {"runner"}
+    kind = classify(command)
+    if not kind:
+        return set()
+    if kind == "negative control":
+        return {"negative control"}
+    result = {"direct"}
+    response = payload.get("tool_response")
+    if payload["hook_event_name"] == "PostToolUse" and isinstance(response, dict):
+        for source in (response, response.get("metadata")):
+            if not isinstance(source, dict):
+                continue
+            if any(source.get(k) is True for k in ("interrupted", "timed_out", "timedOut",
+                                                  "cancelled", "timeout")):
+                result.add("interruption")
+            if any(type(source.get(k)) is int and source[k] != 0 for k in ("exit_code", "exitCode")):
+                result.add("failure")
+    return result
 
 
 def observe(repo, payload):
-    tool = payload["tool_name"]
-    before = payload["hook_event_name"] == "PreToolUse"
-    command = payload["tool_input"]["command"]
-    edit = tool == "apply_patch"
-    category = None if edit else classify(command)
-    wrapper = None if edit else wrapper_args(command)
-    if not wrapper and not category and (not edit or before):
+    flags = hints(payload)
+    if not flags:
         return
     cwd = payload["tool_input"].get("cwd") or payload.get("cwd") or repo.root
     if not Path(cwd).resolve().is_relative_to(repo.root):
         return
-    turn = payload["turn_id"]
+    turn = digest(payload["turn_id"].encode())
     with locked(repo.home):
         path = record(repo, payload["session_id"])
-        obj = read(path)
-        if edit:
-            obj["edit_turn"] = turn
-            if obj.get("checks"):
-                refresh(repo, obj)
-            save(path, obj)
-            return
-        call = payload["tool_use_id"]
-        if not all(isinstance(value, str) and value for value in (turn, call)):
-            return
-        key = check_key(cwd, wrapper or shlex.split(command))
-        if before:
-            # Remember superseded calls too. A replayed start is not a new execution.
-            seen = obj.setdefault("starts", [])
-            identity = digest((turn + "\0" + call).encode())
-            prior = obj.get("checks", {}).get(key, {})
-            if identity in seen or (prior.get("turn"), prior.get("call")) == (turn, call):
-                return
-            obj["starts"] = seen[-95:] + [identity]
-        if wrapper:
-            pending = obj.setdefault("wrappers", {})
-            token = {"call": call, "turn": turn}
-            if before:
-                pending[key] = token
-            elif pending.get(key) == token:
-                pending.pop(key)
-            if not before:
-                for check in obj.get("checks", {}).values():
-                    if (check.get("wrapper") == call and check["turn"] == turn
-                            and check.get("wrapper_key") == key):
-                        check["observed"] = True
-        elif before:
-            begin(repo, obj, key, category, call, turn)
-        else:
-            check = obj.get("checks", {}).get(key)
-            if not check or "wrapper" in check or (check["turn"], check["call"]) != (turn, call):
-                return
+        obj = load(path)
+        activity = obj.setdefault("activity", [])
+        # Hints can accumulate, never clear evidence or claim a runner.
+        for item in activity:
+            if item[0] == turn:
+                flags.update(item[1:])
+                activity.remove(item)
+                break
+        activity.append([turn, *sorted(flags)])
+        if len(activity) > 48:
+            activity.pop(0)
+            obj["retired"] = True
+        if obj.get("runs"):
             refresh(repo, obj)
-            if check["status"] == "running":
-                result = outcome(payload.get("tool_response"), check)
-                if category == "negative control" and result in ("passed", "failed"):
-                    result = "inspect expected mismatch"
-                check["status"] = result
         save(path, obj)
 
 
@@ -195,46 +120,33 @@ def suggest(repo):
 
 
 def completion(repo, payload):
-    turn = payload["turn_id"]
+    if payload.get("permission_mode") == "plan" or payload.get("stop_hook_active"):
+        return {}
     with locked(repo.home):
         path = record(repo, payload["session_id"])
-        obj = read(path)
-        checks = list(obj.get("checks", {}).values())
-        edited = obj.get("edit_turn") == turn
-        explicit = [c for c in checks if c.get("observed") and c["turn"] == turn
-                    and c.get("continue_once")]
-        pending = obj.get("wrappers", {})
-        completed = [key for key, token in pending.items() if token["turn"] == turn]
-        if completed or explicit:
-            for key in completed:
-                del pending[key]
-            for check in explicit:
-                check.pop("continue_once")
+        obj = load(path)
+        turn = digest(payload["turn_id"].encode())
+        flags = next((item[1:] for item in obj.get("activity", []) if item[0] == turn), [])
+        if not flags:
+            return {}
+        notes = []
+        if "direct" in flags:
+            notes.append("Direct check outcome unknown. Inspect the exit or use tools/hooks/run.py.")
+        if "failure" in flags:
+            notes.append("Possible failure reported.")
+        if "interruption" in flags:
+            notes.append("Possible interruption reported.")
+        if "negative control" in flags:
+            notes.append("Negative control — inspect expected mismatch.")
+        if "runner" in flags:
+            notes.append("Verify this invocation's exit directly.")
+        if obj.get("runs"):
+            refresh(repo, obj)
             save(path, obj)
-        if payload.get("permission_mode") == "plan" or payload.get("stop_hook_active"):
-            return {}
-        if not edited and not any(check["turn"] == turn for check in checks):
-            return {}
-        current = refresh(repo, obj)
-        save(path, obj)
-        outstanding = set()
-        for check in checks:
-            status = check["status"]
-            if status != "passed":
-                outstanding.add(check["kind"] + " " + status)
-        notes = obj.get("notes", {})
-        if notes.get("findings"):
-            outstanding.add("review findings recorded")
-        if not outstanding and checks:
-            return {}
-        requested = any(c["status"] == "failed" and c["input"] == current
-                        and c["kind"] not in ("CI wait", "negative control") for c in explicit)
-        if edited and requested and obj.get("continued") != turn:
-            obj["continued"] = turn
-            save(path, obj)
-            return {"decision": "block", "reason": "Recheck the observed local failure within task scope."}
-        summary = ", ".join(sorted(outstanding)) or "No observed check for these edits"
-        if any(item.endswith(" unknown") for item in outstanding):
-            return {"systemMessage": summary + ". Check the process exit status directly. "
-                    "For recorded results use python3 -I tools/hooks/run.py -- COMMAND."}
-        return {"systemMessage": summary + ". " + suggest(repo)}
+        if summary := history(obj):
+            notes.append(summary)
+        if obj.get("notes", {}).get("findings"):
+            notes.append("Review findings recorded.")
+        if "edit" in flags:
+            notes.append(suggest(repo))
+        return {"systemMessage": " ".join(notes)} if notes else {}

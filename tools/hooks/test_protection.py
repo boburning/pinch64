@@ -124,3 +124,9 @@ class Protection(Clone):
             self.assertIn("x.sav", self.git("diff", "--cached", "--name-only"))
             self.git("reset", "-q")
         self.assertFalse(self.advice("git add --no-dry-run -nA"))
+
+    def test_unsupported_operations_are_uncertain(self):
+        for command in ("git --literal-pathspecs add x.sav", "git add --al",
+                        "git add --dr -A", "git add --renormalize .",
+                        "git add $FILES", "cp \"$SAVE\" ordinary", "env git add x.sav"):
+            self.assertIn("Uncertain", self.advice(command), command)

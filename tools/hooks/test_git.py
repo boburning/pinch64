@@ -96,3 +96,12 @@ class GitHooks(Clone):
         self.assertIn("private inputs", run_git("push", "-q", remote, "HEAD:refs/heads/check"))
         self.assertEqual(self.git("rev-parse", "HEAD"),
                          self.git("rev-parse", "refs/heads/check", cwd=remote))
+
+    def test_formatter_startup_failure(self):
+        tool = self.root.parent / "rustfmt"
+        tool.write_text("#!/bin/sh\nexit 1\n")
+        tool.chmod(0o700)
+        self.env["PATH"] = str(tool.parent) + ":" + self.env["PATH"]
+        (self.root / "example.rs").write_text("fn f() {}\n")
+        self.git("add", "example.rs")
+        self.assertIn("failed to run", self.hook())
