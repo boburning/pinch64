@@ -3500,10 +3500,14 @@ fn the_code_record_names_the_boot_load_and_the_lines_that_ran() {
                 && line["bytes"].as_str().unwrap().len() == 64
                 && line.get("stores").is_none())
     );
+    // Without store attribution, each listed line was a change at least once.
+    let changes = json["code_record"]["changes"].as_u64().unwrap();
+    assert!(changes >= lines.len() as u64, "{json}");
     assert_eq!(
         json["code_record"],
         serde_json::json!({
             "lines": lines.len(),
+            "changes": changes,
             "loads": loads.len(),
             "reads": 0,
             "dropped": 0,
@@ -3946,6 +3950,9 @@ fn code_replay_out_lists_reproduced_lines_and_code_verify_checks_a_later_run() {
     assert_eq!(listed["partial_versions"], 0, "{json}");
     let file: Value = serde_json::from_str(&std::fs::read_to_string(&out).unwrap()).unwrap();
     assert_eq!(hex_u32(&file["lines"][0]["physical"]), BUILT);
+    // Built once: one open lifetime, replacing no earlier fill.
+    assert_eq!(file["lines"][0]["lifetimes"].as_array().unwrap().len(), 1);
+    assert_eq!(file["lines"][0]["lifetimes"][0][1], Value::Null);
 
     // A later ordinary run, with and without the check.
     let verify = |name: &str, rom: &Path, metadata: &Path| {
@@ -3976,6 +3983,9 @@ fn code_replay_out_lists_reproduced_lines_and_code_verify_checks_a_later_run() {
     let (report, digest) = verify("b", &rom, &out);
     assert_eq!(report["status"], "accepted", "{report}");
     assert_eq!(report["verified"], 1, "{report}");
+    assert_eq!(report["outside_lifetime"], 0, "{report}");
+    // Built once, so its only change had no earlier fill to judge.
+    assert_eq!(report["verified_by_bytes"], 1, "{report}");
     assert_eq!(report["changed"], 0, "{report}");
     assert_eq!(report["record_dropped"], 0, "{report}");
     // The check never changes execution.

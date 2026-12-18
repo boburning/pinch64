@@ -862,22 +862,6 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         .as_ref()
         .and_then(|_| session.replay_code_capture());
     let image_sha256 = lower_hex(&session.cartridge_sha256());
-    let mut replay_out = None;
-    if let (Some(path), Some(replay), Some(range)) = (
-        options.code_replay_out,
-        &code_replay,
-        options.code_replay.as_ref(),
-    ) {
-        match code_metadata::export(replay, &image_sha256, range) {
-            Ok((text, listed, partial)) => match write_new_private(path, text.as_bytes()) {
-                Ok(()) => replay_out = Some((listed, partial)),
-                Err(error) => {
-                    problems.push(format!("--code-replay-out {}: {error}", path.display()));
-                }
-            },
-            Err(error) => problems.push(format!("--code-replay-out: {error}")),
-        }
-    }
     let mut code_verify = None;
     let code_record = options.code_record.map(|path| {
         let record = session.take_code_record().expect("enabled at boot");
@@ -899,6 +883,23 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         }
         (record, written)
     });
+    let mut replay_out = None;
+    if let (Some(path), Some(replay), Some(range), Some((record, _))) = (
+        options.code_replay_out,
+        &code_replay,
+        options.code_replay.as_ref(),
+        &code_record,
+    ) {
+        match code_metadata::export(replay, record, &image_sha256, range) {
+            Ok((text, listed, partial)) => match write_new_private(path, text.as_bytes()) {
+                Ok(()) => replay_out = Some((listed, partial)),
+                Err(error) => {
+                    problems.push(format!("--code-replay-out {}: {error}", path.display()));
+                }
+            },
+            Err(error) => problems.push(format!("--code-replay-out: {error}")),
+        }
+    }
 
     let pcm_sha256 = lower_hex(&pcm.finalize());
     let eeprom_activity = session.machine().eeprom_activity();
@@ -1239,6 +1240,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             if let Some((record, written)) = &code_record {
                 json["code_record"] = serde_json::json!({
                     "lines": record.lines.len(),
+                    "changes": record.changes.len(),
                     "loads": record.loads.len(),
                     "reads": record.reads.len(),
                     "dropped": record.dropped,

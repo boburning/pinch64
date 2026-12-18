@@ -51,7 +51,7 @@
 
 use crate::icache::LINE_BYTES;
 use crate::{CartridgeImage, GuestTime, Machine, PhysicalAddress};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
 
 /// Entries kept in each list per drain. Later ones are only counted.
@@ -76,6 +76,30 @@ pub struct CodeLine {
 }
 
 const WORDS: usize = LINE_BYTES / 4;
+
+/// A fill that changed what a line holds: its bytes differ from the
+/// previous fill of that line, or no fill of the line was seen since
+/// recording began or since the last restore. Unlike [`CodeLine`], a line
+/// that returns to earlier contents is listed again, so the changes of one
+/// line, in order, give the span in which each version was the line's last
+/// fill. A line can stay valid in the cache after RAM changes, so a version
+/// can run after its bytes in RAM were replaced. The span does not show that
+/// the version stayed cached or ran: the cache is indexed by virtual
+/// address, so an alias can hold an older version past the next change,
+/// and a line made valid without a fill is not seen. Both this list and
+/// [`CodeRecord::lines`] count entries past their limit in
+/// [`CodeRecord::dropped`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct LineChange {
+    /// Guest time of the fill.
+    pub at: GuestTime,
+    /// The line's first physical byte, aligned to 32 bytes.
+    pub physical: PhysicalAddress,
+    /// The line as filled, in RDRAM (big-endian) order.
+    pub bytes: [u8; LINE_BYTES],
+    /// The bytes of the line's previous fill, if one was seen.
+    pub replaced: Option<[u8; LINE_BYTES]>,
+}
 
 /// A PI DMA request from the cartridge bus into RDRAM, as the CPU wrote
 /// the registers. The source may be ROM, a save chip, an SC64 buffer or
@@ -113,6 +137,8 @@ pub struct CartridgeRead {
 pub struct CodeRecord {
     /// Distinct filled lines since the last drain.
     pub lines: Vec<CodeLine>,
+    /// Fills since the last drain that changed what their line holds.
+    pub changes: Vec<LineChange>,
     /// Transfers started since the last drain.
     pub loads: Vec<CartridgeLoad>,
     /// Cartridge bytes read since the last drain, by PC and then address.
@@ -120,7 +146,8 @@ pub struct CodeRecord {
     /// are merged.
     pub reads: Vec<CartridgeRead>,
     /// Events not kept because a list was full: each repeated fill of an
-    /// unkept line counts again.
+    /// unkept line counts again, and one fill can count for both `lines`
+    /// and `changes`.
     pub dropped: u64,
 }
 
@@ -128,6 +155,8 @@ pub struct CodeRecord {
 pub(crate) struct CodeObserver {
     pub(crate) record: CodeRecord,
     seen: HashSet<(u32, [u8; LINE_BYTES], [Option<u32>; WORDS])>,
+    /// The bytes of each line's last fill, kept across drains.
+    filled: HashMap<u32, [u8; LINE_BYTES]>,
     stores: Option<Stores>,
     /// Read extents keyed by PC and first cartridge address, holding the
     /// end address and the earliest read.
@@ -218,6 +247,8 @@ impl CodeObserver {
     /// Stores from a discarded continuation cannot explain a new fill.
     /// The lane mask gates both the PC and value until all bytes are new.
     pub(crate) fn rebase(&mut self, bytes: usize) {
+        // The restored cache was not filled on this path.
+        self.filled.clear();
         if let Some(Stores::Record(shadow)) = &mut self.stores {
             if shadow.lanes.len() == bytes / 4 && shadow.origins.len() == bytes {
                 shadow.lanes.fill(0);
@@ -243,6 +274,19 @@ impl CodeObserver {
             Some(Stores::Replay(_)) => return,
             None => [None; WORDS],
         };
+        let replaced = self.filled.insert(line.0, bytes);
+        if replaced != Some(bytes) {
+            if self.record.changes.len() == LIMIT {
+                self.record.dropped += 1;
+            } else {
+                self.record.changes.push(LineChange {
+                    at,
+                    physical: line,
+                    bytes,
+                    replaced,
+                });
+            }
+        }
         // The same bytes written by different stores are a new entry.
         if self.seen.contains(&(line.0, bytes, stores)) {
             return;
@@ -429,7 +473,8 @@ impl Machine {
     }
 
     /// Drain the record. Each drain starts afresh, so a line fetched again
-    /// afterwards is reported again.
+    /// afterwards is reported again. Changes continue from the fills before
+    /// the drain.
     pub fn take_code_record(&mut self) -> Option<CodeRecord> {
         let observer = self.code_observer.as_mut()?;
         observer.seen.clear();
@@ -593,5 +638,42 @@ mod tests {
                 writer
             );
         }
+    }
+
+    #[test]
+    fn a_line_that_returns_to_earlier_bytes_lists_each_change() {
+        let mut observer = CodeObserver::default();
+        let (a, b) = ([1; LINE_BYTES], [2; LINE_BYTES]);
+        // The fill address need not be the line's first byte.
+        let line = PhysicalAddress(0x2000);
+        for (ticks, bytes) in [(1, a), (2, a), (3, b), (4, a), (5, a)] {
+            observer.filled(at(ticks), PhysicalAddress(0x2008), bytes);
+        }
+        observer.rebase(0x100);
+        observer.filled(at(6), line, a);
+        let changes: Vec<_> = observer
+            .record
+            .changes
+            .iter()
+            .map(|change| {
+                (
+                    change.at.ticks(),
+                    change.physical,
+                    change.bytes[0],
+                    change.replaced,
+                )
+            })
+            .collect();
+        assert_eq!(
+            changes,
+            [
+                (1, line, 1, None),
+                (3, line, 2, Some(a)),
+                (4, line, 1, Some(b)),
+                (6, line, 1, None)
+            ]
+        );
+        // The distinct list keeps each version once.
+        assert_eq!(observer.record.lines.len(), 2);
     }
 }
