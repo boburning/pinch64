@@ -14,7 +14,8 @@ pub(crate) use pinch64_host::PortPresence as Presence;
 use pinch64_host::content::{self, ArchiveChoices, Content};
 use pinch64_host::{
     CartridgeField, CartridgeSession, CartridgeSnapshot, LaunchHardware, LaunchPlan, PaceDecision,
-    Pacer, PakNote, PakSpace, RdpError, Renderer, WorkBudget, pace_for, pak_directory,
+    Pacer, PakNote, PakSpace, RdpDevice, RdpError, RenderScale, Renderer, WorkBudget, pace_for,
+    pak_directory,
 };
 use pinch64_sdl::game_ports::GamePorts;
 use pinch64_sdl::setup::Setup;
@@ -464,6 +465,23 @@ fn release_controls(ports: &mut Ports) {
     for controller in ports.iter_mut().flatten() {
         *controller = ControllerState::default();
     }
+}
+
+/// Create the game's renderer. `PINCH64_RENDER_SCALE=2` asks for the 2x
+/// scale of the first higher resolution trial, a development setting read
+/// at each launch. If 2x cannot start, the launch continues at native scale.
+fn start_renderer(expansion_pak: bool) -> Result<Renderer, RdpError> {
+    let scale = match std::env::var("PINCH64_RENDER_SCALE").as_deref() {
+        Ok("2") => RenderScale::Double,
+        _ => RenderScale::Native,
+    };
+    if scale != RenderScale::Native {
+        match Renderer::scaled(RdpDevice::Own, expansion_pak, scale) {
+            Ok(renderer) => return Ok(renderer),
+            Err(error) => report_error!("start 2x renderer, using 1x: {error}"),
+        }
+    }
+    Renderer::scaled(RdpDevice::Own, expansion_pak, RenderScale::Native)
 }
 
 struct Frame {
@@ -2079,11 +2097,7 @@ impl Active {
             assigned,
             request.card_serial,
         )?;
-        let renderer = if session.hardware().expansion_pak {
-            Renderer::with_expansion_pak()
-        } else {
-            Renderer::new()
-        };
+        let renderer = start_renderer(session.hardware().expansion_pak);
         let failure = if hardware.expansion_pak && !plan.expansion_use.required() {
             Problem::OptionalExpansionRenderer
         } else {
