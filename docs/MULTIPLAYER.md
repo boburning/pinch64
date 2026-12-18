@@ -353,7 +353,7 @@ Use an externally owned, measured policy over RTT/jitter/loss/reordering,
 input arrival, rollback depth/cost and CPU/GPU headroom. Bind an adaptive
 delay change to an agreed future boundary, preserving already scheduled input.
 Use hysteresis and slow recovery. Separate temporary catch-up wall-clock
-pacing from deterministic execution and from M4-08 quality trials. Keep
+pacing from deterministic execution and from M6-27 quality trials. Keep
 startup/fixed qualified quality initially. Later accept host-only controls
 independently where state, visual continuation, latency and transition cost
 are scoped and qualified. Respond to sustained inability to keep up with
