@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "player.h"
+#include "pseudolocale.h"
 
 #include <QApplication>
 #include <QCommandLineParser>
@@ -21,6 +22,12 @@ int main(int argc, char **argv)
     app.setOrganizationDomain(QStringLiteral("io.github.boburning.pinch64"));
     app.setDesktopFileName(QStringLiteral("io.github.boburning.pinch64"));
     QQuickStyle::setStyle(QStringLiteral("Basic"));
+    // Development only: PINCH64_PSEUDO_LOCALE=long or rtl.
+    const auto pseudo = qgetenv("PINCH64_PSEUDO_LOCALE");
+    PseudoTranslator translator(pseudo == "rtl" ? PseudoTranslator::Direction::RightToLeft
+                                                : PseudoTranslator::Direction::LeftToRight);
+    if (pseudo == "long" || pseudo == "rtl")
+        app.installTranslator(&translator);
     if (QFontDatabase::families().contains(QStringLiteral("Inter"))) {
         auto font = app.font();
         font.setFamily(QStringLiteral("Inter"));

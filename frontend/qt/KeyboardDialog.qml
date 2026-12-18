@@ -77,7 +77,8 @@ Dialog {
             ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
             GridLayout {
                 id: grid
-                x: Theme.space
+                // Leave the wider margin on the scroll bar's side.
+                x: scroll.mirrored ? 2 * Theme.space : Theme.space
                 y: Theme.space
                 width: scroll.availableWidth - 3 * Theme.space
                 columns: width >= 430 ? 2 : 1
