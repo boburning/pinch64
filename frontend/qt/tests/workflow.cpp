@@ -246,10 +246,11 @@ QMap<QString, QByteArray> profileContents(const QTemporaryDir &profile)
     return files;
 }
 
-// Visible text that skipped translation, or that a longer translation
-// pushes past its item or the window's width. Data such as the game name
-// is passed in. Repeater delegates and popups are in the visual tree.
-QStringList localeProblems(QQuickWindow *window, const QStringList &data)
+// Visible text that skipped translation, or that a longer translation or
+// larger font pushes past its item or the window's width. Data such as the
+// game name is passed in. Repeater delegates and popups are in the visual
+// tree.
+QStringList localeProblems(QQuickWindow *window, const QStringList &data, bool translated)
 {
     QStringList problems;
     QList<QQuickItem *> pending{window->contentItem()};
@@ -258,6 +259,13 @@ QStringList localeProblems(QQuickWindow *window, const QStringList &data)
         if (!item->isVisible() || item->opacity() == 0)
             continue;
         pending.append(item->childItems());
+        // A control can leave the window while its text still fits it.
+        if (item->inherits("QQuickControl") && !item->objectName().isEmpty()) {
+            const auto box = item->mapRectToScene(item->boundingRect());
+            if (box.left() < -1 || box.right() > window->width() + 1)
+                problems << QStringLiteral("outside the window: %1 at %2..%3 of %4").arg(item->objectName(),
+                    QString::number(box.left()), QString::number(box.right()), QString::number(window->width()));
+        }
         if (!item->inherits("QQuickText"))
             continue;
         const auto text = item->property("text").toString();
@@ -265,7 +273,7 @@ QStringList localeProblems(QQuickWindow *window, const QStringList &data)
             continue;
         const auto where = QStringLiteral("%1 (%2)").arg(text, item->parentItem()
             ? item->parentItem()->objectName() : QString());
-        if (!text.contains(u'⟦'))
+        if (translated && !text.contains(u'⟦'))
             problems << QStringLiteral("untranslated: ") + where;
         // Wrapped text still overflows when one word is wider than the item.
         const auto scene = item->mapRectToScene(QRectF(0, 0, item->width(), item->height()));
@@ -5474,25 +5482,38 @@ void Workflow::contrastPalettes()
 void Workflow::pseudoLocale_data()
 {
     QTest::addColumn<bool>("rtl");
-    QTest::newRow("long") << false;
-    QTest::newRow("right-to-left") << true;
+    QTest::addColumn<qreal>("textScale");
+    QTest::newRow("long") << false << 1.0;
+    QTest::newRow("right-to-left") << true << 1.0;
+    QTest::newRow("double text size") << false << 2.0;
 }
 
-// Home and Pause under a pseudolocale: every visible string comes from a
-// translation, longer text stays inside its control and the window, and a
-// right-to-left translation mirrors the layout. Removing the translation
-// restores left to right for the cases that follow.
+// Home, play and Pause under a pseudolocale or at double the system text
+// size: every visible string comes from a translation, longer or larger text
+// stays inside its control and the window, and a right-to-left translation
+// mirrors the layout. Removing the translation and restoring the font leave
+// the defaults for the cases that follow.
 void Workflow::pseudoLocale()
 {
     QFETCH(bool, rtl);
+    QFETCH(qreal, textScale);
+    const bool translated = textScale == 1.0;
     QTemporaryDir profile;
     QVERIFY(profile.isValid());
     qputenv("SDL_AUDIO_DRIVER", "disk");
     qputenv("SDL_AUDIO_DISK_OUTPUT_FILE", QFile::encodeName(profile.filePath(QStringLiteral("audio.raw"))));
     PseudoTranslator translator(rtl ? PseudoTranslator::Direction::RightToLeft
                                     : PseudoTranslator::Direction::LeftToRight);
-    QVERIFY(QCoreApplication::installTranslator(&translator));
+    if (translated)
+        QVERIFY(QCoreApplication::installTranslator(&translator));
     QCOMPARE(QGuiApplication::layoutDirection(), rtl ? Qt::RightToLeft : Qt::LeftToRight);
+    // The player sizes all text from the application font, which follows
+    // the system text size.
+    const auto systemFont = QGuiApplication::font();
+    auto restoreFont = qScopeGuard([&] { QGuiApplication::setFont(systemFont); });
+    auto largeFont = systemFont;
+    largeFont.setPointSizeF(systemFont.pointSizeF() * textScale);
+    QGuiApplication::setFont(largeFont);
     {
         PlayerModel player(profile.path(), {});
         QVERIFY(player.ready());
@@ -5504,7 +5525,7 @@ void Workflow::pseudoLocale()
         QVERIFY(window);
         QVERIFY(QTest::qWaitForWindowExposed(window));
         const QStringList data{QStringLiteral("Pinch64")};
-        auto problems = localeProblems(window, data);
+        auto problems = localeProblems(window, data, translated);
         QVERIFY2(problems.isEmpty(), qPrintable(problems.join(u'\n')));
         auto *open = item(window, "openGameButton");
         auto *setup = item(window, "gameSetupButton");
@@ -5526,6 +5547,17 @@ void Workflow::pseudoLocale()
 
         player.openGame(QUrl::fromLocalFile(QString::fromLocal8Bit(qgetenv("PINCH64_QT_FIXTURE"))));
         QTRY_COMPARE_WITH_TIMEOUT(player.phase(), PlayerModel::Playing, 15000);
+        // The header keeps its actions in the smallest window while playing.
+        const auto fullSize = window->size();
+        window->resize(window->minimumSize());
+        QTRY_COMPARE(window->size(), window->minimumSize());
+        const auto playing = data + QStringList{player.gameName()};
+        QTRY_VERIFY2((problems = localeProblems(window, playing, translated)).isEmpty(),
+            qPrintable(problems.join(u'\n')));
+        QVERIFY(item(window, "pauseButton")->isVisible());
+        QVERIFY(item(window, "fullscreenButton")->isVisible());
+        window->resize(fullSize);
+        QTRY_COMPARE(window->size(), fullSize);
         window->requestActivate();
         QVERIFY(QTest::qWaitForWindowActive(window));
         QTest::keyClick(window, Qt::Key_Escape);
@@ -5542,14 +5574,14 @@ void Workflow::pseudoLocale()
             const bool full = size != window->minimumSize();
             window->resize(size);
             QTRY_COMPARE(window->size(), size);
-            QTRY_VERIFY2((problems = localeProblems(window, paused)).isEmpty(),
+            QTRY_VERIFY2((problems = localeProblems(window, paused, translated)).isEmpty(),
                 qPrintable(problems.join(u'\n')));
             for (const auto &[button, close] : dialogs) {
                 press(item(window, button));
                 auto *closeButton = item(window, close);
                 QTRY_VERIFY(closeButton && closeButton->isVisible());
                 // A dialog's layout can briefly exceed its width while it opens.
-                QTRY_VERIFY2((problems = localeProblems(window, paused)).isEmpty(),
+                QTRY_VERIFY2((problems = localeProblems(window, paused, translated)).isEmpty(),
                     qPrintable(QString::fromLatin1(button) + u'\n' + problems.join(u'\n')));
                 // Each dialog's title was checked, and at full width, where
                 // no button row wraps, the dialog is mirrored too.
@@ -5558,7 +5590,7 @@ void Workflow::pseudoLocale()
                     dialog = dialog->parentItem();
                 QVERIFY(dialog);
                 const auto title = dialog->parent()->property("title").toString();
-                QVERIFY2(title.contains(u'⟦'), qPrintable(title));
+                QVERIFY2(!translated || title.contains(u'⟦'), qPrintable(title));
                 // Button rows can settle after the dialog's text.
                 const auto mirrored = [&] {
                     const auto box = dialog->mapRectToScene(dialog->boundingRect());
@@ -5574,7 +5606,8 @@ void Workflow::pseudoLocale()
         player.endSession();
         QTRY_COMPARE_WITH_TIMEOUT(player.phase(), PlayerModel::Home, 15000);
     }
-    QVERIFY(QCoreApplication::removeTranslator(&translator));
+    if (translated)
+        QVERIFY(QCoreApplication::removeTranslator(&translator));
     QCOMPARE(QGuiApplication::layoutDirection(), Qt::LeftToRight);
 }
 

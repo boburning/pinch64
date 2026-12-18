@@ -1215,15 +1215,29 @@ ApplicationWindow {
             anchors.rightMargin: window.inset
             spacing: Theme.space
 
+            // Large text or a long translation can leave too little room
+            // for every part. The actions stay, the wordmark goes next to
+            // last and the game name, which the window title also shows,
+            // goes first.
+            readonly property real actionsWidth: window.home ? themeButton.implicitWidth
+                : window.paused ? 0 : pauseButton.implicitWidth + spacing + fullscreenButton.implicitWidth
+            readonly property real brandWidth: wordmarkImage.status === Image.Ready
+                ? wordmarkImage.Layout.preferredWidth : wordmarkLabel.implicitWidth
+            readonly property bool brandFits: brandWidth + spacing + actionsWidth <= width
+            readonly property bool nameFits: !window.home && window.width >= 650 && brandFits
+                && width - brandWidth - actionsWidth - 3 * spacing >= 10 * gameLabel.fontInfo.pixelSize
+
             Image {
+                id: wordmarkImage
                 source: Theme.dark ? player.darkWordmark : player.lightWordmark
-                visible: status === Image.Ready
+                visible: status === Image.Ready && toolbar.brandFits
                 Layout.preferredWidth: 110
                 Layout.preferredHeight: 36
                 fillMode: Image.PreserveAspectFit
             }
             Label {
-                visible: !(Theme.dark ? player.darkWordmark : player.lightWordmark).toString()
+                id: wordmarkLabel
+                visible: !(Theme.dark ? player.darkWordmark : player.lightWordmark).toString() && toolbar.brandFits
                 text: "Pinch64"
                 color: Theme.text
                 font.family: Theme.titleFamily
@@ -1231,7 +1245,8 @@ ApplicationWindow {
                 font.weight: Font.Bold
             }
             Label {
-                visible: !window.home && window.width >= 650
+                id: gameLabel
+                visible: toolbar.nameFits
                 Layout.fillWidth: true
                 Layout.leftMargin: Theme.space
                 text: player.gameName
@@ -1239,14 +1254,16 @@ ApplicationWindow {
                 color: Theme.secondary
                 elide: Text.ElideMiddle
             }
-            Item { Layout.fillWidth: true; visible: window.home || window.width < 650 }
+            Item { Layout.fillWidth: true; visible: !toolbar.nameFits }
             PlayerButton {
+                id: themeButton
                 visible: window.home
                 objectName: "themeButton"
                 text: Theme.dark ? qsTr("Light theme") : qsTr("Dark theme")
                 onClicked: Theme.dark = !Theme.dark
             }
             PlayerButton {
+                id: pauseButton
                 visible: !window.home && !window.paused
                 enabled: !window.busy
                 objectName: "pauseButton"
@@ -1255,6 +1272,7 @@ ApplicationWindow {
                 onClicked: player.pause()
             }
             PlayerButton {
+                id: fullscreenButton
                 visible: !window.home && !window.paused
                 objectName: "fullscreenButton"
                 text: window.fullscreen ? qsTr("Exit fullscreen") : qsTr("Fullscreen")
