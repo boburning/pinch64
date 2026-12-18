@@ -602,10 +602,16 @@ their whole-machine benefit and broader lifecycle acceptance remain open.
 
 Make three inexpensive directional corrections before implementation hardens:
 
-1. Treat current loop recognizers as scoped implementations, not the required
-   architecture for every future region. Compare one general region with side
-   exits and canonical helpers against existing specialized and ordinary paths.
-   Adopt only if it reduces recurring engineering or improves complete workloads.
+1. Before adding another loop recognizer, [#3](https://github.com/boburning/pinch64/issues/3)
+   and [#10](https://github.com/boburning/pinch64/issues/10) compare an extension
+   of the common guarded-block path, with side exits and canonical helpers,
+   against the existing specialized and ordinary paths. Use a useful current
+   workload and one from a different game engine, withheld from tuning.
+   Challenge events, aliases, changed instruction visibility, delay slots and restore; compare
+   coverage, compile/dispatch costs and intermediate guest effects. Adopt only
+   for lower recurring engineering cost or worthwhile complete-workload benefit.
+   Keep each productive recognizer until the common path proves it redundant;
+   stop an unsuccessful trial with the existing path and regressions intact.
 2. Let bounded in-memory preparation proceed once its actual identity,
    publication and continuation dependencies exist. Persistence is an optional
    experiment, not a technical prerequisite. Include adopted reuse in later

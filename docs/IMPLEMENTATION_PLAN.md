@@ -193,6 +193,18 @@ Introduce a small executable IR after its reference semantics and observation bo
 
 For native compilation, measure state spills, helper calls, guards, block dispatch, and timing work. An arithmetic-only benchmark is not a sufficient selection criterion.
 
+If compile spans reveal material recoverable cost, [M3-07 / #10](https://github.com/boburning/pinch64/issues/10)
+can compare fresh contexts with reusable Cranelift `Context` and
+`FunctionBuilderContext` scratch on one compile path. Keep scratch with its
+compilation owner and preserve each `JITModule`'s executable allocation,
+publication and retirement. Discard unfinished scratch after an early failure
+when the selected API cannot safely reset it. Compare the same corpus and flags,
+cold/warm compilation, allocations, retained memory and affected player first-use
+or frame tails. Exercise repeated success, failure then success, independent
+modules/machines and eviction with unchanged exits and fallback. Retain fresh
+contexts if the saving is immaterial or retained capacity and cleanup costs
+outweigh it. A compile-time saving alone does not establish faster guest execution.
+
 Choose a useful mixed region from measured work: arithmetic, ordinary memory
 access and control flow. Reduce repeated mode checks, dispatch and state transfer
 only where the memory, device and time contracts permit it. Batching must account
@@ -388,6 +400,17 @@ and clock rebasing after device loss, stalls or resume. A failed output
 device cannot dictate guest timing. Keep these responsibilities in M4-04
 and the affected adapter, sharing health observations with D22.
 
+Retain the shared converter until a demonstrated quality, latency or recurring
+maintenance problem warrants a comparison in [M4-04 / #11](https://github.com/boburning/pinch64/issues/11).
+Compare conversion alone with the [existing SDL facilities](PRODUCT_RESEARCH.md#audio-and-progress-use-existing-host-facilities-deliberately),
+keeping device and queue ownership fixed. Account for SDL's frequency-ratio
+direction, inverse to the shared output-count multiplier, and consumption of
+queued input after ratio/format changes. Check rational rates, impulse/sweep
+quality, chunk splits, alternating queued rates, pause/restore and drift; compare
+CPU cost and delay with unchanged guest PCM and time. Libretro keeps frontend
+rate control and the shared portable path. Stop if there is no useful benefit
+or maintaining two converters costs more than the demonstrated improvement.
+
 ### Input and peripherals
 
 Implement controller protocol behavior, four ports, usable analog mapping, dead-zone/range policy, hotplug, remapping, Controller Pak, and rumble within the declared initial scope.
@@ -462,6 +485,18 @@ and state application, with recoverable progress belonging to the right owner.
   Qualify required Vulkan capabilities in a real frontend and keep queue,
   synchronization, presentation, pacing and save ownership with its adapter
   contract. See the [current core path](../crates/pinch64-libretro/README.md).
+
+At the next substantial Rust/C++ ABI expansion, [M4-09 / #370](https://github.com/boburning/pinch64/issues/370)
+compares a small deterministic `cbindgen` configuration with targeted compiled
+layout checks for the [Qt bridge](../frontend/qt/bridge.h). Cover exported
+signatures and nested records on the supported ABIs, including size, alignment,
+offsets and enum values. A deliberately stale field or enum declaration must
+fail the check. Preserve callback/thread and borrowed-data lifetimes. Keep the
+cheaper sufficient mechanism; if generation wins, use one declaration authority
+and remove superseded manual declarations. Stop the generator trial if targeted
+checks provide equivalent protection with less upkeep. Track this as future
+maintenance without reopening completed acceptance or adding gates to in-flight
+player work or the beta.
 
 ## 7. Milestone roadmap and work packages
 
@@ -763,7 +798,7 @@ behavior on the relevant path.
 | ID | Work package | Depends on | Acceptance |
 | --- | --- | --- | --- |
 | [M6-18](https://github.com/boburning/pinch64/issues/418) | Software-emulator save migration | M4-03 and applicable M4-02/06 behavior | Qualify named source formats and safe conversions. Verify actual cold reload, recoverable originals and conflicts, with a declared lossless round-trip scope. |
-| [M6-19](https://github.com/boburning/pinch64/issues/419) | Optional local library, artwork and verified patch launches | Applicable M4-01/03/09 behavior | Independently qualify local indexing with optional archive discovery and direct open/relink using M4-01 preparation, staged local/provider artwork with protected overrides and offline cache, and an exact-base patch launch with isolated progress and verified effective identity. [Artwork stages](ARTWORK.md#delivery-sequence-and-ownership) qualify source access and later catalog updates without requiring every provider, patch or capture feature. |
+| [M6-19](https://github.com/boburning/pinch64/issues/419) | Optional local library, artwork and verified patch launches | Applicable M4-01/03/09 behavior | Independently qualify local indexing with optional archive discovery and direct open/relink using M4-01 preparation, staged local/provider artwork with protected overrides and offline cache, and an exact-base patch launch with isolated progress and verified effective identity. Compare a small SQLite index with the simplest adequate local store only for an actual query or transaction requirement; retain the simpler store if SQLite adds no useful benefit. Deleting/rebuilding the index preserves saves, durable selections and offline direct Open. [Artwork stages](ARTWORK.md#delivery-sequence-and-ownership) qualify source access and later catalog updates without requiring every provider, patch or capture feature. |
 | [M6-20](https://github.com/boburning/pinch64/issues/420) | Optional presentation, visual enhancements and capture | Applicable M3-04/05, M4-04/08 and M5-04 | Independently qualify display/appearance controls, shader and texture-pack pilots, and capture across actual host modes, guest effects, visual history, cadence, latency and recovery. Stage interpolation/HDR/VRR evaluation separately. [Feature acceptance](ENHANCEMENTS.md#visual-enhancements) |
 | [M6-21](https://github.com/boburning/pinch64/issues/421) | Deterministic movies and headless verification | Applicable M2-06, M3-05, M4-02/03 and D24 boundaries | Demonstrate a versioned movie and explicit first-divergence/completion result with isolated effects on the declared renderer and guest configuration. |
 | [M6-22](https://github.com/boburning/pinch64/issues/422) | Homebrew and developer workflow | Applicable M2 normal execution and M5-01 tools | Reproduce a pinned libdragon workflow, verify bounded diagnostics and local symbol identity, and evaluate an existing debugger against real use. |
@@ -876,7 +911,7 @@ build configuration. Main can advance independently.
 | Decision | Existing owner | Evidence to share |
 | --- | --- | --- |
 | What exactly ran? | [M5-05 / #41](https://github.com/boburning/pinch64/issues/41) | Identify package, digest, build inputs, defaults and installed files. Exercise offline launch, recovery and update outside the development environment. Repeat standalone ZIP launch from the package with existing raw progress. |
-| What will count as smooth play? | [M5-04 / #15](https://github.com/boburning/pinch64/issues/15) | Choose hosts, revisions, modes and objectives first. Estimate variability with unchanged controls, M4-04 paced data and relevant M5-03 comparisons. Record [budgets](TESTING.md#player-experience-measurement-and-release-budgets) and rationale before judging fresh repeats at 1×. Include fixed native resolution, Auto, cold starts, sustained load and recovery. |
+| What will count as smooth play? | [M5-04 / #15](https://github.com/boburning/pinch64/issues/15) | Choose hosts, revisions, modes and objectives first. Estimate variability with unchanged controls, M4-04 paced data and relevant M5-03 comparisons. Record [budgets](TESTING.md#player-experience-measurement-and-release-budgets) and rationale before judging fresh repeats at fixed native 1×, including cold starts, sustained load and recovery. [D32](DECISIONS.md#d32-delivery-boundaries) defers Auto to [M6-27 / #1520](https://github.com/boburning/pinch64/issues/1520). |
 | Which claims survive? | [M5-02 / #39](https://github.com/boburning/pinch64/issues/39) | Link results per artifact, host and scenario. Identify the first failed observation and its owning package. On replacement, justify any carried evidence against changed inputs and rerun affected paths. Final package checks use the shipped files. |
 
 **Start small and vary the risk.** Use a common objective on Windows and Linux
@@ -997,6 +1032,9 @@ refines the existing owners and acceptance; it creates no new milestone, beta
 gate or parallel status system. The source review reaffirms one shared machine,
 distinct CPU/RSP semantics, Cranelift, paraLLEl-RDP and current frontend ownership.
 It establishes no new graphics redesign premise or measured audit speedup.
+
+The December 18 [build-versus-adopt dispositions](audits/2026-12-18-build-versus-adopt.md)
+record retained integrations and the conditional refinements in their owning sections.
 
 The December 13 [PPSSPP 2.0 applicability review](ECOSYSTEM.md#ppsspp-20-applicability)
 adds two bounded evaluations below. Reuse runnable slices and existing evidence;

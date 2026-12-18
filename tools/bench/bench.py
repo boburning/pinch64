@@ -6,9 +6,10 @@ Runs `BUILD cartridge run --format json --fields FIELDS [EXTRA...] ROM`
 for every build, rotating the order each round. Reports each build's best
 wall time, observed VI fields per second and guest clock rate. Every run
 must agree on the common cartridge observations. Older v2 builds can omit save
-diagnostics.
+diagnostics. An explicit baseline adds descriptive, same-round elapsed changes.
 
 Usage: bench.py [--fields N] [--runs N] [--timeout SECONDS] [--format text|json]
+                [--baseline BUILD_INDEX]
                 [--engine reference|native]... [--rsp-blocks off|on]...
                 [--cpu-interval none|demand:N|stop:N]... [--arg=EXTRA]... ROM BUILD...
 Pass extra `cartridge run` options in the `--arg=--option` form.
@@ -21,6 +22,7 @@ import json
 import math
 import os
 from pathlib import Path
+import statistics
 import subprocess
 import sys
 import time
@@ -428,6 +430,26 @@ def observed_progress(report, requested_fields):
     return fields, len(records), ticks, halted
 
 
+def paired_elapsed_changes(baseline, candidate):
+    """Describe candidate minus baseline in matching round order, without inference."""
+    if not baseline or not candidate or len(baseline) != len(candidate):
+        raise ValueError("paired elapsed samples must have the same nonzero count")
+    for samples in (baseline, candidate):
+        if any(type(value) not in (int, float) or not math.isfinite(value) or value <= 0
+               for value in samples):
+            raise ValueError("paired elapsed samples must be finite positive seconds")
+    seconds = [after - before for before, after in zip(baseline, candidate)]
+    fractions = [change / before for change, before in zip(seconds, baseline)]
+
+    def describe(values):
+        middle = statistics.median(values)
+        if not math.isfinite(middle) or not all(math.isfinite(value) for value in values):
+            raise ValueError("paired elapsed changes must be finite")
+        return {"samples": values, "median": middle, "min": min(values), "max": max(values)}
+
+    return {"change_seconds": describe(seconds), "relative_change": describe(fractions)}
+
+
 def main(argv=None, *, check_report=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[1])
     parser.add_argument("--fields", type=int, default=120)
@@ -436,6 +458,8 @@ def main(argv=None, *, check_report=None):
                         help="host wall-clock limit for each cartridge run")
     parser.add_argument("--format", choices=("text", "json"), default="text",
                         help="summary format (default: text)")
+    parser.add_argument("--baseline", type=int, metavar="BUILD_INDEX",
+                        help="add paired elapsed changes against this 1-based BUILD position")
     parser.add_argument("--engine", action="append", choices=("reference", "native"),
                         help="CPU engine; repeat once per BUILD, in build order")
     parser.add_argument("--cpu-interval", action="append", metavar="POLICY:N",
@@ -452,6 +476,13 @@ def main(argv=None, *, check_report=None):
         parser.error("--timeout must be a finite positive number of seconds")
     engines, engine_arguments = selected_engines(parser, args)
     intervals = selected_intervals(parser, args, engines, engine_arguments)
+    if args.baseline is not None:
+        if len(args.builds) < 2 or not 1 <= args.baseline <= len(args.builds):
+            parser.error("--baseline must name a 1-based BUILD position, with at least two BUILDs")
+        boundaries = {interval[1] if interval is not None else None for interval in intervals}
+        if len(boundaries) != 1:
+            parser.error("--baseline requires the same CPU interval boundary for every BUILD, "
+                         "or none for every BUILD; omit --baseline to retain raw mixed-window samples")
     require_native = "--require-native-retirement" in args.arg
     if require_native and "reference" in engines:
         parser.error("--require-native-retirement requires --engine native for every BUILD")
@@ -503,6 +534,8 @@ def main(argv=None, *, check_report=None):
                 detail = detail or "no output"
                 sys.exit(f"{args.builds[index]} failed with status {result.returncode}: {detail}")
             try:
+                if not math.isfinite(elapsed) or elapsed <= 0:
+                    raise ValueError("process wall time must be finite and positive")
                 report = read_report(result.stdout)
                 interval = intervals[index]
                 if reference is None or interval is not None:
@@ -575,6 +608,37 @@ def main(argv=None, *, check_report=None):
         if executable_sha256(path) != digest:
             sys.exit(f"{path}: executable changed during the comparison")
 
+    comparisons = []
+    if args.baseline is not None:
+        baseline = args.baseline - 1
+        for index in range(count):
+            if index == baseline:
+                continue
+            try:
+                comparison = {
+                    "baseline_build_index": args.baseline,
+                    "build_index": index + 1,
+                    "sample_count": args.runs,
+                    "descriptive_only": True,
+                    "process_wall": paired_elapsed_changes(samples[baseline], samples[index]),
+                }
+                if intervals[index] is not None:
+                    # Both arms have validated evidence for the same guest suffix.
+                    # Keep it separate from process startup and preparation time.
+                    before = [entry["stats"]["interval"]["elapsed_ns"] / 1e9
+                              for entry in execution_samples[baseline]]
+                    after = [entry["stats"]["interval"]["elapsed_ns"] / 1e9
+                             for entry in execution_samples[index]]
+                    comparison["cpu_interval"] = {
+                        "after_request": intervals[index][1],
+                        "baseline_policy": intervals[baseline][0],
+                        "candidate_policy": intervals[index][0],
+                        **paired_elapsed_changes(before, after),
+                    }
+            except ValueError as error:
+                sys.exit(f"BUILD {index + 1} vs baseline BUILD {args.baseline}: {error}")
+            comparisons.append(comparison)
+
     mixed = False
     for name, by_build in optional.items():
         if len(set(by_build.values())) > 1:
@@ -637,8 +701,27 @@ def main(argv=None, *, check_report=None):
                 "guest_clock_ratio": clock_ratio,
             })
 
-    if args.format == "json":
-        print(json.dumps({
+    if args.format == "text" and comparisons:
+        print(f"Paired elapsed changes against baseline BUILD {args.baseline} "
+              f"({args.builds[args.baseline - 1]}): candidate minus baseline; negative is less time.")
+        for comparison in comparisons:
+            index = comparison["build_index"]
+            description = ("single sample, descriptive only" if args.runs == 1
+                           else f"{args.runs} same-round pairs, descriptive only")
+            print(f"  BUILD {index} ({args.builds[index - 1]}): {description}")
+            metrics = [("process wall", comparison["process_wall"])]
+            if "cpu_interval" in comparison:
+                span = comparison["cpu_interval"]
+                metrics.append((f"CPU interval after request {span['after_request']} "
+                                f"({span['baseline_policy']} to {span['candidate_policy']})", span))
+            for label, changes in metrics:
+                seconds, relative = changes["change_seconds"], changes["relative_change"]
+                print(f"    {label}: median change {seconds['median']:+.6g} s; "
+                      f"range [{seconds['min']:+.6g}, {seconds['max']:+.6g}] s; "
+                      f"median relative change {relative['median']:+.2%}; "
+                      f"range [{relative['min']:+.2%}, {relative['max']:+.2%}]")
+    elif args.format == "json":
+        summary = {
             "format": "pinch64-throughput-benchmark",
             "version": 1,
             "requested_fields": args.fields,
@@ -647,7 +730,10 @@ def main(argv=None, *, check_report=None):
             "guest_ticks": ticks,
             "halted": halted,
             "builds": results,
-        }, indent=2, allow_nan=False))
+        }
+        if args.baseline is not None:
+            summary["paired_comparisons"] = comparisons
+        print(json.dumps(summary, indent=2, allow_nan=False))
 
 
 if __name__ == "__main__":
