@@ -92,6 +92,15 @@ pub struct RspBlockStats {
     pub compilation_ns: u64,
 }
 
+/// Cumulative RSP compiler work. Reading it takes constant time.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct RspCompilationStats {
+    /// Successful demand compilations, including replacements.
+    pub compiled: u64,
+    /// Host time in compiler calls, including failures and preparation.
+    pub compilation_ns: u64,
+}
+
 /// Distinct word sequences in first-compiled order.
 #[derive(Default)]
 struct SpanRecord {
@@ -486,6 +495,13 @@ impl Blocks {
 
     pub(crate) fn prepared(&self) -> RspPrepared {
         self.prepared_counts
+    }
+
+    pub(crate) fn compilation_stats(&self) -> RspCompilationStats {
+        RspCompilationStats {
+            compiled: self.totals.compiled,
+            compilation_ns: self.compilation.nanos,
+        }
     }
 
     pub(crate) fn stats(&self) -> RspBlockStats {

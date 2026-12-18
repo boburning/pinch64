@@ -602,6 +602,9 @@ fn promote_only_matching_runs_and_replay_discarded_products() {
     );
     // Three host products include the discarded one. Only two committed.
     assert_eq!((stats.promotions, stats.product_words), (1, 3));
+    let compiler = blocks.compilation_stats();
+    assert_eq!(compiler.compiled, 3);
+    assert_eq!(compiler.compilation_ns, stats.compilation_ns);
     assert_eq!(stats.block_words, 2051 * 2); // jump and slot, including the discarded run
     assert_eq!(stats.segment_calls, 0);
     assert_eq!(
@@ -615,6 +618,7 @@ fn promote_only_matching_runs_and_replay_discarded_products() {
         })
     );
     blocks.set_enabled(false);
+    assert_eq!(blocks.compilation_stats(), compiler);
     blocks.set_enabled(true);
     assert_eq!(blocks.stats(), stats);
     first.try_block(&mut blocks, 3).unwrap();
@@ -1179,6 +1183,9 @@ fn only_publication_failure_stops_compilation_and_survives_cache_clear() {
         .attempt(|| Err(CompileError::Publication("denied".into())));
     blocks.compilation.attempt(|| panic!("retried publication"));
     assert_eq!(blocks.publication_failure(), Some("denied"));
+    let failed = blocks.compilation_stats();
+    assert_eq!(failed.compiled, 0);
+    assert_eq!(failed.compilation_ns, blocks.stats().compilation_ns);
     let after = same_window(&start, &mut blocks, 0, 12);
     assert_eq!(after.registers[4], 3);
     assert_eq!(blocks.stats().compiled, 0);
@@ -1186,6 +1193,7 @@ fn only_publication_failure_stops_compilation_and_survives_cache_clear() {
     blocks.set_enabled(true);
     same_window(&start, &mut blocks, 0, 12);
     assert_eq!(blocks.publication_failure(), Some("denied"));
+    assert_eq!(blocks.compilation_stats(), failed);
     assert_eq!((blocks.stats().builds, blocks.stats().runs), (1, 0));
     let mut fresh = enabled();
     same_window(&start, &mut fresh, 0, 12);
@@ -2005,6 +2013,9 @@ fn prepared_plans_from_one_address_match_the_interpreter_at_another() {
     assert_eq!(offered.spans, spans.len() as u64);
     assert_eq!(offered.compiled + offered.refused, offered.spans);
     assert_eq!(offered.used, 0);
+    let compiler = prepared.compilation_stats();
+    assert_eq!(compiler.compiled, 0);
+    assert_eq!(compiler.compilation_ns, offered.compilation_ns);
     let mut demand = enabled();
     for seed in seeds {
         compare_at(seed, &mut prepared, 100);
