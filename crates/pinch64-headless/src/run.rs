@@ -472,6 +472,12 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         options.verify_trace.map(|p| ("--verify-trace", p)),
         options.sd_card.map(|p| ("--sd-card", p)),
         options.code_verify.map(|p| ("--code-verify", p)),
+        // Only an existing ELF can be overwritten, and a missing one stays
+        // a nonfatal rejection.
+        options
+            .symbols
+            .filter(|p| p.symlink_metadata().is_ok())
+            .map(|p| ("--symbols", p)),
     ]
     .into_iter()
     .flatten()

@@ -160,4 +160,24 @@ fn a_run_names_its_first_exception_and_runs_unchanged() {
     assert!(output.status.success(), "{run}");
     assert!(run["symbols"]["rejected"].is_string(), "{run}");
     assert_eq!(run["state_digest"], plain["state_digest"]);
+
+    // An output never replaces the ELF.
+    let copy = scratch.file("crash.elf", &std::fs::read(&elf).unwrap());
+    let output = pinch64(&[
+        "cartridge",
+        "run",
+        "--fields",
+        "1",
+        "--symbols",
+        copy.to_str().unwrap(),
+        "--save-out",
+        copy.to_str().unwrap(),
+        rom.to_str().unwrap(),
+    ]);
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("--symbols and --save-out both name"),
+        "{output:?}"
+    );
+    assert_eq!(std::fs::read(&copy).unwrap(), std::fs::read(&elf).unwrap());
 }
