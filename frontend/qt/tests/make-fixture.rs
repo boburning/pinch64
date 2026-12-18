@@ -5,7 +5,7 @@
 //! Each new B press advances the same persistent SRAM counter as boot.
 //! Each new Z press advances the Controller Pak counter without changing SRAM.
 //! A third image spins after boot without configuring the VI, so it never
-//! starts a field.
+//! starts a field. A fourth scans out untouched, black RDRAM and spins.
 
 #[path = "../../../crates/pinch64-desktop/tests/support/mod.rs"]
 mod support;
@@ -195,4 +195,10 @@ fn main() {
         0,
     ]);
     std::fs::write(output.next().expect("blank VI image path"), blank).unwrap();
+    let mut dark = vi_ntsc(FRAMEBUFFER);
+    dark.extend([
+        0x1000_ffff, // b .
+        0,
+    ]);
+    std::fs::write(output.next().expect("dark VI image path"), rom(dark)).unwrap();
 }

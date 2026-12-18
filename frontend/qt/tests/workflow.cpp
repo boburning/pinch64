@@ -802,7 +802,17 @@ void Workflow::explainMissingPicture()
         return QJsonDocument::fromJson(player.diagnosticReport(nullptr).toUtf8()).object()
             .value("session").toObject();
     };
-    // A game that starts its VI shows a picture well before the bound.
+    // A game that starts its VI shows a picture well before the bound,
+    // including one whose first fields are entirely black.
+    {
+        PlayerModel player(profile.path(), {});
+        player.openGame(QUrl::fromLocalFile(QString::fromLocal8Bit(qgetenv("PINCH64_QT_DARK_FIXTURE"))));
+        QTRY_COMPARE_WITH_TIMEOUT(player.phase(), PlayerModel::Playing, 15000);
+        QTRY_COMPARE_WITH_TIMEOUT(player.picture(), PlayerModel::PictureShown, 15000);
+        QCOMPARE(player.problem(), QString());
+        player.endSession();
+        QTRY_COMPARE_WITH_TIMEOUT(player.phase(), PlayerModel::Home, 15000);
+    }
     {
         PlayerModel player(profile.path(), {});
         player.openGame(QUrl::fromLocalFile(QString::fromLocal8Bit(qgetenv("PINCH64_QT_FIXTURE"))));
