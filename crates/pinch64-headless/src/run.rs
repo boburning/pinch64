@@ -1226,6 +1226,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                     "rom_bytes": replay.rom_bytes,
                     "register_mismatches": replay.register_mismatches,
                     "call_register_inputs": replay.call_register_inputs,
+                    "exception_exits": replay.exception_exits,
                     "exit_mismatches": replay.exit_mismatches,
                     "words_checked": replay.words_checked,
                     "words_matched": replay.words_matched,
