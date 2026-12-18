@@ -212,17 +212,22 @@ python -I tools/package/libretro.py --out dist --source --verify
 
 The [Windows package workflow](../../.github/workflows/windows-libretro.yml)
 runs on demand and for changes to the Python package tools or the workflow
-itself. It rebuilds the DLL and zip, checks the hashes of the packaged core
-and info file, and loads the extracted DLL in a separate process to query the
+itself. It rebuilds the DLL and zip, checks every packaged file against the
+manifest, and loads the extracted DLL in a separate process to query the
 libretro API and system information. It then checks the symbols archive
-against the package and the DLL's own key, and finds `retro_run` in the
-linker map at the address the DLL exports. No package is uploaded.
+against the package and the DLL's own key, finds `retro_run` in the
+linker map at the address the DLL exports, and boots the save check below.
+It uploads the package only when the release workflow calls it.
 
 On either host you can run this load check on a trusted local build with
 `python -I tools/package/check_libretro.py PATH_TO_ZIP`. It executes the
 library. The archive's manifest cannot establish its origin. Without
 options, the check does not run a game, initialize Vulkan or check the
 frontend's save path.
+
+The check also requires that the archive holds exactly the files its manifest
+lists, with matching digests, including `SBOM.cdx.json` and `THIRD_PARTY.md`,
+and that no license text is missing.
 
 `--boot save` also boots a small public guest in a separate process, as a frontend
 without a hardware renderer would. The guest is libdragon's compatibility IPL3
@@ -236,9 +241,6 @@ the host, because without one the core delivers no VI picture.
 `release.py plan` chooses the next `v<version>-preview.<n>` tag from the
 remote tags. `release.py assemble` collects the five release assets for one
 commit, writes `SHA256SUMS` and the release notes, and prints the asset names.
-The check also requires that the archive holds exactly the files its manifest
-lists, with matching digests, including `SBOM.cdx.json` and `THIRD_PARTY.md`,
-and that no license text is missing.
 
 ### What the libretro command does
 

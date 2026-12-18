@@ -82,7 +82,7 @@ jobs:
           # request's run tested its merge ref, not this commit. Wait for a
           # run that is still going, such as one right after a merge.
           required() {
-            local runs id suite
+            local runs id suite status conclusion
             runs=$(gh api "repos/$REPOSITORY/commits/$commit/check-runs?check_name=Required&per_page=100" \
               --jq '.check_runs[] | select(.app.slug == "github-actions") | "\(.check_suite.id) \(.status) \(.conclusion)"')
             state=missing
@@ -94,10 +94,12 @@ jobs:
               if [[ $status != completed ]]; then state=running; fi
             done <<< "$runs"
           }
+          # A run may not have started yet right after a merge.
           for attempt in $(seq 40); do
             required
-            [[ $state == running ]] || break
-            echo "Required is still running on main for $commit (check $attempt)."
+            [[ $state == running || ($state == missing && $attempt -le 5) ]] || break
+            [[ $attempt -lt 40 ]] || break
+            echo "Required is $state on main for $commit (check $attempt)."
             sleep 60
           done
           if [[ $state != success ]]; then
@@ -204,25 +206,37 @@ jobs:
           set -euo pipefail
           mapfile -t assets < "$RUNNER_TEMP/assets.txt"
           cd "$RUNNER_TEMP/release"
-          remote="https://github.com/$REPOSITORY"
-          # A pushed tag already exists. Otherwise the release creates the tag
-          # on the commit, and a tag that appeared since planning would make
-          # GitHub attach the release to another commit.
-          target=(--target "$COMMIT")
-          if [[ $EVENT == push ]]; then
-            target=(--verify-tag)
-          elif git ls-remote --exit-code --tags "$remote" "refs/tags/$TAG" > /dev/null; then
-            echo "::error::Tag $TAG appeared after planning; nothing was published."
+          # Gate again: an issue labelled release-blocker during the build.
+          blockers=$(gh api "repos/$REPOSITORY/issues?state=open&labels=release-blocker&per_page=100" \
+            --jq '[.[] | select(.pull_request == null) | "#\(.number)"] | join(" ")')
+          if [[ -n $blockers ]]; then
+            echo "::error::Release blockers opened during the build: $blockers. Nothing was published."
             exit 1
           fi
-          # A version with a suffix, such as -preview.3, is a pre-release.
-          if [[ $TAG == *-* ]]; then target+=(--prerelease); fi
-          gh release create "$TAG" --repo "$REPOSITORY" "${target[@]}" \
-            --title "Pinch64 $TAG" --notes-file NOTES.md "${assets[@]}"
-          # An annotated tag lists its commit last, on the peeled line.
-          tagged=$(git ls-remote --tags "$remote" "refs/tags/$TAG" | cut -f1 | tail -n 1)
+          # A pushed tag already exists. Otherwise create the tag on the commit
+          # before uploading anything: the call fails if the tag exists, so a
+          # tag pushed meanwhile can never receive this run's assets.
+          if [[ $EVENT != push ]]; then
+            gh api "repos/$REPOSITORY/git/refs" -f ref="refs/tags/$TAG" -f sha="$COMMIT" > /dev/null
+            created=true
+          fi
+          cleanup() {
+            if [[ ${created:-} == true ]]; then
+              gh api -X DELETE "repos/$REPOSITORY/git/refs/tags/$TAG" || true
+              echo "::error::The release of $TAG failed; its tag was removed and nothing was published."
+            fi
+          }
+          trap cleanup ERR
+          # The commits API peels an annotated tag to its commit.
+          tagged=$(gh api "repos/$REPOSITORY/commits/refs/tags/$TAG" --jq .sha)
           if [[ $tagged != "$COMMIT" ]]; then
-            echo "::error::Tag $TAG points at $tagged, not $COMMIT. Check the release."
-            exit 1
+            echo "::error::Tag $TAG points at $tagged, not $COMMIT. Nothing was published."
+            false
           fi
+          prerelease=()
+          # A version with a suffix, such as -preview.3, is a pre-release.
+          if [[ $TAG == *-* ]]; then prerelease=(--prerelease); fi
+          gh release create "$TAG" --repo "$REPOSITORY" --verify-tag "${prerelease[@]}" \
+            --title "Pinch64 $TAG" --notes-file NOTES.md "${assets[@]}"
+          created=false
           echo "Published [$TAG](https://github.com/$REPOSITORY/releases/tag/$TAG) from \`$COMMIT\`." >> "$GITHUB_STEP_SUMMARY"
