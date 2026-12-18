@@ -884,15 +884,16 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         (record, written)
     });
     let mut replay_out = None;
-    if let (Some(path), Some(replay), Some(range), Some((record, _))) = (
-        options.code_replay_out,
-        &code_replay,
-        options.code_replay.as_ref(),
-        &code_record,
-    ) {
-        match code_metadata::export(replay, record, &image_sha256, range) {
-            Ok((text, listed, partial)) => match write_new_private(path, text.as_bytes()) {
-                Ok(()) => replay_out = Some((listed, partial)),
+    if let (Some(path), Some((record, _))) = (options.code_replay_out, &code_record) {
+        let replay = code_replay.as_ref().zip(options.code_replay.as_ref());
+        let exported = if options.code_replay.is_some() && replay.is_none() {
+            Err("the replay did not run".to_string())
+        } else {
+            code_metadata::export(replay, record, &image_sha256)
+        };
+        match exported {
+            Ok((text, counts)) => match write_new_private(path, text.as_bytes()) {
+                Ok(()) => replay_out = Some(counts),
                 Err(error) => {
                     problems.push(format!("--code-replay-out {}: {error}", path.display()));
                 }
@@ -1266,12 +1267,9 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                     "words_matched": replay.words_matched,
                     "dropped": replay.dropped,
                 });
-                if let Some((listed, partial)) = replay_out {
-                    json["code_replay"]["out"] = serde_json::json!({
-                        "listed_versions": listed,
-                        "partial_versions": partial,
-                    });
-                }
+            }
+            if let Some(out) = &replay_out {
+                json["code_replay_out"] = out.to_json();
             }
             if let Some(verify) = &code_verify {
                 json["code_verify"] = verify.clone();
@@ -1578,6 +1576,7 @@ fn write_code_entries(
             }});
             if stores {
                 json["line"]["stores"] = line.stores.map(|pc| pc.map(hex32)).into();
+                json["line"]["rom"] = line.rom.map(|address| address.map(hex32)).into();
             }
             json
         } else {

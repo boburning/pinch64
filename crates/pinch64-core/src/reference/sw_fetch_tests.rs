@@ -94,6 +94,7 @@ fn a_refused_sw_undoes_its_fetch_before_a_restored_retry() {
                 physical: physical(0),
                 bytes,
                 stores: [None; 8],
+                rom: [None; 8],
             });
         }
         // Every fill here is the first since recording began or a restore.

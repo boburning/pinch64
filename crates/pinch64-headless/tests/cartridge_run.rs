@@ -3945,14 +3945,47 @@ fn code_replay_out_lists_reproduced_lines_and_code_verify_checks_a_later_run() {
         ],
     );
     assert!(output.status.success(), "{json}");
-    let listed = &json["code_replay"]["out"];
-    assert_eq!(listed["listed_versions"], 1, "{json}");
-    assert_eq!(listed["partial_versions"], 0, "{json}");
+    // The decoded line is the replay's. Boot code that the PI copied from
+    // the cartridge and nothing changed is verified by the image.
+    let counts = &json["code_replay_out"];
+    assert_eq!(counts["replay_versions"], 1, "{json}");
+    assert_eq!(counts["partial_versions"], 0, "{json}");
+    let listed = counts["listed_versions"].as_u64().unwrap();
+    assert!(counts["image_versions"].as_u64().unwrap() > 0, "{json}");
     let file: Value = serde_json::from_str(&std::fs::read_to_string(&out).unwrap()).unwrap();
-    assert_eq!(hex_u32(&file["lines"][0]["physical"]), BUILT);
+    let lines = file["lines"].as_array().unwrap();
+    assert_eq!(lines.len() as u64, listed);
+    let by_replay: Vec<_> = (lines.iter())
+        .filter(|line| line["verified_by"] == "replay")
+        .collect();
+    assert_eq!(by_replay.len(), 1);
+    assert_eq!(hex_u32(&by_replay[0]["physical"]), BUILT);
     // Built once: one open lifetime, replacing no earlier fill.
-    assert_eq!(file["lines"][0]["lifetimes"].as_array().unwrap().len(), 1);
-    assert_eq!(file["lines"][0]["lifetimes"][0][1], Value::Null);
+    assert_eq!(by_replay[0]["lifetimes"].as_array().unwrap().len(), 1);
+    assert_eq!(by_replay[0]["lifetimes"][0][1], Value::Null);
+
+    // Without a replay, the same run lists the image's versions alone.
+    let image_only = scratch.0.join("image.json");
+    let (output, json) = run_json(
+        &rom,
+        &[
+            "--fields",
+            "2",
+            "--code-record",
+            scratch.0.join("image.jsonl").to_str().unwrap(),
+            "--code-stores",
+            "--code-replay-out",
+            image_only.to_str().unwrap(),
+        ],
+    );
+    assert!(output.status.success(), "{json}");
+    assert_eq!(json["code_replay_out"]["replay_versions"], 0, "{json}");
+    assert_eq!(
+        json["code_replay_out"]["image_versions"],
+        counts["image_versions"]
+    );
+    let file: Value = serde_json::from_str(&std::fs::read_to_string(&image_only).unwrap()).unwrap();
+    assert_eq!(file["range"], Value::Null);
 
     // A later ordinary run, with and without the check.
     let verify = |name: &str, rom: &Path, metadata: &Path| {
@@ -3982,10 +4015,10 @@ fn code_replay_out_lists_reproduced_lines_and_code_verify_checks_a_later_run() {
     );
     let (report, digest) = verify("b", &rom, &out);
     assert_eq!(report["status"], "accepted", "{report}");
-    assert_eq!(report["verified"], 1, "{report}");
+    assert_eq!(report["verified"], listed, "{report}");
     assert_eq!(report["outside_lifetime"], 0, "{report}");
-    // Built once, so its only change had no earlier fill to judge.
-    assert_eq!(report["verified_by_bytes"], 1, "{report}");
+    // Each listed line was filled once, so no change had an earlier fill.
+    assert_eq!(report["verified_by_bytes"], listed, "{report}");
     assert_eq!(report["changed"], 0, "{report}");
     assert_eq!(report["record_dropped"], 0, "{report}");
     // The check never changes execution.
@@ -4002,7 +4035,7 @@ fn code_replay_out_lists_reproduced_lines_and_code_verify_checks_a_later_run() {
     assert_eq!(report["status"], "accepted", "{report}");
     assert_eq!(
         (&report["verified"], &report["changed"]),
-        (&0.into(), &1.into())
+        (&(listed - 1).into(), &1.into())
     );
 
     // Another image, a missing file and a malformed file are rejected.

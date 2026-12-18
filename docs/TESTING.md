@@ -991,7 +991,11 @@ classifies its lines against the image. Add `--code-stores` to also track CPU
 stores from boot. Each `line` then has `stores`, eight entries, one per word.
 When tracked CPU stores cover all four bytes and the fetched word matches
 them, the entry gives the PC (low 32 bits, `0x` hex) of the last such store.
-Otherwise it is `null`. A restore keeps earlier records but requires new CPU
+Otherwise it is `null`. Each `line` also has `rom`, eight entries: the
+cartridge address (`0x` hex) that the word was copied from when all four
+bytes still hold what a PI ROM copy of consecutive addresses wrote there and
+the image holds those bytes, otherwise `null`. A CPU store clears it, even
+of the same value. A restore keeps earlier records but requires new CPU
 stores to all four bytes before a later fill can name a writer, even if the
 restored bytes match. For gaps in coverage see the
 [core notes](../crates/pinch64-core/src/code_record.rs) (addresses past
@@ -1039,19 +1043,25 @@ entries is not attempted. The range must be KSEG0 code that needs no FPU,
 TLB or device other than SP memory byte, halfword and word loads, and the
 capture must start before the range first runs. A segment that accesses an
 SP register or stores to SP memory counts as an exit mismatch.
-Add `--code-replay-out FILE` to write, after a clean replay (nothing
-dropped in the replay or the record, no mismatch, every step replayed), the
-fetched line versions whose eight words the range wrote and the replay
-reproduced: physical line, SHA-256 of the line, its lifetimes and the
-digests of the versions it replaced, with the image digest and range,
-ordered by first lifetime. A lifetime runs in guest ticks from a fill that
-changed the line to this version until the next fill that changed it again,
-or has no end when the run ended first or a restore intervened. A line that
+With `--code-stores`, add `--code-replay-out FILE` to write the fetched
+line versions whose eight words are verified, if the record dropped nothing
+and any `--code-replay` is clean (nothing dropped, no mismatch, every step
+replayed). A version is verified by the replay (`verified_by` `replay`)
+when the range wrote all eight words and the replay reproduced them, and
+otherwise by the image (`image`) when every word has a `rom` address. The
+file gives each version's physical line, SHA-256 of the line, how it was
+verified, its lifetimes and the digests of the versions it replaced, with
+the image digest and the replay's range (`null` without a replay), ordered
+by first lifetime. A lifetime runs in guest ticks from a fill that changed
+the line to this version until the next fill that changed it again, or has
+no end when the run ended first or a restore intervened. A line that
 returns to an earlier version starts another lifetime. The in-memory record
 lists each such fill, and JSON reports their count as
-`code_record.changes`. `code_replay.out` counts the `listed_versions` and
-the distinct `partial_versions` left out. A line the range rewrites with
-other code is listed once per version. The file holds no game bytes but
+`code_record.changes`. JSON `code_replay_out` counts the `listed_versions`,
+of them `replay_versions` and `image_versions`, and the distinct
+`partial_versions` that the replay reproduced only in part and the image
+did not verify, which are left out. A line the range rewrites with other
+code is listed once per version. The file holds no game bytes but
 fingerprints the image, so keep it private; like `--code-record` it must be
 a new file, created with mode 0600 on Unix. A later run with
 `--code-record` and `--code-verify FILE` checks its distinct fetched line
@@ -1400,7 +1410,7 @@ the board's committed bytes at boot and after the last request), `eeprom_activit
 `save_written`, `paks` when accessories are mounted, `is_viewer` with
 `--is-viewer` and `sd_card` (`written_sectors`, `sha256` of the image with
 them applied, and `written` when export was requested) with `--sd-card`,
-and `code_record` (`lines`, `changes`, `loads`, `reads`, `dropped`, `written`, `stores`) with `--code-record`, `code_replay` (with `out` after a written `--code-replay-out`) with `--code-replay`, and `code_verify` with `--code-verify`.
+and `code_record` (`lines`, `changes`, `loads`, `reads`, `dropped`, `written`, `stores`) with `--code-record`, `code_replay` with `--code-replay`, `code_replay_out` after a written `--code-replay-out`, and `code_verify` with `--code-verify`.
 Opt-in native runs include the
 [`execution` counters](#opt-in-cranelift-cpu-diagnostic). Consumers ignore
 unknown fields. Removing or changing one needs a new version. Version 2 replaced version 1's per-field and halt
