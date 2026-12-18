@@ -160,3 +160,26 @@ class CheckSymbols(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class BootImage(unittest.TestCase):
+    def test_the_guest_follows_the_ipl3_and_declares_its_length_and_sram(self):
+        ipl3 = check_libretro.IPL3.read_bytes()
+        image = check_libretro.boot_image(ipl3)
+        self.assertEqual(image[:0x10], ipl3[:0x10])
+        self.assertEqual(image[0x14:0x3C], ipl3[0x14:0x3C])
+        self.assertEqual(image[0x3C:0x40], b"EDE\x30")
+        self.assertEqual(image[0x40:0x1000], ipl3[0x40:0x1000])
+        code = image[0x1000:]
+        self.assertEqual(int.from_bytes(image[0x10:0x14], "big"), len(code))
+        words = [int.from_bytes(code[i : i + 4], "big") for i in range(0, len(code), 4)]
+        # The saved word goes to RDRAM, then PI DMA copies 4 bytes to SRAM.
+        self.assertEqual(words[:4], [0x3C08_A000, 0x3C09_5036, 0x3529_3421, 0xAD09_0C00])
+        self.assertEqual(words[4], 0x3C08_A460)
+        self.assertEqual(words[11:14], [0x3C09_0000, 0x3529_0003, 0xAD09_0008])
+        # The fill stores RED and loops back to that store.
+        loop = words.index(0x1540_FFFC)
+        self.assertEqual(words[loop + 1 - 4], 0xAD09_0000)
+        self.assertIn(0x3529_F801, words[:loop])
+        # The VI starts last, before the idle loop.
+        self.assertEqual(words[-5:], [0x3C09_0000, 0x3529_3302, 0xAD09_0000, 0x1000_FFFF, 0])

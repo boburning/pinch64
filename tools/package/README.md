@@ -220,8 +220,22 @@ linker map at the address the DLL exports. No package is uploaded.
 
 On either host you can run this load check on a trusted local build with
 `python -I tools/package/check_libretro.py PATH_TO_ZIP`. It executes the
-library. The archive's manifest cannot establish its origin. The check
-does not run a game, initialize Vulkan or check the frontend's save path.
+library. The archive's manifest cannot establish its origin. Without
+options, the check does not run a game, initialize Vulkan or check the
+frontend's save path.
+
+`--boot` also boots a small public guest in a separate process, as a frontend
+without a hardware renderer would. The guest is libdragon's compatibility IPL3
+followed by code that saves a word to its 32 KiB SRAM through PI DMA, paints the
+framebuffer red through the CPU and starts the VI. The check requires that word
+in the save memory the core shares with the frontend. `--boot picture` also
+requires the red picture in the delivered frames. That needs a Vulkan device on
+the host, because without one the core delivers no VI picture.
+
+`release.py` plans and assembles the [preview releases](../../docs/DEVELOPMENT.md#preview-releases).
+`release.py plan` chooses the next `v<version>-preview.<n>` tag from the
+remote tags. `release.py assemble` collects the five release assets for one
+commit and writes `SHA256SUMS` and the release notes.
 
 ### What the libretro command does
 

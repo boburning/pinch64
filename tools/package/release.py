@@ -1,0 +1,203 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Plan and assemble a Pinch64 preview release.
+
+`plan` chooses the tag for a release workflow run. A pushed `v*` tag names
+itself. Otherwise the next preview of the workspace version is used, such as
+`v0.1.0-preview.3` after `v0.1.0-preview.2`. A scheduled run is skipped when
+the latest preview of that version already points at the commit.
+
+`assemble` collects the packages built for one commit into a release folder
+and writes SHA256SUMS and the release notes. See README.md.
+
+Usage:
+  release.py plan --event EVENT --ref REF --commit SHA [--tags FILE]
+  release.py assemble --commit SHA --tag TAG --out DIR INPUT...
+Exit status: 0 on success, 1 when a step fails, 2 for a usage error.
+"""
+
+import argparse
+import hashlib
+import re
+import subprocess
+import sys
+import tomllib
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+REPOSITORY = "https://github.com/boburning/pinch64"
+
+
+class Failure(Exception):
+    pass
+
+
+def workspace_version(cargo_toml):
+    """The `[workspace.package]` version from a Cargo.toml text."""
+    version = tomllib.loads(cargo_toml).get("workspace", {}).get("package", {}).get("version")
+    if not isinstance(version, str) or not re.fullmatch(r"\d+\.\d+\.\d+", version):
+        raise Failure(f"no plain workspace version in Cargo.toml: {version!r}")
+    return version
+
+
+def remote_tags(ls_remote):
+    """Map tag name to commit from `git ls-remote --tags` output.
+
+    An annotated tag's peeled line (`^{}`) gives its commit and wins.
+    """
+    tags = {}
+    for line in ls_remote.splitlines():
+        if not line.strip():
+            continue
+        sha, ref = line.split()
+        if not ref.startswith("refs/tags/"):
+            continue
+        name = ref.removeprefix("refs/tags/")
+        if name.endswith("^{}"):
+            tags[name.removesuffix("^{}")] = sha
+        else:
+            tags.setdefault(name, sha)
+    return tags
+
+
+def previews(version, tags):
+    """The preview numbers of `version` among `tags`, with their commits."""
+    pattern = re.compile(rf"v{re.escape(version)}-preview\.([1-9]\d*)")
+    found = {}
+    for name, sha in tags.items():
+        match = pattern.fullmatch(name)
+        if match:
+            found[int(match.group(1))] = sha
+    return found
+
+
+def plan(event, ref, commit, version, tags):
+    """Return `(tag, build)` for a workflow run.
+
+    A tag push releases that tag. Any other run takes the next preview number.
+    A scheduled run builds only when the latest preview is on another commit.
+    """
+    if event == "push":
+        if not ref.startswith("refs/tags/v"):
+            raise Failure(f"a push release needs a v* tag, not {ref}")
+        return ref.removeprefix("refs/tags/"), True
+    found = previews(version, tags)
+    latest = max(found, default=0)
+    tag = f"v{version}-preview.{latest + 1}"
+    if event == "schedule" and latest and found[latest] == commit:
+        return tag, False
+    return tag, True
+
+
+# The release assets for commit prefix `c12`, in publication order. The source
+# archive is the Linux build's; the Windows one differs only in SOURCE.md.
+def asset_names(c12):
+    return [
+        f"pinch64_libretro-{c12}-linux-x86_64.zip",
+        f"pinch64_libretro-{c12}-windows-x86_64.zip",
+        f"pinch64-{c12}-source.tar.gz",
+        f"pinch64_libretro-{c12}-linux-x86_64-symbols.zip",
+        f"pinch64_libretro-{c12}-windows-x86_64-symbols.zip",
+    ]
+
+
+def find_assets(c12, inputs):
+    """Pick each expected asset from the input folders, the first one found.
+
+    The Linux folder must come before the Windows folder so its source
+    archive is chosen.
+    """
+    chosen = {}
+    for folder in inputs:
+        for name in asset_names(c12):
+            path = Path(folder) / name
+            if name not in chosen and path.is_file():
+                chosen[name] = path
+    missing = [name for name in asset_names(c12) if name not in chosen]
+    if missing:
+        raise Failure("missing release assets: " + ", ".join(missing))
+    return [chosen[name] for name in asset_names(c12)]
+
+
+def sha256sums(paths):
+    lines = []
+    for path in paths:
+        digest = hashlib.sha256(Path(path).read_bytes()).hexdigest()
+        lines.append(f"{digest}  {Path(path).name}\n")
+    return "".join(lines)
+
+
+def notes(tag, commit):
+    c12 = commit[:12]
+    return f"""Automated preview build of Pinch64 at [{c12}]({REPOSITORY}/commit/{commit}). Previews are untested snapshots of `main`.
+
+**Packages**
+- `pinch64_libretro-{c12}-linux-x86_64.zip` and `pinch64_libretro-{c12}-windows-x86_64.zip`: the libretro core for RetroArch and other frontends. Each archive includes licenses, notices and an SBOM.
+- `pinch64-{c12}-source.tar.gz`: the corresponding source, including vendored crates and the paraLLEl-RDP export.
+- `*-symbols.zip`: debug symbols for crash reports, matched to each core by build ID or link stamp.
+
+**Verify**
+- Download the files into one folder and run `sha256sum -c SHA256SUMS`.
+- To rebuild from source, follow `SOURCE.md` inside the source archive. On the same platform and toolchain the packages are byte-identical.
+
+Bring your own legally obtained games. Pinch64 needs no BIOS. Release tag: `{tag}`.
+"""
+
+
+def assemble(commit, tag, out, inputs):
+    out = Path(out)
+    out.mkdir(parents=True, exist_ok=True)
+    assets = find_assets(commit[:12], inputs)
+    copied = []
+    for path in assets:
+        target = out / path.name
+        target.write_bytes(path.read_bytes())
+        copied.append(target)
+    (out / "SHA256SUMS").write_text(sha256sums(copied), encoding="utf-8", newline="\n")
+    (out / "NOTES.md").write_text(notes(tag, commit), encoding="utf-8", newline="\n")
+    return copied + [out / "SHA256SUMS"]
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    commands = parser.add_subparsers(dest="command", required=True)
+    planning = commands.add_parser("plan")
+    planning.add_argument("--event", required=True)
+    planning.add_argument("--ref", required=True)
+    planning.add_argument("--commit", required=True)
+    planning.add_argument("--tags", help="`git ls-remote --tags` output; default: ask origin")
+    assembling = commands.add_parser("assemble")
+    assembling.add_argument("--commit", required=True)
+    assembling.add_argument("--tag", required=True)
+    assembling.add_argument("--out", required=True)
+    assembling.add_argument("inputs", nargs="+")
+    args = parser.parse_args()
+    try:
+        if args.command == "plan":
+            if not re.fullmatch(r"[0-9a-f]{40}", args.commit):
+                raise Failure(f"not a full commit id: {args.commit}")
+            version = workspace_version((ROOT / "Cargo.toml").read_text(encoding="utf-8"))
+            if args.tags:
+                listing = Path(args.tags).read_text(encoding="utf-8")
+            else:
+                listing = subprocess.run(
+                    ["git", "ls-remote", "--tags", "origin", "v*"],
+                    cwd=ROOT,
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                ).stdout
+            tag, build = plan(args.event, args.ref, args.commit, version, remote_tags(listing))
+            print(f"tag={tag}")
+            print(f"build={'true' if build else 'false'}")
+        else:
+            for path in assemble(args.commit, args.tag, args.out, args.inputs):
+                print(path.name)
+    except (Failure, OSError, subprocess.CalledProcessError) as error:
+        print(f"release: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,193 @@
+name: Release
+
+# Publishes a preview pre-release of the libretro cores. The nightly run takes
+# the next `v<version>-preview.<n>` tag for main when main has a commit that no
+# preview has released yet. A manual run releases main with the next preview
+# number. Pushing a `v*` tag releases that tag's commit under its own name.
+# Nothing is published unless every gate below passes on the exact commit.
+# See docs/DEVELOPMENT.md#preview-releases.
+on:
+  schedule:
+    # 06:30 UTC: 1:30 AM Eastern Standard Time.
+    - cron: "30 6 * * *"
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  # One release at a time, in order. Never cancel a run that may be publishing.
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    name: Choose the tag and check the release gates
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      checks: read
+      issues: read
+    outputs:
+      tag: ${{ steps.plan.outputs.tag }}
+      commit: ${{ steps.plan.outputs.commit }}
+      build: ${{ steps.plan.outputs.build }}
+    steps:
+      - name: Check out the release commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Choose the tag and check the gates
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          commit=$(git rev-parse HEAD)
+          git ls-remote --tags "https://github.com/$REPOSITORY" 'v*' > "$RUNNER_TEMP/tags.txt"
+          python3 -I -B tools/package/release.py plan --event "$EVENT" --ref "$REF" \
+            --commit "$commit" --tags "$RUNNER_TEMP/tags.txt" > "$RUNNER_TEMP/plan.txt"
+          cat "$RUNNER_TEMP/plan.txt"
+          tag=$(sed -n 's/^tag=//p' "$RUNNER_TEMP/plan.txt")
+          build=$(sed -n 's/^build=//p' "$RUNNER_TEMP/plan.txt")
+          {
+            echo "commit=$commit"
+            echo "tag=$tag"
+          } >> "$GITHUB_OUTPUT"
+          if [[ $build != true ]]; then
+            echo "No release: the latest preview already has commit $commit." >> "$GITHUB_STEP_SUMMARY"
+            echo "build=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          failed=0
+          # Gate: Required passed on this exact commit.
+          required=$(gh api "repos/$REPOSITORY/commits/$commit/check-runs?check_name=Required&per_page=100" \
+            --jq '[.check_runs[] | select(.conclusion == "success")] | length')
+          if [[ $required -lt 1 ]]; then
+            echo "::error::Required has not passed on $commit."
+            echo "- Required has not passed on \`$commit\`." >> "$GITHUB_STEP_SUMMARY"
+            failed=1
+          fi
+          # Gate: no open issue is labelled release-blocker.
+          blockers=$(gh api "repos/$REPOSITORY/issues?state=open&labels=release-blocker&per_page=100" \
+            --jq '[.[] | select(.pull_request == null) | "#\(.number) \(.title)"] | join("; ")')
+          if [[ -n $blockers ]]; then
+            echo "::error::Open release blockers: $blockers"
+            echo "- Open release blockers: $blockers" >> "$GITHUB_STEP_SUMMARY"
+            failed=1
+          fi
+          if [[ $failed != 0 ]]; then
+            echo "No release of $tag: a gate failed." >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          echo "build=true" >> "$GITHUB_OUTPUT"
+          echo "Building $tag from \`$commit\`." >> "$GITHUB_STEP_SUMMARY"
+
+  linux:
+    name: Build and check the Linux x64 core
+    needs: plan
+    if: needs.plan.outputs.build == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Check out the release commit and renderer
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: true
+          ref: ${{ needs.plan.outputs.commit }}
+      - name: Install GDB and a software Vulkan device
+        # GDB reads the symbols; lavapipe lets the boot check see the picture.
+        run: |
+          ubuntu=/etc/apt/sources.list.d/ubuntu.sources
+          apt=(sudo apt-get -o "Dir::Etc::SourceList=$ubuntu" -o Dir::Etc::SourceParts=-)
+          "${apt[@]}" update -q --error-on=any
+          "${apt[@]}" install --yes -q --no-install-recommends gdb libvulkan1 mesa-vulkan-drivers
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install --no-self-update
+      - name: Fetch locked crates for the source archive
+        run: cargo fetch --locked
+      - name: Build, then rebuild offline from the source archive and verify identical archives
+        env:
+          COMMIT: ${{ needs.plan.outputs.commit }}
+        run: python3 -I tools/package/libretro.py --revision "$COMMIT" --out "$RUNNER_TEMP/package" --source --verify
+      - name: Load the core, boot a guest with its picture and find retro_run in its symbols
+        run: |
+          shopt -s failglob
+          python3 -I tools/package/check_libretro.py "$RUNNER_TEMP"/package/*-linux-x86_64.zip \
+            --symbols "$RUNNER_TEMP"/package/*-linux-x86_64-symbols.zip --boot picture
+      - name: Keep the package for the release
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-linux
+          path: ${{ runner.temp }}/package/*
+          if-no-files-found: error
+          retention-days: 7
+
+  windows:
+    name: Windows
+    needs: plan
+    if: needs.plan.outputs.build == 'true'
+    uses: ./.github/workflows/windows-libretro.yml
+    with:
+      commit: ${{ needs.plan.outputs.commit }}
+      artifact: release-windows
+
+  publish:
+    name: Publish the release
+    needs: [plan, linux, windows]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - name: Check out the release tools
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ needs.plan.outputs.commit }}
+      - name: Collect the packages
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: ${{ runner.temp }}/built
+      - name: Assemble the assets, SHA256SUMS and notes
+        env:
+          COMMIT: ${{ needs.plan.outputs.commit }}
+          TAG: ${{ needs.plan.outputs.tag }}
+        run: |
+          python3 -I -B tools/package/release.py assemble --commit "$COMMIT" --tag "$TAG" \
+            --out "$RUNNER_TEMP/release" "$RUNNER_TEMP/built/release-linux" "$RUNNER_TEMP/built/release-windows"
+          cd "$RUNNER_TEMP/release" && sha256sum -c SHA256SUMS
+      - name: Create the tag and the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT: ${{ needs.plan.outputs.commit }}
+          TAG: ${{ needs.plan.outputs.tag }}
+          EVENT: ${{ github.event_name }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/release"
+          c12=${COMMIT:0:12}
+          assets=(
+            "pinch64_libretro-$c12-linux-x86_64.zip"
+            "pinch64_libretro-$c12-windows-x86_64.zip"
+            "pinch64-$c12-source.tar.gz"
+            "pinch64_libretro-$c12-linux-x86_64-symbols.zip"
+            "pinch64_libretro-$c12-windows-x86_64-symbols.zip"
+            SHA256SUMS
+          )
+          # A pushed tag already exists; otherwise the release creates it on the commit.
+          target=(--target "$COMMIT")
+          if [[ $EVENT == push ]]; then target=(--verify-tag); fi
+          # A version with a suffix, such as -preview.3, is a pre-release.
+          if [[ $TAG == *-* ]]; then target+=(--prerelease); fi
+          gh release create "$TAG" --repo "$REPOSITORY" "${target[@]}" \
+            --title "Pinch64 $TAG" --notes-file NOTES.md "${assets[@]}"
+          echo "Published [$TAG](https://github.com/$REPOSITORY/releases/tag/$TAG) from \`$COMMIT\`." >> "$GITHUB_STEP_SUMMARY"

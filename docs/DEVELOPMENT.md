@@ -563,6 +563,10 @@ concurrent edits are kept.
   architecture decision, private game images or the owner's hardware.
   **`help wanted`** marks ready, unclaimed work that the owner invites outside
   contributors to take. Remove either label when the work no longer qualifies.
+- **`release-blocker`.** An open issue that must be fixed before the next
+  release. While any open issue carries it, [preview releases](#preview-releases)
+  publish nothing. Add it to a regression that a new preview would ship, and
+  remove it once the fix is on `main` or the owner decides otherwise.
 
 Pull requests need no labels, except `dependencies` on manual dependency
 updates. Close duplicate, invalid or rejected issues with the native duplicate or
@@ -1194,6 +1198,30 @@ environment. Keep private signing material outside Git. In the existing release
 record, link the declared platform and version support, where to report issues
 or vulnerabilities, and the recovery route. Route ordinary regressions to the
 existing package and preserve evidence and responsibility during handoff.
+
+### Preview releases
+
+`.github/workflows/release.yml` publishes the libretro cores as GitHub
+pre-releases tagged `v<version>-preview.<n>`, with `<version>` the workspace
+version in `Cargo.toml`. Each release has five assets: the Linux and Windows
+x86-64 core packages, the Linux build's corresponding source archive, and both
+symbols archives (public, for crash reports). It also has `SHA256SUMS` over
+those files.
+
+- **Nightly.** At 06:30 UTC the workflow releases `main` with the next preview
+  number. It skips the night when the latest preview already has that commit.
+- **Manual.** Run the workflow from the Actions tab (`workflow_dispatch`) to
+  release `main` with the next preview number now. Pushing a `v*` tag releases
+  that tag's commit under the tag's name. A tag with a suffix, such as
+  `-preview.4`, is a pre-release.
+- **Gates.** It publishes nothing unless all of these pass on the exact commit:
+  - `Required` passed on it.
+  - No open issue carries `release-blocker`.
+  - Both packages rebuild byte-identically offline from the source archive.
+  - Each package's files match its manifest and the core loads.
+  - Each symbols archive matches its core.
+  - Each extracted core boots the public guest in `check_libretro.py --boot`, and its save word reaches the frontend's save memory. On Linux the guest's picture is also checked. The Windows runner has no Vulkan device, so the picture is not checked there.
+- **Failure.** A failed gate leaves a red run and a summary, and no tag. Fix the cause, then run the workflow again or wait for the next night.
 
 ## Improve the workflow from existing evidence
 
