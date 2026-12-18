@@ -18,15 +18,17 @@
 //! - otherwise an external byte, kept with its value and segment.
 //!
 //! The capture also logs each RDRAM range a PI ROM buffer wrote, with the
-//! bytes it left past the end of the image (the PI bus values there, which
-//! the image cannot supply). A load that waits for SP memory counts as retired when
-//! its wait ends, as for the stepped CPU.
+//! bytes it left past the image end (the PI bus values there, which the
+//! image cannot supply). A load that waits for SP memory counts as retired
+//! when its wait ends, as for the stepped CPU. The replay machine has no SP
+//! memory, so a segment with such a load still ends in an exit mismatch.
 //!
 //! Replay uses a machine with only RDRAM and COP0. KSEG0 starts uncached
 //! but code can enable caching via Config. Replay places the first fetched
 //! version of each recorded code line in the range into RDRAM. Before
 //! each segment it copies every ROM buffer logged up to the segment's start
-//! from the image, and the logged bytes past its end, then writes that segment's external bytes. A first
+//! from the image, takes the logged bytes past the image end, and then
+//! writes that segment's external bytes. A first
 //! segment and one after a departure take every register from the capture.
 //! After a call only caller-saved registers come from the capture, and the
 //! callee-saved ones (`s0`-`s7`, `gp`, `sp`, `fp`) must already match. After
@@ -267,6 +269,16 @@ impl Capture {
         self.written = vec![false; ram];
     }
 
+    /// Each logged ROM copy: RAM range, first cartridge address and the
+    /// bytes kept past the image end.
+    #[cfg(test)]
+    pub(crate) fn copies(&self) -> Vec<(Range<usize>, u32, &[u8])> {
+        let copies = self.copies.iter();
+        copies
+            .map(|copy| (copy.ram.clone(), copy.cartridge, &*copy.past))
+            .collect()
+    }
+
     #[cfg(test)]
     pub(crate) fn steps(&self) -> Vec<u64> {
         self.segments.iter().map(|segment| segment.steps).collect()
@@ -474,8 +486,15 @@ fn replay(
 
 /// How many of `length` bytes from `cartridge` onward the image holds.
 fn in_image(image: &CartridgeImage, cartridge: u32, length: usize) -> usize {
-    let start = cartridge.saturating_sub(crate::cartridge::CARTRIDGE_ROM_BASE) as usize;
-    image.bytes().len().saturating_sub(start).min(length)
+    cartridge
+        .checked_sub(crate::cartridge::CARTRIDGE_ROM_BASE)
+        .map_or(0, |start| {
+            image
+                .bytes()
+                .len()
+                .saturating_sub(start as usize)
+                .min(length)
+        })
 }
 
 /// Retire up to `steps` instructions while the PC stays in `range`. Returns
@@ -801,6 +820,7 @@ mod tests {
         assert_eq!((report.rom_bytes, report.past_image_bytes), (4, 4));
         assert_eq!((report.words_checked, report.words_matched), (1, 1));
         assert_eq!(in_image(&image, 0x1000_2000, 8), 0);
+        assert_eq!(in_image(&image, 0x0fff_fffc, 8), 0);
     }
 
     #[test]

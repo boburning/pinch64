@@ -1003,7 +1003,7 @@ near them.
 Add `--code-replay START:END` (hex virtual PCs, END exclusive) to capture
 execution in that range and, after the run, replay it on a bare machine that
 starts from the range's fetched code and copies every PI ROM buffer from the
-image; the [replay notes](../crates/pinch64-core/src/code_replay.rs) give the
+image, taking bytes past the image end from the capture; the [replay notes](../crates/pinch64-core/src/code_replay.rs) give the
 rules and premises. The summary's `code_replay` reports `segments`,
 `captured_steps` and `replayed_steps`, the `external_bytes` (once per
 segment) and `external_addresses` it had to be given because they were

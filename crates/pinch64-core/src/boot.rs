@@ -402,6 +402,7 @@ mod tests {
     use super::*;
     use crate::{Access, ControllerState, ExecutionExit, RunReport, RunRequest};
 
+    mod code_capture;
     mod dirty_refill;
     mod dpc_reads;
     mod index_writeback;

@@ -70,7 +70,10 @@ fn a_code_capture_counts_a_held_load_when_it_retires() {
     let mut m = queued(LW);
     let code = CACHED_CODE as u32;
     m.enable_code_capture(code..code + 0x10);
+    let start = m.cpu.time.ticks();
     assert_eq!(run_probe(&mut m, 1).retired, 1);
+    // The load waited for the DMA's last beat, as in the control below.
+    assert_eq!(m.cpu.time.ticks(), start + 39);
     assert_eq!(m.cpu.gpr[9], 0xffff_ffff_89ab_cdef);
     assert_eq!(run_probe(&mut m, 1).retired, 1);
     let capture = m
