@@ -82,16 +82,31 @@ class Delivery(unittest.TestCase):
     def test_incomplete_or_invalid_job_evidence_cannot_report_success(self):
         for fields in ({"id": None}, {"id": True}, {"id": 0}, {"completed_at": None},
                        {"completed_at": ""}, {"completed_at": "2026-02-31T12:00:00Z"},
+                       {"completed_at": "2026-12-16T12Z"},
+                       {"completed_at": "2026-12-16T12:00:00+00:90"},
                        {"completed_at": "2026-12-16T12:00:00"}):
             with self.subTest(fields=fields), self.assertRaisesRegex(RuntimeError, "Required"):
                 observe([PR, runs(RUN), jobs(dict(JOB, **fields)), PR])
 
     def test_ambiguous_identity_cannot_supply_links(self):
         for run in (dict(RUN, id=None), dict(RUN, run_attempt=True)):
-            with self.subTest(run=run), self.assertRaisesRegex(RuntimeError, "Invalid workflow"):
+            with self.subTest(run=run), self.assertRaisesRegex(RuntimeError, "workflow"):
                 observe([PR, runs(run)])
         with self.assertRaisesRegex(RuntimeError, "Invalid main tip"):
             observe([{"object": {"sha": TIP[:8]}}], None, [MERGE, TIP])
+
+    def test_conflicting_ids_and_boolean_counts_cannot_identify_a_result(self):
+        optional = dict(JOB, name="optional")
+        valid = jobs(JOB, dict(optional, id=532))
+        self.assertIn("/job/531", observe([PR, runs(RUN), valid, PR]))
+        for bad in (jobs(JOB, optional), dict(jobs(JOB), total_count=True)):
+            with self.subTest(bad=bad), self.assertRaisesRegex(RuntimeError, "Required"):
+                observe([PR, runs(RUN), bad, PR])
+        with self.assertRaisesRegex(RuntimeError, "workflow"):
+            observe([PR, runs(RUN, dict(RUN, path="optional.yml")), valid, PR])
+        with self.assertRaisesRegex(RuntimeError, "main"):
+            observe([dict(runs(PUSH), total_count=True), {"object": {"sha": TIP}},
+                     jobs(dict(JOB, head_sha=TIP))], None, [TIP])
 
     def test_stale_or_closed_pr_even_after_green_result(self):
         for pr in (dict(PR, head={"sha": TIP}), dict(PR, base={"ref": "release"}),

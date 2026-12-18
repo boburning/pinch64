@@ -174,9 +174,22 @@ def positive_id(value):
     return type(value) is int and value > 0
 
 
+def records(data, key, label):
+    """A repeated ID can conceal a missing run or job even when the count fits."""
+    items = data[key]
+    count = data["total_count"]
+    if (not isinstance(items, list) or type(count) is not int or count != len(items)
+            or not all(isinstance(item, dict) for item in items)):
+        raise RuntimeError(f"Incomplete or invalid {label}")
+    ids = [item.get("id") for item in items]
+    if not all(map(positive_id, ids)) or len(set(ids)) != count:
+        raise RuntimeError(f"Invalid or duplicate ID in {label}")
+    return items
+
+
 def run_url(run):
-    if not positive_id(run.get("id")) or not positive_id(run.get("run_attempt")):
-        raise RuntimeError("Invalid workflow run or attempt")
+    if not positive_id(run.get("run_attempt")):
+        raise RuntimeError("Invalid workflow attempt")
     return f"{WEB}/actions/runs/{run['id']}/attempts/{run['run_attempt']}"
 
 
@@ -193,9 +206,7 @@ def pr_run(api, number, sha, elapsed):
                    conditional=True)
     if data is None:
         return None
-    runs = data["workflow_runs"]
-    if len(runs) != data["total_count"]:
-        raise RuntimeError("Incomplete PR workflow list")
+    runs = records(data, "workflow_runs", "PR workflow list")
     current = [r for r in runs if r["head_sha"] == sha and r["event"] == "pull_request"
                and any(p["number"] == number and p["head"]["sha"] == sha
                        and p["base"]["ref"] == "main" for p in r["pull_requests"])]
@@ -237,8 +248,8 @@ def main_run(api, merges, sha, first):
                    conditional=True)
     if data is None:
         return sha, None
-    runs = data["workflow_runs"]
-    if len(runs) != data["total_count"] or len(runs) > 1:
+    runs = records(data, "workflow_runs", "main workflow list")
+    if len(runs) > 1:
         raise RuntimeError("Ambiguous main CI runs")
     if not runs:
         # A new push can cancel CI before its own run appears in the list.
@@ -271,22 +282,22 @@ def main_run(api, merges, sha, first):
 def required(api, run):
     attempt = run_url(run)
     jobs = api.get(f"actions/runs/{run['id']}/jobs?filter=latest")
-    checks = [j for j in jobs["jobs"] if j["name"] == "Required"]
-    if jobs["total_count"] != len(jobs["jobs"]) or len(checks) != 1:
+    items = records(jobs, "jobs", f"Required job list {attempt}")
+    checks = [j for j in items if j["name"] == "Required"]
+    if len(checks) != 1:
         raise RuntimeError(f"Missing or ambiguous Required job {attempt}")
     job = checks[0]
-    if (not all(positive_id(job.get(k)) for k in ("id", "run_id", "run_attempt"))
+    if (not positive_id(job.get("run_id")) or not positive_id(job.get("run_attempt"))
             or job["run_id"] != run["id"] or job["run_attempt"] != run["run_attempt"]
             or job["head_sha"] != run["head_sha"]
             or job["status"] != "completed" or job["conclusion"] != "success"):
         raise RuntimeError(f"Invalid, stale or unsuccessful Required job {attempt}")
+    # GitHub returns Actions job completion in UTC, e.g. 2026-12-18T18:49:03Z.
     stamp = job.get("completed_at")
     try:
-        if not isinstance(stamp, str) or stamp[10:11] != "T":
+        if datetime.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ").isoformat() + "Z" != stamp:
             raise ValueError
-        if datetime.fromisoformat(stamp.replace("Z", "+00:00")).tzinfo is None:
-            raise ValueError
-    except ValueError:
+    except (TypeError, ValueError):
         raise RuntimeError(f"Invalid Required completion time {attempt}") from None
     return job
 

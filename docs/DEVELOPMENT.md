@@ -1108,8 +1108,9 @@ python3 -I tools/ci/wait_for_ci.py --pr "$number" "$head"
 python3 -I tools/ci/wait_for_ci.py --main "$merge"
 ```
 
-The success output links the workflow attempt and its `Required` job with
-the tested commit and job completion time. For a group or a covering push,
+The success output links the workflow attempt and its `Required` job and
+gives the job completion time. The SHA identifies the PR head or the tested
+`main` push. PR jobs check out a merge commit. For a group or a covering push,
 `Covers main` lists the supplied squashes after the ancestry checks.
 Standard error records each switch the waiter observed, distinguishing a
 canceled attempt from a push with no run listed. It can skip intervening
