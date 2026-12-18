@@ -23,23 +23,22 @@
 //! when its wait ends, as for the stepped CPU. The replay machine has no SP
 //! memory, so a segment with such a load still ends in an exit mismatch.
 //!
-//! Replay uses a machine with only RDRAM and COP0. KSEG0 starts uncached
-//! but code can enable caching via Config. Replay places the first fetched
-//! version of each recorded code line in the range into RDRAM. Before
-//! each segment it copies every ROM buffer logged up to the segment's start
-//! from the image, takes the logged bytes past the image end, and then
-//! writes that segment's external bytes. A first
-//! segment and one after a departure take every register from the capture.
-//! After a call only caller-saved registers come from the capture, and the
-//! callee-saved ones (`s0`-`s7`, `gp`, `sp`, `fp`) must already match. After
-//! an exception every register except `k0` and `k1` must match. A mismatch
-//! is counted and the captured value is used. The replay then steps until
-//! the PC leaves the range or it has retired as many instructions as the
-//! capture did. A call or departure must then leave at the captured PC.
-//! The replay cannot take a captured exception, so it must stop where the
-//! CPU stood when it was taken: the PC that EPC (ErrorEPC for a cache
-//! error) saved, or the delay slot after a saved branch. The next segment
-//! then supplies the PC.
+//! Replay uses a machine with only RDRAM and COP0. KSEG0 starts uncached but
+//! code can enable caching via Config. Replay places the first fetched
+//! version of each recorded code line in the range into RDRAM. Before each
+//! segment it copies every ROM buffer logged up to the segment's start from
+//! the image, takes the logged bytes past the image end, and then writes
+//! that segment's external bytes. A first segment and one after a departure
+//! take every register from the capture. After a call only caller-saved
+//! registers come from the capture, and the callee-saved ones (`s0`-`s7`,
+//! `gp`, `sp`, `fp`) must already match. After an exception every register
+//! except `k0` and `k1` must match. A mismatch is counted and the captured
+//! value is used. The replay then steps until the PC leaves the range or it
+//! has retired as many instructions as the capture did. A call or departure
+//! must then leave at the captured PC. The replay cannot take a captured
+//! exception, so it must stop where the CPU stood when it was taken: the PC
+//! that EPC (ErrorEPC for a cache error) saved, or the delay slot after a
+//! saved branch. The next segment then supplies the PC.
 //!
 //! The result compares each word of a recorded fetched line whose store PC
 //! lies in the range with replay RDRAM just before the next segment after
