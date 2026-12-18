@@ -288,6 +288,7 @@ pub(crate) struct View {
     copy_failed: bool,
     fields: u64,
     guest_ticks: u64,
+    picture: u32,
     width: u32,
     height: u32,
     rgba: *const u8,
@@ -639,12 +640,45 @@ struct Output {
     save_copy: Option<Result<u32, ()>>,
     fields: u64,
     guest_ticks: u64,
+    /// Guest time when the current run began: open, restart or state load.
+    run_ticks: u64,
+    /// Whether a VI field has started since `run_ticks`.
+    pictured: bool,
     frame: Option<Frame>,
     frame_changed: bool,
     archive_labels: Vec<String>,
 }
 
+/// Whether the current run has started a picture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u32)]
+enum Picture {
+    /// A VI field started. A dark field still counts: the game owns its picture.
+    Shown,
+    /// No field yet, within [`NO_PICTURE_TICKS`]. This includes a slow first
+    /// step, such as cold compilation, which advances no guest time.
+    Starting,
+    /// No field after [`NO_PICTURE_TICKS`] of guest time.
+    Missing,
+}
+
+/// Guest time without a VI field before the player says no picture has
+/// started. Retail games measured on December 18, 2026 started their first
+/// field within 0.4–1.1 s of boot (#14), so this leaves a wide margin. It
+/// is guest time, so a slow host cannot reach it early.
+const NO_PICTURE_TICKS: u64 = 10 * pinch64_host::GUEST_TICKS_PER_SECOND;
+
 impl Output {
+    fn picture(&self) -> Picture {
+        if self.pictured {
+            Picture::Shown
+        } else if self.guest_ticks.saturating_sub(self.run_ticks) < NO_PICTURE_TICKS {
+            Picture::Starting
+        } else {
+            Picture::Missing
+        }
+    }
+
     fn reset_worker_run(&mut self) {
         self.worker_run = WorkerRun::default();
         self.work_budget = WorkBudget::default();
@@ -716,6 +750,8 @@ impl Output {
         self.reset_worker_run();
         self.native_cpu = NativeActivity::default();
         self.guest_ticks = session.machine().observe_cpu().time.ticks();
+        self.run_ticks = self.guest_ticks;
+        self.pictured = false;
         self.eeprom_activity = session.machine().eeprom_activity().unwrap_or_default();
         self.frame = None;
         self.frame_changed = true;
@@ -1561,6 +1597,7 @@ impl Player {
                     copy_failed: matches!(output.save_copy, Some(Err(()))),
                     fields: output.fields,
                     guest_ticks: output.guest_ticks,
+                    picture: output.picture() as u32,
                     width: frame.as_ref().map_or(0, |frame| frame.width),
                     height: frame.as_ref().map_or(0, |frame| frame.height),
                     rgba: frame
@@ -2313,6 +2350,7 @@ impl Active {
             }
             CartridgeField::Field => {
                 output.fields += 1;
+                output.pictured = true;
                 output.frame = frame;
                 output.frame_changed = true;
             }
@@ -3976,6 +4014,30 @@ mod tests {
             assert!(!player.request(Action::Restart));
             assert!(player.exchange.output.lock().unwrap().pending == pending);
         }
+    }
+
+    #[test]
+    fn picture_waits_on_guest_time_and_any_field_counts() {
+        let mut output = Output::default();
+        // A cold first step advances no guest time.
+        assert_eq!(output.picture(), Picture::Starting);
+        output.guest_ticks = NO_PICTURE_TICKS - 1;
+        assert_eq!(output.picture(), Picture::Starting);
+        output.guest_ticks = NO_PICTURE_TICKS;
+        assert_eq!(output.picture(), Picture::Missing);
+        // A late first field, even a dark one, ends the wait.
+        output.pictured = true;
+        assert_eq!(output.picture(), Picture::Shown);
+        // A later run measures from its own start, not from boot.
+        output.run_ticks = 5 * NO_PICTURE_TICKS;
+        output.guest_ticks = output.run_ticks + NO_PICTURE_TICKS - 1;
+        output.pictured = false;
+        assert_eq!(output.picture(), Picture::Starting);
+        output.guest_ticks += 1;
+        assert_eq!(output.picture(), Picture::Missing);
+        // A restored state can hold an earlier guest time than the last run.
+        output.guest_ticks = 0;
+        assert_eq!(output.picture(), Picture::Starting);
     }
 
     #[test]

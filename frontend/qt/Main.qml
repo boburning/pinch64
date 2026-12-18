@@ -1645,11 +1645,24 @@ ApplicationWindow {
         }
 
         Label {
+            objectName: "startupNote"
             anchors.centerIn: parent
-            visible: player.fields === 0 && !window.paused
-            text: qsTr("Starting game…")
+            width: Math.min(implicitWidth, parent.width - 48)
+            visible: player.picture !== PlayerModel.PictureShown && !window.paused
+            text: player.picture === PlayerModel.PictureMissing
+                ? qsTr("No picture after 10 seconds of game time. This file may not be a working N64 game, or it may need other hardware settings. Keep waiting, or pause and end the session to try another copy or change Game setup.")
+                : qsTr("Starting game…")
+            wrapMode: Text.Wrap
+            horizontalAlignment: Text.AlignHCenter
             color: "#f7ecdf"
             Accessible.role: Accessible.StaticText
+            // Announce only the note. A late field hides it without speech.
+            function announceMissing() {
+                if (visible && player.picture === PlayerModel.PictureMissing)
+                    Accessible.announce(text, Accessible.Polite)
+            }
+            onTextChanged: announceMissing()
+            onVisibleChanged: announceMissing()
         }
     }
 
