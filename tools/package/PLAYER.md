@@ -114,8 +114,8 @@ a working driver.
 
 The player loads Qt as ordinary shared libraries and plugins, so you can
 use your own Qt build in their place. `MANIFEST.json` lists the deployed
-files, and the release offers the unmodified Qt and ICU sources beside the
-packages.
+files. The release notes link to the release that offers the unmodified Qt
+and ICU sources.
 
 - **Linux.** The player finds Qt through its RUNPATH
   (`$ORIGIN:$ORIGIN/../lib`), so `bin/` is searched before `lib/`;

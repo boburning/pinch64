@@ -270,6 +270,10 @@ jobs:
           mapfile -t assets < <(sed -n 's|^release/||p' "$RUNNER_TEMP/assets.txt")
           mapfile -t sources < <(sed -n 's|^qt-sources/||p' "$RUNNER_TEMP/assets.txt")
           QT_TAG=$(cat "$RUNNER_TEMP/qt-sources-tag.txt")
+          if (( ${#assets[@]} != 7 || ${#sources[@]} < 2 )); then
+            echo "::error::Unexpected assembled assets (${#assets[@]} release, ${#sources[@]} Qt sources). Nothing was published."
+            exit 1
+          fi
           # Gate again: an issue labelled release-blocker during the build.
           blockers=$(gh api "repos/$REPOSITORY/issues?state=open&labels=release-blocker&per_page=100" \
             --jq '[.[] | select(.pull_request == null) | "#\(.number)"] | join(" ")')
@@ -279,16 +283,24 @@ jobs:
           fi
           # The players' Qt and ICU sources live in one release per Qt pin,
           # which every preview links to. Publish it the first time a pin
-          # ships; later, check that it still has the pinned archives. It is
-          # a pre-release so that it never becomes the latest release.
+          # ships; later, check that it still has exactly the pinned archives.
+          # Its tag includes a digest of the pins, so a changed pin gets a new
+          # release. It is a pre-release so it never becomes the latest.
           cd "$RUNNER_TEMP/release/qt-sources"
-          if gh api "repos/$REPOSITORY/releases/tags/$QT_TAG" > "$RUNNER_TEMP/qt-release.json" 2> /dev/null; then
-            python3 -I -B "$GITHUB_WORKSPACE/tools/package/release.py" check-qt-sources \
-              "$RUNNER_TEMP/qt-release.json" .
-          else
-            gh release create "$QT_TAG" --repo "$REPOSITORY" --target "$COMMIT" --prerelease --latest=false \
+          if error=$(gh api "repos/$REPOSITORY/releases/tags/$QT_TAG" 2>&1 > "$RUNNER_TEMP/qt-release.json"); then
+            if ! python3 -I -B "$GITHUB_WORKSPACE/tools/package/release.py" check-qt-sources \
+              "$RUNNER_TEMP/qt-release.json" .; then
+              echo "::error::Release $QT_TAG does not hold exactly the pinned Qt and ICU sources. Nothing was published."
+              echo "No release: $QT_TAG does not hold exactly the pinned Qt and ICU sources." >> "$GITHUB_STEP_SUMMARY"
+              exit 1
+            fi
+          elif [[ $error == *"HTTP 404"* ]]; then
+            gh release create "$QT_TAG" --repo "$REPOSITORY" --target "$COMMIT" --prerelease \
               --title "Qt and ICU sources for the Pinch64 players ($QT_TAG)" --notes-file NOTES.md "${sources[@]}"
             echo "Published [$QT_TAG](https://github.com/$REPOSITORY/releases/tag/$QT_TAG)." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "::error::Could not look up release $QT_TAG: $error. Nothing was published."
+            exit 1
           fi
           resolves() {
             # The commits API peels an annotated tag to its commit.

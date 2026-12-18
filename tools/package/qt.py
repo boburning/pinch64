@@ -334,7 +334,8 @@ def notices(work, sdk, info, env, qt_sources=None):
         "also describe components that may be absent from the installed player.",
         "PLAYER.md explains how to replace the Qt libraries. A release that",
         "distributes this package also offers the corresponding Pinch64 source",
-        "and links to the release that offers the Qt and ICU sources above.",
+        "and links to the release that offers the Qt sources above"
+        + (" and ICU's." if not WINDOWS else "."),
         "See docs/DEPENDENCIES.md in the source.",
     ]
     put("THIRD_PARTY.md", ("\n".join(rows) + "\n").encode())

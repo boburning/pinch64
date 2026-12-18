@@ -171,12 +171,12 @@ class Assemble(unittest.TestCase):
             self.assertIn("Which download do I need?", text)
             for name in names[:4]:
                 self.assertIn(f"`{name}`", text)
-            self.assertIn("/releases/tag/qt-sources-6.12.1", text)
+            self.assertIn(f"/releases/tag/{release.qt_sources_tag()}", text)
             self.assertNotIn("everywhere-src", text)
-            self.assertEqual([path.name for path in sources], list(self.pinned) + ["SHA256SUMS"])
+            self.assertEqual([path.name for path in sources], sorted(self.pinned) + ["SHA256SUMS"])
             self.assertTrue(all(path.parent == out / "qt-sources" for path in sources))
             qt_sums = (out / "qt-sources/SHA256SUMS").read_text(encoding="utf-8").splitlines()
-            self.assertEqual(qt_sums, [f"{digest}  {name}" for name, digest in self.pinned.items()])
+            self.assertEqual(qt_sums, [f"{self.pinned[name]}  {name}" for name in sorted(self.pinned)])
             self.assertTrue((out / "qt-sources/NOTES.md").is_file())
 
     def test_the_symbols_merge_into_one_reproducible_archive(self):
@@ -193,8 +193,21 @@ class Assemble(unittest.TestCase):
                 self.assertEqual(merged.read("windows-x64/SYMBOLS.json"), b"windows")
                 self.assertEqual(merged.getinfo("linux-x64/key/core.debug").date_time, (2026, 12, 18, 12, 3, 48))
 
-    def test_the_qt_sources_tag_follows_the_qt_pin(self):
-        self.assertEqual(release.qt_sources_tag(), "qt-sources-6.12.1")
+    def test_the_qt_sources_tag_changes_with_any_pin_but_not_their_order(self):
+        with mock.patch.object(release, "qt_source_names", ORIGINAL):
+            real = release.qt_sources_tag()
+        self.assertRegex(real, r"^qt-sources-6\.12\.1-[0-9a-f]{8}$")
+        self.pinned = {"qtbase.tar.xz": "1" * 64, "icu.tgz": "2" * 64}
+        tag = release.qt_sources_tag()
+        self.pinned = {"icu.tgz": "2" * 64, "qtbase.tar.xz": "1" * 64}
+        self.assertEqual(release.qt_sources_tag(), tag)
+        for changed in (
+            {"icu.tgz": "3" * 64, "qtbase.tar.xz": "1" * 64},
+            {"icu.tgz": "2" * 64, "qtbase.tar.xz": "1" * 64, "qtsvg.tar.xz": "4" * 64},
+        ):
+            self.pinned = changed
+            self.assertNotEqual(release.qt_sources_tag(), tag)
+            self.assertTrue(release.qt_sources_tag().startswith("qt-sources-6.12.1-"))
 
     def test_a_published_qt_sources_release_must_hold_the_pinned_files(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -217,7 +230,7 @@ class Assemble(unittest.TestCase):
             for changes, error in (
                 ({"icu4c-73_2-src.tgz": {"digest": "sha256:" + "0" * 64}}, "icu4c-73_2-src.tgz in release"),
                 ({"icu4c-73_2-src.tgz": {"size": 1, "digest": None}}, "icu4c-73_2-src.tgz in release"),
-                ({"icu4c-73_2-src.tgz": {"state": "starter"}}, "not the pinned"),
+                ({"icu4c-73_2-src.tgz": {"state": "open"}}, "not the pinned"),
             ):
                 with self.subTest(changes=changes), self.assertRaisesRegex(release.Failure, error):
                     release.check_qt_sources(published(**changes), folder)
@@ -243,7 +256,7 @@ class Assemble(unittest.TestCase):
             ).stdout.splitlines()
             self.assertEqual(out[0], "release/Pinch64-0.1.0-preview.4-Windows-x64.zip")
             self.assertEqual(out[6], "release/SHA256SUMS")
-            self.assertEqual(out[7:], [f"qt-sources/{name}" for name in self.pinned] + ["qt-sources/SHA256SUMS"])
+            self.assertEqual(out[7:], [f"qt-sources/{name}" for name in sorted(self.pinned)] + ["qt-sources/SHA256SUMS"])
 
     def test_a_changed_qt_source_fails(self):
         c12 = A[:12]

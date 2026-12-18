@@ -14,7 +14,7 @@ names into `OUT/release`, merges the core symbols into one archive, puts the
 pinned Qt and ICU sources into `OUT/qt-sources`, writes SHA256SUMS and notes
 in each, and prints the asset paths relative to OUT. `qt-sources-tag` prints
 the tag of the release that holds the Qt and ICU sources, and
-`check-qt-sources` checks that a published one holds them. See README.md.
+`check-qt-sources` checks that a published one holds exactly them. See README.md.
 
 Usage:
   release.py plan --event EVENT --ref REF --commit SHA [--tags FILE] [--cargo-toml FILE]
@@ -136,11 +136,24 @@ def qt_source_names():
 
 
 def qt_sources_tag():
-    """The tag of the release that holds the Qt and ICU sources, one per Qt pin."""
+    """The tag of the release that holds the pinned Qt and ICU sources.
+
+    It names the Qt version and a digest of every pinned archive's name and
+    SHA-256, so any change to the pins, ICU and the module list included,
+    gets a new release and never changes one that earlier releases link to.
+    """
     from qt import QT_SOURCES
 
     (version, _), = QT_SOURCES.items()
-    return f"qt-sources-{version}"
+    pins = "".join(f"{name} {digest}\n" for name, digest in sorted(qt_source_names().items()))
+    return f"qt-sources-{version}-{hashlib.sha256(pins.encode()).hexdigest()[:8]}"
+
+
+def qt_version():
+    from qt import QT_SOURCES
+
+    (version, _), = QT_SOURCES.items()
+    return version
 
 
 def asset_names(c12):
@@ -215,7 +228,7 @@ def notes(tag, commit):
 | --- | --- |
 | Windows (64-bit) | `Pinch64-{v}-Windows-x64.zip` |
 | Linux (64-bit) | `Pinch64-{v}-Linux-x64.tar.gz` |
-| RetroArch or another libretro frontend | `Pinch64-RetroArch-core-{v}-Windows-x64.zip` or `Pinch64-RetroArch-core-{v}-Linux-x64.zip` |
+| RetroArch or another libretro frontend, with its video driver set to Vulkan | `Pinch64-RetroArch-core-{v}-Windows-x64.zip` or `Pinch64-RetroArch-core-{v}-Linux-x64.zip` |
 
 You need a graphics driver with Vulkan 1.1 and your own legally obtained games. Pinch64 needs no BIOS.
 
@@ -230,8 +243,8 @@ The other files are for developers. You don't need them to play.
 - `Pinch64-{v}-source.tar.gz`: the corresponding source, including vendored crates and the paraLLEl-RDP export. To rebuild a core, follow `SOURCE.md` inside it; for Windows see [the packaging guide]({REPOSITORY}/blob/{commit}/tools/package/README.md). Cores rebuild byte-identically on the same platform and toolchain, and players with the same Qt SDK and compiler; the release checked this with a second build of each.
 - `Pinch64-{v}-debug-symbols.zip`: debug symbols of both cores for crash reports, in `linux-x64/` and `windows-x64/`, matched to each core by build ID or link stamp.
 - Every package includes its licenses, notices and an SBOM. The Windows player also includes the Microsoft Visual C++ runtime installer.
-- The players use Qt 6.12.1 and ICU. Their unmodified upstream sources are in the [{qt_sources_tag()} release]({qt}). To use your own Qt libraries, see "Replace the Qt libraries" in `PLAYER.md` inside the player package.
-- To check the downloads, put them in one folder and run `sha256sum -c --ignore-missing SHA256SUMS`.
+- The players use Qt {qt_version()}, and the Linux player also ICU. Their unmodified upstream sources are in the [{qt_sources_tag()} release]({qt}). To use your own Qt libraries, see "Replace the Qt libraries" in `PLAYER.md` inside the player package.
+- To check a download against `SHA256SUMS`, run `sha256sum -c --ignore-missing SHA256SUMS` beside it on Linux, or compare `Get-FileHash FILE` in PowerShell.
 """
 
 
@@ -288,7 +301,7 @@ def assemble(commit, tag, out, inputs):
     merge_symbols([(chosen[built.format(c12=c12)], folder) for built, folder in SYMBOLS], symbols)
     copied.append(symbols)
     sources = []
-    for name in qt_source_names():
+    for name in sorted(qt_source_names()):
         target = qt_dir / name
         target.write_bytes(chosen[name].read_bytes())
         sources.append(target)
