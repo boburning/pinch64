@@ -23,7 +23,7 @@ ordered unique SHA-256 values of complete normalized images. There are no
 aliases, revision groups or save assignments. Add a key only with a
 reproducible boot comparison, an unspecified memory declaration and a cleared
 source record here. Keep disputed facts out of the table.
-Content SHA-256 `5521cc354341140a080033c64e689051e6dd6f6eb5cd65666f1b0a9fe1dde158`.
+Content SHA-256 `2080482d973c0f97e6637e266678dd40470c727f70ff8242fb44fd8bba5e8edc`.
 
 ### VoidStrider64 v0.6a
 
@@ -57,6 +57,29 @@ Content SHA-256 `5521cc354341140a080033c64e689051e6dd6f6eb5cd65666f1b0a9fe1dde15
   independently identify this boot requirement.
 - **Rights.** Only Pinch64's measurement and computed identity are included.
   No game data or third-party database entries are bundled.
+
+### Majora's Mask, US retail
+
+- **Identity.** NZSE revision 0, 33,554,432 bytes, normalized SHA-256
+  `efb1365b3ae362604514c0f9a1a2d11f5dc8688ba5be660a37debf5e3be43f2b`.
+  CIC 6105/7105, NTSC, FlashRAM, memory unspecified in the header. The
+  privately held image's MD5 equals the matching project's
+  [US compressed retail checksum](https://github.com/zeldaret/mm/blob/c632c7afa7c1501e44cff42e5f45f8ef14d40b69/baseroms/n64-us/checksum-compressed.md5).
+  Use a lawful local copy.
+- **Boot requirement.** [Pinch64 observation](https://github.com/boburning/pinch64/issues/34#issuecomment-7824604875)
+  on cd84553e. Run `pinch64 cartridge run --render --fields 300 --scanout base.ppm IMAGE`,
+  then repeat with `--expansion-pak` and another output path. Inspect the
+  frames. The 4 MiB guest shows the game's own "N64 Expansion Pak not
+  installed" screen. The 8 MiB guest shows the title intro. The linked
+  observation also records that the 8 MiB guest creates a file on FlashRAM,
+  reaches player control in the Lost Woods and offers the saved file (File 1,
+  three hearts) after a cold reload. Nintendo's
+  [Japanese product page](https://www.nintendo.co.jp/n01/n64/software/nus_p_nzsj/normal/index.html)
+  states the same requirement for the Japanese release. It is not evidence
+  for this revision. This fact covers boot of this revision only. Optional
+  rumble needs separate evidence.
+- **Rights.** Only Pinch64's measurement and computed identity are included.
+  No game data, captures or third-party database entries are bundled.
 
 ## Controller accessory recommendations
 
@@ -353,7 +376,7 @@ SHA-256 and protocol/game observations before enabling a shipped default.
 | Workload | Evidence and expected scope |
 | --- | --- |
 | Cruis'n USA, US v1.0 | The GoodN64 and No-Intro z64 identities agree for US v1.0. Mupen and ares record 4 Kbit cartridge EEPROM and Controller Pak capability. Joey64's US v1.0 test targets the failure with a Rumble Pak, and its follow-up records the Controller Pak save notice and race. Exercise Auto selecting Controller Pak on the evidenced save path, with cartridge EEPROM still present. Determine which progress belongs to each medium by cold reload before recording the mode. Europe and the other US revisions have separate DAT rows. [Mupen data](https://github.com/mupen64plus/mupen64plus-core/blob/eb403312affbf1e17ad3338367e9a998b2dc90a0/data/mupen64plus.ini#L3198-L3260) · [Joey64 finding](https://github.com/JoeysRetroHandhelds/Joey64/blob/fab37cc9e386797db19f2d62d8068ca1ec3df150/gamedb/games.json#L40-L49) |
-| Majora's Mask, US v1.0 and Japanese retail | Nintendo's Japanese product page explicitly requires the Expansion Pak and lists Rumble Pak support. The US v1.0 matching project has its own FlashRAM and rumble code, and the Mupen US row specifies both. Qualify 8 MiB at boot with FlashRAM and optional rumble separately. Haptics availability cannot satisfy or change the memory requirement. Match each regional revision and avoid carrying the profile over to demos, ports or conversions on the name alone. [Nintendo Japan](https://www.nintendo.co.jp/n01/n64/software/nus_p_nzsj/normal/index.html) · [US v1.0 source](https://github.com/zeldaret/mm/tree/c632c7afa7c1501e44cff42e5f45f8ef14d40b69) · [US DB row](https://github.com/mupen64plus/mupen64plus-core/blob/eb403312affbf1e17ad3338367e9a998b2dc90a0/data/mupen64plus.ini#L7940-L7947) |
+| Majora's Mask, US v1.0 and Japanese retail | Nintendo's Japanese product page explicitly requires the Expansion Pak and lists Rumble Pak support. The US v1.0 matching project has its own FlashRAM and rumble code, and the Mupen US row specifies both. US v1.0 is NZSE revision 0, and its 8 MiB boot is [recorded](#majoras-mask-us-retail). Japanese 8 MiB boot and optional rumble remain to qualify. Haptics availability cannot satisfy or change the memory requirement. Match each regional revision and avoid carrying the profile over to demos, ports or conversions on the name alone. [Nintendo Japan](https://www.nintendo.co.jp/n01/n64/software/nus_p_nzsj/normal/index.html) · [US v1.0 source](https://github.com/zeldaret/mm/tree/c632c7afa7c1501e44cff42e5f45f8ef14d40b69) · [US DB row](https://github.com/mupen64plus/mupen64plus-core/blob/eb403312affbf1e17ad3338367e9a998b2dc90a0/data/mupen64plus.ini#L7940-L7947) |
 | Super Mario 64 and Wave Race 64, initial Japanese releases and Japanese Shindou reissues | Super Mario 64 matching source builds rumble for Shindou and a separate iQue path, while the original JP/US/EU cartridge builds lack it. DAT identifies Shindou as Japan Rev 3 for Mario and Rev 2 for Wave Race. Mupen marks both respective Shindou revisions, and ares uses distinct region/revision conditions. Nintendo's original Wave Race page describes Controller Pak use for transferable tuning and records. Keep the Wave Race save and rumble choices independent and verify the Shindou saving mode before choosing a default. The Mario Shindou default is [recorded above](#super-mario-64-japan-revision-3-shindou-edition). [Mario source](https://github.com/n64decomp/sm64/blob/9921382a68bb0c865e5e45eb594d9c64db59b1af/include/config.h#L34-L35) · [Wave Race original](https://www.nintendo.co.jp/n01/n64/software/nus_p_nwrj/index.html) · [Wave Race rows](https://github.com/mupen64plus/mupen64plus-core/blob/eb403312affbf1e17ad3338367e9a998b2dc90a0/data/mupen64plus.ini#L17443-L17482) |
 | Diddy Kong Racing and Top Gear Rally | The Diddy Kong Racing matching US v1.0 project shows menus that prompt to insert a Controller Pak or replace it with a Rumble Pak before returning to play. Use a prompt-to-manual-swap case with a save sentinel and the correct slot status. Mupen's Top Gear Rally US row lists both Paks and no cartridge save. Qualify its memory card progress before optional rumble, and verify other-region boards separately. An automatic hint can surface a documented expected swap. The game's accessory query alone cannot authorize it. [Diddy Kong Racing post-race menu](https://github.com/DavidSM64/Diddy-Kong-Racing/blob/a5eb080fa8f91b97d6f6495e0549ef7121ae7496/src/menu.c#L10802-L10836) · [Top Gear Rally US row](https://github.com/mupen64plus/mupen64plus-core/blob/eb403312affbf1e17ad3338367e9a998b2dc90a0/data/mupen64plus.ini#L16134-L16140) · [Nintendo SDK Pak insertion and error semantics](https://jrra.zone/n64/doc/n64man/os/osPfsInitPak.htm) |
 | Pokémon Stadium US v1.0 and Pokémon Stadium 2 US | Use rental/base scenarios separately from GB cartridge operations. Mupen identifies Transfer Pak and FlashRAM for the named US releases. Joey64's traces report Transfer Pak probes and no motor writes in the tested boot, Pak check and mini-game scopes. Nintendo64EVER lists Stadium as Rumble compatible. Keep the broader rumble claim unresolved without a matching use case and stronger evidence. Test compatible GB ROM/save selection, an empty Pak, wrong version/language and independent pairs only in M6-07's qualified scope. [US rows](https://github.com/mupen64plus/mupen64plus-core/blob/eb403312affbf1e17ad3338367e9a998b2dc90a0/data/mupen64plus.ini#L12523-L12622) · [Joey64 observations](https://github.com/JoeysRetroHandhelds/Joey64/blob/fab37cc9e386797db19f2d62d8068ca1ec3df150/gamedb/games.json#L469-L484) |
