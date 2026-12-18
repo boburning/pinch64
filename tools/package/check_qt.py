@@ -3,7 +3,8 @@
 """Check a built Qt player package for release, and optionally boot a guest.
 
 The check reads the archive's MANIFEST.json and requires the license notices,
-the SBOM and, on Windows, the Microsoft Visual C++ runtime installer, with no
+the SBOM and, on Windows, the Microsoft Visual C++ runtime DLLs beside the
+player, with no
 missing license text. `--boot` (Linux, in an X session with a Vulkan device)
 extracts the package, opens the boot guest of check_libretro.py in the
 packaged player with a fresh profile, and requires the guest's saved word in
@@ -30,7 +31,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from check_libretro import IPL3, SAVED, boot_image  # noqa: E402
 
 REQUIRED = ("LICENSE", "THIRD_PARTY.md", "SBOM.cdx.json", "licenses/Qt/NOTICES.md")
-WINDOWS_RUNTIME = "bin/vc_redist.x64.exe"
+# The Visual C++ runtime DLLs the Windows player loads from its own folder.
+WINDOWS_RUNTIME = ("vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll")
 
 
 class Failure(Exception):
@@ -47,7 +49,7 @@ def manifest_of(package):
 
 def check(manifest, windows):
     files = manifest.get("files", {})
-    required = REQUIRED + ((WINDOWS_RUNTIME,) if windows else ())
+    required = REQUIRED + (WINDOWS_RUNTIME if windows else ())
     missing = [name for name in required if name not in files]
     if missing:
         raise Failure("package lacks " + ", ".join(missing))

@@ -4,24 +4,34 @@ This is a preview or test build. Keep it separate from an existing
 installation, and back up your profile before trying another version.
 Compatibility, speed and sound depend on the game and computer.
 
-## Start with a fresh profile
+## Start
 
-1. Check the archive's SHA-256 against the digest from your trusted source.
-   Extract the entire archive into a new directory. Leave the libraries,
-   plugins and QML files with the player. On Linux, use `tar -xzf` so links
-   and execute permissions survive.
-2. Install your GPU vendor's Vulkan driver and the system Vulkan loader.
-   On Linux, use an X11 or XWayland desktop with OpenGL and the XCB
-   libraries. See [startup help](#if-home-does-not-open) for missing files.
-   A window opening alone does not establish that the game renderer works.
-3. Open a terminal in the extracted directory and run the command for your
-   system. Pick a **new, writable** profile path outside the installation.
-   Keep that path for your next launch.
+1. Extract the whole archive into a new folder. On Windows, right-click it
+   and choose **Extract All**. On Linux, use `tar -xzf` so links and execute
+   permissions survive. Keep all the files together.
+2. Install your GPU vendor's graphics driver with Vulkan. On Linux, also
+   install the system Vulkan loader and use an X11 or XWayland desktop with
+   OpenGL and the XCB libraries. See [startup help](#if-home-does-not-open)
+   for missing files.
+3. Start the player.
+   - **Windows:** double-click `pinch64.exe` in the extracted folder, not
+     inside the zip window. Previews are not code-signed. If Windows
+     SmartScreen says it protected your PC, choose **More info**, then
+     **Run anyway**. Smart App Control, where it is on, can block unsigned
+     apps without that choice.
+   - **Linux:** open a terminal in the extracted folder and run `./bin/pinch64`.
 
-Windows PowerShell
+The player keeps saves and settings in your normal application data folder.
+If you started an earlier preview with `--profile`, your saves are in that
+folder, and a plain double-click will not show them. Keep starting the player
+from a terminal with the same `--profile` path, as below. To try a preview
+without touching your progress, start it with a separate, writable profile
+folder and keep using that path:
+
+Windows PowerShell, in the extracted folder
 
 ```powershell
-.\bin\pinch64.exe --profile "$HOME\Pinch64 test"
+.\pinch64.exe --profile "$HOME\Pinch64 test"
 ```
 
 Linux
@@ -30,8 +40,9 @@ Linux
 ./bin/pinch64 --profile "$HOME/Pinch64 test"
 ```
 
-Omitting `--profile` uses the normal application data directory, which may
-already contain your progress.
+To check a download first, compare the archive's SHA-256 with the release's
+`SHA256SUMS`. A window opening alone does not establish that the game
+renderer works.
 
 ## Play and return
 
@@ -70,16 +81,11 @@ Keep games, saves and private logs local.
 
 ### Windows x64
 
-If Windows reports a missing `VCRUNTIME140.dll`, `VCRUNTIME140_1.dll` or
-`MSVCP140.dll`, the player needs the Microsoft Visual C++ x64 Redistributable.
-Look for `bin/vc_redist.x64.exe` in `MANIFEST.json`. If included, open
-the installer's **Properties → Digital Signatures** and check
-for a valid Microsoft signature. With permission to change this PC, run
-the installer and retry the same launch command.
-If the installer is missing or you cannot verify it, ask your administrator
-for the runtime. Never download individual DLLs.
-
-For a missing Qt DLL, extract the complete archive again into a new folder.
+The player includes the Microsoft Visual C++ runtime DLLs it needs, such as
+`vcruntime140.dll` and `msvcp140.dll`, beside `pinch64.exe`. If Windows
+reports one of them or a Qt DLL missing, the archive was not fully extracted:
+extract the complete archive again into a new folder. Never download
+individual DLLs.
 
 ### Linux
 
@@ -124,9 +130,9 @@ and ICU sources.
   `plugins/` and QML modules from `qml/`. Replace a library such as
   `lib/libQt6Core.so.6.12.1`, keeping its `.so.6` link, or the matching
   plugin or QML module.
-- **Windows.** Qt's DLLs sit beside `bin/pinch64.exe`, which Windows searches
-  first. `bin/qt.conf` likewise points Qt at `plugins/` and `qml/` in the
-  package root. Replace `bin/Qt6Core.dll` and the others in place.
+- **Windows.** Qt's DLLs sit beside `pinch64.exe` at the top of the package,
+  which Windows searches first. `qt.conf` there points Qt at `plugins/` and
+  `qml/`. Replace `Qt6Core.dll` and the others in place.
 
 A replacement must be a Qt 6.12.1 build with the same modules, such as a
 modified build of the published sources, because the player's compiled QML

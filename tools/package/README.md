@@ -14,7 +14,10 @@ Cargo home and build. Use the open source Qt 6.12.1 SDK for the target
 compiler. The [Linux](../../.github/workflows/qt-player.yml) and
 [Windows](../../.github/workflows/windows-qt.yml) jobs pin their SDK archives
 by SHA-256. On Linux include ICU. Use an x64 Visual Studio Developer prompt
-for Windows with MSVC 14.44 and the Windows SDK.
+for Windows with MSVC 14.44, its C++ redistributable and the Windows SDK; the
+player's Visual C++ runtime DLLs come from the newest redistributable folder
+beside `%VCToolsRedistDir%` with the toolset's CRT, `Microsoft.VC143.CRT` for
+14.44.
 
 From the checkout with `QtSdk` set to the SDK prefix, run on x86-64 Linux
 
@@ -61,12 +64,16 @@ and the Rust standard library as for the [libretro core](#libretro-core).
 It also lists the deployed Qt modules (Qt's translations too where
 deployed), with their release tag and source archive and the commit the
 SDK's SPDX document records, and
-ICU on Linux or the Microsoft redistributables windeployqt adds on Windows.
+ICU on Linux or, on Windows, the Microsoft redistributables windeployqt adds
+and the Visual C++ runtime DLLs CMake's `InstallRequiredSystemLibraries`
+installs beside the player.
 A Qt module's license expression covers Qt's own code; the SDK's SPDX
 document, copied to `qt-sbom/`, lists the third-party code each module
 bundles. `THIRD_PARTY.md` names the same Qt sources. The command fails if
-the SDK lacks those SPDX documents, or if a shared library in `bin/` on
-Windows or `lib/` on Linux is not a Qt, ICU (Linux) or known Microsoft file.
+the SDK lacks those SPDX documents, or if a shared library at the package's
+top on Windows or in `lib/` on Linux is not a Qt, ICU (Linux) or known
+Microsoft file. The Windows package keeps `pinch64.exe`, its DLLs and
+`qt.conf` at the top, so it starts with a double-click; Linux keeps `bin/`.
 `qt-sbom/` also holds the SDK's `config_<module>.opt` and `.summary` files,
 where the SDK has them, which record how Qt configured its binaries.
 
@@ -250,7 +257,8 @@ the host, because without one the core delivers no VI picture.
 
 `check_qt.py PACKAGE` checks a player package for release: its manifest must
 list the license notices and SBOM, with no license text missing, and a Windows
-package must include `bin/vc_redist.x64.exe`. With `--boot`, on Linux in an X
+package must include `vcruntime140.dll`, `vcruntime140_1.dll` and
+`msvcp140.dll` beside `pinch64.exe`. With `--boot`, on Linux in an X
 session with `xwd` and a Vulkan device, it extracts the package and opens the
 `--boot` guest above in the packaged player with a fresh profile. The guest's
 saved word must reach the player's save file, its red picture must cover part

@@ -1,6 +1,13 @@
 cmake_minimum_required(VERSION 3.24)
 project(Pinch64 LANGUAGES CXX)
 
+if(WIN32)
+    # The Windows player, its DLLs and qt.conf sit at the top of the install,
+    # so the extracted package starts with a double-click. Qt reads this
+    # before it is found.
+    set(CMAKE_INSTALL_BINDIR "." CACHE PATH "Executables and DLLs")
+endif()
+
 find_package(Qt6 6.12.1 REQUIRED COMPONENTS Quick QuickControls2 Widgets)
 find_program(CARGO cargo REQUIRED)
 find_program(RUSTC rustc REQUIRED)
@@ -135,5 +142,13 @@ if(PINCH64_QT_TESTS)
 endif()
 
 install(TARGETS pinch64 RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
-qt_generate_deploy_qml_app_script(TARGET pinch64 OUTPUT_SCRIPT deploy_qml)
+if(MSVC)
+    # Install the Visual C++ runtime DLLs beside the player instead of
+    # windeployqt's vc_redist installer, so it runs without installing it.
+    set(CMAKE_INSTALL_SYSTEM_RUNTIME_DESTINATION "${CMAKE_INSTALL_BINDIR}")
+    include(InstallRequiredSystemLibraries)
+    qt_generate_deploy_qml_app_script(TARGET pinch64 OUTPUT_SCRIPT deploy_qml NO_COMPILER_RUNTIME)
+else()
+    qt_generate_deploy_qml_app_script(TARGET pinch64 OUTPUT_SCRIPT deploy_qml)
+endif()
 install(SCRIPT "${deploy_qml}")

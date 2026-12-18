@@ -1304,7 +1304,8 @@ name, such as `Pinch64-0.1.0-preview.4-Windows-x64.zip`, so players can pick
 theirs without knowing build targets. Each release has:
 - `Pinch64-<v>-Windows-x64.zip` and `Pinch64-<v>-Linux-x64.tar.gz`, the
   player packages built by the reusable `qt-player.yml` and `windows-qt.yml`;
-  the Windows player includes the Microsoft Visual C++ runtime installer
+  the Windows player has `pinch64.exe`, its DLLs and the Microsoft Visual
+  C++ runtime DLLs at the top, so it starts with a double-click
 - `Pinch64-RetroArch-core-<v>-Windows-x64.zip` and `-Linux-x64.zip`, the
   libretro core packages
 - `Pinch64-<v>-source.tar.gz`, the Linux build's corresponding source archive
@@ -1362,12 +1363,13 @@ exact commit:
   checks the save only.
 - Each player package passes `qt.py`'s archive check and `check_qt.py`: the
   notices and SBOM are present, no license text is missing, and the Windows
-  player has the runtime installer. Linux passes the player's offscreen
+  player has the Visual C++ runtime DLLs beside it. Linux passes the player's offscreen
   workflow tests and Windows passes four selected cases.
 - The extracted Linux player opens the same guest with a fresh profile under
   Xvfb. Its save file must hold the saved word, the red picture must be on
   screen, and the player must close cleanly. The Windows player opens and
-  closes Home outside the SDK, since its runner has no Vulkan device.
+  closes Home outside the SDK, since its runner has no Vulkan device, and must
+  load Qt and the Visual C++ runtime from the package.
 
 **Failure.** A failed gate leaves a red run with a summary and creates no tag.
 Publish creates the tag through the API before it uploads anything, so a tag

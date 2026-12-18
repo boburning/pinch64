@@ -24,6 +24,7 @@ on:
       - "tools/package/libretro.py"
       - "tools/package/package_inputs.py"
       - "tools/package/PLAYER.md"
+      - "frontend/qt/CMakeLists.txt"
 
 permissions:
   contents: read
@@ -117,7 +118,7 @@ jobs:
           Rename-Item -LiteralPath player\stage -NewName stage-away
           $stage = "$env:RUNNER_TEMP\Pinch64 stage"
           Move-Item -LiteralPath player\unpacked -Destination $stage
-          $player = Start-Process "$stage\bin\pinch64.exe" -ArgumentList '--profile isolated' -PassThru
+          $player = Start-Process "$stage\pinch64.exe" -ArgumentList '--profile isolated' -PassThru
           try {
             $timer = [Diagnostics.Stopwatch]::StartNew()
             while ($player.MainWindowTitle -cne 'Pinch64') {
@@ -126,7 +127,8 @@ jobs:
               Start-Sleep -Milliseconds 200
               $player.Refresh()
             }
-            foreach ($name in 'Qt6Core.dll', 'Qt6Quick.dll', 'qwindows.dll') {
+            # The Visual C++ runtime must load from the package, not the system.
+            foreach ($name in 'Qt6Core.dll', 'Qt6Quick.dll', 'qwindows.dll', 'vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140.dll') {
               $path = ($player.Modules | Where-Object ModuleName -eq $name).FileName
               if (!$path -or !$path.StartsWith("$stage\", [StringComparison]::OrdinalIgnoreCase)) {
                 throw "Expected installed $name, got '$path'"

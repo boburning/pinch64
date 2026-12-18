@@ -33,7 +33,9 @@ from package_inputs import (
 
 WINDOWS = sys.platform == "win32"
 TARGET = "x86_64-pc-windows-msvc" if WINDOWS else "x86_64-unknown-linux-gnu"
-PLAYER = "bin/pinch64.exe" if WINDOWS else "bin/pinch64"
+PLAYER = "pinch64.exe" if WINDOWS else "bin/pinch64"
+# The folder that holds the player, its qt.conf and, on Windows, its DLLs.
+BIN = "" if WINDOWS else "bin/"
 RENDERER = "third_party/parallel-rdp-standalone"
 REPO = Path(__file__).resolve().parents[2]
 QT_MODULES = ("qtbase", "qtdeclarative", "qtsvg")
@@ -66,7 +68,13 @@ ACKNOWLEDGEMENTS = {
     "Imlib2": "This software uses code from Imlib2 (Qt's smooth scaling algorithm).",
 }
 # Microsoft files windeployqt places beside the Windows player.
-MICROSOFT_FILES = ("d3dcompiler_47.dll", "dxcompiler.dll", "dxil.dll", "vc_redist.x64.exe")
+MICROSOFT_FILES = ("d3dcompiler_47.dll", "dxcompiler.dll", "dxil.dll")
+# The Visual C++ runtime DLLs CMake's InstallRequiredSystemLibraries places
+# beside it, and the two the player itself needs.
+MSVC_RUNTIME = re.compile(
+    r"(msvcp140(_1|_2|_atomic_wait|_codecvt_ids)?|vcruntime140(_1)?|concrt140)\.dll", re.IGNORECASE
+)
+MSVC_REQUIRED = ("vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll")
 
 
 def sha256(path):
@@ -78,6 +86,42 @@ def export(repo, revision, dest):
     data = subprocess.check_output(["git", "archive", "--format=tar", revision], cwd=repo)
     dest.mkdir(exist_ok=True)
     subprocess.run(["tar", "-xf", "-"], cwd=dest, input=data, check=True)
+
+
+def msvc_redist(environ):
+    """The newest Visual C++ redistributable folder with the CRT of the
+    developer shell's toolset family, such as Microsoft.VC143.CRT for MSVC
+    14.44, and at least the toolset's minor version. A newer Visual Studio's
+    default redistributable (VCToolsRedistDir) can hold only a later family,
+    so look beside it."""
+    tools = re.fullmatch(r"14\.((\d)\d*)\.\d+\\?", environ.get("VCToolsVersion", ""))
+    redist = environ.get("VCToolsRedistDir", "").rstrip("\\/")
+    if not tools or not redist:
+        raise Failure(
+            f"VCToolsVersion ({environ.get('VCToolsVersion')!r}) or VCToolsRedistDir is unset: use"
+            " a Visual Studio x64 developer shell with the MSVC 14.44 tools and the C++"
+            " redistributable installed"
+        )
+    # MSVC 14.3x and 14.4x share the v143 runtime; 14.5x is v145.
+    family = {"3": "143", "4": "143", "5": "145"}.get(tools.group(2))
+    if not family:
+        raise Failure(f"unknown Visual C++ runtime family for MSVC {environ['VCToolsVersion']}")
+    crt = f"x64/Microsoft.VC{family}.CRT"
+    parent = Path(redist).parent
+    found = {}
+    if parent.is_dir():
+        for folder in parent.iterdir():
+            version = re.fullmatch(r"14\.(\d+)\.\d+", folder.name)
+            # The runtime must be at least as new as the toolset's minor version.
+            if version and int(version.group(1)) >= int(tools.group(1)) and (
+                folder / crt / "vcruntime140.dll"
+            ).is_file():
+                found[tuple(int(n) for n in folder.name.split("."))] = folder
+    if not found:
+        raise Failure(
+            f"no Visual C++ redistributable 14.{tools.group(1)} or newer with {crt} beside {redist}"
+        )
+    return found[max(found)]
 
 
 def check_windows_paths(player, roots):
@@ -153,8 +197,17 @@ def build(repo, revision, sdk, work, tests):
         # Keep CMake's machine and Release settings when requesting a
         # content-derived PE stamp instead of the time of the final link.
         flags.append("-DCMAKE_EXE_LINKER_FLAGS_INIT=/Brepro")
+    host = [f"-DQt6_ROOT={sdk}"]
+    if WINDOWS:
+        # Ship the runtime of the pinned toolset's family, not whichever
+        # Visual Studio redistributable CMake would find first on the host.
+        # Like the SDK, its location stays out of the recorded options; its
+        # version is recorded below.
+        redist = msvc_redist(os.environ)
+        print(f"qt.py: Visual C++ runtime from {redist}", flush=True)
+        host.append("-DMSVC_REDIST_DIR=" + redist.as_posix())
     for cmd in (
-        ["cmake", "-S", "frontend/qt", "-B", build_dir, f"-DQt6_ROOT={sdk}", *flags],
+        ["cmake", "-S", "frontend/qt", "-B", build_dir, *host, *flags],
         ["cmake", "--build", build_dir],
         ["cmake", "--install", build_dir, "--prefix", stage],
     ):
@@ -198,6 +251,7 @@ def build(repo, revision, sdk, work, tests):
         check_windows_paths(stage / PLAYER, roots)
         info["source_paths"] += ", native roots trimmed by cl /d1trimfile"
         info["msvc_tools"] = os.environ.get("VCToolsVersion", "unavailable")
+        info["msvc_redist"] = Path(cache.get("MSVC_REDIST_DIR", "")).name or "unavailable"
         info["windows_sdk"] = os.environ.get("WindowsSDKVersion", "unavailable")
     else:
         info["cxx"] = run([cache["CMAKE_CXX_COMPILER"], "--version"], source, env).splitlines()[0]
@@ -366,8 +420,8 @@ def check_deployed_libraries(stage):
     a Qt, ICU (Linux) or known Microsoft file, so the SBOM cannot silently
     miss one. Qt's plugins and QML modules are not checked here."""
     if WINDOWS:
-        found = [p for p in (stage / "bin").glob("*.dll")]
-        known = [lambda n: n.startswith("Qt6"), lambda n: n in MICROSOFT_FILES]
+        found = [p for p in stage.glob("*.dll")]
+        known = [lambda n: n.startswith("Qt6"), lambda n: n in MICROSOFT_FILES, MSVC_RUNTIME.fullmatch]
     else:
         found = [p for p in (stage / "lib").glob("*.so*")]
         known = [lambda n: n.startswith(("libQt6", "libicu"))]
@@ -554,7 +608,8 @@ def icu_component(stage):
 def microsoft_components(stage):
     """The Microsoft redistributable files deployed beside the Windows player."""
     components = []
-    for name in MICROSOFT_FILES:
+    runtime = sorted(p.name for p in stage.glob("*.dll") if MSVC_RUNTIME.fullmatch(p.name))
+    for name in MICROSOFT_FILES + tuple(runtime):
         found = sorted(stage.rglob(name))
         if len(found) > 1:
             raise Failure(f"expected at most one {name} in the package")
@@ -564,7 +619,7 @@ def microsoft_components(stage):
                 "bom-ref": "microsoft:" + name,
                 "name": path.relative_to(stage).as_posix(),
                 "supplier": {"name": "Microsoft"},
-                "description": "Microsoft redistributable placed by windeployqt.",
+                "description": "Microsoft redistributable deployed beside the player.",
                 "licenses": [{"license": {
                     "name": "Microsoft redistribution terms of Visual Studio or the Windows SDK"
                 }}],
@@ -618,9 +673,9 @@ def inventory(stage):
 
 def require_runtime(stage):
     """Check the supported deployment layout before writing any metadata."""
-    paths = [PLAYER, "bin/qt.conf", "qml/QtQuick/Controls/Basic/qmldir"]
+    paths = [PLAYER, BIN + "qt.conf", "qml/QtQuick/Controls/Basic/qmldir"]
     if WINDOWS:
-        paths += ["bin/Qt6Core.dll", "bin/Qt6Quick.dll", "plugins/platforms/qwindows.dll"]
+        paths += ["Qt6Core.dll", "Qt6Quick.dll", "plugins/platforms/qwindows.dll", *MSVC_REQUIRED]
     else:
         paths += ["lib/libQt6Core.so.6", "lib/libQt6Quick.so.6", "plugins/platforms/libqxcb.so"]
     for name in paths:

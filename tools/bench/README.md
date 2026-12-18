@@ -2246,8 +2246,8 @@ foreach ($symbol in 'Machine10run_engine', 'Mixer7deliver', 'player3run') {
     }
 }
 Build-QtPgoArm optimized
-Get-FileHash $merged, (Join-Path $work 'install-stock\bin\pinch64.exe'),
-    (Join-Path $work 'install-optimized\bin\pinch64.exe')
+Get-FileHash $merged, (Join-Path $work 'install-stock\pinch64.exe'),
+    (Join-Path $work 'install-optimized\pinch64.exe')
 ```
 
 The cutoff excludes functions with only zero counts. The native CPU

@@ -6,6 +6,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import subprocess
 import tarfile
 import tempfile
@@ -27,12 +28,12 @@ class Candidate(unittest.TestCase):
     def stage(self, name):
         work = self.root / name
         files = [
-            "bin/qt.conf",
+            qt.BIN + "qt.conf",
             "qml/QtQuick/Controls/Basic/qmldir",
             qt.PLAYER,
         ]
         if qt.WINDOWS:
-            files += ["bin/Qt6Core.dll", "bin/Qt6Quick.dll", "plugins/platforms/qwindows.dll"]
+            files += ["Qt6Core.dll", "Qt6Quick.dll", "plugins/platforms/qwindows.dll", *qt.MSVC_REQUIRED]
         else:
             files += ["lib/libQt6Core.so.6", "lib/libQt6Quick.so.6", "plugins/platforms/libqxcb.so"]
         for file in files:
@@ -112,13 +113,15 @@ class Candidate(unittest.TestCase):
         self.assertEqual(builds[0], builds[1])
 
     @patch.object(qt, "WINDOWS", True)
-    @patch.object(qt, "PLAYER", "bin/pinch64.exe")
+    @patch.object(qt, "PLAYER", "pinch64.exe")
+    @patch.object(qt, "BIN", "")
     def test_windows_zip_has_deployed_runtime_and_not_the_build(self):
         work = self.stage("windows")
         (work / "test.z64").write_bytes(b"test fixture")
         with zipfile.ZipFile(self.package(work)) as z:
             self.assertIn("plugins/platforms/qwindows.dll", z.namelist())
-            self.assertIn("bin/pinch64.exe", z.namelist())
+            for name in ("pinch64.exe", "qt.conf", "Qt6Core.dll", "vcruntime140.dll", "msvcp140.dll"):
+                self.assertIn(name, z.namelist())
             self.assertNotIn("test.z64", z.namelist())
             self.assertIsNone(z.testzip())
 
@@ -141,7 +144,7 @@ class Candidate(unittest.TestCase):
 
     def test_missing_qt_runtime_rejects_the_candidate(self):
         work = self.stage("missing-runtime")
-        runtime = "bin/Qt6Core.dll" if qt.WINDOWS else "lib/libQt6Core.so.6"
+        runtime = "Qt6Core.dll" if qt.WINDOWS else "lib/libQt6Core.so.6"
         (work / "stage" / runtime).unlink()
         with self.assertRaisesRegex(qt.Failure, "Qt6Core"):
             self.package(work)
@@ -174,7 +177,7 @@ class Candidate(unittest.TestCase):
             (work / "unpacked" / qt.PLAYER).write_bytes(b"other bytes")
 
         with patch.object(subprocess, "run", damaged):
-            with self.assertRaisesRegex(qt.Failure, "archive mismatch: bin/pinch64"):
+            with self.assertRaisesRegex(qt.Failure, "archive mismatch: " + re.escape(qt.PLAYER)):
                 self.package(work)
         self.assertEqual(list(work.glob("pinch64-*")), [])
 
@@ -268,6 +271,43 @@ class Inventory(unittest.TestCase):
             with self.assertRaisesRegex(qt.Failure, "libGLX_mesa.so.0"):
                 qt.check_deployed_libraries(Path(tmp))
 
+    @patch.object(qt, "WINDOWS", True)
+    def test_windows_accepts_its_top_level_qt_and_microsoft_libraries_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for name in ("Qt6Core.dll", "dxil.dll", "vcruntime140.dll", "VCRUNTIME140_1.dll", "msvcp140_atomic_wait.dll", "concrt140.dll"):
+                (Path(tmp) / name).write_bytes(b"")
+            qt.check_deployed_libraries(Path(tmp))
+            for unknown in ("vcruntime1400.dll", "vccorlib140.dll", "msvcp140_other.dll"):
+                (Path(tmp) / unknown).write_bytes(b"")
+                with self.assertRaisesRegex(qt.Failure, unknown):
+                    qt.check_deployed_libraries(Path(tmp))
+                (Path(tmp) / unknown).unlink()
+
+    def test_the_runtime_comes_from_the_toolset_family_redistributable(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            msvc = Path(tmp) / "Redist/MSVC"
+            for version, family in (
+                ("14.44.35112", "143"), ("14.40.33807", "143"), ("14.52.37025", "145"), ("v143", "143")
+            ):
+                crt = msvc / version / f"x64/Microsoft.VC{family}.CRT"
+                crt.mkdir(parents=True)
+                (crt / "vcruntime140.dll").write_bytes(b"")
+            env = {"VCToolsVersion": "14.44.35207\\", "VCToolsRedistDir": str(msvc / "14.52.37025") + "\\"}
+            self.assertEqual(qt.msvc_redist(env), msvc / "14.44.35112")
+            self.assertEqual(qt.msvc_redist({**env, "VCToolsVersion": "14.40.33807"}), msvc / "14.44.35112")
+            self.assertEqual(qt.msvc_redist({**env, "VCToolsVersion": "14.52.37013"}), msvc / "14.52.37025")
+            with self.assertRaisesRegex(qt.Failure, "14.45 or newer with x64/Microsoft.VC143.CRT"):
+                qt.msvc_redist({**env, "VCToolsVersion": "14.45.1"})
+            elsewhere = Path(tmp) / "Other/MSVC/14.52.37025"
+            elsewhere.mkdir(parents=True)
+            for folder in (elsewhere, Path(tmp) / "Missing/MSVC/14.52.37025"):
+                with self.assertRaisesRegex(qt.Failure, "Microsoft.VC143.CRT"):
+                    qt.msvc_redist({**env, "VCToolsRedistDir": str(folder)})
+            with self.assertRaisesRegex(qt.Failure, "MSVC 14.29"):
+                qt.msvc_redist({**env, "VCToolsVersion": "14.29.30133"})
+            with self.assertRaisesRegex(qt.Failure, "unset"):
+                qt.msvc_redist({})
+
     def test_translations_join_the_modules_when_deployed(self):
         with tempfile.TemporaryDirectory() as tmp:
             stage = Path(tmp)
@@ -279,10 +319,11 @@ class Inventory(unittest.TestCase):
     def test_microsoft_files_are_listed_with_hashes(self):
         with tempfile.TemporaryDirectory() as tmp:
             stage = Path(tmp)
-            (stage / "bin").mkdir()
-            (stage / "bin/dxil.dll").write_bytes(b"dxil")
+            (stage / "dxil.dll").write_bytes(b"dxil")
+            (stage / "vcruntime140_1.dll").write_bytes(b"crt")
+            (stage / "Qt6Core.dll").write_bytes(b"qt")
             components = qt.microsoft_components(stage)
-        self.assertEqual([c["name"] for c in components], ["bin/dxil.dll"])
+        self.assertEqual([c["name"] for c in components], ["dxil.dll", "vcruntime140_1.dll"])
         self.assertEqual(
             components[0]["hashes"][0]["content"], hashlib.sha256(b"dxil").hexdigest()
         )
