@@ -981,7 +981,12 @@ when resuming. All steps work without these hooks.
    paths, separate from ordinary user games/saves. Track process/session handles
    or process groups when starting background work. Keep mutable build/install
    outputs specific to their checkout. Plan [build output cleanup](#build-output-cleanup)
-   and retain reusable download/tool caches.
+   and retain reusable download/tool caches. Keep a private inventory of every
+   owned worktree, including detached comparisons, with its owner, canonical
+   path, branch or detached commit, expected HEAD and purpose. Update it when
+   creating, moving or handing off a checkout. Keep submodule Git databases
+   independent of other disposable checkouts. A linked submodule can depend
+   on metadata that disappears when its source worktree is retired.
 4. Before a planned pause, retain a concise checkpoint in existing client state:
    issue/PR, branch/worktree/candidate, review/check status, owned active resources,
    remaining acceptance, unresolved hypotheses, rejected approaches and why, and
@@ -1155,11 +1160,18 @@ claim active until the receiving owner acknowledges it.
 3. Finish workers and stop only task-owned processes using their shutdown/session
    controls. Confirm exit. After restart, verify identity/start time before using
    a saved PID. Do not kill all processes with a common name or clear others' locks.
-4. Inspect tracked, untracked, and ignored content. A clean tracked diff does not
-   prove disposability. Preserve unexpected changes and valuable files. Original
-   games/saves, ordinary profiles, and others' files are never cleanup targets.
-5. Confirm the worktree's current `HEAD` still equals the captured merged candidate,
-   including detached worktrees. Preserve extra commits, unknown state, or an
+4. Reconcile the inventory with Git's worktree list. Inspect tracked,
+   untracked and ignored content, including each nested Cargo variant,
+   host profile, target triple and separate build directory. Check initialized
+   submodules for linked users and shared Git directories or object stores.
+   Preserve dependencies until their owners verify independence.
+   A clean tracked diff does not prove disposability. Preserve unexpected
+   changes and valuable files. Original games/saves, ordinary profiles and
+   others' files are never cleanup targets.
+5. [Capture the owned paths](#verify-worktree-cleanup) before removal. Match
+   the delivery checkout to the verified merged head. For each additional
+   comparison, match its own recorded revision and confirm the completed
+   delivery was its last consumer. Preserve extra commits, unknown state or an
    active merge/rebase. Leave the worktree and verify its resolved path, repository,
    and lack of active users. Use `git worktree remove` for directly created
    worktrees or the client's completion flow for client-managed ones. If removal
@@ -1170,7 +1182,8 @@ claim active until the receiving owner acknowledges it.
    remote deletion. Without one, recheck immediately before scoped deletion;
    preserve uncertain/shared branches. Enable GitHub's normal merged-head deletion
    and resolve shared use before merge.
-7. Report cleanup separately from merge and acceptance. Refresh the base and
+7. [Verify removal](#verify-worktree-cleanup) before starting another delivery.
+   Report cleanup separately from merge and acceptance. Refresh the base and
    check for changes to applicable instructions before the next delivery. Reuse
    current context and checks under their original scope.
 
@@ -1181,6 +1194,43 @@ rebase. Use forced local branch deletion only for the exact verified disposable
 branch after all checks above. `git fetch --prune` refreshes stale remote-tracking
 refs; `git worktree prune` removes stale metadata, not live worktrees.
 
+### Verify worktree cleanup
+
+From a trusted, persistent checkout of the same repository, pass every owned
+disposable checkout root for the completed delivery to the
+[offline verifier](../tools/ci/verify_cleanup.py). Keep separate inventories
+for parallel assignments. Leave active work out of the completed delivery.
+Use a fresh private receipt outside those trees. Omit the comparison argument
+when there is only one checkout. The example uses a POSIX shell and Python 3.9+.
+
+```sh
+receipt=$(mktemp) || exit 1
+python3 -I tools/ci/verify_cleanup.py capture "$delivery" "$comparison" > "$receipt" || exit 1
+```
+
+Capture records linked paths and Git administration directory names. It grants
+no permission to delete. Follow the [merged PR checks](#complete-a-merged-pr)
+and the owning client's removal procedure. Then run the following command
+with the same unmodified receipt.
+
+```sh
+python3 -I tools/ci/verify_cleanup.py verify < "$receipt"
+```
+
+Exit 0 confirms the requested operation succeeded. Verification requires
+every recorded path, registration and administration directory to be absent.
+Exit 1 identifies remaining resources. Exit 2 means the check could not be
+completed. Keep paths, receipts and diagnostics private. The tool reads local
+state only. It cannot discover omitted worktrees, certify ownership, verify a
+merge or check branches and external build outputs. Confirm those separately.
+For a delivery without disposable worktrees, report that and check any other
+owned outputs directly.
+
+On a hold, preserve the resources and record the path, reason, responsible
+owner and next check in the private handoff. Revisit it on resume. Resolve
+the hold or obtain an explicit handoff before taking another delivery. Never
+claim full cleanup while resources remain.
+
 ### Recover interruption
 
 Reconcile the checkpoint with current GitHub/local state before repeating work.
@@ -1189,9 +1239,11 @@ and unresolved assumptions against the source and evidence. Do not promote a
 tentative explanation into a settled fact merely because it survived a handoff.
 An open PR retains its branch/evidence. An already merged PR needs only remaining
 verification/cleanup; do not re-merge it. A closed unmerged PR does not authorize
-discarding recoverable work. Already removed owned resources count as completed
-cleanup, not proof of merge. Preserve uncertain resources, identify blockers, and
-continue unrelated work in a clean worktree when safe.
+discarding recoverable work. After interrupted removal, verify the original
+receipt or establish equivalent fresh evidence that the recorded paths,
+registrations and metadata are gone. Absence cannot prove a merge. If evidence
+is incomplete, preserve uncertain resources and follow the same
+[hold and handoff rules](#verify-worktree-cleanup) before new work.
 
 ## Release and support handoff
 
