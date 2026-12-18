@@ -479,7 +479,8 @@ fn release_controls(ports: &mut Ports) {
 
 /// Create the game's renderer. `PINCH64_RENDER_SCALE=2` asks for the 2x
 /// scale of the first higher resolution trial, a development setting read
-/// at each launch. If 2x cannot start, the launch continues at native scale.
+/// at each launch. If 2x cannot start, retry at native scale and return
+/// the result of that attempt.
 fn start_renderer(expansion_pak: bool) -> Result<Renderer, RdpError> {
     let scale = match std::env::var("PINCH64_RENDER_SCALE").as_deref() {
         Ok("2") => RenderScale::Double,
@@ -488,7 +489,7 @@ fn start_renderer(expansion_pak: bool) -> Result<Renderer, RdpError> {
     if scale != RenderScale::Native {
         match Renderer::scaled(RdpDevice::Own, expansion_pak, scale) {
             Ok(renderer) => return Ok(renderer),
-            Err(error) => report_error!("start 2x renderer, using 1x: {error}"),
+            Err(error) => report_error!("start 2x renderer, trying 1x: {error}"),
         }
     }
     Renderer::scaled(RdpDevice::Own, expansion_pak, RenderScale::Native)
