@@ -219,6 +219,14 @@ enum CartridgeAction {
         /// missing or rejected file changes neither the run nor its status.
         #[arg(long, value_name = "ELF")]
         symbols: Option<PathBuf>,
+        /// Record up to N retired instruction PCs, named with --symbols;
+        /// zero disables tracing. Reference engine only.
+        #[arg(long, value_name = "N", default_value_t = 0)]
+        trace_budget: usize,
+        /// Start the trace after N instructions have retired, for example
+        /// a few instructions before a stop seen in an untraced run.
+        #[arg(long, value_name = "N")]
+        trace_from_retired: Option<u64>,
     },
     /// Boot normally through the host cartridge session and run VI field requests.
     ///
@@ -527,23 +535,45 @@ fn main() -> ExitCode {
                     sd_card_out,
                     until_output,
                     symbols,
-                } => boot_cartridge(
-                    &image,
-                    BootLimits {
-                        instruction_budget,
-                        stop_at,
-                        until_output,
-                    },
-                    format,
-                    engine,
-                    BootBoard {
-                        is_viewer,
-                        expansion_pak,
-                        sd_card,
-                        sd_card_out,
-                    },
-                    symbols.as_deref(),
-                ),
+                    trace_budget,
+                    trace_from_retired,
+                } => {
+                    if trace_from_retired.is_some() && trace_budget == 0 {
+                        Cli::command()
+                            .error(
+                                clap::error::ErrorKind::MissingRequiredArgument,
+                                "--trace-from-retired requires a positive --trace-budget",
+                            )
+                            .exit();
+                    }
+                    if trace_budget > 0 && !matches!(engine, BootEngine::Reference) {
+                        Cli::command()
+                            .error(
+                                clap::error::ErrorKind::ArgumentConflict,
+                                "--trace-budget requires --engine reference",
+                            )
+                            .exit();
+                    }
+                    boot_cartridge(
+                        &image,
+                        BootLimits {
+                            instruction_budget,
+                            stop_at,
+                            until_output,
+                            trace_budget,
+                            trace_from_retired: trace_from_retired.unwrap_or(0),
+                        },
+                        format,
+                        engine,
+                        BootBoard {
+                            is_viewer,
+                            expansion_pak,
+                            sd_card,
+                            sd_card_out,
+                        },
+                        symbols.as_deref(),
+                    )
+                }
                 #[cfg(feature = "native-cpu")]
                 CartridgeAction::Run {
                     engine: FieldEngine::Reference,
@@ -760,6 +790,8 @@ struct BootLimits {
     instruction_budget: u64,
     stop_at: Option<VirtualAddress>,
     until_output: Option<String>,
+    trace_budget: usize,
+    trace_from_retired: u64,
 }
 
 struct BootBoard {
@@ -847,11 +879,27 @@ fn boot_cartridge(
     let mut native = matches!(engine, BootEngine::Native).then(pinch64_core::NativeCpu::default);
     let mut output = viewer::Transcript::default();
     let mut found_output;
+    // (instructions retired before it, PC) for each traced instruction.
+    let mut trace: Vec<(u64, VirtualAddress)> = Vec::new();
     // Always issue one request so that a zero budget still checks the stop PC.
     loop {
+        // Step one instruction at a time only while recording; the prefix
+        // before the trace runs in bulk.
+        let recording =
+            report.retired >= limits.trace_from_retired && trace.len() < limits.trace_budget;
+        let step_limit = if recording {
+            1
+        } else if trace.len() < limits.trace_budget {
+            limits.trace_from_retired - report.retired
+        } else {
+            slice
+        };
+        let before = recording.then(|| (report.retired, machine.observe_cpu().pc));
         let request = RunRequest {
             stop_at: limits.stop_at,
-            instruction_budget: (limits.instruction_budget - report.retired).min(slice),
+            instruction_budget: (limits.instruction_budget - report.retired)
+                .min(slice)
+                .min(step_limit),
             event_at: None,
         };
         let step = match engine {
@@ -866,6 +914,11 @@ fn boot_cartridge(
                 machine.run_native(request, native.as_mut().expect("native engine"))
             }
         };
+        if let Some(entry) = before
+            && step.retired == 1
+        {
+            trace.push(entry);
+        }
         report.retired += step.retired;
         report.exit = step.exit;
         found_output = output.append(
@@ -900,6 +953,14 @@ fn boot_cartridge(
             (symbols.sha256(), names, symbols.code(&machine))
         })
     });
+    let symbols = symbols.as_ref().and_then(|symbols| symbols.as_ref().ok());
+    let trace: Vec<_> = trace
+        .into_iter()
+        .map(|(retired, pc)| {
+            let name = symbols.map(|symbols| symbols.lookup(&machine, pc));
+            (retired, result::hex64(pc.0), name)
+        })
+        .collect();
     match format {
         Format::Text => {
             println!("Cartridge SHA-256 {cartridge_sha256}");
@@ -925,6 +986,12 @@ fn boot_cartridge(
                 }
                 Some(Err(why)) => println!("Symbols rejected: {why}"),
                 None => {}
+            }
+            for (retired, pc, name) in &trace {
+                match name {
+                    Some(name) => println!("Trace {retired} {pc} {}", name.text()),
+                    None => println!("Trace {retired} {pc}"),
+                }
             }
             if let Some(ir_retired) = ir_retired {
                 println!("Engine integer-ir");
@@ -966,6 +1033,18 @@ fn boot_cartridge(
                 }
                 Some(Err(why)) => json["symbols"] = serde_json::json!({ "rejected": why }),
                 None => {}
+            }
+            if limits.trace_budget > 0 {
+                json["trace"] = trace
+                    .iter()
+                    .map(|(retired, pc, name)| {
+                        let mut entry = serde_json::json!({ "retired": retired, "pc": pc });
+                        if let Some(name) = name {
+                            entry["symbol"] = serde_json::to_value(name).expect("serializable");
+                        }
+                        entry
+                    })
+                    .collect();
             }
             if let Some(ir_retired) = ir_retired {
                 json["execution"] = serde_json::json!({
