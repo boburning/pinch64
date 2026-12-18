@@ -267,9 +267,11 @@ the boundary expands enough that generated bindings would remove manual code.
   listener and use the ordinary node removal path on a broken core
   connection. A temporarily suspended server must not trigger a new
   synchronous connection on the UI thread. Keep the Zlib notice with
-  modified source. Retire each correction when upstream handles its
-  cases, then remove staging and the Linux `no-link` override. Recheck
-  live migration, last-device unplug, same-name return, server restart
+  modified source. Retire each correction only after the selected unpatched
+  upstream passes its exact failure cases. Remove staging, the Linux `no-link`
+  override and the custom source-build takeover only when neither correction
+  remains necessary; verify the ordinary build's features, link inputs and
+  notices. Recheck live migration, last-device unplug, same-name return, server restart
   and suspended-service UI responsiveness on a version change.
   Linux uses the same CMake and static link metadata reader as `sdl3-sys`
   and omits the unused shared library. Other targets retain the original
@@ -1138,6 +1140,7 @@ current releases, maintenance, features, and compatibility at adoption.
 | CPU floating-point reference | Berkeley SoftFloat/TestFloat; rustc_apfloat evaluation | Bounded M2 COP1 comparison/slow-path investigation. Check operation coverage, guest NaN/rounding/flag behavior, and instance state. These do not replace RSP vector semantics or require all runtime arithmetic in software. |
 | Focused testing and measurement | cargo test first; Proptest, cargo-fuzz, Criterion, or another tool at an actual need | Reuse generation/shrinking/benchmarks instead of custom frameworks. Preserve minimized regression inputs and independent expectations. Keep specialist toolchains separate when appropriate. |
 | Host audio queue | Existing host queue; rtrb only for a demonstrated SPSC gap | Preserve ownership and bounded full/empty/lifecycle behavior; avoid a second audio stack or a custom lock-free buffer. |
+| Hardware-table consistency | Existing [catalog reader](../tools/catalog/hardware_catalog.py) and [save-board verifier](../tools/catalog/save_boards.py) | M4-01 [#34](https://github.com/boburning/pinch64/issues/34) retains these constrained readers until repeated maintenance/drift or another real consumer justifies a shared structured source. Trial one table; require identical hardware choices, rejection of malformed/unsupported records and preserved source fingerprints/notices. Keep one editable authority and existing checks; stop if migration and generator upkeep outweigh demonstrated value. |
 
 MLIR/LLVM with ORC/JITLink, copy-and-patch, Slang migration, solver tools, and
 parallel execution remain bounded experiments. Do not make them universal runtime

@@ -119,7 +119,7 @@ checksums before comparing them.
 ```sh
 (cd "$comparison/base" && sha256sum -c SHA256SUMS) &&
 (cd "$comparison/candidate" && sha256sum -c SHA256SUMS) &&
-python3 -I tools/bench/bench.py --runs 4 "$comparison/compute.z64" \
+python3 -I tools/bench/bench.py --runs 4 --baseline 1 "$comparison/compute.z64" \
   "$comparison/base/pinch64" "$comparison/candidate/pinch64"
 ```
 
@@ -129,7 +129,7 @@ finish. Preserve the comparison directory and results before following
 
 `bench.py` rotates build order each round and uses the best wall time for
 each build. Treat that rate as a ceiling. For a performance decision,
-compare paired rounds and report the median difference and spread
+use `--baseline` to report paired median changes and the observed range
 alongside unchanged repeats. It counts completed VI fields and
 compares guest ticks per wall second to the nominal guest clock.
 Guest ticks include stalls and idle advancement.
@@ -141,7 +141,7 @@ For unattended comparisons, save the per-round wall times and set a host
 timeout for each cartridge invocation.
 
 ```sh
-python3 -I tools/bench/bench.py --fields 15 --runs 4 --timeout 30 --format json \
+python3 -I tools/bench/bench.py --fields 15 --runs 4 --timeout 30 --format json --baseline 1 \
   "$comparison/compute.z64" "$comparison/base/pinch64" \
   "$comparison/candidate/pinch64" > "$comparison/compute-comparison.json"
 ```
@@ -154,6 +154,63 @@ Each execution sample retains available native counters, total CPU
 retirements, the observed CPU native retirement fraction and independent
 [RSP issue measurements](#compare-rsp-execution). Missing measurements
 remain `null`.
+
+`--baseline N` selects a **1-based BUILD argument position** for elapsed
+comparisons: `1` is the first executable argument, `2` is the second, and
+so on. It requires at least two BUILD arguments. Each other position is
+compared with that baseline, even when positions use the same path or
+executable hash with different CPU engines or RSP modes. It selects the
+timing baseline; all runs still have to match the first guest report under
+the existing observation checks. Without this option, valid runs keep the
+existing text output and version 1 JSON fields.
+
+Each comparison pairs the samples from the **same round**. The absolute
+change is `candidate_seconds - baseline_seconds`; the relative change is
+that difference divided by the baseline seconds **in that round**. Negative
+means less elapsed time, positive means more. A relative change of `-0.1`
+is a 10% reduction in elapsed time. The median is calculated separately over
+the absolute changes and the per-round relative changes. The spread is the
+observed minimum and maximum, not a confidence interval.
+
+For example, baseline times `[10, 10, 10]` and candidate times `[5, 11, 12]`
+give changes `[-5, +1, +2]` seconds. The candidate's best time is lower,
+while the paired median change is **+1 second (+10%)**. The observed ranges
+are **-5 to +2 seconds** and **-50% to +20%**. Best rates and paired changes
+describe different parts of the same retained samples.
+
+With `--baseline`, JSON adds an optional `paired_comparisons` array in
+candidate BUILD order, excluding the baseline itself:
+
+| Field in each comparison | Meaning |
+| --- | --- |
+| `baseline_build_index`, `build_index` | 1-based positions in the top-level `builds` array; identify the comparison arms even when paths repeat |
+| `sample_count` | Number of matching round pairs |
+| `descriptive_only` | Always `true`; these summaries do not establish significance or a performance acceptance gate |
+| `process_wall.change_seconds` | Absolute changes in full-process wall time |
+| `process_wall.relative_change` | Relative elapsed changes, as fractions rather than percentages |
+| `cpu_interval` | Present when every arm selects a matching CPU interval; includes `after_request`, `baseline_policy`, `candidate_policy`, `change_seconds` and `relative_change` |
+
+Every `change_seconds` and `relative_change` object contains `samples` in
+round order, `median`, `min` and `max`. Text prints the medians and ranges,
+with relative changes formatted as percentages. A single pair is explicitly
+labeled descriptive in text; its count is `1` and its median, minimum and
+maximum are the same observed value. The summaries use the rounds already
+collected by this invocation, with no additional runs or saved-report import.
+Python's standard-library `statistics.median` supplies the medians.
+
+For [CPU intervals](#measure-cpu-compilation-and-reuse), `--baseline` requires
+every arm to select the same `after_request` boundary, or every arm to select
+`none`. `demand:N` and `stop:N` can differ in policy at the same boundary.
+The measured status, requested policy, guest observations, guest-clock limits
+and retirement totals must still pass their existing checks before pairing.
+Interval summaries convert `stats.interval.elapsed_ns` to seconds and keep
+those changes separate from the full-process wall changes, which include
+startup and preparation. Mixed measured/unmeasured arms or differing interval
+boundaries are usage errors with `--baseline`; omit the option to retain the
+existing raw comparison for those configurations. Timing samples used for
+paired summaries must be positive and finite; zero intervals or overflowed
+changes fail without a summary.
+
 Both modes interpret build
 arguments as file paths, including bare filenames in the current directory.
 They hash the executable files outside the measured interval and require the
@@ -793,7 +850,7 @@ side of the workload change in `phases`.
 ```sh
 exe="$comparison/candidate/pinch64"
 for n in 12 16; do
-  python3 -I tools/bench/bench.py --fields 26 --runs 4 --timeout 30 --format json \
+  python3 -I tools/bench/bench.py --fields 26 --runs 4 --timeout 30 --format json --baseline 1 \
     --engine native --engine native --cpu-interval "demand:$n" --cpu-interval "stop:$n" \
     "$comparison/phases.z64" "$exe" "$exe" > "$comparison/phases-$n.json"
 done
@@ -1289,7 +1346,7 @@ child process, requests `--rsp-block-stats` and verifies the reported switch.
 The same executable can occupy both positions.
 
 ```sh
-python3 -I tools/bench/bench.py --fields 18 --runs 4 --timeout 30 --format json \
+python3 -I tools/bench/bench.py --fields 18 --runs 4 --timeout 30 --format json --baseline 1 \
   --rsp-blocks off --rsp-blocks on "$comparison/rsp-flag.z64" \
   "$comparison/candidate/pinch64" "$comparison/candidate/pinch64" \
   > "$comparison/rsp-blocks.json"
