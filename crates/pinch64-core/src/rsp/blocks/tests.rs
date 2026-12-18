@@ -3,7 +3,7 @@
 //! Compiled blocks against the interpreter on generated microcode: the full
 //! hashed RSP state and each window's result must match.
 
-use super::{Blocks, MAX_ENTRIES, RspIssueStats, interpreted};
+use super::{Blocks, MAX_ENTRIES, RspIssueStats, RspPrepared, interpreted};
 use crate::rsp::{NoLocalDpc, Rsp};
 use crate::{GuestTime, PhysicalAddress};
 use sha2::{Digest, Sha256};
@@ -180,9 +180,15 @@ fn digest(rsp: &Rsp) -> [u8; 32] {
 }
 
 fn program(random: &mut Random) -> Rsp {
+    program_at(random, 0)
+}
+
+/// The same program as [`program`] for the same random state, loaded and
+/// started `shift` words further into IMEM.
+fn program_at(random: &mut Random, shift: u32) -> Rsp {
     let mut rsp = Rsp::default();
     for index in 0..PROGRAM_WORDS {
-        let address = PhysicalAddress(0x0400_1000 + 4 * index);
+        let address = PhysicalAddress(0x0400_1000 + 4 * (index + shift));
         assert!(rsp.write_local_word(address, word(random, index)));
     }
     for index in 0..1024 {
@@ -195,14 +201,15 @@ fn program(random: &mut Random) -> Rsp {
         *register = random.next() as u32;
     }
     // Jump registers point into the program; bases sit near the DMEM wrap.
-    rsp.registers[6] = 4 * random.below(u64::from(PROGRAM_WORDS)) as u32;
+    rsp.registers[6] = 4 * (random.below(u64::from(PROGRAM_WORDS)) as u32 + shift);
     rsp.registers[7] = 0xff8 + random.below(16) as u32;
-    rsp.registers[31] = 4 * random.below(u64::from(PROGRAM_WORDS)) as u32;
+    rsp.registers[31] = 4 * (random.below(u64::from(PROGRAM_WORDS)) as u32 + shift);
     for vector in 0..32 {
         for byte in (0..16).step_by(2) {
             rsp.vector.write_scalar(vector, byte, random.next() as u32);
         }
     }
+    rsp.pc = (4 * shift) as u16;
     rsp.enable_cpu_clock();
     assert!(rsp.write_reg(PhysicalAddress(0x0404_0010), 1));
     rsp
@@ -211,8 +218,13 @@ fn program(random: &mut Random) -> Rsp {
 /// Run one program through local windows of random phase and length on
 /// both paths, stepping the ordinary tick at each stop.
 fn compare(seed: u64, blocks: &mut Blocks) {
+    compare_at(seed, blocks, 0);
+}
+
+/// [`compare`] with the program `shift` words further into IMEM.
+fn compare_at(seed: u64, blocks: &mut Blocks, shift: u32) {
     let mut random = Random(seed);
-    let mut raw = program(&mut random);
+    let mut raw = program_at(&mut random, shift);
     let mut candidate = raw.clone();
     let mut now = random.below(3) + 30;
     let mut saved = raw.clone();
@@ -235,7 +247,7 @@ fn compare(seed: u64, blocks: &mut Blocks) {
             let index = random.below(u64::from(PROGRAM_WORDS)) as u32;
             let replacement = word(&mut random, index);
             for rsp in [&mut raw, &mut candidate] {
-                let address = PhysicalAddress(0x0400_1000 + 4 * index);
+                let address = PhysicalAddress(0x0400_1000 + 4 * (index + shift));
                 assert!(rsp.write_local_word(address, replacement));
             }
         }
@@ -1971,4 +1983,94 @@ fn a_block_entry_tells_apart_the_issue_after_a_break() {
     let second = same_window(&restarted, &mut blocks, 0, 40);
     assert_eq!(second.pc, 20);
     assert_eq!(second.registers[4], 4);
+}
+
+#[test]
+fn prepared_plans_from_one_address_match_the_interpreter_at_another() {
+    let seeds = 0..48;
+    let mut trained = enabled();
+    trained.record_spans();
+    for seed in seeds.clone() {
+        compare(seed, &mut trained);
+    }
+    let spans = trained.recorded_spans().to_vec();
+    assert!(!spans.is_empty());
+    assert!(spans.iter().flatten().all(|&word| !super::links(word)));
+
+    // The same programs 100 words further into IMEM, with every recorded
+    // plan prepared: guest state must still match the interpreter.
+    let mut prepared = enabled();
+    prepared.prepare(spans.iter().cloned());
+    let offered = prepared.prepared();
+    assert_eq!(offered.spans, spans.len() as u64);
+    assert_eq!(offered.compiled + offered.refused, offered.spans);
+    assert_eq!(offered.used, 0);
+    let mut demand = enabled();
+    for seed in seeds {
+        compare_at(seed, &mut prepared, 100);
+        compare_at(seed, &mut demand, 100);
+    }
+    let used = prepared.prepared().used;
+    assert!(used > 0);
+    // Each use replaced exactly one demand compilation.
+    assert_eq!(prepared.stats().compiled + used, demand.stats().compiled);
+}
+
+#[test]
+fn preparation_refuses_linking_short_long_and_uncovered_sequences() {
+    const JAL: u32 = 0x0c00_0010;
+    const JALR: u32 = 0x0060_f809; // jalr r31, r3
+    const BGEZAL: u32 = 0x0411_0002;
+    const ADDIU: u32 = 0x2401_0001;
+    let mut blocks = enabled();
+    blocks.prepare([
+        Box::from([ADDIU, JAL, ADDIU]),
+        Box::from([ADDIU, JALR, ADDIU]),
+        Box::from([ADDIU, BGEZAL, ADDIU]),
+        Box::from([ADDIU]),
+        vec![ADDIU; super::MAX_WORDS + 2].into_boxed_slice(),
+        Box::from([ADDIU, UNKNOWN]),
+        Box::from([0x1000_0002, ADDIU, ADDIU]), // a branch before the last two
+        Box::from([ADDIU, ADDIU]),
+        Box::from([ADDIU, ADDIU]),
+        // A full block that ends with a branch and its slot.
+        [vec![ADDIU; super::MAX_WORDS - 1], vec![0x1000_0002, ADDIU]]
+            .concat()
+            .into_boxed_slice(),
+    ]);
+    assert_eq!(
+        blocks.prepared(),
+        RspPrepared {
+            spans: 9,
+            compiled: 2,
+            refused: 7,
+            used: 0,
+            compilation_ns: blocks.prepared().compilation_ns,
+        }
+    );
+    blocks.set_enabled(false);
+    assert!(blocks.prepared.is_empty());
+}
+
+#[test]
+fn a_prepared_branch_block_takes_its_targets_from_where_it_runs() {
+    // addiu r1, r1, 1; bne r1, r2, +2; addiu r3, r3, 1 (slot). Prepared as
+    // if at PC 0, run at 0x100: taken reaches addiu r5 at 0x110, otherwise
+    // BREAK at 0x10c stops first.
+    let words = [0x2421_0001, 0x1422_0002, 0x2463_0001];
+    let pc = 0x100;
+    let mut program = vec![0; pc / 4];
+    program.extend(words);
+    program.extend([BREAK, 0x24a5_0001, BREAK]);
+    for (r2, r5) in [(5, 1), (1, 0)] {
+        let mut start = loaded(&program, pc as u16);
+        start.registers[2] = r2;
+        let mut blocks = enabled();
+        blocks.prepare([Box::from(words)]);
+        assert_eq!(blocks.prepared().compiled, 1);
+        let after = same_window(&start, &mut blocks, 0, 12);
+        assert_eq!(blocks.prepared().used, 1, "r2 {r2}");
+        assert_eq!(blocks.stats().compiled, 0);
+        assert_eq!(after.registers[1..6], [1, r2, 1, 0, r5], "r2 {r2}");
+    }
 }

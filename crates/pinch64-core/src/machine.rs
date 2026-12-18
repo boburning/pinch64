@@ -323,6 +323,36 @@ impl Machine {
         self.rsp_blocks.issue_stats()
     }
 
+    /// Record from here the words of each RSP plan compiled on demand that
+    /// does not depend on its address, for [`Self::prepare_rsp_spans`].
+    /// Plans taken from preparation are not recorded again.
+    #[cfg(feature = "native-rsp")]
+    pub fn record_rsp_spans(&mut self) {
+        self.rsp_blocks.record_spans();
+    }
+
+    /// Distinct recorded word sequences, in the order they were compiled.
+    #[cfg(feature = "native-rsp")]
+    pub fn recorded_rsp_spans(&self) -> &[Box<[u32]>] {
+        self.rsp_blocks.recorded_spans()
+    }
+
+    /// Host policy: compile RSP plans for these block word sequences now,
+    /// so that a later block with the same words needs no compilation.
+    /// Entries still check live IMEM, and anything else compiles on demand.
+    /// Guest behavior is unchanged. A publication failure here stops later
+    /// RSP compilation, as on demand. Disabling blocks frees unused plans.
+    #[cfg(feature = "native-rsp")]
+    pub fn prepare_rsp_spans(&mut self, spans: impl IntoIterator<Item = Box<[u32]>>) {
+        self.rsp_blocks.prepare(spans);
+    }
+
+    /// What [`Self::prepare_rsp_spans`] compiled and how much blocks used.
+    #[cfg(feature = "native-rsp")]
+    pub fn rsp_prepared(&self) -> crate::RspPrepared {
+        self.rsp_blocks.prepared()
+    }
+
     /// Inspect host RSP block work without advancing the guest. This visits
     /// the resident plans. Disabling blocks drops code and keeps the counts.
     #[cfg(feature = "native-rsp")]

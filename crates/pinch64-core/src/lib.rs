@@ -79,7 +79,7 @@ pub use reference::RdpDrawProgress;
 
 pub use ri::ExpansionPakError;
 #[cfg(feature = "native-rsp")]
-pub use rsp::{RspBlockStats, RspIssueStats};
+pub use rsp::{RspBlockStats, RspIssueStats, RspPrepared};
 pub use rsp::{RspExit, RspRunReport};
 pub use sc64::{Sc64AttachError, SdCardImage, SdCardImageError};
 

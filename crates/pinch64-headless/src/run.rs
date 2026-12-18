@@ -15,6 +15,8 @@ mod cpu_interval;
 pub use cpu_interval::{CpuInterval, parse_cpu_interval};
 mod paks;
 mod poll_input;
+#[cfg(feature = "native-rsp")]
+mod rsp_spans;
 pub use paks::PakOptions;
 mod objective;
 pub use objective::{MemoryObjective, parse_memory_objective};
@@ -88,6 +90,13 @@ pub struct RunOptions<'a> {
     pub require_rsp_segment: bool,
     #[cfg(feature = "native-rsp")]
     pub rsp_requests: bool,
+    /// Write the word sequences of address-independent RSP plans compiled
+    /// on demand to this new file.
+    #[cfg(feature = "native-rsp")]
+    pub rsp_spans_out: Option<&'a Path>,
+    /// Prepare RSP plans for the sequences in these files before the first request.
+    #[cfg(feature = "native-rsp")]
+    pub rsp_prepare: &'a [PathBuf],
     pub render: bool,
     pub rdp_draws: bool,
     pub replay_trace: bool,
@@ -454,6 +463,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     ]
     .into_iter()
     .flatten()
+    .chain(rsp_prepare_inputs(options))
     .chain(options.paks.files())
     .collect();
     let outputs: Vec<_> = [
@@ -462,6 +472,8 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         options.sd_card_out.map(|p| ("--sd-card-out", p)),
         options.code_record.map(|p| ("--code-record", p)),
         options.code_replay_out.map(|p| ("--code-replay-out", p)),
+        #[cfg(feature = "native-rsp")]
+        options.rsp_spans_out.map(|p| ("--rsp-spans-out", p)),
     ]
     .into_iter()
     .flatten()
@@ -473,6 +485,8 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         ("--sd-card-out", options.sd_card_out),
         ("--code-record", options.code_record),
         ("--code-replay-out", options.code_replay_out),
+        #[cfg(feature = "native-rsp")]
+        ("--rsp-spans-out", options.rsp_spans_out),
     ] {
         if let Some(out) = out
             && out.symlink_metadata().is_ok()
@@ -607,6 +621,27 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     if track_rsp {
         session.enable_rsp_issue_stats();
     }
+    #[cfg(feature = "native-rsp")]
+    if options.rsp_spans_out.is_some() {
+        session.record_rsp_spans();
+    }
+    #[cfg(feature = "native-rsp")]
+    let rsp_prepare = (!options.rsp_prepare.is_empty()).then(|| {
+        let mut spans = Vec::new();
+        for path in options.rsp_prepare {
+            match rsp_spans::read(path) {
+                Ok(read) => spans.extend(read),
+                Err(reason) => {
+                    return serde_json::json!({
+                        "status": "rejected",
+                        "reason": format!("{}: {reason}", path.display()),
+                    });
+                }
+            }
+        }
+        session.prepare_rsp_spans(spans);
+        serde_json::json!({"status": "prepared"})
+    });
     #[cfg(feature = "native-cpu")]
     let mut native = options.native_cpu.then(pinch64_core::NativeCpu::default);
     #[cfg(feature = "native-cpu")]
@@ -1050,6 +1085,30 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             },
         })
     });
+    #[cfg(feature = "native-rsp")]
+    let rsp_prepare = rsp_prepare.map(|mut report| {
+        if report["status"] == "prepared" {
+            let prepared = session.machine().rsp_prepared();
+            report["spans"] = prepared.spans.into();
+            report["compiled"] = prepared.compiled.into();
+            report["refused"] = prepared.refused.into();
+            report["used"] = prepared.used.into();
+            report["compilation_ns"] = prepared.compilation_ns.into();
+        }
+        report
+    });
+    #[cfg(feature = "native-rsp")]
+    let rsp_spans_out = options.rsp_spans_out.map(|path| {
+        let spans = session.machine().recorded_rsp_spans();
+        let written = match rsp_spans::write(path, spans) {
+            Ok(()) => true,
+            Err(error) => {
+                problems.push(format!("--rsp-spans-out {}: {error}", path.display()));
+                false
+            }
+        };
+        serde_json::json!({"spans": spans.len(), "written": written})
+    });
     let state_digest = lower_hex(&session.machine().state_digest());
     // A halted session runs no further, so the machine is where it stopped.
     let cpu = session.machine().observe_cpu();
@@ -1376,6 +1435,14 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                 }
             }
             #[cfg(feature = "native-rsp")]
+            if let Some(report) = rsp_prepare {
+                json["rsp_prepare"] = report;
+            }
+            #[cfg(feature = "native-rsp")]
+            if let Some(report) = rsp_spans_out {
+                json["rsp_spans_out"] = report;
+            }
+            #[cfg(feature = "native-rsp")]
             if let Some(stats) = rsp_blocks {
                 json["rsp_blocks"] = stats;
             }
@@ -1690,4 +1757,19 @@ fn write_ppm(path: &Path, scanout: &Scanout) -> Result<(), pinch64_host::WriteSt
     let mut ppm = format!("P6\n{} {}\n255\n", scanout.width, scanout.height).into_bytes();
     ppm.extend_from_slice(&scanout.rgb);
     pinch64_host::write_state(path, &ppm)
+}
+
+#[cfg(feature = "native-rsp")]
+fn rsp_prepare_inputs<'a>(
+    options: &RunOptions<'a>,
+) -> impl Iterator<Item = (&'static str, &'a Path)> {
+    options
+        .rsp_prepare
+        .iter()
+        .map(|p| ("--rsp-prepare", p.as_path()))
+}
+
+#[cfg(not(feature = "native-rsp"))]
+fn rsp_prepare_inputs<'a>(_: &RunOptions<'a>) -> std::iter::Empty<(&'static str, &'a Path)> {
+    std::iter::empty()
 }
