@@ -73,6 +73,28 @@ bool visibleFocus(QQuickItem *control, const QQuickItem *viewport = nullptr)
         && (!viewport || viewport->boundingRect().contains(ring->mapRectToItem(viewport, ring->boundingRect())));
 }
 
+// Screen readers announce every accessible item that receives focus, so a
+// transition should not pass through another control on its way.
+class FocusTrail
+{
+public:
+    explicit FocusTrail(QQuickWindow *window)
+        : m_connection(QObject::connect(window, &QQuickWindow::activeFocusItemChanged, window, [this, window] {
+              m_items.append(window->activeFocusItem());
+          }))
+    {
+    }
+    ~FocusTrail() { QObject::disconnect(m_connection); }
+    bool visited(const QQuickItem *item) const
+    {
+        return std::any_of(m_items.cbegin(), m_items.cend(), [item](const auto &visited) { return visited == item; });
+    }
+
+private:
+    QList<QPointer<QQuickItem>> m_items;
+    QMetaObject::Connection m_connection;
+};
+
 qsizetype nonzeroAudioBytes(const QString &path)
 {
     QFile file(path);
@@ -2056,10 +2078,19 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     QTRY_COMPARE(player.keyBit(Qt::Key_X), 8);
     press(done);
     QTRY_VERIFY(visibleFocus(keyboard));
-    press(resume);
-    QTRY_VERIFY(view->hasActiveFocus());
-    QTest::keyClick(window, Qt::Key_Escape);
-    QTRY_COMPARE(player.phase(), PlayerModel::Paused);
+    auto *pauseScroll = item(window, "pauseScroll");
+    QVERIFY(pauseScroll);
+    {
+        // Busy actions are disabled while resuming and pausing. Focus waits
+        // in an unannounced scope rather than the scroll view.
+        FocusTrail trail(window);
+        press(resume);
+        QTRY_VERIFY(view->hasActiveFocus());
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_COMPARE(player.phase(), PlayerModel::Paused);
+        QTRY_VERIFY(visibleFocus(resume));
+        QVERIFY(!trail.visited(pauseScroll));
+    }
     auto *returnButton = item(window, "returnButton");
     QVERIFY(player.saveBlocked());
     auto *pauseProblem = visualItem(window->contentItem(), QStringLiteral("pauseProblem"));
@@ -2252,8 +2283,15 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     QVERIFY(!conflictReport.contains(profile.path()));
     const QString preserved = profile.filePath(QStringLiteral("external.sav"));
     QVERIFY(QFile::rename(savePath, preserved));
-    press(returnButton);
-    QTRY_COMPARE(player.phase(), PlayerModel::Home);
+    {
+        // Closing the pause dialog goes straight to Open game, not Gameplay.
+        FocusTrail trail(window);
+        press(returnButton);
+        QTRY_COMPARE(player.phase(), PlayerModel::Home);
+        QTRY_VERIFY(visibleFocus(open));
+        QVERIFY(!trail.visited(pauseScroll));
+        QVERIFY(!trail.visited(view));
+    }
     QVERIFY(!player.saveConflict());
     const auto homeReport = QJsonDocument::fromJson(player.diagnosticReport(window).toUtf8()).object();
     QVERIFY(!homeReport.value("session").toObject().contains("save_failures"));
