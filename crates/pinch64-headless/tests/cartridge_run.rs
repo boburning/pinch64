@@ -3949,6 +3949,15 @@ fn code_replay_out_lists_reproduced_lines_and_code_verify_checks_a_later_run() {
     // the cartridge and nothing changed is verified by the image.
     let counts = &json["code_replay_out"];
     assert_eq!(counts["replay_versions"], 1, "{json}");
+    // The replay's own counts keep their earlier meaning.
+    let replay_out = &json["code_replay"]["out"];
+    assert_eq!(
+        (
+            &replay_out["listed_versions"],
+            &replay_out["partial_versions"]
+        ),
+        (&1.into(), &0.into())
+    );
     assert_eq!(counts["partial_versions"], 0, "{json}");
     let listed = counts["listed_versions"].as_u64().unwrap();
     assert!(counts["image_versions"].as_u64().unwrap() > 0, "{json}");
@@ -3980,6 +3989,7 @@ fn code_replay_out_lists_reproduced_lines_and_code_verify_checks_a_later_run() {
     );
     assert!(output.status.success(), "{json}");
     assert_eq!(json["code_replay_out"]["replay_versions"], 0, "{json}");
+    assert_eq!(json["code_replay"], Value::Null, "{json}");
     assert_eq!(
         json["code_replay_out"]["image_versions"],
         counts["image_versions"]

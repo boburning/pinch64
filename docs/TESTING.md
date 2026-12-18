@@ -979,7 +979,7 @@ lines are not included. The command also prints the machine state digest.
 `--code-record FILE` writes the run's observed code as JSON lines, ordered by
 guest ticks: each `load` names a cartridge-to-RDRAM PI DMA (`cartridge`,
 `dram`, `length`) and each `line` is an instruction-cache fill (`physical`
-32-byte line and its `bytes`), once per distinct content (with `--code-stores`, once per distinct content and attribution). Addresses use the
+32-byte line and its `bytes`), once per distinct content (with `--code-stores`, once per distinct content, store attribution and cartridge origin, so the same bytes can appear more than once and the replay checks each such entry). Addresses use the
 same `0x` hex as `memory[]`; bytes are lowercase hex. The command refuses an
 existing file before the first request. Uncached KSEG1 fetches and lines
 already cached when recording starts are not listed. `dropped` counts
@@ -1057,11 +1057,13 @@ the line to this version until the next fill that changed it again, or has
 no end when the run ended first or a restore intervened. A line that
 returns to an earlier version starts another lifetime. The in-memory record
 lists each such fill, and JSON reports their count as
-`code_record.changes`. JSON `code_replay_out` counts the `listed_versions`,
-of them `replay_versions` and `image_versions`, and the distinct
-`partial_versions` that the replay reproduced only in part and the image
-did not verify, which are left out. A line the range rewrites with other
-code is listed once per version. The file holds no game bytes but
+`code_record.changes`. With a replay, `code_replay.out` keeps its earlier
+counts: `listed_versions` that the replay verified and `partial_versions`
+that it reproduced only in part. JSON `code_replay_out` counts the
+`listed_versions`, of them `replay_versions` and `image_versions`, and the
+distinct `partial_versions` that the replay reproduced only in part and the
+image did not verify, which are left out. A line the range rewrites with
+other code is listed once per version. The file holds no game bytes but
 fingerprints the image, so keep it private; like `--code-record` it must be
 a new file, created with mode 0600 on Unix. A later run with
 `--code-record` and `--code-verify FILE` checks its distinct fetched line
@@ -1410,7 +1412,7 @@ the board's committed bytes at boot and after the last request), `eeprom_activit
 `save_written`, `paks` when accessories are mounted, `is_viewer` with
 `--is-viewer` and `sd_card` (`written_sectors`, `sha256` of the image with
 them applied, and `written` when export was requested) with `--sd-card`,
-and `code_record` (`lines`, `changes`, `loads`, `reads`, `dropped`, `written`, `stores`) with `--code-record`, `code_replay` with `--code-replay`, `code_replay_out` after a written `--code-replay-out`, and `code_verify` with `--code-verify`.
+and `code_record` (`lines`, `changes`, `loads`, `reads`, `dropped`, `written`, `stores`) with `--code-record`, `code_replay` (with `out` after a written `--code-replay-out`) with `--code-replay`, `code_replay_out` after a written `--code-replay-out`, and `code_verify` with `--code-verify`.
 Opt-in native runs include the
 [`execution` counters](#opt-in-cranelift-cpu-diagnostic). Consumers ignore
 unknown fields. Removing or changing one needs a new version. Version 2 replaced version 1's per-field and halt

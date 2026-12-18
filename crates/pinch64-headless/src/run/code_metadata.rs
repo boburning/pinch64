@@ -109,9 +109,20 @@ pub(super) struct Counts {
     /// Versions the replay reproduced only in part and the image did not
     /// verify, which are left out.
     pub partial: usize,
+    /// Versions the replay reproduced only in part, whatever the image.
+    pub replay_partial: usize,
 }
 
 impl Counts {
+    /// The replay's own counts, as `code_replay.out` has reported them
+    /// since format 1.
+    pub(super) fn replay_json(self) -> serde_json::Value {
+        serde_json::json!({
+            "listed_versions": self.replay,
+            "partial_versions": self.replay_partial,
+        })
+    }
+
     pub(super) fn to_json(self) -> serde_json::Value {
         serde_json::json!({
             "listed_versions": self.replay + self.image,
@@ -162,7 +173,9 @@ pub(super) fn export(
         .map(|line| (line.physical.0, line.bytes))
         .filter(|version| !by_replay.contains(version))
         .collect();
-    partial.retain(|version| !by_replay.contains(version) && !by_image.contains(version));
+    partial.retain(|version| !by_replay.contains(version));
+    let replay_partial = partial.len();
+    partial.retain(|version| !by_image.contains(version));
     let mut versions = HashMap::<_, LineVersion>::new();
     let mut by_line = HashMap::<u32, Vec<&LineChange>>::new();
     for change in &record.changes {
@@ -221,6 +234,7 @@ pub(super) fn export(
         replay: by_replay.len(),
         image: by_image.len(),
         partial: partial.len(),
+        replay_partial,
     };
     Ok((text, counts))
 }
@@ -500,6 +514,7 @@ mod tests {
             replay: 2,
             image: 0,
             partial: 1,
+            replay_partial: 1,
         };
         assert_eq!(counts, expected);
         let file: File = serde_json::from_str(&text).unwrap();
@@ -542,6 +557,7 @@ mod tests {
             replay: 0,
             image: 2,
             partial: 0,
+            replay_partial: 0,
         };
         assert_eq!(counts, expected);
         let file: File = serde_json::from_str(&text).unwrap();
@@ -558,6 +574,7 @@ mod tests {
             replay: 2,
             image: 1,
             partial: 0,
+            replay_partial: 1,
         };
         assert_eq!(counts, expected);
         let file: File = serde_json::from_str(&text).unwrap();

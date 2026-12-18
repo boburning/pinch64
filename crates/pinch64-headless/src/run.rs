@@ -886,6 +886,8 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     let mut replay_out = None;
     if let (Some(path), Some((record, _))) = (options.code_replay_out, &code_record) {
         let replay = code_replay.as_ref().zip(options.code_replay.as_ref());
+        // A replay always runs when one was requested; never list image
+        // versions alone as if it had.
         let exported = if options.code_replay.is_some() && replay.is_none() {
             Err("the replay did not run".to_string())
         } else {
@@ -1268,7 +1270,10 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                     "dropped": replay.dropped,
                 });
             }
-            if let Some(out) = &replay_out {
+            if let Some(out) = replay_out {
+                if code_replay.is_some() {
+                    json["code_replay"]["out"] = out.replay_json();
+                }
                 json["code_replay_out"] = out.to_json();
             }
             if let Some(verify) = &code_verify {
