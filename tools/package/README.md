@@ -46,11 +46,14 @@ python -I -B tools/package/qt.py --sdk "%QtSdk%" --out target\pc --tests
    ZIP uses ordinary files. The command extracts its own archive into
    `unpacked/` and checks the full inventory before giving the archive its
    final name. Keep the archive digest separately.
-4. For a second build, repeat with the same options and a different new
-   directory. Compare both printed digests and the installed manifests.
-   Differences in SDK, compiler, compression or generated code can change
-   bytes. Verify each delivered artifact independently. A successful
-   extraction alone says nothing about reproducibility across toolchains.
+4. `--verify` builds the same commit again under `verify/` with the same
+   options and requires a byte-identical archive. Candidate and release runs
+   of the Qt workflows use it. By hand, repeat with the same options and a
+   different new directory and compare both printed digests and manifests.
+   The same recipe, Qt SDK and compiler give the same bytes; differences in
+   any of them can change bytes. Verify each delivered artifact
+   independently. A successful extraction alone says nothing about
+   reproducibility across toolchains.
 
 The package also holds `SBOM.cdx.json`, a CycloneDX 1.5 bill of materials
 for the player. It lists the linked crates, SDL, the bundled native sources

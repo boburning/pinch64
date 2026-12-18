@@ -174,7 +174,7 @@ def notes(tag, commit):
 
 **Verify**
 - Download the files into one folder and run `sha256sum -c SHA256SUMS`.
-- To rebuild a core from source, follow `SOURCE.md` inside the source archive. It gives the Linux command. For Windows, see [the packaging guide]({REPOSITORY}/blob/{commit}/tools/package/README.md). On the same platform and toolchain the core packages are byte-identical. The player packages depend on the Qt SDK and compiler and are not checked for identical rebuilds.
+- To rebuild a core from source, follow `SOURCE.md` inside the source archive. It gives the Linux command. For Windows, see [the packaging guide]({REPOSITORY}/blob/{commit}/tools/package/README.md). On the same platform and toolchain the core packages are byte-identical. The player packages are byte-identical when rebuilt with the same Qt SDK and compiler; the release checked this with a second build of each.
 - To use your own Qt libraries with the player, see "Replace the Qt libraries" in `PLAYER.md` inside the player package.
 
 Release tag: `{tag}`.
