@@ -928,30 +928,41 @@ fn cpu_requests_split_native_work_by_request() {
     let (split, mut report) = run_json(&rom, &[args.as_slice(), &["--cpu-requests"]].concat());
     assert!(split.status.success(), "{report}");
     let total = report["execution"].clone();
-    assert!(total["native_retired"].as_u64().unwrap() > 0);
-    let fields = report["fields"].as_array_mut().unwrap();
-    assert_eq!(fields.len(), 3);
-    let mut sums = [0u64; 4];
-    for field in fields.iter_mut() {
-        let request = field.as_object_mut().unwrap().remove("execution").unwrap();
-        let keys = [
-            "compiled_regions",
-            "compilation_attempts",
-            "compilation_ns",
-            "native_retired",
-        ];
-        assert_eq!(request.as_object().unwrap().len(), keys.len(), "{request}");
-        for (sum, key) in sums.iter_mut().zip(keys) {
-            *sum += request[key].as_u64().unwrap();
-        }
+    let keys = [
+        "compiled_regions",
+        "compilation_attempts",
+        "compilation_ns",
+        "native_retired",
+        "reference_retired",
+    ];
+    let requests: Vec<Value> = report["fields"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .map(|field| field.as_object_mut().unwrap().remove("execution").unwrap())
+        .collect();
+    assert_eq!(requests.len(), 3);
+    for request in &requests {
+        assert_eq!(
+            request.as_object().unwrap().len(),
+            keys.len() + 1,
+            "{request}"
+        );
+        assert!(request["elapsed_ns"].as_u64().unwrap() > 0);
     }
-    assert_eq!(sums[0], total["compiled_regions"].as_u64().unwrap());
-    assert!(sums[0] > 0 && sums[1] >= sums[0]);
-    assert_eq!(sums[2], total["compilation_ns"].as_u64().unwrap());
-    assert_eq!(sums[3], total["native_retired"].as_u64().unwrap());
-    // Without the counters, and apart from compile times, the report is unchanged.
+    for key in keys {
+        let sum: u64 = requests.iter().map(|r| r[key].as_u64().unwrap()).sum();
+        assert_eq!(sum, total[key].as_u64().unwrap(), "{key}");
+    }
+    // The fill loop of 38,400 stores runs, and compiles, in the first request.
+    assert!(requests[0]["compiled_regions"].as_u64().unwrap() > 0);
+    assert!(requests[0]["native_retired"].as_u64().unwrap() >= 38_400);
+    // The option changes nothing else, apart from compile times.
     for report in [&mut report, &mut baseline] {
-        report.as_object_mut().unwrap().remove("execution");
+        report["execution"]
+            .as_object_mut()
+            .unwrap()
+            .remove("compilation_ns");
     }
     assert_eq!(report, baseline);
 

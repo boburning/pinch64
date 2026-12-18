@@ -196,6 +196,8 @@ struct NativeRequest {
     compilation_attempts: u64,
     compilation_ns: u128,
     native_retired: u64,
+    reference_retired: u64,
+    elapsed_ns: u128,
 }
 
 #[cfg(feature = "native-cpu")]
@@ -203,12 +205,15 @@ impl NativeRequest {
     fn between(
         before: &pinch64_core::NativeCpuStats,
         after: &pinch64_core::NativeCpuStats,
+        elapsed: std::time::Duration,
     ) -> Self {
         Self {
             compiled_regions: after.compiled_regions - before.compiled_regions,
             compilation_attempts: after.compilation_attempts - before.compilation_attempts,
             compilation_ns: after.compilation_ns - before.compilation_ns,
             native_retired: after.retired - before.retired,
+            reference_retired: after.reference_retired - before.reference_retired,
+            elapsed_ns: elapsed.as_nanos(),
         }
     }
 }
@@ -269,6 +274,8 @@ impl FieldRecord {
                 "compilation_attempts": native.compilation_attempts,
                 "compilation_ns": native.compilation_ns as u64,
                 "native_retired": native.native_retired,
+                "reference_retired": native.reference_retired,
+                "elapsed_ns": native.elapsed_ns as u64,
             });
         }
         record
@@ -663,11 +670,11 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         let mut native_request = None;
         #[cfg(feature = "native-cpu")]
         let outcome = if let Some(cpu) = &mut native {
-            let before = cpu.stats();
+            let (before, start) = (cpu.stats(), std::time::Instant::now());
             let outcome = session.run_native_field_observing_exceptions(ports, cpu, observe);
             native_request = options
                 .cpu_requests
-                .then(|| NativeRequest::between(&before, &cpu.stats()));
+                .then(|| NativeRequest::between(&before, &cpu.stats(), start.elapsed()));
             outcome
         } else {
             session.run_field_observing_exceptions(ports, observe)

@@ -1414,7 +1414,8 @@ the board's committed bytes at boot and after the last request), `eeprom_activit
 them applied, and `written` when export was requested) with `--sd-card`,
 and `code_record` (`lines`, `changes`, `loads`, `reads`, `dropped`, `written`, `stores`) with `--code-record`, `code_replay` (with `out` after a written `--code-replay-out`) with `--code-replay`, `code_replay_out` after a written `--code-replay-out`, and `code_verify` with `--code-verify`.
 Opt-in native runs include the
-[`execution` counters](#opt-in-cranelift-cpu-diagnostic). Consumers ignore
+[`execution` counters](#opt-in-cranelift-cpu-diagnostic). With `--cpu-requests`, each field
+also has [per-request `execution`](#measure-a-native-cpu-interval). Consumers ignore
 unknown fields. Removing or changing one needs a new version. Version 2 replaced version 1's per-field and halt
 `retired` with `ticks` when memory stalls separated guest time from
 retirements ([#497](https://github.com/boburning/pinch64/issues/497)).
@@ -2380,12 +2381,15 @@ See the [paired comparison](../tools/bench/README.md#measure-cpu-compilation-and
 for changes in code coverage and time. This same-process experiment does
 not exercise loading prepared code or operating-system restrictions on JITs.
 
-To see where compilation falls during a run, add `--cpu-requests`. Each
-`fields[]` entry then has `execution` with the CPU work of that request:
-`compiled_regions`, `compilation_attempts`, `compilation_ns` and
-`native_retired`. They sum to the outer counters. Compile times vary
-between runs, so compare a transition's compile burst across repeated
-runs, not one value. Without the option the report is unchanged.
+To see where compilation falls during a run, add `--cpu-requests` with
+`--format json`. Each `fields[]` entry then has `execution` with the CPU
+work of that request: `compiled_regions`, `compilation_attempts`,
+`compilation_ns`, `native_retired` and `reference_retired`, which sum to
+the outer counters of the same names (with an interval, the requests after
+the boundary sum to the interval's), and `elapsed_ns`, the wall time of
+the request's emulation. Text output omits them. Times vary between runs,
+so compare a transition's compile burst across repeated runs, not one
+value. Without the option the report is unchanged.
 
 #### RSP issue attribution
 

@@ -941,6 +941,7 @@ pub(crate) fn native_execution(stats: pinch64_core::NativeCpuStats) -> serde_jso
         "doubleword_writes": stats.doubleword_writes,
         "compiled_regions": stats.compiled_regions,
         "compiled_bytes": stats.compiled_bytes,
+        "compilation_attempts": stats.compilation_attempts,
         "compilation_ns": stats.compilation_ns as u64,
         "changed_code": stats.changed_code,
         "fallback": {

@@ -184,9 +184,9 @@ enum CartridgeAction {
         #[cfg(feature = "native-cpu")]
         #[arg(long, value_name = "POLICY:N", value_parser = run::parse_cpu_interval)]
         cpu_interval: Option<run::CpuInterval>,
-        /// Report each request's CPU compilation and native retirements
-        /// under `fields[].execution`. Compile times vary between runs.
-        /// Requires --engine native.
+        /// Report each request's CPU compilation, retirements and wall time
+        /// under `fields[].execution` in JSON output. Times vary between
+        /// runs. Requires --engine native.
         #[cfg(feature = "native-cpu")]
         #[arg(long)]
         cpu_requests: bool,
