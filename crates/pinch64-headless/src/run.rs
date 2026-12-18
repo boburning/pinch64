@@ -17,6 +17,7 @@ mod paks;
 mod poll_input;
 #[cfg(feature = "native-rsp")]
 mod rsp_spans;
+mod verify;
 pub use paks::PakOptions;
 mod objective;
 pub use objective::{MemoryObjective, parse_memory_objective};
@@ -121,6 +122,8 @@ pub struct RunOptions<'a> {
     pub poll_input: Option<&'a Path>,
     /// Report the controller states supplied to the requests that run.
     pub input_digest: bool,
+    /// A recorded replay trace that each request must match.
+    pub verify_trace: Option<&'a Path>,
     /// A raw SD card image for an attached SummerCart64 board.
     pub sd_card: Option<&'a Path>,
     /// A new file for the SD card image with the guest's writes applied.
@@ -458,6 +461,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         Some(("cartridge image", options.image)),
         options.input.map(|p| ("--input", p)),
         options.poll_input.map(|p| ("--poll-input", p)),
+        options.verify_trace.map(|p| ("--verify-trace", p)),
         options.sd_card.map(|p| ("--sd-card", p)),
         options.code_verify.map(|p| ("--code-verify", p)),
     ]
@@ -498,6 +502,13 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             ));
         }
     }
+    let mut verifier = match options.verify_trace {
+        Some(path) => Some(
+            verify::Verifier::read(path, options.fields)
+                .inspect_err(|_| options.format.startup_failure(StartupStage::Input))?,
+        ),
+        None => None,
+    };
     let sd_card = match options.sd_card {
         Some(path) => Some(
             crate::sd_card::read(path)
@@ -804,7 +815,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         }
         // The PPM destination retains the last image even on a blank or
         // halted request. Only this request's fresh scanout enters the trace.
-        let replay_trace = options.replay_trace.then(|| {
+        let trace_line = (options.replay_trace || verifier.is_some()).then(|| {
             replay_trace(
                 index,
                 &session,
@@ -812,6 +823,11 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                 &batches,
             )
         });
+        let diverged = verifier
+            .as_mut()
+            .zip(trace_line.as_deref())
+            .is_some_and(|(verifier, line)| verifier.check(index, line));
+        let replay_trace = trace_line.filter(|_| options.replay_trace);
         fields.push(FieldRecord {
             replay_trace,
             exceptions: options.cpu_exceptions.then(|| Box::new(exceptions)),
@@ -840,6 +856,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             .until_memory
             .map(|objective| objective.sample(&session, index + 1, halt.is_some()));
         if halt.is_some()
+            || diverged
             || poll_error.is_some()
             || found_output
             || memory_sample
@@ -854,6 +871,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     if let Some(error) = &poll_error {
         problems.push(error.clone());
     }
+    problems.extend(verifier.as_ref().and_then(verify::Verifier::problem));
     #[cfg(feature = "native-cpu")]
     let interval_report = options.cpu_interval.map(|interval| {
         interval.report(
@@ -1143,6 +1161,9 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             if let Some(objective) = &memory_objective {
                 println!("Memory objective {objective}");
             }
+            if let Some(verifier) = &verifier {
+                println!("{}", verifier.text());
+            }
             for (index, field) in fields.iter().enumerate() {
                 let mut line = format!(
                     "Field {} {} ticks {}",
@@ -1426,6 +1447,9 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             }
             if let Some(objective) = memory_objective {
                 json["memory_objective"] = objective;
+            }
+            if let Some(verifier) = &verifier {
+                json["verify_trace"] = verifier.json();
             }
             #[cfg(feature = "native-cpu")]
             if let Some(cpu) = &native {

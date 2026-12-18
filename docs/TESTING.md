@@ -1151,9 +1151,27 @@ requests, compare only through that first halt. For a 30-request
 recording with no accessories and 4 MiB, for example:
 
 ```sh
+pinch64 cartridge run --fields 30 --input play.script --render \
+  --verify-trace desktop.trace --format json IMAGE.z64 > verify.json
+```
+
+`--verify-trace TRACE` reads the whole trace before boot and refuses one
+that is not exactly requests 0 to `--fields - 1` in the trace format. After
+each request it compares that request's row with the recorded one. It
+stops at the first row that differs. JSON `verify_trace` (text lines
+`Verify`) gives `result`, `requests` and `matched`. `complete` means every
+request matched. `diverged` names the `request`, the differing `columns`
+(`state`, `video`, `audio`) and both rows. `stopped` means the run ended
+first, for example at a halt. Only `complete` succeeds. Changing one input
+in the script makes the state column diverge at that request, as the
+`a_recorded_trace_verifies_and_reports_the_first_changed_input` test in
+`tests/cartridge_run.rs` checks. A recording made by `--replay-trace`
+verifies the same way:
+
+```sh
 pinch64 cartridge run --fields 30 --input play.script --render --replay-trace \
   --format json IMAGE.z64 > replay.json
-jq -r '.fields[].replay_trace' replay.json | diff -u desktop.trace -
+jq -r '.fields[].replay_trace' replay.json > replay.trace
 ```
 
 Each requested trace row follows the [desktop trace format](../crates/pinch64-desktop/README.md#replay-and-restore-m1-05).
@@ -1171,11 +1189,8 @@ To exercise the session codec at a specific boundary, add
 example, replay the 30 requests above with a restore after request 12.
 
 ```sh
-pinch64 cartridge run --fields 30 --input play.script --render --replay-trace \
-  --roundtrip-after 12 --format json IMAGE.z64 > restored.json
-jq -e '.roundtrip.status == "restored" and .halt == null and (.fields | length) == 30' restored.json
-jq -r '.fields[].replay_trace' replay.json > uninterrupted.trace
-jq -r '.fields[].replay_trace' restored.json | diff -u uninterrupted.trace -
+pinch64 cartridge run --fields 30 --input play.script --render \
+  --roundtrip-after 12 --verify-trace replay.trace IMAGE.z64
 ```
 
 Choose `1 <= N < --fields`. Immediately before request N+1, the runner

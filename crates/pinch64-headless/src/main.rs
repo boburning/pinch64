@@ -111,6 +111,12 @@ struct InputArgs {
     /// Report the SHA-256 of the controller states supplied to each request.
     #[arg(long)]
     input_digest: bool,
+    /// Compare each request's --replay-trace line with this recorded trace,
+    /// which must hold exactly requests 0 to --fields - 1. Stop at the
+    /// first request that differs and report it. Succeed only when every
+    /// request matches.
+    #[arg(long, value_name = "TRACE")]
+    verify_trace: Option<PathBuf>,
 }
 
 #[derive(Subcommand)]
@@ -579,6 +585,7 @@ fn main() -> ExitCode {
                     input: inputs.input.as_deref(),
                     poll_input: inputs.poll_input.as_deref(),
                     input_digest: inputs.input_digest || inputs.poll_input.is_some(),
+                    verify_trace: inputs.verify_trace.as_deref(),
                     sd_card: sd_card.as_deref(),
                     sd_card_out: sd_card_out.as_deref(),
                     code_record: code.code_record.as_deref(),
