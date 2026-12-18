@@ -1,5 +1,8 @@
 blank_issues_enabled: true
 contact_links:
+  - name: Questions and help
+    url: https://github.com/boburning/pinch64#questions-and-help
+    about: Find the right guide or ask an ordinary question about using Pinch64.
   - name: Pinch64 roadmap
     url: https://github.com/users/boburning/projects/3
     about: Check existing work and the current assignment before adding a new package.

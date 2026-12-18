@@ -344,6 +344,15 @@ new evidence or a repeated player need justifies it.
 | Readers repeatedly struggle to find, load or share a result | Compare generated game pages with the existing list on the same reader tasks and devices. Proceed only if they improve those tasks and preserve old links and offline access. | Site maintainer with #39. |
 | Recurring support problems or contributor demand | Improve canonical guidance from observed needs. Consider moderated community intake only with demand and maintenance ownership. | #41 owns release and support handoff. #39 owns evidence provenance. |
 
+For now, keep GitHub Discussions disabled and use the
+[existing question route](../README.md#questions-and-help). Reassess when inviting
+outside preview feedback or when conversations become awkward in Issues. First
+fix missing or hard-to-find guidance. A pilot needs a concrete conversational
+purpose and a maintainer choosing best-effort attention. Start with **Help &
+questions** (Q&A) for support; add **Ideas & feedback** only when exploratory
+conversation is also a purpose. Releases retain announcements. This adds no
+release gate, recurring automation or required support cadence.
+
 Use the [existing publication and recovery procedure](../tools/site/README.md#publication-and-recovery).
 Keep release claims traceable to their evidence. A site refresh does not qualify
 a game or a package. Website enhancements add no beta prerequisite or new release

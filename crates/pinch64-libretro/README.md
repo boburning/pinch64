@@ -13,8 +13,15 @@ automatic state loading and [check save protection](#protect-saves-from-state-lo
 If you intended to allow rollbacks in an earlier version, you must opt in
 again on this core.
 
-Follow the [renderer setup](../../docs/DEVELOPMENT.md#parallel-rdp-fixtures)
-for a C++17 compiler and Vulkan runtime. From the workspace root run
+**Downloaded core.** Extract the RetroArch core ZIP for your operating system
+and architecture from [Releases](https://github.com/boburning/pinch64/releases).
+Install its core and `pinch64_libretro.info` using the destinations below; no
+compiler or build step is needed. Follow that release's requirements and linked
+guide, since the guide on `main` can describe newer behavior.
+
+**Building from source.** Follow the
+[renderer setup](../../docs/DEVELOPMENT.md#parallel-rdp-fixtures) for a C++17
+compiler and Vulkan runtime. From the workspace root run
 
 ```sh
 git submodule update --init third_party/parallel-rdp-standalone
@@ -25,20 +32,19 @@ With RetroArch closed, copy the following files into the directories shown
 under **Settings → Directory**. Use the installed names exactly so RetroArch
 can match the core to its information file.
 
-| Source | Destination |
-| --- | --- |
-| Linux `target/release/libpinch64_libretro.so` | Cores → `pinch64_libretro.so` |
-| Windows `target/release/pinch64_libretro.dll` | Cores → `pinch64_libretro.dll` |
-| [pinch64_libretro.info](pinch64_libretro.info) on either platform | Core Info → `pinch64_libretro.info` |
+| Platform | From a release archive | From a source build | Destination |
+| --- | --- | --- | --- |
+| Linux | `pinch64_libretro.so` | `target/release/libpinch64_libretro.so` | Cores → `pinch64_libretro.so` |
+| Windows | `pinch64_libretro.dll` | `target/release/pinch64_libretro.dll` | Cores → `pinch64_libretro.dll` |
+| Either | `pinch64_libretro.info` | [pinch64_libretro.info](pinch64_libretro.info) | Core Info → `pinch64_libretro.info` |
 
 If RetroArch has already scanned the core, it may reuse cached information
 even after you install the file. With RetroArch closed, create an empty file
 named `core_info.refresh` in **Core Info** (no `.txt` suffix). RetroArch
 1.20.0 rebuilds the cache and removes the marker on startup.
 
-A reproducible Linux zip with the core, its info file, license texts and a
-build manifest comes from [tools/package](../../tools/package/README.md); its
-`.so` installs the same way.
+To build a reproducible archive with notices and a manifest, use
+[tools/package](../../tools/package/README.md).
 
 Restart RetroArch and select **Load Core → Nintendo - Nintendo 64 (Pinch64)**.
 The info file identifies the system as `nintendo_64`. Without it, querying
