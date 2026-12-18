@@ -2418,26 +2418,27 @@ run compiled on demand and that do not depend on their address, meaning
 they hold no JAL, JALR, BLTZAL or BGEZAL. Branch and jump targets are block
 exits, not plan code. The file starts with `pinch64-rsp-spans 1` and then
 has one sequence per line as eight-digit hexadecimal words. It holds the
-cartridge's microcode, so it is created with mode 0600 and must stay out
-of Git, issues and logs. JSON `rsp_spans_out` gives `spans` and `written`.
-A later run with `--rsp-prepare FILE` (repeatable) compiles initial plans
-for those sequences before the first request. A block whose covered words
-equal one uses that plan once instead of compiling, after the same live
-IMEM, entry pipeline and clock checks. JSON `rsp_prepare` gives `status`.
-When it is `prepared`, it also gives the `spans` offered (repeats of a
-waiting plan count once), the plans `compiled`, the spans `refused`
-(linking, too short or long for a block, words a block cannot cover, or
-past 4,096 waiting plans), the plans `used`, and the preparation's
-`compilation_ns`. A file that is unreadable or malformed gives `rejected`
-with a `reason`, prepares nothing, and the run continues on demand. With
-preparation, `rsp_blocks.compiled` counts only demand compilations, so it
-falls by `used`, while its `compilation_ns` total includes preparation.
-The [bench comparison](../tools/bench/README.md) assumes every running plan
-was compiled on demand, so do not pass `--rsp-prepare` through it. A run
-that both prepares and records writes only the plans it compiled on
-demand. Disabling RSP blocks frees unused prepared plans. Guest results must not change. Compare the per-request
-compile tail with `--rsp-requests` on a workload that was left out of
-recording.
+cartridge's microcode, so it is created with mode 0600 and must stay out of
+Git, issues and logs. JSON `rsp_spans_out` gives `spans` and `written`. A
+later run with `--rsp-prepare FILE` (repeatable) compiles initial plans for
+those sequences before the first request. A block whose covered words equal
+one uses that plan once instead of compiling, after the same live IMEM,
+entry pipeline and clock checks. JSON `rsp_prepare` gives `status`. When it
+is `prepared`, it also gives the `spans` offered (repeats of a waiting plan
+count once), the plans `compiled`, the spans `refused` (linking, too short
+or long for a block, words a block cannot cover, or past 4,096 waiting
+plans), the plans `used`, and the preparation's `compilation_ns`. A file
+that is unreadable or malformed gives `rejected` with a `reason`, prepares
+nothing, and the run continues on demand. With preparation,
+`rsp_blocks.compiled` counts only demand compilations, so it falls by
+`used`, while its `compilation_ns` total includes preparation. The [bench
+comparison](../tools/bench/README.md) assumes every running plan was
+compiled on demand, so do not pass `--rsp-prepare` through it. A run that
+both prepares and records writes only the plans it compiled on demand.
+Turning RSP blocks off during a run frees unused prepared plans. With
+`PINCH64_NATIVE_RSP=0` they are compiled but never used. Guest results must
+not change. Compare the per-request compile tail with `--rsp-requests` on a
+workload that was left out of recording.
 
 If code allocation or finalization returns an error, `cartridge run`
 reports the first RSP publication failure on standard error even without
