@@ -5441,8 +5441,9 @@ void Workflow::contrastPalettes()
     QQmlEngine engine;
     auto *theme = engine.singletonInstance<QObject *>(QStringLiteral("Pinch64.Player"), QStringLiteral("Theme"));
     QVERIFY(theme);
-    // CI and the offscreen platform don't request more contrast.
-    QCOMPARE(theme->property("highContrast").toBool(), false);
+    // CI desktops don't request more contrast; a developer desktop may.
+    if (theme->property("highContrast").toBool())
+        QSKIP("this desktop requests more contrast");
     QVERIFY(theme->setProperty("dark", dark));
     QVERIFY(theme->setProperty("highContrast", highContrast));
     if (QSysInfo::productType() == QStringLiteral("windows") && highContrast)
@@ -5458,7 +5459,7 @@ void Workflow::contrastPalettes()
     } pairs[] = {
         {"text", "background", textRatio}, {"text", "header", textRatio}, {"text", "surface", textRatio},
         {"text", "raised", textRatio}, {"text", "hover", textRatio}, {"secondary", "background", textRatio},
-        {"secondary", "header", textRatio}, {"secondary", "surface", textRatio}, {"error", "header", textRatio},
+        {"secondary", "header", textRatio}, {"secondary", "surface", textRatio}, {"error", "header", textRatio}, {"error", "background", textRatio},
         {"error", "surface", textRatio}, {"actionText", "action", textRatio}, {"selectionText", "selection", textRatio},
         {"disabledText", "surface", highContrast ? 4.5 : 3.0}, {"focusRing", "surface", 3.0}, {"focusRing", "raised", 3.0},
         {"controlLine", "raised", 3.0}, {"controlLine", "surface", 3.0}, {"action", "surface", 3.0},

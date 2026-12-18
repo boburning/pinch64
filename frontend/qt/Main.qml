@@ -110,7 +110,9 @@ ApplicationWindow {
         Layout.fillWidth: true
         Layout.minimumWidth: 0
         palette.light: Theme.selection
-        palette.midlight: Theme.hover
+        // Basic paints a pressed popup row with midlight but keeps its
+        // highlightedText, so high contrast presses on the selection color.
+        palette.midlight: Theme.highContrast ? Theme.selection : Theme.hover
         palette.button: Theme.raised
         palette.buttonText: Theme.text
         palette.dark: Theme.secondary
