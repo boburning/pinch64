@@ -148,8 +148,13 @@ impl Tlb {
         }
         // Random now counts down from 31 to Wired and wraps back to 31.
         let period = u64::from(31u8.wrapping_sub(self.wired) & 63) + 1;
+        // The loop above leaves Random inside its cycle, so position < period.
         let position = u64::from(31u8.wrapping_sub(self.random) & 63);
-        let position = (position + ticks % period) % period;
+        // Most calls cover a short native or resident run. Skip the
+        // divisions unless the run spans a whole cycle.
+        let step = if ticks < period { ticks } else { ticks % period };
+        let position = position + step;
+        let position = if position >= period { position - period } else { position };
         self.random = 31u8.wrapping_sub(position as u8) & 63;
     }
 
@@ -371,7 +376,8 @@ mod advance_tests {
                         current_wired_write: current,
                         ..Tlb::default()
                     };
-                    for ticks in [0, 1, 2, 3, 31, 32, 33, 64, 65, 97, 200, 1_003] {
+                    // Every length up to two full cycles, plus longer runs.
+                    for ticks in (0..=129).chain([200, 1_003]) {
                         let mut stepped = start;
                         for _ in 0..ticks {
                             stepped.advance();
