@@ -221,9 +221,9 @@ def notices(work, sdk, info, env, qt_sources=None):
     packages = metadata(source, env, "--filter-platform", TARGET, "--features", "pinch64-qt/player")
     linked = crates(source, env, TARGET, ["-p", "pinch64-qt", "--features", "player"], packages)
     rows = [
-        "# Pinch64 Qt player candidate",
+        "# Pinch64 Qt player",
         "",
-        "Local test candidate. Redistribution review is pending.",
+        "Third-party components of this player package.",
         "Pinch64 is GPL-3.0-or-later. See LICENSE, COPYING.md and PLAYER.md.",
         f"Source https://github.com/boburning/pinch64/tree/{info['commit']}",
         f"Renderer https://github.com/Themaister/parallel-rdp-standalone/tree/{info['parallel_rdp_export']}",

@@ -34,7 +34,7 @@ python -I -B tools/package/qt.py --sdk "%QtSdk%" --out target\pc --tests
 1. `qt.py` exports `HEAD` (or `--revision REV`) and the pinned renderer
    from local Git objects. The checkout must have the renderer commit.
    Changes to game and player source in the working tree stay out. The
-   package recipe and [local player guide](PLAYER.md) come from the checkout
+   package recipe and [player guide](PLAYER.md) come from the checkout
    running the command. Keep these at the same reviewed revision for a pinned run.
 2. It builds a new CMake Release tree under `build/` with the reference CPU,
    native RSP support and the normal SDL and Vulkan paths. `--tests` also
