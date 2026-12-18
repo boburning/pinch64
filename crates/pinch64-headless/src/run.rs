@@ -13,6 +13,7 @@ mod cpu_interval;
 #[cfg(feature = "native-cpu")]
 pub use cpu_interval::{CpuInterval, parse_cpu_interval};
 mod paks;
+mod poll_input;
 pub use paks::PakOptions;
 mod objective;
 pub use objective::{MemoryObjective, parse_memory_objective};
@@ -103,6 +104,7 @@ pub struct RunOptions<'a> {
     pub until_output: Option<&'a str>,
     /// A per-field controller script for ports 1–4, in the desktop's format.
     pub input: Option<&'a Path>,
+    pub poll_input: Option<&'a Path>,
     /// Report the controller states supplied to the requests that run.
     pub input_digest: bool,
     /// A raw SD card image for an attached SummerCart64 board.
@@ -376,6 +378,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         options.save.map(|p| ("--save", p)),
         Some(("cartridge image", options.image)),
         options.input.map(|p| ("--input", p)),
+        options.poll_input.map(|p| ("--poll-input", p)),
         options.sd_card.map(|p| ("--sd-card", p)),
     ]
     .into_iter()
@@ -471,13 +474,14 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         pak,
         ports: [second, third, fourth],
     };
-    let script = match options.input {
+    let by_poll = options.poll_input.is_some();
+    let script = match options.input.or(options.poll_input) {
         Some(path) => Some(
             load_script(
                 path,
                 &lower_hex(&session.cartridge_sha256()),
                 &mut start,
-                options.fields,
+                (!by_poll).then_some(options.fields),
                 options.hardware,
                 options.sd_card.is_some(),
             )
@@ -543,6 +547,8 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     let mut audio_frames = 0usize;
     let mut audio_incomplete = false;
     let mut checkpoint = None;
+    let mut cursor = 0;
+    let mut poll_error = None;
     let mut motors = paks::MotorLog::default();
     for index in 0..options.fields {
         // Only restore if the run actually continues past this boundary.
@@ -560,6 +566,12 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                 session.enable_rdp_draws();
             }
         }
+        if by_poll && script.as_ref().and_then(Script::end) == Some(cursor) {
+            poll_error = Some(format!(
+                "request {index}: poll input exhausted at sample {cursor}"
+            ));
+            break;
+        }
         #[cfg(feature = "native-cpu")]
         if let Some(interval) = options.cpu_interval.filter(|i| i.after_request == index) {
             interval_start = Some(interval.begin(native.as_mut().expect("native engine required")));
@@ -569,7 +581,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         }
         let ports = script.as_ref().map_or_else(
             || [Some(ControllerState::default()), None, None, None],
-            |script| script.ports_at(u64::from(index)),
+            |script| script.ports_at(if by_poll { cursor } else { u64::from(index) }),
         );
         if let Some(digest) = &mut input_digest {
             digest.record(&ports);
@@ -650,6 +662,16 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                 })
             }))
         });
+        if by_poll {
+            let previous = fields.last().map_or(0, |f: &FieldRecord| f.ticks);
+            let script = script.as_ref().expect("loaded poll input");
+            match poll_input::consumed(script, cursor, polls.as_deref(), previous, ticks) {
+                Ok(count) => cursor += count,
+                Err(reason) => {
+                    poll_error = Some(format!("request {index}, sample {cursor}: {reason}"))
+                }
+            }
+        }
         // The PPM destination retains the last image even on a blank or
         // halted request. Only this request's fresh scanout enters the trace.
         let replay_trace = options.replay_trace.then(|| {
@@ -678,6 +700,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             .until_memory
             .map(|objective| objective.sample(&session, index + 1, halt.is_some()));
         if halt.is_some()
+            || poll_error.is_some()
             || found_output
             || memory_sample
                 .as_ref()
@@ -688,6 +711,9 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     }
 
     let mut problems = Vec::new();
+    if let Some(error) = &poll_error {
+        problems.push(error.clone());
+    }
     #[cfg(feature = "native-cpu")]
     let interval_report = options.cpu_interval.map(|interval| {
         interval.report(
@@ -1101,6 +1127,10 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                 "renderer": device,
                 "requested_fields": options.fields,
                 "input": match script_sha256 {
+                    Some(sha256) if by_poll => serde_json::json!({
+                        "source": "poll_script", "script_sha256": sha256,
+                        "consumed": cursor, "error": poll_error,
+                    }),
                     Some(sha256) => serde_json::json!({"source": "script", "script_sha256": sha256}),
                     None => serde_json::json!({"source": "default"}),
                 },
@@ -1305,7 +1335,7 @@ fn load_script(
     path: &Path,
     cartridge: &str,
     start: &mut Start,
-    fields: u32,
+    fields: Option<u32>,
     hardware: LaunchHardware,
     sd_card: bool,
 ) -> Result<(Script, Option<pinch64_core::CartridgeClock>, String), String> {
@@ -1314,7 +1344,12 @@ fn load_script(
     let sha256 = sha256_hex(&bytes);
     let text = String::from_utf8(bytes)
         .map_err(|_| format!("{}: the input script is not UTF-8", path.display()))?;
-    let script = Script::parse(&text).map_err(|error| format!("{}: {error}", path.display()))?;
+    let script = if fields.is_some() {
+        Script::parse(&text)
+    } else {
+        poll_input::parse(&text)
+    }
+    .map_err(|error| format!("{}: {error}", path.display()))?;
     let clock = start.adopt_recorded_clock(script.start());
     script
         .check(cartridge, start)
@@ -1332,7 +1367,7 @@ fn load_script(
             path.display()
         ));
     }
-    if let Some(end) = script.end()
+    if let (Some(fields), Some(end)) = (fields, script.end())
         && end < u64::from(fields)
     {
         return Err(format!(

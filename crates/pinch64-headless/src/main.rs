@@ -65,6 +65,27 @@ struct CodeRecordArgs {
     code_replay: Option<std::ops::Range<u32>>,
 }
 
+#[derive(clap::Args)]
+struct InputArgs {
+    /// Replay this per-field controller script, in the desktop's
+    /// `--input` format, for controllers 1–4. Without either script every request
+    /// holds controller 1 at rest and ports 2–4 empty. A script that
+    /// names another cartridge or start, or ends before the last
+    /// request, is refused. A declared boot must match the Expansion Pak, save,
+    /// and controller accessories. It excludes --is-viewer. A cartridge clock starts
+    /// at 2000-01-01 unless the boot names one.
+    #[arg(long, value_name = "SCRIPT")]
+    input: Option<PathBuf>,
+    /// Replay a poll-input-v1 script on port one. Advance only on observed
+    /// reads. Implies --controller-polls and --input-digest. Refuse
+    /// unobservable reads or input changes inside one field request.
+    #[arg(long, value_name = "SCRIPT", conflicts_with_all = ["input", "roundtrip_after", "save_out", "pak_out", "until_memory"])]
+    poll_input: Option<PathBuf>,
+    /// Report the SHA-256 of the controller states supplied to each request.
+    #[arg(long)]
+    input_digest: bool,
+}
+
 #[derive(Subcommand)]
 enum CartridgeAction {
     /// Report normalized identity, header fields and player hardware choices without booting.
@@ -243,18 +264,8 @@ enum CartridgeAction {
         sd_card_out: Option<PathBuf>,
         #[command(flatten)]
         code: Box<CodeRecordArgs>,
-        /// Replay this per-field controller script, in the desktop's
-        /// `--input` format, for controllers 1–4. Without it every request
-        /// holds controller 1 at rest and ports 2–4 empty. A script that
-        /// names another cartridge or start, or ends before the last
-        /// request, is refused. A declared boot must match the Expansion Pak, save,
-        /// and controller accessories. It excludes --is-viewer. A cartridge clock starts
-        /// at 2000-01-01 unless the boot names one.
-        #[arg(long, value_name = "SCRIPT")]
-        input: Option<PathBuf>,
-        /// Report the SHA-256 of the controller states supplied to each request.
-        #[arg(long)]
-        input_digest: bool,
+        #[command(flatten)]
+        inputs: Box<InputArgs>,
         /// Output encoding.
         #[arg(long, value_enum, default_value_t = Format::Text)]
         format: Format,
@@ -457,8 +468,7 @@ fn main() -> ExitCode {
                     buffered_eeprom,
                     is_viewer,
                     until_output,
-                    input,
-                    input_digest,
+                    inputs,
                     sd_card,
                     sd_card_out,
                     code,
@@ -480,7 +490,7 @@ fn main() -> ExitCode {
                     rdp_draws,
                     replay_trace,
                     roundtrip_after,
-                    controller_polls,
+                    controller_polls: controller_polls || inputs.poll_input.is_some(),
                     cpu_exceptions,
                     ai_activity,
                     memory: &memory,
@@ -500,8 +510,9 @@ fn main() -> ExitCode {
                         },
                     },
                     until_output: until_output.as_deref(),
-                    input: input.as_deref(),
-                    input_digest,
+                    input: inputs.input.as_deref(),
+                    poll_input: inputs.poll_input.as_deref(),
+                    input_digest: inputs.input_digest || inputs.poll_input.is_some(),
                     sd_card: sd_card.as_deref(),
                     sd_card_out: sd_card_out.as_deref(),
                     code_record: code.code_record.as_deref(),
