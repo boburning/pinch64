@@ -4389,6 +4389,84 @@ fn code_replay_needs_a_store_even_when_the_word_is_zero() {
 }
 
 #[test]
+fn code_replay_needs_fresh_stores_to_verify_a_restored_line() {
+    let scratch = Scratch::new("replay-restored-line");
+    let mut code = video();
+    code.extend(store(0x18, 127)); // short fields
+    code.extend([
+        0x3c08_8000,
+        0x3508_0000 | BUILT, // t0 = KSEG0 BUILT
+        0x3c0b_1000,
+        0x356b_ffff, // t3 = idle branch
+        0x1000_0010, // first run the store in the branch slot below
+        0,
+        0x3c0a_0001, // wait past the first field and the restore
+        0x254a_ffff,
+        0x1540_fffe,
+        0,
+    ]);
+    let ll = 0x8000_0000 | (SEGMENT + 4 * code.len() as u32);
+    code.extend([
+        0xc109_0004, // ll t1, 4(t0)
+        0xe109_0004, // sc t1, 4(t0)
+        0xad0b_0000, // idle branch
+    ]);
+    code.extend((8u32..32).step_by(4).map(|offset| 0xad00_0000 | offset));
+    code.extend([
+        0x1000_0003, // publish the line and jump to it
+        0,
+        0x1000_fff0, // back to the countdown
+        0xad00_0004, // sw zero, 4(t0) before restore
+    ]);
+    let end = 0x8000_0000 | (SEGMENT + 4 * code.len() as u32);
+    code.extend([0xbd19_0000, 0xbd19_0010, 0x0100_0008, 0]);
+    let rom = scratch.file("line.z64", &image(&code, &[]));
+    let capture = |start, matched: u32| {
+        let record = scratch.0.join(format!("{start:x}.jsonl"));
+        let out = scratch.0.join(format!("{start:x}.json"));
+        let (output, mut json) = run_json(
+            &rom,
+            &[
+                "--fields",
+                "2",
+                "--roundtrip-after",
+                "1",
+                "--code-record",
+                record.to_str().unwrap(),
+                "--code-stores",
+                "--code-replay",
+                &format!("{start:x}:{end:x}"),
+                "--code-replay-out",
+                out.to_str().unwrap(),
+            ],
+        );
+        assert!(output.status.success(), "{json}");
+        assert_eq!(json["roundtrip"]["status"], "restored");
+        let replay = json["code_replay"].take();
+        assert_eq!(replay["segments"], 2);
+        assert_eq!(replay["captured_steps"], (end - start) / 4);
+        assert_eq!(replay["replayed_steps"], replay["captured_steps"]);
+        for key in ["register_mismatches", "exit_mismatches", "dropped"] {
+            assert_eq!(replay[key], 0, "{replay}");
+        }
+        // The actual SC wrote the eighth word in both cases.
+        assert_eq!(replay["words_checked"], 8);
+        assert_eq!(replay["words_matched"], matched);
+        let exported: Value = serde_json::from_slice(&std::fs::read(out).unwrap()).unwrap();
+        let lines = exported["lines"].as_array().unwrap();
+        let listed = lines.iter().any(|l| hex_u32(&l["physical"]) == BUILT);
+        assert_eq!(listed, matched == 8);
+        assert_eq!(
+            json["code_replay_out"].take()["replay_versions"],
+            u32::from(listed)
+        );
+        (json, std::fs::read(record).unwrap())
+    };
+    // Replaying SC without LL cannot use the earlier store as evidence.
+    assert_eq!(capture(ll, 8), capture(ll + 4, 7));
+}
+
+#[test]
 fn code_stores_need_a_code_record() {
     let scratch = Scratch::new("code-stores-alone");
     let rom = scratch.file("green.z64", &green_image());

@@ -298,7 +298,7 @@ impl CodeObserver {
             }
         }
         if let Some(capture) = &mut self.capture {
-            capture.rebase(bytes);
+            capture.rebase(bytes, &self.record.lines);
         }
     }
 
@@ -322,6 +322,9 @@ impl CodeObserver {
             Some(Stores::Replay(_)) => return,
             None => ([None; WORDS], [None; WORDS]),
         };
+        if let Some(capture) = &mut self.capture {
+            capture.restored_fill(line, &bytes);
+        }
         let replaced = self.filled.insert(line.0, bytes);
         if replaced != Some(bytes) {
             if self.record.changes.len() == LIMIT {
@@ -527,6 +530,9 @@ impl Machine {
     pub fn take_code_record(&mut self) -> Option<CodeRecord> {
         let observer = self.code_observer.as_mut()?;
         observer.seen.clear();
+        if let Some(capture) = &mut observer.capture {
+            capture.record_drained(&observer.record.lines);
+        }
         let mut record = std::mem::take(&mut observer.record);
         record.reads = std::mem::take(&mut observer.reads)
             .into_iter()

@@ -1035,8 +1035,18 @@ differ if code enables caching. Placed code, PI buffers and external bytes
 clear store evidence for the bytes they supply. Only inputs applied before
 the check affect it. For example, a capture starting at SC can omit the LL
 that made the store succeed. Its replay may retire SC without writing
-anything. Compare against a capture that includes LL. The output alone
-cannot establish the exact writer PC or store sequence. Replay continues
+anything. Compare against a capture that includes LL.
+
+A restore ends the current segment. Replay checks earlier fills on their
+own path, even if guest ticks repeat. It starts again with a fresh machine
+and the first producer lines observed on the restored path, including
+restored cache hits. Earlier stores and reservations cannot establish a
+match for a newly recorded word. Even an exact round trip may therefore
+reduce coverage. A pending load from SP memory still counts once when it
+retires. The first segment on the new path supplies its entry registers
+and any pending branch.
+
+The output alone cannot establish the writer PC or store sequence. Replay continues
 past a mismatch with captured values, so require both mismatch counts to be
 0 and the step counts to agree. A replay with `dropped` capture or record
 entries is not attempted. The range must be KSEG0 code that needs no FPU,

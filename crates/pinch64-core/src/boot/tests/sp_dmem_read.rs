@@ -87,6 +87,37 @@ fn a_code_capture_counts_a_held_load_when_it_retires() {
 }
 
 #[test]
+fn a_restored_held_load_counts_once_on_its_new_path() {
+    let mut reference = queued(LW);
+    let mut tracked = queued(LW);
+    let code = CACHED_CODE as u32;
+    tracked.enable_code_capture(code..code + 0x10);
+    let at = GuestTime::from_ticks(tracked.cpu.time.ticks() + 34);
+    let cut = RunRequest {
+        stop_at: None,
+        instruction_budget: 2,
+        event_at: Some(at),
+    };
+    let expected = reference.run(cut);
+    assert_eq!(expected.retired, 0);
+    assert_eq!(tracked.run(cut), expected);
+    assert!(tracked.cpu_stall.unwrap().dmem_read.is_some());
+    let saved = tracked.snapshot();
+    tracked.restore_owned(saved);
+    assert_eq!(tracked.state_digest(), reference.state_digest());
+    assert_eq!(run_probe(&mut tracked, 2), run_probe(&mut reference, 2));
+    assert_eq!(tracked.state_digest(), reference.state_digest());
+    assert_eq!(tracked.cpu.gpr[10], 0xffff_ffff_89ab_cdf0);
+    // Recording began after the code was already cached. Check the
+    // capture, without assuming the replay has those instructions.
+    let replay = tracked.replay_code_capture().unwrap();
+    assert_eq!(
+        (replay.segments, replay.captured_steps, replay.sp_words),
+        (2, 2, 1)
+    );
+}
+
+#[test]
 fn read_the_last_word_when_the_first_owner_finishes() {
     // Inferred schedule for the CPU-issued control. The eight beats
     // land at +25,27,29,31,33,34,36,38. The queued row starts at +44

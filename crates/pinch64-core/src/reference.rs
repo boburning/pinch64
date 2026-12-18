@@ -510,6 +510,9 @@ impl Machine {
             return Ok(Step::Waiting);
         }
         self.cpu_stall.as_mut().expect("held load").dmem_read = None;
+        // A load can finish after a restore with its instruction already
+        // held. There is no fresh issue step to open the restored segment.
+        self.observe_step();
         self.step::<INTEGER_IR, false>(Some(read))
     }
 
@@ -4201,6 +4204,9 @@ impl Machine {
                         .map_or(0, |cop0| cop0.exception_pc(pc as u32)),
                 },
             );
+            if self.cop0.as_ref().is_some_and(Cop0::cached_kseg0) {
+                capture.restored_hit(self.cpu.pc, self.icache.as_deref());
+            }
         }
     }
 
