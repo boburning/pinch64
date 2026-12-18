@@ -20,6 +20,7 @@ Usage:
   release.py plan --event EVENT --ref REF --commit SHA [--tags FILE] [--cargo-toml FILE]
   release.py assemble --commit SHA --tag TAG --out DIR INPUT...
   release.py qt-sources-tag
+  release.py qt-sources-title
   release.py check-qt-sources RELEASE_JSON FOLDER
 Exit status: 0 on success, 1 when a step fails, 2 for a usage error.
 """
@@ -218,15 +219,19 @@ def notes(tag, commit):
     v = tag.removeprefix("v")
     qt_tag = qt_sources_tag()
     qt = f"{REPOSITORY}/releases/tag/{qt_tag}"
+
+    def get(name):
+        return f"[`{name}`]({REPOSITORY}/releases/download/{tag}/{name})"
+
     return f"""Preview build of Pinch64 from `main`. Previews pass automated checks but have no manual testing. Expect bugs and missing features, and back up your saves.
 
 ### Which download do I need?
 
 | To play on | Download |
 | --- | --- |
-| Windows (64-bit) | `Pinch64-{v}-Windows-x64.zip` |
-| Linux (64-bit) | `Pinch64-{v}-Linux-x64.tar.gz` |
-| RetroArch or another libretro frontend, with its video driver set to Vulkan | `Pinch64-RetroArch-core-{v}-Windows-x64.zip` or `Pinch64-RetroArch-core-{v}-Linux-x64.zip` |
+| Windows (64-bit) | {get(f"Pinch64-{v}-Windows-x64.zip")} |
+| Linux (64-bit) | {get(f"Pinch64-{v}-Linux-x64.tar.gz")} |
+| RetroArch or another libretro frontend, with its video driver set to Vulkan | {get(f"Pinch64-RetroArch-core-{v}-Windows-x64.zip")} or {get(f"Pinch64-RetroArch-core-{v}-Linux-x64.zip")} |
 
 You need a graphics driver with Vulkan 1.1 and your own legally obtained games. Pinch64 needs no BIOS.
 
@@ -247,10 +252,14 @@ The other files are for developers. You don't need them to play.
 
 
 def qt_notes():
-    return f"""Unmodified upstream source archives of the Qt 6 modules and ICU release in the Pinch64 player packages. They are the corresponding source of those libraries for every Pinch64 release that links here. `tools/package/qt.py` pins their SHA-256 digests, which `SHA256SUMS` repeats.
+    return f"""**You don't need these files to play.** To download Pinch64, see the [releases]({REPOSITORY}/releases).
 
-You don't need these files to play. To download Pinch64, see the [releases]({REPOSITORY}/releases).
+The Pinch64 players include Qt libraries under the GNU LGPL, which requires their source to be available. These are the unmodified upstream source archives of the Qt modules and ICU release in the player packages, for every Pinch64 release that links here. `tools/package/qt.py` pins their SHA-256 digests, which `SHA256SUMS` repeats.
 """
+
+
+def qt_title():
+    return f"Qt {qt_version()} source code (license requirement)"
 
 
 def check_qt_sources(release, folder):
@@ -325,6 +334,7 @@ def main():
     assembling.add_argument("--out", required=True)
     assembling.add_argument("inputs", nargs="+")
     commands.add_parser("qt-sources-tag")
+    commands.add_parser("qt-sources-title")
     checking = commands.add_parser("check-qt-sources")
     checking.add_argument("release", help="the Qt sources release as the GitHub API returns it")
     checking.add_argument("folder", help="the assembled qt-sources folder")
@@ -353,6 +363,8 @@ def main():
             print(f"latest={found[max(found)] if found else ''}")
         elif args.command == "qt-sources-tag":
             print(qt_sources_tag())
+        elif args.command == "qt-sources-title":
+            print(qt_title())
         elif args.command == "check-qt-sources":
             check_qt_sources(json.loads(Path(args.release).read_text(encoding="utf-8")), args.folder)
         else:

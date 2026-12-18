@@ -170,14 +170,16 @@ class Assemble(unittest.TestCase):
             self.assertIn(tag, text)
             self.assertIn("Which download do I need?", text)
             for name in names[:4]:
-                self.assertIn(f"`{name}`", text)
+                self.assertIn(f"[`{name}`](https://github.com/boburning/pinch64/releases/download/{tag}/{name})", text)
             self.assertIn(f"/releases/tag/{release.qt_sources_tag()}", text)
             self.assertNotIn("everywhere-src", text)
             self.assertEqual([path.name for path in sources], sorted(self.pinned) + ["SHA256SUMS"])
             self.assertTrue(all(path.parent == out / "qt-sources" for path in sources))
             qt_sums = (out / "qt-sources/SHA256SUMS").read_text(encoding="utf-8").splitlines()
             self.assertEqual(qt_sums, [f"{self.pinned[name]}  {name}" for name in sorted(self.pinned)])
-            self.assertTrue((out / "qt-sources/NOTES.md").is_file())
+            qt_text = (out / "qt-sources/NOTES.md").read_text(encoding="utf-8")
+            self.assertTrue(qt_text.startswith("**You don't need these files to play.**"))
+            self.assertEqual(release.qt_title(), "Qt 6.12.1 source code (license requirement)")
 
     def test_the_symbols_merge_into_one_reproducible_archive(self):
         with tempfile.TemporaryDirectory() as temp:
