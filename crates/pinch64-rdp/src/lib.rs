@@ -1097,13 +1097,10 @@ impl Rdp {
 
     /// Repeat the last visible synchronous scanout under the default options.
     /// The caller must have synchronized memory, sent the registers, ruled
-    /// out intervening draws and proved identical progressive pixels.
-    /// Only a native-scale renderer repeats, since that proof assumes
-    /// native sampling.
+    /// out intervening draws and proved identical progressive pixels. Above
+    /// native scale the scaled samples change only through draws or through
+    /// native bytes that differ, so the same proof holds.
     pub fn repeat_scanout(&mut self) -> Result<Scanout, RdpError> {
-        if self.scale != RenderScale::Native {
-            return Err(RdpError::InvalidArgument);
-        }
         let (width, height) = self.scanout_size.take().ok_or(RdpError::InvalidArgument)?;
         // SAFETY: `raw` is live and the mutable borrow excludes a host mapping.
         check(unsafe { ffi::p64_rdp_repeat_scanout(self.raw.as_ptr()) })?;

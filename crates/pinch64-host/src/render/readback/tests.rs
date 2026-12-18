@@ -39,7 +39,7 @@ fn field_after_writes(
     before: &[u8],
     after: &[u8],
 ) -> Scanout {
-    let repeat = readback.matches(regs, before, after);
+    let repeat = readback.matches(regs, rdp.scale().factor(), before, after);
     for (reg, value) in VI_REGISTERS.into_iter().zip(regs) {
         rdp.set_vi_register(reg, value).unwrap();
     }
@@ -50,10 +50,10 @@ fn field_after_writes(
 fn compare_both_neighbors_and_decline_uncertain_sources() {
     let mut regs = registers();
     // Include column 320 of row 2 even when stride carries it to the next row.
-    assert_eq!(source_bytes(regs), Some(FB..FB + 1922));
+    assert_eq!(source_bytes(regs, 1), Some(FB..FB + 1922));
     for control in [0x200, 0x201, 2, 0x103, 0x206, 0x213, 0x342, 0x1_0303] {
         regs[0] = control;
-        assert_eq!(source_bytes(regs), None, "control {control:#x}");
+        assert_eq!(source_bytes(regs, 1), None, "control {control:#x}");
     }
     for (index, value) in [
         (1, 0),
@@ -68,7 +68,7 @@ fn compare_both_neighbors_and_decline_uncertain_sources() {
     ] {
         let mut invalid = registers();
         invalid[index] = value;
-        assert_eq!(source_bytes(invalid), None);
+        assert_eq!(source_bytes(invalid, 1), None);
     }
 
     // PAL, RGBA8888 with gamma, nonzero initial fractions and a distinct pitch.
@@ -80,13 +80,13 @@ fn compare_both_neighbors_and_decline_uncertain_sources() {
     regs[12] = 1023 << 16 | 1024;
     regs[13] = 4095 << 16 | 4095;
     // X up to 639 + 1023/1024, Y up to 15 + 1020/1024, plus neighbors.
-    assert_eq!(source_bytes(regs), Some(FB..FB + 4 * (16 * 400 + 641)));
+    assert_eq!(source_bytes(regs, 1), Some(FB..FB + 4 * (16 * 400 + 641)));
     regs[1] += 2;
-    assert_eq!(source_bytes(regs), None);
+    assert_eq!(source_bytes(regs, 1), None);
     regs[1] = FB as u32;
     regs[2] = 4095;
     regs[10] = 44 << 16 | 1023;
-    assert_eq!(source_bytes(regs), None);
+    assert_eq!(source_bytes(regs, 1), None);
 }
 
 #[test]
@@ -102,12 +102,51 @@ fn alternating_buffers_compare_the_previous_view_with_the_next() {
     let mut after = vec![0; 8192];
     regs[1] = 4096;
     // Both buffers now hold zero. The previous *picture* was red.
-    assert!(!readback.matches(regs, &before, &after));
+    assert!(!readback.matches(regs, 1, &before, &after));
     // The guest could overwrite the original source and put the same
     // picture in the next buffer in one interval.
     after[4112] = 0xf8;
-    assert!(readback.matches(regs, &before, &after));
-    assert!(!readback.matches(regs, &before, &after[..6000]));
+    assert!(readback.matches(regs, 1, &before, &after));
+    assert!(!readback.matches(regs, 1, &before, &after[..6000]));
+    // Above native scale each address keeps its own scaled samples, so the
+    // same native bytes at another origin do not prove the same picture.
+    assert!(!readback.matches(regs, 2, &before, &after));
+    regs[1] = 64;
+    assert!(readback.matches(regs, 2, &before, &before));
+}
+
+/// At 2x the scanout can sample native rows past the native footprint.
+/// With a Y step near 4, the last active row at 2x reads native rows 13
+/// and 14, past the end of the native comparison.
+#[test]
+fn double_scale_compares_the_rows_the_scaled_fetch_reaches() {
+    let mut regs = registers();
+    regs[13] = 4095;
+    let native = source_bytes(regs, 1).unwrap();
+    let double = source_bytes(regs, 2).unwrap();
+    let pixel = |row: usize, column: usize| FB + 2 * (320 * row + column);
+    assert!(native.end <= pixel(14, 10));
+    assert!(double.start == FB && double.end > pixel(15, 320));
+    let readback = Readback {
+        previous: Some(regs),
+        ..Readback::default()
+    };
+    let before = vec![0; RDRAM_BASE_BYTES];
+    let mut after = before.clone();
+    after[pixel(14, 10)] = 0xf8;
+    assert!(readback.matches(regs, 1, &before, &after));
+    assert!(!readback.matches(regs, 2, &before, &after));
+
+    // The renderer confirms it: that write changes the picture at 2x only.
+    use pinch64_rdp::{RdpDevice, RenderScale};
+    for (scale, changes) in [(RenderScale::Native, false), (RenderScale::Double, true)] {
+        let mut rdp = Rdp::scaled(RDRAM_BASE_BYTES, &RdpDevice::Own, scale).unwrap();
+        let first = field(&mut rdp, &mut Readback::default(), regs, &before);
+        let mut map = rdp.rdram().unwrap();
+        map.write(pixel(14, 10), &0xf801u16.to_be_bytes()).unwrap();
+        map.finish().unwrap();
+        assert_eq!(rdp.scanout().unwrap() != first, changes, "{scale:?}");
+    }
 }
 
 #[test]
@@ -145,9 +184,9 @@ fn changed_interpolation_neighbor_requires_fresh_pixels() {
     assert_eq!(readback.repeats, 3);
     // Shift by 1/8 texel. Both the compared range and its bytes are
     // unchanged, but the lower right weight is now 1/2 * 5/8.
-    let before = source_bytes(regs);
+    let before = source_bytes(regs, 1);
     regs[12] |= 128 << 16;
-    assert_eq!(source_bytes(regs), before);
+    assert_eq!(source_bytes(regs, 1), before);
     let shifted = field(&mut rdp, &mut readback, regs, &memory);
     assert_eq!(shifted.pixel(631, 6)[0], 78);
     assert_eq!(readback.repeats, 3);
@@ -186,6 +225,53 @@ fn repeated_fields_preserve_noise_phase_and_blank_transitions() {
     let (actual, repeats) = sequence(false);
     assert!(actual == expected);
     assert_eq!(repeats, 3);
+}
+
+/// At 2x, repeated fields after a draw must show the same scaled image as
+/// fresh scanouts.
+#[test]
+fn double_scale_repeats_match_fresh_scanouts_after_a_draw() {
+    use pinch64_rdp::{RdpDevice, RenderScale};
+
+    fn sequence(force_fresh: bool) -> (Vec<Scanout>, u32) {
+        let mut rdp = Rdp::scaled(RDRAM_BASE_BYTES, &RdpDevice::Own, RenderScale::Double).unwrap();
+        let mut readback = Readback::default();
+        // A 1-cycle red primitive rectangle over rows 0-7 and columns 11-19.
+        for words in [
+            [0x2700_0000, 0],           // SyncPipe
+            [0x3f10_013f, FB as u32],   // 16-bit color image, 320 wide
+            [0x2d00_0000, 0x0050_03c0], // scissor 320x240
+            [0x3cff_ffff, 0xfffd_f6fb], // primitive color and alpha
+            [0x2f00_0000, 0],           // 1-cycle
+            [0x3a00_0000, 0xff00_00ff], // red
+            [0x3605_0020, 0x0002_a000], // (10.5, 0) to (20, 8)
+            [0x2900_0000, 0],           // SyncFull
+        ] {
+            rdp.command(&words).unwrap();
+        }
+        readback.submitted();
+        let memory = vec![0; RDRAM_BASE_BYTES];
+        let mut frames = Vec::new();
+        for _ in 0..4 {
+            if force_fresh {
+                readback = Readback::default();
+            }
+            frames.push(field(&mut rdp, &mut readback, registers(), &memory));
+        }
+        (frames, readback.repeats)
+    }
+
+    let (expected, _) = sequence(true);
+    let frame = &expected[0];
+    assert_eq!((frame.width, frame.height), (1280, 480));
+    // Four output pixels per source column. The red drawing reaches the
+    // scaled scanout from column 11.
+    assert_eq!(frame.pixel(4 * 10, 8)[0], 0);
+    assert_eq!(frame.pixel(4 * 11 + 1, 8)[0], 248);
+    let (actual, repeats) = sequence(false);
+    assert!(actual == expected);
+    // The field after the draw and the next one scan out fresh.
+    assert_eq!(repeats, 2);
 }
 
 #[test]
@@ -237,6 +323,15 @@ fn coverage_mode_wrap_and_rebuild() {
 
 #[test]
 fn cpu_writes_and_rdp_submissions_break_the_chain() {
+    cpu_writes_and_rdp_submissions_break_the_chain_at(pinch64_rdp::RenderScale::Native);
+}
+
+#[test]
+fn cpu_writes_and_rdp_submissions_break_the_chain_at_double_scale() {
+    cpu_writes_and_rdp_submissions_break_the_chain_at(pinch64_rdp::RenderScale::Double);
+}
+
+fn cpu_writes_and_rdp_submissions_break_the_chain_at(scale: pinch64_rdp::RenderScale) {
     use super::super::Renderer;
     use pinch64_core::{
         CartridgeImage, ExecutionExit, Machine, PhysicalAddress, RdpOutput, RunRequest,
@@ -284,7 +379,7 @@ fn cpu_writes_and_rdp_submissions_break_the_chain() {
     let mut machine =
         Machine::start_cartridge_ipl3(CartridgeImage::from_bytes(rom).unwrap()).unwrap();
     assert!(machine.set_rdp_output(RdpOutput::Host));
-    let mut renderer = Renderer::new().unwrap();
+    let mut renderer = Renderer::scaled(pinch64_rdp::RdpDevice::Own, false, scale).unwrap();
     let run = |machine: &mut Machine, stop_at| {
         machine
             .run(RunRequest {
@@ -296,7 +391,12 @@ fn cpu_writes_and_rdp_submissions_break_the_chain() {
     };
     let show = |renderer: &mut Renderer, machine: &mut Machine, red: u8, repeats| {
         renderer.scan_out(machine).unwrap();
-        assert_eq!(renderer.take_frame().unwrap().pixel(8, 3)[0], red);
+        let factor = scale.factor();
+        let frame = renderer.take_frame().unwrap();
+        // Every output pixel the red source pixel covers at this scale.
+        for (dx, dy) in [(0, 0), (factor - 1, factor - 1)] {
+            assert_eq!(frame.pixel(8 * factor + dx, 3 * factor + dy)[0], red);
+        }
         assert_eq!(renderer.readback.repeats, repeats);
     };
 

@@ -149,7 +149,7 @@ device the frontend chooses the device, and the other rows apply as written.
 | Host texture uploads | `PINCH64_RDP_HOST_BLOCK` and `PINCH64_RDP_HOST_TILE`: unset is the device default (host on the qualified Windows configuration, Vulkan otherwise; see [DEPENDENCIES](DEPENDENCIES.md#parallel-rdp-integration)), `1` host, `2` counted host, other values Vulkan. Above native scale both always use Vulkan. | Each time a processor is built. |
 | Upstream shader and dispatch variables | `PARALLEL_RDP_UBERSHADER`, `PARALLEL_RDP_FORCE_SYNC_SHADER`, `PARALLEL_RDP_SUBGROUP`, `PARALLEL_RDP_SMALL_TYPES`, `PARALLEL_RDP_SINGLE_THREADED_COMMAND` (diagnostics; see [DEPENDENCIES](DEPENDENCIES.md#parallel-rdp-integration)) | Each time a processor is built. |
 | Draw publication | `PINCH64_RDP_DEFER=0` publishes each submission; otherwise deferred | Each time a host renderer is built: creation, cold boot and restore rebuild. |
-| Rendering scale | Native 1× by default in every player. For the [first higher resolution trial](#first-higher-resolution-trial), `Rdp::scaled`, the headless `cartridge run --render-scale 2` diagnostic and the Qt player's development setting `PINCH64_RENDER_SCALE=2` offer 2×. If 2× cannot start, the Qt player continues at 1×. At 2× only scanouts change size; every pass still renders at native scale for RDRAM, and repeat scanouts are off. Host writes to hidden memory are copied into the scaled copy. | Launch-only: read when a renderer is created; restore and reattachment rebuild at the same scale. Scaled samples are not saved: a rebuild starts them from replicated native pixels, so a framebuffer shown again without a redraw loses its 2× detail after a restore. |
+| Rendering scale | Native 1× by default in every player. For the [first higher resolution trial](#first-higher-resolution-trial), `Rdp::scaled`, the headless `cartridge run --render-scale 2` diagnostic and the Qt player's development setting `PINCH64_RENDER_SCALE=2` offer 2×. If 2× cannot start, the Qt player continues at 1×. At 2× only scanouts change size; every pass still renders at native scale for RDRAM. Repeat scanouts use the 1× check with the origin held fixed and a wider native footprint. Host writes to hidden memory are copied into the scaled copy. | Launch-only: read when a renderer is created; restore and reattachment rebuild at the same scale. Scaled samples are not saved: a rebuild starts them from replicated native pixels, so a framebuffer shown again without a redraw loses its 2× detail after a restore. |
 | VI output | Upstream default scanout options: all VI filters, no crop, upscale deinterlacing | Fixed; the guest's VI registers select the filters. |
 
 Every control is fixed or launch-only: the environment rows come from the
@@ -226,12 +226,15 @@ no floor or ceiling. The [native presentation comparison](TESTING.md#image-clari
 can run independently.
 
 - Exercise CPU writes and cases where only [hidden memory](ARCHITECTURE.md#cartridge-host-session)
-  changes. The shim currently refreshes only the native hidden buffer. Keep
-  scaled data coherent. Verify native readbacks, pending work, framebuffer
+  changes. The shim copies host writes to hidden memory into the scaled
+  copy. Keep scaled data coherent. Verify native readbacks, pending work, framebuffer
   feedback and visible continuation after restore in each claimed imported
   or mirrored memory mode.
-- Start with ordinary scanout. The [repeat check](../crates/pinch64-host/src/render/readback.rs)
-  assumes native sampling. Revalidate it before reuse. Account for loss of
+- The [repeat check](../crates/pinch64-host/src/render/readback.rs) holds
+  at 2× too: without coverage AA the scaled samples change only through
+  draws or differing native bytes. Each origin keeps its own samples, and
+  the scaled fetch reaches further rows, so 2× also requires the same
+  origin and compares a wider footprint. Account for loss of
   [native-only texture upload paths](../crates/pinch64-rdp/native/host-texture-block.patch)
   when comparing cost.
 - Size transfers for actual output dimensions, field handling and pixel format.
