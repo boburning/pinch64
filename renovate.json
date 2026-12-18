@@ -20,7 +20,7 @@
   "dependencyDashboard": {
     "enabled": true,
     "labels": ["dependencies"],
-    "footer": "Routine queue: two open PRs by default. See [freshness and overflow triage](https://github.com/boburning/pinch64/blob/main/docs/DEPENDENCIES.md#freshness-and-overflow). Use a rate-limited checkbox only for an eligible update; never bypass the routine release-age gate."
+    "footer": "Routine queue: five open PRs; normally work on two at a time across runners. See [freshness and capacity](https://github.com/boburning/pinch64/blob/main/docs/DEPENDENCIES.md#freshness-and-capacity). Security fixes take precedence; never bypass the routine release-age gate."
   },
   "cargo": {
     "lockFileMaintenance": {
@@ -30,8 +30,8 @@
     "minimumReleaseAgePackageManagerSync": true,
     "minimumReleaseAgePackageManager": "3 days"
   },
-  "prConcurrentLimit": 2,
-  "prHourlyLimit": 1,
+  "prConcurrentLimit": 5,
+  "prHourlyLimit": 2,
   "vulnerabilityAlerts": {
     "enabled": true,
     "automerge": false
