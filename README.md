@@ -68,6 +68,12 @@ with the exact build, operating system, relevant hardware and settings, expected
 behavior and steps to reproduce. Identify game content by revision or hash;
 keep game images, personal saves and private diagnostics out of public reports.
 
+## Support Pinch64
+
+If you enjoy Pinch64 and want to support its continued development, you can
+[support Pinch64 on Ko-fi](https://ko-fi.com/boburning). Donations are
+entirely optional. Pinch64 is and will remain free and open source.
+
 ## Engineering and credits
 
 The [documentation index](docs/README.md) routes developers to the architecture,
