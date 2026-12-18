@@ -1972,6 +1972,13 @@ impl CartridgeSession {
             .map(|renderer| renderer.rdp().device())
     }
 
+    /// The rendering scale of the live renderer.
+    pub fn render_scale(&self) -> Option<pinch64_rdp::RenderScale> {
+        self.renderer
+            .as_ref()
+            .map(|renderer| renderer.rdp().scale())
+    }
+
     /// Whether a failed snapshot load is waiting for an explicit renderer retry.
     pub fn renderer_recovery_pending(&self) -> bool {
         self.renderer_recovery

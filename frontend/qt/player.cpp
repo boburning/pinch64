@@ -324,11 +324,14 @@ QString PlayerModel::diagnosticReport(QQuickWindow *window) const
             });
         }
         // Native 1x is the only qualified scale and nothing changes live
-        // (docs/GRAPHICS_STRATEGY.md), so no other setting is offered.
+        // (docs/GRAPHICS_STRATEGY.md), so no other setting is offered. The
+        // 2x trial's development setting reports its own reason.
+        const bool trialScale = m_view.vulkan.renderScale > 1;
         session.insert(QStringLiteral("picture_quality"), QJsonObject{
             {QStringLiteral("mode"), QStringLiteral("fixed")},
-            {QStringLiteral("scale"), 1},
-            {QStringLiteral("reason"), QStringLiteral("only_qualified_setting")},
+            {QStringLiteral("scale"), trialScale ? int(m_view.vulkan.renderScale) : 1},
+            {QStringLiteral("reason"), trialScale ? QStringLiteral("development_setting")
+                                                  : QStringLiteral("only_qualified_setting")},
             {QStringLiteral("limit"), m_view.sustainedOverBudget
                 ? QJsonValue(QStringLiteral("no_picture_setting_helps")) : QJsonValue(QJsonValue::Null)},
         });
