@@ -4007,3 +4007,168 @@ fn the_code_record_refuses_an_existing_file_or_another_output_before_running() {
     assert!(stderr.contains("both name"), "{stderr}");
     assert!(!shared.exists());
 }
+
+#[test]
+fn a_pak_change_swaps_the_slot_between_requests_and_reports_each_step() {
+    let scratch = Scratch::new("pak-change");
+    // Poll once, then leave SI idle so each change applies on time.
+    let code = [poll_four_ports(), video(), IDLE.to_vec()].concat();
+    let rom = scratch.file("poll-once.z64", &image(&code, &poll_frame()));
+    let card = vec![0x3c; PAK_BYTES];
+    let card_file = scratch.file("swap.pak", &card);
+    let insert = format!("2:1={}", card_file.display());
+    let (output, report) = run_json(
+        &rom,
+        &[
+            "--fields",
+            "4",
+            "--rumble-pak",
+            "--pak-change",
+            &insert,
+            "--pak-change",
+            "1:1=none",
+        ],
+    );
+    assert!(output.status.success(), "{report}");
+    let card_sha = sha256_hex(&card);
+    assert_eq!(
+        report["pak_changes"],
+        serde_json::json!([
+            {"planned": 1, "request": 1, "port": 1, "change": "none", "outcome": "done"},
+            {"planned": 2, "request": 2, "port": 1, "change": "controller", "inserted_sha256": card_sha, "outcome": "done"},
+        ])
+    );
+    // The inserted card is the port's first card, and the guest left it alone.
+    assert_eq!(
+        report["paks"][0],
+        serde_json::json!({"kind": "controller", "initial_sha256": card_sha, "final_sha256": card_sha, "changed": false})
+    );
+    assert_eq!(std::fs::read(&card_file).unwrap(), card);
+
+    // Inserting into an occupied slot is refused and fails the run.
+    let (output, report) = run_json(
+        &rom,
+        &[
+            "--fields",
+            "2",
+            "--rumble-pak",
+            "--pak-change",
+            &insert.replace("2:", "1:"),
+        ],
+    );
+    assert!(!output.status.success(), "{report}");
+    assert_eq!(report["pak_changes"][0]["outcome"], "occupied");
+
+    // After a refusal the port's later changes are skipped, not made.
+    let (output, report) = run_json(
+        &rom,
+        &[
+            "--fields",
+            "3",
+            "--rumble-pak",
+            "--pak-change",
+            "1:1=rumble",
+            "--pak-change",
+            "2:1=none",
+        ],
+    );
+    assert!(!output.status.success(), "{report}");
+    assert_eq!(
+        report["pak_changes"],
+        serde_json::json!([
+            {"planned": 1, "request": 1, "port": 1, "change": "rumble", "outcome": "occupied"},
+            {"planned": 2, "request": 1, "port": 1, "change": "none", "outcome": "skipped"},
+        ])
+    );
+    assert_eq!(report["paks"][0]["kind"], "rumble");
+
+    // One port cannot be given two changes for the same request, even with
+    // another port's change between them.
+    let output = assert_startup_error(
+        &rom,
+        &[
+            "--fields",
+            "3",
+            "--rumble-pak",
+            "--port-rumble-pak",
+            "2",
+            "--pak-change",
+            "1:1=none",
+            "--pak-change",
+            "1:2=none",
+            "--pak-change",
+            "1:1=rumble",
+        ],
+        "read_pak",
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("--pak-change 1:1 is given twice"),
+        "{stderr}"
+    );
+
+    // A guest that keeps SI busy at every boundary leaves the change
+    // waiting, which fails the run without touching the slot.
+    let busy = scratch.file("poll.z64", &controller_image());
+    let (output, report) = run_json(
+        &busy,
+        &["--fields", "3", "--rumble-pak", "--pak-change", "1:1=none"],
+    );
+    assert!(!output.status.success(), "{report}");
+    assert!(report.get("pak_changes").is_none(), "{report}");
+    assert_eq!(report["paks"][0]["kind"], "rumble");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("still waiting for the guest's serial work"),
+        "{stderr}"
+    );
+    // A later change on that port is moved back past the end, and says why.
+    let (output, report) = run_json(
+        &busy,
+        &[
+            "--fields",
+            "3",
+            "--rumble-pak",
+            "--pak-change",
+            "1:1=none",
+            "--pak-change",
+            "2:1=rumble",
+        ],
+    );
+    assert!(!output.status.success(), "{report}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("1:1=none: still waiting for the guest's serial work"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("2:1=rumble: moved past the end by an earlier change's wait"),
+        "{stderr}"
+    );
+
+    // A change past the last request is refused before the run.
+    assert_startup_error(
+        &rom,
+        &["--fields", "2", "--rumble-pak", "--pak-change", "2:1=none"],
+        "input",
+    );
+
+    // A changed port cannot also export its card.
+    let out = scratch.0.join("out.pak");
+    let out_arg = format!("1={}", out.display());
+    assert_startup_error(
+        &rom,
+        &[
+            "--fields",
+            "2",
+            "--controller-pak",
+            card_file.to_str().unwrap(),
+            "--pak-out",
+            &out_arg,
+            "--pak-change",
+            "1:1=none",
+        ],
+        "read_pak",
+    );
+    assert!(!out.exists());
+}

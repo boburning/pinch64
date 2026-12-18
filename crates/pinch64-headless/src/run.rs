@@ -370,6 +370,14 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         options.format.startup_failure(StartupStage::Input);
         return Err("--cpu-interval request count must be less than --fields".into());
     }
+    if options
+        .paks
+        .last_change()
+        .is_some_and(|n| n >= options.fields)
+    {
+        options.format.startup_failure(StartupStage::Input);
+        return Err("--pak-change request numbers must be less than --fields".into());
+    }
     if options.roundtrip_after.is_some_and(|n| n >= options.fields) {
         options.format.startup_failure(StartupStage::Input);
         return Err("--roundtrip-after must be less than --fields".into());
@@ -439,6 +447,10 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         .paks
         .read()
         .inspect_err(|_| options.format.startup_failure(StartupStage::ReadPak))?;
+    let mut planned_changes = options
+        .paks
+        .changes()
+        .inspect_err(|_| options.format.startup_failure(StartupStage::ReadPak))?;
     let mut session =
         CartridgeSession::boot_with_accessory(bytes, save, options.hardware, accessories[0].take())
             .inspect_err(|_| options.format.startup_failure(StartupStage::Boot))
@@ -461,7 +473,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             );
         }
     }
-    let initial_paks = paks::identities(&session);
+    let mut initial_paks = paks::identities(&session);
     let [pak, second, third, fourth] = initial_paks.clone();
     // A cartridge clock starts at the core's default time, in guest time only.
     let mut start = Start::Boot {
@@ -550,6 +562,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
     let mut cursor = 0;
     let mut poll_error = None;
     let mut motors = paks::MotorLog::default();
+    let mut pak_changes = Vec::new();
     for index in 0..options.fields {
         // Only restore if the run actually continues past this boundary.
         // Do not consume input or count a request on a restore failure.
@@ -572,6 +585,12 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             ));
             break;
         }
+        pak_changes.extend(paks::apply(
+            &mut session,
+            &mut planned_changes,
+            index,
+            &mut initial_paks,
+        ));
         #[cfg(feature = "native-cpu")]
         if let Some(interval) = options.cpu_interval.filter(|i| i.after_request == index) {
             interval_start = Some(interval.begin(native.as_mut().expect("native engine required")));
@@ -927,6 +946,15 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         let (kind, detail) = describe_halt(halt);
         (kind, detail, hex64(cpu.pc.0), cpu.time.ticks())
     });
+    for change in &pak_changes {
+        if change.outcome != "done" {
+            problems.push(format!(
+                "--pak-change {}:{}={}: {}",
+                change.planned, change.port, change.change, change.outcome
+            ));
+        }
+    }
+    problems.extend(paks::pending(&planned_changes, fields.len() as u32));
     let exported = options.paks.export(&session, &mut problems);
     let paks = paks::reports(&session, initial_paks, exported, &motors);
     match options.format {
@@ -1045,6 +1073,12 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                 if let Some(interval) = interval_report {
                     println!("CPU interval {interval}");
                 }
+            }
+            for change in &pak_changes {
+                println!(
+                    "Pak change before request {} port {} {}: {}",
+                    change.request, change.port, change.change, change.outcome
+                );
             }
             for (port, pak) in (1..).zip(&paks) {
                 match pak {
@@ -1203,6 +1237,9 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             }
             if paks.iter().any(Option::is_some) {
                 json["paks"] = serde_json::json!(paks);
+            }
+            if !pak_changes.is_empty() {
+                json["pak_changes"] = serde_json::json!(pak_changes);
             }
             if let Some(objective) = memory_objective {
                 json["memory_objective"] = objective;
