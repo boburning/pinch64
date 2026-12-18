@@ -354,10 +354,13 @@ defer or reject decision; an API stub or architecture diagram cannot close it.
 
 The first PC beta, standalone and libretro, renders at fixed native 1×. It has no Auto quality mode, no
 live or launch-time scale choice and no learned hints. M4-08 ([#14](https://github.com/boburning/pinch64/issues/14))
-meets its beta scope by reporting the effective setting, its reason and the sustained limit when no
-picture setting can help. M5-04 ([#15](https://github.com/boburning/pinch64/issues/15)) qualifies that
+meets its beta scope by reporting, in the standalone player, the effective setting, its reason and the
+sustained limit when no picture setting can help. It keeps the bounded startup policy, which is
+failure recovery rather than quality selection. M5-04 ([#15](https://github.com/boburning/pinch64/issues/15)) qualifies that
 fixed configuration and drops the Auto versus fixed comparison for this release. Libretro keeps
-frontend-owned pacing with no core-owned quality control.
+frontend-owned pacing with no core-owned quality control and reports no core-owned setting.
+A higher internal scale, including supersampling behind an optional M6-20 appearance option, waits
+for the revisit in the register.
 
 D22 and D23 are unchanged and govern the later controller. M6-27
 ([#1520](https://github.com/boburning/pinch64/issues/1520)) owns that controller, its hints and bounds
