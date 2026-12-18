@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Cold-boot accessories and explicit final card exports. Each port gets an independent copy. There
-//! is no live swap or writeback during a headless replay.
+//! Cold-boot accessories, scripted Pak changes between requests and explicit final card exports.
+//! Each port gets an independent copy. Nothing is written back to an input file.
 
 use pinch64_host::script::Pak;
 use pinch64_host::{Accessory, CONTROLLER_PAK_BYTES, CartridgeSession, sha256_hex};
@@ -28,6 +28,74 @@ pub struct PakOptions {
     /// Repeat once per mounted card. Existing files are never replaced.
     #[arg(long, value_name = "PORT=FILE", value_parser = port_file)]
     pak_out: Vec<(usize, PathBuf)>,
+    /// Before request N, counted from 0 like script fields, change the Pak
+    /// in port PORT: `none` removes it, `rumble` inserts a Rumble Pak and
+    /// FILE inserts a copy of an existing 32 KiB Controller Pak. Inserting
+    /// needs an empty slot, so a swap is a removal and a later insertion.
+    /// While the guest has serial work in flight a change waits for the
+    /// next request, as a hand would, and a port's later changes wait
+    /// behind it. Repeatable. Each change reports the request it took
+    /// effect before; one still waiting at the end, or refused, fails the
+    /// run. Excludes --pak-out for a changed port.
+    #[arg(long, value_name = "N:PORT=none|rumble|FILE", value_parser = pak_change)]
+    pak_change: Vec<PlannedChange>,
+}
+
+#[derive(Clone)]
+pub struct PlannedChange {
+    before: u32,
+    port: usize,
+    target: Target,
+}
+
+#[derive(Clone)]
+enum Target {
+    None,
+    Rumble,
+    Card(PathBuf),
+}
+
+fn pak_change(text: &str) -> Result<PlannedChange, String> {
+    let (before, rest) = text
+        .split_once(':')
+        .ok_or("expected N:PORT=none|rumble|FILE")?;
+    let before = before
+        .parse()
+        .map_err(|_| "expected a request number N from 0")?;
+    let (port, target) = port_file(rest)?;
+    let target = match target.to_str() {
+        Some("none") => Target::None,
+        Some("rumble") => Target::Rumble,
+        _ => Target::Card(target),
+    };
+    Ok(PlannedChange {
+        before,
+        port,
+        target,
+    })
+}
+
+/// A change with its card loaded, ready to apply.
+pub struct Change {
+    before: u32,
+    done: bool,
+    port: usize,
+    card: Option<Box<[u8; CONTROLLER_PAK_BYTES]>>,
+    rumble: bool,
+}
+
+/// What one change did, for the report.
+#[derive(serde::Serialize)]
+pub struct ChangeReport {
+    pub planned: u32,
+    pub request: u32,
+    pub port: usize,
+    pub change: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub inserted_sha256: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub removed_sha256: Option<String>,
+    pub outcome: String,
 }
 
 fn port_file(text: &str) -> Result<(usize, PathBuf), String> {
@@ -71,15 +139,58 @@ impl PakOptions {
             )
     }
 
+    fn change_cards(&self) -> impl Iterator<Item = &Path> {
+        self.pak_change
+            .iter()
+            .filter_map(|change| match &change.target {
+                Target::Card(path) => Some(path.as_path()),
+                Target::None | Target::Rumble => None,
+            })
+    }
+
     pub fn files(&self) -> impl Iterator<Item = (&'static str, &Path)> {
-        self.cards().map(|(index, path)| {
-            let name = if index == 0 {
-                "--controller-pak"
-            } else {
-                "--port-controller-pak"
-            };
-            (name, path)
-        })
+        self.cards()
+            .map(|(index, path)| {
+                let name = if index == 0 {
+                    "--controller-pak"
+                } else {
+                    "--port-controller-pak"
+                };
+                (name, path)
+            })
+            .chain(self.change_cards().map(|path| ("--pak-change", path)))
+    }
+
+    /// Load the planned changes in request order, keeping the given order
+    /// for one request.
+    pub fn changes(&self) -> Result<Vec<Change>, String> {
+        for &(port, _) in &self.pak_out {
+            if self.pak_change.iter().any(|change| change.port == port) {
+                return Err(format!(
+                    "--pak-out {} cannot follow a --pak-change on that port",
+                    port + 1
+                ));
+            }
+        }
+        let mut changes = self
+            .pak_change
+            .iter()
+            .map(|planned| {
+                let card = match &planned.target {
+                    Target::Card(path) => Some(read_card(path)?),
+                    Target::None | Target::Rumble => None,
+                };
+                Ok(Change {
+                    done: false,
+                    before: planned.before,
+                    port: planned.port,
+                    card,
+                    rumble: matches!(planned.target, Target::Rumble),
+                })
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        changes.sort_by_key(|change| change.before);
+        Ok(changes)
     }
 
     pub fn read(&self) -> Result<[Option<Accessory>; 4], String> {
@@ -97,14 +208,7 @@ impl PakOptions {
             if paks[port].is_some() {
                 return Err(format!("more than one Pak for port {}", port + 1));
             }
-            let data =
-                crate::case::read_bounded(path, CONTROLLER_PAK_BYTES as u64, "Controller Pak")
-                    .map_err(|e| e.to_string())?;
-            let card = data
-                .into_boxed_slice()
-                .try_into()
-                .map_err(|_| format!("{}: expected a 32 KiB Controller Pak", path.display()))?;
-            paks[port] = Some(Accessory::ControllerPak(card));
+            paks[port] = Some(Accessory::ControllerPak(read_card(path)?));
         }
         let mut requested = [false; 4];
         for &(port, _) in &self.pak_out {
@@ -142,6 +246,89 @@ impl PakOptions {
         }
         written
     }
+}
+
+fn read_card(path: &Path) -> Result<Box<[u8; CONTROLLER_PAK_BYTES]>, String> {
+    let data = crate::case::read_bounded(path, CONTROLLER_PAK_BYTES as u64, "Controller Pak")
+        .map_err(|e| e.to_string())?;
+    data.into_boxed_slice()
+        .try_into()
+        .map_err(|_| format!("{}: expected a 32 KiB Controller Pak", path.display()))
+}
+
+/// Apply the pending changes due before request `index`, in order, until
+/// one is busy; that port's later changes then wait with it. A card
+/// inserted into a port that held none becomes that port's initial card
+/// for the report.
+pub fn apply(
+    session: &mut CartridgeSession,
+    changes: &mut [Change],
+    index: u32,
+    initial: &mut [Option<Pak>; 4],
+) -> Vec<ChangeReport> {
+    let mut waiting = [false; 4];
+    let mut reports = Vec::new();
+    for change in changes
+        .iter_mut()
+        .filter(|change| !change.done && change.before <= index)
+    {
+        if waiting[change.port] {
+            continue;
+        }
+        let report = {
+            let (name, request) = match (&change.card, change.rumble) {
+                (Some(card), _) => (
+                    "controller",
+                    pinch64_host::PakChange::InsertController(card),
+                ),
+                (None, true) => ("rumble", pinch64_host::PakChange::InsertRumble),
+                (None, false) => ("none", pinch64_host::PakChange::Remove),
+            };
+            let inserted_sha256 = change.card.as_deref().map(|card| sha256_hex(card));
+            let (outcome, removed_sha256) = match session.change_pak(change.port, request) {
+                Ok(removed) => ("done".to_owned(), removed.map(|card| sha256_hex(&card[..]))),
+                Err(pinch64_host::PakChangeError::Busy) => {
+                    waiting[change.port] = true;
+                    continue;
+                }
+                Err(error) => (format!("{error:?}").to_lowercase(), None),
+            };
+            change.done = true;
+            if outcome == "done"
+                && let Some(sha256) = &inserted_sha256
+                && !matches!(initial[change.port], Some(Pak::Controller(_)))
+            {
+                initial[change.port] = Some(Pak::Controller(sha256.clone()));
+            }
+            ChangeReport {
+                planned: change.before,
+                request: index,
+                port: change.port + 1,
+                change: name,
+                inserted_sha256,
+                removed_sha256,
+                outcome,
+            }
+        };
+        if report.outcome != "done" {
+            // Keep this request's later changes for the port from running
+            // after a refusal; the refusal fails the run.
+            waiting[change.port] = true;
+        }
+        reports.push(report);
+    }
+    reports
+}
+
+/// Changes that never took effect, for the run's problems.
+pub fn pending(changes: &[Change]) -> impl Iterator<Item = String> + '_ {
+    changes.iter().filter(|change| !change.done).map(|change| {
+        format!(
+            "--pak-change {}:{}: still waiting for the guest's serial work at the end of the run",
+            change.before,
+            change.port + 1
+        )
+    })
 }
 
 fn card(session: &CartridgeSession, port: usize) -> Option<&[u8; CONTROLLER_PAK_BYTES]> {
@@ -216,24 +403,25 @@ pub fn reports(
     written: [Option<bool>; 4],
     motors: &MotorLog,
 ) -> [Option<Report>; 4] {
+    // Report what each slot holds at the end. Without changes that is
+    // the accessory mounted at boot.
     std::array::from_fn(|port| {
-        Some(match initial[port].take()? {
-            Pak::Controller(initial_sha256) => {
-                let final_sha256 = sha256_hex(card(session, port).expect("mounted card"));
-                Report::Controller {
-                    written: written[port],
-                    changed: initial_sha256 != final_sha256,
-                    initial_sha256,
-                    final_sha256,
-                }
-            }
-            Pak::Rumble => Report::Rumble {
-                motor_on: motor(session, port).expect("mounted Rumble Pak"),
-                requests: motors.0[port],
-            },
-            Pak::Transfer { .. } => {
-                unreachable!("headless runs mount only Controller or Rumble Paks")
-            }
+        if let Some(bytes) = card(session, port) {
+            let final_sha256 = sha256_hex(bytes);
+            let initial_sha256 = match initial[port].take() {
+                Some(Pak::Controller(sha256)) => sha256,
+                _ => unreachable!("a card in the slot was mounted or inserted"),
+            };
+            return Some(Report::Controller {
+                written: written[port],
+                changed: initial_sha256 != final_sha256,
+                initial_sha256,
+                final_sha256,
+            });
+        }
+        motor(session, port).map(|motor_on| Report::Rumble {
+            motor_on,
+            requests: motors.0[port],
         })
     })
 }

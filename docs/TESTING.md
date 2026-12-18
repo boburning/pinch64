@@ -883,6 +883,20 @@ from 1 (`first_on` and `last_on`, `null` if none). A pulse that starts and
 stops within one request is not seen, and none of this establishes physical
 vibration. Both entries identify their type in `kind`.
 
+To swap Paks during a run, add `--pak-change N:PORT=none|rumble|FILE`
+once per step. The change applies before request `N`, counted from 0 like
+script fields: `none` removes the Pak, `rumble` inserts a Rumble Pak and
+`FILE` inserts a copy of an existing 32 KiB card. Inserting needs an empty
+slot, so a swap is a removal and a later insertion, a few requests apart
+so the guest sees the empty slot. While the guest has serial work in
+flight, a change waits for the next request, and the port's later changes
+wait behind it. JSON lists each step in `pak_changes` with its `planned`
+and actual `request`, `change`, `outcome` and the SHA-256 of any card
+inserted or removed. `paks` then reports what each slot holds at the end;
+a card inserted into a port without one is that port's initial card. A
+refused change, or one still waiting at the end, fails the run. A changed
+port cannot also use `--pak-out`.
+
 To carry a Controller Pak into another cold boot, use `--pak-out PORT=FILE`
 once per card you want to keep. For example, write on port 1 and reopen
 that card on port 3 with a matching second script.
