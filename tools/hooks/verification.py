@@ -51,7 +51,8 @@ def hints(payload):
     if payload["tool_name"] == "apply_patch":
         return {"edit"} if payload["hook_event_name"] == "PostToolUse" else set()
     command = payload["tool_input"]["command"]
-    if "tools/hooks/run.py" in command:
+    if ("tools/hooks/run.py" in command or '"$hooks" run ' in command
+            or ("pinch64-hooks" in command and " run " in command)):
         return {"runner"}
     kind = classify(command)
     if not kind:
@@ -131,7 +132,9 @@ def completion(repo, payload):
             return {}
         notes = []
         if "direct" in flags:
-            notes.append("Direct check outcome unknown. Inspect the exit or use tools/hooks/run.py.")
+            notes.append('Direct check outcome unknown. Inspect the exit or use '
+                         '"$(git rev-parse --path-format=absolute --git-common-dir)/pinch64-hooks" '
+                         'run -- COMMAND.')
         if "failure" in flags:
             notes.append("Possible failure reported.")
         if "interruption" in flags:

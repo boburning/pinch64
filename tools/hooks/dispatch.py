@@ -40,8 +40,32 @@ def event(repo, payload):
     return {}
 
 
+def local(key, argv):
+    """Explicit user commands must propagate real exits, unlike advisory hooks."""
+    from checkpoint import checkpoint_options, manual
+    from common import Repo
+    repo = Repo()
+    if repo.key != key:
+        sys.exit("Different clone")
+    try:
+        if argv[:1] == ["run"]:
+            from run import main as runner
+            return runner(argv[1:])
+        if argv[:1] == ["checkpoint"]:
+            import argparse
+            parser = argparse.ArgumentParser()
+            checkpoint_options(parser)
+            args = parser.parse_args(argv[1:])
+            return manual(repo, args)
+        sys.exit("Use pinch64-hooks run or checkpoint")
+    except ValueError as error:
+        sys.exit(str(error))
+
+
 def main():
     key, action = sys.argv[1:3]
+    if action == "local":
+        return local(key, sys.argv[3:])
     try:
         if action == "codex":
             payload = json.loads(sys.stdin.buffer.read(8 * 1024 * 1024))
@@ -54,7 +78,11 @@ def main():
         if repo.key != key:
             raise ValueError("Different clone")
         if action == "codex":
-            result = event(repo, payload)
+            from checkpoint import InvalidCheckpoint
+            try:
+                result = event(repo, payload)
+            except InvalidCheckpoint:
+                result = {"systemMessage": "Pinch64 checkpoint unavailable. Inspect local state before clearing."}
             if result:
                 print(json.dumps(result))
         else:

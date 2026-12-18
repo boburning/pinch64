@@ -49,8 +49,7 @@ class Session(Clone):
         self.assertFalse(self.fire("SubagentStop", agent_id="worker",
                                    last_assistant_message="Checks\nNone\nBlockers\nNone"))
         entries = list(self.root.parent.glob("pinch64-hooks/*/sessions/*/*.json"))
-        self.assertEqual(len(entries), 2)
-        self.assertNotIn("private note", str([p.read_text() for p in entries]))
+        self.assertEqual(entries, [])  # Role and report headings need no persistent state.
 
     def test_malformed_and_unknown(self):
         import json
@@ -128,3 +127,65 @@ assert p.read_bytes() == b'old'
             self.assertNotIn("UNVALIDATED", result)
             self.assertIn("unavailable", result)
             self.manage("checkpoint", "--session", "one", "--show", ok=False)
+
+    def test_resume_feedback_and_truncation(self):
+        from pathlib import Path
+        client = Path(self.env["HOME"]) / ".codex" / "sessions"
+        client.mkdir(parents=True)
+        history = client / "synthetic.jsonl"
+        history.write_text("opaque")
+        self.manage("checkpoint", "--session", "one", data='{"next":"NOTE"}')
+
+        def start(source):
+            return str(self.fire("SessionStart", source=source, transcript_path=str(history)))
+
+        def close():
+            with history.open("a") as stream:
+                stream.write("opaque")
+            self.fire("SessionEnd", transcript_path=str(history))
+
+        self.assertIn("NOTE", start("compact"))
+        for _ in range(5):
+            close()
+            resumed = start("resume")
+            self.assertNotIn("NOTE", resumed)
+            self.assertNotIn("main checkout", resumed)
+        close()
+        history.write_text("shorter")
+        self.assertIn("NOTE", start("resume"))
+        close()
+        self.manage("checkpoint", "--session", "one", data='{"next":"updated"}')
+        self.assertIn("updated", start("resume"))
+        close()
+        self.assertIn("updated", start("compact"))
+
+    def test_mixed_version_retirement(self):
+        import json
+        self.manage("checkpoint", "--session", "one", data='{"next":"original"}')
+        path, = self.root.parent.glob("pinch64-hooks/*/sessions/*/*.v2.json")
+        legacy = path.with_name(path.name.replace(".v2.json", ".json"))
+        path.rename(legacy)
+        old = json.loads(legacy.read_text())
+        old["runs"] = {"a"*32: dict(status="finished", kind="test", started=1,
+                                    ended=2, input="0"*64, exit_code=0)}
+        legacy.write_text(json.dumps(old))
+        first = str(self.fire("SessionStart"))
+        self.assertIn("original", first)
+        self.assertIn("retired", first)
+        self.assertNotIn("exit 0", first)
+        legacy.write_text('{"notes":{"next":"obsolete"}}')
+        self.assertIn("original", str(self.fire("SessionStart")))
+        self.manage("checkpoint", "--session", "one", "--clear")
+        self.assertNotIn("obsolete", str(self.fire("SessionStart")))
+
+    def test_cancellation_retention(self):
+        import os
+        self.fire("Interrupt")
+        self.manage("checkpoint", "--session", "one", "--clear")
+        marker, = self.root.parent.glob("pinch64-hooks/*/sessions/*.cancel")
+        os.utime(marker, (10, 10))
+        self.fire("SessionStart", session_id="other")
+        self.assertTrue(marker.exists())
+        self.assertIn("Interrupt", self.manage("checkpoint", "--session", "one", "--show"))
+        self.manage("purge")
+        self.assertFalse(marker.exists())

@@ -13,7 +13,7 @@ import zipfile
 
 SOURCE = Path(__file__).resolve().parent
 sys.path.insert(0, str(SOURCE))
-from checkpoint import manual
+from checkpoint import checkpoint_options, manual
 from common import Repo, atomic, digest, git, locked, read, save
 
 
@@ -21,7 +21,7 @@ def bundle():
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as archive:
         for module in ("checkpoint", "common", "dispatch", "git_hooks", "protection",
-                       "review", "verification", "workspace"):
+                       "review", "run", "verification", "workspace"):
             path = SOURCE / (module + ".py")
             name = "__main__.py" if path.name == "dispatch.py" else path.name
             archive.writestr(zipfile.ZipInfo(name), path.read_bytes())
@@ -39,7 +39,7 @@ def files(repo, config):
     if "files" in config:
         saved = {Path(k): v.encode() for k, v in config["files"].items()}
         allowed = {repo.common / "hooks/pre-commit", repo.common / "hooks/pre-push",
-                   repo.main / ".codex/hooks.json"}
+                   repo.main / ".codex/hooks.json", repo.common / "pinch64-hooks"}
         if not saved.keys() <= allowed:
             raise ValueError("Unexpected installation path")
         return saved
@@ -50,6 +50,9 @@ def files(repo, config):
     if config["codex"]:
         with zipfile.ZipFile(artifact) as archive:
             events = json.loads(archive.read("events.json"))
+            if "run.py" in archive.namelist():
+                output[repo.common / "pinch64-hooks"] = (
+                    f'#!/bin/sh\nexec {command} local "$@"\n'.encode())
         hooks = {}
         for name, matcher in events.items():
             handler = {"type": "command", "command": command + " codex",
@@ -115,10 +118,7 @@ def main():
                                          "doctor", "uninstall", "purge", "checkpoint"])
     parser.add_argument("--codex", action="store_true")
     parser.add_argument("--git", action="store_true")
-    parser.add_argument("--session", default=os.environ.get("CODEX_THREAD_ID"))
-    group = parser.add_mutually_exclusive_group()
-    group.add_argument("--show", action="store_true")
-    group.add_argument("--clear", action="store_true")
+    checkpoint_options(parser)
     args = parser.parse_args()
     if args.action != "install" and (args.codex or args.git):
         parser.error("Use install to select integrations")
@@ -127,11 +127,11 @@ def main():
     if sys.platform not in ("linux", "darwin"):
         parser.error("Native qualification required before activating on this platform")
     repo = Repo()
+    if args.action == "checkpoint":
+        return manual(repo, args)
     with locked(repo.home):
         info = read(repo.home / "installation.json")
         old = info.get("current", {})
-        if args.action == "checkpoint":
-            return manual(repo, args)
         if args.action == "purge":
             sessions = repo.home / "sessions"
             if sessions.is_dir():
@@ -145,6 +145,8 @@ def main():
                                     "hooks/" + name, cwd=repo.root).rstrip(b"\n")
                     if Path(os.fsdecode(effective)) != repo.common / "hooks" / name:
                         raise ValueError("Git resolves a different hook directory. Check core.hooksPath.")
+            if any(not os.access(path, os.X_OK) for path in files(repo, old) if not path.suffix):
+                raise ValueError("Installed hook or launcher is no longer executable")
             if old and digest((repo.home / (old["version"] + ".pyz")).read_bytes()) != old["version"]:
                 raise ValueError("Installed hook archive changed")
             print(json.dumps({k: v for k, v in old.items() if k != "files"} or {"installed": False}))
@@ -153,9 +155,6 @@ def main():
             if args.action == "doctor":
                 if old and not os.access(old["python"], os.X_OK):
                     raise ValueError("Installed interpreter unavailable")
-                if old.get("git") and any(not os.access(path, os.X_OK)
-                                          for path in files(repo, old) if not path.suffix):
-                    raise ValueError("Git hook is no longer executable")
                 print(git("--version").decode().strip())
                 for tool in ("codex", "rustfmt"):
                     print(tool, shutil.which(tool) or "missing")

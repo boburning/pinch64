@@ -115,3 +115,42 @@ class Install(Clone):
         self.assertEqual(self.git("config", "core.hooksPath").strip(), "different")
         self.git("config", "--unset", "core.hooksPath")
         self.manage("doctor")
+
+    def test_executable_health(self):
+        self.manage("install", "--codex", "--git")
+        for name in ("pre-commit", "pre-push"):
+            path = self.root / ".git/hooks" / name
+            path.chmod(0o600)
+            for action in ("doctor", "status"):
+                self.manage(action, ok=False)
+            path.chmod(0o700)
+            self.manage("status")
+
+    def test_installed_launcher_with_older_checkout(self):
+        self.manage("install", "--codex")
+        other = self.root.parent / "old"
+        self.git("worktree", "add", "--detach", other)
+        launcher = self.root / ".git/pinch64-hooks"
+        self.assertFalse((other / "tools/hooks/run.py").exists())
+        (other / "test_local.py").write_text(
+            "import unittest\nclass T(unittest.TestCase):\n def test_exit(self): pass\n")
+        self.fire("Interrupt")
+        for name, expected in (("test_local", 0), ("missing", 1)):
+            self.call(launcher, "run", "--session", "one", "--", sys.executable,
+                      "-B", "-m", "unittest", name, cwd=other, ok=not expected)
+        args = ["checkpoint", "--session", "one", "--show"]
+        result = json.loads(self.call(launcher, *args, cwd=other))
+        self.assertEqual(result, json.loads(self.manage(*args, cwd=other)))
+        self.assertEqual(sorted(c["exit_code"] for c in result["runs"].values()), [0, 1])
+        self.assertTrue(all(c["after_cancel"] == "Interrupt" for c in result["runs"].values()))
+        launcher.chmod(0o600)
+        self.manage("status", ok=False)
+        launcher.chmod(0o700)
+        self.manage("uninstall")
+        self.assertFalse(launcher.exists())
+
+    def test_launcher_conflict(self):
+        launcher = self.root / ".git/pinch64-hooks"
+        launcher.write_text("existing")
+        self.manage("install", "--codex", ok=False)
+        self.assertEqual(launcher.read_text(), "existing")

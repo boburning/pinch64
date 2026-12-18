@@ -44,7 +44,7 @@ class T(unittest.TestCase):
     def runs(self):
         return self.show()["runs"]
 
-    def runner(self, fail=False, wait=False, delayed=False, legacy=False):
+    def runner(self, fail=False, wait=False, delayed=False, legacy=False, cwd=None, session="one"):
         args = [sys.executable, "-I", "-B", SOURCE / "run.py"]
         if legacy:
             args.append("--continue-once")
@@ -61,9 +61,9 @@ for _ in range(1000):
     time.sleep(.01)
 raise TimeoutError()
 """, *args]
-        env = dict(self.env, CODEX_THREAD_ID="one", FAIL="1" if fail else "",
+        env = dict(self.env, CODEX_THREAD_ID=session, FAIL="1" if fail else "",
                    WAIT="1" if wait else "")
-        proc = subprocess.Popen(args, cwd=self.root, env=env,
+        proc = subprocess.Popen(args, cwd=cwd or self.root, env=env,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         self.addCleanup(self.cleanup_process, proc)
         if delayed or wait:
@@ -101,7 +101,8 @@ raise TimeoutError()
             self.event("PostToolUse", response=response)
             message = str(self.fire("Stop"))
             self.assertIn("unknown", message)
-            self.assertIn("tools/hooks/run.py", message)
+            self.assertIn('git-common-dir)/pinch64-hooks" run -- COMMAND', message)
+            self.assertNotIn("tools/hooks/run.py", message)
             self.assertNotIn("passed", message)
         self.assertNotIn("runs", self.show())
         self.assertIn("interruption", message)
@@ -295,3 +296,70 @@ raise TimeoutError()
             self.assertIn("unavailable", str(self.fire("SessionStart", source="resume")))
             self.manage("checkpoint", "--session", "one", "--show", ok=False)
             self.assertEqual(path.read_text(), data)
+
+    def test_cross_checkout_cancellation(self):
+        linked = self.root.parent / "linked"
+        self.git("worktree", "add", "--detach", linked)
+        (linked / self.test.name).write_bytes(self.test.read_bytes())
+        for origin, worker in ((self.root, linked), (linked, self.root)):
+            for event in ("Interrupt", "SessionEnd"):
+                for delayed in (False, True):
+                    session = f"{origin.name}-{event}-{delayed}"
+                    args = ["checkpoint", "--session", session]
+                    for name in ("register", "waiting", "started", "release"):
+                        (self.root.parent / name).unlink(missing_ok=True)
+                    self.manage(*args, cwd=origin, data='{"next":"ORIGIN"}')
+                    self.manage(*args, cwd=worker, data='{"next":"WORKER"}')
+                    proc = self.runner(cwd=worker, session=session, delayed=delayed,
+                                       wait=not delayed, fail=event == "SessionEnd")
+                    self.assertFalse(self.fire(event, cwd=origin, session_id=session))
+                    if delayed:
+                        self.manage(*args, "--clear", cwd=origin)
+                        (self.root.parent / "register").touch()
+                    else:
+                        active = json.loads(self.manage(*args, "--show", cwd=worker))
+                        self.assertEqual(next(iter(active["runs"].values()))["status"], "interrupted")
+                        (self.root.parent / "release").touch()
+                    self.finish(proc, int(event == "SessionEnd"))
+                    state = json.loads(self.manage(*args, "--show", cwd=worker))
+                    run, = state["runs"].values()
+                    self.assertEqual(state["cancelled"], event)
+                    self.assertEqual(run["exit_code"], int(event == "SessionEnd"))
+                    if delayed:
+                        self.assertEqual(run["after_cancel"], event)
+                    else:
+                        self.assertEqual(run["status"], "interrupted")
+                    self.assertEqual(state["notes"], {"next": "WORKER"})
+                    self.assertNotIn("WORKER", self.manage(*args, "--show", cwd=origin))
+                    self.assertNotIn("exit 0", str(self.fire("SessionStart", source="resume",
+                                                             cwd=worker, session_id=session)))
+        self.finish(self.runner(cwd=linked, session="other"))
+        other = self.manage("checkpoint", "--session", "other", "--show", cwd=linked)
+        self.assertNotIn("cancel", other)
+        self.assertIn("finished", other)
+
+    def test_multiple_cancellations_and_active_clear(self):
+        linked = self.root.parent / "other"
+        self.git("worktree", "add", "--detach", linked)
+        self.fire("Interrupt", cwd=linked)
+        proc = self.runner(wait=True)
+        self.assertEqual(next(iter(self.runs().values()))["status"], "running")
+        self.manage("checkpoint", "--session", "one", "--clear")
+        self.fire("Interrupt", cwd=linked)
+        (self.root.parent / "release").touch()
+        self.finish(proc)
+        run, = self.runs().values()
+        self.assertEqual(run["status"], "interrupted")
+        self.assertEqual(run["exit_code"], 0)
+
+    def test_invalid_origin_still_publishes_cancellation(self):
+        linked = self.root.parent / "other"
+        self.git("worktree", "add", "--detach", linked)
+        self.manage("checkpoint", "--session", "one", data='{"next":"task"}', cwd=linked)
+        path, = self.root.parent.glob("pinch64-hooks/*/sessions/*/*.json")
+        path.write_text("{broken")
+        self.assertIn("checkpoint unavailable", str(self.fire("SessionEnd", cwd=linked)))
+        self.finish(self.runner())
+        run, = self.runs().values()
+        self.assertEqual(run["after_cancel"], "SessionEnd")
+        self.assertEqual(path.read_text(), "{broken")
