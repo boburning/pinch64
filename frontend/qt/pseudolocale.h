@@ -11,7 +11,7 @@
 // a right-to-left mark, so text aligns and orders its runs as a right-to-left
 // paragraph, and reverses the application layout direction, which Qt reads
 // through the translator.
-// Placeholders such as %1 and %n, and line breaks, stay unchanged.
+// Placeholders such as %1, %L1 and %n, and line breaks, stay unchanged.
 class PseudoTranslator : public QTranslator {
 public:
     enum class Direction { LeftToRight, RightToLeft };
@@ -39,10 +39,12 @@ public:
         };
         for (qsizetype i = 0; i < source.size(); ++i) {
             const auto c = source.at(i);
-            if (c == u'%' && i + 1 < source.size()
-                && (source.at(i + 1).isDigit() || source.at(i + 1) == u'n')) {
-                text += c;
-                text += source.at(++i);
+            const auto localized = i + 2 < source.size() && source.at(i + 1) == u'L';
+            const auto next = localized ? i + 2 : i + 1;
+            if (c == u'%' && next < source.size()
+                && (source.at(next).isDigit() || source.at(next) == u'n')) {
+                text += source.mid(i, next - i + 1);
+                i = next;
                 while (i + 1 < source.size() && source.at(i + 1).isDigit())
                     text += source.at(++i);
                 continue;

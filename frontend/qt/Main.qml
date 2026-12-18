@@ -396,7 +396,7 @@ ApplicationWindow {
         objectName: "cardPicker"
         title: qsTr("Copy a 32 KiB Controller Pak to a free slot")
         acceptLabel: qsTr("Copy to free slot")
-        nameFilters: [qsTr("Controller Paks and previous cards (*.mpk *.MPK pinch64-*.raw)"), qsTr("All files (*)")]
+        nameFilters: [qsTr("Controller Paks and previous cards") + " (*.mpk *.MPK pinch64-*.raw)", qsTr("All files") + " (*)"]
         onAccepted: window.setupFeedback = window.player.importCard(selectedFile)
         onVisibleChanged: if (!visible) {
             window.focusRestoreTarget = importCardButton
@@ -409,7 +409,7 @@ ApplicationWindow {
         objectName: "restoreCardPicker"
         title: qsTr("Choose a Controller Pak from Copy saves or this profile’s history")
         currentFolder: window.player.profileCardFolder
-        nameFilters: [qsTr("Controller Pak copies (*.mpk pinch64-*.raw)")]
+        nameFilters: [qsTr("Controller Pak copies") + " (*.mpk pinch64-*.raw)"]
         acceptLabel: qsTr("Review restore")
         onAccepted: {
             if (!window.player.recoverCard(selectedFile)) {
@@ -428,7 +428,7 @@ ApplicationWindow {
         id: recoveryPicker
         objectName: "recoveryPicker"
         title: qsTr("Choose a copied .sav or a previous .raw cartridge save")
-        nameFilters: [qsTr("Cartridge saves (*.sav *.raw)")]
+        nameFilters: [qsTr("Cartridge saves") + " (*.sav *.raw)"]
         onAccepted: recoveryGamePicker.open()
         onRejected: {
             window.focusRestoreTarget = importSaveButton
@@ -465,7 +465,7 @@ ApplicationWindow {
         }
         title: opener === openBufferedButton ? qsTr("Open homebrew with buffered EEPROM")
             : opener === openPausedButton ? qsTr("Open a game paused") : qsTr("Open an N64 game")
-        nameFilters: [qsTr("N64 games (*.z64 *.v64 *.n64 *.zip *.Z64 *.V64 *.N64 *.ZIP)"), qsTr("All files (*)")]
+        nameFilters: [qsTr("N64 games") + " (*.z64 *.v64 *.n64 *.zip *.Z64 *.V64 *.N64 *.ZIP)", qsTr("All files") + " (*)"]
         onAccepted: {
             if (opener === openBufferedButton)
                 window.player.openBuffered(selectedFile)
@@ -726,7 +726,8 @@ ApplicationWindow {
 
             ColumnLayout {
                 id: recoveryDetailsContent
-                x: Theme.space / 2
+                // Leave the wider margin on the scroll bar's side.
+                x: recoveryDetails.mirrored ? 1.5 * Theme.space : Theme.space / 2
                 width: recoveryDetails.contentWidth - 2 * Theme.space
                 spacing: Theme.space
                 Basic.Label {
@@ -864,7 +865,7 @@ ApplicationWindow {
                 reportSaveButton.forceActiveFocus(Qt.TabFocusReason)
         }
         fileMode: FileDialog.SaveFile
-        nameFilters: [qsTr("JSON files (*.json)")]
+        nameFilters: [qsTr("JSON files") + " (*.json)"]
         options: FileDialog.DontConfirmOverwrite
         onAccepted: {
             const result = player.saveDiagnostic(selectedFile, reportDialog.report)
