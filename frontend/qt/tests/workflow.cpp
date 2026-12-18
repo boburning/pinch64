@@ -1709,6 +1709,63 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
     QTRY_VERIFY(view->hasActiveFocus());
     QTRY_VERIFY(player.guestTicks() > pausedAt);
     QTRY_COMPARE_WITH_TIMEOUT(center(window, view), QStringLiteral("31,0,0"), 15000);
+#ifdef Q_OS_LINUX
+    // While a screen reader listens, Qt's AT-SPI bridge delivers copies of
+    // key events without the X timestamp. Each new Return tap must still
+    // activate the focused action, not look like a repeat of the last one.
+    auto nativeKey = [id](quint8 type, quint8 code, quint32 time) {
+        xcb_key_press_event_t event{};
+        event.response_type = type;
+        event.event = id;
+        event.detail = code;
+        event.time = time;
+        qintptr result = 0;
+        return QAbstractEventDispatcher::instance()->filterNativeEvent(
+            QByteArrayLiteral("xcb_generic_event_t"), &event, &result);
+    };
+    auto untimed = [window](QEvent::Type type, Qt::Key key, quint32 code) {
+        QKeyEvent event(type, key, Qt::NoModifier, code, 0, 0);
+        QCOMPARE(event.timestamp(), 0);
+        QGuiApplication::sendEvent(window, &event);
+    };
+    for (quint32 tap = 0; tap < 2; ++tap) {
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_COMPARE(player.phase(), PlayerModel::Paused);
+        QTRY_VERIFY(visibleFocus(resume));
+        QVERIFY(!nativeKey(XCB_KEY_PRESS, 36, 60 + 10 * tap));
+        untimed(QEvent::KeyPress, Qt::Key_Return, 36);
+        QVERIFY(resume->property("down").toBool());
+        QVERIFY(!nativeKey(XCB_KEY_RELEASE, 36, 61 + 10 * tap));
+        untimed(QEvent::KeyRelease, Qt::Key_Return, 36);
+        QTRY_COMPARE(player.phase(), PlayerModel::Playing);
+        QTRY_VERIFY(view->hasActiveFocus());
+    }
+    // An untimed X11 repeat pair that Qt didn't flag still can't arm Resume.
+    QTest::keyClick(window, Qt::Key_Escape);
+    QTRY_COMPARE(player.phase(), PlayerModel::Paused);
+    QTRY_VERIFY(visibleFocus(resume));
+    QVERIFY(!nativeKey(XCB_KEY_RELEASE, 36, 90));
+    QVERIFY(!nativeKey(XCB_KEY_PRESS, 36, 90));
+    untimed(QEvent::KeyRelease, Qt::Key_Return, 36);
+    untimed(QEvent::KeyPress, Qt::Key_Return, 36);
+    QVERIFY(!resume->property("down").toBool());
+    QVERIFY(!nativeKey(XCB_KEY_RELEASE, 36, 91));
+    untimed(QEvent::KeyRelease, Qt::Key_Return, 36);
+    QCOMPARE(player.pending(), PlayerModel::None);
+    QCOMPARE(player.phase(), PlayerModel::Paused);
+    QTest::keyClick(window, Qt::Key_Escape);
+    QTRY_COMPARE(player.phase(), PlayerModel::Playing);
+    QTRY_VERIFY(view->hasActiveFocus());
+    // A fresh game key after a native focus switch still reaches the game.
+    QVERIFY(!nativeFocus(XCB_FOCUS_OUT, id, XCB_NOTIFY_DETAIL_NONLINEAR));
+    QVERIFY(!nativeFocus(XCB_FOCUS_IN, id, XCB_NOTIFY_DETAIL_NONLINEAR));
+    QVERIFY(!nativeKey(XCB_KEY_PRESS, 53, 100));
+    untimed(QEvent::KeyPress, Qt::Key_X, 53);
+    QTRY_COMPARE_WITH_TIMEOUT(center(window, view), QStringLiteral("0,31,0"), 15000);
+    QVERIFY(!nativeKey(XCB_KEY_RELEASE, 53, 101));
+    untimed(QEvent::KeyRelease, Qt::Key_X, 53);
+    QTRY_COMPARE_WITH_TIMEOUT(center(window, view), QStringLiteral("31,0,0"), 15000);
+#endif
 
     QTest::keyClick(window, Qt::Key_F11);
     QTRY_COMPARE(window->visibility(), QWindow::FullScreen);
