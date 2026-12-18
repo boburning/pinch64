@@ -75,6 +75,23 @@ struct CodeRecordArgs {
     code_verify: Option<PathBuf>,
 }
 
+/// RSP plan preparation options of `cartridge run`.
+#[cfg(feature = "native-rsp")]
+#[derive(clap::Args)]
+struct RspPrepareArgs {
+    /// Write the IMEM word sequences of RSP plans compiled on demand that
+    /// do not depend on their address to this new private file. The words
+    /// are the cartridge's microcode: keep the file private.
+    #[arg(long, value_name = "FILE")]
+    rsp_spans_out: Option<PathBuf>,
+    /// Before the first request, compile RSP plans for the word sequences
+    /// in this file from --rsp-spans-out (repeatable). A block with the
+    /// same words then uses one instead of compiling. Entries still check
+    /// live IMEM. A malformed file prepares nothing and is reported.
+    #[arg(long, value_name = "FILE")]
+    rsp_prepare: Vec<PathBuf>,
+}
+
 #[derive(clap::Args)]
 struct InputArgs {
     /// Replay this per-field controller script, in the desktop's
@@ -287,6 +304,9 @@ enum CartridgeAction {
         code: Box<CodeRecordArgs>,
         #[command(flatten)]
         inputs: Box<InputArgs>,
+        #[cfg(feature = "native-rsp")]
+        #[command(flatten)]
+        rsp: Box<RspPrepareArgs>,
         /// Output encoding.
         #[arg(long, value_enum, default_value_t = Format::Text)]
         format: Format,
@@ -486,6 +506,8 @@ fn main() -> ExitCode {
                     require_rsp_segment,
                     #[cfg(feature = "native-rsp")]
                     rsp_requests,
+                    #[cfg(feature = "native-rsp")]
+                    rsp,
                     render,
                     rdp_draws,
                     replay_trace,
@@ -526,6 +548,10 @@ fn main() -> ExitCode {
                     require_rsp_segment,
                     #[cfg(feature = "native-rsp")]
                     rsp_requests,
+                    #[cfg(feature = "native-rsp")]
+                    rsp_spans_out: rsp.rsp_spans_out.as_deref(),
+                    #[cfg(feature = "native-rsp")]
+                    rsp_prepare: &rsp.rsp_prepare,
                     render,
                     rdp_draws,
                     replay_trace,

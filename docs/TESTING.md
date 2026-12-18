@@ -2412,6 +2412,28 @@ request's `compiled` plans, including replacements, and `compilation_ns`,
 the host time in RSP compiler calls. Text output omits them. Times vary
 between runs. Without the option the report is unchanged.
 
+To prepare RSP plans before they are needed, record a run with
+`--rsp-spans-out FILE`. It writes the IMEM word sequences of the plans that
+run compiled on demand and that do not depend on their address, meaning
+they hold no JAL, JALR, BLTZAL or BGEZAL. Branch and jump targets are block
+exits, not plan code. The file starts with `pinch64-rsp-spans 1` and then
+has one sequence per line as eight-digit hexadecimal words. It holds the
+cartridge's microcode, so it is created with mode 0600 and must stay out
+of Git, issues and logs. JSON `rsp_spans_out` gives `spans` and `written`.
+A later run with `--rsp-prepare FILE` (repeatable) compiles initial plans
+for those sequences before the first request. A block whose covered words
+equal one uses that plan once instead of compiling, after the same live
+IMEM, entry pipeline and clock checks. JSON `rsp_prepare` gives `status`.
+When it is `prepared`, it also gives the distinct `spans` offered, the
+plans `compiled`, the spans `refused` (wrong length, linking, or words a
+block cannot cover), the plans `used`, and the preparation's
+`compilation_ns`. A file that is unreadable or malformed gives `rejected`
+with a `reason`, prepares nothing, and the run continues on demand. With
+preparation, `rsp_blocks.compiled` counts only demand compilations, so it
+falls by `used`. Guest results must not change. Compare the per-request
+compile tail with `--rsp-requests` on a workload that was left out of
+recording.
+
 If code allocation or finalization returns an error, `cartridge run`
 reports the first RSP publication failure on standard error even without
 statistics. To check this separately from CPU compilation, use the default

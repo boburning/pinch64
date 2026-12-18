@@ -92,6 +92,53 @@ pub struct RspBlockStats {
     pub compilation_ns: u64,
 }
 
+/// Distinct word sequences in first-compiled order.
+#[derive(Default)]
+struct SpanRecord {
+    spans: Vec<Box<[u32]>>,
+    seen: std::collections::HashSet<Box<[u32]>>,
+}
+
+/// Plans prepared before use from known block word sequences.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct RspPrepared {
+    /// Distinct sequences offered.
+    pub spans: u64,
+    /// Sequences compiled into waiting plans.
+    pub compiled: u64,
+    /// Sequences refused: too short or long, linking, or not compilable.
+    pub refused: u64,
+    /// Waiting plans that a block took instead of compiling.
+    pub used: u64,
+    /// Host time spent preparing. It varies between runs.
+    pub compilation_ns: u64,
+}
+
+/// Whether the plan for `word` depends on its address: a link writes the
+/// return address. Branch and jump targets are block exits, not plan code.
+fn links(word: u32) -> bool {
+    match word >> 26 {
+        0 => word & 63 == 0x09,
+        1 => (word >> 16) & 31 >= 16,
+        3 => true,
+        _ => false,
+    }
+}
+
+/// Whether `words` has the shape of a block's covered words: each one
+/// compiles, and only the word before the last may be a branch or jump.
+fn covered(words: &[u32]) -> bool {
+    let mut operations = Vec::new();
+    words
+        .iter()
+        .enumerate()
+        .all(|(index, &word)| match decode(word, 0, &mut operations) {
+            Word::Plain | Word::Interpreted => true,
+            Word::Control(_) => index + 2 == words.len(),
+            Word::Stop => false,
+        })
+}
+
 /// Successfully issued words on the CPU clock while tracking is enabled.
 /// The four categories partition guest work. Pipeline waits, failed issues
 /// and discarded run-ahead do not contribute to any of them.
@@ -319,6 +366,12 @@ pub(crate) struct Blocks {
     // Keep all other counters and the work of retired plans here.
     totals: RspBlockStats,
     tracking: Option<Box<IssueTracking>>,
+    /// Plans compiled ahead of use, by their words. A block takes one at
+    /// most once, in place of a compilation; the cache never holds them.
+    prepared: std::collections::HashMap<Box<[u32]>, Plan>,
+    prepared_counts: RspPrepared,
+    /// Distinct link-free word sequences compiled on demand, in order.
+    recorded: Option<SpanRecord>,
 }
 
 impl Default for Blocks {
@@ -331,6 +384,9 @@ impl Default for Blocks {
             code: Vec::new(),
             count: 0,
             tracking: None,
+            prepared: std::collections::HashMap::new(),
+            prepared_counts: RspPrepared::default(),
+            recorded: None,
             totals: RspBlockStats {
                 enabled: cfg!(test),
                 ..Default::default()
@@ -390,6 +446,43 @@ impl Blocks {
         }
     }
 
+    /// Record the words of each link-free plan compiled on demand from here.
+    pub(crate) fn record_spans(&mut self) {
+        self.recorded.get_or_insert_default();
+    }
+
+    pub(crate) fn recorded_spans(&self) -> &[Box<[u32]>] {
+        self.recorded.as_ref().map_or(&[], |record| &record.spans)
+    }
+
+    /// Compile initial plans for these word sequences before any block needs
+    /// them. A block whose words equal one takes it instead of compiling,
+    /// still behind the live IMEM checks of every entry.
+    pub(crate) fn prepare(&mut self, spans: impl IntoIterator<Item = Box<[u32]>>) {
+        let before = self.compilation.nanos;
+        for words in spans {
+            if self.prepared.contains_key(&words) {
+                continue;
+            }
+            self.prepared_counts.spans += 1;
+            let plan = (MIN_WORDS..=MAX_WORDS).contains(&words.len())
+                && !words.iter().any(|&word| links(word))
+                && covered(&words);
+            match plan.then(|| self.compilation.attempt(|| Plan::compile(0, &words, false))) {
+                Some(Some(plan)) => {
+                    self.prepared_counts.compiled += 1;
+                    self.prepared.insert(words, plan);
+                }
+                _ => self.prepared_counts.refused += 1,
+            }
+        }
+        self.prepared_counts.compilation_ns += self.compilation.nanos - before;
+    }
+
+    pub(crate) fn prepared(&self) -> RspPrepared {
+        self.prepared_counts
+    }
+
     pub(crate) fn stats(&self) -> RspBlockStats {
         let mut stats = self.totals;
         stats.compilation_ns = self.compilation.nanos;
@@ -428,9 +521,22 @@ impl Blocks {
         {
             return Some(found);
         }
-        let plan = self
-            .compilation
-            .attempt(|| Plan::compile(pc, words, false))?;
+        let plan = if let Some(plan) = self.prepared.remove(words) {
+            self.prepared_counts.used += 1;
+            plan
+        } else {
+            let plan = self
+                .compilation
+                .attempt(|| Plan::compile(pc, words, false))?;
+            self.totals.compiled += 1;
+            if let Some(record) = &mut self.recorded
+                && !words.iter().any(|&word| links(word))
+                && record.seen.insert(words.into())
+            {
+                record.spans.push(words.into());
+            }
+            plan
+        };
         let until_promotion = if plan.calls.iter().any(|&call| match call {
             Call::Compute(_, word) => arithmetic(word).is_some(),
             Call::Transfer(word) => transfer(word).is_some(),
@@ -440,7 +546,6 @@ impl Blocks {
         } else {
             0
         };
-        self.totals.compiled += 1;
         self.count += 1;
         self.code[index].push(Code {
             words: words.into(),

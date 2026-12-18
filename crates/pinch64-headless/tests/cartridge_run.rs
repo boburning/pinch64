@@ -346,6 +346,110 @@ fn rsp_requests_report_each_requests_compilation() {
 
 #[cfg(feature = "native-rsp")]
 #[test]
+fn rsp_spans_from_one_run_prepare_the_next() {
+    let microcode = [
+        0x2401_0000, // addiu r1, zero, 0
+        0x2402_0040, // addiu r2, zero, 64
+        0x2421_0003, // loop: addiu r1, r1, 3
+        0x2442_ffff, // addiu r2, r2, -1
+        0x1440_fffd, // bne r2, zero, loop
+        0,           // nop
+        0xac01_0020, // sw r1, 0x20(zero)
+        0x0000_000d, // break
+    ];
+    let scratch = Scratch::new("rsp-spans");
+    let rom = scratch.file("rsp-scalar.z64", &rsp_result_image(&microcode, &[]));
+    let spans = scratch.0.join("spans.txt");
+    let (output, mut trained) = run_rsp_result(
+        &rom,
+        "1",
+        &[
+            "--rsp-block-stats",
+            "--rsp-spans-out",
+            spans.to_str().unwrap(),
+        ],
+    );
+    assert!(output.status.success(), "{trained}");
+    let out = trained
+        .as_object_mut()
+        .unwrap()
+        .remove("rsp_spans_out")
+        .unwrap();
+    let text = std::fs::read_to_string(&spans).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines[0], "pinch64-rsp-spans 1");
+    assert_eq!(
+        out,
+        serde_json::json!({"spans": lines.len() - 1, "written": true})
+    );
+    let demand = trained["rsp_blocks"]["compiled"].as_u64().unwrap();
+    assert!(lines.len() > 1 && demand > 0);
+    #[cfg(unix)]
+    assert_eq!(
+        std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&spans).unwrap().permissions())
+            & 0o777,
+        0o600
+    );
+
+    let prepare = |file: &Path| {
+        let (output, mut report) = run_rsp_result(
+            &rom,
+            "1",
+            &["--rsp-block-stats", "--rsp-prepare", file.to_str().unwrap()],
+        );
+        assert!(output.status.success(), "{report}");
+        let prepared = report
+            .as_object_mut()
+            .unwrap()
+            .remove("rsp_prepare")
+            .unwrap();
+        (prepared, report)
+    };
+    // Every recorded sequence is used, and replaces one compilation.
+    let (prepared, report) = prepare(&spans);
+    let count = (lines.len() - 1) as u64;
+    assert_eq!(prepared["status"], "prepared");
+    assert_eq!(prepared["spans"], count);
+    assert_eq!(prepared["compiled"], count);
+    assert_eq!(prepared["refused"], 0);
+    assert_eq!(prepared["used"], count);
+    assert_eq!(report["rsp_blocks"]["compiled"], demand - count);
+    let guest = |mut report: Value| {
+        report.as_object_mut().unwrap().remove("rsp_blocks");
+        report
+    };
+    assert_eq!(guest(report), guest(trained.clone()));
+
+    // A changed word matches nothing: everything compiles on demand.
+    let changed = scratch.0.join("changed.txt");
+    let mut edited = lines.clone();
+    let first: Vec<&str> = edited[1].split(' ').collect();
+    let replaced = [&["2403ffff"][..], &first[1..]].concat().join(" ");
+    edited[1] = &replaced;
+    std::fs::write(&changed, edited.join("\n") + "\n").unwrap();
+    let (prepared, report) = prepare(&changed);
+    assert_eq!(prepared["status"], "prepared");
+    assert!(prepared["used"].as_u64().unwrap() < count);
+    assert_eq!(
+        report["rsp_blocks"]["compiled"].as_u64().unwrap() + prepared["used"].as_u64().unwrap(),
+        demand
+    );
+    assert_eq!(guest(report), guest(trained.clone()));
+
+    // A malformed file prepares nothing.
+    let malformed = scratch.file("malformed.txt", b"pinch64-rsp-spans 1\nnot words\n");
+    let (prepared, report) = prepare(&malformed);
+    assert_eq!(prepared["status"], "rejected");
+    assert!(
+        prepared["reason"].as_str().unwrap().contains("line 2"),
+        "{prepared}"
+    );
+    assert_eq!(report["rsp_blocks"]["compiled"], demand);
+    assert_eq!(guest(report), guest(trained));
+}
+
+#[cfg(feature = "native-rsp")]
+#[test]
 fn rsp_block_stats_are_opt_in_and_report_generated_execution() {
     // Keep the scalar loop running through several uncached CPU polls so it
     // has local clock windows in which to execute generated code.

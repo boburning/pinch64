@@ -1472,6 +1472,18 @@ impl CartridgeSession {
         self.machine.begin_cartridge_polls();
     }
 
+    /// Record the words of address-independent RSP plans compiled from here.
+    #[cfg(feature = "native-rsp")]
+    pub fn record_rsp_spans(&mut self) {
+        self.machine.record_rsp_spans();
+    }
+
+    /// Compile RSP plans for these block word sequences before they are needed.
+    #[cfg(feature = "native-rsp")]
+    pub fn prepare_rsp_spans(&mut self, spans: impl IntoIterator<Item = Box<[u32]>>) {
+        self.machine.prepare_rsp_spans(spans);
+    }
+
     /// Track successful RSP issues across subsequent requests and restores.
     #[cfg(feature = "native-rsp")]
     pub fn enable_rsp_issue_stats(&mut self) {

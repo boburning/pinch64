@@ -18,7 +18,7 @@ mod local_vector_runs;
 #[cfg(feature = "native-rsp")]
 pub(crate) use blocks::Blocks;
 #[cfg(feature = "native-rsp")]
-pub use blocks::{RspBlockStats, RspIssueStats};
+pub use blocks::{RspBlockStats, RspIssueStats, RspPrepared};
 
 /// Without `native-rsp`, local windows always interpret.
 #[cfg(not(feature = "native-rsp"))]
