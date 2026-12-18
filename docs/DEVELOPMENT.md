@@ -1245,7 +1245,8 @@ exact commit:
 - No open issue carries `release-blocker`. While one does, every nightly fails
   red on purpose.
 - Both core packages rebuild byte-identically offline from the source archive.
-  The player packages are not rebuilt; they depend on the Qt SDK and compiler.
+  Each player package is built a second time under another path with the same
+  Qt SDK and compiler (`qt.py --verify`) and must be byte-identical.
 - Each package holds exactly the files its manifest lists, with matching
   digests. This includes the SBOM and notices, and no license text may be
   missing.

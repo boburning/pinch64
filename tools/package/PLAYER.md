@@ -1,6 +1,7 @@
-# Pinch64 player candidate
+# Pinch64 player
 
-This is a local test build. Keep it separate from an existing installation.
+This is a preview or test build. Keep it separate from an existing
+installation, and back up your profile before trying another version.
 Compatibility, speed and sound depend on the game and computer.
 
 ## Start with a fresh profile

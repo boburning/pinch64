@@ -36,7 +36,7 @@ jobs:
   stage:
     name: Build and open the installed Windows x64 player
     runs-on: windows-2025
-    timeout-minutes: 30
+    timeout-minutes: 45
     env:
       QT_QUICK_BACKEND: software
       QT_QPA_PLATFORM: windows
@@ -78,7 +78,7 @@ jobs:
             7z x -y "-o$env:RUNNER_TEMP\sdk" $archive
             if ($LASTEXITCODE -ne 0) { throw "Extraction failed for $module" }
           }
-      - name: Build a fresh Windows candidate and verify its archive
+      - name: Build a fresh Windows candidate twice and verify its archive
         shell: cmd
         env:
           COMMIT: ${{ inputs.commit }}
@@ -92,7 +92,7 @@ jobs:
           set "CMAKE_BUILD_PARALLEL_LEVEL=3"
           set "CARGO_BUILD_JOBS=3"
           if not defined COMMIT set "COMMIT=HEAD"
-          python -I -B tools/package/qt.py --sdk "%QT_SDK%" --revision %COMMIT% --tests --source --qt-sources "%RUNNER_TEMP%\qtsrc" --out "%RUNNER_TEMP%\player" || exit /b 1
+          python -I -B tools/package/qt.py --sdk "%QT_SDK%" --revision %COMMIT% --tests --verify --source --qt-sources "%RUNNER_TEMP%\qtsrc" --out "%RUNNER_TEMP%\player" || exit /b 1
           for %%p in ("%RUNNER_TEMP%\player\pinch64-qt-*.zip") do python -I -B tools/package/check_qt.py "%%~p" || exit /b 1
           python -I -c "import sys; t = open(sys.argv[1], encoding='utf-8').read(); print(t[t.index('## qttranslations'):])" "%RUNNER_TEMP%\player\stage\licenses\Qt\NOTICES.md"
       - name: Exercise keyboard, setup and card recovery without a guest GPU

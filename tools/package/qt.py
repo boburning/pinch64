@@ -708,14 +708,28 @@ def main():
         "--source", action="store_true",
         help="also write the corresponding source archive, as libretro.py --source does",
     )
+    parser.add_argument(
+        "--verify", action="store_true",
+        help="build the package again under another path and require identical bytes",
+    )
     args = parser.parse_args()
     if not WINDOWS and not sys.platform.startswith("linux"):
         parser.error("use Linux or Windows x64")
     try:
         sdk, work = args.sdk.resolve(), args.out.resolve()
+        qt_sources = args.qt_sources and args.qt_sources.resolve()
         info, env = build(REPO, args.revision, sdk, work, args.tests)
-        notices(work, sdk, info, env, args.qt_sources and args.qt_sources.resolve())
-        pack(work, info)
+        notices(work, sdk, info, env, qt_sources)
+        package = pack(work, info)
+        if args.verify:
+            # The same recipe under another directory, with the same CMake
+            # options, which the manifest records.
+            again, again_env = build(REPO, info["commit"], sdk, work / "verify", args.tests)
+            notices(work / "verify", sdk, again, again_env, qt_sources)
+            second = pack(work / "verify", again)
+            if sha256(second) != sha256(package):
+                raise Failure(f"a second build under {work / 'verify'} differs from {package.name}")
+            print(f"verified: a second build under another path is byte-identical to {package.name}")
         if args.source:
             from libretro import write_source
 
