@@ -102,10 +102,14 @@ struct p64_rdp_refusals
 // then refused, and P64_RDP_NO_DEVICE otherwise. Any other failure, or an
 // exception, ends the search with its own status. After the argument checks,
 // `refusals` is filled whatever the status, and `*out` is null unless the
-// status is P64_RDP_OK.
+// status is P64_RDP_OK. `scale` is the launch-only rendering scale, 1 or 2.
+// At 2 progressive scanouts have twice the native width and height and
+// serrated fields twice the width, while RDRAM and every guest-visible
+// readback stay at native resolution. A rebuild keeps it.
 int p64_rdp_create(void *rdram, size_t rdram_size, size_t rdram_alignment, size_t hidden_rdram_size,
-                   unsigned host_block_mode, unsigned host_tile_mode, uint32_t refuse_mask, uint32_t fail_creation_mask,
-                   p64_rdp **out, struct p64_rdp_device_info *info, struct p64_rdp_refusals *refusals);
+                   unsigned host_block_mode, unsigned host_tile_mode, unsigned scale, uint32_t refuse_mask,
+                   uint32_t fail_creation_mask, p64_rdp **out, struct p64_rdp_device_info *info,
+                   struct p64_rdp_refusals *refusals);
 // Retire the processor, zero the same caller-owned RDRAM allocation, and
 // initialize a fresh processor on the existing Vulkan context and device, so
 // compiled pipelines survive. The caller must own the handle exclusively and
@@ -163,7 +167,8 @@ void p64_rdp_frontend_context_set_queue_lock(p64_rdp_frontend_context *frontend,
 // current queue lock installed on the context.
 int p64_rdp_create_on_frontend(p64_rdp_frontend_context *frontend, void *rdram, size_t rdram_size,
                                size_t rdram_alignment, size_t hidden_rdram_size, unsigned host_block_mode,
-                               unsigned host_tile_mode, p64_rdp **out, struct p64_rdp_device_info *info);
+                               unsigned host_tile_mode, unsigned scale, p64_rdp **out,
+                               struct p64_rdp_device_info *info);
 
 // Enqueues one complete RDP command: an even count of 2 to 44 words (two per 64-bit
 // command doubleword). Opcodes 0x00-0x07 are rejected: the command worker uses 0x01-0x05 for

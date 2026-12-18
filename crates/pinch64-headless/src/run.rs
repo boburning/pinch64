@@ -98,6 +98,8 @@ pub struct RunOptions<'a> {
     #[cfg(feature = "native-rsp")]
     pub rsp_prepare: &'a [PathBuf],
     pub render: bool,
+    /// Launch-only rendering scale, 1 or 2. See `pinch64_rdp::RenderScale`.
+    pub render_scale: u32,
     pub rdp_draws: bool,
     pub replay_trace: bool,
     pub roundtrip_after: Option<u32>,
@@ -597,6 +599,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             attach_renderer(
                 &mut session,
                 options.hardware.expansion_pak,
+                options.render_scale,
                 options.rdp_draws,
             )
             .inspect_err(|_| options.format.startup_failure(StartupStage::Renderer))?,
@@ -1373,6 +1376,9 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                 "state_digest": state_digest,
                 "expansion_pak": options.hardware.expansion_pak,
             });
+            if options.render_scale != 1 {
+                json["render_scale"] = options.render_scale.into();
+            }
             if let Some(report) = checkpoint_report {
                 json["roundtrip"] = report;
             }
@@ -1508,14 +1514,17 @@ fn describe_halt(halt: &Halt) -> (String, Option<String>) {
 fn attach_renderer(
     session: &mut CartridgeSession,
     expansion_pak: bool,
+    scale: u32,
     count_draws: bool,
 ) -> Result<String, String> {
-    let mut renderer = if expansion_pak {
-        pinch64_host::Renderer::with_expansion_pak()
-    } else {
-        pinch64_host::Renderer::new()
-    }
-    .map_err(|error| format!("--render: no usable Vulkan device: {error}"))?;
+    let scale = match scale {
+        1 => pinch64_host::RenderScale::Native,
+        2 => pinch64_host::RenderScale::Double,
+        _ => return Err(format!("--render-scale: {scale} is not 1 or 2")),
+    };
+    let mut renderer =
+        pinch64_host::Renderer::scaled(pinch64_host::RdpDevice::Own, expansion_pak, scale)
+            .map_err(|error| format!("--render: no usable Vulkan device: {error}"))?;
     if count_draws {
         renderer.enable_draw_counts();
     }
@@ -1527,7 +1536,7 @@ fn attach_renderer(
 }
 
 #[cfg(not(feature = "rdp"))]
-fn attach_renderer(_: &mut CartridgeSession, _: bool, _: bool) -> Result<String, String> {
+fn attach_renderer(_: &mut CartridgeSession, _: bool, _: u32, _: bool) -> Result<String, String> {
     Err(String::from(
         "--render: this build has no renderer; rebuild pinch64-headless with --features rdp",
     ))

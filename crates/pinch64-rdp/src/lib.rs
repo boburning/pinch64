@@ -32,8 +32,40 @@ const RDRAM_ALIGNMENT: usize = 64 << 10;
 const HIDDEN_DIVISOR: usize = 2;
 /// TMEM capacity in bytes.
 pub const TMEM_BYTES: usize = 0x1000;
-// Generous bound on one VI scanout without upscaling (bytes of RGBA8).
+// Generous bound on one VI scanout at native scale (bytes of RGBA8).
+// Each axis grows with the rendering scale.
 const SCANOUT_CAPACITY: usize = 1024 * 1024 * 4;
+
+/// The renderer's rendering scale, fixed when it is created.
+///
+/// Upstream renders every pass at native scale too, so RDRAM, hidden RDRAM
+/// and all guest-visible results are the same at either scale. Only
+/// scanouts differ. At [`Self::Double`] a progressive scanout has twice the
+/// native width and height. A serrated (interlaced) field has twice the
+/// native width and the same height, because upstream's deinterlacing
+/// doubles lines only at native scale. Host Block and Tile uploads are off
+/// above native scale.
+///
+/// Scaled samples are not saved. A renderer created over existing memory,
+/// as on restore, starts them from replicated native pixels, so finer
+/// detail in a framebuffer the game shows again without redrawing it is
+/// lost after a restore at [`Self::Double`].
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum RenderScale {
+    #[default]
+    Native,
+    Double,
+}
+
+impl RenderScale {
+    /// How many rendered pixels cover one native pixel along each axis.
+    pub fn factor(self) -> u32 {
+        match self {
+            Self::Native => 1,
+            Self::Double => 2,
+        }
+    }
+}
 
 /// Why the renderer could not be created or used.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -564,6 +596,7 @@ pub struct Rdp {
     // Allocated only for synchronous scanout. Each result owns its visible pixels.
     scanout_bytes: Vec<u8>,
     scanout_size: Option<(u32, u32)>,
+    scale: RenderScale,
 }
 
 // Matches p64_rdp_host_upload_mode in the native shim.
@@ -587,6 +620,23 @@ impl HostUploadMode {
     }
 }
 
+// The host Block and Tile upload paths, each read at processor creation.
+#[derive(Clone, Copy)]
+struct HostUploads {
+    block: HostUploadMode,
+    tile: HostUploadMode,
+}
+
+impl HostUploads {
+    fn from_env() -> Self {
+        let mode = |name| HostUploadMode::from_override(std::env::var(name).as_deref());
+        Self {
+            block: mode("PINCH64_RDP_HOST_BLOCK"),
+            tile: mode("PINCH64_RDP_HOST_TILE"),
+        }
+    }
+}
+
 impl Rdp {
     /// Creates a renderer with zeroed RDRAM of `rdram_bytes`
     /// ([`RDRAM_BASE_BYTES`] or [`RDRAM_EXPANDED_BYTES`]).
@@ -596,22 +646,38 @@ impl Rdp {
 
     /// As [`Self::new`], on `device`.
     pub fn on_device(rdram_bytes: usize, device: &RdpDevice) -> Result<Self, RdpError> {
-        Self::on_device_with_alignment(rdram_bytes, RDRAM_ALIGNMENT, device)
+        Self::scaled(rdram_bytes, device, RenderScale::Native)
+    }
+
+    /// As [`Self::on_device`], rendering scanouts at `scale`.
+    pub fn scaled(
+        rdram_bytes: usize,
+        device: &RdpDevice,
+        scale: RenderScale,
+    ) -> Result<Self, RdpError> {
+        Self::on_device_with_alignment(rdram_bytes, RDRAM_ALIGNMENT, device, scale)
     }
 
     #[cfg(test)]
     fn with_rdram_alignment(rdram_bytes: usize, alignment: usize) -> Result<Self, RdpError> {
-        Self::on_device_with_alignment(rdram_bytes, alignment, &RdpDevice::Own)
+        Self::on_device_with_alignment(rdram_bytes, alignment, &RdpDevice::Own, RenderScale::Native)
     }
 
     fn on_device_with_alignment(
         rdram_bytes: usize,
         alignment: usize,
         device: &RdpDevice,
+        scale: RenderScale,
     ) -> Result<Self, RdpError> {
         let Selection {
             result, refused, ..
-        } = Self::selecting(rdram_bytes, alignment, device, SelectionFaults::default());
+        } = Self::selecting(
+            rdram_bytes,
+            alignment,
+            device,
+            scale,
+            SelectionFaults::default(),
+        );
         if result.is_err() {
             // On success the device info carries the refusals.
             for refused in &refused {
@@ -630,23 +696,29 @@ impl Rdp {
     /// position in the Vulkan instance's enumeration.
     #[doc(hidden)]
     pub fn new_refusing(rdram_bytes: usize, faults: SelectionFaults) -> Selection {
-        Self::selecting(rdram_bytes, RDRAM_ALIGNMENT, &RdpDevice::Own, faults)
+        Self::selecting(
+            rdram_bytes,
+            RDRAM_ALIGNMENT,
+            &RdpDevice::Own,
+            RenderScale::Native,
+            faults,
+        )
     }
 
     fn selecting(
         rdram_bytes: usize,
         alignment: usize,
         device: &RdpDevice,
+        scale: RenderScale,
         faults: SelectionFaults,
     ) -> Selection {
-        let mode = |name| HostUploadMode::from_override(std::env::var(name).as_deref());
         let mut refusals = ffi::Refusals::zeroed();
         let result = Self::create(
             rdram_bytes,
             alignment,
-            mode("PINCH64_RDP_HOST_BLOCK"),
-            mode("PINCH64_RDP_HOST_TILE"),
+            HostUploads::from_env(),
             device,
+            scale,
             faults,
             &mut refusals,
         );
@@ -691,9 +763,12 @@ impl Rdp {
         Self::create(
             rdram_bytes,
             alignment,
-            host_block_mode,
-            host_tile_mode,
+            HostUploads {
+                block: host_block_mode,
+                tile: host_tile_mode,
+            },
             &RdpDevice::Own,
+            RenderScale::Native,
             SelectionFaults::default(),
             &mut ffi::Refusals::zeroed(),
         )
@@ -702,9 +777,9 @@ impl Rdp {
     fn create(
         rdram_bytes: usize,
         alignment: usize,
-        host_block_mode: HostUploadMode,
-        host_tile_mode: HostUploadMode,
+        uploads: HostUploads,
         device: &RdpDevice,
+        scale: RenderScale,
         faults: SelectionFaults,
         refusals: &mut ffi::Refusals,
     ) -> Result<Self, RdpError> {
@@ -723,8 +798,9 @@ impl Rdp {
                     rdram_bytes,
                     rdram.layout.align(),
                     rdram_bytes / HIDDEN_DIVISOR,
-                    host_block_mode as u32,
-                    host_tile_mode as u32,
+                    uploads.block as u32,
+                    uploads.tile as u32,
+                    scale.factor(),
                     faults.refuse,
                     faults.fail_creation,
                     &mut raw,
@@ -742,8 +818,9 @@ impl Rdp {
                     rdram_bytes,
                     rdram.layout.align(),
                     rdram_bytes / HIDDEN_DIVISOR,
-                    host_block_mode as u32,
-                    host_tile_mode as u32,
+                    uploads.block as u32,
+                    uploads.tile as u32,
+                    scale.factor(),
                     &mut raw,
                     &mut info,
                 )
@@ -764,6 +841,7 @@ impl Rdp {
             undelivered: false,
             scanout_bytes: Vec::new(),
             scanout_size: None,
+            scale,
         })
     }
 
@@ -779,7 +857,7 @@ impl Rdp {
         if owned && (self.undelivered || Rc::strong_count(&self.rdram) != 1) {
             return Err(RdpError::InvalidArgument);
         }
-        let mode = |name| HostUploadMode::from_override(std::env::var(name).as_deref());
+        let uploads = HostUploads::from_env();
         let mut info = ffi::DeviceInfo::zeroed();
         let size = self.rdram.layout.size();
         // SAFETY: consuming self excludes live mappings. The original allocation
@@ -792,8 +870,8 @@ impl Rdp {
                 size,
                 self.rdram.layout.align(),
                 size / HIDDEN_DIVISOR,
-                mode("PINCH64_RDP_HOST_BLOCK") as u32,
-                mode("PINCH64_RDP_HOST_TILE") as u32,
+                uploads.block as u32,
+                uploads.tile as u32,
                 &mut info,
             )
         })?;
@@ -803,6 +881,11 @@ impl Rdp {
         self.undelivered = false;
         self.scanout_size = None;
         Ok(self)
+    }
+
+    /// The rendering scale chosen at creation. A rebuild keeps it.
+    pub fn scale(&self) -> RenderScale {
+        self.scale
     }
 
     /// The Vulkan device that executes this renderer.
@@ -1015,7 +1098,12 @@ impl Rdp {
     /// Repeat the last visible synchronous scanout under the default options.
     /// The caller must have synchronized memory, sent the registers, ruled
     /// out intervening draws and proved identical progressive pixels.
+    /// Only a native-scale renderer repeats, since that proof assumes
+    /// native sampling.
     pub fn repeat_scanout(&mut self) -> Result<Scanout, RdpError> {
+        if self.scale != RenderScale::Native {
+            return Err(RdpError::InvalidArgument);
+        }
         let (width, height) = self.scanout_size.take().ok_or(RdpError::InvalidArgument)?;
         // SAFETY: `raw` is live and the mutable borrow excludes a host mapping.
         check(unsafe { ffi::p64_rdp_repeat_scanout(self.raw.as_ptr()) })?;
@@ -1028,7 +1116,8 @@ impl Rdp {
     pub fn scanout(&mut self) -> Result<Scanout, RdpError> {
         self.scanout_size = None;
         let bytes = &mut self.scanout_bytes;
-        bytes.resize(SCANOUT_CAPACITY, 0);
+        let factor = self.scale.factor() as usize;
+        bytes.resize(SCANOUT_CAPACITY * factor * factor, 0);
         let (mut width, mut height) = (0, 0);
         // SAFETY: `raw` is live and `bytes` is writable for its whole length.
         check(unsafe {

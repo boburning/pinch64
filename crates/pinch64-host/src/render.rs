@@ -29,7 +29,7 @@ use pinch64_core::{
 };
 use pinch64_rdp::{
     CommandError, Continuation, RDRAM_BASE_BYTES, RDRAM_EXPANDED_BYTES, Rdp, RdpDevice, RdpError,
-    Scanout, ScanoutImage, ViRegister,
+    RenderScale, Scanout, ScanoutImage, ViRegister,
 };
 
 mod readback;
@@ -151,23 +151,38 @@ impl Renderer {
     /// [`CartridgeSession::deliver_image`](crate::CartridgeSession::deliver_image)
     /// images rather than frames.
     pub fn on_device(device: RdpDevice, expansion_pak: bool) -> Result<Self, RdpError> {
+        Self::scaled(device, expansion_pak, RenderScale::Native)
+    }
+
+    /// As [`Self::on_device`], scanning out at `scale`. Every renderer the
+    /// session later builds in its place keeps this scale.
+    pub fn scaled(
+        device: RdpDevice,
+        expansion_pak: bool,
+        scale: RenderScale,
+    ) -> Result<Self, RdpError> {
         let bytes = if expansion_pak {
             RDRAM_EXPANDED_BYTES
         } else {
             RDRAM_BASE_BYTES
         };
-        Self::on_device_with_rdram_bytes(device, bytes)
+        Self::on_device_with_rdram_bytes(device, bytes, scale)
     }
 
     pub(crate) fn with_rdram_bytes(bytes: usize) -> Result<Self, RdpError> {
-        Self::on_device_with_rdram_bytes(RdpDevice::Own, bytes)
+        Self::on_device_with_rdram_bytes(RdpDevice::Own, bytes, RenderScale::Native)
     }
 
     pub(crate) fn on_device_with_rdram_bytes(
         device: RdpDevice,
         bytes: usize,
+        scale: RenderScale,
     ) -> Result<Self, RdpError> {
-        Ok(Self::fresh(Rdp::on_device(bytes, &device)?, device, bytes))
+        Ok(Self::fresh(
+            Rdp::scaled(bytes, &device, scale)?,
+            device,
+            bytes,
+        ))
     }
 
     fn fresh(rdp: Rdp, device: RdpDevice, bytes: usize) -> Self {
@@ -229,22 +244,26 @@ impl Renderer {
     pub(crate) fn rebuild(
         device: &RdpDevice,
         rdram_bytes: usize,
+        scale: RenderScale,
         state: RdpStateRecord<'_>,
         continuation: Continuation,
     ) -> Result<Self, RenderError> {
-        Self::rebuild_after(None, device, rdram_bytes, state, continuation)
+        Self::rebuild_after(None, device, rdram_bytes, scale, state, continuation)
     }
 
     pub(crate) fn rebuild_after(
         retired: Option<Self>,
         device: &RdpDevice,
         rdram_bytes: usize,
+        scale: RenderScale,
         state: RdpStateRecord<'_>,
         continuation: Continuation,
     ) -> Result<Self, RenderError> {
         // The session changes devices only while it has no renderer.
         let retired = retired.filter(|previous| {
-            previous.device.same_as(device) && previous.rdram_bytes() == rdram_bytes
+            previous.device.same_as(device)
+                && previous.rdram_bytes() == rdram_bytes
+                && previous.rdp.scale() == scale
         });
         let mut renderer = if let Some(previous) = retired {
             // A frontend may still draw the image delivered last, which the
@@ -255,7 +274,7 @@ impl Renderer {
             renderer.delivered = delivered;
             renderer
         } else {
-            Self::on_device_with_rdram_bytes(device.clone(), rdram_bytes)
+            Self::on_device_with_rdram_bytes(device.clone(), rdram_bytes, scale)
                 .map_err(RenderError::Renderer)?
         };
         let mut upload = Vec::new();
@@ -760,8 +779,10 @@ impl Renderer {
             .video_registers()
             .expect("a cartridge machine has a VI");
         let mut repeat = false;
+        // The repeat check assumes native sampling.
+        let native = self.rdp.scale() == RenderScale::Native;
         self.sync_before_upload(machine, |before, after| {
-            repeat = readback.matches(registers, before, after);
+            repeat = native && readback.matches(registers, before, after);
         })?;
         for (register, value) in VI_REGISTERS.into_iter().zip(registers) {
             self.rdp

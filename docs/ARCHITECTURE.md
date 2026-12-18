@@ -5711,8 +5711,9 @@ or `Rdp::write_hidden_rdram`. It returns only each value's two ninth bits to
 the machine. Upstream's I4 color store writes back the alpha it loaded from
 hidden RDRAM, or zero in COPY mode, so a renderer initialized from the
 machine's values holds no wider values; the session still resends any it
-finds. The shim writes only the unscaled hidden buffer. Enabling upscaling
-would also require refreshing the upscaled buffer.
+finds. The shim writes only the unscaled hidden buffer. At the diagnostic 2×
+scale, upstream refreshes its scaled copy only where a color or depth word
+changed, so a change to hidden memory alone does not reach it yet.
 
 A rendered session can snapshot once it has published RDP output and
 captured continuation from a healthy renderer. Restore requires the same

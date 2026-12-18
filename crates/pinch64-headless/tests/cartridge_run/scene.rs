@@ -489,6 +489,67 @@ fn an_authored_scene_reaches_guest_readback_and_scanout() {
     assert_eq!(again["state_digest"], json["state_digest"]);
 }
 
+/// At the launch-only 2x scale, guest memory and the final state match a
+/// native run, and the scanout shows each sampled native pixel as a 2x2
+/// block one doubled line lower. A restore rebuilds the renderer at the same
+/// scale, so the replayed fields keep the same 2x scanout digests.
+#[test]
+fn the_scene_at_double_scale_keeps_guest_results_and_doubles_the_scanout() {
+    let scratch = Scratch::new("scene-2x");
+    let rom = scratch.file("scene.z64", &scene_image());
+    let picture = scratch.0.join("scene.ppm");
+    let probes = readback();
+    let results = format!("{RESULTS:#x}:{}", 2 * probes.len());
+    let run = |scale: &str, extra: &[&str]| {
+        let mut args = vec!["--fields", "3", "--render", "--render-scale", scale];
+        args.extend(["--memory", &results]);
+        args.extend(extra);
+        let (output, json) = run_json(&rom, &args);
+        assert!(output.status.success(), "{json}");
+        assert_eq!(json["halt"], Value::Null);
+        json
+    };
+    let native = run("1", &[]);
+    assert_eq!(native.get("render_scale"), None);
+    let double = run("2", &["--scanout", picture.to_str().unwrap()]);
+    assert_eq!(double["render_scale"], 2);
+    assert_eq!(double["memory"], native["memory"]);
+    assert_eq!(double["state_digest"], native["state_digest"]);
+
+    let bytes = std::fs::read(&picture).unwrap();
+    let (width, height, rgb) = super::rendered::ppm(&bytes);
+    assert_eq!((width, height), (2 * WIDTH, 2 * HEIGHT));
+    let shown = |x: u32, y: u32| {
+        let at = 3 * (y * width + x) as usize;
+        [rgb[at] >> 3, rgb[at + 1] >> 3, rgb[at + 2] >> 3]
+    };
+    let mut mismatches = Vec::new();
+    for probe in probes.iter().filter(|probe| probe.mask == 0xffff) {
+        let (offset, value) = (probe.address - FB, probe.expected);
+        if offset >= 2 * WIDTH * HEIGHT {
+            continue;
+        }
+        let (x, y) = (offset / 2 % WIDTH, offset / 2 / WIDTH);
+        for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+            let (sx, sy) = (2 * x + dx, 2 * (y + 1) + dy);
+            if shown(sx, sy) != channels(value) {
+                mismatches.push(format!(
+                    "({sx}, {sy}) for native ({x}, {y}): {:?}, expected {:?}",
+                    shown(sx, sy),
+                    channels(value)
+                ));
+            }
+        }
+    }
+    assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
+
+    let mut again = run("2", &["--roundtrip-after", "1"]);
+    assert_restored_roundtrip(&mut again, 1);
+    assert_eq!(again["fields"], double["fields"]);
+    assert_eq!(again["memory"], double["memory"]);
+    assert_eq!(again["state_digest"], double["state_digest"]);
+}
+
 /// The renderer publishes the final image at submission. Command intake
 /// can finish before even the first field, while the guest still has to
 /// wait for the DP interrupt. Restore during that wait on a fresh renderer.
