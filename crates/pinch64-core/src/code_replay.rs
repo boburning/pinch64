@@ -17,24 +17,28 @@
 //! - a byte whose last CPU store came from inside the range;
 //! - otherwise an external byte, kept with its value and segment.
 //!
-//! The capture also logs each RDRAM range a PI ROM buffer wrote.
+//! The capture also logs each RDRAM range a PI ROM buffer wrote, with the
+//! bytes it left past the image end (the PI bus values there, which the
+//! image cannot supply). A load that waits for SP memory counts as retired
+//! when its wait ends, as for the stepped CPU. The replay machine has no SP
+//! memory, so a segment with such a load still ends in an exit mismatch.
 //!
-//! Replay uses a machine with only RDRAM and COP0. KSEG0 starts uncached
-//! but code can enable caching via Config. Replay places the first fetched
-//! version of each recorded code line in the range into RDRAM. Before
-//! each segment it copies every ROM buffer logged up to the segment's start
-//! from the image, then writes that segment's external bytes. A first
-//! segment and one after a departure take every register from the capture.
-//! After a call only caller-saved registers come from the capture, and the
-//! callee-saved ones (`s0`-`s7`, `gp`, `sp`, `fp`) must already match. After
-//! an exception every register except `k0` and `k1` must match. A mismatch
-//! is counted and the captured value is used. The replay then steps until
-//! the PC leaves the range or it has retired as many instructions as the
-//! capture did. A call or departure must then leave at the captured PC.
-//! The replay cannot take a captured exception, so it must stop where the
-//! CPU stood when it was taken: the PC that EPC (ErrorEPC for a cache
-//! error) saved, or the delay slot after a saved branch. The next segment
-//! then supplies the PC.
+//! Replay uses a machine with only RDRAM and COP0. KSEG0 starts uncached but
+//! code can enable caching via Config. Replay places the first fetched
+//! version of each recorded code line in the range into RDRAM. Before each
+//! segment it copies every ROM buffer logged up to the segment's start from
+//! the image, takes the logged bytes past the image end, and then writes
+//! that segment's external bytes. A first segment and one after a departure
+//! take every register from the capture. After a call only caller-saved
+//! registers come from the capture, and the callee-saved ones (`s0`-`s7`,
+//! `gp`, `sp`, `fp`) must already match. After an exception every register
+//! except `k0` and `k1` must match. A mismatch is counted and the captured
+//! value is used. The replay then steps until the PC leaves the range or it
+//! has retired as many instructions as the capture did. A call or departure
+//! must then leave at the captured PC. The replay cannot take a captured
+//! exception, so it must stop where the CPU stood when it was taken: the PC
+//! that EPC (ErrorEPC for a cache error) saved, or the delay slot after a
+//! saved branch. The next segment then supplies the PC.
 //!
 //! The result compares each word of a recorded fetched line whose store PC
 //! lies in the range with replay RDRAM just before the next segment after
@@ -52,9 +56,7 @@
 //! only shorten its segments.
 //!
 //! An exception taken while EXL was already set saves no new PC, so its
-//! exit can show as a mismatch. A held SP memory load is not counted as a
-//! retirement. A ROM copy that runs past the image is skipped. These
-//! limits can show up as mismatches.
+//! exit can show as a mismatch.
 //!
 //! The range must be KSEG0 code. The replay machine has no FPU, TLB or
 //! devices, so code that needs them stops early and counts as an exit
@@ -106,6 +108,17 @@ struct Segment {
     steps: u64,
 }
 
+/// A PI ROM buffer the capture saw.
+struct RomCopy {
+    at: GuestTime,
+    ram: Range<usize>,
+    /// First cartridge address.
+    cartridge: u32,
+    /// The bytes the copy left past the end of the image, which the image
+    /// cannot supply.
+    past: Box<[u8]>,
+}
+
 pub(crate) struct Capture {
     range: Range<u32>,
     segments: Vec<Segment>,
@@ -114,8 +127,7 @@ pub(crate) struct Capture {
     external: Vec<(usize, usize, u8)>,
     /// The segment that last read each external address.
     external_seen: std::collections::HashMap<usize, usize>,
-    /// PI ROM buffers: time, RAM range and first cartridge address.
-    copies: Vec<(GuestTime, Range<usize>, u32)>,
+    copies: Vec<RomCopy>,
     /// Whether the last CPU store to each RAM byte ran inside the range.
     written: Vec<bool>,
     last_pc: u32,
@@ -205,11 +217,24 @@ impl Capture {
         self.written[ram.start.min(end)..end].fill(inside);
     }
 
-    pub(crate) fn copied_from_rom(&mut self, at: GuestTime, ram: Range<usize>, cartridge: u32) {
+    pub(crate) fn copied_from_rom(
+        &mut self,
+        at: GuestTime,
+        ram: Range<usize>,
+        cartridge: u32,
+        written: &[u8],
+        image: &CartridgeImage,
+    ) {
         if self.copies.len() == LIMIT {
             self.dropped += 1;
         } else {
-            self.copies.push((at, ram, cartridge));
+            let past = &written[in_image(image, cartridge, written.len())..];
+            self.copies.push(RomCopy {
+                at,
+                ram,
+                cartridge,
+                past: past.into(),
+            });
         }
     }
 
@@ -242,6 +267,21 @@ impl Capture {
     pub(crate) fn rebase(&mut self, ram: usize) {
         self.written = vec![false; ram];
     }
+
+    /// Each logged ROM copy: RAM range, first cartridge address and the
+    /// bytes kept past the image end.
+    #[cfg(test)]
+    pub(crate) fn copies(&self) -> Vec<(Range<usize>, u32, &[u8])> {
+        let copies = self.copies.iter();
+        copies
+            .map(|copy| (copy.ram.clone(), copy.cartridge, &*copy.past))
+            .collect()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn steps(&self) -> Vec<u64> {
+        self.segments.iter().map(|segment| segment.steps).collect()
+    }
 }
 
 /// CPU state seen before a stepped instruction.
@@ -270,6 +310,9 @@ pub struct CodeReplay {
     pub external_addresses: u64,
     /// ROM bytes the replay copied from the image.
     pub rom_bytes: u64,
+    /// Bytes of ROM copies past the end of the image, which the replay was
+    /// given as the capture saw them.
+    pub past_image_bytes: u64,
     /// Register values that differed where the replay expected its own.
     pub register_mismatches: u64,
     /// Caller-saved register values taken from the capture after a call
@@ -376,11 +419,14 @@ fn replay(
         while let Some((_, address, bytes)) = produced.next_if(|&(at, ..)| at <= segment.at) {
             check(&machine, address, &bytes, &mut report);
         }
-        while let Some((_, ram, cartridge)) = copies.next_if(|(at, ..)| *at <= segment.at) {
-            if let Some(bytes) = image.read_bytes(PhysicalAddress(*cartridge), ram.len()) {
-                supply(&mut machine, ram.start, bytes);
+        while let Some(copy) = copies.next_if(|copy| copy.at <= segment.at) {
+            let within = in_image(image, copy.cartridge, copy.ram.len());
+            if let Some(bytes) = image.read_bytes(PhysicalAddress(copy.cartridge), within) {
+                supply(&mut machine, copy.ram.start, bytes);
                 report.rom_bytes += bytes.len() as u64;
             }
+            supply(&mut machine, copy.ram.start + within, &copy.past);
+            report.past_image_bytes += copy.past.len() as u64;
         }
         while let Some(&(_, ram, byte)) = external.next_if(|(segment, ..)| *segment == index) {
             supply(&mut machine, ram, &[byte]);
@@ -435,6 +481,19 @@ fn replay(
     }
     report.external_addresses = addresses.len() as u64;
     report
+}
+
+/// How many of `length` bytes from `cartridge` onward the image holds.
+fn in_image(image: &CartridgeImage, cartridge: u32, length: usize) -> usize {
+    cartridge
+        .checked_sub(crate::cartridge::CARTRIDGE_ROM_BASE)
+        .map_or(0, |start| {
+            image
+                .bytes()
+                .len()
+                .saturating_sub(start as usize)
+                .min(length)
+        })
 }
 
 /// Retire up to `steps` instructions while the PC stays in `range`. Returns
@@ -501,9 +560,12 @@ mod tests {
     /// RAM 0x2000 before the segment, writing RAM 0x3000.
     fn capture() -> (Capture, Vec<CodeLine>) {
         let mut capture = Capture::new(CODE..CODE + 8, 0x4000);
-        capture
-            .copies
-            .push((GuestTime::from_ticks(1), 0x2000..0x2004, 0x1000_0800));
+        capture.copies.push(RomCopy {
+            at: GuestTime::from_ticks(1),
+            ram: 0x2000..0x2004,
+            cartridge: 0x1000_0800,
+            past: [].into(),
+        });
         let mut gpr = [0; 32];
         gpr[9] = 0xffff_ffff_8000_2000; // t1
         gpr[17] = 0xffff_ffff_8000_3000; // s1
@@ -641,9 +703,12 @@ mod tests {
         capture.external.push((1, 0x3001, 0x5a));
         assert_eq!(matches(&capture), 0);
         capture.external.clear();
-        capture
-            .copies
-            .push((GuestTime::from_ticks(5), 0x3002..0x3004, 0x1000_0800));
+        capture.copies.push(RomCopy {
+            at: GuestTime::from_ticks(5),
+            ram: 0x3002..0x3004,
+            cartridge: 0x1000_0800,
+            past: [].into(),
+        });
         assert_eq!(matches(&capture), 0);
     }
 
@@ -730,6 +795,31 @@ mod tests {
         }];
         let report = replay(capture, &lines, 0, &image(0), 0x4000);
         assert_eq!((report.exception_exits, report.exit_mismatches), (1, 0));
+    }
+
+    #[test]
+    fn a_rom_copy_past_the_image_replays_the_bytes_the_capture_saw_there() {
+        let image = image(0x5a);
+        let (mut capture, mut lines) = capture();
+        // The last image word, then a word of PI bus values, which the
+        // range loads and stores as its output.
+        let written = [0, 0, 0, 0, 0xab, 0xcd, 0xab, 0xcd];
+        capture.copies.clear();
+        capture.copied_from_rom(
+            GuestTime::from_ticks(1),
+            0x2000..0x2008,
+            0x1000_0ffc,
+            &written,
+            &image,
+        );
+        assert_eq!(*capture.copies[0].past, [0xab, 0xcd, 0xab, 0xcd]);
+        capture.segments[0].gpr[9] = 0xffff_ffff_8000_2004;
+        lines[1].bytes[..4].copy_from_slice(&written[4..]);
+        let report = replay(&capture, &lines, 0, &image, 0x4000);
+        assert_eq!((report.rom_bytes, report.past_image_bytes), (4, 4));
+        assert_eq!((report.words_checked, report.words_matched), (1, 1));
+        assert_eq!(in_image(&image, 0x1000_2000, 8), 0);
+        assert_eq!(in_image(&image, 0x0fff_fffc, 8), 0);
     }
 
     #[test]

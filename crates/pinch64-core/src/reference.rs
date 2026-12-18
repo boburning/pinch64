@@ -200,9 +200,18 @@ impl Machine {
             // A DMEM transaction in progress precedes interrupt delivery
             // and every new instruction, including native and idle entry.
             if let Some(read) = self.cpu_stall.and_then(|stall| stall.dmem_read) {
+                let held_pc = self.cpu.pc.0;
                 match self.service_dmem_read::<INTEGER_IR>(read) {
                     Ok(Step::Waiting) => {}
                     Ok(Step::Retired { used_ir }) => {
+                        if tracking_stores
+                            && let Some(capture) = self
+                                .code_observer
+                                .as_mut()
+                                .and_then(|observer| observer.capture.as_mut())
+                        {
+                            capture.retired(held_pc);
+                        }
                         retired += 1;
                         ir_retired += u64::from(used_ir);
                     }
@@ -972,10 +981,11 @@ impl Machine {
                 },
                 layout(),
             );
-            if let Some((range, cartridge)) = from_rom
+            if let Some((range, address)) = from_rom
                 && let Some(observer) = self.code_observer.as_mut()
             {
-                observer.copied_from_rom(time, range, cartridge);
+                let written = &self.ram[range.clone()];
+                observer.copied_from_rom(time, range, address, written, cartridge);
             }
         }
         if let Some(rsp) = self.rsp.as_mut().filter(|rsp| rsp.dma_active()) {

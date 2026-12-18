@@ -1003,29 +1003,29 @@ near them.
 Add `--code-replay START:END` (hex virtual PCs, END exclusive) to capture
 execution in that range and, after the run, replay it on a bare machine that
 starts from the range's fetched code and copies every PI ROM buffer from the
-image; the [replay notes](../crates/pinch64-core/src/code_replay.rs) give the
-rules and premises. The summary's `code_replay` reports `segments`,
-`captured_steps` and `replayed_steps`, the `external_bytes` (once per
-segment) and `external_addresses` it had to be given because they were
-neither cartridge bytes nor written from the range, `rom_bytes` copied,
+image, taking bytes past the image end from the capture; the [replay
+notes](../crates/pinch64-core/src/code_replay.rs) give the rules and
+premises. The summary's `code_replay` reports `segments`, `captured_steps`
+and `replayed_steps`, the `external_bytes` (once per segment) and
+`external_addresses` it had to be given because they were neither cartridge
+bytes nor written from the range, `rom_bytes` copied, `past_image_bytes`
+(bytes a ROM copy left past the image end, given as the capture saw them),
 `register_mismatches`, `call_register_inputs` (caller-saved values taken
 after calls), `exception_exits` (segments that ended in an exception; the
 replay must stop where the CPU took it), `exit_mismatches`, and
-`words_checked` and `words_matched`:
-fetched words attributed to stores inside the range and how many the
-replay reproduced. All four bytes must agree with both the last replay
-CPU stores and replay RAM. The values can differ if code enables caching.
-Placed code, PI buffers and external bytes clear store evidence for the
-bytes they supply. Only inputs applied before the check affect it.
-For example, a capture starting at SC can omit the LL that made the store
-succeed. Its replay may retire SC without writing anything. Compare against
-a capture that includes LL. The output alone cannot establish the exact
-writer PC or store sequence. Replay continues past a mismatch with
-captured values, so require both mismatch counts to be 0 and the step
-counts to agree.
-A replay with `dropped` capture or record entries is not attempted. The
-range must be KSEG0 code that needs no FPU, TLB or device, and the capture
-must start before the range first runs.
+`words_checked` and `words_matched`: fetched words attributed to stores
+inside the range and how many the replay reproduced. All four bytes must
+agree with both the last replay CPU stores and replay RAM. The values can
+differ if code enables caching. Placed code, PI buffers and external bytes
+clear store evidence for the bytes they supply. Only inputs applied before
+the check affect it. For example, a capture starting at SC can omit the LL
+that made the store succeed. Its replay may retire SC without writing
+anything. Compare against a capture that includes LL. The output alone
+cannot establish the exact writer PC or store sequence. Replay continues
+past a mismatch with captured values, so require both mismatch counts to be
+0 and the step counts to agree. A replay with `dropped` capture or record
+entries is not attempted. The range must be KSEG0 code that needs no FPU,
+TLB or device, and the capture must start before the range first runs.
 
 For a scripted gameplay objective with a known RAM witness, add
 `--until-memory PHYSICAL:HEX`. For example, if the scenario's independently

@@ -295,14 +295,22 @@ impl CodeObserver {
     }
 
     /// At `at` the PI copied cartridge ROM from `cartridge` onward into `ram`.
-    pub(crate) fn copied_from_rom(&mut self, at: GuestTime, ram: Range<usize>, cartridge: u32) {
+    /// `written` holds the bytes the copy left in `ram`.
+    pub(crate) fn copied_from_rom(
+        &mut self,
+        at: GuestTime,
+        ram: Range<usize>,
+        cartridge: u32,
+        written: &[u8],
+        image: &CartridgeImage,
+    ) {
         if let Some(Stores::Record(shadow)) = &mut self.stores {
             for (origin, address) in shadow.origins(ram.clone()).iter_mut().zip(cartridge..) {
                 *origin = address;
             }
         }
         if let Some(capture) = &mut self.capture {
-            capture.copied_from_rom(at, ram, cartridge);
+            capture.copied_from_rom(at, ram, cartridge, written, image);
         }
     }
 
@@ -502,7 +510,7 @@ mod tests {
     fn a_read_names_rom_bytes_that_still_hold_their_copied_value() {
         let rom = image();
         let mut observer = observer(0x100);
-        observer.copied_from_rom(at(0), 0x40..0x80, ROM + 0x200);
+        observer.copied_from_rom(at(0), 0x40..0x80, ROM + 0x200, &[0; 0x40], &image());
         // RAM 0x40.. now holds image bytes 0x200.., which are 0x00, 0x01, ...
         let ram: Vec<u8> = (0..0x40).collect();
         // One byte differs, as if another device rewrote it.
@@ -525,7 +533,7 @@ mod tests {
     fn origins_past_the_image_are_not_rom_bytes() {
         let rom = image();
         let mut observer = observer(0x100);
-        observer.copied_from_rom(at(0), 0..0x10, ROM + 0xffc);
+        observer.copied_from_rom(at(0), 0..0x10, ROM + 0xffc, &[0; 0x10], &image());
         observer.read(at(1), 1, 0..8, &[0xfc, 0xfd, 0xfe, 0xff, 0, 0, 0, 0], &rom);
         assert_eq!(reads(&mut observer), [(1, ROM + 0xffc, 4, 1)]);
     }
@@ -538,7 +546,7 @@ mod tests {
         let snapshot = machine.snapshot();
         machine.enable_code_store_record();
         let observer = machine.code_observer.as_mut().unwrap();
-        observer.copied_from_rom(at(0), 0..4, ROM + 0x10);
+        observer.copied_from_rom(at(0), 0..4, ROM + 0x10, &[0; 0x4], &image());
         observer.read(at(1), 1, 0..4, &[0x10, 0x11, 0x12, 0x13], &rom);
         machine.restore(&snapshot);
         // The restored bytes may equal the image, but no copy put them there.
@@ -560,7 +568,7 @@ mod tests {
     fn without_store_tracking_nothing_is_read() {
         let rom = image();
         let mut observer = CodeObserver::default();
-        observer.copied_from_rom(at(0), 0..0x10, ROM);
+        observer.copied_from_rom(at(0), 0..0x10, ROM, &[0; 0x10], &image());
         observer.read(at(1), 1, 0..4, &[0x80, 0x37, 0x12, 0x40], &rom);
         assert!(observer.reads.is_empty());
     }
