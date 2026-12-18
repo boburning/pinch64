@@ -1637,6 +1637,29 @@ mod tests {
     }
 
     #[test]
+    fn the_code_record_lists_each_change_when_a_line_returns_to_earlier_code() {
+        // CACHE Fill I reloads line 0x1000 four times. RAM holds A, B, A, A.
+        let fill = 0xbd14_0000; // cache Fill I, 0(t0)
+        let mut machine = stall_probe(CACHED_CODE, &[fill, fill, fill, fill]);
+        machine.cpu.gpr[8] = CACHED_CODE + 0x1000;
+        let (a, b) = (0x2402_0001u32, 0x2402_0002u32);
+        machine.enable_code_record();
+        for word in [a, b, a, a] {
+            machine.ram[0x1000..0x1004].copy_from_slice(&word.to_be_bytes());
+            assert_eq!(run_probe(&mut machine, 1).retired, 1);
+        }
+        let record = machine.take_code_record().unwrap();
+        let first = |bytes: &[u8]| u32::from_be_bytes(bytes[..4].try_into().unwrap());
+        let changes: Vec<_> = (record.changes.iter())
+            .filter(|change| change.physical.0 == 0x1000)
+            .map(|change| (first(&change.bytes), change.replaced.map(|r| first(&r))))
+            .collect();
+        assert_eq!(changes, [(a, None), (b, Some(a)), (a, Some(b))]);
+        let lines = record.lines.iter().filter(|line| line.physical.0 == 0x1000);
+        assert_eq!(lines.count(), 2);
+    }
+
+    #[test]
     fn the_store_record_names_the_store_behind_each_fetched_word() {
         // Store three words of a line, write it back, then run it. The
         // halfword store leaves word 1 partly written, and another writer

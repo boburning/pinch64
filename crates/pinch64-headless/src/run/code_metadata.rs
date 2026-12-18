@@ -4,30 +4,46 @@
 //! file, and a check of a later run's fetched lines against such a file.
 //!
 //! The file lists each fetched 32-byte line version whose eight words the
-//! replayed range wrote and the replay reproduced, by physical line, SHA-256
-//! of the line and guest time of its first fetch, in order of that time. A
-//! line that the range rewrites with other code is a separate version, so
-//! one address can list several. The file holds digests, addresses and
-//! times, not game bytes, but it fingerprints a private image.
+//! replayed range wrote and the replay reproduced, by physical line and
+//! SHA-256 of the line. A line that the range rewrites with other code is a
+//! separate version, so one address can list several. Each version also
+//! lists its lifetimes and the versions it replaced. A lifetime runs from a
+//! fill that changed the line to this version until the next fill that
+//! changed it again, or has no end when the run ended first or a restore
+//! intervened. A line that returns to an earlier version starts another
+//! lifetime of that version. The replaced versions are the digests of the
+//! line's previous fill, for each such change in the run, listed or not.
+//! The file holds digests, addresses and guest times, not game bytes, but
+//! it fingerprints a private image.
 //!
 //! The check is diagnostic: it runs after the last request and never
 //! changes execution. It rejects the whole file, with a reason, when the
 //! file is absent, unreadable, too large or malformed, is not this format
 //! and version, names another image, has an invalid range, or lists a
-//! malformed, duplicate or out-of-order version. Otherwise it classifies
-//! each distinct fetched line version (line and bytes) of the run as
-//! verified (listed), changed (its line is listed, but not with these bytes,
-//! such as contents before the range wrote it) or not covered. The listed
-//! times are informational: the check does not verify when a version was
-//! loaded or replaced, so it cannot detect a version used outside its
-//! lifetime, and the record lists each version once, at its first fetch.
+//! malformed, duplicate or out-of-order version, or lifetimes of one line
+//! that overlap. Otherwise it classifies each distinct fetched line version
+//! (line and bytes) of the run as:
+//!
+//! - verified: listed, and each time the run changed the line to it, the
+//!   line's previous fill was a version the file lists it as replacing;
+//! - outside lifetime: listed, but the run changed the line to it from a
+//!   version the file never saw it replace;
+//! - changed: its line is listed, but not with these bytes, such as
+//!   contents before the range wrote it;
+//! - not covered.
+//!
+//! A change with no earlier fill of the line since recording began or the
+//! last restore cannot be judged and is counted apart. The order of changes
+//! on a line is compared, not guest times, which other input can shift, so
+//! lifetime times are informational.
 
+use pinch64_core::{CodeRecord, LineChange};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
 
 const FORMAT: &str = "pinch64-code-replay";
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 const LINE_BYTES: u32 = 32;
 const WORDS: u8 = 8;
 /// Larger than any file `export` writes for a record within its limit.
@@ -49,7 +65,17 @@ struct File {
 struct LineVersion {
     physical: String,
     sha256: String,
-    first_fetch_ticks: u64,
+    /// Guest ticks from each change to this version to the next change of
+    /// the line, if known, in order.
+    lifetimes: Vec<(u64, Option<u64>)>,
+    /// Digests of the versions this one replaced, in ascending order.
+    replaced: Vec<String>,
+}
+
+/// A listed version as `verify` uses it.
+#[derive(Debug)]
+struct Listed {
+    replaced: BTreeSet<String>,
 }
 
 fn hex32(value: u32) -> String {
@@ -62,14 +88,16 @@ fn line_sha256(bytes: &[u8]) -> String {
 
 /// The file for a replay of `range` on the image with `image_sha256`, and
 /// how many lines it lists and leaves out because the replay reproduced only
-/// some of their words. Refused unless the replay is clean: nothing dropped,
-/// no mismatch and every captured step replayed.
+/// some of their words. Refused unless the replay and the record are clean:
+/// nothing dropped, no mismatch and every captured step replayed.
 pub(super) fn export(
     replay: &pinch64_core::CodeReplay,
+    record: &CodeRecord,
     image_sha256: &str,
     range: &std::ops::Range<u32>,
 ) -> Result<(String, usize, usize), String> {
     if replay.dropped != 0
+        || record.dropped != 0
         || replay.exit_mismatches != 0
         || replay.register_mismatches != 0
         || replay.captured_steps != replay.replayed_steps
@@ -78,39 +106,71 @@ pub(super) fn export(
             "the replay is not clean (dropped entries, mismatches or missing steps)".into(),
         );
     }
-    let (mut full, partial): (Vec<&pinch64_core::ReplayedLine>, Vec<_>) = replay
+    let (full, partial): (Vec<&pinch64_core::ReplayedLine>, Vec<_>) = replay
         .lines
         .iter()
         .partition(|line| line.words_checked == WORDS && line.words_matched == WORDS);
     // The record keeps one entry per bytes and store attribution, so the
-    // same version can appear twice; keep its earliest fetch.
-    full.sort_by_key(|line| (line.at, line.physical.0));
-    let mut listed = HashSet::new();
-    full.retain(|line| listed.insert((line.physical.0, line.bytes)));
+    // same version can appear twice.
+    let listed: HashSet<_> = full
+        .iter()
+        .map(|line| (line.physical.0, line.bytes))
+        .collect();
     let partial: HashSet<_> = partial
         .iter()
         .map(|line| (line.physical.0, line.bytes))
         .filter(|version| !listed.contains(version))
         .collect();
+    let mut versions = HashMap::<_, LineVersion>::new();
+    let mut by_line = HashMap::<u32, Vec<&LineChange>>::new();
+    for change in &record.changes {
+        by_line.entry(change.physical.0).or_default().push(change);
+    }
+    for changes in by_line.values() {
+        for (index, change) in changes.iter().enumerate() {
+            let key = (change.physical.0, change.bytes);
+            if !listed.contains(&key) {
+                continue;
+            }
+            // The next change ends this lifetime only if it replaced it.
+            let end = changes
+                .get(index + 1)
+                .filter(|next| next.replaced == Some(change.bytes))
+                .map(|next| next.at.ticks());
+            let version = versions.entry(key).or_insert_with(|| LineVersion {
+                physical: hex32(change.physical.0),
+                sha256: line_sha256(&change.bytes),
+                lifetimes: Vec::new(),
+                replaced: Vec::new(),
+            });
+            version.lifetimes.push((change.at.ticks(), end));
+            if let Some(replaced) = change.replaced {
+                version.replaced.push(line_sha256(&replaced));
+            }
+        }
+    }
+    if versions.len() != listed.len() {
+        return Err("a reproduced version has no recorded change".into());
+    }
+    let mut lines: Vec<LineVersion> = versions.into_values().collect();
+    for version in &mut lines {
+        version.lifetimes.sort_unstable();
+        version.replaced.sort_unstable();
+        version.replaced.dedup();
+    }
+    lines.sort_by_key(|version| (version.lifetimes[0].0, parse_hex32(&version.physical)));
     let file = File {
         format: FORMAT.into(),
         version: VERSION,
         image_sha256: image_sha256.into(),
         range: [hex32(range.start), hex32(range.end)],
-        lines: full
-            .iter()
-            .map(|line| LineVersion {
-                physical: hex32(line.physical.0),
-                sha256: line_sha256(&line.bytes),
-                first_fetch_ticks: line.at.ticks(),
-            })
-            .collect(),
+        lines,
     };
     let text = serde_json::to_string_pretty(&file).expect("serializable");
-    // Two versions of one line first fetched at one time (possible only
-    // across a restore) cannot be listed.
+    // A restore that steps back across a change can make lifetimes of one
+    // line overlap; such a run cannot be listed.
     validate(&text, image_sha256)?;
-    Ok((text, full.len(), partial.len()))
+    Ok((text, listed.len(), partial.len()))
 }
 
 fn lower_hex_digits(text: &str, digits: usize) -> bool {
@@ -123,8 +183,12 @@ fn parse_hex32(text: &str) -> Option<u32> {
     u32::from_str_radix(digits, 16).ok()
 }
 
-/// The listed versions by physical line, or why the file is rejected.
-fn validate(text: &str, image_sha256: &str) -> Result<BTreeMap<u32, BTreeSet<String>>, String> {
+/// The listed versions by physical line and digest, or why the file is
+/// rejected.
+fn validate(
+    text: &str,
+    image_sha256: &str,
+) -> Result<BTreeMap<u32, BTreeMap<String, Listed>>, String> {
     let value: serde_json::Value =
         serde_json::from_str(text).map_err(|error| format!("malformed: {error}"))?;
     if value.get("format").and_then(|v| v.as_str()) != Some(FORMAT) {
@@ -142,39 +206,74 @@ fn validate(text: &str, image_sha256: &str) -> Result<BTreeMap<u32, BTreeSet<Str
         [Some(start), Some(end)] if start < end && start % 4 == 0 && end % 4 == 0 => {}
         _ => return Err("malformed range".into()),
     }
-    let mut versions: BTreeMap<u32, BTreeSet<String>> = BTreeMap::new();
+    let mut versions: BTreeMap<u32, BTreeMap<String, Listed>> = BTreeMap::new();
+    let mut lifetimes: BTreeMap<u32, Vec<(u64, Option<u64>)>> = BTreeMap::new();
     let mut previous = None;
     for line in &file.lines {
         let physical = parse_hex32(&line.physical)
             .filter(|physical| physical % LINE_BYTES == 0)
             .ok_or_else(|| format!("malformed line address {:?}", line.physical))?;
+        let name = &line.physical;
         if !lower_hex_digits(&line.sha256, 64) {
-            return Err(format!("malformed digest for line {}", line.physical));
+            return Err(format!("malformed digest for line {name}"));
         }
-        if !versions
+        let Some(&(first, _)) = line.lifetimes.first() else {
+            return Err(format!("line {name} lists a version without a lifetime"));
+        };
+        if line
+            .lifetimes
+            .iter()
+            .any(|&(start, end)| end.is_some_and(|end| end <= start))
+            || !line.lifetimes.is_sorted_by(|a, b| a.0 < b.0)
+        {
+            return Err(format!("malformed lifetime for line {name}"));
+        }
+        if line
+            .replaced
+            .iter()
+            .any(|digest| !lower_hex_digits(digest, 64))
+            || !line.replaced.is_sorted_by(|a, b| a < b)
+            || line.replaced.contains(&line.sha256)
+        {
+            return Err(format!("malformed replaced versions for line {name}"));
+        }
+        let listed = Listed {
+            replaced: line.replaced.iter().cloned().collect(),
+        };
+        if versions
             .entry(physical)
             .or_default()
-            .insert(line.sha256.clone())
+            .insert(line.sha256.clone(), listed)
+            .is_some()
         {
-            return Err(format!("duplicate version of line {}", line.physical));
+            return Err(format!("duplicate version of line {name}"));
         }
-        // Export lists versions by first fetch, then line. One line holds
-        // one version at a time, so equal keys conflict.
-        let key = (line.first_fetch_ticks, physical);
+        // Export lists versions by first lifetime, then line.
+        let key = (first, physical);
         if previous.is_some_and(|previous| previous >= key) {
-            return Err(format!("line {} is out of order", line.physical));
+            return Err(format!("line {name} is out of order"));
         }
         previous = Some(key);
+        lifetimes
+            .entry(physical)
+            .or_default()
+            .extend(&line.lifetimes);
+    }
+    // One line holds one version at a time.
+    for (physical, mut spans) in lifetimes {
+        spans.sort_unstable();
+        for pair in spans.windows(2) {
+            let (start, end) = pair[0];
+            if start == pair[1].0 || end.is_some_and(|end| end > pair[1].0) {
+                return Err(format!("lifetimes of line {} overlap", hex32(physical)));
+            }
+        }
     }
     Ok(versions)
 }
 
 /// Check the fetched lines of `record` against the file at `path`.
-pub(super) fn verify(
-    path: &Path,
-    image_sha256: &str,
-    record: &pinch64_core::CodeRecord,
-) -> serde_json::Value {
+pub(super) fn verify(path: &Path, image_sha256: &str, record: &CodeRecord) -> serde_json::Value {
     if !path.try_exists().unwrap_or(true) {
         return rejected("absent".into());
     }
@@ -189,6 +288,26 @@ pub(super) fn verify(
         Ok(versions) => versions,
         Err(reason) => return rejected(reason),
     };
+    // Changes of the run to a listed version, judged by what they replaced.
+    let mut outside = BTreeSet::<(u32, String)>::new();
+    let (mut judged, mut unjudged) = (0_u64, 0_u64);
+    for change in &record.changes {
+        let digest = line_sha256(&change.bytes);
+        let Some(listed) = versions
+            .get(&change.physical.0)
+            .and_then(|line| line.get(&digest))
+        else {
+            continue;
+        };
+        let Some(replaced) = change.replaced else {
+            unjudged += 1;
+            continue;
+        };
+        judged += 1;
+        if !listed.replaced.contains(&line_sha256(&replaced)) {
+            outside.insert((change.physical.0, digest));
+        }
+    }
     // The record can list one version under several store attributions.
     let fetched: BTreeSet<(u32, String)> = record
         .lines
@@ -197,17 +316,19 @@ pub(super) fn verify(
         .collect();
     let (mut verified, mut changed, mut uncovered) = (0_u64, 0_u64, 0_u64);
     let mut reused = BTreeMap::<u32, usize>::new();
-    for (physical, digest) in &fetched {
+    for version @ (physical, digest) in &fetched {
         match versions.get(physical) {
             None => uncovered += 1,
-            Some(listed) if listed.contains(digest) => {
-                verified += 1;
+            Some(listed) if listed.contains_key(digest) => {
+                if !outside.contains(version) {
+                    verified += 1;
+                }
                 *reused.entry(*physical).or_default() += 1;
             }
             Some(_) => changed += 1,
         }
     }
-    let listed: usize = versions.values().map(BTreeSet::len).sum();
+    let listed: usize = versions.values().map(BTreeMap::len).sum();
     serde_json::json!({
         "status": "accepted",
         "listed_versions": listed,
@@ -215,8 +336,11 @@ pub(super) fn verify(
         "fetched_versions": fetched.len(),
         "record_dropped": record.dropped,
         "verified": verified,
+        "outside_lifetime": outside.len(),
         "changed": changed,
         "uncovered": uncovered,
+        "changes_judged": judged,
+        "changes_unjudged": unjudged,
         "reused_lines": reused.values().filter(|&&count| count > 1).count(),
     })
 }
@@ -228,76 +352,279 @@ fn rejected(reason: String) -> serde_json::Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pinch64_core::{GuestTime, PhysicalAddress};
 
     const IMAGE: &str = "ab";
 
     fn file(lines: &str) -> String {
         format!(
-            r#"{{"format":"{FORMAT}","version":1,"image_sha256":"{IMAGE}","range":["0x80000000","0x80000100"],"lines":[{lines}]}}"#
+            r#"{{"format":"{FORMAT}","version":2,"image_sha256":"{IMAGE}","range":["0x80000000","0x80000100"],"lines":[{lines}]}}"#
         )
     }
 
-    fn entry(physical: &str, digest: char, ticks: u64) -> String {
-        let digest: String = std::iter::repeat_n(digest, 64).collect();
-        format!(r#"{{"physical":"{physical}","sha256":"{digest}","first_fetch_ticks":{ticks}}}"#)
+    fn digest(of: char) -> String {
+        std::iter::repeat_n(of, 64).collect()
+    }
+
+    /// A version with the given lifetimes (JSON) and replaced digests.
+    fn entry(physical: &str, of: char, lifetimes: &str, replaced: &[char]) -> String {
+        let replaced: Vec<_> = replaced
+            .iter()
+            .map(|&c| format!("\"{}\"", digest(c)))
+            .collect();
+        format!(
+            r#"{{"physical":"{physical}","sha256":"{}","lifetimes":{lifetimes},"replaced":[{}]}}"#,
+            digest(of),
+            replaced.join(",")
+        )
+    }
+
+    fn change(ticks: u64, bytes: u8, replaced: Option<u8>) -> LineChange {
+        LineChange {
+            at: GuestTime::from_ticks(ticks),
+            physical: PhysicalAddress(0x1000),
+            bytes: [bytes; 32],
+            replaced: replaced.map(|byte| [byte; 32]),
+        }
+    }
+
+    fn replayed(at: u64, byte: u8, matched: u8) -> pinch64_core::ReplayedLine {
+        pinch64_core::ReplayedLine {
+            at: GuestTime::from_ticks(at),
+            physical: PhysicalAddress(0x1000),
+            bytes: [byte; 32],
+            words_checked: 8,
+            words_matched: matched,
+        }
+    }
+
+    /// A record of A (1) → B (2) → A → C (3, partial) → A on one line.
+    fn a_b_a() -> (pinch64_core::CodeReplay, CodeRecord) {
+        let replay = pinch64_core::CodeReplay {
+            lines: vec![replayed(5, 1, 8), replayed(3, 2, 8), replayed(7, 1, 8)]
+                .into_iter()
+                .chain([replayed(9, 3, 7)])
+                .collect(),
+            ..Default::default()
+        };
+        let record = CodeRecord {
+            lines: Vec::new(),
+            changes: vec![
+                change(3, 1, None),
+                change(5, 2, Some(1)),
+                change(7, 1, Some(2)),
+                change(9, 3, Some(1)),
+                change(11, 1, Some(3)),
+            ],
+            ..Default::default()
+        };
+        (replay, record)
+    }
+
+    fn sha(byte: u8) -> String {
+        line_sha256(&[byte; 32])
+    }
+
+    #[test]
+    fn export_lists_each_lifetime_and_replaced_version() {
+        let (replay, record) = a_b_a();
+        let range = 0x8000_0000..0x8000_0100;
+        let (text, listed, partial) = export(&replay, &record, IMAGE, &range).unwrap();
+        assert_eq!((listed, partial), (2, 1));
+        let file: File = serde_json::from_str(&text).unwrap();
+        let lines: Vec<_> = (file.lines.iter())
+            .map(|l| (l.sha256.clone(), l.lifetimes.clone(), l.replaced.clone()))
+            .collect();
+        let mut a_replaced = vec![sha(2), sha(3)];
+        a_replaced.sort();
+        assert_eq!(
+            lines,
+            [
+                (
+                    sha(1),
+                    vec![(3, Some(5)), (7, Some(9)), (11, None)],
+                    a_replaced
+                ),
+                (sha(2), vec![(5, Some(7))], vec![sha(1)]),
+            ]
+        );
+    }
+
+    #[test]
+    fn export_refuses_a_dropped_record_or_overlapping_lifetimes() {
+        let (replay, mut record) = a_b_a();
+        let range = 0x8000_0000..0x8000_0100;
+        record.dropped = 1;
+        assert!(export(&replay, &record, IMAGE, &range).is_err());
+        // A restore steps back before B's change and fills A again.
+        let (replay, mut record) = a_b_a();
+        record.changes.insert(2, change(4, 1, None));
+        let error = export(&replay, &record, IMAGE, &range).unwrap_err();
+        assert!(error.contains("overlap"), "{error}");
+    }
+
+    #[test]
+    fn verify_judges_each_change_by_the_version_it_replaced() {
+        let (replay, record) = a_b_a();
+        let range = 0x8000_0000..0x8000_0100;
+        let (text, ..) = export(&replay, &record, IMAGE, &range).unwrap();
+        let path = std::env::temp_dir().join(format!(
+            "pinch64-code-lifetimes-{}.json",
+            std::process::id()
+        ));
+        std::fs::write(&path, text).unwrap();
+        let line = |byte: u8| pinch64_core::CodeLine {
+            at: GuestTime::from_ticks(1),
+            physical: PhysicalAddress(0x1000),
+            bytes: [byte; 32],
+            stores: [None; 8],
+        };
+        let run = |changes: Vec<LineChange>| {
+            let mut lines: Vec<_> = changes.iter().map(|c| line(c.bytes[0])).collect();
+            lines.dedup();
+            let record = CodeRecord {
+                lines,
+                changes,
+                ..Default::default()
+            };
+            let report = verify(&path, IMAGE, &record);
+            [
+                "verified",
+                "outside_lifetime",
+                "changed",
+                "uncovered",
+                "changes_judged",
+                "changes_unjudged",
+            ]
+            .map(|key| report[key].as_u64().unwrap())
+        };
+        // The same order, with other times, is verified.
+        let same = vec![
+            change(30, 1, None),
+            change(50, 2, Some(1)),
+            change(60, 1, Some(2)),
+        ];
+        assert_eq!(run(same), [2, 0, 0, 0, 2, 1]);
+        // B never replaced C, and C is not listed.
+        let reordered = vec![change(1, 3, None), change(2, 2, Some(3))];
+        assert_eq!(run(reordered), [0, 1, 1, 0, 1, 0]);
+        // A change from an unlisted D to A is outside A's lifetimes.
+        let from_d = vec![change(1, 4, None), change(2, 1, Some(4))];
+        assert_eq!(run(from_d), [0, 1, 1, 0, 1, 0]);
+        std::fs::remove_file(&path).unwrap();
     }
 
     #[test]
     fn a_valid_file_lists_each_version_of_a_reused_line() {
-        let text = file(&[entry("0x00001000", 'a', 1), entry("0x00001000", 'b', 9)].join(","));
+        let text = file(
+            &[
+                entry("0x00001000", 'a', "[[1,9],[12,null]]", &['b']),
+                entry("0x00001000", 'b', "[[9,12]]", &['a']),
+            ]
+            .join(","),
+        );
         let versions = validate(&text, IMAGE).unwrap();
         assert_eq!(versions[&0x1000].len(), 2);
     }
 
     #[test]
-    fn export_lists_a_version_once_under_any_store_attribution() {
-        let line = |at, byte| pinch64_core::ReplayedLine {
-            at: pinch64_core::GuestTime::from_ticks(at),
-            physical: pinch64_core::PhysicalAddress(0x1000),
-            bytes: [byte; 32],
-            words_checked: 8,
-            words_matched: 8,
-        };
-        let replay = pinch64_core::CodeReplay {
-            lines: vec![line(5, 1), line(3, 2), line(7, 1)],
-            ..Default::default()
-        };
-        let range = 0x8000_0000..0x8000_0100;
-        let (text, listed, partial) = export(&replay, IMAGE, &range).unwrap();
-        assert_eq!((listed, partial), (2, 0));
-        let file: File = serde_json::from_str(&text).unwrap();
-        let ticks: Vec<_> = file.lines.iter().map(|l| l.first_fetch_ticks).collect();
-        assert_eq!(ticks, [3, 5]);
-        assert_eq!(validate(&text, IMAGE).unwrap()[&0x1000].len(), 2);
-    }
-
-    #[test]
     fn invalid_files_are_rejected_with_a_reason() {
+        let one = |physical, of, lifetimes: &str, replaced: &[char]| {
+            file(&entry(physical, of, lifetimes, replaced))
+        };
+        let two = |a: String, b: String| file(&[a, b].join(","));
         let cases = [
             ("{".to_string(), "malformed"),
             (file("").replace(FORMAT, "other"), "not a code replay file"),
             (
-                file("").replace("\"version\":1", "\"version\":2"),
+                file("").replace("\"version\":2", "\"version\":1"),
                 "unsupported version",
             ),
             (file("").replace(IMAGE, "cd"), "written for another image"),
-            (file(&entry("0x00001004", 'a', 1)), "malformed line address"),
-            (file(&entry("0x1000", 'a', 1)), "malformed line address"),
-            (file(&entry("0x00001000", 'A', 1)), "malformed digest"),
             (
-                file(&[entry("0x00001000", 'a', 1), entry("0x00001000", 'a', 5)].join(",")),
+                one("0x00001004", 'a', "[[1,null]]", &[]),
+                "malformed line address",
+            ),
+            (
+                one("0x1000", 'a', "[[1,null]]", &[]),
+                "malformed line address",
+            ),
+            (
+                one("0x+0001000", 'a', "[[1,null]]", &[]),
+                "malformed line address",
+            ),
+            (
+                one("0x0000ABC0", 'a', "[[1,null]]", &[]),
+                "malformed line address",
+            ),
+            (
+                one("0x00001000", 'A', "[[1,null]]", &[]),
+                "malformed digest",
+            ),
+            (
+                one("0x00001000", 'a', "[]", &[]),
+                "line 0x00001000 lists a version without",
+            ),
+            (one("0x00001000", 'a', "[[5,5]]", &[]), "malformed lifetime"),
+            (
+                one("0x00001000", 'a', "[[5,null],[3,4]]", &[]),
+                "malformed lifetime",
+            ),
+            (
+                one("0x00001000", 'a', "[[5,null],[5,null]]", &[]),
+                "malformed lifetime",
+            ),
+            (
+                one("0x00001000", 'a', "[[1,null]]", &['c', 'b']),
+                "malformed replaced",
+            ),
+            (
+                one("0x00001000", 'a', "[[1,null]]", &['b', 'b']),
+                "malformed replaced",
+            ),
+            (
+                one("0x00001000", 'a', "[[1,null]]", &['a']),
+                "malformed replaced",
+            ),
+            (
+                one("0x00001000", 'a', "[[1,null]]", &['G']),
+                "malformed replaced",
+            ),
+            (
+                two(
+                    entry("0x00001000", 'a', "[[1,null]]", &[]),
+                    entry("0x00001000", 'a', "[[5,null]]", &[]),
+                ),
                 "duplicate version",
             ),
             (
-                file(&[entry("0x00001000", 'a', 1), entry("0x00001000", 'b', 1)].join(",")),
+                two(
+                    entry("0x00001000", 'a', "[[1,null]]", &[]),
+                    entry("0x00001000", 'b', "[[1,null]]", &[]),
+                ),
                 "line 0x00001000 is out of order",
             ),
             (
-                file(&[entry("0x00001000", 'a', 5), entry("0x00002000", 'b', 1)].join(",")),
+                two(
+                    entry("0x00001000", 'a', "[[5,null]]", &[]),
+                    entry("0x00002000", 'b', "[[1,null]]", &[]),
+                ),
                 "line 0x00002000 is out of order",
             ),
-            (file(&entry("0x+0001000", 'a', 1)), "malformed line address"),
-            (file(&entry("0x0000ABC0", 'a', 1)), "malformed line address"),
+            (
+                two(
+                    entry("0x00001000", 'a', "[[1,9]]", &[]),
+                    entry("0x00001000", 'b', "[[5,null]]", &[]),
+                ),
+                "lifetimes of line 0x00001000 overlap",
+            ),
+            (
+                two(
+                    entry("0x00001000", 'a', "[[1,null],[8,null]]", &[]),
+                    entry("0x00001000", 'b', "[[2,null]]", &[]),
+                ),
+                "",
+            ),
             (
                 file("").replace("\"0x80000100\"", "\"zz\""),
                 "malformed range",
@@ -316,6 +643,11 @@ mod tests {
             ),
         ];
         for (text, reason) in cases {
+            if reason.is_empty() {
+                // Open lifetimes whose end is unknown do not overlap.
+                assert!(validate(&text, IMAGE).is_ok(), "{text}");
+                continue;
+            }
             let error = validate(&text, IMAGE).unwrap_err();
             assert!(error.starts_with(reason), "{error} for {text}");
         }

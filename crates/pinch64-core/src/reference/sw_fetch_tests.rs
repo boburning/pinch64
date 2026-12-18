@@ -96,6 +96,18 @@ fn a_refused_sw_undoes_its_fetch_before_a_restored_retry() {
                 stores: [None; 8],
             });
         }
+        // Every fill here is the first since recording began or a restore.
+        let changes = |expected: &mut crate::CodeRecord| {
+            expected.changes = (expected.lines.iter())
+                .map(|line| crate::LineChange {
+                    at: line.at,
+                    physical: line.physical,
+                    bytes: line.bytes,
+                    replaced: None,
+                })
+                .collect();
+        };
+        changes(&mut expected);
         let request = RunRequest {
             stop_at: Some(VirtualAddress(entry.0 + 4)),
             instruction_budget: 1,
@@ -132,6 +144,12 @@ fn a_refused_sw_undoes_its_fetch_before_a_restored_retry() {
         assert_eq!(m.cpu.time.ticks(), start + 1);
         if let Some(line) = expected.lines.first_mut() {
             line.at = crate::GuestTime::from_ticks(start + 1);
+        }
+        changes(&mut expected);
+        // The retry after the restore fills the line again, one tick earlier.
+        if let Some(&change) = expected.changes.first() {
+            let at = crate::GuestTime::from_ticks(start);
+            expected.changes.push(crate::LineChange { at, ..change });
         }
         m.restore_owned(restored);
         assert_eq!(m.cpu.time.ticks(), start);

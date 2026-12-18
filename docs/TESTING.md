@@ -1040,27 +1040,39 @@ TLB or device other than SP memory byte, halfword and word loads, and the
 capture must start before the range first runs. A segment that accesses an
 SP register or stores to SP memory counts as an exit mismatch.
 Add `--code-replay-out FILE` to write, after a clean replay (nothing
-dropped, no mismatch, every step replayed), the fetched line versions whose
-eight words the range wrote and the replay reproduced: physical line,
-SHA-256 of the line and first fetch time, with the image digest and range,
-ordered by first fetch. `code_replay.out` counts the `listed_versions` and
-the distinct `partial_versions` left out. A line the range rewrites with other code
-is listed once per version. The file holds no game bytes but fingerprints
-the image, so keep it private; like `--code-record` it must be a new file,
-created with mode 0600 on Unix. A later run with `--code-record` and
-`--code-verify FILE` checks its distinct fetched line versions against the
-file and reports `code_verify`: `status` (`accepted` or `rejected`), the
-file's `listed_versions` and `listed_lines`, the run's `fetched_versions`,
-`verified` (listed), `changed` (the line is listed, but not with these
-bytes, such as contents before the range wrote it), `uncovered`,
-`reused_lines` (lines with more than one verified version) and
-`record_dropped`. It rejects the whole file, with a `reason`
-and exit status 0, when it is absent, unreadable, too large or malformed,
-another format or version, written for another image, has an invalid
-range, or lists a malformed, duplicate or out-of-order version. The listed
-times are informational: the check does not verify when a version was
-loaded or replaced. The check runs after the last request and never
-changes execution; the [module
+dropped in the replay or the record, no mismatch, every step replayed), the
+fetched line versions whose eight words the range wrote and the replay
+reproduced: physical line, SHA-256 of the line, its lifetimes and the
+digests of the versions it replaced, with the image digest and range,
+ordered by first lifetime. A lifetime runs in guest ticks from a fill that
+changed the line to this version until the next fill that changed it again,
+or has no end when the run ended first or a restore intervened. A line that
+returns to an earlier version starts another lifetime, and the record's
+`changes` list holds each such fill. `code_replay.out` counts the
+`listed_versions` and the distinct `partial_versions` left out. A line the
+range rewrites with other code is listed once per version. The file holds no
+game bytes but fingerprints the image, so keep it private; like
+`--code-record` it must be a new file, created with mode 0600 on Unix. A
+later run with `--code-record` and `--code-verify FILE` checks its distinct
+fetched line versions against the file and reports `code_verify`: `status`
+(`accepted` or `rejected`), the file's `listed_versions` and
+`listed_lines`, the run's `fetched_versions`, `verified` (listed, and every
+change of the line to it replaced a version the file lists it replacing),
+`outside_lifetime` (listed, but some change to it replaced another
+version), `changed` (the line is listed, but not with these bytes, such as
+contents before the range wrote it), `uncovered`, `changes_judged` and
+`changes_unjudged` (changes to listed versions with and without an earlier
+fill of the line since recording began or the last restore),
+`reused_lines` (lines with more than one listed version fetched) and
+`record_dropped`. It rejects the whole file, with a `reason` and exit
+status 0, when it is absent, unreadable, too large or malformed, another
+format or version, written for another image, has an invalid range, or
+lists a malformed, duplicate or out-of-order version, or lifetimes of one
+line that overlap. The check compares the order of changes on each line,
+not guest times, which other input can shift, so lifetime times are
+informational. A cached line can keep running after its bytes in RAM were
+replaced, so a lifetime ends at the next fill, not at the store. The check
+runs after the last request and never changes execution; the [module
 notes](../crates/pinch64-headless/src/run/code_metadata.rs) give the rules.
 These results appear only in JSON output.
 
@@ -1383,7 +1395,7 @@ the board's committed bytes at boot and after the last request), `eeprom_activit
 `save_written`, `paks` when accessories are mounted, `is_viewer` with
 `--is-viewer` and `sd_card` (`written_sectors`, `sha256` of the image with
 them applied, and `written` when export was requested) with `--sd-card`,
-and `code_record` (`lines`, `loads`, `reads`, `dropped`, `written`, `stores`) with `--code-record`, `code_replay` (with `out` after a written `--code-replay-out`) with `--code-replay`, and `code_verify` with `--code-verify`.
+and `code_record` (`lines`, `changes`, `loads`, `reads`, `dropped`, `written`, `stores`) with `--code-record`, `code_replay` (with `out` after a written `--code-replay-out`) with `--code-replay`, and `code_verify` with `--code-verify`.
 Opt-in native runs include the
 [`execution` counters](#opt-in-cranelift-cpu-diagnostic). Consumers ignore
 unknown fields. Removing or changing one needs a new version. Version 2 replaced version 1's per-field and halt
