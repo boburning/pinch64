@@ -21,7 +21,8 @@ const STT_FUNC: u8 = 2;
 const EM_MIPS: u16 = 8;
 
 struct Symbol {
-    name: String,
+    /// The name's bytes in the file, without the terminating NUL.
+    name: std::ops::Range<usize>,
     start: u32,
     size: u32,
     function: bool,
@@ -88,7 +89,7 @@ impl Symbols {
         let lookup = |status, symbol: Option<&Symbol>, offset| Lookup {
             address: shown.clone(),
             status,
-            symbol: symbol.map(|symbol| symbol.name.clone()),
+            symbol: symbol.map(|symbol| self.name(symbol)),
             offset,
         };
         // ELF32 addresses are the low half of a sign-extended guest address.
@@ -117,6 +118,10 @@ impl Symbols {
             Some(_) => "memory_differs",
         };
         lookup(status, Some(symbol), Some(offset))
+    }
+
+    fn name(&self, symbol: &Symbol) -> String {
+        String::from_utf8_lossy(&self.bytes[symbol.name.clone()]).into_owned()
     }
 
     /// The smallest symbol that holds `address`, a function before data.
@@ -185,11 +190,20 @@ fn parse(bytes: &[u8]) -> Result<(Vec<Symbol>, Vec<Segment>), &'static str> {
         return Err("not a MIPS ELF");
     }
     let (phoff, shoff) = (elf.offset(0x1c)?, elf.offset(0x20)?);
-    let (phentsize, phnum) = (usize::from(elf.u16(0x2a)?), elf.u16(0x2c)?);
-    let (shentsize, shnum) = (usize::from(elf.u16(0x2e)?), elf.u16(0x30)?);
+    let (phentsize, phnum) = (usize::from(elf.u16(0x2a)?), usize::from(elf.u16(0x2c)?));
+    let (shentsize, shnum) = (usize::from(elf.u16(0x2e)?), usize::from(elf.u16(0x30)?));
+    // ELF32 header entries have fixed sizes, and each table lies in the file.
+    if phentsize != 32 || shentsize != 40 {
+        return Err("unexpected header entry size");
+    }
+    if phoff.saturating_add(phnum * phentsize) > bytes.len()
+        || shoff.saturating_add(shnum * shentsize) > bytes.len()
+    {
+        return Err("header table past the end of the file");
+    }
 
     let mut segments = Vec::new();
-    for header in (0..usize::from(phnum)).map(|i| phoff + i * phentsize) {
+    for header in (0..phnum).map(|i| phoff + i * phentsize) {
         if elf.u32(header)? != PT_LOAD {
             continue;
         }
@@ -217,16 +231,22 @@ fn parse(bytes: &[u8]) -> Result<(Vec<Symbol>, Vec<Segment>), &'static str> {
             elf.u32(at + 0x18)?,
         ))
     };
+    // A linked program has one symbol table. Each entry keeps only a range
+    // of the file, so memory stays proportional to the file.
     let mut symbols = Vec::new();
-    for index in 0..usize::from(shnum) {
-        let (kind, offset, size, link) = section(index)?;
-        if kind != SHT_SYMTAB {
-            continue;
+    let table = (0..shnum)
+        .map(section)
+        .find(|header| header.as_ref().is_ok_and(|header| header.0 == SHT_SYMTAB));
+    if let Some(table) = table {
+        let (_, offset, size, link) = table?;
+        if link as usize >= shnum {
+            return Err("symbol table without a string table");
         }
         let (_, names, names_size, _) = section(link as usize)?;
-        let names = bytes
-            .get(names..names.checked_add(names_size).ok_or("truncated")?)
-            .ok_or("string table past the end of the file")?;
+        let names_end = names.checked_add(names_size).ok_or("truncated")?;
+        if names_end > bytes.len() {
+            return Err("string table past the end of the file");
+        }
         let end = offset.checked_add(size).ok_or("truncated")?;
         // Symbol: name at 0, value at 4, size at 8, info at 12, section at 14.
         for at in (offset..end).step_by(16) {
@@ -240,13 +260,13 @@ fn parse(bytes: &[u8]) -> Result<(Vec<Symbol>, Vec<Segment>), &'static str> {
             {
                 continue;
             }
-            let name = names.get(name..).unwrap_or_default();
-            let name = &name[..name
+            let from = names.saturating_add(name).min(names_end);
+            let len = bytes[from..names_end]
                 .iter()
                 .position(|&byte| byte == 0)
-                .unwrap_or(name.len())];
+                .unwrap_or(names_end - from);
             symbols.push(Symbol {
-                name: String::from_utf8_lossy(name).into_owned(),
+                name: from..from + len,
                 start,
                 size,
                 function: kind == STT_FUNC,
@@ -264,20 +284,40 @@ mod tests {
     use super::*;
 
     fn symbols(entries: &[(&str, u32, u32)]) -> Symbols {
+        let mut bytes = Vec::new();
+        let mut symbols = Vec::new();
+        for &(name, start, size) in entries {
+            symbols.push(Symbol {
+                name: bytes.len()..bytes.len() + name.len(),
+                start,
+                size,
+                function: true,
+            });
+            bytes.extend_from_slice(name.as_bytes());
+        }
         Symbols {
             sha256: String::new(),
-            bytes: Vec::new(),
-            symbols: entries
-                .iter()
-                .map(|&(name, start, size)| Symbol {
-                    name: name.into(),
-                    start,
-                    size,
-                    function: true,
-                })
-                .collect(),
+            bytes,
+            symbols,
             segments: Vec::new(),
         }
+    }
+
+    const CRASH_ELF: &[u8] = include_bytes!("../tests/fixtures/libdragon-crash/crash.elf");
+
+    #[test]
+    fn malformed_header_tables_are_rejected() {
+        assert!(parse(CRASH_ELF).is_ok());
+        // A zero section header size would revisit one table forever.
+        let mut elf = CRASH_ELF.to_vec();
+        elf[0x2e..0x30].copy_from_slice(&0u16.to_be_bytes());
+        assert_eq!(parse(&elf).err(), Some("unexpected header entry size"));
+        let mut elf = CRASH_ELF.to_vec();
+        elf[0x30..0x32].copy_from_slice(&u16::MAX.to_be_bytes());
+        assert_eq!(
+            parse(&elf).err(),
+            Some("header table past the end of the file")
+        );
     }
 
     #[test]
@@ -286,8 +326,8 @@ mod tests {
             ("high", 0xf000_0000, 0x0fff_ffff),
             ("code", 0x8000_e9c0, 0x20),
         ]);
-        assert_eq!(table.containing(0x8000_e9c0).unwrap().name, "code");
-        assert_eq!(table.containing(0xffff_fffe).unwrap().name, "high");
+        assert_eq!(table.name(table.containing(0x8000_e9c0).unwrap()), "code");
+        assert_eq!(table.name(table.containing(0xffff_fffe).unwrap()), "high");
         assert!(table.containing(0x8000_e9e0).is_none());
         assert!(table.containing(0x7fff_ffff).is_none());
     }
@@ -295,7 +335,7 @@ mod tests {
     #[test]
     fn the_smallest_function_wins() {
         let table = symbols(&[("outer", 0x8000_0000, 0x100), ("inner", 0x8000_0040, 0x10)]);
-        assert_eq!(table.containing(0x8000_0044).unwrap().name, "inner");
-        assert_eq!(table.containing(0x8000_0050).unwrap().name, "outer");
+        assert_eq!(table.name(table.containing(0x8000_0044).unwrap()), "inner");
+        assert_eq!(table.name(table.containing(0x8000_0050).unwrap()), "outer");
     }
 }
