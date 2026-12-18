@@ -35,8 +35,9 @@
 //!
 //! The result checks each word of a recorded fetched line whose store PC
 //! lies in the range just before the next segment after that fetch. The
-//! word matches only if replay RDRAM holds it and the replay's last CPU
-//! stores to all four of its bytes ran at the same store PC. Bytes that
+//! word matches only if replay RDRAM holds it, replay CPU stores wrote all
+//! four of its bytes since they were last placed, and the last of those
+//! stores ran at the captured store PC. Bytes that
 //! the replay placed, copied or was given without a store don't count, so
 //! a zero word or one in a placed code line can't match by being there
 //! already. Its premises are that RDRAM indexes equal physical addresses,
@@ -46,7 +47,9 @@
 //! Exceptions that the replay machine cannot raise, such as interrupts,
 //! only shorten its segments.
 //!
-//! Known limits: the PC after an exception exit is not
+//! Known limits: a word the range stored and a PI ROM copy then rewrote
+//! with the same bytes keeps its store in the capture but not in the
+//! replay, so it counts as unstored. The PC after an exception exit is not
 //! compared. A held SP memory load is not counted as a retirement, and a
 //! ROM copy that runs past the image is not replayed; both show only as
 //! mismatches.
@@ -574,6 +577,44 @@ mod tests {
             ),
             (2, 1, 1)
         );
+    }
+
+    #[test]
+    fn placed_bytes_and_another_store_pc_do_not_match() {
+        // A ROM copy lands on the replayed output before a second, empty
+        // segment, and the word is checked after it: the bytes are equal,
+        // but no store explains them now.
+        let (mut capture, lines) = capture();
+        capture
+            .copies
+            .push((GuestTime::from_ticks(3), 0x3000..0x3004, 0x1000_0800));
+        let mut gpr = [0; 32];
+        gpr[9] = 0xffff_ffff_8000_2000;
+        gpr[17] = 0xffff_ffff_8000_3000;
+        capture.segments.push(Segment {
+            at: GuestTime::from_ticks(4),
+            pc: 0xffff_ffff_8000_1000,
+            gpr,
+            hi: 0,
+            lo: 0,
+            exit: Exit::Departure,
+            to: CODE,
+            steps: 0,
+        });
+        let copied = replay(&capture, &lines, 0, &image(0x5a), 0x4000);
+        assert_eq!(
+            (
+                copied.words_checked,
+                copied.words_matched,
+                copied.words_unstored
+            ),
+            (1, 0, 1)
+        );
+        // The replayed store ran, but the capture names another store PC.
+        let (capture, mut lines) = self::capture();
+        lines[1].stores[0] = Some(CODE);
+        let other = replay(&capture, &lines, 0, &image(0x5a), 0x4000);
+        assert_eq!((other.words_matched, other.words_unstored), (0, 1));
     }
 
     #[test]
