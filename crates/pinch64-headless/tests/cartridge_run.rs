@@ -4419,7 +4419,14 @@ fn code_replay_needs_fresh_stores_to_verify_a_restored_line() {
         0xad00_0004, // sw zero, 4(t0) before restore
     ]);
     let end = 0x8000_0000 | (SEGMENT + 4 * code.len() as u32);
-    code.extend([0xbd19_0000, 0xbd19_0010, 0x0100_0008, 0]);
+    code.extend([
+        0xad09_0020, // save the SC result just past the line
+        0xbd19_0000,
+        0xbd19_0010,
+        0xbd19_0020,
+        0x0100_0008,
+        0,
+    ]);
     let rom = scratch.file("line.z64", &image(&code, &[]));
     let capture = |start, matched: u32| {
         let record = scratch.0.join(format!("{start:x}.jsonl"));
@@ -4431,6 +4438,8 @@ fn code_replay_needs_fresh_stores_to_verify_a_restored_line() {
                 "2",
                 "--roundtrip-after",
                 "1",
+                "--memory",
+                &format!("0x{BUILT:x}:36"),
                 "--code-record",
                 record.to_str().unwrap(),
                 "--code-stores",
@@ -4449,7 +4458,12 @@ fn code_replay_needs_fresh_stores_to_verify_a_restored_line() {
         for key in ["register_mismatches", "exit_mismatches", "dropped"] {
             assert_eq!(replay[key], 0, "{replay}");
         }
-        // The actual SC wrote the eighth word in both cases.
+        // The guest published the idle loop and SC returned one.
+        let mut expected = [0_u8; 36];
+        expected[..4].copy_from_slice(&IDLE[0].to_be_bytes());
+        expected[35] = 1;
+        assert_eq!(json["memory"][0]["sha256"], sha256_hex(&expected));
+        assert_eq!(replay["external_bytes"], if start == ll { 4 } else { 0 });
         assert_eq!(replay["words_checked"], 8);
         assert_eq!(replay["words_matched"], matched);
         let exported: Value = serde_json::from_slice(&std::fs::read(out).unwrap()).unwrap();

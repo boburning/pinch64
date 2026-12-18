@@ -82,7 +82,7 @@ enum InstructionFlow {
 }
 
 enum Step {
-    Retired { used_ir: bool },
+    Retired { used_ir: bool, instruction: u32 },
     Waiting,
 }
 
@@ -203,14 +203,15 @@ impl Machine {
                 let held_pc = self.cpu.pc.0;
                 match self.service_dmem_read::<INTEGER_IR>(read) {
                     Ok(Step::Waiting) => {}
-                    Ok(Step::Retired { used_ir }) => {
-                        if tracking_stores
-                            && let Some(capture) = self
-                                .code_observer
+                    Ok(Step::Retired {
+                        used_ir,
+                        instruction,
+                    }) => {
+                        if tracking_stores {
+                            self.code_observer
                                 .as_mut()
-                                .and_then(|observer| observer.capture.as_mut())
-                        {
-                            capture.retired(held_pc);
+                                .expect("tracking stores")
+                                .retired(held_pc, instruction);
                         }
                         retired += 1;
                         ir_retired += u64::from(used_ir);
@@ -383,14 +384,15 @@ impl Machine {
             }
             match self.step::<INTEGER_IR, false>(None) {
                 Ok(Step::Waiting) => continue,
-                Ok(Step::Retired { used_ir }) => {
-                    if tracking_stores
-                        && let Some(capture) = self
-                            .code_observer
+                Ok(Step::Retired {
+                    used_ir,
+                    instruction,
+                }) => {
+                    if tracking_stores {
+                        self.code_observer
                             .as_mut()
-                            .and_then(|observer| observer.capture.as_mut())
-                    {
-                        capture.retired(stepped_pc);
+                            .expect("tracking stores")
+                            .retired(stepped_pc, instruction);
                     }
                     retired += 1;
                     ir_retired += u64::from(used_ir);
@@ -731,7 +733,10 @@ impl Machine {
         if DRAW_PENDING || !self.rdp_output_pending() {
             self.advance_tick(time, true);
         }
-        Ok(Step::Retired { used_ir })
+        Ok(Step::Retired {
+            used_ir,
+            instruction,
+        })
     }
 
     /// Apply flow or deliver the exception before charging a retirement.
@@ -4204,9 +4209,6 @@ impl Machine {
                         .map_or(0, |cop0| cop0.exception_pc(pc as u32)),
                 },
             );
-            if self.cop0.as_ref().is_some_and(Cop0::cached_kseg0) {
-                capture.restored_hit(self.cpu.pc, self.icache.as_deref());
-            }
         }
     }
 

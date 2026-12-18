@@ -87,6 +87,39 @@ fn a_code_capture_counts_a_held_load_when_it_retires() {
 }
 
 #[test]
+fn replay_uses_the_retained_instruction_before_the_next_fill() {
+    let mut m = stall_probe(
+        CACHED_CODE,
+        &[
+            0xc149_0000, // ll t1, 0(t2)
+            0xbd00_0000, // cache Index Invalidate I, 0(t0)
+            0xe149_0000, // sc t1, 0(t2)
+            0x0220_0008, // jr s1
+            0,
+        ],
+    );
+    m.cpu.gpr[8] = CACHED_CODE;
+    m.cpu.gpr[10] = UNCACHED_CODE + 0x3000;
+    m.cpu.gpr[17] = CACHED_CODE + 0x3000;
+    let code = CACHED_CODE as u32;
+    m.enable_code_capture(code + 8..code + 20);
+    assert_eq!(run_probe(&mut m, 1).retired, 1);
+    m.ram[8..12].copy_from_slice(&0xad40_0000u32.to_be_bytes()); // sw zero, 0(t2)
+    assert_eq!(run_probe(&mut m, 1).retired, 1);
+    assert!(m.cpu_stall.unwrap().invalidated_fetch);
+    let saved = m.snapshot();
+    m.restore(&saved);
+    assert_eq!(run_probe(&mut m, 4).retired, 4);
+    assert_eq!(m.cpu.gpr[9], 1);
+    let r = m.replay_code_capture().unwrap();
+    assert_eq!((r.captured_steps, r.replayed_steps), (3, 3));
+    assert_eq!(r.exit_mismatches, 0);
+    // SC was already fetched. Replay must miss LL and leave this
+    // word uncredited even though JR later filled the line with SW.
+    assert_eq!((r.words_checked, r.words_matched), (1, 0));
+}
+
+#[test]
 fn a_restored_held_load_counts_once_on_its_new_path() {
     let mut reference = queued(LW);
     let mut tracked = queued(LW);
@@ -108,9 +141,9 @@ fn a_restored_held_load_counts_once_on_its_new_path() {
     assert_eq!(run_probe(&mut tracked, 2), run_probe(&mut reference, 2));
     assert_eq!(tracked.state_digest(), reference.state_digest());
     assert_eq!(tracked.cpu.gpr[10], 0xffff_ffff_89ab_cdf0);
-    // Recording began after the code was already cached. Check the
-    // capture, without assuming the replay has those instructions.
+    // Both instructions were cached before recording began.
     let replay = tracked.replay_code_capture().unwrap();
+    assert_eq!((replay.replayed_steps, replay.exit_mismatches), (2, 0));
     assert_eq!(
         (replay.segments, replay.captured_steps, replay.sp_words),
         (2, 2, 1)
