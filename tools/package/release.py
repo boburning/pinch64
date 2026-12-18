@@ -142,11 +142,8 @@ def qt_sources_tag():
     SHA-256, so any change to the pins, ICU and the module list included,
     gets a new release and never changes one that earlier releases link to.
     """
-    from qt import QT_SOURCES
-
-    (version, _), = QT_SOURCES.items()
     pins = "".join(f"{name} {digest}\n" for name, digest in sorted(qt_source_names().items()))
-    return f"qt-sources-{version}-{hashlib.sha256(pins.encode()).hexdigest()[:8]}"
+    return f"qt-sources-{qt_version()}-{hashlib.sha256(pins.encode()).hexdigest()[:8]}"
 
 
 def qt_version():
@@ -219,7 +216,8 @@ def sha256sums(paths):
 def notes(tag, commit):
     c12 = commit[:12]
     v = tag.removeprefix("v")
-    qt = f"{REPOSITORY}/releases/tag/{qt_sources_tag()}"
+    qt_tag = qt_sources_tag()
+    qt = f"{REPOSITORY}/releases/tag/{qt_tag}"
     return f"""Preview build of Pinch64 from `main`. Previews pass automated checks but have no manual testing. Expect bugs and missing features, and back up your saves.
 
 ### Which download do I need?
@@ -243,7 +241,7 @@ The other files are for developers. You don't need them to play.
 - `Pinch64-{v}-source.tar.gz`: the corresponding source, including vendored crates and the paraLLEl-RDP export. To rebuild a core, follow `SOURCE.md` inside it; for Windows see [the packaging guide]({REPOSITORY}/blob/{commit}/tools/package/README.md). Cores rebuild byte-identically on the same platform and toolchain, and players with the same Qt SDK and compiler; the release checked this with a second build of each.
 - `Pinch64-{v}-debug-symbols.zip`: debug symbols of both cores for crash reports, in `linux-x64/` and `windows-x64/`, matched to each core by build ID or link stamp.
 - Every package includes its licenses, notices and an SBOM. The Windows player also includes the Microsoft Visual C++ runtime installer.
-- The players use Qt {qt_version()}, and the Linux player also ICU. Their unmodified upstream sources are in the [{qt_sources_tag()} release]({qt}). To use your own Qt libraries, see "Replace the Qt libraries" in `PLAYER.md` inside the player package.
+- The players use Qt {qt_version()}, and the Linux player also ICU. Their unmodified upstream sources are in the [{qt_tag} release]({qt}). To use your own Qt libraries, see "Replace the Qt libraries" in `PLAYER.md` inside the player package.
 - To check a download against `SHA256SUMS`, run `sha256sum -c --ignore-missing SHA256SUMS` beside it on Linux, or compare `Get-FileHash FILE` in PowerShell.
 """
 

@@ -272,6 +272,7 @@ jobs:
           QT_TAG=$(cat "$RUNNER_TEMP/qt-sources-tag.txt")
           if (( ${#assets[@]} != 7 || ${#sources[@]} < 2 )); then
             echo "::error::Unexpected assembled assets (${#assets[@]} release, ${#sources[@]} Qt sources). Nothing was published."
+            echo "No release: unexpected assembled assets." >> "$GITHUB_STEP_SUMMARY"
             exit 1
           fi
           # Gate again: an issue labelled release-blocker during the build.
@@ -299,7 +300,8 @@ jobs:
               --title "Qt and ICU sources for the Pinch64 players ($QT_TAG)" --notes-file NOTES.md "${sources[@]}"
             echo "Published [$QT_TAG](https://github.com/$REPOSITORY/releases/tag/$QT_TAG)." >> "$GITHUB_STEP_SUMMARY"
           else
-            echo "::error::Could not look up release $QT_TAG: $error. Nothing was published."
+            echo "::error::Could not look up release $QT_TAG: ${error//$'\n'/ }. Nothing was published."
+            echo "No release: could not look up $QT_TAG." >> "$GITHUB_STEP_SUMMARY"
             exit 1
           fi
           resolves() {

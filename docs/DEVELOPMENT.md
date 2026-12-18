@@ -1348,8 +1348,8 @@ for the next night. A pushed preview tag whose run failed on main's tip still
 counts as the latest preview, so the nightly skips until main moves; delete
 that tag or push the next number. The Qt sources release is published before
 the preview tag, so a run can create it and still fail; it stays valid for the
-next run. A cancel during its upload can leave a draft that the next run
-cannot see and duplicates; delete such drafts by hand. Two runs creating it at
+next run. A cancel during its upload can leave a draft; the next run cannot
+see it and creates another. Delete such drafts by hand. Two runs creating it at
 once fail one of them before its preview tag exists; run it again.
 
 **Site.** Previews carry no `Pinch64 package:` labels, so the
