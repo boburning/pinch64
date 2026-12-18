@@ -649,57 +649,46 @@ cost/privacy limits and qualify Android separately.
 
 ##### Package and updater qualification
 
-Apply the owner's December 18 [**$0 upfront and $0 recurring** constraint](../CONTRIBUTING.md#files-privacy-costs-and-license)
-to the complete delivery path. Minimize repeated installation work within that
-budget while retaining authenticated updates and progress recovery. Paid store
-enrollment, publisher certificates, notarization services and additional hardware
-or hosted capacity are not prerequisites. Qualify any available free program
-before relying on it; defer unsupported scope when no free resource is available.
+Keep the complete delivery path within the [**$0 upfront and $0 recurring** budget](../CONTRIBUTING.md#files-privacy-costs-and-license).
+Use an established updater's package/feed facilities and existing release hosting.
+The delivery boundaries above remain the acceptance contract.
 
-| Route | Next outcome and later options |
-| --- | --- |
-| Windows | Prove updating the actual portable Qt/Rust bundle first. Evaluate an installer from the same maintained engine as a convenience and possible default only after install/update/recovery/uninstall preserve progress. Prefer a user-owned location without repeated elevation. Keep publisher identity/reputation distinct from package authentication; a free certificate program is optional. |
-| Linux | Qualify one direct format for both channels. Evaluate AppImage against the existing tarball and retain the working route until the replacement passes. AppImage alone supplies no automatic-update guarantee. Consider Flathub Stable later with eligibility, runtime/storage/device checks and a publication owner; do not assume a new nightly/Preview submission qualifies. An owned Flatpak repository or several native formats need demonstrated demand and maintenance capacity. Steam Deck remains separately qualified. |
-| libretro | Preserve separate core artifacts and frontend/distributor update ownership. Core-info/buildbot acceptance is separate from publishing a ZIP. Do not imply that a frontend's Stable/Nightly labels provide equivalent Pinch64 core channels or install the standalone updater in a core. |
-| Android | Publish release-signed direct APKs through existing hosting after M4-05 qualifies the actual product. Establish application ID, backed-up signing identity and monotonic publication version ordering before the first public APK. Use Android's package installer, with clear update discovery/download and conditional quieter installation qualified later. Paid Play or developer-console enrollment is excluded. Evaluate any free distributor separately, including signing continuity and migration without uninstall or data loss. |
-| macOS | Keep Apple Silicon a feasibility track before product publication. Qualify the translated renderer, generated-code/JIT path and lifecycle on actual hardware available at no cost. Then prove a self-contained direct `.app` bundle in a DMG or ZIP using the appropriate no-fee local/ad-hoc signing. Sparkle is the first native updater candidate, subject to real helper execution, authentication and replacement checks. Paid Developer ID/notarization is not a gate. Intel/Universal support and other distributors need separate justification. |
+**First, Windows portable.** Trial one maintained updater on the actual Qt/Rust
+bundle. Declare a supported older-to-newer package pair, play and save on the
+older package, update, cold-relaunch and resume the newest cartridge/Pak progress
+and preferences. Current archives need one documented manual move to an
+update-capable package that preserves or deliberately adopts the existing profile.
+Qualify authenticity, normal shutdown of all instances, failure recovery and
+offline launch before enabling the relevant update behavior.
 
-Use Qt for settings, notes and progress, shared Rust services for channel/build
-identity and safe session/data policy, and a narrow adapter to the chosen engine
-or native installer. Start with an established updater's package/feed facilities
-and the existing release record. Avoid a custom updater protocol, server, daemon,
-launcher or general multi-engine framework. The [distribution research](PRODUCT_RESEARCH.md#release-and-update-evidence)
-records candidates and transferable examples; it does not select a dependency.
+**Then, Linux AppImage.** Prefer AppImage as the single direct Linux format for
+Stable and Preview, retaining the existing tarball until the replacement passes.
+Prove first launch, bundled Qt/plugins, host graphics compatibility, existing
+profile adoption and authenticated updates on the declared Linux targets.
+Apply the same real-package upgrade proof to this route.
+AppImage alone does not supply an updater or universal host compatibility.
+Steam Deck support remains separately qualified.
 
-The qualification sequence extends the release stages above:
+Keep the UI in Qt and channel/progress policy in shared Rust services. Reuse the
+chosen updater on Linux if it qualifies; introduce only the integration each
+route needs. A custom protocol, server, launcher or multi-engine framework is
+unnecessary. The [distribution research](PRODUCT_RESEARCH.md#release-and-update-evidence)
+retains candidates and evidence without selecting a dependency.
 
-1. **Bootstrap existing users.** Current archives have no in-app updater.
-   Document the one manual move to an update-capable package, preserving or
-   deliberately adopting the existing profile; then prove its next real update.
-2. **Prove old to new.** Install a real older delivered bundle, play and save,
-   update, cold-relaunch and resume the newest cartridge/Pak progress and
-   preferences. Include a representative skipped-version upgrade and changed or
-   removed runtime components. Record supported starting versions and any bridge
-   release; keep this focused rather than an exhaustive historical matrix.
-3. **Prove failure and withdrawal.** Exercise the failure cases above and channel
-   transitions with existing data. Withdraw a faulty offer without erasing its
-   identity or forcing an incompatible downgrade. Binary recovery must retain
-   newer durable progress. Document how another maintainer publishes a corrected
-   package and preserves an explicit recovery path.
-4. **Reduce interaction after proof.** Offer the qualified update policy without
-   interrupting active play or requiring a network response to start. Mac first
-   launch may need explicit OS approval. Android unregistered-app verification
-   setup and installer consent depend on the supported device/region; recheck
-   current rules at publication and test the actual path. Neither an alternative
-   store nor a self-update API guarantees approval-free installation. Account for
-   OS process termination through ordinary durable-save/lifecycle handling.
+**Expand only with the supported promise.** Qualify skipped-version upgrades,
+changed/removed runtimes and any bridge release when those paths enter scope.
+Full-bundle updates and explicit recovery are sufficient initially. Installers,
+Flatpak, additional formats, deltas and automatic health rollback remain deferred
+until an observed benefit justifies their maintenance. Package managers and
+libretro frontends retain update ownership.
 
-Full-bundle updates and an explicit recovery route are sufficient initially.
-Add deltas, health-triggered automatic rollback or additional package formats only
-for an observed benefit that repays their maintenance. Preserve M4-05 ownership
-of Android device/lifecycle evidence and M3-04's bounded Apple graphics probe;
-M5-05 owns delivered-package behavior. No added platform or update convenience
-becomes a prerequisite for the existing PC preview announcement or beta.
+Android's later baseline remains a release-signed direct APK under M4-05, with
+application/signing identity, key backup and version ordering established before
+publication. Apple Silicon remains a no-fee feasibility track under the existing
+graphics/product acceptance before direct app delivery. M5-05 owns their eventual
+package updates; a separate Mac updater project is not scheduled now. Qualify
+actual OS approval and Android verification requirements before promising quiet
+updates. These tracks add no prerequisite to the existing PC preview or beta.
 
 ### M6 — Enhancement and hardware expansion
 
