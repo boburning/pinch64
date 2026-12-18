@@ -188,6 +188,13 @@ jobs:
       - name: Build the player and its workflow test
         if: env.QT_CANDIDATE != 'true'
         run: cmake --build target/qt --parallel
+      - name: Check that the English plural forms cover every plural string
+        # lupdate adds an unfinished entry for a new %n string, and the
+        # pluralForms case rejects unfinished forms. A diff here means the
+        # committed .ts is stale.
+        run: |
+          cmake --build target/qt --target update_translations
+          git diff --exit-code -- frontend/qt/i18n
       - name: Build a fresh Linux candidate twice and verify its archive
         if: env.QT_CANDIDATE == 'true'
         env:
