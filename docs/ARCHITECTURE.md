@@ -4783,8 +4783,10 @@ Snapshots preserve a pending preparation deadline. The fingerprint
 appends `JPRD`, a zero byte and the big-endian u64 deadline before any
 `JCHL`. Its expiry raises no interrupt. A new upload replaces preparation,
 a committed direct PIF RAM write clears it, and an accepted read consumes
-it. Repeated reads use only service time. Other RD64B transfers, including
-mixed command lists and untimed diagnostics, retain two ticks.
+it. Repeated reads use only service time. Accessory block transfers use
+the service described with the Controller Pak below. Other RD64B
+transfers, including mixed command lists and untimed diagnostics, retain
+two ticks.
 
 On the timed cartridge path, writing SI_DRAM_ADDR or issuing a supported
 RD64B or WR64B during a pending RD64B sets SI_STATUS.DMA_ERROR
@@ -4924,7 +4926,35 @@ those cases return zero data and writes leave storage alone. A valid address
 above the single SRAM bank reads as zero and ignores writes with the ordinary
 CRC. Identify reports a bad address CRC in the previous controller command
 using status bit 2. A skipped PIF handshake leaves that status alone.
-Writes update the Pak at RD64B issue. `cartridge_controller_pak` exposes
+Writes update the Pak at RD64B issue.
+
+On the timed path, a frame whose only active channel is one accessory
+read (`02`, 3/33 bytes) or write (`03`, 35/1 bytes) to a connected
+controller completes 132,000 CPU ticks (66,000 Count) after RD64B issue
+and publishes its reply atomically. These uploads reserve no preparation.
+The estimate adds the 31 bytes such a block moves beyond a one-port READ
+to that READ's 19,500 Count service, at the nominal
+[4 µs Joybus bit](https://n64brew.dev/wiki/Joybus_Protocol?oldid=5942):
+19,500 + 31 × 8 × 4 µs × 46.875 MHz = 66,000 Count, or 1.41 ms. A write
+sends at the rate a read receives, which only read measurements support.
+
+In [Accu64's larger-reply sweep](https://github.com/rcombs/Accu64/blob/1feb217990a6db52aa145f0bcf7647f16bc00af0/docs/si.md#L277-L316),
+a console looping Pak READ on P1 at the 4 µs cell took 1.58 ms per
+request, including CPU validation. Its
+[pulse-limit loop](https://github.com/rcombs/Accu64/blob/1feb217990a6db52aa145f0bcf7647f16bc00af0/docs/si.md#L228-L232)
+took 0.46 ms per four-byte READ against the model's 0.42 ms. The Pak
+loop's residual (0.17 ms) is larger and unexplained, so the model may be
+up to about 10% short. The sweep's 60-byte reply row gives 30 µs per
+added byte against Pak READ and 33 µs against the READ loop, bracketing
+the nominal 32. With a new WR64B per request the
+Pak loop took 1.81 ms. Upload and preparation together therefore cost
+about 0.23 ms, against the model's 0.05 ms upload. That sum is not
+decomposed, so preparation stays unmodelled. A Teensy answered the
+protocol in these runs, so a Controller Pak's own latency is not
+measured. Other packet mixes and an absent controller keep the two-tick
+fallback, although an absent port would also spend time on the wire.
+
+`cartridge_controller_pak` exposes
 committed bytes for a subsequent launch. Ports 2–4 have their own slots,
 described with the controller ports above. Formatting, accessories
 other than the Rumble Pak below, and adapter persistence are outside this
