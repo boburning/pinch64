@@ -253,9 +253,10 @@ can run independently.
   [Injected refusals](https://github.com/boburning/pinch64/issues/1520#issuecomment-7850961744)
   exercised the guards and retry on software Vulkan. Actual driver behavior
   under memory pressure remains unverified.
-- Measure GPU readback, Qt copy and upload, memory peaks and slow frames
-  through the [player](#frontend-entry-points) with
-  [#10](https://github.com/boburning/pinch64/issues/10).
+- Measure GPU readback, frontend conversion/upload, memory peaks and slow frames
+  through the [Slint replacement](#frontend-entry-points) with
+  [#10](https://github.com/boburning/pinch64/issues/10). Retain recorded Qt
+  measurements as baseline evidence rather than extending its presentation path.
 
 Keep 1× available. A passing fixed trial leaves live transitions and rollback
 to [E16](IMPLEMENTATION_PLAN.md#state-preserving-renderer-transitions).

@@ -3473,11 +3473,12 @@ the measured result and from any optional feature comparison.
 ### Persistence stall evaluation
 
 M4-03/#36 and M4-04/#11 reuse these observations on the actual paced adapter,
-including the Qt player in #370. Separate ordinary cartridge/Pak publication from
-full snapshots. Attribute coherent capture and renderer materialization, encoding
-or compression where present, and write/flush/rename time. A responsive Qt GUI
-does not establish uninterrupted guest/audio production on its session worker;
-an SDL result does not qualify the Qt route.
+with new standalone integration targeting the Slint replacement in #370. Preserve
+recorded Qt measurements as baseline evidence. Separate ordinary cartridge/Pak
+publication from full snapshots. Attribute coherent capture and renderer
+materialization, encoding or compression where present, and write/flush/rename
+time. A responsive UI does not establish uninterrupted guest/audio production on
+its session worker; an SDL result does not qualify a different standalone adapter.
 
 Evaluate off-thread encoding or storage only when measured blocking cost warrants
 the coordination. Keep capture at its qualified guest/renderer boundary and pass
@@ -3621,8 +3622,10 @@ outstanding work in its issue; an early pilot is not universal compatibility.
 Use the [appearance choices](ENHANCEMENTS.md#resolution-and-appearance) to
 frame a concrete question. Can a player read a label or track a distant
 object more easily while moving? Compare the raw VI scanout and the actual
-composed Qt view separately. A headless frame hash cannot show the effect
-of [Qt's final sampling](../frontend/qt/player.cpp).
+composed standalone view separately. New frontend trials target Slint under
+#370. A headless frame hash cannot show final frontend sampling; the existing
+[Qt sampling implementation](../frontend/qt/player.cpp) remains a baseline
+reference, not a target for more Qt presentation work.
 
 | Trial | Internal scale | VI resampling | Final sampling | Question |
 | --- | --- | --- | --- | --- |

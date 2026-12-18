@@ -236,7 +236,7 @@ The December 9, 2026 [production artwork direction](ARTWORK.md) extends M6-19
 within this boundary. Start with local images and a qualified libretro pilot;
 prefer SteamGridDB for later richer art and add other sources only for measured
 gaps. Keep provider mappings, cache and explicit selections in Rust host
-services, with QML consuming local results. Source access and distribution
+services, with Slint consuming local results under D13. Source access and distribution
 rights must qualify; neither confidential client credentials nor a mandatory
 hosted proxy belongs in the baseline. Library, artwork and patch slices remain
 independent, with no change to effective content or save ownership.
@@ -311,7 +311,7 @@ Native findings must improve shared analysis, compilation, machine behavior or
 regressions, and machine observations must improve native preparation or diagnosis.
 
 The [delivery sequence](IMPLEMENTATION_PLAN.md#unified-execution-delivery) retains
-M0–M6 and current owners. Product input, saves, pacing, Qt integration and libretro
+M0–M6 and current owners. Product input, saves, pacing, the Slint migration and libretro
 advance alongside research. Optional analysis/cache/native outcomes do not change
 beta scope, D23 host qualification, D22 quality authority or offline operation.
 
