@@ -152,9 +152,17 @@ impl Tlb {
         let position = u64::from(31u8.wrapping_sub(self.random) & 63);
         // Most calls cover a short native or resident run. Skip the
         // divisions unless the run spans a whole cycle.
-        let step = if ticks < period { ticks } else { ticks % period };
+        let step = if ticks < period {
+            ticks
+        } else {
+            ticks % period
+        };
         let position = position + step;
-        let position = if position >= period { position - period } else { position };
+        let position = if position >= period {
+            position - period
+        } else {
+            position
+        };
         self.random = 31u8.wrapping_sub(position as u8) & 63;
     }
 
