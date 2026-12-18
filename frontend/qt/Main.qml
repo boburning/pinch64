@@ -1858,6 +1858,7 @@ ApplicationWindow {
                     Label {
                         Layout.fillWidth: true
                         text: pauseDialog.title
+                        wrapMode: Text.Wrap
                         color: Theme.text
                         font.family: Theme.titleFamily
                         font.pointSize: window.font.pointSize * 2
