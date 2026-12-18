@@ -178,6 +178,7 @@ pub(crate) struct CodeObserver {
     /// end address and the earliest read.
     reads: BTreeMap<(u32, u32), (u32, GuestTime)>,
     pub(crate) capture: Option<Box<crate::code_replay::Capture>>,
+    replayed: crate::code_replay::Instructions,
 }
 
 enum Stores {
@@ -262,6 +263,18 @@ impl StoreShadow {
 }
 
 impl CodeObserver {
+    pub(crate) fn retired(&mut self, pc: u64, instruction: u32) {
+        if let Some(capture) = &mut self.capture {
+            capture.retired(pc, instruction);
+        } else if matches!(self.stores, Some(Stores::Replay(_))) {
+            self.replayed.record(pc, instruction);
+        }
+    }
+
+    pub(crate) fn replayed_instructions(&mut self) -> [u8; 32] {
+        std::mem::take(&mut self.replayed).finish()
+    }
+
     pub(crate) fn for_replay(ram: usize) -> Self {
         Self {
             stores: Some(Stores::Replay(vec![None; ram])),
@@ -286,7 +299,7 @@ impl CodeObserver {
 
     /// Stores from a discarded continuation cannot explain a new fill.
     /// The lane mask gates both the PC and value until all bytes are new.
-    pub(crate) fn rebase(&mut self, bytes: usize) {
+    pub(crate) fn rebase(&mut self, bytes: usize, same_image: bool) {
         // The restored cache was not filled on this path.
         self.filled.clear();
         if let Some(Stores::Record(shadow)) = &mut self.stores {
@@ -297,8 +310,11 @@ impl CodeObserver {
                 *shadow = StoreShadow::new(bytes);
             }
         }
-        if let Some(capture) = &mut self.capture {
-            capture.rebase(bytes);
+        if !same_image {
+            // Replay has exactly one image for every recorded PI copy.
+            self.capture = None;
+        } else if let Some(capture) = &mut self.capture {
+            capture.rebase(bytes, self.record.lines.len());
         }
     }
 
@@ -523,10 +539,14 @@ impl Machine {
 
     /// Drain the record. Each drain starts afresh, so a line fetched again
     /// afterwards is reported again. Changes continue from the fills before
-    /// the drain.
+    /// the drain. An active code capture keeps its segments, retired code
+    /// and any drop count. Replay checks only fills since the last drain.
     pub fn take_code_record(&mut self) -> Option<CodeRecord> {
         let observer = self.code_observer.as_mut()?;
         observer.seen.clear();
+        if let Some(capture) = &mut observer.capture {
+            capture.record_drained(observer.record.dropped);
+        }
         let mut record = std::mem::take(&mut observer.record);
         record.reads = std::mem::take(&mut observer.reads)
             .into_iter()
@@ -698,7 +718,7 @@ mod tests {
         for (ticks, bytes) in [(1, a), (2, a), (3, b), (4, a), (5, a)] {
             observer.filled(at(ticks), PhysicalAddress(0x2008), bytes, None);
         }
-        observer.rebase(0x100);
+        observer.rebase(0x100, true);
         observer.filled(at(6), line, a, None);
         let changes: Vec<_> = observer
             .record
