@@ -1027,7 +1027,7 @@ cannot establish the exact writer PC or store sequence. Replay continues
 past a mismatch with captured values, so require both mismatch counts to be
 0 and the step counts to agree. A replay with `dropped` capture or record
 entries is not attempted. The range must be KSEG0 code that needs no FPU,
-TLB or device other than SP memory word loads, and the capture must start
+TLB or device other than SP memory loads, and the capture must start
 before the range first runs. A segment that accesses an SP register or
 stores to SP memory counts as an exit mismatch.
 

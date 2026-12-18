@@ -65,8 +65,7 @@
 //!
 //! The range must be KSEG0 code. The replay machine has no FPU, TLB or
 //! devices other than the local memory of a halted RSP, so code that needs
-//! them, including narrow or doubleword SP memory loads, stops early and
-//! counts as an exit mismatch. A marked SP segment also counts as one. Enable the capture before the range first runs: a later start
+//! them stops early and counts as an exit mismatch. A marked SP segment also counts as one. Enable the capture before the range first runs: a later start
 //! misses its earlier stores and shows as mismatched words. The replay is a
 //! diagnostic, never a source of guest state.
 
@@ -908,6 +907,14 @@ mod tests {
 
     #[test]
     fn a_segment_that_loads_sp_memory_replays_the_words_it_read() {
+        // Narrow loads read the aligned word and take their lanes from it:
+        // lhu t2, 2(t1); lbu t2, 1(t1); sw t2, 0(s1).
+        let narrow = [0x952a_0002, 0x912a_0001, 0xae2a_0000, 0];
+        let (capture, lines, machine) = capture_sp(narrow, DMEM_10);
+        assert_eq!(machine.ram[0x3000..0x3004], [0, 0, 0, 0x5a]);
+        assert_eq!(capture.sp_words, [(0, 0x10, 0x5a5a_5a5a)]);
+        let report = replay(&capture, &lines, 0, &image(0), 0x4000);
+        assert_eq!((report.exit_mismatches, report.words_matched), (0, 1));
         // lw t2, 0(t1) twice, then sw t2, 0(s1).
         let code = [0x8d2a_0000, 0x8d2a_0000, 0xae2a_0000, 0];
         let (mut capture, lines, machine) = capture_sp(code, DMEM_10);
