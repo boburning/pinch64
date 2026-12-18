@@ -1327,6 +1327,19 @@ impl Player {
                 if !importing {
                     io.open_audio(Arc::clone(&self.exchange.audio));
                 }
+                if matches!(pending, Pending::Opening) && !importing {
+                    // The worker can run its first field before the next GUI
+                    // poll, and SDL reports pads only through queued events.
+                    // Publish them now so Auto ports with a pad are present
+                    // from that field.
+                    let (mut ports, _, _) = io.pump(None, false, None, false);
+                    release_controls(&mut ports);
+                    self.exchange
+                        .input
+                        .lock()
+                        .unwrap()
+                        .set_gamepads(ports, false);
+                }
             }
         }
         drop(output);
@@ -3904,6 +3917,7 @@ mod tests {
         check_gameplay_stick_range(&mut io);
         check_primary_reconnect(&mut io);
         io.pump(None, false, None, false);
+        let io = rumble_tests::check_launch_presence(io);
         let mut io = rumble_tests::check_seat_rumble(io);
         check_reconnect(&mut io);
         io.open_audio(Arc::clone(&buffer));
