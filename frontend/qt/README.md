@@ -201,10 +201,12 @@ player on an isolated X11 display with both Return and keypad Enter.
   while the second key is still down. Release to close it. Repeat with
   Ctrl held for the second press. This time the panel must stay open.
 * Run Orca, or another AT-SPI screen reader, before you start the player.
-  Qt then delivers copies of key events without X timestamps. Open
-  **Controllers…** and then **Paks…** with Return from Pause. Each tap must
-  open its dialog. Switch to another window and back during play, then hold
-  a game key. The game must respond.
+  Qt then delivers copies of key events without X timestamps. Repeat the
+  checks above. From Pause, open **Controllers…**, close it, then open
+  **Paks…**, each with Return. Each tap must open its dialog. Switch to
+  another window and back during play, then hold a game key. The game must
+  respond. Hold a game key, switch away, release it in the other
+  application and switch back. The key must not stay held.
 
 For a development comparison with the reference CPU, configure a second
 build tree with `-DPINCH64_QT_NATIVE_CPU=ON -DPINCH64_QT_TESTS=ON`. Build

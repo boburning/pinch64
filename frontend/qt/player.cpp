@@ -1533,13 +1533,19 @@ public:
     }
 
     // While a screen reader listens, Qt's AT-SPI bridge delivers a copy
-    // of each key event without the X timestamp. Use the latest native
-    // event's time for that key instead. Callers check the keycode.
+    // of each key event without the X timestamp, up to its 100 ms reply
+    // timeout later. Use the latest native event's time for that key
+    // instead. A screen reader can consume a key, so copies can't be
+    // matched to native events one by one. If Qt missed the repeat flag
+    // and another native repeat arrives between the two copies, a held
+    // key can then pass as a new tap.
     quint32 eventTime(const QKeyEvent &event) const
     {
         if (event.timestamp())
             return quint32(event.timestamp());
         const auto scan = event.nativeScanCode();
+        if (scan >= m_nativePress.size())
+            return 0;
         return event.type() == QEvent::KeyPress ? m_nativePress[scan] : m_nativeRelease[scan];
     }
 

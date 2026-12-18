@@ -1740,6 +1740,22 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
         QTRY_COMPARE(player.phase(), PlayerModel::Playing);
         QTRY_VERIFY(view->hasActiveFocus());
     }
+    // An untimed X11 repeat pair that Qt didn't flag still can't arm Resume.
+    QTest::keyClick(window, Qt::Key_Escape);
+    QTRY_COMPARE(player.phase(), PlayerModel::Paused);
+    QTRY_VERIFY(visibleFocus(resume));
+    QVERIFY(!nativeKey(XCB_KEY_RELEASE, 36, 90));
+    QVERIFY(!nativeKey(XCB_KEY_PRESS, 36, 90));
+    untimed(QEvent::KeyRelease, Qt::Key_Return, 36);
+    untimed(QEvent::KeyPress, Qt::Key_Return, 36);
+    QVERIFY(!resume->property("down").toBool());
+    QVERIFY(!nativeKey(XCB_KEY_RELEASE, 36, 91));
+    untimed(QEvent::KeyRelease, Qt::Key_Return, 36);
+    QCOMPARE(player.pending(), PlayerModel::None);
+    QCOMPARE(player.phase(), PlayerModel::Paused);
+    QTest::keyClick(window, Qt::Key_Escape);
+    QTRY_COMPARE(player.phase(), PlayerModel::Playing);
+    QTRY_VERIFY(view->hasActiveFocus());
     // A fresh game key after a native focus switch still reaches the game.
     QVERIFY(!nativeFocus(XCB_FOCUS_OUT, id, XCB_NOTIFY_DETAIL_NONLINEAR));
     QVERIFY(!nativeFocus(XCB_FOCUS_IN, id, XCB_NOTIFY_DETAIL_NONLINEAR));
