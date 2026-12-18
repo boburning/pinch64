@@ -5,6 +5,7 @@ import contextlib
 import hashlib
 import io
 import json
+import re
 import os
 import subprocess
 import tarfile
@@ -143,7 +144,7 @@ class Candidate(unittest.TestCase):
 
     def test_missing_qt_runtime_rejects_the_candidate(self):
         work = self.stage("missing-runtime")
-        runtime = "bin/Qt6Core.dll" if qt.WINDOWS else "lib/libQt6Core.so.6"
+        runtime = "Qt6Core.dll" if qt.WINDOWS else "lib/libQt6Core.so.6"
         (work / "stage" / runtime).unlink()
         with self.assertRaisesRegex(qt.Failure, "Qt6Core"):
             self.package(work)
@@ -176,7 +177,7 @@ class Candidate(unittest.TestCase):
             (work / "unpacked" / qt.PLAYER).write_bytes(b"other bytes")
 
         with patch.object(subprocess, "run", damaged):
-            with self.assertRaisesRegex(qt.Failure, "archive mismatch: bin/pinch64"):
+            with self.assertRaisesRegex(qt.Failure, "archive mismatch: " + re.escape(qt.PLAYER)):
                 self.package(work)
         self.assertEqual(list(work.glob("pinch64-*")), [])
 
@@ -273,12 +274,14 @@ class Inventory(unittest.TestCase):
     @patch.object(qt, "WINDOWS", True)
     def test_windows_accepts_its_top_level_qt_and_microsoft_libraries_only(self):
         with tempfile.TemporaryDirectory() as tmp:
-            for name in ("Qt6Core.dll", "dxil.dll", "vcruntime140.dll", "VCRUNTIME140_1.dll", "msvcp140_atomic_wait.dll"):
+            for name in ("Qt6Core.dll", "dxil.dll", "vcruntime140.dll", "VCRUNTIME140_1.dll", "msvcp140_atomic_wait.dll", "concrt140.dll"):
                 (Path(tmp) / name).write_bytes(b"")
             qt.check_deployed_libraries(Path(tmp))
-            (Path(tmp) / "vcruntime1400.dll").write_bytes(b"")
-            with self.assertRaisesRegex(qt.Failure, "vcruntime1400.dll"):
-                qt.check_deployed_libraries(Path(tmp))
+            for unknown in ("vcruntime1400.dll", "vccorlib140.dll", "msvcp140_other.dll"):
+                (Path(tmp) / unknown).write_bytes(b"")
+                with self.assertRaisesRegex(qt.Failure, unknown):
+                    qt.check_deployed_libraries(Path(tmp))
+                (Path(tmp) / unknown).unlink()
 
     def test_translations_join_the_modules_when_deployed(self):
         with tempfile.TemporaryDirectory() as tmp:

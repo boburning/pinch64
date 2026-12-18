@@ -32,7 +32,7 @@ from check_libretro import IPL3, SAVED, boot_image  # noqa: E402
 
 REQUIRED = ("LICENSE", "THIRD_PARTY.md", "SBOM.cdx.json", "licenses/Qt/NOTICES.md")
 # The Visual C++ runtime DLLs the Windows player loads from its own folder.
-WINDOWS_RUNTIME = ("vcruntime140.dll", "msvcp140.dll")
+WINDOWS_RUNTIME = ("vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll")
 
 
 class Failure(Exception):

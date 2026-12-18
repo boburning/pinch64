@@ -14,14 +14,18 @@ Compatibility, speed and sound depend on the game and computer.
    OpenGL and the XCB libraries. See [startup help](#if-home-does-not-open)
    for missing files.
 3. Start the player.
-   - **Windows:** double-click `pinch64.exe` in the extracted folder.
-     Previews are not code-signed. If Windows SmartScreen says it protected
-     your PC, choose **More info**, then **Run anyway**.
+   - **Windows:** double-click `pinch64.exe` in the extracted folder, not
+     inside the zip window. Previews are not code-signed. If Windows
+     SmartScreen says it protected your PC, choose **More info**, then
+     **Run anyway**. Smart App Control, where it is on, can block unsigned
+     apps without that choice.
    - **Linux:** open a terminal in the extracted folder and run `./bin/pinch64`.
 
 The player keeps saves and settings in your normal application data folder.
-To try a preview without touching that progress, start it with a separate,
-writable profile folder instead, and keep using the same path:
+If you started an earlier preview with `--profile`, your saves are in that
+folder: keep starting with the same `--profile` path, as below, or copy that
+folder before you switch. To try a preview without touching your progress,
+start it with a separate, writable profile folder and keep using that path:
 
 Windows PowerShell, in the extracted folder
 
@@ -78,10 +82,9 @@ Keep games, saves and private logs local.
 
 The player includes the Microsoft Visual C++ runtime DLLs it needs, such as
 `vcruntime140.dll` and `msvcp140.dll`, beside `pinch64.exe`. If Windows
-reports one of them or a Qt DLL missing, the archive was not fully extracted.
-Never download individual DLLs.
-
-Extract the complete archive again into a new folder.
+reports one of them or a Qt DLL missing, the archive was not fully extracted:
+extract the complete archive again into a new folder. Never download
+individual DLLs.
 
 ### Linux
 

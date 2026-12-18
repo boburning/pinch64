@@ -24,6 +24,7 @@ on:
       - "tools/package/libretro.py"
       - "tools/package/package_inputs.py"
       - "tools/package/PLAYER.md"
+      - "frontend/qt/CMakeLists.txt"
 
 permissions:
   contents: read
@@ -127,7 +128,7 @@ jobs:
               $player.Refresh()
             }
             # The Visual C++ runtime must load from the package, not the system.
-            foreach ($name in 'Qt6Core.dll', 'Qt6Quick.dll', 'qwindows.dll', 'vcruntime140.dll', 'msvcp140.dll') {
+            foreach ($name in 'Qt6Core.dll', 'Qt6Quick.dll', 'qwindows.dll', 'vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140.dll') {
               $path = ($player.Modules | Where-Object ModuleName -eq $name).FileName
               if (!$path -or !$path.StartsWith("$stage\", [StringComparison]::OrdinalIgnoreCase)) {
                 throw "Expected installed $name, got '$path'"

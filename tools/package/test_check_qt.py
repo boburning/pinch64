@@ -55,10 +55,10 @@ class Manifest(unittest.TestCase):
         check_qt.check({"files": {**self.FILES, **runtime}}, windows=True)
 
     def test_windows_needs_the_runtime_beside_the_player(self):
-        with self.assertRaisesRegex(check_qt.Failure, "vcruntime140.dll, msvcp140.dll"):
+        with self.assertRaisesRegex(check_qt.Failure, "vcruntime140.dll, vcruntime140_1.dll, msvcp140.dll"):
             check_qt.check({"files": self.FILES}, windows=True)
         with self.assertRaisesRegex(check_qt.Failure, "msvcp140.dll"):
-            check_qt.check({"files": {**self.FILES, "vcruntime140.dll": {}, "bin/msvcp140.dll": {}}}, windows=True)
+            check_qt.check({"files": {**self.FILES, "vcruntime140.dll": {}, "vcruntime140_1.dll": {}, "bin/msvcp140.dll": {}}}, windows=True)
 
     def test_missing_notices_or_license_texts_fail(self):
         files = dict(self.FILES)

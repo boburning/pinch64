@@ -71,8 +71,10 @@ ACKNOWLEDGEMENTS = {
 MICROSOFT_FILES = ("d3dcompiler_47.dll", "dxcompiler.dll", "dxil.dll")
 # The Visual C++ runtime DLLs CMake's InstallRequiredSystemLibraries places
 # beside it, and the two the player itself needs.
-MSVC_RUNTIME = re.compile(r"(msvcp140(_\w+)?|vcruntime140(_\d)?|concrt140|vccorlib140)\.dll", re.IGNORECASE)
-MSVC_REQUIRED = ("vcruntime140.dll", "msvcp140.dll")
+MSVC_RUNTIME = re.compile(
+    r"(msvcp140(_1|_2|_atomic_wait|_codecvt_ids)?|vcruntime140(_1)?|concrt140)\.dll", re.IGNORECASE
+)
+MSVC_REQUIRED = ("vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll")
 
 
 def sha256(path):
@@ -159,6 +161,12 @@ def build(repo, revision, sdk, work, tests):
         # Keep CMake's machine and Release settings when requesting a
         # content-derived PE stamp instead of the time of the final link.
         flags.append("-DCMAKE_EXE_LINKER_FLAGS_INIT=/Brepro")
+        # Ship the runtime of the selected toolset, not whichever Visual
+        # Studio redistributable CMake would find first on the host.
+        redist = os.environ.get("VCToolsRedistDir", "").rstrip("\\/")
+        if not redist:
+            raise Failure("run from a Visual Studio developer shell (VCToolsRedistDir is unset)")
+        flags.append("-DMSVC_REDIST_DIR=" + Path(redist).as_posix())
     for cmd in (
         ["cmake", "-S", "frontend/qt", "-B", build_dir, f"-DQt6_ROOT={sdk}", *flags],
         ["cmake", "--build", build_dir],
@@ -204,6 +212,7 @@ def build(repo, revision, sdk, work, tests):
         check_windows_paths(stage / PLAYER, roots)
         info["source_paths"] += ", native roots trimmed by cl /d1trimfile"
         info["msvc_tools"] = os.environ.get("VCToolsVersion", "unavailable")
+        info["msvc_redist"] = Path(cache.get("MSVC_REDIST_DIR", "")).name or "unavailable"
         info["windows_sdk"] = os.environ.get("WindowsSDKVersion", "unavailable")
     else:
         info["cxx"] = run([cache["CMAKE_CXX_COMPILER"], "--version"], source, env).splitlines()[0]

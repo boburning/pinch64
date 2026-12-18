@@ -39,9 +39,11 @@ Give each checkout its own CMake build and stage directories. CMake selects
 the native Rust target and keeps its Cargo intermediates and archive in the
 configured build tree.
 
-Use `$env:QtSdk` in PowerShell. Launch `target/qt-stage/bin/pinch64`
-(`target/qt-stage/pinch64.exe` on Windows, which installs the player, its DLLs
-and the Visual C++ runtime at the top of the stage) from any working directory. A local cartridge can be
+Use `$env:QtSdk` in PowerShell. Launch `target/qt-stage/bin/pinch64` from
+any working directory. On Windows the install puts `pinch64.exe`, its DLLs
+and the Visual C++ runtime at the top of the stage, so launch
+`target/qt-stage/pinch64.exe`. A Windows build directory configured before
+that layout keeps `bin/`; use fresh build and stage directories. A local cartridge can be
 selected in the file picker, dropped on Home as a single copy-capable local
 file, or passed as a positional path. The picker, drop target and positional
 argument accept raw cartridges and standard single-volume ZIPs using Store or
