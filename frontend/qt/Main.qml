@@ -298,7 +298,7 @@ ApplicationWindow {
             // When the pause dialog closes, Qt focuses the item last focused
             // in the window content. Park that focus while the session ends,
             // so screen readers don't announce Gameplay on the way Home.
-            if (player.pending === PlayerModel.Returning)
+            if (player.pending === PlayerModel.Returning && window.paused)
                 focusParking.focus = true
             if (player.pending === PlayerModel.Choosing)
                 archiveDialog.open()
