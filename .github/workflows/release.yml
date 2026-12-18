@@ -215,6 +215,27 @@ jobs:
             echo "::error::Release blockers opened during the build: $blockers. Nothing was published."
             exit 1
           fi
+          resolves() {
+            # The commits API peels an annotated tag to its commit.
+            gh api "repos/$REPOSITORY/commits/tags/$TAG" --jq .sha
+          }
+          # Remove the tag this run made when the step ends early for any
+          # reason, cancellation included, unless someone has moved it since
+          # or its release was published.
+          cleanup() {
+            [[ ${created:-} == true ]] || return 0
+            published=$(gh release view "$TAG" --repo "$REPOSITORY" --json isDraft --jq '.isDraft | not' || true)
+            if [[ $published == true ]]; then
+              echo "::error::The run ended after publishing $TAG. Check the release."
+            elif [[ $(resolves || true) == "$COMMIT" ]] \
+              && gh api -X DELETE "repos/$REPOSITORY/git/refs/tags/$TAG"; then
+              echo "::error::The release of $TAG failed; its tag was removed and nothing was published."
+            else
+              echo "::error::The release of $TAG failed and its tag was left in place. Delete it if it is this run's."
+            fi
+          }
+          trap cleanup EXIT
+          trap 'exit 1' INT TERM
           # A pushed tag already exists. Otherwise create the tag on the commit
           # before uploading anything: the call fails if the tag exists, so a
           # tag pushed meanwhile can never receive this run's assets.
@@ -222,22 +243,6 @@ jobs:
             gh api "repos/$REPOSITORY/git/refs" -f ref="refs/tags/$TAG" -f sha="$COMMIT" > /dev/null
             created=true
           fi
-          resolves() {
-            # The commits API peels an annotated tag to its commit.
-            gh api "repos/$REPOSITORY/commits/tags/$TAG" --jq .sha
-          }
-          # Remove the tag this run made when the step ends early for any
-          # reason, cancellation included, unless someone has moved it since.
-          cleanup() {
-            if [[ ${created:-} == true ]]; then
-              if [[ $(resolves || true) == "$COMMIT" ]]; then
-                gh api -X DELETE "repos/$REPOSITORY/git/refs/tags/$TAG" || true
-              fi
-              echo "::error::The release of $TAG failed; its tag was removed and nothing was published."
-            fi
-          }
-          trap cleanup EXIT
-          trap 'exit 1' INT TERM
           tagged=$(resolves)
           if [[ $tagged != "$COMMIT" ]]; then
             created=false
