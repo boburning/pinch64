@@ -548,6 +548,20 @@ impl Cop0 {
         self.status |= Self::EXL;
     }
 
+    /// Where the CPU stood when the exception that `vector` began was
+    /// taken: the PC it saved, or the delay slot after a saved branch. A
+    /// cache error saves ErrorEPC instead of EPC.
+    pub(crate) fn exception_pc(&self, vector: u32) -> u64 {
+        let saved = if matches!(vector, 0xa000_0100 | 0xbfc0_0300) {
+            self.error_epc
+        } else {
+            self.epc
+        };
+        saved
+            .0
+            .wrapping_add(if self.cause & Self::BD != 0 { 4 } else { 0 })
+    }
+
     pub(crate) fn exception_return(&mut self) -> VirtualAddress {
         self.ll_bit = false;
         if self.error_level() {
@@ -564,6 +578,19 @@ impl Cop0 {
 mod timer_tests {
     use super::Cop0;
     use crate::GuestTime;
+
+    #[test]
+    fn an_exception_resumes_at_the_saved_pc_or_the_slot_after_its_branch() {
+        let mut cop0 = Cop0 {
+            epc: crate::VirtualAddress(0xffff_ffff_8000_1000),
+            error_epc: crate::VirtualAddress(0xffff_ffff_8000_2000),
+            ..Cop0::default()
+        };
+        assert_eq!(cop0.exception_pc(0x8000_0180), 0xffff_ffff_8000_1000);
+        assert_eq!(cop0.exception_pc(0xa000_0100), 0xffff_ffff_8000_2000);
+        cop0.cause |= Cop0::BD;
+        assert_eq!(cop0.exception_pc(0x8000_0180), 0xffff_ffff_8000_1004);
+    }
 
     /// The first tick after `now` at which stepping `advance` raises IP7.
     fn stepped_timer_tick(cop0: &Cop0, now: u64, limit: u64) -> Option<u64> {

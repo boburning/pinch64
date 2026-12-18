@@ -988,7 +988,8 @@ rules and premises. The summary's `code_replay` reports `segments`,
 segment) and `external_addresses` it had to be given because they were
 neither cartridge bytes nor written from the range, `rom_bytes` copied,
 `register_mismatches`, `call_register_inputs` (caller-saved values taken
-after calls), `exit_mismatches`, and `words_checked` and `words_matched`:
+after calls), `exception_exits` (segments that ended in an exception; the
+replay must stop where the CPU took it), `exit_mismatches`, and `words_checked` and `words_matched`:
 fetched words attributed to stores inside the range and how many the
 replay reproduced. All four bytes must agree with both the last replay
 CPU stores and replay RAM. The values can differ if code enables caching.

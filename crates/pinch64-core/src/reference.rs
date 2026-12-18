@@ -4157,13 +4157,18 @@ impl Machine {
             .as_mut()
             .and_then(|observer| observer.capture.as_mut())
         {
+            let pc = self.cpu.pc.0;
             capture.before_step(
                 self.cpu.time,
                 crate::code_replay::StepState {
-                    pc: self.cpu.pc.0,
+                    pc,
                     gpr: &self.cpu.gpr,
                     hi: self.hi_lo.hi,
                     lo: self.hi_lo.lo,
+                    exception_pc: self
+                        .cop0
+                        .as_ref()
+                        .map_or(0, |cop0| cop0.exception_pc(pc as u32)),
                 },
             );
         }
