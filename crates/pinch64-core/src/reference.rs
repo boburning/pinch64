@@ -3452,6 +3452,11 @@ impl Machine {
             .as_ref()
             .and_then(|rsp| rsp.read_local_word(physical))
         {
+            if access == Access::Load {
+                self.observe_sp_load(physical, value);
+            } else {
+                self.observe_sp_device_access();
+            }
             // Charge the base read only once the port grants the load.
             // Fetches have no measured data-port hold.
             self.charge_stall(if access == Access::Load {
@@ -3473,6 +3478,7 @@ impl Machine {
         if access == Access::Load
             && let Some(value) = self.rsp.as_mut().and_then(|rsp| rsp.read_reg(physical))
         {
+            self.observe_sp_device_access();
             return Ok(value);
         }
         if access == Access::Load
@@ -3598,6 +3604,7 @@ impl Machine {
         if let Some(rsp) = self.rsp.as_mut()
             && (rsp.write_local_word(physical, value) || rsp.write_reg(physical, value))
         {
+            self.observe_sp_device_access();
             if posted {
                 self.sp_status_write.post(self.cpu.time.ticks());
             }
@@ -4193,6 +4200,28 @@ impl Machine {
             .is_some_and(|observer| observer.tracks_stores())
         {
             self.observe_load_slow(physical, bytes);
+        }
+    }
+
+    /// An SP register access, SP local memory store or fetch from SP
+    /// memory, which code replay cannot reproduce.
+    fn observe_sp_device_access(&mut self) {
+        if let Some(capture) = self
+            .code_observer
+            .as_mut()
+            .and_then(|observer| observer.capture.as_mut())
+        {
+            capture.used_sp_device(self.cpu.pc.0);
+        }
+    }
+
+    fn observe_sp_load(&mut self, physical: PhysicalAddress, word: u32) {
+        if let Some(capture) = self
+            .code_observer
+            .as_mut()
+            .and_then(|observer| observer.capture.as_mut())
+        {
+            capture.read_sp(self.cpu.pc.0, physical, word);
         }
     }
 

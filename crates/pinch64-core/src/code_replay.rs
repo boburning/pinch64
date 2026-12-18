@@ -19,16 +19,21 @@
 //!
 //! The capture also logs each RDRAM range a PI ROM buffer wrote, with the
 //! bytes it left past the image end (the PI bus values there, which the
-//! image cannot supply). A load that waits for SP memory counts as retired
-//! when its wait ends, as for the stepped CPU. The replay machine has no SP
-//! memory, so a segment with such a load still ends in an exit mismatch.
+//! image cannot supply). It keeps each SP memory word that a load in the
+//! range reads, once per segment, with its value: the RSP and SP DMA also
+//! write that memory, so these words are inputs like external bytes. It
+//! marks a segment in which the range accesses an SP register, stores to
+//! SP memory or fetches from it, which replay cannot check. A word the RSP
+//! changes while a segment polls it replays with its first value, so it
+//! shows as a mismatch. A load that waits for SP memory
+//! counts as retired when its wait ends, as for the stepped CPU.
 //!
-//! Replay uses a machine with only RDRAM and COP0. KSEG0 starts uncached but
+//! Replay uses a machine with only RDRAM, COP0 and SP memory. KSEG0 starts uncached but
 //! code can enable caching via Config. Replay places the first fetched
 //! version of each recorded code line in the range into RDRAM. Before each
 //! segment it copies every ROM buffer logged up to the segment's start from
 //! the image, takes the logged bytes past the image end, and then writes
-//! that segment's external bytes. A first segment and one after a departure
+//! that segment's external bytes and SP memory words. A first segment and one after a departure
 //! take every register from the capture. After a call only caller-saved
 //! registers come from the capture, and the callee-saved ones (`s0`-`s7`,
 //! `gp`, `sp`, `fp`) must already match. After an exception every register
@@ -59,8 +64,9 @@
 //! exit can show as a mismatch.
 //!
 //! The range must be KSEG0 code. The replay machine has no FPU, TLB or
-//! devices, so code that needs them stops early and counts as an exit
-//! mismatch. Enable the capture before the range first runs: a later start
+//! devices other than the local memory of a halted RSP, so code that needs
+//! them, including narrow or doubleword SP memory loads, stops early and
+//! counts as an exit mismatch. A marked SP segment also counts as one. Enable the capture before the range first runs: a later start
 //! misses its earlier stores and shows as mismatched words. The replay is a
 //! diagnostic, never a source of guest state.
 
@@ -84,6 +90,11 @@ const VECTORS: [u32; 8] = [
     0xbfc0_0380,
 ];
 
+/// The DMEM and IMEM offset bits of a CPU SP memory address; the CPU
+/// aperture mirrors both banks above them.
+const SP_LOCAL_MASK: u32 = 0x1ffc;
+const SP_LOCAL_BASE: u32 = 0x0400_0000;
+
 /// Callee-saved registers in the o32 convention that N64 code uses.
 const CALLEE_SAVED: [usize; 11] = [16, 17, 18, 19, 20, 21, 22, 23, 28, 29, 30];
 
@@ -106,6 +117,8 @@ struct Segment {
     /// For an exception exit, where the CPU stood when it was taken.
     resume: u32,
     steps: u64,
+    /// Whether the range accessed an SP register or stored to SP memory.
+    sp_device: bool,
 }
 
 /// A PI ROM buffer the capture saw.
@@ -128,6 +141,11 @@ pub(crate) struct Capture {
     /// The segment that last read each external address.
     external_seen: std::collections::HashMap<usize, usize>,
     copies: Vec<RomCopy>,
+    /// SP memory words that loads in the range read: segment index, offset
+    /// in the SP local memory and value, once per segment and offset.
+    sp_words: Vec<(usize, u16, u32)>,
+    /// The segment that last read each SP memory offset.
+    sp_seen: std::collections::HashMap<u16, usize>,
     /// Whether the last CPU store to each RAM byte ran inside the range.
     written: Vec<bool>,
     last_pc: u32,
@@ -144,6 +162,8 @@ impl Capture {
             external: Vec::new(),
             external_seen: std::collections::HashMap::new(),
             copies: Vec::new(),
+            sp_words: Vec::new(),
+            sp_seen: std::collections::HashMap::new(),
             written: vec![false; ram],
             last_pc: 0,
             skipping: false,
@@ -180,6 +200,7 @@ impl Capture {
                     to: 0,
                     resume: 0,
                     steps: 0,
+                    sp_device: false,
                 });
             }
         } else if !inside && self.open() {
@@ -260,6 +281,32 @@ impl Capture {
         }
     }
 
+    /// A word load at `pc` read `word` from SP memory at `physical`.
+    pub(crate) fn read_sp(&mut self, pc: u64, physical: PhysicalAddress, word: u32) {
+        if !self.inside(pc) || !self.open() {
+            return;
+        }
+        let segment = self.segments.len() - 1;
+        let offset = (physical.0 & SP_LOCAL_MASK) as u16;
+        if self.sp_seen.insert(offset, segment) == Some(segment) {
+            return;
+        }
+        if self.sp_words.len() == LIMIT {
+            self.dropped += 1;
+        } else {
+            self.sp_words.push((segment, offset, word));
+        }
+    }
+
+    /// The CPU at `pc` accessed an SP register or stored to SP memory.
+    pub(crate) fn used_sp_device(&mut self, pc: u64) {
+        if self.inside(pc)
+            && let Some(segment) = self.segments.last_mut().filter(|s| s.exit == Exit::Open)
+        {
+            segment.sp_device = true;
+        }
+    }
+
     /// Forget which bytes the range wrote, as a restore discards them. The
     /// segments stay, and later reads of bytes the range wrote before the
     /// restore count as external bytes, or show as mismatches if the
@@ -313,6 +360,8 @@ pub struct CodeReplay {
     /// Bytes of ROM copies past the end of the image, which the replay was
     /// given as the capture saw them.
     pub past_image_bytes: u64,
+    /// SP memory words the replay was given, counted once per segment.
+    pub sp_words: u64,
     /// Register values that differed where the replay expected its own.
     pub register_mismatches: u64,
     /// Caller-saved register values taken from the capture after a call
@@ -323,7 +372,8 @@ pub struct CodeReplay {
     pub exception_exits: u64,
     /// Segments whose replay left the range at another PC, retired fewer
     /// instructions than the capture, stopped on an exit it cannot take or
-    /// stopped somewhere other than where a captured exception was taken.
+    /// stopped somewhere other than where a captured exception was taken,
+    /// or whose capture accessed an SP register or stored to SP memory.
     pub exit_mismatches: u64,
     /// Fetched words attributed to a store inside the range.
     pub words_checked: u64,
@@ -382,6 +432,8 @@ fn replay(
     }
     let mut machine = Machine::with_ram(VirtualAddress(0), ram);
     machine.cop0 = Some(crate::cop0::Cop0::default());
+    // Only the local memory is used: the RSP stays halted.
+    machine.rsp = Some(crate::rsp::Rsp::default());
     machine.code_observer = Some(Box::new(CodeObserver::for_replay(ram)));
     let range = &capture.range;
     let code_line = |line: &&CodeLine| {
@@ -413,6 +465,7 @@ fn replay(
     let mut produced = produced.into_iter().peekable();
     let mut copies = capture.copies.iter().peekable();
     let mut external = capture.external.iter().peekable();
+    let mut sp_words = capture.sp_words.iter().peekable();
     let mut addresses = std::collections::HashSet::new();
     let mut previous = Exit::Departure;
     for (index, segment) in capture.segments.iter().enumerate() {
@@ -432,6 +485,12 @@ fn replay(
             supply(&mut machine, ram, &[byte]);
             report.external_bytes += 1;
             addresses.insert(ram);
+        }
+        while let Some(&(_, offset, word)) = sp_words.next_if(|(segment, ..)| *segment == index) {
+            let address = PhysicalAddress(SP_LOCAL_BASE | u32::from(offset));
+            let rsp = machine.rsp.as_mut().expect("replay RSP");
+            assert!(rsp.write_local_word(address, word), "SP local word");
+            report.sp_words += 1;
         }
         for register in 1..32 {
             let own = match previous {
@@ -471,7 +530,7 @@ fn replay(
             }
             Exit::Open => exited,
         };
-        if short || exited.is_none() || exited != expected {
+        if short || exited.is_none() || exited != expected || segment.sp_device {
             report.exit_mismatches += 1;
         }
         previous = segment.exit;
@@ -579,6 +638,7 @@ mod tests {
             to: CODE + 8,
             resume: 0,
             steps: 2,
+            sp_device: false,
         });
         let mut code = [0; LINE_BYTES];
         code[..8].copy_from_slice(&[0x8d, 0x2a, 0, 0, 0xae, 0x2a, 0, 0]);
@@ -692,6 +752,7 @@ mod tests {
             to: 0,
             resume: 0,
             steps: 1,
+            sp_device: false,
         });
         let matches = |capture: &Capture| {
             let report = replay(capture, &lines, 0, &image(0x5a), 0x4000);
@@ -795,6 +856,118 @@ mod tests {
         }];
         let report = replay(capture, &lines, 0, &image(0), 0x4000);
         assert_eq!((report.exception_exits, report.exit_mismatches), (1, 0));
+    }
+
+    /// Capture `code` at CODE (range CODE..CODE + 12) with t1 at `t1`, s1
+    /// at RAM 0x3000 and DMEM 0x10 holding 5a5a5a5a, and the line that
+    /// fetches RAM 0x3000 as stored by CODE + 8.
+    fn capture_sp(code: [u32; 4], t1: u64) -> (Capture, [CodeLine; 2], Machine) {
+        let mut machine = Machine::with_ram(VirtualAddress(0xffff_ffff_8000_1000), 0x4000);
+        machine.cop0 = Some(crate::cop0::Cop0::default());
+        let mut rsp = crate::rsp::Rsp::default();
+        assert!(rsp.write_local_word(PhysicalAddress(0x0400_0010), 0x5a5a_5a5a));
+        machine.rsp = Some(rsp);
+        machine.cpu.gpr[9] = t1;
+        machine.cpu.gpr[17] = 0xffff_ffff_8000_3000;
+        let bytes: Vec<u8> = code.iter().flat_map(|word| word.to_be_bytes()).collect();
+        machine.ram[0x1000..0x1010].copy_from_slice(&bytes);
+        machine.enable_code_capture(CODE..CODE + 12);
+        for _ in 0..4 {
+            machine.run(RunRequest {
+                stop_at: None,
+                instruction_budget: 1,
+                event_at: None,
+            });
+        }
+        let observer = machine.code_observer.as_mut().unwrap();
+        let capture = *observer.capture.take().unwrap();
+        let mut line = [0; LINE_BYTES];
+        line[..16].copy_from_slice(&bytes);
+        let mut produced = [0; LINE_BYTES];
+        produced[..4].copy_from_slice(&machine.ram[0x3000..0x3004]);
+        let mut stores = [None; 8];
+        stores[0] = Some(CODE + 8);
+        let lines = [
+            CodeLine {
+                at: GuestTime::default(),
+                physical: PhysicalAddress(0x1000),
+                bytes: line,
+                stores: [None; 8],
+            },
+            CodeLine {
+                at: GuestTime::from_ticks(1 << 40),
+                physical: PhysicalAddress(0x3000),
+                bytes: produced,
+                stores,
+            },
+        ];
+        (capture, lines, machine)
+    }
+
+    const DMEM_10: u64 = 0xffff_ffff_a400_0010;
+
+    #[test]
+    fn a_segment_that_loads_sp_memory_replays_the_words_it_read() {
+        // lw t2, 0(t1) twice, then sw t2, 0(s1).
+        let code = [0x8d2a_0000, 0x8d2a_0000, 0xae2a_0000, 0];
+        let (mut capture, lines, machine) = capture_sp(code, DMEM_10);
+        assert_eq!(machine.ram[0x3000..0x3004], [0x5a; 4]);
+        assert_eq!(capture.sp_words, [(0, 0x10, 0x5a5a_5a5a)]);
+        let report = replay(&capture, &lines, 0, &image(0), 0x4000);
+        assert_eq!(
+            (
+                report.replayed_steps,
+                report.sp_words,
+                report.exit_mismatches
+            ),
+            (3, 1, 0)
+        );
+        assert_eq!((report.words_checked, report.words_matched), (1, 1));
+        // Without the word, the replay reads idle DMEM and stores zero.
+        capture.sp_words.clear();
+        let missing = replay(&capture, &lines, 0, &image(0), 0x4000);
+        assert_eq!((missing.exit_mismatches, missing.words_matched), (0, 0));
+    }
+
+    #[test]
+    fn sp_register_access_and_sp_stores_end_the_replay_in_a_mismatch() {
+        let sp_status = 0xffff_ffff_a404_0010;
+        for (code, t1) in [
+            // lw t2, 0(t1) from SP_STATUS
+            ([0x8d2a_0000, 0, 0xae2a_0000, 0], sp_status),
+            // sw t2, 0(t1) to SP_STATUS
+            ([0xad2a_0000, 0, 0xae2a_0000, 0], sp_status),
+            // sw zero, 0(t1) to DMEM
+            ([0xad20_0000, 0, 0xae2a_0000, 0], DMEM_10),
+        ] {
+            let (capture, lines, _) = capture_sp(code, t1);
+            assert!(capture.segments[0].sp_device);
+            let report = replay(&capture, &lines, 0, &image(0), 0x4000);
+            assert_eq!(report.exit_mismatches, 1);
+        }
+    }
+
+    #[test]
+    fn each_segment_keeps_the_sp_words_it_read_first() {
+        let mut capture = Capture::new(CODE..CODE + 8, 0x4000);
+        let state = |pc| StepState {
+            pc,
+            gpr: &[0; 32],
+            hi: 0,
+            lo: 0,
+            exception_pc: 0,
+        };
+        let dmem = PhysicalAddress(0x0400_0010);
+        for word in [1, 2] {
+            capture.before_step(GuestTime::default(), state(0xffff_ffff_8000_1000));
+            capture.read_sp(0xffff_ffff_8000_1000, dmem, word);
+            capture.read_sp(0xffff_ffff_8000_1000, dmem, word + 10);
+            // A mirror in the CPU aperture is the same SP memory word.
+            let mirror = PhysicalAddress(0x0400_2010);
+            capture.read_sp(0xffff_ffff_8000_1000, mirror, word + 20);
+            capture.before_step(GuestTime::default(), state(0xffff_ffff_8000_2000));
+        }
+        assert_eq!(capture.sp_words, [(0, 0x10, 1), (1, 0x10, 2)]);
     }
 
     #[test]
