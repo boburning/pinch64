@@ -80,8 +80,9 @@ contracts. Add interfaces when a diagnostic, compiler or service consumes them.
 
 The core, shared host library, headless binary and desktop binary forbid unsafe
 Rust in first-party production code. JNI, libretro and the renderer own their
-foreign interfaces. The `pinch64-qt` adapter owns the Qt bridge's foreign
-interface. Document the safety obligations at those interfaces.
+foreign interfaces. The current `pinch64-qt` adapter owns the Qt bridge's foreign
+interface, which the [Slint migration](SLINT_MIGRATION.md) removes at cutover.
+Document the safety obligations of interfaces still present.
 Integration tests may exercise a foreign interface directly when that is the
 boundary being verified.
 
@@ -110,12 +111,15 @@ at the boundary they share.
 
 ## Standalone UI and presentation
 
-D13 selects Qt Quick/QML for the product interface. The [frontend plan](FRONTEND.md)
-owns the rationale and delivery sequence. Keep launch/configuration, session
-control, input/Pak policy, progress/recovery and effective capability state in
-shared Rust services. UI-generated types, QObjects, native handles and display
+D13 selects the [Slint big-bang migration](SLINT_MIGRATION.md). The current Qt
+implementation remains the behavior/evidence baseline until cutover; stop new
+Qt-specific product work. The target has two lean crates: `pinch64-player` owns
+application commands, observations, lifecycle and recovery; `pinch64-slint`
+owns the executable, compiled UI, view models, native input/dialog integration
+and presentation adapter. Reuse launch/configuration, input/Pak, progress and
+effective-capability services. Generated UI types, native handles and display
 strings stay out of the guest machine and durable domain representations.
-Headless and libretro deployment remain independent of Qt.
+Headless, libretro and player-service builds remain independent of Slint.
 
 Use typed requests and observations across the narrow UI boundary. Distinguish
 accepted from completed operations and preserve session/resource identity so
@@ -125,12 +129,21 @@ through a serialized UI command channel. Reuse the [session and agent-control
 contracts](AGENT_TESTING.md#session-control-and-observations) instead of a second UI-only command/state model. A new
 external protocol or universal frontend abstraction is not required.
 
-Emulation scheduling and audio timing remain independent of the Qt UI/render
+Emulation scheduling and audio timing remain independent of UI/render
 callbacks. Give the standalone integration one explicit owner for its window,
 application event loop and presentation resources. Reuse SDL input/audio where
 qualified, with explicit event pumping, thread and focus rules; do not run
 competing window/swapchain or pacing owners. UI overlays, modal interactions
 and controller navigation must obey the same session pause/input policy.
+
+Slint owns the main-thread window/event loop and UI models; the existing worker
+owns session/emulation work. Preserve required SDL thread affinity. Separate
+physical gameplay keys from logical shortcuts/text input, and enforce modal
+and held-input policy in Rust. Complete required persistence and teardown before
+quitting the event loop. The [Slint contract](SLINT_MIGRATION.md#3-slint-specific-implementation-contract)
+defines backend initialization, dialog lifetime, bounded notifications and
+the initial RGBA presentation path; native image sharing remains separately
+qualified work.
 
 Negotiate the renderer's instance/device/queue requirements before resource
 creation, including required presentation extensions and synchronization.
@@ -143,7 +156,7 @@ contracts; surface loss does not itself reset guest state or grant a second
 save writer. Presentation may still be affected by UI contention and must be
 measured rather than assumed independent.
 
-Prefer shared QML components with platform-appropriate desktop/Android layouts.
+Use shared Rust/Slint components with platform-appropriate desktop/Android layouts.
 Keep Android grants, lifecycle and native services with their platform owner.
 The existing diagnostic shell need not be rewritten before useful core work.
 Qualify actual Android behavior under its release scope; do not infer it from
@@ -6462,7 +6475,7 @@ correction cannot select saves, alter compatibility/hardware decisions or gate
 launch. Unknown content remains eligible for local artwork and ordinary Open.
 
 Shared Rust application services own matching, background acquisition, cache
-policy and durable overrides; QML receives local references and availability.
+policy and durable overrides; the frontend receives local references and availability.
 Preserve user selections across provider/catalog updates and keep local originals
 and protected selections outside evictable caches. Downloads and data updates
 use bounded, validated staging and retain usable permitted local results on

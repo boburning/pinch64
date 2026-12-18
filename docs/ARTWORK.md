@@ -76,13 +76,16 @@ compatibility, or determine whether content may launch.
 
 The shared Rust application/host service owns matching, provider selection,
 background acquisition, local cache bookkeeping and durable user choices.
-QML consumes local image references and simple availability/error state through
-the existing bridge. Use maintained facilities for HTTP, image handling and
-storage when adopted, following the [dependency workflow](DEPENDENCIES.md#agent-workflow).
+The planned Slint frontend consumes local image references and simple
+availability/error state through typed Rust projection under the
+[approved frontend cutover](SLINT_MIGRATION.md). Use maintained facilities for
+HTTP, image handling and storage when adopted, following the
+[dependency workflow](DEPENDENCIES.md#agent-workflow).
 Keep provider-specific API details behind the small adapter needed by an actual
 integration; no universal scraper framework or public provider plugin ABI is
 required. Core, canonical state, headless execution and libretro stay independent
-of Qt and artwork networking; libretro's frontend owns its own library art.
+of the UI toolkit and artwork networking; libretro's frontend owns its own
+library art.
 
 Make a library entry usable before its art arrives. Fetch only the current
 library's needed assets with bounded prefetch, download/decode work and disk
