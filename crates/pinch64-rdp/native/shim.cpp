@@ -142,39 +142,58 @@ void describe(const Vulkan::Device &device, p64_rdp_device_info &info)
 	}
 }
 
-constexpr bool is_qualified_radeon(bool windows, const p64_rdp_device_info &info)
+struct RadeonDefaults
 {
-	// The PCI ID is shared by several boards. Match the device and driver
-	// identity observed in the Windows playback and rebuild qualification.
-	return windows && info.vendor_id == 0x1002 && info.device_id == 0x7550 &&
-	       info.driver_id == VK_DRIVER_ID_AMD_PROPRIETARY &&
-	       info.driver_version == 0x8001a0 &&
-	       std::string_view(info.device_name) == "AMD Radeon RX 9070 XT" &&
-	       std::string_view(info.driver_info) == "26.11.2 (LLPC)";
+	bool host_uploads;
+	bool async_fallback;
+};
+
+constexpr RadeonDefaults radeon_defaults(bool windows, const p64_rdp_device_info &info)
+{
+	// Several boards share the PCI ID. Qualify uploads and rasterizer
+	// compilation separately on the exact board and driver build.
+	if (!windows || info.vendor_id != 0x1002 || info.device_id != 0x7550 ||
+	    info.driver_id != VK_DRIVER_ID_AMD_PROPRIETARY ||
+	    std::string_view(info.device_name) != "AMD Radeon RX 9070 XT")
+		return {};
+
+	const std::string_view release(info.driver_info);
+	const bool driver_26_11_2 = info.driver_version == 0x8001a0 && release == "26.11.2 (LLPC)";
+	const bool driver_26_12_1 = info.driver_version == 0x8001a8 && release == "26.12.1 (LLPC)";
+	return { driver_26_11_2, driver_26_11_2 || driver_26_12_1 };
 }
 
 // Exercise the Windows selection on hosts other than the qualified board.
 static_assert([] {
-	constexpr p64_rdp_device_info qualified = {
+	constexpr p64_rdp_device_info november = {
 		0, 0x8001a0, 0x1002, 0x7550, 2, VK_DRIVER_ID_AMD_PROPRIETARY, 0, 0, 0,
 		"AMD Radeon RX 9070 XT", "AMD proprietary driver", "26.11.2 (LLPC)"};
-	auto sibling = qualified;
+	constexpr p64_rdp_device_info december = {
+		0, 0x8001a8, 0x1002, 0x7550, 2, VK_DRIVER_ID_AMD_PROPRIETARY, 0, 0, 0,
+		"AMD Radeon RX 9070 XT", "AMD proprietary driver", "26.12.1 (LLPC)"};
+	constexpr auto both = radeon_defaults(true, november);
+	constexpr auto rasterizer = radeon_defaults(true, december);
+	const auto neither = [](RadeonDefaults defaults) {
+		return !defaults.host_uploads && !defaults.async_fallback;
+	};
+	auto sibling = december;
 	sibling.device_name[18] = '\0'; // Radeon RX 9070, which shares this PCI ID.
-	auto driver_build = qualified;
-	++driver_build.driver_version;
-	auto driver_release = qualified;
-	driver_release.driver_info[6] = '3';
-	return is_qualified_radeon(true, qualified) && !is_qualified_radeon(false, qualified) &&
-	       !is_qualified_radeon(true, sibling) && !is_qualified_radeon(true, driver_build) &&
-	       !is_qualified_radeon(true, driver_release);
+	auto mixed = november;
+	mixed.driver_version = december.driver_version;
+	auto reverse = december;
+	reverse.driver_version = november.driver_version;
+	return both.host_uploads && both.async_fallback && !rasterizer.host_uploads && rasterizer.async_fallback &&
+	       neither(radeon_defaults(false, november)) && neither(radeon_defaults(false, december)) &&
+	       neither(radeon_defaults(true, sibling)) && neither(radeon_defaults(true, mixed)) &&
+	       neither(radeon_defaults(true, reverse));
 }(), "Renderer defaults require the qualified Windows board and driver.");
 
-bool is_qualified_windows_radeon(const p64_rdp_device_info &info)
+RadeonDefaults radeon_defaults(const p64_rdp_device_info &info)
 {
 #ifdef _WIN32
-	return is_qualified_radeon(true, info);
+	return radeon_defaults(true, info);
 #else
-	return is_qualified_radeon(false, info);
+	return radeon_defaults(false, info);
 #endif
 }
 
@@ -215,13 +234,13 @@ int initialize_processor(p64_rdp *rdp, void *rdram, size_t rdram_size, size_t rd
 	if (info->import_alignment > rdram_alignment || info->import_alignment > rdram_size)
 		flags |= RDP::COMMAND_PROCESSOR_FLAG_DISABLE_HOST_IMPORT_BIT;
 
-	const bool qualified = is_qualified_windows_radeon(*info);
-	if (rdp->owned_context && qualified)
+	const auto defaults = radeon_defaults(*info);
+	if (rdp->owned_context && defaults.async_fallback)
 		flags |= RDP::COMMAND_PROCESSOR_FLAG_ASYNC_RASTERIZER_FALLBACK_BIT;
 
-	const auto enabled = [qualified](unsigned mode) {
+	const auto enabled = [defaults](unsigned mode) {
 		return mode == P64_RDP_HOST_UPLOAD_HOST || mode == P64_RDP_HOST_UPLOAD_COUNTED ||
-		       (mode == P64_RDP_HOST_UPLOAD_DEVICE_DEFAULT && qualified);
+		       (mode == P64_RDP_HOST_UPLOAD_DEVICE_DEFAULT && defaults.host_uploads);
 	};
 	rdp->count_host_blocks = host_block_mode == P64_RDP_HOST_UPLOAD_COUNTED;
 	rdp->count_host_tiles = host_tile_mode == P64_RDP_HOST_UPLOAD_COUNTED;
