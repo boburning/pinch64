@@ -18,6 +18,11 @@ class Cleanup(unittest.TestCase):
         temp = tempfile.TemporaryDirectory(prefix="cleanup test ")
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name).resolve()
+        # A hook can export absolute Git paths into the test process. Even the
+        # first init must be isolated from the caller's index and checkout.
+        self.env = {k: v for k, v in os.environ.items() if not k.upper().startswith("GIT_")}
+        self.env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
+                        GIT_TEMPLATE_DIR="")
         self.main = self.root / "main"
         self.main.mkdir()
         self.git("init", "-q")
@@ -29,11 +34,11 @@ class Cleanup(unittest.TestCase):
         self.git("worktree", "add", "-q", "--detach", self.other)
 
     def git(self, *args):
-        subprocess.run(["git", *args], cwd=self.main, check=True)
+        subprocess.run(["git", *args], cwd=self.main, env=self.env, check=True)
 
     def cli(self, *args, receipt="", code=0, cwd=None):
         result = subprocess.run([sys.executable, "-I", SCRIPT, *args], input=receipt,
-                                cwd=cwd or self.main, text=True, capture_output=True)
+                                cwd=cwd or self.main, env=self.env, text=True, capture_output=True)
         self.assertEqual(result.returncode, code, result.stderr)
         return result.stderr if code else result.stdout
 

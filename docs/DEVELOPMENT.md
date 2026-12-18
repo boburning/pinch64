@@ -1197,7 +1197,9 @@ refs; `git worktree prune` removes stale metadata, not live worktrees.
 ### Verify worktree cleanup
 
 From a trusted, persistent checkout of the same repository, pass every owned
-disposable checkout root to the [offline verifier](../tools/ci/verify_cleanup.py).
+disposable checkout root for the completed delivery to the
+[offline verifier](../tools/ci/verify_cleanup.py). Keep separate inventories
+for parallel assignments. Leave active work out of the completed delivery.
 Use a fresh private receipt outside those trees. Omit the comparison argument
 when there is only one checkout. The example uses a POSIX shell and Python 3.9+.
 
@@ -1237,9 +1239,11 @@ and unresolved assumptions against the source and evidence. Do not promote a
 tentative explanation into a settled fact merely because it survived a handoff.
 An open PR retains its branch/evidence. An already merged PR needs only remaining
 verification/cleanup; do not re-merge it. A closed unmerged PR does not authorize
-discarding recoverable work. Already removed owned resources count as completed
-cleanup, not proof of merge. Preserve uncertain resources, identify blockers, and
-continue unrelated work in a clean worktree when safe.
+discarding recoverable work. After interrupted removal, verify the original
+receipt or establish equivalent fresh evidence that the recorded paths,
+registrations and metadata are gone. Absence cannot prove a merge. If evidence
+is incomplete, preserve uncertain resources and follow the same
+[hold and handoff rules](#verify-worktree-cleanup) before new work.
 
 ## Release and support handoff
 
