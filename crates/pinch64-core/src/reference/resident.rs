@@ -152,6 +152,15 @@ impl Machine {
                     }
                     InstructionFlow::Sequential
                 }
+                // CACHE Index Writeback Invalidate D, as in a whole-cache
+                // writeback loop. Only a KSEG0 operand whose dirty victim
+                // stays in installed linear RAM is taken here.
+                0x2f if (word >> 16) & 31 == 1 => {
+                    if !self.resident_index_write_back(word) {
+                        break;
+                    }
+                    InstructionFlow::Sequential
+                }
                 // Register operations, branches and traps. Restrict COP0
                 // to MFC0 Count and Status. No continuing issue can read
                 // Random, change the interrupt gate or move a deadline.
@@ -293,6 +302,28 @@ impl Machine {
             return None;
         }
         self.cached_data_line(address, physical, access).ok()
+    }
+
+    /// Apply the same preconditions as a dirty fill: no deferred RDP output
+    /// to publish first and an identity RDRAM map that answers the victim's
+    /// writeback. The ordinary operation then owes its usual stall clocks.
+    #[inline(never)]
+    fn resident_index_write_back(&mut self, word: u32) -> bool {
+        let base = self.cpu.gpr[(word as usize >> 21) & 31];
+        let address = VirtualAddress(base.wrapping_add_signed(i64::from(word as i16)));
+        if !address.is_kseg0()
+            || self.rdp_output_deferred()
+            || !self.rdram_map().is_identity(self.ram.len())
+            || self.dcache.as_ref().is_some_and(|cache| {
+                cache
+                    .dirty_at_index(address)
+                    .is_some_and(|victim| victim.0 as usize >= self.ram.len())
+            })
+        {
+            return false;
+        }
+        let unsupported = ExecutionExit::UnsupportedInstruction { word };
+        self.execute_cache(address, 1, unsupported).is_ok()
     }
 
     /// Kernel transfers never reverse lanes. LWL and LWR check the

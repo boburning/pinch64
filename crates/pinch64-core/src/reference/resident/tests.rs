@@ -907,3 +907,96 @@ fn mixed_issues_survive_short_requests_and_the_last_guest_clock() {
         )
         .unwrap();
 }
+
+/// The whole-cache writeback loop of a common SDK routine, here over 64
+/// lines. Three dirty victims sit at different indices, one with a tag
+/// outside the swept range and one in the code's own line.
+fn index_writeback_loop() -> Machine {
+    let mut guest = warm(&[
+        0x3c08_8000, // lui t0, 0x8000
+        0x240a_0400, // addiu t2, zero, 0x400
+        0x010a_4821, // addu t1, t0, t2
+        0x2529_fff0, // addiu t1, t1, -16
+        0xbd01_0000, // cache Index Writeback Invalidate D, 0(t0)
+        0x0109_082b, // sltu at, t0, t1
+        0x1420_fffd, // bnez at, -3
+        0x2508_0010, // addiu t0, t0, 16 (slot)
+        0x2529_0001, // addiu t1, t1, 1
+    ]);
+    let cache = guest.dcache.as_mut().unwrap();
+    cache.hit_mut(DATA, WORD).unwrap().write(WORD, &[0x55; 4]);
+    for (address, value) in [(0x8000_2230u64, 0x66), (0x8000_0300, 0x77)] {
+        let (address, physical) = (
+            VirtualAddress(address | !0 << 32),
+            PhysicalAddress(address as u32 & 0x1fff_ffff),
+        );
+        guest
+            .cached_data_line(address, physical, Access::Store)
+            .unwrap()
+            .write(physical, &[value; 4]);
+    }
+    guest
+}
+
+#[test]
+fn index_writeback_loop_stays_resident_and_matches_stepping_at_every_cut() {
+    let total = 4 + 64 * 4 + 1;
+    let mut control = index_writeback_loop();
+    let mut reference = Vec::new();
+    for _ in 0..total {
+        assert_eq!(control.run_integer_ir(budget(1)).run.retired, 1);
+        reference.push((control.cpu.time.ticks(), control.state_digest()));
+    }
+    assert_eq!(&control.ram[0x2000..0x2004], &[0x55; 4]);
+    assert_eq!(&control.ram[0x2230..0x2234], &[0x66; 4]);
+    assert_eq!(&control.ram[0x300..0x304], &[0x77; 4]);
+    assert_eq!(control.cpu.gpr[9], 0xffff_ffff_8000_03f1);
+
+    // Past the setup, one resident run retires CACHE and continues.
+    let mut guest = index_writeback_loop();
+    assert_eq!(guest.run_integer_ir(budget(4)).run.retired, 4);
+    let run = guest.run_resident::<false>(&budget(40), 4).unwrap();
+    assert_eq!(run.retired, 36);
+    assert_eq!(guest.state_digest(), reference[39].1);
+
+    // Every budget cut, then cuts at event clocks across the stalls.
+    for n in 1..=total as u64 {
+        let mut guest = index_writeback_loop();
+        let report = guest.run(budget(n));
+        assert_eq!(report.retired, n);
+        assert_eq!(
+            guest.state_digest(),
+            reference[n as usize - 1].1,
+            "budget {n}"
+        );
+    }
+    let end = reference.last().unwrap().0;
+    for at in (2..end).step_by(7) {
+        let request = RunRequest {
+            event_at: Some(GuestTime::from_ticks(at)),
+            ..budget(total as u64)
+        };
+        let mut guest = index_writeback_loop();
+        let mut control = index_writeback_loop();
+        assert_eq!(
+            guest.run(request),
+            control.run_integer_ir(request).run,
+            "event {at}"
+        );
+        assert_eq!(guest.state_digest(), control.state_digest(), "event {at}");
+    }
+}
+
+#[test]
+fn index_writeback_with_a_dirty_victim_outside_ram_steps() {
+    let mut guest = index_writeback_loop();
+    assert_eq!(guest.run_integer_ir(budget(4)).run.retired, 4);
+    let cache = guest.dcache.as_mut().unwrap();
+    cache.write_indexed_tag(DATA, 0x1_0000, true); // outside RDRAM
+    let mut control = copy(&guest);
+    assert!(guest.run_resident::<false>(&budget(4), 4).is_none());
+    assert_eq!(guest.state_digest(), control.state_digest());
+    let report = guest.run(budget(1));
+    assert_eq!(report, control.run_integer_ir(budget(1)).run);
+    assert_eq!(guest.state_digest(), control.state_digest());
+}
