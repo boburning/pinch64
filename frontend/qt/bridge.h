@@ -110,6 +110,7 @@ struct PinchVulkanDevice {
     std::uint32_t driverId;
     std::uint32_t driverVersion;
     bool rdramImported;
+    std::uint32_t renderScale; // 0 without a renderer.
 };
 struct PinchPakNote {
     std::uint8_t game[4];

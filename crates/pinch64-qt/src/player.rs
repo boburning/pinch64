@@ -197,6 +197,8 @@ struct VulkanDevice {
     driver_id: u32,
     driver_version: u32,
     rdram_imported: bool,
+    // 0 without a renderer.
+    render_scale: u32,
 }
 
 impl VulkanDevice {
@@ -212,6 +214,7 @@ impl VulkanDevice {
             driver_id: device.driver_id,
             driver_version: device.driver_version,
             rdram_imported: device.rdram_imported,
+            render_scale: session.render_scale().map_or(0, RenderScale::factor),
         }
     }
 }
