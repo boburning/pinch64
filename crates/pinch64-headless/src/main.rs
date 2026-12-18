@@ -897,7 +897,7 @@ fn boot_cartridge(
                     .expect("an exception needs CP0");
                 names.push(("epc", symbols.lookup(&machine, registers.epc)));
             }
-            (symbols.sha256(), names)
+            (symbols.sha256(), names, symbols.code(&machine))
         })
     });
     match format {
@@ -911,7 +911,7 @@ fn boot_cartridge(
             }
             println!("State digest {state_digest}");
             match &names {
-                Some(Ok((sha256, names))) => {
+                Some(Ok((sha256, names, code))) => {
                     println!("Symbols SHA-256 {sha256}");
                     for (what, name) in names {
                         println!(
@@ -921,6 +921,7 @@ fn boot_cartridge(
                             name.text()
                         );
                     }
+                    println!("Symbol code {}", code.text());
                 }
                 Some(Err(why)) => println!("Symbols rejected: {why}"),
                 None => {}
@@ -957,8 +958,8 @@ fn boot_cartridge(
                 "state_digest": state_digest,
             });
             match &names {
-                Some(Ok((sha256, names))) => {
-                    json["symbols"] = serde_json::json!({ "sha256": sha256 });
+                Some(Ok((sha256, names, code))) => {
+                    json["symbols"] = serde_json::json!({ "sha256": sha256, "code": code });
                     for (what, name) in names {
                         json["symbols"][*what] = serde_json::to_value(name).expect("serializable");
                     }

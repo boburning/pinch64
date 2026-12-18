@@ -742,8 +742,14 @@ trusted: `memory_differs`, `mapped_address` (a TLB-mapped symbol, not
 checked), `not_loaded`, `outside_ram`, `no_symbol` and `outside_elf32`.
 An unreadable or malformed file is reported as `rejected` with its reason.
 The file never changes execution, the exit status or the state digest.
-Overlays and other code loaded after boot get no lifetime check yet, so a
-`verified` name applies to the bytes present at the stop.
+A `verified` name applies to the bytes present at the stop.
+`symbols.code` compares every KSEG0 and KSEG1 function symbol the same way
+at the stop and gives the counts (`verified`, `memory_differs`,
+`not_loaded`, `outside_ram`) and the lowest-addressed function that
+differs. All verified means the ELF is the build in RDRAM. A difference
+points at a stale ELF, an overlay loaded over that address, or code the
+guest changed. It is a check at the stop, not a record of when the bytes
+changed.
 The [libdragon crash fixture](../crates/pinch64-headless/tests/fixtures/libdragon-crash/README.md)
 is a pinned example. libdragon's own handler, reached in a field run,
 independently names the same function:
