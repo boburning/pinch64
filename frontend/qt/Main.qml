@@ -291,6 +291,9 @@ ApplicationWindow {
                 gamepadDialog.close()
             if (window.home && window.fullscreen)
                 window.toggleFullscreen()
+            // A target chosen in the previous phase is no longer the next
+            // control, even if restoreFocus() couldn't use it yet.
+            window.focusRestoreTarget = null
             window.requestFocusRestore()
             Qt.callLater(window.completeClose)
         }
