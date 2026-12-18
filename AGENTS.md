@@ -21,8 +21,10 @@ and [claim and handoff](docs/DEVELOPMENT.md#claim-and-hand-off-a-slice).
 at natural work boundaries.
 
 Plan [build output cleanup](docs/DEVELOPMENT.md#build-output-cleanup) before
-building. Use the disposable Cargo recipe for one-off checks. At closeout,
-report what was released and what still needs to be kept.
+building. Use the disposable Cargo recipe for one-off checks. Before another
+delivery, [verify retirement](docs/DEVELOPMENT.md#verify-worktree-cleanup)
+of all owned disposable worktrees, including detached comparisons. Report
+released resources and document any hold with an owner and next check.
 
 For implementation tasks, run relevant local checks in isolation, inspect
 results, fix regressions you introduce and rerun affected checks without
