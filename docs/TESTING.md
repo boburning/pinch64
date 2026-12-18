@@ -1008,6 +1008,8 @@ rules and premises. The summary's `code_replay` reports `segments`,
 `captured_steps` and `replayed_steps`, the `external_bytes` (once per
 segment) and `external_addresses` it had to be given because they were
 neither cartridge bytes nor written from the range, `rom_bytes` copied,
+`past_image_bytes` (bytes a ROM copy left past the image end, given as
+the capture saw them),
 `register_mismatches`, `call_register_inputs` (caller-saved values taken
 after calls), `exception_exits` (segments that ended in an exception; the
 replay must stop where the CPU took it), `exit_mismatches`, and

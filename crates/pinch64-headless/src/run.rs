@@ -1224,6 +1224,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                     "external_bytes": replay.external_bytes,
                     "external_addresses": replay.external_addresses,
                     "rom_bytes": replay.rom_bytes,
+                    "past_image_bytes": replay.past_image_bytes,
                     "register_mismatches": replay.register_mismatches,
                     "call_register_inputs": replay.call_register_inputs,
                     "exception_exits": replay.exception_exits,
