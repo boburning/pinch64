@@ -603,9 +603,49 @@ requires M4-05. M4-07 is optional.
 | M5-02 | Maintain a compatibility inventory with exact image revisions and evidence levels | M2 onward | Record the [evidence level](TESTING.md#compatibility-evidence-levels), defaults and interventions, requirements and limitations by mode, and changes since comparable evidence. Maintain a machine-readable source for the release inventory with independently scoped evidence origins. Reference M4-01 hardware claims by exact revision and mode. |
 | M5-03 | Compare against appropriate existing emulators and subsystem implementations | Relevant workloads from M2/M3 | Use hardware evidence for guest expectations where available. Compare current alternatives at equivalent accuracy and settings and test the default player workflow separately. [Reuse applicable evidence](TESTING.md#external-performance-comparisons). |
 | M5-04 | Qualify sustained performance, any enabled automatic quality, and workflow reliability for the declared release scope | Applicable PC M4 workflows including M4-08; M4-05 only for a later Android release | Demonstrate that the declared PC host/workload scope meets measured product budgets and disclose unsupported capabilities. The first beta qualifies fixed native 1× only ([D32](DECISIONS.md#d32-delivery-boundaries)). For a release that enables Auto, compare it with fixed qualified settings under actual pacing using guest speed, deadline/tail behavior, audio health, latency, transition cost/frequency, quality recovery, memory, and relevant sustained conditions. Preserve canonical state and visual continuation; report restricted controls honestly. Steam Deck and other-device runs are optional for now, with no mandatory handheld floor or implied support. |
-| M5-05 | Produce reproducible packages, diagnostics, release notes, and recovery instructions | Applicable M4 host workflows, including M4-09 for desktop; M4-05 only for Android | Repeat the qualified journey from the delivered package, including standalone ZIP Open. Extend M4-09's early Qt packaging proof to pinned runtime/plugin deployment, clean setup and applicable component notices without requiring users to install a development SDK. Where existing data is applicable, verify the supported upgrade or explicit incompatibility and recovery path. Preserve progress and manual preferences across disposable cache or hint rebuilds. Verify recovery guidance and deliberate diagnostic export for shipped behavior. Disclose unsupported modes and accepted media interchange paths. Record integrity, provenance, redistributed-component obligations and symbol identity for each release artifact. |
+| M5-05 | Produce reproducible packages, diagnostics, release notes, and recovery instructions | Applicable M4 host workflows, including M4-09 for desktop; M4-05 only for Android | Repeat the qualified journey from the delivered package, including standalone ZIP Open. Extend M4-09's early Qt packaging proof to pinned runtime/plugin deployment, clean setup and applicable component notices without requiring users to install a development SDK. Where existing data is applicable, verify the supported upgrade or explicit incompatibility and recovery path. Preserve progress and manual preferences across disposable cache or hint rebuilds. Verify recovery guidance and deliberate diagnostic export for shipped behavior. Disclose unsupported modes and accepted media interchange paths. Record integrity, provenance, redistributed-component obligations and symbol identity for each release artifact. Stage [release channels and updates](#release-channels-and-updates) against the acceptance for each enabled route. |
 
 **Exit:** the beta criteria in Section 11 are met. Claims follow observed coverage. A finite test list does not establish universal perfection.
+
+#### Release channels and updates
+
+M5-05 [#41](https://github.com/boburning/pinch64/issues/41) owns the
+[approved Preview/Stable model](PRODUCT_ROADMAP.md#preview-and-stable-updates).
+This is staged roadmap work. The [current release procedure](DEVELOPMENT.md#preview-releases)
+publishes previews from `main`; Stable publication, release-branch eligibility
+and an in-app updater still need implementation and qualification. In-app
+updating adds no prerequisite to the existing preview announcement or PC beta.
+
+Keep one normal integration branch, `main`, with versioned release branches
+when stabilization or supported maintenance needs a separate line. Preview can
+carry a candidate from that line as well as development builds. Qualify the
+exact source and delivered package before selecting it for Stable. Preserve
+immutable version, commit and artifact identities; repeat affected checks if
+changing the embedded version requires a rebuilt package. Stable publication
+does not depend on completing every update convenience below.
+
+| Delivery boundary | Acceptance before enabling it |
+| --- | --- |
+| Stable or release-branch publication | Extend tag validation, branch protection, integrated `Required` evidence and release gates to the intended source line before using it. Preserve independent review and verification of the delivered package. Record the supported series and fix/backport owner. Publish and verify complete assets before advancing a channel; a failed publication leaves the previous complete release available. Keep the website and updater tied to the canonical release record. |
+| Update discovery and channel selection | Offer bounded automatic checks, a manual check, release notes and skip/disable controls. Identify channel, build, target and package type. Keep an unavailable Stable channel explicit. Verify update authenticity using an established signing mechanism and a trusted key, with key replacement and withdrawal/recovery documented. A checksum beside an archive alone is insufficient. Failed or unavailable checks leave offline play usable. |
+| Automatic installation | Start with the supported Windows distribution and qualify the Linux route according to its packaging owner. Stage and verify the complete application bundle before replacement, using a separate updater where required. Apply only after normal player shutdown and save handling. Verify interrupted downloads, invalid signatures, wrong targets, insufficient space, locked files and failed startup leave a usable installation or an explicit recovery route. Package managers and libretro frontends retain their own update ownership. |
+| Quieter update behavior | After installation and recovery qualify, offer opt-in automatic download and installation at the next launch. Keep control of update timing with the player and avoid interrupting a running game. Add delta downloads or other conveniences only when their benefit justifies maintenance. |
+
+For Preview to Stable, default to following Stable when it catches up; an
+immediate downgrade is explicit and must pass data-compatibility checks or
+provide a safe refusal/recovery route. Do not silently send Preview users to an
+older release candidate. Preserve cartridge/Pak progress and manual preferences
+outside the replaced application, retain recoverable originals for migrations,
+and distinguish binary recovery from restoring user data. Never automatically
+replace newer game progress with an older backup. Explain rejected snapshots
+under [D31's build-bound state contract](DECISIONS.md); cross-version snapshot
+migration is not promised. Reuse [shipped-artifact qualification](TESTING.md#product-boundary-qualification)
+with representative existing profiles, including channel changes and recovery.
+
+Use the existing GitHub release/site infrastructure and authorized capacity.
+Keep updater-library and package-format choices open until the actual bundle,
+authentication and recovery path is demonstrated. Preserve the existing
+cost/privacy limits and qualify Android separately.
 
 ### M6 — Enhancement and hardware expansion
 
