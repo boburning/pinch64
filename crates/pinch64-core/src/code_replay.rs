@@ -8,10 +8,10 @@
 //! The capture splits execution inside the range into segments. A segment
 //! starts when the stepped CPU is about to run an instruction in the range
 //! and ends when it is about to run one outside. Each keeps the number of
-//! instructions it retired in the range, the entry time, PC, pending
-//! branch, integer registers and HI/LO. It ends with a call (the link
-//! register holds the address after the last delay slot), an exception
-//! (the next PC is an exception vector) or a departure. Every byte a load in
+//! instructions it retired in the range, the entry time,
+//! PC, integer registers and HI/LO, and how it ended: a call (the link
+//! register holds the address after the last delay slot), an exception (the
+//! next PC is an exception vector) or a departure. Every byte that a load in
 //! the range reads is one of three kinds:
 //! - a cartridge byte, as the code record's origin shadow verifies it;
 //! - a byte whose last CPU store came from inside the range;
@@ -38,9 +38,8 @@
 //! registers come from the capture, and the callee-saved ones (`s0`-`s7`,
 //! `gp`, `sp`, `fp`) must already match. After an exception every register
 //! except `k0` and `k1` must match. A mismatch is counted and the captured
-//! value is used. A segment that starts in a delay slot inherits the
-//! pending branch from the capture. Replay steps until the PC leaves the
-//! range or it retires as many instructions as the capture did. A call or departure
+//! value is used. The replay then steps until the PC leaves the range or it
+//! has retired as many instructions as the capture did. A call or departure
 //! must then leave at the captured PC. The replay cannot take a captured
 //! exception, so it must stop where the CPU stood when it was taken: the PC
 //! that EPC (ErrorEPC for a cache error) saved, or the delay slot after a
@@ -396,6 +395,9 @@ impl Machine {
     /// Capture execution in `range` of low 32-bit PCs for
     /// [`Self::replay_code_capture`]. Enables store tracking (see
     /// [`Self::enable_code_store_record`]).
+    ///
+    /// Each segment keeps the pending branch, if any, at its entry PC.
+    /// The range can begin with the delay slot of a branch outside it.
     pub fn enable_code_capture(&mut self, range: Range<u32>) {
         self.enable_code_store_record();
         let ram = self.ram.len();
@@ -840,8 +842,11 @@ mod tests {
         machine.cop0 = Some(cop0);
         machine.cpu.gpr[8] = 0xffff_ffff_8000_3000;
         machine.cpu.gpr[17] = 0xffff_ffff_a000_3000;
-        for (dest, word) in machine.ram[0x1000..].chunks_exact_mut(4).zip(code) {
-            dest.copy_from_slice(&word.to_be_bytes());
+        for (word, dest) in code
+            .into_iter()
+            .zip(machine.ram[0x1000..].as_chunks_mut::<4>().0)
+        {
+            *dest = word.to_be_bytes();
         }
         machine.enable_code_capture(CODE + 4..CODE + 16);
         let run = machine.run(RunRequest {
@@ -855,6 +860,8 @@ mod tests {
         let capture = observer.capture.as_mut().unwrap();
         let lines = &observer.record.lines;
         assert_eq!(lines[1].stores[0], Some(CODE + 12));
+        assert_eq!(capture.segments[0].exit, Exit::Departure);
+        assert_eq!(capture.segments[0].to, CODE + 16);
         let report = replay(capture, lines, 0, &image(0), 0x4000);
         assert_eq!((report.captured_steps, report.replayed_steps), (2, 2));
         assert_eq!(report.exit_mismatches, 0);
