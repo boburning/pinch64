@@ -46,13 +46,24 @@ on:
       - "tools/package/qt.py"
       - "tools/package/package_inputs.py"
   workflow_dispatch:
+  # The release workflow builds, checks and keeps a player for one commit.
+  workflow_call:
+    inputs:
+      commit:
+        description: Full commit to build
+        required: true
+        type: string
+      artifact:
+        description: Artifact name for the player and the Qt and ICU sources
+        required: true
+        type: string
 
 permissions:
   contents: read
 
 concurrency:
-  group: qt-player-${{ github.event_name }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
+  group: qt-player-${{ github.event_name }}-${{ (github.event_name == 'workflow_dispatch' || inputs.commit) && github.run_id || github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' && !inputs.commit }}
 
 jobs:
   native-workflow:
@@ -60,7 +71,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
-      QT_CANDIDATE: ${{ github.event_name == 'workflow_dispatch' || github.ref_type == 'tag' }}
+      QT_CANDIDATE: ${{ github.event_name == 'workflow_dispatch' || github.ref_type == 'tag' || inputs.commit != '' }}
       # Qt's open-source online repository build of 6.12.1 for Linux x86-64. Each
       # archive is checked against the SHA-256 below before extraction.
       QT_VERSION: "6.12.1"
@@ -73,6 +84,7 @@ jobs:
           persist-credentials: false
           # The pinned paraLLEl-RDP export (third_party/parallel-rdp-standalone).
           submodules: true
+          ref: ${{ inputs.commit }}
       - name: Restore the Qt archives
         id: qt-cache
         # A cold download is about 190 MB. Only main saves the cache, and every
@@ -177,11 +189,12 @@ jobs:
         env:
           CMAKE_BUILD_PARALLEL_LEVEL: "3"
           CARGO_BUILD_JOBS: "3"
+          COMMIT: ${{ inputs.commit }}
         run: |
           sudo apt-get -o Dir::Etc::SourceList=/etc/apt/sources.list.d/ubuntu.sources \
             -o Dir::Etc::SourceParts=- install --yes -q --no-install-recommends \
             xvfb xauth libx11-xcb1 libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 \
-            libxcb-keysyms1 libxcb-randr0 libxcb-shape0 libxcb-sync1 libxcb-xfixes0
+            libxcb-keysyms1 libxcb-randr0 libxcb-shape0 libxcb-sync1 libxcb-xfixes0 x11-apps
           mkdir -p "$RUNNER_TEMP/qtsrc"
           for m in qtbase qtdeclarative qtsvg; do
             curl --fail --location --silent --show-error --retry 2 -o "$RUNNER_TEMP/qtsrc/$m-everywhere-src-6.12.1.tar.xz" \
@@ -189,7 +202,8 @@ jobs:
           done
           curl --fail --location --silent --show-error --retry 2 -o "$RUNNER_TEMP/qtsrc/icu4c-73_2-src.tgz" \
             https://github.com/unicode-org/icu/releases/download/release-73-2/icu4c-73_2-src.tgz
-          python3 -I -B tools/package/qt.py --sdk "$QT_SDK" --tests --qt-sources "$RUNNER_TEMP/qtsrc" --out "$RUNNER_TEMP/player"
+          python3 -I -B tools/package/qt.py --sdk "$QT_SDK" --revision "${COMMIT:-HEAD}" --tests \
+            --qt-sources "$RUNNER_TEMP/qtsrc" --out "$RUNNER_TEMP/player"
           echo "QT_TEST_DIR=$RUNNER_TEMP/player/build" >> "$GITHUB_ENV"
       - name: Run the native player workflow offscreen
         env:
@@ -205,3 +219,21 @@ jobs:
           unset LD_LIBRARY_PATH QT_PLUGIN_PATH QML_IMPORT_PATH QML2_IMPORT_PATH
           QT_QPA_PLATFORM=xcb xvfb-run -a player/unpacked/bin/pinch64 --help > help.txt
           grep -F -- '--profile' help.txt
+      - name: Boot a guest in the packaged player and check its release files
+        if: env.QT_CANDIDATE == 'true'
+        run: |
+          xvfb-run -a -s "-screen 0 1280x960x24" \
+            python3 -I -B tools/package/check_qt.py "$RUNNER_TEMP"/player/pinch64-qt-*.tar.gz --boot
+      - name: Collect the player and the Qt and ICU sources
+        if: inputs.artifact != ''
+        run: |
+          mkdir "$RUNNER_TEMP/release-qt"
+          cp "$RUNNER_TEMP"/player/pinch64-qt-*.tar.gz "$RUNNER_TEMP"/qtsrc/* "$RUNNER_TEMP/release-qt/"
+      - name: Keep the player and the Qt and ICU sources for the release
+        if: inputs.artifact != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ inputs.artifact }}
+          path: ${{ runner.temp }}/release-qt/*
+          if-no-files-found: error
+          retention-days: 7

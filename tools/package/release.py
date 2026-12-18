@@ -8,8 +8,9 @@ A scheduled or manual run must be on `main` and takes the next preview number,
 such as `v0.1.0-preview.3` after `v0.1.0-preview.2`. A scheduled run is skipped
 when the latest preview of that version already points at the commit.
 
-`assemble` collects the packages built for one commit into a release folder
-and writes SHA256SUMS and the release notes. See README.md.
+`assemble` collects the packages built for one commit into a release folder,
+writes SHA256SUMS and the release notes, and prints the asset names.
+See README.md.
 
 Usage:
   release.py plan --event EVENT --ref REF --commit SHA [--tags FILE]
@@ -26,6 +27,7 @@ import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 REPOSITORY = "https://github.com/boburning/pinch64"
 
 
@@ -95,22 +97,40 @@ def plan(event, ref, commit, version, tags):
 
 
 # The release assets for commit prefix `c12`, in publication order. The source
-# archive is the Linux build's; the Windows one differs only in SOURCE.md.
+# archive is the Linux build's; the Windows one differs only in SOURCE.md. The
+# Qt and ICU source archives are the pinned upstream ones the player's notices
+# cite.
+
+
+def qt_source_names():
+    from qt import ICU_SOURCES, QT_SOURCES
+
+    (version, modules), = QT_SOURCES.items()
+    # One pinned Qt version and one ICU release; a second pin must say which ships.
+    (icu_name, icu_digest), = ICU_SOURCES.values()
+    names = {f"{module}-everywhere-src-{version}.tar.xz": digest for module, digest in modules.items()}
+    names[icu_name] = icu_digest
+    return names
+
+
 def asset_names(c12):
     return [
+        f"pinch64-qt-{c12}-x86_64-unknown-linux-gnu.tar.gz",
+        f"pinch64-qt-{c12}-x86_64-pc-windows-msvc.zip",
         f"pinch64_libretro-{c12}-linux-x86_64.zip",
         f"pinch64_libretro-{c12}-windows-x86_64.zip",
         f"pinch64-{c12}-source.tar.gz",
         f"pinch64_libretro-{c12}-linux-x86_64-symbols.zip",
         f"pinch64_libretro-{c12}-windows-x86_64-symbols.zip",
-    ]
+    ] + list(qt_source_names())
 
 
 def find_assets(c12, inputs):
     """Pick each expected asset from the input folders, the first one found.
 
     The Linux folder must come before the Windows folder so its source
-    archive is chosen.
+    archive is chosen. Qt and ICU source archives must have their pinned
+    digests.
     """
     chosen = {}
     for folder in inputs:
@@ -121,6 +141,9 @@ def find_assets(c12, inputs):
     missing = [name for name in asset_names(c12) if name not in chosen]
     if missing:
         raise Failure("missing release assets: " + ", ".join(missing))
+    for name, digest in qt_source_names().items():
+        if hashlib.sha256(chosen[name].read_bytes()).hexdigest() != digest:
+            raise Failure(f"{name} is not the pinned upstream archive")
     return [chosen[name] for name in asset_names(c12)]
 
 
@@ -137,17 +160,21 @@ def notes(tag, commit):
     return f"""Preview build of Pinch64 at [{c12}]({REPOSITORY}/commit/{commit}) on `main`. Previews passed the automated [release gates]({REPOSITORY}/blob/main/docs/DEVELOPMENT.md#preview-releases), but have no manual testing. Expect missing features and bugs, and keep backups of your saves.
 
 **Packages**
+- `pinch64-qt-{c12}-x86_64-unknown-linux-gnu.tar.gz` and `pinch64-qt-{c12}-x86_64-pc-windows-msvc.zip`: the Pinch64 player for Linux and Windows x86-64. Each archive includes licenses, notices, an SBOM and its Qt libraries; the Windows player includes the Microsoft Visual C++ runtime installer.
 - `pinch64_libretro-{c12}-linux-x86_64.zip` and `pinch64_libretro-{c12}-windows-x86_64.zip`: the libretro core for RetroArch and other frontends. Each archive includes licenses, notices and an SBOM.
 - `pinch64-{c12}-source.tar.gz`: the corresponding source, including vendored crates and the paraLLEl-RDP export.
+- `qt*-everywhere-src-*.tar.xz` and `icu4c-*-src.tgz`: the unmodified Qt and ICU sources of the libraries in the player packages.
 - `*-symbols.zip`: debug symbols for crash reports, matched to each core by build ID or link stamp.
 
 **Use**
+- The player needs a Vulkan 1.1 GPU driver. See the [player guide]({REPOSITORY}/blob/{commit}/tools/package/PLAYER.md) for setup, controls and saves.
 - The core needs a libretro frontend with Vulkan, such as RetroArch, and a Vulkan 1.1 GPU driver. See the [libretro core guide]({REPOSITORY}/blob/{commit}/crates/pinch64-libretro/README.md) for setup, options and limits.
 - Bring your own legally obtained games. Pinch64 needs no BIOS.
 
 **Verify**
 - Download the files into one folder and run `sha256sum -c SHA256SUMS`.
-- To rebuild from source, follow `SOURCE.md` inside the source archive. It gives the Linux command. For Windows, see [the packaging guide]({REPOSITORY}/blob/{commit}/tools/package/README.md). On the same platform and toolchain the packages are byte-identical.
+- To rebuild a core from source, follow `SOURCE.md` inside the source archive. It gives the Linux command. For Windows, see [the packaging guide]({REPOSITORY}/blob/{commit}/tools/package/README.md). On the same platform and toolchain the core packages are byte-identical. The player packages depend on the Qt SDK and compiler and are not checked for identical rebuilds.
+- To use your own Qt libraries with the player, see "Replace the Qt libraries" in `PLAYER.md` inside the player package.
 
 Release tag: `{tag}`.
 """
