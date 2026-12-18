@@ -241,6 +241,68 @@ fn double_scale_doubles_cpu_written_scanout_and_survives_rebuild() {
     }
 }
 
+/// With anti-aliasing on, the VI reads coverage from hidden RDRAM. At 2x,
+/// upstream copies native hidden values into its scaled samples only where
+/// a color or depth word changed. A host change to hidden RDRAM alone must
+/// still reach the 2x scanout: it matches the scanout of a renderer that
+/// reached the same memory through upstream's own refresh, by rewriting
+/// every color word after setting the same hidden values.
+#[test]
+fn double_scale_scanout_follows_hidden_only_changes() {
+    use pinch64_rdp::{RDRAM_BASE_BYTES, RdpDevice, RenderScale};
+
+    // VI_CONTROL AA mode 0: anti-alias and resample, fetching extra lines.
+    const AA_RESAMPLE_FETCH: u32 = 0;
+    let double = || Rdp::scaled(RDRAM_BASE_BYTES, &RdpDevice::Own, RenderScale::Double).unwrap();
+    let mut rdp = double();
+    let len = rdp.hidden_rdram_len();
+    // No coverage bits in every other column.
+    let partial: Vec<u8> = (0..len)
+        .map(|i| if i % 2 == 0 { 0 } else { 0b11 })
+        .collect();
+
+    let mut reference = double();
+    program_vi(&mut reference, TYPE_16 | AA_RESAMPLE_FETCH);
+    reference.set_hidden_rdram(&partial).unwrap();
+    let inverted: Vec<u8> = (0..240 * FB_WIDTH)
+        .flat_map(|pixel| (!pattern(pixel % FB_WIDTH, pixel / FB_WIDTH)).to_be_bytes())
+        .collect();
+    reference
+        .rdram()
+        .unwrap()
+        .write(FB as usize, &inverted)
+        .unwrap();
+    reference.scanout().unwrap();
+    write_pattern(&mut reference, 240);
+    let expected = reference.scanout().unwrap();
+
+    write_pattern(&mut rdp, 240);
+    program_vi(&mut rdp, TYPE_16 | AA_RESAMPLE_FETCH);
+    rdp.set_hidden_rdram(&vec![0b11; len]).unwrap();
+    let full = rdp.scanout().unwrap();
+    // The coverage must change the picture, or this proves nothing.
+    assert_ne!(full.rgba, expected.rgba);
+    rdp.set_hidden_rdram(&partial).unwrap();
+    let scanout = rdp.scanout().unwrap();
+    assert_eq!(
+        (scanout.width, scanout.height),
+        (expected.width, expected.height)
+    );
+    let mismatches = (scanout.rgba.iter())
+        .zip(&expected.rgba)
+        .filter(|(a, b)| a != b)
+        .count();
+    assert_eq!(mismatches, 0);
+
+    // The first host write to a new renderer must follow its initial fill
+    // of the scaled hidden copy (all 3s) rather than be overwritten by it.
+    let mut first = double();
+    write_pattern(&mut first, 240);
+    program_vi(&mut first, TYPE_16 | AA_RESAMPLE_FETCH);
+    first.set_hidden_rdram(&partial).unwrap();
+    assert_eq!(first.scanout().unwrap().rgba, expected.rgba);
+}
+
 #[test]
 fn wide_scanout_refreshes_every_page_even_when_the_range_wraps() {
     use pinch64_rdp::{RDRAM_BASE_BYTES, RDRAM_EXPANDED_BYTES};

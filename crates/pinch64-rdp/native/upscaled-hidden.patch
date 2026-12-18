@@ -1,0 +1,59 @@
+--- a/rdp_device.hpp
++++ b/rdp_device.hpp
+@@ -190,6 +190,10 @@ public:
+ 	void *get_tmem();
+ 
+ 	void set_host_block_imported(bool imported) { renderer.set_host_block_imported(imported); }
++	void refresh_upscaled_hidden_rdram(size_t offset, size_t size)
++	{
++		renderer.refresh_upscaled_hidden_rdram(offset, size);
++	}
+ 	void arm_host_block_after_idle() { renderer.arm_host_block_after_idle(); }
+ 	void invalidate_host_block_retirement() { renderer.invalidate_host_block_retirement(); }
+ 	bool host_block_probe_capable() const { return renderer.host_block_probe_capable(); }
+--- a/rdp_renderer.cpp
++++ b/rdp_renderer.cpp
+@@ -2789,6 +2789,30 @@ const Vulkan::Buffer *Renderer::get_upscaled_hidden_rdram_buffer() const
+ 	return upscaling_multisampled_hidden_rdram.get();
+ }
+ 
++void Renderer::refresh_upscaled_hidden_rdram(VkDeviceSize offset, VkDeviceSize size)
++{
++	if (caps.upscaling <= 1 || !size)
++		return;
++	// The pre-pass copies hidden values into the samples only where a color
++	// or depth word changed, so a host write to hidden RDRAM alone would
++	// never reach them. The caller has waited for the renderer's work.
++	// Submit on the queue of the initial fill of these samples, so the copy
++	// follows it.
++	auto cmd = device->request_command_buffer();
++	cmd->barrier(VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_MEMORY_WRITE_BIT,
++	             VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT);
++	const VkDeviceSize plane = hidden_rdram->get_create_info().size;
++	for (unsigned sample = 0; sample < caps.upscaling * caps.upscaling; sample++)
++		cmd->copy_buffer(*upscaling_multisampled_hidden_rdram, sample * plane + offset, *hidden_rdram, offset, size);
++	cmd->barrier(VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
++	             VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT);
++	// The processor timeline does not track this submission. Wait for it, so
++	// the next host access to hidden RDRAM cannot race the copy.
++	Vulkan::Fence fence;
++	device->submit(cmd, &fence);
++	fence->wait();
++}
++
+ void Renderer::resolve_coherency_host_to_gpu(Vulkan::CommandBuffer &cmd)
+ {
+ 	// Now, ensure that the GPU sees a coherent view of the CPU memory writes up until now.
+--- a/rdp_renderer.hpp
++++ b/rdp_renderer.hpp
+@@ -177,6 +177,10 @@ public:
+ 
+ 	const Vulkan::Buffer *get_upscaled_rdram_buffer() const;
+ 	const Vulkan::Buffer *get_upscaled_hidden_rdram_buffer() const;
++	// Copies native hidden RDRAM bytes the host wrote into every upscaled
++	// sample and returns after the copy completes. Call only with no command
++	// in flight.
++	void refresh_upscaled_hidden_rdram(VkDeviceSize offset, VkDeviceSize size);
+ 
+ 	void lock_command_processing();
+ 	void unlock_command_processing();

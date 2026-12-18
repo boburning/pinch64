@@ -912,6 +912,13 @@ extern "C" int p64_rdp_write_hidden_rdram(p64_rdp *rdp, size_t offset, const uin
 		if (!rdp->processor->end_write_hidden_rdram())
 			return P64_RDP_INTERNAL_ERROR;
 		rdp->host_access = false;
+		// Upstream refreshes the scaled copy only where a color or depth
+		// word changed. Publish hidden-only changes to it as well.
+		if (rdp->scale > 1 && size)
+		{
+			rdp->processor_work_pending = true;
+			rdp->processor->refresh_upscaled_hidden_rdram(offset, size);
+		}
 		return P64_RDP_OK;
 	}
 	catch (...)
