@@ -741,6 +741,9 @@ pub(crate) struct Cartridge {
     /// Effective slots, independent of requested options during a swap.
     pak: [PakChoice; PORTS],
     pending_paks: [Option<PakChoice>; PORTS],
+    /// The next run logs the effective Paks. Load, reset and restore set it,
+    /// because they choose slots without the log line that a change emits.
+    report_paks: bool,
     stick_deadzone: StickDeadZone,
     motors: [Motor; PORTS],
     /// Converts guest PCM to [`CARTRIDGE_SAMPLE_RATE`] (see [`Self::audio`]).
@@ -845,6 +848,7 @@ impl Cartridge {
             busy_at_restore: (0, 0),
             pak,
             pending_paks: [None; PORTS],
+            report_paks: true,
             stick_deadzone: StickDeadZone::Standard,
             removed_after_restore: None,
             motors: [Motor::Off; PORTS],
@@ -970,6 +974,7 @@ impl Cartridge {
         // Only a completed restore supersedes later pre-run memory writes.
         self.started = true;
         self.pending_paks = [None; PORTS];
+        self.report_paks = true;
         self.cadence = Cadence::default();
         self.resampler.reset();
         // The restore rebuilt an attached renderer and its images.
@@ -1106,6 +1111,7 @@ impl Cartridge {
             choices[0] = PakChoice::Transfer;
         }
         self.pending_paks = [None; PORTS];
+        self.report_paks = true;
         self.cadence = Cadence::default();
         // The new boot's audio starts from silence, not the old timeline's tail.
         self.resampler.reset();
@@ -2026,9 +2032,17 @@ pub unsafe extern "C" fn retro_run() {
                 let before = cartridge.pak;
                 let requested = updated_paks.unwrap_or(cartridge.pending_paks);
                 pak_notice = cartridge.change_paks(updated_paks);
+                // After load, reset or restore, report the effective Paks,
+                // including manual ones that those paths do not log.
+                let settled = std::mem::take(&mut cartridge.report_paks);
                 if log.is_some()
-                    && (updated_paks.is_some() || before != cartridge.pak || pak_notice.is_some())
+                    && (settled
+                        || updated_paks.is_some()
+                        || before != cartridge.pak
+                        || pak_notice.is_some())
                 {
+                    // A settled report without an option change has no request.
+                    let requested = (!settled || updated_paks.is_some()).then_some(requested);
                     pak_report = Some((requested, cartridge.pak, cartridge.pending_paks));
                 }
                 // RetroPad already combines the frontend's input devices.
@@ -2138,9 +2152,7 @@ pub unsafe extern "C" fn retro_run() {
         );
     }
     if let Some((requested, active, pending)) = pak_report
-        && let Ok(line) = std::ffi::CString::new(format!(
-            "Pinch64: Paks 1-4 requested {requested:?}, active {active:?}, waiting for SI {pending:?}\n"
-        ))
+        && let Ok(line) = std::ffi::CString::new(pak_line(requested, active, pending))
     {
         log_line(log, sys::retro_log_level::RETRO_LOG_INFO, &line);
     }
@@ -2557,6 +2569,21 @@ pub(crate) fn info_text(message: &str) {
     let log = callbacks().log;
     if let Ok(message) = std::ffi::CString::new(message) {
         log_line(log, sys::retro_log_level::RETRO_LOG_INFO, &message);
+    }
+}
+
+/// The log line for the effective Paks. Without `requested`, it reports the
+/// slots chosen at load, reset or restore.
+fn pak_line(
+    requested: Option<[Option<PakChoice>; PORTS]>,
+    active: [PakChoice; PORTS],
+    pending: [Option<PakChoice>; PORTS],
+) -> String {
+    match requested {
+        Some(requested) => format!(
+            "Pinch64: Paks 1-4 requested {requested:?}, active {active:?}, waiting for SI {pending:?}\n"
+        ),
+        None => format!("Pinch64: Paks 1-4 active {active:?}, waiting for SI {pending:?}\n"),
     }
 }
 
@@ -3529,6 +3556,34 @@ mod tests {
         cart.select_auto_cards([PakRequest::Manual(Memory); PORTS], choices);
         cart.reset(choices);
         assert_eq!(cart.session.controller_pak(), Some(damaged.as_ref()));
+    }
+
+    #[test]
+    fn load_and_reset_report_the_effective_paks_once() {
+        use PakChoice::{Empty, Rumble};
+        let raw = include_bytes!("../../pinch64-core/tests/fixtures/libdragon-ipl3-compat.z64");
+        let session = CartridgeSession::boot(raw.to_vec(), None).unwrap();
+        let choices = [Rumble, Rumble, Empty, Empty];
+        let mut cart = Cartridge::new(session, choices, None, false);
+        assert!(std::mem::take(&mut cart.report_paks));
+        assert!(!cart.report_paks);
+        cart.reset(choices);
+        assert!(std::mem::take(&mut cart.report_paks));
+        cart.started = true;
+        cart.reset([Empty; PORTS]);
+        assert!(cart.report_paks);
+        assert_eq!(
+            pak_line(None, choices, [None; PORTS]),
+            "Pinch64: Paks 1-4 active [Rumble, Rumble, Empty, Empty], waiting for SI [None, None, None, None]\n"
+        );
+        assert_eq!(
+            pak_line(
+                Some([None, Some(Empty), None, None]),
+                [Rumble, Empty, Empty, Empty],
+                [None; PORTS]
+            ),
+            "Pinch64: Paks 1-4 requested [None, Some(Empty), None, None], active [Rumble, Empty, Empty, Empty], waiting for SI [None, None, None, None]\n"
+        );
     }
 
     #[test]
