@@ -36,7 +36,7 @@
 //! The result checks each word of a recorded fetched line whose store PC
 //! lies in the range just before the next segment after that fetch. The
 //! word matches only if replay RDRAM holds it, replay CPU stores wrote all
-//! four of its bytes since they were last placed, and the last of those
+//! four of its bytes after any placement of them, and the last of those
 //! stores ran at the captured store PC. Bytes that
 //! the replay placed, copied or was given without a store don't count, so
 //! a zero word or one in a placed code line can't match by being there

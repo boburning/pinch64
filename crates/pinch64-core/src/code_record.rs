@@ -437,6 +437,22 @@ mod tests {
         }
     }
 
+    #[test]
+    fn forgetting_a_byte_keeps_the_stores_of_the_rest_of_its_word() {
+        let mut observer = observer(0x100);
+        observer.stored(8, PhysicalAddress(0x40), Some(0x40..0x44), &[1, 2, 3, 4]);
+        assert_eq!(observer.last_store(0x40), Some((8, 0x0102_0304)));
+        // A placed byte leaves three stored lanes, so no store explains the
+        // word until a store rewrites that byte.
+        observer.forget_stores(0x41..0x42);
+        assert_eq!(observer.last_store(0x40), None);
+        observer.stored(12, PhysicalAddress(0x41), Some(0x41..0x42), &[9]);
+        assert_eq!(observer.last_store(0x40), Some((12, 0x0109_0304)));
+        // A range past the shadow is ignored.
+        observer.forget_stores(0xfe..0x104);
+        assert_eq!(observer.last_store(0x40), Some((12, 0x0109_0304)));
+    }
+
     fn image() -> CartridgeImage {
         let mut bytes: Vec<u8> = (0..0x1000u32).map(|index| index as u8).collect();
         bytes[..4].copy_from_slice(&CartridgeImage::Z64_SIGNATURE);
