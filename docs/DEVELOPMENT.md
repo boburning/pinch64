@@ -1243,8 +1243,9 @@ exact commit:
 
 **Failure.** A failed gate leaves a red run with a summary and creates no tag.
 Publish creates the tag through the API before it uploads anything, so a tag
-pushed meanwhile stops the run. If the release then fails, the run deletes the
-tag it made. Fix the cause, then run the workflow again or wait for the next
+pushed meanwhile stops the run. If the release then fails or is cancelled, the
+run deletes the tag it made. Only a lost runner can leave that tag behind;
+delete it by hand. Fix the cause, then run the workflow again or wait for the next
 night. A pushed preview tag whose run failed on main's tip still counts as
 the latest preview, so the nightly skips until main moves; delete that tag or
 push the next number.

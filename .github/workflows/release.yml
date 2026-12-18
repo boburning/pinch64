@@ -91,7 +91,8 @@ jobs:
               suite=$(gh api "repos/$REPOSITORY/check-suites/$id" --jq .head_branch)
               [[ $suite == main ]] || continue
               if [[ $conclusion == success ]]; then state=success; return; fi
-              if [[ $status != completed ]]; then state=running; fi
+              if [[ $status != completed ]]; then state=running
+              elif [[ $state == missing ]]; then state=failed; fi
             done <<< "$runs"
           }
           # A run may not have started yet right after a merge.
@@ -175,6 +176,7 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: write
+      issues: read
     steps:
       - name: Check out the release tools
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -220,18 +222,27 @@ jobs:
             gh api "repos/$REPOSITORY/git/refs" -f ref="refs/tags/$TAG" -f sha="$COMMIT" > /dev/null
             created=true
           fi
+          resolves() {
+            # The commits API peels an annotated tag to its commit.
+            gh api "repos/$REPOSITORY/commits/tags/$TAG" --jq .sha
+          }
+          # Remove the tag this run made when the step ends early for any
+          # reason, cancellation included, unless someone has moved it since.
           cleanup() {
             if [[ ${created:-} == true ]]; then
-              gh api -X DELETE "repos/$REPOSITORY/git/refs/tags/$TAG" || true
+              if [[ $(resolves || true) == "$COMMIT" ]]; then
+                gh api -X DELETE "repos/$REPOSITORY/git/refs/tags/$TAG" || true
+              fi
               echo "::error::The release of $TAG failed; its tag was removed and nothing was published."
             fi
           }
-          trap cleanup ERR
-          # The commits API peels an annotated tag to its commit.
-          tagged=$(gh api "repos/$REPOSITORY/commits/refs/tags/$TAG" --jq .sha)
+          trap cleanup EXIT
+          trap 'exit 1' INT TERM
+          tagged=$(resolves)
           if [[ $tagged != "$COMMIT" ]]; then
+            created=false
             echo "::error::Tag $TAG points at $tagged, not $COMMIT. Nothing was published."
-            false
+            exit 1
           fi
           prerelease=()
           # A version with a suffix, such as -preview.3, is a pre-release.
@@ -239,4 +250,9 @@ jobs:
           gh release create "$TAG" --repo "$REPOSITORY" --verify-tag "${prerelease[@]}" \
             --title "Pinch64 $TAG" --notes-file NOTES.md "${assets[@]}"
           created=false
+          tagged=$(resolves)
+          if [[ $tagged != "$COMMIT" ]]; then
+            echo "::error::Tag $TAG moved to $tagged during the upload. Check the published release."
+            exit 1
+          fi
           echo "Published [$TAG](https://github.com/$REPOSITORY/releases/tag/$TAG) from \`$COMMIT\`." >> "$GITHUB_STEP_SUMMARY"
