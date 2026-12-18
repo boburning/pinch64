@@ -368,6 +368,14 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         options.format.startup_failure(StartupStage::Input);
         return Err("--cpu-interval request count must be less than --fields".into());
     }
+    if options
+        .paks
+        .last_change()
+        .is_some_and(|n| n >= options.fields)
+    {
+        options.format.startup_failure(StartupStage::Input);
+        return Err("--pak-change request numbers must be less than --fields".into());
+    }
     if options.roundtrip_after.is_some_and(|n| n >= options.fields) {
         options.format.startup_failure(StartupStage::Input);
         return Err("--roundtrip-after must be less than --fields".into());
@@ -920,7 +928,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             ));
         }
     }
-    problems.extend(paks::pending(&planned_changes));
+    problems.extend(paks::pending(&planned_changes, fields.len() as u32));
     let exported = options.paks.export(&session, &mut problems);
     let paks = paks::reports(&session, initial_paks, exported, &motors);
     match options.format {

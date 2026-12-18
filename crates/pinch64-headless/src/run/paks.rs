@@ -33,10 +33,12 @@ pub struct PakOptions {
     /// FILE inserts a copy of an existing 32 KiB Controller Pak. Inserting
     /// needs an empty slot, so a swap is a removal and a later insertion.
     /// While the guest has serial work in flight a change waits for the
-    /// next request, as a hand would, and a port's later changes wait
-    /// behind it. Repeatable. Each change reports the request it took
-    /// effect before; one still waiting at the end, or refused, fails the
-    /// run. Excludes --pak-out for a changed port.
+    /// next request, as a hand would, and the port's later changes move
+    /// back by the same delay. Repeatable; N must be less than --fields.
+    /// Write a card named `none` or `rumble` as `./none` or `./rumble`.
+    /// Each change reports the request it took effect before; a refused
+    /// change, or one not made by the end, fails the run. Excludes
+    /// --pak-out for a changed port.
     #[arg(long, value_name = "N:PORT=none|rumble|FILE", value_parser = pak_change)]
     pak_change: Vec<PlannedChange>,
 }
@@ -77,6 +79,7 @@ fn pak_change(text: &str) -> Result<PlannedChange, String> {
 
 /// A change with its card loaded, ready to apply.
 pub struct Change {
+    planned: u32,
     before: u32,
     done: bool,
     port: usize,
@@ -95,7 +98,7 @@ pub struct ChangeReport {
     pub inserted_sha256: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub removed_sha256: Option<String>,
-    pub outcome: String,
+    pub outcome: &'static str,
 }
 
 fn port_file(text: &str) -> Result<(usize, PathBuf), String> {
@@ -182,6 +185,7 @@ impl PakOptions {
                 };
                 Ok(Change {
                     done: false,
+                    planned: planned.before,
                     before: planned.before,
                     port: planned.port,
                     card,
@@ -191,6 +195,11 @@ impl PakOptions {
             .collect::<Result<Vec<_>, String>>()?;
         changes.sort_by_key(|change| change.before);
         Ok(changes)
+    }
+
+    /// The latest request a change names, to check against --fields.
+    pub fn last_change(&self) -> Option<u32> {
+        self.pak_change.iter().map(|change| change.before).max()
     }
 
     pub fn read(&self) -> Result<[Option<Accessory>; 4], String> {
@@ -232,7 +241,8 @@ impl PakOptions {
     ) -> [Option<bool>; 4] {
         let mut written = [None; 4];
         for (port, path) in &self.pak_out {
-            // Mounts cannot change during replay, even on a scripted disconnect.
+            // `changes` refuses --pak-out for a port with a --pak-change, so
+            // this card was mounted at boot and is still in the slot.
             let bytes = card(session, *port).expect("validated Controller Pak");
             let result = pinch64_host::create_owned_state(path, bytes);
             written[*port] = Some(result.is_ok());
@@ -256,26 +266,41 @@ fn read_card(path: &Path) -> Result<Box<[u8; CONTROLLER_PAK_BYTES]>, String> {
         .map_err(|_| format!("{}: expected a 32 KiB Controller Pak", path.display()))
 }
 
-/// Apply the pending changes due before request `index`, in order, until
-/// one is busy; that port's later changes then wait with it. A card
-/// inserted into a port that held none becomes that port's initial card
-/// for the report.
+fn outcome(error: pinch64_host::PakChangeError) -> &'static str {
+    use pinch64_host::PakChangeError::*;
+    match error {
+        InvalidPort => "invalid_port",
+        Unavailable => "unavailable",
+        Busy => "busy",
+        Occupied => "occupied",
+        Empty => "empty",
+        TransferPak => "transfer_pak",
+    }
+}
+
+/// Apply the pending changes due before request `index`, in order. A port
+/// makes at most one change per request. When a change is busy, it waits
+/// for the next request and the port's later changes move back by the same
+/// delay, keeping the requested spacing. After a refusal the port's later
+/// changes are skipped. A card inserted into a port that held no card
+/// becomes that port's initial card for the report.
 pub fn apply(
     session: &mut CartridgeSession,
     changes: &mut [Change],
     index: u32,
     initial: &mut [Option<Pak>; 4],
 ) -> Vec<ChangeReport> {
-    let mut waiting = [false; 4];
+    let mut acted = [false; 4];
     let mut reports = Vec::new();
-    for change in changes
-        .iter_mut()
-        .filter(|change| !change.done && change.before <= index)
-    {
-        if waiting[change.port] {
+    for at in 0..changes.len() {
+        let change = &changes[at];
+        if change.done || change.before > index || acted[change.port] {
             continue;
         }
+        acted[change.port] = true;
+        let port = change.port;
         let report = {
+            let change = &mut changes[at];
             let (name, request) = match (&change.card, change.rumble) {
                 (Some(card), _) => (
                     "controller",
@@ -286,12 +311,14 @@ pub fn apply(
             };
             let inserted_sha256 = change.card.as_deref().map(|card| sha256_hex(card));
             let (outcome, removed_sha256) = match session.change_pak(change.port, request) {
-                Ok(removed) => ("done".to_owned(), removed.map(|card| sha256_hex(&card[..]))),
+                Ok(removed) => ("done", removed.map(|card| sha256_hex(&card[..]))),
                 Err(pinch64_host::PakChangeError::Busy) => {
-                    waiting[change.port] = true;
+                    for later in changes[at..].iter_mut().filter(|c| c.port == port) {
+                        later.before += 1;
+                    }
                     continue;
                 }
-                Err(error) => (format!("{error:?}").to_lowercase(), None),
+                Err(error) => (outcome(error), None),
             };
             change.done = true;
             if outcome == "done"
@@ -301,7 +328,7 @@ pub fn apply(
                 initial[change.port] = Some(Pak::Controller(sha256.clone()));
             }
             ChangeReport {
-                planned: change.before,
+                planned: change.planned,
                 request: index,
                 port: change.port + 1,
                 change: name,
@@ -310,25 +337,43 @@ pub fn apply(
                 outcome,
             }
         };
-        if report.outcome != "done" {
-            // Keep this request's later changes for the port from running
-            // after a refusal; the refusal fails the run.
-            waiting[change.port] = true;
-        }
+        let refused = report.outcome != "done";
         reports.push(report);
+        if refused {
+            for later in changes[at..]
+                .iter_mut()
+                .filter(|c| c.port == port && !c.done)
+            {
+                later.done = true;
+                reports.push(ChangeReport {
+                    planned: later.planned,
+                    request: index,
+                    port: port + 1,
+                    change: "skipped",
+                    inserted_sha256: None,
+                    removed_sha256: None,
+                    outcome: "skipped after a refusal",
+                });
+            }
+        }
     }
     reports
 }
 
-/// Changes that never took effect, for the run's problems.
-pub fn pending(changes: &[Change]) -> impl Iterator<Item = String> + '_ {
-    changes.iter().filter(|change| !change.done).map(|change| {
-        format!(
-            "--pak-change {}:{}: still waiting for the guest's serial work at the end of the run",
-            change.before,
-            change.port + 1
-        )
-    })
+/// Changes that never took effect, for the run's problems, after `ran`
+/// requests.
+pub fn pending(changes: &[Change], ran: u32) -> impl Iterator<Item = String> + '_ {
+    changes
+        .iter()
+        .filter(|change| !change.done)
+        .map(move |change| {
+            let why = if change.before < ran {
+                "still waiting for the guest's serial work when the run ended"
+            } else {
+                "not reached before the run ended"
+            };
+            format!("--pak-change {}:{}: {why}", change.planned, change.port + 1)
+        })
 }
 
 fn card(session: &CartridgeSession, port: usize) -> Option<&[u8; CONTROLLER_PAK_BYTES]> {

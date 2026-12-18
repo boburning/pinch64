@@ -3886,6 +3886,13 @@ fn a_pak_change_swaps_the_slot_between_requests_and_reports_each_step() {
     assert!(report.get("pak_changes").is_none(), "{report}");
     assert_eq!(report["paks"][0]["kind"], "rumble");
 
+    // A change past the last request is refused before the run.
+    assert_startup_error(
+        &rom,
+        &["--fields", "2", "--rumble-pak", "--pak-change", "2:1=none"],
+        "input",
+    );
+
     // A changed port cannot also export its card.
     let out = scratch.0.join("out.pak");
     let out_arg = format!("1={}", out.display());
