@@ -945,6 +945,11 @@ impl Machine {
         self.cop0 = snapshot.cop0;
         self.icache.clone_from(&snapshot.icache);
         self.dcache.clone_from(&snapshot.dcache);
+        if let Some(observer) = self.code_observer.as_mut() {
+            let same_image = self.cartridge.as_deref().map(CartridgeImage::sha256)
+                == snapshot.cartridge.as_deref().map(CartridgeImage::sha256);
+            observer.rebase(snapshot.ram.len(), same_image);
+        }
         self.cartridge.clone_from(&snapshot.cartridge);
         self.cartridge_save.clone_from(&snapshot.cartridge_save);
         // Only the board's RAM is guest state. Restore leaves the emitted
@@ -967,9 +972,6 @@ impl Machine {
         self.cartridge_ai.clone_from(&snapshot.cartridge_ai);
         if let Some(observer) = self.ai_observer.as_mut() {
             observer.rebase(self.cartridge_ai.as_ref());
-        }
-        if let Some(observer) = self.code_observer.as_mut() {
-            observer.rebase(snapshot.ram.len());
         }
         self.vi.clone_from(&snapshot.vi);
         self.mi = snapshot.mi;

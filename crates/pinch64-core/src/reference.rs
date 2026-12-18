@@ -200,18 +200,9 @@ impl Machine {
             // A DMEM transaction in progress precedes interrupt delivery
             // and every new instruction, including native and idle entry.
             if let Some(read) = self.cpu_stall.and_then(|stall| stall.dmem_read) {
-                let held_pc = self.cpu.pc.0;
                 match self.service_dmem_read::<INTEGER_IR>(read) {
                     Ok(Step::Waiting) => {}
                     Ok(Step::Retired { used_ir }) => {
-                        if tracking_stores
-                            && let Some(capture) = self
-                                .code_observer
-                                .as_mut()
-                                .and_then(|observer| observer.capture.as_mut())
-                        {
-                            capture.retired(held_pc);
-                        }
                         retired += 1;
                         ir_retired += u64::from(used_ir);
                     }
@@ -377,21 +368,9 @@ impl Machine {
                 continue;
             }
             let prior_slot = self.cpu.delay_slot;
-            let stepped_pc = self.cpu.pc.0;
-            if tracking_stores {
-                self.observe_step();
-            }
             match self.step::<INTEGER_IR, false>(None) {
                 Ok(Step::Waiting) => continue,
                 Ok(Step::Retired { used_ir }) => {
-                    if tracking_stores
-                        && let Some(capture) = self
-                            .code_observer
-                            .as_mut()
-                            .and_then(|observer| observer.capture.as_mut())
-                    {
-                        capture.retired(stepped_pc);
-                    }
                     retired += 1;
                     ir_retired += u64::from(used_ir);
                     #[cfg(feature = "native-cpu")]
@@ -517,6 +496,11 @@ impl Machine {
         &mut self,
         read: Option<cpu_stall::DmemRead>,
     ) -> Result<Step, ExecutionExit> {
+        // A held load also comes through here on its grant tick. After
+        // a restore that can be the first step on the new path.
+        if !DRAW_PENDING && self.code_observer.is_some() {
+            self.observe_step();
+        }
         self.stall_accrued = 0;
         let time = self
             .cpu
@@ -727,6 +711,9 @@ impl Machine {
         self.cpu.time = time;
         if DRAW_PENDING || !self.rdp_output_pending() {
             self.advance_tick(time, true);
+        }
+        if !DRAW_PENDING && let Some(observer) = &mut self.code_observer {
+            observer.retired(pc.0, instruction);
         }
         Ok(Step::Retired { used_ir })
     }

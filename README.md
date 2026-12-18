@@ -18,6 +18,7 @@ remain active work.
 
 | What you want to do | Start here |
 | --- | --- |
+| Run a downloaded standalone player | Follow `PLAYER.md` in the extracted archive. The [player guide](tools/package/PLAYER.md) covers first launch, save backups and startup problems. |
 | Build the standalone player | [Qt player setup and controls](frontend/qt/README.md) |
 | Exercise the libretro core | [Libretro guide](crates/pinch64-libretro/README.md) |
 | Run a small public diagnostic | [Headless setup](docs/DEVELOPMENT.md#bootstrap-and-build-inputs) |

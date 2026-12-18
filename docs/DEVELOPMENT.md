@@ -1203,6 +1203,12 @@ record, link the declared platform and version support, where to report issues
 or vulnerabilities, and the recovery route. Route ordinary regressions to the
 existing package and preserve evidence and responsibility during handoff.
 
+The approved [release-channel roadmap](IMPLEMENTATION_PLAN.md#release-channels-and-updates)
+keeps development on `main` and uses versioned release branches when needed for
+stabilization or supported maintenance. Its Stable and updater stages remain
+implementation work. Use the current preview procedure below until the
+applicable branch checks, tag support and release qualification are delivered.
+
 ### Preview releases
 
 `.github/workflows/release.yml` publishes the Qt player and the libretro cores

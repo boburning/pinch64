@@ -2995,6 +2995,141 @@ fn poll_input_follows_reads_and_keeps_the_failed_request() {
 }
 
 #[test]
+fn a_recorded_trace_verifies_and_reports_the_first_changed_input() {
+    let scratch = Scratch::new("verify-trace");
+    let rom_bytes = controller_image();
+    let rom = scratch.file("poll.z64", &rom_bytes);
+    let script = |field_2: &str| {
+        format!(
+            "program {}\nstart boot\n0 0x1000 0 0\n1 port 3 0x8000 5 -7\n2 {field_2}\nend 4\n",
+            sha256_hex(&rom_bytes)
+        )
+    };
+    let recorded = scratch.file("recorded.script", script("0x8000 -2 9").as_bytes());
+    let args = |input: &Path| {
+        vec![
+            "--fields".to_owned(),
+            "4".to_owned(),
+            "--input".to_owned(),
+            input.to_str().unwrap().to_owned(),
+        ]
+    };
+    fn strs(args: &[String]) -> Vec<&str> {
+        args.iter().map(String::as_str).collect()
+    }
+    let recording = args(&recorded);
+    let (output, json) = run_json(
+        &rom,
+        &[strs(&recording).as_slice(), &["--replay-trace"]].concat(),
+    );
+    assert!(output.status.success(), "{json}");
+    let lines: Vec<String> = json["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|field| field["replay_trace"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(lines.len(), 4);
+    let trace = scratch.file("run.trace", (lines.join("\n") + "\n").as_bytes());
+    let verify = |input: &Path, trace: &Path, extra: &[&str]| {
+        let args = args(input);
+        run_json(
+            &rom,
+            &[
+                strs(&args).as_slice(),
+                &["--verify-trace", trace.to_str().unwrap()],
+                extra,
+            ]
+            .concat(),
+        )
+    };
+
+    // The same recording matches every request, also across a restore.
+    for extra in [&[][..], &["--roundtrip-after", "2"]] {
+        let (output, json) = verify(&recorded, &trace, extra);
+        assert!(output.status.success(), "{json}");
+        assert_eq!(
+            json["verify_trace"],
+            serde_json::json!({"result": "complete", "requests": 4, "matched": 4, "divergence": null})
+        );
+        // Verification alone does not add trace lines to the report.
+        assert!(json["fields"][0].get("replay_trace").is_none());
+    }
+
+    // Another button in request 2 changes the polled reply, so the state
+    // digest differs there first and the run stops after that request.
+    let changed = scratch.file("changed.script", script("0x4000 -2 9").as_bytes());
+    let (output, json) = verify(&changed, &trace, &[]);
+    assert_eq!(output.status.code(), Some(1), "{json}");
+    let report = &json["verify_trace"];
+    assert_eq!(report["result"], "diverged");
+    assert_eq!(report["matched"], 2);
+    assert_eq!(report["divergence"]["request"], 2);
+    assert_eq!(
+        report["divergence"]["columns"],
+        serde_json::json!(["state"])
+    );
+    assert_eq!(report["divergence"]["expected"], lines[2].as_str());
+    assert_eq!(json["fields"].as_array().unwrap().len(), 3);
+    assert!(String::from_utf8_lossy(&output.stderr).contains("request 2 differs in state"));
+
+    // The text report names the same request and both lines.
+    let text = pinch64(
+        &[
+            ["cartridge", "run"].as_slice(),
+            strs(&args(&changed)).as_slice(),
+            &[
+                "--verify-trace",
+                trace.to_str().unwrap(),
+                rom.to_str().unwrap(),
+            ],
+        ]
+        .concat(),
+    );
+    let stdout = String::from_utf8(text.stdout).unwrap();
+    assert!(
+        stdout.contains("Verify diverged 2 of 4 requests matched"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains(&format!("Verify expected {}", lines[2])),
+        "{stdout}"
+    );
+
+    // A trace that does not hold exactly the requested fields, in order and
+    // in the trace format, is refused before boot.
+    let renumbered = lines[1].replacen('1', "5", 1);
+    for (name, bad) in [
+        ("short", lines[..3].join("\n")),
+        (
+            "long",
+            [lines.clone(), vec![lines[3].replacen('3', "4", 1)]]
+                .concat()
+                .join("\n"),
+        ),
+        (
+            "order",
+            [&lines[0], &renumbered, &lines[2], &lines[3]]
+                .map(String::as_str)
+                .join("\n"),
+        ),
+        ("format", lines.join("\n").replace(" - ", " ? ")),
+    ] {
+        let bad = scratch.file(&format!("{name}.trace"), bad.as_bytes());
+        let args = args(&recorded);
+        assert_startup_error(
+            &rom,
+            &[
+                strs(&args).as_slice(),
+                &["--verify-trace", bad.to_str().unwrap()],
+            ]
+            .concat(),
+            "input",
+        );
+    }
+}
+
+#[test]
 fn an_input_script_drives_controllers_per_field() {
     let scratch = Scratch::new("input");
     let rom_bytes = controller_image();
@@ -4386,6 +4521,98 @@ fn code_replay_needs_a_store_even_when_the_word_is_zero() {
     // Starting replay at SC leaves LLBit clear. Both runs retire SC, but
     // only the replay including LL writes the slot. The guest is unchanged.
     assert_eq!(capture(ll, 1), capture(sc, 0));
+}
+
+#[test]
+fn code_replay_needs_fresh_stores_to_verify_a_restored_line() {
+    let scratch = Scratch::new("replay-restored-line");
+    let mut code = video();
+    code.extend(store(0x18, 127)); // short fields
+    code.extend([
+        0x3c08_8000,
+        0x3508_0000 | BUILT, // t0 = KSEG0 BUILT
+        0x3c0b_1000,
+        0x356b_ffff, // t3 = idle branch
+        0x1000_0010, // first run the store in the branch slot below
+        0,
+        0x3c0a_0001, // wait past the first field and the restore
+        0x254a_ffff,
+        0x1540_fffe,
+        0,
+    ]);
+    let ll = 0x8000_0000 | (SEGMENT + 4 * code.len() as u32);
+    code.extend([
+        0xc109_0004, // ll t1, 4(t0)
+        0xe109_0004, // sc t1, 4(t0)
+        0xad0b_0000, // idle branch
+    ]);
+    code.extend((8u32..32).step_by(4).map(|offset| 0xad00_0000 | offset));
+    code.extend([
+        0x1000_0003, // publish the line and jump to it
+        0,
+        0x1000_fff0, // back to the countdown
+        0xad00_0004, // sw zero, 4(t0) before restore
+    ]);
+    let end = 0x8000_0000 | (SEGMENT + 4 * code.len() as u32);
+    code.extend([
+        0xad09_0020, // save the SC result just past the line
+        0xbd19_0000,
+        0xbd19_0010,
+        0xbd19_0020,
+        0x0100_0008,
+        0,
+    ]);
+    let rom = scratch.file("line.z64", &image(&code, &[]));
+    let capture = |start, matched: u32| {
+        let record = scratch.0.join(format!("{start:x}.jsonl"));
+        let out = scratch.0.join(format!("{start:x}.json"));
+        let (output, mut json) = run_json(
+            &rom,
+            &[
+                "--fields",
+                "2",
+                "--roundtrip-after",
+                "1",
+                "--memory",
+                &format!("0x{BUILT:x}:36"),
+                "--code-record",
+                record.to_str().unwrap(),
+                "--code-stores",
+                "--code-replay",
+                &format!("{start:x}:{end:x}"),
+                "--code-replay-out",
+                out.to_str().unwrap(),
+            ],
+        );
+        assert!(output.status.success(), "{json}");
+        assert_eq!(json["roundtrip"]["status"], "restored");
+        let replay = json["code_replay"].take();
+        assert_eq!(replay["segments"], 2);
+        assert_eq!(replay["captured_steps"], (end - start) / 4);
+        assert_eq!(replay["replayed_steps"], replay["captured_steps"]);
+        for key in ["register_mismatches", "exit_mismatches", "dropped"] {
+            assert_eq!(replay[key], 0, "{replay}");
+        }
+        // The guest published the idle loop and SC returned one.
+        let mut expected = [0_u8; 36];
+        expected[..4].copy_from_slice(&IDLE[0].to_be_bytes());
+        expected[35] = 1;
+        assert_eq!(json["memory"][0]["sha256"], sha256_hex(&expected));
+        assert_eq!(replay["external_bytes"], if start == ll { 4 } else { 0 });
+        assert_eq!(replay["words_checked"], 8);
+        assert_eq!(replay["words_matched"], matched);
+        let exported: Value = serde_json::from_slice(&std::fs::read(out).unwrap()).unwrap();
+        let lines = exported["lines"].as_array().unwrap();
+        let listed = lines.iter().any(|l| hex_u32(&l["physical"]) == BUILT);
+        assert_eq!(listed, matched == 8);
+        assert_eq!(
+            json["code_replay_out"].take()["replay_versions"],
+            u32::from(listed)
+        );
+        (json, std::fs::read(record).unwrap())
+    };
+    // Replaying SC without LL cannot use the earlier store as evidence.
+    assert_eq!(capture(ll, 8), capture(ll + 4, 7));
 }
 
 #[test]

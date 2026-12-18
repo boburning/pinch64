@@ -1035,11 +1035,29 @@ differ if code enables caching. Placed code, PI buffers and external bytes
 clear store evidence for the bytes they supply. Only inputs applied before
 the check affect it. For example, a capture starting at SC can omit the LL
 that made the store succeed. Its replay may retire SC without writing
-anything. Compare against a capture that includes LL. The output alone
-cannot establish the exact writer PC or store sequence. Replay continues
-past a mismatch with captured values, so require both mismatch counts to be
-0 and the step counts to agree. A replay with `dropped` capture or record
-entries is not attempted. The range must be KSEG0 code that needs no FPU,
+anything. Compare against a capture that includes LL.
+
+A restore ends the current segment. Replay checks earlier fills on their
+own path, even if guest ticks repeat. It starts again with a fresh machine.
+Earlier stores and reservations cannot establish a match for a newly
+recorded word. Even an exact round trip may therefore reduce coverage.
+A pending load from SP memory counts once when it retires. The first
+segment on the new path supplies its entry registers and any pending branch.
+
+On each path replay places the first recorded fills overlapping the range,
+then the first instruction retired at each PC. A cached or pending word
+can retire without a new fill. Each segment also compares a digest of its
+ordered retired PCs and instruction words. If data placed over code makes
+replay run a different instruction, the segment counts toward
+`exit_mismatches` even when the final PC and output agree.
+
+The output alone cannot establish the writer PC or store sequence.
+Replay continues past a mismatch with captured values, so require both
+mismatch counts to be 0 and the step counts to agree. Any `dropped`
+capture or record entries prevent replay, even after a record drain.
+Replay checks only undrained fills since capture began. Restoring a
+different cartridge cancels capture.
+The range must be KSEG0 code that needs no FPU,
 TLB or device other than SP memory byte, halfword and word loads, and the
 capture must start before the range first runs. A segment that accesses an
 SP register or stores to SP memory counts as an exit mismatch.
@@ -1151,9 +1169,27 @@ requests, compare only through that first halt. For a 30-request
 recording with no accessories and 4 MiB, for example:
 
 ```sh
+pinch64 cartridge run --fields 30 --input play.script --render \
+  --verify-trace desktop.trace --format json IMAGE.z64 > verify.json
+```
+
+`--verify-trace TRACE` reads the whole trace before boot and refuses one
+that is not exactly requests 0 to `--fields - 1` in the trace format. After
+each request it compares that request's row with the recorded one. It
+stops at the first row that differs. JSON `verify_trace` (text lines
+`Verify`) gives `result`, `requests` and `matched`. `complete` means every
+request matched. `diverged` names the `request`, the differing `columns`
+(`state`, `video`, `audio`) and both rows. `stopped` means the run ended
+first, for example at a halt. Only `complete` succeeds. Changing one input
+in the script makes the state column diverge at that request, as the
+`a_recorded_trace_verifies_and_reports_the_first_changed_input` test in
+`tests/cartridge_run.rs` checks. A recording made by `--replay-trace`
+verifies the same way:
+
+```sh
 pinch64 cartridge run --fields 30 --input play.script --render --replay-trace \
   --format json IMAGE.z64 > replay.json
-jq -r '.fields[].replay_trace' replay.json | diff -u desktop.trace -
+jq -r '.fields[].replay_trace' replay.json > replay.trace
 ```
 
 Each requested trace row follows the [desktop trace format](../crates/pinch64-desktop/README.md#replay-and-restore-m1-05).
@@ -1171,11 +1207,8 @@ To exercise the session codec at a specific boundary, add
 example, replay the 30 requests above with a restore after request 12.
 
 ```sh
-pinch64 cartridge run --fields 30 --input play.script --render --replay-trace \
-  --roundtrip-after 12 --format json IMAGE.z64 > restored.json
-jq -e '.roundtrip.status == "restored" and .halt == null and (.fields | length) == 30' restored.json
-jq -r '.fields[].replay_trace' replay.json > uninterrupted.trace
-jq -r '.fields[].replay_trace' restored.json | diff -u uninterrupted.trace -
+pinch64 cartridge run --fields 30 --input play.script --render \
+  --roundtrip-after 12 --verify-trace replay.trace IMAGE.z64
 ```
 
 Choose `1 <= N < --fields`. Immediately before request N+1, the runner
