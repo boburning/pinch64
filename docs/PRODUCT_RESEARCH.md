@@ -154,15 +154,23 @@ establish durable directory metadata or permission to clear pending progress.
 
 ## Distribution and launcher contracts
 
-| Channel | Sequence and evidence |
-| --- | --- |
-| Windows | Prefer a verified portable ZIP on canonical GitHub Releases for the first qualified Windows build. Record executable name, architecture and save/config locations. Add an installer and WinGet when an install/uninstall/update path and maintenance owner exist. Windows platform signing and SmartScreen reputation are distinct. [RMG distribution](https://github.com/Rosalie241/RMG/releases/tag/v0.9.1) · [WinGet publishing](https://learn.microsoft.com/en-us/windows/package-manager/package/) · [Microsoft reputation guidance](https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/smartscreen-reputation) |
-| Linux and handheld | Qualify one Linux format first. A portable archive has a support/libraries floor. A Flatpak needs portal/device/runtime testing and an explicit filesystem and update story. AppImage gives a portable artifact with its own desktop/runtime considerations. RMG users report confusing storage differences across formats. Consider Flatpak before a Deck/EmuDeck integration if the real demand and host qualification favor it. [RMG #521](https://github.com/Rosalie241/RMG/issues/521) · [Gopher64 Flatpak manifest](https://github.com/flathub/io.github.gopher64.gopher64/blob/master/io.github.gopher64.gopher64.yaml) · [Flatpak permissions](https://docs.flatpak.org/en/latest/sandbox-permissions.html) |
-| Android | M4-05 qualifies native lifecycle, storage, input, audio, thermal and renderer behavior separately. Confirm package/ELF alignment and runtime operation at the claimed page sizes, install/update from the actual signed channel, and record key recovery. Direct APK, Play and F-Droid have different signing, verified developer and rebuild obligations. Select the channel once demand, maintenance and qualification warrant it. [Android signing](https://developer.android.com/studio/publish/app-signing) · [16 KB pages](https://developer.android.com/guide/practices/page-sizes) · [Developer verification](https://developer.android.com/developer-verification) · [F-Droid reproducible builds](https://f-droid.org/docs/Reproducible_Builds/) |
-| libretro | Qualify accepted content, frontend device and save formats, ABI and graphics negotiation in a real supported frontend. Then consider core-info and buildbot recipes within independently tested platform targets. [Core-info example](https://github.com/libretro/libretro-core-info/blob/master/mupen64plus_next_libretro.info) · [Build recipes](https://github.com/libretro/libretro-super/tree/master/recipes) |
-| macOS and other packages | Keep macOS an expansion target until native requirements are covered, including architecture, executable memory, GPU dependencies and signing/notarization. Homebrew casks and native Linux packages can follow an established downstream maintainer. [Apple notarization](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution) · [Homebrew Cask criteria](https://docs.brew.sh/Acceptable-Casks) |
+The [M5-05 package plan](IMPLEMENTATION_PLAN.md#package-and-updater-qualification)
+owns the December 18 delivery sequence under the [zero-spending constraint](../CONTRIBUTING.md#files-privacy-costs-and-license).
+Formats and engines below are candidates until the actual delivered path passes.
 
-GitHub Releases, at the reviewed date, had no Pinch64 artifacts. Document an
+| Route | Sequence and evidence |
+| --- | --- |
+| Windows | Prove the portable bundle's update path before evaluating an installer from the same engine. WinGet can follow with a maintenance owner. Platform signing, SmartScreen reputation and update authentication are distinct; a free certificate program is conditional. [RMG distribution](https://github.com/Rosalie241/RMG/releases/tag/v0.9.1) · [WinGet publishing](https://learn.microsoft.com/en-us/windows/package-manager/package/) · [Microsoft reputation guidance](https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/smartscreen-reputation) · [SignPath conditions](https://signpath.org/terms) |
+| Linux and handheld | Evaluate AppImage as the single direct route while retaining the existing tarball until qualification. Consider Flathub Stable later with portal/device/runtime checks and an update owner. Its current new-app rules require Stable acceptance first and exclude nightly snapshots; another emulator's repository is not proof of eligibility. Deck/EmuDeck support remains separately qualified. [AppImage updates](https://docs.appimage.org/packaging-guide/optional/updates.html) · [Flathub requirements](https://docs.flathub.org/docs/for-app-authors/requirements) · [RMG storage report](https://github.com/Rosalie241/RMG/issues/521) · [Flatpak permissions](https://docs.flatpak.org/en/latest/sandbox-permissions.html) |
+| Android | Direct release-signed APKs are the baseline after M4-05 qualifies native lifecycle, storage, input, audio, thermal and renderer behavior. Preserve signing identity and version ordering; verify package/ELF alignment and operation at claimed page sizes. Additional distributors require their own free publication, verification, signing/rebuild and migration assessment. [Android signing](https://developer.android.com/studio/publish/app-signing) · [16 KB pages](https://developer.android.com/guide/practices/page-sizes) · [Developer verification](https://developer.android.com/developer-verification) · [F-Droid reproducible builds](https://f-droid.org/docs/Reproducible_Builds/) |
+| libretro | Qualify accepted content, frontend device and save formats, ABI and graphics negotiation in a real supported frontend. Then consider core-info and buildbot recipes within independently tested platform targets. [Core-info example](https://github.com/libretro/libretro-core-info/blob/master/mupen64plus_next_libretro.info) · [Build recipes](https://github.com/libretro/libretro-super/tree/master/recipes) |
+| macOS and other packages | Keep Apple Silicon a feasibility target until actual generated-code/JIT, GPU, lifecycle and no-fee app/update behavior qualify. Developer ID/notarization is not a paid prerequisite. Explicit first-launch OS approval may be necessary. Intel/Universal builds and Homebrew casks need separate justification and maintenance. [Apple launch guidance](https://support.apple.com/en-us/102445) · [JIT entitlement](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.security.cs.allow-jit) · [Homebrew Cask criteria](https://docs.brew.sh/Acceptable-Casks) |
+
+The December 18 [preview.4 release](https://github.com/boburning/pinch64/releases/tag/v0.1.0-preview.4)
+includes Windows/Linux Qt player archives and separate libretro artifacts;
+Mac/Android packages and an in-app updater remain future work. The
+[release procedure](DEVELOPMENT.md#preview-releases) owns current publication.
+Document an
 artifact's exact source, lockfiles, feature flags, target, native components,
 build recipe, source/notice obligations, integrity and matched symbols. An
 independent same-input, byte-identical rebuild is a separate claim from a checksum,
@@ -174,6 +182,50 @@ preferences during update, recovery and uninstall. [Reproducible Builds definiti
 [GitHub artifact attestations](https://docs.github.com/en/actions/how-tos/secure-your-work/use-artifact-attestations/use-artifact-attestations) ·
 [PCSX2 symbols](https://github.com/PCSX2/pcsx2/releases/tag/v2.8.2) ·
 [ares symbols](https://github.com/ares-emulator/ares/releases/tag/v148)
+
+### Release and update evidence
+
+The December 18 review used official documentation, releases and source; these
+are observed designs, not hands-on qualification of each competitor. Portable
+packages and installers can both support convenient updating. The package
+extension alone establishes neither automatic installation nor recovery.
+
+| Evidence | Consequence for Pinch64 |
+| --- | --- |
+| Gopher64 v1.2.4 checks for a desktop release and opens its download page; its checker is disabled for Flatpak, itch.io and Android. [Source](https://github.com/gopher64/gopher64/blob/v1.2.4/src/ui/gui.rs) | Distinguish notification from installation and respect each distributor's ownership. |
+| RMG v0.9.1 offers Windows installed/portable and Linux AppImage paths. Its v0.7.3 runtime transition required a fresh installation in affected upgrades. [Updater](https://github.com/Rosalie241/RMG/blob/v0.9.1/Source/RMG/UserInterface/Dialog/Update/UpdateDialog.cpp) · [Transition notes](https://github.com/Rosalie241/RMG/releases/tag/v0.7.3) | Prove a real older bundle with changed/removed dependencies and existing progress, rather than only a clean install. |
+| Dolphin exposes update-after-closing behavior; PCSX2 scopes Linux self-updating to AppImage and warns about snapshot compatibility; RPCS3 checks that emulation is stopped before applying. [Dolphin](https://github.com/dolphin-emu/dolphin/blob/master/Source/Core/DolphinQt/Updater.cpp) · [PCSX2](https://github.com/PCSX2/pcsx2/blob/master/pcsx2-qt/AutoUpdaterDialog.cpp) · [RPCS3](https://github.com/RPCS3/rpcs3/blob/master/rpcs3/rpcs3qt/update_manager.cpp) | Keep installation-owner and session timing explicit. Preserve ordinary progress independently of build-bound snapshots. |
+| OpenEmu uses Sparkle. PPSSPP documents Android store/APK differences and signing-related reinstall friction. RetroArch separates frontend/core distribution and currently marks its Play builds outdated. [OpenEmu](https://github.com/OpenEmu/OpenEmu/blob/master/README.md) · [PPSSPP](https://www.ppsspp.org/docs/reference/how-to-update/) · [RetroArch](https://retroarch.com/platforms.html) | Reuse native machinery, establish Android signing continuity early, and assign a continuing publication owner to every advertised route. |
+
+Velopack is the first functional Windows candidate to trial: its documented Rust,
+portable/installer, static-source and AppImage facilities fit the proposed shape.
+Prove whole-bundle authentication, licensing/cost fit and recovery rather than
+inferring them from a hash check or supported format. Its documented Windows
+locked-file behavior can terminate processes; configure and prove safe deferral
+for every active player instance or reject that integration. WinSparkle is an
+installer-oriented alternative, not a proven portable-bundle implementation.
+Sparkle is the native Mac candidate. Qt Installer Framework is not selected merely
+because Pinch64 uses Qt. Recheck current versions and fit before adoption.
+[Velopack packaging](https://docs.velopack.io/packaging/overview) ·
+[Rust integration](https://docs.velopack.io/getting-started/rust) ·
+[Windows lifecycle](https://docs.velopack.io/packaging/operating-systems/windows) ·
+[WinSparkle flow](https://winsparkle.org/appendix/user-experience/) ·
+[Sparkle integration](https://sparkle-project.org/documentation/)
+
+Sparkle's project-key archive signatures are separate from paid Apple publisher
+identity. The no-fee app/helper path still needs actual execution and update
+evidence. Android likewise permits unregistered APK distribution, but where
+verification applies its advanced setup can add a waiting period and must remain
+enabled for updates; the announced 2027 rollout changes the affected scope.
+PackageInstaller can omit user action under documented conditions, but must handle
+pending consent. A free alternative store does not guarantee a verification
+exemption. Recheck these primary sources when qualifying a release rather than
+promising zero prompts on every device. [Android unregistered distribution](https://developer.android.com/developer-verification/guides/open-source-app-registration) ·
+[Verification FAQ](https://developer.android.com/developer-verification/guides/faq) ·
+[Rollout](https://developer.android.com/blog/posts/android-developer-verification-2027) ·
+[PackageInstaller](https://developer.android.com/reference/android/content/pm/PackageInstaller.SessionParams#setRequireUserAction(int))
+
+### Launcher contracts
 
 ES-DE, Playnite and Pegasus document passing content to a launch command.
 LaunchBox is a launch-template candidate to verify at its adopted version. EmuDeck currently uses launch templates and wrappers (RMG is one

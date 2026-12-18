@@ -377,6 +377,23 @@ Use the existing release record and website channel presentation. The
 own the remaining workflow, authenticity and recovery work; existing preview
 announcement and beta criteria remain in force.
 
+The December 18 distribution follow-through targets the least repeated player
+work within the [**$0 upfront and recurring budget**](../CONTRIBUTING.md#files-privacy-costs-and-license).
+Qualify portable Windows updating before deciding whether an installer improves
+the default experience. Evaluate one direct Linux format, with AppImage a
+candidate and Flathub Stable a later option. Preserve frontend/distributor
+ownership of libretro updates. Android's baseline is a release-signed direct APK;
+future Apple Silicon macOS delivery uses a no-fee direct app distribution path.
+Paid store enrollment, publisher certificates and notarization are not required.
+
+Keep shared channel, progress and timing policy with the application services;
+delegate installation to a maintained updater or the native package owner.
+Authentication remains required even without a paid publisher certificate.
+Document OS-controlled installation approvals and qualify the actual free route
+before promising quiet updates. The [package and updater qualification](IMPLEMENTATION_PLAN.md#package-and-updater-qualification)
+defines the sequence, bootstrap, upgrade and recovery evidence. Mac feasibility
+and Android product acceptance remain separate from the Windows/Linux beta.
+
 ### Catalog maintenance and modified games
 
 Keep evidence updates automatic through Pages. Refresh the DAT and check
