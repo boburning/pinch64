@@ -2424,13 +2424,18 @@ A later run with `--rsp-prepare FILE` (repeatable) compiles initial plans
 for those sequences before the first request. A block whose covered words
 equal one uses that plan once instead of compiling, after the same live
 IMEM, entry pipeline and clock checks. JSON `rsp_prepare` gives `status`.
-When it is `prepared`, it also gives the distinct `spans` offered, the
-plans `compiled`, the spans `refused` (wrong length, linking, or words a
-block cannot cover), the plans `used`, and the preparation's
+When it is `prepared`, it also gives the `spans` offered (repeats of a
+waiting plan count once), the plans `compiled`, the spans `refused`
+(linking, too short or long for a block, words a block cannot cover, or
+past 4,096 waiting plans), the plans `used`, and the preparation's
 `compilation_ns`. A file that is unreadable or malformed gives `rejected`
 with a `reason`, prepares nothing, and the run continues on demand. With
 preparation, `rsp_blocks.compiled` counts only demand compilations, so it
-falls by `used`. Guest results must not change. Compare the per-request
+falls by `used`, while its `compilation_ns` total includes preparation.
+The [bench comparison](../tools/bench/README.md) assumes every running plan
+was compiled on demand, so do not pass `--rsp-prepare` through it. A run
+that both prepares and records writes only the plans it compiled on
+demand. Disabling RSP blocks frees unused prepared plans. Guest results must not change. Compare the per-request
 compile tail with `--rsp-requests` on a workload that was left out of
 recording.
 

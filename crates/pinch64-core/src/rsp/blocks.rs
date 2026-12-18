@@ -87,8 +87,8 @@ pub struct RspBlockStats {
     pub interpreted: u64,
     /// Times the cache was discarded at its size bound.
     pub flushes: u64,
-    /// Host time spent in compiler calls, including failed ones. It
-    /// varies between runs.
+    /// Host time spent in compiler calls, including failed ones and any
+    /// preparation. It varies between runs.
     pub compilation_ns: u64,
 }
 
@@ -102,11 +102,12 @@ struct SpanRecord {
 /// Plans prepared before use from known block word sequences.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct RspPrepared {
-    /// Distinct sequences offered.
+    /// Sequences offered, apart from repeats of a waiting plan.
     pub spans: u64,
     /// Sequences compiled into waiting plans.
     pub compiled: u64,
-    /// Sequences refused: too short or long, linking, or not compilable.
+    /// Sequences refused: too short or long, linking, not a block's covered
+    /// words, not compilable, or past the bound of waiting plans.
     pub refused: u64,
     /// Waiting plans that a block took instead of compiling.
     pub used: u64,
@@ -366,8 +367,9 @@ pub(crate) struct Blocks {
     // Keep all other counters and the work of retired plans here.
     totals: RspBlockStats,
     tracking: Option<Box<IssueTracking>>,
-    /// Plans compiled ahead of use, by their words. A block takes one at
-    /// most once, in place of a compilation; the cache never holds them.
+    /// Plans compiled ahead of use, by their words, at most MAX_ENTRIES. A
+    /// block takes one at most once, in place of a compilation; the cache
+    /// never holds them. Disabling blocks frees them.
     prepared: std::collections::HashMap<Box<[u32]>, Plan>,
     prepared_counts: RspPrepared,
     /// Distinct link-free word sequences compiled on demand, in order.
@@ -403,6 +405,7 @@ impl Blocks {
         self.totals.enabled = enabled;
         if !enabled {
             self.clear();
+            self.prepared.clear();
         }
     }
 
@@ -465,7 +468,9 @@ impl Blocks {
                 continue;
             }
             self.prepared_counts.spans += 1;
-            let plan = (MIN_WORDS..=MAX_WORDS).contains(&words.len())
+            // A branch and its slot can follow MAX_WORDS - 1 other words.
+            let plan = self.prepared.len() < MAX_ENTRIES
+                && (MIN_WORDS..=MAX_WORDS + 1).contains(&words.len())
                 && !words.iter().any(|&word| links(word))
                 && covered(&words);
             match plan.then(|| self.compilation.attempt(|| Plan::compile(0, &words, false))) {

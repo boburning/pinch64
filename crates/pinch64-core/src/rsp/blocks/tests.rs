@@ -2028,20 +2028,49 @@ fn preparation_refuses_linking_short_long_and_uncovered_sequences() {
         Box::from([ADDIU, JALR, ADDIU]),
         Box::from([ADDIU, BGEZAL, ADDIU]),
         Box::from([ADDIU]),
-        vec![ADDIU; super::MAX_WORDS + 1].into_boxed_slice(),
+        vec![ADDIU; super::MAX_WORDS + 2].into_boxed_slice(),
         Box::from([ADDIU, UNKNOWN]),
         Box::from([0x1000_0002, ADDIU, ADDIU]), // a branch before the last two
         Box::from([ADDIU, ADDIU]),
         Box::from([ADDIU, ADDIU]),
+        // A full block that ends with a branch and its slot.
+        [vec![ADDIU; super::MAX_WORDS - 1], vec![0x1000_0002, ADDIU]]
+            .concat()
+            .into_boxed_slice(),
     ]);
     assert_eq!(
         blocks.prepared(),
         RspPrepared {
-            spans: 8,
-            compiled: 1,
+            spans: 9,
+            compiled: 2,
             refused: 7,
             used: 0,
             compilation_ns: blocks.prepared().compilation_ns,
         }
     );
+    blocks.set_enabled(false);
+    assert!(blocks.prepared.is_empty());
+}
+
+#[test]
+fn a_prepared_branch_block_takes_its_targets_from_where_it_runs() {
+    // addiu r1, r1, 1; bne r1, r2, +2; addiu r3, r3, 1 (slot). Prepared as
+    // if at PC 0, run at 0x100: taken reaches addiu r5 at 0x110, otherwise
+    // BREAK at 0x10c stops first.
+    let words = [0x2421_0001, 0x1422_0002, 0x2463_0001];
+    let pc = 0x100;
+    let mut program = vec![0; pc / 4];
+    program.extend(words);
+    program.extend([BREAK, 0x24a5_0001, BREAK]);
+    for (r2, r5) in [(5, 1), (1, 0)] {
+        let mut start = loaded(&program, pc as u16);
+        start.registers[2] = r2;
+        let mut blocks = enabled();
+        blocks.prepare([Box::from(words)]);
+        assert_eq!(blocks.prepared().compiled, 1);
+        let after = same_window(&start, &mut blocks, 0, 12);
+        assert_eq!(blocks.prepared().used, 1, "r2 {r2}");
+        assert_eq!(blocks.stats().compiled, 0);
+        assert_eq!(after.registers[1..6], [1, r2, 1, 0, r5], "r2 {r2}");
+    }
 }

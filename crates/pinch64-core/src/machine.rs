@@ -325,6 +325,7 @@ impl Machine {
 
     /// Record from here the words of each RSP plan compiled on demand that
     /// does not depend on its address, for [`Self::prepare_rsp_spans`].
+    /// Plans taken from preparation are not recorded again.
     #[cfg(feature = "native-rsp")]
     pub fn record_rsp_spans(&mut self) {
         self.rsp_blocks.record_spans();
@@ -339,7 +340,8 @@ impl Machine {
     /// Host policy: compile RSP plans for these block word sequences now,
     /// so that a later block with the same words needs no compilation.
     /// Entries still check live IMEM, and anything else compiles on demand.
-    /// Guest behavior is unchanged.
+    /// Guest behavior is unchanged. A publication failure here stops later
+    /// RSP compilation, as on demand. Disabling blocks frees unused plans.
     #[cfg(feature = "native-rsp")]
     pub fn prepare_rsp_spans(&mut self, spans: impl IntoIterator<Item = Box<[u32]>>) {
         self.rsp_blocks.prepare(spans);

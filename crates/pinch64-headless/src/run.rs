@@ -485,6 +485,8 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         ("--sd-card-out", options.sd_card_out),
         ("--code-record", options.code_record),
         ("--code-replay-out", options.code_replay_out),
+        #[cfg(feature = "native-rsp")]
+        ("--rsp-spans-out", options.rsp_spans_out),
     ] {
         if let Some(out) = out
             && out.symlink_metadata().is_ok()
