@@ -474,19 +474,17 @@ fn read_foreign(
     let extension = source.extension().and_then(|e| e.to_str()).unwrap_or("");
     let bytes =
         read_file(source, save_migration::MAX_SOURCE_BYTES).map_err(|_| RecoveryError::Invalid)?;
-    // Project64 writes the same layouts, but only as far as the game wrote.
-    // Its files differ only by ending early, so take a length Mupen64Plus
-    // never writes as Project64's.
-    let file = save_migration::identify(profile, extension, bytes.len())
-        .or_else(|error| match profile {
-            Profile::Mupen64Plus => {
-                save_migration::identify(Profile::Project64, extension, bytes.len())
-            }
-            _ => Err(error),
-        })
-        .map_err(|_| RecoveryError::Invalid)?;
-    save_migration::cartridge_save(file, &bytes, image.save_board().as_ref())
-        .map_err(|_| RecoveryError::Invalid)
+    let board = image.save_board();
+    let convert = |profile| {
+        let file = save_migration::identify(profile, extension, bytes.len()).ok()?;
+        save_migration::cartridge_save(file, &bytes, board.as_ref()).ok()
+    };
+    // Project64 writes the same layouts, but only as far as the game wrote,
+    // so a file Mupen64Plus can't place may be a Project64 file that ended
+    // early, even at a length Mupen64Plus also writes.
+    convert(profile)
+        .or_else(|| (profile == Profile::Mupen64Plus).then(|| convert(Profile::Project64))?)
+        .ok_or(RecoveryError::Invalid)
 }
 
 fn recovery_lock_error(error: io::Error) -> RecoveryError {
