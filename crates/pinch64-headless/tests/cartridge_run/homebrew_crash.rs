@@ -68,6 +68,11 @@ fn guest_and_host_name_the_same_faulting_function() {
     );
     // The general exception vector has no symbol in this program.
     assert_eq!(report["symbols"]["pc"]["status"], "no_symbol");
+    // Every function in RDRAM is the one the ELF loads.
+    let code = &report["symbols"]["code"];
+    assert!(code["functions"].as_u64().unwrap() > 100, "{code}");
+    assert_eq!(code["verified"], code["functions"]);
+    assert_eq!(code["first_differs"], serde_json::Value::Null);
     assert_eq!(
         report["symbols"]["sha256"],
         sha256_hex(&std::fs::read(fixture("crash.elf")).unwrap())
@@ -113,6 +118,17 @@ fn rejected_or_mismatched_symbols_leave_the_run_unchanged() {
     same_run(&output, &report);
     assert_eq!(report["symbols"]["epc"]["symbol"], "store_result");
     assert_eq!(report["symbols"]["epc"]["status"], "memory_differs");
+    // The code check finds the same function without an exception there.
+    let code = &report["symbols"]["code"];
+    assert_eq!(code["memory_differs"], 1, "{code}");
+    assert_eq!(
+        code["verified"].as_u64().unwrap() + 1,
+        code["functions"].as_u64().unwrap()
+    );
+    assert_eq!(
+        code["first_differs"],
+        serde_json::json!({"address": "0xFFFFFFFF8000E9C0", "symbol": "store_result"})
+    );
 
     // A missing file is reported the same way.
     let (output, report) = boot(Some(&scratch.0.join("missing.elf")));
@@ -150,6 +166,9 @@ fn a_run_names_its_first_exception_and_runs_unchanged() {
     );
     // libdragon's handler then waits in its inspector.
     assert_eq!(run["symbols"]["pc"]["status"], "verified", "{run}");
+    // After the handler ran, the code is still the code the ELF loads.
+    let code = &run["symbols"]["code"];
+    assert_eq!(code["verified"], code["functions"], "{code}");
 
     let scratch = Scratch::new("crash-run-symbols");
     let missing = scratch.0.join("missing.elf");

@@ -65,6 +65,41 @@ impl Lookup {
     }
 }
 
+/// Every unmapped function symbol compared with RDRAM, in address order.
+#[derive(Default, serde::Serialize)]
+pub struct Code {
+    pub functions: usize,
+    pub verified: usize,
+    pub memory_differs: usize,
+    pub not_loaded: usize,
+    pub outside_ram: usize,
+    pub first_differs: Option<Differs>,
+}
+
+#[derive(serde::Serialize)]
+pub struct Differs {
+    pub address: String,
+    pub symbol: String,
+}
+
+impl Code {
+    pub fn text(&self) -> String {
+        let mut text = format!(
+            "{} functions: {} verified, {} memory differs, {} not loaded, {} outside RAM",
+            self.functions, self.verified, self.memory_differs, self.not_loaded, self.outside_ram
+        );
+        if let Some(first) = &self.first_differs {
+            text += &format!("; first differs {} {}", first.address, first.symbol);
+        }
+        text
+    }
+}
+
+/// Only KSEG0 and KSEG1 name RDRAM without the guest's TLB.
+fn unmapped(address: u32) -> bool {
+    (0x8000_0000..0xc000_0000).contains(&address)
+}
+
 /// Read `path`, or say why it cannot name anything.
 pub fn read(path: &Path) -> Result<Symbols, String> {
     let bytes = crate::case::read_bounded(path, MAX_ELF_BYTES, "symbol file")
@@ -102,23 +137,60 @@ impl Symbols {
             return lookup("no_symbol", None, None);
         };
         let offset = low - symbol.start;
-        // Only KSEG0 and KSEG1 name RDRAM without the guest's TLB.
-        if !(0x8000_0000..0xc000_0000).contains(&symbol.start) {
-            return lookup("mapped_address", Some(symbol), Some(offset));
+        lookup(self.check(machine, symbol), Some(symbol), Some(offset))
+    }
+
+    /// Compare every unmapped function's loaded bytes with guest RDRAM, so
+    /// a stale ELF, an overlay or code changed in memory is reported.
+    pub fn code(&self, machine: &Machine) -> Code {
+        let mut code = Code::default();
+        for symbol in self.unmapped_functions() {
+            code.functions += 1;
+            match self.check(machine, symbol) {
+                "verified" => code.verified += 1,
+                "not_loaded" => code.not_loaded += 1,
+                "outside_ram" => code.outside_ram += 1,
+                status => {
+                    debug_assert_eq!(status, "memory_differs");
+                    code.memory_differs += 1;
+                    code.first_differs.get_or_insert_with(|| Differs {
+                        address: crate::result::hex64(i64::from(symbol.start as i32) as u64),
+                        symbol: self.name(symbol),
+                    });
+                }
+            }
         }
-        // The whole symbol, so a verified name covers the reported offset.
+        code
+    }
+
+    /// Unmapped functions by address, each range once: an alias names the
+    /// same bytes again.
+    fn unmapped_functions(&self) -> Vec<&Symbol> {
+        let mut functions: Vec<&Symbol> = self
+            .symbols
+            .iter()
+            .filter(|symbol| symbol.function && unmapped(symbol.start))
+            .collect();
+        functions.sort_by_key(|symbol| (symbol.start, symbol.size));
+        functions.dedup_by_key(|symbol| (symbol.start, symbol.size));
+        functions
+    }
+
+    /// Whether the whole of `symbol`, so any offset in it, is in RDRAM as
+    /// the ELF loads it.
+    fn check(&self, machine: &Machine, symbol: &Symbol) -> &'static str {
+        if !unmapped(symbol.start) {
+            return "mapped_address";
+        }
         let len = symbol.size;
         let Some(expected) = self.loaded(symbol.start, len) else {
-            return lookup("not_loaded", Some(symbol), Some(offset));
+            return "not_loaded";
         };
-        let status = match machine
-            .observe_bytes(PhysicalAddress(symbol.start & 0x1fff_ffff), len as usize)
-        {
+        match machine.observe_bytes(PhysicalAddress(symbol.start & 0x1fff_ffff), len as usize) {
             None => "outside_ram",
             Some(actual) if actual == expected => "verified",
             Some(_) => "memory_differs",
-        };
-        lookup(status, Some(symbol), Some(offset))
+        }
     }
 
     fn name(&self, symbol: &Symbol) -> String {
@@ -332,6 +404,22 @@ mod tests {
         assert_eq!(table.name(table.containing(0xffff_fffe).unwrap()), "high");
         assert!(table.containing(0x8000_e9e0).is_none());
         assert!(table.containing(0x7fff_ffff).is_none());
+    }
+
+    #[test]
+    fn aliases_count_once_in_any_order() {
+        let table = symbols(&[
+            ("a", 0x8000_0000, 0x10),
+            ("b", 0x8000_0000, 0x20),
+            ("c", 0x8000_0000, 0x10),
+            ("mapped", 0x0040_0000, 0x10),
+        ]);
+        let ranges: Vec<_> = table
+            .unmapped_functions()
+            .iter()
+            .map(|symbol| (symbol.start, symbol.size))
+            .collect();
+        assert_eq!(ranges, [(0x8000_0000, 0x10), (0x8000_0000, 0x20)]);
     }
 
     #[test]
