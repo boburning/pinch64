@@ -76,7 +76,9 @@ fn port_of(player: &Player, id: SDL_JoystickID) -> Option<usize> {
 }
 
 /// Pads connected before a launch are present on Auto ports from the
-/// guest's first field, even when no GUI poll ran first.
+/// guest's first field, even when no GUI poll ran first. The launch
+/// publishes them where it creates SDL on a first launch, so an injected
+/// device without a prior poll stands for that case.
 pub(super) fn check_launch_presence(io: DesktopIo) -> DesktopIo {
     extern "C" fn no_wake(_: *mut c_void) {}
     let mut player = Player::new(FrameReady {
@@ -108,6 +110,8 @@ pub(super) fn check_launch_presence(io: DesktopIo) -> DesktopIo {
     for id in ids {
         detach(id);
     }
+    take(0);
+    take(1);
     {
         let mut output = player.exchange.output.lock().unwrap();
         output.phase = Phase::Home;
