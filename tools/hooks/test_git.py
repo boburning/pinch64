@@ -48,7 +48,7 @@ class GitHooks(Clone):
     def test_fixtures(self):
         root = SOURCE.parents[1]
         fixtures = list(root.glob("crates/*/tests/fixtures/**/*.z64"))
-        self.assertEqual(len(fixtures), 4)
+        self.assertEqual(len(fixtures), 5)
         for fixture in fixtures:
             target = self.root / fixture.relative_to(root)
             target.parent.mkdir(parents=True, exist_ok=True)

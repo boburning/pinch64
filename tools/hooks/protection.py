@@ -13,6 +13,8 @@ FIXTURES = {
         "f522db2e31a701f82597f399e76d55c9487760d015aff9d90176b463ae39a068",
     "crates/pinch64-core/tests/fixtures/libdragon-ipl3-prod.z64":
         "7e4a1506edc288823d3cdbf5850a12e3a952b1d8ce0708cdda32e5a53c898c07",
+    "crates/pinch64-headless/tests/fixtures/libdragon-crash/crash.z64":
+        "86d25f352a166c2b3a1c2a194668be38888bd7cf48becdaa03399776fef0c8a8",
     "crates/pinch64-headless/tests/fixtures/libdragon-rdp-coverage/rdpcoverage.z64":
         "d26f51aa3695c75191a74afb63bc2f0074ec42f5d069581eab502cfa125e3c4c",
     "crates/pinch64-headless/tests/fixtures/libdragon-rdp-scene/rdpscene.z64":
