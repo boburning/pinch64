@@ -15,7 +15,9 @@ compiler. The [Linux](../../.github/workflows/qt-player.yml) and
 [Windows](../../.github/workflows/windows-qt.yml) jobs pin their SDK archives
 by SHA-256. On Linux include ICU. Use an x64 Visual Studio Developer prompt
 for Windows with MSVC 14.44, its C++ redistributable and the Windows SDK; the
-player's Visual C++ runtime DLLs come from `%VCToolsRedistDir%`.
+player's Visual C++ runtime DLLs come from the newest redistributable folder
+beside `%VCToolsRedistDir%` with the toolset's CRT, `Microsoft.VC143.CRT` for
+14.44.
 
 From the checkout with `QtSdk` set to the SDK prefix, run on x86-64 Linux
 
