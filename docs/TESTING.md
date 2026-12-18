@@ -2429,9 +2429,15 @@ count once), the plans `compiled`, the spans `refused` (linking, too short
 or long for a block, words a block cannot cover, or past 4,096 waiting
 plans), the plans `used`, and the preparation's `compilation_ns`. A file
 that is unreadable or malformed gives `rejected` with a `reason`, prepares
-nothing, and the run continues on demand. With preparation,
-`rsp_blocks.compiled` counts only demand compilations, so it falls by
-`used`, while its `compilation_ns` total includes preparation. The [bench
+nothing, and the run continues on demand.
+
+With preparation, `rsp_blocks.compiled` counts only demand compilations,
+so it falls by `used`. To measure compiler time for the run, use
+`--rsp-requests`, sum `fields[].rsp_blocks.compilation_ns` and add
+`rsp_prepare.compilation_ns` once if preparation succeeded. The top-level
+`rsp_blocks` JSON has no time field. In the core,
+`Machine::rsp_compilation_stats()` and `Machine::rsp_block_stats()`
+both include preparation in their cumulative `compilation_ns`. The [bench
 comparison](../tools/bench/README.md) assumes every running plan was
 compiled on demand, so do not pass `--rsp-prepare` through it. A run that
 both prepares and records writes only the plans it compiled on demand.

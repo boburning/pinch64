@@ -353,6 +353,13 @@ impl Machine {
         self.rsp_blocks.prepared()
     }
 
+    /// Read the compiler counters from [`Self::rsp_block_stats`] without
+    /// visiting resident plans or advancing the guest.
+    #[cfg(feature = "native-rsp")]
+    pub fn rsp_compilation_stats(&self) -> crate::RspCompilationStats {
+        self.rsp_blocks.compilation_stats()
+    }
+
     /// Inspect host RSP block work without advancing the guest. This visits
     /// the resident plans. Disabling blocks drops code and keeps the counts.
     #[cfg(feature = "native-rsp")]

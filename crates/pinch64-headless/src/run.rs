@@ -716,7 +716,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         #[cfg(feature = "native-rsp")]
         let rsp_before = options
             .rsp_requests
-            .then(|| session.machine().rsp_block_stats());
+            .then(|| session.machine().rsp_compilation_stats());
         #[cfg(feature = "native-cpu")]
         let mut native_request = None;
         #[cfg(feature = "native-cpu")]
@@ -828,7 +828,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             native: native_request,
             #[cfg(feature = "native-rsp")]
             rsp: rsp_before.map(|before| {
-                let after = session.machine().rsp_block_stats();
+                let after = session.machine().rsp_compilation_stats();
                 (
                     after.compiled - before.compiled,
                     after.compilation_ns - before.compilation_ns,

@@ -420,6 +420,22 @@ fn rsp_spans_from_one_run_prepare_the_next() {
     };
     assert_eq!(guest(report), guest(trained.clone()));
 
+    // Every plan in this short scalar loop is ready before the first request.
+    // Its preparation time belongs exclusively to the preparation report.
+    let (output, report) = run_rsp_result(
+        &rom,
+        "1",
+        &["--rsp-requests", "--rsp-prepare", spans.to_str().unwrap()],
+    );
+    assert!(output.status.success(), "{report}");
+    assert_eq!(report["rsp_prepare"]["used"], demand);
+    assert!(report["rsp_prepare"]["compilation_ns"].as_u64().unwrap() > 0);
+    assert_eq!(
+        report["fields"][0]["rsp_blocks"],
+        serde_json::json!({"compiled": 0, "compilation_ns": 0})
+    );
+    assert!(report.get("rsp_blocks").is_none());
+
     // A changed word matches nothing: everything compiles on demand.
     let changed = scratch.0.join("changed.txt");
     let mut edited = lines.clone();
