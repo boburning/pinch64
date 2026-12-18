@@ -943,8 +943,10 @@ a 4 Kbit game's `.eep` whose second half is not erased. It does not need
 a receipt and cannot tell which game wrote the file, so choose the game
 it came from. The selected file stays unchanged. Import a Project64
 `<game>_Cont_<N>.mpk`, which holds one card, with **Import card to free
-slot…**. The four cards in a Mupen64Plus `.mpk` or a RetroArch `.srm` are
-not imported yet.
+slot…**. The same action takes a Mupen64Plus `.mpk` or a RetroArch
+`.srm`, which hold a card for each controller. It copies each card with
+saves to its own free slot and names the controller it came from. Blank
+cards, and formatted cards with no notes, stay out.
 
 Import checks the expected size and canonical game digest. For a completed
 copy it checks the save filename and completion receipt. Older copies with

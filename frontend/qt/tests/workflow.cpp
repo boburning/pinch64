@@ -5315,6 +5315,24 @@ void Workflow::importForeignSave()
                            .filePath(QStringLiteral("pinch64-%1.raw").arg(QString::fromLatin1(hash)))),
              first);
     QCOMPARE(readBytes(combined), srm);
+
+    // A Mupen64Plus .mpk holds a card per controller. Only cards with saves
+    // are copied; a blank card stays out.
+    auto *cardPicker = window->findChild<QObject *>(QStringLiteral("cardPicker"));
+    QVERIFY(cardPicker);
+    QVERIFY(cardPicker->property("nameFilters").toStringList().join(QLatin1Char(' ')).contains(QStringLiteral("*.srm")));
+    QByteArray cards(4 * 32 * 1024, '\0');
+    cards.replace(32 * 1024, 32 * 1024, QByteArray(32 * 1024, char(0x5a)));
+    const auto mpk = other.filePath(QStringLiteral("fill-input.mpk"));
+    QVERIFY(write(mpk, cards));
+    const auto copied = player.importCard(QUrl::fromLocalFile(mpk));
+    QVERIFY2(copied.startsWith(QStringLiteral("Copied controller 2’s card to card 1.")), qPrintable(copied));
+    QCOMPARE(readBytes(profile.filePath(QStringLiteral("paks/controller-1.mpk"))), cards.mid(32 * 1024, 32 * 1024));
+    const auto blank = other.filePath(QStringLiteral("blank.mpk"));
+    QVERIFY(write(blank, QByteArray(4 * 32 * 1024, '\0')));
+    const auto none = player.importCard(QUrl::fromLocalFile(blank));
+    QVERIFY2(none.contains(QStringLiteral("hold no saves")), qPrintable(none));
+    QVERIFY(!QFile::exists(profile.filePath(QStringLiteral("paks/controller-2.mpk"))));
 }
 
 void Workflow::endWithExternallyEditedClock()

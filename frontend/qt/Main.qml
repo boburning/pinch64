@@ -404,9 +404,9 @@ ApplicationWindow {
     FileDialog {
         id: cardPicker
         objectName: "cardPicker"
-        title: qsTr("Copy a 32 KiB Controller Pak to a free slot")
+        title: qsTr("Copy a Controller Pak, or the cards in a Mupen64Plus .mpk or RetroArch .srm, to free slots")
         acceptLabel: qsTr("Copy to free slot")
-        nameFilters: [qsTr("Controller Paks and previous cards") + " (*.mpk *.MPK pinch64-*.raw)", qsTr("All files") + " (*)"]
+        nameFilters: [qsTr("Controller Paks and previous cards") + " (*.mpk *.MPK *.srm *.SRM pinch64-*.raw)", qsTr("All files") + " (*)"]
         onAccepted: window.setupFeedback = window.player.importCard(selectedFile)
         onVisibleChanged: if (!visible) {
             window.focusRestoreTarget = importCardButton

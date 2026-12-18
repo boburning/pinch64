@@ -4,8 +4,8 @@ use pinch64_core::{CONTROLLER_PAK_BYTES, CartridgeImage};
 use pinch64_host::cartridge_clock::{self, CLOCK_FILE_BYTES, WallClock};
 use pinch64_host::save_migration::{self, Profile};
 use pinch64_host::{
-    Accessory, CartridgeSession, LaunchHardware, PakChange, PakChangeError, SaveHistory, SaveLock,
-    WriteStateError, check_output_paths, create_owned_state,
+    Accessory, CartridgeSession, LaunchHardware, PakChange, PakChangeError, PakSpace, SaveHistory,
+    SaveLock, WriteStateError, check_output_paths, create_owned_state,
 };
 use pinch64_sdl::gamepad::PORTS;
 use std::fs::{self, File};
@@ -65,6 +65,8 @@ pub(crate) enum ImportError {
     Full,
     Storage,
     Unconfirmed(u8),
+    /// The file's Controller Paks hold no saves.
+    Empty,
 }
 
 /// Bind the decision to both files and any completion evidence. The
@@ -202,6 +204,68 @@ pub(crate) fn import_card(profile: &Path, source: &Path) -> Result<u8, ImportErr
 
     receipt::check_card(source, &bytes)?;
     install_card(profile, Some(source), &bytes)
+}
+
+/// Cards copied from another emulator's file, by its controller port.
+pub(crate) type CopiedCards = [Option<u8>; PORTS];
+
+/// Copy each Controller Pak with saves from a Mupen64Plus `.mpk` or a
+/// combined `.srm` to a free slot, in port order. A blank card, or one
+/// formatted with no notes, as Mupen64Plus creates all four, stays out.
+/// The first failure stops the import, after the cards already copied.
+pub(crate) fn import_foreign_cards(
+    profile: &Path,
+    source: &Path,
+) -> (CopiedCards, Result<(), ImportError>) {
+    let mut copied = [None; PORTS];
+    let result = foreign_cards(source).and_then(|cards| {
+        for (port, card) in cards {
+            match install_card(profile, Some(source), &card) {
+                Ok(number) => copied[port] = Some(number),
+                Err(ImportError::Unconfirmed(number)) => {
+                    copied[port] = Some(number);
+                    return Err(ImportError::Unconfirmed(number));
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(())
+    });
+    (copied, result)
+}
+
+/// A controller port and the card another emulator kept for it.
+type PortCard = (usize, Box<[u8]>);
+
+/// The cards with saves in another emulator's file, by port.
+fn foreign_cards(source: &Path) -> Result<Vec<PortCard>, ImportError> {
+    let profile = match source.extension().and_then(|e| e.to_str()) {
+        Some(extension) if extension.eq_ignore_ascii_case("mpk") => Profile::Mupen64Plus,
+        Some(extension) if extension.eq_ignore_ascii_case("srm") => Profile::Combined,
+        _ => return Err(ImportError::Invalid),
+    };
+    if !source.is_absolute() || !fs::symlink_metadata(source).is_ok_and(|m| m.is_file()) {
+        return Err(ImportError::Invalid);
+    }
+    let extension = source.extension().and_then(|e| e.to_str()).unwrap_or("");
+    let bytes =
+        read_file(source, save_migration::MAX_SOURCE_BYTES).map_err(|_| ImportError::Invalid)?;
+    let file = save_migration::identify(profile, extension, bytes.len())
+        .map_err(|_| ImportError::Invalid)?;
+    let cards: Vec<_> = save_migration::controller_paks(file, &bytes)
+        .into_iter()
+        .enumerate()
+        .filter(|(_, card)| match pinch64_host::pak_directory(card) {
+            (PakSpace::Blank, _) => false,
+            (PakSpace::Formatted { .. }, notes) => notes.iter().any(|note| note.blocks != 0),
+            (PakSpace::Unknown, _) => true,
+        })
+        .map(|(port, card)| (port, Box::from(card.as_slice())))
+        .collect();
+    if cards.is_empty() {
+        return Err(ImportError::Empty);
+    }
+    Ok(cards)
 }
 
 pub(crate) fn create_card(profile: &Path, serial: u64) -> Result<u8, ImportError> {
