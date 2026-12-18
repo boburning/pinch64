@@ -22,22 +22,33 @@ impl Readback {
         self.submitted = true;
     }
 
-    pub(super) fn matches(&self, mut settings: [u32; 14], before: &[u8], after: &[u8]) -> bool {
+    /// `factor` is the renderer's rendering scale.
+    pub(super) fn matches(
+        &self,
+        mut settings: [u32; 14],
+        factor: u32,
+        before: &[u8],
+        after: &[u8],
+    ) -> bool {
         let Some(previous) = self.previous else {
             return false;
         };
-        // The aligned origin only selects the source bytes. Alternating
-        // buffers can hold the same picture. Compare every byte directly.
+        // At native scale the aligned origin only selects the source bytes,
+        // and alternating buffers can hold the same picture. Above it each
+        // address keeps its own scaled samples, which equal native bytes do
+        // not prove equal, so the origin must stay the same.
         let current = settings;
         let origin = ViRegister::Origin as usize / 4;
-        settings[origin] = previous[origin];
+        if factor == 1 {
+            settings[origin] = previous[origin];
+        }
         if settings != previous {
             return false;
         }
-        let Some(old) = source_bytes(previous).and_then(|range| before.get(range)) else {
+        let Some(old) = source_bytes(previous, factor).and_then(|range| before.get(range)) else {
             return false;
         };
-        source_bytes(current).and_then(|range| after.get(range)) == Some(old)
+        source_bytes(current, factor).and_then(|range| after.get(range)) == Some(old)
     }
 
     pub(super) fn scan(
@@ -70,7 +81,7 @@ impl Readback {
 // come from the scaled copy, which changes only through draws (excluded
 // by `submitted`) or through native bytes that differ (compared here). Hidden coverage and the extraction
 // border cannot reach vi_scale.frag. Exclude its frame-dependent noise.
-fn source_bytes(registers: [u32; 14]) -> Option<Range<usize>> {
+fn source_bytes(registers: [u32; 14], factor: u32) -> Option<Range<usize>> {
     let read = |reg: ViRegister| registers[reg as usize / 4];
     let control = read(ViRegister::Control);
     const GAMMA_DITHER: u32 = 1 << 2;
@@ -99,7 +110,10 @@ fn source_bytes(registers: [u32; 14]) -> Option<Range<usize>> {
     } else {
         (108, 34)
     };
-    let last = |window: u32, scale: u32, offset, divisor| {
+    // Above native scale, bound the footprint generously instead: as if the
+    // start and every output position scaled with the factor, plus the
+    // borders extract_vram.comp reads (six columns, five rows).
+    let last = |window: u32, scale: u32, offset, divisor, border| {
         let begin = (window >> 16) & 1023;
         let count = (window & 1023).checked_sub(begin)? / divisor;
         if begin < offset || count == 0 {
@@ -107,10 +121,26 @@ fn source_bytes(registers: [u32; 14]) -> Option<Range<usize>> {
         }
         let base = (scale >> 16) & 4095;
         let step = scale & 4095;
-        Some(((base + (count - 1) * step) >> 10) as usize + 1)
+        Some(if factor == 1 {
+            ((base + (count - 1) * step) >> 10) as usize + 1
+        } else {
+            ((factor * (base + count * step)) >> 10) as usize + border
+        })
     };
-    let column = last(read(ViRegister::HVideo), read(ViRegister::XScale), left, 1)?;
-    let row = last(read(ViRegister::VVideo), read(ViRegister::YScale), top, 2)?;
+    let column = last(
+        read(ViRegister::HVideo),
+        read(ViRegister::XScale),
+        left,
+        1,
+        6,
+    )?;
+    let row = last(
+        read(ViRegister::VVideo),
+        read(ViRegister::YScale),
+        top,
+        2,
+        5,
+    )?;
     // Bound the comparison even for unusual strides and scale factors.
     let bytes = (row * stride + column + 1) * pixel_bytes;
     (bytes <= 1024 * 1024).then_some(start..start + bytes)
