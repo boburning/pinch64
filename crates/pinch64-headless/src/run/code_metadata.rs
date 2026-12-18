@@ -57,7 +57,7 @@ const FORMAT: &str = "pinch64-code-replay";
 const VERSION: u32 = 3;
 const LINE_BYTES: u32 = 32;
 const WORDS: u8 = 8;
-/// Larger than any file `export` writes for a record within its limit.
+/// A successful export must fit the verifier's input budget.
 const READ_LIMIT: u64 = 256 << 20;
 
 #[derive(Deserialize, Serialize)]
@@ -226,7 +226,8 @@ pub(super) fn export(
         range: replay.map(|(_, range)| [hex32(range.start), hex32(range.end)]),
         lines,
     };
-    let text = serde_json::to_string_pretty(&file).expect("serializable");
+    let text = encode(&file, READ_LIMIT)?;
+    drop(file);
     // A restore that steps back across a change can make lifetimes of one
     // line overlap; such a run cannot be listed.
     validate(&text, image_sha256)?;
@@ -237,6 +238,23 @@ pub(super) fn export(
         replay_partial,
     };
     Ok((text, counts))
+}
+
+// Keep ordinary reports easy to inspect. A record can fit both entry
+// limits yet exceed the reader's byte budget once it lists predecessors.
+fn encode(file: &File, limit: u64) -> Result<String, String> {
+    let pretty = serde_json::to_string_pretty(file).expect("serializable");
+    if pretty.len() as u64 <= limit {
+        return Ok(pretty);
+    }
+    drop(pretty);
+    let compact = serde_json::to_string(file).expect("serializable");
+    if compact.len() as u64 > limit {
+        return Err(format!(
+            "metadata exceeds the {limit}-byte --code-verify read limit"
+        ));
+    }
+    Ok(compact)
 }
 
 fn lower_hex_digits(text: &str, digits: usize) -> bool {
@@ -263,6 +281,8 @@ fn validate(
     if value.get("version").and_then(|v| v.as_u64()) != Some(VERSION.into()) {
         return Err("unsupported version".into());
     }
+    // Keep only one parsed copy of a potentially large document at a time.
+    drop(value);
     // Parse the text itself, so a repeated key is malformed.
     let file: File = serde_json::from_str(text).map_err(|error| format!("malformed: {error}"))?;
     if file.image_sha256 != image_sha256 {
@@ -580,6 +600,22 @@ mod tests {
         let file: File = serde_json::from_str(&text).unwrap();
         let by: Vec<_> = file.lines.iter().map(|l| l.verified_by.as_str()).collect();
         assert_eq!(by, ["replay", "replay", "image"]);
+    }
+
+    #[test]
+    fn exported_metadata_fits_the_verification_limit() {
+        let compact = file(&entry("0x00001000", 'b', "[[3,5],[7,null]]", &['a']));
+        let parsed: File = serde_json::from_str(&compact).unwrap();
+        let pretty = serde_json::to_string_pretty(&parsed).unwrap();
+        let ordinary = pretty.len() as u64;
+        let minimum = compact.len() as u64;
+
+        assert_eq!(encode(&parsed, ordinary).unwrap(), pretty);
+        assert_eq!(encode(&parsed, ordinary - 1).unwrap(), compact);
+        assert_eq!(encode(&parsed, minimum).unwrap(), compact);
+        assert!(validate(&compact, IMAGE).is_ok());
+        let error = encode(&parsed, minimum - 1).unwrap_err();
+        assert!(error.contains("--code-verify"), "{error}");
     }
 
     #[test]
