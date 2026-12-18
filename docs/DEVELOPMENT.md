@@ -1331,12 +1331,12 @@ and the player's `THIRD_PARTY.md` point to. The digest covers every pinned
 name and SHA-256, so changing Qt, ICU or the module list makes a new release
 and leaves the old one for the releases that link to it. The first preview
 with new pins creates it; later runs check that it still holds exactly the
-pinned files, refresh its title and notes, and publish nothing if it does
-not hold them. Never delete a
-`qt-sources-*` release or change its files while a published release links to
-it: they are the corresponding source of that release. The title and notes of
-a `qt-sources-*` release are not checked; each preview rewrites them from
-`release.py` and only warns if it cannot. The site lists only `v` tags, so it never appears there.
+pinned files, refresh its title and notes, and publish nothing if it does not
+hold them. Never delete a `qt-sources-*` release or change its files while a
+published release links to it: they are the corresponding source of that
+release. Its title and notes are not checked; every run that reaches publish
+rewrites them from its commit's `release.py` and only warns if it cannot. The
+site lists only `v` tags, so it never appears there.
 
 **Nightly.** At 06:30 UTC the workflow releases the newest of `main`'s last 50
 commits whose `Required` push run passed, with the next preview number. CI
