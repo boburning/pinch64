@@ -13,8 +13,6 @@ use pinch64_core::{Machine, PhysicalAddress, VirtualAddress};
 
 /// The largest ELF read. libdragon builds with DWARF are a few MiB.
 const MAX_ELF_BYTES: u64 = 256 << 20;
-/// The most bytes compared for one symbol.
-const MAX_COMPARE: u32 = 1 << 20;
 
 const PT_LOAD: u32 = 1;
 const SHT_SYMTAB: u32 = 2;
@@ -106,7 +104,8 @@ impl Symbols {
         if !(0x8000_0000..0xc000_0000).contains(&symbol.start) {
             return lookup("mapped_address", Some(symbol), Some(offset));
         }
-        let len = symbol.size.min(MAX_COMPARE);
+        // The whole symbol, so a verified name covers the reported offset.
+        let len = symbol.size;
         let Some(expected) = self.loaded(symbol.start, len) else {
             return lookup("not_loaded", Some(symbol), Some(offset));
         };
@@ -124,7 +123,7 @@ impl Symbols {
     fn containing(&self, address: u32) -> Option<&Symbol> {
         self.symbols
             .iter()
-            .filter(|symbol| address.wrapping_sub(symbol.start) < symbol.size)
+            .filter(|symbol| address >= symbol.start && address - symbol.start < symbol.size)
             .min_by_key(|symbol| (!symbol.function, symbol.size))
     }
 
@@ -233,7 +232,12 @@ fn parse(bytes: &[u8]) -> Result<(Vec<Symbol>, Vec<Segment>), &'static str> {
         for at in (offset..end).step_by(16) {
             let (name, start, size) = (elf.offset(at)?, elf.u32(at + 4)?, elf.u32(at + 8)?);
             let (kind, shndx) = (elf.u8(at + 12)? & 0xf, elf.u16(at + 14)?);
-            if shndx == 0 || size == 0 || !matches!(kind, STT_FUNC | STT_OBJECT) {
+            // A symbol must end within the 32-bit address space.
+            if shndx == 0
+                || size == 0
+                || start.checked_add(size).is_none()
+                || !matches!(kind, STT_FUNC | STT_OBJECT)
+            {
                 continue;
             }
             let name = names.get(name..).unwrap_or_default();
@@ -253,4 +257,45 @@ fn parse(bytes: &[u8]) -> Result<(Vec<Symbol>, Vec<Segment>), &'static str> {
         return Err("no sized function or object symbols");
     }
     Ok((symbols, segments))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn symbols(entries: &[(&str, u32, u32)]) -> Symbols {
+        Symbols {
+            sha256: String::new(),
+            bytes: Vec::new(),
+            symbols: entries
+                .iter()
+                .map(|&(name, start, size)| Symbol {
+                    name: name.into(),
+                    start,
+                    size,
+                    function: true,
+                })
+                .collect(),
+            segments: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn containment_never_wraps() {
+        let table = symbols(&[
+            ("high", 0xf000_0000, 0x0fff_ffff),
+            ("code", 0x8000_e9c0, 0x20),
+        ]);
+        assert_eq!(table.containing(0x8000_e9c0).unwrap().name, "code");
+        assert_eq!(table.containing(0xffff_fffe).unwrap().name, "high");
+        assert!(table.containing(0x8000_e9e0).is_none());
+        assert!(table.containing(0x7fff_ffff).is_none());
+    }
+
+    #[test]
+    fn the_smallest_function_wins() {
+        let table = symbols(&[("outer", 0x8000_0000, 0x100), ("inner", 0x8000_0040, 0x10)]);
+        assert_eq!(table.containing(0x8000_0044).unwrap().name, "inner");
+        assert_eq!(table.containing(0x8000_0050).unwrap().name, "outer");
+    }
 }
