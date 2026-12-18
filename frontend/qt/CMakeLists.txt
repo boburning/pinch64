@@ -8,7 +8,7 @@ if(WIN32)
     set(CMAKE_INSTALL_BINDIR "." CACHE PATH "Executables and DLLs")
 endif()
 
-find_package(Qt6 6.12.1 REQUIRED COMPONENTS Quick QuickControls2 Widgets)
+find_package(Qt6 6.12.1 REQUIRED COMPONENTS Quick QuickControls2 Widgets LinguistTools)
 find_program(CARGO cargo REQUIRED)
 find_program(RUSTC rustc REQUIRED)
 qt_standard_project_setup(REQUIRES 6.8)
@@ -69,6 +69,13 @@ qt_add_qml_module(pinch64-ui STATIC
     QML_FILES Main.qml KeyboardDialog.qml GamepadDialog.qml ControllerDialog.qml PakDialog.qml
               PlayerButton.qml ProgressDialog.qml Theme.qml
     SOURCES keyboard.cpp keyboard.h bridge.h player.cpp player.h confirmation_timer.h pseudolocale.h
+)
+# English plural forms. Qt resolves a %n string's forms only from a compiled
+# translation, so the source language has a plurals-only one. Refresh it
+# with the update_translations target after changing a plural string.
+qt_add_translations(TARGETS pinch64-ui
+    PLURALS_TS_FILE i18n/pinch64_en.ts
+    LUPDATE_OPTIONS -no-obsolete -locations none
 )
 target_compile_features(pinch64-ui PUBLIC cxx_std_17)
 target_include_directories(pinch64-ui PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
@@ -134,6 +141,8 @@ if(PINCH64_QT_TESTS)
     endif()
     add_dependencies(pinch64-workflow player-fixture)
     target_link_libraries(pinch64-workflow PRIVATE Qt6::Test)
+    target_compile_definitions(pinch64-workflow PRIVATE
+        PINCH64_PLURALS_TS="${CMAKE_CURRENT_SOURCE_DIR}/i18n/pinch64_en.ts")
     add_test(NAME pinch64-workflow COMMAND pinch64-workflow)
     set_tests_properties(pinch64-workflow PROPERTIES
         ENVIRONMENT "PINCH64_QT_FIXTURE=${fixture};PINCH64_QT_ZIP_FIXTURE=${zip_fixture};PINCH64_QT_BLANK_FIXTURE=${blank_fixture};PINCH64_QT_DARK_FIXTURE=${dark_fixture}"

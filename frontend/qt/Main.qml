@@ -60,6 +60,12 @@ ApplicationWindow {
 
     // Activate on release, like Space. Opening a picker on press could
     // send held-key repeats to its default action.
+    // A pause action in a Flow, which never narrows its items: a label
+    // wider than the row wraps instead of leaving the window.
+    component FlowAction: ActionButton {
+        width: parent ? Math.min(implicitWidth, parent.width) : implicitWidth
+    }
+
     component ActionButton: PlayerButton {
         id: actionButton
         property int heldEnter: 0
@@ -2058,21 +2064,21 @@ ApplicationWindow {
                     Flow {
                         Layout.fillWidth: true
                         spacing: Theme.space
-                        ActionButton {
+                        FlowAction {
                             id: progressButton
                             objectName: "progressButton"
                             text: qsTr("Game progress…")
                             enabled: !window.busy
                             onClicked: progressDialog.open()
                         }
-                        ActionButton {
+                        FlowAction {
                             id: controllersButton
                             objectName: "controllersButton"
                             enabled: !window.busy
                             text: qsTr("Controllers…")
                             onClicked: controllerDialog.open()
                         }
-                        ActionButton {
+                        FlowAction {
                             id: paksButton
                             objectName: "paksButton"
                             visible: player.phase === PlayerModel.Paused
@@ -2080,7 +2086,7 @@ ApplicationWindow {
                             text: qsTr("Paks…")
                             onClicked: pakDialog.open()
                         }
-                        ActionButton {
+                        FlowAction {
                             id: keyboardButton
                             objectName: "keyboardButton"
                             text: qsTr("Keyboard…")
@@ -2088,7 +2094,7 @@ ApplicationWindow {
                             enabled: !window.busy
                             onClicked: keyboardDialog.open()
                         }
-                        ActionButton {
+                        FlowAction {
                             id: gamepadButtonsButton
                             objectName: "gamepadButtonsButton"
                             text: qsTr("Gamepad controls…")
@@ -2096,7 +2102,7 @@ ApplicationWindow {
                             enabled: !window.busy
                             onClicked: gamepadDialog.open()
                         }
-                        ActionButton {
+                        FlowAction {
                             id: copyButton
                             property bool invalidFolder: false
                             objectName: "copySavesButton"
@@ -2105,7 +2111,7 @@ ApplicationWindow {
                             enabled: !window.busy && !saveCopyPicker.visible
                             onClicked: saveCopyPicker.choose(copyButton, 0, false)
                         }
-                        ActionButton {
+                        FlowAction {
                             id: copyAndEndButton
                             objectName: "copyAndEndButton"
                             visible: copyButton.visible && window.player.returnFailed && window.player.saveBlocked
@@ -2121,7 +2127,7 @@ ApplicationWindow {
                                 saveCopyPicker.choose(copyAndEndButton, 0, true)
                             }
                         }
-                        ActionButton {
+                        FlowAction {
                             id: exportMupenButton
                             objectName: "exportMupenButton"
                             visible: copyButton.visible
@@ -2130,7 +2136,7 @@ ApplicationWindow {
                             Accessible.description: qsTr("Write .eep, .sra, .fla and .mpk files for Mupen64Plus or RMG in a new folder. Profile saves stay unchanged.")
                             onClicked: saveCopyPicker.choose(exportMupenButton, 1, false)
                         }
-                        ActionButton {
+                        FlowAction {
                             id: exportProject64Button
                             objectName: "exportProject64Button"
                             visible: copyButton.visible
@@ -2139,7 +2145,7 @@ ApplicationWindow {
                             Accessible.description: qsTr("Write .eep, .sra or .fla files and one .mpk for each card for Project64 in a new folder. Profile saves stay unchanged.")
                             onClicked: saveCopyPicker.choose(exportProject64Button, 2, false)
                         }
-                        ActionButton {
+                        FlowAction {
                             id: exportRetroArchButton
                             objectName: "exportRetroArchButton"
                             visible: copyButton.visible
@@ -2148,7 +2154,7 @@ ApplicationWindow {
                             Accessible.description: qsTr("Write one .srm for RetroArch’s Mupen64Plus-Next or ParaLLEl-N64 core in a new folder. Profile saves stay unchanged.")
                             onClicked: saveCopyPicker.choose(exportRetroArchButton, 3, false)
                         }
-                        ActionButton {
+                        FlowAction {
                             id: pauseDiagnosticButton
                             objectName: "pauseDiagnosticButton"
                             text: qsTr("Diagnostics…")

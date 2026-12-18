@@ -28,6 +28,7 @@
 #include <QSignalSpy>
 #include <QStringList>
 #include <QTemporaryDir>
+#include <QXmlStreamReader>
 #include <QTest>
 #include <QtEndian>
 #include <QThread>
@@ -346,7 +347,11 @@ public:
         QCoreApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
     }
 
+private:
+    QTranslator m_plurals;
+
 private slots:
+    void initTestCase();
     void keyboardProfile();
     void requestInputDigest();
     void windowTransitionsKeepPlay();
@@ -378,12 +383,18 @@ private slots:
     void endWithExternallyEditedClock();
     void pseudoLocale_data();
     void pseudoLocale();
+    void pluralForms();
     void contrastPalettes_data();
     void contrastPalettes();
 
 private:
     void exercise(const QTemporaryDir &profile, const QString &pcm, const QUrl &fixture, const QUrl &archive);
 };
+
+void Workflow::initTestCase()
+{
+    QVERIFY(installPluralForms(m_plurals));
+}
 
 void Workflow::keyboardProfile()
 {
@@ -5532,6 +5543,45 @@ void Workflow::contrastPalettes()
         QVERIFY2(ratio >= pair.minimum, qPrintable(QStringLiteral("%1 on %2: %3:1")
             .arg(QLatin1String(pair.foreground), QLatin1String(pair.background)).arg(ratio, 0, 'f', 2)));
     }
+}
+
+// Every plural string has finished English forms that differ between one
+// and two, and the player resolves them from the compiled translation.
+void Workflow::pluralForms()
+{
+    QFile file(QStringLiteral(PINCH64_PLURALS_TS));
+    QVERIFY2(file.open(QIODevice::ReadOnly), qPrintable(file.fileName()));
+    QXmlStreamReader xml(&file);
+    QString context;
+    QString source;
+    QStringList forms;
+    int messages = 0;
+    while (!xml.atEnd()) {
+        xml.readNext();
+        if (xml.isEndElement() && xml.name() == u"message") {
+            ++messages;
+            QCOMPARE(forms.size(), 2);
+            QVERIFY2(!forms[0].isEmpty() && !forms[1].isEmpty() && forms[0] != forms[1], qPrintable(source));
+            const auto c = context.toUtf8();
+            const auto text = source.toUtf8();
+            QCOMPARE(QCoreApplication::translate(c.constData(), text.constData(), nullptr, 1), forms[0]);
+            QCOMPARE(QCoreApplication::translate(c.constData(), text.constData(), nullptr, 2), forms[1]);
+        }
+        if (!xml.isStartElement())
+            continue;
+        if (xml.name() == u"message")
+            forms.clear();
+        else if (xml.name() == u"name")
+            context = xml.readElementText();
+        else if (xml.name() == u"source")
+            source = xml.readElementText();
+        else if (xml.name() == u"translation")
+            QVERIFY2(xml.attributes().value(u"type").isEmpty(), qPrintable(source + u" is unfinished"));
+        else if (xml.name() == u"numerusform")
+            forms << xml.readElementText();
+    }
+    QVERIFY2(!xml.hasError(), qPrintable(xml.errorString()));
+    QVERIFY(messages > 0);
 }
 
 void Workflow::pseudoLocale_data()

@@ -85,10 +85,9 @@ Dialog {
             if (moving & (1 << i))
                 activePorts.push(i + 1)
         }
-        stickHint.Accessible.announce(activePorts.length === 1
-            ? qsTr("Left stick moved on controller %1.").arg(activePorts[0])
-            : qsTr("Left sticks moved on controllers %1.").arg(activePorts.join(", ")),
-            Accessible.Polite)
+        // %n selects the plural form; the list of ports fills %1.
+        stickHint.Accessible.announce(qsTr("Left sticks moved on controllers %1.", "", activePorts.length)
+            .arg(activePorts.join(", ")), Accessible.Polite)
     }
 
     function revealFocusedAssignment() {

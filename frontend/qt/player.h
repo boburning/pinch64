@@ -13,6 +13,7 @@
 #include <QStringList>
 #include <QVariantList>
 #include <QTimer>
+#include <QTranslator>
 #include <QUrl>
 #include <QtQml/qqmlregistration.h>
 #include <atomic>
@@ -20,6 +21,9 @@
 
 // Call before constructing the Qt application.
 void configurePlayerWindowUpdates();
+// Install the English plural forms on the application. Translations
+// installed later take priority.
+bool installPluralForms(QTranslator &translator);
 
 class PlayerModel final : public QObject {
     Q_OBJECT
