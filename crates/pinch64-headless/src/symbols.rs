@@ -21,7 +21,8 @@ const STT_FUNC: u8 = 2;
 const EM_MIPS: u16 = 8;
 
 struct Symbol {
-    /// The name's bytes in the file, without the terminating NUL.
+    /// From the name's first byte to the end of its string table. The
+    /// terminating NUL is found only for a reported symbol.
     name: std::ops::Range<usize>,
     start: u32,
     size: u32,
@@ -121,7 +122,12 @@ impl Symbols {
     }
 
     fn name(&self, symbol: &Symbol) -> String {
-        String::from_utf8_lossy(&self.bytes[symbol.name.clone()]).into_owned()
+        let name = &self.bytes[symbol.name.clone()];
+        let len = name
+            .iter()
+            .position(|&byte| byte == 0)
+            .unwrap_or(name.len());
+        String::from_utf8_lossy(&name[..len]).into_owned()
     }
 
     /// The smallest symbol that holds `address`, a function before data.
@@ -261,12 +267,8 @@ fn parse(bytes: &[u8]) -> Result<(Vec<Symbol>, Vec<Segment>), &'static str> {
                 continue;
             }
             let from = names.saturating_add(name).min(names_end);
-            let len = bytes[from..names_end]
-                .iter()
-                .position(|&byte| byte == 0)
-                .unwrap_or(names_end - from);
             symbols.push(Symbol {
-                name: from..from + len,
+                name: from..names_end,
                 start,
                 size,
                 function: kind == STT_FUNC,
