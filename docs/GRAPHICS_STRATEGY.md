@@ -170,11 +170,11 @@ committed [shader bank](../crates/pinch64-rdp/generated/README.md) (SHA-256
 `d3e99b8c…`). The observed paths come from two hosts. Lavapipe is Mesa
 25.2.8 (LLVM 20.1.2), the Ubuntu 24.04 package version that `Required`
 installed when this was measured.
-The owner's RX 9070 XT runs AMD's proprietary driver 26.11.2 (LLPC) and
-Vulkan 1.4.359 on Windows. Each path follows from the pinned selection code
-and that device's reported properties. paraLLEl-RDP logs its arithmetic
-choice on lavapipe. Its own startup lines were not captured on the Radeon.
-The selection there is derived, not logged.
+The Windows measurements below used an RX 9070 XT with AMD's proprietary
+driver 26.11.2 (LLPC) and Vulkan 1.4.359. Each path follows from the
+pinned selection code and that device's reported properties. paraLLEl-RDP
+logged its arithmetic choice on lavapipe. The Radeon choice was derived
+from the device properties because its startup log was unavailable.
 
 | Requirement | Class | Source of the need | Lavapipe | RX 9070 XT |
 | --- | --- | --- | --- | --- |

@@ -684,8 +684,12 @@ commit when pinned). The submodule checkout stays at the export's pinned tree.
   Recheck first-use stalls and mixed draws on renderer or driver updates.
   Remove the patch when upstream handles the cold fallback cost.
 - **Windows rasterizer compilation.** The [renderer patch](../crates/pinch64-rdp/native/cold-rasterizer.patch)
-  applies to a Pinch64-owned device on the Windows RX 9070 XT and driver
-  listed above. On a specialization miss, try the generic pipeline without
+  applies to Pinch64-owned devices on the Windows RX 9070 XT with either
+  the 26.11.2 driver listed above or AMD proprietary `26.12.1 (LLPC)`
+  (`0x8001a8`). Match the driver string and build as a pair. On 26.12.1,
+  texture uploads still default to Vulkan. A libretro frontend's device
+  never starts the compiler worker.
+  On a specialization miss, try the generic pipeline without
   blocking. If both need compilation, queue the generic pipeline once on
   the existing worker. Draw with the requested specialization until the
   generic pipeline is available. If the specialization fails, select the

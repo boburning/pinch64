@@ -3530,8 +3530,11 @@ first adapter with a usable alternative. Keep any retry bounded to pre-boot
 selection and respect explicit choices and frontend-owned Vulkan devices.
 
 For the [Windows rasterizer policy](DEPENDENCIES.md#parallel-rdp-integration),
-compare the default with `PARALLEL_RDP_FORCE_SYNC_SHADER=0` on the named
-driver. Use separate empty test homes. Repeat in each home without clearing
+compare the default with `PARALLEL_RDP_FORCE_SYNC_SHADER=0` on the driver
+under test. Confirm the exact board, driver string and build. Keep uploads
+fixed across the comparison. On the RX 9070 XT, 26.11.2 enables guarded
+host copies by default and 26.12.1 defaults to Vulkan copies.
+Use separate empty test homes. Repeat in each home without clearing
 driver caches. In the [public 52-request probe](https://github.com/boburning/pinch64/issues/11#issuecomment-7808990874),
 check that the cold path ran, the generic pipeline was queued only once and
 all guest observations match. Exercise a foreground specialization failure
