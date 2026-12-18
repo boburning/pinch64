@@ -1223,7 +1223,8 @@ ApplicationWindow {
                 : window.paused ? 0 : pauseButton.implicitWidth + spacing + fullscreenButton.implicitWidth
             readonly property real brandWidth: wordmarkImage.status === Image.Ready
                 ? wordmarkImage.Layout.preferredWidth : wordmarkLabel.implicitWidth
-            readonly property bool brandFits: brandWidth + spacing + actionsWidth <= width
+            // The spacer between them adds a second spacing.
+            readonly property bool brandFits: brandWidth + 2 * spacing + actionsWidth <= width
             readonly property bool nameFits: !window.home && window.width >= 650 && brandFits
                 && width - brandWidth - actionsWidth - 3 * spacing >= 10 * gameLabel.fontInfo.pixelSize
 

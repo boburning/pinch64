@@ -5510,6 +5510,7 @@ void Workflow::pseudoLocale()
     // The player sizes all text from the application font, which follows
     // the system text size.
     const auto systemFont = QGuiApplication::font();
+    QVERIFY(systemFont.pointSizeF() > 0);
     auto restoreFont = qScopeGuard([&] { QGuiApplication::setFont(systemFont); });
     auto largeFont = systemFont;
     largeFont.setPointSizeF(systemFont.pointSizeF() * textScale);
