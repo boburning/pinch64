@@ -3134,6 +3134,10 @@ Use the ordinary fill at the issue tick, including dirty writeback,
 hidden bits, row history and the resulting wait. An SW that writes back
 over its successor still fetches the old instruction first. Leave mapped
 misses, watch matches and other bus configurations to ordinary stepping.
+CACHE Index Writeback Invalidate D with a KSEG0 operand retires under
+the same conditions, as in a whole-cache writeback loop. It uses the
+ordinary operation at the issue tick, including the dirty victim's
+writeback, hidden bits and both stall terms.
 
 An aligned SB, SH, SW or SD through KSEG1 can also retire in this run.
 Require an installed RDRAM range under the current chip selection, no
