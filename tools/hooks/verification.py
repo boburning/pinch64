@@ -132,7 +132,9 @@ def completion(repo, payload):
             return {}
         notes = []
         if "direct" in flags:
-            notes.append("Direct check outcome unknown. Inspect the exit or use tools/hooks/run.py.")
+            notes.append('Direct check outcome unknown. Inspect the exit or use '
+                         '"$(git rev-parse --path-format=absolute --git-common-dir)/pinch64-hooks" '
+                         'run -- COMMAND.')
         if "failure" in flags:
             notes.append("Possible failure reported.")
         if "interruption" in flags:
