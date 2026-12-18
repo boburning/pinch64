@@ -18,6 +18,9 @@ ApplicationWindow {
     minimumWidth: 420
     minimumHeight: 400
     color: Theme.background
+    // A right-to-left translation reverses the application layout direction.
+    LayoutMirroring.enabled: Application.layoutDirection === Qt.RightToLeft
+    LayoutMirroring.childrenInherit: true
     // Keep player colors out of Qt’s separate file and folder dialog windows.
     contentItem.palette.window: Theme.surface
     contentItem.palette.windowText: Theme.text

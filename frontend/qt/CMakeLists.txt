@@ -61,7 +61,7 @@ qt_add_qml_module(pinch64-ui STATIC
     OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/Pinch64/Player"
     QML_FILES Main.qml KeyboardDialog.qml GamepadDialog.qml ControllerDialog.qml PakDialog.qml
               PlayerButton.qml ProgressDialog.qml Theme.qml
-    SOURCES keyboard.cpp keyboard.h bridge.h player.cpp player.h confirmation_timer.h
+    SOURCES keyboard.cpp keyboard.h bridge.h player.cpp player.h confirmation_timer.h pseudolocale.h
 )
 target_compile_features(pinch64-ui PUBLIC cxx_std_17)
 target_include_directories(pinch64-ui PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")

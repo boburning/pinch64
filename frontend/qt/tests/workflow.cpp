@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "player.h"
+#include "pseudolocale.h"
 
 #include <QAccessible>
 #include <QColor>
@@ -207,6 +208,38 @@ QMap<QString, QByteArray> profileContents(const QTemporaryDir &profile)
     return files;
 }
 
+// Visible text that skipped translation, or that a longer translation
+// pushes past its item or the window's width. Data such as the game name
+// is passed in. Repeater delegates and popups are in the visual tree.
+QStringList localeProblems(QQuickWindow *window, const QStringList &data)
+{
+    QStringList problems;
+    QList<QQuickItem *> pending{window->contentItem()};
+    while (!pending.isEmpty()) {
+        auto *item = pending.takeLast();
+        if (!item->isVisible() || item->opacity() == 0)
+            continue;
+        pending.append(item->childItems());
+        if (!item->inherits("QQuickText"))
+            continue;
+        const auto text = item->property("text").toString();
+        if (text.isEmpty() || data.contains(text))
+            continue;
+        const auto where = QStringLiteral("%1 (%2)").arg(text, item->parentItem()
+            ? item->parentItem()->objectName() : QString());
+        if (!text.contains(u'⟦'))
+            problems << QStringLiteral("untranslated: ") + where;
+        const auto scene = item->mapRectToScene(QRectF(0, 0, item->width(), item->height()));
+        const bool clips = item->property("elide").toInt() == 0
+            && item->property("wrapMode").toInt() == 0
+            && item->property("contentWidth").toReal() > item->width() + 1;
+        if (clips || scene.left() < -1 || scene.right() > window->width() + 1)
+            problems << QStringLiteral("overflows: %1 at %2..%3 of %4")
+                .arg(where).arg(scene.left()).arg(scene.right()).arg(window->width());
+    }
+    return problems;
+}
+
 void verifyGuestVulkan(const QJsonObject &report)
 {
     const auto guest = report.value("backend").toObject().value("guest_vulkan");
@@ -293,6 +326,8 @@ private slots:
     void refuseCartridgeSaveAsCard();
     void importRecoverySave();
     void endWithExternallyEditedClock();
+    void pseudoLocale_data();
+    void pseudoLocale();
 
 private:
     void exercise(const QTemporaryDir &profile, const QString &pcm);
@@ -5215,6 +5250,79 @@ void Workflow::endWithExternallyEditedClock()
     QTRY_COMPARE(player.phase(), PlayerModel::Home);
     QVERIFY(!player.saveBlocked() && !player.saveConflict() && !player.returnFailed());
     QCOMPARE(readBytes(clockPath), external);
+}
+
+void Workflow::pseudoLocale_data()
+{
+    QTest::addColumn<bool>("rtl");
+    QTest::newRow("long") << false;
+    QTest::newRow("right-to-left") << true;
+}
+
+// Home and Pause under a pseudolocale: every visible string comes from a
+// translation, longer text stays inside its control and the window, and a
+// right-to-left translation mirrors the layout. Removing the translation
+// restores left to right for the cases that follow.
+void Workflow::pseudoLocale()
+{
+    QFETCH(bool, rtl);
+    QTemporaryDir profile;
+    QVERIFY(profile.isValid());
+    qputenv("SDL_AUDIO_DRIVER", "disk");
+    qputenv("SDL_AUDIO_DISK_OUTPUT_FILE", QFile::encodeName(profile.filePath(QStringLiteral("audio.raw"))));
+    PseudoTranslator translator(rtl ? PseudoTranslator::Direction::RightToLeft
+                                    : PseudoTranslator::Direction::LeftToRight);
+    QVERIFY(QCoreApplication::installTranslator(&translator));
+    auto remove = qScopeGuard([&translator] { QCoreApplication::removeTranslator(&translator); });
+    QCOMPARE(QGuiApplication::layoutDirection(), rtl ? Qt::RightToLeft : Qt::LeftToRight);
+    {
+        PlayerModel player(profile.path(), {});
+        QVERIFY(player.ready());
+        QQmlApplicationEngine engine;
+        engine.setInitialProperties({{QStringLiteral("player"), QVariant::fromValue(&player)}});
+        engine.loadFromModule(QStringLiteral("Pinch64.Player"), QStringLiteral("Main"));
+        QCOMPARE(engine.rootObjects().size(), 1);
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst());
+        QVERIFY(window);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        const QStringList data{QStringLiteral("Pinch64")};
+        auto problems = localeProblems(window, data);
+        QVERIFY2(problems.isEmpty(), qPrintable(problems.join(u'\n')));
+        auto *open = item(window, "openGameButton");
+        auto *setup = item(window, "gameSetupButton");
+        QVERIFY(open && setup);
+        QCOMPARE(open->mapToScene({}).x() > setup->mapToScene({}).x(), rtl);
+
+        player.openGame(QUrl::fromLocalFile(QString::fromLocal8Bit(qgetenv("PINCH64_QT_FIXTURE"))));
+        QTRY_COMPARE_WITH_TIMEOUT(player.phase(), PlayerModel::Playing, 15000);
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_COMPARE_WITH_TIMEOUT(player.phase(), PlayerModel::Paused, 15000);
+        auto *resume = item(window, "resumeButton");
+        QVERIFY(resume);
+        QTRY_VERIFY(resume->isVisible());
+        const auto paused = data + QStringList{player.gameName()};
+        problems = localeProblems(window, paused);
+        QVERIFY2(problems.isEmpty(), qPrintable(problems.join(u'\n')));
+        const std::pair<const char *, const char *> dialogs[] = {
+            {"controllersButton", "closeControllerDialog"}, {"paksButton", "closePakDialog"},
+            {"progressButton", "closeProgressButton"}, {"keyboardButton", "closeKeyboard"}};
+        for (const auto &[button, close] : dialogs) {
+            press(item(window, button));
+            QTRY_VERIFY(item(window, close) && item(window, close)->isVisible());
+            // A dialog's layout can briefly exceed its width while it opens.
+            QTRY_VERIFY2((problems = localeProblems(window, paused)).isEmpty(),
+                qPrintable(QString::fromLatin1(button) + u'\n' + problems.join(u'\n')));
+            press(item(window, close));
+            QTRY_VERIFY(!item(window, close)->isVisible());
+        }
+        player.endSession();
+        QTRY_COMPARE_WITH_TIMEOUT(player.phase(), PlayerModel::Home, 15000);
+    }
+    remove.dismiss();
+    QVERIFY(QCoreApplication::removeTranslator(&translator));
+    QCOMPARE(QGuiApplication::layoutDirection(), Qt::LeftToRight);
 }
 
 QTEST_MAIN(Workflow)

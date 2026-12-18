@@ -290,6 +290,19 @@ depends on the player, renderer, or integration with Qt and SDL.
 [Qt lint targets](https://doc.qt.io/qt-6/qt-add-qml-module.html#linting-qml-sources)
 · [QML Language Server](https://doc.qt.io/qt-6/qtqml-tooling-qmlls.html)
 
+### Check translatable text with a pseudolocale
+
+Set `PINCH64_PSEUDO_LOCALE=long` before starting the player to replace every
+`qsTr` and `tr` string with an accented copy about 40% longer, between
+`⟦` and `⟧`. `PINCH64_PSEUDO_LOCALE=rtl` does the same with a right-to-left
+mark and also reverses the layout direction. Text without the markers
+skipped translation. The `pseudoLocale` workflow case checks Home, Pause and
+the Controllers, Paks, Game progress and Keyboard dialogs this way. It also
+checks that longer text stays inside its item and the window, and that the
+right-to-left layout is mirrored. No translation files are needed. Plural
+forms are not covered, because Qt resolves them only from compiled
+translations, including an English one.
+
 ## Boundaries and qualification
 
 Qt owns the window, native dialogs, keyboard focus and its scene graph.
