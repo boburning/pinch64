@@ -2,6 +2,7 @@
 
 use pinch64_core::{CONTROLLER_PAK_BYTES, CartridgeImage};
 use pinch64_host::cartridge_clock::{self, CLOCK_FILE_BYTES, WallClock};
+use pinch64_host::save_migration::{self, Profile};
 use pinch64_host::{
     Accessory, CartridgeSession, LaunchHardware, PakChange, PakChangeError, SaveHistory, SaveLock,
     WriteStateError, check_output_paths, create_owned_state,
@@ -326,20 +327,29 @@ fn read_recovery(
     source: &Path,
     capacity: usize,
 ) -> Result<(Vec<u8>, Option<receipt::Verified>), RecoveryError> {
-    if !source.is_absolute()
-        || !fs::symlink_metadata(source)
-            .is_ok_and(|metadata| metadata.is_file() && metadata.len() == capacity as u64)
-    {
+    if !source.is_absolute() || !fs::symlink_metadata(source).is_ok_and(|m| m.is_file()) {
+        return Err(RecoveryError::Invalid);
+    }
+    let migrated = foreign_profile(source)
+        .map(|profile| read_foreign(source, profile, image))
+        .transpose()?;
+    if migrated.is_none() && fs::metadata(source).map_or(true, |m| m.len() != capacity as u64) {
         return Err(RecoveryError::Invalid);
     }
 
     // An export identifies the game by filename and needs a receipt. A
     // retained generation identifies it by the enclosing directory instead.
-    let bytes = read_file(source, capacity).map_err(|_| RecoveryError::Invalid)?;
+    // Another emulator's save names neither and is converted for the board.
+    let bytes = match &migrated {
+        Some(bytes) => bytes.clone(),
+        None => read_file(source, capacity).map_err(|_| RecoveryError::Invalid)?,
+    };
     if bytes.len() != capacity {
         return Err(RecoveryError::Invalid);
     }
-    let receipt = if source.file_name() == paths.data.file_name() {
+    let receipt = if migrated.is_some() {
+        None
+    } else if source.file_name() == paths.data.file_name() {
         Some(receipt::verify(source, &bytes).ok_or(RecoveryError::Invalid)?)
     } else {
         let directory = source.parent().ok_or(RecoveryError::Invalid)?;
@@ -376,6 +386,33 @@ fn read_recovery(
     }
     check_output_paths(&protected, &recovery_files).map_err(|_| RecoveryError::Invalid)?;
     Ok((bytes, receipt))
+}
+
+/// The profile of another emulator's cartridge save, from its extension.
+/// The player picks such a file as a save from Mupen64Plus or RetroArch.
+/// `.mpk` holds only Controller Paks and is a card import, not a save.
+pub(crate) fn foreign_profile(source: &Path) -> Option<Profile> {
+    let extension = source.extension()?.to_str()?.to_ascii_lowercase();
+    match extension.as_str() {
+        "eep" | "sra" | "fla" => Some(Profile::Mupen64Plus),
+        "srm" => Some(Profile::Combined),
+        _ => None,
+    }
+}
+
+/// Convert another emulator's save for the image's board, or refuse it.
+fn read_foreign(
+    source: &Path,
+    profile: Profile,
+    image: &CartridgeImage,
+) -> Result<Vec<u8>, RecoveryError> {
+    let extension = source.extension().and_then(|e| e.to_str()).unwrap_or("");
+    let bytes =
+        read_file(source, save_migration::MAX_SOURCE_BYTES).map_err(|_| RecoveryError::Invalid)?;
+    let file = save_migration::identify(profile, extension, bytes.len())
+        .map_err(|_| RecoveryError::Invalid)?;
+    save_migration::cartridge_save(file, &bytes, image.save_board().as_ref())
+        .map_err(|_| RecoveryError::Invalid)
 }
 
 fn recovery_lock_error(error: io::Error) -> RecoveryError {
@@ -1459,6 +1496,7 @@ mod tests {
     mod game_card;
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     mod interruption;
+    mod migration;
     #[cfg(unix)]
     mod profile_sync;
     mod recovery;

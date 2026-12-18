@@ -77,6 +77,7 @@ class PlayerModel final : public QObject {
     Q_PROPERTY(bool restoringMissingCard READ restoringMissingCard NOTIFY statusChanged)
     Q_PROPERTY(QString recoveryCardName READ recoveryCardName NOTIFY statusChanged)
     Q_PROPERTY(QString recoverySourcePath READ recoverySourcePath NOTIFY statusChanged)
+    Q_PROPERTY(bool recoveringForeignSave READ recoveringForeignSave NOTIFY statusChanged)
     Q_PROPERTY(QString recoveryDestinationPath READ recoveryDestinationPath NOTIFY statusChanged)
     Q_PROPERTY(QString recoveryFeedback READ recoveryFeedback NOTIFY statusChanged)
     Q_PROPERTY(QString copyFeedback READ copyFeedback NOTIFY statusChanged)
@@ -183,6 +184,8 @@ public:
     QUrl profileCardFolder() const;
     QString recoveryCardName() const;
     QString recoverySourcePath() const { return m_recoverySourcePath; }
+    // Kept with the result after the source path clears.
+    bool recoveringForeignSave() const { return m_foreignRecovery; }
     QString recoveryDestinationPath() const;
     QString recoveryFeedback() const;
     QString copyFeedback() const;
@@ -289,6 +292,7 @@ private:
     QString m_recoverySourcePath;
     QString m_restoredCardName;
     bool m_cardRecovery = false;
+    bool m_foreignRecovery = false;
     QStringList m_archiveGames;
     QTimer m_poll;
     QImage m_frame;

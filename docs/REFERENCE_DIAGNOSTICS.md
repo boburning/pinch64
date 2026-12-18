@@ -168,9 +168,11 @@ erased rest. `--save-out` and `--pak-out PORT=FILE` create new files only.
 `pinch64_host::save_migration::write_back` writes progress into a copy of
 the source and returns it unchanged when nothing changed. Mupen64Plus
 stores SRAM and FlashRAM as host-order words. The conversion assumes a
-little-endian host and reports that assumption. Project64 and other
-profiles, and import into the Qt player's profile with save history, are
-later steps.
+little-endian host and reports that assumption. The Qt player's
+**Import cartridge save…** accepts the same cartridge files (`.eep`,
+`.sra`, `.fla`, `.srm`) through its save history and confirmation.
+Project64 and other profiles, and Controller Paks from these files in the
+player, are later steps.
 
 For a positive check, run the command above on a local copy of
 [`boot/bin/ipl3_compat.z64`](https://github.com/DragonMinded/libdragon/blob/e356bf3f56f7afbf7e5246329562f145965cfdfc/boot/bin/ipl3_compat.z64).

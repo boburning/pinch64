@@ -41,6 +41,9 @@ pub mod combined;
 /// Controller Paks a source can hold, one per controller port.
 pub const PAKS: usize = 4;
 
+/// The largest source: the combined layout with a 128 KiB SRAM board.
+pub const MAX_SOURCE_BYTES: usize = combined::BYTES + 0x2_0000;
+
 const EEPROM_4K: usize = 0x200;
 const EEPROM_16K: usize = 0x800;
 const SRAM_32K: usize = 0x8000;

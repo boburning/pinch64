@@ -652,6 +652,7 @@ bool PlayerModel::recoverCard(const QUrl &source)
         return false;
     m_restoredCardName.clear();
     m_cardRecovery = true;
+    m_foreignRecovery = false;
     m_recoverySourcePath = QDir::toNativeSeparators(path);
     request(true);
     emit statusChanged();
@@ -671,6 +672,11 @@ bool PlayerModel::requestGame(const QUrl &file, const QByteArray &source, bool s
     m_gameName = file.fileName();
     m_cardRecovery = false;
     m_recoverySourcePath = QDir::toNativeSeparators(QString::fromUtf8(source));
+    // Another emulator's save, by the extensions foreign_profile in
+    // crates/pinch64-qt/src/progress.rs converts.
+    static const QStringList foreign{QStringLiteral("eep"), QStringLiteral("sra"), QStringLiteral("fla"),
+                                     QStringLiteral("srm")};
+    m_foreignRecovery = foreign.contains(QFileInfo(m_recoverySourcePath).suffix(), Qt::CaseInsensitive);
     emit openRequested();
     request(true);
     emit statusChanged();
@@ -752,7 +758,10 @@ QString PlayerModel::recoveryFeedback() const
         return cardRecoveryFeedback();
     switch (m_view.recovery) {
     case Imported: return tr("Cartridge save imported. Open the game to continue. Controller Paks are imported separately.");
-    case InvalidCopy: return tr("Choose the matching game and an unchanged save. Keep the .sav with complete.sha256 or the older complete file or the .raw in its original .sav.previous folder.");
+    case InvalidCopy:
+        if (recoveringForeignSave())
+            return tr("This save doesn’t fit the chosen game. Choose the game it came from. A Mupen64Plus .eep, .sra or .fla, or a RetroArch .srm, must hold the save type this game uses.");
+        return tr("Choose the matching game and an unchanged save. Keep the .sav with complete.sha256 or the older complete file or the .raw in its original .sav.previous folder.");
     case Occupied:
         return tr("This game already has a file or folder at the save location. Close all players first. "
                   "For an incomplete save, leave it in place and choose a copy with complete.sha256 or a retained .raw file. Otherwise, back up the existing item and move it outside the profile before importing.\n%1")

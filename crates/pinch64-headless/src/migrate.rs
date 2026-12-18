@@ -14,8 +14,7 @@ use pinch64_host::save_migration::{self as migration, Medium, Profile, SourceFil
 use crate::Format;
 use crate::result::lower_hex;
 
-/// The largest source file: the combined layout with a 128 KiB SRAM board.
-const SOURCE_MAX_BYTES: u64 = (migration::combined::BYTES + 0x2_0000) as u64;
+const SOURCE_MAX_BYTES: u64 = migration::MAX_SOURCE_BYTES as u64;
 
 #[derive(Clone, Copy, clap::ValueEnum)]
 pub enum ProfileArg {
