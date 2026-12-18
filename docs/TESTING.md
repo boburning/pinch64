@@ -398,6 +398,11 @@ Observe conditions with bounded deadlines under the reliability policy above.
 | The requested backend ran | Record executed work, actual backend/device, fallback and missing capabilities. Separate cold/warm, traced/untraced and paced/unpaced results; account for concurrent load in performance claims. |
 | A failure is reproducible | A second isolated session follows the report's command with declared public inputs and reproduces a deliberate mismatch, with explicit outcome, expected/actual values and bounded evidence. |
 
+For a bounded guest input and scene check, the optional
+[archived opening](../tools/bench/README.md#probe-one-archived-super-mario-64-opening)
+compares received inputs, the first changed read, a withheld-Start control
+and a fresh repeat. Use it when matching private media and Vulkan are available.
+
 Use the [public SDL cold-return scenario](../crates/pinch64-desktop/README.md#reproduce-a-save-across-cold-launches)
 to check ordinary guest progress through shutdown and relaunch. Reproduce
 its deliberate second-boot counter mismatch in a separate isolated run.
@@ -1005,9 +1010,17 @@ segment) and `external_addresses` it had to be given because they were
 neither cartridge bytes nor written from the range, `rom_bytes` copied,
 `register_mismatches`, `call_register_inputs` (caller-saved values taken
 after calls), `exit_mismatches`, and `words_checked` and `words_matched`:
-fetched words written from the range that the replay reproduced. The
-replay continues past a mismatch with captured values, so `words_matched`
-is evidence only when both mismatch counts are 0 and the step counts agree.
+fetched words attributed to stores inside the range and how many the
+replay reproduced. All four bytes must agree with both the last replay
+CPU stores and replay RAM. The values can differ if code enables caching.
+Placed code, PI buffers and external bytes clear store evidence for the
+bytes they supply. Only inputs applied before the check affect it.
+For example, a capture starting at SC can omit the LL that made the store
+succeed. Its replay may retire SC without writing anything. Compare against
+a capture that includes LL. The output alone cannot establish the exact
+writer PC or store sequence. Replay continues past a mismatch with
+captured values, so require both mismatch counts to be 0 and the step
+counts to agree.
 A replay with `dropped` capture or record entries is not attempted. The
 range must be KSEG0 code that needs no FPU, TLB or device, and the capture
 must start before the range first runs.
@@ -1140,6 +1153,22 @@ A transfer completing after a request boundary counts only in the request
 that issued it. A reply alone does not establish that the game read it from
 memory or acted on it. The flag leaves guest execution unchanged and the
 fields are absent by default.
+
+For the [archived opening](../tools/bench/README.md#probe-one-archived-super-mario-64-opening),
+`--poll-input SCRIPT` replaces `--input` and enables both reports. Use a
+literal `poll-input-v1` line with LF, followed immediately by `program SHA256`,
+a matching `start boot` line and the ordinary script syntax with zero-based
+**read** indices. Require port one continuously connected, other ports empty
+and an exclusive `end` between 1 and 2,048. Request count remains separate.
+A request holds the next value until the boundary. Consume zero, one or two
+complete observed replies. A second read requiring a different input, hidden
+reads or a partial reply fails after the request, retaining its observations.
+Exhaustion before another request stops before execution. Discard the session
+on refusal. This diagnostic excludes checkpoint round trips and save exports.
+JSON `input` records `source: poll_script`, `script_sha256`, the verified
+`consumed` count through the last accepted request and a nullable `error`.
+Reconstruct positions from the poll counts. Compare reply bytes and their
+guest times independently of the offered `input_sha256`.
 
 If fields continue but gameplay stops, use `--cpu-exceptions` to check
 whether control reached a guest handler. Each request then includes

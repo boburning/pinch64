@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Independent vectors for the optional opening probe. No game or movie needed."""
+from copy import deepcopy
 import hashlib
 import importlib.util
 import json
@@ -61,11 +62,89 @@ class OpeningTest(unittest.TestCase):
         return path
 
     def check(self, positive, negative):
-        args = SimpleNamespace(movie=None, seed=self.save("seed", report()), write=None,
+        args = SimpleNamespace(movie=None, run=None, seed=self.save("seed", report()), write=None,
                                replay=self.save("positive", positive),
                                control=self.save("negative", negative))
         with patch.object(probe, "opening", return_value=SAMPLES):
             return probe.probe(args)
+
+    def test_read_order_is_separate_from_offers_and_timing(self):
+        # The first double consumes two zeroes. Request 116 offers Start
+        # before the first actual read of that value at 117.
+        poll = (f"poll-input-v1\nprogram {probe.GAME}\nstart boot\n117 0x1000 0 0\n"
+                "118 0x0000 0 0\n136 0x8001 -128 127\nend 137\n").encode()
+        run = report(SCRIPT)
+        run["input"] = dict(source="poll_script", script_sha256=sha(poll), consumed=137, error=None)
+
+        def check(value):
+            return probe.delivered(value, probe.observations(value), SAMPLES)
+
+        result = check(run)
+        self.assertEqual(result["start_request"], 117)
+        self.assertEqual(result["received_sha256"], sha(b"".join(SAMPLES)))
+        self.assertNotEqual(result["received_sha256"], run["input_sha256"])
+        shifted = deepcopy(run)
+        fields = shifted["fields"]
+        fields[116]["polls"][0] = dict(count=1, guest_ticks=1170, bytes=list(START))
+        fields[117]["polls"][0] = None
+        shifted["input_sha256"] = sha(b"".join(
+            b"\x01" + state + bytes(15) for state in [ZERO] * 116 + [START, ZERO] + SAMPLES[118:]))
+        self.assertEqual(check(shifted)["received_sha256"], result["received_sha256"])
+        with self.assertRaisesRegex(ValueError, "request 116"):
+            probe.compare_fields(run, shifted, 137)
+
+        for change in (dict(consumed=136), dict(error="refused"), dict(script_sha256="wrong")):
+            with self.assertRaises(ValueError):
+                check(dict(run, input=dict(run["input"], **change)))
+        with self.assertRaisesRegex(ValueError, "offered"):
+            check(dict(run, input_sha256="wrong"))
+        # The extra read in a neutral stretch shifts Start one sample early.
+        shifted = deepcopy(run)
+        shifted["fields"][100]["polls"][0].update(
+            count=2, first=dict(guest_ticks=1009, bytes=list(ZERO)))
+        with self.assertRaisesRegex(ValueError, "request 115: .*sample 117"):
+            check(shifted)
+        run["fields"][0]["polls"][0]["first"]["bytes"][0] = 1
+        with self.assertRaisesRegex(ValueError, "request 0: .*sample 0"):
+            check(run)
+
+    def test_incomplete_reads_and_ambiguous_order(self):
+        for edit in ("missing", "partial", "tied", "omitted first"):
+            run = report(SCRIPT)
+            first = run["fields"][0]
+            poll = first["polls"][0]
+            if edit == "missing":
+                del first["polls"]
+            elif edit == "partial":
+                poll["first"]["bytes"].pop()
+            elif edit == "tied":
+                poll["first"]["guest_ticks"] = poll["guest_ticks"]
+            else:
+                del poll["first"]
+            with self.assertRaises(ValueError):
+                probe.delivered(run, probe.observations(run), SAMPLES)
+
+    def test_matching_images_or_stale_output_do_not_qualify_control(self):
+        a, b = report(SCRIPT), report(CONTROL)
+        image = self.root / "final.ppm"
+        image.write_bytes(b"P6\n1 1\n255\nabc")
+        for run in (a, b):
+            run["scanout_written"] = True
+            run["fields"][-1]["scanout"] = dict(
+                capture_stage="renderer_scanout", width=1, height=1, rgb_sha256=sha(b"abc"))
+            self.assertEqual(probe.final_image(run, image), sha(b"abc"))
+        with self.assertRaisesRegex(ValueError, "inconclusive"):
+            probe.check_control(a, b, 117)
+        b["fields"][-1]["scanout"]["rgb_sha256"] = sha(b"xyz")
+        probe.check_control(a, b, 117)
+        with self.assertRaisesRegex(ValueError, "image differs"):
+            probe.final_image(b, image)
+        b["fields"][117]["polls"][0]["guest_ticks"] -= 1
+        with self.assertRaisesRegex(ValueError, "matched timing"):
+            probe.check_control(a, b, 117)
+        a["fields"][-1]["scanout"] = None
+        with self.assertRaisesRegex(ValueError, "missing final"):
+            probe.final_image(a, image)
 
     def test_pin_includes_tail(self):
         path = self.root / "movie"
@@ -81,7 +160,7 @@ class OpeningTest(unittest.TestCase):
 
     def test_proposal_holds_then_consumes_start_and_never_overwrites(self):
         dest = self.root / "scripts"
-        args = SimpleNamespace(movie=None, seed=self.save("seed", report()), write=dest)
+        args = SimpleNamespace(movie=None, run=None, seed=self.save("seed", report()), write=dest)
         with patch.object(probe, "opening", return_value=SAMPLES):
             self.assertEqual(probe.probe(args)["start_request"], 117)
             self.assertEqual((dest / "opening.txt").read_bytes(), SCRIPT)
@@ -95,6 +174,12 @@ class OpeningTest(unittest.TestCase):
         for counts in ([1] * 117, [1] * 116 + [2], [1] * 117 + [2], COUNTS + [0]):
             with self.subTest(counts=counts[-2:]), self.assertRaises(ValueError):
                 probe.project(SAMPLES, counts)
+
+    def test_duplicate_json_keys_are_ambiguous(self):
+        path = self.root / "duplicate"
+        path.write_text('{"polls": null, "polls": []}', encoding="ascii")
+        with self.assertRaisesRegex(ValueError, "duplicate"):
+            probe.load_run(path)
 
     def test_incomplete_evidence(self):
         for changes in ({"halt": {}}, {"requested_fields": 140}, {"cartridge_sha256": "wrong"},

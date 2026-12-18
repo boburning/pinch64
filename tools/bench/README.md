@@ -1536,21 +1536,82 @@ still need separate play, exit and resume observations.
 
 ### Probe one archived Super Mario 64 opening
 
-Use [sm64_m64.py](sm64_m64.py) for the optional [#38 experiment](https://github.com/boburning/pinch64/issues/38).
-Use a local copy of the [archived US 120-star M64](https://github.com/TimeTravelPenguin/SM64TASArchive/blob/cac7c52668ffe0c1f18488e03836cf4d7fb9c4ac/Full%20Game/120%20Stars/01h20m41s52ms/120%20Stars%20(U).m64)
-or fetch [that file alone](https://raw.githubusercontent.com/TimeTravelPenguin/SM64TASArchive/cac7c52668ffe0c1f18488e03836cf4d7fb9c4ac/Full%20Game/120%20Stars/01h20m41s52ms/120%20Stars%20(U).m64) once.
-See the [2012 submission and credits](https://tasvideos.org/3772S).
-The pin identifies the archive copy. Keep the movie, scripts, reports, images
-and game outside Git. The offline check needs only Python and the movie.
+Use the [#38 Start control](https://github.com/boburning/pinch64/issues/38#issuecomment-7823272884)
+to check a change affecting cold boot, input or an early rendered transition.
+This optional check runs on demand. No game or recording is needed for the
+synthetic checks.
 
 ```sh
-python3 -I -B tools/bench/sm64_m64.py "$movie"
+python3 -I -B -m unittest discover -s tools/bench -p test_sm64_m64.py -v
+cargo test --locked -p pinch64-headless --test cartridge_run poll_input
 ```
 
-For a private experiment, use a fresh directory `$work`, an authorized US
-cartridge `$rom` (big-endian DAT 0717) and a renderer-enabled build. Pick a
-short window in advance. This example uses 384 field requests, the reference
-engine, 4 MiB and blank EEPROM. Stop on any command failure.
+**Prepare once.** Use a trusted checkout, [isolated build output](../../docs/DEVELOPMENT.md#build-output-cleanup)
+and a [working Vulkan renderer](../../docs/DEVELOPMENT.md#parallel-rdp-fixtures).
+Keep the target until all runs finish. Set `TAS_EXE` to the resulting absolute
+executable path. The reference build below omits the optional engine selector.
+
+```sh
+git submodule update --init third_party/parallel-rdp-standalone
+cargo build --locked --release -p pinch64-headless --features rdp
+```
+
+Set `TAS_ROM` to an authorized direct US image (big-endian DAT 0717). Configured
+Linux runners can use [private test inputs](#private-test-inputs) for that image.
+Keep public downloads separate. Set `TAS_MOVIE` to an existing local copy of the
+[pinned US 120-star recording](https://github.com/TimeTravelPenguin/SM64TASArchive/blob/cac7c52668ffe0c1f18488e03836cf4d7fb9c4ac/Full%20Game/120%20Stars/01h20m41s52ms/120%20Stars%20(U).m64),
+or download [that file alone](https://raw.githubusercontent.com/TimeTravelPenguin/SM64TASArchive/cac7c52668ffe0c1f18488e03836cf4d7fb9c4ac/Full%20Game/120%20Stars/01h20m41s52ms/120%20Stars%20(U).m64)
+once. See the [2012 submission and credits](https://tasvideos.org/3772S).
+The helper verifies all 562,892 bytes by SHA-256 and uses only the first 2,048
+[M64 samples](https://tasvideos.org/EmulatorResources/Mupen/M64). Missing authorized
+media, build tools or rendering capability leaves gameplay untested. Report
+the unavailable prerequisite and run the independent checks you can.
+
+**Run offline.** Use a trusted private directory outside all checkouts. The
+example uses a POSIX shell. The Python command also accepts direct paths.
+Use a fresh output name each time.
+
+```sh
+umask 077
+work=$(mktemp -d)
+python3 -I -B tools/bench/sm64_m64.py "$TAS_MOVIE" --run "$TAS_EXE" "$TAS_ROM" "$work/base"
+```
+
+Three cold processes run 1,280 requests each with a 240-second deadline per
+process, 4 MiB, erased EEPROM, port one only and no accessories. The two
+[read-indexed scripts](../../docs/TESTING.md#headless-cartridge-field-runs)
+differ only at Start (zero-based sample 117). Both retain A at 135. Every
+reply must match the corresponding sample in order. Earlier observations and
+the Start read time must agree. The repeat must reproduce all positive fields.
+A successful command still requires **private scene inspection**. Check
+`positive.ppm` and `repeat.ppm` for Peach’s invitation and `control.ppm` for
+the title with Press Start. A blank, unclear or equally advanced control
+cannot qualify the route. Inspect logs, audio completeness and unfinished
+save activity separately.
+
+For a candidate with the same configuration and renderer, use the same helper
+and recording, passing the new executable and a new destination.
+
+```sh
+python3 -I -B tools/bench/sm64_m64.py "$TAS_MOVIE" --run "$candidate" "$TAS_ROM" "$work/candidate" --baseline "$work/base"
+```
+
+Keep the baseline directory unchanged. The helper checks frozen script bytes
+and compares every field including poll timing. A new read cadence can
+preserve the received bytes and still fail that comparison. Never retime a
+candidate. Keep inputs, JSON, logs, images and local paths private. Record
+revisions, build options, device, elapsed times, counts, script and reply
+digests and first discrepancy privately. Share cleared observations on #38.
+This does not establish Mupen synchronization, other backends or compatibility.
+
+#### Diagnose a frozen neutral schedule
+
+The older `--seed` experiment separately asks whether a neutral schedule
+predicts every replay poll count. It still [fails at request 519](https://github.com/boburning/pinch64/issues/38#issuecomment-7822990319)
+on the historical 640-request baseline despite matching the first 174 samples.
+Keep that failure. To investigate, use a separate fresh directory, choose a
+fixed window in advance and stop at the first failure. Here `movie`, `rom`
+and `work` are private paths, with a renderer-enabled `pinch64` on PATH.
 
 ```sh
 pinch64 cartridge run --render --controller-polls --input-digest --fields 384 \
@@ -1569,20 +1630,10 @@ python3 -I -B tools/bench/sm64_m64.py "$movie" --seed "$work/seed.json" \
   --replay "$work/opening.json" --control "$work/control.json"
 ```
 
-[M64 samples](https://tasvideos.org/EmulatorResources/Mupen/M64) follow
-controller reads. A neutral run only proposes their mapping to requests.
-Freeze that seed and the reported counts and script hashes before comparing
-builds. A request with no poll offers the next sample without consuming it.
-Two polls must agree. Partial replies, hidden middle replies, a window missing
-Start (sample 117, zero-based) or going beyond 2,048 samples stop the probe.
-Preserve a mismatch. Never retime a candidate to make it pass.
-
-The check covers offered inputs, observed replies and positive poll counts.
-The control withholds Start alone and must match poll timing through that
-read. Later control polling can differ. Check the last scanout's freshness
-and inspect the actual scene independently, for example file select versus
-the title screen. Repeat with the same scripts before reusing the result.
-Input agreement alone establishes neither gameplay progress nor movie sync.
+A request without a poll offers the next sample without consuming it.
+Two polls must agree. Partial replies, hidden middle replies and a window
+missing Start or exhausting the prefix stop the probe. Freeze the seed, counts
+and scripts before any comparison. The control may diverge after Start.
 
 ### Resume a headless comparison
 

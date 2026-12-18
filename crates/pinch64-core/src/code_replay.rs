@@ -19,9 +19,9 @@
 //!
 //! The capture also logs each RDRAM range a PI ROM buffer wrote.
 //!
-//! Replay uses a machine with only RDRAM and COP0, whose reset state maps
-//! KSEG0 uncached, so no cache stands between the code and RDRAM. It holds
-//! the first fetched version of each recorded code line in the range. Before
+//! Replay uses a machine with only RDRAM and COP0. KSEG0 starts uncached
+//! but code can enable caching via Config. Replay places the first fetched
+//! version of each recorded code line in the range into RDRAM. Before
 //! each segment it copies every ROM buffer logged up to the segment's start
 //! from the image, then writes that segment's external bytes. A first
 //! segment and one after a departure take every register from the capture.
@@ -35,19 +35,22 @@
 //!
 //! The result compares each word of a recorded fetched line whose store PC
 //! lies in the range with replay RDRAM just before the next segment after
-//! that fetch. Its premises are that RDRAM indexes equal physical addresses,
+//! that fetch, or at the end of replay. For a match, the last replay
+//! CPU store to each of the four bytes must also agree. Placed lines,
+//! ROM copies and external bytes revoke credit for the bytes they supply.
+//! Only inputs applied before the check affect it. Replay compares
+//! output without checking the exact writer PC or how often it ran.
+//!
+//! The premises are that RDRAM indexes equal physical addresses,
 //! that a PI transfer does not land in the middle of a segment, and that no
 //! other device rewrites a byte that the range wrote. A broken premise can
 //! show up as a mismatch; it does not make an unaffected word match.
 //! Exceptions that the replay machine cannot raise, such as interrupts,
 //! only shorten its segments.
 //!
-//! Known limits: replay RAM starts at zero and holds the placed code lines,
-//! so a produced word that is zero or lies in a placed line can match
-//! without a replayed store. The PC after an exception exit is not
-//! compared. A held SP memory load is not counted as a retirement, and a
-//! ROM copy that runs past the image is not replayed; both show only as
-//! mismatches.
+//! The replay does not compare the PC after an exception exit. A held SP
+//! memory load is not counted as a retirement. A ROM copy that runs past
+//! the image is skipped. These limits can show up as mismatches.
 //!
 //! The range must be KSEG0 code. The replay machine has no FPU, TLB or
 //! devices, so code that needs them stops early and counts as an exit
@@ -55,7 +58,7 @@
 //! misses its earlier stores and shows as mismatched words. The replay is a
 //! diagnostic, never a source of guest state.
 
-use crate::code_record::{CodeLine, LIMIT};
+use crate::code_record::{CodeLine, CodeObserver, LIMIT};
 use crate::icache::LINE_BYTES;
 use crate::{
     CartridgeImage, ExecutionExit, GuestTime, Machine, PhysicalAddress, RunRequest, VirtualAddress,
@@ -262,11 +265,12 @@ pub struct CodeReplay {
     /// Segments whose replay left the range at another PC, retired fewer
     /// instructions than the capture or stopped on an exit it cannot take.
     pub exit_mismatches: u64,
-    /// Fetched words written from inside the range, and how many the replay
-    /// reproduced. The replay continues past a mismatch with the captured
-    /// registers, so this is evidence only when both mismatch counts are 0
-    /// and `replayed_steps` equals `captured_steps`.
+    /// Fetched words attributed to a store inside the range.
     pub words_checked: u64,
+    /// Checked words matching both the replay CPU stores and replay RAM.
+    /// Replay continues past a mismatch with captured registers, so this is
+    /// evidence only when both mismatch counts are 0 and `replayed_steps`
+    /// equals `captured_steps`.
     pub words_matched: u64,
     /// Capture entries not kept because a list was full. A replay with
     /// dropped entries is not attempted.
@@ -318,6 +322,7 @@ fn replay(
     }
     let mut machine = Machine::with_ram(VirtualAddress(0), ram);
     machine.cop0 = Some(crate::cop0::Cop0::default());
+    machine.code_observer = Some(Box::new(CodeObserver::for_replay(ram)));
     let range = &capture.range;
     let code_line = |line: &&CodeLine| {
         let start = line.physical.0 | 0x8000_0000;
@@ -326,7 +331,7 @@ fn replay(
     let mut placed = std::collections::HashSet::new();
     for line in lines.iter().filter(code_line) {
         if placed.insert(line.physical.0) {
-            write(&mut machine, line.physical.0 as usize, &line.bytes);
+            supply(&mut machine, line.physical.0 as usize, &line.bytes);
         }
     }
     // Fetched words the range wrote, in fetch order.
@@ -356,12 +361,12 @@ fn replay(
         }
         while let Some((_, ram, cartridge)) = copies.next_if(|(at, ..)| *at <= segment.at) {
             if let Some(bytes) = image.read_bytes(PhysicalAddress(*cartridge), ram.len()) {
-                write(&mut machine, ram.start, bytes);
+                supply(&mut machine, ram.start, bytes);
                 report.rom_bytes += bytes.len() as u64;
             }
         }
         while let Some(&(_, ram, byte)) = external.next_if(|(segment, ..)| *segment == index) {
-            write(&mut machine, ram, &[byte]);
+            supply(&mut machine, ram, &[byte]);
             report.external_bytes += 1;
             addresses.insert(ram);
         }
@@ -436,16 +441,25 @@ fn run_segment(
     Some(machine.cpu.pc.0 as u32)
 }
 
-fn write(machine: &mut Machine, start: usize, bytes: &[u8]) {
+fn supply(machine: &mut Machine, start: usize, bytes: &[u8]) {
     let end = (start + bytes.len()).min(machine.ram.len());
     if start < end {
         machine.ram[start..end].copy_from_slice(&bytes[..end - start]);
+        machine
+            .code_observer
+            .as_mut()
+            .expect("replay observer")
+            .supplied(start..end);
     }
 }
 
 fn check(machine: &Machine, address: usize, bytes: &[u8; 4], report: &mut CodeReplay) {
     report.words_checked += 1;
-    report.words_matched += u64::from(machine.ram.get(address..address + 4) == Some(&bytes[..]));
+    let observer = machine.code_observer.as_ref().expect("replay observer");
+    report.words_matched += u64::from(
+        observer.replay_wrote(address, *bytes)
+            && machine.ram.get(address..address + 4) == Some(&bytes[..]),
+    );
 }
 
 #[cfg(test)]
@@ -520,6 +534,93 @@ mod tests {
         // The same capture over other cartridge bytes builds other code.
         let other = replay(&capture, &lines, 0, &image(0xa5), 0x4000);
         assert_eq!((other.words_checked, other.words_matched), (1, 0));
+    }
+
+    #[test]
+    fn replay_requires_all_four_bytes_even_when_supplied_bytes_match() {
+        // Use two halfword stores to write 5a5a5a5a. Supply the second
+        // halfword as input so that leaving it unwritten agrees in RAM.
+        let (mut capture, mut lines) = capture();
+        capture.segments[0].gpr[10] = 0x5a5a;
+        capture
+            .external
+            .extend([(0, 0x3002, 0x5a), (0, 0x3003, 0x5a)]);
+        // sh t2, 0(s1); sh t2, 2(s1)
+        lines[0].bytes[..8].copy_from_slice(&[0xa6, 0x2a, 0, 0, 0xa6, 0x2a, 0, 2]);
+        let both = replay(&capture, &lines, 0, &image(0), 0x4000);
+        assert_eq!((both.words_checked, both.words_matched), (1, 1));
+        // Two stores to the first half still cover just two bytes.
+        lines[0].bytes[7] = 0;
+        let half = replay(&capture, &lines, 0, &image(0), 0x4000);
+        assert_eq!(half.exit_mismatches, 0);
+        assert_eq!((half.words_checked, half.words_matched), (1, 0));
+    }
+
+    #[test]
+    fn replay_requires_the_last_stored_value_and_ram_to_agree() {
+        let (mut capture, mut lines) = capture();
+        capture.range.end += 4;
+        capture.segments[0].steps = 3;
+        capture.segments[0].to += 4;
+        capture.segments[0].gpr[10] = 0x8003;
+        // SW zero, 0(s1) reaches RAM. MTC0 t2, Config makes KSEG0
+        // cached, so the next SW t3, 0(s1) only dirties a cache line.
+        lines[0].bytes[..12]
+            .copy_from_slice(&[0xae, 0x20, 0, 0, 0x40, 0x8a, 0x80, 0, 0xae, 0x2b, 0, 0]);
+        lines[1].stores[0] = Some(CODE + 8);
+        for (last, fetched, expected) in [(1, 0_u32, 0), (1, 1, 0), (0, 0, 1)] {
+            capture.segments[0].gpr[11] = last;
+            lines[1].bytes[..4].copy_from_slice(&fetched.to_be_bytes());
+            let report = replay(&capture, &lines, 0, &image(0), 0x4000);
+            assert_eq!(report.replayed_steps, 3);
+            assert_eq!(report.exit_mismatches, 0);
+            assert_eq!((report.words_checked, report.words_matched), (1, expected));
+        }
+    }
+
+    #[test]
+    fn placing_code_does_not_count_as_storing_it() {
+        let (capture, mut lines) = capture();
+        // The placed line extends past the end of the range. Even a
+        // nonzero word at CODE + 8 already agrees before the first store.
+        lines[0].bytes[8..12].fill(0x31);
+        lines[0].stores[2] = Some(CODE + 4);
+        lines[0].at = GuestTime::from_ticks(3);
+        let placed = replay(&capture, &lines, 0, &image(0x5a), 0x4000);
+        assert_eq!((placed.words_checked, placed.words_matched), (2, 1));
+    }
+
+    #[test]
+    fn supplying_one_identical_byte_voids_a_previous_store() {
+        let (mut capture, lines) = capture();
+        // Re-enter before the fetch and only run the load. A later input
+        // replaces a byte of the first segment's output at RAM 0x3000.
+        let mut gpr = capture.segments[0].gpr;
+        gpr[9] = 0xffff_ffff_8000_3000;
+        capture.segments.push(Segment {
+            at: GuestTime::from_ticks(6),
+            pc: 0xffff_ffff_8000_1000,
+            gpr,
+            hi: 0,
+            lo: 0,
+            exit: Exit::Open,
+            to: 0,
+            steps: 1,
+        });
+        let matches = |capture: &Capture| {
+            let report = replay(capture, &lines, 0, &image(0x5a), 0x4000);
+            assert_eq!(report.words_checked, 1);
+            assert_eq!(report.exit_mismatches, 0);
+            report.words_matched
+        };
+        assert_eq!(matches(&capture), 1);
+        capture.external.push((1, 0x3001, 0x5a));
+        assert_eq!(matches(&capture), 0);
+        capture.external.clear();
+        capture
+            .copies
+            .push((GuestTime::from_ticks(5), 0x3002..0x3004, 0x1000_0800));
+        assert_eq!(matches(&capture), 0);
     }
 
     #[test]
