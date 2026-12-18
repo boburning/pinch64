@@ -3370,7 +3370,10 @@ void Workflow::openPausedAndCopySaves()
     QByteArray reversed = original;
     for (qsizetype i = 0; i + 4 <= reversed.size(); i += 4)
         std::reverse(reversed.begin() + i, reversed.begin() + i + 4);
-    for (const auto &[name, folder] : {std::pair{"exportProject64Button", "Pinch64-for-Project64-1"},
+    auto *pauseScroll = item(window, "pauseScroll");
+    QVERIFY(pauseScroll);
+    for (const auto &[name, folder] : {std::pair{"exportMupenButton", "Pinch64-for-Mupen64Plus-1"},
+                                        std::pair{"exportProject64Button", "Pinch64-for-Project64-1"},
                                         std::pair{"exportRetroArchButton", "Pinch64-for-RetroArch-1"}}) {
         auto *exportButton = item(window, name);
         QVERIFY(exportButton && exportButton->isVisible());
@@ -3380,25 +3383,32 @@ void Workflow::openPausedAndCopySaves()
         QVERIFY(QMetaObject::invokeMethod(copyPicker, "accept"));
         pickerClosed(window, copyPicker);
         QTRY_VERIFY2(player.copyFeedback().contains(QLatin1String(folder)), qPrintable(player.copyFeedback()));
-        QTRY_VERIFY(visibleFocus(exportButton));
+        QTRY_VERIFY(!window->property("focusRestorePending").toBool() && visibleFocus(exportButton, pauseScroll));
     }
+
+    // This fixture's header title is plain ASCII. Mupen64Plus stores four
+    // cards in port order. Port 1 holds card 2 and the other ports are empty.
+    const auto title = QString::fromLatin1(rom.mid(0x20, 20)).trimmed();
+    const QDir mupen(recovery.filePath(QStringLiteral("Pinch64-for-Mupen64Plus-1")));
+    QCOMPARE(mupen.entryList(QDir::Files).size(), 2);
+    QCOMPARE(readBytes(mupen.filePath(title + QStringLiteral(".sra"))), reversed);
+    QCOMPARE(readBytes(mupen.filePath(title + QStringLiteral(".mpk"))), card2 + QByteArray(3 * 32 * 1024, '\0'));
+
     const QDir pj64(recovery.filePath(QStringLiteral("Pinch64-for-Project64-1")));
-    const auto pj64Files = pj64.entryList(QDir::Files, QDir::Name);
-    QCOMPARE(pj64Files.size(), 2);
-    for (const auto &file : pj64Files) {
-        if (file.endsWith(QStringLiteral("_Cont_1.mpk")))
-            QCOMPARE(readBytes(pj64.filePath(file)), card2);
-        else
-            QVERIFY2(file.endsWith(QStringLiteral(".sra")) && readBytes(pj64.filePath(file)) == reversed, qPrintable(file));
-    }
+    QCOMPARE(pj64.entryList(QDir::Files).size(), 2);
+    QCOMPARE(readBytes(pj64.filePath(title + QStringLiteral(".sra"))), reversed);
+    QCOMPARE(readBytes(pj64.filePath(title + QStringLiteral("_Cont_1.mpk"))), card2);
+
     const QDir retroArch(recovery.filePath(QStringLiteral("Pinch64-for-RetroArch-1")));
-    const auto srm = retroArch.entryList(QDir::Files);
-    QCOMPARE(srm.size(), 1);
-    const auto srmBytes = readBytes(retroArch.filePath(srm.first()));
+    QCOMPARE(retroArch.entryList(QDir::Files).size(), 1);
+    const auto srmBytes = readBytes(retroArch.filePath(title + QStringLiteral(".srm")));
     QCOMPARE(srmBytes.size(), 0x48800);
     QCOMPARE(srmBytes.mid(0x800, 32 * 1024), card2);
     QCOMPARE(srmBytes.mid(0x20800, 32 * 1024), reversed);
     QCOMPARE(readBytes(savePath), original);
+    QCOMPARE(readBytes(card1Path), card1);
+    QCOMPARE(readBytes(card2Path), card2);
+    QCOMPARE(player.phase(), PlayerModel::Paused);
     QCOMPARE(player.guestTicks(), qulonglong(0));
 
     press(resume);
