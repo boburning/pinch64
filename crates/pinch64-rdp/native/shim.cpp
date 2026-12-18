@@ -65,6 +65,8 @@ struct p64_rdp
 	size_t rdram_size = 0;
 	size_t rdram_alignment = 0;
 	size_t hidden_rdram_size = 0;
+	// Launch-only rendering scale, 1 or 2. A rebuild keeps it.
+	unsigned scale = 1;
 	bool host_access = false;
 	bool processor_work_pending = false;
 	bool count_host_blocks = false;
@@ -190,6 +192,11 @@ bool power_of_two(size_t value)
 
 namespace
 {
+bool valid_scale(unsigned scale)
+{
+	return scale == 1 || scale == 2;
+}
+
 bool valid_rdram(void *rdram, size_t rdram_size, size_t rdram_alignment)
 {
 	return rdram && power_of_two(rdram_size) && power_of_two(rdram_alignment) &&
@@ -218,6 +225,10 @@ int initialize_processor(p64_rdp *rdp, void *rdram, size_t rdram_size, size_t rd
 	const bool qualified = is_qualified_windows_radeon(*info);
 	if (rdp->owned_context && qualified)
 		flags |= RDP::COMMAND_PROCESSOR_FLAG_ASYNC_RASTERIZER_FALLBACK_BIT;
+	// Upstream still renders every pass at native scale for RDRAM, so
+	// guest-visible memory does not depend on the scale.
+	if (rdp->scale == 2)
+		flags |= RDP::COMMAND_PROCESSOR_FLAG_UPSCALING_2X_BIT;
 
 	const auto enabled = [qualified](unsigned mode) {
 		return mode == P64_RDP_HOST_UPLOAD_HOST || mode == P64_RDP_HOST_UPLOAD_COUNTED ||
@@ -400,11 +411,11 @@ int exhausted(bool created_any)
 }
 
 extern "C" int p64_rdp_create(void *rdram, size_t rdram_size, size_t rdram_alignment, size_t hidden_rdram_size,
-                              unsigned host_block_mode, unsigned host_tile_mode, uint32_t refuse_mask, uint32_t fail_creation_mask,
-                              p64_rdp **out,
+                              unsigned host_block_mode, unsigned host_tile_mode, unsigned scale, uint32_t refuse_mask,
+                              uint32_t fail_creation_mask, p64_rdp **out,
                               p64_rdp_device_info *info, p64_rdp_refusals *refusals)
 {
-	if (!out || !info || !refusals || !valid_rdram(rdram, rdram_size, rdram_alignment))
+	if (!out || !info || !refusals || !valid_rdram(rdram, rdram_size, rdram_alignment) || !valid_scale(scale))
 		return P64_RDP_INVALID_ARGUMENT;
 	*out = nullptr;
 	*refusals = {};
@@ -424,6 +435,7 @@ extern "C" int p64_rdp_create(void *rdram, size_t rdram_size, size_t rdram_align
 		for (size_t index = 0;; index++)
 		{
 			std::unique_ptr<p64_rdp> rdp(new p64_rdp);
+			rdp->scale = scale;
 			rdp->owned_context.reset(new Vulkan::Context);
 			if (!rdp->owned_context->init_instance(nullptr, 0))
 				return exhausted(created_any);
@@ -685,16 +697,18 @@ extern "C" void p64_rdp_frontend_context_set_queue_lock(p64_rdp_frontend_context
 
 extern "C" int p64_rdp_create_on_frontend(p64_rdp_frontend_context *frontend, void *rdram,
                                           size_t rdram_size, size_t rdram_alignment, size_t hidden_rdram_size,
-                                          unsigned host_block_mode, unsigned host_tile_mode, p64_rdp **out,
-                                          struct p64_rdp_device_info *info)
+                                          unsigned host_block_mode, unsigned host_tile_mode, unsigned scale,
+                                          p64_rdp **out, struct p64_rdp_device_info *info)
 {
-	if (!frontend || !frontend->lock || !frontend->unlock || !out || !info || !valid_rdram(rdram, rdram_size, rdram_alignment))
+	if (!frontend || !frontend->lock || !frontend->unlock || !out || !info ||
+	    !valid_rdram(rdram, rdram_size, rdram_alignment) || !valid_scale(scale))
 		return P64_RDP_INVALID_ARGUMENT;
 	*out = nullptr;
 	try
 	{
 		std::lock_guard<std::mutex> hold(creation_lock);
 		std::unique_ptr<p64_rdp> rdp(new p64_rdp);
+		rdp->scale = scale;
 		// set_context initializes frame contexts with vkDeviceWaitIdle.
 		// Even this first wait must exclude deferred frontend submissions.
 		rdp->device.set_queue_lock([frontend] { frontend->lock(frontend->lock_handle); },

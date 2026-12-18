@@ -198,6 +198,7 @@ fn failed_renderer_rebuild_keeps_confirmed_progress_and_can_be_retried() {
                 retired,
                 &pinch64_rdp::RdpDevice::Own,
                 bytes,
+                pinch64_rdp::RenderScale::Native,
                 state,
                 continuation,
             )?;

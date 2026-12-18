@@ -225,6 +225,12 @@ enum CartridgeAction {
         /// first usable Vulkan device (requires the `rdp` build feature).
         #[arg(long)]
         render: bool,
+        /// Render at this launch-only scale, 1 (native) or 2. At 2, scanouts
+        /// and their digests have twice the native width and height; guest
+        /// memory and every guest-visible result stay native. Diagnostic.
+        #[arg(long, value_name = "N", default_value_t = 1, requires = "render",
+              value_parser = clap::value_parser!(u32).range(1..=2))]
+        render_scale: u32,
         /// Count submitted draw commands by color image per request.
         #[arg(long, requires = "render")]
         rdp_draws: bool,
@@ -509,6 +515,7 @@ fn main() -> ExitCode {
                     #[cfg(feature = "native-rsp")]
                     rsp,
                     render,
+                    render_scale,
                     rdp_draws,
                     replay_trace,
                     roundtrip_after,
@@ -553,6 +560,7 @@ fn main() -> ExitCode {
                     #[cfg(feature = "native-rsp")]
                     rsp_prepare: &rsp.rsp_prepare,
                     render,
+                    render_scale,
                     rdp_draws,
                     replay_trace,
                     roundtrip_after,

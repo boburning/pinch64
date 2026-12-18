@@ -52,7 +52,7 @@ pub use pinch64_core::{Sc64AttachError, SdCardImage, SdCardImageError};
 #[cfg(feature = "rdp")]
 pub use pinch64_rdp::{
     FrontendContext, FrontendDevice, FrontendNegotiation, QueueLock, RdpDevice, RdpError,
-    RetainedImage, ScanoutImage,
+    RenderScale, RetainedImage, ScanoutImage,
 };
 pub use ports::PortPresence;
 #[cfg(feature = "rdp")]

@@ -190,6 +190,45 @@ fn replicate_mode_scans_rgba5551_one_to_one() {
     assert_scanout(&scanout, pattern);
 }
 
+/// A renderer created at 2x scans a framebuffer the CPU wrote out at twice
+/// the native size, each native pixel covering a 2x2 block of the native
+/// scanout's color. It keeps that scale through a rebuild and refuses to
+/// repeat a scanout, whose proof assumes native sampling.
+#[test]
+fn double_scale_doubles_cpu_written_scanout_and_survives_rebuild() {
+    use pinch64_rdp::{RDRAM_BASE_BYTES, RdpDevice, RdpError, RenderScale};
+
+    let mut native = renderer();
+    write_pattern(&mut native, 240);
+    program_vi(&mut native, TYPE_16 | AA_REPLICATE);
+    let expected = native.scanout().unwrap();
+
+    let mut rdp = Rdp::scaled(RDRAM_BASE_BYTES, &RdpDevice::Own, RenderScale::Double).unwrap();
+    for pass in 0..2 {
+        assert_eq!(rdp.scale(), RenderScale::Double);
+        write_pattern(&mut rdp, 240);
+        program_vi(&mut rdp, TYPE_16 | AA_REPLICATE);
+        let scanout = rdp.scanout().unwrap();
+        assert_eq!(
+            (scanout.width, scanout.height),
+            (2 * expected.width, 2 * expected.height),
+            "pass {pass}"
+        );
+        let mut mismatches = 0;
+        for y in 0..expected.height {
+            for x in 0..expected.width {
+                let want = expected.pixel(x, y);
+                for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                    mismatches += usize::from(scanout.pixel(2 * x + dx, 2 * y + dy) != want);
+                }
+            }
+        }
+        assert_eq!(mismatches, 0, "pass {pass}");
+        assert_eq!(rdp.repeat_scanout().err(), Some(RdpError::InvalidArgument));
+        rdp = rdp.rebuild().unwrap();
+    }
+}
+
 #[test]
 fn wide_scanout_refreshes_every_page_even_when_the_range_wraps() {
     use pinch64_rdp::{RDRAM_BASE_BYTES, RDRAM_EXPANDED_BYTES};

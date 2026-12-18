@@ -844,6 +844,9 @@ pub struct CartridgeSession {
     /// `None` while detached from a frontend's device.
     #[cfg(feature = "rdp")]
     render_device: Option<RdpDevice>,
+    // Fixed by the first attached renderer. Every replacement keeps it.
+    #[cfg(feature = "rdp")]
+    render_scale: pinch64_rdp::RenderScale,
     /// A replaced renderer on a frontend's device, kept until an image of
     /// its replacement is delivered: until then the frontend may draw the
     /// replaced renderer's last image again. A healthy renderer is rebuilt
@@ -924,6 +927,8 @@ impl CartridgeSession {
             renderer_recovery: None,
             #[cfg(feature = "rdp")]
             render_device: Some(RdpDevice::Own),
+            #[cfg(feature = "rdp")]
+            render_scale: pinch64_rdp::RenderScale::Native,
             #[cfg(feature = "rdp")]
             retired_renderer: None,
             native_rsp: native_rsp_default(),
@@ -1151,7 +1156,11 @@ impl CartridgeSession {
                 return Ok(());
             };
             self.renderer_recovery = Some(RendererRecovery::default());
-            match Renderer::on_device_with_rdram_bytes(device, self.renderer_rdram_bytes()) {
+            match Renderer::on_device_with_rdram_bytes(
+                device,
+                self.renderer_rdram_bytes(),
+                self.render_scale,
+            ) {
                 Ok(renderer) => {
                     self.renderer = Some(renderer);
                     self.renderer_recovery = None;
@@ -1651,6 +1660,8 @@ impl CartridgeSession {
     fn prepare_restore(&mut self, snapshot: &CartridgeSnapshot) -> Result<(), RestoreError> {
         #[cfg(feature = "rdp")]
         let device = self.render_device.clone();
+        #[cfg(feature = "rdp")]
+        let scale = self.render_scale;
         // Detached, there is nothing to rebuild on: refuse before retiring
         // anything, so the session and its recovery stay as they are.
         #[cfg(feature = "rdp")]
@@ -1662,7 +1673,7 @@ impl CartridgeSession {
             #[cfg(feature = "rdp")]
             |retired, bytes, state, continuation| {
                 let device = device.as_ref().ok_or(RenderError::Detached)?;
-                Renderer::rebuild_after(retired, device, bytes, state, continuation)
+                Renderer::rebuild_after(retired, device, bytes, scale, state, continuation)
             },
         )
     }
@@ -1847,10 +1858,13 @@ impl CartridgeSession {
     /// renderer produces its next frame or image at the next field start.
     pub fn reattach_renderer(&mut self, device: RdpDevice) -> Result<bool, RenderError> {
         let target = device.clone();
+        let scale = self.render_scale;
         self.reattach_renderer_with(device, |bytes, rebuild| match rebuild {
-            None => Renderer::on_device_with_rdram_bytes(target.clone(), bytes)
+            None => Renderer::on_device_with_rdram_bytes(target.clone(), bytes, scale)
                 .map_err(RenderError::Renderer),
-            Some((state, continuation)) => Renderer::rebuild(&target, bytes, state, continuation),
+            Some((state, continuation)) => {
+                Renderer::rebuild(&target, bytes, scale, state, continuation)
+            }
         })
     }
 
@@ -1930,8 +1944,9 @@ impl CartridgeSession {
         let Some(device) = self.render_device.clone() else {
             return Ok(false);
         };
+        let scale = self.render_scale;
         self.recover_renderer_with(|bytes, state, continuation| {
-            Renderer::rebuild(&device, bytes, state, continuation)
+            Renderer::rebuild(&device, bytes, scale, state, continuation)
         })
     }
 
@@ -2003,6 +2018,7 @@ impl CartridgeSession {
             return false;
         }
         self.render_device = Some(renderer.device().clone());
+        self.render_scale = renderer.rdp().scale();
         self.renderer = Some(renderer);
         true
     }

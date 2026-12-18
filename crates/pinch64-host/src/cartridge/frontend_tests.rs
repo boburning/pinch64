@@ -40,9 +40,12 @@ fn a_frontend_device_session_survives_context_loss_like_an_owned_one() {
     // Declared first, so dropped after every renderer on its device.
     let frontend = TestFrontend::new().unwrap();
     let mut session = boot();
-    let renderer =
-        Renderer::on_device_with_rdram_bytes(frontend.device(), session.renderer_rdram_bytes())
-            .unwrap();
+    let renderer = Renderer::on_device_with_rdram_bytes(
+        frontend.device(),
+        session.renderer_rdram_bytes(),
+        pinch64_rdp::RenderScale::Native,
+    )
+    .unwrap();
     eprintln!("frontend device: {}", renderer.rdp().device());
     assert!(session.attach_renderer(renderer));
     run(&mut session);
