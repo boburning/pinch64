@@ -10,11 +10,10 @@ own work; a runner prompt owns the immediate objective.
 
 Use a workflow when its description matches a concrete task. Read only the
 relevant linked sections. Ordinary changes need no specialist invocation.
-These five workflows are retained as a bounded initial library after paired
-instruction evaluations. The sample showed fewer tool calls at group level,
-not a general accuracy or speed improvement. Native provider qualification and
-per-workflow utility remain open in
-[#641](https://github.com/boburning/pinch64/issues/641).
+The [initial evaluations](../tools/skills/evals/README.md) and
+[follow-up comparisons](https://github.com/boburning/pinch64/issues/641#issuecomment-7850319223)
+show mixed effects on tool calls. [#641](https://github.com/boburning/pinch64/issues/641)
+tracks native invocation and the value of each workflow on real tasks.
 
 | Skill | Use it for | Boundary |
 | --- | --- | --- |
