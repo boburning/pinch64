@@ -333,6 +333,12 @@ enum CartridgeAction {
         /// contains this string. The run then succeeds only if it appeared.
         #[arg(long, value_name = "TEXT", requires = "is_viewer")]
         until_output: Option<String>,
+        /// Name the final PC, and the first exception the guest took, from
+        /// this local big-endian MIPS ELF32. Each name is checked against
+        /// guest RDRAM at the end of its field request. A missing or
+        /// rejected file changes neither the run nor its status.
+        #[arg(long, value_name = "ELF")]
+        symbols: Option<PathBuf>,
         /// Write the last scanned-out field as a binary PPM (P6) image whose
         /// pixel bytes are exactly those the field's digest covers.
         #[arg(long, value_name = "FILE", requires = "render")]
@@ -609,6 +615,7 @@ fn main() -> ExitCode {
                     buffered_eeprom,
                     is_viewer,
                     until_output,
+                    symbols,
                     inputs,
                     sd_card,
                     sd_card_out,
@@ -660,6 +667,7 @@ fn main() -> ExitCode {
                         },
                     },
                     until_output: until_output.as_deref(),
+                    symbols: symbols.as_deref(),
                     input: inputs.input.as_deref(),
                     poll_input: inputs.poll_input.as_deref(),
                     input_digest: inputs.input_digest || inputs.poll_input.is_some(),

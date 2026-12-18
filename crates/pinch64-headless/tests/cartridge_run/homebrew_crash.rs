@@ -6,6 +6,8 @@
 //! into the ROM. That is the independent expectation for `cartridge boot
 //! --symbols`, which stops when the fault is delivered and names the same
 //! PC from the local ELF after checking its bytes in guest RDRAM.
+//! `cartridge run --symbols` lets the handler run and names the first
+//! exception the guest took.
 
 use super::*;
 
@@ -116,4 +118,46 @@ fn rejected_or_mismatched_symbols_leave_the_run_unchanged() {
     let (output, report) = boot(Some(&scratch.0.join("missing.elf")));
     same_run(&output, &report);
     assert!(report["symbols"]["rejected"].is_string(), "{report}");
+}
+
+#[test]
+fn a_run_names_its_first_exception_and_runs_unchanged() {
+    let rom = fixture("crash.z64");
+    let plain_args = ["--fields", "10", "--is-viewer"];
+    let (_, plain) = run_json(&rom, &plain_args);
+    assert!(plain.get("symbols").is_none());
+    let elf = fixture("crash.elf");
+    let (output, run) = run_json(
+        &rom,
+        &[&plain_args[..], &["--symbols", elf.to_str().unwrap()]].concat(),
+    );
+    assert!(output.status.success(), "{run}");
+    // Watching for exceptions to name them changes nothing the guest sees.
+    for key in ["fields", "state_digest", "is_viewer", "halt"] {
+        assert_eq!(run[key], plain[key], "{key}");
+    }
+    assert_eq!(
+        run["symbols"]["first_exception"],
+        serde_json::json!({
+            "request": 0,
+            "epc": {
+                "address": "0xFFFFFFFF8000E9C0",
+                "status": "verified",
+                "symbol": "store_result",
+                "offset": 0,
+            },
+        })
+    );
+    // libdragon's handler then waits in its inspector.
+    assert_eq!(run["symbols"]["pc"]["status"], "verified", "{run}");
+
+    let scratch = Scratch::new("crash-run-symbols");
+    let missing = scratch.0.join("missing.elf");
+    let (output, run) = run_json(
+        &rom,
+        &[&plain_args[..], &["--symbols", missing.to_str().unwrap()]].concat(),
+    );
+    assert!(output.status.success(), "{run}");
+    assert!(run["symbols"]["rejected"].is_string(), "{run}");
+    assert_eq!(run["state_digest"], plain["state_digest"]);
 }

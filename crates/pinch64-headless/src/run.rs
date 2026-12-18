@@ -120,6 +120,8 @@ pub struct RunOptions<'a> {
     pub hardware: LaunchHardware,
     /// With an IS-Viewer: stop after the request in which this text appears.
     pub until_output: Option<&'a str>,
+    /// A local ELF that names the final PC and the first exception taken.
+    pub symbols: Option<&'a Path>,
     /// A per-field controller script for ports 1–4, in the desktop's format.
     pub input: Option<&'a Path>,
     pub poll_input: Option<&'a Path>,
@@ -459,6 +461,9 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         options.format.startup_failure(StartupStage::Input);
         return Err("--roundtrip-after must be less than --fields".into());
     }
+    // Read before running, so the report states the file the run used.
+    let symbols = options.symbols.map(crate::symbols::read);
+    let mut first_exception = None;
     let inputs: Vec<_> = [
         options.save.map(|p| ("--save", p)),
         Some(("cartridge image", options.image)),
@@ -725,9 +730,9 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             exceptions.count += 1;
             exceptions.first.get_or_insert(registers);
         };
-        let observe = options
-            .cpu_exceptions
-            .then_some(&mut record as &mut dyn FnMut(_));
+        let observe = (options.cpu_exceptions
+            || (matches!(symbols, Some(Ok(_))) && first_exception.is_none()))
+        .then_some(&mut record as &mut dyn FnMut(_));
         #[cfg(feature = "native-rsp")]
         let rsp_before = options
             .rsp_requests
@@ -832,6 +837,12 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             .zip(trace_line.as_deref())
             .is_some_and(|(verifier, line)| verifier.check(index, line));
         let replay_trace = trace_line.filter(|_| options.replay_trace);
+        // Name the first exception while the field's code is still loaded.
+        if let (Some(Ok(symbols)), None, Some(registers)) =
+            (&symbols, &first_exception, exceptions.first)
+        {
+            first_exception = Some((index, symbols.lookup(session.machine(), registers.epc)));
+        }
         fields.push(FieldRecord {
             replay_trace,
             exceptions: options.cpu_exceptions.then(|| Box::new(exceptions)),
@@ -1138,6 +1149,12 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         let (kind, detail) = describe_halt(halt);
         (kind, detail, hex64(cpu.pc.0), cpu.time.ticks())
     });
+    let symbols = symbols.map(|symbols| {
+        symbols.map(|symbols| {
+            let pc = symbols.lookup(session.machine(), cpu.pc);
+            (symbols.sha256().to_owned(), pc)
+        })
+    });
     for change in &pak_changes {
         if change.outcome != "done" {
             problems.push(format!(
@@ -1238,6 +1255,21 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                     None => println!("Halt {kind}"),
                 }
                 println!("Halt PC {pc} ticks {ticks}");
+            }
+            match &symbols {
+                Some(Ok((sha256, pc))) => {
+                    println!("Symbols SHA-256 {sha256}");
+                    println!("Symbol PC {} {}", pc.address, pc.text());
+                    if let Some((index, epc)) = &first_exception {
+                        println!(
+                            "Symbol first exception EPC {} {} (request {index})",
+                            epc.address,
+                            epc.text(),
+                        );
+                    }
+                }
+                Some(Err(why)) => println!("Symbols rejected: {why}"),
+                None => {}
             }
             for (range, sha256) in &memory {
                 println!(
@@ -1445,6 +1477,19 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             }
             if let Some(sha256) = input_sha256 {
                 json["input_sha256"] = sha256.into();
+            }
+            match &symbols {
+                Some(Ok((sha256, pc))) => {
+                    json["symbols"] = serde_json::json!({
+                        "sha256": sha256,
+                        "pc": pc,
+                        "first_exception": first_exception.as_ref().map(|(index, epc)| {
+                            serde_json::json!({"request": index, "epc": epc})
+                        }),
+                    });
+                }
+                Some(Err(why)) => json["symbols"] = serde_json::json!({ "rejected": why }),
+                None => {}
             }
             if paks.iter().any(Option::is_some) {
                 json["paks"] = serde_json::json!(paks);

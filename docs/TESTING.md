@@ -753,6 +753,12 @@ cargo run --locked --release -p pinch64-headless -- cartridge boot crash.z64 \
   --instruction-budget 4000000 --symbols crash.elf
 ```
 
+`cartridge run --symbols ELF` does the same for a field run, where the
+guest's own handler runs. It names the final PC and the first exception
+the guest took (`symbols.first_exception` with its request index),
+checked against RDRAM at the end of that request. Watching for that
+exception changes no field result, digest or exit status.
+
 `--sd-card FILE` attaches a SummerCart64 board with that raw disk image in
 its SD slot. The file is only read. The report gives the number of sectors
 whose final bytes differ from the mounted image and the SHA-256 of the
