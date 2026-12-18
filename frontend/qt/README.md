@@ -948,6 +948,18 @@ slot…**. The same action takes a Mupen64Plus `.mpk` or a RetroArch
 saves to its own free slot and names the controller it came from. Blank
 cards, and formatted cards with no notes, stay out.
 
+To continue in another emulator, pause and choose **Export for
+Mupen64Plus…**, **Export for Project64…** or **Export for RetroArch…**.
+Each export writes the current cartridge save and the Controller Paks in
+use to a new `Pinch64-for-<emulator>-N` folder in that emulator's layout:
+`.eep`, `.sra` or `.fla` plus a four-card `.mpk` for Mupen64Plus or RMG,
+the same files with one `<game>_Cont_<N>.mpk` per controller for
+Project64, or one `.srm` for RetroArch's Mupen64Plus-Next or
+ParaLLEl-N64 core. Files take the name in the cartridge header. Rename
+them to the names your emulator uses for the game if they differ.
+Mupen64Plus has no place for a banked SRAM board, so that export fails
+and says so. The profile saves stay unchanged.
+
 Import checks the expected size and canonical game digest. For a completed
 copy it checks the save filename and completion receipt. Older copies with
 an empty `complete` marker still work but cannot detect changed contents

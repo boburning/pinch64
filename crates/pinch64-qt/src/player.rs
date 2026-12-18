@@ -12,6 +12,7 @@ use pinch64_core::{
 };
 pub(crate) use pinch64_host::PortPresence as Presence;
 use pinch64_host::content::{self, ArchiveChoices, Content};
+use pinch64_host::save_migration::Profile;
 use pinch64_host::{
     CartridgeField, CartridgeSession, CartridgeSnapshot, LaunchHardware, LaunchPlan, PaceDecision,
     Pacer, PakNote, PakSpace, RdpDevice, RdpError, RenderScale, Renderer, WorkBudget, pace_for,
@@ -286,6 +287,9 @@ pub(crate) struct View {
     recovery: u32,
     copy_number: u32,
     copy_failed: bool,
+    /// What the copy holds: 0 a Pinch64 copy, else 1 Mupen64Plus,
+    /// 2 Project64 or 3 RetroArch files.
+    copy_target: u32,
     fields: u64,
     guest_ticks: u64,
     picture: u32,
@@ -385,6 +389,8 @@ pub(crate) enum Action {
     CopySaves {
         parent: PathBuf,
         end_after_copy: bool,
+        /// Another emulator's files instead of a Pinch64 copy.
+        export: Option<Profile>,
     },
     ChangePak(usize, PakChoice, usize),
     CaptureState,
@@ -638,6 +644,7 @@ struct Output {
     pak_result: PakResult,
     recovery: Recovery,
     save_copy: Option<Result<u32, ()>>,
+    copy_target: u32,
     fields: u64,
     guest_ticks: u64,
     /// Guest time when the current run began: open, restart or state load.
@@ -1305,11 +1312,16 @@ impl Player {
                 Pending::None,
             ) if output.save_programming => Pending::Returning,
             (
-                Action::CopySaves { end_after_copy, .. },
+                Action::CopySaves {
+                    end_after_copy,
+                    export,
+                    ..
+                },
                 Phase::Paused | Phase::Interrupted,
                 Pending::None,
-            ) if (!end_after_copy
-                || (output.problem == Problem::WriteSave && output.save_blocked))
+            ) if !(*end_after_copy && export.is_some())
+                && (!end_after_copy
+                    || (output.problem == Problem::WriteSave && output.save_blocked))
                 && (output.save_board.is_some()
                     || output.installed_paks.contains(&PakChoice::Controller)) =>
             {
@@ -1595,6 +1607,7 @@ impl Player {
                     recovery: output.recovery as u32,
                     copy_number: output.save_copy.and_then(Result::ok).unwrap_or(0),
                     copy_failed: matches!(output.save_copy, Some(Err(()))),
+                    copy_target: output.copy_target,
                     fields: output.fields,
                     guest_ticks: output.guest_ticks,
                     picture: output.picture() as u32,
@@ -2752,24 +2765,34 @@ fn run(exchange: &Exchange, requests: &Receiver<Action>, frame_ready: &FrameRead
             Action::CopySaves {
                 parent,
                 end_after_copy,
+                export,
             } => {
                 let game = active.as_ref().expect("open game");
-                let result = game
-                    .progress
-                    .copy_saves(&game.session, &parent)
-                    .map_err(|error| report_error!("copy game progress: {error}"));
+                let result = match export {
+                    None => game.progress.copy_saves(&game.session, &parent),
+                    Some(profile) => game.progress.export_saves(&game.session, &parent, profile),
+                }
+                .map_err(|error| report_error!("copy game progress: {error}"));
+                let copy_target = match export {
+                    None => 0,
+                    Some(Profile::Mupen64Plus) => 1,
+                    Some(Profile::Project64) => 2,
+                    Some(Profile::Combined) => 3,
+                };
                 // Only this request's fresh, complete copy can release the
                 // stopped session. Never retry or acknowledge a profile write.
                 if end_after_copy && result.is_ok() {
                     drop(active.take());
                     *exchange.output.lock().unwrap() = Output {
                         save_copy: Some(result),
+                        copy_target,
                         ..Output::default()
                     };
                     continue;
                 }
                 let mut output = exchange.output.lock().unwrap();
                 output.save_copy = Some(result);
+                output.copy_target = copy_target;
                 output.pending = Pending::None;
             }
             Action::ChangePak(port, choice, card) => {

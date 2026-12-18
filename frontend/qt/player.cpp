@@ -1128,8 +1128,28 @@ bool PlayerModel::copySaves(const QUrl &folder, bool endAfterCopy)
     return true;
 }
 
+bool PlayerModel::exportSaves(const QUrl &folder, int target)
+{
+    if (!m_player || !folder.isLocalFile() || !folder.host().isEmpty() || target < 1 || target > 3)
+        return false;
+    const auto path = folder.toLocalFile().toUtf8();
+    if (!pinch_player_export_saves(m_player.get(), borrowed(path), std::uint32_t(target)))
+        return false;
+    request(true);
+    return true;
+}
+
 QString PlayerModel::copyFeedback() const
 {
+    if (m_view.copyTarget != 0) {
+        static const char *const emulators[] = {"Mupen64Plus", "Project64", "RetroArch"};
+        const auto emulator = QString::fromLatin1(emulators[(m_view.copyTarget - 1) % 3]);
+        if (m_view.copyFailed)
+            return tr("The export couldn’t be completed. %1 may have no place for this game’s save, or the folder isn’t writable.").arg(emulator);
+        if (m_view.copyNumber)
+            return tr("Exported for %1 in Pinch64-for-%1-%2. Rename the files to the names %1 uses for this game if they differ. This does not change your profile saves.").arg(emulator).arg(m_view.copyNumber);
+        return {};
+    }
     if (m_view.copyFailed)
         return tr("The copy couldn’t be completed. Choose another writable folder and try again.");
     if (m_view.copyNumber && phase() == Home)
@@ -1463,6 +1483,7 @@ void PlayerModel::poll(bool serviceIo)
         || !std::equal(std::begin(m_view.freeNotes), std::end(m_view.freeNotes), std::begin(old.freeNotes))
         || !std::equal(std::begin(m_view.installedPaks), std::end(m_view.installedPaks), std::begin(old.installedPaks))
         || m_view.copyNumber != old.copyNumber || m_view.copyFailed != old.copyFailed
+        || m_view.copyTarget != old.copyTarget
         || m_view.pakResult != old.pakResult
         || m_view.hasState != old.hasState || m_view.stateResult != old.stateResult)
         emit statusChanged();

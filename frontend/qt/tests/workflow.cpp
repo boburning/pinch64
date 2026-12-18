@@ -32,6 +32,7 @@
 #include <QtEndian>
 #include <QThread>
 #include <algorithm>
+#include <utility>
 #include <cmath>
 #include <limits>
 
@@ -3344,6 +3345,42 @@ void Workflow::openPausedAndCopySaves()
     QCOMPARE(readBytes(copy.filePath(card2Name)), card2);
     QCOMPARE(readBytes(copy.filePath(QStringLiteral("complete.sha256"))),
         QByteArray("Pinch64 copy 2\n") + receiptEntry(original, saveName) + receiptEntry(card2, card2Name) + "end\n");
+
+    // Export for other emulators writes their layouts in a new folder. SRAM
+    // words are byte-reversed there; Project64 keeps a card per controller.
+    QByteArray reversed = original;
+    for (qsizetype i = 0; i + 4 <= reversed.size(); i += 4)
+        std::reverse(reversed.begin() + i, reversed.begin() + i + 4);
+    for (const auto &[name, folder] : {std::pair{"exportProject64Button", "Pinch64-for-Project64-1"},
+                                        std::pair{"exportRetroArchButton", "Pinch64-for-RetroArch-1"}}) {
+        auto *exportButton = item(window, name);
+        QVERIFY(exportButton && exportButton->isVisible());
+        press(exportButton);
+        QTRY_VERIFY(pickerReady(window, copyPicker));
+        QVERIFY(copyPicker->setProperty("selectedFolder", QUrl::fromLocalFile(recovery.path())));
+        QVERIFY(QMetaObject::invokeMethod(copyPicker, "accept"));
+        pickerClosed(window, copyPicker);
+        QTRY_VERIFY2(player.copyFeedback().contains(QLatin1String(folder)), qPrintable(player.copyFeedback()));
+        QTRY_VERIFY(visibleFocus(exportButton));
+    }
+    const QDir pj64(recovery.filePath(QStringLiteral("Pinch64-for-Project64-1")));
+    const auto pj64Files = pj64.entryList(QDir::Files, QDir::Name);
+    QCOMPARE(pj64Files.size(), 2);
+    for (const auto &file : pj64Files) {
+        if (file.endsWith(QStringLiteral("_Cont_1.mpk")))
+            QCOMPARE(readBytes(pj64.filePath(file)), card2);
+        else
+            QVERIFY2(file.endsWith(QStringLiteral(".sra")) && readBytes(pj64.filePath(file)) == reversed, qPrintable(file));
+    }
+    const QDir retroArch(recovery.filePath(QStringLiteral("Pinch64-for-RetroArch-1")));
+    const auto srm = retroArch.entryList(QDir::Files);
+    QCOMPARE(srm.size(), 1);
+    const auto srmBytes = readBytes(retroArch.filePath(srm.first()));
+    QCOMPARE(srmBytes.size(), 0x48800);
+    QCOMPARE(srmBytes.mid(0x800, 32 * 1024), card2);
+    QCOMPARE(srmBytes.mid(0x20800, 32 * 1024), reversed);
+    QCOMPARE(readBytes(savePath), original);
+    QCOMPARE(player.guestTicks(), qulonglong(0));
 
     press(resume);
     QTRY_COMPARE(player.phase(), PlayerModel::Playing);

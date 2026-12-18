@@ -855,16 +855,29 @@ ApplicationWindow {
         id: saveCopyPicker
         objectName: "saveCopyPicker"
         property bool endAfterCopy: false
-        title: endAfterCopy ? qsTr("Copy current saves here and end without retrying profile saves")
+        // 0 copies for Pinch64; 1–3 export for another emulator.
+        property int exportTarget: 0
+        property Item invoker: null
+        readonly property var emulators: ["", "Mupen64Plus", "Project64", "RetroArch"]
+        title: exportTarget > 0 ? qsTr("Choose where to export the cartridge save and installed memory cards for %1").arg(emulators[exportTarget])
+            : endAfterCopy ? qsTr("Copy current saves here and end without retrying profile saves")
             : qsTr("Choose where to copy the cartridge save and all installed memory cards")
-        acceptLabel: endAfterCopy ? qsTr("Copy and end") : qsTr("Copy saves")
+        acceptLabel: exportTarget > 0 ? qsTr("Export") : endAfterCopy ? qsTr("Copy and end") : qsTr("Copy saves")
+        function choose(button, target, end) {
+            invoker = button
+            exportTarget = target
+            endAfterCopy = end
+            open()
+        }
         onAccepted: {
-            window.focusRestoreTarget = endAfterCopy ? copyAndEndButton : copyButton
-            copyButton.invalidFolder = !window.player.copySaves(selectedFolder, endAfterCopy)
+            window.focusRestoreTarget = invoker
+            copyButton.invalidFolder = exportTarget > 0
+                ? !window.player.exportSaves(selectedFolder, exportTarget)
+                : !window.player.copySaves(selectedFolder, endAfterCopy)
             window.requestFocusRestore()
         }
         onRejected: {
-            window.focusRestoreTarget = endAfterCopy ? copyAndEndButton : copyButton
+            window.focusRestoreTarget = invoker
             window.requestFocusRestore()
         }
     }
@@ -1001,8 +1014,7 @@ ApplicationWindow {
         height: Math.min(implicitHeight, window.height - 4 * Theme.space)
         onEndConfirmed: copy => {
             if (copy) {
-                saveCopyPicker.endAfterCopy = true
-                saveCopyPicker.open()
+                saveCopyPicker.choose(copyAndEndButton, 0, true)
             } else {
                 window.player.endDuringSave()
             }
@@ -1782,7 +1794,8 @@ ApplicationWindow {
 
         function actions() {
             return [resumeButton, fullscreenAction, returnButton, progressButton, controllersButton, paksButton,
-                keyboardButton, gamepadButtonsButton, copyButton, copyAndEndButton, pauseDiagnosticButton]
+                keyboardButton, gamepadButtonsButton, copyButton, copyAndEndButton, exportMupenButton, exportProject64Button,
+                exportRetroArchButton, pauseDiagnosticButton]
         }
 
         function revealFocusedAction() {
@@ -1790,7 +1803,8 @@ ApplicationWindow {
             if (opened && actions().includes(focused)) {
                 if (focused === resumeButton && cardFormatWarningLabel.visible)
                     window.revealScrollItem(pauseScroll.contentItem, cardFormatWarningLabel)
-                if ((focused === copyButton || focused === copyAndEndButton) && copyFeedback.visible)
+                if ([copyButton, copyAndEndButton, exportMupenButton, exportProject64Button, exportRetroArchButton].includes(focused)
+                        && copyFeedback.visible)
                     window.revealScrollItem(pauseScroll.contentItem, copyFeedback)
                 window.revealScrollItem(pauseScroll.contentItem, focused)
             }
@@ -2069,10 +2083,7 @@ ApplicationWindow {
                             visible: window.player.cartridgeSave || window.player.installedPaks.includes(PlayerModel.ControllerPak)
                             text: window.player.pending === PlayerModel.CopyingSaves ? qsTr("Copying saves…") : qsTr("Copy saves…")
                             enabled: !window.busy && !saveCopyPicker.visible
-                            onClicked: {
-                                saveCopyPicker.endAfterCopy = false
-                                saveCopyPicker.open()
-                            }
+                            onClicked: saveCopyPicker.choose(copyButton, 0, false)
                         }
                         ActionButton {
                             id: copyAndEndButton
@@ -2087,9 +2098,35 @@ ApplicationWindow {
                                     progressDialog.confirmEnd(true)
                                     return
                                 }
-                                saveCopyPicker.endAfterCopy = true
-                                saveCopyPicker.open()
+                                saveCopyPicker.choose(copyAndEndButton, 0, true)
                             }
+                        }
+                        ActionButton {
+                            id: exportMupenButton
+                            objectName: "exportMupenButton"
+                            visible: copyButton.visible
+                            enabled: copyButton.enabled
+                            text: qsTr("Export for Mupen64Plus…")
+                            Accessible.description: qsTr("Write .eep, .sra, .fla and .mpk files for Mupen64Plus or RMG in a new folder. Profile saves stay unchanged.")
+                            onClicked: saveCopyPicker.choose(exportMupenButton, 1, false)
+                        }
+                        ActionButton {
+                            id: exportProject64Button
+                            objectName: "exportProject64Button"
+                            visible: copyButton.visible
+                            enabled: copyButton.enabled
+                            text: qsTr("Export for Project64…")
+                            Accessible.description: qsTr("Write .eep, .sra or .fla files and one .mpk for each card for Project64 in a new folder. Profile saves stay unchanged.")
+                            onClicked: saveCopyPicker.choose(exportProject64Button, 2, false)
+                        }
+                        ActionButton {
+                            id: exportRetroArchButton
+                            objectName: "exportRetroArchButton"
+                            visible: copyButton.visible
+                            enabled: copyButton.enabled
+                            text: qsTr("Export for RetroArch…")
+                            Accessible.description: qsTr("Write one .srm for RetroArch’s Mupen64Plus-Next or ParaLLEl-N64 core in a new folder. Profile saves stay unchanged.")
+                            onClicked: saveCopyPicker.choose(exportRetroArchButton, 3, false)
                         }
                         ActionButton {
                             id: pauseDiagnosticButton
@@ -2104,7 +2141,7 @@ ApplicationWindow {
                         objectName: "copyFeedback"
                         Layout.fillWidth: true
                         visible: copyButton.visible && text.length > 0
-                        text: copyButton.invalidFolder ? qsTr("Choose a local folder for your copy.")
+                        text: copyButton.invalidFolder ? qsTr("Choose a local folder for your copy or export.")
                             : window.player.copyFeedback
                         color: Theme.text
                         wrapMode: Text.Wrap

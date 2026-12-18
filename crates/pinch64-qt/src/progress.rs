@@ -1208,6 +1208,65 @@ impl Progress {
         Err(io::Error::other("choose another folder for copies"))
     }
 
+    /// Write the current saves as new files for another emulator, in a new
+    /// `Pinch64-for-<emulator>-N` folder. Files take the cartridge header's
+    /// name, which the player may need to rename to the emulator's own.
+    pub(crate) fn export_saves(
+        &self,
+        session: &CartridgeSession,
+        parent: &Path,
+        profile: Profile,
+    ) -> io::Result<u32> {
+        let image = session
+            .machine()
+            .cartridge_image()
+            .ok_or_else(|| io::Error::other("no cartridge"))?;
+        let mut paks = [None; PORTS];
+        for (port, mounted) in self.controller_paks.iter().enumerate() {
+            if mounted.is_some() {
+                paks[port] = card_bytes(session, port);
+            }
+        }
+        let save = self.cartridge.as_ref().and(session.save());
+        let files = save_migration::export(profile, image.save_board().as_ref(), save, &paks)
+            .map_err(|mismatch| io::Error::other(mismatch.to_string()))?;
+        if files.is_empty() || !parent.is_absolute() {
+            return Err(io::Error::other("no ordinary media or local destination"));
+        }
+        let title = export_title(image.bytes());
+        let emulator = match profile {
+            Profile::Mupen64Plus => "Mupen64Plus",
+            Profile::Project64 => "Project64",
+            Profile::Combined => "RetroArch",
+        };
+        let mut builder = fs::DirBuilder::new();
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        for number in 1..=9999 {
+            let folder = parent.join(format!("Pinch64-for-{emulator}-{number}"));
+            match builder.create(&folder) {
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+                result => result?,
+            }
+            for export in &files {
+                let name = match export.port {
+                    Some(port) => format!("{title}_Cont_{}.mpk", port + 1),
+                    None => format!("{title}.{}", export.file.extension()),
+                };
+                let mut output = File::create_new(folder.join(name))?;
+                output.write_all(&export.bytes)?;
+                output.sync_all()?;
+            }
+            #[cfg(unix)]
+            {
+                File::open(&folder)?.sync_all()?;
+                File::open(parent)?.sync_all()?;
+            }
+            return Ok(number);
+        }
+        Err(io::Error::other("choose another folder for exports"))
+    }
+
     /// Before dropping the session, put externally changed files back
     /// through normal conflict detection and retry, even after a clean field.
     pub(crate) fn recheck_published(&mut self) {
@@ -1327,6 +1386,26 @@ pub(crate) fn card_bytes(
         session.controller_pak()
     } else {
         session.extra_controller_pak(port)
+    }
+}
+
+/// The cartridge header's name (bytes `0x20..0x34`) as a portable file
+/// name, or `game` when it has none.
+fn export_title(image: &[u8]) -> String {
+    let name: String = image
+        .get(0x20..0x34)
+        .unwrap_or_default()
+        .iter()
+        .map(|&byte| match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b' ' | b'-' | b'_' => byte as char,
+            _ => ' ',
+        })
+        .collect();
+    let name = name.trim();
+    if name.is_empty() {
+        "game".into()
+    } else {
+        name.into()
     }
 }
 

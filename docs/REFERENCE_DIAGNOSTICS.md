@@ -183,9 +183,12 @@ copy equals the source. Mupen64Plus stores SRAM and FlashRAM as
 host-order words. The conversion assumes a little-endian host and reports
 that assumption. The Qt player's
 **Import cartridge save…** accepts the same cartridge files (`.eep`,
-`.sra`, `.fla`, `.srm`) through its save history and confirmation.
-Project64's short files in the player, Controller Paks from these files
-in the player, and export from the player are later steps.
+`.sra`, `.fla`, `.srm`, Project64's short files too) through its save
+history and confirmation, and **Import card to free slot…** takes the
+cards with saves from a four-card `.mpk` or `.srm`. In the pause menu,
+**Export for Mupen64Plus…**, **Export for Project64…** and **Export for
+RetroArch…** write new files in each layout with
+`save_migration::export`.
 
 Checked with files that another emulator wrote, December 2026, x86_64
 Linux: Mupen64Plus 2.5.9 from Ubuntu 24.04 (`libmupen64plus2`
