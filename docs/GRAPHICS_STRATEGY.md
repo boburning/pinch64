@@ -24,13 +24,10 @@ direct-load diagnostic uses CPU frames. See the [Qt guide](../frontend/qt/README
 [libretro guide](../crates/pinch64-libretro/README.md) and
 [Android guide](../android/README.md) for the actual adapter paths.
 
-Against current main through the documentation reconciliation, the following
-results narrow the open work.
-
 | Evidence | Remaining work |
 | --- | --- |
 | [#544](https://github.com/boburning/pinch64/pull/544) preserves RDP/VI dither positions and the previous-blank flag. [#562](https://github.com/boburning/pinch64/issues/562) covers preserving the current session and media when rebuilding fails. The [tile-load fixture](../crates/pinch64-rdp/tests/texture.rs) checks coordinates and TMEM for empty transfers. | Cross-renderer continuation remains separate. |
-| [#545](https://github.com/boburning/pinch64/pull/545) qualifies a guarded RSP draw pair with source-version checks on the tested path. | [#561](https://github.com/boburning/pinch64/pull/561) was an open candidate at the integration baseline and covers a guarded texture-load extension. Additional overlap depends on first-observer, read-version and old-write isolation checks. |
+| [#545](https://github.com/boburning/pinch64/pull/545) qualifies a guarded RSP draw pair with source-version checks on the tested path. [#561](https://github.com/boburning/pinch64/pull/561) extends guarded publication to texture loads. | Additional overlap depends on first-observer, read-version and old-write isolation checks. |
 | [#554](https://github.com/boburning/pinch64/pull/554) fixes signed X binning and regenerates the pinned shader bank. [#30's dependency audit](https://github.com/boburning/pinch64/issues/30#issuecomment-7606126285) found no proven move to another paraLLEl-RDP lineage. | Qualify the actual runtime capabilities and preserve pin, patch and fixture provenance. The bank contains 37 SPIR-V 1.3 modules. There are 24 declarations each for 8-bit and 16-bit storage-buffer access across those modules and zero Int64 capability declarations. [Bank provenance](DEPENDENCIES.md#parallel-rdp-integration) |
 | [#549](https://github.com/boburning/pinch64/pull/549) improved Qt frame wake. [#555](https://github.com/boburning/pinch64/pull/555) verified the public Qt 6.12.1 SDK in scoped workflows. [#559](https://github.com/boburning/pinch64/pull/559) removed the worker's full CPU frame copy. | Readback, Qt image copy and texture upload remain. Use the [frontend evidence](TESTING.md#frontend-integration-qualification) for measured Qt/SDL comparisons, including the WSLg compositor-input latency gap and limits of each result. |
 | [#557](https://github.com/boburning/pinch64/pull/557) adds verification for locked Android Maven artifacts. | Android cartridge Vulkan, lifecycle, sustained performance and packaged deployment remain separate device evidence. |
@@ -89,7 +86,8 @@ pinned renderer records a historical ANV conformance failure with small
 arithmetic disabled. The 2020 README requirements and driver list are
 research history. [Pinned README](https://github.com/Themaister/parallel-rdp/blob/1cecd042b2619bc505c12bfdc713808386f2b54d/README.md#vulkan-driver-requirements)
 
-M3-04 should derive its record from the code, shader bank and enabled device,
+Ground the [device capability record](#device-capability-record) in the
+code, shader bank and enabled device,
 including API/features, used SSBO/descriptor and dispatch limits, format
 usage/sampling and memory/coherence properties. Check required queue
 capabilities and concrete presentation/surface constraints at the adapter.
@@ -149,7 +147,7 @@ device the frontend chooses the device, and the other rows apply as written.
 | Host texture uploads | `PINCH64_RDP_HOST_BLOCK` and `PINCH64_RDP_HOST_TILE`: unset is the device default (host on the qualified Windows configuration, Vulkan otherwise; see [DEPENDENCIES](DEPENDENCIES.md#parallel-rdp-integration)), `1` host, `2` counted host, other values Vulkan. Above native scale both always use Vulkan. | Each time a processor is built. |
 | Upstream shader and dispatch variables | `PARALLEL_RDP_UBERSHADER`, `PARALLEL_RDP_FORCE_SYNC_SHADER`, `PARALLEL_RDP_SUBGROUP`, `PARALLEL_RDP_SMALL_TYPES`, `PARALLEL_RDP_SINGLE_THREADED_COMMAND` (diagnostics; see [DEPENDENCIES](DEPENDENCIES.md#parallel-rdp-integration)) | Each time a processor is built. |
 | Draw publication | `PINCH64_RDP_DEFER=0` publishes each submission; otherwise deferred | Each time a host renderer is built: creation, cold boot and restore rebuild. |
-| Rendering scale | Native 1× by default in every player. For the [first higher resolution trial](#first-higher-resolution-trial), `Rdp::scaled`, the headless `cartridge run --render-scale 2` diagnostic and the Qt player's development setting `PINCH64_RENDER_SCALE=2` offer 2×. If 2× cannot start, the Qt player continues at 1×. At 2× only scanouts change size; every pass still renders at native scale for RDRAM. Repeat scanouts use the 1× check with the origin held fixed and a wider native footprint. Host writes to hidden memory are copied into the scaled copy. | Launch-only: read when a renderer is created; restore and reattachment rebuild at the same scale. Scaled samples are not saved: a rebuild starts them from replicated native pixels, so a framebuffer shown again without a redraw loses its 2× detail after a restore. |
+| Rendering scale | Native 1× by default in every player. For the [first higher resolution trial](#first-higher-resolution-trial), `Rdp::scaled`, the headless `cartridge run --render-scale 2` diagnostic and the Qt player's development setting `PINCH64_RENDER_SCALE=2` offer 2×. If 2× cannot start, the Qt player retries at 1×. At 2× only scanouts change size; every pass still renders at native scale for RDRAM. Repeat scanouts use the 1× check with the origin held fixed and a wider native footprint. Host writes to hidden memory are copied into the scaled copy. | Launch-only: read when a renderer is created; restore and reattachment rebuild at the same scale. Scaled samples are not saved: a rebuild starts them from replicated native pixels, so a framebuffer shown again without a redraw loses its 2× detail after a restore. |
 | VI output | Upstream default scanout options: all VI filters, no crop, upscale deinterlacing | Fixed; the guest's VI registers select the filters. |
 
 Every control is fixed or launch-only: the environment rows come from the
@@ -206,7 +204,8 @@ mirror path's 256-invocation workgroups; such a device would be used outside its
 creation. No measured device is near either limit, and no unsupported-device
 result has been observed.
 
-Start Auto with a qualified device and native guest behavior. Evaluate
+For [post-beta Auto](DECISIONS.md#d32-delivery-boundaries), start with
+a qualified device and native guest behavior. Evaluate
 the required profile per candidate, then choose tested optional fast paths
 and a compatible presenter. Keep the frontend's device choice authoritative
 where it owns the context. Record the actual outcome rather than extrapolating
@@ -219,10 +218,12 @@ settings. Avoid repeated device retries within gameplay deadlines.
 
 ### First higher resolution trial
 
-Under [#8](https://github.com/boburning/pinch64/issues/8) and
-[#9](https://github.com/boburning/pinch64/issues/9), compare a fixed 2× launch
-with 1× using the same game filters. This tests one candidate scale. It sets
-no floor or ceiling. The [native presentation comparison](TESTING.md#image-clarity-comparisons)
+The [first PC beta](DECISIONS.md#d32-delivery-boundaries) stays at fixed
+native 1×. [#1520](https://github.com/boburning/pinch64/issues/1520)
+tracks the development trial for a later release. Compare a fixed 2× launch
+with 1× using the same game filters and the capability and state-preservation
+contracts below. This tests one candidate scale and sets no floor or ceiling.
+The [native presentation comparison](TESTING.md#image-clarity-comparisons)
 can run independently.
 
 - Exercise CPU writes and cases where only [hidden memory](ARCHITECTURE.md#cartridge-host-session)
@@ -240,11 +241,17 @@ can run independently.
 - Size transfers for actual output dimensions, field handling and pixel format.
   The [synchronous readback limit](../crates/pinch64-rdp/src/lib.rs) is 4 MiB
   at native scale and grows with the square of the scale. The scaled
-  buffers take about 48 MiB at 2× with the Expansion Pak. When one cannot
-  be allocated, [the renderer refuses the device](../crates/pinch64-rdp/native/upscaled-allocation.patch)
-  instead of crashing, and the player starts at 1×. Measure GPU readback, Qt copy
-  and upload, memory peaks and slow frames through the [player](#frontend-entry-points)
-  with [#10](https://github.com/boburning/pinch64/issues/10).
+  buffers take about 48 MiB at 2× with the Expansion Pak. If any of the
+  three allocations returns an empty handle, the [renderer refuses that
+  device at 2×](../crates/pinch64-rdp/native/upscaled-allocation.patch).
+  If no 2× renderer starts, the [Qt adapter](../crates/pinch64-qt/src/player.rs)
+  tries 1× and reports a launch failure if native creation also fails.
+  [Injected refusals](https://github.com/boburning/pinch64/issues/1520#issuecomment-7850961744)
+  exercised the guards and retry on software Vulkan. Actual driver behavior
+  under memory pressure remains unverified.
+- Measure GPU readback, Qt copy and upload, memory peaks and slow frames
+  through the [player](#frontend-entry-points) with
+  [#10](https://github.com/boburning/pinch64/issues/10).
 
 Keep 1× available. A passing fixed trial leaves live transitions and rollback
 to [E16](IMPLEMENTATION_PLAN.md#state-preserving-renderer-transitions).
@@ -346,7 +353,7 @@ decision and qualified distributable artifacts.
 
 | Sequence | Owners and entry points |
 | --- | --- |
-| Correctness and qualification now | [M2-05 #30](https://github.com/boburning/pinch64/issues/30) retains independent command/VI comparisons and pin provenance. [M3-04 #8](https://github.com/boburning/pinch64/issues/8) owns the actual capability profile, eligible device choice, optional import and instance dispatch. [M3-05 #9](https://github.com/boburning/pinch64/issues/9) owns source versions, native effects and stale work. [#562](https://github.com/boburning/pinch64/issues/562) isolates rebuild failure for implementation in coordination with [M4-03 #36](https://github.com/boburning/pinch64/issues/36). |
+| Correctness and qualification baseline | [M2-05 #30](https://github.com/boburning/pinch64/issues/30) covers independent command/VI comparisons and pin provenance. [M3-04 #8](https://github.com/boburning/pinch64/issues/8) covers device capability, selection, import and instance dispatch. [M3-05 #9](https://github.com/boburning/pinch64/issues/9) covers source versions, native effects and stale work. [#573](https://github.com/boburning/pinch64/pull/573) delivered [#562](https://github.com/boburning/pinch64/issues/562) rebuild recovery with [M4-03 #36](https://github.com/boburning/pinch64/issues/36). |
 | Existing PC beta path | [M3-07 #10](https://github.com/boburning/pinch64/issues/10) owns measured waits/transfers. [M3-06 #33](https://github.com/boburning/pinch64/issues/33) and [M4-06 #13](https://github.com/boburning/pinch64/issues/13) own negotiated libretro. [M4-09 #370](https://github.com/boburning/pinch64/issues/370) and [M5-05 #41](https://github.com/boburning/pinch64/issues/41) own the player journey and package. |
 | Device expansion | [M5-03 #40](https://github.com/boburning/pinch64/issues/40) and [M5-04 #15](https://github.com/boburning/pinch64/issues/15) compare and qualify named hardware scopes. [M4-05 #12](https://github.com/boburning/pinch64/issues/12) owns Android device and lifecycle evidence. |
 | Conditional experiments | #30 can run a bounded external CPU comparison when an independent result would resolve an RDP/VI gap. #10 owns the D16 wait-cost trigger for a selective CPU/GPU slice. #8 owns a bounded Apple translation comparison when a scoped Apple Silicon test host is available. M6 retains its [enhancement](ENHANCEMENTS.md) and [replay/rollback](MULTIPLAYER.md) owners. |
@@ -367,9 +374,3 @@ checkpoint and recovery cost, performance of the next frontend handoff, and
 whether an identified CPU or Apple gap earns a scoped prototype. Product
 support, a second shipping backend and changes to default fidelity need
 separate evidence and owner approval.
-
-**Next slice.** The [device capability record](#device-capability-record)
-lists the required and optional capabilities and the paths observed on each
-measured host. Keep [#9](https://github.com/boburning/pinch64/issues/9)
-and [#10](https://github.com/boburning/pinch64/issues/10) advancing on renderer
-correctness and measured transfer costs.
