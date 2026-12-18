@@ -511,26 +511,29 @@
       "id": "zelda-ocarina-of-time",
       "title": "The Legend of Zelda: Ocarina of Time",
       "kind": "retail",
-      "summary": "Saved progress returned. The forest ran slowly in both tested Windows routes.",
-      "answer": "Link returned with six rupees and collected five more. The later forest check took about 10.25 seconds for 9.11 seconds of game time. It used silent output. The earlier speed result belongs to a different run.",
+      "summary": "Saved progress returned on Windows and Linux, though both ran below full speed.",
+      "answer": "In separate tests on Windows and Linux, Link kept six rupees after a restart and collected five more. The later Windows forest run took about 10.25 seconds for 9.11 seconds of game time with silent output. The earlier Windows run followed a different route. The Linux test used software rendering.",
       "sources": [
         "oot-forest",
-        "oot-us-chests-windows-player"
+        "oot-us-chests-windows-player",
+        "oot-us-chests-linux-preview4"
       ],
       "players": {
         "checked": 1,
         "max": 1,
         "note": "One player.",
         "sources": [
-          "oot-room"
+          "oot-room",
+          "oot-us-chests-linux-preview4"
         ]
       },
       "saving": {
         "state": "works",
-        "note": "The two opened chests stayed empty after restart. A second save succeeded at eleven rupees. That save was not reopened.",
+        "note": "On each platform, the two chests Link opened stayed empty after a restart. Both tests saved again at eleven rupees. Only the Linux test reopened that save and checked all three empty chests.",
         "sources": [
           "oot-room",
-          "oot-us-chests-windows-player"
+          "oot-us-chests-windows-player",
+          "oot-us-chests-linux-preview4"
         ]
       },
       "ending": {
@@ -548,6 +551,13 @@
             "oot-room",
             "oot-forest",
             "oot-us-chests-windows-player"
+          ]
+        },
+        {
+          "name": "Linux",
+          "note": "The preview.4 player restored six rupees, then eleven on a second restart. It warned of slow play with software rendering and often ran short of audio data. Sound went to a file only.",
+          "sources": [
+            "oot-us-chests-linux-preview4"
           ]
         }
       ]
@@ -1735,6 +1745,28 @@
             "https://github.com/boburning/pinch64/issues/39#issuecomment-7779269345",
             "https://github.com/boburning/pinch64/issues/370#issuecomment-7778392379",
             "https://github.com/boburning/pinch64/issues/1264#issuecomment-7778407236"
+          ]
+        },
+        {
+          "id": "oot-us-chests-linux-preview4",
+          "origin": "project",
+          "tested_at": "2026-12-18",
+          "build": "085baf44a03887511845ce585ae37a07ce2e184a",
+          "platform": "Linux",
+          "host": "Debian GNU/Linux 13 x86-64, Xvfb, Mesa llvmpipe 25.0.7, Vulkan 1.4.305, imported RDRAM",
+          "adapter": "Installed preview.4 Qt 6.12.1 player, XCB and OpenGL, paraLLEl-RDP at 1×, native RSP enabled by default, SDL disk audio",
+          "cpu": "reference",
+          "rdram_mib": 8,
+          "setup": "New profile and file A, automatic memory and controllers, no Pak. Sent default port 1 keyboard controls to the player on a private display.",
+          "scenario": "Save in Mido’s House after opening two chests. Quit, relaunch, check the chests, open a third and save again. After a second cold start, check the balance and all four chests.",
+          "level": "Gameplay demonstrated",
+          "outcome": "passed",
+          "result": "After the first restart, Link had six rupees and both left chests were open. The upper-right chest gave five more. After the second restart, Link had eleven rupees and only the lower-right chest was closed. Both cold starts used the exact SRAM from the previous exit. The player retained the six-rupee save in its history.",
+          "limits": "The player warned it was below full speed. Disk output contained audio but all three runs had frequent short pulls. No physical controls, audible output or sustained speed check.",
+          "compared_with": "oot-us-chests-windows-player",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/370#issuecomment-7848992355",
+            "https://github.com/boburning/pinch64/releases/tag/v0.1.0-preview.4"
           ]
         }
       ],
