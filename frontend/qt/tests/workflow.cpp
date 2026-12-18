@@ -190,6 +190,23 @@ QString center(QQuickWindow *window, QQuickItem *view)
     return rgb5(frame.pixelColor((point * frame.devicePixelRatio()).toPoint()));
 }
 
+// Profile files by relative path, except the disk audio output and the
+// advisory lock files, which stay by design (crates/pinch64-qt/src/progress.rs).
+QMap<QString, QByteArray> profileContents(const QTemporaryDir &profile)
+{
+    QMap<QString, QByteArray> files;
+    QDirIterator it(profile.path(), QDir::Files | QDir::Hidden, QDirIterator::Subdirectories);
+    while (it.hasNext()) {
+        QFile file(it.next());
+        if (file.fileName().endsWith(QStringLiteral("audio.raw"))
+            || file.fileName().endsWith(QStringLiteral(".lock")))
+            continue;
+        const auto name = QDir(profile.path()).relativeFilePath(file.fileName());
+        files.insert(name, file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray("unreadable"));
+    }
+    return files;
+}
+
 void verifyGuestVulkan(const QJsonObject &report)
 {
     const auto guest = report.value("backend").toObject().value("guest_vulkan");
@@ -254,6 +271,7 @@ private slots:
     void playPauseAndReturn();
     void explainMissingPicture();
     void retryAfterRendererFailure();
+    void cancelOpening();
     void recoverAudioWhilePaused();
     void compactCardConfirmation();
     void compactArchiveChoice();
@@ -680,6 +698,41 @@ void Workflow::declaredExpansionPak()
     QTRY_COMPARE(reopened.phase(), PlayerModel::Home);
 }
 
+void Workflow::cancelOpening()
+{
+    QTemporaryDir profile;
+    QVERIFY(profile.isValid());
+    qputenv("SDL_AUDIO_DRIVER", "disk");
+    qputenv("SDL_AUDIO_DISK_OUTPUT_FILE", QFile::encodeName(profile.filePath(QStringLiteral("audio.raw"))));
+    const auto game = QUrl::fromLocalFile(QString::fromLocal8Bit(qgetenv("PINCH64_QT_FIXTURE")));
+    const auto contents = [&profile] { return profileContents(profile); };
+    PlayerModel player(profile.path(), {});
+    player.openGame(game);
+    QTRY_COMPARE_WITH_TIMEOUT(player.picture(), PlayerModel::PictureShown, 15000);
+    player.endSession();
+    QTRY_COMPARE_WITH_TIMEOUT(player.phase(), PlayerModel::Home, 15000);
+    const auto before = contents();
+    QVERIFY(!before.isEmpty());
+    // Cancel at once. The worker checks before and after booting the game
+    // and starting the renderer, typically catching it after, and discards
+    // the prepared session instead of publishing it.
+    player.openGame(game);
+    QCOMPARE(player.pending(), PlayerModel::Opening);
+    player.cancelOpen();
+    QTRY_COMPARE_WITH_TIMEOUT(player.pending(), PlayerModel::None, 15000);
+    QTest::qWait(500);
+    QCOMPARE(player.phase(), PlayerModel::Home);
+    QCOMPARE(player.pending(), PlayerModel::None);
+    QCOMPARE(player.problem(), QString());
+    QCOMPARE(contents(), before);
+    // The game's locks were released: the next open plays normally.
+    player.openGame(game);
+    QTRY_COMPARE_WITH_TIMEOUT(player.picture(), PlayerModel::PictureShown, 15000);
+    QCOMPARE(player.problem(), QString());
+    player.endSession();
+    QTRY_COMPARE_WITH_TIMEOUT(player.phase(), PlayerModel::Home, 15000);
+}
+
 void Workflow::retryAfterRendererFailure()
 {
     QTemporaryDir profile;
@@ -687,20 +740,7 @@ void Workflow::retryAfterRendererFailure()
     qputenv("SDL_AUDIO_DRIVER", "disk");
     qputenv("SDL_AUDIO_DISK_OUTPUT_FILE", QFile::encodeName(profile.filePath(QStringLiteral("audio.raw"))));
     const auto game = QUrl::fromLocalFile(QString::fromLocal8Bit(qgetenv("PINCH64_QT_FIXTURE")));
-    const auto contents = [&profile] {
-        QMap<QString, QByteArray> files;
-        QDirIterator it(profile.path(), QDir::Files | QDir::Hidden, QDirIterator::Subdirectories);
-        while (it.hasNext()) {
-            QFile file(it.next());
-            // Advisory lock files stay by design (crates/pinch64-qt/src/progress.rs).
-            if (file.fileName().endsWith(QStringLiteral("audio.raw"))
-                || file.fileName().endsWith(QStringLiteral(".lock")))
-                continue;
-            const auto name = QDir(profile.path()).relativeFilePath(file.fileName());
-            files.insert(name, file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray("unreadable"));
-        }
-        return files;
-    };
+    const auto contents = [&profile] { return profileContents(profile); };
     PlayerModel player(profile.path(), {});
     // Commit ordinary progress first, so the failed attempt has a save to keep.
     player.openGame(game);
