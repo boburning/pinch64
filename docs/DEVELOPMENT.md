@@ -1244,11 +1244,12 @@ exact commit:
 **Failure.** A failed gate leaves a red run with a summary and creates no tag.
 Publish creates the tag through the API before it uploads anything, so a tag
 pushed meanwhile stops the run. If the release then fails, the run deletes the
-tag it made. A cancel or timeout during the upload, or a lost runner, can
-leave that tag without a release; delete it by hand. Fix the cause, then run the workflow again or wait for the next
-night. A pushed preview tag whose run failed on main's tip still counts as
-the latest preview, so the nightly skips until main moves; delete that tag or
-push the next number.
+tag it made. A cancel or timeout during the tag creation or the upload, or a
+lost runner, can leave that tag without a published release, possibly with a
+draft; delete both by hand. Fix the cause, then run the workflow again or wait
+for the next night. A pushed preview tag whose run failed on main's tip still
+counts as the latest preview, so the nightly skips until main moves; delete
+that tag or push the next number.
 
 **Site.** Previews carry no `Pinch64 package:` labels. The
 [site](../tools/site/README.md) does not list them, and they do not refresh it.
