@@ -2,6 +2,17 @@ name: Windows libretro package
 
 on:
   workflow_dispatch:
+  # The release workflow builds the Windows package here and publishes it.
+  workflow_call:
+    inputs:
+      commit:
+        description: The full commit id to package
+        type: string
+        required: true
+      artifact:
+        description: The artifact name for the package folder
+        type: string
+        required: true
   pull_request:
     paths:
       - ".github/workflows/windows-libretro.yml"
@@ -25,6 +36,7 @@ jobs:
         with:
           persist-credentials: false
           submodules: true
+          ref: ${{ inputs.commit }}
       - name: Install the pinned Rust toolchain
         run: rustup toolchain install --no-self-update
       - name: Fetch locked crates for offline license inventory
@@ -33,6 +45,8 @@ jobs:
         run: python -I -B -m unittest discover -s tools/package
       - name: Build, then rebuild offline from the source archive and verify identical archives
         shell: cmd
+        env:
+          COMMIT: ${{ inputs.commit }}
         run: |
           for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSROOT=%%i"
           if not defined VSROOT exit /b 1
@@ -40,11 +54,24 @@ jobs:
           set "PATH=%ProgramFiles%\LLVM\bin;%PATH%"
           clang-cl --version || exit /b 1
           lld-link --version || exit /b 1
-          python -I tools/package/libretro.py --out "%RUNNER_TEMP%\package" --source --verify
-      - name: Load the extracted DLL and find retro_run in its symbols
+          if defined COMMIT (
+            python -I tools/package/libretro.py --revision %COMMIT% --out "%RUNNER_TEMP%\package" --source --verify
+          ) else (
+            python -I tools/package/libretro.py --out "%RUNNER_TEMP%\package" --source --verify
+          )
+      - name: Load the extracted DLL, boot a guest and find retro_run in its symbols
         run: |
           $env:PATH = "$env:ProgramFiles\LLVM\bin;$env:PATH"
           $archives = @(Get-ChildItem -LiteralPath "$env:RUNNER_TEMP/package" -Filter *-windows-x86_64.zip)
           $symbols = @(Get-ChildItem -LiteralPath "$env:RUNNER_TEMP/package" -Filter *-windows-x86_64-symbols.zip)
           if ($archives.Count -ne 1 -or $symbols.Count -ne 1) { throw "Expected one package and one symbols archive" }
-          python -I tools/package/check_libretro.py $archives[0].FullName --symbols $symbols[0].FullName
+          # No Vulkan device on the runner: check the saved word, not the picture.
+          python -I tools/package/check_libretro.py $archives[0].FullName --symbols $symbols[0].FullName --boot save
+      - name: Keep the package for the release
+        if: inputs.artifact != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ inputs.artifact }}
+          path: ${{ runner.temp }}/package/*
+          if-no-files-found: error
+          retention-days: 7

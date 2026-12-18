@@ -158,5 +158,65 @@ class CheckSymbols(unittest.TestCase):
             self.check(manifest_id="0" * 14)
 
 
+class BootImage(unittest.TestCase):
+    def test_the_guest_follows_the_ipl3_and_declares_its_length_and_sram(self):
+        ipl3 = check_libretro.IPL3.read_bytes()
+        image = check_libretro.boot_image(ipl3)
+        self.assertEqual(image[:0x10], ipl3[:0x10])
+        self.assertEqual(image[0x14:0x3C], ipl3[0x14:0x3C])
+        self.assertEqual(image[0x3C:0x40], b"EDE\x30")
+        self.assertEqual(image[0x40:0x1000], ipl3[0x40:0x1000])
+        code = image[0x1000:]
+        self.assertEqual(int.from_bytes(image[0x10:0x14], "big"), len(code))
+        words = [int.from_bytes(code[i : i + 4], "big") for i in range(0, len(code), 4)]
+        # The saved word goes to RDRAM, then PI DMA copies 4 bytes to SRAM.
+        self.assertEqual(words[:4], [0x3C08_A000, 0x3C09_5036, 0x3529_3421, 0xAD09_0C00])
+        self.assertEqual(words[4], 0x3C08_A460)
+        self.assertEqual(words[11:14], [0x3C09_0000, 0x3529_0003, 0xAD09_0008])
+        # The fill stores RED and loops back to that store.
+        loop = words.index(0x1540_FFFC)
+        self.assertEqual(words[loop + 1 - 4], 0xAD09_0000)
+        self.assertIn(0x3529_F801, words[:loop])
+        # The VI starts last, before the idle loop.
+        self.assertEqual(words[-5:], [0x3C09_0000, 0x3529_3302, 0xAD09_0000, 0x1000_FFFF, 0])
+
+
+class PackageFiles(unittest.TestCase):
+    """The manifest checks, which run before the core is extracted or loaded."""
+
+    def package(self, directory, extra=None, missing=()):
+        files = {
+            name: b"data " + name.encode()
+            for name in ("pinch64_libretro.so", "pinch64_libretro.info", "SBOM.cdx.json", "THIRD_PARTY.md")
+        }
+        manifest = {
+            "format": "pinch64-libretro-package/v1",
+            "target": "x86_64-unknown-linux-gnu",
+            "files": {name: hashlib.sha256(data).hexdigest() for name, data in files.items()},
+            "missing_license_texts": list(missing),
+        }
+        path = Path(directory) / "package.zip"
+        with zipfile.ZipFile(path, "w") as archive:
+            archive.writestr("MANIFEST.json", json.dumps(manifest))
+            for name, data in {**files, **(extra or {})}.items():
+                archive.writestr(name, data)
+        return path
+
+    def test_an_unlisted_file_is_refused(self):
+        with tempfile.TemporaryDirectory() as temp:
+            with self.assertRaisesRegex(ValueError, "differ from its manifest"):
+                check_libretro.check(self.package(temp, extra={"extra.txt": b"x"}))
+
+    def test_a_changed_notice_is_refused(self):
+        with tempfile.TemporaryDirectory() as temp:
+            with self.assertRaisesRegex(ValueError, "SHA-256 mismatch for THIRD_PARTY.md"):
+                check_libretro.check(self.package(temp, extra={"THIRD_PARTY.md": b"changed"}))
+
+    def test_missing_license_texts_are_refused(self):
+        with tempfile.TemporaryDirectory() as temp:
+            with self.assertRaisesRegex(ValueError, "license texts are missing for some-crate"):
+                check_libretro.check(self.package(temp, missing=["some-crate"]))
+
+
 if __name__ == "__main__":
     unittest.main()
