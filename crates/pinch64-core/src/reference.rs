@@ -3542,11 +3542,17 @@ impl Machine {
         Err(ExecutionExit::UnsupportedAddress { address, access })
     }
 
+    /// SP addresses answer in word lanes wherever an RSP exists, as on a
+    /// machine without a cartridge such as the code replay machine. Other
+    /// on-chip registers need the cartridge machine's devices.
     fn uses_rcp_word_lanes(&self, physical: PhysicalAddress) -> bool {
-        self.cartridge.is_some()
-            && (SpLocalMemory::in_cpu_aperture(physical)
-                || crate::rsp::Rsp::register_address(physical).is_some()
-                || matches!(physical.0 >> 20, 0x43 | 0x45..=0x48))
+        let sp = SpLocalMemory::in_cpu_aperture(physical)
+            || crate::rsp::Rsp::register_address(physical).is_some();
+        if sp {
+            self.rsp.is_some()
+        } else {
+            self.cartridge.is_some() && matches!(physical.0 >> 20, 0x43 | 0x45..=0x48)
+        }
     }
 
     fn write_word(&mut self, address: VirtualAddress, value: u32) -> Result<(), ExecutionExit> {
