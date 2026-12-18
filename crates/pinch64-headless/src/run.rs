@@ -98,8 +98,7 @@ pub struct RunOptions<'a> {
     #[cfg(feature = "native-rsp")]
     pub rsp_prepare: &'a [PathBuf],
     pub render: bool,
-    /// Launch-only rendering scale, 1 or 2. Scanouts at 2 have twice the
-    /// native width and height.
+    /// Launch-only rendering scale, 1 or 2. See `pinch64_rdp::RenderScale`.
     pub render_scale: u32,
     pub rdp_draws: bool,
     pub replay_trace: bool,

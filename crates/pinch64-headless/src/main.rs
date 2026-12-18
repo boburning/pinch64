@@ -225,9 +225,10 @@ enum CartridgeAction {
         /// first usable Vulkan device (requires the `rdp` build feature).
         #[arg(long)]
         render: bool,
-        /// Render at this launch-only scale, 1 (native) or 2. At 2, scanouts
-        /// and their digests have twice the native width and height; guest
-        /// memory and every guest-visible result stay native. Diagnostic.
+        /// Render at this launch-only scale, 1 (native) or 2. At 2,
+        /// progressive scanouts have twice the native width and height and
+        /// interlaced ones twice the width; guest memory and every
+        /// guest-visible result stay native. Diagnostic.
         #[arg(long, value_name = "N", default_value_t = 1, requires = "render",
               value_parser = clap::value_parser!(u32).range(1..=2))]
         render_scale: u32,

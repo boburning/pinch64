@@ -102,9 +102,10 @@ struct p64_rdp_refusals
 // then refused, and P64_RDP_NO_DEVICE otherwise. Any other failure, or an
 // exception, ends the search with its own status. After the argument checks,
 // `refusals` is filled whatever the status, and `*out` is null unless the
-// status is P64_RDP_OK. `scale` is the launch-only rendering scale, 1 or 2;
-// at 2 scanouts have twice the native width and height, while RDRAM and
-// every guest-visible readback stay at native resolution. A rebuild keeps it.
+// status is P64_RDP_OK. `scale` is the launch-only rendering scale, 1 or 2.
+// At 2 progressive scanouts have twice the native width and height and
+// serrated fields twice the width, while RDRAM and every guest-visible
+// readback stay at native resolution. A rebuild keeps it.
 int p64_rdp_create(void *rdram, size_t rdram_size, size_t rdram_alignment, size_t hidden_rdram_size,
                    unsigned host_block_mode, unsigned host_tile_mode, unsigned scale, uint32_t refuse_mask,
                    uint32_t fail_creation_mask, p64_rdp **out, struct p64_rdp_device_info *info,

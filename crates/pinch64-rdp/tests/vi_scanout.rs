@@ -190,10 +190,12 @@ fn replicate_mode_scans_rgba5551_one_to_one() {
     assert_scanout(&scanout, pattern);
 }
 
-/// A renderer created at 2x scans a framebuffer the CPU wrote out at twice
-/// the native size, each native pixel covering a 2x2 block of the native
-/// scanout's color. It keeps that scale through a rebuild and refuses to
-/// repeat a scanout, whose proof assumes native sampling.
+/// A renderer created at 2x scans a progressive framebuffer the CPU wrote
+/// out at twice the native size, each native pixel covering a 2x2 block of
+/// the native scanout's color. A serrated field doubles only in width, since
+/// upstream's deinterlacing doubles lines only at native scale. The renderer
+/// keeps its scale through a rebuild and refuses to repeat a scanout, whose
+/// proof assumes native sampling.
 #[test]
 fn double_scale_doubles_cpu_written_scanout_and_survives_rebuild() {
     use pinch64_rdp::{RDRAM_BASE_BYTES, RdpDevice, RdpError, RenderScale};
@@ -202,6 +204,9 @@ fn double_scale_doubles_cpu_written_scanout_and_survives_rebuild() {
     write_pattern(&mut native, 240);
     program_vi(&mut native, TYPE_16 | AA_REPLICATE);
     let expected = native.scanout().unwrap();
+    program_vi(&mut native, TYPE_16 | AA_REPLICATE | SERRATE);
+    let serrated = native.scanout().unwrap();
+    assert_eq!(serrated.height, 2 * expected.height);
 
     let mut rdp = Rdp::scaled(RDRAM_BASE_BYTES, &RdpDevice::Own, RenderScale::Double).unwrap();
     for pass in 0..2 {
@@ -225,6 +230,13 @@ fn double_scale_doubles_cpu_written_scanout_and_survives_rebuild() {
         }
         assert_eq!(mismatches, 0, "pass {pass}");
         assert_eq!(rdp.repeat_scanout().err(), Some(RdpError::InvalidArgument));
+        program_vi(&mut rdp, TYPE_16 | AA_REPLICATE | SERRATE);
+        let field = rdp.scanout().unwrap();
+        assert_eq!(
+            (field.width, field.height),
+            (2 * serrated.width, serrated.height),
+            "pass {pass}"
+        );
         rdp = rdp.rebuild().unwrap();
     }
 }

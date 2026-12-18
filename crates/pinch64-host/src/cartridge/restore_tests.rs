@@ -306,3 +306,48 @@ fn failed_renderer_rebuild_keeps_confirmed_progress_and_can_be_retried() {
     assert!(session.frame().is_none());
     field(&mut session, [31, 0, 0]);
 }
+
+/// Every renderer the session builds in place of a 2x one keeps its scale:
+/// on cold boot, restore, reattachment with and without a rebuild, and
+/// recovery.
+#[test]
+fn replacement_renderers_keep_the_attached_scale() {
+    use pinch64_rdp::{RdpDevice, RenderScale};
+
+    let scale = |session: &CartridgeSession| session.renderer.as_ref().unwrap().rdp().scale();
+    let mut session = CartridgeSession::boot(image(), None).unwrap();
+    let renderer = Renderer::scaled(RdpDevice::Own, false, RenderScale::Double).unwrap();
+    assert!(session.attach_renderer(renderer));
+    field(&mut session, [31, 0, 0]);
+    let snapshot = session.snapshot().unwrap();
+
+    session.reset();
+    assert_eq!(scale(&session), RenderScale::Double, "cold boot");
+    field(&mut session, [31, 0, 0]);
+    session.restore(&snapshot).unwrap();
+    assert_eq!(scale(&session), RenderScale::Double, "restore");
+
+    assert!(session.detach_renderer());
+    assert_eq!(session.reattach_renderer(RdpDevice::Own), Ok(true));
+    assert_eq!(
+        scale(&session),
+        RenderScale::Double,
+        "reattach with rebuild"
+    );
+
+    assert!(session.detach_renderer());
+    session.reset();
+    assert_eq!(session.reattach_renderer(RdpDevice::Own), Ok(true));
+    assert_eq!(scale(&session), RenderScale::Double, "fresh reattach");
+
+    // A failed restore leaves recovery pending; recovery rebuilds at 2x.
+    let failure = RenderError::Renderer(pinch64_rdp::RdpError::Internal);
+    assert!(
+        session
+            .prepare_restore_with(&snapshot, |_, _, _, _| Err(failure.clone()))
+            .is_err()
+    );
+    assert!(session.renderer_recovery_pending());
+    assert!(session.recover_renderer().unwrap());
+    assert_eq!(scale(&session), RenderScale::Double, "recovery");
+}

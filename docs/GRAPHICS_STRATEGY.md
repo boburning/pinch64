@@ -146,7 +146,7 @@ device the frontend chooses the device, and the other rows apply as written.
 | --- | --- | --- |
 | Device | Granite preference order, or `GRANITE_VULKAN_DEVICE_INDEX` | At creation. Restoring a healthy renderer keeps the device; a cold boot, or recovery after a failed rebuild, selects again. |
 | RDRAM memory path | Imported when the device supports host import within the caller's alignment and the import maps the caller's pages, otherwise mirrored. A `PARALLEL_RDP_ALLOW_EXTERNAL_HOST` value that is not a positive number, such as `0`, forces mirroring. | Each time a processor is built, at creation and rebuild. `DeviceInfo::rdram_imported` reports the result, which the [desktop control protocol](../crates/pinch64-desktop/README.md#agent-control) and the Qt player's diagnostics (`guest_vulkan.rdram`) include. |
-| Host texture uploads | `PINCH64_RDP_HOST_BLOCK` and `PINCH64_RDP_HOST_TILE`: unset is the device default (host on the qualified Windows configuration, Vulkan otherwise; see [DEPENDENCIES](DEPENDENCIES.md#parallel-rdp-integration)), `1` host, `2` counted host, other values Vulkan | Each time a processor is built. |
+| Host texture uploads | `PINCH64_RDP_HOST_BLOCK` and `PINCH64_RDP_HOST_TILE`: unset is the device default (host on the qualified Windows configuration, Vulkan otherwise; see [DEPENDENCIES](DEPENDENCIES.md#parallel-rdp-integration)), `1` host, `2` counted host, other values Vulkan. Above native scale both always use Vulkan. | Each time a processor is built. |
 | Upstream shader and dispatch variables | `PARALLEL_RDP_UBERSHADER`, `PARALLEL_RDP_FORCE_SYNC_SHADER`, `PARALLEL_RDP_SUBGROUP`, `PARALLEL_RDP_SMALL_TYPES`, `PARALLEL_RDP_SINGLE_THREADED_COMMAND` (diagnostics; see [DEPENDENCIES](DEPENDENCIES.md#parallel-rdp-integration)) | Each time a processor is built. |
 | Draw publication | `PINCH64_RDP_DEFER=0` publishes each submission; otherwise deferred | Each time a host renderer is built: creation, cold boot and restore rebuild. |
 | Rendering scale | Native 1× in every player. `Rdp::scaled` and the headless `cartridge run --render-scale 2` diagnostic also offer 2× for the [first higher resolution trial](#first-higher-resolution-trial). At 2× only scanouts change size; every pass still renders at native scale for RDRAM, and repeat scanouts are off. A change to hidden memory alone does not reach the scaled copy yet. | Launch-only: read when a renderer is created; restore and reattachment rebuild at the same scale. |
@@ -235,8 +235,10 @@ can run independently.
   [native-only texture upload paths](../crates/pinch64-rdp/native/host-texture-block.patch)
   when comparing cost.
 - Size transfers for actual output dimensions, field handling and pixel format.
-  The [synchronous readback limit](../crates/pinch64-rdp/src/lib.rs) of 4 MiB
-  covers unscaled output. Bound allocation and handle unsupported sizes by
+  The [synchronous readback limit](../crates/pinch64-rdp/src/lib.rs) is 4 MiB
+  at native scale and grows with the square of the scale. Upstream does not
+  check its scaled buffer allocations, about 48 MiB at 2× with the
+  Expansion Pak. Bound allocation and handle unsupported sizes by
   returning to a known working configuration. Measure GPU readback, Qt copy
   and upload, memory peaks and slow frames through the [player](#frontend-entry-points)
   with [#10](https://github.com/boburning/pinch64/issues/10).

@@ -40,8 +40,11 @@ const SCANOUT_CAPACITY: usize = 1024 * 1024 * 4;
 ///
 /// Upstream renders every pass at native scale too, so RDRAM, hidden RDRAM
 /// and all guest-visible results are the same at either scale. Only
-/// scanouts differ: at [`Self::Double`] they have twice the native width
-/// and height.
+/// scanouts differ. At [`Self::Double`] a progressive scanout has twice the
+/// native width and height. A serrated (interlaced) field has twice the
+/// native width and the same height, because upstream's deinterlacing
+/// doubles lines only at native scale. Host Block and Tile uploads are off
+/// above native scale.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum RenderScale {
     #[default]
@@ -50,7 +53,7 @@ pub enum RenderScale {
 }
 
 impl RenderScale {
-    /// How many output pixels cover one native pixel along each axis.
+    /// How many rendered pixels cover one native pixel along each axis.
     pub fn factor(self) -> u32 {
         match self {
             Self::Native => 1,
