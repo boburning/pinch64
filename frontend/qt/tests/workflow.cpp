@@ -2693,6 +2693,8 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm, const 
     window->resize(640, 440);
     player.openGame(fixture);
     QTRY_COMPARE_WITH_TIMEOUT(player.phase(), PlayerModel::Playing, 15000);
+    QCOMPARE(player.gameName(), fixture.fileName());
+    QVERIFY(window->title().startsWith(fixture.fileName()));
     QVERIFY(player.expansionActive());
     QVERIFY(player.cartridgeSave());
     QCOMPARE(player.installedPaks(), configured);
