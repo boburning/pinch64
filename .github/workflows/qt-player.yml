@@ -189,6 +189,7 @@ jobs:
         if: env.QT_CANDIDATE != 'true'
         run: cmake --build target/qt --parallel
       - name: Check that the English plural forms cover every plural string
+        if: env.QT_CANDIDATE != 'true'
         # lupdate adds an unfinished entry for a new %n string, and the
         # pluralForms case rejects unfinished forms. A diff here means the
         # committed .ts is stale.
