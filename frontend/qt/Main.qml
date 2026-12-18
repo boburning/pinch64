@@ -1745,6 +1745,9 @@ ApplicationWindow {
         visible: window.paused
         title: player.phase === PlayerModel.Interrupted ? qsTr("Game stopped") : qsTr("Game paused")
         header: null
+        // Open on the unannounced anchor, not on whatever action was focused
+        // last time, so restoreFocus() alone chooses the first announcement.
+        onAboutToShow: pauseFocusAnchor.focus = true
         onOpened: {
             window.requestFocusRestore()
             Qt.callLater(cardFormatWarningLabel.announceWarning)
@@ -1797,6 +1800,9 @@ ApplicationWindow {
                 width: pauseScroll.contentWidth
                 height: pauseScroll.contentHeight
                 focus: true
+                Item {
+                    id: pauseFocusAnchor
+                }
                 ColumnLayout {
                     id: pauseContent
                     // Keep the focus outline within the scroll viewport.
