@@ -63,6 +63,15 @@ struct CodeRecordArgs {
     /// many fetched words written from that range the replay reproduced.
     #[arg(long, value_name = "START:END", requires = "code_stores", value_parser = parse_pc_range)]
     code_replay: Option<std::ops::Range<u32>>,
+    /// With --code-replay, write the fetched line versions whose words the
+    /// clean replay reproduced (digests, addresses and times) to this file.
+    #[arg(long, value_name = "FILE", requires = "code_replay")]
+    code_replay_out: Option<PathBuf>,
+    /// With --code-record, check this run's fetched lines against a
+    /// --code-replay-out file and report the result. A bad file is
+    /// rejected; execution never depends on it.
+    #[arg(long, value_name = "FILE", requires = "code_record")]
+    code_verify: Option<PathBuf>,
 }
 
 #[derive(clap::Args)]
@@ -518,6 +527,8 @@ fn main() -> ExitCode {
                     code_record: code.code_record.as_deref(),
                     code_stores: code.code_stores,
                     code_replay: code.code_replay.clone(),
+                    code_replay_out: code.code_replay_out.as_deref(),
+                    code_verify: code.code_verify.as_deref(),
                     format,
                 }),
             };

@@ -8,6 +8,7 @@
 //! adapter uses, so a digest here describes the canonical machine, not a
 //! separate headless model.
 
+mod code_metadata;
 #[cfg(feature = "native-cpu")]
 mod cpu_interval;
 #[cfg(feature = "native-cpu")]
@@ -117,6 +118,11 @@ pub struct RunOptions<'a> {
     pub code_stores: bool,
     /// Capture and replay this PC range (needs `code_stores`).
     pub code_replay: Option<std::ops::Range<u32>>,
+    /// A file for the line versions a clean replay reproduced.
+    pub code_replay_out: Option<&'a Path>,
+    /// A replay file to check this run's fetched lines against (needs
+    /// `code_record`).
+    pub code_verify: Option<&'a Path>,
     pub format: Format,
 }
 
@@ -388,6 +394,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         options.input.map(|p| ("--input", p)),
         options.poll_input.map(|p| ("--poll-input", p)),
         options.sd_card.map(|p| ("--sd-card", p)),
+        options.code_verify.map(|p| ("--code-verify", p)),
     ]
     .into_iter()
     .flatten()
@@ -398,6 +405,7 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         options.scanout.map(|p| ("--scanout", p.as_path())),
         options.sd_card_out.map(|p| ("--sd-card-out", p)),
         options.code_record.map(|p| ("--code-record", p)),
+        options.code_replay_out.map(|p| ("--code-replay-out", p)),
     ]
     .into_iter()
     .flatten()
@@ -852,8 +860,29 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         .code_replay
         .as_ref()
         .and_then(|_| session.replay_code_capture());
+    let image_sha256 = lower_hex(&session.cartridge_sha256());
+    let mut replay_out = None;
+    if let (Some(path), Some(replay), Some(range)) = (
+        options.code_replay_out,
+        &code_replay,
+        options.code_replay.as_ref(),
+    ) {
+        match code_metadata::export(replay, &image_sha256, range) {
+            Ok((text, listed, partial)) => match pinch64_host::write_state(path, text.as_bytes()) {
+                Ok(()) => replay_out = Some((listed, partial)),
+                Err(error) => {
+                    problems.push(format!("--code-replay-out {}: {error}", path.display()));
+                }
+            },
+            Err(error) => problems.push(format!("--code-replay-out: {error}")),
+        }
+    }
+    let mut code_verify = None;
     let code_record = options.code_record.map(|path| {
         let record = session.take_code_record().expect("enabled at boot");
+        code_verify = options
+            .code_verify
+            .map(|file| code_metadata::verify(file, &image_sha256, &record));
         let written = match write_code_record(path, &record, options.code_stores) {
             Ok(()) => true,
             Err(error) => {
@@ -1234,6 +1263,15 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
                     "words_matched": replay.words_matched,
                     "dropped": replay.dropped,
                 });
+                if let Some((listed, partial)) = replay_out {
+                    json["code_replay"]["out"] = serde_json::json!({
+                        "listed_lines": listed,
+                        "partial_lines": partial,
+                    });
+                }
+            }
+            if let Some(verify) = &code_verify {
+                json["code_verify"] = verify.clone();
             }
             if let Some(sha256) = input_sha256 {
                 json["input_sha256"] = sha256.into();

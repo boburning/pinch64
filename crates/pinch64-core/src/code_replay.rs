@@ -386,6 +386,26 @@ pub struct CodeReplay {
     /// Capture entries not kept because a list was full. A replay with
     /// dropped entries is not attempted.
     pub dropped: u64,
+    /// Each recorded line version with words attributed to the range, in
+    /// record order.
+    pub lines: Vec<ReplayedLine>,
+}
+
+/// A recorded code line version (see [`crate::CodeLine`]) with words
+/// attributed to a store inside the replayed range.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ReplayedLine {
+    /// Guest time of the first fill with these bytes.
+    pub at: GuestTime,
+    /// The line's first physical byte.
+    pub physical: PhysicalAddress,
+    /// The line as filled.
+    pub bytes: [u8; LINE_BYTES],
+    /// Words of the line attributed to the range, which the replay checked.
+    pub words_checked: u8,
+    /// Checked words the replay reproduced (see
+    /// [`CodeReplay::words_matched`]).
+    pub words_matched: u8,
 }
 
 impl Machine {
@@ -448,20 +468,24 @@ fn replay(
         }
     }
     // Fetched words the range wrote, in fetch order.
-    let mut produced: Vec<(GuestTime, usize, [u8; 4])> = lines
+    let mut produced: Vec<(GuestTime, usize, usize, [u8; 4])> = lines
         .iter()
-        .flat_map(|line| {
+        .enumerate()
+        .flat_map(|(index, line)| {
             line.stores
                 .iter()
                 .enumerate()
                 .filter_map(move |(word, pc)| {
                     pc.filter(|pc| range.contains(pc)).map(|_| {
                         let bytes = line.bytes[4 * word..][..4].try_into().unwrap();
-                        (line.at, line.physical.0 as usize + 4 * word, bytes)
+                        let address = line.physical.0 as usize + 4 * word;
+                        (line.at, index, address, bytes)
                     })
                 })
         })
         .collect();
+    // Checked and matched words of each line.
+    let mut per_line = vec![(0_u8, 0_u8); lines.len()];
     produced.sort_by_key(|&(at, ..)| at);
     let mut produced = produced.into_iter().peekable();
     let mut copies = capture.copies.iter().peekable();
@@ -470,8 +494,8 @@ fn replay(
     let mut addresses = std::collections::HashSet::new();
     let mut previous = Exit::Departure;
     for (index, segment) in capture.segments.iter().enumerate() {
-        while let Some((_, address, bytes)) = produced.next_if(|&(at, ..)| at <= segment.at) {
-            check(&machine, address, &bytes, &mut report);
+        while let Some((_, line, address, bytes)) = produced.next_if(|&(at, ..)| at <= segment.at) {
+            check(&machine, address, &bytes, &mut per_line[line]);
         }
         while let Some(copy) = copies.next_if(|copy| copy.at <= segment.at) {
             let within = in_image(image, copy.cartridge, copy.ram.len());
@@ -536,8 +560,21 @@ fn replay(
         }
         previous = segment.exit;
     }
-    for (_, address, bytes) in produced {
-        check(&machine, address, &bytes, &mut report);
+    for (_, line, address, bytes) in produced {
+        check(&machine, address, &bytes, &mut per_line[line]);
+    }
+    for (line, (checked, matched)) in lines.iter().zip(per_line) {
+        if checked > 0 {
+            report.words_checked += u64::from(checked);
+            report.words_matched += u64::from(matched);
+            report.lines.push(ReplayedLine {
+                at: line.at,
+                physical: line.physical,
+                bytes: line.bytes,
+                words_checked: checked,
+                words_matched: matched,
+            });
+        }
     }
     report.external_addresses = addresses.len() as u64;
     report
@@ -594,10 +631,11 @@ fn supply(machine: &mut Machine, start: usize, bytes: &[u8]) {
     }
 }
 
-fn check(machine: &Machine, address: usize, bytes: &[u8; 4], report: &mut CodeReplay) {
-    report.words_checked += 1;
+/// Count one checked word in `(checked, matched)`.
+fn check(machine: &Machine, address: usize, bytes: &[u8; 4], line: &mut (u8, u8)) {
+    line.0 += 1;
     let observer = machine.code_observer.as_ref().expect("replay observer");
-    report.words_matched += u64::from(
+    line.1 += u8::from(
         observer.replay_wrote(address, *bytes)
             && machine.ram.get(address..address + 4) == Some(&bytes[..]),
     );
@@ -677,6 +715,13 @@ mod tests {
             (2, 4, 0)
         );
         assert_eq!((matched.words_checked, matched.words_matched), (1, 1));
+        let line = matched.lines.as_slice();
+        assert_eq!(line.len(), 1);
+        assert_eq!(
+            (line[0].physical, line[0].at),
+            (lines[1].physical, lines[1].at)
+        );
+        assert_eq!((line[0].words_checked, line[0].words_matched), (1, 1));
         // The same capture over other cartridge bytes builds other code.
         let other = replay(&capture, &lines, 0, &image(0xa5), 0x4000);
         assert_eq!((other.words_checked, other.words_matched), (1, 0));

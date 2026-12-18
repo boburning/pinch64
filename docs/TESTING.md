@@ -1030,6 +1030,21 @@ entries is not attempted. The range must be KSEG0 code that needs no FPU,
 TLB or device other than SP memory byte, halfword and word loads, and the
 capture must start before the range first runs. A segment that accesses an
 SP register or stores to SP memory counts as an exit mismatch.
+Add `--code-replay-out FILE` to write, after a clean replay (nothing
+dropped, no mismatch, every step replayed), the fetched line versions whose
+eight words the range wrote and the replay reproduced: physical line,
+SHA-256 of the line and first fetch time, with the image digest and range.
+`code_replay.out` counts the listed lines and the `partial_lines` left out.
+A line the range rewrites with other code is listed once per version. A
+later run with `--code-record` and `--code-verify FILE` checks its fetched
+line versions against the file and reports `code_verify`: `verified`
+(listed), `changed` (the line is listed only with other bytes) and
+`uncovered`, `listed_seen` and `reused_lines` (lines with more than one
+verified version). It rejects the whole file, with a `reason`, when it is
+absent, unreadable or malformed, another format or version, written for
+another image, or lists a duplicate or conflicting version. The check runs
+after the last request and never changes execution; the [module
+notes](../crates/pinch64-headless/src/run/code_metadata.rs) give the rules.
 
 For a scripted gameplay objective with a known RAM witness, add
 `--until-memory PHYSICAL:HEX`. For example, if the scenario's independently
