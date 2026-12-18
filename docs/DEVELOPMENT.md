@@ -1268,17 +1268,32 @@ as GitHub pre-releases tagged `v<version>-preview.<n>`, with `<version>` the wor
 version in `Cargo.toml`. The owner decided this
 [on December 18](https://github.com/boburning/pinch64/issues/41#issuecomment-7826749569).
 
-**Assets.** Each release has:
-- the Linux and Windows x86-64 player packages, built by the reusable
-  `qt-player.yml` and `windows-qt.yml`; the Windows player includes the
-  Microsoft Visual C++ runtime installer
-- the Linux and Windows x86-64 core packages
-- the Linux build's corresponding source archive
-- both core symbols archives, which are public for crash reports
-- the unmodified upstream Qt module and ICU source archives the player
-  packages use, with the digests pinned in `qt.py`
+**Assets.** `release.py assemble` publishes each package under a plain
+name, such as `Pinch64-0.1.0-preview.4-Windows-x64.zip`, so players can pick
+theirs without knowing build targets. Each release has:
+- `Pinch64-<v>-Windows-x64.zip` and `Pinch64-<v>-Linux-x64.tar.gz`, the
+  player packages built by the reusable `qt-player.yml` and `windows-qt.yml`;
+  the Windows player includes the Microsoft Visual C++ runtime installer
+- `Pinch64-RetroArch-core-<v>-Windows-x64.zip` and `-Linux-x64.zip`, the
+  libretro core packages
+- `Pinch64-<v>-source.tar.gz`, the Linux build's corresponding source archive
+- `Pinch64-<v>-debug-symbols.zip`, both core symbols archives under
+  `linux-x64/` and `windows-x64/`, public for crash reports
 
-It also has `SHA256SUMS` over those files.
+`<v>` is the tag without its `v`. It also has `SHA256SUMS` over those files.
+The notes open with a table of which file to download; developer details
+follow. The commit is in the notes and each package's `MANIFEST.json`.
+
+The unmodified upstream Qt module and ICU source archives the players use,
+with the digests pinned in `qt.py`, are published once per set of pins in a
+`qt-sources-<Qt version>-<pin digest>` pre-release, which each preview's notes
+and the player's `THIRD_PARTY.md` point to. The digest covers every pinned
+name and SHA-256, so changing Qt, ICU or the module list makes a new release
+and leaves the old one for the releases that link to it. The first preview
+with new pins creates it; later runs check that it still holds exactly the
+pinned files and publish nothing if it does not. Never delete or change a
+`qt-sources-*` release while a published release links to it: it is their
+corresponding source. The site lists only `v` tags, so it never appears there.
 
 **Nightly.** At 06:30 UTC the workflow releases the newest of `main`'s last 50
 commits whose `Required` push run passed, with the next preview number. CI
@@ -1309,6 +1324,7 @@ exact commit:
   digests. This includes the SBOM and notices, and no license text may be
   missing.
 - Each core loads, and each symbols archive matches its core.
+- An existing Qt sources release for the pins holds exactly the pinned files.
 - Each extracted core boots the public guest of `check_libretro.py --boot`, and
   the guest's saved word reaches the frontend's save memory. Linux also checks
   the guest's picture. The Windows runner has no Vulkan device, so Windows
@@ -1330,7 +1346,11 @@ lost runner, can leave that tag without a published release, possibly with a
 draft; delete both by hand. Fix the cause, then run the workflow again or wait
 for the next night. A pushed preview tag whose run failed on main's tip still
 counts as the latest preview, so the nightly skips until main moves; delete
-that tag or push the next number.
+that tag or push the next number. The Qt sources release is published before
+the preview tag, so a run can create it and still fail; it stays valid for the
+next run. A cancel during its upload can leave a draft; the next run cannot
+see it and creates another. Delete such drafts by hand. Two runs creating it at
+once fail one of them before its preview tag exists; run it again.
 
 **Site.** Previews carry no `Pinch64 package:` labels, so the
 [site](../tools/site/README.md) lists no download from them. Labeling waits for

@@ -1185,7 +1185,9 @@ def render_downloads(releases):
     """Choose the opening action and downloads together from newest-first public releases."""
     output = []
     for preview, title in ((False, "Stable"), (True, "Preview")):
-        channel = [release for release in releases if release["prerelease"] == preview]
+        # Application releases are tagged v<version>; others, such as the
+        # players' Qt sources, hold no application packages.
+        channel = [release for release in releases if release["prerelease"] == preview and release["tag"].startswith("v")]
         selected = next((release for release in channel if release["packages"]), None)
         if not selected:
             continue

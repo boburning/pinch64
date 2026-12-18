@@ -1,9 +1,11 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 import hashlib
+import json
 import subprocess
 import sys
 import tempfile
 import unittest
+import zipfile
 from unittest import mock
 from pathlib import Path
 
@@ -113,31 +115,148 @@ class Assemble(unittest.TestCase):
         self.assertIn("icu4c-73_2-src.tgz", names)
         self.assertEqual(len(names), 5)
 
-    def test_assets_come_from_linux_first_with_sums_and_notes(self):
-        c12 = A[:12]
-        with tempfile.TemporaryDirectory() as temp:
-            linux, windows, out = (Path(temp) / name for name in ("linux", "windows", "out"))
-            linux.mkdir()
-            windows.mkdir()
-            self.pinned = fake_sources(linux)
-            for name in release.asset_names(c12):
-                if name in self.pinned:
+    def write_inputs(self, temp):
+        """Stand-in Linux and Windows build folders for commit A."""
+        linux, windows = Path(temp) / "linux", Path(temp) / "windows"
+        linux.mkdir()
+        windows.mkdir()
+        self.pinned = fake_sources(linux)
+        for name in release.asset_names(A[:12]):
+            if name in self.pinned:
+                continue
+            for folder in (linux, windows):
+                if folder.name not in name and ("linux" in name or "windows" in name):
                     continue
-                if "windows" not in name:
-                    (linux / name).write_bytes(b"linux " + name.encode())
-                if "linux" not in name:
-                    (windows / name).write_bytes(b"windows " + name.encode())
-            written = release.assemble(A, "v0.1.0-preview.1", out, [linux, windows])
-            self.assertEqual([path.name for path in written], release.asset_names(c12) + ["SHA256SUMS"])
-            source = f"pinch64-{c12}-source.tar.gz"
-            self.assertEqual((out / source).read_bytes(), b"linux " + source.encode())
-            sums = (out / "SHA256SUMS").read_text(encoding="utf-8").splitlines()
-            self.assertEqual(len(sums), 9)
-            for line, name in zip(sums, release.asset_names(c12)):
-                self.assertEqual(line, hashlib.sha256((out / name).read_bytes()).hexdigest() + "  " + name)
-            text = (out / "NOTES.md").read_text(encoding="utf-8")
+                path = folder / name
+                if name.endswith("-symbols.zip"):
+                    with zipfile.ZipFile(path, "w") as archive:
+                        archive.writestr(zipfile.ZipInfo("SYMBOLS.json", (2026, 12, 18, 12, 3, 48)), folder.name)
+                        archive.writestr(zipfile.ZipInfo("key/core.debug", (2026, 12, 18, 12, 3, 48)), b"debug " + name.encode())
+                else:
+                    path.write_bytes(folder.name.encode() + b" " + name.encode())
+        return linux, windows
+
+    def test_assets_get_plain_names_with_sums_and_notes(self):
+        tag = "v0.1.0-preview.4"
+        with tempfile.TemporaryDirectory() as temp:
+            linux, windows = self.write_inputs(temp)
+            out = Path(temp) / "out"
+            published, sources = release.assemble(A, tag, out, [linux, windows])
+            names = [path.name for path in published]
+            self.assertEqual(names, [
+                "Pinch64-0.1.0-preview.4-Windows-x64.zip",
+                "Pinch64-0.1.0-preview.4-Linux-x64.tar.gz",
+                "Pinch64-RetroArch-core-0.1.0-preview.4-Windows-x64.zip",
+                "Pinch64-RetroArch-core-0.1.0-preview.4-Linux-x64.zip",
+                "Pinch64-0.1.0-preview.4-source.tar.gz",
+                "Pinch64-0.1.0-preview.4-debug-symbols.zip",
+                "SHA256SUMS",
+            ])
+            self.assertTrue(all(path.parent == out / "release" for path in published))
+            self.assertEqual(
+                (out / "release/Pinch64-0.1.0-preview.4-source.tar.gz").read_bytes(),
+                f"linux pinch64-{A[:12]}-source.tar.gz".encode(),
+            )
+            self.assertEqual(
+                (out / "release/Pinch64-0.1.0-preview.4-Windows-x64.zip").read_bytes(),
+                f"windows pinch64-qt-{A[:12]}-x86_64-pc-windows-msvc.zip".encode(),
+            )
+            sums = (out / "release/SHA256SUMS").read_text(encoding="utf-8").splitlines()
+            self.assertEqual(len(sums), 6)
+            for line, path in zip(sums, published):
+                self.assertEqual(line, hashlib.sha256(path.read_bytes()).hexdigest() + "  " + path.name)
+            text = (out / "release/NOTES.md").read_text(encoding="utf-8")
             self.assertIn(f"/commit/{A}", text)
-            self.assertIn("v0.1.0-preview.1", text)
+            self.assertIn(tag, text)
+            self.assertIn("Which download do I need?", text)
+            for name in names[:4]:
+                self.assertIn(f"`{name}`", text)
+            self.assertIn(f"/releases/tag/{release.qt_sources_tag()}", text)
+            self.assertNotIn("everywhere-src", text)
+            self.assertEqual([path.name for path in sources], sorted(self.pinned) + ["SHA256SUMS"])
+            self.assertTrue(all(path.parent == out / "qt-sources" for path in sources))
+            qt_sums = (out / "qt-sources/SHA256SUMS").read_text(encoding="utf-8").splitlines()
+            self.assertEqual(qt_sums, [f"{self.pinned[name]}  {name}" for name in sorted(self.pinned)])
+            self.assertTrue((out / "qt-sources/NOTES.md").is_file())
+
+    def test_the_symbols_merge_into_one_reproducible_archive(self):
+        with tempfile.TemporaryDirectory() as temp:
+            linux, windows = self.write_inputs(temp)
+            first, _ = release.assemble(A, "v0.1.0-preview.4", Path(temp) / "one", [linux, windows])
+            second, _ = release.assemble(A, "v0.1.0-preview.4", Path(temp) / "two", [linux, windows])
+            self.assertEqual(first[5].read_bytes(), second[5].read_bytes())
+            with zipfile.ZipFile(first[5]) as merged:
+                self.assertEqual(merged.namelist(), [
+                    "linux-x64/SYMBOLS.json", "linux-x64/key/core.debug",
+                    "windows-x64/SYMBOLS.json", "windows-x64/key/core.debug",
+                ])
+                self.assertEqual(merged.read("windows-x64/SYMBOLS.json"), b"windows")
+                self.assertEqual(merged.getinfo("linux-x64/key/core.debug").date_time, (2026, 12, 18, 12, 3, 48))
+
+    def test_the_qt_sources_tag_changes_with_any_pin_but_not_their_order(self):
+        with mock.patch.object(release, "qt_source_names", ORIGINAL):
+            real = release.qt_sources_tag()
+        self.assertRegex(real, r"^qt-sources-6\.12\.1-[0-9a-f]{8}$")
+        self.pinned = {"qtbase.tar.xz": "1" * 64, "icu.tgz": "2" * 64}
+        tag = release.qt_sources_tag()
+        self.pinned = {"icu.tgz": "2" * 64, "qtbase.tar.xz": "1" * 64}
+        self.assertEqual(release.qt_sources_tag(), tag)
+        for changed in (
+            {"icu.tgz": "3" * 64, "qtbase.tar.xz": "1" * 64},
+            {"icu.tgz": "2" * 64, "qtbase.tar.xz": "1" * 64, "qtsvg.tar.xz": "4" * 64},
+        ):
+            self.pinned = changed
+            self.assertNotEqual(release.qt_sources_tag(), tag)
+            self.assertTrue(release.qt_sources_tag().startswith("qt-sources-6.12.1-"))
+
+    def test_a_published_qt_sources_release_must_hold_the_pinned_files(self):
+        with tempfile.TemporaryDirectory() as temp:
+            linux, windows = self.write_inputs(temp)
+            _, sources = release.assemble(A, "v0.1.0-preview.4", Path(temp) / "out", [linux, windows])
+            folder = sources[0].parent
+
+            def published(**changes):
+                assets = [{
+                    "name": path.name, "state": "uploaded", "size": path.stat().st_size,
+                    "digest": "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest(),
+                } for path in sources]
+                for asset in assets:
+                    asset.update(changes.get(asset["name"], {}))
+                return {"tag_name": "qt-sources-6.12.1", "assets": assets}
+
+            release.check_qt_sources(published(), folder)
+            unreported = published(**{path.name: {"digest": None} for path in sources})
+            release.check_qt_sources(unreported, folder)
+            for changes, error in (
+                ({"icu4c-73_2-src.tgz": {"digest": "sha256:" + "0" * 64}}, "icu4c-73_2-src.tgz in release"),
+                ({"icu4c-73_2-src.tgz": {"size": 1, "digest": None}}, "icu4c-73_2-src.tgz in release"),
+                ({"icu4c-73_2-src.tgz": {"state": "open"}}, "not the pinned"),
+            ):
+                with self.subTest(changes=changes), self.assertRaisesRegex(release.Failure, error):
+                    release.check_qt_sources(published(**changes), folder)
+            extra = published()
+            extra["assets"].append({"name": "other.tar.xz", "state": "uploaded", "size": 1, "digest": None})
+            with self.assertRaisesRegex(release.Failure, "not the pinned"):
+                release.check_qt_sources(extra, folder)
+
+    def test_the_command_line_prints_paths_under_out(self):
+        with tempfile.TemporaryDirectory() as temp:
+            linux, windows = self.write_inputs(temp)
+            sources = json.dumps(self.pinned)
+            script = (
+                "import json, sys; sys.path.insert(0, sys.argv[1]); import release;"
+                f"release.qt_source_names = lambda: json.loads({sources!r});"
+                "sys.argv = sys.argv[1:]; sys.exit(release.main())"
+            )
+            out = subprocess.run(
+                [sys.executable, "-I", "-B", "-c", script, str(Path(release.__file__).parent), "assemble",
+                 "--commit", A, "--tag", "v0.1.0-preview.4", "--out", str(Path(temp) / "out"),
+                 str(linux), str(windows)],
+                check=True, capture_output=True, text=True,
+            ).stdout.splitlines()
+            self.assertEqual(out[0], "release/Pinch64-0.1.0-preview.4-Windows-x64.zip")
+            self.assertEqual(out[6], "release/SHA256SUMS")
+            self.assertEqual(out[7:], [f"qt-sources/{name}" for name in sorted(self.pinned)] + ["qt-sources/SHA256SUMS"])
 
     def test_a_changed_qt_source_fails(self):
         c12 = A[:12]

@@ -76,8 +76,9 @@ off source, symbols, logs and checksum files. In the release notes provide
 or link to source, notices, requirements, limitations, trusted digests and
 version-matched [player guidance](../package/PLAYER.md).
 
-Each channel shows its newest published release with an eligible uploaded,
-nonempty package. Stable leads and preview remains separate. Drafts and
+Each channel shows its newest published `v`-tagged release with an eligible
+uploaded, nonempty package. Other releases, such as the players' Qt sources,
+are ignored. Stable leads and preview remains separate. Drafts and
 tags alone cannot supply downloads. With no package, the site offers the
 source build. A newer release without packages can leave an older one
 visible with a warning. **A label is continuing approval.** Before a

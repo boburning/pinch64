@@ -770,6 +770,14 @@ class Releases(unittest.TestCase):
         self.assertIn("/releases/download/v1/pinch64-linux.tar.gz", source)
         self.assertNotIn("/releases/download/v2/", source)
 
+    def test_a_newer_sources_release_does_not_hide_or_warn_about_packages(self):
+        preview = release("v0.1.0-preview.4", True, "2026-12-13T12:00:00Z")
+        sources = release("qt-sources-6.12.1", True, "2026-12-14T12:00:00Z", packages=False)
+        _, source = build.render_downloads(build.public_releases([sources, preview]))
+        self.assertNotIn("Newer release", source)
+        self.assertNotIn("qt-sources", source)
+        self.assertIn("/releases/download/v0.1.0-preview.4/", source)
+
     def test_withdrawing_an_asset_only_exposes_still_approved_packages(self):
         previous = release("v1")
         latest = release("v2", published="2026-12-14T12:00:00Z")
