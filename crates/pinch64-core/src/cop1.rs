@@ -440,6 +440,31 @@ impl BinaryOperation {
             };
             return Some(Status::OK.and(u64::from(bits)));
         }
+        if matches!(self, Self::Divide) {
+            // Normal 24-bit significands give a ratio in (1/2, 2).
+            // Shift one more place when the quotient needs normalizing.
+            let x = u64::from((left & 0x007f_ffff) | 0x0080_0000);
+            let y = u64::from((right & 0x007f_ffff) | 0x0080_0000);
+            let shift = u32::from(x < y);
+            let exponent = a as i32 - b as i32 + 127 - shift as i32;
+            if !(1..=253).contains(&exponent) {
+                return None;
+            }
+            // At most 48 bits. Even a carry leaves a normal result.
+            let dividend = x << (23 + shift);
+            let quotient = dividend / y;
+            let remainder = dividend % y;
+            let up = 2 * remainder > y || (2 * remainder == y && quotient & 1 != 0);
+            let status = if remainder == 0 {
+                Status::OK
+            } else {
+                Status::INEXACT
+            };
+            let sign = u64::from((left ^ right) & (1 << 31));
+            // The leading quotient bit supplies one unit of exponent.
+            let bits = ((exponent as u64 - 1) << 23) + quotient + u64::from(up);
+            return Some(status.and(sign | bits));
+        }
         let x = f64::from(f32::from_bits(left));
         let y = f64::from(f32::from_bits(right));
 
@@ -1253,6 +1278,65 @@ mod tests {
     }
 
     #[test]
+    fn nearest_single_division_uses_the_remainder() {
+        // 1/3 leaves 2/3 of a unit after truncation. The last two
+        // quotients have twice the remainder one below and one above
+        // the divisor, respectively. Exercise both normalization shifts.
+        for (a, b, result, status) in [
+            (0x3f80_0000, 0x4040_0000, 0x3eaa_aaab, Status::INEXACT),
+            (0x3f80_0000, 0x4000_0000, 0x3f00_0000, Status::OK),
+            (0x8080_0000, 0xbf80_0000, 0x0080_0000, Status::OK),
+            (0x7eff_ffff, 0xbf80_0000, 0xfeff_ffff, Status::OK),
+            (0x3fff_fffd, 0x3fff_efff, 0x3f80_07ff, Status::INEXACT),
+            (0x3f80_0000, 0x3fff_ffff, 0x3f00_0001, Status::INEXACT),
+        ] {
+            assert_eq!(Divide.nearest_single(a, b), Some(status.and(result)));
+        }
+    }
+
+    #[test]
+    fn inexact_division_preserves_the_dividend_on_a_trap() {
+        const DIV: u32 = 0x4604_1083; // div.s f2,f2,f4
+        let mut cop1 = Cop1::default();
+        cop1.registers[2] = 0x1234_5678_3f80_0000; // 1 with a nonzero upper word
+        cop1.registers[4] = 0x4040_0000; // 3
+        // Keep the condition and an earlier sticky flag, replace its cause.
+        cop1.fcsr = 0x0080_80a0;
+        #[cfg(feature = "native-cpu")]
+        {
+            let callback = super::Cop1Arithmetic::Binary(super::Cop1Binary::decode(DIV).unwrap());
+            let mut compiled = cop1;
+            assert_eq!(callback.try_retire(&mut compiled, true), None);
+            assert_eq!(compiled.fcsr, cop1.fcsr);
+            assert_eq!(compiled.registers, cop1.registers);
+        }
+        assert!(matches!(
+            cop1.resident_arithmetic(DIV, true),
+            Some(Computation::Exception { clocks: 29 })
+        ));
+        assert_eq!(cop1.registers[2], 0x1234_5678_3f80_0000);
+        assert_eq!(cop1.fcsr, 0x0080_10a0);
+
+        // Mask Inexact and retry the same operands. For positive 1/3
+        // only nearest and upward round to the larger neighbor.
+        for (mode, bits) in [
+            (0, 0x3eaa_aaab),
+            (1, 0x3eaa_aaaa),
+            (2, 0x3eaa_aaab),
+            (3, 0x3eaa_aaaa),
+        ] {
+            let mut retry = cop1;
+            retry.fcsr = (retry.fcsr & !0x80) | mode;
+            assert!(matches!(
+                retry.resident_arithmetic(DIV, true),
+                Some(Computation::Complete { clocks: 29 })
+            ));
+            assert_eq!(retry.registers[2], bits);
+            assert_eq!(retry.fcsr, 0x0080_1024 | mode);
+        }
+    }
+
+    #[test]
     fn nearest_single_keeps_the_sign_of_zero() {
         const NEG_ZERO: u32 = 0x8000_0000;
         const HALF: u32 = 0x3f00_0000;
@@ -1287,7 +1371,9 @@ mod tests {
             (Divide, 0, 0x3f80_0000),
             (Add, 0x3f80_0000, 0x7f80_0000),
             (Add, 0x7fc0_0001, 0x3f80_0000),
-            (Divide, 0x3f80_0000, 0x4000_0000),
+            (Divide, 0x3f80_0000, 0),
+            (Divide, 0x0080_0000, 0x3f80_0001),
+            (Divide, 0x7f00_0000, 0x3f80_0000),
         ] {
             assert_eq!(op.nearest_single(a, b), None);
         }
