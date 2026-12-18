@@ -2380,6 +2380,13 @@ See the [paired comparison](../tools/bench/README.md#measure-cpu-compilation-and
 for changes in code coverage and time. This same-process experiment does
 not exercise loading prepared code or operating-system restrictions on JITs.
 
+To see where compilation falls during a run, add `--cpu-requests`. Each
+`fields[]` entry then has `execution` with the CPU work of that request:
+`compiled_regions`, `compilation_attempts`, `compilation_ns` and
+`native_retired`. They sum to the outer counters. Compile times vary
+between runs, so compare a transition's compile burst across repeated
+runs, not one value. Without the option the report is unchanged.
+
 #### RSP issue attribution
 
 For RSP execution, build headless with `native-rsp` and pass

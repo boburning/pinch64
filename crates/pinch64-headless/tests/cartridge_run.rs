@@ -919,6 +919,58 @@ fn stopping_cpu_compilation_requires_a_continuation_and_excludes_warmup_credit()
 
 #[cfg(feature = "native-cpu")]
 #[test]
+fn cpu_requests_split_native_work_by_request() {
+    let scratch = Scratch::new("cpu-requests");
+    let rom = scratch.file("green.z64", &green_image());
+    let args = ["--fields", "3", "--engine", "native"];
+    let (plain, mut baseline) = run_json(&rom, &args);
+    assert!(plain.status.success(), "{baseline}");
+    let (split, mut report) = run_json(&rom, &[args.as_slice(), &["--cpu-requests"]].concat());
+    assert!(split.status.success(), "{report}");
+    let total = report["execution"].clone();
+    assert!(total["native_retired"].as_u64().unwrap() > 0);
+    let fields = report["fields"].as_array_mut().unwrap();
+    assert_eq!(fields.len(), 3);
+    let mut sums = [0u64; 4];
+    for field in fields.iter_mut() {
+        let request = field.as_object_mut().unwrap().remove("execution").unwrap();
+        let keys = [
+            "compiled_regions",
+            "compilation_attempts",
+            "compilation_ns",
+            "native_retired",
+        ];
+        assert_eq!(request.as_object().unwrap().len(), keys.len(), "{request}");
+        for (sum, key) in sums.iter_mut().zip(keys) {
+            *sum += request[key].as_u64().unwrap();
+        }
+    }
+    assert_eq!(sums[0], total["compiled_regions"].as_u64().unwrap());
+    assert!(sums[0] > 0 && sums[1] >= sums[0]);
+    assert_eq!(sums[2], total["compilation_ns"].as_u64().unwrap());
+    assert_eq!(sums[3], total["native_retired"].as_u64().unwrap());
+    // Without the counters, and apart from compile times, the report is unchanged.
+    for report in [&mut report, &mut baseline] {
+        report.as_object_mut().unwrap().remove("execution");
+    }
+    assert_eq!(report, baseline);
+
+    let output = pinch64(&[
+        "cartridge",
+        "run",
+        "--fields",
+        "1",
+        "--cpu-requests",
+        rom.to_str().unwrap(),
+    ]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("--cpu-requests requires --engine native")
+    );
+}
+
+#[cfg(feature = "native-cpu")]
+#[test]
 fn stopping_cpu_compilation_rejects_reference_or_no_remaining_request() {
     let scratch = Scratch::new("stop-cpu-invalid");
     let rom = scratch.file("idle.z64", &image(&IDLE, &[]));
