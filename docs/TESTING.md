@@ -1065,10 +1065,15 @@ distinct `partial_versions` that the replay reproduced only in part and the
 image did not verify, which are left out. A line the range rewrites with
 other code is listed once per version. The file holds no game bytes but
 fingerprints the image, so keep it private; like `--code-record` it must be
-a new file, created with mode 0600 on Unix. A later run with
-`--code-record` and `--code-verify FILE` checks its distinct fetched line
-versions against the file and reports `code_verify`: `status` (`accepted`
-or `rejected`), the file's `listed_versions` and `listed_lines`, the run's
+a new file, created with mode 0600 on Unix. The verifier accepts files up
+to 256 MiB. If the indented JSON would exceed that limit, the writer uses
+compact JSON with the same entries. If that too would exceed the limit,
+the run reports an export error without creating the file.
+
+A later run with `--code-record` and `--code-verify FILE` checks its distinct
+fetched line versions against the file. Its `code_verify` report includes
+`status` (`accepted` or `rejected`), the file's `listed_versions` and
+`listed_lines`, and the run's
 `fetched_versions`, `verified` (listed, and every judged change of the line
 to it replaced a version the file lists it replacing), `verified_by_bytes`
 (verified versions with no judged change, so only their bytes were
