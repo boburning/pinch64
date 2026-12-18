@@ -294,3 +294,128 @@ fn preview_reports_media_byte_order_and_pak_directories() {
     );
     assert_eq!(preview.paks.len(), PAKS);
 }
+
+#[test]
+fn project64_files_may_end_early_or_hold_banks() {
+    use Profile::Project64;
+    for (extension, len) in [("eep", 0), ("eep", 0x10), ("eep", 0x800), ("sra", 0x1_8000)] {
+        assert!(
+            identify(Project64, extension, len).is_ok(),
+            "{extension} {len}"
+        );
+    }
+    for (extension, len) in [
+        ("eep", 0x801),
+        ("sra", 0x2_0001),
+        ("fla", 0x2_0001),
+        ("mpk", 0x2_0000),
+        ("srm", 0x4_8800),
+    ] {
+        assert!(
+            identify(Project64, extension, len).is_err(),
+            "{extension} {len}"
+        );
+    }
+    assert_eq!(
+        identify(Project64, "MPK", 0x8000),
+        Ok(SourceFile::Project64Pak)
+    );
+    assert_eq!(
+        SourceFile::Project64(Medium::Sram).profile(),
+        Profile::Project64
+    );
+}
+
+#[test]
+fn a_short_project64_file_reads_as_erased_past_its_end() {
+    // Two EEPROM lines, written one 8-byte line at a time.
+    let eep = SourceFile::Project64(Medium::Eeprom);
+    let mut lines = erased(0x10);
+    lines[8..].copy_from_slice(&RECORD);
+    let save = cartridge_save(eep, &lines, Some(&eeprom_4k())).unwrap();
+    assert_eq!(save.len(), 0x200);
+    assert_eq!(save[8..0x10], RECORD);
+    assert!(save[0x10..].iter().all(|&b| b == 0xff));
+
+    // One SRAM word pair, in Project64's `(offset + i) ^ 3` order.
+    let sra = SourceFile::Project64(Medium::Sram);
+    let save = cartridge_save(sra, &STORED, Some(&sram())).unwrap();
+    assert_eq!(save[..8], RECORD);
+    assert!(save[8..].iter().all(|&b| b == 0xff));
+    // Writing back fills the board, and reads back the same progress.
+    let copy = write_back(sra, &STORED, Some(&sram()), Some(&save), &[None; PAKS]).unwrap();
+    assert_eq!(copy.len(), 0x8000);
+    assert_eq!(copy[..8], STORED);
+    assert_eq!(cartridge_save(sra, &copy, Some(&sram())).unwrap(), save);
+
+    let fla = SourceFile::Project64(Medium::FlashRam);
+    let save = cartridge_save(fla, &[], Some(&flash())).unwrap();
+    assert_eq!(save, erased(0x2_0000));
+    assert_eq!(
+        cartridge_save(fla, &[], Some(&sram())),
+        Err(Mismatch::Medium {
+            source: Medium::FlashRam,
+            board: Medium::Sram
+        })
+    );
+}
+
+#[test]
+fn project64_sram_banks_follow_each_other() {
+    let banked = board(SaveDevice::Sram, 0x1_8000);
+    let sra = SourceFile::Project64(Medium::Sram);
+    let mut source = erased(0x1_8000);
+    source[0x1_7ff8..].copy_from_slice(&STORED);
+    let save = cartridge_save(sra, &source, Some(&banked)).unwrap();
+    assert_eq!(save[0x1_7ff8..], RECORD);
+    // The third bank's data does not fit a one-bank game.
+    assert_eq!(
+        cartridge_save(sra, &source, Some(&sram())),
+        Err(Mismatch::Size {
+            source: 0x1_8000,
+            board: 0x8000
+        })
+    );
+    source[0x1_7ff8..].fill(0xff);
+    source[..8].copy_from_slice(&STORED);
+    assert_eq!(
+        cartridge_save(sra, &source, Some(&sram())).unwrap()[..8],
+        RECORD
+    );
+}
+
+#[test]
+fn a_project64_mpk_holds_one_card() {
+    let card = new_controller_pak(3);
+    let file = SourceFile::Project64Pak;
+    let preview = preview(file, card.as_slice());
+    assert!(preview.cartridge.is_empty());
+    assert_eq!(preview.paks.len(), 1);
+    assert!(matches!(preview.paks[0].space, PakSpace::Formatted { .. }));
+    assert_eq!(controller_paks(file, card.as_slice()), [&*card]);
+    assert_eq!(
+        cartridge_save(file, card.as_slice(), Some(&sram())),
+        Err(Mismatch::NoCartridgeSave)
+    );
+
+    let other = new_controller_pak(4);
+    let copy = write_back(
+        file,
+        card.as_slice(),
+        None,
+        None,
+        &[Some(&other), None, None, None],
+    )
+    .unwrap();
+    assert_eq!(copy, other.as_slice());
+    assert_eq!(
+        write_back(
+            file,
+            card.as_slice(),
+            None,
+            None,
+            &[None, Some(&other), None, None]
+        ),
+        Err(Mismatch::NoPaks)
+    );
+}
