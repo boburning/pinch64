@@ -294,10 +294,18 @@ ApplicationWindow {
                 gamepadDialog.close()
             if (window.home && window.fullscreen)
                 window.toggleFullscreen()
+            // A target chosen in the previous phase is no longer the next
+            // control, even if restoreFocus() couldn't use it yet.
+            window.focusRestoreTarget = null
             window.requestFocusRestore()
             Qt.callLater(window.completeClose)
         }
         function onPendingChanged() {
+            // When the pause dialog closes, Qt focuses the item last focused
+            // in the window content. Park that focus while the session ends,
+            // so screen readers don't announce Gameplay on the way Home.
+            if (player.pending === PlayerModel.Returning && window.paused)
+                focusParking.focus = true
             if (player.pending === PlayerModel.Choosing)
                 archiveDialog.open()
             else if (archiveDialog.visible)
@@ -1251,6 +1259,11 @@ ApplicationWindow {
         }
     }
 
+    // An unannounced place for focus between views. restoreFocus() moves on.
+    FocusScope {
+        id: focusParking
+    }
+
     Flickable {
         id: homeView
         objectName: "homeView"
@@ -1752,6 +1765,9 @@ ApplicationWindow {
         visible: window.paused
         title: player.phase === PlayerModel.Interrupted ? qsTr("Game stopped") : qsTr("Game paused")
         header: null
+        // Open on the unannounced anchor, not on whatever action was focused
+        // last time, so restoreFocus() alone chooses the first announcement.
+        onAboutToShow: pauseFocusAnchor.focus = true
         onOpened: {
             window.requestFocusRestore()
             Qt.callLater(cardFormatWarningLabel.announceWarning)
@@ -1797,325 +1813,336 @@ ApplicationWindow {
             contentHeight: pauseContent.implicitHeight + 2 * pauseContent.y
             onAvailableHeightChanged: if (pauseDialog.opened) Qt.callLater(pauseDialog.revealFocusedAction)
             onContentHeightChanged: if (pauseDialog.opened) Qt.callLater(pauseDialog.revealFocusedAction)
-            ColumnLayout {
-                id: pauseContent
-                // Keep the focus outline within the scroll viewport.
-                x: 4
-                y: x
-                width: pauseScroll.contentWidth - 2 * x
-                spacing: 2 * Theme.space
+            // Actions are disabled while the player is busy. Keep focus in this
+            // unannounced scope then, instead of moving it to the scroll view,
+            // so screen readers hear only the action that receives focus next.
+            FocusScope {
+                width: pauseScroll.contentWidth
+                height: pauseScroll.contentHeight
+                focus: true
+                Item {
+                    id: pauseFocusAnchor
+                }
+                ColumnLayout {
+                    id: pauseContent
+                    // Keep the focus outline within the scroll viewport.
+                    x: 4
+                    y: x
+                    width: pauseScroll.contentWidth - 2 * x
+                    spacing: 2 * Theme.space
 
-                Label {
-                    Layout.fillWidth: true
-                    text: pauseDialog.title
-                    color: Theme.text
-                    font.family: Theme.titleFamily
-                    font.pointSize: window.font.pointSize * 2
-                    font.weight: Font.Bold
-                    Accessible.role: Accessible.Heading
-                }
-                Label {
-                    Layout.fillWidth: true
-                    text: player.gameName
-                    textFormat: Text.PlainText
-                    color: Theme.secondary
-                    wrapMode: Text.Wrap
-                    Accessible.role: Accessible.Paragraph
-                }
-                Label {
-                    objectName: "gameHardware"
-                    Layout.fillWidth: true
-                    text: (qsTr("%1 · %2")
-                        .arg(player.expansionActive ? qsTr("Expansion Pak · 8 MB") : qsTr("Standard memory · 4 MB"))
-                        .arg(window.player.cartridgeSave ? qsTr("Cartridge save · %1").arg(window.player.saveBoard) : window.player.saveBoard))
-                        + player.installedPaks.map((pak, index) => pak === PlayerModel.ControllerPak
-                            ? (window.player.cards[index] === PlayerModel.GameCard
-                                ? qsTr(" · This game’s card on controller %1").arg(index + 1)
-                                : qsTr(" · Card %1 on controller %2").arg(window.player.cards[index]).arg(index + 1))
-                            : pak === PlayerModel.RumblePak ? qsTr(" · Rumble Pak on controller %1").arg(index + 1) : "").join("")
-                        + (window.memoryWarning ? "\n" + window.memoryWarning : "")
-                        + (window.cardSetup ? "\n" + window.cardSetup : "")
-                    color: Theme.secondary
-                    wrapMode: Text.WordWrap
-                    Accessible.role: Accessible.Paragraph
-                }
-                Label {
-                    objectName: "pictureQuality"
-                    Layout.fillWidth: true
-                    text: qsTr("Picture: native resolution, the only available setting")
-                        + (window.player.speedLimited
-                            ? "\n" + qsTr("Before pausing, the game was running below full speed. Pinch64 has no picture setting to change.")
-                            : "")
-                    color: Theme.secondary
-                    wrapMode: Text.WordWrap
-                    Accessible.role: Accessible.Paragraph
-                }
-                Basic.Label {
-                    id: audioHelp
-                    objectName: "audioHelp"
-                    Layout.fillWidth: true
-                    visible: window.player.audioUnavailable
-                    text: window.audioAdvice + " " + qsTr("You can leave the game paused while you check.")
-                    color: Theme.text
-                    wrapMode: Text.WordWrap
-                    Accessible.role: Accessible.Paragraph
-                    Accessible.name: text
-                }
-                Label {
-                    Layout.fillWidth: true
-                    visible: window.primaryMissing
-                    text: window.reconnectHint + " " + qsTr("You can also open Controllers.")
-                    color: Theme.text
-                    wrapMode: Text.WordWrap
-                    Accessible.role: Accessible.Paragraph
-                }
-                Basic.Label {
-                    Layout.fillWidth: true
-                    id: pauseProblem
-                    objectName: "pauseProblem"
-                    visible: window.player.problem.length > 0
-                    text: window.player.problem
-                    textFormat: Text.PlainText
-                    color: Theme.error
-                    wrapMode: Text.Wrap
-                    onTextChanged: if (visible) Accessible.announce(pauseProblem.text, Accessible.Polite)
-                }
-                Basic.Label {
-                    Layout.fillWidth: true
-                    objectName: "saveProgrammingWarning"
-                    visible: window.player.saveProgramming
-                    text: window.player.phase === PlayerModel.Paused
-                        ? qsTr("The cartridge is still saving. Resume the game to let saving finish.")
-                        : qsTr("The game stopped during a cartridge save. Ending will lose the unfinished write.")
-                    color: Theme.error
-                    wrapMode: Text.Wrap
-                    Accessible.role: Accessible.Paragraph
-                    onVisibleChanged: if (visible) Accessible.announce(text, Accessible.Polite)
-                }
-                Basic.Label {
-                    Layout.fillWidth: true
-                    id: bufferedEepromNotice
-                    objectName: "bufferedEepromNotice"
-                    visible: window.player.bufferedEeprom
-                    text: qsTr("Buffered EEPROM is on for this session. Writes finish without the usual delay. This uses the same save file. Copy saves before resuming to keep an earlier version.")
-                    color: Theme.text
-                    wrapMode: Text.Wrap
-                    Accessible.role: Accessible.Paragraph
-                }
-                Basic.Label {
-                    Layout.fillWidth: true
-                    objectName: "eepromWriteWarning"
-                    visible: window.player.eepromWriteRejected
-                    text: qsTr("The cartridge was busy and rejected some save writes. The game may have retried. Keep an earlier backup until you’ve checked your progress after reopening.")
-                    color: Theme.text
-                    wrapMode: Text.Wrap
-                    Accessible.role: Accessible.Paragraph
-                    onVisibleChanged: if (visible) Accessible.announce(text, Accessible.Polite)
-                }
-                Label {
-                    id: cardFormatWarningLabel
-                    objectName: "cardFormatWarning"
-                    Layout.fillWidth: true
-                    visible: text.length > 0
-                    text: window.cardFormatWarning ? window.cardFormatWarning + " "
-                        + qsTr("Use Paks to remove or swap this card before playing, or choose Copy saves to keep a backup.") : ""
-                    color: Theme.error
-                    wrapMode: Text.WordWrap
-                    Accessible.role: Accessible.Paragraph
-                    Accessible.name: text
-                    onTextChanged: Qt.callLater(announceWarning)
-
-                    function announceWarning() {
-                        if (visible && pauseDialog.opened && !window.pauseCovered)
-                            Accessible.announce(text, Accessible.Polite)
+                    Label {
+                        Layout.fillWidth: true
+                        text: pauseDialog.title
+                        color: Theme.text
+                        font.family: Theme.titleFamily
+                        font.pointSize: window.font.pointSize * 2
+                        font.weight: Font.Bold
+                        Accessible.role: Accessible.Heading
                     }
-                }
-                ActionButton {
-                    id: resumeButton
-                    objectName: "resumeButton"
-                    Accessible.description: window.player.cardRiskPort ? cardFormatWarningLabel.text
-                        : window.player.bufferedEeprom ? bufferedEepromNotice.text
-                        : audioHelp.visible && !window.player.saveBlocked ? audioHelp.text : ""
-                    Layout.minimumWidth: 0
-                    wrapMode: Text.Wrap
-                    Layout.fillWidth: true
-                    Layout.topMargin: Theme.space
-                    visible: player.phase === PlayerModel.Paused
-                    enabled: visible && !window.busy
-                    primary: true
-                    text: player.cardRiskPort ? qsTr("Review card warning…") : qsTr("Resume game")
-                    onClicked: {
-                        if (player.cardRiskPort) {
-                            cardFormatConfirmationGuard.start()
-                            cardFormatDialog.open()
-                        } else {
-                            player.resume()
+                    Label {
+                        Layout.fillWidth: true
+                        text: player.gameName
+                        textFormat: Text.PlainText
+                        color: Theme.secondary
+                        wrapMode: Text.Wrap
+                        Accessible.role: Accessible.Paragraph
+                    }
+                    Label {
+                        objectName: "gameHardware"
+                        Layout.fillWidth: true
+                        text: (qsTr("%1 · %2")
+                            .arg(player.expansionActive ? qsTr("Expansion Pak · 8 MB") : qsTr("Standard memory · 4 MB"))
+                            .arg(window.player.cartridgeSave ? qsTr("Cartridge save · %1").arg(window.player.saveBoard) : window.player.saveBoard))
+                            + player.installedPaks.map((pak, index) => pak === PlayerModel.ControllerPak
+                                ? (window.player.cards[index] === PlayerModel.GameCard
+                                    ? qsTr(" · This game’s card on controller %1").arg(index + 1)
+                                    : qsTr(" · Card %1 on controller %2").arg(window.player.cards[index]).arg(index + 1))
+                                : pak === PlayerModel.RumblePak ? qsTr(" · Rumble Pak on controller %1").arg(index + 1) : "").join("")
+                            + (window.memoryWarning ? "\n" + window.memoryWarning : "")
+                            + (window.cardSetup ? "\n" + window.cardSetup : "")
+                        color: Theme.secondary
+                        wrapMode: Text.WordWrap
+                        Accessible.role: Accessible.Paragraph
+                    }
+                    Label {
+                        objectName: "pictureQuality"
+                        Layout.fillWidth: true
+                        text: qsTr("Picture: native resolution, the only available setting")
+                            + (window.player.speedLimited
+                                ? "\n" + qsTr("Before pausing, the game was running below full speed. Pinch64 has no picture setting to change.")
+                                : "")
+                        color: Theme.secondary
+                        wrapMode: Text.WordWrap
+                        Accessible.role: Accessible.Paragraph
+                    }
+                    Basic.Label {
+                        id: audioHelp
+                        objectName: "audioHelp"
+                        Layout.fillWidth: true
+                        visible: window.player.audioUnavailable
+                        text: window.audioAdvice + " " + qsTr("You can leave the game paused while you check.")
+                        color: Theme.text
+                        wrapMode: Text.WordWrap
+                        Accessible.role: Accessible.Paragraph
+                        Accessible.name: text
+                    }
+                    Label {
+                        Layout.fillWidth: true
+                        visible: window.primaryMissing
+                        text: window.reconnectHint + " " + qsTr("You can also open Controllers.")
+                        color: Theme.text
+                        wrapMode: Text.WordWrap
+                        Accessible.role: Accessible.Paragraph
+                    }
+                    Basic.Label {
+                        Layout.fillWidth: true
+                        id: pauseProblem
+                        objectName: "pauseProblem"
+                        visible: window.player.problem.length > 0
+                        text: window.player.problem
+                        textFormat: Text.PlainText
+                        color: Theme.error
+                        wrapMode: Text.Wrap
+                        onTextChanged: if (visible) Accessible.announce(pauseProblem.text, Accessible.Polite)
+                    }
+                    Basic.Label {
+                        Layout.fillWidth: true
+                        objectName: "saveProgrammingWarning"
+                        visible: window.player.saveProgramming
+                        text: window.player.phase === PlayerModel.Paused
+                            ? qsTr("The cartridge is still saving. Resume the game to let saving finish.")
+                            : qsTr("The game stopped during a cartridge save. Ending will lose the unfinished write.")
+                        color: Theme.error
+                        wrapMode: Text.Wrap
+                        Accessible.role: Accessible.Paragraph
+                        onVisibleChanged: if (visible) Accessible.announce(text, Accessible.Polite)
+                    }
+                    Basic.Label {
+                        Layout.fillWidth: true
+                        id: bufferedEepromNotice
+                        objectName: "bufferedEepromNotice"
+                        visible: window.player.bufferedEeprom
+                        text: qsTr("Buffered EEPROM is on for this session. Writes finish without the usual delay. This uses the same save file. Copy saves before resuming to keep an earlier version.")
+                        color: Theme.text
+                        wrapMode: Text.Wrap
+                        Accessible.role: Accessible.Paragraph
+                    }
+                    Basic.Label {
+                        Layout.fillWidth: true
+                        objectName: "eepromWriteWarning"
+                        visible: window.player.eepromWriteRejected
+                        text: qsTr("The cartridge was busy and rejected some save writes. The game may have retried. Keep an earlier backup until you’ve checked your progress after reopening.")
+                        color: Theme.text
+                        wrapMode: Text.Wrap
+                        Accessible.role: Accessible.Paragraph
+                        onVisibleChanged: if (visible) Accessible.announce(text, Accessible.Polite)
+                    }
+                    Label {
+                        id: cardFormatWarningLabel
+                        objectName: "cardFormatWarning"
+                        Layout.fillWidth: true
+                        visible: text.length > 0
+                        text: window.cardFormatWarning ? window.cardFormatWarning + " "
+                            + qsTr("Use Paks to remove or swap this card before playing, or choose Copy saves to keep a backup.") : ""
+                        color: Theme.error
+                        wrapMode: Text.WordWrap
+                        Accessible.role: Accessible.Paragraph
+                        Accessible.name: text
+                        onTextChanged: Qt.callLater(announceWarning)
+
+                        function announceWarning() {
+                            if (visible && pauseDialog.opened && !window.pauseCovered)
+                                Accessible.announce(text, Accessible.Polite)
                         }
                     }
-                }
-                GridLayout {
-                    Layout.fillWidth: true
-                    columns: width >= fullscreenAction.implicitWidth + returnButton.implicitWidth + columnSpacing ? 2 : 1
-                    columnSpacing: Theme.space
-                    rowSpacing: Theme.space
                     ActionButton {
-                        id: fullscreenAction
-                        objectName: "pauseFullscreenButton"
+                        id: resumeButton
+                        objectName: "resumeButton"
+                        Accessible.description: window.player.cardRiskPort ? cardFormatWarningLabel.text
+                            : window.player.bufferedEeprom ? bufferedEepromNotice.text
+                            : audioHelp.visible && !window.player.saveBlocked ? audioHelp.text : ""
+                        Layout.minimumWidth: 0
+                        wrapMode: Text.Wrap
                         Layout.fillWidth: true
-                        enabled: !window.busy
-                        text: window.fullscreen ? qsTr("Exit fullscreen") : qsTr("Fullscreen")
-                        onClicked: window.toggleFullscreen()
-                    }
-                    ActionButton {
-                        id: returnButton
-                        objectName: "returnButton"
-                        Layout.fillWidth: true
-                        enabled: !window.busy
-                        text: player.pending === PlayerModel.Returning ? qsTr("Ending session…")
-                            : window.player.saveProgramming ? qsTr("End session…")
-                            : player.saveBlocked ? qsTr("Retry save and end session") : qsTr("End session")
-                        onClicked: {
-                            if (window.player.saveProgramming) {
-                                progressDialog.invoker = returnButton
-                                progressDialog.confirmEnd(false)
-                            } else {
-                                // A fast refusal can finish between polls. Keep
-                                // focus on Retry even if we missed the busy state.
-                                if (window.player.saveBlocked) {
-                                    window.focusRestoreTarget = returnButton
-                                    window.requestFocusRestore()
-                                }
-                                window.player.endSession()
-                            }
-                        }
-                    }
-                }
-                Flow {
-                    Layout.fillWidth: true
-                    spacing: Theme.space
-                    ActionButton {
-                        id: progressButton
-                        objectName: "progressButton"
-                        text: qsTr("Game progress…")
-                        enabled: !window.busy
-                        onClicked: progressDialog.open()
-                    }
-                    ActionButton {
-                        id: controllersButton
-                        objectName: "controllersButton"
-                        enabled: !window.busy
-                        text: qsTr("Controllers…")
-                        onClicked: controllerDialog.open()
-                    }
-                    ActionButton {
-                        id: paksButton
-                        objectName: "paksButton"
+                        Layout.topMargin: Theme.space
                         visible: player.phase === PlayerModel.Paused
-                        enabled: !window.busy
-                        text: qsTr("Paks…")
-                        onClicked: pakDialog.open()
-                    }
-                    ActionButton {
-                        id: keyboardButton
-                        objectName: "keyboardButton"
-                        text: qsTr("Keyboard…")
-                        visible: resumeButton.visible
-                        enabled: !window.busy
-                        onClicked: keyboardDialog.open()
-                    }
-                    ActionButton {
-                        id: gamepadButtonsButton
-                        objectName: "gamepadButtonsButton"
-                        text: qsTr("Gamepad controls…")
-                        visible: resumeButton.visible
-                        enabled: !window.busy
-                        onClicked: gamepadDialog.open()
-                    }
-                    ActionButton {
-                        id: copyButton
-                        property bool invalidFolder: false
-                        objectName: "copySavesButton"
-                        visible: window.player.cartridgeSave || window.player.installedPaks.includes(PlayerModel.ControllerPak)
-                        text: window.player.pending === PlayerModel.CopyingSaves ? qsTr("Copying saves…") : qsTr("Copy saves…")
-                        enabled: !window.busy && !saveCopyPicker.visible
+                        enabled: visible && !window.busy
+                        primary: true
+                        text: player.cardRiskPort ? qsTr("Review card warning…") : qsTr("Resume game")
                         onClicked: {
-                            saveCopyPicker.endAfterCopy = false
-                            saveCopyPicker.open()
-                        }
-                    }
-                    ActionButton {
-                        id: copyAndEndButton
-                        objectName: "copyAndEndButton"
-                        visible: copyButton.visible && window.player.returnFailed && window.player.saveBlocked
-                        enabled: !window.busy && !saveCopyPicker.visible
-                        text: qsTr("Copy saves and end…")
-                        Accessible.description: qsTr("End only after copying current saves. Leave profile files unchanged.")
-                        onClicked: {
-                            if (window.player.saveProgramming) {
-                                progressDialog.invoker = copyAndEndButton
-                                progressDialog.confirmEnd(true)
-                                return
+                            if (player.cardRiskPort) {
+                                cardFormatConfirmationGuard.start()
+                                cardFormatDialog.open()
+                            } else {
+                                player.resume()
                             }
-                            saveCopyPicker.endAfterCopy = true
-                            saveCopyPicker.open()
                         }
                     }
-                    ActionButton {
-                        id: pauseDiagnosticButton
-                        objectName: "pauseDiagnosticButton"
-                        text: qsTr("Diagnostics…")
-                        enabled: !window.busy
-                        onClicked: reportDialog.preview(pauseDiagnosticButton)
+                    GridLayout {
+                        Layout.fillWidth: true
+                        columns: width >= fullscreenAction.implicitWidth + returnButton.implicitWidth + columnSpacing ? 2 : 1
+                        columnSpacing: Theme.space
+                        rowSpacing: Theme.space
+                        ActionButton {
+                            id: fullscreenAction
+                            objectName: "pauseFullscreenButton"
+                            Layout.fillWidth: true
+                            enabled: !window.busy
+                            text: window.fullscreen ? qsTr("Exit fullscreen") : qsTr("Fullscreen")
+                            onClicked: window.toggleFullscreen()
+                        }
+                        ActionButton {
+                            id: returnButton
+                            objectName: "returnButton"
+                            Layout.fillWidth: true
+                            enabled: !window.busy
+                            text: player.pending === PlayerModel.Returning ? qsTr("Ending session…")
+                                : window.player.saveProgramming ? qsTr("End session…")
+                                : player.saveBlocked ? qsTr("Retry save and end session") : qsTr("End session")
+                            onClicked: {
+                                if (window.player.saveProgramming) {
+                                    progressDialog.invoker = returnButton
+                                    progressDialog.confirmEnd(false)
+                                } else {
+                                    // A fast refusal can finish between polls. Keep
+                                    // focus on Retry even if we missed the busy state.
+                                    if (window.player.saveBlocked) {
+                                        window.focusRestoreTarget = returnButton
+                                        window.requestFocusRestore()
+                                    }
+                                    window.player.endSession()
+                                }
+                            }
+                        }
                     }
-                }
-                Basic.Label {
-                    id: copyFeedback
-                    objectName: "copyFeedback"
-                    Layout.fillWidth: true
-                    visible: copyButton.visible && text.length > 0
-                    text: copyButton.invalidFolder ? qsTr("Choose a local folder for your copy.")
-                        : window.player.copyFeedback
-                    color: Theme.text
-                    wrapMode: Text.Wrap
-                    onTextChanged: if (visible) Accessible.announce(copyFeedback.text, Accessible.Polite)
-                }
-                Label {
-                    visible: player.controllerPauseAvailable
-                    Layout.fillWidth: true
-                    text: resumeButton.visible && !player.cardRiskPort
-                        ? qsTr("D-pad to move · Bottom face button to select · Back to resume")
-                        : qsTr("D-pad to move · Bottom face button to select")
-                    color: Theme.secondary
-                    wrapMode: Text.WordWrap
-                    Accessible.role: Accessible.Paragraph
-                }
-                Rectangle {
-                    visible: resumeButton.visible
-                    Layout.fillWidth: true
-                    Layout.topMargin: Theme.space
-                    implicitHeight: 1
-                    color: Theme.divider
-                }
-                Label {
-                    visible: resumeButton.visible
-                    text: qsTr("Keyboard controls")
-                    color: Theme.text
-                    font.weight: Font.DemiBold
-                    Accessible.role: Accessible.Heading
-                }
-                Label {
-                    visible: resumeButton.visible
-                    Layout.fillWidth: true
-                    text: {
-                        const k = window.player.keyLabels
-                        const group = indices => indices.map(i => k[i]).join("/")
-                        return qsTr("Stick ↑←↓→: %1 · Start: %2 · A/B/Z: %3\nL/R: %4 · D-pad ↑←↓→: %5\nC buttons ↑←↓→: %6")
-                            .arg(group([3,0,2,1])).arg(k[17]).arg(group([8,9,12])).arg(group([10,11]))
-                            .arg(group([4,6,5,7])).arg(group([13,15,14,16]))
+                    Flow {
+                        Layout.fillWidth: true
+                        spacing: Theme.space
+                        ActionButton {
+                            id: progressButton
+                            objectName: "progressButton"
+                            text: qsTr("Game progress…")
+                            enabled: !window.busy
+                            onClicked: progressDialog.open()
+                        }
+                        ActionButton {
+                            id: controllersButton
+                            objectName: "controllersButton"
+                            enabled: !window.busy
+                            text: qsTr("Controllers…")
+                            onClicked: controllerDialog.open()
+                        }
+                        ActionButton {
+                            id: paksButton
+                            objectName: "paksButton"
+                            visible: player.phase === PlayerModel.Paused
+                            enabled: !window.busy
+                            text: qsTr("Paks…")
+                            onClicked: pakDialog.open()
+                        }
+                        ActionButton {
+                            id: keyboardButton
+                            objectName: "keyboardButton"
+                            text: qsTr("Keyboard…")
+                            visible: resumeButton.visible
+                            enabled: !window.busy
+                            onClicked: keyboardDialog.open()
+                        }
+                        ActionButton {
+                            id: gamepadButtonsButton
+                            objectName: "gamepadButtonsButton"
+                            text: qsTr("Gamepad controls…")
+                            visible: resumeButton.visible
+                            enabled: !window.busy
+                            onClicked: gamepadDialog.open()
+                        }
+                        ActionButton {
+                            id: copyButton
+                            property bool invalidFolder: false
+                            objectName: "copySavesButton"
+                            visible: window.player.cartridgeSave || window.player.installedPaks.includes(PlayerModel.ControllerPak)
+                            text: window.player.pending === PlayerModel.CopyingSaves ? qsTr("Copying saves…") : qsTr("Copy saves…")
+                            enabled: !window.busy && !saveCopyPicker.visible
+                            onClicked: {
+                                saveCopyPicker.endAfterCopy = false
+                                saveCopyPicker.open()
+                            }
+                        }
+                        ActionButton {
+                            id: copyAndEndButton
+                            objectName: "copyAndEndButton"
+                            visible: copyButton.visible && window.player.returnFailed && window.player.saveBlocked
+                            enabled: !window.busy && !saveCopyPicker.visible
+                            text: qsTr("Copy saves and end…")
+                            Accessible.description: qsTr("End only after copying current saves. Leave profile files unchanged.")
+                            onClicked: {
+                                if (window.player.saveProgramming) {
+                                    progressDialog.invoker = copyAndEndButton
+                                    progressDialog.confirmEnd(true)
+                                    return
+                                }
+                                saveCopyPicker.endAfterCopy = true
+                                saveCopyPicker.open()
+                            }
+                        }
+                        ActionButton {
+                            id: pauseDiagnosticButton
+                            objectName: "pauseDiagnosticButton"
+                            text: qsTr("Diagnostics…")
+                            enabled: !window.busy
+                            onClicked: reportDialog.preview(pauseDiagnosticButton)
+                        }
                     }
-                    color: Theme.secondary
-                    wrapMode: Text.WordWrap
-                    Accessible.role: Accessible.Paragraph
+                    Basic.Label {
+                        id: copyFeedback
+                        objectName: "copyFeedback"
+                        Layout.fillWidth: true
+                        visible: copyButton.visible && text.length > 0
+                        text: copyButton.invalidFolder ? qsTr("Choose a local folder for your copy.")
+                            : window.player.copyFeedback
+                        color: Theme.text
+                        wrapMode: Text.Wrap
+                        onTextChanged: if (visible) Accessible.announce(copyFeedback.text, Accessible.Polite)
+                    }
+                    Label {
+                        visible: player.controllerPauseAvailable
+                        Layout.fillWidth: true
+                        text: resumeButton.visible && !player.cardRiskPort
+                            ? qsTr("D-pad to move · Bottom face button to select · Back to resume")
+                            : qsTr("D-pad to move · Bottom face button to select")
+                        color: Theme.secondary
+                        wrapMode: Text.WordWrap
+                        Accessible.role: Accessible.Paragraph
+                    }
+                    Rectangle {
+                        visible: resumeButton.visible
+                        Layout.fillWidth: true
+                        Layout.topMargin: Theme.space
+                        implicitHeight: 1
+                        color: Theme.divider
+                    }
+                    Label {
+                        visible: resumeButton.visible
+                        text: qsTr("Keyboard controls")
+                        color: Theme.text
+                        font.weight: Font.DemiBold
+                        Accessible.role: Accessible.Heading
+                    }
+                    Label {
+                        visible: resumeButton.visible
+                        Layout.fillWidth: true
+                        text: {
+                            const k = window.player.keyLabels
+                            const group = indices => indices.map(i => k[i]).join("/")
+                            return qsTr("Stick ↑←↓→: %1 · Start: %2 · A/B/Z: %3\nL/R: %4 · D-pad ↑←↓→: %5\nC buttons ↑←↓→: %6")
+                                .arg(group([3,0,2,1])).arg(k[17]).arg(group([8,9,12])).arg(group([10,11]))
+                                .arg(group([4,6,5,7])).arg(group([13,15,14,16]))
+                        }
+                        color: Theme.secondary
+                        wrapMode: Text.WordWrap
+                        Accessible.role: Accessible.Paragraph
+                    }
                 }
             }
         }
