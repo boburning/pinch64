@@ -257,8 +257,13 @@ and release runs of the Qt workflows run it.
 `release.py` plans and assembles the [preview releases](../../docs/DEVELOPMENT.md#preview-releases).
 `release.py plan` chooses the next `v<version>-preview.<n>` tag from the
 remote tags. `release.py assemble` collects the release assets for one
-commit (both players, both cores, the source archive, both symbols archives
-and the pinned Qt and ICU source archives, whose digests it checks), writes `SHA256SUMS` and the release notes, and prints the asset names.
+commit under plain public names (both players, both cores, the source archive
+and one archive merging both symbols archives) into `OUT/release`, and the
+pinned Qt and ICU source archives, whose digests it checks, into
+`OUT/qt-sources` for the separate `qt-sources-<Qt version>` release. It writes
+`SHA256SUMS` and notes in each and prints the asset paths.
+`release.py check-qt-sources` checks that an existing Qt sources release
+holds exactly those files.
 
 ### What the libretro command does
 
@@ -342,7 +347,8 @@ and the pinned Qt and ICU source archives, whose digests it checks), writes `SHA
    debuggers look for it by the core's build ID, and `SYMBOLS.json`, which
    records the commit, the core's SHA-256, the build ID and the debug file's
    SHA-256. The package's `MANIFEST.json` also records the build ID. To read a
-   crash in the packaged core, unpack the symbols archive to `DIR` and set the
+   crash in the packaged core, unpack the symbols archive to `DIR` (from a
+   release's `Pinch64-<v>-debug-symbols.zip`, use its `linux-x64/` folder) and set the
    debugger's search path before it loads the core, for example
    `gdb -iex 'set debug-file-directory /usr/lib/debug:DIR'`. Source paths read
    `/pinch64/...`; `set substitute-path /pinch64 CHECKOUT` maps them to a

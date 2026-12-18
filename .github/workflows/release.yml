@@ -255,7 +255,9 @@ jobs:
             --out "$RUNNER_TEMP/release" "$RUNNER_TEMP/built/release-linux" "$RUNNER_TEMP/built/release-qt-linux" \
             "$RUNNER_TEMP/built/release-windows" "$RUNNER_TEMP/built/release-qt-windows" \
             > "$RUNNER_TEMP/assets.txt"
-          cd "$RUNNER_TEMP/release" && sha256sum -c SHA256SUMS
+          python3 -I -B tools/package/release.py qt-sources-tag > "$RUNNER_TEMP/qt-sources-tag.txt"
+          (cd "$RUNNER_TEMP/release/release" && sha256sum -c SHA256SUMS)
+          (cd "$RUNNER_TEMP/release/qt-sources" && sha256sum -c SHA256SUMS)
       - name: Create the tag and the release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -265,14 +267,28 @@ jobs:
           REPOSITORY: ${{ github.repository }}
         run: |
           set -euo pipefail
-          mapfile -t assets < "$RUNNER_TEMP/assets.txt"
-          cd "$RUNNER_TEMP/release"
+          mapfile -t assets < <(sed -n 's|^release/||p' "$RUNNER_TEMP/assets.txt")
+          mapfile -t sources < <(sed -n 's|^qt-sources/||p' "$RUNNER_TEMP/assets.txt")
+          QT_TAG=$(cat "$RUNNER_TEMP/qt-sources-tag.txt")
           # Gate again: an issue labelled release-blocker during the build.
           blockers=$(gh api "repos/$REPOSITORY/issues?state=open&labels=release-blocker&per_page=100" \
             --jq '[.[] | select(.pull_request == null) | "#\(.number)"] | join(" ")')
           if [[ -n $blockers ]]; then
             echo "::error::Release blockers opened during the build: $blockers. Nothing was published."
             exit 1
+          fi
+          # The players' Qt and ICU sources live in one release per Qt pin,
+          # which every preview links to. Publish it the first time a pin
+          # ships; later, check that it still has the pinned archives. It is
+          # a pre-release so that it never becomes the latest release.
+          cd "$RUNNER_TEMP/release/qt-sources"
+          if gh api "repos/$REPOSITORY/releases/tags/$QT_TAG" > "$RUNNER_TEMP/qt-release.json" 2> /dev/null; then
+            python3 -I -B "$GITHUB_WORKSPACE/tools/package/release.py" check-qt-sources \
+              "$RUNNER_TEMP/qt-release.json" .
+          else
+            gh release create "$QT_TAG" --repo "$REPOSITORY" --target "$COMMIT" --prerelease --latest=false \
+              --title "Qt and ICU sources for the Pinch64 players ($QT_TAG)" --notes-file NOTES.md "${sources[@]}"
+            echo "Published [$QT_TAG](https://github.com/$REPOSITORY/releases/tag/$QT_TAG)." >> "$GITHUB_STEP_SUMMARY"
           fi
           resolves() {
             # The commits API peels an annotated tag to its commit.
@@ -308,6 +324,7 @@ jobs:
             echo "::error::Tag $TAG points at $tagged, not $COMMIT. Nothing was published."
             exit 1
           fi
+          cd "$RUNNER_TEMP/release/release"
           prerelease=()
           # A version with a suffix, such as -preview.3, is a pre-release.
           if [[ $TAG == *-* ]]; then prerelease=(--prerelease); fi
