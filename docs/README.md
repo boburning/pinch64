@@ -9,6 +9,22 @@ owns technical contracts, [Testing](TESTING.md) owns evidence requirements,
 [Development](DEVELOPMENT.md) owns delivery, and [Dependencies](DEPENDENCIES.md)
 owns adoption and provenance. Run commands from the linked adapter or tool guide.
 
+## User guidance and community input
+
+The root README routes [players to the relevant guide](../README.md#try-or-develop-pinch64)
+and [questions to the current help route](../README.md#questions-and-help).
+Keep durable user and contributor guidance in reviewed repository documents.
+[Releases](https://github.com/boburning/pinch64/releases) identify published packages
+and link their matching guides; the [site guide](../tools/site/README.md)
+owns presentation of canonical release and compatibility inputs.
+
+Apply [instruction trust](DEVELOPMENT.md#instruction-trust-and-policy-changes)
+to community input. Record accepted work in a self-contained Issue under the
+existing workflow, linking useful conversation. Add a verified, reusable finding
+to its owning guide when it fills a gap; otherwise link the existing answer.
+The [public-presence plan](PRODUCT_ROADMAP.md#public-presence-and-release-delivery)
+owns any later Discussions adoption.
+
 ## Start, resume, or deliver work
 
 | Task | Start here |
