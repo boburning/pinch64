@@ -34,7 +34,9 @@ pub struct PakOptions {
     /// needs an empty slot, so a swap is a removal and a later insertion.
     /// While the guest has serial work in flight a change waits for the
     /// next request, as a hand would, and the port's later changes move
-    /// back by the same delay. Repeatable; N must be less than --fields.
+    /// back by the same delay. Repeatable, at most once per port and N;
+    /// N must be less than --fields. After a refusal the port's later
+    /// changes are skipped.
     /// Write a card named `none` or `rumble` as `./none` or `./rumble`.
     /// Each change reports the request it took effect before; a refused
     /// change, or one not made by the end, fails the run. Excludes
@@ -82,6 +84,8 @@ pub struct Change {
     planned: u32,
     before: u32,
     done: bool,
+    /// The last attempt found the guest's serial work in flight.
+    busy: bool,
     port: usize,
     card: Option<Box<[u8; CONTROLLER_PAK_BYTES]>>,
     rumble: bool,
@@ -185,6 +189,7 @@ impl PakOptions {
                 };
                 Ok(Change {
                     done: false,
+                    busy: false,
                     planned: planned.before,
                     before: planned.before,
                     port: planned.port,
@@ -194,6 +199,15 @@ impl PakOptions {
             })
             .collect::<Result<Vec<_>, String>>()?;
         changes.sort_by_key(|change| change.before);
+        for pair in changes.windows(2) {
+            if pair[0].before == pair[1].before && pair[0].port == pair[1].port {
+                return Err(format!(
+                    "--pak-change {}:{} is given twice; a port makes one change per request",
+                    pair[0].before,
+                    pair[0].port + 1
+                ));
+            }
+        }
         Ok(changes)
     }
 
@@ -266,6 +280,16 @@ fn read_card(path: &Path) -> Result<Box<[u8; CONTROLLER_PAK_BYTES]>, String> {
         .map_err(|_| format!("{}: expected a 32 KiB Controller Pak", path.display()))
 }
 
+impl Change {
+    fn kind(&self) -> &'static str {
+        match (&self.card, self.rumble) {
+            (Some(_), _) => "controller",
+            (None, true) => "rumble",
+            (None, false) => "none",
+        }
+    }
+}
+
 fn outcome(error: pinch64_host::PakChangeError) -> &'static str {
     use pinch64_host::PakChangeError::*;
     match error {
@@ -313,8 +337,9 @@ pub fn apply(
             let (outcome, removed_sha256) = match session.change_pak(change.port, request) {
                 Ok(removed) => ("done", removed.map(|card| sha256_hex(&card[..]))),
                 Err(pinch64_host::PakChangeError::Busy) => {
+                    change.busy = true;
                     for later in changes[at..].iter_mut().filter(|c| c.port == port) {
-                        later.before += 1;
+                        later.before = later.before.saturating_add(1);
                     }
                     continue;
                 }
@@ -349,10 +374,10 @@ pub fn apply(
                     planned: later.planned,
                     request: index,
                     port: port + 1,
-                    change: "skipped",
+                    change: later.kind(),
                     inserted_sha256: None,
                     removed_sha256: None,
-                    outcome: "skipped after a refusal",
+                    outcome: "skipped",
                 });
             }
         }
@@ -367,8 +392,10 @@ pub fn pending(changes: &[Change], ran: u32) -> impl Iterator<Item = String> + '
         .iter()
         .filter(|change| !change.done)
         .map(move |change| {
-            let why = if change.before < ran {
+            let why = if change.busy {
                 "still waiting for the guest's serial work when the run ended"
+            } else if change.before < ran {
+                "waiting behind an earlier change on the port when the run ended"
             } else {
                 "not reached before the run ended"
             };

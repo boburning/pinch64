@@ -3875,6 +3875,44 @@ fn a_pak_change_swaps_the_slot_between_requests_and_reports_each_step() {
     assert!(!output.status.success(), "{report}");
     assert_eq!(report["pak_changes"][0]["outcome"], "occupied");
 
+    // After a refusal the port's later changes are skipped, not made.
+    let (output, report) = run_json(
+        &rom,
+        &[
+            "--fields",
+            "3",
+            "--rumble-pak",
+            "--pak-change",
+            "1:1=rumble",
+            "--pak-change",
+            "2:1=none",
+        ],
+    );
+    assert!(!output.status.success(), "{report}");
+    assert_eq!(
+        report["pak_changes"],
+        serde_json::json!([
+            {"planned": 1, "request": 1, "port": 1, "change": "rumble", "outcome": "occupied"},
+            {"planned": 2, "request": 1, "port": 1, "change": "none", "outcome": "skipped"},
+        ])
+    );
+    assert_eq!(report["paks"][0]["kind"], "rumble");
+
+    // One port cannot be given two changes for the same request.
+    assert_startup_error(
+        &rom,
+        &[
+            "--fields",
+            "3",
+            "--rumble-pak",
+            "--pak-change",
+            "1:1=none",
+            "--pak-change",
+            "1:1=rumble",
+        ],
+        "read_pak",
+    );
+
     // A guest that keeps SI busy at every boundary leaves the change
     // waiting, which fails the run without touching the slot.
     let busy = scratch.file("poll.z64", &controller_image());
@@ -3885,6 +3923,11 @@ fn a_pak_change_swaps_the_slot_between_requests_and_reports_each_step() {
     assert!(!output.status.success(), "{report}");
     assert!(report.get("pak_changes").is_none(), "{report}");
     assert_eq!(report["paks"][0]["kind"], "rumble");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("still waiting for the guest's serial work"),
+        "{stderr}"
+    );
 
     // A change past the last request is refused before the run.
     assert_startup_error(

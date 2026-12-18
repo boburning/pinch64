@@ -890,10 +890,11 @@ script fields: `none` removes the Pak, `rumble` inserts a Rumble Pak and
 slot, so a swap is a removal and a later insertion, a few requests apart
 so the guest sees the empty slot. `N` must be less than `--fields`, and a
 card file named `none` or `rumble` is written `./none` or `./rumble`. A
-port makes at most one change per request. While the guest has serial work
-in flight, a change waits for the next request and the port's later changes
-move back by the same delay, so the spacing holds. JSON lists each change
-that ran in `pak_changes` with its `planned` and actual `request`, `port`,
+port takes at most one change per request, so one port cannot name the same
+`N` twice. While the guest has serial work in flight, a change waits for the
+next request and the port's later changes move back by the same delay, so
+the spacing holds. JSON lists each change that was made, refused or skipped
+in `pak_changes` with its `planned` and actual `request`, `port`,
 `change`, `outcome` and the `inserted_sha256` or `removed_sha256` of a card.
 After a refusal the port's later changes are listed as skipped. A refused
 change, or one not made by the end (also when a halt or `--until-*` stops
