@@ -105,3 +105,13 @@ class Install(Clone):
             self.call(self.root / ".git/hooks" / hook)
         self.manage("doctor", ok=False)
         self.manage("uninstall")
+
+    def test_git_discovery_changes_after_install(self):
+        self.manage("install", "--git")
+        self.manage("doctor")
+        self.git("config", "core.hooksPath", "different")
+        for action in ("doctor", "status", "update"):
+            self.manage(action, ok=False)
+        self.assertEqual(self.git("config", "core.hooksPath").strip(), "different")
+        self.git("config", "--unset", "core.hooksPath")
+        self.manage("doctor")

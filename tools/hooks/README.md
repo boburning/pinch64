@@ -41,7 +41,7 @@ Codex can discover the main checkout's hooks without copying the generated
 configuration. For older revisions or sparse checkouts missing that directory,
 run `mkdir -p .codex` at the worktree root before starting Codex.
 
-The manager checks file integrity. The
+Status and doctor verify file integrity and Git’s effective hook paths. The
 client owns trust and can skip changed definitions. No approval applies to
 future code automatically.
 
@@ -82,24 +82,20 @@ Hooks do not read transcripts or save prompts, terminal output or agent reports.
 The startup summary is capped at 2 KiB. Records expire on startup after 30
 inactive days. Compaction records a candidate fingerprint and restores context
 through the next SessionStart. Fork and clear start with fresh records.
-On resume, only changed parts of previously supplied context are added.
-This assumes the client replays earlier context. Use `checkpoint --show`
-if the resumed history is incomplete. Interrupt and session end are best
-effort. A surviving runner records its later exit under `process_status`
-while the interrupted observation stays interrupted.
+SessionStart restores orientation and validated notes on every resume. This
+can repeat context on clients that also replay it. A previous delivery cannot
+prove the resumed history still contains those notes. Malformed or oversized
+records require local inspection or an explicit checkpoint clear.
 
-Structured tool results can supply an integer exit code. A live process ID
-alongside an exit code, conflicting or malformed status fields and plain
-terminal text (even JSON printed by a command) leave the result unknown.
-Direct observations match checkout, session, command, turn and tool call.
-Only running observations accept completion. Use a fresh call for a rerun.
-Records keep 48 latest command entries and deduplicate 96 recent starts.
-This assumes unique call IDs within a turn and timely event delivery.
-The tested Linux CLI supplies text for direct commands even when its client
-UI knows the exit status. Hooks never rewrite commands to obtain it. Use
-the explicit runner when a check needs a reliable process result. It runs the exact argument vector,
-forwards the terminal streams and records only metadata locally. It needs
-write access to the private state location. If unavailable, run the original
+### Process evidence
+
+Direct commands always have **unknown** verification outcomes. A tool event
+may suggest a failure or interruption. Neither exit metadata nor printed
+output establishes a successful check. Inspect the command result yourself.
+
+For a local record of an actual process exit, use the explicit runner. It
+runs the supplied argument vector and forwards terminal streams unchanged.
+It needs write access to private state. If unavailable, run the original
 command and assess the output directly.
 
 ```sh
@@ -111,22 +107,32 @@ Recognized commands include common Cargo test, Clippy and formatting checks,
 Python unittest, skill maintenance, the CI waiter and headless case runs.
 A negative control requires inspection of its expected mismatch. Keep one
 [CI wait](../../docs/DEVELOPMENT.md#wait-for-ci) per head with the owner.
-A process exit code alone cannot establish coverage. Plain text remains
-unknown. Changes to local Git status or file metadata can invalidate results.
-Each execution keeps its original fingerprint. Once a difference is observed,
-even through `checkpoint --show`, the result stays stale until a fresh run.
-`previous_status` is historical. Rerun checks recorded by older observers.
-Ignored files, toolchain/environment changes, arbitrary shell edits and other
-unobserved inputs require manual assessment. No hook starts a test suite.
+Each runner generates a unique execution ID. `checkpoint --show` lists
+`runs` with their category, starting fingerprint, timestamps, status and
+actual `exit_code` when available. Only the runner writes its own exit.
+Concurrent invocations remain separate even for identical commands. History
+retains the last 48 completions plus unfinished runs. Retirement of older
+or legacy evidence is explicit. Old command-based verdicts are discarded
+on upgrade. A single exit code cannot establish coverage or supersede a
+different invocation.
 
-Stop gives advisory feedback on observed checks or patch activity. Only use
-`run.py --continue-once -- ...` in an active implementation turn when one
-additional attempt is appropriate. Invoke the runner from the root with the exact
-relative path above. Both tool events must match the invocation in the same
-turn. A current failed explicit check after a
-patch can then request one continuation. Avoid this option for investigations,
-planned pauses, known blockers or expected failures. Plan mode, CI waits,
-the known mismatch control and already continued turns are excluded.
+Codex does not give the runner a unique tool-call identity. **All process
+results are standalone.** Never use them to clear a turn. On Interrupt
+or SessionEnd, unfinished runs in that session are conservatively marked
+interrupted. Subsequent registrations carry `after_cancel` because a
+delayed process may register after cancellation. This marker persists for
+the record lifetime, including on genuine later runs. Examine exit codes
+and times manually. These lifecycle events are best effort.
+
+A change to Git status or tracked or untracked file metadata observed by
+the hooks or `checkpoint --show` can make a run stale permanently. Restoring
+files cannot refresh a stale observation. Ignored inputs, toolchain changes
+and unobserved edits need manual assessment. No hook starts tests.
+
+Stop provides hints only. It never requests automatic continuation. The
+legacy `--continue-once` argument emits a warning and runs the command once.
+Replayed tool events can repeat hints but cannot register or finish a run.
+
 Subagent hints use supplied role names. Reviewer and code-review profiles
 receive non-writing guidance. If the client only provides a generic role,
 the guidance is conditional on the actual assignment. No hook infers a
@@ -147,7 +153,9 @@ renamed to an ordinary extension cannot be identified by name alone.
 
 Routine shell reads such as `git status` skip repository discovery and
 state access. Commands with shell operators still take the inspection path.
-Shell parsing is partial. Shell aliases, compound operations, other
+Shell advice covers literal operations and a limited set of add options.
+Unsupported flags, expansions and ambiguous syntax can yield a manual
+review hint. Shell aliases, compound operations, other
 clients and tools outside the hook path can evade detection. Use normal
 sandboxing and keep private inputs outside development paths.
 

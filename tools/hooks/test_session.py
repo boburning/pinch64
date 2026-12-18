@@ -100,17 +100,31 @@ assert p.read_bytes() == b'old'
         self.assertIn("If assigned to review, stay non-writing", str(generic))
         self.assertNotIn("Stay non-writing", str(generic))
 
-    def test_resume_reuses_context_but_compact_restores_it(self):
+    def test_resume_and_compact_restore_even_without_replayed_history(self):
         self.fire("SessionStart", source="startup")
         self.manage("checkpoint", "--session", "one", data='{"next":"marker"}')
         resume = str(self.fire("SessionStart", source="resume"))
         self.assertIn("marker", resume)
-        self.assertNotIn("main checkout", resume)
-        self.assertFalse(self.fire("SessionStart", source="resume"))
+        self.assertIn("main checkout", resume)
+        self.assertIn("marker", str(self.fire("SessionStart", source="resume")))
         compact = str(self.fire("SessionStart", source="compact"))
         self.assertIn("marker", compact)
         self.assertIn("main checkout", compact)
         (self.root / "edit").touch()
         changed = str(self.fire("SessionStart", source="resume"))
         self.assertIn("Candidate changed", changed)
-        self.assertNotIn("marker", changed)
+        self.assertIn("marker", changed)
+
+    def test_persisted_data_revalidated(self):
+        import json
+        self.manage("checkpoint", "--session", "one", data='{"next":"task"}')
+        path, = self.root.parent.glob("pinch64-hooks/*/sessions/*/*.json")
+        for record in ({"notes": {"other": "UNVALIDATED"}},
+                       {"notes": {"next": ["UNVALIDATED"]}},
+                       {"notes": {"next": "UNVALIDATED" * 160}},
+                       {"runs": {"a" * 32: {"kind": "UNVALIDATED", "status": "finished"}}}):
+            path.write_text(json.dumps(record))
+            result = str(self.fire("SessionStart", source="resume"))
+            self.assertNotIn("UNVALIDATED", result)
+            self.assertIn("unavailable", result)
+            self.manage("checkpoint", "--session", "one", "--show", ok=False)

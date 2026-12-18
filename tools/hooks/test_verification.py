@@ -1,10 +1,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 import json
-import subprocess
-import time
-import uuid
-import sys
 import shlex
+import subprocess
+import sys
+import time
 from test_install import Clone, SOURCE
 
 
@@ -12,226 +11,287 @@ class Verification(Clone):
     def setUp(self):
         super().setUp()
         self.manage("install", "--codex")
-        self.args = dict(tool_name="Bash", tool_input={"command": "cargo test -p example"},
-                         tool_use_id="test")
+        self.direct = "python3 -B -m unittest test_local"
+        self.wrapper = "python3 -I tools/hooks/run.py -- " + self.direct
+        self.test = self.root / "test_local.py"
+        self.test.write_text("""import os, time, unittest
+from pathlib import Path
+class T(unittest.TestCase):
+    def test_check(self):
+        print("PRIVATE-OUTPUT")
+        if os.getenv("WAIT"):
+            Path("../started").touch()
+            for _ in range(1000):
+                if Path("../release").exists():
+                    break
+                time.sleep(.01)
+            else:
+                raise TimeoutError()
+        self.assertFalse(os.getenv("FAIL"))
+""")
 
-    def start(self):
-        self.args["tool_use_id"] = uuid.uuid4().hex
-        self.assertFalse(self.fire("PreToolUse", **self.args))
+    def event(self, name, command=None, call="call", turn="turn", response=None):
+        result = self.fire(name, tool_name="Bash", tool_input={"command": command or self.direct},
+                           tool_use_id=call, turn_id=turn, tool_response=response)
+        self.assertFalse(result)
 
-    def finish(self, **meta):
-        self.assertFalse(self.fire("PostToolUse", **self.args, tool_response=meta))
+    def show(self):
+        raw = self.manage("checkpoint", "--session", "one", "--show")
+        for private in ("test_local", "PRIVATE-OUTPUT"):
+            self.assertNotIn(private, raw)
+        return json.loads(raw)
 
-    def test_results(self):
-        self.start()
-        self.assertIn("running", str(self.fire("Stop")))
-        self.finish(session_id=4)
-        self.assertIn("running", str(self.fire("Stop")))
-        self.finish(exit_code=1)
-        self.assertIn("failed", str(self.fire("Stop")))
-        self.assertFalse(self.fire("Stop", permission_mode="plan"))
-        self.assertFalse(self.fire("Stop", turn_id="question"))
-        self.start()
-        self.finish(interrupted=True)
-        self.assertIn("interrupted", str(self.fire("Stop")))
-        self.start()
-        self.fire("PostToolUse", **self.args, tool_response='{"exit_code":0}')
-        self.assertIn("unknown", str(self.fire("Stop")))
-        self.finish(output="exit_code=0")
-        self.assertIn("unknown", str(self.fire("Stop")))
-        self.start()
-        self.finish(exit_code=0)
-        self.assertFalse(self.fire("Stop"))
-        (self.root / "example.rs").touch()
-        self.assertIn("stale", str(self.fire("Stop")))
+    def runs(self):
+        return self.show()["runs"]
 
-    def test_continuation(self):
-        self.fire("PostToolUse", tool_name="apply_patch", tool_input={"command": "patch"})
-        self.start()
-        self.finish(exit_code=1)
-        self.assertNotIn("decision", self.fire("Stop"))
-        self.request()
-        self.assertEqual(self.fire("Stop")["decision"], "block")
-        self.request()
-        self.assertFalse(self.fire("Stop", stop_hook_active=True))
-        self.assertNotIn("decision", self.fire("Stop"))
+    def runner(self, fail=False, wait=False, delayed=False, legacy=False):
+        args = [sys.executable, "-I", "-B", SOURCE / "run.py"]
+        if legacy:
+            args.append("--continue-once")
+        args.extend(["--", *shlex.split(self.direct)])
+        if delayed:
+            # Hold the process before even importing the runner.
+            args = [sys.executable, "-I", "-c", """
+import os, sys, time
+from pathlib import Path
+Path("../waiting").touch()
+for _ in range(1000):
+    if Path("../register").exists():
+        os.execv(sys.argv[1], sys.argv[1:])
+    time.sleep(.01)
+raise TimeoutError()
+""", *args]
+        env = dict(self.env, CODEX_THREAD_ID="one", FAIL="1" if fail else "",
+                   WAIT="1" if wait else "")
+        proc = subprocess.Popen(args, cwd=self.root, env=env,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.addCleanup(self.cleanup_process, proc)
+        if delayed or wait:
+            marker = self.root.parent / ("waiting" if delayed else "started")
+            for _ in range(500):
+                if marker.exists():
+                    return proc
+                if proc.poll() is not None:
+                    break
+                time.sleep(.01)
+            self.fail("process did not reach barrier")
+        return proc
+
+    def cleanup_process(self, proc):
+        if proc.poll() is None:
+            proc.kill()
+            proc.communicate()
+
+    def finish(self, proc, code=0):
+        stdout, stderr = proc.communicate(timeout=12)
+        self.assertEqual(proc.returncode, code, stderr)
+        self.assertIn(b"Ran 1 test", stderr)
+        self.assertIn(b"PRIVATE-OUTPUT", stdout)
+
+    def test_direct_never_proves_success(self):
+        self.event("PreToolUse")
+        for response in [
+                '{"exit_code":0}', {"output": "Exit code: 0"}, {"exit_code": 0},
+                {"session_id": 321, "exit_code": None, "metadata": {"exit_code": 0}},
+                {"exitCode": False}, {"exitCode": 0, "metadata": {"exit_code": 1}},
+                {"session_id": {}}, {"session_id": 3}, {"session_id": 4},
+                {"exit_code": 0, "sessionId": 2}, {"exit_code": None, "exitCode": 0},
+                {"exit_code": 0, "signal": 9}, {"exit_code": 0, "status": "running"},
+                {"exit_code": 0, "timeout": True}, {"exit_code": 0, "cancelled": True}]:
+            self.event("PostToolUse", response=response)
+            message = str(self.fire("Stop"))
+            self.assertIn("unknown", message)
+            self.assertIn("tools/hooks/run.py", message)
+            self.assertNotIn("passed", message)
+        self.assertNotIn("runs", self.show())
+        self.assertIn("interruption", message)
+
+    def test_replay_after_eviction(self):
+        self.event("PreToolUse")
+        self.call(*shlex.split(self.direct))
+        self.event("PostToolUse", response={"exit_code": 0})
+        self.test.write_text(self.test.read_text().replace("self.assertFalse", "self.assertTrue"))
+        for i in range(96):
+            self.event("PreToolUse", call=str(i))
+        self.event("PreToolUse", call="new")
+        self.call(*shlex.split(self.direct), ok=False)
+        self.event("PostToolUse", call="new", response={"exit_code": 1})
+        self.event("PreToolUse")
+        self.event("PostToolUse", response={"exit_code": 0})
+        self.assertIn("failure", str(self.fire("Stop")))
+        self.assertNotIn("passed", str(self.fire("SessionStart")))
+        self.assertNotIn("runs", self.show())
+        self.call(*shlex.split(self.direct), ok=False)
+
+    def test_repeated_and_delayed_posts(self):
+        self.event("PreToolUse")
+        self.test.touch()
+        self.event("PostToolUse", response={"session_id": 4})
+        self.event("PreToolUse", turn="new")
+        self.event("PostToolUse", turn="new", response={"metadata": {"exit_code": 1}})
+        for turn in ("turn", "new", "new"):
+            self.event("PostToolUse", turn=turn, response={"exitCode": 0})
+        self.assertIn("failure", str(self.fire("Stop", turn_id="new")))
+        self.assertNotIn("runs", self.show())
+        self.assertFalse(self.fire("Stop", turn_id="other"))
 
     def test_negative_control_and_help(self):
-        for command in ("cargo test --no-run", "python3 -m unittest --help"):
-            self.args["tool_input"]["command"] = command
-            self.start()
-            self.finish(exit_code=0)
-        self.assertNotIn("checks", self.manage("checkpoint", "--session", "one", "--show"))
-        self.args["tool_input"]["command"] = "pinch64 case run mismatch-control.json"
-        self.start()
-        self.finish(exit_code=1)
+        for cmd in ("cargo test --no-run", "python3 -m unittest --help"):
+            self.event("PreToolUse", cmd)
+            self.event("PostToolUse", cmd, response={"exit_code": 0})
+        self.assertFalse(self.show())
+        self.event("PreToolUse", "pinch64 case run mismatch-control.json")
         self.assertIn("inspect expected mismatch", str(self.fire("Stop")))
 
+    def test_legacy_migration(self):
+        self.manage("checkpoint", "--session", "one", data='{"next":"preserve"}')
+        path, = self.root.parent.glob("pinch64-hooks/*/sessions/*/*.json")
+        original = json.loads(path.read_bytes())
+        for version in (None, 2):
+            old = dict(kind="test", status="passed", call="old", turn="turn")
+            if version:
+                old["version"] = version
+            path.write_text(json.dumps(dict(original, checks={"legacy": old},
+                                            wrappers={"key": {"call": "old"}})))
+            self.event("PreToolUse", call="old")
+            self.event("PostToolUse", call="old", response={"exit_code": 0})
+            record = self.show()
+            self.assertTrue(record["retired"])
+            self.assertNotIn("checks", record)
+            self.assertNotIn("wrappers", record)
+            self.assertIn("preserve", str(self.fire("SessionStart")))
+            self.assertNotIn("passed", str(record))
+
     def test_explicit_runner(self):
-        (self.root / "test_example.py").write_text(
-            "import unittest\nclass Tests(unittest.TestCase):\n def test_simple(self): pass\n")
-        self.call(sys.executable, "-I", SOURCE / "run.py", "--session", "one",
-                  "--", sys.executable, "-B", "-m", "unittest", "test_example")
-        self.assertIn("unittest passed", str(self.fire("SessionStart")))
-        self.assertFalse(self.fire("Stop"))
-        self.assertNotIn("test_example", self.manage("checkpoint", "--session", "one", "--show"))
+        self.finish(self.runner(fail=True), 1)
+        self.finish(self.runner())
+        records = self.runs()
+        self.assertEqual(sorted(run["exit_code"] for run in records.values()), [0, 1])
+        self.assertEqual(len(records), 2)
+        self.assertTrue(all(len(identity) == 32 for identity in records))
+        self.assertTrue(all("turn" not in r and "wrapper" not in r for r in records.values()))
+        self.assertIn("No turn attribution", str(self.fire("SessionStart")))
 
-    def request(self, turn="turn"):
-        args = ["--session", "one", "--continue-once", "--", sys.executable,
-                "-m", "unittest", "absent"]
-        command = shlex.join(["python3", "-I", "tools/hooks/run.py", *args])
-        payload = dict(tool_name="Bash", tool_input={"command": command},
-                       tool_use_id=uuid.uuid4().hex, turn_id=turn)
-        self.assertFalse(self.fire("PreToolUse", **payload))
-        self.call(sys.executable, "-I", SOURCE / "run.py", *args, ok=False)
-        self.assertFalse(self.fire("PostToolUse", **payload))
+    def test_stale_during_execution(self):
+        proc = self.runner(wait=True)
+        initial = self.runs()
+        (self.root / "edited").touch()
+        (self.root.parent / "release").touch()
+        self.finish(proc)
+        self.event("PostToolUse", response={"exit_code": 0})
+        identity, = initial
+        run = self.runs()[identity]
+        self.assertEqual(run["input"], initial[identity]["input"])
+        self.assertEqual(run["status"], "stale")
+        self.assertEqual(run["exit_code"], 0)
 
-    def test_no_carryover(self):
-        for event in ("Interrupt", "SessionEnd", "Stop", None):
-            self.request()
-            if event:
-                self.fire(event, permission_mode="plan")
-            self.fire("PostToolUse", tool_name="apply_patch",
-                      tool_input={"command": "patch"}, turn_id="another")
-            self.assertNotIn("decision", self.fire("Stop", turn_id="another"))
-
-    def test_structured_status_and_conflicts(self):
-        for meta, expected in [
-                ({"metadata": {"exit_code": 1}}, "failed"),
-                ({"exitCode": 2}, "failed"),
-                ({"exitCode": None, "sessionId": 123}, "running"),
-                ({"exitCode": 0, "timedOut": True}, "interrupted"),
-                ({"exitCode": False}, "unknown"),
-                ({"metadata": {"exit_code": 1}, "exitCode": 0}, "unknown"),
-                ({"output": "Exit code: 0"}, "unknown")]:
-            self.start()
-            self.finish(**meta)
-            warning = str(self.fire("Stop"))
-            self.assertIn(expected, warning)
-            if expected == "unknown":
-                self.assertIn("tools/hooks/run.py", warning)
-
-    def check(self):
-        record = json.loads(self.manage("checkpoint", "--session", "one", "--show"))
-        check, = record["checks"].values()
-        return check
-
-    def test_changed_during_execution(self):
-        edit = self.root / "edit"
-        for first in (dict(session_id=4), dict(exit_code=0)):
-            with self.subTest(first=first):
-                edit.unlink(missing_ok=True)
-                self.start()
-                original = self.check()["input"]
-                edit.touch()
-                self.finish(**first)
-                self.finish(exit_code=0)
-                self.assertIn("stale", str(self.fire("Stop")))
-                self.assertEqual(self.check()["input"], original)
-                edit.unlink()
-                self.fire("PreToolUse", **self.args)
-                self.finish(exit_code=0)
-                self.assertIn("stale", str(self.fire("SessionStart")))
-                self.start()
-                self.finish(session_id=4)
-                self.finish(exit_code=0)
-                self.assertFalse(self.fire("Stop"))
-
-    def test_observed_staleness_survives_revert(self):
+    def test_staleness_survives_revert(self):
+        self.event("PreToolUse", self.wrapper)
         for event in ("Stop", "SessionStart", "PreCompact", "show"):
-            with self.subTest(event=event):
-                self.start()
-                self.finish(exit_code=0)
-                edit = self.root / event
-                edit.touch()
-                if event == "show":
-                    self.assertEqual(self.check()["status"], "stale")
-                else:
-                    self.fire(event)
-                edit.unlink()
-                self.assertEqual(self.check()["status"], "stale")
-                self.assertEqual(self.check()["previous_status"], "passed")
-
-    def test_reordered_events(self):
-        self.start()
-        older = self.args.copy()
-        latest = dict(older, turn_id="new")
-        self.fire("PreToolUse", **latest)
-        self.fire("Interrupt")
-        self.finish(exit_code=0)
-        self.assertEqual(self.check()["status"], "running")
-        self.fire("PostToolUse", **latest, tool_response={"exit_code": 1})
-        self.fire("PostToolUse", **latest, tool_response={"exit_code": 0})
-        self.fire("PreToolUse", **older)
-        self.finish(exit_code=0)
-        self.assertIn("failed", str(self.fire("Stop", turn_id="new")))
-
-    def test_ambiguous_completion(self):
-        for response in (dict(session_id=321, exit_code=None, metadata={"exit_code": 0}),
-                         dict(exitCode=0, metadata={"sessionId": 2}),
-                         dict(session_id=False, exit_code=None),
-                         dict(session_id="", exit_code=None),
-                         dict(session_id={}, exit_code=None),
-                         dict(session_id=4, metadata={"sessionId": 5}),
-                         dict(exit_code=0, timedOut="true"),
-                         dict(exit_code=None, exitCode=0)):
-            self.start()
-            self.finish(**response)
-            self.assertEqual(self.check()["status"], "unknown")
-            self.finish(exit_code=0)
-            self.assertEqual(self.check()["status"], "unknown")
-        self.start()
-        self.finish(session_id=4)
-        self.finish(session_id=5)
-        self.finish(exit_code=0)
-        self.assertEqual(self.check()["status"], "unknown")
-
-    def test_interrupted_completion(self):
-        self.start()
-        self.finish(session_id=4)
-        self.fire("Interrupt")
-        self.finish(exit_code=0)
-        self.assertIn("interrupted", str(self.fire("Stop")))
+            self.finish(self.runner())
+            edit = self.root / event
+            edit.touch()
+            if event == "show":
+                self.show()
+            else:
+                self.fire(event)
+            edit.unlink()
+            self.assertEqual({r["status"] for r in self.runs().values()}, {"stale"})
+        self.finish(self.runner())
+        self.assertEqual(sum(r["status"] == "finished" for r in self.runs().values()), 1)
 
     def test_surviving_runner(self):
-        ready = self.root.parent / "ready"
-        release = self.root.parent / "release"
-        (self.root / "test_slow.py").write_text(
-            "from pathlib import Path\nimport time\n"
-            "import unittest\nclass Slow(unittest.TestCase):\n    def test_slow(self): pass\n"
-            "Path('../ready').touch()\n"
-            "for _ in range(500):\n"
-            "    if Path('../release').exists(): break\n"
-            "    time.sleep(0.01)\nelse: raise TimeoutError\n")
         for event in ("Interrupt", "SessionEnd"):
-            ready.unlink(missing_ok=True)
-            release.unlink(missing_ok=True)
-            with subprocess.Popen([sys.executable, "-I", "-B", SOURCE / "run.py",
-                                   "--session", "one", "--", sys.executable, "-B",
-                                   "-m", "unittest", "test_slow"],
-                                  cwd=self.root, env=self.env, stderr=subprocess.PIPE) as proc:
-                try:
-                    for _ in range(500):
-                        if ready.exists() or proc.poll() is not None:
-                            break
-                        time.sleep(0.01)
-                    self.assertTrue(ready.exists())
-                    self.fire(event)
-                finally:
-                    release.touch()
-                _, errors = proc.communicate(timeout=10)
-                self.assertEqual(proc.returncode, 0, errors)
-            self.assertEqual(self.check()["status"], "interrupted")
-            self.assertEqual(self.check()["process_status"], "passed")
+            for marker in ("release", "started"):
+                (self.root.parent / marker).unlink(missing_ok=True)
+            proc = self.runner(wait=True)
+            self.fire(event)
+            (self.root.parent / "release").touch()
+            self.finish(proc)
+            for run in self.runs().values():
+                self.assertEqual(run["status"], "interrupted")
+                self.assertEqual(run["exit_code"], 0)
 
-    def test_legacy_pass_needs_new_execution(self):
-        self.start()
-        self.finish(exit_code=0)
+    def test_cancellation_before_registration(self):
+        for event in ("Interrupt", "SessionEnd"):
+            for marker in ("register", "waiting"):
+                (self.root.parent / marker).unlink(missing_ok=True)
+            self.event("PreToolUse", self.wrapper, turn="A")
+            proc = self.runner(delayed=True)
+            self.fire(event, turn_id="A")
+            self.event("PreToolUse", self.wrapper, turn="B")
+            (self.root.parent / "register").touch()
+            self.finish(proc)
+            self.event("PostToolUse", self.wrapper, turn="A", response={"exit_code": 0})
+            summary = str(self.fire("Stop", turn_id="B"))
+            self.assertIn("unattributed after cancellation", summary)
+            self.assertNotIn("exit 0", summary)
+            run, = self.runs().values()
+            self.assertEqual(run["after_cancel"], event)
+            self.assertNotIn("turn", run)
+            self.finish(self.runner(fail=True), 1)
+            self.assertEqual(len(self.runs()), 2)
+            self.assertIn("failed", str(self.fire("Stop", turn_id="B")))
+            self.manage("checkpoint", "--session", "one", "--clear")
+
+    def test_overlapping_results(self):
+        self.event("PreToolUse", self.wrapper)
+        for older_fails in (False, True):
+            for marker in ("release", "started"):
+                (self.root.parent / marker).unlink(missing_ok=True)
+            older = self.runner(fail=older_fails, wait=True)
+            self.finish(self.runner(fail=not older_fails), int(not older_fails))
+            self.assertIn("running", str(self.fire("Stop")))
+            (self.root.parent / "release").touch()
+            self.finish(older, int(older_fails))
+            self.assertIn("failed", str(self.fire("Stop")))
+        self.assertEqual(sorted(r["exit_code"] for r in self.runs().values()), [0, 0, 1, 1])
+
+    def test_eviction_preserves_inflight(self):
+        proc = self.runner(fail=True, wait=True)
         path, = self.root.parent.glob("pinch64-hooks/*/sessions/*/*.json")
         obj = json.loads(path.read_bytes())
-        check, = obj["checks"].values()
-        del check["version"]
+        key, = obj["runs"]
+        for i in range(48):
+            obj["runs"][f"{i:032x}"] = dict(obj["runs"][key], ended=time.time(),
+                                             status="finished", exit_code=0)
         path.write_text(json.dumps(obj))
-        self.assertIn("stale", str(self.fire("SessionStart")))
-        self.finish(exit_code=0)
-        self.assertEqual(self.check()["status"], "stale")
+        self.finish(self.runner())
+        self.assertEqual(self.runs()[key]["status"], "running")
+        self.assertTrue(self.show()["retired"])
+        (self.root.parent / "release").touch()
+        self.finish(proc, 1)
+        self.assertEqual(self.runs()[key]["exit_code"], 1)
+        summary = str(self.fire("SessionStart"))
+        self.assertIn("retired", summary)
+        self.assertIn("failed", summary)
+
+    def test_no_automatic_continuation(self):
+        self.fire("PostToolUse", tool_name="apply_patch", tool_input={"command": "patch"})
+        cmd = self.wrapper.replace(" -- ", " --continue-once -- ")
+        self.event("PreToolUse", cmd)
+        self.finish(self.runner(fail=True, legacy=True), 1)
+        self.event("PostToolUse", cmd)
+        self.assertIn("failed", str(self.fire("Stop")))
+        self.assertNotIn("decision", self.fire("Stop"))
+        self.assertFalse(self.fire("Stop", permission_mode="plan"))
+        self.assertFalse(self.fire("Stop", stop_hook_active=True))
+        self.assertFalse(self.fire("Stop", turn_id="another"))
+
+    def test_malformed_cancellation_cannot_clear_barrier(self):
+        self.fire("Interrupt")
+        self.finish(self.runner())
+        self.fire("PreCompact")
+        path, = self.root.parent.glob("pinch64-hooks/*/sessions/*/*.json")
+        original = json.loads(path.read_bytes())
+        for marker in (None, "invalid"):
+            obj = original.copy()
+            if marker is None:
+                del obj["cancelled"]
+            else:
+                obj["cancelled"] = marker
+            data = json.dumps(obj)
+            path.write_text(data)
+            self.assertIn("unavailable", str(self.fire("SessionStart", source="resume")))
+            self.manage("checkpoint", "--session", "one", "--show", ok=False)
+            self.assertEqual(path.read_text(), data)

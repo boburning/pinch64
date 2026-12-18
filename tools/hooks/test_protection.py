@@ -124,3 +124,20 @@ class Protection(Clone):
             self.assertIn("x.sav", self.git("diff", "--cached", "--name-only"))
             self.git("reset", "-q")
         self.assertFalse(self.advice("git add --no-dry-run -nA"))
+
+    def test_unsupported_operations_are_uncertain(self):
+        for command in ("git --literal-pathspecs add x.sav", "git add --al",
+                        "git add --dr -A", "git add --renormalize .",
+                        "git add $FILES", "cp \"$SAVE\" ordinary", "env git add x.sav"):
+            self.assertIn("Uncertain", self.advice(command), command)
+
+    def test_config_override_changes_ignores(self):
+        excludes = self.root.parent / "excludes"
+        excludes.write_text("*.sav\n")
+        self.git("config", "core.excludesFile", str(excludes))
+        (self.root / "synthetic.sav").touch()
+        self.assertFalse(self.advice("git add -A"))
+        args = ["-c", "core.excludesFile=/dev/null", "add", "-A"]
+        self.assertIn("Uncertain", self.advice("git " + " ".join(args)))
+        self.git(*args)
+        self.assertIn("synthetic.sav", self.git("diff", "--cached", "--name-only"))

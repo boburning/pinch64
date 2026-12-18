@@ -81,12 +81,12 @@ def activate(repo, old, new):
         artifact = repo.home / (new["version"] + ".pyz")
         if digest(artifact.read_bytes()) != new["version"]:
             raise ValueError("Invalid hook archive")
-    if old == new:
-        return
     after = files(repo, new)
     if new.get("git") and subprocess.run(
             ["git", "config", "--get", "core.hooksPath"], capture_output=True).returncode != 1:
         raise ValueError("Existing core.hooksPath. Resolve the conflict manually.")
+    if old == new:
+        return
     for path in after:
         if path.parent.is_symlink() or path.is_symlink() or (path not in before and path.exists()):
             raise ValueError("Existing hook configuration. No files overwritten.")
@@ -139,6 +139,12 @@ def main():
             return
         if args.action in ("status", "doctor"):
             check(repo, old)
+            if old.get("git"):
+                for name in ("pre-commit", "pre-push"):
+                    effective = git("rev-parse", "--path-format=absolute", "--git-path",
+                                    "hooks/" + name, cwd=repo.root).rstrip(b"\n")
+                    if Path(os.fsdecode(effective)) != repo.common / "hooks" / name:
+                        raise ValueError("Git resolves a different hook directory. Check core.hooksPath.")
             if old and digest((repo.home / (old["version"] + ".pyz")).read_bytes()) != old["version"]:
                 raise ValueError("Installed hook archive changed")
             print(json.dumps({k: v for k, v in old.items() if k != "files"} or {"installed": False}))
