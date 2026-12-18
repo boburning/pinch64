@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Check one archived SM64 opening against private Pinch64 controller reports.
+"""Check the opening or castle approach from one archived SM64 recording.
 
 Use --run for read-driven playback. The separate --seed experiment requires
 the neutral schedule to reproduce exactly. Inspect the actual final scenes.
@@ -9,6 +9,7 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
+import re
 import runpy
 import struct
 import subprocess
@@ -21,6 +22,11 @@ GAME = "17ce077343c6133f8c9f2d6d6d9a4ab62c8cd2aa57c40aea1f490b4c8bb21d91"
 REQUESTS = 1280
 LIMIT = 2048
 START = 117  # Zero-based sample, not a VI or a Pinch64 request.
+STICK = 1611
+CASTLE_REQUESTS = 3840
+CASTLE_READS = 1774
+STICK_REQUEST = 3514
+CHANGED_SCANOUT = 3584
 NEUTRAL = bytes(4)
 
 
@@ -151,10 +157,21 @@ def poll_script(samples):
     return b"poll-input-v1\n" + script(samples, False)
 
 
+def control_samples(samples, castle):
+    control = samples.copy()
+    if castle:
+        for i in range(STICK, len(control)):
+            control[i] = samples[i][:2] + bytes(2)
+    else:
+        control[START] = NEUTRAL
+    return control
+
+
 def delivered(report, replies, samples):
     """Compare each received word against the archive, independent of host offers."""
     raw = bytearray()
     offered = []
+    positions = {}
     last = -1
     for i, group in enumerate(replies):
         cursor = len(raw) // 4
@@ -168,7 +185,9 @@ def delivered(report, replies, samples):
             if n >= len(samples) or data != samples[n]:
                 raise ValueError(f"request {i}: missing or different sample {n}")
             if n == START:
-                start = i
+                positions["start_request"] = i
+            if n == STICK:
+                positions["stick_request"] = i
             raw.extend(data)
             last = tick
     consumed = len(raw) // 4
@@ -181,19 +200,28 @@ def delivered(report, replies, samples):
     if report["input"]["consumed"] != consumed:
         raise ValueError(f"expected final sample position {consumed}")
     check_inputs(report, replies, offered, source)
-    return dict(samples=consumed, received_sha256=digest(raw), start_request=start,
-                script_sha256=source["script_sha256"], counts_sha256=digest(bytes(map(len, replies))))
+    return dict(samples=consumed, received_sha256=digest(raw), script_sha256=source["script_sha256"],
+                counts_sha256=digest(bytes(map(len, replies))), **positions)
+
+
+def renderer_scanout(field, where):
+    shot = field.get("scanout")
+    if (field["outcome"] != "field" or not isinstance(shot, dict)
+            or shot.get("capture_stage") != "renderer_scanout"
+            or not isinstance(shot.get("rgb_sha256"), str)
+            or not re.fullmatch("[0-9a-f]{64}", shot["rgb_sha256"])):
+        raise ValueError(f"missing {where} renderer scanout")
+    width, height = shot.get("width"), shot.get("height")
+    if any(type(v) is not int or v <= 0 for v in (width, height)):
+        raise ValueError(f"empty {where} scanout")
+    return shot
 
 
 def final_image(report, path):
-    last = report["fields"][-1]
-    shot = last.get("scanout")
-    if (report.get("scanout_written") is not True or last["outcome"] != "field"
-            or not isinstance(shot, dict) or shot.get("capture_stage") != "renderer_scanout"):
-        raise ValueError("missing final renderer scanout")
-    width, height = shot.get("width"), shot.get("height")
-    if any(type(v) is not int or v <= 0 for v in (width, height)):
-        raise ValueError("empty final scanout")
+    if report.get("scanout_written") is not True:
+        raise ValueError("missing final scanout file")
+    shot = renderer_scanout(report["fields"][-1], "final")
+    width, height = shot["width"], shot["height"]
     ppm = read(path, 16 * 1024 * 1024)
     header = f"P6\n{width} {height}\n255\n".encode("ascii")
     rgb = ppm[len(header):]
@@ -213,66 +241,84 @@ def compare_fields(a, b, length):
             raise ValueError(f"request {i}: changed {', '.join(keys)}")
 
 
-def check_control(positive, control, start):
-    compare_fields(positive, control, start)
-    a, b = (r["fields"][start]["polls"][0] for r in (positive, control))
+def check_control(positive, control, changed, castle=False):
+    compare_fields(positive, control, changed)
+    a, b = (r["fields"][changed]["polls"][0] for r in (positive, control))
     if (not a or not b or a["count"] != 1 or b["count"] != 1
             or a["guest_ticks"] != b["guest_ticks"] or a["bytes"] == b["bytes"]):
-        raise ValueError(f"request {start}: need matched timing and different Start replies")
-    if positive["fields"][-1]["scanout"] == control["fields"][-1]["scanout"]:
+        raise ValueError(f"request {changed}: need matched timing and different replies")
+    if castle:
+        # After the stick changes, compare just the onset of the visual change.
+        for i in range(changed, CHANGED_SCANOUT + 1):
+            x, y = (renderer_scanout(r["fields"][i], f"request {i}") for r in (positive, control))
+            if i < CHANGED_SCANOUT and x != y:
+                raise ValueError(f"request {i}: scanout changed before {CHANGED_SCANOUT}")
+            if i == CHANGED_SCANOUT and x["rgb_sha256"] == y["rgb_sha256"]:
+                raise ValueError(f"request {i}: expected a changed scanout")
+    a, b = (r["fields"][-1]["scanout"] for r in (positive, control))
+    if a["rgb_sha256"] == b["rgb_sha256"]:
         raise ValueError("identical final scanouts, inconclusive control")
 
 
-def run_opening(paths, samples, baseline):
+def run_route(paths, samples, baseline, castle):
     exe, rom, dest = (p.resolve() for p in paths)
     if digest(read(rom, 8388608)) != GAME:
         raise ValueError("expected the exact US image, big-endian DAT 0717")
     private_directory(dest)
-    control = samples.copy()
-    control[START] = NEUTRAL
-    for name, sequence in (("positive", samples), ("control", control)):
+    requests = CASTLE_REQUESTS if castle else REQUESTS
+    timeout = 480 if castle else 240
+    sequences = {"positive": samples, "control": control_samples(samples, castle)}
+    for name, sequence in sequences.items():
         content = poll_script(sequence)
         if baseline and read(baseline / f"{name}.poll", 65536) != content:
             raise ValueError(f"{name}: changed frozen inputs")
         (dest / f"{name}.poll").write_bytes(content)
 
-    summary = {}
-    for label in ("positive", "control", "repeat"):
-        name = "control" if label == "control" else "positive"
+    summary, originals = {}, {}
+    runs = [("positive", "positive"), ("control", "control"), ("repeat", "positive")]
+    if castle:
+        runs.append(("control-repeat", "control"))
+    for label, name in runs:
         image = dest / f"{label}.ppm"
         path = dest / f"{label}.json"
-        command = [exe, "cartridge", "run", "--render", "--fields", str(REQUESTS),
+        command = [exe, "cartridge", "run", "--render", "--fields", str(requests),
                    "--format", "json", "--poll-input", dest / f"{name}.poll", "--scanout", image, rom]
         start = time.monotonic()
         with path.open("xb") as out, (dest / f"{label}.log").open("xb") as err:
             try:
-                status = subprocess.run(command, stdout=out, stderr=err, timeout=240).returncode
+                status = subprocess.run(command, stdout=out, stderr=err, timeout=timeout).returncode
             except subprocess.TimeoutExpired:
-                raise ValueError(f"{label}: exceeded 240 seconds") from None
+                raise ValueError(f"{label}: exceeded {timeout} seconds") from None
         elapsed = time.monotonic() - start
         if status:
             raise ValueError(f"{label}: exit {status}, inspect {label}.log and JSON")
         report, replies = load_run(path)
-        if report["expansion_pak"] or len(replies) != REQUESTS:
+        if report["expansion_pak"] or len(replies) != requests:
             raise ValueError(f"{label}: changed boot or request count")
         if baseline:
             frozen, prior = load_run(baseline / f"{name}.json")
-            if frozen["expansion_pak"] or len(prior) != REQUESTS:
+            if frozen["expansion_pak"] or len(prior) != requests:
                 raise ValueError(f"{label}: changed baseline boot or request count")
-            compare_fields(frozen, report, REQUESTS)
+            compare_fields(frozen, report, requests)
             if (frozen.get("input") != report.get("input")
                     or frozen.get("input_sha256") != report.get("input_sha256")):
                 raise ValueError(f"{label}: changed baseline input")
-        result = delivered(report, replies, control if name == "control" else samples)
+        result = delivered(report, replies, sequences[name])
+        if castle:
+            if result.get("stick_request") != STICK_REQUEST:
+                raise ValueError(f"{label}: expected sample {STICK} at request {STICK_REQUEST}, "
+                                 f"observed {result.get('stick_request')}")
+            if result["samples"] != CASTLE_READS:
+                raise ValueError(f"{label}: expected {CASTLE_READS} reads, observed {result['samples']}")
         result["seconds"] = round(elapsed, 3)
         result["rgb_sha256"] = final_image(report, image)
         summary[label] = result
-        if label == "positive":
-            positive = report
-        elif label == "control":
-            check_control(positive, report, summary["positive"]["start_request"])
-        else:
-            compare_fields(positive, report, REQUESTS)
+        if name in originals:
+            compare_fields(originals[name], report, requests)
+        elif name == "control":
+            changed = STICK_REQUEST if castle else summary["positive"]["start_request"]
+            check_control(originals["positive"], report, changed, castle)
+        originals.setdefault(name, report)
     return summary
 
 
@@ -287,8 +333,11 @@ def probe(args):
     summary = dict(movie_sha256=MOVIE, prefix_sha256=digest(b"".join(samples)),
                    sample_limit=LIMIT, start_sample=START, result="source_only")
     if args.run:
-        summary.update(requests=REQUESTS, runs=run_opening(args.run, samples, args.baseline),
+        summary.update(requests=CASTLE_REQUESTS if args.castle else REQUESTS,
+                       runs=run_route(args.run, samples, args.baseline, args.castle),
                        result="inspect_scenes_privately")
+        if args.castle:
+            summary.update(stick_sample=STICK, first_changed_scanout=CHANGED_SCANOUT)
         return summary
     if not args.seed:
         return summary
@@ -341,10 +390,14 @@ def main():
     parser.add_argument("--control", type=Path, help="withheld-Start headless JSON")
     action.add_argument("--run", type=Path, nargs=3, metavar=("EXE", "ROM", "NEW_DIR"),
                         help="run the pinned opening, withheld Start and repeat offline")
+    parser.add_argument("--castle", action="store_true",
+                        help="with --run, use the castle approach, centered stick and both repeats")
     parser.add_argument("--baseline", type=Path, help="compare --run against a frozen run directory")
     args = parser.parse_args()
     if args.baseline and not args.run:
         parser.error("--baseline needs --run")
+    if args.castle and not args.run:
+        parser.error("--castle needs --run")
     if bool(args.seed) != bool(args.write or args.replay) or (args.control and not args.replay):
         parser.error("pair --seed with --write or --replay, and --control with --replay")
     try:

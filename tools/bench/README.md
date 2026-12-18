@@ -1538,8 +1538,9 @@ still need separate play, exit and resume observations.
 
 Use the [#38 Start control](https://github.com/boburning/pinch64/issues/38#issuecomment-7823272884)
 to check a change affecting cold boot, input or an early rendered transition.
-This optional check runs on demand. No game or recording is needed for the
-synthetic checks.
+Use the longer [castle movement check](#check-castle-movement) for analog
+control and sustained play. Both are optional. The synthetic checks need
+no game or recording.
 
 ```sh
 python3 -I -B -m unittest discover -s tools/bench -p test_sm64_m64.py -v
@@ -1568,17 +1569,23 @@ media, build tools or rendering capability leaves gameplay untested. Report
 the unavailable prerequisite and run the independent checks you can.
 
 **Run offline.** Use a trusted private directory outside all checkouts. The
-example uses a POSIX shell. The Python command also accepts direct paths.
-Use a fresh output name each time.
+examples use a POSIX shell. The Python command also accepts direct paths.
+Use a fresh output name each time. Both checks use cold boots, 4 MiB,
+erased EEPROM, port one only and no accessories.
 
 ```sh
 umask 077
 work=$(mktemp -d)
+```
+
+Choose the opening below or go straight to [castle movement](#check-castle-movement).
+
+```sh
 python3 -I -B tools/bench/sm64_m64.py "$TAS_MOVIE" --run "$TAS_EXE" "$TAS_ROM" "$work/base"
 ```
 
-Three cold processes run 1,280 requests each with a 240-second deadline per
-process, 4 MiB, erased EEPROM, port one only and no accessories. The two
+Three processes run 1,280 requests each with a 240-second deadline per
+process. The two
 [read-indexed scripts](../../docs/TESTING.md#headless-cartridge-field-runs)
 differ only at Start (zero-based sample 117). Both retain A at 135. Every
 reply must match the corresponding sample in order. Earlier observations and
@@ -1589,8 +1596,40 @@ the title with Press Start. A blank, unclear or equally advanced control
 cannot qualify the route. Inspect logs, audio completeness and unfinished
 save activity separately.
 
+#### Check castle movement
+
+Use the same preparation and a fresh private output directory. Skip the
+opening run. The following command replays the [archived stick movement and
+centered control](https://github.com/boburning/pinch64/issues/38#issuecomment-7825500958)
+and repeats each in a new process.
+
+```sh
+python3 -I -B tools/bench/sm64_m64.py "$TAS_MOVIE" --run "$TAS_EXE" "$TAS_ROM" "$work/castle" --castle
+```
+
+Allow about seven minutes total on a shared WSL2 llvmpipe host. Each process
+gets 3,840 requests and a 480-second deadline. Sample and request indices
+start at zero. The control centers both axes from sample 1,611 onward,
+keeping every button. Each case must deliver 1,774 samples in order,
+counting both replies to a double read. Earlier fields must agree and the
+first different reply must occur at request 3,514 at the same guest tick.
+The first changed scanout must be at 3,584. Later poll times can differ
+between cases. Each repeat must match every field of its own case.
+
+**Inspect all four final images privately.** In `positive.ppm` and `repeat.ppm`
+look for Mario airborne against the castle façade above the entrance.
+In `control.ppm` and `control-repeat.ppm` he should be standing on the starting
+path near the lawn and sign. The helper checks the final renderer capture
+and RGB digest. It cannot identify the scene. Unclear images or the same
+progress in both cases leave movement unqualified. This check stops short
+of establishing door entry.
+
+#### Compare a frozen run
+
 For a candidate with the same configuration and renderer, use the same helper
-and recording, passing the new executable and a new destination.
+and recording, passing the new executable and a new destination. For castle
+movement keep `--castle` and use `--baseline "$work/castle"`. For the opening
+use the following command.
 
 ```sh
 python3 -I -B tools/bench/sm64_m64.py "$TAS_MOVIE" --run "$candidate" "$TAS_ROM" "$work/candidate" --baseline "$work/base"

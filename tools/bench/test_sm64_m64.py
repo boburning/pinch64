@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Independent vectors for the optional opening probe. No game or movie needed."""
+"""Independent vectors for the optional SM64 checks. No game or movie needed."""
 from copy import deepcopy
 import hashlib
 import importlib.util
@@ -223,3 +223,126 @@ class OpeningTest(unittest.TestCase):
         negative["fields"][117]["polls"][0]["bytes"] = list(START)
         with self.assertRaisesRegex(ValueError, "request 117: controller"):
             self.check(report(SCRIPT), negative)
+
+
+class CastleTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.rom = self.root / "game"
+        self.rom.write_bytes(b"test")
+        game = patch.object(probe, "GAME", sha(b"test"))
+        game.start()
+        self.addCleanup(game.stop)
+        self.samples = [ZERO] * 2048
+        self.samples[117] = START
+        self.samples[135] = b"\x80\0\0\0"
+        self.samples[1610:1613] = [b"\0\0\x01\x02", b"\x80\x01\x80\x7f", b"\x10\x02\x7f\xff"]
+        self.samples[-1] = b"\x40\0\xfe\xfe"
+        self.control = self.samples.copy()
+        self.control[1611:1613] = [b"\x80\x01\0\0", b"\x10\x02\0\0"]
+        self.control[-1] = b"\x40\0\0\0"
+
+    def simulate(self, command, *, stdout, stderr, timeout):
+        self.assertEqual(command[command.index("--fields") + 1], "3840")
+        script = command[command.index("--poll-input") + 1]
+        image = command[command.index("--scanout") + 1]
+        centered = image.stem in ("control", "control-repeat")
+        words = self.control if centered else self.samples
+        change = ("1611 0x8001 0 0\n1612 0x1002 0 0\n" if centered else
+                  "1611 0x8001 -128 127\n1612 0x1002 127 -1\n")
+        tail = "0 0" if centered else "-2 -2"
+        expected = (f"poll-input-v1\nprogram {sha(b'test')}\nstart boot\n"
+                    "117 0x1000 0 0\n118 0x0000 0 0\n135 0x8000 0 0\n136 0x0000 0 0\n"
+                    f"1610 0x0000 1 2\n{change}1613 0x0000 0 0\n2047 0x4000 {tail}\nend 2048\n")
+        self.assertEqual(script.read_bytes(), expected.encode())
+        # One double, then 1,609 singles. Hold the next offer through
+        # request 3,514, then read every other request for 163 reads.
+        offered = words[:1] + words[2:1611] + [words[1611]] * 1905
+        offered += [word for word in words[1612:1774] for _ in range(2)] + [words[1774]]
+        run = report()
+        run.update(requested_fields=3840, fields=[], scanout_written=True,
+                   input=dict(source="poll_script", consumed=1774, error=None,
+                              script_sha256=sha(script.read_bytes())),
+                   input_sha256=sha(b"".join(b"\x01" + w + bytes(15) for w in offered)))
+        for i, word in enumerate(offered):
+            end = (i + 1) * 10
+            poll = None
+            if i < 1610 or (i >= 3514 and i % 2 == 0):
+                tick = end - int(centered and i > 3514)
+                poll = dict(count=1, bytes=list(word), guest_ticks=tick)
+                if i == 0:
+                    poll.update(count=2, first=dict(bytes=list(ZERO), guest_ticks=9))
+            rgb = b"abc" if centered or i < 3584 else b"xyz"
+            shot = dict(capture_stage="renderer_scanout", width=1, height=1, rgb_sha256=sha(rgb))
+            run["fields"].append(dict(index=i + 1, ticks=end, outcome="field",
+                                      polls=[poll, None, None, None], scanout=shot))
+        image.write_bytes(b"P6\n1 1\n255\n" + rgb)
+        self.edit(image.stem, run)
+        stdout.write(json.dumps(run).encode())
+        return SimpleNamespace(returncode=0)
+
+    def trial(self, name, edit=lambda label, run: None, baseline=None):
+        self.edit = edit
+        args = SimpleNamespace(movie=None, run=[self.root / "exe", self.rom, self.root / name],
+                               castle=True, baseline=baseline)
+        with patch.object(probe, "opening", return_value=self.samples), \
+                patch.object(probe.subprocess, "run", self.simulate):
+            return probe.probe(args)
+
+    def test_castle_pair_and_frozen_comparison(self):
+        result = self.trial("base")
+        self.assertEqual(result["result"], "inspect_scenes_privately")
+        self.assertEqual(result["first_changed_scanout"], 3584)
+        runs = result["runs"]
+        for name, words in (("positive", self.samples), ("control", self.control)):
+            repeat = "repeat" if name == "positive" else "control-repeat"
+            for case in (name, repeat):
+                self.assertEqual(runs[case]["stick_request"], 3514)
+                self.assertEqual(runs[case]["received_sha256"], sha(b"".join(words[:1774])))
+        base = self.root / "base"
+        prior = json.loads((base / "control.json").read_bytes())
+        prior["fields"][3516]["polls"][0]["guest_ticks"] -= 1
+        (base / "control.json").write_text(json.dumps(prior))
+        with self.assertRaisesRegex(ValueError, "request 3516: changed polls"):
+            self.trial("candidate", baseline=base)
+
+    def test_incorrect_reply_despite_matching_offers(self):
+        def wrong_button(label, run):
+            if label == "control":
+                run["fields"][3516]["polls"][0]["bytes"][0] = 0
+        with self.assertRaisesRegex(ValueError, "request 3516: .*sample 1612"):
+            self.trial("bad", wrong_button)
+
+    def test_missing_last_neutral_read_with_consistent_position(self):
+        def short(label, run):
+            run["fields"][3838]["polls"][0] = None
+            run["input"]["consumed"] -= 1
+        with self.assertRaisesRegex(ValueError, "expected 1774 reads, observed 1773"):
+            self.trial("short", short)
+
+    def test_changed_timing_scanout_and_control_repeat(self):
+        def shift(label, run):
+            if label == "control":
+                run["fields"][3514]["polls"][0]["guest_ticks"] -= 1
+
+        def early(label, run):
+            if label == "positive":
+                run["fields"][3583]["scanout"]["rgb_sha256"] = sha(b"xyz")
+
+        def missing(label, run):
+            run["fields"][3584]["scanout"] = None
+
+        def late(label, run):
+            run["fields"][3584]["scanout"]["rgb_sha256"] = sha(b"abc")
+
+        def drift(label, run):
+            if label == "control-repeat":
+                run["fields"][3516]["polls"][0]["guest_ticks"] -= 1
+
+        for change, request in ((shift, 3514), (early, 3583), (missing, 3584), (late, 3584),
+                                (drift, 3516)):
+            with self.subTest(change=change.__name__), self.assertRaisesRegex(
+                    ValueError, f"request {request}"):
+                self.trial(change.__name__, change)
