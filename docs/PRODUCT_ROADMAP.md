@@ -313,7 +313,7 @@ host and distribution evidence for their actual use.
 | F. Developer experience | M2/M5 already have headless tests, IS-Viewer, a source-assisted investigation loop and independently authored cases. Adopt a supported homebrew recipe and investigate an existing debugger frontend in M6-22. | Start with one redistributable libdragon fixture and a deterministic headless failure/reproduction. Qualify symbol provenance/overlays and actual CPU debugging semantics before offering a debugger integration. RSP/RDP tooling follows proven demand. |
 | G. Compatibility | M5-02 owns the machine-readable inventory and evidence levels. [#1106](https://github.com/boburning/pinch64/pull/1106) delivered its generated public view. | Keep scenario/build/backend history and published limitations. The [unattended survey](../tools/bench/README.md#survey-a-private-collection) can add title-level records, at Boots at most, for retail images the owner holds. Tie release summaries to their qualified observations and export minimal fields deliberately. A later moderated intake can nominate new cases; user reports carry their own provenance and do not raise evidence levels. |
 | H. Trust | D02/D21, bounded diagnostic cases, dependency policy and private reporting are in place. Extend them through existing owners. | Set bounds before allocation and filesystem authority at open/commit. Verify failed inputs preserve active state and the last durable commit. Use focused format/property tests and optional local fuzzing when input surfaces warrant it. |
-| I. Distribution | M5-05 owns packaging and recovery. Adopt a small canonical release channel and verifiable build identity there. | Qualify a portable Windows package, one Linux package and separate libretro artifact only within the release's tested envelope. Verify updates and rollback/recovery with existing saves. Add channels after support and maintenance evidence, and keep Android qualification independent. |
+| I. Distribution | M5-05 owns packaging, recovery and the approved [Preview/Stable direction](#preview-and-stable-updates). | Qualify a portable Windows package, one Linux package and a separate libretro artifact within their tested envelopes. Stage update discovery and authenticated installation with preserved progress and recoverable failures. Keep Android qualification independent. |
 | J. Integration | M4-09 owns standalone, M4-06 libretro, M5-05 shipped artifact behavior. Adopt a thin documented launch contract, then one M6-24 external pilot. | Validate argument passing, storage ownership, exit/focus return, paths and actionable failures. Publish a small versioned capability result only when a real consumer needs it. |
 | K. Access and localization | M4-09 already owns keyboard, visible focus and legible errors. Adopt a screen-reader/controller acceptance slice within the existing technology evaluation. Stage deeper access and localization in M6-23. | Exercise real assistive technology and device navigation. Keep translated strings, remapping and host presentation outside the guest. A toolkit change needs tested user benefit and lifecycle/dependency cost evidence. |
 | L. Sustainability | Existing shared agent policy, independent review, reproducible toolchain and native evidence rules are strong. Adopt only a small support and release handoff in existing docs. | A second maintainer should be able to rebuild, verify and recover from a release using repository instructions. Keep provider-specific credentials and ordinary workflow knowledge out of personal channels. |
@@ -352,6 +352,30 @@ Keep the compatibility view readable and usable offline. Retain static generatio
 offline play, existing cost/privacy limits and one canonical source for each fact.
 Add structure or services only for a demonstrated need within the project's
 accepted constraints.
+
+### Preview and Stable updates
+
+The owner approved two distribution channels on December 18, 2026. Preview
+offers eligible development or release-candidate builds; Stable offers a
+specifically qualified release with declared support and limitations. Once
+available, Stable is the ordinary download default and Preview is an explicit
+choice. Keep the selected channel separate from the installed build identity.
+
+Use `main` as the normal development integration branch. Create a versioned
+`release/0.x` branch when a candidate needs stabilization or a supported series
+needs maintenance while development continues. Retain it for that series'
+supported life. Qualified tags identify releases; a separate branch is optional
+when a tested `main` revision already suffices. Keep applicable fixes in ongoing
+development and maintained releases.
+
+Players should be able to discover updates, understand the changes and choose
+when to install. Qualify automatic installation and recovery before offering
+installation at the next launch. Preserve ordinary offline play and current
+progress through unavailable updates, channel changes and application rollback.
+Use the existing release record and website channel presentation. The
+[M5-05 delivery stages](IMPLEMENTATION_PLAN.md#release-channels-and-updates)
+own the remaining workflow, authenticity and recovery work; existing preview
+announcement and beta criteria remain in force.
 
 ### Catalog maintenance and modified games
 
