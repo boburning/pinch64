@@ -234,3 +234,26 @@ fn cards_with_saves_import_from_a_four_card_file() {
         ([None; PORTS], Err(ImportError::Invalid))
     );
 }
+
+#[test]
+fn exported_files_take_a_portable_header_name() {
+    let mut image = vec![0; 0x40];
+    image[0x20..0x34].copy_from_slice(b"ZELDA: OCARINA/1   \x00");
+    assert_eq!(export_title(&image), "ZELDA  OCARINA 1");
+    image[0x20..0x34].fill(b' ');
+    assert_eq!(export_title(&image), "game");
+    assert_eq!(export_title(&[]), "game");
+}
+
+/// A Project64 `.eep` can end at `0x200` bytes for a 16 Kbit game, a length
+/// Mupen64Plus writes only for 4 Kbit games.
+#[test]
+fn a_project64_eeprom_at_a_mupen64plus_length_fits_a_16kbit_game() {
+    let game = Game::new("migrate-pj64-16k", 0x20);
+    assert_eq!(game.image.save_board().unwrap().bytes, 0x800);
+    let source = game.source("GAME.eep", &eeprom_record());
+    game.recover(&source, None).unwrap();
+    let mut expected = eeprom_record();
+    expected.resize(0x800, 0xff);
+    assert_eq!(fs::read(&game.paths.data).unwrap(), expected);
+}

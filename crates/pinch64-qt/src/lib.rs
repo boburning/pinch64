@@ -353,6 +353,31 @@ unsafe extern "C" fn pinch_player_copy_saves(
         player.request(Action::CopySaves {
             parent,
             end_after_copy,
+            export: None,
+        })
+    })
+}
+
+/// Export the current saves for `target`: 1 Mupen64Plus, 2 Project64 or
+/// 3 RetroArch.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn pinch_player_export_saves(
+    player: &mut Player,
+    folder: Text,
+    target: u32,
+) -> bool {
+    use pinch64_host::save_migration::Profile;
+    let profile = match target {
+        1 => Profile::Mupen64Plus,
+        2 => Profile::Project64,
+        3 => Profile::Combined,
+        _ => return false,
+    };
+    unsafe { folder.path() }.is_some_and(|parent| {
+        player.request(Action::CopySaves {
+            parent,
+            end_after_copy: false,
+            export: Some(profile),
         })
     })
 }

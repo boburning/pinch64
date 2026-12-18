@@ -190,6 +190,8 @@ public:
     QString recoveryFeedback() const;
     QString copyFeedback() const;
     Q_INVOKABLE bool copySaves(const QUrl &folder, bool endAfterCopy);
+    // Target: 1 Mupen64Plus, 2 Project64, 3 RetroArch.
+    Q_INVOKABLE bool exportSaves(const QUrl &folder, int target);
     bool pakBusy() const;
     QString pakFeedback() const;
     Q_INVOKABLE void changePak(int port, PakChoice choice, int card);

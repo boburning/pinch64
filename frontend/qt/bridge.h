@@ -192,6 +192,7 @@ struct PinchView {
     std::uint32_t recovery;
     std::uint32_t copyNumber;
     bool copyFailed;
+    std::uint32_t copyTarget;
     std::uint64_t fields;
     std::uint64_t guestTicks;
     std::uint32_t picture;
@@ -214,6 +215,7 @@ void pinch_player_pause_on_disconnect(PinchPlayer *, bool enabled);
 void pinch_player_memory_mib(PinchPlayer *, std::uint32_t mib);
 void pinch_player_presence(PinchPlayer *, std::size_t port, std::uint32_t mode);
 bool pinch_player_copy_saves(PinchPlayer *, PinchText folder, bool endAfterCopy);
+bool pinch_player_export_saves(PinchPlayer *, PinchText folder, std::uint32_t target);
 bool pinch_player_change_pak(PinchPlayer *, std::size_t port, std::uint32_t requested, std::size_t card);
 void pinch_player_pak(PinchPlayer *, std::size_t port, std::uint32_t requested);
 bool pinch_player_gamepad_name(const PinchPlayer *, std::size_t port, void *context, void (*receive)(void *, PinchText));

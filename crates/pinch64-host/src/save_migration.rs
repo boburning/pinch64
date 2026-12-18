@@ -537,5 +537,114 @@ pub fn write_back(
     Ok(copy)
 }
 
+/// New files that `profile` reads, holding `save` (cartridge byte order,
+/// for `board`) and the `paks` by controller port. Media without progress
+/// are erased; a missing Pak is blank, as a new, unformatted card.
+///
+/// | Profile | Files |
+/// | --- | --- |
+/// | Mupen64Plus | the board's `.eep`, `.sra` or `.fla`, and a four-card `.mpk` |
+/// | Project64 | the board's `.eep`, `.sra` or `.fla`, and one `.mpk` per Pak |
+/// | Combined | one `.srm` |
+///
+/// Each file comes with the controller port it belongs to, for Project64
+/// card names. Mupen64Plus has no place for a banked SRAM board.
+pub fn export(
+    profile: Profile,
+    board: Option<&SaveBoard>,
+    save: Option<&[u8]>,
+    paks: &[Option<&[u8; CONTROLLER_PAK_BYTES]>; PAKS],
+) -> Result<Vec<Export>, Mismatch> {
+    let save = save.map(|save| board.ok_or(Mismatch::NoBoard).map(|board| (board, save)));
+    let save = save.transpose()?;
+    let mut files = Vec::new();
+    let mut add = |file, len, port, save: Option<(&SaveBoard, &[u8])>, paks: &[_; PAKS]| {
+        let template = vec![
+            if matches!(file, SourceFile::Paks | SourceFile::Project64Pak) {
+                0
+            } else {
+                ERASED
+            };
+            len
+        ];
+        let (board, save) = save.unzip();
+        let bytes = write_back(file, &template, board, save, paks)?;
+        files.push(Export { file, port, bytes });
+        Ok::<_, Mismatch>(())
+    };
+    let none = [None; PAKS];
+    match profile {
+        Profile::Combined => {
+            let appended = match combined::Layout::for_board(save.map(|(board, _)| board)) {
+                combined::Layout::Appended { len } => len,
+                _ => 0,
+            };
+            let file = SourceFile::Combined { appended };
+            let mut template = vec![ERASED; combined::BYTES + appended];
+            template[combined::PAKS].fill(0);
+            let (board, save) = save.unzip();
+            let bytes = write_back(file, &template, board, save, paks)?;
+            files.push(Export {
+                file,
+                port: None,
+                bytes,
+            });
+        }
+        Profile::Mupen64Plus | Profile::Project64 => {
+            if let Some((board, bytes)) = save {
+                let medium = Medium::of(board.device);
+                let file = match (profile, medium) {
+                    (Profile::Project64, medium) => SourceFile::Project64(medium),
+                    (_, Medium::Eeprom) => SourceFile::Eeprom,
+                    (_, Medium::Sram) if board.bytes == SRAM_32K => SourceFile::Sram,
+                    (_, Medium::Sram) => {
+                        return Err(Mismatch::Size {
+                            source: SRAM_32K,
+                            board: board.bytes,
+                        });
+                    }
+                    (_, Medium::FlashRam) => SourceFile::FlashRam,
+                };
+                add(file, board.bytes, None, Some((board, bytes)), &none)?;
+            }
+            if profile == Profile::Mupen64Plus {
+                if paks.iter().any(Option::is_some) {
+                    add(
+                        SourceFile::Paks,
+                        PAKS * CONTROLLER_PAK_BYTES,
+                        None,
+                        None,
+                        paks,
+                    )?;
+                }
+            } else {
+                for (port, card) in paks.iter().enumerate() {
+                    if let Some(card) = card {
+                        let mut one = [None; PAKS];
+                        one[0] = Some(*card);
+                        add(
+                            SourceFile::Project64Pak,
+                            CONTROLLER_PAK_BYTES,
+                            Some(port),
+                            None,
+                            &one,
+                        )?;
+                    }
+                }
+            }
+        }
+    }
+    Ok(files)
+}
+
+/// One file from [`export`].
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Export {
+    pub file: SourceFile,
+    /// The controller port of a Project64 card.
+    pub port: Option<usize>,
+    pub bytes: Vec<u8>,
+}
+
 #[cfg(test)]
 mod tests;

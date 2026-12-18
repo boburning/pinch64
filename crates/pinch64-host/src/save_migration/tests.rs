@@ -419,3 +419,71 @@ fn a_project64_mpk_holds_one_card() {
         Err(Mismatch::NoPaks)
     );
 }
+
+#[test]
+fn exports_read_back_as_the_same_progress() {
+    let mut save = erased(0x8000);
+    save[..8].copy_from_slice(&RECORD);
+    let card = new_controller_pak(5);
+    let paks = [None, Some(&*card), None, None];
+    for profile in [Profile::Mupen64Plus, Profile::Project64, Profile::Combined] {
+        let files = export(profile, Some(&sram()), Some(&save), &paks).unwrap();
+        let mut cards = Vec::new();
+        let mut saves = Vec::new();
+        for Export { file, port, bytes } in &files {
+            let identified = identify(profile, file.extension(), bytes.len()).unwrap();
+            assert_eq!(identified, *file);
+            if let Ok(found) = cartridge_save(*file, bytes, Some(&sram())) {
+                saves.push(found);
+            }
+            for (index, found) in controller_paks(*file, bytes).into_iter().enumerate() {
+                cards.push((port.unwrap_or(index), found.to_vec()));
+            }
+        }
+        assert_eq!(saves, [save.clone()], "{profile:?}");
+        let with_saves: Vec<_> = cards
+            .iter()
+            .filter(|(_, c)| c.iter().any(|&b| b != 0))
+            .collect();
+        assert_eq!(with_saves, [&(1, card.to_vec())], "{profile:?}");
+    }
+    let files = export(
+        Profile::Mupen64Plus,
+        Some(&sram()),
+        Some(&save),
+        &[None; PAKS],
+    )
+    .unwrap();
+    assert_eq!(files.len(), 1, "no .mpk without a Pak");
+    assert_eq!(files[0].bytes[..8], STORED);
+}
+
+#[test]
+fn a_banked_sram_board_exports_where_its_profile_has_room() {
+    let banked = board(SaveDevice::Sram, 0x1_8000);
+    let mut save = erased(0x1_8000);
+    save[0x1_7ff8..].copy_from_slice(&RECORD);
+    assert_eq!(
+        export(
+            Profile::Mupen64Plus,
+            Some(&banked),
+            Some(&save),
+            &[None; PAKS]
+        ),
+        Err(Mismatch::Size {
+            source: 0x8000,
+            board: 0x1_8000
+        })
+    );
+    for profile in [Profile::Project64, Profile::Combined] {
+        let files = export(profile, Some(&banked), Some(&save), &[None; PAKS]).unwrap();
+        assert_eq!(
+            cartridge_save(files[0].file, &files[0].bytes, Some(&banked)).unwrap(),
+            save
+        );
+    }
+    assert_eq!(
+        export(Profile::Combined, None, Some(&save), &[None; PAKS]),
+        Err(Mismatch::NoBoard)
+    );
+}
