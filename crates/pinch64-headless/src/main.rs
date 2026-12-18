@@ -199,6 +199,11 @@ enum CartridgeAction {
         #[cfg(feature = "native-rsp")]
         #[arg(long)]
         require_rsp_segment: bool,
+        /// Report each request's RSP plan compilations and compile time
+        /// under `fields[].rsp_blocks` in JSON output. Times vary between runs.
+        #[cfg(feature = "native-rsp")]
+        #[arg(long)]
+        rsp_requests: bool,
         /// Render RDP work and scan out each field with paraLLEl-RDP on the
         /// first usable Vulkan device (requires the `rdp` build feature).
         #[arg(long)]
@@ -479,6 +484,8 @@ fn main() -> ExitCode {
                     rsp_block_stats,
                     #[cfg(feature = "native-rsp")]
                     require_rsp_segment,
+                    #[cfg(feature = "native-rsp")]
+                    rsp_requests,
                     render,
                     rdp_draws,
                     replay_trace,
@@ -517,6 +524,8 @@ fn main() -> ExitCode {
                     rsp_block_stats,
                     #[cfg(feature = "native-rsp")]
                     require_rsp_segment,
+                    #[cfg(feature = "native-rsp")]
+                    rsp_requests,
                     render,
                     rdp_draws,
                     replay_trace,

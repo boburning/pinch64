@@ -86,6 +86,8 @@ pub struct RunOptions<'a> {
     pub rsp_block_stats: bool,
     #[cfg(feature = "native-rsp")]
     pub require_rsp_segment: bool,
+    #[cfg(feature = "native-rsp")]
+    pub rsp_requests: bool,
     pub render: bool,
     pub rdp_draws: bool,
     pub replay_trace: bool,
@@ -187,6 +189,9 @@ struct FieldRecord {
     replay_trace: Option<String>,
     #[cfg(feature = "native-cpu")]
     native: Option<NativeRequest>,
+    /// RSP plans compiled and compile time during the request.
+    #[cfg(feature = "native-rsp")]
+    rsp: Option<(u64, u64)>,
 }
 
 /// Native CPU work during one request, the change in the engine's counters.
@@ -266,6 +271,13 @@ impl FieldRecord {
         #[cfg(feature = "rdp")]
         if let Some(draws) = &self.draws {
             record["rdp_draws"] = draw_report(draws);
+        }
+        #[cfg(feature = "native-rsp")]
+        if let Some((compiled, compilation_ns)) = self.rsp {
+            record["rsp_blocks"] = serde_json::json!({
+                "compiled": compiled,
+                "compilation_ns": compilation_ns,
+            });
         }
         #[cfg(feature = "native-cpu")]
         if let Some(native) = &self.native {
@@ -666,6 +678,10 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
         let observe = options
             .cpu_exceptions
             .then_some(&mut record as &mut dyn FnMut(_));
+        #[cfg(feature = "native-rsp")]
+        let rsp_before = options
+            .rsp_requests
+            .then(|| session.machine().rsp_block_stats());
         #[cfg(feature = "native-cpu")]
         let mut native_request = None;
         #[cfg(feature = "native-cpu")]
@@ -775,6 +791,14 @@ pub fn run(options: &RunOptions) -> Result<ExitCode, String> {
             ai_activity,
             #[cfg(feature = "native-cpu")]
             native: native_request,
+            #[cfg(feature = "native-rsp")]
+            rsp: rsp_before.map(|before| {
+                let after = session.machine().rsp_block_stats();
+                (
+                    after.compiled - before.compiled,
+                    after.compilation_ns - before.compilation_ns,
+                )
+            }),
         });
         motors.sample(&session, index + 1);
         memory_sample = options
