@@ -33,8 +33,8 @@
 //! - not covered.
 //!
 //! A change with no earlier fill of the line since recording began or the
-//! last restore cannot be judged and is counted apart. A version whose
-//! changes were all unjudged is verified by its bytes alone, and is also
+//! last restore cannot be judged and is counted apart. A verified version
+//! with no judged change is verified by its bytes alone, and is also
 //! counted as such. Each change is judged by the version it replaced:
 //! neither guest times, which other input can shift, nor the sequence or
 //! number of changes are compared, so lifetime times are informational.
@@ -527,6 +527,17 @@ mod tests {
         // A change from an unlisted D to A is outside A's lifetimes.
         let from_d = vec![change(1, 4, None), change(2, 1, Some(4))];
         assert_eq!(run(from_d), [0, 0, 1, 1, 0, 1, 0]);
+        // A change to a version the record did not keep as fetched (dropped)
+        // is judged but not counted as a fetched version.
+        let mut record = CodeRecord {
+            lines: vec![line(4)],
+            changes: vec![change(1, 4, None), change(2, 1, Some(4))],
+            ..Default::default()
+        };
+        record.dropped = 1;
+        let report = verify(&path, IMAGE, &record);
+        assert_eq!(report["outside_lifetime"], 0, "{report}");
+        assert_eq!(report["changes_judged"], 1, "{report}");
         std::fs::remove_file(&path).unwrap();
     }
 
