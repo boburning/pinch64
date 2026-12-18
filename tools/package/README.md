@@ -237,10 +237,20 @@ in the save memory the core shares with the frontend. `--boot picture` also
 requires the red picture in the delivered frames. That needs a Vulkan device on
 the host, because without one the core delivers no VI picture.
 
+`check_qt.py PACKAGE` checks a player package for release: its manifest must
+list the license notices and SBOM, with no license text missing, and a Windows
+package must include `bin/vc_redist.x64.exe`. With `--boot`, on Linux in an X
+session with `xwd` and a Vulkan device, it extracts the package and opens the
+`--boot` guest above in the packaged player with a fresh profile. The guest's
+saved word must reach the player's save file, its red picture must cover part
+of the screen, and the player must close cleanly when terminated. Candidate
+and release runs of the Qt workflows run it.
+
 `release.py` plans and assembles the [preview releases](../../docs/DEVELOPMENT.md#preview-releases).
 `release.py plan` chooses the next `v<version>-preview.<n>` tag from the
-remote tags. `release.py assemble` collects the five release assets for one
-commit, writes `SHA256SUMS` and the release notes, and prints the asset names.
+remote tags. `release.py assemble` collects the release assets for one
+commit (both players, both cores, the source archive, both symbols archives
+and the pinned Qt and ICU source archives, whose digests it checks), writes `SHA256SUMS` and the release notes, and prints the asset names.
 
 ### What the libretro command does
 

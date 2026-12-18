@@ -2,6 +2,17 @@ name: Windows Qt player
 
 on:
   workflow_dispatch:
+  # The release workflow builds, checks and keeps a player for one commit.
+  workflow_call:
+    inputs:
+      commit:
+        description: Full commit to build
+        required: true
+        type: string
+      artifact:
+        description: Artifact name for the player and the Qt translations source
+        required: true
+        type: string
   push:
     tags: ["qt-candidate-*"]
   pull_request:
@@ -33,6 +44,7 @@ jobs:
         with:
           persist-credentials: false
           submodules: true
+          ref: ${{ inputs.commit }}
       - name: Install the pinned Rust toolchain
         run: rustup toolchain install --no-self-update
       - name: Fetch locked crates for the source archive
@@ -66,6 +78,8 @@ jobs:
           }
       - name: Build a fresh Windows candidate and verify its archive
         shell: cmd
+        env:
+          COMMIT: ${{ inputs.commit }}
         run: |
           for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSROOT=%%i"
           if not defined VSROOT exit /b 1
@@ -75,7 +89,9 @@ jobs:
           rustc -vV || exit /b 1
           set "CMAKE_BUILD_PARALLEL_LEVEL=3"
           set "CARGO_BUILD_JOBS=3"
-          python -I -B tools/package/qt.py --sdk "%QT_SDK%" --tests --source --qt-sources "%RUNNER_TEMP%\qtsrc" --out "%RUNNER_TEMP%\player" || exit /b 1
+          if not defined COMMIT set "COMMIT=HEAD"
+          python -I -B tools/package/qt.py --sdk "%QT_SDK%" --revision %COMMIT% --tests --source --qt-sources "%RUNNER_TEMP%\qtsrc" --out "%RUNNER_TEMP%\player" || exit /b 1
+          for %%p in ("%RUNNER_TEMP%\player\pinch64-qt-*.zip") do python -I -B tools/package/check_qt.py "%%~p" || exit /b 1
           python -I -c "import sys; t = open(sys.argv[1], encoding='utf-8').read(); print(t[t.index('## qttranslations'):])" "%RUNNER_TEMP%\player\stage\licenses\Qt\NOTICES.md"
       - name: Exercise keyboard, setup and card recovery without a guest GPU
         run: |
@@ -120,3 +136,13 @@ jobs:
           } finally {
             if (!$player.HasExited) { $player.Kill() }
           }
+      - name: Keep the player and the Qt translations source for the release
+        if: inputs.artifact != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ inputs.artifact }}
+          path: |
+            ${{ runner.temp }}/player/pinch64-qt-*.zip
+            ${{ runner.temp }}/qtsrc/qttranslations-everywhere-src-6.12.1.tar.xz
+          if-no-files-found: error
+          retention-days: 7

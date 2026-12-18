@@ -3,10 +3,13 @@ import hashlib
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import release
+
+ORIGINAL = release.qt_source_names
 
 A = "a" * 40
 B = "b" * 40
@@ -68,14 +71,43 @@ class Plan(unittest.TestCase):
                 release.workspace_version(text)
 
 
+QT_SOURCES = {"qtbase-everywhere-src-6.12.1.tar.xz": None, "icu4c-73_2-src.tgz": None}
+
+
+def fake_sources(folder):
+    """Write stand-in Qt and ICU archives and pin their digests."""
+    pinned = {}
+    for name in QT_SOURCES:
+        data = b"upstream " + name.encode()
+        (Path(folder) / name).write_bytes(data)
+        pinned[name] = hashlib.sha256(data).hexdigest()
+    return pinned
+
+
 class Assemble(unittest.TestCase):
+    def setUp(self):
+        self.pinned = {}
+        patcher = mock.patch.object(release, "qt_source_names", lambda: self.pinned)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_the_real_source_pins_come_from_qt_py(self):
+        with mock.patch.object(release, "qt_source_names", ORIGINAL):
+            names = release.qt_source_names()
+        self.assertIn("qttranslations-everywhere-src-6.12.1.tar.xz", names)
+        self.assertIn("icu4c-73_2-src.tgz", names)
+        self.assertEqual(len(names), 5)
+
     def test_assets_come_from_linux_first_with_sums_and_notes(self):
         c12 = A[:12]
         with tempfile.TemporaryDirectory() as temp:
             linux, windows, out = (Path(temp) / name for name in ("linux", "windows", "out"))
             linux.mkdir()
             windows.mkdir()
+            self.pinned = fake_sources(linux)
             for name in release.asset_names(c12):
+                if name in self.pinned:
+                    continue
                 if "windows" not in name:
                     (linux / name).write_bytes(b"linux " + name.encode())
                 if "linux" not in name:
@@ -85,12 +117,23 @@ class Assemble(unittest.TestCase):
             source = f"pinch64-{c12}-source.tar.gz"
             self.assertEqual((out / source).read_bytes(), b"linux " + source.encode())
             sums = (out / "SHA256SUMS").read_text(encoding="utf-8").splitlines()
-            self.assertEqual(len(sums), 5)
+            self.assertEqual(len(sums), 9)
             for line, name in zip(sums, release.asset_names(c12)):
                 self.assertEqual(line, hashlib.sha256((out / name).read_bytes()).hexdigest() + "  " + name)
             text = (out / "NOTES.md").read_text(encoding="utf-8")
             self.assertIn(f"/commit/{A}", text)
             self.assertIn("v0.1.0-preview.1", text)
+
+    def test_a_changed_qt_source_fails(self):
+        c12 = A[:12]
+        with tempfile.TemporaryDirectory() as temp:
+            self.pinned = fake_sources(temp)
+            for name in release.asset_names(c12):
+                if name not in self.pinned:
+                    (Path(temp) / name).write_bytes(b"x")
+            (Path(temp) / "icu4c-73_2-src.tgz").write_bytes(b"changed")
+            with self.assertRaisesRegex(release.Failure, "icu4c-73_2-src.tgz is not the pinned"):
+                release.find_assets(c12, [temp])
 
     def test_a_missing_asset_fails(self):
         with tempfile.TemporaryDirectory() as temp:

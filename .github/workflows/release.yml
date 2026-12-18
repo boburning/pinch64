@@ -169,12 +169,31 @@ jobs:
       commit: ${{ needs.plan.outputs.commit }}
       artifact: release-windows
 
+  qt-linux:
+    name: Qt player for Linux
+    needs: plan
+    if: needs.plan.outputs.build == 'true'
+    uses: ./.github/workflows/qt-player.yml
+    with:
+      commit: ${{ needs.plan.outputs.commit }}
+      artifact: release-qt-linux
+
+  qt-windows:
+    name: Qt player for Windows
+    needs: plan
+    if: needs.plan.outputs.build == 'true'
+    uses: ./.github/workflows/windows-qt.yml
+    with:
+      commit: ${{ needs.plan.outputs.commit }}
+      artifact: release-qt-windows
+
   publish:
     name: Publish the release
-    needs: [plan, linux, windows]
+    needs: [plan, linux, windows, qt-linux, qt-windows]
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 20
     permissions:
+      actions: write
       contents: write
       issues: read
     steps:
@@ -194,7 +213,9 @@ jobs:
         run: |
           set -euo pipefail
           python3 -I -B tools/package/release.py assemble --commit "$COMMIT" --tag "$TAG" \
-            --out "$RUNNER_TEMP/release" "$RUNNER_TEMP/built/release-linux" "$RUNNER_TEMP/built/release-windows" \
+            --out "$RUNNER_TEMP/release" "$RUNNER_TEMP/built/release-linux" "$RUNNER_TEMP/built/release-qt-linux" \
+            "$RUNNER_TEMP/built/release-windows" "$RUNNER_TEMP/built/release-qt-windows/player" \
+            "$RUNNER_TEMP/built/release-qt-windows/qtsrc" \
             > "$RUNNER_TEMP/assets.txt"
           cd "$RUNNER_TEMP/release" && sha256sum -c SHA256SUMS
       - name: Create the tag and the release
@@ -261,3 +282,7 @@ jobs:
             exit 1
           fi
           echo "Published [$TAG](https://github.com/$REPOSITORY/releases/tag/$TAG) from \`$COMMIT\`." >> "$GITHUB_STEP_SUMMARY"
+          # A release made with GITHUB_TOKEN sends no release event, so ask
+          # the site to list the new packages.
+          gh workflow run pages.yml --ref main --repo "$REPOSITORY" \
+            || echo "::warning::Dispatch the Public site workflow on main to list $TAG."
