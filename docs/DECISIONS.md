@@ -48,6 +48,7 @@ result; they are not an obligation to ship every candidate.
 | D29 | Generalized whole-game recompilation, native execution and program understanding | Approved long-term objective; staged implementation | Original ROMs should benefit from increasingly automatic analysis and the best qualified combination of execution strategies, without requiring per-game ports or metadata. Build on shared machine semantics, compilation and knowledge; demonstrate reuse and withheld-case benefit. Complete compiled-only conversion remains unproved and is not a beta gate. [Delivery boundaries](#d29-delivery-boundaries) |
 | D30 | Qualified native specialization and early native-service feasibility | Approved experiments and staged direction; no runtime adoption claimed | M6-02 separates one equivalent routine, an early authored timer/queue/yield/callback experiment and later native-game delivery. Shared-machine classification requires ordinary guest continuation at every exposed boundary with substitutions disabled; otherwise define and qualify a separate runtime contract. [Delivery boundaries](#d30-delivery-boundaries) |
 | D31 | Persistent machine snapshots in the core, bound to one core build | Approved; first use libretro cartridge states ([#13](https://github.com/boburning/pinch64/issues/13)) | The core owns snapshot contents, so it owns their bytes: Serde derives on the snapshot types and Postcard (`alloc` only) encode every field, so new state is persisted without hand-written codecs. The layout follows the Rust types, so a fingerprint of the core sources and features rejects states from any other build instead of claiming cross-version compatibility; this is the stated exception to the explicit-encoding rule in [Architecture](ARCHITECTURE.md). Cartridge, PIF and Game Boy ROMs are named by digest, not copied. Decoding checks parts and sizes against the restoring machine and trusts values inside them to come from this build's encoder. Revisit with a versioned schema when states must survive core updates or come from untrusted peers. |
+| D32 | The first PC beta renders at fixed native 1× without automatic quality | Approved by the owner, December 18, 2026 | Native 1× is the only qualified scale, so Auto has no eligible control. The beta reports the effective setting and when no setting can help ([#1425](https://github.com/boburning/pinch64/pull/1425)). The automatic controller and its Auto versus fixed comparison move to M6-27 ([#1520](https://github.com/boburning/pinch64/issues/1520)). Revisit when a higher scale or live control qualifies. [Boundaries](#d32-delivery-boundaries) |
 
 The project does not commit to shipping Cranelift, LLVM, a custom optimizing
 emitter and copy-and-patch simultaneously. A small direct-emission kernel can
@@ -121,7 +122,7 @@ experiments. See the [ecosystem strategy](ECOSYSTEM.md).
 
 ## D22 delivery boundaries
 
-M0-02 defines the guest/host measurement seam. M3-04/M3-05 and E16 establish available controls, state/history preservation and transition costs; M3-07 measures attributable costs. M4-04 supplies pacing and audio/deadline observations before M4-08 implements the shared policy. M4-05/M4-06 integrate Android/libretro, and M5-04 qualifies sustained behavior.
+M0-02 defines the guest/host measurement seam. M3-04/M3-05 and E16 establish available controls, state/history preservation and transition costs; M3-07 measures attributable costs. M4-04 supplies pacing and audio/deadline observations before the shared policy is implemented. Under D32 the first beta ships without it: M4-08 delivers the fixed native setting and M6-27 implements the policy later. M4-05/M4-06 integrate Android/libretro, and M5-04 qualifies sustained behavior.
 
 Live resolution changes remain conditional on renderer evidence. A fixed-scale or launch-only configuration is a valid baseline. Automatic mode cannot change guest clocks, timing/accuracy, required graphics behavior, or execution runtime. It separates temporary settings and learned hints from manual preferences, respects frontend ownership, and explains insufficient resources. It neither requires optional D21 caching nor adds another renderer/compiler prerequisite.
 
@@ -170,7 +171,7 @@ packages. It does not authorize unbounded resources, speculative abstraction,
 new support promises or perpetual pre-release snapshot compatibility.
 
 M3-07 applies tradeoffs to integrated PC costs; M4-04 chooses sustainable buffering
-and latency margins; M4-08 applies conservative qualified Auto defaults; M5-04
+and latency margins; the first beta renders at fixed native 1× (D32) and M6-27 later applies conservative qualified Auto defaults; M5-04
 qualifies sustained results for the actual release scope. The 40 work-package IDs present when D23 was accepted
 and D21/D22 mechanism ordering were retained. Later Android product qualification
 stays separate. Policy acceptance does not imply implemented capability.
@@ -348,6 +349,20 @@ or uses the separate contract. Broad libultra replacement and task-specific
 graphics/audio substitution in the default machine are not approved by this
 experiment. Each stage ends with executable evidence and an adopt, narrow,
 defer or reject decision; an API stub or architecture diagram cannot close it.
+
+## D32 delivery boundaries
+
+The first PC beta, standalone and libretro, renders at fixed native 1×. It has no Auto quality mode, no
+live or launch-time scale choice and no learned hints. M4-08 ([#14](https://github.com/boburning/pinch64/issues/14))
+meets its beta scope by reporting the effective setting, its reason and the sustained limit when no
+picture setting can help. M5-04 ([#15](https://github.com/boburning/pinch64/issues/15)) qualifies that
+fixed configuration and drops the Auto versus fixed comparison for this release. Libretro keeps
+frontend-owned pacing with no core-owned quality control.
+
+D22 and D23 are unchanged and govern the later controller. M6-27
+([#1520](https://github.com/boburning/pinch64/issues/1520)) owns that controller, its hints and bounds
+and the Auto versus fixed comparison, with no beta gate. A 2× or higher scale is not a beta gate under
+D28. Enabling Auto in a later release restores the matching M5-04 comparison for that release.
 
 ## Graphics portability
 

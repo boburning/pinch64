@@ -227,7 +227,7 @@ paths. Measure each pillar independently.
 | Product pillar | Demonstration |
 | --- | --- |
 | Dependable defaults | Time clean-profile Open to usable output and first control response. Count required choices, restarts and workarounds. The declared default cohort needs zero technical per-title changes. Verify applicable memory, save hardware and per-port accessory defaults, with an intelligible recovery path when media or capabilities are missing. |
-| Intelligent performance | Compare Auto with qualified fixed native settings under actual pacing. Report 1× guest progression, deadline and audio misses, latency, effective quality, transition costs and recovery. Admit a smaller set of controls when a transition cannot preserve the guest contract. |
+| Intelligent performance | For the first beta, qualify fixed native 1× under actual pacing ([D32](DECISIONS.md#d32-delivery-boundaries)). Once a release enables Auto, compare it with qualified fixed native settings under actual pacing. Report 1× guest progression, deadline and audio misses, latency, effective quality, transition costs and recovery. Admit a smaller set of controls when a transition cannot preserve the guest contract. |
 | Modern execution | Run the same workload and observations through reference, IR and actual native execution. Attribute cold cost, coverage, guards/state transfer, fallback, tail stalls, memory and sustained benefit. Measure local preparation before crediting external hints. For D29/D30 expansion, demonstrate shared implementation on withheld workloads, rejected near matches, revision maintenance and feedback in both directions; scope separate-runtime product comparisons explicitly. |
 | Preservation and player progress | Interrupt ordinary save commits and verify the last durable or complete new save. Restore unfinished guest work and compare continuation. For each claimed import, show progress on the exact revision after cold reload, byte-level reversibility where claimed, and original preservation. |
 | Connected N64 ecosystem | Reproduce a hardware or homebrew issue with redistributable inputs and trace the first expected difference. Launch a supported content profile from an external frontend with the same identity/save owner. Count publicly reproducible compatibility observations by scenario and build. |
@@ -296,7 +296,8 @@ presentation and later community intake. Order adoption by evidence and availabl
 maintenance ownership, without bundling these into a new release gate.
 
 **Subsequent enhancements.** Stage richer presentation (M6-20), scoped game
-enhancements and cheats (M6-25), RetroAchievements (M6-26), deterministic
+enhancements and cheats (M6-25), RetroAchievements (M6-26), automatic
+quality (M6-27), deterministic
 user tooling (M6-21) and developer/homebrew workflows (M6-22) independently.
 Run early diagnostic or source-research slices through current owners when they
 help M2/M3. Gate user-facing features on the named restore, device, renderer,
