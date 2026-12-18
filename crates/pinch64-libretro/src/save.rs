@@ -5,19 +5,9 @@
 //!
 //! A frontend can share one save file between N64 cores and load only
 //! the bytes that fit. For compatibility with ordinary cartridge saves,
-//! save memory uses Mupen64Plus-Next's combined layout
-//! (`libretro/libretro_memory.h` at `8623e490`), which ParaLLEl-N64 shares:
-//!
-//! | Offset | Bytes | Contents |
-//! | --- | --- | --- |
-//! | `0x00000` | `0x800` | EEPROM (4 Kbit boards use the first `0x200`), cartridge byte order |
-//! | `0x00800` | `4 × 0x8000` | Controller Paks 1–4 |
-//! | `0x20800` | `0x8000` | 32 KiB SRAM, each 32-bit word byte-reversed |
-//! | `0x28800` | `0x20000` | FlashRAM, each 32-bit word byte-reversed |
-//!
-//! Mupen64Plus addresses SRAM and FlashRAM as host-order words (`^S8`, 3 on
-//! little-endian hosts, `osal/preproc.h`), so its files hold each word's
-//! bytes reversed; EEPROM is copied bytewise. Regions the cartridge does not
+//! save memory uses Mupen64Plus-Next's combined layout, which ParaLLEl-N64
+//! shares (see `pinch64_host::save_migration::combined` for offsets and byte
+//! order). Regions the cartridge does not
 //! use are kept as the frontend loaded them, so another core's data survives.
 //!
 //! The layout always has four Controller Pak regions, so every cartridge has
@@ -38,86 +28,26 @@
 use std::ops::Range;
 
 use pinch64_core::{CONTROLLER_PAK_BYTES, Machine};
+use pinch64_host::save_migration::Medium;
+use pinch64_host::save_migration::combined::{self, pak_region, reverse_words};
 
-const EEPROM: Range<usize> = 0x0_0000..0x0_0800;
-/// Controller Pak 1, the one in controller 1; Paks 2–4 follow it.
-const PAK: Range<usize> = 0x0_0800..0x0_8800;
+pub use combined::Layout;
+
 /// Controller Paks in save memory, one per controller port.
-pub(crate) const PAKS: usize = 4;
-const SRAM: Range<usize> = 0x2_0800..0x2_8800;
-const FLASHRAM: Range<usize> = 0x2_8800..0x4_8800;
-/// Size of the combined layout.
-pub const COMBINED_BYTES: usize = 0x4_8800;
+pub(crate) const PAKS: usize = pinch64_host::save_migration::PAKS;
 
-/// Where a cartridge's save board lives in save memory.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Layout {
-    /// No save board: save memory holds only the Controller Paks.
-    None,
-    /// In the combined layout at `offset`, `len` bytes, words byte-reversed
-    /// when `swapped`.
-    Combined {
-        offset: usize,
-        len: usize,
-        swapped: bool,
-    },
-    /// After the combined layout, for boards it cannot hold.
-    Appended { len: usize },
-}
-
-impl Layout {
-    /// The layout for the machine's declared save board.
-    pub fn of(machine: &Machine) -> Self {
-        if let Some(eeprom) = machine.cartridge_eeprom_bytes() {
-            assert!(eeprom.len() <= EEPROM.len(), "EEPROM is 4 or 16 Kbit");
-            Self::Combined {
-                offset: EEPROM.start,
-                len: eeprom.len(),
-                swapped: false,
-            }
-        } else if let Some(sram) = machine.cartridge_sram_bytes() {
-            if sram.len() == SRAM.len() {
-                Self::Combined {
-                    offset: SRAM.start,
-                    len: SRAM.len(),
-                    swapped: true,
-                }
-            } else {
-                Self::Appended { len: sram.len() }
-            }
-        } else if let Some(flash) = machine.cartridge_flashram() {
-            assert_eq!(flash.len(), FLASHRAM.len());
-            Self::Combined {
-                offset: FLASHRAM.start,
-                len: FLASHRAM.len(),
-                swapped: true,
-            }
-        } else {
-            Self::None
-        }
-    }
-
-    /// Size of save memory.
-    pub fn size(self) -> usize {
-        match self {
-            Self::None | Self::Combined { .. } => COMBINED_BYTES,
-            Self::Appended { len } => COMBINED_BYTES + len,
-        }
-    }
-
-    /// Where the board's bytes sit in save memory, and whether its words are
-    /// byte-reversed there.
-    fn region(self) -> Option<(Range<usize>, bool)> {
-        match self {
-            Self::None => None,
-            Self::Combined {
-                offset,
-                len,
-                swapped,
-            } => Some((offset..offset + len, swapped)),
-            Self::Appended { len } => Some((COMBINED_BYTES..COMBINED_BYTES + len, false)),
-        }
-    }
+/// The layout for the machine's declared save board.
+pub fn layout_of(machine: &Machine) -> Layout {
+    let board = if let Some(eeprom) = machine.cartridge_eeprom_bytes() {
+        Some((Medium::Eeprom, eeprom.len()))
+    } else if let Some(sram) = machine.cartridge_sram_bytes() {
+        Some((Medium::Sram, sram.len()))
+    } else {
+        machine
+            .cartridge_flashram()
+            .map(|flash| (Medium::FlashRam, flash.len()))
+    };
+    Layout::for_medium(board)
 }
 
 /// Frontend-persisted memory with a fixed address until dropped.
@@ -266,20 +196,6 @@ impl SaveMemory {
     }
 }
 
-/// The region of the Controller Pak of controller `port + 1`: Mupen64Plus-Next's
-/// `mempack[4]` array.
-fn pak_region(port: usize) -> Range<usize> {
-    assert!(port < PAKS, "four controller ports");
-    let start = PAK.start + port * PAK.len();
-    start..start + PAK.len()
-}
-
-fn reverse_words(bytes: &mut [u8]) {
-    for word in bytes.as_chunks_mut::<4>().0 {
-        word.reverse();
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -298,7 +214,7 @@ mod tests {
 
     /// Publish the machine's board and return all of save memory.
     fn published(machine: &Machine) -> Vec<u8> {
-        let layout = Layout::of(machine);
+        let layout = layout_of(machine);
         let mut memory = SaveMemory::new(layout);
         let board = machine
             .cartridge_eeprom_bytes()
@@ -357,41 +273,25 @@ mod tests {
         }
     }
 
-    /// The layout's sizes, from the Mupen64Plus-Next header's constants
-    /// (EEPROM_MAX_SIZE 0x800, MEMPAK_SIZE 0x8000, SRAM_SIZE 0x8000,
-    /// FLASHRAM_SIZE 0x20000).
-    #[test]
-    fn regions_follow_the_combined_struct() {
-        assert_eq!(EEPROM.len(), 0x800);
-        assert_eq!(SRAM.start, 0x800 + 4 * 0x8000);
-        assert_eq!(pak_region(0), 0x800..0x8800);
-        assert_eq!(pak_region(3), 0x1_8800..0x2_0800);
-        assert_eq!(pak_region(3).end, SRAM.start);
-        assert_eq!(SRAM.len(), 0x8000);
-        assert_eq!(FLASHRAM.start, SRAM.end);
-        assert_eq!(FLASHRAM.len(), 0x2_0000);
-        assert_eq!(COMBINED_BYTES, FLASHRAM.end);
-    }
-
     #[test]
     fn swapped_regions_store_each_word_reversed_and_keep_the_rest() {
         let layout = Layout::Combined {
-            offset: SRAM.start,
-            len: SRAM.len(),
+            offset: combined::SRAM.start,
+            len: combined::SRAM.len(),
             swapped: true,
         };
         let mut memory = SaveMemory::new(layout);
-        let mut board = vec![0; SRAM.len()];
+        let mut board = vec![0; combined::SRAM.len()];
         board[..8].copy_from_slice(&[0x10, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef]);
         memory.publish(&board);
         // SAFETY: the test reads within the memory's length.
         let all = unsafe { core::slice::from_raw_parts(memory.as_ptr(), memory.len()) };
         assert_eq!(
-            all[SRAM.start..][..8],
+            all[combined::SRAM.start..][..8],
             [0x67, 0x45, 0x23, 0x10, 0xef, 0xcd, 0xab, 0x89]
         );
-        assert!(all[..SRAM.start].iter().all(|&byte| byte == 0xff));
-        assert!(all[SRAM.end..].iter().all(|&byte| byte == 0xff));
+        assert!(all[..combined::SRAM.start].iter().all(|&byte| byte == 0xff));
+        assert!(all[combined::SRAM.end..].iter().all(|&byte| byte == 0xff));
         assert_eq!(memory.board().unwrap(), board);
     }
 }

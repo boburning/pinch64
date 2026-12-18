@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 mod case;
+mod migrate;
 mod result;
 mod run;
 mod sd_card;
@@ -127,6 +128,33 @@ enum CartridgeAction {
     Inspect {
         /// A raw z64, v64 or n64 image.
         image: PathBuf,
+    },
+    /// Preview a save file from another emulator and convert it for Pinch64.
+    ///
+    /// The file is only read. With --image, check that its cartridge save
+    /// fits the image's save board. --save-out and --pak-out write new files
+    /// that `cartridge run` loads with --save and --port-controller-pak.
+    /// Exits 1 if any requested file was not written.
+    MigrateSave {
+        /// The emulator family that wrote the file. Its extension must be
+        /// one that family writes; the length alone is never trusted.
+        #[arg(long, value_enum)]
+        profile: migrate::ProfileArg,
+        /// The other emulator's save file.
+        source: PathBuf,
+        /// The game the save belongs to.
+        #[arg(long, value_name = "IMAGE")]
+        image: Option<PathBuf>,
+        /// Write the cartridge save, converted for the image's board, to
+        /// this new file.
+        #[arg(long, value_name = "FILE", requires = "image")]
+        save_out: Option<PathBuf>,
+        /// Write the Controller Pak of controller PORT to this new file.
+        #[arg(long, value_name = "PORT=FILE", value_parser = run::port_file)]
+        pak_out: Vec<(usize, PathBuf)>,
+        /// Output encoding.
+        #[arg(long, value_enum, default_value_t = Format::Text)]
+        format: Format,
     },
     /// Authenticate and execute a bounded cold IPL3 diagnostic.
     ///
@@ -442,6 +470,21 @@ fn main() -> ExitCode {
                 CartridgeAction::Inspect { image } => {
                     inspect_cartridge(&image).map(|()| ExitCode::SUCCESS)
                 }
+                CartridgeAction::MigrateSave {
+                    profile,
+                    source,
+                    image,
+                    save_out,
+                    pak_out,
+                    format,
+                } => migrate::migrate(&migrate::Request {
+                    profile: profile.into(),
+                    source: &source,
+                    image: image.as_deref(),
+                    save_out: save_out.as_deref(),
+                    pak_out: &pak_out,
+                    format,
+                }),
                 CartridgeAction::Boot {
                     image,
                     instruction_budget,

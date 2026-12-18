@@ -30,6 +30,7 @@ mod pak_space;
 mod ports;
 #[cfg(feature = "rdp")]
 mod render;
+pub mod save_migration;
 pub mod script;
 mod storage;
 

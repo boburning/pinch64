@@ -4827,3 +4827,137 @@ fn a_pak_change_swaps_the_slot_between_requests_and_reports_each_step() {
     );
     assert!(!out.exists());
 }
+
+/// Another emulator's SRAM progress, converted by `cartridge migrate-save`,
+/// continues in a cold run. A little-endian Mupen64Plus host stores SRAM
+/// as host-order words (`mem[(addr + i) ^ 3]`, `mupen64plus-core`
+/// `src/device/cart/sram.c` at `eb403312`), so the cartridge word
+/// `0x00000029` is the file bytes `29 00 00 00`. The combined `.srm` keeps
+/// the same words at `0x20800` (Mupen64Plus-Next `libretro_memory.h`).
+#[test]
+fn migrated_sram_progress_continues_in_a_cold_run() {
+    let scratch = Scratch::new("migrate-sram");
+    let rom = scratch.file("counter.z64", &sram_counter_image());
+    let mut sra = vec![0xff; SRAM_BYTES];
+    sra[..4].copy_from_slice(&[0x29, 0, 0, 0]);
+    let mut srm = vec![0xff; 0x4_8800];
+    srm[0x2_0800..][..SRAM_BYTES].copy_from_slice(&sra);
+    let sources = [
+        ("mupen64plus", scratch.file("Counter.sra", &sra)),
+        ("combined", scratch.file("Counter.srm", &srm)),
+    ];
+    for (profile, source) in sources {
+        let original = std::fs::read(&source).unwrap();
+        let save = scratch.0.join(format!("{profile}.sav"));
+        let output = pinch64(&[
+            "cartridge",
+            "migrate-save",
+            "--profile",
+            profile,
+            "--image",
+            rom.to_str().unwrap(),
+            "--save-out",
+            save.to_str().unwrap(),
+            "--format",
+            "json",
+            source.to_str().unwrap(),
+        ]);
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert!(output.status.success(), "{report}");
+        assert_eq!(report["image"]["board"], "SRAM 32768 bytes");
+        assert_eq!(report["image"]["mismatch"], Value::Null);
+        assert_eq!(report["written"][0]["sha256"], sha256_hex(&sram_with(0x29)));
+        assert_eq!(std::fs::read(&save).unwrap(), sram_with(0x29));
+        assert_eq!(
+            std::fs::read(&source).unwrap(),
+            original,
+            "source untouched"
+        );
+
+        let after = scratch.0.join(format!("{profile}-after.sav"));
+        let (output, run) = run_json(
+            &rom,
+            &[
+                "--fields",
+                "16",
+                "--until-memory",
+                "0xc00:0000002a",
+                "--save",
+                save.to_str().unwrap(),
+                "--save-out",
+                after.to_str().unwrap(),
+            ],
+        );
+        assert!(output.status.success(), "{run}");
+        assert_eq!(run["memory_objective"]["status"], "matched");
+        assert_eq!(std::fs::read(&after).unwrap(), sram_with(0x2a));
+    }
+}
+
+/// Nothing is written for a board the file does not hold, an extension
+/// the profile never writes, or an existing destination.
+#[test]
+fn migrate_save_refuses_mismatches_without_writing() {
+    let scratch = Scratch::new("migrate-refusals");
+    let rom = scratch.file("counter.z64", &sram_counter_image());
+    let eep = scratch.file("Counter.eep", &[0xff; 0x200]);
+    let save = scratch.0.join("out.sav");
+    let migrate = |profile: &str, source: &Path, save: &Path| {
+        pinch64(&[
+            "cartridge",
+            "migrate-save",
+            "--profile",
+            profile,
+            "--image",
+            rom.to_str().unwrap(),
+            "--save-out",
+            save.to_str().unwrap(),
+            source.to_str().unwrap(),
+        ])
+    };
+
+    let output = migrate("mupen64plus", &eep, &save);
+    assert_eq!(output.status.code(), Some(1));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("the file holds EEPROM but the game saves to SRAM"),
+        "{stdout}"
+    );
+    assert!(!save.exists());
+
+    let renamed = scratch.file("Counter.sav", &[0xff; SRAM_BYTES]);
+    let output = migrate("mupen64plus", &renamed, &save);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("not named .sav"));
+    assert!(!save.exists());
+
+    let sra = scratch.file("Counter.sra", &[0xff; SRAM_BYTES]);
+    let existing = scratch.file("existing.sav", b"keep");
+    let output = migrate("mupen64plus", &sra, &existing);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(std::fs::read(&existing).unwrap(), b"keep");
+
+    // Paks need no image. Each one is copied bytewise from its slot.
+    let mut cards = vec![0; 4 * 0x8000];
+    cards[0x8000..0x1_0000].fill(0x5a);
+    let paks = scratch.file("Counter.mpk", &cards);
+    let card = scratch.0.join("card-2.mpk");
+    let output = pinch64(&[
+        "cartridge",
+        "migrate-save",
+        "--profile",
+        "mupen64plus",
+        "--format",
+        "json",
+        "--pak-out",
+        &format!("2={}", card.display()),
+        paks.to_str().unwrap(),
+    ]);
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(output.status.success(), "{report}");
+    assert_eq!(report["controller_paks"].as_array().unwrap().len(), 4);
+    assert_eq!(report["controller_paks"][0]["directory"], "blank");
+    assert_eq!(report["controller_paks"][1]["directory"], "unrecognized");
+    assert_eq!(report["written"][0]["what"], "Controller Pak 2");
+    assert_eq!(std::fs::read(&card).unwrap(), cards[0x8000..0x1_0000]);
+}

@@ -139,6 +139,39 @@ default. `Player default` shows Qt and libretro Auto with no overrides.
 Headless `boot` and `run` still start with 4 MiB unless given
 `--expansion-pak`. Inspection opens no saves and reads no player settings.
 
+## Save files from other emulators
+
+```sh
+cargo run --locked -p pinch64-headless -- cartridge migrate-save \
+  --profile mupen64plus --image game.z64 --save-out game.sav Game.sra
+cargo test --locked -p pinch64-host --lib save_migration
+cargo test --locked -p pinch64-headless --test cartridge_run migrat
+```
+
+[M6-18](https://github.com/boburning/pinch64/issues/418) starts with two
+source profiles, both read from their sources:
+
+- `mupen64plus`: the `.eep`, `.sra`, `.fla` and `.mpk` files of
+  [`mupen64plus-core`](https://github.com/mupen64plus/mupen64plus-core/blob/eb403312affbf1e17ad3338367e9a998b2dc90a0/src/main/main.c#L1118-L1180)
+  and frontends built on it.
+- `combined`: the `.srm` of Mupen64Plus-Next and ParaLLEl-N64, which
+  Pinch64's libretro core also writes.
+
+The player names the profile. The extension must be one that profile
+writes, so a same-length file from another emulator is never guessed.
+The command only reads the source. It previews each medium with its byte
+order and whether it is erased, the directory state of each Controller Pak,
+and uncertainties. With `--image`, it checks the file against the image's
+save board: medium, size and, for a 4 Kbit game in a 16 Kbit `.eep`, an
+erased rest. `--save-out` and `--pak-out PORT=FILE` create new files only.
+`cartridge run` loads them with `--save` and `--port-controller-pak`.
+`pinch64_host::save_migration::write_back` writes progress into a copy of
+the source and returns it unchanged when nothing changed. Mupen64Plus
+stores SRAM and FlashRAM as host-order words. The conversion assumes a
+little-endian host and reports that assumption. Project64 and other
+profiles, and import into the Qt player's profile with save history, are
+later steps.
+
 For a positive check, run the command above on a local copy of
 [`boot/bin/ipl3_compat.z64`](https://github.com/DragonMinded/libdragon/blob/e356bf3f56f7afbf7e5246329562f145965cfdfc/boot/bin/ipl3_compat.z64).
 Its SHA-256 is

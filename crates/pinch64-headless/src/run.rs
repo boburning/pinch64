@@ -19,6 +19,7 @@ mod poll_input;
 mod rsp_spans;
 mod verify;
 pub use paks::PakOptions;
+pub(crate) use paks::port_file;
 mod objective;
 pub use objective::{MemoryObjective, parse_memory_objective};
 
