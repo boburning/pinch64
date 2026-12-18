@@ -2,18 +2,18 @@
 
 #include "player.h"
 
-#include <QDirIterator>
-#include <QMap>
 #include <QAccessible>
 #include <QColor>
 #include <QCryptographicHash>
 #include <QDir>
+#include <QDirIterator>
 #include <QDragEnterEvent>
 #include <QFile>
 #include <QGuiApplication>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QKeyEvent>
+#include <QMap>
 #include <QMimeData>
 #include <QPointer>
 #include <QScopeGuard>
@@ -702,10 +702,17 @@ void Workflow::retryAfterRendererFailure()
         return files;
     };
     PlayerModel player(profile.path(), {});
+    // Commit ordinary progress first, so the failed attempt has a save to keep.
+    player.openGame(game);
+    QTRY_COMPARE_WITH_TIMEOUT(player.picture(), PlayerModel::PictureShown, 15000);
+    player.endSession();
+    QTRY_COMPARE_WITH_TIMEOUT(player.phase(), PlayerModel::Home, 15000);
     const auto before = contents();
+    QVERIFY(std::any_of(before.keyBegin(), before.keyEnd(),
+        [](const QString &name) { return name.startsWith(QStringLiteral("saves/")) && name.endsWith(QStringLiteral(".sav")); }));
     {
         // The Vulkan loader finds no driver, as on a host without one.
-        const QByteArrayList names{"VK_DRIVER_FILES", "VK_ICD_FILENAMES"};
+        const QByteArrayList names{"VK_DRIVER_FILES", "VK_ICD_FILENAMES", "VK_ADD_DRIVER_FILES"};
         QList<QByteArray> previous;
         for (const auto &name : names)
             previous.append(qgetenv(name));
@@ -722,9 +729,16 @@ void Workflow::retryAfterRendererFailure()
             qputenv(name, missing);
         player.openGame(game);
         QTRY_VERIFY_WITH_TIMEOUT(!player.problem().isEmpty(), 15000);
+        // A missing driver is not an Expansion Pak problem, although Auto
+        // installs the optional Pak for this fixture.
+        const auto renderer = QStringLiteral(
+            "Graphics couldn’t start. Check that your graphics driver supports Vulkan, then try again.");
+        QVERIFY2(player.problem() == renderer, qPrintable(player.problem()));
+        // Nothing retries in the background.
+        QTest::qWait(500);
         QCOMPARE(player.phase(), PlayerModel::Home);
-        QVERIFY(player.problem().contains(QStringLiteral("Graphics couldn’t start")));
-        QCOMPARE(player.fields(), 0ull);
+        QCOMPARE(player.pending(), PlayerModel::None);
+        QVERIFY2(player.problem() == renderer, qPrintable(player.problem()));
         // The failed attempt leaves the profile as it was.
         QCOMPARE(contents().keys(), before.keys());
         QCOMPARE(contents(), before);
