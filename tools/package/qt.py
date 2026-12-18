@@ -91,25 +91,37 @@ def export(repo, revision, dest):
 def msvc_redist(environ):
     """The newest Visual C++ redistributable folder with the CRT of the
     developer shell's toolset family, such as Microsoft.VC143.CRT for MSVC
-    14.44. A newer Visual Studio's default redistributable (VCToolsRedistDir)
-    can hold only a later family, so look beside it."""
-    tools = re.fullmatch(r"14\.(\d)\d*\.\d+\\?", environ.get("VCToolsVersion", ""))
+    14.44, and at least the toolset's minor version. A newer Visual Studio's
+    default redistributable (VCToolsRedistDir) can hold only a later family,
+    so look beside it."""
+    tools = re.fullmatch(r"14\.((\d)\d*)\.\d+\\?", environ.get("VCToolsVersion", ""))
     redist = environ.get("VCToolsRedistDir", "").rstrip("\\/")
     if not tools or not redist:
         raise Failure(
-            "VCToolsVersion or VCToolsRedistDir is unset: use a Visual Studio x64 developer"
-            " shell with the MSVC 14.44 tools and the C++ redistributable installed"
+            f"VCToolsVersion ({environ.get('VCToolsVersion')!r}) or VCToolsRedistDir is unset: use"
+            " a Visual Studio x64 developer shell with the MSVC 14.44 tools and the C++"
+            " redistributable installed"
         )
     # MSVC 14.3x and 14.4x share the v143 runtime; 14.5x is v145.
-    family = {"3": "143", "4": "143", "5": "145"}.get(tools.group(1))
+    family = {"3": "143", "4": "143", "5": "145"}.get(tools.group(2))
     if not family:
         raise Failure(f"unknown Visual C++ runtime family for MSVC {environ['VCToolsVersion']}")
     crt = f"x64/Microsoft.VC{family}.CRT"
-    found = [d for d in Path(redist).parent.iterdir() if (d / crt / "vcruntime140.dll").is_file()]
-    version = lambda d: [int(n) for n in re.findall(r"\d+", d.name)]
+    parent = Path(redist).parent
+    found = {}
+    if parent.is_dir():
+        for folder in parent.iterdir():
+            version = re.fullmatch(r"14\.(\d+)\.\d+", folder.name)
+            # The runtime must be at least as new as the toolset's minor version.
+            if version and int(version.group(1)) >= int(tools.group(1)) and (
+                folder / crt / "vcruntime140.dll"
+            ).is_file():
+                found[tuple(int(n) for n in folder.name.split("."))] = folder
     if not found:
-        raise Failure(f"no Visual C++ redistributable with {crt} beside {redist}")
-    return max(found, key=version)
+        raise Failure(
+            f"no Visual C++ redistributable 14.{tools.group(1)} or newer with {crt} beside {redist}"
+        )
+    return found[max(found)]
 
 
 def check_windows_paths(player, roots):
@@ -191,7 +203,9 @@ def build(repo, revision, sdk, work, tests):
         # Visual Studio redistributable CMake would find first on the host.
         # Like the SDK, its location stays out of the recorded options; its
         # version is recorded below.
-        host.append("-DMSVC_REDIST_DIR=" + msvc_redist(os.environ).as_posix())
+        redist = msvc_redist(os.environ)
+        print(f"qt.py: Visual C++ runtime from {redist}", flush=True)
+        host.append("-DMSVC_REDIST_DIR=" + redist.as_posix())
     for cmd in (
         ["cmake", "-S", "frontend/qt", "-B", build_dir, *host, *flags],
         ["cmake", "--build", build_dir],

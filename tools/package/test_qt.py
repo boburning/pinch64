@@ -287,20 +287,22 @@ class Inventory(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             msvc = Path(tmp) / "Redist/MSVC"
             for version, family in (
-                ("14.44.35112", "143"), ("14.40.33807", "143"), ("14.52.37025", "145"), ("v143", None)
+                ("14.44.35112", "143"), ("14.40.33807", "143"), ("14.52.37025", "145"), ("v143", "143")
             ):
-                (msvc / version).mkdir(parents=True)
-                if family:
-                    crt = msvc / version / f"x64/Microsoft.VC{family}.CRT"
-                    crt.mkdir(parents=True)
-                    (crt / "vcruntime140.dll").write_bytes(b"")
-            env = {"VCToolsVersion": "14.44.35207", "VCToolsRedistDir": str(msvc / "14.52.37025") + "\\"}
+                crt = msvc / version / f"x64/Microsoft.VC{family}.CRT"
+                crt.mkdir(parents=True)
+                (crt / "vcruntime140.dll").write_bytes(b"")
+            env = {"VCToolsVersion": "14.44.35207\\", "VCToolsRedistDir": str(msvc / "14.52.37025") + "\\"}
             self.assertEqual(qt.msvc_redist(env), msvc / "14.44.35112")
+            self.assertEqual(qt.msvc_redist({**env, "VCToolsVersion": "14.40.33807"}), msvc / "14.44.35112")
             self.assertEqual(qt.msvc_redist({**env, "VCToolsVersion": "14.52.37013"}), msvc / "14.52.37025")
+            with self.assertRaisesRegex(qt.Failure, "14.45 or newer with x64/Microsoft.VC143.CRT"):
+                qt.msvc_redist({**env, "VCToolsVersion": "14.45.1"})
             elsewhere = Path(tmp) / "Other/MSVC/14.52.37025"
             elsewhere.mkdir(parents=True)
-            with self.assertRaisesRegex(qt.Failure, "Microsoft.VC143.CRT"):
-                qt.msvc_redist({**env, "VCToolsRedistDir": str(elsewhere)})
+            for folder in (elsewhere, Path(tmp) / "Missing/MSVC/14.52.37025"):
+                with self.assertRaisesRegex(qt.Failure, "Microsoft.VC143.CRT"):
+                    qt.msvc_redist({**env, "VCToolsRedistDir": str(folder)})
             with self.assertRaisesRegex(qt.Failure, "MSVC 14.29"):
                 qt.msvc_redist({**env, "VCToolsVersion": "14.29.30133"})
             with self.assertRaisesRegex(qt.Failure, "unset"):
