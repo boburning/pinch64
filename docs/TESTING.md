@@ -732,6 +732,27 @@ cargo run --locked --release -p pinch64-headless -- cartridge boot ROM.z64 \
   --instruction-budget 4000000000 --is-viewer --until-output "Finished in"
 ```
 
+`--symbols ELF` names the final PC, and after a delivered exception the
+exception PC, from a local big-endian MIPS ELF32 such as a libdragon
+build's `build/*.elf`. The report (`symbols` in JSON) gives each address
+with its symbol, offset and status. `verified` means the whole symbol's
+loaded bytes in the ELF equal guest RDRAM at the same KSEG0 or KSEG1
+address, read without a CPU access. Other statuses say why a name is not
+trusted: `memory_differs`, `mapped_address` (a TLB-mapped symbol, not
+checked), `not_loaded`, `outside_ram`, `no_symbol` and `outside_elf32`.
+An unreadable or malformed file is reported as `rejected` with its reason.
+The file never changes execution, the exit status or the state digest.
+Overlays and other code loaded after boot get no lifetime check yet, so a
+`verified` name applies to the bytes present at the stop.
+The [libdragon crash fixture](../crates/pinch64-headless/tests/fixtures/libdragon-crash/README.md)
+is a pinned example. libdragon's own handler, reached in a field run,
+independently names the same function:
+
+```sh
+cargo run --locked --release -p pinch64-headless -- cartridge boot crash.z64 \
+  --instruction-budget 4000000 --symbols crash.elf
+```
+
 `--sd-card FILE` attaches a SummerCart64 board with that raw disk image in
 its SD slot. The file is only read. The report gives the number of sectors
 whose final bytes differ from the mounted image and the SHA-256 of the
@@ -1588,8 +1609,8 @@ baselines. CI runs parser and runner tests without the full ROM walk.
 2. At that boundary, inspect guest registers, memory, event order and actual
    instruction words in the relevant address space. Associate a PC with a symbol
    only after confirming the image and mapping. Match an overlay to its loaded
-   extent and generation. Use `readelf -Ws`, `nm` or `addr2line` on a local
-   matching ELF when available. Keep raw PCs, timing and effects available.
+   extent and generation. Use `cartridge boot --symbols`, `readelf -Ws`,
+   `nm` or `addr2line` on a local matching ELF when available. Keep raw PCs, timing and effects available.
    A nonmatching decompilation or native port can suggest intent. Check the
    original instructions and bus effects before using it to explain the run.
 3. Identify the earliest wrong observation that would change the game path.

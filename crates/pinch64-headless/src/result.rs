@@ -230,6 +230,24 @@ pub fn classify_exit(exit: ExecutionExit) -> Outcome {
     }
 }
 
+/// Whether COP0 took an exception at this stop, so EPC names its cause.
+pub(crate) fn delivered_exception(exit: ExecutionExit) -> bool {
+    matches!(
+        exit,
+        ExecutionExit::AddressErrorDelivered { .. }
+            | ExecutionExit::WatchpointDelivered { .. }
+            | ExecutionExit::ArithmeticOverflowDelivered
+            | ExecutionExit::InterruptDelivered
+            | ExecutionExit::Cop0UnusableDelivered
+            | ExecutionExit::Cop1UnusableDelivered
+            | ExecutionExit::Cop2UnusableDelivered
+            | ExecutionExit::FloatingPointExceptionDelivered
+            | ExecutionExit::TlbFaultDelivered { .. }
+            | ExecutionExit::SoftwareExceptionDelivered { .. }
+            | ExecutionExit::ReservedInstructionDelivered { .. }
+    )
+}
+
 pub(crate) fn stop_reason(exit: ExecutionExit) -> (&'static str, Option<String>) {
     match exit {
         ExecutionExit::EventDue { at } => ("event_due", Some(format!("at retired {}", at.ticks()))),
