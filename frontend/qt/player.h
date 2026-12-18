@@ -87,6 +87,7 @@ class PlayerModel final : public QObject {
     Q_PROPERTY(bool speedLimited READ speedLimited NOTIFY statusChanged)
     Q_PROPERTY(qulonglong fields READ fields NOTIFY progressChanged)
     Q_PROPERTY(qulonglong guestTicks READ guestTicks NOTIFY progressChanged)
+    Q_PROPERTY(Picture picture READ picture NOTIFY progressChanged)
     Q_PROPERTY(QUrl lightWordmark READ lightWordmark CONSTANT)
     Q_PROPERTY(QUrl darkWordmark READ darkWordmark CONSTANT)
     Q_PROPERTY(QUrl mascot READ mascot CONSTANT)
@@ -110,6 +111,9 @@ public:
     enum StateResult { Idle, Captured, Loaded, CaptureUnavailable, SavePending, ProtectProgress, LoadFailed,
                        RecoverRenderer, Recovered, ProtectControllerPak, DifferentPaks, Restarted, RestartFailed };
     Q_ENUM(StateResult)
+    // Whether the current run has started a VI field (crates/pinch64-qt/src/player.rs).
+    enum Picture { PictureShown, PictureStarting, PictureMissing };
+    Q_ENUM(Picture)
 
     PlayerModel(QString profile, QString brand);
     ~PlayerModel() override;
@@ -203,6 +207,7 @@ public:
     bool speedLimited() const { return m_view.sustainedOverBudget; }
     qulonglong fields() const { return m_view.fields; }
     qulonglong guestTicks() const { return m_view.guestTicks; }
+    Picture picture() const { return static_cast<Picture>(m_view.picture); }
     const QImage &frame() const { return m_frame; }
     QUrl lightWordmark() const;
     QUrl darkWordmark() const;

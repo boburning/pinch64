@@ -250,6 +250,7 @@ private slots:
     void requestInputDigest();
     void windowTransitionsKeepPlay();
     void playPauseAndReturn();
+    void explainMissingPicture();
     void recoverAudioWhilePaused();
     void compactCardConfirmation();
     void compactArchiveChoice();
@@ -674,6 +675,50 @@ void Workflow::declaredExpansionPak()
     QVERIFY(!reopened.expansionConflict());
     reopened.endSession();
     QTRY_COMPARE(reopened.phase(), PlayerModel::Home);
+}
+
+void Workflow::explainMissingPicture()
+{
+    QTemporaryDir profile;
+    QVERIFY(profile.isValid());
+    qputenv("SDL_AUDIO_DRIVER", "disk");
+    qputenv("SDL_AUDIO_DISK_OUTPUT_FILE", QFile::encodeName(profile.filePath(QStringLiteral("audio.raw"))));
+    const auto session = [](PlayerModel &player) {
+        return QJsonDocument::fromJson(player.diagnosticReport(nullptr).toUtf8()).object()
+            .value("session").toObject();
+    };
+    // A game that starts its VI shows a picture well before the bound.
+    {
+        PlayerModel player(profile.path(), {});
+        player.openGame(QUrl::fromLocalFile(QString::fromLocal8Bit(qgetenv("PINCH64_QT_FIXTURE"))));
+        QTRY_COMPARE_WITH_TIMEOUT(player.phase(), PlayerModel::Playing, 15000);
+        QTRY_COMPARE_WITH_TIMEOUT(player.picture(), PlayerModel::PictureShown, 15000);
+        QCOMPARE(session(player).value("first_picture").toString(), QStringLiteral("shown"));
+        player.endSession();
+        QTRY_COMPARE_WITH_TIMEOUT(player.phase(), PlayerModel::Home, 15000);
+    }
+    PlayerModel player(profile.path(), {});
+    player.openGame(QUrl::fromLocalFile(QString::fromLocal8Bit(qgetenv("PINCH64_QT_BLANK_FIXTURE"))));
+    QTRY_COMPARE_WITH_TIMEOUT(player.phase(), PlayerModel::Playing, 15000);
+    QCOMPARE(player.picture(), PlayerModel::PictureStarting);
+    QCOMPARE(session(player).value("first_picture").toString(), QStringLiteral("starting"));
+    // Ten seconds of paced guest time, then the note. The session keeps
+    // running and nothing retries or changes a setting.
+    QTRY_COMPARE_WITH_TIMEOUT(player.picture(), PlayerModel::PictureMissing, 30000);
+    QVERIFY(player.guestTicks() >= 10 * 93'750'000ull);
+    QCOMPARE(player.fields(), 0ull);
+    QCOMPARE(player.phase(), PlayerModel::Playing);
+    QCOMPARE(player.problem(), QString());
+    QCOMPARE(session(player).value("first_picture").toString(), QStringLiteral("missing"));
+    // Pausing keeps the observation; Restart starts a new wait.
+    player.pause();
+    QTRY_COMPARE_WITH_TIMEOUT(player.phase(), PlayerModel::Paused, 15000);
+    QCOMPARE(player.picture(), PlayerModel::PictureMissing);
+    QVERIFY(player.restartGame());
+    QTRY_COMPARE_WITH_TIMEOUT(player.stateResult(), PlayerModel::Restarted, 15000);
+    QCOMPARE(player.picture(), PlayerModel::PictureStarting);
+    player.endSession();
+    QTRY_COMPARE_WITH_TIMEOUT(player.phase(), PlayerModel::Home, 15000);
 }
 
 void Workflow::requestInputDigest()

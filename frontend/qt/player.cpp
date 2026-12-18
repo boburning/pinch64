@@ -332,6 +332,8 @@ QString PlayerModel::diagnosticReport(QQuickWindow *window) const
             {QStringLiteral("limit"), m_view.sustainedOverBudget
                 ? QJsonValue(QStringLiteral("no_picture_setting_helps")) : QJsonValue(QJsonValue::Null)},
         });
+        static constexpr std::array pictures{"shown", "starting", "missing"};
+        session.insert(QStringLiteral("first_picture"), QString::fromLatin1(pictures.at(m_view.picture)));
         session.insert(QStringLiteral("active_paks"), accessories(installedPaks()));
         session.insert(QStringLiteral("expansion_conflict"), expansionConflict());
         session.insert(QStringLiteral("active_memory_mib"), expansionActive() ? 8 : 4);
@@ -1433,7 +1435,8 @@ void PlayerModel::poll(bool serviceIo)
         || m_view.pakResult != old.pakResult
         || m_view.hasState != old.hasState || m_view.stateResult != old.stateResult)
         emit statusChanged();
-    if (m_view.fields != old.fields || m_view.guestTicks != old.guestTicks)
+    if (m_view.fields != old.fields || m_view.guestTicks != old.guestTicks
+        || m_view.picture != old.picture)
         emit progressChanged();
     if (quit) {
         emit quitRequested();
