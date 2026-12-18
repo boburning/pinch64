@@ -879,6 +879,9 @@ fn boot_cartridge(
     let mut native = matches!(engine, BootEngine::Native).then(pinch64_core::NativeCpu::default);
     let mut output = viewer::Transcript::default();
     let mut found_output;
+    // Output is drained and checked where an untraced run's slice ends, so
+    // tracing leaves the stop where it was.
+    let mut check_at = slice;
     // (instructions retired before it, PC) for each traced instruction.
     let mut trace: Vec<(u64, VirtualAddress)> = Vec::new();
     // Always issue one request so that a zero budget still checks the stop PC.
@@ -898,7 +901,7 @@ fn boot_cartridge(
         let request = RunRequest {
             stop_at: limits.stop_at,
             instruction_budget: (limits.instruction_budget - report.retired)
-                .min(slice)
+                .min(check_at - report.retired)
                 .min(step_limit),
             event_at: None,
         };
@@ -921,14 +924,17 @@ fn boot_cartridge(
         }
         report.retired += step.retired;
         report.exit = step.exit;
+        let ended = step.exit != ExecutionExit::BudgetExhausted
+            || report.retired >= limits.instruction_budget;
+        if !ended && report.retired < check_at {
+            continue;
+        }
+        check_at = report.retired.saturating_add(slice);
         found_output = output.append(
             machine.take_is_viewer_output(),
             limits.until_output.as_deref(),
         );
-        if found_output
-            || step.exit != ExecutionExit::BudgetExhausted
-            || report.retired >= limits.instruction_budget
-        {
+        if found_output || ended {
             break;
         }
     }

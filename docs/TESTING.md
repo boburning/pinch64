@@ -767,7 +767,9 @@ untraced run's `retired` shows the instructions that led to its stop.
 Guest time is deterministic, so the rerun reaches the same stop. With
 `--symbols`, each PC is named and checked as above at the stop. Tracing
 steps one instruction at a time and needs `--engine reference`; it leaves
-the PC, retired count, stop and state digest unchanged. On the crash
+the PC, retired count, stop and state digest unchanged. With
+`--until-output`, output is still checked at the untraced run's slice
+boundaries, so the traced run stops where the untraced one did. On the crash
 fixture, the last two traced instructions are the call at `main+0x2c` and
 its delay slot, the caller frame libdragon's own backtrace reports.
 

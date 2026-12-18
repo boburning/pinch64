@@ -265,6 +265,37 @@ fn a_bounded_trace_names_the_call_into_the_fault_and_runs_unchanged() {
         ]
     );
 
+    // With --until-output, output is still checked only where the untraced
+    // run checks it. The marker is printed before the trace starts, and
+    // both runs find it at the fault.
+    let until = |trace: &[&str]| -> Value {
+        let arguments = [
+            &[
+                "cartridge",
+                "boot",
+                "--instruction-budget",
+                "4000000",
+                "--format",
+                "json",
+                "--is-viewer",
+                "--until-output",
+                "P64-CRASH start",
+            ][..],
+            trace,
+            &[rom.to_str().unwrap()][..],
+        ]
+        .concat();
+        serde_json::from_slice(&pinch64(&arguments).stdout).unwrap()
+    };
+    let plain = until(&[]);
+    assert_eq!(plain["is_viewer"]["output_found"], true, "{plain}");
+    let from = (plain["retired"].as_u64().unwrap() - 6).to_string();
+    let traced = until(&["--trace-budget", "8", "--trace-from-retired", &from]);
+    for key in ["pc", "retired", "stop_reason", "state_digest", "is_viewer"] {
+        assert_eq!(traced[key], plain[key], "{key}");
+    }
+    assert_eq!(traced["trace"].as_array().unwrap().len(), 6, "{traced}");
+
     // Tracing needs a positive budget and the reference engine.
     for arguments in [
         &["--trace-from-retired", "5"][..],
