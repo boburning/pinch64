@@ -35,7 +35,7 @@ owns any later Discussions adoption.
 | Change dependencies, fixtures, or generated inputs | [Selection and reuse](DEPENDENCIES.md#agent-workflow), [update triage](DEPENDENCIES.md#triage-and-ownership), [provenance](DEPENDENCIES.md#versions-provenance-and-patches) |
 | Install or evaluate optional local hooks | [Codex and Git hooks](../tools/hooks/README.md) |
 | Use or maintain specialist agent workflows | [Skill boundaries, discovery and maintenance](SKILLS.md) |
-| Revisit measured development and CI costs | [December 13 engineering-efficiency assessment and dispositions](audits/2026-12-13-engineering-efficiency.md) |
+| Revisit measured development and CI costs | [December 13 engineering efficiency](audits/2026-12-13-engineering-efficiency.md), [December 18 runner workflows and remaining checks](audits/2026-12-18-runner-efficiency.md) |
 
 ## Build and verify
 
@@ -43,6 +43,8 @@ owns any later Discussions adoption.
 | --- | --- |
 | Build and run a public diagnostic from a fresh checkout | [Headless smoke test](DEVELOPMENT.md#bootstrap-and-build-inputs), [case guide and negative control](../cases/README.md), [staged M0 cloud proof](DEVELOPMENT.md#m0-proof-from-a-fresh-cloud-checkout) |
 | Reproduce a CPU or cartridge failure | [Test selection](TESTING.md#choose-the-smallest-useful-boundary), [reference stepping and image inspection](REFERENCE_DIAGNOSTICS.md), [cold boot](TESTING.md#cold-cartridge-boot-diagnostic), [nemu64-test](../conformance/nemu64-test/README.md) |
+| Resume a multi-image comparison or conformance walk | [Reuse matched headless comparisons](../tools/bench/README.md#resume-a-headless-comparison), [resume a nemu64-test walk from recorded skips](../conformance/nemu64-test/README.md#outputs-and-resume) |
+| Identify a cartridge or survey compatibility | [Check one image against No-Intro](../tools/bench/README.md#check-one-cartridge-against-no-intro), [survey a private collection](../tools/bench/README.md#survey-a-private-collection), [evidence levels](TESTING.md#compatibility-evidence-levels) |
 | Prove generated CPU code ran | [Public native CPU diagnostic](TESTING.md#opt-in-cranelift-cpu-diagnostic), [ordinary headless fields](TESTING.md#headless-cartridge-field-runs) |
 | Reproduce renderer or desktop behavior | [Vulkan fixtures](DEVELOPMENT.md#parallel-rdp-fixtures), [desktop input scripts](../crates/pinch64-desktop/README.md#automation), [desktop control](../crates/pinch64-desktop/README.md#agent-control) |
 | Check a sampled Start or stick movement against a control | [Optional archived opening and offline setup](../tools/bench/README.md#probe-one-archived-super-mario-64-opening), [castle movement](../tools/bench/README.md#check-castle-movement) and [frozen comparisons](../tools/bench/README.md#compare-a-frozen-run) |
