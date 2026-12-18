@@ -2831,10 +2831,7 @@ pub unsafe extern "C" fn retro_serialize(data: *mut c_void, size: usize) -> bool
 }
 
 /// Only ordinary loads affect the player's pending on-screen warning.
-fn ordinary_state_load() -> bool {
-    let Some(query) = environment() else {
-        return false;
-    };
+fn ordinary_state_load(query: unsafe extern "C" fn(c_uint, *mut c_void) -> bool) -> bool {
     let mut context = sys::retro_savestate_context_RETRO_SAVESTATE_CONTEXT_NORMAL;
     // SAFETY: no locks held. The frontend can write one context
     // for this call. Older frontends may decline the query.
@@ -2877,7 +2874,8 @@ pub unsafe extern "C" fn retro_unserialize(data: *const c_void, size: usize) -> 
     };
     match result {
         Ok((changes, notice_pending)) => {
-            if notice_pending && ordinary_state_load() {
+            // Without an environment the retry has no reported context.
+            if notice_pending && environment().is_none_or(ordinary_state_load) {
                 frontend().state_notice = None;
             }
             // Copied out: no lock is held while the frontend runs it.
@@ -2886,7 +2884,7 @@ pub unsafe extern "C" fn retro_unserialize(data: *const c_void, size: usize) -> 
             true
         }
         Err(error) => {
-            if ordinary_state_load() {
+            if environment().is_some_and(ordinary_state_load) {
                 // A frontend's rewind loads a state before every run
                 // while it is held, as an ordinary load. Report a
                 // refusal it repeats once, not every frame.

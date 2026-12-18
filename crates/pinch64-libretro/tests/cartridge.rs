@@ -2408,6 +2408,16 @@ fn only_an_ordinary_retry_withdraws_a_pending_load_warning() {
         assert!(take_state_notices().is_empty(), "retry {ordinary:?}");
         assert_eq!(core.first_word(), 42);
 
+        // The frontend can also withdraw its environment altogether.
+        assert!(!unserialize(&stale));
+        // SAFETY: this frontend owns the loaded core and its callbacks.
+        unsafe { retro_set_environment(None) };
+        assert!(unserialize(&retry));
+        // SAFETY: reinstall the same callback before the next run.
+        unsafe { retro_set_environment(Some(environment)) };
+        core.run(1);
+        assert!(take_state_notices().is_empty(), "environment handoff");
+
         // Background restores say nothing about the player's last attempt.
         for background in 1..=4 {
             assert!(!unserialize(&stale));
