@@ -7,6 +7,7 @@ mod migrate;
 mod result;
 mod run;
 mod sd_card;
+mod symbols;
 mod viewer;
 
 use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
@@ -212,6 +213,12 @@ enum CartridgeAction {
             conflicts_with = "stop_at"
         )]
         until_output: Option<String>,
+        /// Name the final PC, and the exception PC after a delivered
+        /// exception, from this local big-endian MIPS ELF32. A name is
+        /// verified only when the symbol's bytes match guest RDRAM. A
+        /// missing or rejected file changes neither the run nor its status.
+        #[arg(long, value_name = "ELF")]
+        symbols: Option<PathBuf>,
     },
     /// Boot normally through the host cartridge session and run VI field requests.
     ///
@@ -513,6 +520,7 @@ fn main() -> ExitCode {
                     sd_card,
                     sd_card_out,
                     until_output,
+                    symbols,
                 } => boot_cartridge(
                     &image,
                     BootLimits {
@@ -528,6 +536,7 @@ fn main() -> ExitCode {
                         sd_card,
                         sd_card_out,
                     },
+                    symbols.as_deref(),
                 ),
                 #[cfg(feature = "native-cpu")]
                 CartridgeAction::Run {
@@ -760,7 +769,10 @@ fn boot_cartridge(
     format: Format,
     engine: BootEngine,
     board: BootBoard,
+    symbols: Option<&Path>,
 ) -> Result<ExitCode, String> {
+    // Read before running, so the report states the file the run used.
+    let symbols = symbols.map(symbols::read);
     let BootBoard {
         is_viewer,
         expansion_pak,
@@ -868,6 +880,18 @@ fn boot_cartridge(
     let pc = result::hex64(machine.observe_cpu().pc.0);
     let state_digest = result::lower_hex(&machine.state_digest());
     let (stop_reason, stop_detail) = result::stop_reason(report.exit);
+    let names = symbols.as_ref().map(|symbols| {
+        symbols.as_ref().map(|symbols| {
+            let mut names = vec![("pc", symbols.lookup(&machine, machine.observe_cpu().pc))];
+            if result::delivered_exception(report.exit) {
+                let registers = machine
+                    .exception_registers()
+                    .expect("an exception needs CP0");
+                names.push(("epc", symbols.lookup(&machine, registers.epc)));
+            }
+            (symbols.sha256(), names)
+        })
+    });
     match format {
         Format::Text => {
             println!("Cartridge SHA-256 {cartridge_sha256}");
@@ -878,6 +902,21 @@ fn boot_cartridge(
                 println!("{detail}");
             }
             println!("State digest {state_digest}");
+            match &names {
+                Some(Ok((sha256, names))) => {
+                    println!("Symbols SHA-256 {sha256}");
+                    for (what, name) in names {
+                        println!(
+                            "Symbol {} {} {}",
+                            what.to_uppercase(),
+                            name.address,
+                            name.text()
+                        );
+                    }
+                }
+                Some(Err(why)) => println!("Symbols rejected: {why}"),
+                None => {}
+            }
             if let Some(ir_retired) = ir_retired {
                 println!("Engine integer-ir");
                 println!("IR retired {ir_retired}");
@@ -909,6 +948,16 @@ fn boot_cartridge(
                 "stop_detail": stop_detail,
                 "state_digest": state_digest,
             });
+            match &names {
+                Some(Ok((sha256, names))) => {
+                    json["symbols"] = serde_json::json!({ "sha256": sha256 });
+                    for (what, name) in names {
+                        json["symbols"][*what] = serde_json::to_value(name).expect("serializable");
+                    }
+                }
+                Some(Err(why)) => json["symbols"] = serde_json::json!({ "rejected": why }),
+                None => {}
+            }
             if let Some(ir_retired) = ir_retired {
                 json["execution"] = serde_json::json!({
                     "engine": "integer-ir",

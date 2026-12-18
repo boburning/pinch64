@@ -1,0 +1,119 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The pinned libdragon failure (`tests/fixtures/libdragon-crash`): a store
+//! through a null pointer. libdragon's own exception handler, given a normal
+//! run, names the faulting PC from the symbol table that libdragon builds
+//! into the ROM. That is the independent expectation for `cartridge boot
+//! --symbols`, which stops when the fault is delivered and names the same
+//! PC from the local ELF after checking its bytes in guest RDRAM.
+
+use super::*;
+
+const FIXTURE: &str = "tests/fixtures/libdragon-crash";
+
+fn fixture(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join(FIXTURE)
+        .join(name)
+}
+
+fn boot(symbols: Option<&Path>) -> (Output, Value) {
+    let rom = fixture("crash.z64");
+    let mut arguments = vec![
+        "cartridge",
+        "boot",
+        "--instruction-budget",
+        "4000000",
+        "--format",
+        "json",
+        rom.to_str().unwrap(),
+    ];
+    if let Some(symbols) = symbols {
+        arguments.extend(["--symbols", symbols.to_str().unwrap()]);
+    }
+    let output = pinch64(&arguments);
+    let report = serde_json::from_slice(&output.stdout).unwrap();
+    (output, report)
+}
+
+#[test]
+fn guest_and_host_name_the_same_faulting_function() {
+    // The guest's handler reports the PC and its own symbolized backtrace.
+    let (output, run) = run_json(&fixture("crash.z64"), &["--fields", "10", "--is-viewer"]);
+    assert!(output.status.success(), "{run}");
+    let text = run["is_viewer"]["output"].as_str().unwrap();
+    assert!(
+        text.contains("NULL pointer dereference (write) exception at PC:8000E9C0"),
+        "{text}"
+    );
+    assert!(
+        text.contains("store_result+0x0 (src/crash.c:10) [0x8000e9c0]"),
+        "{text}"
+    );
+
+    let (output, report) = boot(Some(&fixture("crash.elf")));
+    assert_eq!(output.status.code(), Some(1), "{report}");
+    assert_eq!(report["stop_reason"], "tlb_fault_delivered");
+    assert_eq!(report["stop_detail"], "Miss, Store at 0x0000000000000000");
+    assert_eq!(
+        report["symbols"]["epc"],
+        serde_json::json!({
+            "address": "0xFFFFFFFF8000E9C0",
+            "status": "verified",
+            "symbol": "store_result",
+            "offset": 0,
+        })
+    );
+    // The general exception vector has no symbol in this program.
+    assert_eq!(report["symbols"]["pc"]["status"], "no_symbol");
+    assert_eq!(
+        report["symbols"]["sha256"],
+        sha256_hex(&std::fs::read(fixture("crash.elf")).unwrap())
+    );
+}
+
+#[test]
+fn rejected_or_mismatched_symbols_leave_the_run_unchanged() {
+    let (plain_output, plain) = boot(None);
+    assert!(plain.get("symbols").is_none());
+    let same_run = |output: &Output, report: &Value| {
+        assert_eq!(output.status.code(), plain_output.status.code());
+        for key in [
+            "pc",
+            "retired",
+            "stop_reason",
+            "stop_detail",
+            "state_digest",
+        ] {
+            assert_eq!(report[key], plain[key], "{key}");
+        }
+    };
+
+    // The ROM is not an ELF.
+    let (output, report) = boot(Some(&fixture("crash.z64")));
+    same_run(&output, &report);
+    assert!(
+        report["symbols"]["rejected"]
+            .as_str()
+            .unwrap()
+            .ends_with("not an ELF file"),
+        "{report}"
+    );
+
+    // An ELF whose code differs from what the guest loaded names the
+    // function but does not verify it. store_result is at 0x8000E9C0 in
+    // the segment loaded from file offset 0x1400 to 0x80000400.
+    let scratch = Scratch::new("crash-symbols");
+    let mut elf = std::fs::read(fixture("crash.elf")).unwrap();
+    elf[0x1400 + 0xe9c0 - 0x400] ^= 0xff;
+    let edited = scratch.file("edited.elf", &elf);
+    let (output, report) = boot(Some(&edited));
+    same_run(&output, &report);
+    assert_eq!(report["symbols"]["epc"]["symbol"], "store_result");
+    assert_eq!(report["symbols"]["epc"]["status"], "memory_differs");
+
+    // A missing file is reported the same way.
+    let (output, report) = boot(Some(&scratch.0.join("missing.elf")));
+    same_run(&output, &report);
+    assert!(report["symbols"]["rejected"].is_string(), "{report}");
+}

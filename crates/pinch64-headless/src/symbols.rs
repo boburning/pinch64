@@ -1,0 +1,256 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! `--symbols`: name guest addresses from a local big-endian MIPS ELF32.
+//!
+//! A name is reported as verified only when the symbol's loaded bytes in
+//! the ELF equal the bytes in guest RDRAM, read without a CPU access, at the
+//! same unmapped address. Every other case is reported with its reason, and
+//! nothing here changes execution or the run's outcome.
+
+use std::path::Path;
+
+use pinch64_core::{Machine, PhysicalAddress, VirtualAddress};
+
+/// The largest ELF read. libdragon builds with DWARF are a few MiB.
+const MAX_ELF_BYTES: u64 = 256 << 20;
+/// The most bytes compared for one symbol.
+const MAX_COMPARE: u32 = 1 << 20;
+
+const PT_LOAD: u32 = 1;
+const SHT_SYMTAB: u32 = 2;
+const STT_OBJECT: u8 = 1;
+const STT_FUNC: u8 = 2;
+const EM_MIPS: u16 = 8;
+
+struct Symbol {
+    name: String,
+    start: u32,
+    size: u32,
+    function: bool,
+}
+
+struct Segment {
+    start: u32,
+    offset: usize,
+    len: u32,
+}
+
+/// The symbols and loaded segments of one ELF.
+pub struct Symbols {
+    sha256: String,
+    bytes: Vec<u8>,
+    symbols: Vec<Symbol>,
+    segments: Vec<Segment>,
+}
+
+/// What `--symbols` found for one guest address.
+#[derive(serde::Serialize)]
+pub struct Lookup {
+    pub address: String,
+    pub status: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub symbol: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub offset: Option<u32>,
+}
+
+impl Lookup {
+    pub fn text(&self) -> String {
+        match (&self.symbol, self.offset) {
+            (Some(symbol), Some(offset)) => {
+                format!("{symbol}+0x{offset:x} ({})", self.status.replace('_', " "))
+            }
+            _ => self.status.replace('_', " "),
+        }
+    }
+}
+
+/// Read `path`, or say why it cannot name anything.
+pub fn read(path: &Path) -> Result<Symbols, String> {
+    let bytes = crate::case::read_bounded(path, MAX_ELF_BYTES, "symbol file")
+        .map_err(|error| error.to_string())?;
+    let sha256 = pinch64_host::sha256_hex(&bytes);
+    let (symbols, segments) = parse(&bytes).map_err(|why| format!("{}: {why}", path.display()))?;
+    Ok(Symbols {
+        sha256,
+        bytes,
+        symbols,
+        segments,
+    })
+}
+
+impl Symbols {
+    pub fn sha256(&self) -> &str {
+        &self.sha256
+    }
+
+    /// Name `address` and check the named bytes against guest RDRAM.
+    pub fn lookup(&self, machine: &Machine, address: VirtualAddress) -> Lookup {
+        let shown = crate::result::hex64(address.0);
+        let lookup = |status, symbol: Option<&Symbol>, offset| Lookup {
+            address: shown.clone(),
+            status,
+            symbol: symbol.map(|symbol| symbol.name.clone()),
+            offset,
+        };
+        // ELF32 addresses are the low half of a sign-extended guest address.
+        let Ok(low) = i32::try_from(address.0 as i64) else {
+            return lookup("outside_elf32", None, None);
+        };
+        let low = low as u32;
+        let Some(symbol) = self.containing(low) else {
+            return lookup("no_symbol", None, None);
+        };
+        let offset = low - symbol.start;
+        // Only KSEG0 and KSEG1 name RDRAM without the guest's TLB.
+        if !(0x8000_0000..0xc000_0000).contains(&symbol.start) {
+            return lookup("mapped_address", Some(symbol), Some(offset));
+        }
+        let len = symbol.size.min(MAX_COMPARE);
+        let Some(expected) = self.loaded(symbol.start, len) else {
+            return lookup("not_loaded", Some(symbol), Some(offset));
+        };
+        let status = match machine
+            .observe_bytes(PhysicalAddress(symbol.start & 0x1fff_ffff), len as usize)
+        {
+            None => "outside_ram",
+            Some(actual) if actual == expected => "verified",
+            Some(_) => "memory_differs",
+        };
+        lookup(status, Some(symbol), Some(offset))
+    }
+
+    /// The smallest symbol that holds `address`, a function before data.
+    fn containing(&self, address: u32) -> Option<&Symbol> {
+        self.symbols
+            .iter()
+            .filter(|symbol| address.wrapping_sub(symbol.start) < symbol.size)
+            .min_by_key(|symbol| (!symbol.function, symbol.size))
+    }
+
+    /// The file bytes one loaded segment places at `start..start + len`.
+    fn loaded(&self, start: u32, len: u32) -> Option<&[u8]> {
+        let segment = self.segments.iter().find(|segment| {
+            let from = start.wrapping_sub(segment.start);
+            from < segment.len && len <= segment.len - from
+        })?;
+        let from = segment.offset + (start - segment.start) as usize;
+        self.bytes.get(from..from + len as usize)
+    }
+}
+
+/// A big-endian reader that refuses to run past the file.
+struct Elf<'a>(&'a [u8]);
+
+impl Elf<'_> {
+    fn field(&self, at: usize, len: usize) -> Result<u32, &'static str> {
+        let bytes = self
+            .0
+            .get(at..at.checked_add(len).ok_or("truncated")?)
+            .ok_or("truncated")?;
+        Ok(bytes
+            .iter()
+            .fold(0, |value, &byte| value << 8 | u32::from(byte)))
+    }
+
+    fn u8(&self, at: usize) -> Result<u8, &'static str> {
+        Ok(self.field(at, 1)? as u8)
+    }
+
+    fn u16(&self, at: usize) -> Result<u16, &'static str> {
+        Ok(self.field(at, 2)? as u16)
+    }
+
+    fn u32(&self, at: usize) -> Result<u32, &'static str> {
+        self.field(at, 4)
+    }
+
+    fn offset(&self, at: usize) -> Result<usize, &'static str> {
+        Ok(self.u32(at)? as usize)
+    }
+}
+
+/// ELF32, as libdragon and other N64 GCC toolchains link a program.
+fn parse(bytes: &[u8]) -> Result<(Vec<Symbol>, Vec<Segment>), &'static str> {
+    if bytes.get(..4) != Some(b"\x7fELF") {
+        return Err("not an ELF file");
+    }
+    if bytes.get(4) != Some(&1) {
+        return Err("not an ELF32 file");
+    }
+    if bytes.get(5) != Some(&2) {
+        return Err("not big-endian");
+    }
+    let elf = Elf(bytes);
+    if elf.u16(0x12)? != EM_MIPS {
+        return Err("not a MIPS ELF");
+    }
+    let (phoff, shoff) = (elf.offset(0x1c)?, elf.offset(0x20)?);
+    let (phentsize, phnum) = (usize::from(elf.u16(0x2a)?), elf.u16(0x2c)?);
+    let (shentsize, shnum) = (usize::from(elf.u16(0x2e)?), elf.u16(0x30)?);
+
+    let mut segments = Vec::new();
+    for header in (0..usize::from(phnum)).map(|i| phoff + i * phentsize) {
+        if elf.u32(header)? != PT_LOAD {
+            continue;
+        }
+        let (offset, start, len) = (
+            elf.offset(header + 4)?,
+            elf.u32(header + 8)?,
+            elf.u32(header + 0x10)?,
+        );
+        if offset
+            .checked_add(len as usize)
+            .is_none_or(|end| end > bytes.len())
+        {
+            return Err("segment past the end of the file");
+        }
+        segments.push(Segment { start, offset, len });
+    }
+
+    // Section header: type at 4, offset at 0x10, size at 0x14, link at 0x18.
+    let section = |index: usize| -> Result<(u32, usize, usize, u32), &'static str> {
+        let at = shoff + index * shentsize;
+        Ok((
+            elf.u32(at + 4)?,
+            elf.offset(at + 0x10)?,
+            elf.offset(at + 0x14)?,
+            elf.u32(at + 0x18)?,
+        ))
+    };
+    let mut symbols = Vec::new();
+    for index in 0..usize::from(shnum) {
+        let (kind, offset, size, link) = section(index)?;
+        if kind != SHT_SYMTAB {
+            continue;
+        }
+        let (_, names, names_size, _) = section(link as usize)?;
+        let names = bytes
+            .get(names..names.checked_add(names_size).ok_or("truncated")?)
+            .ok_or("string table past the end of the file")?;
+        let end = offset.checked_add(size).ok_or("truncated")?;
+        // Symbol: name at 0, value at 4, size at 8, info at 12, section at 14.
+        for at in (offset..end).step_by(16) {
+            let (name, start, size) = (elf.offset(at)?, elf.u32(at + 4)?, elf.u32(at + 8)?);
+            let (kind, shndx) = (elf.u8(at + 12)? & 0xf, elf.u16(at + 14)?);
+            if shndx == 0 || size == 0 || !matches!(kind, STT_FUNC | STT_OBJECT) {
+                continue;
+            }
+            let name = names.get(name..).unwrap_or_default();
+            let name = &name[..name
+                .iter()
+                .position(|&byte| byte == 0)
+                .unwrap_or(name.len())];
+            symbols.push(Symbol {
+                name: String::from_utf8_lossy(name).into_owned(),
+                start,
+                size,
+                function: kind == STT_FUNC,
+            });
+        }
+    }
+    if symbols.is_empty() {
+        return Err("no sized function or object symbols");
+    }
+    Ok((symbols, segments))
+}

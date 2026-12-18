@@ -1696,6 +1696,9 @@ mod scene;
 #[path = "cartridge_run/homebrew_scene.rs"]
 mod homebrew_scene;
 
+#[path = "cartridge_run/homebrew_crash.rs"]
+mod homebrew_crash;
+
 #[cfg(feature = "rdp")]
 #[path = "cartridge_run/coverage_restore.rs"]
 mod coverage_restore;
