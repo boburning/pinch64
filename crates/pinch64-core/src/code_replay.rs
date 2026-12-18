@@ -22,8 +22,10 @@
 //! image cannot supply). It keeps each SP memory word that a load in the
 //! range reads, once per segment, with its value: the RSP and SP DMA also
 //! write that memory, so these words are inputs like external bytes. It
-//! marks a segment in which the range accesses an SP register or stores to
-//! SP memory, which replay cannot check. A load that waits for SP memory
+//! marks a segment in which the range accesses an SP register, stores to
+//! SP memory or fetches from it, which replay cannot check. A word the RSP
+//! changes while a segment polls it replays with its first value, so it
+//! shows as a mismatch. A load that waits for SP memory
 //! counts as retired when its wait ends, as for the stepped CPU.
 //!
 //! Replay uses a machine with only RDRAM, COP0 and SP memory. KSEG0 starts uncached but

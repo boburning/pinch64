@@ -3454,6 +3454,8 @@ impl Machine {
         {
             if access == Access::Load {
                 self.observe_sp_load(physical, value);
+            } else {
+                self.observe_sp_device_access();
             }
             // Charge the base read only once the port grants the load.
             // Fetches have no measured data-port hold.
@@ -4201,8 +4203,8 @@ impl Machine {
         }
     }
 
-    /// An SP register access or SP local memory store, which code replay
-    /// cannot reproduce.
+    /// An SP register access, SP local memory store or fetch from SP
+    /// memory, which code replay cannot reproduce.
     fn observe_sp_device_access(&mut self) {
         if let Some(capture) = self
             .code_observer
