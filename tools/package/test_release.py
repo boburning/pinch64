@@ -71,7 +71,7 @@ class Plan(unittest.TestCase):
                 release.workspace_version(text)
 
 
-QT_SOURCES = {"qtbase-everywhere-src-6.12.1.tar.xz": None, "icu4c-73_2-src.tgz": None}
+QT_SOURCES = ("qtbase-everywhere-src-6.12.1.tar.xz", "icu4c-73_2-src.tgz")
 
 
 def fake_sources(folder):

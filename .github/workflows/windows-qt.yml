@@ -19,6 +19,8 @@ on:
     paths:
       - ".github/workflows/windows-qt.yml"
       - "tools/package/qt.py"
+      - "tools/package/check_qt.py"
+      - "tools/package/check_libretro.py"
       - "tools/package/libretro.py"
       - "tools/package/package_inputs.py"
       - "tools/package/PLAYER.md"
@@ -136,13 +138,16 @@ jobs:
           } finally {
             if (!$player.HasExited) { $player.Kill() }
           }
+      - name: Collect the player and the Qt translations source
+        if: inputs.artifact != ''
+        run: |
+          $out = New-Item -ItemType Directory "$env:RUNNER_TEMP\release-qt"
+          Copy-Item "$env:RUNNER_TEMP\player\pinch64-qt-*.zip", "$env:RUNNER_TEMP\qtsrc\qttranslations-everywhere-src-6.12.1.tar.xz" $out
       - name: Keep the player and the Qt translations source for the release
         if: inputs.artifact != ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ inputs.artifact }}
-          path: |
-            ${{ runner.temp }}/player/pinch64-qt-*.zip
-            ${{ runner.temp }}/qtsrc/qttranslations-everywhere-src-6.12.1.tar.xz
+          path: ${{ runner.temp }}/release-qt/*
           if-no-files-found: error
           retention-days: 7

@@ -106,6 +106,7 @@ def qt_source_names():
     from qt import ICU_SOURCES, QT_SOURCES
 
     (version, modules), = QT_SOURCES.items()
+    # One pinned Qt version and one ICU release; a second pin must say which ships.
     (icu_name, icu_digest), = ICU_SOURCES.values()
     names = {f"{module}-everywhere-src-{version}.tar.xz": digest for module, digest in modules.items()}
     names[icu_name] = icu_digest
@@ -172,7 +173,8 @@ def notes(tag, commit):
 
 **Verify**
 - Download the files into one folder and run `sha256sum -c SHA256SUMS`.
-- To rebuild from source, follow `SOURCE.md` inside the source archive. It gives the Linux command. For Windows, see [the packaging guide]({REPOSITORY}/blob/{commit}/tools/package/README.md). On the same platform and toolchain the packages are byte-identical.
+- To rebuild a core from source, follow `SOURCE.md` inside the source archive. It gives the Linux command. For Windows, see [the packaging guide]({REPOSITORY}/blob/{commit}/tools/package/README.md). On the same platform and toolchain the core packages are byte-identical. The player packages depend on the Qt SDK and compiler and are not checked for identical rebuilds.
+- To use your own Qt libraries with the player, see "Replace the Qt libraries" in `PLAYER.md` inside the player package.
 
 Release tag: `{tag}`.
 """
@@ -190,7 +192,6 @@ def assemble(commit, tag, out, inputs):
     (out / "SHA256SUMS").write_text(sha256sums(copied), encoding="utf-8", newline="\n")
     (out / "NOTES.md").write_text(notes(tag, commit), encoding="utf-8", newline="\n")
     return copied + [out / "SHA256SUMS"]
-
 
 
 def main():

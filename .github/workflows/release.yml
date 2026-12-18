@@ -1,6 +1,6 @@
 name: Release
 
-# Publishes a preview pre-release of the libretro cores. The nightly run takes
+# Publishes a preview pre-release of the Qt player and the libretro cores. The nightly run takes
 # the next `v<version>-preview.<n>` tag for main when main has a commit that no
 # preview has released yet. A manual run releases main with the next preview
 # number. Pushing a `v*` tag releases that tag's commit under its own name.
@@ -214,8 +214,7 @@ jobs:
           set -euo pipefail
           python3 -I -B tools/package/release.py assemble --commit "$COMMIT" --tag "$TAG" \
             --out "$RUNNER_TEMP/release" "$RUNNER_TEMP/built/release-linux" "$RUNNER_TEMP/built/release-qt-linux" \
-            "$RUNNER_TEMP/built/release-windows" "$RUNNER_TEMP/built/release-qt-windows/player" \
-            "$RUNNER_TEMP/built/release-qt-windows/qtsrc" \
+            "$RUNNER_TEMP/built/release-windows" "$RUNNER_TEMP/built/release-qt-windows" \
             > "$RUNNER_TEMP/assets.txt"
           cd "$RUNNER_TEMP/release" && sha256sum -c SHA256SUMS
       - name: Create the tag and the release

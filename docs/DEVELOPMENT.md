@@ -848,7 +848,11 @@ Rust adapter without the Qt SDK. The [native Qt workflow](../frontend/qt/README.
 uses CMake and the Qt SDK. The separate, optional
 [Qt player workflow](../.github/workflows/qt-player.yml) builds the player with
 CMake and runs its offscreen workflow test when the player or the crates it links
-change. It is not part of `Required`. Treat its failure as a defect in the change
+change. It is not part of `Required`, but the
+[preview release](#preview-releases) calls it and `windows-qt.yml` as release
+gates, so a Qt mirror outage also turns that night's release red. A change to
+`check_qt.py` or `check_libretro.py` needs a dispatched `qt-player.yml` run,
+because only candidate runs boot the player. Treat its failure as a defect in the change
 unless it is diagnosed as an infrastructure fault, such as a Qt mirror outage,
 and record that diagnosis in the PR. It does not replace native Qt evidence.
 CI also reports the effective SDL configuration.
@@ -1236,7 +1240,8 @@ exact commit:
   run again.
 - No open issue carries `release-blocker`. While one does, every nightly fails
   red on purpose.
-- Both packages rebuild byte-identically offline from the source archive.
+- Both core packages rebuild byte-identically offline from the source archive.
+  The player packages are not rebuilt; they depend on the Qt SDK and compiler.
 - Each package holds exactly the files its manifest lists, with matching
   digests. This includes the SBOM and notices, and no license text may be
   missing.
@@ -1247,7 +1252,8 @@ exact commit:
   checks the save only.
 - Each player package passes `qt.py`'s archive check and `check_qt.py`: the
   notices and SBOM are present, no license text is missing, and the Windows
-  player has the runtime installer. The player's workflow tests pass.
+  player has the runtime installer. Linux passes the player's offscreen
+  workflow tests and Windows passes four selected cases.
 - The extracted Linux player opens the same guest with a fresh profile under
   Xvfb. Its save file must hold the saved word, the red picture must be on
   screen, and the player must close cleanly. The Windows player opens and

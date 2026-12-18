@@ -158,18 +158,23 @@ commit. Linux runs the native test offscreen and loads the extracted command
 line with XCB. Windows runs selected UI tests then opens and closes the
 extracted Home window and checks loaded modules.
 
-The jobs log identities. They do not upload binaries or create releases.
-Use the commands above to retain the exact local package for qualification.
-A different digest means the local artifact needs its own evidence. The
-[preview conditions](../../docs/IMPLEMENTATION_PLAN.md#december-15-audit-follow-through)
-and manual publication decision stay with the owner.
+Candidate runs also run `check_qt.py`; Linux boots the public save guest in
+the extracted player. Tag and dispatched runs log identities and upload
+nothing. The [preview release workflow](../../docs/DEVELOPMENT.md#preview-releases)
+calls both workflows for its commit and publishes their packages. Use the
+commands above to retain the exact local package for qualification. A
+different digest means the local artifact needs its own evidence. Labeling a
+release for the site waits for the
+[preview conditions](../../docs/IMPLEMENTATION_PLAN.md#december-15-audit-follow-through).
 
 The package includes Pinch64's license, available Rust and renderer notices,
 SDL, yuv2rgb and HIDAPI texts, and the SDK's Qt component inventories where
 supplied. The component inventories cover more than the deployed files.
-Before any distribution, resolve missing notices, audit the actual Qt plugins,
-ICU and compiler runtimes, prepare library replacement instructions and
-deliver corresponding source for the application and applicable dependencies.
+Preview releases refuse a package with missing license texts, publish the
+corresponding Pinch64, Qt and ICU sources beside it, and ship
+[library replacement instructions](PLAYER.md#replace-the-qt-libraries).
+The deployed Qt plugins, ICU and compiler runtime remain listed in the
+manifest and SBOM for audit.
 See [Qt obligations](../../docs/DEPENDENCIES.md) and
 [the release owner](https://github.com/boburning/pinch64/issues/41).
 

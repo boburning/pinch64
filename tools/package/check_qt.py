@@ -93,14 +93,16 @@ def boot(package, timeout=120):
         )
         try:
             deadline = time.monotonic() + timeout
-            saved = picture = 0.0
+            saved, picture = False, 0.0
             while time.monotonic() < deadline:
                 if player.poll() is not None:
                     raise Failure(f"the player exited early with {player.returncode}")
                 saves = list((profile / "saves").glob("*.sav")) if (profile / "saves").is_dir() else []
-                if saves and saves[0].read_bytes()[:4] == SAVED.to_bytes(4, "big"):
+                if any(save.read_bytes()[:4] == SAVED.to_bytes(4, "big") for save in saves):
                     saved = True
-                    dump = subprocess.run(["xwd", "-root", "-silent"], check=True, capture_output=True).stdout
+                    dump = subprocess.run(
+                        ["xwd", "-root", "-silent"], check=True, capture_output=True, timeout=30
+                    ).stdout
                     picture = xwd_red_fraction(dump)
                     if picture > 0.2:
                         break
