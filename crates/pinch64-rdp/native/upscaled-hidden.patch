@@ -13,7 +13,7 @@
  	bool host_block_probe_capable() const { return renderer.host_block_probe_capable(); }
 --- a/rdp_renderer.cpp
 +++ b/rdp_renderer.cpp
-@@ -2789,6 +2789,28 @@ const Vulkan::Buffer *Renderer::get_upscaled_hidden_rdram_buffer() const
+@@ -2789,6 +2789,30 @@ const Vulkan::Buffer *Renderer::get_upscaled_hidden_rdram_buffer() const
  	return upscaling_multisampled_hidden_rdram.get();
  }
  
@@ -23,8 +23,10 @@
 +		return;
 +	// The pre-pass copies hidden values into the samples only where a color
 +	// or depth word changed, so a host write to hidden RDRAM alone would
-+	// never reach them. Use the renderer's queue, ordered after its work.
-+	auto cmd = device->request_command_buffer(Vulkan::CommandBuffer::Type::AsyncCompute);
++	// never reach them. The caller has waited for the renderer's work.
++	// Submit on the queue of the initial fill of these samples, so the copy
++	// follows it.
++	auto cmd = device->request_command_buffer();
 +	cmd->barrier(VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_MEMORY_WRITE_BIT,
 +	             VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT);
 +	const VkDeviceSize plane = hidden_rdram->get_create_info().size;
