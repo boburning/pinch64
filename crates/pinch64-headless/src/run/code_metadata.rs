@@ -78,18 +78,20 @@ pub(super) fn export(
             "the replay is not clean (dropped entries, mismatches or missing steps)".into(),
         );
     }
-    let (full, partial): (Vec<&pinch64_core::ReplayedLine>, Vec<_>) = replay
+    let (mut full, partial): (Vec<&pinch64_core::ReplayedLine>, Vec<_>) = replay
         .lines
         .iter()
         .partition(|line| line.words_checked == WORDS && line.words_matched == WORDS);
     // The record keeps one entry per bytes and store attribution, so the
-    // same version can appear twice; keep its first fetch.
-    let mut listed = HashSet::new();
-    let mut full: Vec<_> = full
-        .into_iter()
-        .filter(|line| listed.insert((line.physical.0, line.bytes)))
-        .collect();
+    // same version can appear twice; keep its earliest fetch.
     full.sort_by_key(|line| (line.at, line.physical.0));
+    let mut listed = HashSet::new();
+    full.retain(|line| listed.insert((line.physical.0, line.bytes)));
+    let partial: HashSet<_> = partial
+        .iter()
+        .map(|line| (line.physical.0, line.bytes))
+        .filter(|version| !listed.contains(version))
+        .collect();
     let file = File {
         format: FORMAT.into(),
         version: VERSION,
@@ -105,6 +107,9 @@ pub(super) fn export(
             .collect(),
     };
     let text = serde_json::to_string_pretty(&file).expect("serializable");
+    // Two versions of one line first fetched at one time (possible only
+    // across a restore) cannot be listed.
+    validate(&text, image_sha256)?;
     Ok((text, full.len(), partial.len()))
 }
 

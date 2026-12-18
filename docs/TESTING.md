@@ -1035,15 +1035,17 @@ dropped, no mismatch, every step replayed), the fetched line versions whose
 eight words the range wrote and the replay reproduced: physical line,
 SHA-256 of the line and first fetch time, with the image digest and range,
 ordered by first fetch. `code_replay.out` counts the `listed_versions` and
-the `partial_versions` left out. A line the range rewrites with other code
+the distinct `partial_versions` left out. A line the range rewrites with other code
 is listed once per version. The file holds no game bytes but fingerprints
 the image, so keep it private; like `--code-record` it must be a new file,
 created with mode 0600 on Unix. A later run with `--code-record` and
 `--code-verify FILE` checks its distinct fetched line versions against the
-file and reports `code_verify`: `verified` (listed), `changed` (the line is
-listed, but not with these bytes, such as contents before the range wrote
-it), `uncovered`, `reused_lines` (lines with more than one verified
-version) and `record_dropped`. It rejects the whole file, with a `reason`
+file and reports `code_verify`: `status` (`accepted` or `rejected`), the
+file's `listed_versions` and `listed_lines`, the run's `fetched_versions`,
+`verified` (listed), `changed` (the line is listed, but not with these
+bytes, such as contents before the range wrote it), `uncovered`,
+`reused_lines` (lines with more than one verified version) and
+`record_dropped`. It rejects the whole file, with a `reason`
 and exit status 0, when it is absent, unreadable, too large or malformed,
 another format or version, written for another image, has an invalid
 range, or lists a malformed, duplicate or out-of-order version. The listed
