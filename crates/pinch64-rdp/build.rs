@@ -103,6 +103,7 @@ fn main() {
             "native/rdram-readback.patch",
             "native/render-pass-count.patch",
             "native/upscaled-hidden.patch",
+            "native/upscaled-allocation.patch",
         ],
     );
 

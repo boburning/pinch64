@@ -236,10 +236,10 @@ can run independently.
   when comparing cost.
 - Size transfers for actual output dimensions, field handling and pixel format.
   The [synchronous readback limit](../crates/pinch64-rdp/src/lib.rs) is 4 MiB
-  at native scale and grows with the square of the scale. Upstream does not
-  check its scaled buffer allocations, about 48 MiB at 2× with the
-  Expansion Pak. Bound allocation and handle unsupported sizes by
-  returning to a known working configuration. Measure GPU readback, Qt copy
+  at native scale and grows with the square of the scale. The scaled
+  buffers take about 48 MiB at 2× with the Expansion Pak. When one cannot
+  be allocated, [the renderer refuses the device](../crates/pinch64-rdp/native/upscaled-allocation.patch)
+  instead of crashing, and the player starts at 1×. Measure GPU readback, Qt copy
   and upload, memory peaks and slow frames through the [player](#frontend-entry-points)
   with [#10](https://github.com/boburning/pinch64/issues/10).
 

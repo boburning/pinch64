@@ -1,0 +1,26 @@
+--- a/rdp_renderer.cpp
++++ b/rdp_renderer.cpp
+@@ -606,6 +606,8 @@
+ 
+ 	info.size = rdram_size;
+ 	upscaling_reference_rdram = device->create_buffer(info);
++	if (!upscaling_reference_rdram)
++		return false;
+ 	device->set_name(*upscaling_reference_rdram, "reference-rdram");
+ 
+ 	info.size = rdram_size * factor * factor;
+@@ -618,10 +620,14 @@
+ 		info.size += 2 * Limits::MaxWidth * Limits::MaxHeight / 8;
+ 
+ 	upscaling_multisampled_rdram = device->create_buffer(info);
++	if (!upscaling_multisampled_rdram)
++		return false;
+ 	device->set_name(*upscaling_multisampled_rdram, "multisampled-rdram");
+ 
+ 	info.size = hidden_rdram->get_create_info().size * factor * factor;
+ 	upscaling_multisampled_hidden_rdram = device->create_buffer(info);
++	if (!upscaling_multisampled_hidden_rdram)
++		return false;
+ 	device->set_name(*upscaling_multisampled_hidden_rdram, "multisampled-hidden-rdram");
+ 
+ 	{
