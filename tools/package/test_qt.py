@@ -5,8 +5,8 @@ import contextlib
 import hashlib
 import io
 import json
-import re
 import os
+import re
 import subprocess
 import tarfile
 import tempfile

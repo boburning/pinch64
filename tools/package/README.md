@@ -14,7 +14,8 @@ Cargo home and build. Use the open source Qt 6.12.1 SDK for the target
 compiler. The [Linux](../../.github/workflows/qt-player.yml) and
 [Windows](../../.github/workflows/windows-qt.yml) jobs pin their SDK archives
 by SHA-256. On Linux include ICU. Use an x64 Visual Studio Developer prompt
-for Windows with MSVC 14.44 and the Windows SDK.
+for Windows with MSVC 14.44, its C++ redistributable and the Windows SDK; the
+player's Visual C++ runtime DLLs come from `%VCToolsRedistDir%`.
 
 From the checkout with `QtSdk` set to the SDK prefix, run on x86-64 Linux
 
@@ -254,7 +255,8 @@ the host, because without one the core delivers no VI picture.
 
 `check_qt.py PACKAGE` checks a player package for release: its manifest must
 list the license notices and SBOM, with no license text missing, and a Windows
-package must include `vcruntime140.dll` and `msvcp140.dll` beside `pinch64.exe`. With `--boot`, on Linux in an X
+package must include `vcruntime140.dll`, `vcruntime140_1.dll` and
+`msvcp140.dll` beside `pinch64.exe`. With `--boot`, on Linux in an X
 session with `xwd` and a Vulkan device, it extracts the package and opens the
 `--boot` guest above in the packaged player with a fresh profile. The guest's
 saved word must reach the player's save file, its red picture must cover part

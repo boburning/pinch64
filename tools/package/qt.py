@@ -161,14 +161,21 @@ def build(repo, revision, sdk, work, tests):
         # Keep CMake's machine and Release settings when requesting a
         # content-derived PE stamp instead of the time of the final link.
         flags.append("-DCMAKE_EXE_LINKER_FLAGS_INIT=/Brepro")
+    host = [f"-DQt6_ROOT={sdk}"]
+    if WINDOWS:
         # Ship the runtime of the selected toolset, not whichever Visual
-        # Studio redistributable CMake would find first on the host.
+        # Studio redistributable CMake would find first on the host. Like the
+        # SDK, its location stays out of the recorded options; its version
+        # is recorded below.
         redist = os.environ.get("VCToolsRedistDir", "").rstrip("\\/")
         if not redist:
-            raise Failure("run from a Visual Studio developer shell (VCToolsRedistDir is unset)")
-        flags.append("-DMSVC_REDIST_DIR=" + Path(redist).as_posix())
+            raise Failure(
+                "VCToolsRedistDir is unset: use a Visual Studio x64 developer shell"
+                " with the MSVC 14.44 tools and the C++ redistributable installed"
+            )
+        host.append("-DMSVC_REDIST_DIR=" + Path(redist).as_posix())
     for cmd in (
-        ["cmake", "-S", "frontend/qt", "-B", build_dir, f"-DQt6_ROOT={sdk}", *flags],
+        ["cmake", "-S", "frontend/qt", "-B", build_dir, *host, *flags],
         ["cmake", "--build", build_dir],
         ["cmake", "--install", build_dir, "--prefix", stage],
     ):

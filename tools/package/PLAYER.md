@@ -23,8 +23,8 @@ Compatibility, speed and sound depend on the game and computer.
 
 The player keeps saves and settings in your normal application data folder.
 If you started an earlier preview with `--profile`, your saves are in that
-folder: keep starting with the same `--profile` path, as below, or copy that
-folder before you switch. To try a preview without touching your progress,
+folder, and a plain double-click will not show them. Keep starting the player
+from a terminal with the same `--profile` path, as below. To try a preview without touching your progress,
 start it with a separate, writable profile folder and keep using that path:
 
 Windows PowerShell, in the extracted folder
