@@ -210,12 +210,14 @@ Small movements can still round to zero during axis conversion.
 A frontend can announce a successful file read before Pinch64 checks the
 state. On refusal Pinch64 returns false and logs the reason. For normal
 loads and frontends without a state context query, it requests one on-screen
-warning on the next video-enabled run. If several loads fail before that
-run, the warning describes the last ordinary refusal. Save protection
-identifies cartridge or Controller Pak progress, Game Boy progress, or
-the cartridge clock. Other refusals keep a generic warning. The frontend
-controls visibility.
-Reported runahead, rollback and managed loads do not request this warning.
+warning on the next video-enabled run. If you successfully load a state
+before then, the pending warning clears. If several attempts fail, the
+warning describes the last ordinary refusal. Save protection identifies
+cartridge or Controller Pak progress, Game Boy progress, or the cartridge
+clock. Other refusals keep a generic warning. The frontend controls
+visibility.
+Reported runahead, rollback and managed loads neither request nor clear
+this warning.
 RetroArch reports rewind loads as ordinary loads. The same refusal repeated
 before every run, as while rewind is held, warns only once, until a run
 happens without a refusal before it or a load succeeds.

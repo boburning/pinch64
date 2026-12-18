@@ -1389,7 +1389,8 @@ struct Frontend {
     reported_eeprom_busy: bool,
     /// A guest halt was reported; cleared when reset or a state load resumes.
     reported_halt: bool,
-    /// Show only the latest ordinary refusal on the next video-enabled run.
+    /// Show the last ordinary refusal on the next video-enabled run
+    /// unless an ordinary load succeeds first.
     state_notice: Option<&'static CStr>,
     /// The ordinary refusal last reported while a load has been refused
     /// before every run since, as while a frontend's rewind is held against
@@ -2829,6 +2830,20 @@ pub unsafe extern "C" fn retro_serialize(data: *mut c_void, size: usize) -> bool
     false
 }
 
+/// Only ordinary loads affect the player's pending on-screen warning.
+fn ordinary_state_load(query: unsafe extern "C" fn(c_uint, *mut c_void) -> bool) -> bool {
+    let mut context = sys::retro_savestate_context_RETRO_SAVESTATE_CONTEXT_NORMAL;
+    // SAFETY: no locks held. The frontend can write one context
+    // for this call. Older frontends may decline the query.
+    let known = unsafe {
+        query(
+            sys::RETRO_ENVIRONMENT_GET_SAVESTATE_CONTEXT,
+            (&raw mut context).cast(),
+        )
+    };
+    !known || context == sys::retro_savestate_context_RETRO_SAVESTATE_CONTEXT_NORMAL
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn retro_unserialize(data: *const c_void, size: usize) -> bool {
     if data.is_null() {
@@ -2855,39 +2870,30 @@ pub unsafe extern "C" fn retro_unserialize(data: *const c_void, size: usize) -> 
         } else {
             state.refused_since_run = true;
         }
-        result
+        result.map(|changes| (changes, state.state_notice.is_some()))
     };
     match result {
-        Ok(changes) => {
+        Ok((changes, notice_pending)) => {
+            // Without an environment the retry has no reported context.
+            if notice_pending && environment().is_none_or(ordinary_state_load) {
+                frontend().state_notice = None;
+            }
             // Copied out: no lock is held while the frontend runs it.
             let rumble = callbacks().rumble;
             set_rumbles(rumble, changes);
             true
         }
         Err(error) => {
-            let environment = callbacks().environment;
-            if let Some(query) = environment {
-                let mut context = sys::retro_savestate_context_RETRO_SAVESTATE_CONTEXT_NORMAL;
-                // SAFETY: no locks held. The frontend can write one context
-                // for this call. Older frontends may decline the query.
-                let known = unsafe {
-                    query(
-                        sys::RETRO_ENVIRONMENT_GET_SAVESTATE_CONTEXT,
-                        (&raw mut context).cast(),
-                    )
-                };
-                if !known || context == sys::retro_savestate_context_RETRO_SAVESTATE_CONTEXT_NORMAL
-                {
-                    // A frontend's rewind loads a state before every run
-                    // while it is held, as an ordinary load. Report a
-                    // refusal it repeats once, not every frame.
-                    let mut state = frontend();
-                    if state.refusal_streak == Some(error.notice) {
-                        return false;
-                    }
-                    state.refusal_streak = Some(error.notice);
-                    state.state_notice = Some(error.notice);
+            if environment().is_some_and(ordinary_state_load) {
+                // A frontend's rewind loads a state before every run
+                // while it is held, as an ordinary load. Report a
+                // refusal it repeats once, not every frame.
+                let mut state = frontend();
+                if state.refusal_streak == Some(error.notice) {
+                    return false;
                 }
+                state.refusal_streak = Some(error.notice);
+                state.state_notice = Some(error.notice);
             }
             warn_text(&format!(
                 "Pinch64: the state was not loaded: {}\n",
