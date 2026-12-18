@@ -377,22 +377,20 @@ Use the existing release record and website channel presentation. The
 own the remaining workflow, authenticity and recovery work; existing preview
 announcement and beta criteria remain in force.
 
-The December 18 distribution follow-through targets the least repeated player
-work within the [**$0 upfront and recurring budget**](../CONTRIBUTING.md#files-privacy-costs-and-license).
-Qualify portable Windows updating before deciding whether an installer improves
-the default experience. Evaluate one direct Linux format, with AppImage a
-candidate and Flathub Stable a later option. Preserve frontend/distributor
-ownership of libretro updates. Android's baseline is a release-signed direct APK;
-future Apple Silicon macOS delivery uses a no-fee direct app distribution path.
-Paid store enrollment, publisher certificates and notarization are not required.
+Keep delivery within the [**$0 upfront and recurring budget**](../CONTRIBUTING.md#files-privacy-costs-and-license).
+First prove a maintained updater on the existing Windows portable bundle.
+AppImage is the preferred single Linux format for both channels; retain the
+tarball until AppImage qualifies and reuse the updater where it fits. Installers,
+Flatpak and additional formats remain later options with demonstrated demand.
+The [package and updater qualification](IMPLEMENTATION_PLAN.md#package-and-updater-qualification)
+owns the bounded first upgrade proof and expansion of supported upgrade paths.
 
-Keep shared channel, progress and timing policy with the application services;
-delegate installation to a maintained updater or the native package owner.
-Authentication remains required even without a paid publisher certificate.
-Document OS-controlled installation approvals and qualify the actual free route
-before promising quiet updates. The [package and updater qualification](IMPLEMENTATION_PLAN.md#package-and-updater-qualification)
-defines the sequence, bootstrap, upgrade and recovery evidence. Mac feasibility
-and Android product acceptance remain separate from the Windows/Linux beta.
+Keep authenticated updates, normal shutdown, newest progress and recovery as
+requirements. Delegate installation to the maintained updater or native package
+owner; libretro updates remain frontend-owned. Android's later baseline is a
+release-signed direct APK, and Apple Silicon remains a no-fee feasibility track.
+Their product acceptance and OS approval requirements stay separate from the PC
+beta; no extra platform updater or distribution framework is scheduled now.
 
 ### Catalog maintenance and modified games
 
