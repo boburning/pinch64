@@ -73,6 +73,14 @@ Keep explicit diagnostic exports separate from automatic collection. No automati
 telemetry, mandatory account/backend, paid runner, paid capacity, or new recurring
 service is authorized.
 
+The release and distribution budget is **$0 upfront and $0 recurring**. Paid
+developer enrollment, certificates, hosting, updater services, CI capacity and
+required hardware purchases are outside the approved plan. Use existing resources
+and free services within their limits. Free signing or distribution programs are
+conditional opportunities, not assumed release prerequisites. If qualification
+needs unavailable resources, defer the affected scope and retain its acceptance
+requirements. See the [release plan](docs/IMPLEMENTATION_PLAN.md#package-and-updater-qualification).
+
 Original Pinch64 code uses **GPL-3.0-or-later**. By contributing, you confirm the
 right to provide your contribution under that license. Preserve third-party
 licenses and provenance. See [LICENSE](LICENSE), [COPYING.md](COPYING.md), and the

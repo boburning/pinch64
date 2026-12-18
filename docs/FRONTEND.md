@@ -146,6 +146,11 @@ the conditional native-image probe against the CPU-frame baseline.
 | Prepare and deliver Android | [M4-05 / #12](https://github.com/boburning/pinch64/issues/12), with the existing M1/M3 preparation owners. | Investigate the Qt/Rust Android build and storage/lifecycle boundaries early, before extensive Android UI work. Shared QML remains preferred but unverified until exercised. Build/model checks and optional AVD execution retain their evidence limits; missing device/AVD coverage does not gate qualified PC work. Android release acceptance still requires its own actual path. |
 | Deliver and maintain packages | [M5-05 / #41](https://github.com/boburning/pinch64/issues/41), with M5-04 performance evidence. | Extend the early packaging proof into reproducible artifacts, runtime/plugin deployment, notices, deliberate diagnostics and safe upgrade/recovery. Users do not need the development SDK. Keep dependency updates and relevant integration checks reproducible. |
 
+The [package and updater plan](IMPLEMENTATION_PLAN.md#package-and-updater-qualification)
+owns the $0 delivery routes, direct Android APK identity and native installation
+adapters. These reuse the selected frontend and shared Rust services; Android
+storage grants, lifecycle and progress must survive an actual package upgrade.
+
 [M2-07 / #454](https://github.com/boburning/pinch64/issues/454) owns production
 session commands, completion, observations and reproducible failures. The Qt
 journey uses those production operations where available and adds actual UI
