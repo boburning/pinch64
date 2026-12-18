@@ -4023,6 +4023,25 @@
           "evidence": [
             "https://github.com/boburning/pinch64/issues/39#issuecomment-7775388435"
           ]
+        },
+        {
+          "id": "survey-67d85ce25cb5-4c33f9d-8mib",
+          "origin": "project",
+          "tested_at": "2026-12-18",
+          "build": "4c33f9db29309ad86641b38d65696e2332c50ff9",
+          "host": "Intel Xeon @ 2.10GHz, 4 vCPU cloud container, Ubuntu 24.04 x86-64; renderer llvmpipe (LLVM 20.1.2, 256 bits) [10005:0000, type 4], Vulkan 1.4.318, driver llvmpipe (Mesa 25.2.8-0ubuntu0.24.04.5 (LLVM 20.1.2), id 13, version 0x6402008), RDRAM imported",
+          "adapter": "headless rdp",
+          "cpu": "reference",
+          "rdram_mib": 8,
+          "setup": "Cold boot with an erased save. Route varied-pak: Port 1 holds an empty formatted Controller Pak and alternates Start, D-pad, stick, Z, R, L and B presses with A every 30 requests. Other ports empty.",
+          "scenario": "Unattended survey of 3600 field requests. Pass: RDP draws in two of the last 600 requests, or three pictures there without VI gamma dither, and non-zero audio in the second half.",
+          "level": null,
+          "outcome": "failed",
+          "result": "RDP draws in 314 of the last 600 requests and 0 distinct pictures there without VI gamma dither, but all audio in the second half was zero (558 audible requests earlier). Route start-a first ended failed: RDP draws in 243 of the last 600 requests and 0 distinct pictures there without VI gamma dither, but all audio in the second half was zero (0 audible requests earlier).",
+          "limits": "Unattended and unpaced with generic input. Picture correctness, audio quality, speed, controls, saving and gameplay remain unverified. A failure can be a silent screen these routes cannot leave.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7833118868"
+          ]
         }
       ]
     },
@@ -8278,6 +8297,25 @@
           "limits": "Unattended and unpaced with generic input. Picture correctness, audio quality, speed, controls, saving and gameplay remain unverified. A failure can be a silent screen these routes cannot leave.",
           "evidence": [
             "https://github.com/boburning/pinch64/issues/39#issuecomment-7775388435"
+          ]
+        },
+        {
+          "id": "survey-f62aa0a6de87-4c33f9d-8mib",
+          "origin": "project",
+          "tested_at": "2026-12-18",
+          "build": "4c33f9db29309ad86641b38d65696e2332c50ff9",
+          "host": "Intel Xeon @ 2.10GHz, 4 vCPU cloud container, Ubuntu 24.04 x86-64; renderer llvmpipe (LLVM 20.1.2, 256 bits) [10005:0000, type 4], Vulkan 1.4.318, driver llvmpipe (Mesa 25.2.8-0ubuntu0.24.04.5 (LLVM 20.1.2), id 13, version 0x6402008), RDRAM imported",
+          "adapter": "headless rdp",
+          "cpu": "reference",
+          "rdram_mib": 8,
+          "setup": "Cold boot with an erased save. Route varied-pak: Port 1 holds an empty formatted Controller Pak and alternates Start, D-pad, stick, Z, R, L and B presses with A every 30 requests. Other ports empty.",
+          "scenario": "Unattended survey of 3600 field requests. Pass: RDP draws in two of the last 600 requests, or three pictures there without VI gamma dither, and non-zero audio in the second half.",
+          "level": null,
+          "outcome": "failed",
+          "result": "No continued activity: RDP draws in 0 of the last 600 requests and 0 distinct pictures there without VI gamma dither. Route start-a first ended failed: No continued activity: RDP draws in 0 of the last 600 requests and 0 distinct pictures there without VI gamma dither.",
+          "limits": "Unattended and unpaced with generic input. Picture correctness, audio quality, speed, controls, saving and gameplay remain unverified. A failure can be a silent screen these routes cannot leave.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7833118868"
           ]
         }
       ]
@@ -12571,6 +12609,25 @@
           "evidence": [
             "https://github.com/boburning/pinch64/issues/39#issuecomment-7775388435"
           ]
+        },
+        {
+          "id": "survey-d336e2c20edb-4c33f9d-8mib",
+          "origin": "project",
+          "tested_at": "2026-12-18",
+          "build": "4c33f9db29309ad86641b38d65696e2332c50ff9",
+          "host": "Intel Xeon @ 2.10GHz, 4 vCPU cloud container, Ubuntu 24.04 x86-64; renderer llvmpipe (LLVM 20.1.2, 256 bits) [10005:0000, type 4], Vulkan 1.4.318, driver llvmpipe (Mesa 25.2.8-0ubuntu0.24.04.5 (LLVM 20.1.2), id 13, version 0x6402008), RDRAM imported",
+          "adapter": "headless rdp",
+          "cpu": "reference",
+          "rdram_mib": 8,
+          "setup": "Cold boot with an erased save. Route start-a: Port 1 rests, then presses Start every 90 requests and A 45 requests after each Start. No Pak. Other ports empty.",
+          "scenario": "Unattended survey of 3600 field requests. Pass: RDP draws in two of the last 600 requests, or three pictures there without VI gamma dither, and non-zero audio in the second half.",
+          "level": "Boots",
+          "outcome": "passed",
+          "result": "RDP draws in 586 of the last 600 requests and 0 distinct pictures there without VI gamma dither. 2776 of 3600 requests had non-zero audio, 1800 of them in the second half.",
+          "limits": "Unattended and unpaced with generic input. Picture correctness, audio quality, speed, controls, saving and gameplay remain unverified. A failure can be a silent screen these routes cannot leave.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7833118868"
+          ]
         }
       ]
     },
@@ -12599,6 +12656,25 @@
           "limits": "Unattended and unpaced with generic input. Picture correctness, audio quality, speed, controls, saving and gameplay remain unverified. A failure can be a silent screen these routes cannot leave.",
           "evidence": [
             "https://github.com/boburning/pinch64/issues/39#issuecomment-7775388435"
+          ]
+        },
+        {
+          "id": "survey-efb1365b3ae3-4c33f9d-8mib",
+          "origin": "project",
+          "tested_at": "2026-12-18",
+          "build": "4c33f9db29309ad86641b38d65696e2332c50ff9",
+          "host": "Intel Xeon @ 2.10GHz, 4 vCPU cloud container, Ubuntu 24.04 x86-64; renderer llvmpipe (LLVM 20.1.2, 256 bits) [10005:0000, type 4], Vulkan 1.4.318, driver llvmpipe (Mesa 25.2.8-0ubuntu0.24.04.5 (LLVM 20.1.2), id 13, version 0x6402008), RDRAM imported",
+          "adapter": "headless rdp",
+          "cpu": "reference",
+          "rdram_mib": 8,
+          "setup": "Cold boot with an erased save. Route varied-pak: Port 1 holds an empty formatted Controller Pak and alternates Start, D-pad, stick, Z, R, L and B presses with A every 30 requests. Other ports empty.",
+          "scenario": "Unattended survey of 3600 field requests. Pass: RDP draws in two of the last 600 requests, or three pictures there without VI gamma dither, and non-zero audio in the second half.",
+          "level": null,
+          "outcome": "failed",
+          "result": "RDP draws in 400 of the last 600 requests and 0 distinct pictures there without VI gamma dither, but all audio in the second half was zero (1093 audible requests earlier). Route start-a first ended failed: RDP draws in 400 of the last 600 requests and 0 distinct pictures there without VI gamma dither, but all audio in the second half was zero (774 audible requests earlier).",
+          "limits": "Unattended and unpaced with generic input. Picture correctness, audio quality, speed, controls, saving and gameplay remain unverified. A failure can be a silent screen these routes cannot leave.",
+          "evidence": [
+            "https://github.com/boburning/pinch64/issues/39#issuecomment-7833118868"
           ]
         }
       ]
