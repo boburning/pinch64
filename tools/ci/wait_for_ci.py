@@ -3,6 +3,7 @@
 
 import argparse
 import contextlib
+from datetime import datetime
 import json
 import os
 import queue
@@ -169,7 +170,13 @@ def check_pr(api, number, sha):
         raise RuntimeError("PR closed or conflicting. Inspect before continuing.")
 
 
+def positive_id(value):
+    return type(value) is int and value > 0
+
+
 def run_url(run):
+    if not positive_id(run.get("id")) or not positive_id(run.get("run_attempt")):
+        raise RuntimeError("Invalid workflow run or attempt")
     return f"{WEB}/actions/runs/{run['id']}/attempts/{run['run_attempt']}"
 
 
@@ -210,7 +217,10 @@ def pr_run(api, number, sha, elapsed):
 
 
 def main_tip(api):
-    return api.get("git/ref/heads/main")["object"]["sha"]
+    tip = api.get("git/ref/heads/main")["object"]["sha"]
+    if not SHA.fullmatch(tip):
+        raise RuntimeError("Invalid main tip")
+    return tip
 
 
 def require_ancestor(api, older, newer):
@@ -238,6 +248,7 @@ def main_run(api, merges, sha, first):
         tip = main_tip(api)
         if tip == sha:
             raise RuntimeError(f"Missing push CI for {sha}. Check Actions.")
+        print(f"Main {sha} no push run listed, following {tip}", file=sys.stderr)
         return tip, None
     run = runs[0]
     if (run["event"] != "push" or run["path"] != CI or run["head_branch"] != "main"
@@ -248,6 +259,7 @@ def main_run(api, merges, sha, first):
     tip = main_tip(api)
     if run["conclusion"] == "cancelled" and tip != sha:
         api.etag = None
+        print(f"Main {sha} cancelled {run_url(run)} following {tip}", file=sys.stderr)
         return tip, None
     successful(run)
     require_ancestor(api, sha, tip)
@@ -257,15 +269,26 @@ def main_run(api, merges, sha, first):
 
 
 def required(api, run):
+    attempt = run_url(run)
     jobs = api.get(f"actions/runs/{run['id']}/jobs?filter=latest")
     checks = [j for j in jobs["jobs"] if j["name"] == "Required"]
-    if (jobs["total_count"] != len(jobs["jobs"]) or len(checks) != 1
-            or checks[0]["run_id"] != run["id"]
-            or checks[0]["run_attempt"] != run["run_attempt"]
-            or checks[0]["head_sha"] != run["head_sha"]
-            or checks[0]["status"] != "completed" or checks[0]["conclusion"] != "success"):
-        raise RuntimeError(f"Missing, stale or unsuccessful Required job {run_url(run)}")
-    return checks[0]["completed_at"]
+    if jobs["total_count"] != len(jobs["jobs"]) or len(checks) != 1:
+        raise RuntimeError(f"Missing or ambiguous Required job {attempt}")
+    job = checks[0]
+    if (not all(positive_id(job.get(k)) for k in ("id", "run_id", "run_attempt"))
+            or job["run_id"] != run["id"] or job["run_attempt"] != run["run_attempt"]
+            or job["head_sha"] != run["head_sha"]
+            or job["status"] != "completed" or job["conclusion"] != "success"):
+        raise RuntimeError(f"Invalid, stale or unsuccessful Required job {attempt}")
+    stamp = job.get("completed_at")
+    try:
+        if not isinstance(stamp, str) or stamp[10:11] != "T":
+            raise ValueError
+        if datetime.fromisoformat(stamp.replace("Z", "+00:00")).tzinfo is None:
+            raise ValueError
+    except ValueError:
+        raise RuntimeError(f"Invalid Required completion time {attempt}") from None
+    return job
 
 
 def wait(api, number, commits, timeout):
@@ -291,10 +314,14 @@ def wait(api, number, commits, timeout):
                 first = watched != target
                 target = watched
             if run:
-                completed = required(api, run)
+                job = required(api, run)
                 if number:
                     check_pr(api, number, commits[0])
-                return f"Required passed on {run['head_sha']} at {completed} {run_url(run)}"
+                result = (f"Required passed on {run['head_sha']} at {job['completed_at']} {run_url(run)}"
+                          f"\n{WEB}/actions/runs/{run['id']}/job/{job['id']}")
+                if not number and (len(commits) > 1 or target != commits[0]):
+                    result += f"\nCovers main {' '.join(commits)}"
+                return result
 
     raise RuntimeError("Timed out. Check for missing or superseded CI.")
 

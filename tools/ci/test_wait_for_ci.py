@@ -17,7 +17,7 @@ RUN = {"id": 71, "run_attempt": 2, "path": ".github/workflows/ci.yml",
        "conclusion": "success", "pull_requests": [dict(PR, number=5)]}
 PUSH = dict(RUN, event="push", head_branch="main", head_sha=TIP, pull_requests=[])
 PENDING = dict(RUN, status="in_progress", conclusion=None)
-JOB = {"run_id": 71, "run_attempt": 2, "name": "Required", "head_sha": HEAD,
+JOB = {"id": 531, "run_id": 71, "run_attempt": 2, "name": "Required", "head_sha": HEAD,
        "status": "completed", "conclusion": "success", "completed_at": "2026-12-16T12:00:00Z"}
 
 
@@ -52,6 +52,8 @@ class Delivery(unittest.TestCase):
             result = observe([PR, *before, runs(RUN), jobs(JOB), PR], signals=["attach"])
             self.assertIn(HEAD, result)
             self.assertIn("/runs/71/attempts/2", result)
+            self.assertIn("https://github.com/boburning/pinch64/actions/runs/71/job/531", result)
+            self.assertNotIn("Covers", result)
 
     def test_other_suite_and_duplicate_wakes_do_not_decide_ci(self):
         qt = dict(RUN, path=".github/workflows/qt-player.yml", id=72)
@@ -76,6 +78,20 @@ class Delivery(unittest.TestCase):
                     jobs(dict(JOB, conclusion="skipped")), jobs(dict(JOB, conclusion="neutral"))):
             with self.subTest(jobs=bad), self.assertRaisesRegex(RuntimeError, "Required"):
                 observe([PR, runs(RUN), bad, PR])
+
+    def test_incomplete_or_invalid_job_evidence_cannot_report_success(self):
+        for fields in ({"id": None}, {"id": True}, {"id": 0}, {"completed_at": None},
+                       {"completed_at": ""}, {"completed_at": "2026-02-31T12:00:00Z"},
+                       {"completed_at": "2026-12-16T12:00:00"}):
+            with self.subTest(fields=fields), self.assertRaisesRegex(RuntimeError, "Required"):
+                observe([PR, runs(RUN), jobs(dict(JOB, **fields)), PR])
+
+    def test_ambiguous_identity_cannot_supply_links(self):
+        for run in (dict(RUN, id=None), dict(RUN, run_attempt=True)):
+            with self.subTest(run=run), self.assertRaisesRegex(RuntimeError, "Invalid workflow"):
+                observe([PR, runs(run)])
+        with self.assertRaisesRegex(RuntimeError, "Invalid main tip"):
+            observe([{"object": {"sha": TIP[:8]}}], None, [MERGE, TIP])
 
     def test_stale_or_closed_pr_even_after_green_result(self):
         for pr in (dict(PR, head={"sha": TIP}), dict(PR, base={"ref": "release"}),
@@ -136,13 +152,20 @@ class Delivery(unittest.TestCase):
         # share one successful push. Each needs its own containment evidence.
         ref = {"object": {"sha": TIP}}
         evidence = [{"object": {"sha": MERGE}},
-                    runs(dict(PUSH, head_sha=MERGE, conclusion="cancelled")), ref,
+                    runs(dict(PUSH, id=70, head_sha=MERGE, conclusion="cancelled")), ref,
                     runs(), runs(dict(PUSH, status="queued", conclusion=None)), runs(PUSH), ref,
                     {"status": "ahead", "merge_base_commit": {"sha": HEAD}},
                     {"status": "ahead", "merge_base_commit": {"sha": MERGE}}]
-        result = observe([*evidence, jobs(dict(JOB, head_sha=TIP))], None, [HEAD, MERGE],
-                         ["timer"] * 3)
-        self.assertIn(TIP, result)
+        with patch.object(ci.sys, "stderr", io.StringIO()) as trace:
+            result = observe([*evidence, jobs(dict(JOB, head_sha=TIP))], None, [HEAD, MERGE],
+                             ["timer"] * 3)
+        self.assertIn(f"Required passed on {TIP}", result)
+        self.assertIn(f"Covers main {HEAD} {MERGE}", result)
+        self.assertNotIn("/runs/70/", result)
+        self.assertIn(f"{MERGE} cancelled", trace.getvalue())
+        self.assertIn("/runs/70/attempts/2", trace.getvalue())
+        self.assertIn(TIP, trace.getvalue())
+        self.assertEqual(len(trace.getvalue().splitlines()), 1)
         with self.assertRaisesRegex(RuntimeError, "contains"):
             observe([ref, runs(PUSH), ref, {"status": "diverged"}], None, [MERGE, TIP])
         with self.assertRaisesRegex(RuntimeError, "contains"):
@@ -187,10 +210,25 @@ class Delivery(unittest.TestCase):
         ref = {"object": {"sha": TIP}}
         with self.assertRaisesRegex(RuntimeError, "Missing push"):
             observe([runs(), runs(), ref], None, [TIP], ["timer"])
-        result = observe([runs(), runs(), ref, runs(PUSH), ref,
-                          {"status": "ahead", "merge_base_commit": {"sha": MERGE}},
-                          jobs(dict(JOB, head_sha=TIP))], None, [MERGE], ["timer"] * 2)
-        self.assertIn(TIP, result)
+        with patch.object(ci.sys, "stderr", io.StringIO()) as trace:
+            result = observe([runs(), runs(), ref, runs(PUSH), ref,
+                              {"status": "ahead", "merge_base_commit": {"sha": MERGE}},
+                              jobs(dict(JOB, head_sha=TIP))], None, [MERGE], ["timer"] * 2)
+        self.assertIn(f"Required passed on {TIP}", result)
+        self.assertIn(f"Covers main {MERGE}", result)
+        self.assertIn(f"{MERGE} no push run listed", trace.getvalue())
+        self.assertNotIn("cancelled", trace.getvalue())
+
+    def test_replacement_read_failure_keeps_trace_without_claiming_coverage(self):
+        ref = {"object": {"sha": TIP}}
+        cancelled = dict(PUSH, head_sha=MERGE, conclusion="cancelled")
+        with patch.object(ci.sys, "stderr", io.StringIO()) as trace:
+            with self.assertRaisesRegex(RuntimeError, "unavailable"):
+                observe([runs(cancelled), ref, RuntimeError("unavailable")],
+                        None, [MERGE], ["timer"])
+        self.assertIn(f"{MERGE} cancelled", trace.getvalue())
+        self.assertIn(TIP, trace.getvalue())
+        self.assertNotIn("Covers", trace.getvalue())
 
     def test_deadline_with_no_run_stops_without_an_extra_request(self):
         api = ci.GitHub(None)
