@@ -144,6 +144,9 @@ Headless `boot` and `run` still start with 4 MiB unless given
 ```sh
 cargo run --locked -p pinch64-headless -- cartridge migrate-save \
   --profile mupen64plus --image game.z64 --save-out game.sav Game.sra
+cargo run --locked -p pinch64-headless -- cartridge migrate-save \
+  --profile mupen64plus --image game.z64 --with-save game.sav \
+  --write-back Game-new.sra Game.sra
 cargo test --locked -p pinch64-host --lib save_migration
 cargo test --locked -p pinch64-headless --test cartridge_run migrat
 ```
@@ -165,14 +168,28 @@ and uncertainties. With `--image`, it checks the file against the image's
 save board: medium, size and, for a 4 Kbit game in a 16 Kbit `.eep`, an
 erased rest. `--save-out` and `--pak-out PORT=FILE` create new files only.
 `cartridge run` loads them with `--save` and `--port-controller-pak`.
-`pinch64_host::save_migration::write_back` writes progress into a copy of
-the source and returns it unchanged when nothing changed. Mupen64Plus
-stores SRAM and FlashRAM as host-order words. The conversion assumes a
-little-endian host and reports that assumption. The Qt player's
+`--write-back FILE` returns Pinch64 progress to the other emulator. It
+writes a new copy of the source with `--with-save` (a Pinch64 save for
+the image's board) and `--with-pak PORT=FILE` in the source's layout and
+byte order, and every other byte unchanged. Without new progress, the
+copy equals the source. Mupen64Plus stores SRAM and FlashRAM as
+host-order words. The conversion assumes a little-endian host and reports
+that assumption. The Qt player's
 **Import cartridge save…** accepts the same cartridge files (`.eep`,
 `.sra`, `.fla`, `.srm`) through its save history and confirmation.
-Project64 and other profiles, and Controller Paks from these files in the
-player, are later steps.
+Project64 and other profiles, Controller Paks from these files in the
+player, and export from the player are later steps.
+
+Checked with files that another emulator wrote, December 2026, x86_64
+Linux: Mupen64Plus 2.5.9 from Ubuntu 24.04 (`libmupen64plus2`
+`2.5.9+341+gf82b37bf`, ui-console, HLE RSP). Each game booted with no
+input for 1,500 frames in Mupen64Plus and for 1,500 fields in Pinch64.
+The converted Mupen64Plus file matched Pinch64's own save byte for byte
+for SRAM (Ocarina of Time USA), 4 Kbit EEPROM (Mario Kart 64 USA) and
+16 Kbit EEPROM (Banjo-Tooie USA). Writing each converted save back
+returned the Mupen64Plus file byte for byte. FlashRAM, Controller Paks
+and the combined `.srm` have only authored fixtures so far: no checked game
+wrote FlashRAM without input, and no RetroArch N64 core was run.
 
 For a positive check, run the command above on a local copy of
 [`boot/bin/ipl3_compat.z64`](https://github.com/DragonMinded/libdragon/blob/e356bf3f56f7afbf7e5246329562f145965cfdfc/boot/bin/ipl3_compat.z64).

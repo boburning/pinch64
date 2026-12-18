@@ -4891,6 +4891,36 @@ fn migrated_sram_progress_continues_in_a_cold_run() {
         assert!(output.status.success(), "{run}");
         assert_eq!(run["memory_objective"]["status"], "matched");
         assert_eq!(std::fs::read(&after).unwrap(), sram_with(0x2a));
+
+        // Writing the progress back changes only the SRAM words, in the
+        // source's word order. The unchanged save returns the source.
+        let extension = source.extension().unwrap().to_str().unwrap();
+        for (save, word) in [(&save, 0x29), (&after, 0x2a)] {
+            let back = scratch.0.join(format!("{profile}-{word:x}.{extension}"));
+            let output = pinch64(&[
+                "cartridge",
+                "migrate-save",
+                "--profile",
+                profile,
+                "--image",
+                rom.to_str().unwrap(),
+                "--with-save",
+                save.to_str().unwrap(),
+                "--write-back",
+                back.to_str().unwrap(),
+                source.to_str().unwrap(),
+            ]);
+            assert!(output.status.success(), "{output:?}");
+            let mut expected = original.clone();
+            let offset = if profile == "combined" { 0x2_0800 } else { 0 };
+            expected[offset] = word;
+            assert_eq!(
+                std::fs::read(&back).unwrap(),
+                expected,
+                "{profile} {word:x}"
+            );
+        }
+        assert_eq!(std::fs::read(&source).unwrap(), original);
     }
 }
 
@@ -4960,4 +4990,46 @@ fn migrate_save_refuses_mismatches_without_writing() {
     assert_eq!(report["controller_paks"][1]["directory"], "unrecognized");
     assert_eq!(report["written"][0]["what"], "Controller Pak 2");
     assert_eq!(std::fs::read(&card).unwrap(), cards[0x8000..0x1_0000]);
+
+    // A card written back replaces only its own slot.
+    let edited = scratch.file("card-3.mpk", &[0x33; 0x8000]);
+    let back = scratch.0.join("Back.mpk");
+    let output = pinch64(&[
+        "cartridge",
+        "migrate-save",
+        "--profile",
+        "mupen64plus",
+        "--with-pak",
+        &format!("3={}", edited.display()),
+        "--write-back",
+        back.to_str().unwrap(),
+        paks.to_str().unwrap(),
+    ]);
+    assert!(output.status.success(), "{output:?}");
+    let mut expected = cards.clone();
+    expected[0x1_0000..0x1_8000].fill(0x33);
+    assert_eq!(std::fs::read(&back).unwrap(), expected);
+
+    // A save that does not fill the board, or a board the file lacks,
+    // writes nothing.
+    let short = scratch.file("short.sav", &[0; 0x200]);
+    let full = scratch.file("full.sav", &[0; SRAM_BYTES]);
+    let back = scratch.0.join("Back.sra");
+    for (save, source) in [(&short, &sra), (&full, &eep)] {
+        let output = pinch64(&[
+            "cartridge",
+            "migrate-save",
+            "--profile",
+            "mupen64plus",
+            "--image",
+            rom.to_str().unwrap(),
+            "--with-save",
+            save.to_str().unwrap(),
+            "--write-back",
+            back.to_str().unwrap(),
+            source.to_str().unwrap(),
+        ]);
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(!back.exists());
+    }
 }
