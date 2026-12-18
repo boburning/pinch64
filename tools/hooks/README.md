@@ -1,6 +1,6 @@
 # Optional local development hooks
 
-These hooks are an advisory pilot for local Codex and Git. Normal development,
+These optional hooks give advice in local Codex and Git. Normal development,
 [review and CI](../../docs/DEVELOPMENT.md#independent-review) work without them.
 They never fetch, publish, approve permissions, start CI watches or establish
 acceptance. A warning does **not** prevent a tool, commit or push. Check staged
@@ -9,9 +9,9 @@ and outgoing files yourself before publishing.
 ## Setup
 
 Use Python 3.9+, Git 2.31+ and a trusted, conventional non-bare checkout.
-Linux has local CLI evidence below. macOS needs native qualification.
-Windows activation is disabled. Cloud orchestration and other agent clients
-are outside this pilot.
+The hooks are ready for everyday advisory use on Linux. Native macOS
+verification remains open in [#1388](https://github.com/boburning/pinch64/issues/1388).
+Windows activation is disabled. This guide covers local Codex and Git only.
 
 Review the sources and [Codex hook behavior](https://learn.chatgpt.com/docs/hooks)
 before installing. Run from the repository root. Select either or both integrations.
@@ -200,7 +200,15 @@ known names, directories and extensions. It cannot recognize arbitrary
 renamed data or secrets embedded in source. Public image exceptions require
 reviewed exact paths, modes and SHA-256 digests in `protection.py`.
 
-## Verification and rollout
+## Verification and maintenance
+
+Use the hooks during ordinary development without counting sessions or
+filing routine reports. Report reproducible problems as they arise, using
+synthetic examples and omitting private data.
+
+For changes to native events such as compaction, interruption or delegation,
+verify the affected behavior in the client. The `Required` CI check runs this
+offline regression suite.
 
 ```sh
 python3 -I -B -m unittest discover -s tools/hooks
@@ -213,7 +221,7 @@ For Stop, precede each run with a patch event. For pre-push supply one update
 covering the last five commits. Include process startup and use nearest rank
 for the 95th percentile.
 
-| Check | Pilot p95 target ms |
+| Check | p95 target (ms) |
 | --- | ---: |
 | SessionStart | 500 |
 | PreToolUse for Git status | 100 |
@@ -222,12 +230,7 @@ for the 95th percentile.
 | Pre-commit | 2000 |
 | Pre-push | 10000 |
 
-Keep protections advisory pending [#1388](https://github.com/boburning/pinch64/issues/1388).
-Compare at least 20 real development sessions with baseline work across docs,
-Rust fixes, interrupted investigations, linked worktrees, delegation, failed
-checks and synthetic private staging. Record aggregate overhead, repeated
-discovery, missed checks, false alarms, recovery quality and friction manually.
-Verify native compaction, interruption, delegation and host behavior separately.
-Require zero false denials in replay and pilot before proposing narrowly scoped
-enforcement for independent review. Keep essential instructions available
-to developers without hooks.
+Keep all hooks advisory. Any proposal to block an operation needs a separate
+decision and independent review of the specific rule, with evidence of zero
+false denials in replay and ordinary use. Keep essential instructions
+available to developers without hooks.
