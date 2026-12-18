@@ -389,8 +389,9 @@ fn read_recovery(
 }
 
 /// The profile of another emulator's cartridge save, from its extension.
-/// The player picks such a file as a save from Mupen64Plus or RetroArch.
-/// `.mpk` holds only Controller Paks and is a card import, not a save.
+/// The player picks such a file as a save from Mupen64Plus, Project64 or
+/// RetroArch. `.mpk` holds only Controller Paks and is a card import, not
+/// a save.
 pub(crate) fn foreign_profile(source: &Path) -> Option<Profile> {
     let extension = source.extension()?.to_str()?.to_ascii_lowercase();
     match extension.as_str() {
@@ -409,7 +410,16 @@ fn read_foreign(
     let extension = source.extension().and_then(|e| e.to_str()).unwrap_or("");
     let bytes =
         read_file(source, save_migration::MAX_SOURCE_BYTES).map_err(|_| RecoveryError::Invalid)?;
+    // Project64 writes the same layouts, but only as far as the game wrote.
+    // Its files differ only by ending early, so take a length Mupen64Plus
+    // never writes as Project64's.
     let file = save_migration::identify(profile, extension, bytes.len())
+        .or_else(|error| match profile {
+            Profile::Mupen64Plus => {
+                save_migration::identify(Profile::Project64, extension, bytes.len())
+            }
+            _ => Err(error),
+        })
         .map_err(|_| RecoveryError::Invalid)?;
     save_migration::cartridge_save(file, &bytes, image.save_board().as_ref())
         .map_err(|_| RecoveryError::Invalid)

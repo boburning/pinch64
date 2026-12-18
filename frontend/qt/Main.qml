@@ -437,7 +437,7 @@ ApplicationWindow {
     FileDialog {
         id: recoveryPicker
         objectName: "recoveryPicker"
-        title: qsTr("Choose a copied .sav, a previous .raw, or a save from Mupen64Plus or RetroArch")
+        title: qsTr("Choose a copied .sav, a previous .raw, or a save from Mupen64Plus, Project64 or RetroArch")
         // Keep the extensions in step with foreign_profile in progress.rs.
         nameFilters: [qsTr("Cartridge saves") + " (*.sav *.raw *.eep *.sra *.fla *.srm *.EEP *.SRA *.FLA *.SRM)"]
         onAccepted: recoveryGamePicker.open()

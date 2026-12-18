@@ -760,7 +760,7 @@ QString PlayerModel::recoveryFeedback() const
     case Imported: return tr("Cartridge save imported. Open the game to continue. Controller Paks are imported separately.");
     case InvalidCopy:
         if (recoveringForeignSave())
-            return tr("This save doesn’t fit the chosen game. Choose the game it came from. A Mupen64Plus .eep, .sra or .fla, or a RetroArch .srm, must hold the save type this game uses.");
+            return tr("This save doesn’t fit the chosen game. Choose the game it came from. A Mupen64Plus or Project64 .eep, .sra or .fla, or a RetroArch .srm, must hold the save type this game uses.");
         return tr("Choose the matching game and an unchanged save. Keep the .sav with complete.sha256 or the older complete file or the .raw in its original .sav.previous folder.");
     case Occupied:
         return tr("This game already has a file or folder at the save location. Close all players first. "

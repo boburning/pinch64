@@ -124,7 +124,7 @@ fn a_save_for_another_board_is_refused_without_writing() {
     for (name, bytes) in [
         ("Game.sra", vec![0xff; 0x8000]),
         ("Game.fla", vec![0xff; 0x2_0000]),
-        ("Game.eep", vec![0xff; 0x400]),
+        ("Game.eep", vec![0xff; 0x801]),
         ("Game.eep", tail),
         ("Game.srm", vec![0xff; 0x4_8000]),
     ] {
@@ -137,4 +137,39 @@ fn a_save_for_another_board_is_refused_without_writing() {
         assert!(!game.paths.data.exists(), "{name}");
         assert_eq!(fs::read(&source).unwrap(), bytes);
     }
+}
+
+/// Project64 (`Project64-core` at `0cb25d11`) writes SRAM in the same word
+/// order but only as far as the game wrote, and EEPROM one 8-byte line at
+/// a time. The player reads the rest as erased.
+#[test]
+fn a_short_project64_save_imports_with_an_erased_rest() {
+    let game = Game::new("migrate-pj64-sra", 0x30);
+    let source = game.source(
+        "GAME.sra",
+        &[0x67, 0x45, 0x23, 0x10, 0xef, 0xcd, 0xab, 0x89],
+    );
+    game.recover(&source, None).unwrap();
+    let mut expected = vec![0xff; 0x8000];
+    expected[..8].copy_from_slice(&[0x10, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef]);
+    assert_eq!(fs::read(&game.paths.data).unwrap(), expected);
+    assert_eq!(game.cold_save(), expected);
+
+    let game = Game::new("migrate-pj64-eep", 0x10);
+    let source = game.source("GAME.eep", &eeprom_record()[..8]);
+    game.recover(&source, None).unwrap();
+    assert_eq!(fs::read(&game.paths.data).unwrap(), eeprom_record());
+}
+
+/// A Project64 `.mpk` is one card, so the card import takes it as is.
+#[test]
+fn a_project64_card_imports_to_a_free_slot() {
+    let game = Game::new("migrate-pj64-mpk", 0x10);
+    let card = pinch64_host::new_controller_pak(9);
+    let source = game.source("GAME_Cont_2.mpk", card.as_slice());
+    assert_eq!(import_card(&game.profile, &source), Ok(1));
+    assert_eq!(
+        fs::read(SavePaths::pak(&game.profile, 0).data).unwrap(),
+        card.as_slice()
+    );
 }
