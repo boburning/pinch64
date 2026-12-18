@@ -32,6 +32,7 @@
 #include <QtEndian>
 #include <QThread>
 #include <algorithm>
+#include <cmath>
 #include <limits>
 
 #ifdef Q_OS_LINUX
@@ -368,6 +369,8 @@ private slots:
     void endWithExternallyEditedClock();
     void pseudoLocale_data();
     void pseudoLocale();
+    void contrastPalettes_data();
+    void contrastPalettes();
 
 private:
     void exercise(const QTemporaryDir &profile, const QString &pcm, const QUrl &fixture, const QUrl &archive);
@@ -5405,6 +5408,67 @@ void Workflow::endWithExternallyEditedClock()
     QTRY_COMPARE(player.phase(), PlayerModel::Home);
     QVERIFY(!player.saveBlocked() && !player.saveConflict() && !player.returnFailed());
     QCOMPARE(readBytes(clockPath), external);
+}
+
+// WCAG 2.x relative luminance and contrast ratio.
+double contrast(const QColor &a, const QColor &b)
+{
+    const auto luminance = [](const QColor &color) {
+        const auto channel = [](double value) {
+            return value <= 0.04045 ? value / 12.92 : std::pow((value + 0.055) / 1.055, 2.4);
+        };
+        return 0.2126 * channel(color.redF()) + 0.7152 * channel(color.greenF()) + 0.0722 * channel(color.blueF());
+    };
+    const double first = luminance(a);
+    const double second = luminance(b);
+    return (std::max(first, second) + 0.05) / (std::min(first, second) + 0.05);
+}
+
+void Workflow::contrastPalettes_data()
+{
+    QTest::addColumn<bool>("dark");
+    QTest::addColumn<bool>("highContrast");
+    QTest::newRow("light") << false << false;
+    QTest::newRow("dark") << true << false;
+    QTest::newRow("high contrast light") << false << true;
+    QTest::newRow("high contrast dark") << true << true;
+}
+
+void Workflow::contrastPalettes()
+{
+    QFETCH(bool, dark);
+    QFETCH(bool, highContrast);
+    QQmlEngine engine;
+    auto *theme = engine.singletonInstance<QObject *>(QStringLiteral("Pinch64.Player"), QStringLiteral("Theme"));
+    QVERIFY(theme);
+    // CI desktops don't request more contrast; a developer desktop may.
+    if (theme->property("highContrast").toBool())
+        QSKIP("this desktop requests more contrast");
+    QVERIFY(theme->setProperty("dark", dark));
+    QVERIFY(theme->setProperty("highContrast", highContrast));
+    if (QSysInfo::productType() == QStringLiteral("windows") && highContrast)
+        QSKIP("Windows contrast themes use the system palette");
+    const auto color = [theme](const char *role) { return theme->property(role).value<QColor>(); };
+    // Text needs 4.5:1 normally and 7:1 (WCAG AAA) when more contrast is
+    // requested. Focus rings and control outlines need 3:1.
+    const double textRatio = highContrast ? 7.0 : 4.5;
+    const struct {
+        const char *foreground;
+        const char *background;
+        double minimum;
+    } pairs[] = {
+        {"text", "background", textRatio}, {"text", "header", textRatio}, {"text", "surface", textRatio},
+        {"text", "raised", textRatio}, {"text", "hover", textRatio}, {"secondary", "background", textRatio},
+        {"secondary", "header", textRatio}, {"secondary", "surface", textRatio}, {"error", "header", textRatio}, {"error", "background", textRatio},
+        {"error", "surface", textRatio}, {"actionText", "action", textRatio}, {"selectionText", "selection", textRatio},
+        {"disabledText", "surface", highContrast ? 4.5 : 3.0}, {"focusRing", "surface", 3.0}, {"focusRing", "raised", 3.0},
+        {"controlLine", "raised", 3.0}, {"controlLine", "surface", 3.0}, {"action", "surface", 3.0},
+    };
+    for (const auto &pair : pairs) {
+        const auto ratio = contrast(color(pair.foreground), color(pair.background));
+        QVERIFY2(ratio >= pair.minimum, qPrintable(QStringLiteral("%1 on %2: %3:1")
+            .arg(QLatin1String(pair.foreground), QLatin1String(pair.background)).arg(ratio, 0, 'f', 2)));
+    }
 }
 
 void Workflow::pseudoLocale_data()
