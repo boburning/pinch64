@@ -144,12 +144,7 @@ impl Symbols {
     /// a stale ELF, an overlay or code changed in memory is reported.
     pub fn code(&self, machine: &Machine) -> Code {
         let mut code = Code::default();
-        let unmapped = |symbol: &&Symbol| symbol.function && unmapped(symbol.start);
-        let mut functions: Vec<&Symbol> = self.symbols.iter().filter(unmapped).collect();
-        functions.sort_by_key(|symbol| symbol.start);
-        // An alias names the same bytes again.
-        functions.dedup_by_key(|symbol| (symbol.start, symbol.size));
-        for symbol in functions {
+        for symbol in self.unmapped_functions() {
             code.functions += 1;
             match self.check(machine, symbol) {
                 "verified" => code.verified += 1,
@@ -166,6 +161,19 @@ impl Symbols {
             }
         }
         code
+    }
+
+    /// Unmapped functions by address, each range once: an alias names the
+    /// same bytes again.
+    fn unmapped_functions(&self) -> Vec<&Symbol> {
+        let mut functions: Vec<&Symbol> = self
+            .symbols
+            .iter()
+            .filter(|symbol| symbol.function && unmapped(symbol.start))
+            .collect();
+        functions.sort_by_key(|symbol| (symbol.start, symbol.size));
+        functions.dedup_by_key(|symbol| (symbol.start, symbol.size));
+        functions
     }
 
     /// Whether the whole of `symbol`, so any offset in it, is in RDRAM as
@@ -396,6 +404,22 @@ mod tests {
         assert_eq!(table.name(table.containing(0xffff_fffe).unwrap()), "high");
         assert!(table.containing(0x8000_e9e0).is_none());
         assert!(table.containing(0x7fff_ffff).is_none());
+    }
+
+    #[test]
+    fn aliases_count_once_in_any_order() {
+        let table = symbols(&[
+            ("a", 0x8000_0000, 0x10),
+            ("b", 0x8000_0000, 0x20),
+            ("c", 0x8000_0000, 0x10),
+            ("mapped", 0x0040_0000, 0x10),
+        ]);
+        let ranges: Vec<_> = table
+            .unmapped_functions()
+            .iter()
+            .map(|symbol| (symbol.start, symbol.size))
+            .collect();
+        assert_eq!(ranges, [(0x8000_0000, 0x10), (0x8000_0000, 0x20)]);
     }
 
     #[test]
