@@ -549,15 +549,14 @@ impl Cop0 {
     }
 
     /// Where the CPU stood when the exception that `vector` began was
-    /// taken: the PC it saved, or the delay slot after a saved branch. A
-    /// cache error saves ErrorEPC instead of EPC.
+    /// taken: the PC that EPC saved, or the delay slot after a saved branch.
+    /// The cache-error vectors save ErrorEPC, which has no branch-delay
+    /// indication, so Cause.BD does not apply to it.
     pub(crate) fn exception_pc(&self, vector: u32) -> u64 {
-        let saved = if matches!(vector, 0xa000_0100 | 0xbfc0_0300) {
-            self.error_epc
-        } else {
-            self.epc
-        };
-        saved
+        if matches!(vector, 0xa000_0100 | 0xbfc0_0300) {
+            return self.error_epc.0;
+        }
+        self.epc
             .0
             .wrapping_add(if self.cause & Self::BD != 0 { 4 } else { 0 })
     }
@@ -590,6 +589,7 @@ mod timer_tests {
         assert_eq!(cop0.exception_pc(0xa000_0100), 0xffff_ffff_8000_2000);
         cop0.cause |= Cop0::BD;
         assert_eq!(cop0.exception_pc(0x8000_0180), 0xffff_ffff_8000_1004);
+        assert_eq!(cop0.exception_pc(0xa000_0100), 0xffff_ffff_8000_2000);
     }
 
     /// The first tick after `now` at which stepping `advance` raises IP7.

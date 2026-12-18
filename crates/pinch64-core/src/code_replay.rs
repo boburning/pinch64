@@ -52,7 +52,7 @@
 //! only shorten its segments.
 //!
 //! An exception taken while EXL was already set saves no new PC, so its
-//! exit shows as a mismatch. A held SP memory load is not counted as a
+//! exit can show as a mismatch. A held SP memory load is not counted as a
 //! retirement. A ROM copy that runs past the image is skipped. These
 //! limits can show up as mismatches.
 //!
@@ -181,7 +181,9 @@ impl Capture {
             };
             let segment = self.segments.last_mut().expect("open segment");
             (segment.exit, segment.to) = (exit, to);
-            segment.resume = cpu.exception_pc as u32;
+            if exit == Exit::Exception {
+                segment.resume = cpu.exception_pc as u32;
+            }
         }
         if inside {
             self.last_pc = cpu.pc as u32;
@@ -277,7 +279,8 @@ pub struct CodeReplay {
     /// the CPU took it.
     pub exception_exits: u64,
     /// Segments whose replay left the range at another PC, retired fewer
-    /// instructions than the capture or stopped on an exit it cannot take.
+    /// instructions than the capture, stopped on an exit it cannot take or
+    /// stopped somewhere other than where a captured exception was taken.
     pub exit_mismatches: u64,
     /// Fetched words attributed to a store inside the range.
     pub words_checked: u64,
@@ -684,6 +687,49 @@ mod tests {
         capture.segments[0].resume = CODE;
         let other = replay(&capture, &lines, 0, &image(0x5a), 0x4000);
         assert_eq!(other.exit_mismatches, 1);
+    }
+
+    #[test]
+    fn an_interrupt_in_a_delay_slot_resumes_the_replay_in_that_slot() {
+        // beq zero, zero, +2; nop (slot); nop; nop
+        let code: [u32; 4] = [0x1000_0002, 0, 0, 0];
+        let mut machine = Machine::with_ram(VirtualAddress(0xffff_ffff_8000_1000), 0x4000);
+        machine.cop0 = Some(crate::cop0::Cop0 {
+            status: 0x101, // IE and IM0
+            ..crate::cop0::Cop0::default()
+        });
+        let bytes: Vec<u8> = code.iter().flat_map(|word| word.to_be_bytes()).collect();
+        machine.ram[0x1000..0x1010].copy_from_slice(&bytes);
+        machine.enable_code_capture(CODE..CODE + 0x10);
+        let step = |machine: &mut Machine| {
+            machine.run(RunRequest {
+                stop_at: None,
+                instruction_budget: 1,
+                event_at: None,
+            })
+        };
+        assert_eq!(step(&mut machine).retired, 1);
+        // Software interrupt 0 arrives with the branch's slot next.
+        machine.cop0.as_mut().unwrap().cause |= 0x100;
+        assert_eq!(step(&mut machine).exit, ExecutionExit::InterruptDelivered);
+        step(&mut machine);
+        let observer = machine.code_observer.as_ref().unwrap();
+        let capture = observer.capture.as_deref().unwrap();
+        assert_eq!(
+            (capture.segments[0].exit, capture.segments[0].resume),
+            (Exit::Exception, CODE + 4)
+        );
+        // The replay retires the branch and stands in its slot.
+        let mut line = [0; LINE_BYTES];
+        line[..16].copy_from_slice(&bytes);
+        let lines = [CodeLine {
+            at: GuestTime::default(),
+            physical: PhysicalAddress(0x1000),
+            bytes: line,
+            stores: [None; 8],
+        }];
+        let report = replay(capture, &lines, 0, &image(0), 0x4000);
+        assert_eq!((report.exception_exits, report.exit_mismatches), (1, 0));
     }
 
     #[test]
