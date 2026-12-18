@@ -1656,7 +1656,13 @@ ApplicationWindow {
             horizontalAlignment: Text.AlignHCenter
             color: "#f7ecdf"
             Accessible.role: Accessible.StaticText
-            onTextChanged: if (visible) Accessible.announce(text, Accessible.Polite)
+            // Announce only the note. A late field hides it without speech.
+            function announceMissing() {
+                if (visible && player.picture === PlayerModel.PictureMissing)
+                    Accessible.announce(text, Accessible.Polite)
+            }
+            onTextChanged: announceMissing()
+            onVisibleChanged: announceMissing()
         }
     }
 

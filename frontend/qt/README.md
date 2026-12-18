@@ -1121,7 +1121,7 @@ windows after each resume. The pause dialog shows the setting. While the
 flag is set, the windowed footer says the game is running below full speed
 and the pause dialog says it was before pausing.
 
-`picture` reports whether the current run has started a VI field, for
+`first_picture` reports whether the current run has started a VI field, for
 #14's bounded startup. A run begins at open, Restart game or a temporary
 state load. `starting` covers a slow first step such as cold compilation,
 which advances no guest time. Any field ends the wait, including a dark one,
@@ -1132,6 +1132,8 @@ hardware settings, and that the player can keep waiting or end the session.
 Retail games measured for #14 started their first field within about one
 second of guest time. The session keeps running, and nothing retries or
 changes a setting. Guest time cannot reach the bound early on a slow host.
+If the game stops before its first field, the value stays as it was and the
+stopped-game problem explains the session instead.
 
 During a game, the diagnostic report includes the session’s `audio_producer`
 totals. `batches` counts processed guest audio batches. `unavailable_batches`

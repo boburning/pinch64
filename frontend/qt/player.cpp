@@ -333,7 +333,7 @@ QString PlayerModel::diagnosticReport(QQuickWindow *window) const
                 ? QJsonValue(QStringLiteral("no_picture_setting_helps")) : QJsonValue(QJsonValue::Null)},
         });
         static constexpr std::array pictures{"shown", "starting", "missing"};
-        session.insert(QStringLiteral("picture"), QString::fromLatin1(pictures.at(m_view.picture)));
+        session.insert(QStringLiteral("first_picture"), QString::fromLatin1(pictures.at(m_view.picture)));
         session.insert(QStringLiteral("active_paks"), accessories(installedPaks()));
         session.insert(QStringLiteral("expansion_conflict"), expansionConflict());
         session.insert(QStringLiteral("active_memory_mib"), expansionActive() ? 8 : 4);
