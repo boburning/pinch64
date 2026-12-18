@@ -325,3 +325,31 @@ pub(super) fn poll_ticks(poll: PollRequest, connected: [bool; PORTS]) -> Option<
     };
     Some(count * 2)
 }
+
+/// Accessory read (02, three bytes out, 33 back) and write (03, 35 out, one
+/// back) each move 36 bytes, 31 more than a one-port READ poll.
+const PAK_BLOCK: [(u8, u8, u8); 2] = [(2, 3, 33), (3, 35, 1)];
+
+/// Nominal service for one Controller, Rumble or Transfer Pak block read or
+/// write to a connected controller, with every other channel skipped. The
+/// settled one-port READ service plus 31 bytes at the nominal four
+/// microseconds per bit gives 19,500 + 46,500 Count. See ARCHITECTURE.md.
+pub(super) fn pak_ticks(
+    frame: &[u8; PIF_BYTES],
+    layout: &PacketLayout,
+    connected: [bool; PORTS],
+) -> Option<u64> {
+    let mut active = layout
+        .iter()
+        .enumerate()
+        .filter(|(_, channel)| !matches!(channel, Channel::Skip));
+    let (port, Channel::Packet(window)) = active.next()? else {
+        return None;
+    };
+    if active.next().is_some() || port >= PORTS || !connected[port] {
+        return None;
+    }
+    let packet = &frame[window.clone()];
+    let shape = (*packet.get(2)?, packet[0] & LENGTH, packet[1] & LENGTH);
+    PAK_BLOCK.contains(&shape).then_some(2 * (19_500 + 46_500))
+}

@@ -1352,6 +1352,10 @@ impl Si {
             let end = start.checked_add(ticks)?;
             transfer.due = GuestTime::from_ticks(end - LAST_BEAT as u64 * POLL_BEAT_TICKS);
             transfer.poll_beat = Some(0);
+        } else if timed
+            && let Some(ticks) = joybus::pak_ticks(frame, &layout, cartridge.connected())
+        {
+            transfer.due = GuestTime::from_ticks(start.checked_add(ticks)?);
         }
         // An out-of-range axis is unqualified. Check only requested bytes,
         // in every polled port, and stop before this frame executes any channel.
@@ -1584,7 +1588,7 @@ impl Si {
 
 #[cfg(test)]
 mod tests {
-    use super::{GuestTime, RdramMap, Si, UPLOAD_IRQ_TICKS};
+    use super::{CONTROLLER_PAK_BYTES, ControllerState, GuestTime, RdramMap, Si, UPLOAD_IRQ_TICKS};
     use crate::m1::codec::Reader;
 
     #[test]
@@ -2105,6 +2109,50 @@ mod tests {
         let mut expected = [0; 64];
         expected[..reply.len()].copy_from_slice(reply);
         assert_eq!(&ram[64..], &expected);
+    }
+
+    #[test]
+    fn timed_pak_block_reads_and_writes_take_their_wire_time() {
+        // libultra's frames: a NOP, the TX and RX lengths, the command, the
+        // block address, 32 data bytes and the data CRC slot. 0xd1 is the
+        // CRC of 32 0x5a bytes.
+        const SERVICE: u64 = 2 * (19_500 + 46_500);
+        let mut write = [0x5a; 40];
+        write[..6].copy_from_slice(&[0xff, 0x23, 0x01, 0x03, 0, 0]);
+        write[38] = 0xaa;
+        write[39] = 0xfe;
+        let mut written = write;
+        written[38] = 0xd1;
+        let mut read = [0xaa; 40];
+        read[..6].copy_from_slice(&[0xff, 0x03, 0x21, 0x02, 0, 0]);
+        read[39] = 0xfe;
+        let mut read_back = written;
+        read_back[..6].copy_from_slice(&read[..6]);
+
+        let pak = |connected: bool| {
+            let mut si = Si::cartridge(None);
+            assert!(si.set_cartridge_controller(0, connected.then(ControllerState::default)));
+            si.attach_controller_pak(Box::new([0; CONTROLLER_PAK_BYTES]));
+            let super::Joybus::Cartridge(cartridge) = &mut si.joybus else {
+                unreachable!()
+            };
+            assert_eq!(cartridge.controller_pak.as_mut().unwrap().status(), 3);
+            si
+        };
+
+        let mut si = pak(true);
+        let mut ram = issue_reply(&mut si, &write, 0, 10_000, true);
+        complete_reply(&mut si, &mut ram, 10_000 + SERVICE, &written);
+        let mut ram = issue_reply(&mut si, &read, 200_000, 205_000, true);
+        complete_reply(&mut si, &mut ram, 205_000 + SERVICE, &read_back);
+
+        // Without a controller, and on the untimed path, the reply keeps
+        // the two-tick fallback.
+        for (connected, timed) in [(false, true), (true, false)] {
+            let mut si = pak(connected);
+            issue_reply(&mut si, &write, 0, 10_000, timed);
+            assert_eq!(si.next_due(), Some(10_002));
+        }
     }
 
     #[test]
