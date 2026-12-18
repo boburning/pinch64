@@ -240,10 +240,12 @@ can run independently.
   when comparing cost.
 - Size transfers for actual output dimensions, field handling and pixel format.
   The [synchronous readback limit](../crates/pinch64-rdp/src/lib.rs) is 4 MiB
-  at native scale and grows with the square of the scale. The scaled
-  buffers take about 48 MiB at 2× with the Expansion Pak. If any of the
-  three allocations returns an empty handle, the [renderer refuses that
-  device at 2×](../crates/pinch64-rdp/native/upscaled-allocation.patch).
+  at native scale and grows with the square of the scale. At 2× with the
+  Expansion Pak the [three buffer requests](https://github.com/Themaister/parallel-rdp-standalone/blob/388d70f5835b352d841d9d9e5a08c5de01470f41/parallel-rdp/rdp_renderer.cpp#L571-L588)
+  total 56 MiB (8 MiB reference, 32 MiB multisampled RDRAM and 16 MiB
+  multisampled hidden memory). Measure peak memory separately. If any
+  allocation returns an empty handle, the [renderer refuses that device
+  at 2×](../crates/pinch64-rdp/native/upscaled-allocation.patch).
   If no 2× renderer starts, the [Qt adapter](../crates/pinch64-qt/src/player.rs)
   tries 1× and reports a launch failure if native creation also fails.
   [Injected refusals](https://github.com/boburning/pinch64/issues/1520#issuecomment-7850961744)
