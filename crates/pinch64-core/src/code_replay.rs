@@ -699,12 +699,14 @@ mod tests {
                 physical: PhysicalAddress(0x1000),
                 bytes: code,
                 stores: [None; 8],
+                rom: [None; 8],
             },
             CodeLine {
                 at: GuestTime::from_ticks(9),
                 physical: PhysicalAddress(0x3000),
                 bytes: produced,
                 stores,
+                rom: [None; 8],
             },
         ];
         (capture, lines)
@@ -957,6 +959,7 @@ mod tests {
             physical: PhysicalAddress(0x1000),
             bytes: line,
             stores: [None; 8],
+            rom: [None; 8],
         }];
         let report = replay(capture, &lines, 0, &image(0), 0x4000);
         assert_eq!((report.exception_exits, report.exit_mismatches), (1, 0));
@@ -997,12 +1000,14 @@ mod tests {
                 physical: PhysicalAddress(0x1000),
                 bytes: line,
                 stores: [None; 8],
+                rom: [None; 8],
             },
             CodeLine {
                 at: GuestTime::from_ticks(1 << 40),
                 physical: PhysicalAddress(0x3000),
                 bytes: produced,
                 stores,
+                rom: [None; 8],
             },
         ];
         (capture, lines, machine)

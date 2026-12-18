@@ -1,20 +1,25 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Code line versions that a clean code replay reproduced, written as a
-//! file, and a check of a later run's fetched lines against such a file.
+//! Code line versions verified by a clean code replay or against the
+//! cartridge image, written as a file, and a check of a later run's fetched
+//! lines against such a file.
 //!
-//! The file lists each fetched 32-byte line version whose eight words the
-//! replayed range wrote and the replay reproduced, by physical line and
-//! SHA-256 of the line. A line that the range rewrites with other code is a
-//! separate version, so one address can list several. Each version also
-//! lists its lifetimes and the versions it replaced. A lifetime runs from a
-//! fill that changed the line to this version until the next fill that
-//! changed it again, or has no end when the run ended first or a restore
-//! intervened. A line that returns to an earlier version starts another
-//! lifetime of that version. The replaced versions are the digests of the
-//! line's previous fill, for each such change in the run, listed or not.
-//! The file holds digests, addresses and guest times, not game bytes, but
-//! it fingerprints a private image.
+//! The file lists each fetched 32-byte line version whose eight words are
+//! verified, by physical line and SHA-256 of the line. A version is
+//! verified by the replay when the replayed range wrote all eight words and
+//! the replay reproduced them, or by the image when each word still held
+//! the bytes a cartridge ROM copy put there and the image holds them (the
+//! record's `rom`). A version that is both is marked as verified by the
+//! replay. A line that is rewritten with other code is a separate version,
+//! so one address can list several. Each version also lists its lifetimes
+//! and the versions it replaced. A lifetime runs from a fill that changed
+//! the line to this version until the next fill that changed it again, or
+//! has no end when the run ended first or a restore intervened. A line that
+//! returns to an earlier version starts another lifetime of that version.
+//! The replaced versions are the digests of the line's previous fill, for
+//! each such change in the run, listed or not. The file holds digests,
+//! addresses and guest times, not game bytes, but it fingerprints a private
+//! image.
 //!
 //! The check is diagnostic: it runs after the last request and never
 //! changes execution. It rejects the whole file, with a reason, when the
@@ -49,7 +54,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
 
 const FORMAT: &str = "pinch64-code-replay";
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
 const LINE_BYTES: u32 = 32;
 const WORDS: u8 = 8;
 /// Larger than any file `export` writes for a record within its limit.
@@ -61,8 +66,8 @@ struct File {
     format: String,
     version: u32,
     image_sha256: String,
-    /// The replayed PC range, START and exclusive END.
-    range: [String; 2],
+    /// The replayed PC range, START and exclusive END, if a replay ran.
+    range: Option<[String; 2]>,
     lines: Vec<LineVersion>,
 }
 
@@ -71,6 +76,8 @@ struct File {
 struct LineVersion {
     physical: String,
     sha256: String,
+    /// `replay` or `image`.
+    verified_by: String,
     /// Guest ticks from each change to this version to the next change of
     /// the line, if known, in order.
     lifetimes: Vec<(u64, Option<u64>)>,
@@ -92,41 +99,83 @@ fn line_sha256(bytes: &[u8]) -> String {
     pinch64_host::sha256_hex(bytes)
 }
 
-/// The file for a replay of `range` on the image with `image_sha256`, and
-/// how many lines it lists and leaves out because the replay reproduced only
-/// some of their words. Refused unless the replay and the record are clean:
-/// nothing dropped, no mismatch and every captured step replayed.
+/// What `export` listed.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(super) struct Counts {
+    /// Versions verified by the replay.
+    pub replay: usize,
+    /// Versions verified by the image only.
+    pub image: usize,
+    /// Versions the replay reproduced only in part and the image did not
+    /// verify, which are left out.
+    pub partial: usize,
+    /// Versions the replay reproduced only in part, whatever the image.
+    pub replay_partial: usize,
+}
+
+impl Counts {
+    /// The replay's own counts, as `code_replay.out` has reported them
+    /// since format 1.
+    pub(super) fn replay_json(self) -> serde_json::Value {
+        serde_json::json!({
+            "listed_versions": self.replay,
+            "partial_versions": self.replay_partial,
+        })
+    }
+
+    pub(super) fn to_json(self) -> serde_json::Value {
+        serde_json::json!({
+            "listed_versions": self.replay + self.image,
+            "replay_versions": self.replay,
+            "image_versions": self.image,
+            "partial_versions": self.partial,
+        })
+    }
+}
+
+/// The file for the image with `image_sha256`, listing what the replay of a
+/// range verified, if one ran, and what the record verified against the
+/// image. Refused unless the replay and the record are clean: nothing
+/// dropped, no mismatch and every captured step replayed.
 pub(super) fn export(
-    replay: &pinch64_core::CodeReplay,
+    replay: Option<(&pinch64_core::CodeReplay, &std::ops::Range<u32>)>,
     record: &CodeRecord,
     image_sha256: &str,
-    range: &std::ops::Range<u32>,
-) -> Result<(String, usize, usize), String> {
-    if replay.dropped != 0
-        || record.dropped != 0
-        || replay.exit_mismatches != 0
-        || replay.register_mismatches != 0
-        || replay.captured_steps != replay.replayed_steps
-    {
-        return Err(
-            "the replay is not clean (dropped entries, mismatches or missing steps)".into(),
-        );
+) -> Result<(String, Counts), String> {
+    if record.dropped != 0 {
+        return Err("the record dropped entries".into());
     }
-    let (full, partial): (Vec<&pinch64_core::ReplayedLine>, Vec<_>) = replay
-        .lines
-        .iter()
-        .partition(|line| line.words_checked == WORDS && line.words_matched == WORDS);
-    // The record keeps one entry per bytes and store attribution, so the
-    // same version can appear twice.
-    let listed: HashSet<_> = full
-        .iter()
+    let mut by_replay = HashSet::new();
+    let mut partial = HashSet::new();
+    if let Some((replay, _)) = replay {
+        if replay.dropped != 0
+            || replay.exit_mismatches != 0
+            || replay.register_mismatches != 0
+            || replay.captured_steps != replay.replayed_steps
+        {
+            return Err(
+                "the replay is not clean (dropped entries, mismatches or missing steps)".into(),
+            );
+        }
+        // The record keeps one entry per bytes and store attribution, so
+        // the same version can appear twice.
+        for line in &replay.lines {
+            let version = (line.physical.0, line.bytes);
+            if line.words_checked == WORDS && line.words_matched == WORDS {
+                by_replay.insert(version);
+            } else {
+                partial.insert(version);
+            }
+        }
+    }
+    let by_image: HashSet<_> = (record.lines.iter())
+        .filter(|line| line.rom.iter().all(Option::is_some))
         .map(|line| (line.physical.0, line.bytes))
+        .filter(|version| !by_replay.contains(version))
         .collect();
-    let partial: HashSet<_> = partial
-        .iter()
-        .map(|line| (line.physical.0, line.bytes))
-        .filter(|version| !listed.contains(version))
-        .collect();
+    partial.retain(|version| !by_replay.contains(version));
+    let replay_partial = partial.len();
+    partial.retain(|version| !by_image.contains(version));
     let mut versions = HashMap::<_, LineVersion>::new();
     let mut by_line = HashMap::<u32, Vec<&LineChange>>::new();
     for change in &record.changes {
@@ -135,9 +184,13 @@ pub(super) fn export(
     for changes in by_line.values() {
         for (index, change) in changes.iter().enumerate() {
             let key = (change.physical.0, change.bytes);
-            if !listed.contains(&key) {
+            let verified_by = if by_replay.contains(&key) {
+                "replay"
+            } else if by_image.contains(&key) {
+                "image"
+            } else {
                 continue;
-            }
+            };
             // The next change ends this lifetime only if it replaced it.
             let end = changes
                 .get(index + 1)
@@ -146,6 +199,7 @@ pub(super) fn export(
             let version = versions.entry(key).or_insert_with(|| LineVersion {
                 physical: hex32(change.physical.0),
                 sha256: line_sha256(&change.bytes),
+                verified_by: verified_by.into(),
                 lifetimes: Vec::new(),
                 replaced: Vec::new(),
             });
@@ -155,8 +209,8 @@ pub(super) fn export(
             }
         }
     }
-    if versions.len() != listed.len() {
-        return Err("a reproduced version has no recorded change".into());
+    if versions.len() != by_replay.len() + by_image.len() {
+        return Err("a verified version has no recorded change".into());
     }
     let mut lines: Vec<LineVersion> = versions.into_values().collect();
     for version in &mut lines {
@@ -169,14 +223,20 @@ pub(super) fn export(
         format: FORMAT.into(),
         version: VERSION,
         image_sha256: image_sha256.into(),
-        range: [hex32(range.start), hex32(range.end)],
+        range: replay.map(|(_, range)| [hex32(range.start), hex32(range.end)]),
         lines,
     };
     let text = serde_json::to_string_pretty(&file).expect("serializable");
     // A restore that steps back across a change can make lifetimes of one
     // line overlap; such a run cannot be listed.
     validate(&text, image_sha256)?;
-    Ok((text, listed.len(), partial.len()))
+    let counts = Counts {
+        replay: by_replay.len(),
+        image: by_image.len(),
+        partial: partial.len(),
+        replay_partial,
+    };
+    Ok((text, counts))
 }
 
 fn lower_hex_digits(text: &str, digits: usize) -> bool {
@@ -208,9 +268,11 @@ fn validate(
     if file.image_sha256 != image_sha256 {
         return Err("written for another image".into());
     }
-    match file.range.each_ref().map(|end| parse_hex32(end)) {
-        [Some(start), Some(end)] if start < end && start % 4 == 0 && end % 4 == 0 => {}
-        _ => return Err("malformed range".into()),
+    if let Some(range) = &file.range {
+        match range.each_ref().map(|end| parse_hex32(end)) {
+            [Some(start), Some(end)] if start < end && start % 4 == 0 && end % 4 == 0 => {}
+            _ => return Err("malformed range".into()),
+        }
     }
     let mut versions: BTreeMap<u32, BTreeMap<String, Listed>> = BTreeMap::new();
     let mut lifetimes: BTreeMap<u32, Vec<(u64, Option<u64>)>> = BTreeMap::new();
@@ -222,6 +284,11 @@ fn validate(
         let name = &line.physical;
         if !lower_hex_digits(&line.sha256, 64) {
             return Err(format!("malformed digest for line {name}"));
+        }
+        match line.verified_by.as_str() {
+            "image" => {}
+            "replay" if file.range.is_some() => {}
+            _ => return Err(format!("malformed verification for line {name}")),
         }
         let Some(&(first, _)) = line.lifetimes.first() else {
             return Err(format!("line {name} lists a version without a lifetime"));
@@ -371,7 +438,7 @@ mod tests {
 
     fn file(lines: &str) -> String {
         format!(
-            r#"{{"format":"{FORMAT}","version":2,"image_sha256":"{IMAGE}","range":["0x80000000","0x80000100"],"lines":[{lines}]}}"#
+            r#"{{"format":"{FORMAT}","version":3,"image_sha256":"{IMAGE}","range":["0x80000000","0x80000100"],"lines":[{lines}]}}"#
         )
     }
 
@@ -386,7 +453,7 @@ mod tests {
             .map(|&c| format!("\"{}\"", digest(c)))
             .collect();
         format!(
-            r#"{{"physical":"{physical}","sha256":"{}","lifetimes":{lifetimes},"replaced":[{}]}}"#,
+            r#"{{"physical":"{physical}","sha256":"{}","verified_by":"replay","lifetimes":{lifetimes},"replaced":[{}]}}"#,
             digest(of),
             replaced.join(",")
         )
@@ -442,8 +509,14 @@ mod tests {
     fn export_lists_each_lifetime_and_replaced_version() {
         let (replay, record) = a_b_a();
         let range = 0x8000_0000..0x8000_0100;
-        let (text, listed, partial) = export(&replay, &record, IMAGE, &range).unwrap();
-        assert_eq!((listed, partial), (2, 1));
+        let (text, counts) = export(Some((&replay, &range)), &record, IMAGE).unwrap();
+        let expected = Counts {
+            replay: 2,
+            image: 0,
+            partial: 1,
+            replay_partial: 1,
+        };
+        assert_eq!(counts, expected);
         let file: File = serde_json::from_str(&text).unwrap();
         let lines: Vec<_> = (file.lines.iter())
             .map(|l| (l.sha256.clone(), l.lifetimes.clone(), l.replaced.clone()))
@@ -464,15 +537,61 @@ mod tests {
     }
 
     #[test]
+    fn export_lists_versions_the_image_verified_with_or_without_a_replay() {
+        let (replay, mut record) = a_b_a();
+        // A (1) came whole from the image; B (2) has one patched word.
+        let from_image = |byte: u8, patched: bool| pinch64_core::CodeLine {
+            at: GuestTime::from_ticks(1),
+            physical: PhysicalAddress(0x1000),
+            bytes: [byte; 32],
+            stores: [None; 8],
+            rom: std::array::from_fn(|word| (!patched || word != 3).then_some(0x1000_1000)),
+        };
+        record.lines = vec![
+            from_image(1, false),
+            from_image(2, true),
+            from_image(3, false),
+        ];
+        let (text, counts) = export(None, &record, IMAGE).unwrap();
+        let expected = Counts {
+            replay: 0,
+            image: 2,
+            partial: 0,
+            replay_partial: 0,
+        };
+        assert_eq!(counts, expected);
+        let file: File = serde_json::from_str(&text).unwrap();
+        assert!(file.range.is_none());
+        let listed: Vec<_> = (file.lines.iter())
+            .map(|l| (l.sha256.clone(), l.verified_by.as_str()))
+            .collect();
+        assert_eq!(listed, [(sha(1), "image"), (sha(3), "image")]);
+        // With the replay, A and B are the replay's; C, partly replayed,
+        // is still whole from the image.
+        let range = 0x8000_0000..0x8000_0100;
+        let (text, counts) = export(Some((&replay, &range)), &record, IMAGE).unwrap();
+        let expected = Counts {
+            replay: 2,
+            image: 1,
+            partial: 0,
+            replay_partial: 1,
+        };
+        assert_eq!(counts, expected);
+        let file: File = serde_json::from_str(&text).unwrap();
+        let by: Vec<_> = file.lines.iter().map(|l| l.verified_by.as_str()).collect();
+        assert_eq!(by, ["replay", "replay", "image"]);
+    }
+
+    #[test]
     fn export_refuses_a_dropped_record_or_overlapping_lifetimes() {
         let (replay, mut record) = a_b_a();
         let range = 0x8000_0000..0x8000_0100;
         record.dropped = 1;
-        assert!(export(&replay, &record, IMAGE, &range).is_err());
+        assert!(export(Some((&replay, &range)), &record, IMAGE).is_err());
         // A restore steps back before B's change and fills A again.
         let (replay, mut record) = a_b_a();
         record.changes.insert(2, change(4, 1, None));
-        let error = export(&replay, &record, IMAGE, &range).unwrap_err();
+        let error = export(Some((&replay, &range)), &record, IMAGE).unwrap_err();
         assert!(error.contains("overlap"), "{error}");
     }
 
@@ -480,7 +599,7 @@ mod tests {
     fn verify_judges_each_change_by_the_version_it_replaced() {
         let (replay, record) = a_b_a();
         let range = 0x8000_0000..0x8000_0100;
-        let (text, ..) = export(&replay, &record, IMAGE, &range).unwrap();
+        let (text, ..) = export(Some((&replay, &range)), &record, IMAGE).unwrap();
         let path = std::env::temp_dir().join(format!(
             "pinch64-code-lifetimes-{}.json",
             std::process::id()
@@ -491,6 +610,7 @@ mod tests {
             physical: PhysicalAddress(0x1000),
             bytes: [byte; 32],
             stores: [None; 8],
+            rom: [None; 8],
         };
         let run = |changes: Vec<LineChange>| {
             let mut lines: Vec<_> = changes.iter().map(|c| line(c.bytes[0])).collect();
@@ -564,7 +684,7 @@ mod tests {
             ("{".to_string(), "malformed"),
             (file("").replace(FORMAT, "other"), "not a code replay file"),
             (
-                file("").replace("\"version\":2", "\"version\":1"),
+                file("").replace("\"version\":3", "\"version\":2"),
                 "unsupported version",
             ),
             (file("").replace(IMAGE, "cd"), "written for another image"),
@@ -657,6 +777,22 @@ mod tests {
                 "malformed range",
             ),
             (
+                file(&entry("0x00001000", 'a', "[[1,null]]", &[]))
+                    .replace("\"replay\"", "\"other\""),
+                "malformed verification",
+            ),
+            (
+                file(&entry("0x00001000", 'a', "[[1,null]]", &[]))
+                    .replace("[\"0x80000000\",\"0x80000100\"]", "null"),
+                "malformed verification",
+            ),
+            (
+                file(&entry("0x00001000", 'a', "[[1,null]]", &[]))
+                    .replace("[\"0x80000000\",\"0x80000100\"]", "null")
+                    .replace("\"replay\"", "\"image\""),
+                "",
+            ),
+            (
                 file("").replace("\"0x80000100\"", "\"0x80000000\""),
                 "malformed range",
             ),
@@ -671,7 +807,8 @@ mod tests {
         ];
         for (text, reason) in cases {
             if reason.is_empty() {
-                // Open lifetimes whose end is unknown do not overlap.
+                // Valid: open lifetimes do not overlap, and an image-only file
+                // needs no range.
                 assert!(validate(&text, IMAGE).is_ok(), "{text}");
                 continue;
             }

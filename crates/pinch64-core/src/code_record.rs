@@ -48,6 +48,12 @@
 //! names data a routine read, not a data flow into any particular store.
 //! A restore forgets every origin, as it does the store history, so only
 //! a ROM copy on the restored path makes a byte count again.
+//!
+//! The same origins name, for each word of a filled line, the cartridge
+//! address it was copied from: the four bytes must have consecutive
+//! origins, and the image must hold the fetched bytes there. So code that
+//! a DMA brought from the cartridge and nothing changed since is tied to
+//! the image, while a word the CPU patched (a relocation, say) is not.
 
 use crate::icache::LINE_BYTES;
 use crate::{CartridgeImage, GuestTime, Machine, PhysicalAddress};
@@ -73,9 +79,18 @@ pub struct CodeLine {
     /// With store tracking, the low 32 bits of the PC of the CPU store that
     /// wrote each word as fetched (see the module notes). Otherwise `None`.
     pub stores: [Option<u32>; WORDS],
+    /// With store tracking, the cartridge address that each word was
+    /// copied from: its four bytes still hold what one PI ROM copy, or
+    /// copies of consecutive addresses, wrote there, and the image holds
+    /// those bytes at those addresses (see the module notes). Otherwise
+    /// `None`.
+    pub rom: [Option<u32>; WORDS],
 }
 
 const WORDS: usize = LINE_BYTES / 4;
+
+/// A value or none for each word of a line.
+type WordTags = [Option<u32>; WORDS];
 
 /// A fill that changed what a line holds: its bytes differ from the
 /// previous fill of that line, or no fill of the line was seen since
@@ -154,7 +169,8 @@ pub struct CodeRecord {
 #[derive(Default)]
 pub(crate) struct CodeObserver {
     pub(crate) record: CodeRecord,
-    seen: HashSet<(u32, [u8; LINE_BYTES], [Option<u32>; WORDS])>,
+    /// Kept lines by address, bytes, store writers and cartridge origins.
+    seen: HashSet<(u32, [u8; LINE_BYTES], WordTags, WordTags)>,
     /// The bytes of each line's last fill, kept across drains.
     filled: HashMap<u32, [u8; LINE_BYTES]>,
     stores: Option<Stores>,
@@ -210,6 +226,30 @@ impl StoreShadow {
         }
     }
 
+    /// The cartridge address of each word of a line filled from `ram` with
+    /// `bytes`, where all four bytes are image bytes at consecutive
+    /// addresses that a ROM copy put there.
+    fn rom_words(
+        &mut self,
+        ram: Range<usize>,
+        bytes: &[u8; LINE_BYTES],
+        image: &CartridgeImage,
+    ) -> [Option<u32>; WORDS] {
+        let origins = self.origins(ram);
+        std::array::from_fn(|index| {
+            let word = origins.get(4 * index..4 * index + 4)?;
+            let first = word[0];
+            let consecutive = (first..)
+                .zip(word)
+                .all(|(expected, &origin)| origin == expected);
+            let fetched = &bytes[4 * index..4 * index + 4];
+            (first != 0
+                && consecutive
+                && image.read_bytes(PhysicalAddress(first), 4) == Some(fetched))
+            .then_some(first)
+        })
+    }
+
     fn writers(&self, line: PhysicalAddress, bytes: &[u8; LINE_BYTES]) -> [Option<u32>; WORDS] {
         let first = line.0 as usize / 4;
         std::array::from_fn(|index| {
@@ -262,17 +302,25 @@ impl CodeObserver {
         }
     }
 
+    /// A fill of the line holding `physical` with `bytes`, read from
+    /// backing RAM `ram` of a machine whose cartridge is `image`.
     pub(crate) fn filled(
         &mut self,
         at: GuestTime,
         physical: PhysicalAddress,
         bytes: [u8; LINE_BYTES],
+        source: Option<(Range<usize>, &CartridgeImage)>,
     ) {
         let line = PhysicalAddress(physical.0 & !(LINE_BYTES as u32 - 1));
-        let stores = match &self.stores {
-            Some(Stores::Record(shadow)) => shadow.writers(line, &bytes),
+        let (stores, rom) = match &mut self.stores {
+            Some(Stores::Record(shadow)) => {
+                let rom = source.map_or([None; WORDS], |(ram, image)| {
+                    shadow.rom_words(ram, &bytes, image)
+                });
+                (shadow.writers(line, &bytes), rom)
+            }
             Some(Stores::Replay(_)) => return,
-            None => [None; WORDS],
+            None => ([None; WORDS], [None; WORDS]),
         };
         let replaced = self.filled.insert(line.0, bytes);
         if replaced != Some(bytes) {
@@ -288,19 +336,20 @@ impl CodeObserver {
             }
         }
         // The same bytes written by different stores are a new entry.
-        if self.seen.contains(&(line.0, bytes, stores)) {
+        if self.seen.contains(&(line.0, bytes, stores, rom)) {
             return;
         }
         if self.record.lines.len() == LIMIT {
             self.record.dropped += 1;
             return;
         }
-        self.seen.insert((line.0, bytes, stores));
+        self.seen.insert((line.0, bytes, stores, rom));
         self.record.lines.push(CodeLine {
             at,
             physical: line,
             bytes,
             stores,
+            rom,
         });
     }
 
@@ -632,7 +681,7 @@ mod tests {
             observer.stored(44, address, None, &[7; 4]);
             assert!(machine.take_code_record().unwrap().lines.is_empty());
             let observer = machine.code_observer.as_mut().unwrap();
-            observer.filled(GuestTime::default(), address, [7; LINE_BYTES]);
+            observer.filled(GuestTime::default(), address, [7; LINE_BYTES], None);
             assert_eq!(
                 machine.take_code_record().unwrap().lines[0].stores[0],
                 writer
@@ -647,10 +696,10 @@ mod tests {
         // The fill address need not be the line's first byte.
         let line = PhysicalAddress(0x2000);
         for (ticks, bytes) in [(1, a), (2, a), (3, b), (4, a), (5, a)] {
-            observer.filled(at(ticks), PhysicalAddress(0x2008), bytes);
+            observer.filled(at(ticks), PhysicalAddress(0x2008), bytes, None);
         }
         observer.rebase(0x100);
-        observer.filled(at(6), line, a);
+        observer.filled(at(6), line, a, None);
         let changes: Vec<_> = observer
             .record
             .changes
@@ -675,5 +724,45 @@ mod tests {
         );
         // The distinct list keeps each version once.
         assert_eq!(observer.record.lines.len(), 2);
+    }
+
+    #[test]
+    fn a_filled_word_names_its_cartridge_address_while_it_holds_copied_bytes() {
+        let rom = image();
+        let mut first = observer(0x100);
+        // RAM 0x40..0x60 holds image bytes 0x200..0x220 (0x00, 0x01, ...),
+        // except word 1, which is copied from 0x300 by a second transfer.
+        let mut line: [u8; LINE_BYTES] = std::array::from_fn(|index| index as u8);
+        first.copied_from_rom(at(0), 0x40..0x60, ROM + 0x200, &line, &rom);
+        first.copied_from_rom(at(0), 0x44..0x48, ROM + 0x300, &[0; 4], &rom);
+        line[4..8].copy_from_slice(&[0x00, 0x01, 0x02, 0x03]);
+        // A CPU store to word 2 clears its origin even with the same value.
+        first.stored(1, PhysicalAddress(0x48), Some(0x48..0x4c), &line[8..12]);
+        // Word 3 differs from the image, as if another device rewrote it.
+        line[12] ^= 0xff;
+        first.filled(at(2), PhysicalAddress(0x40), line, Some((0x40..0x60, &rom)));
+        let words = first.record.lines[0].rom;
+        assert_eq!(
+            words[..4],
+            [Some(ROM + 0x200), Some(ROM + 0x300), None, None]
+        );
+        assert_eq!(
+            words[4..],
+            [4, 5, 6, 7].map(|word| Some(ROM + 0x200 + 4 * word))
+        );
+        // Bytes from two places within one word are not one copied word,
+        // even though each byte matches the image.
+        let mut split_observer = observer(0x100);
+        split_observer.copied_from_rom(at(0), 0x40..0x42, ROM + 0x200, &[0; 2], &rom);
+        split_observer.copied_from_rom(at(0), 0x42..0x44, ROM + 0x400, &[0; 2], &rom);
+        let mut split = [0; LINE_BYTES];
+        split[..4].copy_from_slice(&[0x00, 0x01, 0x00, 0x01]);
+        split_observer.filled(
+            at(1),
+            PhysicalAddress(0x40),
+            split,
+            Some((0x40..0x60, &rom)),
+        );
+        assert_eq!(split_observer.record.lines[0].rom, [None; 8]);
     }
 }

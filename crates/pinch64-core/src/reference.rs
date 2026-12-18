@@ -3091,9 +3091,10 @@ impl Machine {
             0x14 => {
                 let range = self.instruction_line_range(address, physical, Access::Load)?;
                 let mut data = [0; LINE_BYTES];
-                layout.copy_read(&self.ram, range, &mut data);
+                layout.copy_read(&self.ram, range.clone(), &mut data);
                 if let Some(observer) = self.code_observer.as_mut() {
-                    observer.filled(self.cpu.time, physical, data);
+                    let source = self.cartridge.as_deref().map(|image| (range, image));
+                    observer.filled(self.cpu.time, physical, data, source);
                 }
                 self.icache
                     .get_or_insert_with(Box::default)
@@ -3309,10 +3310,15 @@ impl Machine {
             .as_mut()
             .and_then(|ri| ri.forget_read_row(range.start));
         let mut data = [0; LINE_BYTES];
-        self.rdram_map().copy_read(&self.ram, range, &mut data);
+        self.rdram_map()
+            .copy_read(&self.ram, range.clone(), &mut data);
         let word = InstructionCache::instruction(&data, physical);
         if let Some(observer) = self.code_observer.as_mut() {
-            observer.filled(self.cpu.time, physical, data);
+            let source = self
+                .cartridge
+                .as_deref()
+                .map(|image| (range.clone(), image));
+            observer.filled(self.cpu.time, physical, data, source);
         }
         let previous = self
             .icache
