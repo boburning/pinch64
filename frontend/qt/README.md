@@ -8,7 +8,8 @@ standalone player. See the [product design and brand handoff](../../docs/FRONTEN
 Use the repository's Rust toolchain, CMake 3.24 or newer, a C++17 compiler and
 Qt 6.12.1 or a later qualified patch in the Qt 6.12 series. Use the open-source
 SDK for your native compiler (`gcc_64` on Linux, `msvc2022_64` for x64 Windows
-in a Visual Studio Developer shell). Linux x64 building and staging were
+in a Visual Studio Developer shell) with Qt Tools, whose `lrelease` compiles
+the English plural forms into the player. Linux x64 building and staging were
 exercised on Ubuntu 24.04 (glibc 2.39). Include the SDK's ICU archive when
 installing Qt manually on Linux.
 Use the Qt runtime dependencies for your platform plugin, such as the XCB
@@ -312,9 +313,21 @@ mirrored in right-to-left, and that file dialog patterns stay outside the
 translatable text. Keep each pattern list out of `qsTr`, as in
 `qsTr("N64 games") + " (*.z64 …)"`, so a translation can't break the filter.
 
-No translation files are needed. Plural forms are not covered: the player
-has no plural strings yet, and Qt resolves plural forms only from compiled
-translations, including a plurals-only English one.
+A third row runs the same walk untranslated at double the application font,
+which is how a system text-size setting reaches the player. Every row also
+fails on a named control that leaves the window.
+
+### Plural strings
+
+Qt resolves a `%n` string's plural forms only from a compiled translation,
+so the player embeds a plurals-only English one, `i18n/pinch64_en.ts`, and
+installs it before any other translation. Write count-dependent text as
+`qsTr("Left sticks moved on controllers %1.", "", count)` with the plural
+English as the source, not as two strings picked by the count. Then build the
+`update_translations` target, fill in both English forms in the `.ts` file
+and commit it. The `pluralForms` workflow case fails on a plural string with
+unfinished or identical forms, and checks that the player resolves each form.
+Text that only labels a number, such as `Free blocks: %1`, needs no plural.
 
 ## Boundaries and qualification
 

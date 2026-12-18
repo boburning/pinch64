@@ -22,6 +22,9 @@ int main(int argc, char **argv)
     app.setOrganizationDomain(QStringLiteral("io.github.boburning.pinch64"));
     app.setDesktopFileName(QStringLiteral("io.github.boburning.pinch64"));
     QQuickStyle::setStyle(QStringLiteral("Basic"));
+    QTranslator plurals;
+    if (!installPluralForms(plurals))
+        qWarning("Could not load the English plural forms");
     // Development only: PINCH64_PSEUDO_LOCALE=long or rtl.
     const auto pseudo = qgetenv("PINCH64_PSEUDO_LOCALE");
     PseudoTranslator translator(pseudo == "rtl" ? PseudoTranslator::Direction::RightToLeft

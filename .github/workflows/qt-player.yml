@@ -87,12 +87,13 @@ jobs:
           ref: ${{ inputs.commit }}
       - name: Restore the Qt archives
         id: qt-cache
-        # A cold download is about 190 MB. Only main saves the cache, and every
-        # run checks the archives below.
+        # A cold download is about 220 MB. Only main saves the cache, and every
+        # run checks the archives below. Change the key when the list changes,
+        # or main keeps a cache without the new archive.
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/qt-archives
-          key: qt-archives-${{ env.QT_BUILD }}-linux-x64
+          key: qt-archives-${{ env.QT_BUILD }}-linux-x64-tools
       - name: Download the missing Qt archives
         shell: bash
         run: |
@@ -101,6 +102,7 @@ jobs:
             qtbase-Linux-RHEL_9_6-GCC-Linux-RHEL_9_6-X86_64.7z \
             qtdeclarative-Linux-RHEL_9_6-GCC-Linux-RHEL_9_6-X86_64.7z \
             qtsvg-Linux-RHEL_9_6-GCC-Linux-RHEL_9_6-X86_64.7z \
+            qttools-Linux-RHEL_9_6-GCC-Linux-RHEL_9_6-X86_64.7z \
             icu-linux-Rhel8.6-x86_64.7z; do
             [[ -f "$RUNNER_TEMP/qt-archives/$archive" ]] && continue
             curl --fail --silent --show-error --location --retry 2 --retry-all-errors \
@@ -119,11 +121,13 @@ jobs:
           4d788ab11c38af56f0d6fead23cf6e133e5fb9c8c31ffe41bfc1df2a21c1dc39  qtbase-Linux-RHEL_9_6-GCC-Linux-RHEL_9_6-X86_64.7z
           f1099a9debf5c610ea4d59504dda85b62536febc62e68f47e47cb65c870f08d5  qtdeclarative-Linux-RHEL_9_6-GCC-Linux-RHEL_9_6-X86_64.7z
           7f1be015cf4adb403e671410931605da3ec4d446cd18407fdac16199dab2e75e  qtsvg-Linux-RHEL_9_6-GCC-Linux-RHEL_9_6-X86_64.7z
+          a1933d2e769cb6492fb175f12bbf4541b7adcd205366108e1d1c37614c58bd98  qttools-Linux-RHEL_9_6-GCC-Linux-RHEL_9_6-X86_64.7z
           5e2f2e0016e4c3264a2eb38073e65f4a39b7aea8d48424e205551b3ac44c5937  icu-linux-Rhel8.6-x86_64.7z
           EOF
           sdk="$RUNNER_TEMP/qt/$QT_VERSION/gcc_64"
           mkdir -p "$sdk/lib"
-          for archive in qtbase-*.7z qtdeclarative-*.7z qtsvg-*.7z; do
+          # qttools provides lrelease for the English plural forms.
+          for archive in qtbase-*.7z qtdeclarative-*.7z qtsvg-*.7z qttools-*.7z; do
             7z x -bd -bso0 -y -o"$sdk" "$archive"
           done
           7z x -bd -bso0 -y -o"$sdk/lib" icu-linux-Rhel8.6-x86_64.7z

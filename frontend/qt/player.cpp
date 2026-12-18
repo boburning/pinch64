@@ -52,6 +52,12 @@ void configurePlayerWindowUpdates()
 #endif
 }
 
+bool installPluralForms(QTranslator &translator)
+{
+    return translator.load(QStringLiteral(":/i18n/pinch64_en.qm"))
+        && QCoreApplication::installTranslator(&translator);
+}
+
 namespace {
 enum Problem : std::uint32_t {
     NoProblem, ReadGame, Boot, Renderer, GameStopped, ReadSave, WriteSave, GameInUse, Worker,
