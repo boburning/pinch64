@@ -1526,6 +1526,8 @@ bool CartridgeDrop::eventFilter(QObject *watched, QEvent *event)
 // Qt's XCB plugin delays focus loss and can cancel it on a quick return
 // to this window. A key released in the other application is then lost.
 class GameView::XcbFocusFilter final : public QObject, public QAbstractNativeEventFilter {
+    enum class ReturnGuard { Normal, Cancelled, Fresh };
+
 public:
     explicit XcbFocusFilter(GameView *view) : QObject(view), m_view(view)
     {
@@ -1573,6 +1575,32 @@ public:
         return false;
     }
 
+    ReturnGuard returnGuard(const QKeyEvent &key) const
+    {
+        // XCB can drain the whole batch before Qt checks any shortcut.
+        const auto scan = key.nativeScanCode();
+        if (!m_stale[scan])
+            return ReturnGuard::Normal;
+        if (beforeFirstPress(key))
+            return ReturnGuard::Cancelled;
+        const auto first = m_firstPress.constFind(scan);
+        if (first->time != key.timestamp())
+            return ReturnGuard::Normal;
+        // Compare against the release preceding this press. Its own
+        // release may already have arrived in the very same millisecond.
+        if (!first->repeat)
+            return ReturnGuard::Fresh;
+        // Two taps can straddle FocusOut with no change of X time
+        // between release and press. Require the old shortcut check
+        // before recognizing the new one, even if both presses tie.
+        for (const auto &tap : m_returns) {
+            if (tap.scan == scan && tap.time == first->priorPress
+                && tap.guard == ReturnGuard::Cancelled && !tap.token.isSharedWith(key.text()))
+                return ReturnGuard::Fresh;
+        }
+        return ReturnGuard::Cancelled;
+    }
+
     void rememberReturn(const QKeyEvent &key)
     {
         // XCB looks up a new string per press. Qt 6.12 shares its storage
@@ -1582,6 +1610,7 @@ public:
         const auto token = key.text();
         if (!key.timestamp() || token != u'\r')
             return;
+        const auto guard = returnGuard(key);
         // Drop consumed or delivered copies and reused tokens. Bound
         // storage even if an input filter retains every string.
         m_returns.removeIf([&](const auto &tap) {
@@ -1589,9 +1618,7 @@ public:
         });
         if (m_returns.size() == 32)
             m_returns.removeFirst();
-        // XCB may already have delivered FocusOut and the next tap.
-        const auto scan = key.nativeScanCode();
-        m_returns.append({token, scan, m_stale[scan] && beforeFirstPress(key)});
+        m_returns.append({token, key.nativeScanCode(), quint32(key.timestamp()), guard});
     }
 
     // Only Home and Pause actions opt in. QML's KeyEvent lacks the X
@@ -1613,21 +1640,27 @@ public:
                 rememberReturn(*key);
             return false;
         }
+        auto guard = ReturnGuard::Normal;
         if (pressed && enter && !key->timestamp()) {
             // A fresh native tap can arrive before the cancelled copy,
             // even when the listener consumes that fresh tap.
             for (const auto &tap : std::as_const(m_returns)) {
-                if (tap.cancelled && tap.scan == scan && tap.token.isSharedWith(key->text())) {
-                    key->accept();
-                    return true;
+                if (tap.scan == scan && tap.token.isSharedWith(key->text())) {
+                    guard = tap.guard;
+                    break;
                 }
+            }
+            if (guard == ReturnGuard::Cancelled) {
+                key->accept();
+                return true;
             }
         }
         // X11 repeats are release/press pairs with the same timestamp.
         // Qt can miss the pair when the press isn't queued yet.
         const auto time = eventTime(*key);
         if (pressed) {
-            const bool repeat = scan == m_releaseScan && time == m_releaseTime;
+            const bool repeat = guard != ReturnGuard::Fresh && scan == m_releaseScan
+                && time == m_releaseTime;
             // The server may already be on the next tap. A distinct
             // press (including Tab or a modifier) confirms the release.
             const int pending = std::exchange(m_pendingKey, 0);
@@ -1673,13 +1706,21 @@ public:
             const auto *key = static_cast<const xcb_key_press_event_t *>(message);
             if (key->event != window->winId())
                 return false;
+            const auto scan = key->detail;
             if (kind == XCB_KEY_RELEASE) {
-                m_nativeRelease[key->detail] = key->time;
+                m_nativeRelease[scan] = key->time;
+                m_releasedSinceFocus.set(scan);
                 return false;
             }
-            m_nativePress[key->detail] = key->time;
-            if (m_stale[key->detail])
-                m_firstPress.tryEmplace(key->detail, Press{key->time, key->state});
+            if (m_stale[scan]) {
+                const bool repeat = m_nativeRelease[scan] == key->time;
+                // A release after FocusOut makes a same-time press a
+                // repeat. Only a press from before the switch can
+                // disambiguate two taps. Return tokens never use time 0.
+                const auto prior = m_releasedSinceFocus[scan] ? 0u : m_nativePress[scan];
+                m_firstPress.tryEmplace(scan, Press{key->time, key->state, repeat, prior});
+            }
+            m_nativePress[scan] = key->time;
             return false;
         }
         const auto *event = static_cast<const xcb_focus_out_event_t *>(message);
@@ -1688,9 +1729,10 @@ public:
         // Qt can still be queuing presses when we lose focus. Require
         // a fresh native press per X keycode before accepting it again.
         m_stale.set();
+        m_releasedSinceFocus.reset();
         m_firstPress.clear();
         for (auto &tap : m_returns)
-            tap.cancelled = true;
+            tap.guard = ReturnGuard::Cancelled;
         m_pendingKey = 0;
         emit m_view->cancelMenuEnter();
         if (!m_view->m_heldKeys.isEmpty()) {
@@ -1724,11 +1766,14 @@ private:
     struct Press {
         quint32 time;
         quint16 state;
+        bool repeat;
+        quint32 priorPress;
     };
     struct MenuReturn {
         QString token;
         quint32 scan;
-        bool cancelled;
+        quint32 time;
+        ReturnGuard guard;
     };
     QList<MenuReturn> m_returns;
     GameView *m_view;
@@ -1737,6 +1782,7 @@ private:
     quint32 m_releaseScan = 0;
     quint32 m_releaseTime = 0;
     std::bitset<256> m_stale;
+    std::bitset<256> m_releasedSinceFocus;
     QHash<quint32, Press> m_firstPress;
     // The latest native time of each X keycode's press and release.
     std::array<quint32, 256> m_nativePress{};
