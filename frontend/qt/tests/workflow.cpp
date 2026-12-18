@@ -89,6 +89,14 @@ public:
     {
         return std::any_of(m_items.cbegin(), m_items.cend(), [item](const auto &visited) { return visited == item; });
     }
+    QString describe() const
+    {
+        QStringList names;
+        for (const auto &item : m_items)
+            names << (item ? item->objectName().isEmpty() ? QString::fromLatin1(item->metaObject()->className()) : item->objectName()
+                           : QStringLiteral("null"));
+        return names.join(QStringLiteral(" > "));
+    }
 
 private:
     QList<QPointer<QQuickItem>> m_items;
@@ -2088,8 +2096,8 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
         QTRY_VERIFY(view->hasActiveFocus());
         QTest::keyClick(window, Qt::Key_Escape);
         QTRY_COMPARE(player.phase(), PlayerModel::Paused);
-        QTRY_VERIFY(visibleFocus(resume));
-        QVERIFY(!trail.visited(pauseScroll));
+        QTRY_VERIFY2(visibleFocus(resume), qPrintable(trail.describe()));
+        QVERIFY2(!trail.visited(pauseScroll), qPrintable(trail.describe()));
     }
     auto *returnButton = item(window, "returnButton");
     QVERIFY(player.saveBlocked());
@@ -2288,9 +2296,8 @@ void Workflow::exercise(const QTemporaryDir &profile, const QString &pcm)
         FocusTrail trail(window);
         press(returnButton);
         QTRY_COMPARE(player.phase(), PlayerModel::Home);
-        QTRY_VERIFY(visibleFocus(open));
-        QVERIFY(!trail.visited(pauseScroll));
-        QVERIFY(!trail.visited(view));
+        QTRY_VERIFY2(visibleFocus(open), qPrintable(trail.describe()));
+        QVERIFY2(!trail.visited(pauseScroll) && !trail.visited(view), qPrintable(trail.describe()));
     }
     QVERIFY(!player.saveConflict());
     const auto homeReport = QJsonDocument::fromJson(player.diagnosticReport(window).toUtf8()).object();
