@@ -302,6 +302,46 @@ fn rsp_requests_report_each_requests_compilation() {
         }
         assert_eq!(report, baseline);
     }
+
+    // Two requests across a restore, without --rsp-block-stats: the RSP task
+    // runs in the first, and the second only idles on the CPU.
+    let two = |extra: &[&str]| {
+        let mut args = vec![
+            "--fields",
+            "2",
+            "--roundtrip-after",
+            "1",
+            "--memory",
+            "0x2000:4",
+        ];
+        args.extend_from_slice(extra);
+        run_json_with(
+            Command::new(env!("CARGO_BIN_EXE_pinch64")).env("PINCH64_NATIVE_RSP", "1"),
+            &rom,
+            &args,
+        )
+    };
+    let (output, baseline) = two(&[]);
+    assert!(output.status.success(), "{baseline}");
+    let (output, mut report) = two(&["--rsp-requests"]);
+    assert!(output.status.success(), "{report}");
+    assert!(report.get("rsp_blocks").is_none());
+    let requests: Vec<Value> = report["fields"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .map(|field| field.as_object_mut().unwrap().remove("rsp_blocks").unwrap())
+        .collect();
+    assert!(
+        requests[0]["compiled"].as_u64().unwrap() > 0,
+        "{}",
+        requests[0]
+    );
+    assert_eq!(
+        requests[1],
+        serde_json::json!({"compiled": 0, "compilation_ns": 0})
+    );
+    assert_eq!(report, baseline);
 }
 
 #[cfg(feature = "native-rsp")]
