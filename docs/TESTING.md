@@ -2017,7 +2017,13 @@ Dropping that refusal, timing every pass as the first, or charging earlier fills
 late fails it, as does charging a final fill at once.
 `block_fills_stop_before_a_video_read` runs a load walk during an active 16-bit
 scanout. Letting a fill issue after a VI read has fallen due fails it, because
-the run applies that read to the RDRAM rows only at its end. The SW victim
+the run applies that read to the RDRAM rows only at its end.
+`block_fills_inside_an_alternate_span` puts a missing load first on a guard's
+cold side, which a block holds as an alternate span, and compares the same
+way; passing word indexes instead of exit positions to the handler fails it.
+`native_hot_branch_runs_either_side_to_its_own_backedge` and
+`native_alternate_keeps_cop1_waits_across_the_guard_and_at_its_exit` cover
+alternate runs, budget cuts at the guard and COP1 waits across it. The SW victim
 refusal is untested. It matters when the SW is a slot or the last word, whose
 successor can lie outside the block and the I-cache. Within a block, the
 successor's line is resident, so stepping's fetch there changes nothing. Tests

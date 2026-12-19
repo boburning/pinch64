@@ -20,7 +20,8 @@ use crate::{
     ri::{self, RdramMap},
 };
 use pinch64_native::block::{
-    BlockLimit, BlockProgress, CheckedArithmetic as NativeChecked, CompiledBlock, Step,
+    Alternate, BlockLimit, BlockProgress, CheckedArithmetic as NativeChecked, CompiledBlock,
+    MAX_ALTERNATES, MAX_STEPS, Step,
 };
 
 // Per-engine host budgets. Profiling recurring dispatch PCs favored waiting
@@ -35,6 +36,8 @@ const MIN_WORDS: usize = 6;
 // Use the full native block capacity. Splitting long hot paths earlier
 // can leave the rest of the basic block to ordinary execution.
 const MAX_WORDS: usize = 32;
+// Words in one alternate span, the other side of a main-path guard.
+const MAX_ALTERNATE_WORDS: usize = 16;
 
 #[derive(Default)]
 pub(super) struct Cache {
@@ -80,8 +83,10 @@ enum Target {
 
 #[derive(Clone, Copy)]
 struct Branch {
-    // Number of words retired when the branch still owes its slot.
+    // Exit position when the branch still owes its slot. Positions in
+    // alternate span `n` are word indices plus `n`.
     slot: usize,
+    span: u8,
     target: Target,
     // Jumps have no predicate. In particular, a call inside a block
     // must ignore any flag left over from an earlier guard.
@@ -95,11 +100,16 @@ impl Branch {
     }
 }
 
-// Indexed by retired count, including an empty prefix after a backedge.
+// Indexed by exit position: retired words on the main path, and in an
+// alternate span also one more per span before it. Position 0 is an
+// empty prefix after a backedge.
 // Each possible exit knows its paid interlocks, the producer that may
 // still interlock its successor, and any current branch decision.
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 struct Exit {
+    // Words retired on this exit's path, which can differ from its
+    // position in an alternate span.
+    retired: u8,
     // Byte offset of the sequential PC after the last retired word,
     // before applying a possible branch decision. Zero on an empty pass.
     next: i32,
@@ -120,8 +130,23 @@ struct TakenPath {
     target: VirtualAddress,
 }
 
+// The other side of a main-path guard, entered by generated code.
+#[derive(Clone, Copy)]
+struct Span {
+    guard: usize,
+    // Index of its first word in `Block::words`.
+    start: usize,
+    origin: VirtualAddress,
+}
+
 struct Block {
     taken: Option<TakenPath>,
+    // Main-path words. Alternate spans follow them in `words`.
+    main: usize,
+    alternates: Box<[Span]>,
+    // The most words and worst-case ticks of any path.
+    longest: u32,
+    duration: u32,
     cop1: floating::Operations,
     writes_status: bool,
     words: Box<[u32]>,
@@ -308,7 +333,10 @@ impl NativeCpu {
 fn decode(
     word: u32,
     op: IntegerOp,
+    // Exit position before the word, and the position a COP1 result
+    // must have reached for this word to consume it.
     index: usize,
+    follows: usize,
     cop1: &mut floating::Operations,
     count_register: &mut Option<usize>,
 ) -> Option<(Step, Option<Producer>)> {
@@ -377,15 +405,15 @@ fn decode(
         // doubleword move forms are also available.
         Action::Cop1Transfer(transfer) => (cop1.transfer(transfer), None),
         Action::Cop1Binary(op) => (
-            cop1.arithmetic(index, word, Cop1Arithmetic::Binary(op)),
+            cop1.arithmetic(index, follows, word, Cop1Arithmetic::Binary(op)),
             None,
         ),
         Action::Cop1Unary(op) => (
-            cop1.arithmetic(index, word, Cop1Arithmetic::Unary(op)),
+            cop1.arithmetic(index, follows, word, Cop1Arithmetic::Unary(op)),
             None,
         ),
         Action::Cop1Condition(Cop1Condition::Compare(op)) => (
-            cop1.arithmetic(index, word, Cop1Arithmetic::Compare(op)),
+            cop1.arithmetic(index, follows, word, Cop1Arithmetic::Compare(op)),
             None,
         ),
         Action::Cop1Memory {
@@ -545,69 +573,81 @@ fn discover(
     let mut previous: Option<Producer> = None;
     let mut count_register = None;
     let mut taken: Option<TakenPath> = None;
-    while words.len() < MAX_WORDS {
-        let i = words.len();
-        let at = match taken {
-            Some(path) => VirtualAddress(path.target.0 + (i - path.prefix) as u64 * 4),
-            None => VirtualAddress(pc.0 + i as u64 * 4),
-        };
-        let Some(word) = machine.cached_kernel_instruction(at) else {
-            break;
-        };
-        // Both spans start in KSEG0, or both in mapped 32-bit user space,
-        // so a readable word, even in a backward call, and the sequential
-        // PC after it fit a signed byte offset. The address after the top
-        // of the user segment does not, and no word can be read there.
-        let offset = at.0 as i32 - pc.0 as i32;
-        let Some(op) = IntegerOp::lower(word, Some(cop0)) else {
-            break;
-        };
-        #[derive(Clone, Copy)]
-        enum Predicate {
-            Integer(Expression),
-            Cop1,
-        }
-        let branch = |predicate, displacement: i16, take_when_true, likely| {
-            let pc = (at.0 + 4).wrapping_add_signed(i64::from(displacement) * 4);
-            Some((
-                Target::Direct(VirtualAddress(pc)),
-                take_when_true,
-                Some((predicate, displacement, likely)),
-            ))
-        };
-        let control = match op.0 {
-            Action::Branch {
-                condition,
-                take_when_true,
-                likely,
-                link: false,
-                displacement,
-            } => branch(
-                Predicate::Integer(condition),
-                displacement,
-                take_when_true,
-                likely,
-            ),
-            Action::Cop1Condition(Cop1Condition::Branch {
-                take_when_true,
-                likely,
-                displacement,
-            }) => branch(Predicate::Cop1, displacement, take_when_true, likely),
-            Action::DirectJump { index, link: true } => Some((
-                Target::Direct(crate::integer_ir::direct_jump_target(at, index)),
-                true,
-                None,
-            )),
-            Action::RegisterJump {
-                source: Operand::Register(31),
-                link: None,
-            } => Some((Target::LinkRegister, true, None)),
-            _ => None,
-        };
-        if let Some((target, take_when_true, decision)) = control {
-            // Require a resident, supported slot before sampling the
-            // decision, even when an untaken branch would annul it.
-            if i + 2 <= MAX_WORDS
+    // Guards whose other side can continue in an alternate span.
+    let mut sides: Vec<(usize, VirtualAddress)> = Vec::new();
+    let mut alternates: Vec<Span> = Vec::new();
+    let mut main = 0;
+    // Words before the current span that its path did not retire.
+    let mut skip = 0;
+    let mut limit = MAX_WORDS;
+    'spans: loop {
+        while words.len() < limit {
+            let i = words.len();
+            let span = alternates.len();
+            let at = match (alternates.last(), taken) {
+                (Some(alternate), _) => {
+                    VirtualAddress(alternate.origin.0 + (i - alternate.start) as u64 * 4)
+                }
+                (None, Some(path)) => VirtualAddress(path.target.0 + (i - path.prefix) as u64 * 4),
+                (None, None) => VirtualAddress(pc.0 + i as u64 * 4),
+            };
+            let Some(word) = machine.cached_kernel_instruction(at) else {
+                break;
+            };
+            // All spans start in KSEG0, or all in mapped 32-bit user space,
+            // so a readable word, even in a backward call, and the sequential
+            // PC after it fit a signed byte offset. The address after the top
+            // of the user segment does not, and no word can be read there.
+            let offset = at.0 as i32 - pc.0 as i32;
+            let Some(op) = IntegerOp::lower(word, Some(cop0)) else {
+                break;
+            };
+            #[derive(Clone, Copy)]
+            enum Predicate {
+                Integer(Expression),
+                Cop1,
+            }
+            let branch = |predicate, displacement: i16, take_when_true, likely| {
+                let pc = (at.0 + 4).wrapping_add_signed(i64::from(displacement) * 4);
+                Some((
+                    Target::Direct(VirtualAddress(pc)),
+                    take_when_true,
+                    Some((predicate, displacement, likely)),
+                ))
+            };
+            let control = match op.0 {
+                Action::Branch {
+                    condition,
+                    take_when_true,
+                    likely,
+                    link: false,
+                    displacement,
+                } => branch(
+                    Predicate::Integer(condition),
+                    displacement,
+                    take_when_true,
+                    likely,
+                ),
+                Action::Cop1Condition(Cop1Condition::Branch {
+                    take_when_true,
+                    likely,
+                    displacement,
+                }) => branch(Predicate::Cop1, displacement, take_when_true, likely),
+                Action::DirectJump { index, link: true } => Some((
+                    Target::Direct(crate::integer_ir::direct_jump_target(at, index)),
+                    true,
+                    None,
+                )),
+                Action::RegisterJump {
+                    source: Operand::Register(31),
+                    link: None,
+                } => Some((Target::LinkRegister, true, None)),
+                _ => None,
+            };
+            if let Some((target, take_when_true, decision)) = control {
+                // Require a resident, supported slot before sampling the
+                // decision, even when an untaken branch would annul it.
+                if i + 2 <= limit
                 && let Some(slot) = machine.cached_kernel_instruction(VirtualAddress(at.0 + 4))
                 && let Some(slot_op) = IntegerOp::lower(slot, Some(cop0))
                 // The live link after the slot must still be the one JR sampled.
@@ -618,200 +658,278 @@ fn discover(
                     Action::Store { .. } => true,
                     _ => false,
                 })
-                && let Some((step, producer)) = decode(slot, slot_op, i + 1, &mut cop1, &mut count_register)
-            {
-                let branch = Some(Branch {
-                    slot: i + 1,
-                    likely: decision.is_some_and(|(_, _, likely)| likely),
-                    target,
-                    take_when: decision.map(|_| take_when_true),
-                });
-                clocks += previous.map_or(0, |p| p.internal_wait(word));
-                let needs_cop1 = cop1.required() || matches!(decision, Some((Predicate::Cop1, ..)));
-                let max_ticks = i as u32 + clocks + cop1.max_wait;
-                words.extend([word, slot]);
-                exits.extend([
-                    Exit {
-                        next: offset + 4,
-                        clocks,
-                        max_ticks: max_ticks + 1,
-                        needs_cop1,
-                        producer: None,
-                        branch,
-                    },
-                    Exit {
-                        next: offset + 8,
-                        clocks,
-                        max_ticks: max_ticks + 2,
-                        needs_cop1,
-                        producer,
-                        branch,
-                    },
-                ]);
-                let Some((condition, displacement, likely)) = decision else {
-                    let transfer = match target {
-                        Target::Direct(_) => Step::Call {
-                            link: at.0.wrapping_add(8),
-                        },
-                        Target::LinkRegister => Step::Branch {
-                            condition: lower_expression(Expression::Value(Operand::Constant(1))),
-                            repeat_when: None,
-                        },
-                    };
-                    steps.extend([transfer, step]);
-                    // A short caller alone would not earn a block. Try
-                    // the fixed callee in the same instruction view.
-                    if words.len() < MIN_WORDS
-                        && taken.is_none()
-                        && let Target::Direct(dest) = target
-                        && same_segment(pc, dest)
-                    {
-                        taken = Some(TakenPath {
-                            prefix: words.len(),
-                            target: dest,
-                        });
-                        previous = producer;
-                        continue;
-                    }
-                    break;
-                };
-                let Predicate::Integer(condition) = condition else {
-                    steps.extend([cop1.branch(likely.then_some(take_when_true)), step]);
-                    break;
-                };
-                // Visits from other edges cannot make an unreachable
-                // successor useful here.
-                let known_taken = match condition {
-                    Expression::Value(Operand::Constant(v)) => Some((v != 0) == take_when_true),
-                    _ => None,
-                };
-                let condition = lower_expression(condition);
-                if likely {
-                    steps.extend([
-                        Step::Likely {
-                            condition,
-                            take_when: take_when_true,
-                        },
-                        step,
-                    ]);
-                    break;
-                }
-                if displacement > 1
-                    && words.len() < MAX_WORDS
-                    && let Target::Direct(dest) = target
+                && let Some((step, producer)) = decode(slot, slot_op, i + 1 + span, i + 1 + span, &mut cop1, &mut count_register)
                 {
-                    use History::{AwaitingRetry, Cold, Warm};
-                    let short = words.len() < MIN_WORDS;
-                    let fallthrough = cache.history(VirtualAddress(at.0 + 8));
-                    // A tail too short to compile alone can already be
-                    // awaiting retry. Only reconsider it opposite a cold
-                    // fallthrough. Keep the live predicate in every case.
-                    let follow = taken.is_none()
-                        && same_segment(pc, dest)
-                        && match (known_taken, fallthrough, cache.history(dest)) {
-                            (Some(false), ..) | (None, Warm, _) => false,
-                            (Some(true), ..) | (None, _, Warm) => {
-                                short || branches_back(machine, dest, pc, words.len())
-                            }
-                            (None, Cold, AwaitingRetry) if short => {
-                                branches_back(machine, dest, pc, words.len())
-                            }
-                            _ => false,
+                    let branch = Some(Branch {
+                        slot: i + 1 + span,
+                        span: span as u8,
+                        likely: decision.is_some_and(|(_, _, likely)| likely),
+                        target,
+                        take_when: decision.map(|_| take_when_true),
+                    });
+                    clocks += previous.map_or(0, |p| p.internal_wait(word));
+                    let needs_cop1 =
+                        cop1.required() || matches!(decision, Some((Predicate::Cop1, ..)));
+                    let max_ticks = (i - skip) as u32 + clocks + cop1.max_wait;
+                    words.extend([word, slot]);
+                    exits.extend([
+                        Exit {
+                            retired: (i - skip + 1) as u8,
+                            next: offset + 4,
+                            clocks,
+                            max_ticks: max_ticks + 1,
+                            needs_cop1,
+                            producer: None,
+                            branch,
+                        },
+                        Exit {
+                            retired: (i - skip + 2) as u8,
+                            next: offset + 8,
+                            clocks,
+                            max_ticks: max_ticks + 2,
+                            needs_cop1,
+                            producer,
+                            branch,
+                        },
+                    ]);
+                    let Some((condition, displacement, likely)) = decision else {
+                        let transfer = match target {
+                            Target::Direct(_) => Step::Call {
+                                link: at.0.wrapping_add(8),
+                            },
+                            Target::LinkRegister => Step::Branch {
+                                condition: lower_expression(Expression::Value(Operand::Constant(
+                                    1,
+                                ))),
+                                repeat_when: None,
+                            },
                         };
-                    if follow || (known_taken != Some(true) && (short || fallthrough == Warm)) {
-                        if follow {
+                        steps.extend([transfer, step]);
+                        // A short caller alone would not earn a block. Try
+                        // the fixed callee in the same instruction view.
+                        if words.len() < MIN_WORDS
+                            && span == 0
+                            && taken.is_none()
+                            && let Target::Direct(dest) = target
+                            && same_segment(pc, dest)
+                        {
                             taken = Some(TakenPath {
                                 prefix: words.len(),
                                 target: dest,
                             });
+                            previous = producer;
+                            continue;
                         }
+                        break;
+                    };
+                    let Predicate::Integer(condition) = condition else {
+                        steps.extend([cop1.branch(likely.then_some(take_when_true)), step]);
+                        break;
+                    };
+                    // Visits from other edges cannot make an unreachable
+                    // successor useful here.
+                    let known_taken = match condition {
+                        Expression::Value(Operand::Constant(v)) => Some((v != 0) == take_when_true),
+                        _ => None,
+                    };
+                    let condition = lower_expression(condition);
+                    if likely {
                         steps.extend([
-                            Step::Guard {
+                            Step::Likely {
                                 condition,
-                                exit_when: take_when_true != follow,
-                                allow_prefix: !short,
+                                take_when: take_when_true,
                             },
                             step,
                         ]);
-                        previous = producer;
-                        continue;
+                        break;
                     }
+                    if displacement > 1
+                        && span == 0
+                        && words.len() < MAX_WORDS
+                        && let Target::Direct(dest) = target
+                    {
+                        use History::{AwaitingRetry, Cold, Warm};
+                        let short = words.len() < MIN_WORDS;
+                        let fallthrough = cache.history(VirtualAddress(at.0 + 8));
+                        // A tail too short to compile alone can already be
+                        // awaiting retry. Only reconsider it opposite a cold
+                        // fallthrough. Keep the live predicate in every case.
+                        let follow = taken.is_none()
+                            && same_segment(pc, dest)
+                            && match (known_taken, fallthrough, cache.history(dest)) {
+                                (Some(false), ..) | (None, Warm, _) => false,
+                                (Some(true), ..) | (None, _, Warm) => {
+                                    short || branches_back(machine, dest, pc, words.len())
+                                }
+                                (None, Cold, AwaitingRetry) if short => {
+                                    branches_back(machine, dest, pc, words.len())
+                                }
+                                _ => false,
+                            };
+                        if follow || (known_taken != Some(true) && (short || fallthrough == Warm)) {
+                            if follow {
+                                taken = Some(TakenPath {
+                                    prefix: words.len(),
+                                    target: dest,
+                                });
+                            }
+                            let other = if follow {
+                                VirtualAddress(at.0 + 8)
+                            } else {
+                                dest
+                            };
+                            if known_taken.is_none() && same_segment(pc, other) {
+                                sides.push((steps.len(), other));
+                            }
+                            steps.extend([
+                                Step::Guard {
+                                    condition,
+                                    exit_when: take_when_true != follow,
+                                    allow_prefix: !short,
+                                },
+                                step,
+                            ]);
+                            previous = producer;
+                            continue;
+                        }
+                    }
+                    // Resampling Count requires a fixed distance between issues.
+                    // A non-COP1 slot can leave a wait before the next pass.
+                    let repeat_when = (span == 0
+                        && matches!(target, Target::Direct(dest) if dest == pc)
+                        && (count_register.is_none() || cop1.max_wait == 0)
+                        && !floating::is_call(step))
+                    .then_some(take_when_true);
+                    steps.extend([
+                        Step::Branch {
+                            condition,
+                            repeat_when,
+                        },
+                        step,
+                    ]);
                 }
-                // Resampling Count requires a fixed distance between issues.
-                // A non-COP1 slot can leave a wait before the next pass.
-                let repeat_when = (matches!(target, Target::Direct(dest) if dest == pc)
-                    && (count_register.is_none() || cop1.max_wait == 0)
-                    && !floating::is_call(step))
-                .then_some(take_when_true);
-                steps.extend([
-                    Step::Branch {
-                        condition,
-                        repeat_when,
-                    },
-                    step,
-                ]);
+                break;
             }
-            break;
+            // An alternate's first word follows its guard's slot.
+            let follows = match alternates.last() {
+                Some(alternate) if alternate.start == i => alternate.guard + 2,
+                _ => i + span,
+            };
+            let Some((step, producer)) =
+                decode(word, op, i + span, follows, &mut cop1, &mut count_register)
+            else {
+                break;
+            };
+            clocks += previous.map_or(0, |p| p.internal_wait(word));
+            words.push(word);
+            steps.push(step);
+            exits.push(Exit {
+                retired: (words.len() - skip) as u8,
+                next: offset + 4,
+                clocks,
+                max_ticks: (words.len() - skip) as u32 + clocks + cop1.max_wait,
+                needs_cop1: cop1.required(),
+                producer,
+                branch: None,
+            });
+            previous = producer;
         }
-        let Some((step, producer)) = decode(word, op, i, &mut cop1, &mut count_register) else {
-            break;
+        if alternates.is_empty() {
+            taken = taken.filter(|p| p.prefix < words.len());
+            if let Some(path) = taken
+                && let Step::Call { link } = steps[path.prefix - 2]
+            {
+                // The call's exits already name the target. Inside the block
+                // only the link write remains, visible even to a refused slot.
+                steps[path.prefix - 2] = Step::Write {
+                    output: 31,
+                    expression: lower_expression(Expression::Value(Operand::Constant(link))),
+                };
+            }
+            // A warm successor can be absent or unsupported in the current
+            // instruction view. Without a successor the guard ends the block.
+            if let [.., step, _] = steps.as_mut_slice()
+                && let Step::Guard { condition, .. } = *step
+            {
+                *step = Step::Branch {
+                    condition,
+                    repeat_when: None,
+                };
+            }
+            // Short leaves can still retire the entire body and return in
+            // one entry. Keep the usual floor for other prefixes and calls.
+            let minimum = match exits.last()?.branch {
+                Some(Branch {
+                    target: Target::LinkRegister,
+                    ..
+                }) => 4,
+                _ => MIN_WORDS,
+            };
+            if words.len() < minimum {
+                return None;
+            }
+            // An interlocked consumer can leave a second, later Count value
+            // pending in the source register. Only take that pair when the ALU
+            // overwrites it. Keep other pairs on the ordinary writeback path.
+            if let Some(reg) = count_register
+                && cpu_stall::GprRead::Count.interlocks(words[1], reg)
+                && !matches!(steps[1], Step::Write { output, .. } if output == reg)
+            {
+                return None;
+            }
+            main = words.len();
+            // A repeating block keeps its loop. A guard that became the
+            // final branch has no other side left.
+            if let [
+                ..,
+                Step::Branch {
+                    repeat_when: Some(_),
+                    ..
+                },
+                _,
+            ] = steps.as_slice()
+            {
+                sides.clear();
+            }
+            sides.retain(|&(guard, _)| {
+                guard + 2 < main && matches!(steps[guard], Step::Guard { .. })
+            });
+            sides.truncate(MAX_ALTERNATES);
+            sides.reverse();
+        } else if words.len() == alternates.last().expect("current span").start {
+            // Nothing on this side compiled. Its guard still exits.
+            alternates.pop();
+            exits.pop();
+        }
+        // Continue on the next guard's other side, after its slot.
+        let Some((guard, other)) = sides.pop() else {
+            break 'spans;
         };
-        clocks += previous.map_or(0, |p| p.internal_wait(word));
-        words.push(word);
-        steps.push(step);
-        exits.push(Exit {
-            next: offset + 4,
-            clocks,
-            max_ticks: words.len() as u32 + clocks + cop1.max_wait,
-            needs_cop1: cop1.required(),
-            producer,
-            branch: None,
+        if words.len() + 2 > MAX_STEPS {
+            break 'spans;
+        }
+        let after_slot = exits[guard + 2];
+        alternates.push(Span {
+            guard,
+            start: words.len(),
+            origin: other,
         });
-        previous = producer;
+        exits.push(after_slot);
+        skip = words.len() - (guard + 2);
+        clocks = after_slot.clocks;
+        previous = after_slot.producer;
+        limit = MAX_STEPS.min(words.len() + MAX_ALTERNATE_WORDS);
     }
-    let taken = taken.filter(|p| p.prefix < words.len());
-    if let Some(path) = taken
-        && let Step::Call { link } = steps[path.prefix - 2]
-    {
-        // The call's exits already name the target. Inside the block
-        // only the link write remains, visible even to a refused slot.
-        steps[path.prefix - 2] = Step::Write {
-            output: 31,
-            expression: lower_expression(Expression::Value(Operand::Constant(link))),
-        };
-    }
-    // A warm successor can be absent or unsupported in the current
-    // instruction view. Without a successor the guard ends the block.
-    if let [.., step, _] = steps.as_mut_slice()
-        && let Step::Guard { condition, .. } = *step
-    {
-        *step = Step::Branch {
-            condition,
-            repeat_when: None,
-        };
-    }
-    // Short leaves can still retire the entire body and return in
-    // one entry. Keep the usual floor for other prefixes and calls.
-    let minimum = match exits.last()?.branch {
-        Some(Branch {
-            target: Target::LinkRegister,
-            ..
-        }) => 4,
-        _ => MIN_WORDS,
-    };
-    if words.len() < minimum {
-        return None;
-    }
-    // An interlocked consumer can leave a second, later Count value
-    // pending in the source register. Only take that pair when the ALU
-    // overwrites it. Keep other pairs on the ordinary writeback path.
-    if let Some(reg) = count_register
-        && cpu_stall::GprRead::Count.interlocks(words[1], reg)
-        && !matches!(steps[1], Step::Write { output, .. } if output == reg)
-    {
-        return None;
-    }
-    let code = compilation.attempt(stats, || CompiledBlock::compile(&steps));
+    let code = compilation.attempt(stats, || {
+        let alternates: Vec<_> = alternates
+            .iter()
+            .map(|span| Alternate {
+                guard: span.guard,
+                start: span.start,
+            })
+            .collect();
+        CompiledBlock::compile_region(&steps, &alternates)
+    });
     // Failed plans still consume budget while retries are possible.
     // A stopped compiler cannot retry. Leave a cold engine able to
     // skip native dispatch after a publication failure.
@@ -823,12 +941,15 @@ fn discover(
         return None;
     };
     stats.compiled_bytes += code.code_bytes() as u64;
-    let backedge_wait = exits
-        .last()?
+    let backedge_wait = exits[main]
         .producer
         .map_or(0, |p| p.internal_wait(words[0]));
     Some(Box::new(Block {
         taken,
+        main,
+        alternates: alternates.into(),
+        longest: exits.iter().map(|e| u32::from(e.retired)).max()?,
+        duration: exits.iter().map(|e| e.max_ticks).max()?,
         cop1,
         backedge_wait,
         fill_clocks: 0,
@@ -911,12 +1032,12 @@ struct Fill<'a> {
 impl Fill<'_> {
     // The clocks a fill at `position` leaves owed after the run.
     fn owed(&self, progress: &BlockProgress) -> u32 {
-        let full = self.block.words.len() as u32;
+        let full = self.block.main as u32;
         let prior = u32::from(progress.prior_passes);
         let last = match progress.retired {
             0 if prior == 0 => return 0,
             0 => ((prior - 1) << 16) | (full - 1),
-            n => (prior << 16) | (n as u32 - 1),
+            n => (prior << 16) | (self.block.path_end(n) as u32 - 1),
         };
         self.last
             .filter(|&(position, _)| position == last)
@@ -1094,7 +1215,7 @@ impl Memory<'_> {
             let pass = u64::from(position >> 16);
             let now = fill.entry
                 + pass * fill.stride
-                + index as u64
+                + u64::from(block.exits[index].retired)
                 + u64::from(block.exits[index + 1].clocks)
                 + fill.used
                 + fill.cop1_waits;
@@ -1125,6 +1246,9 @@ impl Memory<'_> {
 impl Block {
     // The guest PC of the word at `index` on this block's path.
     fn pc_at(&self, pc: VirtualAddress, index: usize) -> VirtualAddress {
+        if let Some(span) = self.alternates.iter().rev().find(|s| s.start <= index) {
+            return VirtualAddress(span.origin.0 + (index - span.start) as u64 * 4);
+        }
         match self.taken {
             Some(path) if index >= path.prefix => {
                 VirtualAddress(path.target.0 + (index - path.prefix) as u64 * 4)
@@ -1133,13 +1257,46 @@ impl Block {
         }
     }
 
-    // The word that always issues after `index`: none after a branch
-    // slot or the last word, whose successors depend on the exit.
-    fn successor(&self, index: usize) -> Option<usize> {
-        let slot = self.exits[index + 1]
+    // The index in `words` of the word at exit `position`. An alternate's
+    // positions follow one extra exit per span, before its first word.
+    fn word_index(&self, position: usize) -> usize {
+        let before = self
+            .alternates
+            .iter()
+            .enumerate()
+            .filter(|&(n, span)| span.start + n < position)
+            .count();
+        position - before
+    }
+
+    // The position reached by the last word retired at exit `position`.
+    // The exit before an alternate's first word ends its guard's slot.
+    fn path_end(&self, position: usize) -> usize {
+        self.alternates
+            .iter()
+            .enumerate()
+            .find(|&(n, span)| span.start + n + 1 == position)
+            .map_or(position, |(_, span)| span.guard + 2)
+    }
+
+    // The word that always issues after the one at `position`: none after
+    // a branch slot or the last word of a span, whose successors depend
+    // on the exit.
+    fn successor(&self, position: usize) -> Option<usize> {
+        let slot = self.exits[position + 1]
             .branch
-            .is_some_and(|branch| branch.slot == index);
-        (!slot && index + 1 < self.words.len()).then_some(index + 1)
+            .is_some_and(|branch| branch.slot == position);
+        let word = self.word_index(position);
+        let end = if word < self.main {
+            self.main
+        } else {
+            self.alternates
+                .iter()
+                .map(|span| span.start)
+                .find(|&start| start > word)
+                .unwrap_or(self.words.len())
+        };
+        (!slot && word + 1 < end).then_some(word + 1)
     }
 
     // Count only words on the selected path. A stop in the skipped
@@ -1157,6 +1314,17 @@ impl Block {
     }
 
     fn read_words(&self, machine: &Machine, pc: VirtualAddress, live: &mut [u32]) -> Option<()> {
+        let (live, sides) = live.split_at_mut(live.len().min(self.main));
+        let mut rest = sides;
+        for (i, span) in self.alternates.iter().enumerate() {
+            let end = self
+                .alternates
+                .get(i + 1)
+                .map_or(self.words.len(), |s| s.start);
+            let (words, more) = rest.split_at_mut((end - span.start).min(rest.len()));
+            machine.cached_kernel_words(span.origin, words)?;
+            rest = more;
+        }
         if let Some(path) = self.taken
             && path.prefix < live.len()
         {
@@ -1178,7 +1346,7 @@ impl Block {
         cop1_disabled: bool,
     ) -> Option<(usize, BlockLimit)> {
         let fits = |n: usize| n as u64 <= available && u64::from(self.exits[n].max_ticks) <= ticks;
-        let full = self.words.len();
+        let full = self.main;
         if !cop1_disabled && self.exits[full].branch.is_some() && fits(full - 2) {
             return Some((full - 2, BlockLimit::Passes(0)));
         }
@@ -1228,15 +1396,18 @@ impl Machine {
         let site = &mut cache.sites[index];
         let block = site.block.as_mut()?;
         let cop1_disabled = block.cop1.required() && !cop0.cop1_usable();
-        let full = block.words.len();
+        let full = block.main;
         let room = request.instruction_budget - retired;
         let available = match request.stop_at {
             Some(stop) => room.min(block.words_before(pc, stop)),
             None => room,
         };
-        let duration = u64::from(block.exits[full].max_ticks);
-        let (count, limit, pass_ticks, reserved) = if !cop1_disabled
-            && full as u64 <= available
+        let duration = u64::from(block.duration);
+        // A stop can lie on an alternate. Only the main path counts it.
+        let whole = block.alternates.is_empty() || request.stop_at.is_none();
+        let (count, limit, pass_ticks, reserved) = if whole
+            && !cop1_disabled
+            && u64::from(block.longest) <= available
             && duration <= ticks
         {
             // Each repeat visits the same guarded words. A stop beyond
@@ -1260,7 +1431,12 @@ impl Machine {
             };
             let reserved = duration
                 + u64::from(passes.saturating_sub(1)) * (duration + u64::from(block.backedge_wait));
-            (full, BlockLimit::Passes(passes), pass_ticks, reserved)
+            (
+                block.words.len(),
+                BlockLimit::Passes(passes),
+                pass_ticks,
+                reserved,
+            )
         } else if let Some((count, limit)) = block.prefix(available, ticks, cop1_disabled) {
             (count, limit, 0, u64::from(block.exits[count].max_ticks))
         } else if cop1_disabled {
@@ -1280,7 +1456,7 @@ impl Machine {
             .as_ref()
             .is_some_and(|cache| cache.matches_view(block.checked))
         {
-            let mut live = [0; MAX_WORDS];
+            let mut live = [0; MAX_STEPS];
             if block.read_words(self, pc, &mut live[..count]).is_none() {
                 stats.instruction_view += 1;
                 return None;
@@ -1291,7 +1467,7 @@ impl Machine {
                 cache.invalidated += 1;
                 return None;
             }
-            if count == full && block.direct {
+            if count == block.words.len() && block.direct {
                 block.checked = self.icache.as_mut()?.view();
             }
         }
@@ -1305,8 +1481,12 @@ impl Machine {
                     .div_ceil(prior + 1)
                     .min(u64::from(cpu_stall::MAX_DATA_LINE_STALL)) as u32;
         }
-        let total = prior * full as u64 + completed as u64;
         let exit = &block.exits[completed];
+        #[cfg(test)]
+        if completed > full {
+            super::ALTERNATE_EXITS.with(|n| n.set(n.get() + 1));
+        }
+        let total = prior * full as u64 + u64::from(exit.retired);
         // A short exit at a decision can be the annul itself. Only
         // the taken path attempted the slot and could refuse it.
         let redirected = exit.branch.is_some_and(|b| {
@@ -1321,7 +1501,7 @@ impl Machine {
             }
         });
         stats.entries += 1;
-        stats.data_guard += u64::from(completed < count && !redirected);
+        stats.data_guard += u64::from(completed < count.min(full) && !redirected);
         stats.side_exits += u64::from(completed < full);
         if total == 0 {
             stats.zero_retirement_entries += 1;
@@ -1356,7 +1536,8 @@ impl Machine {
             };
             if completed > branch.slot {
                 self.cpu.pc = slot.resume_pc;
-                self.completed_slot_hint(slot, block.words[branch.slot]);
+                let word = block.words[branch.slot - usize::from(branch.span)];
+                self.completed_slot_hint(slot, word);
                 completed_slot = Some(slot);
             } else if redirected {
                 // PC+8 is observable before the discarded slot's clock.

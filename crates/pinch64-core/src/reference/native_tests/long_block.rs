@@ -51,9 +51,10 @@ fn native_long_block_observes_the_guard_before_its_last_word() {
     // The event tick itself belongs to stepping. Cut before the branch
     // when its slot would reach that tick, or after the slot when the
     // final addition would reach it. The latter needs guard boundary 31.
+    // A full run follows the cold taken side to its own backedge.
     for (taken, deadline, count) in [
         (false, None, 32),
-        (true, None, 31),
+        (true, None, 34),
         (false, Some(31), 29),
         (false, Some(32), 31),
     ] {
@@ -66,14 +67,17 @@ fn native_long_block_observes_the_guard_before_its_last_word() {
             event_at: deadline.map(|n| GuestTime::from_ticks(start + n)),
             ..budget(64)
         };
-        let edge = (count == 31).then_some(DelaySlot {
-            branch_pc: BRANCH,
-            resume_pc: if taken {
-                VirtualAddress(LOOP_PC.0 + 136)
-            } else {
-                LAST
-            },
-        });
+        let edge = match count {
+            31 => Some(DelaySlot {
+                branch_pc: BRANCH,
+                resume_pc: LAST,
+            }),
+            34 => Some(DelaySlot {
+                branch_pc: VirtualAddress(LOOP_PC.0 + 140),
+                resume_pc: LOOP_PC,
+            }),
+            _ => None,
+        };
         assert_eq!(
             machine.run_native_block(&request, 0, &mut engine),
             Some((count, edge))
@@ -128,7 +132,8 @@ fn native_long_block_rechecks_the_last_word_after_a_short_entry() {
     assert_eq!(machine.cpu.pc, LOOP_PC);
     let before = machine.state_digest();
     let prior = engine.stats();
-    assert_eq!(machine.run_native_block(&budget(32), 0, &mut engine), None);
+    // Enough budget for the longer, taken side: a full run.
+    assert_eq!(machine.run_native_block(&budget(34), 0, &mut engine), None);
     assert_eq!(engine.stats().changed_code, prior.changed_code + 1);
     assert_eq!(machine.state_digest(), before);
 }

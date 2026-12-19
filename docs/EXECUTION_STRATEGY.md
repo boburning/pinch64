@@ -355,9 +355,10 @@ cached TLB mapping for the current ASID, with Dirty set for a store. A miss
 fills its line under the preconditions of a resident fill: no deferred RDP
 output, an identity RDRAM map and a dirty victim in RAM. It uses the
 stepping path's line service and timing (`LineTiming`) at the issue tick of
-its word. That tick follows from the block's schedule, the pass and the step,
-which generated code passes to each transfer, plus the fills and COP1 waits
-earlier in the run. A timed fill must issue before the next device service
+its word. That tick follows from the block's schedule, the pass and the
+step's exit position, which generated code passes to each transfer, plus the
+fills and COP1 waits earlier in the run. In an alternate span the position
+selects that path's own retired words and clocks. A timed fill must issue before the next device service
 (`device_deadlines.next`). Runs end before any service other than a VI scanout
 read, and apply those reads to the RDRAM row history only at their end, while
 stepping applies them when they fall due. A fill whose word retires last stays
@@ -596,6 +597,18 @@ last retirement. Apply the corresponding branch decision there, including
 when the first target instruction refuses. The slot is then complete
 and any exception belongs to the target. Earlier decisions cannot override
 a later branch, even after several passes around a loop.
+
+A block whose main path does not repeat can also compile up to four
+alternate spans. Each starts on the other side of a main-path decision
+whose other successor stays in the same segment. It is discovered like the
+main path for at most 16 words, without joins, inner decisions or repeats,
+and can end in one terminal branch. A run enters an alternate only with no
+stop address, with budget and clocks for the longest path, and with COP1
+usable if any span uses it. Otherwise the decision exits as before. Exits
+are numbered by position across all spans and record the words their own
+path retired. A COP1 result in the decision's slot still interlocks with
+the alternate's first word. Entry checks each alternate's words at its own
+address.
 
 When extending a prefix that could already compile, keep exits immediately
 before the decision and immediately after its slot. The core can select a

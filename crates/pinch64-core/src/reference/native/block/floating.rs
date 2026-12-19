@@ -33,7 +33,10 @@ pub(super) enum Call {
     Memory(Cop1MemoryOp, usize),
     Transfer(Cop1Transfer),
     Arithmetic {
+        // Exit position before this word, and the position reached by
+        // the word it directly follows on its path.
         index: usize,
+        follows: usize,
         word: u32,
         operation: Cop1Arithmetic,
     },
@@ -86,6 +89,7 @@ impl Operations {
     pub(super) fn arithmetic(
         &mut self,
         index: usize,
+        follows: usize,
         word: u32,
         operation: Cop1Arithmetic,
     ) -> Step {
@@ -95,6 +99,7 @@ impl Operations {
         self.push(
             Call::Arithmetic {
                 index,
+                follows,
                 word,
                 operation,
             },
@@ -150,7 +155,7 @@ impl Block {
             }),
             entry: machine.cpu.time.ticks(),
             video_read: machine.device_deadlines.next,
-            stride: (self.words.len() + self.exits[self.words.len()].clocks as usize) as u64
+            stride: (self.main + self.exits[self.main].clocks as usize) as u64
                 + u64::from(self.backedge_wait),
             spare,
             used: 0,
@@ -237,11 +242,12 @@ impl Block {
                 },
                 Call::Arithmetic {
                     index,
+                    follows,
                     word,
                     operation,
                 } => {
                     let clocks = operation.try_retire(cop1, full)?;
-                    if through != *index {
+                    if through != *follows {
                         stall.cop1_result = None;
                     }
                     stall.retire(*word, clocks - 1);
@@ -254,7 +260,9 @@ impl Block {
 
         // Even if the next transfer refused, a computation ending
         // the retired prefix still owes its clocks to the next issue.
-        let last = (through != 0 && through == progress.retired).then_some(stall);
+        // An exit before an alternate's first word ends its guard's slot.
+        let end = self.path_end(progress.retired);
+        let last = (through != 0 && through == end).then_some(stall);
         elapsed -= last.map_or(0, |s| u64::from(s.pending));
         let (fills, owed, fill_demand) = filled(&memory, &progress);
         let timing = Timing {

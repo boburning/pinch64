@@ -21,15 +21,17 @@ const SETUP: [u32; 8] = [
 
 struct Layout {
     name: &'static str,
-    body: [u32; 8],
+    body: &'static [u32],
     // Whether blocks must serve some misses.
     fills: bool,
+    // The least native retirement over the whole comparison.
+    native: u64,
 }
 
 const LAYOUTS: [Layout; 3] = [
     Layout {
         name: "load and store misses",
-        body: [
+        body: &[
             0x020a_2021, // loop: addu a0, s0, t2
             0x8c88_0000, // lw t0, 0(a0)
             0x0128_4821, // addu t1, t1, t0
@@ -40,12 +42,13 @@ const LAYOUTS: [Layout; 3] = [
             0,
         ],
         fills: true,
+        native: 100_000,
     },
     // Accu64 IRB1: stepping charges a refill before an independent SW
     // to another resident line, which a block cannot see beyond the LW.
     Layout {
         name: "load miss before a resident store",
-        body: [
+        body: &[
             0x020a_2021, // loop: addu a0, s0, t2
             0x8c88_0000, // lw t0, 0(a0)
             0xae29_0000, // sw t1, 0(s1)
@@ -56,12 +59,13 @@ const LAYOUTS: [Layout; 3] = [
             0,
         ],
         fills: false,
+        native: 100_000,
     },
     // A fill in the final slot is still owed when a run ends after it,
     // and the next pass's first word consumes the loaded byte.
     Layout {
         name: "byte miss in the slot",
-        body: [
+        body: &[
             0x0128_4821, // loop: addu t1, t1, t0
             0x020a_2021, // addu a0, s0, t2
             0x254a_0010, // addiu t2, t2, 16
@@ -72,13 +76,14 @@ const LAYOUTS: [Layout; 3] = [
             0,
         ],
         fills: true,
+        native: 100_000,
     },
 ];
 
 // Run `layout` natively and by reference, comparing after requests that
 // end at each position of a pass. Return the native statistics.
 fn compare(layout: &Layout, scanout: bool) -> crate::NativeCpuStats {
-    let payload: Vec<u32> = SETUP.iter().chain(&layout.body).copied().collect();
+    let payload: Vec<u32> = SETUP.iter().chain(layout.body).copied().collect();
     let mut native = boot_payload_at(&payload, LOOP_PC);
     for offset in (0..0x4000).step_by(4) {
         let word = 0x0101_0101_u32.wrapping_mul(offset + 1);
@@ -126,7 +131,7 @@ fn compare(layout: &Layout, scanout: bool) -> crate::NativeCpuStats {
         );
     }
     let stats = engine.stats();
-    assert!(stats.retired > 100_000, "{}: {stats:?}", layout.name);
+    assert!(stats.retired > layout.native, "{}: {stats:?}", layout.name);
     stats
 }
 
@@ -146,7 +151,7 @@ fn block_misses_fill_lines_with_the_stepping_clocks() {
 fn block_fills_stop_before_a_video_read() {
     let walk = Layout {
         name: "load misses during scanout",
-        body: [
+        body: &[
             0x020a_2021, // loop: addu a0, s0, t2
             0x8c88_0000, // lw t0, 0(a0)
             0x0128_4821, // addu t1, t1, t0
@@ -157,7 +162,47 @@ fn block_fills_stop_before_a_video_read() {
             0,
         ],
         fills: true,
+        native: 100_000,
     };
     let stats = compare(&walk, true);
+    assert!(stats.data_fills > 1_000, "{stats:?}");
+}
+
+/// A miss on a guard's cold side fills inside the alternate span, timed
+/// by that path's own retirements and clocks.
+#[test]
+fn block_fills_inside_an_alternate_span() {
+    use crate::reference::native::ALTERNATE_EXITS;
+    use std::cell::Cell;
+
+    let cold = Layout {
+        name: "load miss on the cold side of a guard",
+        // Both sides branch to a dispatch word, so the block at the loop
+        // does not repeat and can hold the cold side as an alternate.
+        body: &[
+            0x1000_0001, // dispatch: b loop
+            0,
+            0x020a_2021, // loop: addu a0, s0, t2
+            0x314b_0030, // andi t3, t2, 0x30
+            0x254a_0010, // addiu t2, t2, 16
+            0x314a_3ff0, // andi t2, t2, 0x3ff0
+            0x1160_0003, // beq t3, zero, cold
+            0,
+            0x1000_fff7, // b dispatch
+            0x0128_4821, // addu t1, t1, t0
+            0x8c88_0000, // cold: lw t0, 0(a0)
+            0x1000_fff4, // b dispatch
+            0,
+        ],
+        fills: true,
+        // The dispatch pair is stepped on every iteration.
+        native: 80_000,
+    };
+    let before = ALTERNATE_EXITS.with(Cell::get);
+    let stats = compare(&cold, false);
+    assert!(
+        ALTERNATE_EXITS.with(Cell::get) - before > 1_000,
+        "{stats:?}"
+    );
     assert!(stats.data_fills > 1_000, "{stats:?}");
 }
