@@ -13,6 +13,12 @@ use crate::{
 
 const MIN_ROOM: u64 = 256;
 const MAX_ISSUES: u64 = 128;
+// A LUI head loads a global, so it also starts many longer loops that
+// change state every lap. Walk only as far as a short flag poll.
+const MAX_LUI_ISSUES: u64 = 12;
+
+#[cfg(test)]
+thread_local!(pub(super) static WALKED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) });
 
 fn nearby_link(machine: &Machine) -> bool {
     (12..=504).contains(&machine.cpu.gpr[31].wrapping_sub(machine.cpu.pc.0))
@@ -65,12 +71,12 @@ impl Probes {
     }
 }
 
-/// LUI forming the base of the next load, as in an absolute flag poll.
-/// Any other LUI head is common in arithmetic loops, and reexamining the
-/// whole body on each of their backedges costs more than running it.
+/// LUI forming the base of the next load the walk can prove (LW, LHU
+/// or LD), as in an absolute flag poll. Reexamining the body of any
+/// other loop on each backedge costs more than running it.
 pub(super) fn lui_feeds_load(head: u32, next: u32) -> bool {
     head >> 26 == 0x0f
-        && matches!(next >> 26, 0x20..=0x27 | 0x37)
+        && matches!(next >> 26, 0x23 | 0x25 | 0x37)
         && (next >> 21) & 31 == (head >> 16) & 31
 }
 
@@ -246,7 +252,8 @@ impl Machine {
             self.cached_kernel_instruction(VirtualAddress(start.0 + 4))
                 .is_some_and(|next| lui_feeds_load(head, next))
         };
-        if !matches!(head >> 26, 0x23 | 0x03) && !address_base() {
+        let lui = address_base();
+        if !matches!(head >> 26, 0x23 | 0x03) && !lui {
             // Only look through an immediate argument on evidence of
             // a JAL in the loop. The link is a hint, never a proof.
             let link = self.cpu.gpr[31];
@@ -271,7 +278,10 @@ impl Machine {
         let mut waits = Waits::default();
         let timed = self.cpu_stall.is_some();
         let mut needs_status = leading;
-        for retired in 1..=MAX_ISSUES {
+        let most = if lui { MAX_LUI_ISSUES } else { MAX_ISSUES };
+        for retired in 1..=most {
+            #[cfg(test)]
+            WALKED.with(|walked| walked.set(walked.get() + 1));
             if !pc.is_kseg0() || !pc.0.is_multiple_of(4) {
                 return None;
             }

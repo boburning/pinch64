@@ -490,6 +490,19 @@ fn compare_short_poll(program: &[u32], expect_skip: bool) {
     probe.device_deadlines = probe.next_device_deadlines();
     let proof = probe.cached_poll_cost(&budget(10_000), 5000);
     assert_eq!(proof.is_some(), expect_skip, "{program:08x?}");
+    if expect_skip {
+        // Commit the proof directly, as a hint would, and step as far.
+        let skipped =
+            crate::reference::poll::Probes::default().try_skip(&mut probe, &budget(3000), 0);
+        assert!(skipped > 300, "{program:08x?}");
+        let mut stepped = copy(&machine);
+        assert_eq!(stepped.run_integer_ir(budget(skipped)).run.retired, skipped);
+        assert_eq!(
+            probe.state_digest(),
+            stepped.state_digest(),
+            "{program:08x?}"
+        );
+    }
     let start = machine.cpu.time.ticks();
     let mut armed = copy(&machine);
     let cop0 = armed.cop0.as_mut().unwrap();
@@ -575,9 +588,24 @@ fn a_short_uncached_ram_poll_is_stepped() {
 fn only_a_lui_forming_the_next_load_base_heads_a_poll() {
     use crate::reference::poll::lui_feeds_load;
     assert!(lui_feeds_load(LUI_V0, FLAG));
-    assert!(lui_feeds_load(LUI_V0, 0x9042_0003)); // lbu v0, 3(v0)
+    assert!(lui_feeds_load(LUI_V0, 0x9442_0002)); // lhu v0, 2(v0)
+    // The walk proves no byte or signed halfword load.
+    assert!(!lui_feeds_load(LUI_V0, 0x9042_0003)); // lbu v0, 3(v0)
     assert!(!lui_feeds_load(LUI_V0, 0x8c62_2000)); // lw v0, 0x2000(v1)
     assert!(!lui_feeds_load(LUI_V0, 0x2442_0001)); // addiu v0, v0, 1
     assert!(!lui_feeds_load(LUI_V0, 0xac42_2000)); // sw v0, 0x2000(v0)
     assert!(!lui_feeds_load(0x3442_8000, FLAG)); // ori v0, v0, 0x8000
+}
+
+#[test]
+fn an_unstable_loop_under_a_lui_load_head_is_walked_only_briefly() {
+    // lui t0; lw t3, 0x2000(t0); 28 counting words; b loop; or s2, s2, zero
+    let mut program = vec![0x3c08_8000, 0x8d0b_2000];
+    program.extend([0x2529_0001; 28]); // addiu t1, t1, 1
+    program.extend([0x1000_ffe1, 0x0240_9025]);
+    let mut machine = short_poll(&program);
+    machine.device_deadlines = machine.next_device_deadlines();
+    crate::reference::poll::WALKED.with(|walked| walked.set(0));
+    assert!(machine.cached_poll_cost(&budget(10_000), 5000).is_none());
+    assert!(crate::reference::poll::WALKED.with(std::cell::Cell::get) <= 12);
 }
