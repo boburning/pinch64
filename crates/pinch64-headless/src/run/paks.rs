@@ -355,7 +355,7 @@ pub fn apply(
             if outcome == "done" {
                 change.made = Some(index);
             }
-            if outcome == "done"
+            if change.made.is_some()
                 && let Some(sha256) = &inserted_sha256
                 && !matches!(initial[change.port], Some(Pak::Controller(_)))
             {
@@ -602,7 +602,8 @@ mod tests {
     fn made_events_list_actual_requests_in_movie_order() {
         // Port 2 waited from request 0 until 3; port 1 changed on time at 3.
         let changes = [change(0, 1, Some(3), None), change(3, 0, Some(3), Some(7))];
-        let card = sha256_hex(&[7; CONTROLLER_PAK_BYTES]);
+        // SHA-256 of 32 KiB of 0x07, from Python hashlib.
+        let card = "40f7dc455a85f953580d6f3c11cf3b90413e53c41a4dd111100ad02ebfa49d33".to_string();
         let made = made_events(&changes, &[]).unwrap();
         assert_eq!(
             made,
@@ -642,6 +643,28 @@ mod tests {
             made_events(&changes, &[refused])
                 .unwrap_err()
                 .contains("outcome empty")
+        );
+    }
+
+    #[test]
+    fn a_replayed_change_made_at_another_request_is_reported() {
+        let report = |planned, request, outcome| ChangeReport {
+            planned,
+            request,
+            port: 2,
+            change: "rumble",
+            inserted_sha256: None,
+            removed_sha256: None,
+            outcome,
+        };
+        let reports = [
+            report(3, 4, "done"),
+            report(5, 5, "done"),
+            report(6, 7, "empty"),
+        ];
+        assert_eq!(
+            moved(&reports).collect::<Vec<_>>(),
+            ["--movie: --pak-change 3:2=rumble took effect before request 4, not 3"]
         );
     }
 }

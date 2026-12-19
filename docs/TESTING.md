@@ -1293,7 +1293,8 @@ with a card file of the named SHA-256 for `controller`. Other Pak changes are
 refused before boot, with the movie's list in the message. `pak` lines name
 ports 1–4, come in request then port order, at most one per port and request.
 A replayed change that takes effect at another request than its line names
-fails the run.
+fails the run with a problem on stderr; JSON shows it as a `pak_changes`
+entry whose `request` differs from `planned`, even when every trace row matches.
 A damaged file or another `render` value is refused before boot; the
 script's identity lines refuse other content, media or memory choices
 before the first request. `--engine` is not bound, so one movie can check

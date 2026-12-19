@@ -3418,7 +3418,7 @@ fn a_movie_records_pak_changes_where_they_took_effect() {
     assert_eq!(json["movie"]["result"], "complete", "{json}");
     assert_eq!(json["movie"]["matched"], 6);
 
-    // Missing, moved or different changes are refused before the first request.
+    // Missing, moved or different changes are refused before boot.
     let moved = at_made[0].replacen(
         &format!("{}:", expected[0].0),
         &format!("{}:", expected[0].0 + 1),
