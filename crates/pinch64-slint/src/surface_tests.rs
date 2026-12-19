@@ -574,6 +574,193 @@ fn return_from_gamepads(ui: &AppWindow, requested: &std::cell::Cell<Intent>) {
     ui.set_gamepads(GamepadView::default());
 }
 
+fn copy_controls(ui: &AppWindow) {
+    use pinch64_player::{MenuCommand, Pending, Phase};
+    let calls = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let seen = calls.clone();
+    ui.on_copy_saves(move |intent, key| seen.borrow_mut().push((intent, key)));
+    let key: slint::SharedString = "9007199254741001-8".into();
+    let page = ProgressView {
+        showing: true,
+        copies: true,
+        copy_end: true,
+        copy_key: key.clone(),
+        focus: Intent::Back,
+        ..Default::default()
+    };
+    ui.set_progress(page.clone());
+    let settle =
+        || i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(300));
+    let controls = [
+        ("Export for RetroArch…", Intent::Retroarch),
+        ("Export for Project64…", Intent::Project),
+        ("Export for Mupen64Plus…", Intent::Mupen),
+        ("Copy saves and end…", Intent::CopyEnd),
+        ("Copy saves…", Intent::Copy),
+    ];
+    inside(ui, "Back to pause menu");
+    settle();
+    for (name, intent) in controls {
+        app::menu::navigate(
+            ui,
+            Phase::Paused,
+            Pending::None,
+            vec![MenuCommand::Previous],
+        );
+        settle();
+        within_scroll(ui, "SessionPanel", name);
+        app::menu::navigate(
+            ui,
+            Phase::Paused,
+            Pending::None,
+            vec![MenuCommand::Activate],
+        );
+        assert_eq!(calls.borrow_mut().pop(), Some((intent, key.clone())));
+    }
+    // The interrupted action must have focus before the chooser opens.
+    // The pending banner reduces the visible area of the list.
+    for _ in 0..4 {
+        app::menu::navigate(ui, Phase::Paused, Pending::None, vec![MenuCommand::Next]);
+        settle();
+    }
+    within_scroll(ui, "SessionPanel", "Export for RetroArch…");
+    app::menu::navigate(
+        ui,
+        Phase::Paused,
+        Pending::None,
+        vec![MenuCommand::Activate],
+    );
+    assert_eq!(
+        calls.borrow_mut().pop(),
+        Some((Intent::Retroarch, key.clone()))
+    );
+    let original = ui.get_screen();
+    let exporting = ProgressView {
+        focus: Intent::Retroarch,
+        copy_end: false,
+        copy_key: Default::default(),
+        copy_result: CopyResult {
+            status: CopyStatus::Copying,
+            ..Default::default()
+        },
+        ..page.clone()
+    };
+    ui.set_screen(Screen {
+        waiting: true,
+        ..original.clone()
+    });
+    ui.set_progress(exporting.clone());
+    settle();
+    assert_eq!(
+        button(ui, "Back to pause menu").accessible_enabled(),
+        Some(false)
+    );
+    app::menu::navigate(
+        ui,
+        Phase::Paused,
+        Pending::CopyingSaves,
+        vec![MenuCommand::Activate],
+    );
+    assert!(calls.borrow().is_empty());
+    assert!(
+        ElementHandle::find_by_accessible_label(ui, "Copying saves…")
+            .next()
+            .is_some()
+    );
+    let message = "Exported to Pinch64-for-RetroArch-99. If needed, rename the files to match the names RetroArch uses for this game.";
+    ui.set_progress(ProgressView {
+        copy_result: CopyResult {
+            status: CopyStatus::Exported,
+            emulator: "RetroArch".into(),
+            folder: "Pinch64-for-RetroArch-99".into(),
+        },
+        focus: Intent::Retroarch,
+        ..page.clone()
+    });
+    ui.set_screen(original.clone());
+    // The list includes Copy and end again. Materialize the new rows
+    // before running the focus handlers.
+    inside(ui, "Back to pause menu");
+    settle();
+    let result = ElementHandle::find_by_accessible_label(ui, message)
+        .next()
+        .expect("visible result");
+    let scroll = ElementHandle::find_by_element_id(ui, "SessionPanel::scroll")
+        .next()
+        .unwrap();
+    assert!(result.absolute_position().y >= 0.);
+    assert!(
+        result.absolute_position().y + result.size().height <= scroll.absolute_position().y + 1.
+    );
+    within_scroll(ui, "SessionPanel", "Export for RetroArch…");
+    app::menu::navigate(
+        ui,
+        Phase::Paused,
+        Pending::None,
+        vec![MenuCommand::Activate],
+    );
+    assert_eq!(
+        calls.borrow_mut().pop(),
+        Some((Intent::Retroarch, key.clone()))
+    );
+    // Local picker errors belong with copy feedback. The underlying
+    // save conflict remains separate, even in a compact window.
+    ui.set_screen(Screen {
+        status: "Progress changed".into(),
+        modal: true,
+        ..original.clone()
+    });
+    ui.set_progress(ProgressView {
+        focus: Intent::Retroarch,
+        ..page.clone()
+    });
+    settle();
+    ui.set_progress(ProgressView {
+        focus: Intent::Retroarch,
+        copy_result: CopyResult {
+            status: CopyStatus::NoPicker,
+            ..Default::default()
+        },
+        ..page.clone()
+    });
+    ui.set_screen(Screen {
+        status: "Progress changed".into(),
+        ..original.clone()
+    });
+    inside(ui, "Back to pause menu");
+    settle();
+    let error =
+        ElementHandle::find_by_accessible_label(ui, "The native folder chooser is unavailable.")
+            .next()
+            .expect("picker failure");
+    assert!(error.absolute_position().y >= 0.);
+    assert!(error.absolute_position().y + error.size().height <= scroll.absolute_position().y + 1.);
+    within_scroll(ui, "SessionPanel", "Export for RetroArch…");
+    ui.set_screen(original);
+    ui.set_progress(ProgressView {
+        copy_end: false,
+        ..page
+    });
+    inside(ui, "Back to pause menu");
+    assert!(
+        ElementHandle::find_by_accessible_label(ui, "Copy saves and end…")
+            .next()
+            .is_none()
+    );
+    ui.set_progress(ProgressView {
+        focus: Intent::Progress,
+        ..ProgressView::default()
+    });
+    // Materialize the pause controls before advancing the focus timer.
+    assert!(
+        ElementHandle::find_by_accessible_label(ui, "Paused")
+            .next()
+            .is_some()
+    );
+    settle();
+    within_scroll(ui, "SessionPanel", "Game progress…");
+}
+
 fn controller_boundaries(ui: &AppWindow, requested: &std::cell::Cell<Intent>) {
     use app::menu::{Menu, navigate};
     use pinch64_player::{MenuCommand::*, Pending, Phase};
@@ -944,6 +1131,7 @@ fn desktop_controls_on_the_semantic_backend() {
     within_scroll(&ui, "SessionPanel", "Diagnostics…");
     report_controls(&ui);
     keyboard_controls(&ui);
+    copy_controls(&ui);
     button(&ui, "Game progress…").invoke_accessible_default_action();
     assert_eq!(requested.get(), Intent::Progress);
     ui.set_progress(ProgressView {
@@ -956,6 +1144,9 @@ fn desktop_controls_on_the_semantic_backend() {
             .next()
             .is_none()
     );
+    // A long export list leaves the pause menu scrolled. On entry the
+    // first action must be readable even though Back has initial focus.
+    within_scroll(&ui, "SessionPanel", "Save temporary state");
     assert_eq!(
         button(&ui, "Load temporary state").accessible_enabled(),
         Some(false)

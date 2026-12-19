@@ -3,7 +3,7 @@
 import { Button, Palette, ScrollView } from "std-widgets.slint";
 import { ArchivePicker } from "archive-picker.slint";
 import { Theme } from "theme.slint";
-import { Intent, PointStatus, ProgressView, Question, Screen } from "screen.slint";
+import { CopyResult, CopyStatus, Intent, PointStatus, ProgressView, Question, Screen } from "screen.slint";
 import { SetupAction, SetupChoice, SetupPage, SetupPanel, SetupPort, SetupStatus, SetupView, Storage } from "setup-panel.slint";
 export { SetupAction, SetupChoice, SetupPage, SetupPort, SetupStatus, SetupView, Storage }
 import { SessionPanel } from "session-panel.slint";
@@ -13,7 +13,7 @@ import { GamepadAction, GamepadCommand, GamepadDevice, GamepadPage, GamepadPanel
 export { GamepadAction, GamepadCommand, GamepadDevice, GamepadPage, GamepadStatus, GamepadView }
 import { ReportAction, ReportPanel, ReportStep, ReportView } from "report-panel.slint";
 export { ReportAction, ReportStep, ReportView }
-export { Intent, PointStatus, ProgressView, Question, Screen, Theme }
+export { CopyResult, CopyStatus, Intent, PointStatus, ProgressView, Question, Screen, Theme }
 
 // Keep service decisions typed. Only the interface supplies the translated text.
 export global PlayerMessages {
@@ -44,6 +44,11 @@ export global PlayerMessages {
     out property <string> missing-card-with-history: @tr("A card is missing. Preserve its backups in the paks folder. To play without the card, choose No accessory in Game setup.");
     out property <string> save-conflict: @tr("Progress changed outside Pinch64. Your game is still open.");
     out property <string> card-risk: @tr("Check the Controller Pak before resuming.");
+    out property <string> copy-end-title: @tr("Copy saves here and end without retrying profile saves");
+    out property <string> copy-title: @tr("Copy the cartridge save and installed memory cards");
+    out property <string> mupen-title: @tr("Export saves for Mupen64Plus");
+    out property <string> project-title: @tr("Export saves for Project64");
+    out property <string> retroarch-title: @tr("Export saves for RetroArch");
     out property <string> read-settings: @tr("Some settings could not be read. Check the profile folder.");
 }
 
@@ -51,6 +56,7 @@ export component AppWindow inherits Window {
     in property <Screen> screen;
     in property <ProgressView> progress;
     callback confirm(string);
+    callback copy-saves(Intent, string);
     in property <ReportView> report;
     private property <bool> reporting: report.step != ReportStep.closed;
     callback report-action(ReportAction, string);
@@ -322,6 +328,7 @@ export component AppWindow inherits Window {
                         diagnostics => { root.report-action(ReportAction.show, ""); }
                         request(intent) => { root.request(intent); }
                         confirm(token) => { root.confirm(token); }
+                        copy-saves(intent, key) => { root.copy-saves(intent, key); }
                     }
                 }
                 if root.screen.home && !root.screen.choosing && !root.configuring && !root.reporting && !root.gamepads.showing : Rectangle {
@@ -360,6 +367,13 @@ export component AppWindow inherits Window {
                                     text: root.settings-warning;
                                     color: Theme.error;
                                     wrap: word-wrap;
+                                }
+                                if root.screen.copied-folder != "" : Text {
+                                    text: @tr("Session ended. Your latest progress is in {} in the folder you chose. Reopening the game uses the profile saves.", root.screen.copied-folder);
+                                    color: Theme.text;
+                                    wrap: word-wrap;
+                                    accessible-role: text;
+                                    accessible-label: self.text;
                                 }
                                 if root.screen.status != "" : Text {
                                     text: root.screen.status;
