@@ -194,6 +194,59 @@ fn native_hot_branch_publishes_the_exact_slot_on_a_refused_store() {
 
 // A restored machine normally refreshes deadlines on the way through
 // dispatch. Do the same before probing the block directly.
+// The hot side of the branch is the main span; its cold taken side is
+// compiled as an alternate span behind the guard. A full run follows
+// whichever side the input selects, through its own slot and backedge.
+#[test]
+fn native_hot_branch_runs_either_side_to_its_own_backedge() {
+    use crate::reference::native::ALTERNATE_EXITS;
+    use std::cell::Cell;
+
+    let (hot, mut engine) = warm(0x3929_0001);
+    for (input, side) in [(0, 24), (1, 32)] {
+        let mut machine = entry_copy(&hot);
+        machine.cpu.gpr[8] = input;
+        let mut reference = copy(&machine);
+        let start = machine.cpu.time.ticks();
+        let before = ALTERNATE_EXITS.with(Cell::get);
+        let edge = super::DelaySlot {
+            branch_pc: VirtualAddress(LOOP_PC.0 + side),
+            resume_pc: VirtualAddress(LOOP_PC.0 - 8),
+        };
+        assert_eq!(
+            machine.run_native_block(&budget(100), 0, &mut engine),
+            Some((8, Some(edge)))
+        );
+        assert_eq!(
+            ALTERNATE_EXITS.with(Cell::get) - before,
+            u64::from(side == 32)
+        );
+        assert_eq!(machine.cpu.time.ticks() - start, 8);
+        assert_eq!(machine.cpu.pc, edge.resume_pc);
+        assert_eq!(reference.run(budget(8)).retired, 8);
+        assert_eq!(machine.state_digest(), reference.state_digest());
+
+        // Without room for the longer side, the block stops after the
+        // guard's slot, at whichever side the input selects.
+        let mut machine = entry_copy(&hot);
+        machine.cpu.gpr[8] = input;
+        let mut reference = copy(&machine);
+        let before = ALTERNATE_EXITS.with(Cell::get);
+        let guard = super::DelaySlot {
+            branch_pc: super::BRANCH_PC,
+            resume_pc: VirtualAddress(LOOP_PC.0 + side),
+        };
+        assert_eq!(
+            machine.run_native_block(&budget(7), 0, &mut engine),
+            Some((6, Some(guard)))
+        );
+        assert_eq!(ALTERNATE_EXITS.with(Cell::get), before);
+        assert_eq!(machine.cpu.pc, guard.resume_pc);
+        assert_eq!(reference.run(budget(6)).retired, 6);
+        assert_eq!(machine.state_digest(), reference.state_digest());
+    }
+}
+
 fn entry_copy(machine: &Machine) -> Machine {
     let mut other = copy(machine);
     other.device_deadlines = other.next_device_deadlines();

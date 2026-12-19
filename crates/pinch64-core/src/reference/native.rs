@@ -78,6 +78,8 @@ impl Compilation {
 thread_local! {
     pub(super) static REGION_ITERATIONS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     pub(super) static LINE_ITERATIONS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    // Block entries that ended in an alternate span.
+    pub(super) static ALTERNATE_EXITS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 #[derive(Clone, Copy, Debug, Default)]
