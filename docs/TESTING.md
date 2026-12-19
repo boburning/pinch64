@@ -751,7 +751,15 @@ at the stop and gives the counts (`verified`, `memory_differs`,
 differs. All verified means the ELF is the build in RDRAM. A difference
 points at a stale ELF, an overlay loaded over that address, or code the
 guest changed. It is a check at the stop, not a record of when the bytes
-changed.
+changed. For that, add `--code-record FILE` to `cartridge run`:
+`symbols.fills` compares every recorded instruction-cache fill with the
+bytes the ELF loads at the line's KSEG0 address and counts `matching`,
+`differing` and `outside_elf` lines. `first_differs` gives the guest
+`ticks` of the earliest differing fill and names its first differing word,
+with that word's status at the stop. The
+[libdragon overlay fixture](../crates/pinch64-headless/tests/fixtures/libdragon-overlay/README.md)
+loads code over a function it already ran, and the report names the
+second fill of that function at the time it first ran.
 The [libdragon crash fixture](../crates/pinch64-headless/tests/fixtures/libdragon-crash/README.md)
 is a pinned example. libdragon's own handler, reached in a field run,
 independently names the same function:

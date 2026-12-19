@@ -9,7 +9,7 @@
 
 use std::path::Path;
 
-use pinch64_core::{Machine, PhysicalAddress, VirtualAddress};
+use pinch64_core::{CodeLine, Machine, PhysicalAddress, VirtualAddress};
 
 /// The largest ELF read. libdragon builds with DWARF are a few MiB.
 const MAX_ELF_BYTES: u64 = 256 << 20;
@@ -95,6 +95,45 @@ impl Code {
     }
 }
 
+/// Every recorded instruction-cache fill compared with the ELF.
+#[derive(Default, serde::Serialize)]
+pub struct Fills {
+    pub lines: usize,
+    /// Every word the ELF loads at the line equals the fill.
+    pub matching: usize,
+    /// A word the ELF loads at the line differs from the fill.
+    pub differing: usize,
+    /// The ELF loads nothing at the line's KSEG0 address.
+    pub outside_elf: usize,
+    /// The earliest fill that differs.
+    pub first_differs: Option<FillDiffers>,
+}
+
+#[derive(serde::Serialize)]
+pub struct FillDiffers {
+    pub ticks: u64,
+    /// The first differing word, named like any other address.
+    pub word: Lookup,
+}
+
+impl Fills {
+    pub fn text(&self) -> String {
+        let mut text = format!(
+            "{} lines: {} match the ELF, {} differ, {} outside the ELF",
+            self.lines, self.matching, self.differing, self.outside_elf
+        );
+        if let Some(first) = &self.first_differs {
+            text += &format!(
+                "; first differs at tick {} {} {}",
+                first.ticks,
+                first.word.address,
+                first.word.text()
+            );
+        }
+        text
+    }
+}
+
 /// Only KSEG0 and KSEG1 name RDRAM without the guest's TLB.
 fn unmapped(address: u32) -> bool {
     (0x8000_0000..0xc000_0000).contains(&address)
@@ -161,6 +200,46 @@ impl Symbols {
             }
         }
         code
+    }
+
+    /// Compare each recorded fill with the bytes the ELF loads at the
+    /// same KSEG0 address, so code that ran without being the ELF's is
+    /// found with the guest time it first ran.
+    pub fn fills(&self, machine: &Machine, lines: &[CodeLine]) -> Fills {
+        let mut fills = Fills::default();
+        let mut first: Option<(u64, u32)> = None;
+        for line in lines {
+            fills.lines += 1;
+            let base = 0x8000_0000 | line.physical.0;
+            let mut covered = false;
+            let mut differs = None;
+            for (index, word) in line.bytes.as_chunks::<4>().0.iter().enumerate() {
+                let address = base + 4 * index as u32;
+                let Some(expected) = self.loaded(address, 4) else {
+                    continue;
+                };
+                covered = true;
+                if expected != word.as_slice() {
+                    differs.get_or_insert(address);
+                }
+            }
+            match (covered, differs) {
+                (false, _) => fills.outside_elf += 1,
+                (true, None) => fills.matching += 1,
+                (true, Some(address)) => {
+                    fills.differing += 1;
+                    let ticks = line.at.ticks();
+                    if first.is_none_or(|(earliest, _)| ticks < earliest) {
+                        first = Some((ticks, address));
+                    }
+                }
+            }
+        }
+        fills.first_differs = first.map(|(ticks, address)| FillDiffers {
+            ticks,
+            word: self.lookup(machine, VirtualAddress(i64::from(address as i32) as u64)),
+        });
+        fills
     }
 
     /// Unmapped functions by address, each range once: an alias names the
