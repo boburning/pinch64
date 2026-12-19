@@ -1965,6 +1965,11 @@ the joined span moves. Skipping the live check of that span fails it.
 block offset before reading the word fails it with a debug overflow. Its
 successor PC pins the reference's choice; hardware behavior past the segment is
 unpredictable.
+`a_mapped_block_reads_kseg0_data_through_the_cache_only_while_k0_is_cached`
+runs a mapped loop that loads a KSEG0 word. After RAM changes behind the
+resident D-cache line and Config K0 becomes uncached, every engine must read
+the new word. Without the K0 check on block data accesses, the block reads the
+stale line.
 
 Out of scope in the generated families: ASID or mapping changes during a run,
 mapped accesses at EXL or ERL, user, supervisor and 64-bit addressing, page

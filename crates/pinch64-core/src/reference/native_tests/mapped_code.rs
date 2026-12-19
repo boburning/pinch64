@@ -90,6 +90,25 @@ const JOINED: Layout = Layout {
     },
 };
 
+/// The loop adds a KSEG0 data word, read through s2, to t2 each pass.
+const KSEG0_LOAD: Layout = Layout {
+    entry: 0,
+    head: 0x20,
+    words: |_| {
+        let mut words = vec![0; 8];
+        words.extend([
+            0x2529_0001, // loop: addiu t1, t1, 1
+            0x8e4f_0000, // lw t7, 0(s2)
+            0x4019_6000, // mfc0 t9, Status
+            0x014f_5021, // addu t2, t2, t7
+            0x000c_68c0, // sll t5, t4, 3
+            0x1000_fffa, // b loop
+            0,
+        ]);
+        words
+    },
+};
+
 fn entry_lo(frame: u32, cached: bool) -> u64 {
     // Cached noncoherent or uncached, dirty, valid, not global.
     let attribute = if cached { 3 } else { 2 };
@@ -280,6 +299,37 @@ fn discovery_stops_at_the_top_of_the_user_segment() {
         }
     }
     panic!("{:?}", engine.stats());
+}
+
+/// A mapped block's KSEG0 data follows Config K0. After K0 becomes
+/// uncached, a load must read RAM, not the line that an earlier cached
+/// pass left in the D-cache.
+#[test]
+fn a_mapped_block_reads_kseg0_data_through_the_cache_only_while_k0_is_cached() {
+    const DATA: u32 = 0x2000;
+    let mut engines = Engines::new(&KSEG0_LOAD);
+    let set_data = |engines: &mut Engines, value: u32| {
+        for machine in engines.machines() {
+            for (i, byte) in value.to_be_bytes().into_iter().enumerate() {
+                machine
+                    .record_test_write(crate::PhysicalAddress(DATA + i as u32), byte)
+                    .unwrap();
+            }
+            machine.cpu.gpr[18] = 0xffff_ffff_8000_0000 | u64::from(DATA);
+        }
+    };
+    set_data(&mut engines, 1);
+    let (passes, added, native) = engines.run(200_000);
+    assert_eq!(added, passes);
+    assert!(native > 50_000, "{native}");
+    // RAM changes behind the resident line, then K0 becomes uncached.
+    set_data(&mut engines, 5);
+    for machine in engines.machines() {
+        let cop0 = machine.cop0.as_mut().unwrap();
+        cop0.config = cop0.config & !7 | 2;
+    }
+    let (passes, added, _) = engines.run(50_000);
+    assert_eq!(added, 5 * passes);
 }
 
 fn follow_remaps(layout: &Layout) {

@@ -875,7 +875,9 @@ impl Memory<'_> {
         }
         let address = VirtualAddress(raw);
         let (access, alignment) = cpu_stall::data_transfer(opcode)?;
-        if !address.is_kseg0() || !raw.is_multiple_of(alignment) {
+        // Entry checks Config K0 only for KSEG0 code. A mapped block can
+        // still reach KSEG0 data, which is cached only while K0 says so.
+        if !address.is_kseg0() || !self.cop0.cached_kseg0() || !raw.is_multiple_of(alignment) {
             return None;
         }
         let physical = address.direct_physical(true)?;
