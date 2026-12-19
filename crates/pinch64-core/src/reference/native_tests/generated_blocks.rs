@@ -17,7 +17,7 @@ use sha2::{Digest, Sha256};
 
 use crate::{GuestTime, dcache::DataCache};
 
-const CASES: u32 = 24;
+const CASES: u32 = 48;
 const MAX_BODY: usize = 20;
 // s0 and s1 view overlapping RAM, cached and uncached, at offsets
 // below 0x88.
@@ -135,6 +135,78 @@ fn memory() -> impl Strategy<Value = u32> {
         .prop_map(|((op, align), base, rt, offset)| immediate(op, base, rt, offset & !(align - 1)))
 }
 
+fn cop1(fmt: u32, ft: u32, fs: u32, fd: u32, funct: u32) -> u32 {
+    0x4400_0000 | fmt << 21 | ft << 16 | fs << 11 | fd << 6 | funct
+}
+
+fn fpr() -> impl Strategy<Value = u32> {
+    0..16u32
+}
+
+/// With FR clear, the reference refuses odd registers in arithmetic and
+/// doubleword transfers. Word loads, stores and moves keep odd registers,
+/// which name the upper half of an even pair.
+fn even_registers(word: u32) -> u32 {
+    let fields = match (word >> 26, word >> 21 & 31) {
+        (0x11, 16 | 17 | 20 | 21) => 1 << 16 | 1 << 11 | 1 << 6,
+        (0x11, 1 | 5) => 1 << 11,
+        (0x35 | 0x3d, _) => 1 << 16,
+        _ => 0,
+    };
+    word & !fields
+}
+
+// Arithmetic, conversion and comparison in each format, moves to and
+// from GPRs and the control register, and loads and stores.
+fn floating() -> impl Strategy<Value = u32> {
+    let arithmetic = (
+        prop::sample::select(vec![16, 17]),
+        prop::sample::select(vec![0, 1, 2, 3, 4, 5, 6, 7]),
+        fpr(),
+        fpr(),
+        fpr(),
+    )
+        .prop_map(|(fmt, funct, ft, fs, fd)| cop1(fmt, ft, fs, fd, funct));
+    let convert = (
+        prop::sample::select(vec![16, 17, 20, 21]),
+        // round, trunc, ceil, floor to L and W; cvt.s, .d, .w, .l
+        prop::sample::select(vec![8, 9, 10, 11, 12, 13, 14, 15, 32, 33, 36, 37]),
+        fpr(),
+        fpr(),
+    )
+        .prop_map(|(fmt, funct, fs, fd)| cop1(fmt, 0, fs, fd, funct));
+    let compare = (prop::sample::select(vec![16, 17]), 48..64u32, fpr(), fpr())
+        .prop_map(|(fmt, funct, ft, fs)| cop1(fmt, ft, fs, 0, funct));
+    let transfer = (
+        // mfc1, dmfc1, mtc1, dmtc1
+        prop::sample::select(vec![0, 1, 4, 5]),
+        prop::sample::select(WORK.to_vec()),
+        fpr(),
+    )
+        .prop_map(|(rs, rt, fs)| cop1(rs, rt, fs, 0, 0));
+    // cfc1 and ctc1 of FCSR. A written enable can trap at once.
+    let control = (
+        prop::sample::select(vec![2, 6]),
+        prop::sample::select(WORK.to_vec()),
+    )
+        .prop_map(|(rs, rt)| cop1(rs, rt, 31, 0, 0));
+    let memory = (
+        prop::sample::select(vec![(0x31, 4), (0x35, 8), (0x39, 4), (0x3d, 8)]),
+        prop_oneof![5 => Just(16u32), 1 => Just(17)],
+        fpr(),
+        0..0x80u16,
+    )
+        .prop_map(|((op, align), base, ft, offset)| immediate(op, base, ft, offset & !(align - 1)));
+    prop_oneof![
+        6 => arithmetic,
+        3 => convert,
+        2 => compare,
+        2 => transfer,
+        1 => control,
+        2 => memory,
+    ]
+}
+
 fn product() -> impl Strategy<Value = u32> {
     prop_oneof![
         (prop::sample::select(vec![0x18, 0x19]), source(), source())
@@ -185,7 +257,10 @@ fn branch() -> impl Strategy<Value = Op> {
         });
     let regimm = (prop::sample::select(vec![0, 1, 2, 3]), source())
         .prop_map(|(rt, rs)| immediate(0x01, rs, rt, 0));
-    (prop_oneof![compare, regimm], 1..4u16).prop_map(|(word, skip)| Op::Branch { word, skip })
+    // bc1f, bc1t, bc1fl, bc1tl
+    let cop1 = (0..4u32).prop_map(|kind| 0x4500_0000 | kind << 16);
+    (prop_oneof![3 => compare, 1 => regimm, 1 => cop1], 1..4u16)
+        .prop_map(|(word, skip)| Op::Branch { word, skip })
 }
 
 fn op() -> impl Strategy<Value = Op> {
@@ -194,6 +269,7 @@ fn op() -> impl Strategy<Value = Op> {
         2 => checked().prop_map(Op::Word),
         6 => memory().prop_map(Op::Word),
         2 => product().prop_map(Op::Word),
+        4 => floating().prop_map(Op::Word),
         1 => branch(),
     ]
 }
@@ -245,11 +321,40 @@ fn encode(ops: &[Op], slot: u32) -> Vec<u32> {
 struct Case {
     words: Vec<u32>,
     registers: [u64; 8],
+    fprs: [u64; 16],
+    // Rounding mode, flush to zero and rarely an enabled exception.
+    fcsr: u32,
+    full: bool,
     data: Vec<u8>,
     cuts: Vec<(u64, Option<u64>)>,
 }
 
 fn case() -> impl Strategy<Value = Case> {
+    // Doubles, singles in the low word, raw bits, and special values.
+    let ordinary =
+        (any::<i16>(), any::<u32>()).prop_map(|(e, m)| f64::from(e) / 64.0 + f64::from(m) / 1e6);
+    let fpr_value = prop_oneof![
+        4 => ordinary.clone().prop_map(f64::to_bits),
+        2 => ordinary.prop_map(|v| u64::from((v as f32).to_bits())),
+        1 => any::<u64>(),
+        1 => prop::sample::select(vec![
+            0,
+            1 << 63,
+            f64::INFINITY.to_bits(),
+            f64::NAN.to_bits(),
+            u64::from(f32::INFINITY.to_bits()),
+            u64::from(f32::NAN.to_bits()),
+            u64::from(1.5f32.to_bits()),
+        ]),
+    ];
+    let fcsr = (
+        0..4u32,
+        any::<bool>(),
+        prop::option::weighted(0.1, 0..32u32),
+    )
+        .prop_map(|(mode, flush, enables)| {
+            mode | u32::from(flush) << 24 | enables.unwrap_or(0) << 7
+        });
     let register = prop_oneof![
         any::<i32>().prop_map(|v| i64::from(v) as u64),
         any::<u64>(),
@@ -260,20 +365,34 @@ fn case() -> impl Strategy<Value = Case> {
         stopper(),
         alu(),
         prop::array::uniform8(register),
+        (
+            prop::array::uniform16(fpr_value),
+            fcsr,
+            prop::bool::weighted(0.5),
+        ),
         prop::collection::vec(any::<u8>(), WINDOW.len()),
         prop::collection::vec((1..48u64, prop::option::weighted(0.3, 1..160u64)), 40),
     )
-        .prop_map(|(mut ops, stopper, slot, registers, data, cuts)| Case {
-            words: {
-                if let Some((at, word)) = stopper {
-                    ops.insert(at.min(ops.len()), Op::Word(word));
-                }
-                encode(&ops, slot)
+        .prop_map(
+            |(mut ops, stopper, slot, registers, (fprs, fcsr, full), data, cuts)| Case {
+                words: {
+                    if let Some((at, word)) = stopper {
+                        ops.insert(at.min(ops.len()), Op::Word(word));
+                    }
+                    let mut words = encode(&ops, slot);
+                    if !full {
+                        words.iter_mut().for_each(|w| *w = even_registers(*w));
+                    }
+                    words
+                },
+                registers,
+                fprs,
+                fcsr,
+                full,
+                data,
+                cuts,
             },
-            registers,
-            data,
-            cuts,
-        })
+        )
 }
 
 fn start(template: &Machine, case: &Case) -> Machine {
@@ -292,6 +411,16 @@ fn start(template: &Machine, case: &Case) -> Machine {
     machine.cpu.gpr[8..16].copy_from_slice(&case.registers);
     machine.cpu.gpr[16] = CACHED_BASE;
     machine.cpu.gpr[17] = UNCACHED_BASE;
+    // CU1 and CU0, with FR for full-width registers.
+    machine.cop0.as_mut().unwrap().status = 0x3000_0000 | u32::from(case.full) << 26;
+    for (i, &value) in case.fprs.iter().enumerate() {
+        machine.cop1.write_doubleword(2 * i, true, value);
+        machine
+            .cop1
+            .write_doubleword(2 * i + 1, true, value.rotate_left(17));
+    }
+    // A clear cause field cannot trap here.
+    assert!(!machine.cop1.write_fcsr(case.fcsr));
     machine
 }
 
@@ -318,14 +447,23 @@ fn check(template: &Machine, case: &Case, reach: &mut Reach) -> Result<(), TestC
     // exception ends a request without retiring the faulting word, so
     // continue until the budget is spent.
     let mut remaining = case.words.len() as u64 * 6000;
-    let mut requests = 0;
+    // A request that ends at delivery starts the next one in the handler,
+    // which retires at least four words.
+    let mut requests = remaining / 2;
+    let mut last = None;
     while remaining != 0 {
-        requests += 1;
-        prop_assert!(requests <= 50_000, "no progress at {:x}", native.cpu.pc.0);
+        prop_assert!(
+            requests != 0,
+            "no progress at {:x}: {:?}",
+            native.cpu.pc.0,
+            last
+        );
+        requests -= 1;
         let request = budget(remaining);
         let run = native.run_native(request, &mut engine);
         prop_assert_eq!(run, stepped.run_integer_ir(request).run);
         prop_assert_eq!(native.observe_cpu(), stepped.observe_cpu());
+        last = Some(run);
         remaining -= run.retired;
     }
     prop_assert_eq!(native.state_digest(), stepped.state_digest());
@@ -361,6 +499,13 @@ fn check(template: &Machine, case: &Case, reach: &mut Reach) -> Result<(), TestC
             i
         );
         prop_assert_eq!(&native.ram[WINDOW], &stepped.ram[WINDOW], "cut {}", i);
+        prop_assert_eq!(
+            native.cop1.registers(),
+            stepped.cop1.registers(),
+            "cut {}",
+            i
+        );
+        prop_assert_eq!(native.cop1.fcsr(), stepped.cop1.fcsr(), "cut {}", i);
         prop_assert_eq!(cache(&native), cache(&stepped), "cut {}", i);
         // Hashing all of RAM dominates an unoptimized build. The final
         // check below covers the last cut.
