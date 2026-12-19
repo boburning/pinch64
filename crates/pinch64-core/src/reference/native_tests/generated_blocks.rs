@@ -590,13 +590,13 @@ fn cache(machine: &Machine) -> [u8; 32] {
 #[derive(Default)]
 struct Reach {
     compiled: u32,
-    // Cases where the resident path retired mapped code, or translated
-    // mapped data, after warmup. Its mapped retirements and data
-    // translations over whole cases.
+    // Cases where the resident path retired mapped code, or served a
+    // mapped load or store, after warmup. Its mapped retirements and data
+    // accesses over whole cases.
     resident_code: u32,
     resident_data: u32,
     resident_retired: u64,
-    data_translations: u64,
+    data_served: u64,
     native_after_warmup: u32,
     retired: u64,
     native_retired: u64,
@@ -683,7 +683,7 @@ fn check(template: &Machine, case: &Case, reach: &mut Reach) -> Result<(), TestC
     reach.resident_code += u32::from(after.0 > resident.0);
     reach.resident_data += u32::from(after.1 > resident.1);
     reach.resident_retired += after.0 - before.0;
-    reach.data_translations += after.1 - before.1;
+    reach.data_served += after.1 - before.1;
     prop_assert_eq!(native.state_digest(), stepped.state_digest());
     let end = engine.stats();
     reach.native_after_warmup += u32::from(end.retired > warm.retired);
@@ -713,13 +713,13 @@ fn sweep(cases: u32, seed: u64, mapped: bool) -> Reach {
     eprintln!(
         "generated blocks (mapped {mapped}): {} of {cases} compiled blocks, {} ran \
          generated code after warmup, {} ran mapped resident code ({} retired), {} \
-         translated mapped data there ({} times), {} of {} retired natively",
+         served mapped data there ({} accesses), {} of {} retired natively",
         reach.compiled,
         reach.native_after_warmup,
         reach.resident_code,
         reach.resident_retired,
         reach.resident_data,
-        reach.data_translations,
+        reach.data_served,
         reach.native_retired,
         reach.retired
     );
@@ -761,7 +761,8 @@ fn generated_mapped_loops_match_stepped_execution_at_short_requests_and_event_cu
     let reach = sweep(CASES, 0x7_1b00, true);
     // Most cases must keep resident execution of mapped code after
     // warmup. A tenth of the cases fetch uncached code, and data reaches
-    // the resident path only through a cached, valid, matching s0 or s1.
+    // the resident path only through a cached, valid, matching s0 or s1,
+    // on a line that stepping already filled.
     assert!(
         reach.resident_code >= CASES * 3 / 4,
         "{}",

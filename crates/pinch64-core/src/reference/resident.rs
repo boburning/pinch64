@@ -14,7 +14,7 @@ use crate::GuestTime;
 mod tests;
 
 // On this thread, instructions retired here in runs that start at a
-// TLB-mapped PC, and data addresses translated here through the TLB.
+// TLB-mapped PC, and loads and stores served here at mapped addresses.
 // Generated tests use them to show that mapped cases reach this path.
 #[cfg(test)]
 thread_local! {
@@ -289,13 +289,7 @@ impl Machine {
             return None;
         }
         match cop0.tlb.translate_cached(address, access) {
-            Translation::Mapped(mapped) if mapped.cached => {
-                #[cfg(test)]
-                if access != Access::Fetch {
-                    MAPPED_DATA.with(|count| count.set(count.get() + 1));
-                }
-                Some(mapped.physical)
-            }
+            Translation::Mapped(mapped) if mapped.cached => Some(mapped.physical),
             _ => None,
         }
     }
@@ -447,6 +441,10 @@ impl Machine {
                     self.write_register(rt, value);
                 }
             }
+        }
+        #[cfg(test)]
+        if address.0 < 0x8000_0000 {
+            MAPPED_DATA.with(|count| count.set(count.get() + 1));
         }
         Some(())
     }
