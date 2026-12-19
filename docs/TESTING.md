@@ -1876,8 +1876,8 @@ draws 48 fixed-seed loop bodies from the decoder's accepted families:
   an overlapping uncached view.
 - Forward and likely branches, including BC1.
 - COP1 arithmetic, conversion, comparison, GPR and FCSR moves, loads and stores.
-  Half the cases clear FR. Then arithmetic and doubleword COP1 operands use even
-  registers. FPRs and the FCSR rounding mode, flush bit and rare enables are
+  Half the cases clear FR. Then doubleword compares use even sources, the one
+  form the reference refuses, and other odd registers alias their pairs. FPRs and the FCSR rounding mode, flush bit and rare enables are
   random.
 - In 40% of cases, a Count or Status read or a refused word.
 
@@ -1890,8 +1890,9 @@ cases must compile a block beyond any loop region and retire generated work
 after warmup.
 
 Discovery and the oracle share integer IR lowering. Blocks also call the shared
-COP1 operations, so the comparison checks their plumbing, timing and exits, not
-floating-point arithmetic. TLB-mapped and self-modifying code and interrupts are
+COP1 operations. The comparison checks their plumbing, timing and exits, and the
+fast arithmetic paths that blocks take against the general ones that stepping
+takes. It is not evidence about floating-point hardware. TLB-mapped and self-modifying code and interrupts are
 out of scope. For a longer replay, run the ignored
 `generated_hot_blocks_match_stepped_execution_on_many_cases` with
 `PINCH64_CPU_BLOCK_CASES` and `PINCH64_CPU_BLOCK_SEED`.

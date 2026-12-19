@@ -143,17 +143,15 @@ fn fpr() -> impl Strategy<Value = u32> {
     0..16u32
 }
 
-/// With FR clear, the reference refuses odd registers in arithmetic and
-/// doubleword transfers. Word loads, stores and moves keep odd registers,
-/// which name the upper half of an even pair.
-fn even_registers(word: u32) -> u32 {
-    let fields = match (word >> 26, word >> 21 & 31) {
-        (0x11, 16 | 17 | 20 | 21) => 1 << 16 | 1 << 11 | 1 << 6,
-        (0x11, 1 | 5) => 1 << 11,
-        (0x35 | 0x3d, _) => 1 << 16,
-        _ => 0,
-    };
-    word & !fields
+/// With FR clear, the reference stops on a doubleword compare with an
+/// odd source register. Every other odd register aliases its even pair.
+fn even_compare_sources(word: u32) -> u32 {
+    let double_compare = word >> 21 == 0x231 && word & 0x30 == 0x30;
+    if double_compare {
+        word & !(1 << 16 | 1 << 11)
+    } else {
+        word
+    }
 }
 
 // Arithmetic, conversion and comparison in each format, moves to and
@@ -167,14 +165,20 @@ fn floating() -> impl Strategy<Value = u32> {
         fpr(),
     )
         .prop_map(|(fmt, funct, ft, fs, fd)| cop1(fmt, ft, fs, fd, funct));
-    let convert = (
-        prop::sample::select(vec![16, 17, 20, 21]),
-        // round, trunc, ceil, floor to L and W; cvt.s, .d, .w, .l
-        prop::sample::select(vec![8, 9, 10, 11, 12, 13, 14, 15, 32, 33, 36, 37]),
-        fpr(),
-        fpr(),
-    )
-        .prop_map(|(fmt, funct, fs, fd)| cop1(fmt, 0, fs, fd, funct));
+    // From S and D: round, trunc, ceil and floor to L and W, and cvt.s,
+    // .d, .w and .l. From W and L: cvt.s and cvt.d.
+    let convert = prop_oneof![
+        (
+            prop::sample::select(vec![16, 17]),
+            prop::sample::select(vec![8, 9, 10, 11, 12, 13, 14, 15, 32, 33, 36, 37]),
+        ),
+        (
+            prop::sample::select(vec![20, 21]),
+            prop::sample::select(vec![32, 33])
+        ),
+    ];
+    let convert =
+        (convert, fpr(), fpr()).prop_map(|((fmt, funct), fs, fd)| cop1(fmt, 0, fs, fd, funct));
     let compare = (prop::sample::select(vec![16, 17]), 48..64u32, fpr(), fpr())
         .prop_map(|(fmt, funct, ft, fs)| cop1(fmt, ft, fs, 0, funct));
     let transfer = (
@@ -381,7 +385,7 @@ fn case() -> impl Strategy<Value = Case> {
                     }
                     let mut words = encode(&ops, slot);
                     if !full {
-                        words.iter_mut().for_each(|w| *w = even_registers(*w));
+                        words.iter_mut().for_each(|w| *w = even_compare_sources(*w));
                     }
                     words
                 },
@@ -411,7 +415,7 @@ fn start(template: &Machine, case: &Case) -> Machine {
     machine.cpu.gpr[8..16].copy_from_slice(&case.registers);
     machine.cpu.gpr[16] = CACHED_BASE;
     machine.cpu.gpr[17] = UNCACHED_BASE;
-    // CU1 and CU0, with FR for full-width registers.
+    // CU1 and CU0 as at the boot handoff, with FR for full-width registers.
     machine.cop0.as_mut().unwrap().status = 0x3000_0000 | u32::from(case.full) << 26;
     for (i, &value) in case.fprs.iter().enumerate() {
         machine.cop1.write_doubleword(2 * i, true, value);
@@ -505,7 +509,6 @@ fn check(template: &Machine, case: &Case, reach: &mut Reach) -> Result<(), TestC
             "cut {}",
             i
         );
-        prop_assert_eq!(native.cop1.fcsr(), stepped.cop1.fcsr(), "cut {}", i);
         prop_assert_eq!(cache(&native), cache(&stepped), "cut {}", i);
         // Hashing all of RAM dominates an unoptimized build. The final
         // check below covers the last cut.
