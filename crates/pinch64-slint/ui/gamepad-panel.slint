@@ -91,7 +91,7 @@ component GamepadButton inherits Rectangle {
     border-radius: 6px;
     private property <bool> inset: Theme.high-contrast && target.has-focus && (root.primary || pointer.pressed);
     border-width: target.has-focus && !root.inset ? 3px : 1px;
-    border-color: !target.has-focus || root.inset ? Theme.control-line : Theme.focus-ring;
+    border-color: !target.has-focus || root.inset ? Theme.control-line : Theme.control-focus;
     if root.inset : Rectangle {
         x: 2px;
         y: 2px;
@@ -374,11 +374,11 @@ export component GamepadPanel inherits Rectangle {
             }
             if root.overview && root.gamepads.reconnect >= 0 : Explanation {
                 text: root.reconnect-hint();
-                color: Theme.action;
+                color: Theme.high-contrast ? Theme.text : Theme.action;
             }
             if root.overview && root.gamepads.reconnect < 0 && root.gamepads.moved-count > 0 : Explanation {
                 text: @tr("Left stick moved on controller {}." | "Left sticks moved on controllers {}." % root.gamepads.moved-count, root.gamepads.moved-ports);
-                color: Theme.action;
+                color: Theme.high-contrast ? Theme.text : Theme.action;
             }
             scroll := ScrollView {
                 horizontal-scrollbar-policy: always-off;

@@ -41,7 +41,10 @@ export global Theme {
     out property <color> disabled-text: use-system ? system-colors.disabled : pick(#c4b9c7, #635269, #c0c0c0, #3f3f3f);
     out property <color> action: use-system ? system-colors.highlight : pick(#ff9179, #9e2729, #ffff00, #00007a);
     out property <color> action-text: use-system ? system-colors.highlighted-text : pick(#24182d, #ffffff, #000000, #ffffff);
-    out property <color> focus-ring: use-system ? system-colors.highlight : pick(#ffd06a, #63246d, #00ffff, #5a0090);
+    // Highlight is a background and can match Window or ButtonFace.
+    // Draw the focus stroke with the foreground for the surface it covers.
+    out property <color> focus-ring: use-system ? system-colors.text : pick(#ffd06a, #63246d, #00ffff, #5a0090);
+    out property <color> control-focus: use-system ? system-colors.button-text : focus-ring;
     out property <color> selection: use-system ? system-colors.highlight : pick(#403344, #efe0ed, #00ffff, #00007a);
     out property <color> selection-text: use-system ? system-colors.highlighted-text : pick(#f7ecdf, #28172f, #000000, #ffffff);
     out property <color> error: use-system ? system-colors.text : pick(#ffae9a, #9e2729, #ff9999, #9e0000);
@@ -53,8 +56,8 @@ export global Theme {
 export component ControlSurface inherits Rectangle {
     in property <bool> focused;
     background: Theme.paint-controls ? Palette.background : transparent;
-    border-color: Theme.focus-ring;
-    border-width: Theme.high-contrast && root.focused ? 2px : 0px;
+    border-color: root.focused ? Theme.focus-ring : Theme.surface;
+    border-width: Theme.high-contrast ? 2px : 0px;
     VerticalLayout {
         padding: Theme.high-contrast ? 2px : 0px;
         @children

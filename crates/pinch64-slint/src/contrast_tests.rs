@@ -44,6 +44,24 @@ fn readable(ui: &AppWindow, name: &str) {
     );
 }
 
+// Sample both pixels just above the list or editor. The control itself
+// paints its own colors, independent of a custom Windows contrast palette.
+fn check_margin(ui: &AppWindow, name: &str, expected: Color) {
+    let image = ui.window().take_snapshot().unwrap();
+    let item = find(ui, name);
+    let origin = item.absolute_position();
+    let x = (origin.x + item.size().width / 2.).round() as usize;
+    let top = origin.y.round() as usize;
+    for y in top - 2..top {
+        let pixel = image.as_slice()[y * image.width() as usize + x];
+        assert_eq!(
+            [pixel.r, pixel.g, pixel.b],
+            [expected.red(), expected.green(), expected.blue()],
+            "{name} at ({x}, {y})"
+        );
+    }
+}
+
 fn action_outline(ui: &AppWindow) -> Vec<[u8; 3]> {
     let image = ui.window().take_snapshot().unwrap();
     let button = find(ui, "Open game");
@@ -95,7 +113,12 @@ fn contrast_controls_keep_text_and_focus_visible() {
         StandardListViewItem::from(first),
         StandardListViewItem::from(second),
     ])));
-    for (window, text) in [(black, white), (white, black)] {
+    let silver = Color::from_rgb_u8(192, 192, 192);
+    for (window, text, highlight, highlighted_text) in [
+        (black, white, white, black),
+        (white, black, black, white),
+        (white, black, silver, black),
+    ] {
         theme.set_system_colors(SystemColors {
             active: true,
             window,
@@ -103,8 +126,8 @@ fn contrast_controls_keep_text_and_focus_visible() {
             button: window,
             button_text: text,
             disabled: text,
-            highlight: text,
-            highlighted_text: window,
+            highlight,
+            highlighted_text,
         });
         ui.set_screen(Screen {
             home: true,
@@ -118,6 +141,9 @@ fn contrast_controls_keep_text_and_focus_visible() {
         assert_eq!(find(&ui, second).accessible_item_selected(), Some(false));
         readable(&ui, first);
         readable(&ui, second);
+        check_margin(&ui, "Games in this ZIP", text);
+        tap(&ui, Key::Tab);
+        check_margin(&ui, "Games in this ZIP", window);
         ui.set_screen(Screen {
             home: true,
             ..Default::default()
@@ -129,7 +155,32 @@ fn contrast_controls_keep_text_and_focus_visible() {
         });
         // Initial focus is on Close report. The editor is translucent here.
         readable(&ui, "Report contents");
+        check_margin(&ui, "Report contents", window);
+        tap(&ui, Key::Backtab);
+        check_margin(&ui, "Report contents", text);
         ui.set_report(ReportView::default());
+    }
+
+    // In the last palette, Highlight is nearly as light as Window.
+    // Instructions on Window still need its black text.
+    for (reconnect, label) in [
+        (-1, "Left stick moved on controller 1."),
+        (
+            0,
+            "Connect a gamepad and press its bottom face button to use it on controller 1.",
+        ),
+    ] {
+        ui.set_gamepads(GamepadView {
+            showing: true,
+            key: "3".into(),
+            page: GamepadPage::Assignments,
+            reconnect,
+            selected: -1,
+            moved_count: 1,
+            moved_ports: "1".into(),
+            ..Default::default()
+        });
+        readable(&ui, label);
     }
     ui.hide().unwrap();
 }

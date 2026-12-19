@@ -36,7 +36,7 @@ export component Button inherits Rectangle {
             : control.pressed ? Theme.selection : root.primary ? Theme.action : Theme.raised;
         border-color: !root.enabled ? Theme.disabled-text
             : root.highlighted ? self.background
-            : root.has-focus ? Theme.focus-ring : Theme.control-line;
+            : root.has-focus ? Theme.control-focus : Theme.control-line;
         border-width: root.has-focus && !root.highlighted ? 3px : 1px;
         // Keep the ring inside the fill. A contrast theme can use the
         // same color for the action text and the surrounding panel.
