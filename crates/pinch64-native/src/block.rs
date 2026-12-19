@@ -145,6 +145,19 @@ pub enum BlockLimit {
     GuardBoundary(usize),
 }
 
+/// The main span and its alternates together.
+pub const MAX_STEPS: usize = 64;
+pub const MAX_ALTERNATES: usize = 4;
+
+/// The other side of a main-span guard, compiled in the same function.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Alternate {
+    /// Index of the `Step::Guard` in the main span.
+    pub guard: usize,
+    /// Index in `steps` of the alternate's first step.
+    pub start: usize,
+}
+
 // Reuse the scalar pass limit. No complete-pass count can request a cut.
 const GUARD_BOUNDARY: u32 = 1 << 16;
 
@@ -211,9 +224,41 @@ pub struct CompiledBlock {
 
 impl CompiledBlock {
     pub fn compile(steps: &[Step]) -> Result<Self, CompileError> {
-        if steps.is_empty() || steps.len() > 32 {
+        Self::compile_region(steps, &[])
+    }
+
+    /// Compile a main span followed by alternate spans. Each alternate
+    /// starts at `start` in `steps` and runs to the next one or the end.
+    /// A guard named by an alternate continues into it instead of
+    /// exiting, but only in a full run (`BlockLimit::Passes` above zero).
+    /// Progress counts positions: an exit after `k` words of alternate
+    /// `i` reports `start + i + 1 + k`, so every position names one exit.
+    pub fn compile_region(steps: &[Step], alternates: &[Alternate]) -> Result<Self, CompileError> {
+        let main = alternates.first().map_or(steps.len(), |a| a.start);
+        if main == 0 || main > 32 || steps.len() > MAX_STEPS {
             return Err("invalid block length".into());
         }
+        let mut span_ends = [steps.len(); MAX_ALTERNATES + 1];
+        if alternates.len() > MAX_ALTERNATES {
+            return Err("too many alternate spans".into());
+        }
+        for (i, alternate) in alternates.iter().enumerate() {
+            let end = alternates.get(i + 1).map_or(steps.len(), |a| a.start);
+            if alternate.start >= end
+                || alternate.guard + 2 >= main
+                || !matches!(steps[alternate.guard], Step::Guard { .. })
+                || alternates[..i].iter().any(|a| a.guard == alternate.guard)
+            {
+                return Err("an alternate needs a main-span guard and its own words".into());
+            }
+            span_ends[i] = alternate.start;
+        }
+        let span_end = |index: usize| {
+            *span_ends
+                .iter()
+                .find(|&&end| index < end)
+                .expect("index within the steps")
+        };
         let mut repeat = None;
         let mut guard_boundaries = 0;
         let mut uses_hi_lo = false;
@@ -225,7 +270,7 @@ impl CompiledBlock {
                     allow_prefix,
                     ..
                 } => {
-                    if index + 2 >= steps.len()
+                    if index + 2 >= span_end(index)
                         || matches!(
                             steps[index + 1],
                             Step::Guard { .. }
@@ -237,19 +282,19 @@ impl CompiledBlock {
                     {
                         return Err("a guard needs a non-branch slot and a successor".into());
                     }
-                    if allow_prefix {
+                    if allow_prefix && index < main {
                         guard_boundaries |= (1 << index) | (1 << (index + 2));
                     }
                     used.expression(condition)?;
                 }
                 Step::Likely { condition, .. } => {
-                    if index + 2 != steps.len() {
+                    if index + 2 != span_end(index) {
                         return Err("a likely branch needs exactly one slot".into());
                     }
                     used.expression(condition)?;
                 }
                 Step::Call { .. } | Step::Test { .. } => {
-                    if index + 2 != steps.len() {
+                    if index + 2 != span_end(index) {
                         return Err("a terminal transfer needs exactly one slot".into());
                     }
                 }
@@ -258,7 +303,8 @@ impl CompiledBlock {
                     repeat_when,
                 } => {
                     repeat = repeat_when;
-                    if index + 2 != steps.len() {
+                    if index + 2 != span_end(index) || (repeat.is_some() && !alternates.is_empty())
+                    {
                         return Err("a terminal branch needs exactly one slot".into());
                     }
                     used.expression(condition)?;
@@ -360,14 +406,40 @@ impl CompiledBlock {
         });
         let prior = header.map(|(_, pass, _)| builder.ins().ishl_imm_u(pass, 16));
         let mut flag = None;
+        // An alternate continues a full run with the guard's predicate.
+        let spans: Vec<_> = alternates.iter().map(|_| builder.create_block()).collect();
+        let full_run = (!alternates.is_empty()).then(|| {
+            let some = builder.ins().icmp_imm_u(IntCC::NotEqual, pass_limit, 0);
+            let below = builder.ins().icmp_imm_u(
+                IntCC::UnsignedLessThan,
+                pass_limit,
+                i64::from(GUARD_BOUNDARY),
+            );
+            builder.ins().band(some, below)
+        });
+        let mut guard_flags = [None; 32];
+        // Positions in alternate `i` are offset by `i + 1`.
+        let mut span = 0;
 
         for (index, &step) in steps.iter().enumerate() {
+            if let Some(i) = alternates.iter().position(|a| a.start == index) {
+                let done = progress(&mut builder, prior, index + span, flag);
+                builder.ins().jump(exit, &[done.into()]);
+                builder.switch_to_block(spans[i]);
+                span = i + 1;
+                flag = guard_flags[alternates[i].guard];
+            }
+            let index_at = index + span;
             // A refused slot has already exited with the pending
             // predicate. Only a completed slot can take the side exit.
             let mut leave = None;
+            let mut alternate = None;
             if index >= 2
                 && let Step::Guard { exit_when, .. } = steps[index - 2]
             {
+                if span == 0 {
+                    alternate = alternates.iter().position(|a| a.guard == index - 2);
+                }
                 let test = if exit_when {
                     IntCC::NotEqual
                 } else {
@@ -379,7 +451,7 @@ impl CompiledBlock {
                         .icmp_imm_u(test, flag.expect("guard predicate"), 0),
                 );
             }
-            if guard_boundaries & (1 << index) != 0 {
+            if index < 32 && guard_boundaries & (1 << index) != 0 {
                 let stop = builder.ins().icmp_imm_u(
                     IntCC::Equal,
                     pass_limit,
@@ -388,16 +460,34 @@ impl CompiledBlock {
                 leave = Some(leave.map_or(stop, |taken| builder.ins().bor(taken, stop)));
             }
             if let Some(leave) = leave {
-                let done = progress(&mut builder, prior, index, flag);
+                let done = progress(&mut builder, prior, index_at, flag);
                 let next = builder.create_block();
-                builder.ins().brif(leave, exit, &[done.into()], next, &[]);
+                if let Some(i) = alternate {
+                    // A cut at this boundary still exits. Otherwise the
+                    // guard's side continues into its alternate.
+                    let side = builder.create_block();
+                    builder.ins().brif(leave, side, &[], next, &[]);
+                    builder.switch_to_block(side);
+                    let at_cut = builder.ins().icmp_imm_u(
+                        IntCC::Equal,
+                        pass_limit,
+                        i64::from(GUARD_BOUNDARY) + index as i64,
+                    );
+                    let full = full_run.expect("alternates");
+                    let continue_ = builder.ins().band_not(full, at_cut);
+                    builder
+                        .ins()
+                        .brif(continue_, spans[i], &[], exit, &[done.into()]);
+                } else {
+                    builder.ins().brif(leave, exit, &[done.into()], next, &[]);
+                }
                 builder.switch_to_block(next);
             }
             if matches!(
                 step,
                 Step::Branch { .. } | Step::Likely { .. } | Step::Call { .. } | Step::Test { .. }
             ) {
-                let prefix = progress(&mut builder, prior, index, flag);
+                let prefix = progress(&mut builder, prior, index_at, flag);
                 let take = builder.create_block();
                 builder
                     .ins()
@@ -410,7 +500,7 @@ impl CompiledBlock {
                 let zero = builder.ins().iconst(types::I32, 0);
                 let flag = builder.ins().select(yes, bit, zero);
                 if let Some(take_when) = likely {
-                    let done = progress(builder, prior, index + 1, Some(flag));
+                    let done = progress(builder, prior, index_at + 1, Some(flag));
                     let next = builder.create_block();
                     if take_when {
                         builder.ins().brif(yes, next, &[], exit, &[done.into()]);
@@ -435,6 +525,9 @@ impl CompiledBlock {
                         _ => None,
                     };
                     flag = Some(sample(&mut builder, value, likely));
+                    if span == 0 && matches!(step, Step::Guard { .. }) {
+                        guard_flags[index] = flag;
+                    }
                     continue;
                 }
                 Step::MultiplyWord {
@@ -481,7 +574,7 @@ impl CompiledBlock {
                             builder.ins().ssub_overflow(left, right)
                         }
                     };
-                    let completed = progress(&mut builder, prior, index, flag);
+                    let completed = progress(&mut builder, prior, index_at, flag);
                     let next = builder.create_block();
                     builder
                         .ins()
@@ -532,7 +625,7 @@ impl CompiledBlock {
                         &[memory, tag, address, scratch],
                     );
                     let ok = builder.inst_results(call)[0];
-                    let completed = progress(&mut builder, prior, index, flag);
+                    let completed = progress(&mut builder, prior, index_at, flag);
                     let next = builder.create_block();
                     builder.ins().brif(ok, next, &[], exit, &[completed.into()]);
                     builder.switch_to_block(next);
@@ -557,7 +650,7 @@ impl CompiledBlock {
                 );
             }
         }
-        let completed = progress(&mut builder, prior, steps.len(), flag);
+        let completed = progress(&mut builder, prior, steps.len() + span, flag);
         if let Some((block, pass, when)) = header {
             let next = builder.ins().iadd_imm_u(pass, 1);
             let room = builder
@@ -711,6 +804,97 @@ mod tests {
             );
             assert_eq!(registers[1], u64::from(retired == 0));
         }
+    }
+
+    #[test]
+    fn a_guard_side_continues_into_its_alternate_only_in_a_full_run() {
+        let write = |output, value| Step::Write {
+            output,
+            expression: Expression::Value(Immediate(value)),
+        };
+        let guard = Step::Guard {
+            condition: Expression::Value(Register(1)),
+            exit_when: false,
+            allow_prefix: true,
+        };
+        let refused = Step::Store {
+            source: Register(0),
+            address: Expression::Value(Immediate(0)),
+            tag: 0x2b,
+        };
+        // Main: guard, slot, two words. Alternate: two words, or a
+        // refused store first.
+        for (first, full_alternate) in [(write(5, 9), 7), (refused, 5)] {
+            let steps = [
+                guard,
+                write(2, 7),
+                write(3, 1),
+                write(4, 1),
+                first,
+                write(6, 9),
+            ];
+            let alternate = Alternate { guard: 0, start: 4 };
+            let code = CompiledBlock::compile_region(&steps, &[alternate]).unwrap();
+            assert_eq!(code.guard_boundaries().collect::<Vec<_>>(), [2, 0]);
+            for (r1, limit, retired) in [
+                (1, BlockLimit::Passes(1), 4),
+                (0, BlockLimit::Passes(1), full_alternate),
+                // Only a full run takes the alternate.
+                (0, BlockLimit::Passes(0), 2),
+                (0, BlockLimit::GuardBoundary(2), 2),
+                (0, BlockLimit::GuardBoundary(0), 0),
+            ] {
+                let mut registers = [0; REGISTER_COUNT];
+                registers[1] = r1;
+                let done = code.run(&mut registers, [&mut 0, &mut 0], limit, |_, _, _| None);
+                assert_eq!(
+                    done,
+                    BlockProgress {
+                        prior_passes: 0,
+                        retired,
+                        condition: r1 != 0 && retired != 0,
+                    },
+                    "r1 {r1} retired {retired}"
+                );
+                let alternate_ran = retired > 4;
+                assert_eq!(registers[2], if retired >= 2 { 7 } else { 0 });
+                assert_eq!(registers[3], u64::from(retired == 4));
+                assert_eq!(
+                    registers[5],
+                    if alternate_ran && retired == 7 { 9 } else { 0 }
+                );
+                assert_eq!(registers[6], if retired == 7 { 9 } else { 0 });
+            }
+        }
+    }
+
+    #[test]
+    fn an_alternate_needs_a_main_guard_and_its_own_words() {
+        let write = Step::Write {
+            output: 1,
+            expression: Expression::Value(Immediate(1)),
+        };
+        let guard = Step::Guard {
+            condition: Expression::Value(Register(1)),
+            exit_when: true,
+            allow_prefix: false,
+        };
+        let steps = [guard, write, write, write, write];
+        for alternates in [
+            // Not a guard.
+            vec![Alternate { guard: 1, start: 3 }],
+            // Inside the guard's own successor.
+            vec![Alternate { guard: 0, start: 2 }],
+            // Empty, then repeated.
+            vec![Alternate { guard: 0, start: 5 }],
+            vec![
+                Alternate { guard: 0, start: 3 },
+                Alternate { guard: 0, start: 4 },
+            ],
+        ] {
+            assert!(CompiledBlock::compile_region(&steps, &alternates).is_err());
+        }
+        assert!(CompiledBlock::compile_region(&steps, &[Alternate { guard: 0, start: 3 }]).is_ok());
     }
 
     #[test]
