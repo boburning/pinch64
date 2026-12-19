@@ -63,6 +63,8 @@ mod indexed;
 mod indirect_target;
 #[path = "native_tests/long_block.rs"]
 mod long_block;
+#[path = "native_tests/mapped_code.rs"]
+mod mapped_code;
 #[path = "poll_tests.rs"]
 mod poll;
 #[path = "receive_service_tests.rs"]
