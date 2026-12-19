@@ -1260,8 +1260,8 @@ row with `Trace `. Hashing state on every request costs time. Leave tracing
 off when measuring throughput.
 
 To share or keep a run as one file, add `--movie-out MOVIE` (a new file).
-After a run that performs every requested field without a halt, it writes
-a `pinch64-movie 2` text file. Line 2 is `core` and the SHA-256 that
+After a run that performs every requested field, or one that a guest-side
+halt ends, it writes a `pinch64-movie 2` text file. Line 2 is `core` and the SHA-256 that
 identifies the core build's sources and features (the snapshot schema).
 Line 3 is `render off`, or the `--render-scale` used with `--render`;
 rendering writes guest memory, so it is part of the run. Line 4,
@@ -1273,12 +1273,15 @@ controller script that the run used in the recording format, from `program`
 and `start boot` (memory choices, save, clock and Pak identities at boot)
 to `end N`, one `pak REQUEST PORT none|rumble|controller SHA256` line per
 `--pak-change` at the request where it took effect (after any wait for the
-guest's serial work), a `trace` line and the N trace rows. The file holds no image,
+guest's serial work), `halt KIND` if the run halted during its last
+request (KIND as JSON `halt.kind`), a `trace` line and the N trace rows,
+including the halted request's. The file holds no image,
 save or card bytes. JSON `movie_out` gives `requests` (the requests the run
 performed), `written` and the file's `sha256`, or `null`; text prints
 `Movie written N requests SHA-256 …` or `Movie not written`. A halted run
-writes nothing and fails, and so does a run with a refused, skipped or
-unfinished Pak change. Recording excludes
+still fails after writing its movie. A renderer halt depends on the host,
+so that run writes nothing, and neither does a run with a refused, skipped
+or unfinished Pak change, including a change planned after a halt. Recording excludes
 `--poll-input`, `--roundtrip-after`, `--sd-card`,
 `--is-viewer`, `--verify-trace`, `--movie` and the `--until-*` objectives.
 
@@ -1314,6 +1317,14 @@ verifies each request as `--verify-trace` does and reports JSON `movie`
 (text lines `Verify`, after `Movie core same|differs recorded … running …`)
 with the same `result`, `requests`, `matched` and
 `divergence`. JSON `input` is `{"source": "movie", "movie_sha256": ...}`.
+JSON `movie.halt` is the recorded halt kind or `null` (text line `Movie halt
+KIND during request K`). A movie with a `halt` line succeeds only when the
+replay matches every row and halts during the same last request with the
+same kind; another kind, a renderer halt or no halt fails with a
+`--movie:` problem, and a halt at an earlier request fails as a divergence
+or early stop at that request. A replay that halts where the movie has no `halt` line
+fails as any halted run does. Halt kinds are part of the movie format:
+renaming one makes movies that name it fail.
 `movie.core` gives the `recorded` and `running` core identities and whether
 they are the `same`. The identity covers only the `pinch64-core` sources and
 features: the same core does not mean the same host, renderer or headless

@@ -248,6 +248,8 @@ pub(crate) fn delivered_exception(exit: ExecutionExit) -> bool {
     )
 }
 
+/// The stop's kind and detail. Kinds appear in reports and in movie `halt`
+/// lines, so renaming one makes movies that name it fail.
 pub(crate) fn stop_reason(exit: ExecutionExit) -> (&'static str, Option<String>) {
     match exit {
         ExecutionExit::EventDue { at } => ("event_due", Some(format!("at retired {}", at.ticks()))),

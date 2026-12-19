@@ -821,19 +821,111 @@ fn rdp_work_without_a_renderer_halts_and_fails() {
     assert_eq!(json["halt"]["pc"], "0xFFFFFFFF8000043C");
     assert_eq!(json["halt"]["ticks"], fields[0]["ticks"]);
 
-    // A halted run records no movie.
+    // A halted run still fails, but its movie ends at the halted request
+    // and names the halt, so the stop can be shared and checked.
     let movie = scratch.0.join("halt.movie");
+    let movie_path = movie.to_str().unwrap();
     let (output, halted) = run_json(
         &rom,
-        &["--fields", "3", "--movie-out", movie.to_str().unwrap()],
+        &["--fields", "3", "--replay-trace", "--movie-out", movie_path],
     );
     assert_eq!(output.status.code(), Some(1));
+    let text = std::fs::read_to_string(&movie).unwrap();
     assert_eq!(
         halted["movie_out"],
-        serde_json::json!({"requests": 1, "written": false, "sha256": null})
+        serde_json::json!({"requests": 1, "written": true, "sha256": sha256_hex(text.as_bytes())})
     );
-    assert!(!movie.exists());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("request 0 halted"));
+    assert!(
+        text.contains("\nend 1\nhalt unsupported_address\ntrace\n0 "),
+        "{text}"
+    );
+    assert_eq!(
+        text.lines().last(),
+        halted["fields"][0]["replay_trace"].as_str()
+    );
+    // The replay reproduces the halt at the same request: verified.
+    let (output, replay) = run_json(&rom, &["--movie", movie_path]);
+    assert!(output.status.success(), "{replay}");
+    assert_eq!(replay["movie"]["result"], "complete");
+    assert_eq!(replay["movie"]["matched"], 1);
+    assert_eq!(replay["movie"]["halt"], "unsupported_address");
+    assert_eq!(replay["halt"]["kind"], "unsupported_address");
+    let text_run = pinch64(&[
+        "cartridge",
+        "run",
+        "--movie",
+        movie_path,
+        rom.to_str().unwrap(),
+    ]);
+    assert!(text_run.status.success());
+    assert!(
+        String::from_utf8_lossy(&text_run.stdout)
+            .contains("Movie halt unsupported_address during request 0"),
+    );
+    // Another recorded kind, or no `halt` line, fails the same replay.
+    let other = scratch.file(
+        "other.movie",
+        text.replacen("halt unsupported_address", "halt address_error", 1)
+            .as_bytes(),
+    );
+    let (output, replay) = run_json(&rom, &["--movie", other.to_str().unwrap()]);
+    assert_eq!(output.status.code(), Some(1), "{replay}");
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains(
+            "--movie: request 0 halted as unsupported_address, but the recording halted as address_error"
+        )
+    );
+    let unexpected = scratch.file(
+        "unexpected.movie",
+        text.replacen("halt unsupported_address\n", "", 1)
+            .as_bytes(),
+    );
+    let (output, replay) = run_json(&rom, &["--movie", unexpected.to_str().unwrap()]);
+    assert_eq!(output.status.code(), Some(1), "{replay}");
+    assert_eq!(replay["movie"]["result"], "complete");
+    assert_eq!(replay["halt"]["kind"], "unsupported_address");
+    // A recorded halt that the replay does not reach fails too.
+    let idle = scratch.file("idle.z64", &image(&[video(), IDLE.to_vec()].concat(), &[]));
+    let idle_movie = scratch.0.join("idle.movie");
+    let (output, recorded) = run_json(
+        &idle,
+        &["--fields", "1", "--movie-out", idle_movie.to_str().unwrap()],
+    );
+    assert!(output.status.success(), "{recorded}");
+    let idle_text = std::fs::read_to_string(&idle_movie).unwrap();
+    let claimed = scratch.file(
+        "claimed.movie",
+        idle_text
+            .replacen("\ntrace\n", "\nhalt unsupported_address\ntrace\n", 1)
+            .as_bytes(),
+    );
+    let (output, replay) = run_json(&idle, &["--movie", claimed.to_str().unwrap()]);
+    assert_eq!(output.status.code(), Some(1), "{replay}");
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains(
+            "--movie: the recording halted during request 0 as unsupported_address, but this run did not halt"
+        )
+    );
+    // A Pak change planned after the halt was never made: no movie.
+    let unmade = scratch.0.join("unmade.movie");
+    let (output, refused) = run_json(
+        &rom,
+        &[
+            "--fields",
+            "3",
+            "--pak-change",
+            "1:1=rumble",
+            "--movie-out",
+            unmade.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(refused["movie_out"]["written"], false);
+    assert!(!unmade.exists());
+    assert!(
+        String::from_utf8_lossy(&output.stderr)
+            .contains("--pak-change 1:1=rumble was not made by the end")
+    );
 
     let (output, mut observed) = run_json(
         &rom,
