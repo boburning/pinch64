@@ -348,10 +348,12 @@ completed branch slots and longer stalls, behind the existing accelerators.
 The stall check can identify an entry even when a request or a restore
 resumes partway through the wait. All outstanding clocks are still due.
 
-In kernel mode, blocks start in cached KSEG0 or in the mapped 32-bit user
-segment. Their loads and stores use cached KSEG0, which each access checks
-against Config K0 because entry checks K0 only for KSEG0 code, or a valid
-cached TLB mapping for the current ASID, with Dirty set for a store. A miss
+In kernel mode, blocks start in cached KSEG0 or in a TLB-mapped 32-bit
+segment: the user segment, or KSSEG and KSEG3 without KSEG3's last page,
+so that no successor PC passes the top of the address space. Discovery
+reads no word outside the entry's segment. Their loads and stores use
+cached KSEG0, which each access checks against Config K0 because entry
+checks K0 only for KSEG0 code, or a valid cached TLB mapping for the current ASID, with Dirty set for a store. A miss
 fills its line under the preconditions of a resident fill: no deferred RDP
 output, an identity RDRAM map and a dirty victim in RAM. It uses the
 stepping path's line service and timing (`LineTiming`) at the issue tick of
@@ -540,8 +542,8 @@ A refused slot retains the link and the pending call target. A prefix ending
 before the call leaves the link untouched.
 
 On the main path, discovery continues at a direct callee in the same
-segment, cached KSEG0 or mapped 32-bit user space. A call in an alternate
-span still ends it. Every piece needs live instruction checks. The
+segment, cached KSEG0, the mapped user segment or mapped KSSEG and
+KSEG3. A call in an alternate span still ends it. Every piece needs live instruction checks. The
 callee can precede or overlap the caller. Count the first visit to a stop
 PC, and complete the call even if the first callee access refuses. Unlike
 a guard, a followed call always offers cuts after its slot and, unless it
@@ -592,9 +594,8 @@ entry. An unavailable or unsupported first successor word leaves the
 branch terminal.
 
 A block can join up to six nonsequential edges in all, counting followed
-branches, calls and returns, within cached KSEG0 or within the mapped
-32-bit user segment. Check each resident piece separately up to the
-selected prefix. Skipped words neither retire nor limit a pass. A stop
+branches, calls and returns, within one of those segments. Check each
+resident piece separately up to the selected prefix. Skipped words neither retire nor limit a pass. A stop
 among those words still applies on an exit to the skipped path. Price a slot
 interlock against its actual successor.
 
