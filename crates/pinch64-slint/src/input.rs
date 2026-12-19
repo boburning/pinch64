@@ -88,6 +88,17 @@ impl Keys {
         false
     }
 
+    /// Consume a physical press until its own release. A press that opened
+    /// the editor still belongs to its original control.
+    pub fn capture(&mut self, key: KeyCode, repeat: bool, synthetic: bool) -> bool {
+        use std::collections::hash_map::Entry;
+        if let Entry::Vacant(slot) = self.down.entry(key) {
+            slot.insert(Held::Suppress);
+            return !repeat && !synthetic && self.context == Context::Menu;
+        }
+        false
+    }
+
     pub fn release(&mut self, key: KeyCode) -> bool {
         match self.down.remove(&key) {
             Some(Held::Game(_) | Held::Suppress) => true,
@@ -159,6 +170,29 @@ mod tests {
     use KeyCode::*;
 
     const DEFAULT: &[u8; 18] = b"<>v^TGFHXCASZIKJL\r";
+
+    #[test]
+    fn a_captured_key_cannot_reactivate_the_editor_or_become_game_input() {
+        for key in [Enter, NumpadEnter, Space, KeyX, ArrowDown, Escape] {
+            let mut keys = Keys::default();
+            keys.context(Context::Menu);
+            assert!(!keys.press(key, false, false, false, DEFAULT));
+            // A second down, even without a repeat flag, is still held.
+            assert!(!keys.capture(key, false, false));
+            assert!(!keys.release(key));
+            for (repeat, synthetic) in [(true, false), (false, true)] {
+                assert!(!keys.capture(key, repeat, synthetic));
+                assert!(!keys.capture(key, false, false));
+                assert!(keys.release(key));
+            }
+            assert!(keys.capture(key, false, false));
+            assert!(keys.press(key, false, true, false, DEFAULT));
+            keys.context(Context::Game);
+            assert!(keys.press(key, false, false, false, DEFAULT));
+            assert_eq!(keys.mask(), 0);
+            assert!(keys.release(key));
+        }
+    }
 
     #[test]
     fn keypad_aliases_release_independently_and_use_the_existing_profile_codes() {

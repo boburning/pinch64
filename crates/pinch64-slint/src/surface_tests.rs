@@ -86,6 +86,109 @@ fn report_controls(ui: &AppWindow) {
     inside(ui, "Game progress…");
 }
 
+fn within_scroll(ui: &AppWindow, panel: &str, label: &str) {
+    let list = ElementHandle::find_by_element_id(ui, &format!("{panel}::scroll"))
+        .next()
+        .expect("visible list");
+    let row = button(ui, label);
+    let top = row.absolute_position().y - list.absolute_position().y;
+    assert!(
+        top >= -1. && top + row.size().height <= list.size().height + 1.,
+        "{label} is outside the scroll area"
+    );
+}
+
+fn keyboard_controls(ui: &AppWindow) {
+    use app::menu::navigate;
+    use pinch64_player::{MenuCommand::*, Pending, Phase};
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    let last = Rc::new(Cell::new(Option::None));
+    let result = last.clone();
+    ui.on_keyboard_action(move |action, row, key| {
+        assert_eq!(key.as_str(), "12884901889");
+        result.set(Some((action, row)));
+    });
+    let route = |commands| navigate(ui, Phase::Paused, Pending::None, commands);
+    let mut editor = KeyboardView {
+        key: "12884901889".into(),
+        showing: true,
+        readable: true,
+        keys: ModelRc::new(VecModel::from(
+            "<>v^TGFHXCASZIKJL\r"
+                .chars()
+                .map(|k| slint::SharedString::from(k.to_string()))
+                .collect::<Vec<_>>(),
+        )),
+        ..Default::default()
+    };
+    ui.set_keyboard(editor.clone());
+    inside(ui, "Done");
+    inside(ui, "Reset all keys");
+    inside(ui, "Stick left · Left");
+    let settle =
+        || i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(30));
+    for _ in 0..9 {
+        route(vec![Next]);
+        settle();
+    }
+    route(vec![Activate]);
+    assert_eq!(last.take(), Some((KeyboardAction::Choose, 8)));
+    editor.capture = 9;
+    ui.set_keyboard(editor.clone());
+    inside(ui, "Cancel");
+    assert!(
+        button(ui, "Cancel")
+            .accessible_description()
+            .unwrap()
+            .contains("for A.")
+    );
+    assert_eq!(
+        button(ui, "Reset all keys").accessible_enabled(),
+        Some(false)
+    );
+    assert_eq!(button(ui, "A · X").accessible_enabled(), Some(false));
+    route(vec![TogglePause, Activate]);
+    assert_eq!(last.take(), Some((KeyboardAction::Back, 0)));
+    editor.capture = 0;
+    editor.status = KeyboardStatus::Canceled;
+    ui.set_keyboard(editor.clone());
+    inside(ui, "Done");
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(1));
+    assert_eq!(
+        button(ui, "A · X").accessible_description().as_deref(),
+        Some("Key change canceled.")
+    );
+    route(vec![Activate]);
+    assert_eq!(last.take(), Some((KeyboardAction::Choose, 8)));
+    ui.window().set_size(LogicalSize::new(1040., 780.));
+    settle();
+    for _ in 0..9 {
+        route(vec![Next]);
+        settle();
+    }
+    within_scroll(ui, "KeyboardPanel", "Start · Enter");
+    ui.window().set_size(LogicalSize::new(420., 400.));
+    settle();
+    within_scroll(ui, "KeyboardPanel", "Start · Enter");
+    route(vec![Activate]);
+    assert_eq!(last.take(), Some((KeyboardAction::Choose, 17)));
+    editor.readable = false;
+    ui.set_keyboard(editor);
+    inside(ui, "Done");
+    assert_eq!(
+        button(ui, "Start · Enter").accessible_enabled(),
+        Some(false)
+    );
+    assert_eq!(
+        button(ui, "Reset all keys").accessible_enabled(),
+        Some(false)
+    );
+    ui.set_keyboard(KeyboardView::default());
+    button(ui, "Keyboard…");
+}
+
 fn gamepad_controls(ui: &AppWindow) {
     use slint::platform::{Key, WindowEvent};
     let tap = |key: Key| {
@@ -417,6 +520,14 @@ fn desktop_controls_on_the_semantic_backend() {
     });
     assert!(shown(&format!("{reconnect} You can also open Gamepads.")));
     ui.set_screen(Screen {
+        interrupted: true,
+        pad_missing: true,
+        primary_missing: true,
+        ..Screen::default()
+    });
+    assert!(shown(reconnect));
+    assert!(!shown("Gamepads…"));
+    ui.set_screen(Screen {
         paused: true,
         can_resume: true,
         ..Screen::default()
@@ -434,7 +545,31 @@ fn desktop_controls_on_the_semantic_backend() {
     ui.on_request(move |intent| events.set(intent));
     return_from_gamepads(&ui, &requested);
     controller_boundaries(&ui, &requested);
+    // Enter a fresh Pause menu and focus the last control before resizing.
+    ui.window().set_size(LogicalSize::new(1040., 780.));
+    ui.set_progress(ProgressView {
+        showing: true,
+        ..Default::default()
+    });
+    inside(&ui, "Back to pause menu");
+    ui.set_progress(ProgressView {
+        focus: Intent::Resume,
+        ..Default::default()
+    });
+    inside(&ui, "Resume");
+    app::menu::navigate(
+        &ui,
+        pinch64_player::Phase::Paused,
+        pinch64_player::Pending::None,
+        vec![pinch64_player::MenuCommand::Previous],
+    );
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(80));
+    within_scroll(&ui, "SessionPanel", "Diagnostics…");
+    ui.window().set_size(LogicalSize::new(420., 400.));
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(80));
+    within_scroll(&ui, "SessionPanel", "Diagnostics…");
     report_controls(&ui);
+    keyboard_controls(&ui);
     button(&ui, "Game progress…").invoke_accessible_default_action();
     assert_eq!(requested.get(), Intent::Progress);
     ui.set_progress(ProgressView {

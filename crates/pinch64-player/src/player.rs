@@ -1625,6 +1625,7 @@ impl Player {
                 output.pending = Pending::None;
                 if result.replaced() {
                     match change {
+                        Change::Keys { next, .. } => self.key_bindings = next,
                         Change::Buttons { next, .. } => self.pad_bindings = next,
                         Change::Range { next, .. } => {
                             self.exchange.input.lock().unwrap().sticks = next

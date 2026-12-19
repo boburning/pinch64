@@ -383,16 +383,24 @@ fn keyboard_changes_belong_to_an_idle_paused_session() {
     use crate::EditResult;
 
     let scratch = Scratch::new("keyboard");
-    let mut player = Player::new(|| {}).unwrap();
+    let (posted, wake) = mpsc::channel();
+    let mut player = Player::new(move || {
+        let _ = posted.send(());
+    })
+    .unwrap();
     let map = scratch.0.join("keyboard.bin");
     let original = *player.keys();
     let edit = Some((8, b'9'));
     assert_ne!(original[8], b'9');
-    assert_eq!(player.change_key(&scratch.0, edit), EditResult::Invalid);
+    assert!(!player.change_key(&scratch.0, edit));
     assert_eq!(*player.keys(), original);
     assert!(!map.exists());
     player.exchange.output.lock().unwrap().phase = Phase::Paused;
-    assert_eq!(player.change_key(&scratch.0, edit), EditResult::Saved);
+    assert!(player.change_key(&scratch.0, edit));
+    wake.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert!(!player.change_key(&scratch.0, None));
+    assert_eq!(*player.keys(), original);
+    assert_eq!(player.observe(false).edit_result, Some(EditResult::Saved));
     let before = fs::read(&map).unwrap();
     let remapped = *player.keys();
     assert_eq!(remapped[8], b'9');
@@ -407,7 +415,7 @@ fn keyboard_changes_belong_to_an_idle_paused_session() {
             output.pending = pending;
         }
         for request in [None, Some((4, b'8'))] {
-            assert_eq!(player.change_key(&scratch.0, request), EditResult::Invalid);
+            assert!(!player.change_key(&scratch.0, request));
             assert_eq!(*player.keys(), remapped);
             assert_eq!(fs::read(&map).unwrap(), before);
         }

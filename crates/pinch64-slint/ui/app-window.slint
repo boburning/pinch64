@@ -5,6 +5,8 @@ import { ArchivePicker } from "archive-picker.slint";
 import { Theme } from "theme.slint";
 import { Intent, PointStatus, ProgressView, Question, Screen } from "screen.slint";
 import { SessionPanel } from "session-panel.slint";
+import { KeyboardAction, KeyboardPanel, KeyboardStatus, KeyboardView } from "keyboard-panel.slint";
+export { KeyboardAction, KeyboardStatus, KeyboardView }
 import { GamepadAction, GamepadCommand, GamepadDevice, GamepadPage, GamepadPanel, GamepadStatus, GamepadView } from "gamepad-panel.slint";
 export { GamepadAction, GamepadCommand, GamepadDevice, GamepadPage, GamepadStatus, GamepadView }
 import { ReportAction, ReportPanel, ReportStep, ReportView } from "report-panel.slint";
@@ -18,6 +20,8 @@ export component AppWindow inherits Window {
     in property <ReportView> report;
     private property <bool> reporting: report.step != ReportStep.closed;
     callback report-action(ReportAction, string);
+    in property <KeyboardView> keyboard;
+    callback keyboard-action(KeyboardAction, int, string);
     in property <GamepadView> gamepads;
     private property <string> reconnect-hint: root.screen.primary-missing
         ? @tr("To reconnect gamepad 1, hold Back and press the bottom face button on the returning gamepad.")
@@ -72,6 +76,13 @@ export component AppWindow inherits Window {
         focus-on-click: false;
         key-pressed(event) => {
             if (root.screen.modal || event.repeat) {
+                return reject;
+            }
+            if (root.keyboard.showing) {
+                if (event.text == Key.Escape) {
+                    root.keyboard-action(KeyboardAction.back, 0, root.keyboard.key);
+                    return accept;
+                }
                 return reject;
             }
             if (root.gamepads.showing) { return reject; }
@@ -212,6 +223,12 @@ export component AppWindow inherits Window {
                     choose(token, row) => { root.choose(token, row); }
                     cancel => { root.request(Intent.cancel-open); }
                 }
+                if root.keyboard.showing : KeyboardPanel {
+                    width: min(stage.width - 32px, 500px);
+                    height: min(stage.height - 24px, 580px);
+                    keyboard: root.keyboard;
+                    action(kind, index, key) => { root.keyboard-action(kind, index, key); }
+                }
                 if root.gamepads.showing : GamepadPanel {
                     width: min(stage.width - 32px, 580px);
                     height: min(stage.height - 24px, 610px);
@@ -225,7 +242,7 @@ export component AppWindow inherits Window {
                     modal: root.screen.modal;
                     request(action, preview) => { root.report-action(action, preview); }
                 }
-                if !root.gamepads.showing && !root.reporting && (root.screen.paused || root.screen.interrupted) : Rectangle {
+                if !root.keyboard.showing && !root.gamepads.showing && !root.reporting && (root.screen.paused || root.screen.interrupted) : Rectangle {
                     background: #100d159e;
                     SessionPanel {
                         width: min(stage.width - 32px, 500px);
@@ -234,6 +251,7 @@ export component AppWindow inherits Window {
                         progress: root.progress;
                         return-to-report: root.report.return-focus;
                         return-to-gamepads: root.gamepads.return-focus;
+                        return-to-keyboard: root.keyboard.return-focus;
                         reconnect-hint: root.reconnect-hint;
                         diagnostics => { root.report-action(ReportAction.show, ""); }
                         request(intent) => { root.request(intent); }
