@@ -727,7 +727,7 @@ fn discover_with(
                 && rejoins
                 && !after_guard
                 && let Some(target) = planned(pc, &joins, main, &alternates, words.len(), at)
-                && let Some(rejoin) = rejoin_at(&exits, &alternates, target, previous)
+                && let Some(rejoin) = rejoin_at(&exits, &words, &alternates, target, previous)
             {
                 alternates.last_mut().expect("current span").rejoin = Some(rejoin);
                 break;
@@ -917,10 +917,17 @@ fn discover_with(
                     // With rejoins a likely branch continues on its
                     // annulling side. The taken side, after the slot, can
                     // become an alternate.
+                    // The main path skips a producing slot only where
+                    // its next word would not wait for that result.
+                    let skips_producer = producer.is_none_or(|p| {
+                        machine
+                            .cached_kernel_instruction(VirtualAddress(at.0 + 8))
+                            .is_some_and(|next| p.internal_wait(next) == 0)
+                    });
                     if likely
                         && rejoins
                         && known_taken.is_none()
-                        && producer.is_none()
+                        && skips_producer
                         && let Target::Direct(dest) = target
                         && same_segment(pc, dest)
                         && (span == 0 || alternates.len() + sides.len() < max_alternates)
@@ -957,7 +964,8 @@ fn discover_with(
                         if known_taken == Some(true)
                             && let Some(at) =
                                 planned(pc, &joins, main, &alternates, words.len(), dest)
-                            && let Some(rejoin) = rejoin_at(&exits, &alternates, at, producer)
+                            && let Some(rejoin) =
+                                rejoin_at(&exits, &words, &alternates, at, producer)
                         {
                             // The jump has no predicate to sample.
                             let n = exits.len();
@@ -1007,7 +1015,7 @@ fn discover_with(
                         && dest != pc
                         && same_segment(pc, dest)
                         && let Some(target) = main_index(pc, &joins, words.len() - 2, dest)
-                        && rejoin_at(&exits, &alternates, target, producer).is_some()
+                        && rejoin_at(&exits, &words, &alternates, target, producer).is_some()
                     {
                         sides.push((steps.len(), dest));
                         steps.extend([
@@ -1318,13 +1326,18 @@ fn discover_with(
 // pending branch must also hold on this route. Only counts differ.
 fn rejoin_at(
     exits: &[Exit],
+    words: &[u32],
     alternates: &[Span],
     target: usize,
     producer: Option<Producer>,
 ) -> Option<Rejoin> {
     let route = exits.last()?;
     let main = exits.get(position(alternates, target))?;
-    (main.branch.is_none() && main.producer == producer).then(|| Rejoin {
+    // The target word, and any exit before it, see the planned producer.
+    // Another one may arrive only where the target word waits the same.
+    let word = *words.get(target)?;
+    let wait = |p: Option<Producer>| p.map_or(0, |p| p.internal_wait(word));
+    (main.branch.is_none() && wait(main.producer) == wait(producer)).then(|| Rejoin {
         target,
         retired: i32::from(route.retired) - i32::from(main.retired),
         clocks: route.clocks as i32 - main.clocks as i32,
