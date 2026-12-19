@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The internal testing backend exercises generated elements and callbacks.
-//! It has fixed text metrics, no native dialogs and no presented pixels.
+//! It has no native dialogs or presented pixels. Font metrics can differ by host.
 
 use super::*;
 use i_slint_backend_testing::ElementHandle;
@@ -29,6 +29,99 @@ fn inside(ui: &AppWindow, label: &str) {
     assert!(rect.width > 0. && rect.height > 0., "{label} is empty");
     assert!(origin.x + rect.width <= bounds.width + 1.);
     assert!(origin.y + rect.height <= bounds.height + 1.);
+}
+
+fn controller_boundaries(ui: &AppWindow, requested: &std::cell::Cell<Intent>) {
+    use app::menu::{Menu, navigate};
+    use pinch64_player::{MenuCommand::*, Pending, Phase};
+    use slint::platform::{Key, WindowEvent};
+    use slint::winit_030::winit::keyboard::ModifiersState;
+
+    let mut menu = Menu::default();
+    let sample = |menu: &mut Menu, devices, modifiers, mut batch: Vec<_>| {
+        menu.sample(devices, true, modifiers, &mut batch);
+        navigate(ui, Phase::Paused, Pending::None, batch);
+    };
+    let plain = ModifiersState::empty();
+    let pause = ProgressView {
+        focus: Intent::Progress,
+        ..Default::default()
+    };
+    let page = ProgressView {
+        focus: Intent::Back,
+        showing: true,
+        ..Default::default()
+    };
+    requested.set(Intent::Quit);
+    // Instantiate each real control tree between page changes. There is
+    // no rendering step on the semantic test platform.
+    menu.project(ui, page.clone());
+    inside(ui, "Back to pause menu");
+    menu.project(ui, pause);
+    inside(ui, "Game progress…");
+    sample(&mut menu, true, plain, vec![]);
+    // On Pause a reversed move from Game progress could select End.
+    for (key, modifiers) in [
+        (Key::Shift, ModifiersState::SHIFT),
+        (Key::Control, ModifiersState::CONTROL),
+        (Key::Alt, ModifiersState::ALT),
+    ] {
+        ui.window()
+            .dispatch_event(WindowEvent::KeyPressed { text: key.into() });
+        sample(&mut menu, true, modifiers, vec![Next, Activate]);
+        ui.window()
+            .dispatch_event(WindowEvent::KeyReleased { text: key.into() });
+        assert_eq!(requested.get(), Intent::Quit);
+        sample(&mut menu, true, plain, vec![Activate]);
+        assert_eq!(requested.get(), Intent::Quit);
+    }
+
+    menu.project(ui, page.clone());
+    inside(ui, "Back to pause menu");
+    sample(&mut menu, true, plain, vec![]);
+    // A keyboard Back, then a worker wakeup without SDL service. The
+    // queued Previous + Activate belongs to Progress, never to Pause.
+    menu.project(
+        ui,
+        ProgressView {
+            focus: Intent::Progress,
+            ..Default::default()
+        },
+    );
+    inside(ui, "Game progress…");
+    sample(&mut menu, false, plain, vec![]);
+    sample(&mut menu, true, plain, vec![Previous, Activate]);
+    assert_eq!(requested.get(), Intent::Quit);
+    sample(&mut menu, true, plain, vec![Activate]);
+    assert_eq!(requested.get(), Intent::Progress);
+
+    menu.project(ui, page);
+    inside(ui, "Restart game…");
+    sample(&mut menu, true, plain, vec![Activate]);
+    assert_eq!(requested.get(), Intent::Progress);
+    sample(
+        &mut menu,
+        true,
+        plain,
+        vec![Previous, Activate, Next, Activate],
+    );
+    assert_eq!(requested.get(), Intent::Restart);
+    menu.project(
+        ui,
+        ProgressView {
+            showing: true,
+            question: Question::Restart,
+            ready: true,
+            key: "123".into(),
+            ..Default::default()
+        },
+    );
+    inside(ui, "Cancel");
+    sample(&mut menu, true, plain, vec![Activate]);
+    assert_eq!(requested.get(), Intent::Restart);
+    sample(&mut menu, true, plain, vec![Activate]);
+    assert_eq!(requested.get(), Intent::Back);
+    ui.set_progress(ProgressView::default());
 }
 
 // Slint allows one platform initialization per process. Keep the successive
@@ -78,8 +171,13 @@ fn desktop_controls_on_the_semantic_backend() {
     // The next F11 must get back out without a click on the picture first.
     let requests = std::rc::Rc::new(std::cell::Cell::new(0));
     let capture = requests.clone();
+    let weak = ui.as_weak();
     ui.on_request(move |intent| {
         assert_eq!(intent, Intent::Fullscreen);
+        assert!(
+            weak.unwrap().get_game_focused(),
+            "focus must move before the toolbar retires"
+        );
         capture.set(capture.get() + 1);
     });
     assert!(!ui.get_game_focused());
@@ -111,6 +209,145 @@ fn desktop_controls_on_the_semantic_backend() {
     });
     inside(&ui, "Resume");
     inside(&ui, "End game");
+    inside(&ui, "Game progress…");
+    assert!(
+        ElementHandle::find_by_accessible_label(&ui, "Save temporary state")
+            .next()
+            .is_none()
+    );
+    let requested = std::rc::Rc::new(std::cell::Cell::new(Intent::OpenGame));
+    let events = requested.clone();
+    ui.on_request(move |intent| events.set(intent));
+    controller_boundaries(&ui, &requested);
+    button(&ui, "Game progress…").invoke_accessible_default_action();
+    assert_eq!(requested.get(), Intent::Progress);
+    ui.set_progress(ProgressView {
+        focus: Intent::Back,
+        showing: true,
+        ..ProgressView::default()
+    });
+    assert!(
+        ElementHandle::find_by_accessible_label(&ui, "Resume")
+            .next()
+            .is_none()
+    );
+    assert_eq!(
+        button(&ui, "Load temporary state").accessible_enabled(),
+        Some(false)
+    );
+    let tap = |key: Key| {
+        ui.window()
+            .dispatch_event(WindowEvent::KeyPressed { text: key.into() });
+        ui.window()
+            .dispatch_event(WindowEvent::KeyReleased { text: key.into() });
+    };
+    // Back receives focus on entry. Traversal in either direction must
+    // wrap to a usable control without landing on the shortcut scope.
+    tap(Key::Tab);
+    tap(Key::Return);
+    assert_eq!(requested.get(), Intent::Capture);
+    tap(Key::Backtab);
+    tap(Key::Return);
+    assert_eq!(requested.get(), Intent::Back);
+    button(&ui, "Save temporary state").invoke_accessible_default_action();
+    assert_eq!(requested.get(), Intent::Capture);
+    let key = "9007199254740999";
+    let answered = std::rc::Rc::new(std::cell::RefCell::new(String::new()));
+    let answer = answered.clone();
+    ui.on_confirm(move |token| *answer.borrow_mut() = token.to_string());
+    let mut progress = ProgressView {
+        showing: true,
+        focus: Intent::Capture,
+        has_state: true,
+        status: PointStatus::Captured,
+        ..ProgressView::default()
+    };
+    ui.set_progress(progress.clone());
+    assert_eq!(
+        button(&ui, "Load temporary state").accessible_enabled(),
+        Some(true)
+    );
+    button(&ui, "Replace temporary state…").invoke_accessible_default_action();
+    assert_eq!(requested.get(), Intent::Capture);
+    progress.question = Question::Replace;
+    progress.key = key.into();
+    ui.set_progress(progress.clone());
+    inside(&ui, "Cancel");
+    inside(&ui, "Replace state");
+    assert_eq!(
+        button(&ui, "Replace state").accessible_enabled(),
+        Some(false)
+    );
+    button(&ui, "Replace state").invoke_accessible_default_action();
+    assert!(answered.borrow().is_empty());
+    progress.ready = true;
+    ui.set_progress(progress.clone());
+    button(&ui, "Replace state").invoke_accessible_default_action();
+    assert_eq!(&*answered.borrow(), key);
+    ui.window().dispatch_event(WindowEvent::KeyPressed {
+        text: Key::Escape.into(),
+    });
+    ui.window().dispatch_event(WindowEvent::KeyReleased {
+        text: Key::Escape.into(),
+    });
+    assert_eq!(requested.get(), Intent::Back);
+    ui.set_progress(ProgressView::default());
+    assert!(
+        ElementHandle::find_by_accessible_label(&ui, "Cancel")
+            .next()
+            .is_none()
+    );
+    // Reset stops the previous guest operation. A failed restart and an
+    // interrupted cartridge write are separate observations.
+    ui.set_screen(Screen {
+        interrupted: true,
+        status: "The game renderer could not start. Check Vulkan support and your graphics driver."
+            .into(),
+        ..Screen::default()
+    });
+    ui.set_progress(ProgressView {
+        showing: true,
+        status: PointStatus::RestartStopped,
+        focus: Intent::Back,
+        ..ProgressView::default()
+    });
+    assert!(ElementHandle::find_by_accessible_label(&ui,
+        "Graphics stopped during restart. Go back to the pause menu, end the game and reopen it.").next().is_some());
+    // Settle the change handlers before checking placement and focus.
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(1));
+    inside(&ui, "Back to pause menu");
+    assert_eq!(
+        button(&ui, "Restart game…").accessible_enabled(),
+        Some(false)
+    );
+    requested.set(Intent::Quit);
+    tap(Key::Return);
+    assert_eq!(requested.get(), Intent::Back);
+    ui.set_screen(Screen {
+        interrupted: true,
+        status: "Progress still needs attention. The game is open.".into(),
+        ..Screen::default()
+    });
+    ui.set_progress(ProgressView {
+        programming: true,
+        ..ProgressView::default()
+    });
+    assert!(ElementHandle::find_by_accessible_label(&ui,
+        "The game stopped while saving. Ending now will lose the unfinished write. Previously completed saves will be kept.").next().is_some());
+    button(&ui, "End session…").invoke_accessible_default_action();
+    assert_eq!(requested.get(), Intent::EndGame);
+    ui.set_progress(ProgressView {
+        programming: true,
+        key: "9007199254741000".into(),
+        question: Question::End,
+        ready: true,
+        ..ProgressView::default()
+    });
+    inside(&ui, "Cancel");
+    inside(&ui, "End session");
+    button(&ui, "End session").invoke_accessible_default_action();
+    assert_eq!(&*answered.borrow(), "9007199254741000");
+    ui.set_progress(ProgressView::default());
     ui.set_members(ModelRc::new(VecModel::from(
         (0..200)
             .map(|i| StandardListViewItem::from(format!("Game {i}").as_str()))

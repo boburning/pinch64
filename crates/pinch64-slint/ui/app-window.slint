@@ -3,32 +3,14 @@
 import { Button, Palette } from "std-widgets.slint";
 import { ArchivePicker } from "archive-picker.slint";
 import { Theme } from "theme.slint";
-export { Theme }
-
-export enum Intent { open-game, cancel-open, pause, resume, end-game, fullscreen, retry, quit }
-
-export struct Screen {
-    home: bool,
-    failed: bool,
-    save-blocked: bool,
-    conflict: bool,
-    playing: bool,
-    paused: bool,
-    interrupted: bool,
-    waiting: bool,
-    opening: bool,
-    choosing: bool,
-    modal: bool,
-    full: bool,
-    no-audio: bool,
-    no-picture: bool,
-    can-resume: bool,
-    can-retry: bool,
-    status: string,
-}
+import { Intent, PointStatus, ProgressView, Question, Screen } from "screen.slint";
+import { SessionPanel } from "session-panel.slint";
+export { Intent, PointStatus, ProgressView, Question, Screen, Theme }
 
 export component AppWindow inherits Window {
     in property <Screen> screen;
+    in property <ProgressView> progress;
+    callback confirm(string);
     in property <string> game-name;
     in property <string> settings-warning;
     in property <image> game-image;
@@ -72,6 +54,10 @@ export component AppWindow inherits Window {
     }
 
     keys := FocusScope {
+        // This scope handles shortcuts. Leave Tab and focus indication to
+        // the controls and the active picture.
+        focus-on-tab-navigation: false;
+        focus-on-click: false;
         key-pressed(event) => {
             if (root.screen.modal || event.repeat) {
                 return reject;
@@ -85,12 +71,16 @@ export component AppWindow inherits Window {
                     root.request(Intent.cancel-open);
                     return accept;
                 }
+                if ((root.screen.paused || root.screen.interrupted) && !root.busy) {
+                    root.request(Intent.back);
+                    return accept;
+                }
                 if (root.screen.playing && !root.busy) {
                     root.request(Intent.pause);
                     return accept;
                 }
             }
-            if (event.text == Key.F11 && !root.screen.home) {
+            if (event.text == Key.F11 && !root.screen.home && !root.busy) {
                 root.toggle-fullscreen();
                 return accept;
             }
@@ -132,7 +122,7 @@ export component AppWindow inherits Window {
                         enabled: !root.busy;
                         clicked => { root.request(Intent.pause); }
                     }
-                    if !root.screen.home : Button {
+                    if root.screen.playing : Button {
                         text: root.screen.full ? @tr("Exit fullscreen") : @tr("Fullscreen");
                         enabled: !root.screen.modal;
                         clicked => { root.toggle-fullscreen(); }
@@ -186,8 +176,19 @@ export component AppWindow inherits Window {
                     choose(token, row) => { root.choose(token, row); }
                     cancel => { root.request(Intent.cancel-open); }
                 }
-                if !root.screen.playing && !root.screen.choosing : Rectangle {
-                    background: root.screen.home ? transparent : #100d159e;
+                if root.screen.paused || root.screen.interrupted : Rectangle {
+                    background: #100d159e;
+                    SessionPanel {
+                        width: min(stage.width - 32px, 500px);
+                        height: min(stage.height - 24px, 440px);
+                        screen: root.screen;
+                        progress: root.progress;
+                        request(intent) => { root.request(intent); }
+                        confirm(token) => { root.confirm(token); }
+                    }
+                }
+                if root.screen.home && !root.screen.choosing : Rectangle {
+                    background: transparent;
                     panel := Rectangle {
                         width: min(520px, stage.width - 40px);
                         height: min(content.min-height, stage.height - 24px);
@@ -202,8 +203,7 @@ export component AppWindow inherits Window {
                                 Text {
                                     text: root.screen.failed ? @tr("Session stopped")
                                         : root.screen.opening ? @tr("Opening game…")
-                                        : root.screen.home ? @tr("Open a game")
-                                        : root.screen.interrupted ? @tr("Game stopped") : @tr("Paused");
+                                        : @tr("Open a game");
                                     color: Theme.text;
                                     font-size: 25px;
                                     font-weight: 700;
@@ -228,12 +228,9 @@ export component AppWindow inherits Window {
                                     text: @tr("Open game");
                                     primary: true;
                                     enabled: !root.busy;
+                                    init => { if (self.enabled) { self.focus(); } }
+                                    changed enabled => { if (self.enabled) { self.focus(); } }
                                     clicked => { root.request(Intent.open-game); }
-                                }
-                                if root.screen.can-retry : Button {
-                                    text: @tr("Retry");
-                                    enabled: !root.busy;
-                                    clicked => { root.request(Intent.retry); }
                                 }
                                 if root.screen.failed : Button {
                                     text: @tr("Close Pinch64");
@@ -242,17 +239,6 @@ export component AppWindow inherits Window {
                                 if root.screen.opening : Button {
                                     text: @tr("Cancel");
                                     clicked => { root.request(Intent.cancel-open); }
-                                }
-                                if root.screen.paused : Button {
-                                    text: @tr("Resume");
-                                    enabled: root.screen.can-resume && !root.busy;
-                                    primary: true;
-                                    clicked => { root.request(Intent.resume); }
-                                }
-                                if !root.screen.home : Button {
-                                    text: @tr("End game");
-                                    enabled: !root.busy;
-                                    clicked => { root.request(Intent.end-game); }
                                 }
                             }
                         }
