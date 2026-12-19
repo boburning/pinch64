@@ -14,7 +14,10 @@ use std::{
 
 impl SavePaths {
     pub(super) fn game_card(profile: &Path, image: &CartridgeImage) -> Self {
-        let save = Self::cartridge(profile, image);
+        Self::card_for_save(profile, Self::cartridge(profile, image))
+    }
+
+    pub(super) fn card_for_save(profile: &Path, save: Self) -> Self {
         Self::new(
             profile
                 .join("paks")

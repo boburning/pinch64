@@ -25,6 +25,7 @@ use crate::{AppWindow, Intent, Question, Screen, video};
 mod cards;
 mod copies;
 mod diagnostics;
+mod feedback;
 mod gamepad;
 mod keyboard;
 mod launch;
@@ -444,8 +445,9 @@ impl Desktop {
         self.gamepads.clear_focus();
         // A queued shortcut or activation cannot reach another page or
         // approve a destructive action. Confirmation has its own callback.
-        if self.progress.confirming() && intent != Intent::Back
-            || self.progress.open
+        if (self.progress.confirming() || self.progress.page == progress::Page::SaveDetails)
+            && intent != Intent::Back
+            || self.progress.page == progress::Page::Progress
                 && !matches!(
                     intent,
                     Intent::Back | Intent::Capture | Intent::Load | Intent::Restart
@@ -479,15 +481,19 @@ impl Desktop {
             Intent::EndGame if stopped => self.player.request(Action::Return {
                 discard_programming: false,
             }),
+            Intent::SaveDetails if stopped && self.view.save_failures().next().is_some() => {
+                self.progress.page = progress::Page::SaveDetails;
+                true
+            }
             Intent::Progress if stopped => {
-                self.progress.open = true;
+                self.progress.page = progress::Page::Progress;
                 self.progress.select(Intent::Back);
                 true
             }
             Intent::Back if stopped => {
                 self.progress.back() || self.can_resume() && self.player.request(Action::Resume)
             }
-            Intent::Capture if stopped && self.progress.open => {
+            Intent::Capture if stopped && self.progress.page == progress::Page::Progress => {
                 self.progress.focus = Intent::Capture;
                 if self.view.has_state {
                     self.progress.ask(Question::Replace, &self.view)
@@ -495,11 +501,11 @@ impl Desktop {
                     self.player.request(Action::CaptureState)
                 }
             }
-            Intent::Load if stopped && self.progress.open => {
+            Intent::Load if stopped && self.progress.page == progress::Page::Progress => {
                 self.progress.focus = Intent::Load;
                 self.player.request(Action::LoadState)
             }
-            Intent::Restart if stopped && self.progress.open => {
+            Intent::Restart if stopped && self.progress.page == progress::Page::Progress => {
                 self.progress.ask(Question::Restart, &self.view)
             }
             Intent::Retry if self.view.state_result == StateResult::RecoverRenderer => {
@@ -512,7 +518,9 @@ impl Desktop {
             _ => false,
         };
         if !accepted {
-            self.message = "That action is no longer available.".into();
+            self.message = ui
+                .global::<crate::PlayerMessages>()
+                .get_action_unavailable();
         }
         self.observe(ui, false);
     }
@@ -537,7 +545,9 @@ impl Desktop {
             } else if copying {
                 self.reject_copy(crate::CopyStatus::StartFailed);
             } else {
-                self.message = "That action is no longer available.".into();
+                self.message = ui
+                    .global::<crate::PlayerMessages>()
+                    .get_action_unavailable();
             }
             self.observe(ui, false);
         }
@@ -560,7 +570,7 @@ impl Desktop {
                 // session live. Never issue a second End behind the user's back.
                 self.ending = false;
                 self.closing = false;
-                self.message = "Progress still needs attention. The game is open.".into();
+                self.message = ui.global::<crate::PlayerMessages>().get_still_open();
                 self.publish_keys();
                 self.project(ui);
             }
@@ -570,7 +580,7 @@ impl Desktop {
                 });
                 if !self.ending {
                     self.closing = false;
-                    self.message = "Couldn’t end the game.".into();
+                    self.message = ui.global::<crate::PlayerMessages>().get_could_not_end();
                     self.publish_keys();
                     self.project(ui);
                 }
@@ -618,7 +628,7 @@ impl Desktop {
                     ui.set_game_image(Image::from_rgba8(image));
                 } else {
                     ui.set_game_image(Image::default());
-                    self.message = "The game returned an invalid picture.".into();
+                    self.message = ui.global::<crate::PlayerMessages>().get_invalid_picture();
                 }
             }
             FrameUpdate::Unchanged if !retired || self.view.phase == Phase::Home => {}
@@ -706,7 +716,7 @@ impl Desktop {
         let text = ui.global::<crate::PlayerMessages>();
         let status = if !self.message.is_empty() {
             self.message.clone()
-        } else if view.save_blocked && view.conflicts != 0 {
+        } else if view.save_blocked && view.blocking_save_conflict() {
             text.get_save_conflict()
         } else if view.save_blocked {
             text.get_write_save()
@@ -727,7 +737,9 @@ impl Desktop {
             },
             failed: view.problem == Problem::Worker,
             save_blocked: view.save_blocked,
-            conflict: view.conflicts != 0,
+            conflict: view.blocking_save_conflict(),
+            save_alert: matches!(view.phase, Phase::Paused | Phase::Interrupted)
+                && view.save_failures().next().is_some(),
             playing: view.phase == Phase::Playing,
             paused: view.phase == Phase::Paused,
             interrupted: view.phase == Phase::Interrupted,
@@ -765,7 +777,11 @@ impl Desktop {
             self.menu.invalidate();
         }
         if screen.paused || screen.interrupted {
-            self.menu.project(ui, self.progress.project(view));
+            let mut progress = self.progress.project(view);
+            if self.progress.page == progress::Page::SaveDetails {
+                progress.details = feedback::details(ui, &self.profile, view);
+            }
+            self.menu.project(ui, progress);
         }
         if ui.get_screen() != screen {
             ui.set_screen(screen);

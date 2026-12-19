@@ -167,7 +167,7 @@ impl Desktop {
                     && !desktop.gamepads.showing()
                     && !desktop.keyboard.showing()
                     && !desktop.setup.showing()
-                    && !desktop.progress.open
+                    && desktop.progress.page == super::progress::Page::Menu
                     && !desktop.progress.confirming() =>
             {
                 desktop.gamepads.clear_focus();

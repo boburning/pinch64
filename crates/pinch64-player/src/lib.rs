@@ -37,7 +37,8 @@ pub use player::{
     WorkerRun,
 };
 pub use progress::{
-    CopiedCards, ImportError, RecoveryPaths, WriteStatus, foreign_profile, game_card_title,
+    CopiedCards, ImportError, RecoveryPaths, SaveFault, SaveMedium, WriteStatus, foreign_profile,
+    game_card_title,
 };
 pub use settings::{EditResult, SettingsStatus};
 

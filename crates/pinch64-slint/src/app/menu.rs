@@ -51,7 +51,9 @@ pub(crate) fn navigate(ui: &AppWindow, phase: Phase, pending: Pending, commands:
     for command in commands {
         // Up and down read a long warning. Left and right keep navigating.
         let reading = || {
-            ui.get_progress().question != crate::Question::None
+            let progress = ui.get_progress();
+            !progress.details.is_empty()
+                || progress.question != crate::Question::None
                 || matches!(
                     ui.get_setup().page,
                     SetupPage::Overview

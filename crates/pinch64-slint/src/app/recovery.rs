@@ -37,7 +37,7 @@ pub(super) struct Import {
 
 // Preserve ordinary native paths. Show escaped bytes for names that could
 // otherwise collapse to the same text or break up the labels on the dialog.
-fn display(path: &Path) -> SharedString {
+pub(super) fn display(path: &Path) -> SharedString {
     fn needs_escape(ch: char) -> bool {
         ch.is_control()
             || matches!(

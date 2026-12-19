@@ -1,0 +1,79 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+import { ScrollView } from "std-widgets.slint";
+import { WrappedButton } from "button.slint";
+import { Theme } from "theme.slint";
+
+export global SaveMessages {
+    out property <string> cartridge: @tr("Cartridge save");
+    pure public function numbered(card: int) -> string { return @tr("Card {}", card); }
+    out property <string> clock: @tr("Cartridge clock");
+    out property <string> game-card: @tr("This game’s card");
+    out property <string> owner: @tr("This game’s card owner file");
+
+    out property <string> changed: @tr("The file changed outside Pinch64. To keep both versions, move the file to a safe place before retrying.");
+    out property <string> changed-owner: @tr("The owner file changed or is missing. Restore the original owner file before retrying.");
+    out property <string> full: @tr("Not enough space. Free space on the profile drive.");
+    out property <string> unconfirmed: @tr("The file was replaced, but storage couldn’t confirm the change. Keep the drive connected.");
+    out property <string> write: @tr("Save failed. Check the profile folder and drive.");
+    out property <string> clock-only: @tr("This clock problem won’t prevent you from playing or ending the game. You may lose clock changes since the last save.");
+    out property <string> clock-retry: @tr("Pinch64 retries unsaved clock settings during play. Ending normally also tries to save the time. Copies of saves don’t include the clock.");
+    out property <string> copy: @tr("To keep a separate copy, open Game progress and choose Copy saves.");
+    out property <string> copy-end: @tr("To keep a separate copy without retrying the profile, open Game progress and choose Copy saves and end.");
+    out property <string> cleared: @tr("No current save problem.");
+}
+
+export component SaveDetails inherits FocusScope {
+    in property <string> details;
+    callback back();
+
+    focus-on-click: false;
+    focus-on-tab-navigation: false;
+    key-pressed(event) => {
+        if (event.text != Key.UpArrow && event.text != Key.DownArrow) { return reject; }
+        let step = max(1px, scroll.visible-height / 2);
+        scroll.content-y = min(0px, max(scroll.visible-height - scroll.content-height,
+            scroll.content-y + (event.text == Key.DownArrow ? -step : step)));
+        return accept;
+    }
+    Rectangle {
+        background: Theme.surface;
+        border-color: Theme.divider;
+        border-width: 1px;
+        border-radius: 12px;
+    }
+    VerticalLayout {
+        padding: 16px;
+        spacing: 10px;
+        Text {
+            text: @tr("Save details");
+            horizontal-alignment: Theme.reading;
+            color: Theme.text;
+            font-size: 20px;
+            font-weight: 700;
+            wrap: word-wrap;
+            accessible-role: text;
+            accessible-label: self.text;
+        }
+        scroll := ScrollView {
+            horizontal-scrollbar-policy: always-off;
+            content-height: body.preferred-height;
+            body := Text {
+                width: max(1px, scroll.visible-width - 12px);
+                text: root.details;
+                horizontal-alignment: Theme.reading;
+                wrap: word-wrap;
+                color: Theme.text;
+                accessible-role: text;
+                accessible-label: self.text;
+            }
+        }
+        WrappedButton {
+            caption: @tr("Back");
+            description: @tr("Back to pause menu");
+            enabled: root.enabled;
+            init => { self.focus(); }
+            clicked => { root.back(); }
+        }
+    }
+}

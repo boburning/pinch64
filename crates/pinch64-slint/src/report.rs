@@ -10,7 +10,8 @@ use std::sync::OnceLock;
 
 use pinch64_player::{
     InputSampling, Observation, PakChoice, PakPreference, Phase, Picture, Presence, Problem,
-    QueueHealth, Recovery, SaveDevice, SaveSource, StateResult, VulkanDevice,
+    QueueHealth, Recovery, SaveDevice, SaveFault, SaveMedium, SaveSource, StateResult,
+    VulkanDevice,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -156,32 +157,22 @@ fn guest_vulkan(device: VulkanDevice) -> Value {
     })
 }
 
-// The player's publication masks use profile card numbers, independent
-// of the ports where those cards are mounted. Clock trouble never blocks.
-const CLOCK: u32 = 1 << 5;
-const MEDIA: [&str; 8] = [
-    "cartridge",
-    "card_1",
-    "card_2",
-    "card_3",
-    "card_4",
-    "cartridge_clock",
-    "game_card",
-    "game_card_owner",
-];
-
 fn active_session(session: &mut Value, view: &Observation) {
-    for (mask, reason) in [
-        (view.conflicts, "conflict"),
-        (view.writes.full, "storage_full"),
-        (view.writes.unconfirmed, "replacement_unconfirmed"),
-        (view.writes.other, "write_failed"),
-    ] {
-        for (index, medium) in MEDIA.iter().enumerate() {
-            if mask & (1 << index) != 0 {
-                session["save_failures"][*medium] = json!(reason);
-            }
-        }
+    for (medium, fault) in view.save_failures() {
+        let name = match medium {
+            SaveMedium::Cartridge => "cartridge".to_owned(),
+            SaveMedium::Card(number) => format!("card_{number}"),
+            SaveMedium::Clock => "cartridge_clock".to_owned(),
+            SaveMedium::GameCard => "game_card".to_owned(),
+            SaveMedium::GameCardOwner => "game_card_owner".to_owned(),
+        };
+        let reason = match fault {
+            SaveFault::Conflict => "conflict",
+            SaveFault::Full => "storage_full",
+            SaveFault::Unconfirmed => "replacement_unconfirmed",
+            SaveFault::Write => "write_failed",
+        };
+        session["save_failures"][name] = json!(reason);
     }
     if view
         .save_board
@@ -358,7 +349,7 @@ fn recovery_failure(recovery: Recovery) -> Option<&'static str> {
 }
 
 fn failure_category(view: &Observation) -> &'static str {
-    if view.conflicts & !CLOCK != 0 {
+    if view.blocking_save_conflict() {
         return "save_conflict";
     }
     match view.state_result {

@@ -39,6 +39,8 @@ export component SessionPanel inherits FocusScope {
     callback copy-saves(Intent, string);
     private property <bool> idle: !screen.waiting && !screen.modal;
     private property <bool> asking: progress.question != Question.none;
+    private property <bool> alert: !root.asking && !root.progress.showing && root.screen.save-alert;
+    private property <string> session-title: root.screen.interrupted ? @tr("Game stopped") : @tr("Paused");
     private property <bool> paused: screen.paused && root.idle;
     private property <bool> can-load: (root.paused && progress.has-state) || (screen.can-retry && root.idle);
     private property <string> save-hint: root.screen.rejected-write
@@ -101,7 +103,9 @@ export component SessionPanel inherits FocusScope {
                 : root.progress.question == Question.replace ? @tr("Replace temporary state?")
                 : root.progress.question == Question.restart ? @tr("Restart game?")
                 : root.progress.showing ? @tr("Game progress")
-                : root.screen.interrupted ? @tr("Game stopped") : @tr("Paused");
+                : root.alert && root.screen.save-blocked ? @tr("{} · Check saves", root.session-title)
+                : root.alert ? @tr("{} · Check clock", root.session-title)
+                : root.session-title;
             color: Theme.text;
             font-size: 22px;
             font-weight: 700;
@@ -179,6 +183,17 @@ export component SessionPanel inherits FocusScope {
                 if !root.asking && !root.progress.showing && root.save-hint != "" : Explanation {
                     text: root.save-hint;
                     color: root.screen.rejected-write ? Theme.error : Theme.text;
+                }
+                // Keep the warning in the heading. A wrapped button outside
+                // the list can leave no space for Resume or Retry.
+                if root.alert : MenuButton {
+                    caption: root.screen.save-blocked ? @tr("Review save problem…") : @tr("Cartridge clock problem…");
+                    description: root.screen.status;
+                    preferred: !root.returning && root.progress.focus == Intent.save-details;
+                    enabled: root.idle;
+                    viewport: scroll.bounds;
+                    reveal(position, size) => { scroll.reveal(position, size); }
+                    clicked => { root.request(Intent.save-details); }
                 }
                 if !root.asking && !root.progress.showing && root.screen.paused : MenuButton {
                     caption: root.card-alert ? @tr("Review card warning…") : @tr("Resume");

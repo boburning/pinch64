@@ -110,6 +110,84 @@ fn check_end(over_bar: bool) {
     ui.hide().unwrap();
 }
 
+#[test]
+fn save_warning_leaves_room_to_act_and_stays_named_while_scrolling() {
+    let ui = compact();
+    ui.set_text_size(56.);
+    ui.set_screen(Screen {
+        paused: true,
+        can_resume: true,
+        save_alert: true,
+        save_blocked: true,
+        status: "Progress still needs attention. The game is open.".into(),
+        ..Default::default()
+    });
+    ui.set_progress(ProgressView {
+        focus: Intent::SaveDetails,
+        ready: true,
+        ..Default::default()
+    });
+    let requests = Rc::new(RefCell::new(Vec::new()));
+    let seen = requests.clone();
+    ui.on_request(move |intent| seen.borrow_mut().push(intent));
+    ui.show().unwrap();
+    draw(&ui);
+    let list = ElementHandle::find_by_element_id(&ui, "SessionPanel::scroll")
+        .next()
+        .unwrap();
+    let label = "Review save problem…";
+    let review = button(&ui, label);
+    let top = list.absolute_position().y;
+    let starts_in_view = || {
+        let y = review.absolute_position().y;
+        assert!(y >= top - 1. && y < top + list.size().height);
+    };
+    starts_in_view();
+    keystroke(&ui, Key::Tab);
+    within_scroll(&ui, "SessionPanel", "Resume");
+    keystroke(&ui, Key::Backtab);
+    starts_in_view();
+    wheel(&ui, &list, false, -100_000.);
+    assert!(review.absolute_position().y + review.size().height <= top);
+    let alert = ElementHandle::find_by_accessible_label(&ui, "Paused · Check saves")
+        .next()
+        .unwrap();
+    assert!(alert.absolute_position().y + alert.size().height <= top);
+    keystroke(&ui, Key::Return);
+    starts_in_view();
+    assert!(requests.borrow().is_empty());
+    keystroke(&ui, Key::Return);
+    assert_eq!(requests.take(), [Intent::SaveDetails]);
+    ui.hide().unwrap();
+}
+
+#[test]
+fn save_details_leave_reading_space_above_back() {
+    let ui = compact();
+    ui.set_text_size(56.);
+    ui.set_screen(Screen {
+        paused: true,
+        save_alert: true,
+        ..Default::default()
+    });
+    ui.set_progress(ProgressView {
+        details: "Cartridge clock\nThe file changed outside Pinch64.".into(),
+        ..Default::default()
+    });
+    ui.show().unwrap();
+    draw(&ui);
+    inside(&ui, "Back");
+    let list = ElementHandle::find_by_element_id(&ui, "SaveDetails::scroll")
+        .next()
+        .unwrap();
+    assert!(list.size().height >= ui.get_text_size());
+    assert!(
+        list.absolute_position().y + list.size().height
+            <= button(&ui, "Back").absolute_position().y
+    );
+    ui.hide().unwrap();
+}
+
 fn keystroke(ui: &AppWindow, key: Key) {
     ui.window()
         .dispatch_event(WindowEvent::KeyPressed { text: key.into() });
