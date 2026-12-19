@@ -1040,10 +1040,10 @@ mod tests {
                     std::array::from_fn(|chip| CURRENT_STABLE - u8::from(low & (1 << chip) != 0));
                 let layout = chips(selected, current);
                 for bytes in sizes {
-                    let chips = bytes.div_ceil(CHIP_BYTES);
+                    let covered = bytes.div_ceil(CHIP_BYTES);
                     let expected = layout.range(PhysicalAddress(0), bytes) == Some(0..bytes)
                         && current
-                            .get(..chips)
+                            .get(..covered)
                             .is_some_and(|levels| levels.iter().all(|&l| l >= CURRENT_STABLE));
                     assert_eq!(
                         layout.is_identity(bytes),
