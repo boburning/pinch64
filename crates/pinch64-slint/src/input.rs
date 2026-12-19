@@ -53,6 +53,18 @@ impl Keys {
         self.context = Context::Blocked;
     }
 
+    // Both physical Enter keys map to Slint's Return. In a menu expose
+    // only the first press and last release. Otherwise releasing the
+    // first key after a focus move can open a picker under a held key.
+    fn other_menu_enter(&self, key: KeyCode) -> bool {
+        let other = match key {
+            KeyCode::Enter => KeyCode::NumpadEnter,
+            KeyCode::NumpadEnter => KeyCode::Enter,
+            _ => return false,
+        };
+        self.context == Context::Menu && matches!(self.down.get(&other), Some(Held::Ui))
+    }
+
     /// True when the event belongs to the player instead of a Slint control.
     pub fn press(
         &mut self,
@@ -85,7 +97,7 @@ impl Keys {
             return true;
         }
         slot.insert(Held::Ui);
-        false
+        self.other_menu_enter(key)
     }
 
     /// Consume a physical press until its own release. A press that opened
@@ -102,7 +114,7 @@ impl Keys {
     pub fn release(&mut self, key: KeyCode) -> bool {
         match self.down.remove(&key) {
             Some(Held::Game(_) | Held::Suppress) => true,
-            Some(Held::Ui) => false,
+            Some(Held::Ui) => self.other_menu_enter(key),
             None => self.context == Context::Blocked || activation(key),
         }
     }
@@ -192,6 +204,39 @@ mod tests {
             assert_eq!(keys.mask(), 0);
             assert!(keys.release(key));
         }
+    }
+
+    #[test]
+    fn overlapping_menu_enters_have_one_down_and_up_for_slints_return_key() {
+        for (first, second) in [(Enter, NumpadEnter), (NumpadEnter, Enter)] {
+            for (up, last) in [(first, second), (second, first)] {
+                let mut keys = Keys::default();
+                keys.context(Context::Menu);
+                assert!(!keys.press(first, false, false, false, DEFAULT));
+                assert!(keys.press(second, false, false, false, DEFAULT));
+                assert!(keys.release(up));
+                assert!(keys.press(last, false, true, false, DEFAULT));
+                assert!(!keys.release(last));
+                assert!(!keys.press(second, false, false, false, DEFAULT));
+                assert!(!keys.release(second));
+            }
+        }
+    }
+
+    #[test]
+    fn blocked_or_captured_enters_do_not_extend_a_menu_press() {
+        let mut keys = Keys::default();
+        keys.context(Context::Menu);
+        assert!(!keys.press(Enter, false, false, false, DEFAULT));
+        assert!(keys.capture(NumpadEnter, false, false));
+        assert!(!keys.release(Enter));
+        assert!(keys.release(NumpadEnter));
+        assert!(!keys.press(Enter, false, false, false, DEFAULT));
+        assert!(keys.press(NumpadEnter, false, false, false, DEFAULT));
+        keys.context(Context::Blocked);
+        keys.context(Context::Menu);
+        assert!(keys.release(Enter));
+        assert!(keys.release(NumpadEnter));
     }
 
     #[test]
