@@ -1957,6 +1957,11 @@ unchanged. The loop then runs natively again with the other frame's words. A
 later guest fetch under the wrong ASID takes one refill exception, whose handler
 restores the ASID. Recording an I-cache view for mapped blocks, or refusing
 mapped entry PCs, fails this test.
+`a_joined_mapped_tail_follows_a_remap_of_its_page` repeats the changes for a
+block whose taken path joins a tail at the start of the odd page, so that only
+the joined span moves. Skipping the live check of that span fails it.
+`discovery_stops_at_the_top_of_the_user_segment` compiles the last line below
+`0x8000_0000` and compares one native entry with the reference.
 
 Out of scope in the generated families: ASID or mapping changes during a run,
 mapped accesses at EXL or ERL, user, supervisor and 64-bit addressing, page

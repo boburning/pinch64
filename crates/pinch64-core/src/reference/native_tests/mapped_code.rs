@@ -10,11 +10,9 @@ use super::{LOOP_PC, Machine, NativeCpu, RunRequest, boot_payload_at, budget, co
 use crate::tlb::{Tlb, TlbOperation};
 use crate::{ExecutionExit, VirtualAddress};
 
-// The loop's first word ends the even page of a pair; the rest fill the
-// start of the odd page. The odd page can map to either of two frames.
+// Each loop starts in the even page of a pair and continues in the odd
+// page, which can map to either of two frames.
 const CODE_VA: u64 = 0x0040_0000;
-const ENTRY_OFFSET: u32 = 0xfdc;
-const MAPPED_LOOP: VirtualAddress = VirtualAddress(CODE_VA + 0xffc);
 const EVEN_FRAME: u32 = 0x0010_0000;
 const ODD_ONE: u32 = 0x0010_5000;
 const ODD_TWO: u32 = 0x0010_7000;
@@ -38,29 +36,59 @@ const HANDLER: [u32; 5] = [
     0x4200_0018, // eret
 ];
 
-/// Eight NOPs, then the loop, which adds `step` to t2 each pass.
-/// Loop regions refuse the Status read, so blocks run the loop. Only the
-/// odd page's words differ between the two steps.
-fn program(step: u16) -> [u32; 16] {
-    [
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0x2529_0001,                   // loop: addiu t1, t1, 1
-        0x254a_0000 | u32::from(step), // addiu t2, t2, step
-        0x4019_6000,                   // mfc0 t9, Status
-        0x018a_6021,                   // addu t4, t4, t2
-        0x000c_68c0,                   // sll t5, t4, 3
-        0x01ab_7023,                   // subu t6, t5, t3
-        0x1000_fff9,                   // b loop
-        0,
-    ]
+/// A loop that adds `step` to t2 each pass. Its words start at `entry`
+/// with eight NOPs, and `head` is the loop's first word. Loop regions
+/// refuse the Status read, so blocks run the loop. Only the odd page's
+/// words differ between the two steps.
+struct Layout {
+    entry: u32,
+    head: u32,
+    words: fn(u16) -> Vec<u32>,
 }
+
+/// One word ends the even page; the rest of the loop starts the odd page.
+const STRADDLE: Layout = Layout {
+    entry: 0xfdc,
+    head: 0xffc,
+    words: |step| {
+        let mut words = vec![0; 8];
+        words.extend([
+            0x2529_0001,                   // loop: addiu t1, t1, 1
+            0x254a_0000 | u32::from(step), // addiu t2, t2, step
+            0x4019_6000,                   // mfc0 t9, Status
+            0x018a_6021,                   // addu t4, t4, t2
+            0x000c_68c0,                   // sll t5, t4, 3
+            0x01ab_7023,                   // subu t6, t5, t3
+            0x1000_fff9,                   // b loop
+            0,
+        ]);
+        words
+    },
+};
+
+/// The loop branches from the even page to a tail at the start of the odd
+/// page, which branches back. The block joins the tail as its taken path.
+const JOINED: Layout = Layout {
+    entry: 0xfc0,
+    head: 0xfe0,
+    words: |step| {
+        let mut words = vec![0; 8];
+        words.extend([
+            0x2529_0001, // loop: addiu t1, t1, 1
+            0x4019_6000, // mfc0 t9, Status
+            0x018a_6021, // addu t4, t4, t2
+            0x1000_0004, // b tail
+            0x000c_68c0, // sll t5, t4, 3
+            0,
+            0,
+            0,
+            0x254a_0000 | u32::from(step), // tail: addiu t2, t2, step
+            0x1000_fff6,                   // b loop
+            0,
+        ]);
+        words
+    },
+};
 
 fn entry_lo(frame: u32, cached: bool) -> u64 {
     // Cached noncoherent or uncached, dirty, valid, not global.
@@ -82,6 +110,7 @@ fn map(tlb: &mut Tlb, odd: u32, cached: bool) {
 
 /// Native, reference and stepped integer IR.
 struct Engines {
+    head: VirtualAddress,
     native: Machine,
     engine: NativeCpu,
     reference: Machine,
@@ -89,7 +118,7 @@ struct Engines {
 }
 
 impl Engines {
-    fn new() -> Self {
+    fn new(layout: &Layout) -> Self {
         // A KSEG0 trampoline enters the mapped loop through k1.
         let mut native = boot_payload_at(&[0; 10], LOOP_PC);
         let at = (LOOP_PC.0 as u32 & 0x1fff_ffff) as usize;
@@ -99,13 +128,15 @@ impl Engines {
             let at = at as usize;
             native.ram[at..at + 4].copy_from_slice(&word.to_be_bytes());
         };
-        for i in 0..16 {
-            let offset = ENTRY_OFFSET + 4 * i as u32;
+        let (one, two) = ((layout.words)(1), (layout.words)(2));
+        for (i, (one, two)) in one.into_iter().zip(two).enumerate() {
+            let offset = layout.entry + 4 * i as u32;
             if offset < 0x1000 {
-                write(EVEN_FRAME + offset, program(1)[i]);
+                assert_eq!(one, two);
+                write(EVEN_FRAME + offset, one);
             } else {
-                write(ODD_ONE + offset - 0x1000, program(1)[i]);
-                write(ODD_TWO + offset - 0x1000, program(2)[i]);
+                write(ODD_ONE + offset - 0x1000, one);
+                write(ODD_TWO + offset - 0x1000, two);
             }
         }
         // Refills of 32-bit user addresses use the vector at 0. Other
@@ -120,8 +151,9 @@ impl Engines {
         cop0.status = 0x3000_0000;
         map(&mut cop0.tlb, ODD_ONE, true);
         native.cpu.gpr[8..17].fill(0);
-        native.cpu.gpr[27] = CODE_VA + u64::from(ENTRY_OFFSET);
+        native.cpu.gpr[27] = CODE_VA + u64::from(layout.entry);
         Self {
+            head: VirtualAddress(CODE_VA + u64::from(layout.head)),
             reference: copy(&native),
             stepped: copy(&native),
             native,
@@ -168,7 +200,7 @@ impl Engines {
     /// Try the loop's block directly, with no interpreted fetch first.
     /// Every refusal leaves the machine untouched.
     fn enter(&mut self) -> Option<(u64, Option<crate::DelaySlot>)> {
-        assert_eq!(self.native.cpu.pc, MAPPED_LOOP);
+        assert_eq!(self.native.cpu.pc, self.head);
         let entered = self
             .native
             .run_native_block(&budget(64), 0, &mut self.engine);
@@ -180,7 +212,7 @@ impl Engines {
 
     fn run_to_loop(&mut self) {
         let request = RunRequest {
-            stop_at: Some(MAPPED_LOOP),
+            stop_at: Some(self.head),
             ..budget(64)
         };
         let report = self.native.run_native(request, &mut self.engine);
@@ -198,7 +230,57 @@ fn set_asid(engines: &mut Engines, asid: u64) {
 
 #[test]
 fn a_mapped_block_follows_a_tlb_remap_and_an_asid_change() {
-    let mut engines = Engines::new();
+    follow_remaps(&STRADDLE);
+}
+
+#[test]
+fn a_joined_mapped_tail_follows_a_remap_of_its_page() {
+    follow_remaps(&JOINED);
+}
+
+/// The guest can install a mapping that ends at the top of the user
+/// segment. Discovery must stop there without computing an offset for
+/// the word after it, which would overflow.
+#[test]
+fn discovery_stops_at_the_top_of_the_user_segment() {
+    const TOP: u64 = 0x7fff_e000;
+    let mut machine = boot_payload_at(&[0; 10], LOOP_PC);
+    let tlb = &mut machine.cop0.as_mut().unwrap().tlb;
+    assert!(
+        tlb.write_word(0, 0)
+            && tlb.write_word(10, TOP | ASID)
+            && tlb.write_word(2, entry_lo(EVEN_FRAME, true))
+            && tlb.write_word(3, entry_lo(ODD_ONE, true))
+            && tlb.write_word(5, 0)
+            && tlb.execute(TlbOperation::WriteIndexed)
+    );
+    // The last line of the segment: addiu t1, t1, 1 eight times.
+    let start = VirtualAddress(TOP + 0x1fe0);
+    let line: [u8; 32] = std::array::from_fn(|i| 0x2529_0001u32.to_be_bytes()[i % 4]);
+    let cache = machine.icache.as_mut().unwrap();
+    cache.fill(start, crate::PhysicalAddress(ODD_ONE + 0xfe0), line);
+    let mut engine = NativeCpu::default();
+    // Warm the head until it compiles, then compare one native entry with
+    // the reference. Both stop at the first PC past the segment.
+    for _ in 0..10_000 {
+        machine.cpu.pc = start;
+        machine.cpu.gpr[9] = 0;
+        let reference = (engine.stats().compiled_regions == 1).then(|| copy(&machine));
+        let entered = machine.run_native_block(&budget(8), 0, &mut engine);
+        if let (Some(mut reference), Some(entered)) = (reference, entered) {
+            assert_eq!(entered, (8, None));
+            assert_eq!(reference.run(budget(8)).retired, 8);
+            assert_eq!(machine.cpu.gpr[9], 8);
+            assert_eq!(machine.cpu.pc, VirtualAddress(0x8000_0000));
+            assert_eq!(machine.observe_cpu(), reference.observe_cpu());
+            return;
+        }
+    }
+    panic!("{:?}", engine.stats());
+}
+
+fn follow_remaps(layout: &Layout) {
+    let mut engines = Engines::new(layout);
     // Blocks compile after 4,096 visits to their head.
     let (passes, added, native) = engines.run(200_000);
     assert_eq!(added, passes);
