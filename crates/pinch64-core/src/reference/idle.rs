@@ -79,6 +79,12 @@ impl IdleLoop {
     }
 }
 
+/// A `J` whose target is its own address. The target keeps the upper
+/// bits of the slot's PC, so a jump in a region's last word leaves it.
+pub(super) fn is_self_jump(word: u32, pc: VirtualAddress) -> bool {
+    word >> 26 == 2 && crate::integer_ir::direct_jump_target(pc, word & 0x03ff_ffff) == pc
+}
+
 impl Machine {
     /// RSP DMA and renderer writes can change backing memory without
     /// changing a resident instruction or data line.
@@ -93,6 +99,10 @@ impl Machine {
             icache.read(address, physical)
         };
         let branch = word(pc)?;
+        if is_self_jump(branch, pc) {
+            let slot = word(VirtualAddress(pc.0.wrapping_add(4)))?;
+            return (slot == 0).then(|| IdleLoop::nop(pc));
+        }
         if branch as u16 != 0xffff {
             return None;
         }

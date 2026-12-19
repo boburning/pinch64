@@ -24,8 +24,15 @@ fn run_unbatched(machine: &mut Machine, request: RunRequest) -> RunReport {
     machine.run_integer_ir(request).run
 }
 
+// j BRANCH: the same unconditional self-loop as IDLE_BRANCH.
+const SELF_JUMP: u32 = 0x0800_0400;
+
 fn setup(slot: u32, microcode: &[u32]) -> Machine {
-    let program: Vec<_> = [IDLE_BRANCH, slot]
+    setup_loop(IDLE_BRANCH, slot, microcode)
+}
+
+fn setup_loop(branch: u32, slot: u32, microcode: &[u32]) -> Machine {
+    let program: Vec<_> = [branch, slot]
         .into_iter()
         .flat_map(u32::to_be_bytes)
         .collect();
@@ -260,31 +267,33 @@ fn cached_flag_wait_keeps_a_faulting_rsp_tick_on_a_cpu_stall() {
 
 #[test]
 fn cached_idle_pair_is_admitted_up_to_the_next_count_match() {
-    let mut candidate = setup(0, &[IDLE_BRANCH, 0]);
-    start_rsp(&mut candidate, 0);
-    let start = candidate.cpu.time.ticks();
-    let cop0 = candidate.cop0.as_mut().unwrap();
-    cop0.status = 0x8001; // IE and IM7.
-    cop0.compare = (start / 2 + 4) as u32;
-    candidate.device_deadlines = candidate.next_device_deadlines();
-    let [mut control, _] = variants(&candidate.snapshot());
+    for branch in [IDLE_BRANCH, SELF_JUMP] {
+        let mut candidate = setup_loop(branch, 0, &[IDLE_BRANCH, 0]);
+        start_rsp(&mut candidate, 0);
+        let start = candidate.cpu.time.ticks();
+        let cop0 = candidate.cop0.as_mut().unwrap();
+        cop0.status = 0x8001; // IE and IM7.
+        cop0.compare = (start / 2 + 4) as u32;
+        candidate.device_deadlines = candidate.next_device_deadlines();
+        let [mut control, _] = variants(&candidate.snapshot());
 
-    assert_eq!(candidate.retire_active_rsp_idle(&request(20), 0), (7, None));
-    assert_eq!(candidate.cpu.pc, SLOT);
-    assert!(candidate.cpu.delay_slot.is_some());
-    assert_eq!(candidate.cpu.time.ticks(), start + 7);
-    assert_eq!(run_unbatched(&mut control, request(7)).retired, 7);
-    assert_eq!(candidate.state_digest(), control.state_digest());
+        assert_eq!(candidate.retire_active_rsp_idle(&request(20), 0), (7, None));
+        assert_eq!(candidate.cpu.pc, SLOT);
+        assert!(candidate.cpu.delay_slot.is_some());
+        assert_eq!(candidate.cpu.time.ticks(), start + 7);
+        assert_eq!(run_unbatched(&mut control, request(7)).retired, 7);
+        assert_eq!(candidate.state_digest(), control.state_digest());
 
-    let expected = RunReport {
-        exit: ExecutionExit::InterruptDelivered,
-        retired: 1,
-    };
-    assert_eq!(run(&mut candidate, 20), expected);
-    assert_eq!(run_unbatched(&mut control, request(20)), expected);
-    assert_eq!(candidate.cpu.time.ticks(), start + 8);
-    assert_eq!(candidate.cop0.as_ref().unwrap().epc, BRANCH);
-    assert_eq!(candidate.state_digest(), control.state_digest());
+        let expected = RunReport {
+            exit: ExecutionExit::InterruptDelivered,
+            retired: 1,
+        };
+        assert_eq!(run(&mut candidate, 20), expected);
+        assert_eq!(run_unbatched(&mut control, request(20)), expected);
+        assert_eq!(candidate.cpu.time.ticks(), start + 8);
+        assert_eq!(candidate.cop0.as_ref().unwrap().epc, BRANCH);
+        assert_eq!(candidate.state_digest(), control.state_digest());
+    }
 }
 
 fn flag_wait_with_queued_patch(word: u32) -> Machine {
@@ -974,4 +983,61 @@ fn check_upload_deadline(machine: &Machine) {
         m.complete_rdp(&[]).unwrap();
     }
     assert_eq!(candidate.state_digest(), control.state_digest());
+}
+
+#[test]
+fn self_jump_idles_with_the_timing_of_the_self_branch() {
+    let mut outcomes = Vec::new();
+    for branch in [IDLE_BRANCH, SELF_JUMP] {
+        let mut machine = setup_loop(branch, 0, &[]);
+        let start = machine.cpu.time.ticks();
+        let cop0 = machine.cop0.as_mut().unwrap();
+        cop0.status = 0x8001; // IE and IM7.
+        cop0.compare = (start / 2 + 500) as u32;
+        let [mut control, mut candidate] = variants(&machine.snapshot());
+        let report = run(&mut candidate, 5000);
+        assert_eq!(report.exit, ExecutionExit::InterruptDelivered);
+        assert_eq!(run_unbatched(&mut control, request(5000)), report);
+        assert!(candidate.idle_ticks_skipped() > 900, "{branch:08x}");
+        assert_eq!(candidate.cop0.as_ref().unwrap().epc, BRANCH);
+        assert_eq!(candidate.state_digest(), control.state_digest());
+        let cop0 = candidate.cop0.as_ref().unwrap();
+        outcomes.push((report.retired, candidate.cpu.time, cop0.cause));
+    }
+    // The two loops differ only in their first word. Count follows time.
+    assert_eq!(outcomes[0], outcomes[1]);
+}
+
+#[test]
+fn only_a_jump_to_itself_with_a_nop_slot_is_an_idle_loop() {
+    for (branch, slot, admitted) in [
+        (SELF_JUMP, 0, true),
+        (SELF_JUMP + 1, 0, false),       // j to the slot
+        (0x0c00_0400, 0, false),         // jal to itself
+        (SELF_JUMP, 0x2442_0001, false), // addiu v0, v0, 1
+    ] {
+        let program: Vec<_> = [branch, slot, 0, 0]
+            .into_iter()
+            .flat_map(u32::to_be_bytes)
+            .collect();
+        let mut machine =
+            Machine::load_kernel_test_program(BRANCH_PHYSICAL, BRANCH, &program).unwrap();
+        machine.cop0.as_mut().unwrap().config |= 1; // Cached KSEG0.
+        // Fill the line holding both words.
+        assert_eq!(run(&mut machine, 2).retired, 2);
+        let cop0 = machine.cop0.as_ref().unwrap();
+        assert_eq!(
+            machine.cached_idle_loop(cop0, BRANCH).is_some(),
+            admitted,
+            "{branch:08x} {slot:08x}"
+        );
+    }
+    // A jump in a region's last word targets the next region.
+    let last = VirtualAddress(0xffff_ffff_8fff_fffc);
+    assert!(!super::idle::is_self_jump(0x0bff_ffff, last));
+    assert!(super::idle::is_self_jump(
+        0x0bff_fffe,
+        VirtualAddress(0xffff_ffff_8fff_fff8)
+    ));
+    assert!(super::idle::is_self_jump(SELF_JUMP, BRANCH));
 }
